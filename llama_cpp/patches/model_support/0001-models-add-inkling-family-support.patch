@@ -870,10 +870,10 @@ index b36f0fb7f402c117213a18912bc50e1ce18aa45f..f89d2c95a568732185a08dc2de9fd5a2
      LLM_TENSOR_VISEXP_ATTN_OUT,
      LLM_TENSOR_VISEXP_FFN_GATE,
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 5d106837bf2cd451fa5f2339ebb7dcf128577a8d..8f6cb7345600940b5b6f70fba88acc55e17e73bc 100644
+index 6f820599c94c7dd0944bb762221bef7606bfae9e..ff653874873ae6ff96922e1bb008ce371033912b 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -283,6 +283,12 @@ llama_context::llama_context(
+@@ -284,6 +284,12 @@ llama_context::llama_context(
          }
      }
  

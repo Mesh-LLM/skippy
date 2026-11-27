@@ -80,10 +80,10 @@ index a792a3c..be5b5f3 100644
      size_t buffer_bytes = 0;
      size_t capacity = std::numeric_limits<size_t>::max();
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index 8b5d926..164f48b 100644
+index 8d4e5f742..1ba24330e 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
-@@ -54,6 +54,14 @@ void skippy_checkpoint_pool::reserve(size_t limit, size_t warm) {
+@@ -55,6 +55,14 @@ void skippy_checkpoint_pool::reserve(size_t limit, size_t warm) {
      });
  }
  
@@ -98,7 +98,7 @@ index 8b5d926..164f48b 100644
  namespace {
  
  // These adapters cover complete memory objects, not model-family names. Never
-@@ -384,6 +392,19 @@ enum skippy_status skippy_session_resident_prefix_bytes(skippy_session * session
+@@ -428,6 +436,19 @@ enum skippy_status skippy_session_resident_prefix_bytes(skippy_session * session
      } catch (const std::exception & exception) { return native_error(error, exception); }
  }
  
@@ -140,10 +140,10 @@ index be63a1a..cfb02bf 100644
      return 0;
  }
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index b600f90..e1aa760 100644
+index c415819cf..ccdd93024 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
-@@ -752,6 +752,19 @@ void resident_prefix_ownership(skippy_model * model, bool typed = false) {
+@@ -754,6 +754,19 @@ void resident_prefix_ownership(skippy_model * model, bool typed = false) {
      const auto source_page = export_page(source, prefix.size());
      snapshot persistent(source, false);
      CHECK(model->checkpoint_pool.buffer_size() == persistent.recurrent.size());
