@@ -29,6 +29,7 @@ from lib import inference_client_final as client_final
 from lib.inference_client_report import render as client_report
 from lib import inference_client_noise as client_noise
 from lib import inference_client_affinity as client_affinity
+from lib import inference_client_timeline as client_timeline
 
 ROOT = Path(__file__).resolve().parents[1]
 EXECUTE = run_path(str(ROOT / "scripts/inference-execute.py"))["execute"]
@@ -124,6 +125,10 @@ def run_arm(design, main, baseline, key, mode, output):
                 EXECUTE("pr", key, mode, probe=client_final.measure)
             elif design["experiment"] == "client-noise":
                 EXECUTE("pr", key, mode, probe=client_noise.measure)
+            elif design["experiment"] == "client-timeline":
+                with client_timeline.Timeline(directory) as timeline:
+                    EXECUTE("pr", key, mode, probe=timeline.measure, server_command_wrapper=timeline.wrap,
+                            server_stop=timeline.close_server)
             elif design["experiment"] == "client-affinity":
                 EXECUTE("pr", key, mode, server_probe=partial(client_affinity.measure, arm=design["round"]))
             else:
@@ -157,6 +162,9 @@ def worker(origin, designs, main, baseline, key, output, identity):
 
 
 def execute(key, mode, baseline, experiment="paired"):
+    timeline = experiment == "client-timeline"
+    if timeline:
+        client_timeline.schedule(baseline, f"{key}-{mode}")
     affinity = experiment == "client-affinity"
     if affinity:
         client_affinity.schedule(baseline, f"{key}-{mode}")
@@ -196,7 +204,8 @@ def execute(key, mode, baseline, experiment="paired"):
     with baseline_tree(baseline) as main:
         identities = prepare(main, baseline, candidate, output)
         local = host(role, node)
-        designs = (client_affinity.schedule(baseline, f"{key}-{mode}") if affinity else
+        designs = (client_timeline.schedule(baseline, f"{key}-{mode}") if timeline else
+                   client_affinity.schedule(baseline, f"{key}-{mode}") if affinity else
                    client_noise.schedule(baseline, f"{key}-{mode}") if streamed_noise else
                    client_final.schedule(baseline, candidate, f"{key}-{mode}") if final else
                    client_pilot.schedule(baseline, f"{key}-{mode}") if sizing else
@@ -235,6 +244,10 @@ def execute(key, mode, baseline, experiment="paired"):
                 registered = client_noise.registration()
                 evidence.update(protocol=registered["protocol"], registration=registered,
                                 rounds=registered["arms"], diagnostic_only=True)
+            if timeline:
+                registered = client_timeline.registration()
+                evidence.update(protocol=registered["protocol"], registration=registered,
+                                rounds=registered["arms"], diagnostic_only=True)
             if affinity:
                 registered = client_affinity.registration()
                 evidence.update(protocol=registered["protocol"], registration=registered,
@@ -251,7 +264,7 @@ def execute(key, mode, baseline, experiment="paired"):
                     coordinate = f'{coordinate["repo"]}@{coordinate["revision"]}'
                     evidence["runs"].append({**design, "placements": placements, "quality": "passed",
                                              "arm_duration_s": time.monotonic() - started,
-                                             "samples": (read_json(directory / "client-noise.json") if streamed_noise or affinity else
+                                             "samples": (read_json(directory / "client-noise.json") if streamed_noise or affinity or timeline else
                                                          client_final.verify(coordinate, directory) if final else
                                                          client.verify(directory, coordinate) if sizing else
                                                          read_json(directory / f"noise-{kind}.json") if diagnostic
@@ -262,7 +275,7 @@ def execute(key, mode, baseline, experiment="paired"):
                                      "provenance.json", "split-admissions.json", "split-peer.json"):
                             if (directory / name).is_file():
                                 shutil.copyfile(directory / name, output / name)
-                if streamed_noise or affinity:
+                if streamed_noise or affinity or timeline:
                     evidence["status"] = "diagnostic-complete"
                 elif final:
                     evidence["summary"] = client_final.summarize(evidence)
@@ -274,7 +287,7 @@ def execute(key, mode, baseline, experiment="paired"):
                 else:
                     evidence["status"] = "diagnostic-complete"
             finally:
-                write_json(output / ("client-affinity.json" if affinity else "client-noise.json" if streamed_noise else
+                write_json(output / ("client-timeline.json" if timeline else "client-affinity.json" if affinity else "client-noise.json" if streamed_noise else
                                      "client-final.json" if final else "client-pilot.json" if sizing else
                                      f"noise-{kind}.json" if diagnostic else "paired-probe.json"), evidence)
 
@@ -284,10 +297,10 @@ if __name__ == "__main__":
     parser.add_argument("model")
     parser.add_argument("mode", choices=("standalone", "split"))
     parser.add_argument("baseline")
-    parser.add_argument("experiment", nargs="?", choices=("paired", "noise-pilot", "noise-profile", "client-pilot", "client-final", "client-noise", "client-affinity"), default="paired")
+    parser.add_argument("experiment", nargs="?", choices=("paired", "noise-pilot", "noise-profile", "client-pilot", "client-final", "client-noise", "client-affinity", "client-timeline"), default="paired")
     args = parser.parse_args()
     try:
-        with cancel_on_signal(), time_budget(3600 if args.experiment in {"client-noise", "client-affinity"} else 14400):
+        with cancel_on_signal(), time_budget(3600 if args.experiment in {"client-noise", "client-affinity", "client-timeline"} else 14400):
             execute(args.model, args.mode, args.baseline, args.experiment)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         sys.exit(str(error))

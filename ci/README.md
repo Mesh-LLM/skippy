@@ -1204,3 +1204,16 @@ Enable the llama schedule only after source regeneration, full candidate CI,
 bounded repair and exact-commit PR publication work in acceptance pilots.
 
 No hosted/hardware capacity or secret configuration is implied by these files.
+
+The opt-in `client-timeline` diagnostic uses two fresh main servers on the original
+standalone pilot host. It checks installed Nsight help, launches only the owned
+server through `env -i`, warms it before interactive graph-level collection, and
+caps collection at 120 seconds. It preserves the original cycled client bodies.
+CPU sampling/context switches and GPU counters are disabled; no host policy or
+privilege changes are made. The pinned InferenceKit analyzer runs on the allocated
+host. Since it may not support graph-only activities, a separate bounded numeric
+GPU/API interval export retains graph data without arbitrary profiler strings.
+Raw `.nsys-rep` and SQLite files live outside the artifact directory, are analyzed
+locally and removed before cleanup; they are never uploaded without user review.
+These traces can diagnose host launch gaps versus GPU graph spans, but cannot
+rank kernels inside graphs, establish an unprofiled speedup, or enter final pairs.

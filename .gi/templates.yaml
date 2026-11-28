@@ -672,6 +672,10 @@
             {
               "value": "client-affinity",
               "label": "client-affinity"
+            },
+            {
+              "value": "client-timeline",
+              "label": "client-timeline"
             }
           ],
           "default": "paired"

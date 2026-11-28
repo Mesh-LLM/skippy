@@ -98,7 +98,7 @@ def server_command(worker, phase_profile=False):
     return args
 
 
-def execute(profile, key, mode, repetitions=1, probe=None, phase_profile=False, server_probe=None):
+def execute(profile, key, mode, repetitions=1, probe=None, phase_profile=False, server_probe=None, server_command_wrapper=None, server_stop=None):
     sha, gpu = authority()
     result = plan(profile, sha)
     if not any(row["id"] == f"{key}-{mode}" for row in result["rows"]):
@@ -137,7 +137,7 @@ def execute(profile, key, mode, repetitions=1, probe=None, phase_profile=False, 
                 port_available(peer.host, 9401)
         if not worker:
             port_available("127.0.0.1", 9337)
-        server = start(args, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
+        server = start(server_command_wrapper(args) if server_command_wrapper else args, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
         try:
             if worker:
                 peer.worker_ready(server, read_json(output / "stage.json"))
@@ -178,7 +178,10 @@ def execute(profile, key, mode, repetitions=1, probe=None, phase_profile=False, 
                                              if mode == "split" else None),
             })
         finally:
-            stop(server)
+            if server_stop is not None:
+                server_stop(server)
+            else:
+                stop(server)
 
 
 if __name__ == "__main__":
