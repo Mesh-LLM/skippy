@@ -337,6 +337,58 @@ Final acquisition remains unregistered until pilot variance, covariance and arm
 durations establish a feasible fixed count under the four-hour lease. The 2%
 material effect and 1% maximum pointwise interval half-width remain unchanged.
 
+The opt-in `client-final` implementation has its own registration in
+`ci/inference-client-final.json`. It currently refuses acquisition: both counts
+and power plans are unset. A final registration must embed a feasible power plan
+with a fixed even count of at least sixteen pairs per phase and at least 90%
+modeled joint power for parity and a 0.5% candidate loss, including every declared
+variance sensitivity. A plan exceeding the four-hour lease is rejected before
+starting server arms. Sizing data never contribute pairs to final qualification.
+
+The prospective planner runs through
+`just inference-client-plan <audited-pilot-directory> <planning-output.json>`.
+It uses conservative marginal failure bounds rather than fitting a covariance
+matrix to eight pairs. Under independent Gaussian pilot log ratios, an upper
+standard deviation of three times the observed value has a nine-endpoint union
+miss bound of approximately 2.10% (the df=7 chi-square relation; see the
+[NIST standard-deviation interval derivation](https://www.itl.nist.gov/div898/handbook/prc/section2/prc231.htm)).
+The planning model includes that uncertainty, A/B standard deviations of 1, 1.5
+and 2 times the upper A/A estimate, and a conservative CI-width proxy of
+`2.5*SD/sqrt(pairs)`. A/A remains centered at parity in both candidate scenarios.
+The union bound allows arbitrary dependence among endpoints and between A/A
+and A/B. It still assumes independent paired rounds and the stated normal model;
+it does not prove power under heavy tails or serial drift. The planner retains
+all pilot vectors, assumptions, scenario powers and duration allowances.
+
+Final time blocks contain one A/A pair and one A/B pair, with balanced phase
+positions randomized from the recorded seed and alternating nominal arm order.
+Pointwise paired percentile intervals use 100,000 resamples of fresh paired
+server blocks, never nested requests. Each endpoint's complete A/A interval must
+lie inside `[0.99, 1.01]`. Its A/B ratio-scale half-width must be at most 1%.
+An A/B interval inside `[0.98, 1.02]` earns `within_tolerance`; otherwise the
+native metric direction determines non-regression or a material change beyond
+2%. Every client endpoint must pass. Invalid calibration or unresolved margins
+cannot pass; a calibrated clear regression fails even if its interval is wide.
+Matching content-event framing and constant prompt token shapes are required.
+
+After the measured client window, each final arm collects three separate
+non-streaming server-phase probe repetitions. All phase ratios and intervals,
+including losses, are retained as diagnostics outside the client verdict. A
+client pass does not establish server-phase non-regression. Historical v1
+inconclusive phase results remain unchanged. The default `paired` rollout and
+protected legacy CI remain separate until the new registered protocol is
+validated and explicitly activated.
+
+`client-noise` is a separate, bounded standalone diagnostic registered in
+`ci/inference-client-noise.json`. Two fresh pinned-main arms send the original
+client-pilot request bodies through a diagnostic curl stream capture. Complete
+SSE, including native terminal phase timings, is retained alongside monotonic
+request boundaries and one-second GPU/CPU frequency, thread-placement and
+cgroup quota/throttling counters. This acquisition is not the pinned client's
+final timing path and cannot qualify performance or contribute final pairs.
+Its purpose is to distinguish native generation variability from delivery
+variability before selecting a change; correlations alone do not prove a cause.
+
 Scheduled PR-profile smoke rows run the same design with main in both arms;
 their paired receipts retain the noise check in Actions artifacts. The twelve
 AgentX workloads and their saved historical baseline policy are separate.

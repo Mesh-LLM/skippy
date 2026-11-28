@@ -1,0 +1,69 @@
+{
+  "protocol": "DGX Spark release client paired qualification v1",
+  "status": "awaiting sizing pilots; final acquisition prohibited",
+  "baseline_sha": "cc2a27435e798649a9cb938d600d39722e4a2263",
+  "configurations": {
+    "qwen3-coder-30b-a3b-split": {
+      "pairs_per_phase": null,
+      "planning_evidence": null
+    },
+    "qwen35-4b-standalone": {
+      "pairs_per_phase": null,
+      "planning_evidence": null
+    }
+  },
+  "scope": "Warm uncached concurrency-one client performance, source-built release/static CUDA; server phases diagnostic",
+  "client_workload": "DGX Spark client warm uncached v1",
+  "primary_metrics": {
+    "ttft_ms": "lower",
+    "tpot_ms": "lower",
+    "request_tok_s": "higher"
+  },
+  "shapes": [
+    0,
+    1,
+    2
+  ],
+  "material_effect": 0.02,
+  "maximum_pointwise_ci95_ratio_half_width": 0.01,
+  "placebo_ci95_band": [
+    0.99,
+    1.01
+  ],
+  "estimator": "Geometric mean of within-pair candidate/main arm-summary ratios",
+  "interval": "Pointwise paired percentile bootstrap; resample fresh paired server blocks, never nested requests",
+  "resamples": 100000,
+  "seed": 20261129,
+  "schedule": "Each time block contains an A/A pair and an A/B pair; randomize balanced phase positions using recorded seed; alternate a,b and b,a within each phase",
+  "framing_gate": "TPOT requires matching per-request content-event counts across each pair; both arms use terminal usage, no token IDs, and disclose one-token-first-content assumption",
+  "decision": "Every primary endpoint needs A/A equivalence in the placebo band, A/B required precision and within-tolerance/non-regression. A calibrated clear regression fails even if imprecise. Uncalibrated or unresolved endpoints cannot pass.",
+  "phase_diagnostics": "After client timing only: three separate warmed non-streaming probe repetitions; retain and report all per-shape server-phase ratios and intervals, including losses; excluded from client gate",
+  "invalid_run_policy": "Any missing role archive, identity, quality, cache/token, stream, framing or acquisition proof invalidates the affected claim. Preserve all data. No dropping samples, outcome-based extensions or threshold changes.",
+  "power_requirement": "At least 90% modeled joint probability of all A/A calibration and A/B precision/non-regression gates under parity and a 0.5% candidate loss; conservative variance/dependence sensitivity before fixing count",
+  "budget": {
+    "max_usd": 0,
+    "max_duration_s": 14400,
+    "no_preemption": true
+  },
+  "historical_evidence": "Prior paired-probe v1 labels remain unchanged; this registration never relabels historical inconclusive observations",
+  "power_planning": {
+    "minimum_pairs": 16,
+    "pilot_pairs": 8,
+    "sd_upper_factor": 3,
+    "ab_sd_factors": [
+      1,
+      1.5,
+      2
+    ],
+    "candidate_loss_scenarios": [
+      0,
+      0.005
+    ],
+    "ci_width_planning_factor": 2.5,
+    "variance_assumption": "Independent Gaussian pilot log ratios; uncertainty union bound over nine endpoints",
+    "endpoint_dependence": "Arbitrary; marginal failure probabilities added by union bound",
+    "joint_power_target": 0.9,
+    "lease_seconds": 14400,
+    "setup_build_upload_reserve_seconds": 4200
+  }
+}

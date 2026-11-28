@@ -1,0 +1,137 @@
+"""Registered final acquisition; refuses to run until sizing and count are frozen."""
+
+import math
+import random
+from statistics import fmean
+
+from .ci_artifacts import read_json, write_json
+from .inference_client import ROOT, measure as client_measure, verify as client_verify
+from .inference_client_decision import EFFECT, PLACEBO, PRECISION, RESAMPLES, all_endpoints, decide, paired_interval
+from .inference_probe import measure as phase_measure, validate_evidence
+
+REGISTRATION = ROOT / "ci/inference-client-final.json"
+
+
+def registration():
+    return read_json(REGISTRATION)
+
+
+def schedule(baseline, candidate, configuration, design=None):
+    design = registration() if design is None else design
+    config = design["configurations"].get(configuration, {})
+    pairs = config.get("pairs_per_phase")
+    fixed = {"material_effect": EFFECT, "maximum_pointwise_ci95_ratio_half_width": PRECISION,
+             "placebo_ci95_band": list(PLACEBO), "resamples": RESAMPLES,
+             "primary_metrics": {"ttft_ms": "lower", "tpot_ms": "lower", "request_tok_s": "higher"},
+             "shapes": [0, 1, 2]}
+    if any(design.get(k) != v for k, v in fixed.items()):
+        raise ValueError("final client decision policy differs from registration")
+    if (design["status"] != "registered" or baseline != design["baseline_sha"]
+            or type(pairs) is not int or pairs < 16 or pairs % 2 or not config.get("planning_evidence")):
+        raise ValueError("final client count and power plan must be registered before acquisition")
+    plan = config["planning_evidence"]
+    scenarios = {(s["candidate_loss"], s["ab_sd_factor"]): s["modeled_joint_power_lower_bound"]
+                 for s in plan["scenarios"]}
+    if (plan["status"] != "feasible" or plan["pairs_per_phase"] != pairs
+            or not 0 < plan["estimated_duration_s"] <= plan["maximum_duration_s"] <= 14400
+            or set(scenarios) != {(loss, factor) for loss in (0, .005) for factor in (1, 1.5, 2)}
+            or min(scenarios.values()) < .9):
+        raise ValueError("final client power plan is insufficient or exceeds the lease")
+    rng = random.Random(design["seed"])
+    phase_orders = sorted([(rng.random(), i % 2) for i in range(pairs)])
+    result = []
+    for block, (_, phase_first) in enumerate(phase_orders):
+        for phase in (("aa", "ab") if phase_first == 0 else ("ab", "aa")):
+            for arm in (("a", "b") if block % 2 == 0 else ("b", "a")):
+                result.append({"experiment": f"client-{phase}", "round": block, "arm": arm,
+                               "source_sha": candidate if phase == "ab" and arm == "b" else baseline})
+    return result
+
+
+def measure(model, output):
+    client_measure(model, output)
+    # These requests cannot enter client timing or replace its independent
+    # pairs. They expose server-phase changes without silently hiding a loss.
+    for repetition in range(3):
+        directory = output / f"phase-{repetition}"
+        directory.mkdir()
+        phase_measure(model, directory, repetition)
+    write_json(output / "phase-diagnostics.json", phases(model, output))
+
+
+def phases(model, output):
+    values = []
+    for repetition in range(3):
+        path = output / f"phase-{repetition}" / "throughput-probe.json"
+        responses = validate_evidence(read_json(path), model)
+        values.extend({"shape": shape, "prompt_tokens": r["usage"]["prompt_tokens"],
+                       "prefill_ms": r["timings"]["prompt_ms"],
+                       "decode_ms": r["timings"]["predicted_ms"]} for shape, r in enumerate(responses))
+    result = []
+    for shape in range(3):
+        selected = [v for v in values if v["shape"] == shape]
+        if len({v["prompt_tokens"] for v in selected}) != 1:
+            raise ValueError("phase diagnostic input shape changed")
+        result.append({"shape": shape, "prompt_tokens": selected[0]["prompt_tokens"],
+                       **{metric: fmean(v[metric] for v in selected) for metric in ("prefill_ms", "decode_ms")}})
+    return result
+
+
+def verify(model, output):
+    result = client_verify(output, model)
+    root = next((output / "inferencekit").glob("ev_*/evidence.json")).parent
+    rows = [read_json(path) for path in sorted((root / "outputs/qualification").glob("shape-*/*.json"))]
+    framing = {r["id"]: len(r["timings"]["event_ms"]) for r in rows}
+    input_tokens = {r["bucket"]: r["usage"]["prompt_tokens"] for r in rows}
+    phase_results = phases(model, output)
+    if phase_results != read_json(output / "phase-diagnostics.json"):
+        raise ValueError("phase diagnostic receipt differs from raw responses")
+    return {"client": result, "framing": framing, "input_tokens": input_tokens, "phases": phase_results}
+
+
+def summarize(evidence, design=None, resamples=None):
+    design = registration() if design is None else design
+    expected = schedule(evidence["baseline_sha"], evidence["source_sha"], evidence["configuration"], design)
+    runs = evidence["runs"]
+    if (evidence["registration"] != design or len(runs) != len(expected)
+            or any(any(r.get(k) != v for k, v in d.items())
+                   or r["placements"] != evidence["placements"] or r["quality"] != "passed"
+                   or r["samples"]["client"]["status"] != "passed"
+                   for r, d in zip(runs, expected))):
+        raise ValueError("final client acquisition is incomplete, reordered or changed allocation")
+    count = design["configurations"][evidence["configuration"]]["pairs_per_phase"]
+    by_pair = {(r["experiment"], r["round"], r["arm"]): r["samples"] for r in runs}
+    if len({tuple(sorted(r["samples"]["input_tokens"].items())) for r in runs}) != 1:
+        raise ValueError("client prompt token shapes changed between source arms")
+    decisions, diagnostics = [], []
+    for shape in design["shapes"]:
+        for metric, direction in design["primary_metrics"].items():
+            intervals = {}
+            framing_ok = True
+            for phase in ("aa", "ab"):
+                logs = []
+                for block in range(count):
+                    a, b = (by_pair[f"client-{phase}", block, arm] for arm in ("a", "b"))
+                    framing_ok &= a["framing"] == b["framing"]
+                    values = [v["client"]["summaries"][shape][metric] for v in (a, b)]
+                    logs.append(math.log(values[1] / values[0]))
+                intervals[phase] = paired_interval(logs, resamples or design["resamples"], design["seed"])
+            decision = decide(intervals["ab"], intervals["aa"], direction)
+            if metric == "tpot_ms" and not framing_ok:
+                decision.update(claim_verdict="UNPROVEN", comparison="incompatible_event_framing")
+            absolute = {arm: math.exp(fmean(math.log(by_pair["client-ab", block, arm]["client"]["summaries"][shape][metric])
+                                            for block in range(count))) for arm in ("a", "b")}
+            decisions.append({"shape": shape, "metric": metric, "direction": direction,
+                              "main": absolute["a"], "candidate": absolute["b"],
+                              "aa": intervals["aa"], "ab": intervals["ab"], **decision})
+        for metric in ("prefill_ms", "decode_ms"):
+            if len({r["samples"]["phases"][shape]["prompt_tokens"] for r in runs}) != 1:
+                raise ValueError("phase diagnostic input tokens changed between arms")
+            ratios = {phase: [math.log(by_pair[f"client-{phase}", r, "b"]["phases"][shape][metric] /
+                                      by_pair[f"client-{phase}", r, "a"]["phases"][shape][metric])
+                              for r in range(count)] for phase in ("aa", "ab")}
+            diagnostics.append({"shape": shape, "metric": metric, "scope": "server phase diagnostic",
+                                **{phase: paired_interval(values, resamples or design["resamples"], design["seed"])
+                                   for phase, values in ratios.items()}})
+    return {"claim_verdict": all_endpoints(decisions), "client_endpoints": decisions,
+            "server_phase_diagnostics": diagnostics, "scope": design["scope"]}

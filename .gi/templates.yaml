@@ -660,6 +660,14 @@
             {
               "value": "client-pilot",
               "label": "client-pilot"
+            },
+            {
+              "value": "client-final",
+              "label": "client-final"
+            },
+            {
+              "value": "client-noise",
+              "label": "client-noise"
             }
           ],
           "default": "paired"
@@ -946,6 +954,10 @@
             {
               "value": "client-pilot",
               "label": "client-pilot"
+            },
+            {
+              "value": "client-final",
+              "label": "client-final"
             }
           ],
           "default": "paired"

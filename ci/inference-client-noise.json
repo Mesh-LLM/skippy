@@ -1,0 +1,13 @@
+{
+  "protocol": "DGX Spark standalone streaming noise diagnostic v1",
+  "purpose": "Distinguish native generation variability from client delivery variability and correlate it with clocks, scheduling and CPU quota; no candidate or power verdict",
+  "baseline_sha": "cc2a27435e798649a9cb938d600d39722e4a2263",
+  "configuration": "qwen35-4b-standalone",
+  "arms": 2,
+  "workload": "Exact client-pilot request bodies and order: three cycled shapes, three repetitions, two64-token warmups before128-token measurement",
+  "acquisition": "Diagnostic curl streaming capture retains complete SSE including native terminal timings; not the pinned client's final timing path",
+  "hypotheses": ["Native predicted_ms varies with client elapsed time: engine/host variability", "Native predicted_ms is stable while client elapsed varies: delivery/client path", "GPU clocks, CPU placement/frequency or cgroup throttling covary with slow requests"],
+  "telemetry": "One-second GPU/host samples; monotonic request boundaries, CPU thread placement/frequency and cgroup CPU counters; standard native logging, phase tracing off",
+  "analysis": "Retain every raw stream; identical request IDs/text/token counts and complete usage/length/DONE required. Correlation alone does not establish a causal fix; no historical verdict changes.",
+  "budget": {"approved": true, "max_usd": 0, "max_duration_s": 14400, "controller_duration_s": 3600, "no_preemption": true}
+}

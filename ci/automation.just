@@ -19,11 +19,18 @@ inference-contracts:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_probe.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_noise.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_decision.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_power.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_noise.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_pairs.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_paired_execution.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/jy_read_recovery.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_markdown.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_nightly.py
+
+[positional-arguments]
+inference-client-plan pilot output:
+    @"{{ automation_python }}" scripts/inference-client-plan.py "$@"
 
 inference-publication-test:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_publication.py
