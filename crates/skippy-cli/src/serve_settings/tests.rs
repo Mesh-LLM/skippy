@@ -1171,11 +1171,9 @@ fn batch_settings_reach_the_stage_config() {
     );
     assert_eq!(
         stage.batch.prefill_chunk,
-        Some(skippy_protocol::PrefillChunk::Adaptive)
-    );
-    assert_eq!(
-        stage.batch.prefill_shared_tokens,
-        std::num::NonZeroU32::new(1024)
+        Some(skippy_protocol::PrefillChunk::Adaptive {
+            shared_tokens: std::num::NonZeroU32::new(1024)
+        })
     );
     assert_eq!(
         stage.batch.checkpoint_align,
@@ -1187,6 +1185,32 @@ fn batch_settings_reach_the_stage_config() {
         stage.sample_threads,
         skippy_protocol::SampleThreads::from(Some(6))
     );
+}
+
+#[test]
+fn shared_prefill_tokens_need_an_adaptive_chunk() {
+    for flags in [
+        &["--batch-prefill-shared-tokens", "512"][..],
+        &[
+            "--batch-prefill-chunk",
+            "microbatch",
+            "--batch-prefill-shared-tokens",
+            "512",
+        ][..],
+    ] {
+        let mut argv = vec!["skippy", "serve", "--model", "missing.gguf"];
+        argv.extend_from_slice(flags);
+        let Command::Serve(args) = parse_test(&argv).unwrap().command else {
+            panic!()
+        };
+        let mut stage: StageConfig =
+            serde_json::from_value(skippy_config::example_config()).unwrap();
+        let error = args.public.settings.apply_stage(&mut stage).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("applies only to an adaptive prefill_chunk"),
+            "{flags:?}: {error:#}"
+        );
+    }
 }
 
 #[test]

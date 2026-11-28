@@ -24,7 +24,8 @@ enum PrefillChunking {
 }
 
 impl PrefillChunking {
-    /// `step_tokens` is the most one direct iteration may carry.
+    /// `step_tokens` is the most one direct iteration may carry. The
+    /// scheduler refused an explicit shared count above it when it started.
     fn resolve(batch: &BatchConfig, n_ubatch: Option<u32>, step_tokens: usize) -> Self {
         let microbatch = usize::try_from(n_ubatch.unwrap_or(256))
             .unwrap_or(MAX_NATIVE_ITERATION_TOKENS)
@@ -33,14 +34,12 @@ impl PrefillChunking {
         let tokens = |count: usize| NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
         match batch.prefill_chunk.unwrap_or(PrefillChunk::Microbatch) {
             PrefillChunk::Microbatch => Self::Fixed(tokens(microbatch)),
-            PrefillChunk::Adaptive => Self::Adaptive {
+            PrefillChunk::Adaptive { shared_tokens } => Self::Adaptive {
                 alone: tokens(step),
                 shared: tokens(
-                    batch
-                        .prefill_shared_tokens
+                    shared_tokens
                         .and_then(|shared| usize::try_from(shared.get()).ok())
-                        .unwrap_or(microbatch)
-                        .min(step),
+                        .unwrap_or_else(|| microbatch.min(step)),
                 ),
             },
         }
@@ -189,8 +188,9 @@ mod tests {
 
     fn adaptive(shared: Option<u32>) -> BatchConfig {
         BatchConfig {
-            prefill_chunk: Some(PrefillChunk::Adaptive),
-            prefill_shared_tokens: shared.and_then(NonZeroU32::new),
+            prefill_chunk: Some(PrefillChunk::Adaptive {
+                shared_tokens: shared.and_then(NonZeroU32::new),
+            }),
             ..BatchConfig::default()
         }
     }
@@ -213,11 +213,15 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_budget_never_exceeds_one_step() {
-        let chunking = PrefillChunking::resolve(&adaptive(Some(4096)), Some(512), 2048);
-        assert_eq!(chunking.next(4620, 1), 2047);
-        // A stage that exports activations steps one microbatch at a time.
-        let chunking = PrefillChunking::resolve(&adaptive(Some(4096)), Some(512), 512);
+    fn an_explicit_shared_budget_is_taken_as_given() {
+        let chunking = PrefillChunking::resolve(&adaptive(Some(1024)), Some(512), 2048);
+        assert_eq!(chunking.next(4620, 0), 2048);
+        assert_eq!(chunking.next(4620, 1), 1023);
+    }
+
+    #[test]
+    fn the_default_shared_budget_never_exceeds_one_step() {
+        let chunking = PrefillChunking::resolve(&adaptive(None), Some(1024), 512);
         assert_eq!(chunking.next(4620, 0), 512);
         assert_eq!(chunking.next(4620, 1), 511);
     }

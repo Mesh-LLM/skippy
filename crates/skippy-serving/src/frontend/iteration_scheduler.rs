@@ -45,7 +45,7 @@ use crate::telemetry::resource_metrics;
 use crate::telemetry::trace_context;
 use serde_json::json;
 use skippy_inference_api::{InferenceError, InferenceResult};
-use skippy_protocol::StageConfig;
+use skippy_protocol::{BatchConfig, PrefillChunk, StageConfig};
 use skippy_runtime::{ActivationFrame, IterationBatchPhase, SamplingConfig};
 use skippy_scheduler::{
     AdmissionError, IterationPhase, IterationPrediction, MemoryComponent, Scheduler,
@@ -504,6 +504,7 @@ impl IterationScheduler {
             scheduler_config.max_tokens_per_iteration,
             config.n_ubatch,
         );
+        validate_prefill_shared_tokens(&config.batch, max_direct_iteration_tokens)?;
         let cache_runtime_queue = CacheRuntimeQueue::new(
             scheduler_config.cache_aging_cost_per_iteration,
             scheduler_config.group_waiting_prefixes,
@@ -575,11 +576,11 @@ impl IterationScheduler {
                 ),
                 (
                     "skippy.scheduler.batch_prefill_chunk".to_string(),
-                    json!(config.batch.prefill_chunk),
+                    json!(config.batch.prefill_chunk.map(PrefillChunk::as_str)),
                 ),
                 (
                     "skippy.scheduler.batch_prefill_shared_tokens".to_string(),
-                    json!(config.batch.prefill_shared_tokens),
+                    json!(config.batch.prefill_shared_tokens()),
                 ),
                 (
                     "skippy.scheduler.batch_checkpoint_align".to_string(),
@@ -1672,6 +1673,20 @@ fn iteration_token_budget(
             .unwrap_or(usize::MAX)
             .max(1);
     max_tokens_per_iteration.min(microbatch_tokens)
+}
+
+/// An adaptive prefill shares at most one step with the sessions generating
+/// tokens; a larger count is refused rather than cut down.
+fn validate_prefill_shared_tokens(batch: &BatchConfig, step_tokens: usize) -> InferenceResult<()> {
+    let Some(shared) = batch.prefill_shared_tokens() else {
+        return Ok(());
+    };
+    if usize::try_from(shared.get()).is_ok_and(|tokens| tokens <= step_tokens) {
+        return Ok(());
+    }
+    Err(InferenceError::unsupported(format!(
+        "batch prefill_shared_tokens is {shared}, more than the {step_tokens} tokens one scheduler step carries"
+    )))
 }
 
 fn build_scheduler_config(

@@ -362,7 +362,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "scheduling",
         "batch.prefill_shared_tokens",
         Kind::Unsigned,
-        "Tokens in an adaptive step shared with requests generating tokens, theirs included (default: one microbatch); single-stage servers with cooperative admission only",
+        "Tokens in an adaptive step shared with requests generating tokens, theirs included (default: one microbatch); requires batch-prefill-chunk adaptive and at most one batch, capped at 2048; single-stage servers with cooperative admission only",
     ),
     option(
         "batch-checkpoint-align",
