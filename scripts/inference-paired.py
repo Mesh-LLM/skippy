@@ -191,6 +191,8 @@ def execute(key, mode, baseline, experiment="paired"):
     peers = json.loads(os.environ["JIANYANG_PEERS"]) if mode == "split" else []
     role = os.environ.get("JIANYANG_ROLE", "leader")
     node = next((p["node"] for p in peers if p["role"] == role), platform.node())
+    if final:
+        client_final.validate_placement([host(role, node)], client_final.registration()["configurations"][f"{key}-{mode}"])
     with baseline_tree(baseline) as main:
         identities = prepare(main, baseline, candidate, output)
         local = host(role, node)

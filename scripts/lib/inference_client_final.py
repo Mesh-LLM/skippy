@@ -9,6 +9,7 @@ from .ci_artifacts import read_json, write_json
 from .inference_client import ROOT, measure as client_measure, verify as client_verify
 from .inference_client_decision import EFFECT, PLACEBO, PRECISION, RESAMPLES, all_endpoints, decide, paired_interval
 from .inference_probe import measure as phase_measure, validate_evidence
+from .inference_client_registration import validate_power_evidence, validate_placement
 
 REGISTRATION = ROOT / "ci/inference-client-final.json"
 
@@ -28,9 +29,10 @@ def schedule(baseline, candidate, configuration, design=None):
     if any(design.get(k) != v for k, v in fixed.items()):
         raise ValueError("final client decision policy differs from registration")
     if (design["status"] != "registered" or baseline != design["baseline_sha"]
-            or type(pairs) is not int or pairs < 16 or pairs % 2 or not config.get("planning_evidence")):
+            or type(pairs) is not int or pairs < 16 or pairs % 4 or not config.get("planning_evidence")):
         raise ValueError("final client count and power plan must be registered before acquisition")
     plan = config["planning_evidence"]
+    validate_power_evidence(ROOT, configuration, baseline, config)
     scenarios = {(s["candidate_loss"], s["ab_sd_factor"]): s["modeled_joint_power_lower_bound"]
                  for s in plan["scenarios"]}
     if (plan["status"] != "feasible" or plan["pairs_per_phase"] != pairs
@@ -43,9 +45,13 @@ def schedule(baseline, candidate, configuration, design=None):
                    for p in scenarios.values())):
         raise ValueError("final client power plan is insufficient or exceeds the lease")
     rng = random.Random(design["seed"])
-    phase_orders = sorted([(rng.random(), i % 2) for i in range(pairs)])
+    phase_orders = {}
+    for order in range(2):
+        shuffled = sorted((rng.random(), i % 2) for i in range(pairs // 2))
+        phase_orders.update({2 * i + order: first for i, (_, first) in enumerate(shuffled)})
     result = []
-    for block, (_, phase_first) in enumerate(phase_orders):
+    for block in range(pairs):
+        phase_first = phase_orders[block]
         for phase in (("aa", "ab") if phase_first == 0 else ("ab", "aa")):
             for arm in (("a", "b") if block % 2 == 0 else ("b", "a")):
                 result.append({"experiment": f"client-{phase}", "round": block, "arm": arm,
@@ -94,6 +100,22 @@ def verify(model, output):
     return {"client": result, "framing": framing, "input_tokens": input_tokens, "phases": phase_results}
 
 
+def validate_samples(samples, design):
+    summaries = samples["client"]["summaries"]
+    shapes = design["shapes"]
+    if (len(summaries) != len(shapes) or [s["shape"] for s in summaries] != shapes
+            or len(samples["phases"]) != len(shapes) or [s["shape"] for s in samples["phases"]] != shapes
+            or set(samples["input_tokens"]) != {f"shape-{s}" for s in shapes}
+            or any(type(n) is not int or n <= 0 for n in samples["input_tokens"].values())
+            or set(samples["framing"]) != {f"r{r}-s{s}-measured" for r in range(3) for s in shapes}
+            or any(type(n) is not int or n < 2 for n in samples["framing"].values())):
+        raise ValueError("final client samples lack complete shape/token/framing evidence")
+    for summary in summaries:
+        if any(type(summary[m]) not in (int, float) or not math.isfinite(summary[m]) or summary[m] <= 0
+               for m in design["primary_metrics"]):
+            raise ValueError("final client summary metric must be positive and finite")
+
+
 def summarize(evidence, design=None, resamples=None):
     design = registration() if design is None else design
     roles = {"leader", "worker"} if evidence["configuration"].endswith("-split") else {"leader"}
@@ -114,6 +136,7 @@ def summarize(evidence, design=None, resamples=None):
     if any(p != policies[0] or p["cargo_profile"] != "release" or p["native_link"] != "static" for p in policies):
         raise ValueError("final client builds require identical release/static policies on every role")
     expected = schedule(evidence["baseline_sha"], evidence["source_sha"], evidence["configuration"], design)
+    validate_placement(placements, design["configurations"][evidence["configuration"]])
     runs = evidence["runs"]
     if (evidence["registration"] != design or len(runs) != len(expected)
             or any(any(r.get(k) != v for k, v in d.items())
@@ -122,6 +145,8 @@ def summarize(evidence, design=None, resamples=None):
                    for r, d in zip(runs, expected))):
         raise ValueError("final client acquisition is incomplete, reordered or changed allocation")
     count = design["configurations"][evidence["configuration"]]["pairs_per_phase"]
+    for run in runs:
+        validate_samples(run["samples"], design)
     by_pair = {(r["experiment"], r["round"], r["arm"]): r["samples"] for r in runs}
     if len({tuple(sorted(r["samples"]["input_tokens"].items())) for r in runs}) != 1:
         raise ValueError("client prompt token shapes changed between source arms")
@@ -134,7 +159,8 @@ def summarize(evidence, design=None, resamples=None):
                 logs = []
                 for block in range(count):
                     a, b = (by_pair[f"client-{phase}", block, arm] for arm in ("a", "b"))
-                    framing_ok &= a["framing"] == b["framing"]
+                    relevant = lambda v: {k: n for k, n in v["framing"].items() if f"-s{shape}-" in k}
+                    framing_ok &= relevant(a) == relevant(b)
                     values = [v["client"]["summaries"][shape][metric] for v in (a, b)]
                     logs.append(math.log(values[1] / values[0]))
                 intervals[phase] = paired_interval(logs, resamples or design["resamples"], design["seed"])

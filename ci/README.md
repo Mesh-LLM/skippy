@@ -340,36 +340,44 @@ material effect and 1% maximum pointwise interval half-width remain unchanged.
 The opt-in `client-final` implementation has its own registration in
 `ci/inference-client-final.json`. It currently refuses acquisition: both counts
 and power plans are unset. A final registration must embed a feasible power plan
-with a fixed even count of at least sixteen pairs per phase and at least 90%
+with a fixed count of at least sixteen pairs per phase, in multiples of four, and at least 90%
 modeled joint power for parity and a 0.5% candidate loss, including every declared
 variance sensitivity. A plan exceeding the four-hour lease is rejected before
 starting server arms. Sizing data never contribute pairs to final qualification.
 
-The prospective planner runs through
-`just inference-client-plan <audited-pilot-directory> <planning-output.json>`.
-It uses conservative marginal failure bounds rather than fitting a covariance
-matrix to eight pairs. Under independent Gaussian pilot log ratios, an upper
-standard deviation of three times the observed value has a nine-endpoint union
-miss bound of approximately 2.10% (the df=7 chi-square relation; see the
-[NIST standard-deviation interval derivation](https://www.itl.nist.gov/div898/handbook/prc/section2/prc231.htm)).
-The planning model includes that uncertainty, A/B standard deviations of 1, 1.5
-and 2 times the upper A/A estimate, and a conservative CI-width proxy of
-`2.5*SD/sqrt(pairs)`. A/A remains centered at parity in both candidate scenarios.
-The union bound allows arbitrary dependence among endpoints and between A/A
-and A/B. It still assumes independent paired rounds and the stated normal model;
-it does not prove power under heavy tails or serial drift. The planner retains
-all pilot vectors, assumptions, scenario powers and duration allowances.
+The earlier `just inference-client-plan` implementation is a retained
+fixed-width heuristic only. Its `2.5*SD/sqrt(pairs)` width proxy does not simulate
+the realized bootstrap interval and did not preserve the observed split arm-order
+effect. Its scores are **inadmissible** for final registration; historical
+estimates remain available without becoming power guarantees. Final acquisition
+is hard-disabled until simulation validation of the actual registered interval
+procedure is implemented. Counts remain unset.
 
-Final time blocks contain one A/A pair and one A/B pair, with balanced phase
-positions randomized from the recorded seed and alternating nominal arm order.
-Pointwise paired percentile intervals use 100,000 resamples of fresh paired
-server blocks, never nested requests. Each endpoint's complete A/A interval must
-lie inside `[0.99, 1.01]`. Its A/B ratio-scale half-width must be at most 1%.
-An A/B interval inside `[0.98, 1.02]` earns `within_tolerance`; otherwise the
-native metric direction determines non-regression or a material change beyond
-2%. Every client endpoint must pass. Invalid calibration or unresolved margins
-cannot pass; a calibrated clear regression fails even if its interval is wide.
-Matching content-event framing and constant prompt token shapes are required.
+Power evidence must bind the configuration, baseline, pilot source, exact pilot
+and independent-audit file digests, nine distinct endpoint cells, and the reserved
+placement. Registration rejects mismatches before server arms start. The actual
+allocation must match that registered placement. The controller/collector wiring
+for the new receipt also remains pending, so a directly launched native success
+cannot close the acceptance criterion.
+
+Final time blocks contain one A/A pair and one A/B pair. The count is a multiple
+of four, and A/A-first versus A/B-first positions are balanced separately within
+each AB/BA arm-order stratum. Pointwise percentile intervals use 100,000 paired
+resamples **within those fixed equal strata**; order counts cannot fluctuate and
+nested requests never become independent units. The equally weighted order
+means cancel a constant position effect in both the point estimate and every
+resample. This prospective correction does not relabel historical results and
+still requires fresh validation.
+
+Each endpoint's complete A/A interval must lie inside `[0.99, 1.01]`. Its A/B
+ratio-scale half-width must be at most 1%. An A/B interval strictly inside
+`(0.98, 1.02)` earns `within_tolerance`; native metric direction determines strict
+non-regression or a material change beyond 2%. Touching the adverse material
+boundary does not establish non-regression. Every endpoint must pass. Invalid
+calibration or unresolved margins cannot pass; a calibrated clear regression
+fails even if imprecise. Framing compatibility is checked per shape, so a
+mismatch invalidates that shape's TPOT while the aggregate still requires all
+endpoints. Constant prompt token shapes and complete provenance remain required.
 
 After the measured client window, each final arm collects three separate
 non-streaming server-phase probe repetitions. All phase ratios and intervals,

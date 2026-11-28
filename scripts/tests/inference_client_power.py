@@ -25,9 +25,10 @@ class PowerTests(unittest.TestCase):
     def test_count_meets_all_registered_loss_and_noise_sensitivities(self):
         evidence, proof = fixture()
         result = plan(evidence, proof)
-        self.assertEqual(result["status"], "feasible")
+        self.assertEqual(result["status"], "heuristic_only")
+        self.assertFalse(result["eligible_for_registration"])
         self.assertEqual(result["pairs_per_phase"] % 2, 0)
-        self.assertGreaterEqual(min(s["modeled_joint_power_lower_bound"] for s in result["scenarios"]), .9)
+        self.assertGreaterEqual(min(s["fixed_width_proxy_score"] for s in result["scenarios"]), .9)
         endpoints = proof["summary"]["endpoints"]
         if result["pairs_per_phase"] > 16:
             self.assertLess(joint_power(endpoints, result["pairs_per_phase"] - 2, .005, 2), .9)
@@ -37,7 +38,7 @@ class PowerTests(unittest.TestCase):
         result = plan(evidence, proof)
         self.assertEqual(result["status"], "lease_shortfall")
         self.assertGreater(result["estimated_duration_s"], 14400)
-        self.assertGreaterEqual(min(s["modeled_joint_power_lower_bound"] for s in result["scenarios"]), .9)
+        self.assertGreaterEqual(min(s["fixed_width_proxy_score"] for s in result["scenarios"]), .9)
 
     def test_power_decreases_with_candidate_loss_and_increased_ab_variance(self):
         _, proof = fixture()

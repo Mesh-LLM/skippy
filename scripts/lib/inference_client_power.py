@@ -1,4 +1,4 @@
-"""Conservative prospective normal-model sizing, separate from final inference."""
+"""Legacy fixed-width sizing heuristic; never admissible final power evidence."""
 
 import math
 from statistics import NormalDist, stdev
@@ -87,7 +87,8 @@ def plan(evidence, proof):
     phase_seconds = max(2 * sum(s["e2e_ms"] for s in r["samples"]["samples"]) / 1000 for r in runs)
     reserve_seconds = 3600 + 600  # both source builds, setup, upload and cleanup
     duration = reserve_seconds + 4 * pairs * (arm_seconds + phase_seconds)
-    return {"status": "feasible" if duration <= 14400 else "lease_shortfall",
+    return {"status": "heuristic_only" if duration <= 14400 else "lease_shortfall",
+            "method": "fixed-width-proxy-v1", "eligible_for_registration": False,
             "configuration": evidence["configuration"], "pilot_source_sha": evidence["source_sha"],
             "baseline_sha": evidence["baseline_sha"], "pairs_per_phase": pairs,
             "total_fresh_arms": pairs * 4, "estimated_duration_s": duration,
@@ -95,7 +96,7 @@ def plan(evidence, proof):
             "arm_duration_upper_s": arm_seconds, "phase_diagnostic_allowance_s": phase_seconds,
             "setup_build_upload_reserve_s": reserve_seconds,
             "scenarios": [{"candidate_loss": loss, "ab_sd_factor": factor,
-                           "modeled_joint_power_lower_bound": joint_power(endpoints, pairs, loss, factor)}
+                           "fixed_width_proxy_score": joint_power(endpoints, pairs, loss, factor)}
                           for loss, factor in scenarios],
             "pilot_variance_miss_union_bound": variance_miss_bound(),
             "sd_upper_factor": SD_FACTOR, "ci_width_planning_factor": CI_WIDTH_FACTOR,

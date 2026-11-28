@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Size a final comparison from an independently audited client pilot."""
+"""Report a legacy fixed-width heuristic from an audited pilot; not admission evidence."""
 
 import argparse
 import sys
@@ -20,7 +20,7 @@ def main():
     result.update(pilot_receipt_sha256=digest(evidence), independent_audit_sha256=digest(proof))
     write_json(args.output, result)
     print(f'{result["configuration"]}: {result["status"]}; {result["pairs_per_phase"]} pairs per phase; '
-          f'estimated {result["estimated_duration_s"] / 3600:.2f}h / 4h lease')
+          f'estimated {result["estimated_duration_s"] / 3600:.2f}h / 4h lease; INADMISSIBLE for final registration')
 
 
 if __name__ == "__main__":
