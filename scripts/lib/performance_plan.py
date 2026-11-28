@@ -8,7 +8,6 @@ from pathlib import Path
 
 from .ci_artifacts import digest, read_json
 from .inference_inputs import fixture
-from .inference_ladder import ladder_models
 from .performance_backends import BACKENDS
 from .performance_load import request_rate
 
@@ -206,9 +205,10 @@ def job_command(steps):
 
 
 def models(keys):
-    known = {model["id"] for model in ladder_models()}
+    # any pinned model, not only the CI ladder's, so a comparison can cover other families
+    known = set(read_json(ROOT / "ci/inference-artifacts.json"))
     if not keys or len(set(keys)) != len(keys) or not set(keys) <= known:
-        raise ValueError(f"models must be distinct ladder ids from: {', '.join(sorted(known))}")
+        raise ValueError(f"models must be distinct pinned models from: {', '.join(sorted(known))}")
     return keys
 
 

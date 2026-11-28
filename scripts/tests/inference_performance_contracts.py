@@ -239,7 +239,9 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(spec["runtime"]["env"].get("PATH", "").startswith("/opt/rocm/bin"))
         self.assertEqual(spec["runtime"]["env"].get("LD_LIBRARY_PATH"), "/opt/rocm/lib")
 
-    def test_models_must_be_ladder_ids(self):
+    def test_models_must_be_distinct_pinned_models(self):
+        self.assertEqual(performance_plan.models(["qwen35-4b", "perf-falcon-mamba-7b-q4"]),
+                         ["qwen35-4b", "perf-falcon-mamba-7b-q4"])
         with self.assertRaises(ValueError):
             performance_plan.models(["qwen35-4b", "qwen35-4b"])
         with self.assertRaises(ValueError):

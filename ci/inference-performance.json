@@ -152,6 +152,26 @@
       "points": [
         {"id": "rate-depth4096-pool32k-load-chunks2048", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 24, "request_rate": {"metal": 0.22, "cuda": 0.34, "cuda-x86": 0.9}}
       ]
+    },
+    {
+      "id": "lanes4-pool32k-admission-grid",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-checkpoint-admission": "grid"},
+      "points": [
+        {"id": "c4-depth4096-pool32k-admission-grid", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 16},
+        {"id": "c4-long-output-admission-grid", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 2048, "requests": 8}
+      ]
+    },
+    {
+      "id": "lanes4-pool32k-admission-branch",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-checkpoint-admission": "branch"},
+      "points": [
+        {"id": "c4-depth4096-pool32k-admission-branch", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 16},
+        {"id": "c4-long-output-admission-branch", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 2048, "requests": 8}
+      ]
     }
   ]
 }
