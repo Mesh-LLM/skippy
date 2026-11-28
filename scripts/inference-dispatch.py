@@ -19,6 +19,8 @@ from lib.inference_nightly_metrics import collect_nightly
 from lib.inference_throughput import collect
 from lib.jy_qualification import Pilot, placement
 from lib.inference_paired_collect import collect_pairs
+from lib.inference_client_collect import collect_final
+from lib.inference_client_final import schedule as final_schedule
 
 TERMINAL = {"succeeded", "failed", "cancelled", "expired"}
 FAILURE = TERMINAL - {"succeeded"}
@@ -138,7 +140,9 @@ def record(ledger, identifiers):
         temporary.unlink(missing_ok=True)
 
 
-def dispatch(pilot, profile, sha, output, configuration, collect_public=False, baseline=None):
+def dispatch(pilot, profile, sha, output, configuration, collect_public=False, baseline=None, experiment="paired"):
+    if experiment == "client-final" and profile != "pr":
+        raise ValueError("client-final requires the PR qualification profile")
     result = plan(profile, sha)
     if profile == "pr":
         if baseline is None or not re.fullmatch(r"[0-9a-f]{40}", baseline):
@@ -148,6 +152,9 @@ def dispatch(pilot, profile, sha, output, configuration, collect_public=False, b
         result["rows"] = [row for row in result["rows"] if row["id"] == configuration]
         if len(result["rows"]) != 1:
             raise ValueError("configuration not in qualification plan")
+    if experiment == "client-final":
+        for row in result["rows"]:
+            final_schedule(baseline, sha, row["id"])
     output.mkdir(parents=True, exist_ok=True)
     write_json(output / "plan.json", result)
     ledger = output / "jobs.json"
@@ -173,6 +180,8 @@ def dispatch(pilot, profile, sha, output, configuration, collect_public=False, b
             }
             if profile == "pr":
                 body["inputs"]["baseline_sha"] = baseline
+                if experiment == "client-final":
+                    body["inputs"]["experiment"] = experiment
             launched = launch(pilot, f"/v1/repos/skippy/templates/{template}/launch", body,
                               deadline, mode == "split")
             handle = resource_id(launched.get("job_id"))
@@ -184,7 +193,8 @@ def dispatch(pilot, profile, sha, output, configuration, collect_public=False, b
             if mode == "split":
                 verify_split_peer(pilot, job, row, sha, profile, output)
             if profile == "pr":
-                collect_pairs(pilot, job, row, sha, baseline, output)
+                collector = collect_final if experiment == "client-final" else collect_pairs
+                collector(pilot, job, row, sha, baseline, output)
             if collect_public:
                 collect_nightly(pilot, job, row, sha, output, model_key, profile)
             elif profile == "pr":
@@ -208,6 +218,7 @@ def main():
     action.add_argument("sha")
     action.add_argument("output", type=Path)
     action.add_argument("configuration", nargs="?")
+    action.add_argument("--experiment", choices=("paired", "client-final"), default="paired")
     action.add_argument("--collect-public", action="store_true")
     action.add_argument("--baseline", help="Protected admission's immutable main SHA")
     actions.add_parser("cancel").add_argument("ledger", type=Path)
@@ -215,7 +226,7 @@ def main():
     args = parser.parse_args()
     pilot = Pilot()
     if args.action == "dispatch":
-        dispatch(pilot, args.profile, args.sha, args.output, args.configuration, args.collect_public, args.baseline)
+        dispatch(pilot, args.profile, args.sha, args.output, args.configuration, args.collect_public, args.baseline, args.experiment)
     elif args.action == "cancel":
         cancel(pilot, args.ledger)
     else:

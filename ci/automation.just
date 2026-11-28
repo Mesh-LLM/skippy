@@ -26,6 +26,7 @@ inference-contracts:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_stream_capture.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_affinity.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_timeline.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_collect.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_pairs.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_paired_execution.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/jy_read_recovery.py

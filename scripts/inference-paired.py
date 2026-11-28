@@ -153,7 +153,7 @@ def worker(origin, designs, main, baseline, key, output, identity):
                 return state["index"] == index
             await_condition(ready)
             directory = run_arm(design, main, baseline, key, "split", output)
-            if design["experiment"] == "ab" and design["arm"] == "b":
+            if design["experiment"] in {"ab", "client-ab"} and design["arm"] == "b":
                 shutil.copyfile(directory / "split-peer.json", output / "split-peer.json")
             exchange(origin, "/done", {"index": index})
     except BaseException:
@@ -270,7 +270,7 @@ def execute(key, mode, baseline, experiment="paired"):
                                                          read_json(directory / f"noise-{kind}.json") if diagnostic
                                                          else samples(directory, coordinate))})
                     # Preserve the existing standalone nightly smoke receipts too.
-                    if design["experiment"] == "ab" and design["arm"] == "b":
+                    if design["experiment"] in {"ab", "client-ab"} and design["arm"] == "b":
                         for name in ("qualification.json", "quality.json", "throughput-probe.json",
                                      "provenance.json", "split-admissions.json", "split-peer.json"):
                             if (directory / name).is_file():

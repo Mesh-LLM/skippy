@@ -356,9 +356,9 @@ procedure is implemented. Counts remain unset.
 Power evidence must bind the configuration, baseline, pilot source, exact pilot
 and independent-audit file digests, nine distinct endpoint cells, and the reserved
 placement. Registration rejects mismatches before server arms start. The actual
-allocation must match that registered placement. The controller/collector wiring
-for the new receipt also remains pending, so a directly launched native success
-cannot close the acceptance criterion.
+allocation must match that registered placement. The opt-in dispatcher/independent raw collector for the new receipt is implemented,
+but protected/default activation and live final collection remain pending. A directly
+launched native success cannot close the acceptance criterion.
 
 Final time blocks contain one A/A pair and one A/B pair. The count is a multiple
 of four, and A/A-first versus A/B-first positions are balanced separately within
@@ -1217,3 +1217,15 @@ Raw `.nsys-rep` and SQLite files live outside the artifact directory, are analyz
 locally and removed before cleanup; they are never uploaded without user review.
 These traces can diagnose host launch gaps versus GPU graph spans, but cannot
 rank kernels inside graphs, establish an unprofiled speedup, or enter final pairs.
+
+The explicit `--experiment client-final` dispatch route requires a registered
+count/power design before creating its ledger or reserving any hardware. The
+independent collector downloads every uploaded arm on every reserved role,
+checks archive hashes and safe member rosters, reconstructs the pinned client
+measurements and server-phase diagnostics, verifies source/build/offload,
+quality and complete streams, and checks mutual split attempts and matching
+native admission digests. Missing raw evidence or any non-PASS final performance
+verdict fails collection after retaining available receipt/report evidence.
+The default remains the older `paired` route. The current unregistered design
+and simulation fence prohibit real final admission on either route; synthetic
+collector tests and ordinary legacy CI cannot establish final qualification.
