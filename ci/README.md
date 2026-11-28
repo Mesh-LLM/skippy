@@ -1229,3 +1229,13 @@ verdict fails collection after retaining available receipt/report evidence.
 The default remains the older `paired` route. The current unregistered design
 and simulation fence prohibit real final admission on either route; synthetic
 collector tests and ordinary legacy CI cannot establish final qualification.
+
+The main-only `client-noise` diagnostic registration v2 enables debug native-ABI
+and scheduler OTLP timings to locate the remaining pre-launch host gap. The
+original request bodies/order, sampling flags and token counts are unchanged;
+all streams and content-event timestamps remain raw evidence. Each request
+must retain enough innermost native iteration-call spans; nested ABI wrappers
+never become extra samples. Detailed native sampler spans may be unavailable
+in a static executable and cannot be inferred from their absence. Debug trace
+cost is part of this diagnostic, so none of these requests enters sizing or
+final qualification. Earlier v1 evidence keeps its original scope and labels.

@@ -30,6 +30,8 @@ from lib.inference_client_report import render as client_report
 from lib import inference_client_noise as client_noise
 from lib import inference_client_affinity as client_affinity
 from lib import inference_client_timeline as client_timeline
+from lib import inference_client_phases as client_phases
+from lib.inference_stream_capture import capture_stream
 
 ROOT = Path(__file__).resolve().parents[1]
 EXECUTE = run_path(str(ROOT / "scripts/inference-execute.py"))["execute"]
@@ -124,7 +126,12 @@ def run_arm(design, main, baseline, key, mode, output):
             elif design["experiment"] in {"client-aa", "client-ab"}:
                 EXECUTE("pr", key, mode, probe=client_final.measure)
             elif design["experiment"] == "client-noise":
-                EXECUTE("pr", key, mode, probe=client_noise.measure)
+                phase = client_noise.registration().get("native_phase_trace", False)
+                with client_phases.trace_context(directory) if phase else nullcontext():
+                    probe = partial(client_noise.measure, sender=capture_stream) if phase else client_noise.measure
+                    EXECUTE("pr", key, mode, probe=probe, phase_profile=phase)
+                if phase:
+                    client_phases.verify_trace(directory)
             elif design["experiment"] == "client-timeline":
                 with client_timeline.Timeline(directory) as timeline:
                     EXECUTE("pr", key, mode, probe=timeline.measure, server_command_wrapper=timeline.wrap,
