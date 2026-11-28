@@ -4,14 +4,14 @@ import re
 
 from .ci_artifacts import digest, read_json
 
-POWER_METHOD = "order-stratified-bootstrap-simulation-v1"
+POWER_METHOD = "balanced-order-minimum-df-t-simulation-v1"
 
 
 def validate_simulation(plan):
     # The former fixed-width score omitted random realized interval widths.
     # Keep acquisition disabled until the actual registered interval procedure
     # has an independently checked simulation validator. No config flag bypass.
-    raise ValueError("final bootstrap power simulation validation is not implemented; acquisition prohibited")
+    raise ValueError("final t-interval power simulation validation is not implemented; acquisition prohibited")
 
 
 def validate_power_evidence(root, configuration, baseline, config):

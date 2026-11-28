@@ -38,6 +38,10 @@ inference-contracts:
 inference-client-plan pilot output:
     @"{{ automation_python }}" scripts/inference-client-plan.py "$@"
 
+[positional-arguments]
+inference-client-coverage output:
+    @"{{ automation_python }}" scripts/inference-client-coverage.py "$@"
+
 inference-publication-test:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_publication.py
 

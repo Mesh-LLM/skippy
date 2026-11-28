@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from lib.inference_client_decision import all_endpoints, decide, paired_interval
+from lib.inference_client_decision import all_endpoints, critical_value, decide, paired_interval
 from lib import inference_client_final as final
 from lib.inference_client_report import render
 from lib.ci_artifacts import digest, write_json
@@ -35,7 +35,7 @@ def registered_design():
         path = final.ROOT / (name + ".json")
         write_json(path, document)
         refs[name] = {"path": path.name, "sha256": digest(path)}
-    plan = {"status": "feasible", "method": "order-stratified-bootstrap-simulation-v1",
+    plan = {"status": "feasible", "method": "balanced-order-minimum-df-t-simulation-v1",
             "eligible_for_registration": True, "configuration": config, "baseline_sha": design["baseline_sha"],
             "pilot_source_sha": pilot["source_sha"], "placements": placements, "reserved_nodes": nodes,
             "pilot_receipt_sha256": refs["pilot"]["sha256"], "independent_audit_sha256": refs["audit"]["sha256"],
@@ -55,7 +55,7 @@ class DecisionTests(unittest.TestCase):
         self.enterContext(patch.object(registration, "validate_simulation", return_value=None))
 
     def test_exact_equality_is_a_precise_within_tolerance_result(self):
-        interval = paired_interval([0] * 8, resamples=1000)
+        interval = paired_interval([0] * 8)
         self.assertEqual(interval["ci95"], [1, 1])
         for direction in ("higher", "lower"):
             result = decide(interval, interval, direction)
@@ -90,23 +90,45 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(result["claim_verdict"], "FAIL")
         self.assertFalse(result["precision_met"])
 
-    def test_bootstrap_preserves_pairs_and_does_not_multiply_nested_requests(self):
+    def test_interval_preserves_pairs_and_does_not_multiply_nested_requests(self):
         values = [math.log(v) for v in (.99, 1, 1.01, 1.02, .98, 1.01, 1, .99)]
-        first = paired_interval(values, resamples=1000)
-        self.assertEqual(first, paired_interval(values, resamples=1000))
+        first = paired_interval(values)
+        self.assertEqual(first, paired_interval(values))
         self.assertEqual(first["independent_pairs"], 8)
         self.assertLess(first["ci95"][0], first["ratio"])
         self.assertGreater(first["ci95"][1], first["ratio"])
         with self.assertRaises(ValueError):
-            paired_interval([0, 0, 0], resamples=1000)
+            paired_interval([0, 0, 0])
 
-    def test_constant_position_penalty_is_cancelled_in_every_balanced_resample(self):
+    def test_constant_position_penalty_is_cancelled_in_balanced_order_means(self):
         penalty = math.log(1.06)
-        result = paired_interval([penalty, -penalty] * 8, resamples=1000)
+        result = paired_interval([penalty, -penalty] * 8)
         self.assertEqual(result["ratio"], 1)
         self.assertEqual(result["ci95"], [1, 1])
         with self.assertRaisesRegex(ValueError, "strata"):
-            paired_interval([0] * 8, resamples=1000, orders=["ab"] * 8)
+            paired_interval([0] * 8, orders=["ab"] * 8)
+
+    def test_minimum_df_criticals_match_independent_student_tables(self):
+        # NIST's 0.975 column, rounded to three decimals; includes both parity
+        # branches of the production integral recurrence and its extreme df=1.
+        for df, expected in ((1, 12.706), (2, 4.303), (3, 3.182), (7, 2.365),
+                             (9, 2.262), (11, 2.201), (30, 2.042)):
+            self.assertLess(abs(critical_value(df) - expected), .0005)
+        for df in (0, True, 1.5, 50_001):
+            with self.assertRaises(ValueError):
+                critical_value(df)
+
+    def test_unequal_variances_use_unpooled_se_and_minimum_stratum_df(self):
+        logs = [value for pair in zip([0, .01, .02, .03], [0, -.02, -.04, -.06]) for value in pair]
+        result = paired_interval(logs)
+        # Independent hand calculation: df=3, mean=-.0075, SE=sqrt(1/19200).
+        half = 3.182446305284263 * math.sqrt(1 / 19200)
+        self.assertEqual(result["degrees_of_freedom"], 3)
+        self.assertAlmostEqual(math.log(result["ci95"][0]), -.0075 - half, places=12)
+        self.assertAlmostEqual(math.log(result["ci95"][1]), -.0075 + half, places=12)
+        shifted = paired_interval([v + (.1 if i % 2 == 0 else -.1) for i, v in enumerate(logs)])
+        for before, after in zip(result["ci95"], shifted["ci95"]):
+            self.assertAlmostEqual(before, after, places=12)
 
     def test_touching_loss_margin_does_not_establish_strict_non_regression(self):
         self.assertEqual(decide(ci(.98, 1), ci(1, 1), "higher")["claim_verdict"], "UNPROVEN")
@@ -164,7 +186,7 @@ class DecisionTests(unittest.TestCase):
                                         "input_tokens": {f"shape-{s}": 200 for s in range(3)}, "phases": [
                                             {"shape": s, "prefill_ms": 100 * phase_slow, "decode_ms": 200,
                                              "prompt_tokens": 200} for s in range(3)]}})
-        result = final.summarize(evidence, design, resamples=1000)
+        result = final.summarize(evidence, design)
         self.assertEqual(result["claim_verdict"], "PASS")
         self.assertEqual(len(result["client_endpoints"]), 9)
         self.assertAlmostEqual(result["server_phase_diagnostics"][0]["ab"]["ratio"], 1.1)
@@ -175,7 +197,7 @@ class DecisionTests(unittest.TestCase):
         self.assertIn("client pass does not prove server-phase non-regression", report)
         changed = copy.deepcopy(evidence)
         changed["runs"][0]["samples"]["framing"]["r0-s0-measured"] = 64
-        result = final.summarize(changed, design, resamples=1000)
+        result = final.summarize(changed, design)
         self.assertEqual(result["claim_verdict"], "UNPROVEN")
         self.assertTrue(any(r["comparison"] == "incompatible_event_framing" for r in result["client_endpoints"]))
         self.assertTrue(all(r["claim_verdict"] == "PASS" for r in result["client_endpoints"]
@@ -183,7 +205,7 @@ class DecisionTests(unittest.TestCase):
         changed = copy.deepcopy(evidence)
         changed["builds"][0]["main"]["stack_commit"] = candidate
         with self.assertRaisesRegex(ValueError, "source identity"):
-            final.summarize(changed, design, resamples=1000)
+            final.summarize(changed, design)
 
     def test_power_receipts_reject_wrong_baseline_configuration_or_tampering(self):
         for field, value in (("configuration", "other"), ("baseline_sha", "d" * 40)):
@@ -201,7 +223,7 @@ class DecisionTests(unittest.TestCase):
 class ProductionFenceTests(unittest.TestCase):
     def test_actual_simulation_validation_is_required_before_any_real_final_admission(self):
         with self.assertRaisesRegex(ValueError, "not implemented; acquisition prohibited"):
-            registration.validate_simulation({"method": "order-stratified-bootstrap-simulation-v1"})
+            registration.validate_simulation({"method": "balanced-order-minimum-df-t-simulation-v1"})
 
 
 if __name__ == "__main__":

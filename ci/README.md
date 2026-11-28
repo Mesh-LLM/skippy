@@ -333,8 +333,8 @@ offload and mutual completion proofs. For an admitted allocation:
 just inference-paired qwen3-coder-30b-a3b split cc2a27435e798649a9cb938d600d39722e4a2263 client-pilot
 ```
 
-Final acquisition remains unregistered until pilot variance, covariance and arm
-durations establish a feasible fixed count under the four-hour lease. The 2%
+Final acquisition remains unregistered until order-specific pilot variance,
+drift sensitivity and arm durations establish a feasible fixed count under the four-hour lease. The 2%
 material effect and 1% maximum pointwise interval half-width remain unchanged.
 
 The opt-in `client-final` implementation has its own registration in
@@ -350,8 +350,14 @@ fixed-width heuristic only. Its `2.5*SD/sqrt(pairs)` width proxy does not simula
 the realized bootstrap interval and did not preserve the observed split arm-order
 effect. Its scores are **inadmissible** for final registration; historical
 estimates remain available without becoming power guarantees. Final acquisition
-is hard-disabled until simulation validation of the actual registered interval
-procedure is implemented. Counts remain unset.
+is hard-disabled. A subsequent coverage audit of the actual fixed-seed procedure
+at 16/20/24 pairs found only 91.11%/92.77%/92.26% coverage in 4,096 independent
+Gaussian trials per count. Simultaneous 99% Monte Carlo upper bounds were
+92.28%/93.83%/93.35%, below the nominal 95%. Thus reproducing this bootstrap
+cannot certify positive qualification at those counts. The prospective v3 interval uses a conservative minimum-stratum-df t interval
+with unpooled order variances. Its coverage argument, independent numerical checks
+and assumptions are in [inference-client-statistics.md](inference-client-statistics.md).
+Power validation and fresh cadence-matched evidence remain pending. Counts remain unset.
 
 Power evidence must bind the configuration, baseline, pilot source, exact pilot
 and independent-audit file digests, nine distinct endpoint cells, and the reserved
@@ -362,12 +368,14 @@ launched native success cannot close the acceptance criterion.
 
 Final time blocks contain one A/A pair and one A/B pair. The count is a multiple
 of four, and A/A-first versus A/B-first positions are balanced separately within
-each AB/BA arm-order stratum. Pointwise percentile intervals use 100,000 paired
-resamples **within those fixed equal strata**; order counts cannot fluctuate and
-nested requests never become independent units. The equally weighted order
-means cancel a constant position effect in both the point estimate and every
-resample. This prospective correction does not relabel historical results and
-still requires fresh validation.
+each AB/BA arm-order stratum. Pointwise v3 intervals use equally weighted order
+means, unpooled within-order sample variances, and the conservative t critical
+with degrees of freedom equal to the smaller stratum's sample size minus one.
+A constant signed order effect cancels in the estimate; unequal order variances
+are allowed under independent Gaussian pairs. Drift, changing position effects
+and common A/A bias remain outside that coverage proof. Nested requests never
+become independent units. This prospective correction does not relabel
+historical results and still requires fresh validation.
 
 Each endpoint's complete A/A interval must lie inside `[0.99, 1.01]`. Its A/B
 ratio-scale half-width must be at most 1%. An A/B interval strictly inside
@@ -1239,3 +1247,12 @@ never become extra samples. Detailed native sampler spans may be unavailable
 in a static executable and cannot be inferred from their absence. Debug trace
 cost is part of this diagnostic, so none of these requests enters sizing or
 final qualification. Earlier v1 evidence keeps its original scope and labels.
+
+The coverage audit separately screened every lease-feasible count, without
+assuming power is monotone in count: standalone 16/20/24 and split16. The
+necessary placebo gate had zero passes in4,096 trials at each count under the
+pooled3x Gaussian sensitivity model; the simultaneous one-sided probability
+upper bound was0.147%. This is conditional futility evidence, not heterogeneous
+variance certification or permission to acquire a final comparison. A positive
+power design must account for unequal order-stratum variances, pilot uncertainty,
+Monte Carlo multiplicity, drift assumptions, and actual-interval coverage.

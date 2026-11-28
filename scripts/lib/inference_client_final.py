@@ -7,7 +7,7 @@ from statistics import fmean
 
 from .ci_artifacts import read_json, write_json
 from .inference_client import ROOT, measure as client_measure, verify as client_verify
-from .inference_client_decision import EFFECT, PLACEBO, PRECISION, RESAMPLES, all_endpoints, decide, paired_interval
+from .inference_client_decision import EFFECT, PLACEBO, PRECISION, INTERVAL_METHOD, all_endpoints, decide, paired_interval
 from .inference_probe import measure as phase_measure, validate_evidence
 from .inference_client_registration import validate_power_evidence, validate_placement
 
@@ -23,7 +23,7 @@ def schedule(baseline, candidate, configuration, design=None):
     config = design["configurations"].get(configuration, {})
     pairs = config.get("pairs_per_phase")
     fixed = {"material_effect": EFFECT, "maximum_pointwise_ci95_ratio_half_width": PRECISION,
-             "placebo_ci95_band": list(PLACEBO), "resamples": RESAMPLES,
+             "placebo_ci95_band": list(PLACEBO), "interval_method": INTERVAL_METHOD,
              "primary_metrics": {"ttft_ms": "lower", "tpot_ms": "lower", "request_tok_s": "higher"},
              "shapes": [0, 1, 2]}
     if any(design.get(k) != v for k, v in fixed.items()):
@@ -116,7 +116,7 @@ def validate_samples(samples, design):
             raise ValueError("final client summary metric must be positive and finite")
 
 
-def summarize(evidence, design=None, resamples=None):
+def summarize(evidence, design=None):
     design = registration() if design is None else design
     roles = {"leader", "worker"} if evidence["configuration"].endswith("-split") else {"leader"}
     placements, builds = evidence["placements"], evidence["builds"]
@@ -163,7 +163,7 @@ def summarize(evidence, design=None, resamples=None):
                     framing_ok &= relevant(a) == relevant(b)
                     values = [v["client"]["summaries"][shape][metric] for v in (a, b)]
                     logs.append(math.log(values[1] / values[0]))
-                intervals[phase] = paired_interval(logs, resamples or design["resamples"], design["seed"])
+                intervals[phase] = paired_interval(logs)
             decision = decide(intervals["ab"], intervals["aa"], direction)
             if metric == "tpot_ms" and not framing_ok:
                 decision.update(claim_verdict="UNPROVEN", comparison="incompatible_event_framing")
@@ -179,7 +179,7 @@ def summarize(evidence, design=None, resamples=None):
                                       by_pair[f"client-{phase}", r, "a"]["phases"][shape][metric])
                               for r in range(count)] for phase in ("aa", "ab")}
             diagnostics.append({"shape": shape, "metric": metric, "scope": "server phase diagnostic",
-                                **{phase: paired_interval(values, resamples or design["resamples"], design["seed"])
+                                **{phase: paired_interval(values)
                                    for phase, values in ratios.items()}})
     return {"claim_verdict": all_endpoints(decisions), "client_endpoints": decisions,
             "server_phase_diagnostics": diagnostics, "scope": design["scope"]}

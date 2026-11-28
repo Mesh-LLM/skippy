@@ -1,34 +1,60 @@
 """Prospective client decisions; historical paired-probe v1 stays unchanged."""
 
 import math
-import random
-from statistics import fmean
+from functools import lru_cache
+from statistics import fmean, variance
 
 EFFECT = 0.02
 PRECISION = 0.01
 PLACEBO = (0.99, 1.01)
-RESAMPLES = 100_000
-SEED = 20261129
+INTERVAL_METHOD = "balanced-order-minimum-df-t-v1"
 
 
-def paired_interval(log_ratios, resamples=RESAMPLES, seed=SEED, orders=None):
-    """Resample pairs within fixed AB/BA strata, preserving balanced arm order."""
-    if (len(log_ratios) < 4 or len(log_ratios) % 2 or type(resamples) is not int or resamples < 1000
+@lru_cache(maxsize=128)
+def critical_value(df):
+    """Two-sided 95% t critical, integrating cos**(df-1) after substitution."""
+    if type(df) is not int or not 1 <= df <= 50_000:
+        raise ValueError("client t interval requires bounded positive integer degrees of freedom")
+    constant = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2)) / math.sqrt(math.pi)
+    low, high = 0., 16.
+    for _ in range(64):
+        value = (low + high) / 2
+        theta = math.atan(value / math.sqrt(df))
+        sine, cosine = math.sin(theta), math.cos(theta)
+        integral = theta if df % 2 else sine
+        for power in range(2 if df % 2 else 3, df, 2):
+            integral = (sine * cosine ** (power - 1) + (power - 1) * integral) / power
+        if .5 + constant * integral < .975:
+            low = value
+        else:
+            high = value
+    return high
+
+
+def paired_interval(log_ratios, orders=None):
+    """Equal order means; unpooled SE and conservative minimum-stratum df.
+
+    Gaussian independent pairs are required; unequal order variances are allowed.
+    See ci/inference-client-statistics.md for the coverage proof and limitations.
+    """
+    if (len(log_ratios) < 4 or len(log_ratios) % 2
             or any(type(v) not in (int, float) or not math.isfinite(v) for v in log_ratios)):
         raise ValueError("client interval requires finite independent paired blocks")
     orders = orders if orders is not None else ["ab" if i % 2 == 0 else "ba" for i in range(len(log_ratios))]
     if len(orders) != len(log_ratios) or set(orders) != {"ab", "ba"} or orders.count("ab") != orders.count("ba"):
         raise ValueError("client interval requires equally represented AB and BA strata")
     groups = [[v for v, order in zip(log_ratios, orders) if order == name] for name in ("ab", "ba")]
-    rng = random.Random(seed)
     size = len(groups[0])
-    draws = sorted(fmean(v[min(int(rng.random() * size), size - 1)] for v in groups for _ in range(size))
-                   for _ in range(resamples))
-    low = draws[int(0.025 * (resamples - 1))]
-    high = draws[math.ceil(0.975 * (resamples - 1))]
-    return {"ratio": math.exp(fmean(log_ratios)), "ci95": [math.exp(low), math.exp(high)],
-            "independent_pairs": len(log_ratios), "resamples": resamples, "seed": seed,
-            "orders": orders, "resampling": "fixed balanced AB/BA strata",
+    center = fmean(fmean(group) for group in groups)
+    variances = [variance(group) for group in groups]
+    se = math.sqrt(sum(variances) / (4 * size))
+    critical = critical_value(size - 1)
+    width = critical * se
+    return {"ratio": math.exp(center), "ci95": [math.exp(center - width), math.exp(center + width)],
+            "independent_pairs": len(log_ratios), "orders": orders, "method": INTERVAL_METHOD,
+            "degrees_of_freedom": size - 1, "critical_value": critical,
+            "log_standard_error": se, "within_order_log_variances": variances,
+            "assumptions": "independent Gaussian pairs within each order; arbitrary unequal order variances",
             "estimator": "equally weighted AB/BA means of within-pair log ratios"}
 
 

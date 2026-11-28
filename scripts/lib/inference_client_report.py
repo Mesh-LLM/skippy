@@ -14,7 +14,9 @@ def render(evidence):
              f'Main `{evidence["baseline_sha"]}` · candidate `{evidence["source_sha"]}`', "",
              f'Client non-regression claim: **{summary["claim_verdict"]}**. {summary["scope"]}.', "",
              "Ratios are candidate/main in each metric's native direction. Intervals are pointwise 95%,",
-             "bootstrapped over fresh paired server blocks. Nested requests are not independent pairs.", "",
+             "conservative t intervals over equally weighted AB/BA paired log means with unpooled variances.",
+             "They assume independent Gaussian pairs; drift and heavy tails are not covered.",
+             "Nested requests are not independent pairs.", "",
              "| Paragraphs | Client metric | Main | Candidate | A/B ratio [CI95] | A/A ratio [CI95] | Half-width | Registered decision |",
              "| ---: | --- | ---: | ---: | --- | --- | ---: | --- |"]
     names = {"ttft_ms": "TTFT ms (lower)", "tpot_ms": "TPOT ms (lower)",
