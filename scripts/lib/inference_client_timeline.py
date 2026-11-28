@@ -5,9 +5,11 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
+from contextlib import contextmanager
 
 from .ci_artifacts import digest, read_json, write_json
 from .ci_process import command, stop, time_budget
@@ -57,8 +59,8 @@ class Timeline:
         self.private = Path(self.temporary.name)
         try:
             self.proof['nsys_version'] = self.run(['--version'])
-            for verb, flags in {'launch': ('--session-new', '--wait', '--cuda-graph-trace', '--cpuctxsw'),
-                                'start': ('--session', '--output', '--duration'),
+            for verb, flags in {'launch': ('--session-new', '--wait', '--cuda-graph-trace'),
+                                'start': ('--session', '--output', '--sample', '--cpuctxsw'),
                                 'stop': ('--session',), 'shutdown': ('--session', '--kill')}.items():
                 help_text = self.run([verb, '--help'])
                 (self.output / f'nsys-{verb}-help.txt').write_text(help_text)
@@ -74,7 +76,7 @@ class Timeline:
         # env -i protects the raw report even if the job carries dispatch credentials.
         return ['/usr/bin/env', '-i', *[f'{k}={v}' for k, v in sorted(self.env.items())], self.nsys,
                 'launch', '--session-new=' + self.session, '--wait=primary', '--trace=cuda,osrt',
-                '--cuda-graph-trace=graph', '--sample=none', '--cpuctxsw=none', *args]
+                '--cuda-graph-trace=graph', *args]
 
     def measure(self, model, output):
         # Native startup, quality, streaming smoke and these two long warmups precede collection.
@@ -89,15 +91,12 @@ class Timeline:
         write_json(output / 'timeline-warmups.json', warmups)
         self.proof['capture_start_before_ns'] = time.perf_counter_ns()
         self.proof['start_log'] = self.run(['start', '--session=' + self.session,
-                                           '--duration=120', '--output=' + str(self.private / 'capture')])
+                                           '--sample=none', '--cpuctxsw=none',
+                                           '--output=' + str(self.private / 'capture')])
         self.proof['capture_start_after_ns'] = time.perf_counter_ns()
-        try:
+        with self.collection_window():
             with time_budget(100):
                 noise_measure(model, output, registered=registration(), sender=capture_stream)
-        finally:
-            self.proof['capture_stop_before_ns'] = time.perf_counter_ns()
-            self.proof['stop_log'] = self.run(['stop', '--session=' + self.session], timeout=180)
-            self.proof['capture_stop_after_ns'] = time.perf_counter_ns()
         reports = list(self.private.glob('*.nsys-rep'))
         if len(reports) != 1:
             raise ValueError('timeline requires exactly one completed private profiler report')
@@ -116,6 +115,40 @@ class Timeline:
         except subprocess.CalledProcessError as error:
             self.proof['pinned_analyzer_limitation'] = f'exit {error.returncode}; numeric graph intervals retained'
         self.proof['status'] = 'diagnostic-complete'
+
+    @contextmanager
+    def collection_window(self):
+        # Nsight 2025.3 start has no --duration. An independent watchdog stops
+        # the named collection even while a request/cleanup blocks.
+        done, lock, errors = threading.Event(), threading.Lock(), []
+        stopped = False
+        def finish():
+            nonlocal stopped
+            with lock:
+                if not stopped:
+                    self.proof['capture_stop_before_ns'] = time.perf_counter_ns()
+                    self.proof['stop_log'] = self.run(['stop', '--session=' + self.session], timeout=180)
+                    self.proof['capture_stop_after_ns'] = time.perf_counter_ns()
+                    stopped = True
+        def watchdog():
+            if not done.wait(110):
+                self.proof['watchdog_triggered'] = True
+                try:
+                    finish()
+                except BaseException as error:
+                    errors.append(error)
+        watcher = threading.Thread(target=watchdog, daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            done.set()
+            try:
+                finish()
+            finally:
+                watcher.join(timeout=190)
+            if watcher.is_alive() or errors or self.proof.get('watchdog_triggered'):
+                raise RuntimeError('timeline capture exceeded watchdog or stop failed')
 
     def shutdown(self):
         if self.launched and not self.closed:

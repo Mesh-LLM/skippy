@@ -9,7 +9,7 @@ from urllib.request import Request
 from .ci_artifacts import digest, read_json
 from .inference_admission import split_admissions_digest
 from .inference_client_final import verify
-from .inference_inputs import fixture
+from .inference_inputs import fixture, input_hashes
 from .jy_qualification import ORIGIN
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +51,8 @@ def audit_arm(directory, design, build, key, mode, role, expected_peer=None):
             or provenance['cli_sha256'] != build['cli_sha256']
             or provenance['build_inputs'] != build['build_inputs']):
         raise ValueError('final raw arm executable/build provenance mismatch')
+    if any(provenance.get(k) != v for k, v in input_hashes().items()):
+        raise ValueError('final raw arm input-manifest identity mismatch')
     log = (directory / 'server.log').read_text()
     if not any(int(n) > 0 for n in re.findall(r'offloaded ([0-9]+)/[^\n]*GPU', log)):
         raise ValueError('final raw arm lacks GPU offload proof')
@@ -68,7 +70,8 @@ def audit_arm(directory, design, build, key, mode, role, expected_peer=None):
         return {'split_admissions_sha256': admission}
     expected = {'source_sha': design['source_sha'], 'model': key, 'mode': mode,
                 'profile': 'pr', 'status': 'passed', 'split_peer': peer,
-                'split_admissions_sha256': admission}
+                'split_admissions_sha256': admission,
+                'artifact_manifest_sha256': input_hashes()['model_manifest_sha256']}
     qualification = read_json(directory / 'qualification.json')
     if any(qualification.get(k) != v for k, v in expected.items()):
         raise ValueError('final raw arm qualification identity mismatch')

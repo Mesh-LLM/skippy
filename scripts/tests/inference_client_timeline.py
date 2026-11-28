@@ -22,15 +22,13 @@ class TimelineTests(unittest.TestCase):
             self.assertNotIn('offline-secret', '\n'.join(args))
             self.assertNotIn('JIANYANG_API_KEY', capture.env)
             self.assertIn('--cuda-graph-trace=graph', args)
-            self.assertIn('--sample=none', args)
-            self.assertIn('--cpuctxsw=none', args)
 
     def test_preflight_checks_installed_help_and_raw_storage_is_outside_artifacts(self):
         with TemporaryDirectory() as temporary:
             output = Path(temporary)
             with patch.object(timeline.shutil, 'which', return_value='/bin/nsys'):
                 capture = timeline.Timeline(output)
-            help_text = '--session-new --session --wait --cuda-graph-trace --cpuctxsw --output --duration --kill'
+            help_text = '--session-new --session --wait --cuda-graph-trace --cpuctxsw --output --sample --kill'
             with patch.object(capture, 'run', return_value=help_text), \
                     patch.object(timeline.platform, 'node', return_value=timeline.registration()['hostname']):
                 with capture:
@@ -65,6 +63,16 @@ class TimelineTests(unittest.TestCase):
             capture.close_server(Mock())
             capture.shutdown()
         self.assertEqual(events, ['shutdown', 'process cleanup'])
+
+    def test_collection_stops_named_session_even_when_request_fails(self):
+        with patch.object(timeline.shutil, 'which', return_value='/bin/nsys'):
+            capture = timeline.Timeline(Path('/unused'))
+        with patch.object(capture, 'run', return_value='stopped') as run:
+            with self.assertRaisesRegex(RuntimeError,'request failure'):
+                with capture.collection_window():
+                    raise RuntimeError('request failure')
+            run.assert_called_once_with(['stop','--session='+capture.session],timeout=180)
+        self.assertIn('capture_stop_after_ns',capture.proof)
 
     def test_session_commands_also_use_clean_environment(self):
         with patch.object(timeline.shutil, 'which', return_value='/bin/nsys'):

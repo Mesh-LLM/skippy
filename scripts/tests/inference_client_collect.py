@@ -55,7 +55,7 @@ class CollectorTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root=Path(temporary);design={'source_sha':'a'*40}
             build={'cli_sha256':'b'*64,'build_inputs':{'policy':{'cargo_profile':'release'}}}
-            write_json(root/'provenance.json',{'stack_commit':'a'*40,**build})
+            write_json(root/'provenance.json',{'stack_commit':'a'*40,**build,**raw.input_hashes()})
             (root/'server.log').write_text('CPU only')
             with self.assertRaisesRegex(ValueError,'GPU offload'):
                 raw.audit_arm(root,design,build,'qwen35-4b','standalone','worker')
