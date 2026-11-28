@@ -89,12 +89,12 @@ class Timeline:
             result = capture_stream(request)
             warmups.append({'request': request, **result, 'parsed': parse(result['raw_sse'], request)})
         write_json(output / 'timeline-warmups.json', warmups)
-        self.proof['capture_start_before_ns'] = time.perf_counter_ns()
-        self.proof['start_log'] = self.run(['start', '--session=' + self.session,
-                                           '--sample=none', '--cpuctxsw=none',
-                                           '--output=' + str(self.private / 'capture')])
-        self.proof['capture_start_after_ns'] = time.perf_counter_ns()
         with self.collection_window():
+            self.proof['capture_start_before_ns'] = time.perf_counter_ns()
+            self.proof['start_log'] = self.run(['start', '--session=' + self.session,
+                                               '--sample=none', '--cpuctxsw=none',
+                                               '--output=' + str(self.private / 'capture')])
+            self.proof['capture_start_after_ns'] = time.perf_counter_ns()
             with time_budget(100):
                 noise_measure(model, output, registered=registration(), sender=capture_stream)
         reports = list(self.private.glob('*.nsys-rep'))

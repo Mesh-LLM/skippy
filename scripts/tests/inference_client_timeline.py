@@ -98,13 +98,31 @@ class TimelineTests(unittest.TestCase):
             self.assertNotIn('SECRET', str(result))
             self.assertNotIn('TARGET_INFO_ENV_VAR', result['tables'])
             self.assertEqual(len(result['tables']['CUPTI_ACTIVITY_KIND_GRAPH_TRACE']),2)
-            self.assertEqual(result['tables']['CUPTI_ACTIVITY_KIND_RUNTIME'][1]['api'],'unresolved')
+            self.assertEqual(len(result['tables']['CUPTI_ACTIVITY_KIND_RUNTIME']),1)
+            self.assertEqual(result['api_counts']['CUPTI_ACTIVITY_KIND_RUNTIME'][1]['api'],'unresolved')
+
+    def test_high_volume_api_calls_are_aggregated_while_graph_launches_are_retained(self):
+        with TemporaryDirectory() as temporary:
+            path=Path(temporary)/'trace.sqlite'
+            with sqlite3.connect(path) as db:
+                db.execute('CREATE TABLE StringIds(id,value)')
+                db.executemany('INSERT INTO StringIds VALUES (?,?)',[(1,'cudaGraphLaunch'),(2,'cudaEventQuery')])
+                db.execute('CREATE TABLE CUPTI_ACTIVITY_KIND_GRAPH_TRACE(start,end)')
+                db.execute('INSERT INTO CUPTI_ACTIVITY_KIND_GRAPH_TRACE VALUES (1,10)')
+                db.execute('CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME(start,end,nameId)')
+                db.executemany('INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (?,?,2)',[(i,i+1) for i in range(100)])
+                db.execute('INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (1,2,1)')
+            with patch('lib.inference_timeline_summary.MAX_ROWS',4):
+                result=summarize(path)
+            self.assertEqual(len(result['tables']['CUPTI_ACTIVITY_KIND_RUNTIME']),1)
+            self.assertEqual(result['api_counts']['CUPTI_ACTIVITY_KIND_RUNTIME'][1]['count'],100)
+            self.assertFalse(result['omitted_interval_tables'])
 
     def test_no_gpu_execution_cannot_be_reported_as_attribution(self):
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / 'empty.sqlite'
             sqlite3.connect(path).close()
-            with self.assertRaisesRegex(ValueError, 'no GPU execution'):
+            with self.assertRaisesRegex(ValueError, 'no complete bounded GPU execution'):
                 summarize(path)
 
 
