@@ -23,9 +23,11 @@ use crate::{
 pub struct HttpExchangeAdmission {
     pub observer: Option<Arc<dyn WireBytesObserver>>,
     pub denial: Option<InferenceError>,
+    /// Observation metadata, independent of the dispatch exchange ID.
     pub observation_id: Option<String>,
     /// Opaque host-assigned ID for dispatch and request-log correlation.
-    /// The host decides how to expose it in [`HttpExchangePolicy::write_response_headers`].
+    /// Published as `X-Exchange-Id` when header-safe; the host can customize
+    /// that header in [`HttpExchangePolicy::write_response_headers`].
     pub exchange_id: Option<String>,
     /// Bounded host-validated metadata supplied before response headers commit.
     pub response_headers: Vec<(String, String)>,
@@ -63,7 +65,7 @@ pub trait HttpExchangePolicy: Send + Sync + 'static {
     async fn is_enabled(&self) -> bool {
         true
     }
-    /// Add trusted host headers for the opaque ID named at admission.
+    /// Customize trusted host headers after the default `X-Exchange-Id` is set.
     fn write_response_headers(&self, _exchange_id: &str, _headers: &mut HeaderMap) {}
 
     async fn received(
@@ -160,6 +162,9 @@ pub(crate) async fn http_exchange_middleware(
         }
     }
     if let Some(id) = host_exchange_id {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&id) {
+            response.headers_mut().insert("x-exchange-id", value);
+        }
         policy.write_response_headers(&id, response.headers_mut());
         response.extensions_mut().insert(HostExchangeId(id));
     }

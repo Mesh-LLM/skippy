@@ -343,7 +343,7 @@ async fn dispatch_takes_the_exchange_id_the_host_named() {
                 let backend_reports_id = path != "/v1/completions";
                 assert_eq!(
                     header.is_some(),
-                    named.is_none() && backend_reports_id,
+                    named.is_some() || backend_reports_id,
                     "{path} stream={stream}"
                 );
                 let _ = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
@@ -362,5 +362,74 @@ async fn dispatch_takes_the_exchange_id_the_host_named() {
                 }
             }
         }
+    }
+}
+
+#[derive(Default)]
+struct HookIds {
+    routes: Mutex<Vec<String>>,
+    terminals: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl crate::InferenceHookPolicy for HookIds {
+    fn requires_exchange_lifecycle(&self) -> bool {
+        true
+    }
+
+    async fn on_effective_chat_completion(
+        &self,
+        _request: &GenerationRequest,
+        route: &crate::ChatExchangeRoute,
+    ) {
+        self.routes.lock().unwrap().push(route.exchange_id.clone());
+    }
+
+    async fn on_chat_completion_terminal(
+        &self,
+        _request: &GenerationRequest,
+        exchange_id: &str,
+        outcome: &crate::ChatCompletionOutcome<'_>,
+    ) {
+        match outcome {
+            crate::ChatCompletionOutcome::Success { response } => {
+                assert_eq!(response.exchange_id.as_deref(), Some(exchange_id));
+            }
+            crate::ChatCompletionOutcome::StreamCompleted => {}
+            _ => panic!("unexpected terminal outcome"),
+        }
+        self.terminals.lock().unwrap().push(exchange_id.into());
+    }
+}
+
+#[tokio::test]
+async fn hooked_backend_uses_host_id_for_route_response_and_terminal() {
+    for stream in [false, true] {
+        let backend = Arc::new(Backend {
+            recorder: Arc::new(Recorder {
+                exchange_id: Some("host-exchange".into()),
+                ..Default::default()
+            }),
+            calls: AtomicUsize::new(0),
+        });
+        let hooks = Arc::new(HookIds::default());
+        let hooked = crate::HookedInferenceBackend::new(backend, hooks.clone());
+        let path = "/v1/chat/completions";
+        let response = crate::router(Arc::new(hooked))
+            .oneshot(request(path, &request_body(path, stream, "tiny")))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-exchange-id"], "host-exchange");
+        let _ = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while hooks.terminals.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("stream terminal delivered");
+        assert_eq!(*hooks.routes.lock().unwrap(), ["host-exchange"]);
+        assert_eq!(*hooks.terminals.lock().unwrap(), ["host-exchange"]);
     }
 }
