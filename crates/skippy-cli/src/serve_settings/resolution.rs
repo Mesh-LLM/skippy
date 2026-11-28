@@ -104,10 +104,28 @@ impl ServeSettings {
     /// a single-stage server by `batch-prefill-*` under cooperative admission,
     /// and serialized admission by the microbatch alone.
     pub fn validate_prefill_chunking(&self, config: &StageConfig) -> Result<()> {
+        let admission_override = skippy_serving::kv_integration::prefill_admission_override(
+            std::env::var(skippy_serving::kv_integration::PREFILL_ADMISSION_ENV)
+                .ok()
+                .as_deref(),
+        );
+        self.validate_prefill_chunking_with(config, admission_override)
+    }
+
+    /// `admission_override` is the escape hatch: forcing cooperative admission
+    /// lets `batch-prefill-*` through a serialized plan, and forcing serialized
+    /// admission over a cooperative one is warned about when the stage starts
+    /// rather than refused here.
+    pub(super) fn validate_prefill_chunking_with(
+        &self,
+        config: &StageConfig,
+        admission_override: Option<StagePrefillAdmission>,
+    ) -> Result<()> {
         let split = config.downstream.is_some();
         let serialized = config.kv_cache.as_ref().is_some_and(|cache| {
             cache.mode == StageKvCacheMode::Disabled
-                || cache.prefill_admission == StagePrefillAdmission::Serialized
+                || (cache.prefill_admission == StagePrefillAdmission::Serialized
+                    && admission_override != Some(StagePrefillAdmission::Cooperative))
         });
         for name in self.values.keys().map(String::as_str) {
             if !split && SPLIT_PREFILL_CHUNKING.contains(&name) {

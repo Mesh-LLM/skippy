@@ -192,11 +192,15 @@ impl KvStageIntegration {
             cache_config.max_entries = cache_config.max_entries.min(RECURRENT_CACHE_MAX_ENTRIES);
         }
         let mut checkpoint_policy = SparseCheckpointPolicy::from_cache(&cache_config);
+        let admission_override = std::env::var(super::scheduling::PREFILL_ADMISSION_ENV).ok();
         let prefill_admission = super::scheduling::resolve_prefill_admission(
-            std::env::var(super::scheduling::PREFILL_ADMISSION_ENV)
-                .ok()
-                .as_deref(),
+            admission_override.as_deref(),
             cache_config.prefill_admission,
+        );
+        super::scheduling::warn_on_unread_prefill_chunk(
+            admission_override.as_deref(),
+            prefill_admission,
+            config,
         );
         let resident_checkpoint_max_bytes = resident_policy::checkpoint_budget(&cache_config);
         let activation_config = ResidentCacheConfig::from_stage(config, &cache_config);

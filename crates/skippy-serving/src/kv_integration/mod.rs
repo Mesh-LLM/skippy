@@ -30,6 +30,7 @@ mod cache_payload;
 mod config;
 mod exact_state;
 pub(crate) mod scheduling;
+pub use scheduling::{PREFILL_ADMISSION_ENV, prefill_admission_override};
 mod snapshot_validation;
 pub(crate) use exact_state::PreparedExactStateRestore;
 pub(crate) use exact_state::{CaptureAdmission, ExactStateKvExport, SessionEndCapture};
