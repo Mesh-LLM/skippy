@@ -444,15 +444,39 @@ pub enum WaitSessions {
 }
 
 /// How many of a prompt's tokens one scheduler step takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrefillChunk {
     /// One microbatch (`n_ubatch`), whatever else is running.
     Microbatch,
     /// By load. While no other request is generating tokens, a prompt takes
     /// a whole step, up to `n_batch`; while some are, a step holds
-    /// `prefill_shared_tokens`, one token for each of them and the rest from
-    /// the prompt.
+    /// `shared_tokens`, one token for each of them and the rest from the
+    /// prompt. Unset, one microbatch. The scheduler refuses more than one
+    /// step.
+    Adaptive { shared_tokens: Option<NonZeroU32> },
+}
+
+impl PrefillChunk {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Microbatch => "microbatch",
+            Self::Adaptive { .. } => "adaptive",
+        }
+    }
+
+    /// The tokens an adaptive step shares, when set.
+    pub const fn shared_tokens(self) -> Option<NonZeroU32> {
+        match self {
+            Self::Microbatch => None,
+            Self::Adaptive { shared_tokens } => shared_tokens,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PrefillChunkWire {
+    Microbatch,
     Adaptive,
 }
 
@@ -468,47 +492,114 @@ pub enum CheckpointAlign {
 }
 
 /// Batch-forming settings. A value left unset is the one the policy chooses
-/// for the backend the stage runs on.
+/// for the backend the stage runs on. The wire keeps an adaptive chunk's
+/// shared tokens in their own `prefill_shared_tokens` field, refused unless
+/// `prefill_chunk` is `adaptive`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "BatchConfigWire", into = "BatchConfigWire")]
 pub struct BatchConfig {
-    #[serde(default)]
     pub policy: Option<BatchPolicyKind>,
     /// How long a batch of generated tokens waits for the other active
     /// requests to join it, in microseconds.
-    #[serde(default)]
     pub decode_window_us: Option<u32>,
     /// How long a prompt waits for others to join its prefill wave, per
     /// prompt token, in microseconds. `prefill_coalesce_max_ms` caps the total.
-    #[serde(default)]
     pub prefill_window_per_token_us: Option<u32>,
     /// How many prompts one batch prefills.
-    #[serde(default)]
     pub prefill_prompts: Option<PrefillPrompts>,
     /// How long a batch that holds a prompt waits for more requests.
-    #[serde(default)]
     pub prefill_wait: Option<PrefillWait>,
     /// Whether prompt chunks and generated tokens share a batch.
-    #[serde(default)]
     pub mixing: Option<BatchMixing>,
     /// The sessions a batch waits for.
-    #[serde(default)]
     pub wait_sessions: Option<WaitSessions>,
     /// How many of a prompt's tokens one step takes.
-    #[serde(default)]
     pub prefill_chunk: Option<PrefillChunk>,
-    /// The tokens of an adaptive step shared with requests generating tokens;
-    /// unset, one microbatch.
-    #[serde(default)]
-    pub prefill_shared_tokens: Option<NonZeroU32>,
     /// Where the shared-prefix checkpoint lands.
-    #[serde(default)]
     pub checkpoint_align: Option<CheckpointAlign>,
 }
 
 impl BatchConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The tokens an adaptive step shares, when set.
+    pub fn prefill_shared_tokens(&self) -> Option<NonZeroU32> {
+        self.prefill_chunk.and_then(PrefillChunk::shared_tokens)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct BatchConfigWire {
+    #[serde(default)]
+    policy: Option<BatchPolicyKind>,
+    #[serde(default)]
+    decode_window_us: Option<u32>,
+    #[serde(default)]
+    prefill_window_per_token_us: Option<u32>,
+    #[serde(default)]
+    prefill_prompts: Option<PrefillPrompts>,
+    #[serde(default)]
+    prefill_wait: Option<PrefillWait>,
+    #[serde(default)]
+    mixing: Option<BatchMixing>,
+    #[serde(default)]
+    wait_sessions: Option<WaitSessions>,
+    #[serde(default)]
+    prefill_chunk: Option<PrefillChunkWire>,
+    #[serde(default)]
+    prefill_shared_tokens: Option<NonZeroU32>,
+    #[serde(default)]
+    checkpoint_align: Option<CheckpointAlign>,
+}
+
+impl TryFrom<BatchConfigWire> for BatchConfig {
+    type Error = &'static str;
+
+    fn try_from(wire: BatchConfigWire) -> Result<Self, Self::Error> {
+        let prefill_chunk = match (wire.prefill_chunk, wire.prefill_shared_tokens) {
+            (Some(PrefillChunkWire::Adaptive), shared_tokens) => {
+                Some(PrefillChunk::Adaptive { shared_tokens })
+            }
+            (_, Some(_)) => {
+                return Err("prefill_shared_tokens applies only to an adaptive prefill_chunk");
+            }
+            (Some(PrefillChunkWire::Microbatch), None) => Some(PrefillChunk::Microbatch),
+            (None, None) => None,
+        };
+        Ok(Self {
+            policy: wire.policy,
+            decode_window_us: wire.decode_window_us,
+            prefill_window_per_token_us: wire.prefill_window_per_token_us,
+            prefill_prompts: wire.prefill_prompts,
+            prefill_wait: wire.prefill_wait,
+            mixing: wire.mixing,
+            wait_sessions: wire.wait_sessions,
+            prefill_chunk,
+            checkpoint_align: wire.checkpoint_align,
+        })
+    }
+}
+
+impl From<BatchConfig> for BatchConfigWire {
+    fn from(config: BatchConfig) -> Self {
+        Self {
+            policy: config.policy,
+            decode_window_us: config.decode_window_us,
+            prefill_window_per_token_us: config.prefill_window_per_token_us,
+            prefill_prompts: config.prefill_prompts,
+            prefill_wait: config.prefill_wait,
+            mixing: config.mixing,
+            wait_sessions: config.wait_sessions,
+            prefill_chunk: config.prefill_chunk.map(|chunk| match chunk {
+                PrefillChunk::Microbatch => PrefillChunkWire::Microbatch,
+                PrefillChunk::Adaptive { .. } => PrefillChunkWire::Adaptive,
+            }),
+            prefill_shared_tokens: config.prefill_shared_tokens(),
+            checkpoint_align: config.checkpoint_align,
+        }
     }
 }
 
@@ -968,6 +1059,65 @@ mod prefill_prompts_tests {
         );
         assert!(read(json!(0)).is_err());
         assert!(read(json!("some")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod prefill_chunk_tests {
+    use super::{BatchConfig, PrefillChunk};
+    use serde_json::json;
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn an_adaptive_chunk_keeps_its_shared_tokens_on_the_wire() {
+        let config: BatchConfig = serde_json::from_value(json!({
+            "prefill_chunk": "adaptive",
+            "prefill_shared_tokens": 1024
+        }))
+        .unwrap();
+        assert_eq!(
+            config.prefill_chunk,
+            Some(PrefillChunk::Adaptive {
+                shared_tokens: NonZeroU32::new(1024)
+            })
+        );
+        assert_eq!(
+            serde_json::to_string(&config).unwrap(),
+            r#"{"policy":null,"decode_window_us":null,"prefill_window_per_token_us":null,"prefill_prompts":null,"prefill_wait":null,"mixing":null,"wait_sessions":null,"prefill_chunk":"adaptive","prefill_shared_tokens":1024,"checkpoint_align":null}"#
+        );
+        let unset: BatchConfig =
+            serde_json::from_value(json!({ "prefill_chunk": "adaptive" })).unwrap();
+        assert_eq!(
+            unset.prefill_chunk,
+            Some(PrefillChunk::Adaptive {
+                shared_tokens: None
+            })
+        );
+        let microbatch: BatchConfig =
+            serde_json::from_value(json!({ "prefill_chunk": "microbatch" })).unwrap();
+        assert_eq!(
+            serde_json::to_value(microbatch).unwrap()["prefill_chunk"],
+            json!("microbatch")
+        );
+    }
+
+    #[test]
+    fn shared_tokens_without_an_adaptive_chunk_are_refused() {
+        for value in [
+            json!({ "prefill_shared_tokens": 512 }),
+            json!({ "prefill_chunk": "microbatch", "prefill_shared_tokens": 512 }),
+        ] {
+            let error = serde_json::from_value::<BatchConfig>(value).unwrap_err();
+            assert!(error.to_string().contains("adaptive"), "{error}");
+        }
+        assert!(
+            serde_json::from_value::<BatchConfig>(json!({
+                "prefill_chunk": "adaptive",
+                "prefill_shared_tokens": 0
+            }))
+            .is_err()
+        );
+        assert!(serde_json::from_value::<BatchConfig>(json!({ "unknown": 1 })).is_err());
     }
 }
 

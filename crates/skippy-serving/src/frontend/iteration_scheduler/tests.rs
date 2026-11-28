@@ -51,6 +51,21 @@ fn activation_export_stages_cap_iteration_tokens_at_the_native_microbatch() {
 }
 
 #[test]
+fn an_adaptive_shared_budget_larger_than_a_step_is_refused() {
+    let adaptive = |shared| BatchConfig {
+        prefill_chunk: Some(PrefillChunk::Adaptive {
+            shared_tokens: std::num::NonZeroU32::new(shared),
+        }),
+        ..BatchConfig::default()
+    };
+    assert!(validate_prefill_shared_tokens(&BatchConfig::default(), 512).is_ok());
+    assert!(validate_prefill_shared_tokens(&adaptive(0), 512).is_ok());
+    assert!(validate_prefill_shared_tokens(&adaptive(512), 512).is_ok());
+    let error = validate_prefill_shared_tokens(&adaptive(513), 512).unwrap_err();
+    assert!(error.to_string().contains("513"), "{error}");
+}
+
+#[test]
 fn planned_prefills_share_the_export_microbatch_budget() {
     for (exports, expected_tokens) in [(true, 512), (false, 1024)] {
         let config = build_scheduler_config(4, 4096, 0, Some(2048), Some(512), 8, exports);

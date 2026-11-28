@@ -109,7 +109,7 @@ The environment overrides are `SKIPPY_SERVE_ON_DEMAND`,
 | `batch_mixing` | Select `mixed` (default), where generated tokens join batches that hold prompt chunks, or `separate`, where each batch holds one kind |
 | `batch_wait_sessions` | Select `runtime` (default), where a batch waits for every session the runtime holds, or `direct`, where it waits only for prompts in their chunked prefill and requests generating tokens, so a queued or finished session never holds it up |
 | `batch_prefill_chunk` | Select `microbatch` (default), where each step takes one `microbatch_size` chunk of a prompt, or `adaptive`, where a prompt takes up to `batch_size` tokens a step while no other request is generating tokens, and `batch_prefill_shared_tokens` less one token for each request that is |
-| `batch_prefill_shared_tokens` | Set the tokens of an adaptive step shared with requests generating tokens, theirs included. Defaults to `microbatch_size` |
+| `batch_prefill_shared_tokens` | Set the tokens of an adaptive step shared with requests generating tokens, theirs included. Defaults to `microbatch_size`. Requires `batch_prefill_chunk = "adaptive"` and at most one `batch_size` step (capped at 2048); a larger value is refused at startup |
 | `batch_checkpoint_align` | Select `stride` (default), where a prompt's shared-prefix checkpoint sits one cache stride before its tail, or `microbatch`, where it moves down to a `microbatch_size` boundary so the prefill reaches it without a short extra step |
 | `batch_decode_window_us`, `batch_prefill_window_per_token_us` | Tune batch gathering latency |
 | `prefill_coalesce_max_ms` | Cap the total batching wait for a prefill wave. Use `0` to skip the wait. |
