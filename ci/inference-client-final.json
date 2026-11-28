@@ -1,6 +1,6 @@
 {
   "protocol": "DGX Spark release client paired qualification v3",
-  "status": "blocked: revised interval requires fresh cadence-matched pilot and validated power; acquisition prohibited",
+  "status": "blocked: historical noise sensitivity excludes current lease grid; fresh diagnosis/pilot and validated power required",
   "baseline_sha": "cc2a27435e798649a9cb938d600d39722e4a2263",
   "configurations": {
     "qwen3-coder-30b-a3b-split": {
@@ -48,7 +48,6 @@
   "power_planning": {
     "minimum_pairs": 16,
     "pilot_pairs": 8,
-    "sd_upper_factor": 3,
     "ab_sd_factors": [
       1,
       1.5,
@@ -65,7 +64,8 @@
     "lease_seconds": 14400,
     "setup_build_upload_reserve_seconds": 4200,
     "method": "balanced-order-minimum-df-t-simulation-v1",
-    "validation_status": "BLOCKED: conservative interval implemented; unequal-order variance envelopes, drift sensitivity, actual-procedure power and authenticated replay not validated"
+    "validation_status": "BLOCKED: conservative interval implemented; unequal-order variance envelopes, drift sensitivity, actual-procedure power and authenticated replay not validated",
+    "historical_futility_pooled_sd_factor": 3
   },
   "coverage_audit": {
     "procedure": "Superseded v2: 100000 fixed-seed stratified percentile resamples, production ranks2499/97500; integer-weight scalar crosschecks",
@@ -88,5 +88,60 @@
     "model": "Independent Gaussian pairs, equal variances within balanced AB/BA strata, true log effect0",
     "finding": "Superseded nominal95% percentile interval inadmissible at these counts; v3 uses the documented conservative t interval. No final acquisition used v2. Historical measurements and labels unchanged."
   },
-  "interval_method": "balanced-order-minimum-df-t-v1"
+  "interval_method": "balanced-order-minimum-df-t-v1",
+  "critical_values": {
+    "7": 2.364625,
+    "9": 2.262158,
+    "11": 2.200986
+  },
+  "analytic_futility_audit": {
+    "qwen35-4b-standalone": {
+      "method": "gaussian-aa-center-necessary-condition-v1",
+      "status": "conditional_futility",
+      "eligible_for_registration": false,
+      "source_sha": "7895aca17e09153a00debd4e5ae5672431254ad1",
+      "baseline_sha": "cc2a27435e798649a9cb938d600d39722e4a2263",
+      "pooled_sensitivity_sd": 0.12578296626721047,
+      "necessary_endpoint": {
+        "shape": 2,
+        "metric": "tpot_ms"
+      },
+      "lease_grid": [
+        {
+          "pairs": 16,
+          "necessary_aa_probability_upper": 0.24952893079783586
+        },
+        {
+          "pairs": 20,
+          "necessary_aa_probability_upper": 0.277826252966158
+        },
+        {
+          "pairs": 24,
+          "necessary_aa_probability_upper": 0.3030870431017274
+        }
+      ],
+      "pilot_sha256": "80dd9a97a944ec61267378a4f0fc8ba4615fd11b861d4145cc838933a514eec3",
+      "audit_sha256": "4109bee1a235328bb24b7e55a42eacbb01e8ea88c153f1eba21d9da24a6e30ee"
+    },
+    "qwen3-coder-30b-a3b-split": {
+      "method": "gaussian-aa-center-necessary-condition-v1",
+      "status": "conditional_futility",
+      "eligible_for_registration": false,
+      "source_sha": "7895aca17e09153a00debd4e5ae5672431254ad1",
+      "baseline_sha": "cc2a27435e798649a9cb938d600d39722e4a2263",
+      "pooled_sensitivity_sd": 0.17651447964577716,
+      "necessary_endpoint": {
+        "shape": 0,
+        "metric": "ttft_ms"
+      },
+      "lease_grid": [
+        {
+          "pairs": 16,
+          "necessary_aa_probability_upper": 0.17927898258170713
+        }
+      ],
+      "pilot_sha256": "047c763e49003ff0c4833ce356a95ab37fc279203c0ab53a55247b22638da94b",
+      "audit_sha256": "040e8360313b5477c2b393b0b78d283b5d72aaebae74fb204edba5f6f84085d7"
+    }
+  }
 }

@@ -1,7 +1,6 @@
 """Prospective client decisions; historical paired-probe v1 stays unchanged."""
 
 import math
-from functools import lru_cache
 from statistics import fmean, variance
 
 EFFECT = 0.02
@@ -10,25 +9,18 @@ PLACEBO = (0.99, 1.01)
 INTERVAL_METHOD = "balanced-order-minimum-df-t-v1"
 
 
-@lru_cache(maxsize=128)
+# Upward-rounded 0.975 criticals. The first three support small offline fixtures;
+# df7/9/11 cover the current full lease-feasible grid. A different count requires
+# a prospectively verified critical, not an implicit numerical extrapolation.
+CRITICAL_VALUES = {1: 12.706205, 2: 4.302653, 3: 3.182447,
+                   7: 2.364625, 9: 2.262158, 11: 2.200986}
+
+
 def critical_value(df):
-    """Two-sided 95% t critical, integrating cos**(df-1) after substitution."""
-    if type(df) is not int or not 1 <= df <= 50_000:
-        raise ValueError("client t interval requires bounded positive integer degrees of freedom")
-    constant = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2)) / math.sqrt(math.pi)
-    low, high = 0., 16.
-    for _ in range(64):
-        value = (low + high) / 2
-        theta = math.atan(value / math.sqrt(df))
-        sine, cosine = math.sin(theta), math.cos(theta)
-        integral = theta if df % 2 else sine
-        for power in range(2 if df % 2 else 3, df, 2):
-            integral = (sine * cosine ** (power - 1) + (power - 1) * integral) / power
-        if .5 + constant * integral < .975:
-            low = value
-        else:
-            high = value
-    return high
+    """Conservative fixed critical; independent density checks live in the audit."""
+    if type(df) is not int or df not in CRITICAL_VALUES:
+        raise ValueError("client t interval requires prospectively verified degrees of freedom")
+    return CRITICAL_VALUES[df]
 
 
 def paired_interval(log_ratios, orders=None):
@@ -53,7 +45,8 @@ def paired_interval(log_ratios, orders=None):
     return {"ratio": math.exp(center), "ci95": [math.exp(center - width), math.exp(center + width)],
             "independent_pairs": len(log_ratios), "orders": orders, "method": INTERVAL_METHOD,
             "degrees_of_freedom": size - 1, "critical_value": critical,
-            "log_standard_error": se, "within_order_log_variances": variances,
+            "log_standard_error": se, "degenerate_estimated_se": se == 0,
+            "critical_rounding": "upward to six decimals", "within_order_log_variances": variances,
             "assumptions": "independent Gaussian pairs within each order; arbitrary unequal order variances",
             "estimator": "equally weighted AB/BA means of within-pair log ratios"}
 

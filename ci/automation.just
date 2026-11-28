@@ -21,6 +21,7 @@ inference-contracts:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_decision.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_power.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_futility.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_noise.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_thread_affinity.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_stream_capture.py
@@ -41,6 +42,10 @@ inference-client-plan pilot output:
 [positional-arguments]
 inference-client-coverage output:
     @"{{ automation_python }}" scripts/inference-client-coverage.py "$@"
+
+[positional-arguments]
+inference-client-futility pilot output:
+    @"{{ automation_python }}" scripts/inference-client-futility.py "$@"
 
 inference-publication-test:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_publication.py

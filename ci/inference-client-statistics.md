@@ -52,6 +52,11 @@ Thus two-sided coverage is at least 95% under those assumptions; each tail is
 at most 2.5% by the same argument or symmetry. The zero-variance limit is exact.
 Exponentiation preserves coverage. This is a pointwise endpoint interval;
 the all-endpoint non-regression claim requires every endpoint to pass.
+At an adverse non-regression boundary, a false pass requires the corresponding
+one-sided error; its probability is at most 2.5% under the model. If any of the
+nine endpoints violates its margin, a false all-endpoint claim must pass that
+endpoint, so the all-pass rule inherits this bound regardless of endpoint
+dependence. This does not give simultaneous 95% coverage to the displayed CIs.
 
 This proof does **not** cover serial dependence, changing arm-position effects,
 common A/A bias, heavy tails, or an incorrectly modeled final acquisition cadence.
@@ -74,6 +79,36 @@ work or establish performance.
 
 The [NIST t table](https://www.itl.nist.gov/div898/handbook/eda/section3/eda3672.htm)
 provides an independent rounded check of the 0.975 critical values. The production
-implementation uses a trigonometric integral recurrence and bisection, requiring
-only the Python standard library. The workload schedule still has its own fixed
-random seed; interval inference no longer uses bootstrap randomness.
+implementation uses upward-rounded six-decimal constants: `2.364625`,
+`2.262158`, `2.200986` for df 7, 9 and 11 respectively. The independent density
+audit checks that the exact critical lies between each stored value minus one
+micro-unit and the stored value. Small offline fixtures also have verified
+criticals for df 1, 2 and 3. Unsupported counts fail before acquisition; a new
+count requires an explicitly verified critical. The workload schedule still has
+its own fixed random seed; interval inference no longer uses bootstrap randomness.
+
+## Analytic futility screen
+
+`just inference-client-futility PILOT OUTPUT` reconstructs the historical pooled
+within-order SD from all nine endpoints of the audited eight-pair sizing pilot,
+then applies the declared 3x equal-variance Gaussian sensitivity. It reconstructs
+the complete four-hour lease count grid from observed arm durations and the
+historical diagnostic allowance. It cannot authorize acquisition.
+
+Because the v3 interval contains its estimate, A/A calibration necessarily
+requires `log(.99) <= estimated_mu <= log(1.01)`, even granting a zero-width CI.
+At common within-order model SD `sigma` and total count `n`, its probability is
+
+```
+Phi(log(1.01)*sqrt(n)/sigma) - Phi(log(.99)*sqrt(n)/sigma)
+```
+
+This is an upper bound on the complete A/A gate and hence on all-endpoint joint
+power. The largest historical lease-feasible counts give bounds of about 30.31%
+for standalone (24 pairs, model SD 0.125783) and 17.93% for split (16 pairs, model
+SD 0.176514). Smaller counts give smaller necessary-event
+probabilities, so none can meet 90% joint power under that sensitivity. These are
+conditional analytic diagnostics, not a measured regression or a confidence
+statement about the true runtime variance. A heterogeneous envelope containing
+this parameter point cannot establish robust power. A count surviving this
+screen would still need full joint-power validation and authenticated replay.

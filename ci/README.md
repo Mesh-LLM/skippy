@@ -357,7 +357,12 @@ Gaussian trials per count. Simultaneous 99% Monte Carlo upper bounds were
 cannot certify positive qualification at those counts. The prospective v3 interval uses a conservative minimum-stratum-df t interval
 with unpooled order variances. Its coverage argument, independent numerical checks
 and assumptions are in [inference-client-statistics.md](inference-client-statistics.md).
-Power validation and fresh cadence-matched evidence remain pending. Counts remain unset.
+The analytic necessary-calibration screen (`just inference-client-futility PILOT OUTPUT`)
+also excludes the present full lease grid under the declared historical 3x Gaussian
+noise sensitivity. Even granting zero-width intervals, its maximum necessary A/A
+probabilities are only 30.31% standalone and 17.93% split, below the 90% joint-power
+target. This is conditional futility evidence, not a measured regression. Diagnosis,
+fresh cadence-matched evidence and power validation remain pending. Counts remain unset.
 
 Power evidence must bind the configuration, baseline, pilot source, exact pilot
 and independent-audit file digests, nine distinct endpoint cells, and the reserved

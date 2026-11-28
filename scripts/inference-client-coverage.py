@@ -33,7 +33,7 @@ def audit():
         size, df = pairs // 2, pairs // 2 - 1
         critical = critical_value(df)
         cdf = integrated_cdf(critical, df)
-        if abs(cdf - .975) > 1e-12:
+        if cdf < .975 - 1e-14 or integrated_cdf(critical - 1e-6, df) > .975 + 1e-14:
             raise ValueError("critical value disagrees with independent density integration")
         rng = np.random.Generator(np.random.PCG64(20261130 + pairs))
         values = rng.standard_normal((2, size, trials))

@@ -112,9 +112,9 @@ class DecisionTests(unittest.TestCase):
         # NIST's 0.975 column, rounded to three decimals; includes both parity
         # branches of the production integral recurrence and its extreme df=1.
         for df, expected in ((1, 12.706), (2, 4.303), (3, 3.182), (7, 2.365),
-                             (9, 2.262), (11, 2.201), (30, 2.042)):
+                             (9, 2.262), (11, 2.201)):
             self.assertLess(abs(critical_value(df) - expected), .0005)
-        for df in (0, True, 1.5, 50_001):
+        for df in (0, True, 1.5, 4, 30, 50_001):
             with self.assertRaises(ValueError):
                 critical_value(df)
 
@@ -122,13 +122,22 @@ class DecisionTests(unittest.TestCase):
         logs = [value for pair in zip([0, .01, .02, .03], [0, -.02, -.04, -.06]) for value in pair]
         result = paired_interval(logs)
         # Independent hand calculation: df=3, mean=-.0075, SE=sqrt(1/19200).
-        half = 3.182446305284263 * math.sqrt(1 / 19200)
+        half = 3.182447 * math.sqrt(1 / 19200)
         self.assertEqual(result["degrees_of_freedom"], 3)
         self.assertAlmostEqual(math.log(result["ci95"][0]), -.0075 - half, places=12)
         self.assertAlmostEqual(math.log(result["ci95"][1]), -.0075 + half, places=12)
         shifted = paired_interval([v + (.1 if i % 2 == 0 else -.1) for i, v in enumerate(logs)])
         for before, after in zip(result["ci95"], shifted["ci95"]):
             self.assertAlmostEqual(before, after, places=12)
+
+    def test_one_zero_variance_order_retains_the_other_orders_uncertainty(self):
+        result = paired_interval([v for pair in zip([0] * 8, [0, .01] * 4) for v in pair])
+        self.assertEqual(result["within_order_log_variances"][0], 0)
+        self.assertGreater(result["log_standard_error"], 0)
+        self.assertFalse(result["degenerate_estimated_se"])
+        exact = paired_interval([0] * 16)
+        self.assertTrue(exact["degenerate_estimated_se"])
+        self.assertEqual(exact["ci95"], [1, 1])
 
     def test_touching_loss_margin_does_not_establish_strict_non_regression(self):
         self.assertEqual(decide(ci(.98, 1), ci(1, 1), "higher")["claim_verdict"], "UNPROVEN")
@@ -158,8 +167,16 @@ class DecisionTests(unittest.TestCase):
             self.assertEqual({a["experiment"] for a in selected}, {"client-aa", "client-ab"})
             self.assertEqual([a["arm"] for a in selected], ["a", "b", "a", "b"] if block % 2 == 0 else ["b", "a", "b", "a"])
         self.assertEqual(sum(a["source_sha"] == "b" * 40 for a in arms), 16)
+        tampered = copy.deepcopy(design)
+        tampered["critical_values"]["7"] = 1.96
+        with self.assertRaisesRegex(ValueError, "differs from registration"):
+            final.schedule(design["baseline_sha"], "b" * 40, config, tampered)
         design["configurations"][config]["planning_evidence"]["status"] = "lease_shortfall"
         with self.assertRaisesRegex(ValueError, "exceeds the lease"):
+            final.schedule(design["baseline_sha"], "b" * 40, config, design)
+        design = registered_design()
+        design["configurations"][config]["pairs_per_phase"] = 28
+        with self.assertRaisesRegex(ValueError, "prospectively verified"):
             final.schedule(design["baseline_sha"], "b" * 40, config, design)
         design = registered_design()
         design["configurations"][config]["planning_evidence"]["scenarios"][0]["modeled_joint_power_lower_bound"] = float("nan")

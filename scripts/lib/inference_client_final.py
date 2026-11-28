@@ -7,7 +7,7 @@ from statistics import fmean
 
 from .ci_artifacts import read_json, write_json
 from .inference_client import ROOT, measure as client_measure, verify as client_verify
-from .inference_client_decision import EFFECT, PLACEBO, PRECISION, INTERVAL_METHOD, all_endpoints, decide, paired_interval
+from .inference_client_decision import EFFECT, PLACEBO, PRECISION, INTERVAL_METHOD, all_endpoints, critical_value, decide, paired_interval
 from .inference_probe import measure as phase_measure, validate_evidence
 from .inference_client_registration import validate_power_evidence, validate_placement
 
@@ -24,6 +24,7 @@ def schedule(baseline, candidate, configuration, design=None):
     pairs = config.get("pairs_per_phase")
     fixed = {"material_effect": EFFECT, "maximum_pointwise_ci95_ratio_half_width": PRECISION,
              "placebo_ci95_band": list(PLACEBO), "interval_method": INTERVAL_METHOD,
+             "critical_values": {str(df): critical_value(df) for df in (7, 9, 11)},
              "primary_metrics": {"ttft_ms": "lower", "tpot_ms": "lower", "request_tok_s": "higher"},
              "shapes": [0, 1, 2]}
     if any(design.get(k) != v for k, v in fixed.items()):
@@ -31,6 +32,9 @@ def schedule(baseline, candidate, configuration, design=None):
     if (design["status"] != "registered" or baseline != design["baseline_sha"]
             or type(pairs) is not int or pairs < 16 or pairs % 4 or not config.get("planning_evidence")):
         raise ValueError("final client count and power plan must be registered before acquisition")
+    # Reject an unverified critical before reservation/server starts, rather
+    # than discovering an unsupported count during final summary collection.
+    critical_value(pairs // 2 - 1)
     plan = config["planning_evidence"]
     validate_power_evidence(ROOT, configuration, baseline, config)
     scenarios = {(s["candidate_loss"], s["ab_sd_factor"]): s["modeled_joint_power_lower_bound"]
