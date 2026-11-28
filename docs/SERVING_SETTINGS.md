@@ -401,8 +401,8 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--batch-prefill-wait` | `batch_prefill_wait` | How long a batch that holds a prompt waits for more requests: wave (default) for a full set of lanes, or active for the sessions already running |
 | `--batch-mixing` | `batch_mixing` | Whether a batch may hold prompt chunks and generated tokens together: mixed (default), or separate for one kind per batch |
 | `--batch-wait-sessions` | `batch_wait_sessions` | Which sessions a batch waits for: runtime (default) for every session the runtime holds, or direct for only the prompts in their chunked prefill and the requests generating tokens |
-| `--batch-prefill-chunk` | `batch_prefill_chunk` | How many prompt tokens one step takes: microbatch (default) for one microbatch, or adaptive for up to a whole batch while no other request is generating tokens and batch-prefill-shared-tokens while some are |
-| `--batch-prefill-shared-tokens` | `batch_prefill_shared_tokens` | Tokens in an adaptive step shared with requests generating tokens, theirs included (default: one microbatch) |
+| `--batch-prefill-chunk` | `batch_prefill_chunk` | How many prompt tokens one step takes: microbatch (default) for one microbatch, or adaptive for up to a whole batch while no other request is generating tokens and batch-prefill-shared-tokens while some are; single-stage servers with cooperative admission only |
+| `--batch-prefill-shared-tokens` | `batch_prefill_shared_tokens` | Tokens in an adaptive step shared with requests generating tokens, theirs included (default: one microbatch); single-stage servers with cooperative admission only |
 | `--batch-checkpoint-align` | `batch_checkpoint_align` | Where a prompt's shared-prefix checkpoint lands: stride (default), one cache stride before the prompt's tail, or microbatch, the microbatch boundary at or below that |
 | `--batch-decode-window-us` | `batch_decode_window_us` | How long generated tokens wait for the other active requests to join their batch, in microseconds |
 | `--batch-prefill-window-per-token-us` | `batch_prefill_window_per_token_us` | How long a prompt waits for others to join its prefill wave, per prompt token, in microseconds |
@@ -412,13 +412,13 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--adaptive-generation-min-concurrency` | `adaptive_generation_min_concurrency` | See `skippy serve --help` for values and defaults. |
 | `--generation-queue-capacity` | `generation_queue_capacity` | See `skippy serve --help` for values and defaults. |
 | `--generation-admission-timeout-secs` | `generation_admission_timeout_secs` | See `skippy serve --help` for values and defaults. |
-| `--prefill-chunk-size` | `prefill_chunk_size` | See `skippy serve --help` for values and defaults. |
-| `--prefill-chunk-policy` | `prefill_chunk_policy` | See `skippy serve --help` for values and defaults. |
-| `--prefill-chunk-schedule` | `prefill_chunk_schedule` | See `skippy serve --help` for values and defaults. |
-| `--prefill-adaptive-start` | `prefill_adaptive_start` | See `skippy serve --help` for values and defaults. |
-| `--prefill-adaptive-step` | `prefill_adaptive_step` | See `skippy serve --help` for values and defaults. |
-| `--prefill-adaptive-max` | `prefill_adaptive_max` | See `skippy serve --help` for values and defaults. |
-| `--prefill-adaptive-target-ms` | `prefill_adaptive_target_ms` | See `skippy serve --help` for values and defaults. |
+| `--prefill-chunk-size` | `prefill_chunk_size` | Tokens per fixed chunk that stage 0 of a split model prefills and sends downstream. Split stage 0 only; a single-stage server rejects it and sizes chunks with `batch_prefill_chunk` |
+| `--prefill-chunk-policy` | `prefill_chunk_policy` | How stage 0 of a split model sizes its chunks: fixed, schedule, or adaptive-ramp. Split stage 0 only. See `skippy serve --help` for defaults |
+| `--prefill-chunk-schedule` | `prefill_chunk_schedule` | Chunk sizes for the schedule policy. Split stage 0 only. See `skippy serve --help` for the format |
+| `--prefill-adaptive-start` | `prefill_adaptive_start` | First chunk size of the adaptive-ramp policy. Split stage 0 only |
+| `--prefill-adaptive-step` | `prefill_adaptive_step` | Tokens the adaptive-ramp policy adds when it grows a chunk. Split stage 0 only |
+| `--prefill-adaptive-max` | `prefill_adaptive_max` | Largest adaptive-ramp chunk. Split stage 0 only |
+| `--prefill-adaptive-target-ms` | `prefill_adaptive_target_ms` | Processing time per chunk the adaptive-ramp policy aims for, in milliseconds. Split stage 0 only |
 
 ### [sampling]
 

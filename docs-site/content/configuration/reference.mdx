@@ -116,7 +116,7 @@ The environment overrides are `SKIPPY_SERVE_ON_DEMAND`,
 | `sample_threads` | Select pooled sampling (0), inline sampling (1), or a thread cap |
 | `generation_queue_capacity` | Bound queued requests |
 | `generation_admission_timeout_secs` | Bound queue wait time. Defaults to `0`, which waits until cancellation. |
-| `prefill_chunk_size`, `prefill_chunk_policy` | Configure the chunks stage 0 of a split prefills and sends downstream. Local serving prefills in `microbatch_size` chunks, or as `batch_prefill_chunk` says. |
+| `prefill_chunk_size`, `prefill_chunk_policy` | Configure the chunks stage 0 of a split prefills and sends downstream. Local serving prefills in `microbatch_size` chunks, or as `batch_prefill_chunk` says, and rejects these settings. A split model's stage 0 rejects `batch_prefill_chunk` and `batch_prefill_shared_tokens`, as does serialized admission. |
 
 ## `[sampling]`
 
