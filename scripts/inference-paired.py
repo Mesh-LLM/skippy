@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import time
 from contextlib import contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from runpy import run_path
 
@@ -27,6 +28,7 @@ from lib import inference_client_pilot as client_pilot
 from lib import inference_client_final as client_final
 from lib.inference_client_report import render as client_report
 from lib import inference_client_noise as client_noise
+from lib import inference_client_affinity as client_affinity
 
 ROOT = Path(__file__).resolve().parents[1]
 EXECUTE = run_path(str(ROOT / "scripts/inference-execute.py"))["execute"]
@@ -122,6 +124,8 @@ def run_arm(design, main, baseline, key, mode, output):
                 EXECUTE("pr", key, mode, probe=client_final.measure)
             elif design["experiment"] == "client-noise":
                 EXECUTE("pr", key, mode, probe=client_noise.measure)
+            elif design["experiment"] == "client-affinity":
+                EXECUTE("pr", key, mode, server_probe=partial(client_affinity.measure, arm=design["round"]))
             else:
                 EXECUTE("pr", key, mode, REPETITIONS)
     finally:
@@ -153,6 +157,9 @@ def worker(origin, designs, main, baseline, key, output, identity):
 
 
 def execute(key, mode, baseline, experiment="paired"):
+    affinity = experiment == "client-affinity"
+    if affinity:
+        client_affinity.schedule(baseline, f"{key}-{mode}")
     streamed_noise = experiment == "client-noise"
     if streamed_noise:
         client_noise.schedule(baseline, f"{key}-{mode}")
@@ -187,7 +194,8 @@ def execute(key, mode, baseline, experiment="paired"):
     with baseline_tree(baseline) as main:
         identities = prepare(main, baseline, candidate, output)
         local = host(role, node)
-        designs = (client_noise.schedule(baseline, f"{key}-{mode}") if streamed_noise else
+        designs = (client_affinity.schedule(baseline, f"{key}-{mode}") if affinity else
+                   client_noise.schedule(baseline, f"{key}-{mode}") if streamed_noise else
                    client_final.schedule(baseline, candidate, f"{key}-{mode}") if final else
                    client_pilot.schedule(baseline, f"{key}-{mode}") if sizing else
                    noise.schedule(baseline, kind) if diagnostic else schedule(baseline, candidate))
@@ -225,6 +233,10 @@ def execute(key, mode, baseline, experiment="paired"):
                 registered = client_noise.registration()
                 evidence.update(protocol=registered["protocol"], registration=registered,
                                 rounds=registered["arms"], diagnostic_only=True)
+            if affinity:
+                registered = client_affinity.registration()
+                evidence.update(protocol=registered["protocol"], registration=registered,
+                                rounds=len(registered["arms"]), diagnostic_only=True)
             try:
                 for index, design in enumerate(designs):
                     if coordinator:
@@ -237,7 +249,7 @@ def execute(key, mode, baseline, experiment="paired"):
                     coordinate = f'{coordinate["repo"]}@{coordinate["revision"]}'
                     evidence["runs"].append({**design, "placements": placements, "quality": "passed",
                                              "arm_duration_s": time.monotonic() - started,
-                                             "samples": (read_json(directory / "client-noise.json") if streamed_noise else
+                                             "samples": (read_json(directory / "client-noise.json") if streamed_noise or affinity else
                                                          client_final.verify(coordinate, directory) if final else
                                                          client.verify(directory, coordinate) if sizing else
                                                          read_json(directory / f"noise-{kind}.json") if diagnostic
@@ -248,7 +260,7 @@ def execute(key, mode, baseline, experiment="paired"):
                                      "provenance.json", "split-admissions.json", "split-peer.json"):
                             if (directory / name).is_file():
                                 shutil.copyfile(directory / name, output / name)
-                if streamed_noise:
+                if streamed_noise or affinity:
                     evidence["status"] = "diagnostic-complete"
                 elif final:
                     evidence["summary"] = client_final.summarize(evidence)
@@ -260,7 +272,7 @@ def execute(key, mode, baseline, experiment="paired"):
                 else:
                     evidence["status"] = "diagnostic-complete"
             finally:
-                write_json(output / ("client-noise.json" if streamed_noise else
+                write_json(output / ("client-affinity.json" if affinity else "client-noise.json" if streamed_noise else
                                      "client-final.json" if final else "client-pilot.json" if sizing else
                                      f"noise-{kind}.json" if diagnostic else "paired-probe.json"), evidence)
 
@@ -270,10 +282,10 @@ if __name__ == "__main__":
     parser.add_argument("model")
     parser.add_argument("mode", choices=("standalone", "split"))
     parser.add_argument("baseline")
-    parser.add_argument("experiment", nargs="?", choices=("paired", "noise-pilot", "noise-profile", "client-pilot", "client-final", "client-noise"), default="paired")
+    parser.add_argument("experiment", nargs="?", choices=("paired", "noise-pilot", "noise-profile", "client-pilot", "client-final", "client-noise", "client-affinity"), default="paired")
     args = parser.parse_args()
     try:
-        with cancel_on_signal(), time_budget(3600 if args.experiment == "client-noise" else 14400):
+        with cancel_on_signal(), time_budget(3600 if args.experiment in {"client-noise", "client-affinity"} else 14400):
             execute(args.model, args.mode, args.baseline, args.experiment)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         sys.exit(str(error))

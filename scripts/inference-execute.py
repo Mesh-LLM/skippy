@@ -98,7 +98,7 @@ def server_command(worker, phase_profile=False):
     return args
 
 
-def execute(profile, key, mode, repetitions=1, probe=None, phase_profile=False):
+def execute(profile, key, mode, repetitions=1, probe=None, phase_profile=False, server_probe=None):
     sha, gpu = authority()
     result = plan(profile, sha)
     if not any(row["id"] == f"{key}-{mode}" for row in result["rows"]):
@@ -151,7 +151,9 @@ def execute(profile, key, mode, repetitions=1, probe=None, phase_profile=False):
             score(coordinate, output, profile)
             if profile == "pr":
                 streaming(coordinate, output)
-                if probe is not None:
+                if server_probe is not None:
+                    server_probe(coordinate, output, server.pid)
+                elif probe is not None:
                     probe(coordinate, output)
                 else:
                     for repetition in range(repetitions):

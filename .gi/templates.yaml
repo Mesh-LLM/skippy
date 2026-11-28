@@ -668,6 +668,10 @@
             {
               "value": "client-noise",
               "label": "client-noise"
+            },
+            {
+              "value": "client-affinity",
+              "label": "client-affinity"
             }
           ],
           "default": "paired"

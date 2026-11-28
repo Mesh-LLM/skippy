@@ -86,10 +86,10 @@ def host_record():
             "cgroup_ancestors": groups, "process_cgroup": group}
 
 
-def measure(model, output):
+def measure(model, output, *, registered=None, observer=None, sender=None):
     telemetry = output / "telemetry"
     telemetry.mkdir()
-    evidence = {"registration": registration(), "diagnostic_only": True, "status": "incomplete", "samples": []}
+    evidence = {"registration": registered or registration(), "diagnostic_only": True, "status": "incomplete", "samples": []}
     done, errors = threading.Event(), []
     def sample():
         try:
@@ -108,12 +108,22 @@ def measure(model, output):
             try:
                 for prompt in prompts(model):
                     request = expected_body(model, prompt)
+                    before = observer.before(prompt) if observer is not None else None
                     row = {"id": prompt["id"], "bucket": prompt["bucket"], "request": request,
                            "started_ns": time.perf_counter_ns(), "started_wall_ns": time.time_ns()}
+                    if before is not None:
+                        row["affinity_before"] = before
                     evidence["samples"].append(row)
-                    row["raw_sse"] = curl(["--no-buffer", "-H", "Content-Type: application/json", "--data-binary",
-                                           json.dumps(request), ENDPOINT + "/v1/chat/completions"], 180)
+                    if sender is None:
+                        row["raw_sse"] = curl(["--no-buffer", "-H", "Content-Type: application/json", "--data-binary",
+                                               json.dumps(request), ENDPOINT + "/v1/chat/completions"], 180)
+                    else:
+                        row.update(sender(request))
                     row["completed_ns"] = time.perf_counter_ns()
+                    if row.get("event_parse_errors"):
+                        raise ValueError("diagnostic content-event capture could not parse the stream")
+                    if observer is not None:
+                        row["affinity_after"] = observer.after()
                     row["parsed"] = parse(row["raw_sse"], request)
                     shape = prompt["bucket"].split("-")[-1]
                     count = row["parsed"]["usage"]["prompt_tokens"]

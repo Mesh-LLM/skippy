@@ -389,6 +389,21 @@ final timing path and cannot qualify performance or contribute final pairs.
 Its purpose is to distinguish native generation variability from delivery
 variability before selecting a change; correlations alone do not prove a cause.
 
+`client-affinity`, registered in `ci/inference-client-affinity.json`, is a
+two-server within-process crossover on the original standalone host. Its three
+existing workload repetitions use stock/pinned/stock in one server and
+pinned/stock/pinned in the other, switching before normal warmups. Two additional
+largest-shape warmups identify the owned scheduler TID by interval CPU-time
+deltas, process identity and start time; a truncated thread name or lowest TID
+does not establish identity. Only that thread's CPU mask changes. Other masks
+and the native iteration worker-pool count must remain unchanged, inherited
+pinning invalidates the diagnostic, and original affinity is restored on exit.
+Per-request scheduler runtime, run-queue wait and migration deltas accompany
+raw SSE, native timings and diagnostic receive-event timestamps. This is a
+placement experiment, not final client qualification; stock staying on CPU9
+produces no useful placement contrast, and two startups cannot establish lower
+between-start variance. No persistent machine or GPU policy changes occur.
+
 Scheduled PR-profile smoke rows run the same design with main in both arms;
 their paired receipts retain the noise check in Actions artifacts. The twelve
 AgentX workloads and their saved historical baseline policy are separate.
