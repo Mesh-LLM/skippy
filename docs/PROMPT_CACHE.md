@@ -111,7 +111,12 @@ Prefix lookup and restore run as one cache operation under the runtime lock.
   it for a runtime whose cache operation must capture state mid-prompt.
 
 `SKIPPY_PREFILL_ADMISSION=serialized|cooperative` overrides the configured
-policy for a benchmark or an incident without a replan. Whether a step mixed
+policy for a benchmark or an incident without a replan. `skippy serve`
+refuses `batch_prefill_chunk` and `batch_prefill_shared_tokens` under a
+configured serialized policy, but the override stays an escape hatch:
+`cooperative` lets them through a serialized plan, and `serialized` over a
+cooperative plan starts the stage with a warning that the chunk setting goes
+unread and prompts prefill one microbatch at a time. Whether a step mixed
 prompt chunks with decode rows is visible per native batch on the
 `stage.scheduler_feature_iteration` span (`skippy.scheduler.batch_size`,
 `skippy.scheduler.token_count`).

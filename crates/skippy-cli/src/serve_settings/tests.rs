@@ -899,7 +899,11 @@ fn checkpoint_ram_budget_does_not_require_disk() {
     );
 }
 
-fn check_prefill_chunking(flags: &[&str], split: bool) -> Result<()> {
+fn check_prefill_chunking(
+    flags: &[&str],
+    split: bool,
+    admission_override: Option<skippy_protocol::StagePrefillAdmission>,
+) -> Result<()> {
     let mut argv = vec!["skippy", "serve", "--model", "missing.gguf"];
     argv.extend_from_slice(flags);
     let Command::Serve(args) = parse_test(&argv).unwrap().command else {
@@ -915,7 +919,9 @@ fn check_prefill_chunking(flags: &[&str], split: bool) -> Result<()> {
         });
     }
     args.public.settings.apply_stage(&mut stage).unwrap();
-    args.public.settings.validate_prefill_chunking(&stage)
+    args.public
+        .settings
+        .validate_prefill_chunking_with(&stage, admission_override)
 }
 
 #[test]
@@ -962,7 +968,7 @@ fn chunk_settings_the_selected_prefill_path_ignores_are_rejected() {
             "requires cooperative prefill admission",
         ),
     ] {
-        let error = check_prefill_chunking(flags, split).unwrap_err();
+        let error = check_prefill_chunking(flags, split, None).unwrap_err();
         assert!(error.to_string().contains(message), "{flags:?}: {error}");
     }
 }
@@ -991,8 +997,31 @@ fn chunk_settings_the_selected_prefill_path_reads_are_accepted() {
             true,
         ),
     ] {
-        check_prefill_chunking(flags, split).unwrap();
+        check_prefill_chunking(flags, split, None).unwrap();
     }
+}
+
+#[test]
+fn the_admission_override_stays_an_escape_hatch_for_batch_prefill_chunking() {
+    use skippy_protocol::StagePrefillAdmission::{Cooperative, Serialized};
+    let adaptive = ["--batch-prefill-chunk", "adaptive"];
+    let serialized_plan = [
+        "--batch-prefill-chunk",
+        "adaptive",
+        "--prefill-admission",
+        "serialized",
+    ];
+    check_prefill_chunking(&serialized_plan, false, Some(Cooperative)).unwrap();
+    check_prefill_chunking(&adaptive, false, Some(Serialized)).unwrap();
+    assert!(check_prefill_chunking(&serialized_plan, false, Some(Serialized)).is_err());
+    assert!(
+        check_prefill_chunking(
+            &["--batch-prefill-chunk", "adaptive", "--prefix-cache", "off"],
+            false,
+            Some(Cooperative),
+        )
+        .is_err()
+    );
 }
 
 #[test]
