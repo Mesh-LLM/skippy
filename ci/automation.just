@@ -18,9 +18,40 @@ inference-contracts:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_peer_evidence.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_contracts.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_probe.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_noise.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_decision.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_power.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_futility.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_noise.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_thread_affinity.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_stream_capture.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_affinity.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_timeline.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_scheduling_probe.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_phases.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_client_collect.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_pairs.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_paired_execution.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/jy_read_recovery.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_markdown.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_nightly.py
+
+[positional-arguments]
+inference-client-plan pilot output:
+    @"{{ automation_python }}" scripts/inference-client-plan.py "$@"
+
+[positional-arguments]
+inference-client-coverage output:
+    @"{{ automation_python }}" scripts/inference-client-coverage.py "$@"
+
+[positional-arguments]
+inference-client-futility pilot output:
+    @"{{ automation_python }}" scripts/inference-client-futility.py "$@"
+
+[positional-arguments]
+inference-scheduling-preflight output:
+    @"{{ automation_python }}" scripts/inference-scheduling-preflight.py "$@"
 
 inference-publication-test:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_publication.py

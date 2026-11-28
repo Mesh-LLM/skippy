@@ -1,0 +1,147 @@
+{
+  "protocol": "DGX Spark release client paired qualification v3",
+  "status": "blocked: historical noise sensitivity excludes current lease grid; fresh diagnosis/pilot and validated power required",
+  "baseline_sha": "cc2a27435e798649a9cb938d600d39722e4a2263",
+  "configurations": {
+    "qwen3-coder-30b-a3b-split": {
+      "pairs_per_phase": null,
+      "planning_evidence": null
+    },
+    "qwen35-4b-standalone": {
+      "pairs_per_phase": null,
+      "planning_evidence": null
+    }
+  },
+  "scope": "Warm uncached concurrency-one client performance, source-built release/static CUDA; server phases diagnostic",
+  "client_workload": "DGX Spark client warm uncached v1",
+  "primary_metrics": {
+    "ttft_ms": "lower",
+    "tpot_ms": "lower",
+    "request_tok_s": "higher"
+  },
+  "shapes": [
+    0,
+    1,
+    2
+  ],
+  "material_effect": 0.02,
+  "maximum_pointwise_ci95_ratio_half_width": 0.01,
+  "placebo_ci95_band": [
+    0.99,
+    1.01
+  ],
+  "estimator": "Geometric mean of within-pair candidate/main arm-summary ratios",
+  "interval": "Pointwise conservative minimum-stratum-df t interval for equally weighted balanced AB/BA means with unpooled variances; independent Gaussian pairs required",
+  "seed": 20261129,
+  "schedule": "Alternate AB/BA pair order; randomize balanced A/A-first vs A/B-first positions separately within each order stratum; count must be a multiple of four",
+  "framing_gate": "TPOT requires matching per-request content-event counts across each pair; both arms use terminal usage, no token IDs, and disclose one-token-first-content assumption",
+  "decision": "Strict A/B material-margin interiors for within-tolerance/non-regression; closed A/A placebo band; all primary endpoints must pass. Historical labels unchanged.",
+  "phase_diagnostics": "After client timing only: three separate warmed non-streaming probe repetitions; retain and report all per-shape server-phase ratios and intervals, including losses; excluded from client gate",
+  "invalid_run_policy": "Any missing role archive, identity, quality, cache/token, stream, framing or acquisition proof invalidates the affected claim. Preserve all data. No dropping samples, outcome-based extensions or threshold changes.",
+  "power_requirement": "At least 90% modeled joint probability of all A/A calibration and A/B precision/non-regression gates under parity and a 0.5% candidate loss; conservative variance/dependence sensitivity before fixing count",
+  "budget": {
+    "max_usd": 0,
+    "max_duration_s": 14400,
+    "no_preemption": true
+  },
+  "historical_evidence": "Prior paired-probe v1 labels remain unchanged; this registration never relabels historical inconclusive observations",
+  "power_planning": {
+    "minimum_pairs": 16,
+    "pilot_pairs": 8,
+    "ab_sd_factors": [
+      1,
+      1.5,
+      2
+    ],
+    "candidate_loss_scenarios": [
+      0,
+      0.005
+    ],
+    "historical_inadmissible_ci_width_proxy_factor": 2.5,
+    "variance_assumption": "Independent Gaussian pairs within each order; separate pilot SD envelopes for 18 endpoint/order cells required before positive admission",
+    "endpoint_dependence": "Arbitrary; marginal failure probabilities added by union bound",
+    "joint_power_target": 0.9,
+    "lease_seconds": 14400,
+    "setup_build_upload_reserve_seconds": 4200,
+    "method": "balanced-order-minimum-df-t-simulation-v1",
+    "validation_status": "BLOCKED: conservative interval implemented; unequal-order variance envelopes, drift sensitivity, actual-procedure power and authenticated replay not validated",
+    "historical_futility_pooled_sd_factor": 3
+  },
+  "coverage_audit": {
+    "procedure": "Superseded v2: 100000 fixed-seed stratified percentile resamples, production ranks2499/97500; integer-weight scalar crosschecks",
+    "outer_replicates_per_count": 4096,
+    "counts": [
+      16,
+      20,
+      24
+    ],
+    "observed_coverage": [
+      0.9111328125,
+      0.927734375,
+      0.922607421875
+    ],
+    "simultaneous_99pct_mc_upper": [
+      0.9227845074596258,
+      0.9382793069824055,
+      0.9335099295431615
+    ],
+    "model": "Independent Gaussian pairs, equal variances within balanced AB/BA strata, true log effect0",
+    "finding": "Superseded nominal95% percentile interval inadmissible at these counts; v3 uses the documented conservative t interval. No final acquisition used v2. Historical measurements and labels unchanged."
+  },
+  "interval_method": "balanced-order-minimum-df-t-v1",
+  "critical_values": {
+    "7": 2.364625,
+    "9": 2.262158,
+    "11": 2.200986
+  },
+  "analytic_futility_audit": {
+    "qwen35-4b-standalone": {
+      "method": "gaussian-aa-center-necessary-condition-v1",
+      "status": "conditional_futility",
+      "eligible_for_registration": false,
+      "source_sha": "7895aca17e09153a00debd4e5ae5672431254ad1",
+      "baseline_sha": "cc2a27435e798649a9cb938d600d39722e4a2263",
+      "pooled_sensitivity_sd": 0.12578296626721047,
+      "necessary_endpoint": {
+        "shape": 2,
+        "metric": "tpot_ms"
+      },
+      "lease_grid": [
+        {
+          "pairs": 16,
+          "necessary_aa_probability_upper": 0.24952893079783586
+        },
+        {
+          "pairs": 20,
+          "necessary_aa_probability_upper": 0.277826252966158
+        },
+        {
+          "pairs": 24,
+          "necessary_aa_probability_upper": 0.3030870431017274
+        }
+      ],
+      "pilot_sha256": "80dd9a97a944ec61267378a4f0fc8ba4615fd11b861d4145cc838933a514eec3",
+      "audit_sha256": "4109bee1a235328bb24b7e55a42eacbb01e8ea88c153f1eba21d9da24a6e30ee"
+    },
+    "qwen3-coder-30b-a3b-split": {
+      "method": "gaussian-aa-center-necessary-condition-v1",
+      "status": "conditional_futility",
+      "eligible_for_registration": false,
+      "source_sha": "7895aca17e09153a00debd4e5ae5672431254ad1",
+      "baseline_sha": "cc2a27435e798649a9cb938d600d39722e4a2263",
+      "pooled_sensitivity_sd": 0.17651447964577716,
+      "necessary_endpoint": {
+        "shape": 0,
+        "metric": "ttft_ms"
+      },
+      "lease_grid": [
+        {
+          "pairs": 16,
+          "necessary_aa_probability_upper": 0.17927898258170713
+        }
+      ],
+      "pilot_sha256": "047c763e49003ff0c4833ce356a95ab37fc279203c0ab53a55247b22638da94b",
+      "audit_sha256": "040e8360313b5477c2b393b0b78d283b5d72aaebae74fb204edba5f6f84085d7"
+    }
+  }
+}

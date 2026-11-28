@@ -152,10 +152,11 @@ jobs fail qualification and cannot satisfy `PR checks`.
 Qualification may queue behind another PR's atomic Spark pair; the PR
 budget allows up to 90 minutes for placement and queueing instead of failing
 fast. Once either split member (or the standalone job) is observed running,
-the controller gives it 31 minutes to finish: the native 30-minute lease plus
+the controller gives it 241 minutes to finish: the native four-hour paired lease plus
 its 60-second grace. This execution clock starts once and never resets on
-later status polls or when the other split member starts. The Actions job
-allows 130 minutes in total, leaving nine minutes for setup, evidence and
+later status polls or when the other split member starts. A local dispatch of multiple
+PR configurations receives a fresh queue allowance for each configuration. The Actions job
+allows 340 minutes in total, leaving nine minutes for setup, evidence and
 cleanup. Nightly/release total deadlines and native lease budgets are unchanged.
 Split readiness uses a control listener on each reserved machine, bound to the
 JY formation, source SHA, model, profile, role and native attempt ID. The leader
@@ -175,7 +176,10 @@ The protected controller requires both formation members to succeed on their
 distinct reserved nodes with overlapping execution windows and matching
 two-way `split-peer.json` evidence. It checks the leader's `qualification.json`
 and worker's peer receipt before accepting the split, independently of optional
-throughput reporting. These identities are diagnostic provenance, not secrets.
+throughput reporting. Paired runs retain that mutual proof in every arm archive.
+Both roles also publish their final candidate-arm peer evidence at the top level,
+so the protected formation check continues to verify the candidate attempts while
+the controller independently collects the complete paired design. These identities are diagnostic provenance, not secrets.
 Older split receipts without this evidence cannot qualify a new run; update the
 candidate harness from main before rerunning qualification.
 Branch PRs retain
@@ -217,6 +221,233 @@ The lab-results comment uses `scripts/inference-report.sh` with hosted-runner
 `gh` and `jq`; it needs no Rust setup or compilation. It checks receipt source,
 configuration and native-attempt identity, updates only its bot-owned comment,
 and refuses to replace results for a newer commit or workflow attempt.
+
+PR throughput comparisons pin current protected main during admission, regardless
+of the latest nightly outcome. Each PR-profile native job builds that main commit
+in a separate disposable worktree and retains the candidate build. Both revisions
+run inside the same exclusive job or atomic two-Spark formation. The two roles
+keep their placement and wait at a barrier after each restarted server arm.
+Build hashes, source commits, host/kernel/driver identities, raw responses and
+client timings remain in the lab evidence. All builds finish before measurement.
+Both source trees use the candidate's pinned qualification build driver and
+Just recipes, with each tree supplying its own source and native inputs. Rust
+uses the release profile at opt-level 3; the CUDA native libraries retain their
+Release/static configuration. Executables are installed in
+`target/inference-bin`, and the v3 cache identity records the shared driver hash,
+source, release settings, features, linkage and environment overrides. Different
+main/candidate build policies fail admission. This qualifies the source-built
+static CUDA configuration; it does not qualify a shipped dynamic runtime package.
+Earlier dev-profile receipts retain their original source and diagnostic scope.
+Each arm has a top-level evidence archive because JY does not upload nested
+directories. Collection requires every arm archive in the uploaded manifest,
+including the worker's archives for split runs, and retains their hashes.
+
+The fixed design runs six main/main pairs for noise calibration, followed by six
+main/candidate pairs, alternating A/B and B/A order. Every arm repeats each of
+the three prompt shapes three times. A shape-matched 64-token warmup precedes
+each uncached 128-token measured response at concurrency one. Prefixes differ
+between repetitions; cached or truncated responses invalidate the evidence.
+Quality, offload, streaming and native split admission checks run for every arm.
+No changes to the workload fixtures are accepted between the two revisions.
+
+The controller recomputes per-shape server-phase rates and paired log-ratio
+Student-t intervals (six pairs, df=5, pointwise 95%). It does not treat nested
+requests as independent rounds or combine different prompt lengths. A/A noise
+is the maximum absolute log-interval endpoint, converted back to a percentage.
+A performance verdict requires the candidate interval to clear that envelope;
+an A/A interval excluding equality, or an envelope above 5%, makes the comparison
+inconclusive. These per-metric intervals have no matrix-wide multiplicity
+correction. Qualification still tests correctness and complete evidence;
+inconclusive performance is not a claimed win or loss. The PR table reports the
+interval and noise alongside each estimate. Historical runs never replace a
+missing paired comparison.
+
+The opt-in `noise-pilot` experiment is a separate diagnostic, registered in
+`ci/inference-noise-pilot.json`. It runs two fresh main-only split arms with
+cycled/blocked shape order reversed between arms, twelve repetitions per shape
+and condition, and unchanged warmup/output lengths. The pinned InferenceKit
+wrapper records environment capabilities before timing. One-second GPU and host
+telemetry, raw responses, quality checks and mutual peer identities are archived
+for both roles. Default boost clocks remain in effect. This instrumented pilot
+writes `noise-pilot.json`, never a paired qualification receipt or speed verdict.
+Its requests are nested observations for diagnosing noise, not independent rounds.
+The separately registered `noise-profile` experiment in
+`ci/inference-noise-profile.json` uses three repetitions per condition and
+enables existing native OTLP phase spans on both roles. It retains
+`noise-profile.json` and per-arm `phases.jsonl` for correlating chunk counts,
+runtime locks, compute, writes and downstream waits. Instrumentation changes
+timing; this experiment likewise cannot produce performance qualification.
+The phase diagnostic explicitly sets `--telemetry-level debug`; a file sink alone
+preserves the server's summary level. Every leader request must have one matching
+prefill span with its phase breakdown and response timing. Worker traces must
+contain binary decode and message timing spans. Missing detailed spans fail the
+diagnostic even when the trace file is nonempty.
+For example, on an already admitted exclusive split allocation:
+
+```sh
+just inference-paired qwen3-coder-30b-a3b split cc2a27435e798649a9cb938d600d39722e4a2263 noise-pilot
+```
+
+The registered later performance target is a 2% material effect with at most
+1% pointwise 95% CI half-width. Choose and register the final round count from
+the pilot before fresh A/A and A/B collection; do not extend a final run until
+it becomes significant. Historical six-round inconclusive runs retain their
+original verdicts. The current v1 verdict implementation still needs an explicit
+within-tolerance decision and sufficient live precision before performance
+resolution can be claimed.
+
+The separate `client-pilot` experiment is registered in
+`ci/inference-client-pilot.json` for Coder split and Qwen3.5-4B standalone.
+It runs eight independent main/main pairs on one exclusive allocation with
+fresh server processes and balanced nominal arm order. This is a sizing pilot,
+not the final performance comparison. It records all arm durations and paired
+log-ratio vectors; it cannot issue an equivalence or candidate verdict.
+
+Each arm uses the pinned `scripts/inferencekit.sh bench serve` streaming client
+for three cycled shapes, three repetitions per shape, two unique 64-token
+warmups before each measured 128-token request, concurrency one. Both arms use
+the same release/static build policy. Phase tracing and diagnostic samplers
+are off during client timing; native logging remains enabled for offload proof.
+The first two pairs check instrumentation; all eight are required for sizing.
+Changing the recipe, client or workload requires a new sizing pilot.
+
+Primary endpoints are per-shape median client TTFT, median client TPOT, and
+output tokens divided by the sum of measured request E2E seconds. The latter
+excludes warmups and other shapes; it measures concurrency-one service windows,
+not loaded capacity. The client process persists within each arm but opens a
+new HTTP socket for each request, so TTFT and E2E include connection time.
+TPOT uses `(last content event - first content event)/(output tokens - 1)`;
+without streamed token IDs the first content event is assumed to hold one token.
+It is not an exact inter-token latency measure. Server phases remain separate
+diagnostics. Neither three requests per shape nor this pilot supports a p95 gate.
+
+The adapter independently checks immutable input/output indexes, artifact hashes,
+content-event timelines, terminal usage, full length termination, zero cached
+tokens and constant input token counts. SSE event counts never count output
+tokens. Warmups are retained but excluded from paired summaries. Tool-level
+one-round summaries and their absent intervals are not final comparison evidence.
+Every role retains its per-arm archive and existing native quality, admission,
+offload and mutual completion proofs. For an admitted allocation:
+
+```sh
+just inference-paired qwen3-coder-30b-a3b split cc2a27435e798649a9cb938d600d39722e4a2263 client-pilot
+```
+
+Final acquisition remains unregistered until order-specific pilot variance,
+drift sensitivity and arm durations establish a feasible fixed count under the four-hour lease. The 2%
+material effect and 1% maximum pointwise interval half-width remain unchanged.
+
+The opt-in `client-final` implementation has its own registration in
+`ci/inference-client-final.json`. It currently refuses acquisition: both counts
+and power plans are unset. A final registration must embed a feasible power plan
+with a fixed count of at least sixteen pairs per phase, in multiples of four, and at least 90%
+modeled joint power for parity and a 0.5% candidate loss, including every declared
+variance sensitivity. A plan exceeding the four-hour lease is rejected before
+starting server arms. Sizing data never contribute pairs to final qualification.
+
+The earlier `just inference-client-plan` implementation is a retained
+fixed-width heuristic only. Its `2.5*SD/sqrt(pairs)` width proxy does not simulate
+the realized bootstrap interval and did not preserve the observed split arm-order
+effect. Its scores are **inadmissible** for final registration; historical
+estimates remain available without becoming power guarantees. Final acquisition
+is hard-disabled. A subsequent coverage audit of the actual fixed-seed procedure
+at 16/20/24 pairs found only 91.11%/92.77%/92.26% coverage in 4,096 independent
+Gaussian trials per count. Simultaneous 99% Monte Carlo upper bounds were
+92.28%/93.83%/93.35%, below the nominal 95%. Thus reproducing this bootstrap
+cannot certify positive qualification at those counts. The prospective v3 interval uses a conservative minimum-stratum-df t interval
+with unpooled order variances. Its coverage argument, independent numerical checks
+and assumptions are in [inference-client-statistics.md](inference-client-statistics.md).
+The analytic necessary-calibration screen (`just inference-client-futility PILOT OUTPUT`)
+also excludes the present full lease grid under the declared historical 3x Gaussian
+noise sensitivity. Even granting zero-width intervals, its maximum necessary A/A
+probabilities are only 30.31% standalone and 17.93% split, below the 90% joint-power
+target. This is conditional futility evidence, not a measured regression. Diagnosis,
+fresh cadence-matched evidence and power validation remain pending. Counts remain unset.
+
+`just inference-scheduling-preflight OUTPUT` is a separate explicit capability
+probe on the original Spark host. It builds no model binary and cannot enable
+qualification. Under the ordinary job account it captures two synthetic Python
+threads with `--sample=none --cpuctxsw=process-tree --trace=osrt`, checks their
+actual OS TIDs, 32 known sleep boundaries and a same-host monotonic clock join
+no wider than 20 microseconds. The profiler receives a cleared allowlisted
+environment. Reports and SQLite remain private and are removed; artifacts contain
+only numeric transitions, clock bounds and capability diagnostics. Missing or
+ambiguous records produce NOT RUN, never inferred scheduling attribution. A
+successful synthetic probe still does not identify the serving receiver TIDs or
+establish the runtime's delay mechanism.
+
+Power evidence must bind the configuration, baseline, pilot source, exact pilot
+and independent-audit file digests, nine distinct endpoint cells, and the reserved
+placement. Registration rejects mismatches before server arms start. The actual
+allocation must match that registered placement. The opt-in dispatcher/independent raw collector for the new receipt is implemented,
+but protected/default activation and live final collection remain pending. A directly
+launched native success cannot close the acceptance criterion.
+
+Final time blocks contain one A/A pair and one A/B pair. The count is a multiple
+of four, and A/A-first versus A/B-first positions are balanced separately within
+each AB/BA arm-order stratum. Pointwise v3 intervals use equally weighted order
+means, unpooled within-order sample variances, and the conservative t critical
+with degrees of freedom equal to the smaller stratum's sample size minus one.
+A constant signed order effect cancels in the estimate; unequal order variances
+are allowed under independent Gaussian pairs. Drift, changing position effects
+and common A/A bias remain outside that coverage proof. Nested requests never
+become independent units. This prospective correction does not relabel
+historical results and still requires fresh validation.
+
+Each endpoint's complete A/A interval must lie inside `[0.99, 1.01]`. Its A/B
+ratio-scale half-width must be at most 1%. An A/B interval strictly inside
+`(0.98, 1.02)` earns `within_tolerance`; native metric direction determines strict
+non-regression or a material change beyond 2%. Touching the adverse material
+boundary does not establish non-regression. Every endpoint must pass. Invalid
+calibration or unresolved margins cannot pass; a calibrated clear regression
+fails even if imprecise. Framing compatibility is checked per shape, so a
+mismatch invalidates that shape's TPOT while the aggregate still requires all
+endpoints. Constant prompt token shapes and complete provenance remain required.
+
+After the measured client window, each final arm collects three separate
+non-streaming server-phase probe repetitions. All phase ratios and intervals,
+including losses, are retained as diagnostics outside the client verdict. A
+client pass does not establish server-phase non-regression. Historical v1
+inconclusive phase results remain unchanged. The default `paired` rollout and
+protected legacy CI remain separate until the new registered protocol is
+validated and explicitly activated.
+
+`client-noise` is a separate, bounded standalone diagnostic registered in
+`ci/inference-client-noise.json`. Two fresh pinned-main arms send the original
+client-pilot request bodies through a diagnostic curl stream capture. Complete
+SSE, including native terminal phase timings, is retained alongside monotonic
+request boundaries and one-second GPU/CPU frequency, thread-placement and
+cgroup quota/throttling counters. This acquisition is not the pinned client's
+final timing path and cannot qualify performance or contribute final pairs.
+Its purpose is to distinguish native generation variability from delivery
+variability before selecting a change; correlations alone do not prove a cause.
+
+`client-affinity`, registered in `ci/inference-client-affinity.json`, is a
+two-server within-process crossover on the original standalone host. Its three
+existing workload repetitions use stock/pinned/stock in one server and
+pinned/stock/pinned in the other, switching before normal warmups. Two additional
+largest-shape warmups identify the owned scheduler TID by interval CPU-time
+deltas, process identity and start time; a truncated thread name or lowest TID
+does not establish identity. Only that thread's CPU mask changes. Other masks
+and the native iteration worker-pool count must remain unchanged, inherited
+pinning invalidates the diagnostic, and original affinity is restored on exit.
+Per-request scheduler runtime, run-queue wait and migration deltas accompany
+raw SSE, native timings and diagnostic receive-event timestamps. This is a
+placement experiment, not final client qualification; stock staying on CPU9
+produces no useful placement contrast, and two startups cannot establish lower
+between-start variance. No persistent machine or GPU policy changes occur.
+
+Scheduled PR-profile smoke rows run the same design with main in both arms;
+their paired receipts retain the noise check in Actions artifacts. The twelve
+AgentX workloads and their saved historical baseline policy are separate.
+The paired native budget is four hours, with additional controller cleanup time.
+Offline protocol, statistics and reporting checks run with `just ci-automation`.
+They do not establish device qualification or a measured noise floor.
+
+Deployment requires the protected controller to reach main and JY's installed
+`.gi/templates.yaml` definitions to be synced. Before that controller is merged,
+old controllers retain their legacy smoke behavior through the template's
+explicit `legacy` default; they cannot produce a paired comparison receipt.
 
 The shared report renderer takes normalized qualification JSON. It renders
 Mermaid charts for Actions summaries and saves the Hugging Face card’s PNG
@@ -998,3 +1229,47 @@ Enable the llama schedule only after source regeneration, full candidate CI,
 bounded repair and exact-commit PR publication work in acceptance pilots.
 
 No hosted/hardware capacity or secret configuration is implied by these files.
+
+The opt-in `client-timeline` diagnostic uses two fresh main servers on the original
+standalone pilot host. It checks installed Nsight help, launches only the owned
+server through `env -i`, warms it before interactive graph-level collection, and
+caps collection at 120 seconds. It preserves the original cycled client bodies.
+CPU sampling/context switches and GPU counters are disabled; no host policy or
+privilege changes are made. The pinned InferenceKit analyzer runs on the allocated
+host. Since it may not support graph-only activities, a separate bounded numeric
+GPU/API interval export retains graph data without arbitrary profiler strings.
+Raw `.nsys-rep` and SQLite files live outside the artifact directory, are analyzed
+locally and removed before cleanup; they are never uploaded without user review.
+These traces can diagnose host launch gaps versus GPU graph spans, but cannot
+rank kernels inside graphs, establish an unprofiled speedup, or enter final pairs.
+
+The explicit `--experiment client-final` dispatch route requires a registered
+count/power design before creating its ledger or reserving any hardware. The
+independent collector downloads every uploaded arm on every reserved role,
+checks archive hashes and safe member rosters, reconstructs the pinned client
+measurements and server-phase diagnostics, verifies source/build/offload,
+quality and complete streams, and checks mutual split attempts and matching
+native admission digests. Missing raw evidence or any non-PASS final performance
+verdict fails collection after retaining available receipt/report evidence.
+The default remains the older `paired` route. The current unregistered design
+and simulation fence prohibit real final admission on either route; synthetic
+collector tests and ordinary legacy CI cannot establish final qualification.
+
+The main-only `client-noise` diagnostic registration v2 enables debug native-ABI
+and scheduler OTLP timings to locate the remaining pre-launch host gap. The
+original request bodies/order, sampling flags and token counts are unchanged;
+all streams and content-event timestamps remain raw evidence. Each request
+must retain enough innermost native iteration-call spans; nested ABI wrappers
+never become extra samples. Detailed native sampler spans may be unavailable
+in a static executable and cannot be inferred from their absence. Debug trace
+cost is part of this diagnostic, so none of these requests enters sizing or
+final qualification. Earlier v1 evidence keeps its original scope and labels.
+
+The coverage audit separately screened every lease-feasible count, without
+assuming power is monotone in count: standalone 16/20/24 and split16. The
+necessary placebo gate had zero passes in4,096 trials at each count under the
+pooled3x Gaussian sensitivity model; the simultaneous one-sided probability
+upper bound was0.147%. This is conditional futility evidence, not heterogeneous
+variance certification or permission to acquire a final comparison. A positive
+power design must account for unequal order-stratum variances, pilot uncertainty,
+Monte Carlo multiplicity, drift assumptions, and actual-interval coverage.

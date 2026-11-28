@@ -1,0 +1,16 @@
+{
+  "protocol": "DGX Spark scheduler affinity crossover diagnostic v1",
+  "baseline_sha": "cc2a27435e798649a9cb938d600d39722e4a2263",
+  "configuration": "qwen35-4b-standalone",
+  "node": "spark-000586",
+  "hostname": "spark-a29c",
+  "cpu": 9,
+  "arms": [["stock", "pinned", "stock"], ["pinned", "stock", "pinned"]],
+  "purpose": "Test whether changing only the hot scheduler thread placement changes native decode and event spacing within the same warmed server; no performance qualification",
+  "identification": "Unique dominant skippy-iteration thread by server PID, start ticks and CPU-time deltas in each of two extra64-token largest-shape warmups; reject ambiguity; never select by name or TID order alone",
+  "workload": "Original27 client-pilot request bodies once per server, in original cycled order; switch before each repetition's normal warmups",
+  "intervention": "Only identified TID mask changes to CPU9; original mask restored for stock blocks and on every exit. Preserve other masks; detect new threads inheriting pinned mask and invalidate capture",
+  "records": ["all raw SSE and native terminal timings", "diagnostic content-event receive timestamps", "per-request scheduler runtime/runqueue/migration deltas", "thread IDs/start times/masks/counts", "GPU/CPU/cgroup telemetry"],
+  "interpretation": "Repeatable changes following both reversals implicate this placement policy on this host, not a specific CPU mechanism. No stock placement contrast is uninformative. Two servers do not establish lower between-start variance; no samples enter final qualification.",
+  "budget": {"approved": true, "max_usd": 0, "max_duration_s": 14400, "controller_duration_s": 3600, "no_preemption": true}
+}
