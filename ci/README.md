@@ -364,6 +364,18 @@ probabilities are only 30.31% standalone and 17.93% split, below the 90% joint-p
 target. This is conditional futility evidence, not a measured regression. Diagnosis,
 fresh cadence-matched evidence and power validation remain pending. Counts remain unset.
 
+`just inference-scheduling-preflight OUTPUT` is a separate explicit capability
+probe on the original Spark host. It builds no model binary and cannot enable
+qualification. Under the ordinary job account it captures two synthetic Python
+threads with `--sample=none --cpuctxsw=process-tree --trace=osrt`, checks their
+actual OS TIDs, 32 known sleep boundaries and a same-host monotonic clock join
+no wider than 20 microseconds. The profiler receives a cleared allowlisted
+environment. Reports and SQLite remain private and are removed; artifacts contain
+only numeric transitions, clock bounds and capability diagnostics. Missing or
+ambiguous records produce NOT RUN, never inferred scheduling attribution. A
+successful synthetic probe still does not identify the serving receiver TIDs or
+establish the runtime's delay mechanism.
+
 Power evidence must bind the configuration, baseline, pilot source, exact pilot
 and independent-audit file digests, nine distinct endpoint cells, and the reserved
 placement. Registration rejects mismatches before server arms start. The actual
