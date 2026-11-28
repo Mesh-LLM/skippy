@@ -45,12 +45,14 @@ contract; no downstream product's workflow topology applies here.
   changes since a verified successful ancestor main-push CI run so coalesced
   and failed pushes cannot hide untested inputs. If previous coverage cannot
   be verified, require both device smokes and Graph Contracts. The protected
-  inference workflow uses its separate qualification paths in its native
-  trigger for the seven Spark configurations. Matching PRs automatically run
+  inference workflow starts without a native PR path filter and applies the
+  protected YAML inference route to a complete, paginated PR diff before admission.
+  Missing file coverage, API failures and changed PR identities fail closed.
+  Only an explicit successful unrelated route can avoid the seven Spark configurations. Matching PRs automatically run
   qualification on each head without a label. Skipped admission or matrix jobs
   cannot satisfy qualification or `PR checks`; nightly and releases stay automatic. Main pushes
-  do not start the Spark ladder. `PR checks` reads protected trigger paths to determine
-  which runs it expects. Hosted offline
+  do not start the Spark ladder. `PR checks` reads protected trigger paths and the same complete-diff inference
+  route to determine which runs it expects. Hosted offline
   automation gates Quality canary and package jobs; Quality canary gates package
   jobs whenever source checks apply. Full CI
   runs Graph Contracts in parallel with fifteen build, package and smoke jobs.

@@ -195,7 +195,8 @@ test('native CI and inference triggers match their independent route lists', () 
   const [prPaths, targetPaths, pushPaths] = ci.split(/^  (?:pull_request_target|push):\n/m);
   const spark = readFileSync(join(__dirname, '../workflows/inference.yml'), 'utf8');
   assert.deepEqual(lists(pushPaths.split(/^  schedule:\n/m)[0]), automation);
-  assert.deepEqual(lists(spark.split(/^  schedule:\n/m)[0]), inference);
+  assert.doesNotMatch(spark.split(/^  schedule:\n/m)[0], /paths(?:-ignore)?:/);
+  assert.ok(inference.length > 0);
   assert.deepEqual(lists(prPaths), automation);
   assert.deepEqual(lists(targetPaths), automation);
   const depotPr = readFileSync(join(__dirname, '../workflows/ci-pr.yml'), 'utf8');
@@ -404,4 +405,19 @@ test('base Depot configuration does not change any fork producer (real #218 cont
     assert.equal((await evaluate({ ...forkOptions(), depot, files,
       runs: [run('ci-pr.yml'), run('ci-images-pr.yml'), run('docs-pr.yml')] })).state, 'pending');
   }
+});
+
+
+test('complete large diffs require qualification beyond the native trigger limit', async () => {
+  const files = [...Array.from({ length: 300 }, (_, index) =>
+    ({ filename: `crates/skippy-runtime/src/test_support/helper-${index}.rs` })), inferenceChange];
+  const pr = { changed_files: files.length };
+  assert.equal((await evaluate({ files, pr, runs: [run('ci.yml')] })).state, 'pending');
+  assert.equal((await evaluate({ files, pr })).state, 'success');
+  assert.equal((await evaluate({ files, pr, jobs: inferenceJobs().slice(0, -1) })).state, 'failure');
+});
+
+test('unfiltered metadata-only inference controllers do not demand qualification on unrelated diffs', async () => {
+  const files = [{ filename: 'README.md' }];
+  assert.equal((await evaluate({ files, runs: [run('inference.yml')], jobs: [] })).state, 'success');
 });

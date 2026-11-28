@@ -19,9 +19,11 @@ successful jobs inherited by partial reruns; a green workflow with skipped jobs
 does not count. Results bind to the current PR head; older runs
 and attempts cannot override newer results. It includes additional automatic PR
 workflows and independent checks/statuses, rather than requiring their names
-in branch protection. The aggregate reads the native PR trigger paths for CI,
-inference, documentation and images from the protected workflow files. Missing
-matching producers keep it pending even before GitHub schedules their runs.
+in branch protection. The aggregate reads native PR trigger paths for CI,
+documentation and images
+from protected workflows, and the inference route from protected
+`.github/path-filters.yml`. Missing matching producers keep it pending even
+before GitHub schedules their runs.
 New PR producers must also be added to the `workflow_run` trigger list so their
 reruns re-evaluate the aggregate.
 
@@ -56,7 +58,7 @@ and no exclusion. The routes are independent; mixed PRs run all applicable work.
 | `automation` | Hosted offline Python, Node and shell contracts, including report/publication tests. No Rust setup, native source, compiler image or model inputs. |
 | `code` | Quality canary: formatting, Clippy, FFI, Rust and C++ tests, after automation passes. |
 | `packages` | Linux ARM64 CUDA 13 and macOS ARM64 Metal builds and packaged inference on real devices, after automation and any applicable source checks pass. |
-| `inference` | Automatic qualification on each matching PR head, using the separate workflow's native trigger list. |
+| `inference` | Qualification on each matching PR head, selected from its complete paginated file list by the protected controller. |
 
 ## Approved fork PRs
 
@@ -125,7 +127,8 @@ retain conservative code checks. Separate Rust
 source test files and `test_support/` directories select code checks without device
 smoke or the Spark ladder. Inline tests in production source files still select
 hardware: split tests into dedicated files when they should select only code checks.
-Docs-only and metadata-only PRs do not start CI. The gate requires successful selected jobs
+Docs-only and metadata-only PRs avoid code/package checks; the lightweight
+inference routing controller still runs. The gate requires successful selected jobs
 and rejects missing, failed, cancelled or unexpectedly skipped results.
 
 These are file-level rules: inline tests in production files, shared Cargo
@@ -139,7 +142,13 @@ reporting recipes to `ci/automation.just` and qualification recipes to
 `ci/inference.just` instead of editing the root file.
 `.gi/templates.yaml` selects qualification, while `.gi/agents/**` is excluded.
 
-PR routing changes take effect after the filters reach the PR's base commit.
+PR package routing changes take effect after the filters reach the PR's base commit.
+The inference controller starts on every same-repository PR target event and
+uses protected-main YAML rules against the complete paginated PR diff. This
+avoids GitHub's 300-file native trigger limit. Missing/truncated file lists and
+source/base changes during routing fail closed; only a successful explicit
+`required=false` route can skip native qualification. The required aggregate and
+approved-fork controller use the same declarative rules.
 Existing PRs must first integrate the recipe relocation; this policy does not
 reinterpret their old root `Justfile` changes. Windows-only changes inside shared
 build scripts, production source and Cargo manifests also remain conservative.
