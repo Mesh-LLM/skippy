@@ -33,19 +33,26 @@ contract; no downstream product's workflow topology applies here.
   Independent declarative PR filters select hosted offline automation, source
   checks, and Linux ARM64 CUDA 13 plus macOS ARM64 Metal package/device smoke.
   Qualification scripts and reporting do not select PR package builds. Reporting
-  and offline check recipes belong in `ci/automation.just`; root `Justfile` edits
-  remain conservative build inputs. Main pushes retain conservative source
+  and offline check recipes belong in `ci/automation.just`; qualification controller
+  and execution recipes belong in `ci/inference.just` and select the Spark ladder
+  without package rebuilds. Include that file in qualification native cache identities.
+  Root `Justfile` edits remain conservative build inputs. Test-support directories
+  and named display modules avoid PR hardware; mixed production changes retain it.
+  Keep shared Windows/build inputs conservative until platform validation replaces
+  the coverage being removed. Main pushes retain conservative source
   checks. Inference, packaging and native main changes select both device
   smokes; native changes additionally select Graph Contracts. Compare main
   changes since a verified successful ancestor main-push CI run so coalesced
   and failed pushes cannot hide untested inputs. If previous coverage cannot
   be verified, require both device smokes and Graph Contracts. The protected
-  inference workflow uses its separate qualification paths in its native
-  trigger for the seven Spark configurations. Matching PRs automatically run
+  inference workflow starts without a native PR path filter and applies the
+  protected YAML inference route to a complete, paginated PR diff before admission.
+  Missing file coverage, API failures and changed PR identities fail closed.
+  Only an explicit successful unrelated route can avoid the seven Spark configurations. Matching PRs automatically run
   qualification on each head without a label. Skipped admission or matrix jobs
   cannot satisfy qualification or `PR checks`; nightly and releases stay automatic. Main pushes
-  do not start the Spark ladder. `PR checks` reads protected trigger paths to determine
-  which runs it expects. Hosted offline
+  do not start the Spark ladder. `PR checks` reads protected trigger paths and the same complete-diff inference
+  route to determine which runs it expects. Hosted offline
   automation gates Quality canary and package jobs; Quality canary gates package
   jobs whenever source checks apply. Full CI
   runs Graph Contracts in parallel with sixteen package jobs.

@@ -10,15 +10,20 @@ and four split runs (twelve rows). The inventory's explicit `split` flag records
 this selection. `just inference-contracts` checks this contract
 offline. Planning does not load weights or produce qualification evidence.
 
-The protected PR workflow always reports the `Inference qualification` status.
-It checks the current PR's changed-file list before dispatch: serving and build
-inputs require all seven smoke configurations; a complete list containing only
-unrelated files reports that model tests were not required. A full first page is
-treated conservatively as relevant. Required runs never accept skipped model
-jobs, and admission failures report failure on the PR head. This permits the
-status to be required without leaving documentation-only PRs waiting forever.
-Enable that branch requirement only after this workflow has landed on protected
-main and its live pilot has passed.
+The protected same-repository PR controller starts without a native path filter.
+It paginates the complete current PR file list and applies the `inference` rules
+in protected-main `.github/path-filters.yml`, including removed/renamed paths.
+An implementation change after the first 300 files still requires all seven PR
+configurations. Incomplete file lists, API errors and changed source/base identity
+fail routing; they never produce a passing skip. A complete unrelated diff reports
+`Not required for changed paths` without admission or native dispatch.
+
+Fork target events remain skipped. Approved forks use their existing protected
+controller's full-file route and unchanged admission boundary. Required runs
+never accept skipped admission, plans or matrix rows. The aggregate independently
+uses the same YAML route on the complete diff, so a missing or partial required
+qualification cannot pass. Manual, nightly and release qualification retain
+their existing complete rosters.
 
 ## Execution boundary
 
