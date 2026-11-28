@@ -899,6 +899,102 @@ fn checkpoint_ram_budget_does_not_require_disk() {
     );
 }
 
+fn check_prefill_chunking(flags: &[&str], split: bool) -> Result<()> {
+    let mut argv = vec!["skippy", "serve", "--model", "missing.gguf"];
+    argv.extend_from_slice(flags);
+    let Command::Serve(args) = parse_test(&argv).unwrap().command else {
+        panic!()
+    };
+    let mut stage: StageConfig = serde_json::from_value(skippy_config::example_config()).unwrap();
+    if split {
+        stage.downstream = Some(skippy_protocol::PeerConfig {
+            stage_id: "stage-1".into(),
+            stage_index: 1,
+            endpoint: "127.0.0.1:19001".into(),
+            persistent_lane_marker: false,
+        });
+    }
+    args.public.settings.apply_stage(&mut stage).unwrap();
+    args.public.settings.validate_prefill_chunking(&stage)
+}
+
+#[test]
+fn chunk_settings_the_selected_prefill_path_ignores_are_rejected() {
+    for (flags, split, message) in [
+        (
+            &["--prefill-chunk-size", "512"][..],
+            false,
+            "only on stage 0 of a split model",
+        ),
+        (
+            &["--prefill-chunk-policy", "adaptive-ramp"][..],
+            false,
+            "only on stage 0 of a split model",
+        ),
+        (
+            &["--batch-prefill-chunk", "adaptive"][..],
+            true,
+            "applies only to a single-stage server",
+        ),
+        (
+            &[
+                "--batch-prefill-chunk",
+                "adaptive",
+                "--batch-prefill-shared-tokens",
+                "512",
+            ][..],
+            true,
+            "applies only to a single-stage server",
+        ),
+        (
+            &[
+                "--batch-prefill-chunk",
+                "adaptive",
+                "--prefill-admission",
+                "serialized",
+            ][..],
+            false,
+            "requires cooperative prefill admission",
+        ),
+        (
+            &["--batch-prefill-chunk", "adaptive", "--prefix-cache", "off"][..],
+            false,
+            "requires cooperative prefill admission",
+        ),
+    ] {
+        let error = check_prefill_chunking(flags, split).unwrap_err();
+        assert!(error.to_string().contains(message), "{flags:?}: {error}");
+    }
+}
+
+#[test]
+fn chunk_settings_the_selected_prefill_path_reads_are_accepted() {
+    for (flags, split) in [
+        (&[][..], false),
+        (&[][..], true),
+        (
+            &[
+                "--batch-prefill-chunk",
+                "adaptive",
+                "--batch-prefill-shared-tokens",
+                "512",
+            ][..],
+            false,
+        ),
+        (
+            &[
+                "--prefill-chunk-policy",
+                "fixed",
+                "--prefill-chunk-size",
+                "4096",
+            ][..],
+            true,
+        ),
+    ] {
+        check_prefill_chunking(flags, split).unwrap();
+    }
+}
+
 #[test]
 fn request_default_catalog_covers_all_operator_fields() {
     let fields =
