@@ -98,13 +98,22 @@ class DecisionTests(unittest.TestCase):
         design["configurations"][config]["planning_evidence"]["status"] = "lease_shortfall"
         with self.assertRaisesRegex(ValueError, "exceeds the lease"):
             final.schedule(design["baseline_sha"], "b" * 40, config, design)
+        design = registered_design()
+        design["configurations"][config]["planning_evidence"]["scenarios"][0]["modeled_joint_power_lower_bound"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "power plan"):
+            final.schedule(design["baseline_sha"], "b" * 40, config, design)
 
     def test_final_summary_reports_phase_losses_without_changing_client_scope(self):
         design = registered_design()
         config = "qwen35-4b-standalone"
         baseline, candidate = design["baseline_sha"], "b" * 40
-        evidence = {"source_sha": candidate, "baseline_sha": baseline, "configuration": config,
-                    "placements": [{"node": "offline fixture"}], "registration": design, "runs": []}
+        policy = {"cargo_profile": "release", "native_link": "static"}
+        evidence = {"schema_version": 1, "protocol": design["protocol"],
+                    "source_sha": candidate, "baseline_sha": baseline, "configuration": config,
+                    "placements": [{"role": "leader", "node": "offline fixture"}],
+                    "builds": [{"role": "leader", **{name: {"stack_commit": sha, "cli_sha256": "c" * 64,
+                                 "build_inputs": {"policy": policy}} for name, sha in (("main", baseline), ("candidate", candidate))}}],
+                    "registration": design, "runs": []}
         for arm in final.schedule(baseline, candidate, config, design):
             phase_slow = 1.1 if arm["experiment"] == "client-ab" and arm["arm"] == "b" else 1
             evidence["runs"].append({**arm, "placements": evidence["placements"], "quality": "passed",
@@ -126,6 +135,10 @@ class DecisionTests(unittest.TestCase):
         result = final.summarize(changed, design, resamples=1000)
         self.assertEqual(result["claim_verdict"], "UNPROVEN")
         self.assertTrue(any(r["comparison"] == "incompatible_event_framing" for r in result["client_endpoints"]))
+        changed = copy.deepcopy(evidence)
+        changed["builds"][0]["main"]["stack_commit"] = candidate
+        with self.assertRaisesRegex(ValueError, "source identity"):
+            final.summarize(changed, design, resamples=1000)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 import math
 import random
+import re
 from statistics import fmean
 
 from .ci_artifacts import read_json, write_json
@@ -33,9 +34,13 @@ def schedule(baseline, candidate, configuration, design=None):
     scenarios = {(s["candidate_loss"], s["ab_sd_factor"]): s["modeled_joint_power_lower_bound"]
                  for s in plan["scenarios"]}
     if (plan["status"] != "feasible" or plan["pairs_per_phase"] != pairs
+            or type(plan["estimated_duration_s"]) not in (int, float)
+            or not math.isfinite(plan["estimated_duration_s"])
             or not 0 < plan["estimated_duration_s"] <= plan["maximum_duration_s"] <= 14400
+            or len(plan["scenarios"]) != 6
             or set(scenarios) != {(loss, factor) for loss in (0, .005) for factor in (1, 1.5, 2)}
-            or min(scenarios.values()) < .9):
+            or any(type(p) not in (int, float) or not math.isfinite(p) or not .9 <= p <= 1
+                   for p in scenarios.values())):
         raise ValueError("final client power plan is insufficient or exceeds the lease")
     rng = random.Random(design["seed"])
     phase_orders = sorted([(rng.random(), i % 2) for i in range(pairs)])
@@ -91,6 +96,23 @@ def verify(model, output):
 
 def summarize(evidence, design=None, resamples=None):
     design = registration() if design is None else design
+    roles = {"leader", "worker"} if evidence["configuration"].endswith("-split") else {"leader"}
+    placements, builds = evidence["placements"], evidence["builds"]
+    if (evidence["schema_version"] != 1 or evidence["protocol"] != design["protocol"]
+            or any(not re.fullmatch(r"[0-9a-f]{40}", evidence[k]) for k in ("source_sha", "baseline_sha"))
+            or len(placements) != len(roles) or {p["role"] for p in placements} != roles
+            or len({p["node"] for p in placements}) != len(roles)
+            or len(builds) != len(roles) or {b["role"] for b in builds} != roles):
+        raise ValueError("final client identity, placement or role provenance is incomplete")
+    policies = []
+    for build in builds:
+        for name, sha in (("main", evidence["baseline_sha"]), ("candidate", evidence["source_sha"])):
+            identity = build[name]
+            if identity["stack_commit"] != sha or not re.fullmatch(r"[0-9a-f]{64}", identity["cli_sha256"]):
+                raise ValueError("final client executable source identity mismatch")
+            policies.append(identity["build_inputs"]["policy"])
+    if any(p != policies[0] or p["cargo_profile"] != "release" or p["native_link"] != "static" for p in policies):
+        raise ValueError("final client builds require identical release/static policies on every role")
     expected = schedule(evidence["baseline_sha"], evidence["source_sha"], evidence["configuration"], design)
     runs = evidence["runs"]
     if (evidence["registration"] != design or len(runs) != len(expected)
