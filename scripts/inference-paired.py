@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from runpy import run_path
@@ -21,6 +22,8 @@ from lib.inference_pairs import PROTOCOL, REPETITIONS, ROUNDS, schedule, summari
 from lib.inference_probe import validate_evidence
 from lib.inference_rendezvous import Coordinator, await_condition, exchange, worker_state
 from lib import inference_noise as noise
+from lib import inference_client as client
+from lib import inference_client_pilot as client_pilot
 
 ROOT = Path(__file__).resolve().parents[1]
 EXECUTE = run_path(str(ROOT / "scripts/inference-execute.py"))["execute"]
@@ -110,6 +113,8 @@ def run_arm(design, main, baseline, key, mode, output):
                 with noise.diagnostics(directory, kind):
                     EXECUTE("pr", key, mode, probe=noise.probe(design["round"], kind),
                             phase_profile=kind == "profile")
+            elif design["experiment"] == "client":
+                EXECUTE("pr", key, mode, probe=client.measure)
             else:
                 EXECUTE("pr", key, mode, REPETITIONS)
     finally:
@@ -141,6 +146,9 @@ def worker(origin, designs, main, baseline, key, output, identity):
 
 
 def execute(key, mode, baseline, experiment="paired"):
+    sizing = experiment == "client-pilot"
+    if sizing:
+        client_pilot.schedule(baseline, f"{key}-{mode}")
     diagnostic = experiment in {"noise-pilot", "noise-profile"}
     kind = experiment.removeprefix("noise-") if diagnostic else None
     if diagnostic and (f"{key}-{mode}" != noise.registration(kind)["configuration"] or baseline == "legacy"):
@@ -155,13 +163,19 @@ def execute(key, mode, baseline, experiment="paired"):
         raise ValueError("paired comparison candidate differs from JY admission")
     output = Path(os.environ["JIANYANG_ARTIFACT_DIR"]).resolve()
     output.mkdir(parents=True, exist_ok=True)
+    if sizing:
+        doctor = command([str(ROOT / "scripts/inferencekit.sh"), "doctor", "--json"],
+                         timeout=180, capture_stdout=True,
+                         overrides={"INFERENCEKIT_RUNS_DIR": str(output / "doctor-records")})
+        (output / "doctor.json").write_text(doctor)
     peers = json.loads(os.environ["JIANYANG_PEERS"]) if mode == "split" else []
     role = os.environ.get("JIANYANG_ROLE", "leader")
     node = next((p["node"] for p in peers if p["role"] == role), platform.node())
     with baseline_tree(baseline) as main:
         identities = prepare(main, baseline, candidate, output)
         local = host(role, node)
-        designs = noise.schedule(baseline, kind) if diagnostic else schedule(baseline, candidate)
+        designs = (client_pilot.schedule(baseline, f"{key}-{mode}") if sizing else
+                   noise.schedule(baseline, kind) if diagnostic else schedule(baseline, candidate))
         if role == "worker":
             leader = next(p["host"] for p in peers if p["role"] == "leader")
             origin = f"http://[{leader}]:9913" if ":" in leader else f"http://{leader}:9913"
@@ -184,17 +198,24 @@ def execute(key, mode, baseline, experiment="paired"):
                 evidence.update(protocol=registered["protocol"], rounds=len(registered["arms"]),
                                 repetitions=registered["repetitions_per_condition_shape"],
                                 diagnostic_only=True, registration=registered)
+            if sizing:
+                registered = client_pilot.registration()
+                evidence.update(protocol=registered["protocol"], rounds=registered["pairs"],
+                                sizing_only=True, registration=registered)
             try:
                 for index, design in enumerate(designs):
                     if coordinator:
                         coordinator.state["index"] = index
+                    started = time.monotonic()
                     directory = run_arm(design, main, baseline, key, mode, output)
                     if coordinator:
                         coordinator.wait(lambda s: s["done"] == index)
                     coordinate = read_json(ROOT / "ci/inference-artifacts.json")[key]
                     coordinate = f'{coordinate["repo"]}@{coordinate["revision"]}'
                     evidence["runs"].append({**design, "placements": placements, "quality": "passed",
-                                             "samples": (read_json(directory / f"noise-{kind}.json") if diagnostic
+                                             "arm_duration_s": time.monotonic() - started,
+                                             "samples": (client.verify(directory, coordinate) if sizing else
+                                                         read_json(directory / f"noise-{kind}.json") if diagnostic
                                                          else samples(directory, coordinate))})
                     # Preserve the existing standalone nightly smoke receipts too.
                     if design["experiment"] == "ab" and design["arm"] == "b":
@@ -202,12 +223,15 @@ def execute(key, mode, baseline, experiment="paired"):
                                      "provenance.json", "split-admissions.json", "split-peer.json"):
                             if (directory / name).is_file():
                                 shutil.copyfile(directory / name, output / name)
-                if not diagnostic:
+                if sizing:
+                    evidence["summary"] = client_pilot.summarize(evidence)
+                elif not diagnostic:
                     evidence["summary"] = summarize(evidence, candidate, baseline, f"{key}-{mode}")
                 else:
                     evidence["status"] = "diagnostic-complete"
             finally:
-                write_json(output / (f"noise-{kind}.json" if diagnostic else "paired-probe.json"), evidence)
+                write_json(output / ("client-pilot.json" if sizing else
+                                     f"noise-{kind}.json" if diagnostic else "paired-probe.json"), evidence)
 
 
 if __name__ == "__main__":
@@ -215,7 +239,7 @@ if __name__ == "__main__":
     parser.add_argument("model")
     parser.add_argument("mode", choices=("standalone", "split"))
     parser.add_argument("baseline")
-    parser.add_argument("experiment", nargs="?", choices=("paired", "noise-pilot", "noise-profile"), default="paired")
+    parser.add_argument("experiment", nargs="?", choices=("paired", "noise-pilot", "noise-profile", "client-pilot"), default="paired")
     args = parser.parse_args()
     try:
         with cancel_on_signal(), time_budget(14400):

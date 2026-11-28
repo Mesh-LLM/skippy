@@ -296,6 +296,47 @@ original verdicts. The current v1 verdict implementation still needs an explicit
 within-tolerance decision and sufficient live precision before performance
 resolution can be claimed.
 
+The separate `client-pilot` experiment is registered in
+`ci/inference-client-pilot.json` for Coder split and Qwen3.5-4B standalone.
+It runs eight independent main/main pairs on one exclusive allocation with
+fresh server processes and balanced nominal arm order. This is a sizing pilot,
+not the final performance comparison. It records all arm durations and paired
+log-ratio vectors; it cannot issue an equivalence or candidate verdict.
+
+Each arm uses the pinned `scripts/inferencekit.sh bench serve` streaming client
+for three cycled shapes, three repetitions per shape, two unique 64-token
+warmups before each measured 128-token request, concurrency one. Both arms use
+the same release/static build policy. Phase tracing and diagnostic samplers
+are off during client timing; native logging remains enabled for offload proof.
+The first two pairs check instrumentation; all eight are required for sizing.
+Changing the recipe, client or workload requires a new sizing pilot.
+
+Primary endpoints are per-shape median client TTFT, median client TPOT, and
+output tokens divided by the sum of measured request E2E seconds. The latter
+excludes warmups and other shapes; it measures concurrency-one service windows,
+not loaded capacity. The client process persists within each arm but opens a
+new HTTP socket for each request, so TTFT and E2E include connection time.
+TPOT uses `(last content event - first content event)/(output tokens - 1)`;
+without streamed token IDs the first content event is assumed to hold one token.
+It is not an exact inter-token latency measure. Server phases remain separate
+diagnostics. Neither three requests per shape nor this pilot supports a p95 gate.
+
+The adapter independently checks immutable input/output indexes, artifact hashes,
+content-event timelines, terminal usage, full length termination, zero cached
+tokens and constant input token counts. SSE event counts never count output
+tokens. Warmups are retained but excluded from paired summaries. Tool-level
+one-round summaries and their absent intervals are not final comparison evidence.
+Every role retains its per-arm archive and existing native quality, admission,
+offload and mutual completion proofs. For an admitted allocation:
+
+```sh
+just inference-paired qwen3-coder-30b-a3b split cc2a27435e798649a9cb938d600d39722e4a2263 client-pilot
+```
+
+Final acquisition remains unregistered until pilot variance, covariance and arm
+durations establish a feasible fixed count under the four-hour lease. The 2%
+material effect and 1% maximum pointwise interval half-width remain unchanged.
+
 Scheduled PR-profile smoke rows run the same design with main in both arms;
 their paired receipts retain the noise check in Actions artifacts. The twelve
 AgentX workloads and their saved historical baseline policy are separate.
