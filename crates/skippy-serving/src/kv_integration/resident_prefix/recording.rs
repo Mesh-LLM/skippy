@@ -19,6 +19,17 @@ impl KvStageIntegration {
         identity: &PrefillKvIdentity,
         token_ids: &[i32],
     ) -> Result<Option<ResidentPrefixRecord>> {
+        self.record_resident_prefix_with_capture(runtime, session_id, identity, token_ids, false)
+    }
+
+    pub(crate) fn record_resident_prefix_with_capture(
+        self: &Arc<Self>,
+        runtime: &mut RuntimeState,
+        session_id: &str,
+        identity: &PrefillKvIdentity,
+        token_ids: &[i32],
+        prefer_full_prompt: bool,
+    ) -> Result<Option<ResidentPrefixRecord>> {
         let record = self.record_resident_prefix(runtime, session_id, identity, token_ids)?;
         if let Some(record) = &record
             && self.l3.is_some()
@@ -26,7 +37,8 @@ impl KvStageIntegration {
             let mut identity = identity.clone();
             identity.token_ids.truncate(record.token_count);
             identity.identity.token_count = record.token_count as u64;
-            self.offer_prefix_capture(runtime, session_id, identity, false);
+            let preferred = prefer_full_prompt && record.token_count == token_ids.len();
+            self.offer_prefix_capture(runtime, session_id, identity, preferred);
         }
         Ok(record)
     }
