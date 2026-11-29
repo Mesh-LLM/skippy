@@ -28,7 +28,7 @@ summary as if it contained raw request rows; the measured child evidence had
 passed a 16-cell, 2,048-request independent audit on the previous product
 source. The cache-policy split changed Rust
 inputs, so those Qwen3.6 and Qwen3.5 runs are diagnostic for the present PR
-head. Coder c256 and Flash c1 merged-source tables are pending. The version 2
+head. At that point, Coder c256 and Flash c1 merged-source tables were pending. The version 2
 protocol registered `79523f8b`, but its build was cancelled before timing:
 current `main` added a required split-peer CI receipt and a new native patch.
 The [version 3 protocol](SCHEDULER_PERFORMANCE_PROTOCOL_V3.json) pins the
@@ -36,8 +36,22 @@ merged `9707dba3` source with the same margins. Before any version 3 timing,
 its decision rule was clarified to use the arithmetic mean of eight
 resampled paired-round ratios. The historical version 1 file remains
 immutable; its reducer used that same statistic. The version 3 product build
-`job_gcj37aeavgwxh6q` is running on the authorized $0 Mac Studio. No version 3
-timing or positive four-model claim has been completed.
+`job_gcj37aeavgwxh6q` passed. Eight independently audited balanced rounds
+passed all registered relative-performance gates for Qwen3.5 c128 and Flash
+c1. Qwen3.6 c1 passed seven of eight; its p95 TPOT ratio versus vanilla
+separate slots has paired 95% interval `[1.008287, 1.036571]`, which crosses
+the 1.02 bound. The original Coder c256 first cell and two unchanged-limit
+diagnostics each completed 247/256 requests with the same nine connection
+failures. A live listener sample peaked at 13 queued connections against a
+reported 128 limit. A controlled diagnostic measured the JY shell soft
+open-file limit at 256 (hard limit unlimited); raising only the soft limit
+to 1024 made the same first Coder cell complete 256/256 requests with pinned
+model, product, and native settings. This is a diagnostic result, not a
+relative timing pass. The [file-descriptor addendum](SCHEDULER_PERFORMANCE_FD_ADDENDUM.md)
+was registered before a new balanced Coder comparison, with limit 1024
+applied to every arm and all original performance margins retained. Its
+first half is `job_wh5e6eqr9f9a759`, pending. The four-model claim remains
+**UNPROVEN**.
 
 The 30-second TTFT SLO failed in every arm of the historical Qwen3.5 c128 and
 Coder c256 runs. Output differences and earlier task-quality failures remain
