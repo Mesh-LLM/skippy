@@ -105,10 +105,14 @@ same Rust crate.
 
 ## ABI Contract
 
-The staged ABI is versioned as `0.1.92`. The patch header in
+The staged ABI is versioned as `0.1.93`. The patch header in
 `llama_cpp/patches/` and the Rust constants in
 `crates/skippy-ffi/src/lib.rs` are the source of truth, so keep this README
 aligned with those files instead of treating it as canonical prose.
+
+ABI `0.1.93` adds exports for individual resident sliding-window KV components
+and byte ranges of resident recurrent state. The existing checkpoint layout
+and whole-state export entry points retain their contracts.
 
 ABI `0.1.92` adds `skippy_import_kv_page_chunks` for importing raw KV
 pages from borrowed byte ranges.

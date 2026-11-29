@@ -8,10 +8,79 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use anyhow::{Context, Result, ensure};
-use skippy_runtime::{KV_PAGE_FLAG_V_TRANSPOSED, RuntimeKvPage, RuntimeKvPageDesc};
+use skippy_runtime::{
+    KV_PAGE_FLAG_V_TRANSPOSED, KvPageComponentRole, RuntimeKvPage, RuntimeKvPageDesc,
+};
+
+use crate::runtime_state::RuntimeState;
 
 #[derive(Debug)]
-pub(in crate::kv_integration) struct KvCaptureChunks {
+pub(super) struct AttentionCapture {
+    page: RuntimeKvPageDesc,
+    parts: Vec<(Option<KvPageComponentRole>, KvCaptureChunks)>,
+}
+
+impl AttentionCapture {
+    pub(super) fn new(page: RuntimeKvPageDesc, step_bytes: u64) -> Result<Option<Self>> {
+        page.validate_payload(usize::try_from(page.payload_bytes)?)?;
+        let parts = if page.has_sliding_window_component() {
+            [KvPageComponentRole::Base, KvPageComponentRole::Swa]
+                .into_iter()
+                .map(|role| {
+                    let component = page.component_page(role)?;
+                    Some((Some(role), KvCaptureChunks::try_new(component, step_bytes)?))
+                })
+                .collect::<Option<Vec<_>>>()
+        } else {
+            KvCaptureChunks::try_new(page.clone(), step_bytes).map(|part| vec![(None, part)])
+        };
+        Ok(parts.map(|parts| Self { page, parts }))
+    }
+
+    pub(super) fn step(
+        &mut self,
+        runtime: &mut RuntimeState,
+        session: &str,
+        sequence: i32,
+    ) -> Result<bool> {
+        for (role, part) in &mut self.parts {
+            if let Some(range) = part.next_range() {
+                let bytes = part.range_bytes(&range)?;
+                part.append(
+                    runtime.export_resident_kv_page(session, sequence, range, bytes, *role)?,
+                )?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(super) fn byte_len(&self) -> u64 {
+        self.page.payload_bytes
+    }
+
+    pub(super) fn assemble(self) -> Result<Vec<u8>> {
+        let mut parts = self.parts.into_iter();
+        let (_, first) = parts
+            .next()
+            .context("native attention capture has no parts")?;
+        let mut payload = first.assemble()?;
+        let total = usize::try_from(self.page.payload_bytes)?;
+        payload.reserve_exact(
+            total
+                .checked_sub(payload.len())
+                .context("native capture exceeds the page")?,
+        );
+        for (_, part) in parts {
+            payload.extend(part.assemble()?);
+        }
+        self.page.validate_payload(payload.len())?;
+        Ok(payload)
+    }
+}
+
+#[derive(Debug)]
+struct KvCaptureChunks {
     full: RuntimeKvPageDesc,
     tokens_per_step: NonZeroU64,
     bytes_per_token: u64,
@@ -46,7 +115,7 @@ impl KvCaptureChunks {
             (layers, stride)
         } else {
             let stride = NonZeroU64::new(u64::from(full.v_element_bytes))?.get();
-            if !value_bytes.is_multiple_of(layers.checked_mul(stride)?) {
+            if !value_bytes.is_multiple_of(stride) {
                 return None;
             }
             (value_bytes / stride, stride)
@@ -71,10 +140,6 @@ impl KvCaptureChunks {
                     .saturating_add(self.tokens_per_step.get())
                     .min(self.end_token)
         })
-    }
-
-    pub(in crate::kv_integration) fn descriptor(&self) -> &RuntimeKvPageDesc {
-        &self.full
     }
 
     pub(super) fn range_bytes(&self, range: &Range<u64>) -> Result<usize> {
@@ -104,7 +169,7 @@ impl KvCaptureChunks {
         Ok(())
     }
 
-    pub(in crate::kv_integration) fn assemble(self) -> Result<Vec<u8>> {
+    fn assemble(self) -> Result<Vec<u8>> {
         ensure!(self.next_range().is_none(), "KV capture is incomplete");
         if self.chunks.len() == 1 {
             return Ok(self.chunks.into_iter().next().unwrap_or_default());
@@ -149,6 +214,57 @@ impl KvCaptureChunks {
 mod tests {
     use super::*;
     use skippy_runtime::KV_PAGE_FLAG_HAS_K_IDX;
+
+    #[test]
+    fn composite_capture_preserves_base_and_sliding_window_byte_order() {
+        let mut page = RuntimeKvPageDesc {
+            version: 2,
+            codec: 2,
+            layer_start: 0,
+            layer_end: 1,
+            layer_count: 0,
+            token_start: 0,
+            token_count: 4,
+            k_type: 0,
+            v_type: 0,
+            k_row_bytes: 0,
+            v_row_bytes: 0,
+            v_element_bytes: 0,
+            k_idx_row_bytes: 0,
+            payload_bytes: 6,
+            flags: 0,
+            component_count: 2,
+            components: Box::default(),
+        };
+        let [base, swa] = page.components.as_mut();
+        base.version = 1;
+        base.role = KvPageComponentRole::Base as u32;
+        base.token_count = 4;
+        base.layer_count = 1;
+        base.k_row_bytes = 1;
+        base.payload_bytes = 4;
+        *swa = *base;
+        swa.role = KvPageComponentRole::Swa as u32;
+        swa.token_start = 2;
+        swa.token_count = 2;
+        swa.payload_offset = 4;
+        swa.payload_bytes = 2;
+        let mut capture = AttentionCapture::new(page, 2).unwrap().unwrap();
+        for (role, part) in &mut capture.parts {
+            while let Some(range) = part.next_range() {
+                let mut desc = part.full.clone();
+                desc.token_start = range.start;
+                desc.token_count = range.end - range.start;
+                desc.payload_bytes = desc.token_count;
+                let base = u8::from(*role == Some(KvPageComponentRole::Swa)) * 16;
+                let payload = range
+                    .map(|token| base + u8::try_from(token).unwrap())
+                    .collect();
+                part.append(RuntimeKvPage { desc, payload }).unwrap();
+            }
+        }
+        assert_eq!(capture.assemble().unwrap(), [0, 1, 2, 3, 18, 19]);
+    }
 
     fn descriptor(transposed: bool) -> RuntimeKvPageDesc {
         RuntimeKvPageDesc {

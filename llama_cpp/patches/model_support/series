@@ -24,3 +24,4 @@
 0024-models-preserve-checkpoint-layouts-and-head-scales.patch
 0025-skippy-bump-the-native-abi-for-shared-verification.patch
 0026-skippy-bump-native-abi-for-chunked-kv-import.patch
+0027-skippy-bump-abi-for-resident-cache-slices.patch

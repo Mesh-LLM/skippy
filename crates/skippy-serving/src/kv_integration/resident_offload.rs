@@ -1,11 +1,13 @@
-//! Capture resident prefixes for optional persistence during scheduler idle time.
+//! Capture resident prefixes for optional persistence between scheduler work turns.
 use super::*;
 use crate::runtime_state::RuntimeState;
 use config::durable_spill::{DurableSpillSender, NativeSpillExtension};
 use std::num::NonZeroU64;
 
-pub(super) mod kv_chunks;
+mod kv_chunks;
 mod work;
+
+pub(in crate::kv_integration) use work::NativeCapturePayload;
 
 #[derive(Debug)]
 pub(super) struct NativeOffloadClaim {

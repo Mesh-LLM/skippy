@@ -110,13 +110,14 @@ impl RuntimeState {
         sequence: i32,
         tokens: std::ops::Range<u64>,
         bytes: usize,
+        component: Option<skippy_runtime::KvPageComponentRole>,
     ) -> Result<skippy_runtime::RuntimeKvPage> {
         let layers = (
             i32::try_from(self.model_layer_start())?,
             i32::try_from(self.model_layer_end())?,
         );
         self.session(session)?
-            .export_resident_kv_range(sequence, layers, tokens, bytes)
+            .export_resident_attention_range(sequence, layers, tokens, bytes, component)
     }
 
     pub(crate) fn resident_recurrent_state_bytes(
@@ -128,14 +129,15 @@ impl RuntimeState {
             .resident_recurrent_state_bytes(sequence)
     }
 
-    pub(crate) fn export_resident_recurrent_state(
+    pub(crate) fn copy_resident_recurrent_range(
         &mut self,
         session: &str,
         sequence: i32,
-        bytes: usize,
-    ) -> Result<Vec<u8>> {
+        offset: usize,
+        output: &mut [u8],
+    ) -> Result<()> {
         self.session(session)?
-            .export_resident_recurrent_state(sequence, bytes)
+            .copy_resident_recurrent_range(sequence, offset, output)
     }
 }
 

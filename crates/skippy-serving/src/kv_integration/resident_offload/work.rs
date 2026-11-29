@@ -6,78 +6,84 @@ use std::ops::ControlFlow;
 
 use anyhow::{Context, ensure};
 
-use super::kv_chunks::KvCaptureChunks;
+use super::kv_chunks::AttentionCapture;
 use super::*;
 use crate::kv_integration::config::durable_spill::{
     DurableSpillPayload, DurableSpillReservation, PendingDurableSpill,
 };
 
-const KV_BYTES_PER_CAPTURE_STEP: u64 = 8 * 1024 * 1024;
+const CAPTURE_STEP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CAPTURE_BYTES: u64 = 1024 * 1024 * 1024;
-// The recurrent snapshot is already in host memory. Its byte size is fixed
-// by the model, and copying it occupies its own scheduler turn.
-const MAX_RECURRENT_CAPTURE_BYTES: usize = 256 * 1024 * 1024;
 
 pub(super) struct NativePrefixCapture {
     entry: RadixResidentEntry,
     full_desc: Option<RuntimeKvPageDesc>,
-    capture: Option<AttentionCapture>,
-    recurrent_bytes: usize,
-    recurrent: Option<Vec<u8>>,
+    payload: NativeCapturePayload,
     extension: Option<NativeSpillExtension>,
     sender: DurableSpillSender,
     reservation: DurableSpillReservation,
     claim: NativeOffloadClaim,
 }
 
-enum AttentionCapture {
-    Chunks(Box<KvCaptureChunks>),
-    Single {
-        desc: RuntimeKvPageDesc,
-        bytes: Option<Vec<u8>>,
-    },
+#[derive(Debug)]
+pub(in crate::kv_integration) struct NativeCapturePayload {
+    attention: Option<AttentionCapture>,
+    recurrent_bytes: usize,
+    recurrent_copied: usize,
+    recurrent_chunks: Vec<Vec<u8>>,
 }
 
-impl AttentionCapture {
-    fn new(desc: RuntimeKvPageDesc) -> Option<Self> {
-        if desc.payload_bytes <= KV_BYTES_PER_CAPTURE_STEP {
-            return Some(Self::Single { desc, bytes: None });
+impl NativeCapturePayload {
+    fn step(&mut self, runtime: &mut RuntimeState, session: &str, sequence: i32) -> Result<bool> {
+        if let Some(attention) = self.attention.as_mut()
+            && attention.step(runtime, session, sequence)?
+        {
+            return Ok(true);
         }
-        Some(Self::Chunks(Box::new(KvCaptureChunks::try_new(
-            desc,
-            KV_BYTES_PER_CAPTURE_STEP,
-        )?)))
+        if self.recurrent_copied == self.recurrent_bytes {
+            return Ok(false);
+        }
+        let bytes = (self.recurrent_bytes - self.recurrent_copied).min(CAPTURE_STEP_BYTES);
+        let mut chunk = vec![0; bytes];
+        runtime.copy_resident_recurrent_range(
+            session,
+            sequence,
+            self.recurrent_copied,
+            &mut chunk,
+        )?;
+        self.recurrent_copied += bytes;
+        self.recurrent_chunks.push(chunk);
+        Ok(true)
     }
 
-    fn step(&mut self, runtime: &mut RuntimeState, session: &str, sequence: i32) -> Result<bool> {
-        match self {
-            Self::Chunks(chunks) => {
-                let Some(range) = chunks.next_range() else {
-                    return Ok(false);
-                };
-                let bytes = chunks.range_bytes(&range)?;
-                chunks.append(runtime.export_resident_kv_page(session, sequence, range, bytes)?)?;
+    pub(in crate::kv_integration) fn byte_len(&self) -> u64 {
+        self.attention
+            .as_ref()
+            .map_or(0, AttentionCapture::byte_len)
+            + self.recurrent_bytes as u64
+    }
+
+    pub(in crate::kv_integration) fn assemble(mut self) -> Result<ExactStatePayload> {
+        ensure!(
+            self.recurrent_copied == self.recurrent_bytes,
+            "resident recurrent copy is incomplete"
+        );
+        let recurrent = if self.recurrent_chunks.len() == 1 {
+            self.recurrent_chunks.pop().unwrap_or_default()
+        } else {
+            let mut recurrent = Vec::with_capacity(self.recurrent_bytes);
+            for chunk in self.recurrent_chunks {
+                recurrent.extend(chunk);
             }
-            Self::Single { desc, bytes } => {
-                if bytes.is_some() {
-                    return Ok(false);
-                }
-                let end = desc.token_start + desc.token_count;
-                let page = runtime.export_resident_kv_page(
-                    session,
-                    sequence,
-                    desc.token_start..end,
-                    usize::try_from(desc.payload_bytes)?,
-                )?;
-                ensure!(
-                    page.desc == *desc,
-                    "native KV descriptor changed during capture"
-                );
-                page.desc.validate_payload(page.payload.len())?;
-                *bytes = Some(page.payload);
-            }
+            recurrent
+        };
+        match self.attention {
+            Some(attention) => Ok(ExactStatePayload::kv_recurrent(
+                attention.assemble()?,
+                recurrent,
+            )),
+            None => Ok(ExactStatePayload::recurrent_only(recurrent)),
         }
-        Ok(true)
     }
 }
 
@@ -109,37 +115,15 @@ impl KvStageIntegration {
         if capture.entry.seq_id != entry.seq_id || capture.entry.page_id != entry.page_id {
             return Ok(ControlFlow::Break(false));
         }
-        if let Some(attention) = capture.capture.as_mut()
-            && attention.step(runtime, session, entry.seq_id)?
-        {
-            return Ok(ControlFlow::Continue(()));
-        }
-        if capture.recurrent_bytes != 0 && capture.recurrent.is_none() {
-            capture.recurrent = Some(runtime.export_resident_recurrent_state(
-                session,
-                entry.seq_id,
-                capture.recurrent_bytes,
-            )?);
+        if capture.payload.step(runtime, session, entry.seq_id)? {
             return Ok(ControlFlow::Continue(()));
         }
 
         let capture = state.take().context("missing durable prefix capture")?;
-        let recurrent = capture.recurrent.unwrap_or_default();
-        let payload = match capture.capture {
-            Some(AttentionCapture::Chunks(chunks)) => {
-                DurableSpillPayload::KvChunks { chunks, recurrent }
-            }
-            Some(AttentionCapture::Single { bytes, .. }) => ExactStatePayload::kv_recurrent(
-                bytes.context("native KV capture did not finish")?,
-                recurrent,
-            )
-            .into(),
-            None => ExactStatePayload::recurrent_only(recurrent).into(),
-        };
         Ok(ControlFlow::Break(capture.sender.send_reserved(
             PendingDurableSpill {
                 page_id: entry.page_id,
-                payload,
+                payload: DurableSpillPayload::Native(capture.payload),
                 extra: ExactStateExtra {
                     kv_desc: capture.full_desc,
                 },
@@ -193,9 +177,6 @@ impl KvStageIntegration {
         } else {
             0
         };
-        if recurrent_bytes > MAX_RECURRENT_CAPTURE_BYTES {
-            return Ok(None);
-        }
         let incremental = full_desc
             .as_ref()
             .and_then(|full| incremental_capture(&sender, identity, full, recurrent_bytes))
@@ -222,31 +203,31 @@ impl KvStageIntegration {
         if bytes == 0 || bytes > MAX_CAPTURE_BYTES {
             return Ok(None);
         }
-        let capture = match capture_desc {
+        let attention = match capture_desc {
             Some(desc) => {
-                let Some(attention) = AttentionCapture::new(desc) else {
+                let Some(attention) = AttentionCapture::new(desc, CAPTURE_STEP_BYTES as u64)?
+                else {
                     return Ok(None);
                 };
                 Some(attention)
             }
             None => None,
         };
-        // The spill worker may temporarily hold both assembled KV and its
-        // source windows. Account for both under the queue's byte limit.
-        let reserved = if matches!(capture, Some(AttentionCapture::Chunks(_))) {
-            bytes + kv_bytes
-        } else {
-            bytes
-        };
+        // Reserve room for simultaneous source slices and their assembled
+        // payload. The serving scheduler never allocates the assembled copy.
+        let reserved = 2 * bytes;
         let Some(reservation) = sender.try_reserve(reserved) else {
             return Ok(None);
         };
         Ok(Some(NativePrefixCapture {
             entry,
             full_desc,
-            capture,
-            recurrent_bytes,
-            recurrent: None,
+            payload: NativeCapturePayload {
+                attention,
+                recurrent_bytes,
+                recurrent_copied: 0,
+                recurrent_chunks: Vec::new(),
+            },
             extension,
             sender,
             reservation,

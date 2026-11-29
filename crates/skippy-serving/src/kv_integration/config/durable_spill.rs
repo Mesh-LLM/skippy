@@ -1,4 +1,4 @@
-use super::super::resident_offload::kv_chunks::KvCaptureChunks;
+use super::super::resident_offload::NativeCapturePayload;
 use super::*;
 use anyhow::Context;
 use std::{collections::VecDeque, num::NonZeroU64};
@@ -27,10 +27,7 @@ pub(in crate::kv_integration) struct PendingDurableSpill {
 #[derive(Debug)]
 pub(in crate::kv_integration) enum DurableSpillPayload {
     Assembled(skippy_cache::ExactStatePayload),
-    KvChunks {
-        chunks: Box<KvCaptureChunks>,
-        recurrent: Vec<u8>,
-    },
+    Native(NativeCapturePayload),
 }
 
 impl From<skippy_cache::ExactStatePayload> for DurableSpillPayload {
@@ -43,18 +40,14 @@ impl DurableSpillPayload {
     fn byte_len(&self) -> u64 {
         match self {
             Self::Assembled(payload) => payload.byte_len(),
-            Self::KvChunks { chunks, recurrent } => {
-                chunks.descriptor().payload_bytes + recurrent.len() as u64
-            }
+            Self::Native(payload) => payload.byte_len(),
         }
     }
 
     fn assemble(self) -> Result<skippy_cache::ExactStatePayload> {
         match self {
             Self::Assembled(payload) => Ok(payload),
-            Self::KvChunks { chunks, recurrent } => Ok(
-                skippy_cache::ExactStatePayload::kv_recurrent(chunks.assemble()?, recurrent),
-            ),
+            Self::Native(payload) => payload.assemble(),
         }
     }
 }
