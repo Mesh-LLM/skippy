@@ -68,11 +68,12 @@ fi
 
 start() {
   local i ready=0
-  SKIPPY_TELEMETRY_STDERR=1 GGML_METAL_OP_PROFILE=1 TELEMETRY_LEVEL=debug TELEMETRY_QUEUE=16384 \
+  SKIPPY_TELEMETRY_STDERR=1 GGML_METAL_OP_PROFILE=1 \
   "$SKIPPY" --runtime-bundle "$BUNDLE" --debug serve \
     --model-path "$MODEL" --model-id "$MODEL_ID" --ctx-size 4096 --n-gpu-layers 999 \
     --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 \
     --speculative-strategy disabled --startup-timeout-secs 1500 \
+    --telemetry-level debug --telemetry-queue-capacity 16384 \
     >"$OUT/server_profile2.stdout.log" 2>"$OUT/server_profile2.stderr.log" &
   SERVER_PID=$!
   for i in $(seq 1 1800); do
