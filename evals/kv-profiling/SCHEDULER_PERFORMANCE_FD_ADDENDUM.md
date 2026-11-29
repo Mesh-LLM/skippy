@@ -59,3 +59,36 @@ The five local sealed specs, in round order, have SHA-256:
 | `[2,3]` | `ace4b87cee68a59cbae181f5753ec1a1954adfe61af9914308f0b5d9e1c99045` |
 | `[4,5]` | `c07e6bf2755385de6bd9edf413b06d5b34b6d5c60e80abbd2053faf75baf2439` |
 | `[6,7]` | `77225f78f682b76d5b9659ddcd4b4d30755389b29ea6ed993f0b53c120dc4886` |
+
+## Single-round replacement registered after the grouped thermal failure
+
+Rounds 0 and 1 each passed an independent four-arm, 1,024-request audit.
+The `[2,3]` job `job_v89ft7tbn0fcta1` reached thermal pressure level 1
+during round 3's final Skippy cell and failed. Round 2's four completed
+cells passed a diagnostic audit, but the rule above excludes timing from a
+partially completed job. **Neither round 2 nor round 3 from that job is
+admitted to the performance table.** The failed report and all partial
+evidence remain archived; diagnostic audit SHA-256 is
+`a3f24f0def1df9e4c77adf6c9903b31b1e93838dfa9fe3fb353576d755e74794`.
+
+Before any replacement result, the remaining registered rounds `[2]` through
+`[7]` are sealed as six standalone four-arm jobs. Each keeps the registered
+arm order for its round, 256 identical fixed requests per arm, 600-second
+cooldown before every cell, soft open-file limit 1024 for every arm, fresh
+processes, full Metal, F16 KV, caches off, and the same source, model,
+native bundle, host, thermal guard, paired statistic, and 2% margins. The
+only change from the five-group plan is job partitioning to avoid heat
+accumulating across two rounds. Prior grouped specs remain immutable and
+are superseded for rounds 4–7 without submission. No partial timing is
+admitted and no failed job is silently retried.
+
+The six local replacement specs were sealed before their first submission:
+
+| Round | Spec SHA-256 |
+| --- | --- |
+| `[2]` | `d34a824602ab1017c7f254388e2c3ad4a54a203ea9e70c63677bdc919c112924` |
+| `[3]` | `c48e856547fec4793a42bf1e2f5c5b9e0ede7cd1680ef72d6a1b7a23e6b19d4b` |
+| `[4]` | `28b1964729ad08e0f461e6c5d101890378aa130771ae77b843ad3117daf385c2` |
+| `[5]` | `8e4633122b6c990e3164dd5f3e70a9bc0257816f6d6b378fb0cbba6d6e2ce870` |
+| `[6]` | `f8f91e3b125392ad0acb64360c82464f8697b6e02345e258a66d251021ec905e` |
+| `[7]` | `842b6e4de99dd1fa816eedf30ee5b125e51209ea2cb4c96bb942a3c6f427e6b7` |

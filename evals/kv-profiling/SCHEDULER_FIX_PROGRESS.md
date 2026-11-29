@@ -58,9 +58,16 @@ and vanilla separate slots each completed 256/256, then vanilla unified
 hit thermal pressure level 1. This half is excluded too. The addendum now
 registers a 600-second cooldown before every arm and the original eight
 rounds split into smaller jobs, with all timing margins unchanged. Round 0
-in `job_092xm6yk5fkqrwx` passed its independent audit: four arms and
-1,024/1,024 complete fixed requests, pinned native settings, caches off,
-nominal thermals, and matched request IDs. Seven paired rounds remain.
+in `job_092xm6yk5fkqrwx` and round 1 in `job_bm54r9m9vsyqrfy` each passed
+an independent audit: four arms and 1,024/1,024 complete fixed requests per
+round, pinned native settings, caches off, nominal thermals, and matched
+request IDs. The grouped rounds 2–3 job `job_v89ft7tbn0fcta1` failed its
+thermal guard during round 3's final Skippy cell. Its four complete round-2
+cells passed a diagnostic audit, but the registered addendum excludes all
+timing from a partially completed job, so **both rounds are excluded**.
+Six standalone four-arm replacement rounds were sealed before any result,
+with the same requests, order, pins, cooldown, and decision margins. Six
+paired rounds remain.
 The four-model claim remains **UNPROVEN**.
 
 The 30-second TTFT SLO failed in every arm of the historical Qwen3.5 c128 and
