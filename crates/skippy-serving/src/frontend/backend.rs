@@ -1,5 +1,7 @@
 mod completion_exchange;
 mod exchange_hooks;
+#[cfg(test)]
+mod http_exchange_tests;
 mod inference;
 mod phase_spans;
 mod prepared_exchange;

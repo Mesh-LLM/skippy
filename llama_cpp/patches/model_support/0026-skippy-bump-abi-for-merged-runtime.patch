@@ -1,0 +1,16 @@
+From: Skippy contributors <ci@skippy.local>
+Subject: [PATCH] skippy: distinguish merged runtime ABI
+
+---
+diff --git a/include/skippy/common.h b/include/skippy/common.h
+--- a/include/skippy/common.h
++++ b/include/skippy/common.h
+@@ -46,7 +46,7 @@ extern "C" {
+ 
+ #define SKIPPY_ABI_VERSION_MAJOR 0
+ #define SKIPPY_ABI_VERSION_MINOR 1
+-#define SKIPPY_ABI_VERSION_PATCH 88
++#define SKIPPY_ABI_VERSION_PATCH 94
+ 
+ #if defined(_MSC_VER)
+ #define SKIPPY_DEPRECATED(message) __declspec(deprecated(message))

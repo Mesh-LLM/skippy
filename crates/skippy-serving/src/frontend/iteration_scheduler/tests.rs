@@ -552,9 +552,8 @@ fn resumed_request_cancellation_leaves_runtime_for_caller_cleanup() {
     assert!(worker.scheduler.sequence("resumed").is_none());
 }
 
-#[test]
-fn feature_runtime_operations_execute_on_the_scheduler_worker() {
-    let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(3)));
+fn feature_test_scheduler(runtime: RuntimeState) -> IterationScheduler {
+    let runtime = Arc::new(Mutex::new(runtime));
     let (commands, receiver) = std_mpsc::sync_channel(8);
     let worker = thread::spawn(move || {
         SchedulerWorker {
@@ -585,15 +584,19 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
         }
         .run();
     });
-    let scheduler = IterationScheduler {
+    IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             owner_count: AtomicUsize::new(1),
             worker: Mutex::new(Some(worker)),
         }),
-    };
+    }
+}
 
+#[test]
+fn feature_runtime_operations_execute_on_the_scheduler_worker() {
+    let scheduler = feature_test_scheduler(RuntimeState::new_modelless_for_test(3));
     let outcome = scheduler
         .execute_runtime_timed("test-feature-runtime", |runtime| Ok(runtime.lane_count()))
         .unwrap();
@@ -601,6 +604,39 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
     assert!(outcome.queue_wait_ms >= 0.0);
     assert!(outcome.runtime_lock_wait_ms >= 0.0);
     assert!(outcome.runtime_lock_hold_ms >= 0.0);
+}
+
+#[test]
+fn queued_runtime_command_runs_between_prefix_capture_steps() {
+    let mut runtime = RuntimeState::split_dflash_final_stage_for_test();
+    runtime.ensure_session_active("capture-source").unwrap();
+    let (started, first_step) = std_mpsc::sync_channel(1);
+    let (release, resume) = std_mpsc::sync_channel(1);
+    let steps = Arc::new(AtomicUsize::new(0));
+    let capture_steps = Arc::clone(&steps);
+    let timeout = Duration::from_secs(5);
+    runtime.offer_prefix_capture("capture-source", true, move |_, _| {
+        if capture_steps.fetch_add(1, Ordering::Relaxed) == 0 {
+            started.send(()).unwrap();
+            resume.recv_timeout(timeout).unwrap();
+            std::ops::ControlFlow::Continue(())
+        } else {
+            std::ops::ControlFlow::Break(())
+        }
+    });
+    let scheduler = feature_test_scheduler(runtime);
+    first_step.recv_timeout(timeout).unwrap();
+
+    let (operation, response) = runtime_operation("queued-during-prefix-capture", move |_| {
+        Ok(steps.load(Ordering::Relaxed))
+    });
+    scheduler
+        .enqueue_command(SchedulerCommand::ExecuteRuntime(operation))
+        .unwrap();
+    release.send(()).unwrap();
+
+    let outcome = response.recv_timeout(timeout).unwrap().unwrap();
+    assert_eq!(outcome.value, 1);
 }
 
 #[test]
