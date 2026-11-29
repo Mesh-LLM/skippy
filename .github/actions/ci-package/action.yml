@@ -125,7 +125,6 @@ runs:
           echo "::warning::Could not identify the native CUDA cache. Using the standard compiler cache."
         fi
     - uses: ./.github/actions/sccache
-      if: runner.os != 'Windows' || runner.arch != 'ARM64'
       with:
         scope: package-${{ inputs.runtime-id }}-${{ inputs.windows-cuda || inputs.windows-rocm || inputs.vulkan-version || env.SKIPPY_TOOLCHAIN_CACHE_KEY || 'native' }}-${{ env.SKIPPY_CUDA_ARCHITECTURE_MODE }}
         native-windows-cuda-namespace: ${{ steps.cuda-cache.outputs.namespace }}
