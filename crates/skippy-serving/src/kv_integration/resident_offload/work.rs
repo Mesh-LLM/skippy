@@ -20,7 +20,6 @@ pub(super) struct NativePrefixCapture {
     full_desc: Option<RuntimeKvPageDesc>,
     payload: NativeCapturePayload,
     extension: Option<NativeSpillExtension>,
-    sender: DurableSpillSender,
     reservation: DurableSpillReservation,
     claim: NativeOffloadClaim,
 }
@@ -120,7 +119,18 @@ impl KvStageIntegration {
         }
 
         let capture = state.take().context("missing durable prefix capture")?;
-        Ok(ControlFlow::Break(capture.sender.send_reserved(
+        // A paused capture must not keep the spill channel open. The cache
+        // can lose its last owner on this scheduler thread, and its drop
+        // joins the spill worker before the paused captures are dropped.
+        let sender = self
+            .exact_state_record_worker
+            .durable_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(sender) = sender.as_ref() else {
+            return Ok(ControlFlow::Break(false));
+        };
+        Ok(ControlFlow::Break(sender.send_reserved(
             PendingDurableSpill {
                 page_id: entry.page_id,
                 payload: DurableSpillPayload::Native(capture.payload),
@@ -229,7 +239,6 @@ impl KvStageIntegration {
                 recurrent_chunks: Vec::new(),
             },
             extension,
-            sender,
             reservation,
             claim,
         }))
