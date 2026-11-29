@@ -1,14 +1,16 @@
 # ANE acceleration goal for cached agent inference
 
-Status: goal set 2026-11-29. No implementation has started; no Skippy ANE
-benchmarks or hardware qualification have been run. The supporting research is
+Status: goal set 2026-11-29; Gate 1 kicked off the same day. Gate 1's
+Metal-only baseline — including the cached agent-step phase — runs as the
+`inkling2-metal-baseline` jianyang job at the harness commit; no ANE
+execution has been attempted, so no ANE benchmark or qualification claim
+exists yet. The supporting research is
 captured in the Notion document
 [Apple Neural Engine for Skippy — performance research and experiment plan](https://app.notion.com/p/42656176e572812fa770f66f58ffac01).
 This file fixes the parameters that document left open — target model,
 hardware, serving workload and quality tolerance — and is the authoritative
 record of the goal. A no-go decision recorded with measurements is a
 successful conclusion of the goal, not a failure.
-
 ## Goal
 
 > Determine whether ANE offload can reduce cached agent-step latency for
@@ -184,6 +186,8 @@ baselines.
 | 2026-11-29 | Speculation excluded from this goal's scope. |
 | 2026-11-29 | Target model fixed to Inkling 2 Mini IQ4_NL, replacing the provisional Qwen3.8-27B Q4_0 proposal. |
 | 2026-11-29 | Goal set. No implementation started. |
+| 2026-11-29 | Gate 1 kicked off: cached agent-step phase added to the `inkling2-metal-baseline` harness (commit `afc74e63`) and launched through the jianyang fleet on a james-lab Metal host (`job_8ybqhf4sknzd10n`). Qualification evidence comes from fleet jobs; local dev-machine runs are contrast material only. |
+| 2026-11-29 | A local contrast run (M5 Max, cache off) exposed that Skippy's default `--prefix-cache auto` resolves to disabled: the agent loop re-prefilled the whole conversation every step — median 44.4 s model time per step, 89% redundant prefill, cache hit 0.0, and 64k-session requests timing out. The harness now starts the agent phase with an explicit `--prefix-cache on`; prompt-reuse defaults are a serving decision this goal records rather than assumes. |
 
 ## References
 
