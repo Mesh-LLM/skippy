@@ -16,12 +16,12 @@ def gh(*args, timeout=180):
     return command(["gh", *args], overrides=env, timeout=timeout, capture_stdout=True)
 
 
-def open_upgrade(upstream):
-    validate_sha(upstream)
+def open_upgrade():
     pulls = json.loads(gh("pr", "list", "--repo", REPO, "--state", "open", "--base", "main",
-                          "--limit", "1000", "--json", "headRefName,headRefOid,baseRefName,url,isCrossRepository"))
+                          "--limit", "1000", "--json", "number,author,headRefName,headRefOid,baseRefName,url,isCrossRepository"))
     if not isinstance(pulls, list) or len(pulls) >= 1000:
         raise ValueError("open PR query may be truncated")
+    found = []
     for pr in pulls:
         branch = pr["headRefName"]
         if (pr.get("isCrossRepository") is not False or pr["baseRefName"] != "main"
@@ -32,13 +32,37 @@ def open_upgrade(upstream):
         # The publisher names the branch after its initial candidate. Repairs and
         # main merges advance the head while retaining that branch and PR.
         if (not re.fullmatch(r"automation/llama-[0-9a-f]{12}", branch)
-                or not url.startswith(f"https://github.com/{REPO}/pull/")):
+                or type(pr["number"]) is not int or pr["number"] <= 0
+                or url != f"https://github.com/{REPO}/pull/{pr['number']}"):
             raise ValueError("open upgrade PR has invalid automation branch identity")
         pin = gh("api", "-H", "Accept: application/vnd.github.raw+json",
                  f"/repos/{REPO}/contents/llama_cpp/upstream.txt?ref={oid}").strip()
-        if validate_sha(pin) == upstream:
-            return url
-    return None
+        found.append({"number": pr["number"], "branch": branch, "head": oid,
+                      "url": url, "upstream_sha": validate_sha(pin), "author": pr["author"]})
+    if len(found) > 1:
+        raise ValueError("multiple open llama upgrade PRs; select one continuing PR before upgrading")
+    return found[0] if found else None
+
+
+def admit_continuation(pr):
+    """Native work may inherit repairs only from a collaborator or our publisher App."""
+    author = pr["author"]
+    login = author["login"]
+    if author.get("is_bot") is True:
+        match = re.fullmatch(r"(?:app/([A-Za-z0-9-]+)|([A-Za-z0-9-]+)\[bot\])", login)
+        if not match:
+            raise ValueError("invalid upgrade App author")
+        app = json.loads(gh("api", f"/apps/{match[1] or match[2]}"))
+        expected = os.environ.get("SKIPPY_UPGRADE_APP_ID", "")
+        if not expected or str(app["id"]) != expected:
+            raise ValueError("open upgrade PR was not authored by the configured publisher App")
+    else:
+        if not re.fullmatch(r"[A-Za-z0-9-]+", login):
+            raise ValueError("invalid upgrade PR author")
+        permission = json.loads(gh("api", f"/repos/{REPO}/collaborators/{login}/permission"))["permission"]
+        if permission not in {"admin", "maintain", "write"}:
+            raise ValueError("open upgrade PR author is not a trusted collaborator")
+    return {key: value for key, value in pr.items() if key != "author"}
 
 
 def latest():

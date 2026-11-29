@@ -17,6 +17,8 @@ SOURCE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SOURCE)
 CURRENT = "a" * 40
 NEW = "b" * 40
+PREVIOUS = {"number": 123, "branch": "automation/llama-" + CURRENT[:12], "head": NEW,
+            "url": "https://github.com/Mesh-LLM/skippy/pull/123", "upstream_sha": NEW}
 
 
 class Resolution(unittest.TestCase):
@@ -33,6 +35,7 @@ class Resolution(unittest.TestCase):
                 with patch.dict(os.environ, GITHUB_OUTPUT=str(result)), \
                      patch.object(SOURCE, "latest", return_value=latest) as release, \
                      patch.object(SOURCE, "open_upgrade", return_value=existing) as lookup, \
+                     patch.object(SOURCE, "admit_continuation", side_effect=lambda pr: pr), \
                      patch("sys.stdout", io.StringIO()) as stdout:
                     SOURCE.resolve(upstream, force)
                 outputs = dict(line.split("=", 1) for line in result.read_text().splitlines())
@@ -50,19 +53,26 @@ class Resolution(unittest.TestCase):
 
     def test_new_release_admits_existing_full_ci_and_publication_path(self):
         outputs, _, _, lookup = self.resolve(latest=NEW)
-        lookup.assert_called_once_with(NEW)
+        lookup.assert_called_once_with()
         self.assertEqual(outputs, {"upstream_sha": NEW, "changed": "true", "validate": "true"})
 
-    def test_existing_upgrade_pr_avoids_duplicate_preparation(self):
-        url = "https://github.com/Mesh-LLM/skippy/pull/123"
-        outputs, _, _, lookup = self.resolve(latest=NEW, existing=url)
-        lookup.assert_called_once_with(NEW)
-        self.assertEqual(outputs, {"existing_pr": url, "upstream_sha": NEW,
-                                   "changed": "true", "validate": "false"})
+    def test_open_pr_continues_for_same_or_newer_release(self):
+        for selected in (NEW, "c" * 40):
+            with self.subTest(selected=selected):
+                outputs, _, _, lookup = self.resolve(latest=selected, existing=PREVIOUS)
+                lookup.assert_called_once_with()
+                self.assertEqual(json.loads(outputs.pop("continuation")), PREVIOUS)
+                self.assertEqual(outputs, {"existing_pr": PREVIOUS["url"], "upstream_sha": selected,
+                                           "changed": "true", "validate": "true"})
+
+    def test_main_latest_stops_even_with_an_open_previous_pr(self):
+        outputs, _, _, lookup = self.resolve(existing=PREVIOUS)
+        lookup.assert_not_called()
+        self.assertEqual(outputs["validate"], "false")
 
     def test_explicit_manual_force_check_validates_without_publication(self):
         outputs, _, _, lookup = self.resolve(force="true")
-        lookup.assert_called_once_with(CURRENT)
+        lookup.assert_called_once_with()
         self.assertEqual(outputs, {"upstream_sha": CURRENT, "changed": "false", "validate": "true"})
 
     def test_explicit_unchanged_sha_needs_neither_release_nor_pr_api(self):
@@ -94,6 +104,7 @@ class ExistingUpgrade(unittest.TestCase):
     def pull(self, **changes):
         return {"headRefName": "automation/llama-" + CURRENT[:12], "headRefOid": NEW,
                 "baseRefName": "main", "isCrossRepository": False,
+                "number": 123, "author": {"login": "i386", "is_bot": False},
                 "url": "https://github.com/Mesh-LLM/skippy/pull/123", **changes}
 
     def find(self, pull, pin=NEW):
@@ -104,18 +115,19 @@ class ExistingUpgrade(unittest.TestCase):
                              f"/repos/Mesh-LLM/skippy/contents/llama_cpp/upstream.txt?ref={NEW}")
             return pin
         with patch.object(upgrade_resolution, "gh", side_effect=gh) as api:
-            result = upgrade_resolution.open_upgrade(NEW)
+            result = upgrade_resolution.open_upgrade()
         return result, api
 
     def test_repair_and_merge_commits_reuse_the_original_pr_branch(self):
         pull = self.pull()
         result, api = self.find(pull)
-        self.assertEqual(result, pull["url"])
+        self.assertEqual(result, {**PREVIOUS, "author": pull["author"]})
         self.assertEqual(api.call_count, 2)
 
-    def test_a_different_upstream_pin_does_not_block_the_new_release(self):
+    def test_previous_days_upstream_pin_selects_the_same_pr(self):
         result, _ = self.find(self.pull(), pin=CURRENT)
-        self.assertIsNone(result)
+        self.assertEqual(result["url"], PREVIOUS["url"])
+        self.assertEqual(result["upstream_sha"], CURRENT)
 
     def test_forks_and_other_branches_cannot_suppress_upgrades(self):
         for change in ({"isCrossRepository": True}, {"isCrossRepository": None},
@@ -131,18 +143,44 @@ class ExistingUpgrade(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.find(self.pull(**change))
 
-    def test_publisher_reports_existing_repair_pr_without_pushing_or_replacing_it(self):
-        spec = importlib.util.spec_from_file_location(
-            "upgrade_publisher", Path(__file__).resolve().parents[1] / "upgrade-publish.py")
-        publisher = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(publisher)
-        pull = self.pull()
-        with patch.object(publisher, "open_upgrade", return_value=pull["url"]), \
-             patch.object(publisher, "authenticated") as write, \
-             patch("sys.stdout", io.StringIO()) as stdout:
-            publisher.publish({"candidate_sha": "c" * 40, "upstream_sha": NEW})
-        write.assert_not_called()
-        self.assertEqual(stdout.getvalue().strip(), pull["url"])
+    def test_multiple_open_upgrade_prs_fail_without_choosing_or_creating_another(self):
+        with patch.object(upgrade_resolution, "gh", side_effect=[
+                json.dumps([self.pull(), self.pull(number=124, url=PREVIOUS["url"][:-3] + "124")]), NEW, NEW]):
+            with self.assertRaisesRegex(ValueError, "multiple open"):
+                upgrade_resolution.open_upgrade()
+
+    def test_closed_or_merged_pr_is_not_selected(self):
+        with patch.object(upgrade_resolution, "gh", return_value="[]") as api:
+            self.assertIsNone(upgrade_resolution.open_upgrade())
+        self.assertIn("open", api.call_args.args)
+
+
+class Admission(unittest.TestCase):
+    def admit(self, author, response):
+        with patch.object(upgrade_resolution, "gh", return_value=json.dumps(response)) as api:
+            result = upgrade_resolution.admit_continuation({**PREVIOUS, "author": author})
+        return result, api
+
+    def test_collaborator_admission_requires_write_permission(self):
+        for permission in ("admin", "maintain", "write"):
+            result, api = self.admit({"login": "i386", "is_bot": False}, {"permission": permission})
+            self.assertEqual(result, PREVIOUS)
+            self.assertEqual(api.call_args.args[-1], "/repos/Mesh-LLM/skippy/collaborators/i386/permission")
+        for permission in ("read", "none"):
+            with self.assertRaisesRegex(ValueError, "trusted collaborator"):
+                self.admit({"login": "visitor", "is_bot": False}, {"permission": permission})
+
+    def test_publisher_app_identity_is_checked_for_graphql_and_rest_logins(self):
+        with patch.dict(os.environ, SKIPPY_UPGRADE_APP_ID="123"):
+            for login in ("app/skippy-publisher", "skippy-publisher[bot]"):
+                result, api = self.admit({"login": login, "is_bot": True}, {"id": 123})
+                self.assertEqual(result, PREVIOUS)
+                self.assertEqual(api.call_args.args[-1], "/apps/skippy-publisher")
+            with self.assertRaisesRegex(ValueError, "configured publisher App"):
+                self.admit({"login": "app/other", "is_bot": True}, {"id": 999})
+        with patch.dict(os.environ, SKIPPY_UPGRADE_APP_ID=""):
+            with self.assertRaisesRegex(ValueError, "configured publisher App"):
+                self.admit({"login": "app/skippy-publisher", "is_bot": True}, {"id": 123})
 
 
 if __name__ == "__main__":

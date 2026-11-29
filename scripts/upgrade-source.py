@@ -20,7 +20,8 @@ from lib.upgrade_recovery import retain
 from lib.upgrade_preimages import seed_patch_preimages
 from lib.native_recipe import write_native_recipe
 from lib.graph_contracts import check_upgrade_coverage
-from lib.upgrade_resolution import latest, open_upgrade
+from lib.upgrade_resolution import latest, open_upgrade, admit_continuation
+from lib.upgrade_continuation import continuation, seed
 from lib.upgrade_source import ALLOWED, PIN, check_changes, clean_root, git, output, prepared_head, restore, restore_at, validate_sha
 
 
@@ -33,12 +34,15 @@ def resolve(upstream, force):
         output("changed", "false")
         output("validate", "false")
         return
-    existing = open_upgrade(sha)
+    existing = open_upgrade()
     if existing:
-        output("existing_pr", existing)
+        record = admit_continuation(existing)
+        output("existing_pr", record["url"])
+        output("continuation", json.dumps(record, separators=(",", ":")))
+        print(f"Continuing {record['url']} from {record['head']} for upstream {sha}")
     output("upstream_sha", sha)
     output("changed", str(current != sha).lower())
-    output("validate", str(existing is None and (current != sha or force == "true")).lower())
+    output("validate", str(current != sha or force == "true").lower())
 
 
 def save_preparation_diagnostics(checkout, destination):
@@ -67,10 +71,12 @@ def save_preparation_diagnostics(checkout, destination):
         (destination / name).write_text(text + "\n", encoding="utf-8")
 
 
-def prepare(upstream, repair_bundle=None, diagnostics=None):
+def prepare(upstream, repair_bundle=None, diagnostics=None, previous=None):
     validate_sha(upstream)
     if bool(repair_bundle) != bool(diagnostics):
         raise ValueError("repair bundle and diagnostics are required together")
+    if previous and repair_bundle:
+        raise ValueError("continue the PR only during initial preparation; repairs restore its frozen bundle")
     root = clean_root()
     base = git(root, "rev-parse", "HEAD")
     directory = root / "target/llama-upgrade"
@@ -81,6 +87,7 @@ def prepare(upstream, repair_bundle=None, diagnostics=None):
         git(checkout, "checkout", "--detach", base)
         try:
             with time_budget(41400 + 43200 + 600):
+                conflicts = seed(checkout, previous, directory / "diagnostics") if previous else False
                 if repair_bundle:
                     metadata = json.loads(repair_bundle.with_name("candidate.json").read_text())
                     if (metadata["base_sha"] != base or metadata["upstream_sha"] != upstream
@@ -105,7 +112,7 @@ def prepare(upstream, repair_bundle=None, diagnostics=None):
                     verify_offline(checkout)
 
                 verify_or_repair(checkout, directory / "diagnostics", verify, repair, save_preparation_diagnostics,
-                                 initial_repair=bool(repair_bundle))
+                                 initial_repair=bool(repair_bundle) or conflicts)
                 check_changes(checkout, "HEAD")
                 git(checkout, "add", "--", *(path for path in ALLOWED if (checkout / path).exists()))
                 timestamp = int(git(checkout, "show", "-s", "--format=%ct", base)) + 1
@@ -137,6 +144,7 @@ def main():
     action.add_argument("upstream")
     action.add_argument("--repair-bundle", type=Path)
     action.add_argument("--diagnostics", type=Path)
+    action.add_argument("--continuation", default="")
     action = actions.add_parser("restore")
     action.add_argument("bundle", type=Path)
     action.add_argument("expected")
@@ -145,7 +153,7 @@ def main():
     if args.action == "resolve":
         resolve(args.upstream, args.force_check)
     elif args.action == "prepare":
-        prepare(args.upstream, args.repair_bundle, args.diagnostics)
+        prepare(args.upstream, args.repair_bundle, args.diagnostics, continuation(args.continuation))
     elif args.action == "restore":
         restore(args.bundle, args.expected)
         output("candidate_sha", args.expected)
