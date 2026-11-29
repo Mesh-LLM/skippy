@@ -58,8 +58,10 @@ and vanilla separate slots each completed 256/256, then vanilla unified
 hit thermal pressure level 1. This half is excluded too. The addendum now
 registers a 600-second cooldown before every arm and the original eight
 rounds split into smaller jobs, with all timing margins unchanged. Round 0
-is running as `job_092xm6yk5fkqrwx`. The four-model claim remains
-**UNPROVEN**.
+in `job_092xm6yk5fkqrwx` passed its independent audit: four arms and
+1,024/1,024 complete fixed requests, pinned native settings, caches off,
+nominal thermals, and matched request IDs. Seven paired rounds remain.
+The four-model claim remains **UNPROVEN**.
 
 The 30-second TTFT SLO failed in every arm of the historical Qwen3.5 c128 and
 Coder c256 runs. Output differences and earlier task-quality failures remain
