@@ -35,21 +35,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request_target' || github.event_name == 'workflow_run' }}
 jobs:
   route:
-    # Always inspect the complete PR diff; native path triggers stop at 300 files.
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.id == github.event.repository.id
+    # Same-repository PRs route from their complete diff; native triggers stop
+    # at 300 files. Every other caller (the approved-fork controller, schedules,
+    # dispatches and releases) has already selected this run for qualification,
+    # so routing succeeds without a target PR. A route that skips leaves plan
+    # running after a skipped need, and GitHub then drops its outputs from the
+    # qualification strategy matrix, which skips every configuration.
+    if: >-
+      github.event_name != 'pull_request_target' ||
+      github.event.pull_request.head.repo.id == github.event.repository.id
     runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      required: ${{ steps.paths.outputs.required }}
+      required: ${{ steps.paths.outputs.required || steps.preselected.outputs.required }}
     steps:
+      - id: preselected
+        if: github.event_name != 'pull_request_target'
+        run: |
+          echo "The calling controller or schedule pre-selected qualification."
+          echo "required=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        if: github.event_name == 'pull_request_target'
         with:
           ref: main
           persist-credentials: false
       - id: paths
+        if: github.event_name == 'pull_request_target'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         with:
           script: |
