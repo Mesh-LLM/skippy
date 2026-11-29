@@ -26,7 +26,13 @@ from lib.upgrade_source import ALLOWED, PIN, check_changes, clean_root, git, out
 
 def resolve(upstream, force):
     sha = validate_sha(upstream or latest())
-    current = Path(PIN).read_text().strip()
+    current = validate_sha(Path(PIN).read_text().strip())
+    if current == sha and force != "true":
+        print(f"Already pinned to upstream release commit {sha}; stopping before candidate preparation.")
+        output("upstream_sha", sha)
+        output("changed", "false")
+        output("validate", "false")
+        return
     existing = open_upgrade(sha)
     if existing:
         output("existing_pr", existing)
