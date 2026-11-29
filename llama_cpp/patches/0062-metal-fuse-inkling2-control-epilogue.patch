@@ -1,25 +1,26 @@
-From 2e55c64dcfcb55a573c3a004c488a793cae44e0a Mon Sep 17 00:00:00 2001
+From 2c3a5a1da3550917d2588f48b6c8885b1b98ae13 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
-Date: Sun, 29 Nov 2026 21:31:25 +1100
+Date: Sun, 29 Nov 2026 22:06:27 +1100
 Subject: [PATCH] metal: fuse the inkling2 control() epilogue into one kernel
 
 the gated blend (cur - forget*cur) + gain*message runs as the exact
-MUL/SUB/MUL/ADD chain in one pass over the four operands, dropping 3
-kernels per control call (4 calls per looped visit). the per-element
-op order matches the unfused chain, so results stay bit-identical.
-adds test_ctl_blend_fuse covering the c1 shape, multi-row, 3D and
-higher-rank fallback
+mul/sub/mul/add chain in one pass over the four operands, dropping 3
+kernels per control call (4 calls per looped visit). the graph emits
+the two muls in either order depending on the build, so both sequences
+are matched. the per-element op order matches the unfused chain, so
+results stay bit-identical. adds test_ctl_blend_fuse covering both
+emission orders, the c1 shape, multi-row, 3D and higher-rank fallback
 ---
- ggml/src/ggml-metal/ggml-metal-device.cpp | 15 ++++
- ggml/src/ggml-metal/ggml-metal-device.h   |  1 +
- ggml/src/ggml-metal/ggml-metal-fusion.cpp | 86 +++++++++++++++++++++++
- ggml/src/ggml-metal/ggml-metal-fusion.h   |  1 +
- ggml/src/ggml-metal/ggml-metal-impl.h     |  7 ++
- ggml/src/ggml-metal/ggml-metal-ops.cpp    | 54 ++++++++++++++
- ggml/src/ggml-metal/ggml-metal-ops.h      |  1 +
- ggml/src/ggml-metal/kernels/misc.metal    | 36 ++++++++++
- tests/test-backend-ops.cpp                | 54 ++++++++++++++
- 9 files changed, 255 insertions(+)
+ ggml/src/ggml-metal/ggml-metal-device.cpp |  15 ++++
+ ggml/src/ggml-metal/ggml-metal-device.h   |   1 +
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp | 103 ++++++++++++++++++++++
+ ggml/src/ggml-metal/ggml-metal-fusion.h   |   1 +
+ ggml/src/ggml-metal/ggml-metal-impl.h     |   7 ++
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    |  66 ++++++++++++++
+ ggml/src/ggml-metal/ggml-metal-ops.h      |   1 +
+ ggml/src/ggml-metal/kernels/misc.metal    |  36 ++++++++
+ tests/test-backend-ops.cpp                |  63 +++++++++++++
+ 9 files changed, 293 insertions(+)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
 index 15a9e21e7..3eddc7731 100644
@@ -60,16 +61,16 @@ index c8d8bcdba..505d75f45 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d_mm        (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d_mm_reduce (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-index 05096419f..750353f2c 100644
+index 05096419f..a7d6861aa 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-@@ -408,6 +408,89 @@ static bool ggml_metal_fusion_check_mul_sqr(
+@@ -408,6 +408,104 @@ static bool ggml_metal_fusion_check_mul_sqr(
      return true;
  }
  
-+// MUL + SUB + MUL + ADD: the inkling2 control() epilogue, out = (cur - forget*cur) + gain*message.
-+// All operands share one shape and layout; the second mul is an independent branch, so the
-+// generic chain check does not apply and this callback validates the whole pattern
++// MUL + (SUB) + MUL + ADD in either emission order: the inkling2 control() epilogue,
++// out = (cur - forget*cur) + gain*message. both mul nodes are independent branches, so
++// the generic chain check does not apply and this callback validates the whole pattern
 +static bool ggml_metal_fusion_check_ctl_blend(
 +        const ggml_metal_fusion       * fusion,
 +        const ggml_tensor * const     * nodes,
@@ -80,45 +81,58 @@ index 05096419f..750353f2c 100644
 +    GGML_UNUSED(fusion);
 +    GGML_UNUSED(mode);
 +
-+    const ggml_tensor * mul1 = nodes[0];
-+    const ggml_tensor * sub  = nodes[1];
-+    const ggml_tensor * mul2 = nodes[2];
-+    const ggml_tensor * add  = nodes[3];
++    const ggml_tensor * add = nodes[3];
 +
-+    if (mul1->type != GGML_TYPE_F32 || sub->type != GGML_TYPE_F32 ||
-+        mul2->type != GGML_TYPE_F32 || add->type != GGML_TYPE_F32) {
++    // locate sub and the two muls by op (the order differs per emission)
++    const ggml_tensor * sub = nullptr;
++    const ggml_tensor * muls[2] = { nullptr, nullptr };
++    int n_muls = 0;
++    for (int j = 0; j < 3; ++j) {
++        if (nodes[j]->op == GGML_OP_SUB) {
++            sub = nodes[j];
++        } else {
++            muls[n_muls++] = nodes[j];
++        }
++    }
++    if (!sub || n_muls != 2) {
 +        return false;
 +    }
 +
-+    if (mul1->ne[2] != 1 || mul1->ne[3] != 1 || sub->ne[2] != 1 || sub->ne[3] != 1 ||
-+        mul2->ne[2] != 1 || mul2->ne[3] != 1 || add->ne[2] != 1 || add->ne[3] != 1) {
++    // sub reads one mul (the forget term) and cur
++    const ggml_tensor * mul_sub = sub->src[0] == muls[0] || sub->src[1] == muls[0] ? muls[0] :
++                                  sub->src[0] == muls[1] || sub->src[1] == muls[1] ? muls[1] : nullptr;
++    const ggml_tensor * mul_add = mul_sub == muls[0] ? muls[1] : muls[0];
++    if (!mul_sub) {
 +        return false;
 +    }
 +
-+    if (!ggml_are_same_shape(mul1, sub) || !ggml_are_same_shape(mul1, mul2) || !ggml_are_same_shape(mul1, add)) {
++    const ggml_tensor * cur = sub->src[0] == mul_sub ? sub->src[1] : sub->src[0];
++    if (sub->src[0] != mul_sub && sub->src[1] != mul_sub) {
 +        return false;
 +    }
 +
-+    // every operand and output must share the contiguous layout
-+    for (const ggml_tensor * t : {mul1, sub, mul2, add}) {
-+        if (!ggml_is_contiguous(t)) {
++    if (mul_sub->src[0] != cur && mul_sub->src[1] != cur) {
++        return false;
++    }
++
++    if ((add->src[0] != sub || add->src[1] != mul_add) && (add->src[0] != mul_add || add->src[1] != sub)) {
++        return false;
++    }
++
++    for (const ggml_tensor * t : {muls[0], muls[1], sub, add}) {
++        if (t->type != GGML_TYPE_F32) {
 +            return false;
 +        }
-+        for (int s = 0; s < 2; ++s) {
-+            if (!t->src[s] || !ggml_is_contiguous(t->src[s]) || !ggml_are_same_shape(t->src[s], t)) {
++        if (t->ne[2] != 1 || t->ne[3] != 1 || !ggml_is_contiguous(t)) {
++            return false;
++        }
++        for (int k = 0; k < 2; ++k) {
++            if (!t->src[k] || !ggml_is_contiguous(t->src[k]) || !ggml_are_same_shape(t->src[k], t)) {
 +                return false;
 +            }
 +        }
 +    }
-+
-+    // sub reads mul1 and cur; cur is also one of mul1's operands
-+    const ggml_tensor * cur = sub->src[0] == mul1 ? sub->src[1] : sub->src[1] == mul1 ? sub->src[0] : nullptr;
-+    if (!cur || (mul1->src[0] != cur && mul1->src[1] != cur)) {
-+        return false;
-+    }
-+
-+    // add reads sub and mul2
-+    if ((add->src[0] != sub || add->src[1] != mul2) && (add->src[0] != mul2 || add->src[1] != sub)) {
++    if (!ggml_are_same_shape(muls[0], add)) {
 +        return false;
 +    }
 +
@@ -126,7 +140,9 @@ index 05096419f..750353f2c 100644
 +        node_idxs[idx + 0], node_idxs[idx + 1], node_idxs[idx + 2], node_idxs[idx + 3],
 +    };
 +
-+    const ggml_op ops[4] = { GGML_OP_MUL, GGML_OP_SUB, GGML_OP_MUL, GGML_OP_ADD };
++    const ggml_op ops[4] = {
++        nodes[0]->op, nodes[1]->op, nodes[2]->op, nodes[3]->op,
++    };
 +
 +    const int outputs[1] = { node_idxs[idx + 3] };
 +
@@ -135,9 +151,9 @@ index 05096419f..750353f2c 100644
 +    }
 +
 +    if (mode == GGML_METAL_FUSION_FULL) {
-+        for (const ggml_tensor * t : {mul1, sub, mul2, add}) {
-+            for (int s = 0; s < 2; ++s) {
-+                if (!t->src[s]->data) {
++        for (const ggml_tensor * t : {muls[0], muls[1], sub, add}) {
++            for (int k = 0; k < 2; ++k) {
++                if (!t->src[k]->data) {
 +                    return false;
 +                }
 +            }
@@ -153,20 +169,22 @@ index 05096419f..750353f2c 100644
  // SQRT + SCALE + FILL + DIV + CLAMP + MUL: the row L2-clip epilogue. reads the row sums and x,
  // writes x * clamp(val / (scale * sqrt(sum) + bias), cmin, cmax); the sums broadcast over the row
  // width, x carries the full shape
-@@ -981,6 +1064,7 @@ static const std::vector<ggml_op> ops_mul_sqr = { GGML_OP_MUL, GGML_OP_SQR };
+@@ -981,6 +1079,8 @@ static const std::vector<ggml_op> ops_mul_sqr = { GGML_OP_MUL, GGML_OP_SQR };
  static const std::vector<ggml_op> ops_l2clip  = {
      GGML_OP_SQRT, GGML_OP_SCALE, GGML_OP_FILL, GGML_OP_DIV, GGML_OP_CLAMP, GGML_OP_MUL
  };
-+static const std::vector<ggml_op> ops_ctl_blend = { GGML_OP_MUL, GGML_OP_SUB, GGML_OP_MUL, GGML_OP_ADD };
++static const std::vector<ggml_op> ops_ctl_blend_a = { GGML_OP_MUL, GGML_OP_SUB, GGML_OP_MUL, GGML_OP_ADD };
++static const std::vector<ggml_op> ops_ctl_blend_b = { GGML_OP_MUL, GGML_OP_MUL, GGML_OP_SUB, GGML_OP_ADD };
  
  static const std::vector<ggml_op> ops_gdn_cache = { GGML_OP_GATED_DELTA_NET, GGML_OP_CPY };
  
-@@ -1068,6 +1152,8 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+@@ -1068,6 +1168,9 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
  
      { GGML_METAL_FUSION_MUL_SQR, ops_mul_sqr, {0}, false, ggml_metal_fusion_check_mul_sqr },
      { GGML_METAL_FUSION_L2CLIP,  ops_l2clip,  {}, true,  ggml_metal_fusion_check_l2clip  },
 +
-+    { GGML_METAL_FUSION_CTL_BLEND, ops_ctl_blend, {}, true, ggml_metal_fusion_check_ctl_blend },
++    { GGML_METAL_FUSION_CTL_BLEND, ops_ctl_blend_a, {}, true, ggml_metal_fusion_check_ctl_blend },
++    { GGML_METAL_FUSION_CTL_BLEND, ops_ctl_blend_b, {}, true, ggml_metal_fusion_check_ctl_blend },
  };
  
  // ---- alloc deps -----------------------------------------------------------
@@ -201,7 +219,7 @@ index 2f9462ab8..c0cb255a9 100644
      int32_t  IC;
      int32_t  IH;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index d6b59d14d..732915fb0 100644
+index d6b59d14d..31f8bec52 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -4456,6 +4456,12 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
@@ -217,7 +235,7 @@ index d6b59d14d..732915fb0 100644
          // MoE output reduction: experts * weights -> weighted sum
          if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_MOE_REDUCE) {
              ctx->count_fusions(fusion);
-@@ -5605,6 +5611,54 @@ int ggml_metal_op_l2clip_fused(ggml_metal_op_t ctx, int idx) {
+@@ -5605,6 +5611,66 @@ int ggml_metal_op_l2clip_fused(ggml_metal_op_t ctx, int idx) {
      return 6;
  }
  
@@ -225,15 +243,27 @@ index d6b59d14d..732915fb0 100644
 +    ggml_metal_library_t lib = ctx->lib;
 +    ggml_metal_encoder_t enc = ctx->enc;
 +
-+    const ggml_tensor * mul1 = ctx->node(idx + 0);
-+    const ggml_tensor * sub  = ctx->node(idx + 1);
-+    const ggml_tensor * mul2 = ctx->node(idx + 2);
-+    ggml_tensor *       add  = ctx->node(idx + 3);
++    // locate sub and the muls by op: the emission order differs per build
++    const ggml_tensor * sub = nullptr;
++    const ggml_tensor * muls[2] = { nullptr, nullptr };
++    int n_muls = 0;
++    for (int j = 0; j < 3; ++j) {
++        const ggml_tensor * n = ctx->node(idx + j);
++        if (n->op == GGML_OP_SUB) {
++            sub = n;
++        } else {
++            muls[n_muls++] = n;
++        }
++    }
++    ggml_tensor * add = ctx->node(idx + 3);
 +
-+    const ggml_tensor * cur    = sub->src[0] == mul1 ? sub->src[1] : sub->src[0];
-+    const ggml_tensor * forget = mul1->src[0] == cur ? mul1->src[1] : mul1->src[0];
-+    const ggml_tensor * gain   = mul2->src[0];
-+    const ggml_tensor * msg    = mul2->src[1];
++    const ggml_tensor * mul_sub = sub->src[0] == muls[0] || sub->src[1] == muls[0] ? muls[0] : muls[1];
++    const ggml_tensor * mul_add = mul_sub == muls[0] ? muls[1] : muls[0];
++
++    const ggml_tensor * cur    = sub->src[0] == mul_sub ? sub->src[1] : sub->src[0];
++    const ggml_tensor * forget = mul_sub->src[0] == cur ? mul_sub->src[1] : mul_sub->src[0];
++    const ggml_tensor * gain   = mul_add->src[0];
++    const ggml_tensor * msg    = mul_add->src[1];
 +
 +    // the encode loop pre-checked the leading mul only, check the rest of the chain
 +    for (int i = 1; i < 4; ++i) {
@@ -332,10 +362,10 @@ index 261401d4c..4cf6daf92 100644
  // applies the tail of the clip chain in one pass over x, reading one row sum per row
  kernel void kernel_l2clip_f32(
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index 3e73a0acb..c9afd3134 100644
+index 3e73a0acb..14f1e09b6 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -4769,6 +4769,54 @@ struct test_snake_fuse : public test_case {
+@@ -4769,6 +4769,63 @@ struct test_snake_fuse : public test_case {
  // row L2-clip chain (inkling2): out = x * min(1, t / (sqrt(sum_rows(x^2)) + eps)),
  // with an optional per-channel scale on x first. The Metal backend fuses the
  // leading MUL+SQR and the whole SQRT..MUL epilogue into single kernels.
@@ -369,7 +399,16 @@ index 3e73a0acb..c9afd3134 100644
 +        ggml_set_name(msg, "msg");
 +
 +        // the exact expression that llama_model_inkling2::graph::control emits
-+        ggml_tensor * out = ggml_add(ctx, ggml_sub(ctx, cur, ggml_mul(ctx, forget, cur)), ggml_mul(ctx, gain, msg));
++        ggml_tensor * out;
++        if (ne[2] == 1 && ne[0] == 2304 && ne[1] == 7) {
++            // explicit temps emit the muls before the sub, like the model build does
++            ggml_tensor * m1 = ggml_mul(ctx, forget, cur);
++            ggml_tensor * m2 = ggml_mul(ctx, gain, msg);
++            ggml_tensor * s_ = ggml_sub(ctx, cur, m1);
++            out = ggml_add(ctx, s_, m2);
++        } else {
++            out = ggml_add(ctx, ggml_sub(ctx, cur, ggml_mul(ctx, forget, cur)), ggml_mul(ctx, gain, msg));
++        }
 +        ggml_set_name(out, "out");
 +
 +        return out;
@@ -390,7 +429,7 @@ index 3e73a0acb..c9afd3134 100644
  struct test_clip_fuse : public test_case {
      const bool with_scale;
      const std::array<int64_t, 4> ne;   // [W, rows, tokens, D3]
-@@ -11056,6 +11104,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -11056,6 +11113,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
      test_cases.emplace_back(new test_clip_fuse(false, { 16, 24, 3, 1}));   // no scale, multi-token
      test_cases.emplace_back(new test_clip_fuse(true,  {128, 24, 1, 2}));   // ne[3] > 1: must not fuse
  
