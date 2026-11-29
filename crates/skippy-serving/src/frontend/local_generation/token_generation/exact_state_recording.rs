@@ -265,10 +265,9 @@ impl StageOpenAiBackend {
                 );
             }
             if recorded && write_through_l3 && kv.l3.is_some() {
-                let preferred = matches!(
-                    decision_prefix,
-                    "chat_prefix_checkpoint" | "shared_prefill_checkpoint"
-                );
+                // A shared grid boundary is also a fallback. It can be
+                // offered before this request's exact chat prompt arrives.
+                let preferred = decision_prefix == "chat_prefix_checkpoint";
                 kv.offer_prefix_capture(runtime, session_id, identity, preferred);
             }
             return recorded;

@@ -28,13 +28,15 @@ impl RuntimeState {
         match self.prefix_capture.as_ref() {
             None => self.prefix_capture = Some(job),
             Some(current)
-                if !current.started
-                    && ((!current.preferred && preferred)
-                        || (current.preferred == preferred
-                            && current.session_id == session_id)) =>
+                if (!current.preferred && preferred)
+                    || (!current.started
+                        && current.preferred == preferred
+                        && current.session_id == session_id) =>
             {
                 self.prefix_capture = Some(job);
             }
+            Some(current)
+                if current.preferred && !preferred && current.session_id == session_id => {}
             Some(_) => {
                 // Do not let an extension or unrelated request overwrite the
                 // seed in progress. Keep one later opportunity without
@@ -49,13 +51,18 @@ impl RuntimeState {
     }
 
     pub(crate) fn has_prefix_capture_work(&self) -> bool {
-        self.prefix_capture.is_some() && self.parked_session_ends.is_empty()
+        self.parked_session_ends.is_empty()
+            && self.prefix_capture.as_ref().is_some_and(|job| {
+                // A grid boundary is a fallback. Wait for its canonical
+                // prompt boundary while requests are still using the runtime.
+                job.preferred || self.sessions.is_empty()
+            })
     }
 
     /// Attempt one copy or admission step using an execution view on the
     /// shared model. The saved sequence remains owned by the resident cache.
     pub(crate) fn run_prefix_capture_step(&mut self) -> bool {
-        if !self.parked_session_ends.is_empty() {
+        if !self.has_prefix_capture_work() {
             return false;
         }
         let Some(mut job) = self.prefix_capture.take() else {
@@ -194,6 +201,7 @@ mod tests {
         let mut runtime = runtime_with_active_lane();
         let advanced = Arc::new(Mutex::new(false));
         runtime.offer_prefix_capture("seed", false, |_, _| panic!("obsolete checkpoint"));
+        assert!(!runtime.run_prefix_capture_step());
         let completed = advanced.clone();
         runtime.offer_prefix_capture("seed", true, move |_, _| {
             *completed.lock().unwrap() = true;
