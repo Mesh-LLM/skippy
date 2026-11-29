@@ -50,6 +50,36 @@ class Repair(unittest.TestCase):
                 repair(checkout, sandbox / "diagnostics")
             self.assertEqual((checkout / "llama_cpp/patches/0001-fix.patch").read_text(), "repair fixture")
 
+    def test_jy_goose_sends_high_effort_on_the_granted_glm_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "candidate"
+            checkout.mkdir()
+            self.checkout(checkout)
+            profile = root / "config/custom_providers/gateway.json"
+            profile.parent.mkdir(parents=True)
+            flash = {"name": "glm-5.3-flash"}
+            profile.write_text(json.dumps({"name": "custom_zai", "engine": "anthropic", "models": [flash]}))
+
+            def agent(*_args, **_kwargs):
+                self.assertEqual(read_json(profile)["models"], [
+                    flash, {"name": "glm-5.3", "request_params": {"output_config": {"effort": "high"}}},
+                ])
+                (checkout / "llama_cpp/patches").mkdir()
+                (checkout / "llama_cpp/patches/0001-fix.patch").write_text("repair fixture")
+
+            with patch.dict(os.environ, {
+                "GOOSE_PATH_ROOT": str(root), "GOOSE_PROVIDER": "custom_zai",
+                "GOOSE_MODEL": "glm-5.3", "GOOSE_THINKING_EFFORT": "high",
+                "SKIPPY_UPGRADE_REPAIR_COMMAND": '["goose","run","--text"]',
+            }), patch("lib.upgrade_repair.command", side_effect=agent) as launch:
+                with self.assertRaisesRegex(ValueError, "grant must include glm-5.3"):
+                    repair(checkout, root)
+                launch.assert_not_called()
+                profile.write_text(json.dumps({**read_json(profile), "models": [flash, {"name": "glm-5.3"}]}))
+                repair(checkout, root)
+                launch.assert_called_once()
+
     def test_packaged_recipe_has_source_identity_without_an_architecture_roster(self):
         from lib.native_recipe import write_native_recipe
         with tempfile.TemporaryDirectory() as tmp:
