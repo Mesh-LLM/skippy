@@ -815,8 +815,26 @@ selects the latest published llama.cpp release and compares its peeled commit to
 `llama_cpp/upstream.txt`. If the pin matches, it reports that Skippy is already
 current and stops before querying open upgrade PRs, publisher authentication,
 native preparation, repair, full CI or PR publication. A changed pin follows the
-existing verified-candidate publication flow; an open upgrade PR for that pin
-also avoids duplicate preparation.
+existing verified-candidate publication flow. If one same-repository
+`automation/llama-*` upgrade PR is still open, the resolver snapshots its current
+head, branch, PR number and pin, and admits its collaborator or configured
+publisher App author. Preparation carries that PR's allowlisted repair changes
+onto current protected main with a three-way merge, selects the latest upstream
+release and gives conflicts to the bounded repair session. This continues the
+same PR across releases, including when yesterday's PR has not been merged, and
+also rechecks a PR already on the selected release. Previous commits are retained
+in `previous-pr.bundle` in the preparation recovery artifact.
+
+The resulting direct-child candidate receives local verification and fresh full
+CI before publication. The publisher checks the open PR still has the resolved
+identity and pin, then replaces its branch with the exact successful candidate
+using `--force-with-lease` against the observed old head and refreshes the title
+and validation description. Concurrent edits or closure stop publication and
+require fresh resolution; a retry after the publisher's own completed push can
+finish refreshing the description. Non-upgrade changes on the old PR or multiple
+open upgrade PRs fail for reconciliation instead of discarding work. If the
+previous PR was merged or closed before resolution and a newer upstream release
+exists, the pipeline creates a new PR. Main already current still stops first.
 
 The successful path has one full CI pass. A failed candidate may receive one
 agent repair followed by full CI on a fresh candidate. Preparation and repair

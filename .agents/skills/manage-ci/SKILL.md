@@ -108,7 +108,19 @@ contract; no downstream product's workflow topology applies here.
   Australia/Sydney (including daylight saving) and on manual dispatch. Resolve
   the latest published release first; an unchanged immutable pin stops in the
   read-only hosted resolver before PR queries, publisher authentication or native
-  work. Only explicit manual `force_check=true` validates an unchanged pin and
+  work. If one same-repository automation upgrade PR is open, snapshot its
+  branch, head and pin and admit its collaborator or configured publisher App
+  author. Carry its allowlisted repairs onto current protected main with a
+  three-way merge, select the latest upstream pin and return conflicts to the
+  bounded repair session. Preserve the previous commits in the unverified
+  preparation recovery bundle. Freeze a direct-child candidate and run fresh
+  full CI even when the open PR already selects that upstream release. Publish
+  the exact successful candidate to the same branch using an explicit lease on
+  the observed old head, and refresh that PR's title and description. A changed
+  or closed PR requires fresh resolution; never overwrite concurrent repairs.
+  Multiple open upgrade PRs fail for reconciliation. If the previous PR was
+  merged or closed, a newer upstream release creates a new PR.
+  Only explicit manual `force_check=true` validates an unchanged pin and
   never publishes it. Graph contracts and
   small synthetic execution tests remain the architectural regression gate.
   There is no additional live-model CPU, CUDA or Spark upgrade battery.

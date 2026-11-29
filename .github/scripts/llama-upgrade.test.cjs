@@ -9,6 +9,20 @@ const job = (text, name) => jobs(text).find(item => item.startsWith(`  ${name}:\
 const permissions = text => [...text.matchAll(/^    permissions:\n((?:      [\w-]+: \w+\n)+)/gm)]
   .flatMap(match => [...match[1].matchAll(/^      ([\w-]+): (\w+)$/gm)].map(([, name, access]) => [name, access]));
 
+test('the admitted open PR snapshot reaches initial preparation and exact-candidate publication', () => {
+  const controller = workflow('llama-upgrade.yml');
+  assert.match(job(controller, 'resolve'), /continuation: \$\{\{ steps\.resolve\.outputs\.continuation \}\}/);
+  assert.match(job(controller, 'resolve'), /SKIPPY_UPGRADE_APP_ID: \$\{\{ vars\.SKIPPY_UPGRADE_APP_ID \}\}/);
+  for (const name of ['candidate', 'publish']) {
+    const definition = job(controller, name);
+    assert.match(definition, /UPGRADE_CONTINUATION: \$\{\{ needs\.resolve\.outputs\.continuation \}\}/);
+    assert.match(definition, /--continuation "\$UPGRADE_CONTINUATION"/);
+  }
+  assert.match(job(controller, 'publish'), /needs: \[resolve, candidate, result\]/);
+  assert.match(job(controller, 'candidate'), /path: target\/llama-upgrade\/diagnostics\/recovery/);
+  assert.doesNotMatch(workflow('llama-upgrade-repair.yml'), /--continuation/);
+});
+
 test('evening upgrades resolve first and unchanged scheduled pins cannot enter native CI or publication', () => {
   const controller = workflow('llama-upgrade.yml');
   assert.match(controller, /^  schedule:\n    - cron: '17 20 \* \* \*'\n      timezone: Australia\/Sydney$/m);
