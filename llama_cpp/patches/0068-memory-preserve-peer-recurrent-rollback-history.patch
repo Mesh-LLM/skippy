@@ -1,21 +1,21 @@
-From 753234d2661fb024488ee861e21c493a847a6c87 Mon Sep 17 00:00:00 2001
+From 9ac2986528e7affe8abf1180c1ab65979239434b Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 22:15:39 +1100
 Subject: [PATCH] memory: preserve peer recurrent rollback history
 
 ---
  src/CMakeLists.txt                   |   1 +
- src/llama-memory-recurrent-copy.cpp  |  96 +++++++++++++++++++
+ src/llama-memory-recurrent-copy.cpp  |  96 ++++++++++++++++
  src/llama-memory-recurrent-copy.h    |  20 ++++
- src/llama-memory-recurrent.cpp       |  10 +-
+ src/llama-memory-recurrent.cpp       |  18 +--
  src/llama-memory-recurrent.h         |   6 +-
- src/skippy/tests/verify_rollback.cpp | 137 ++++++++++++++++++++++++++-
- 6 files changed, 266 insertions(+), 4 deletions(-)
+ src/skippy/tests/verify_rollback.cpp | 157 ++++++++++++++++++++++++++-
+ 6 files changed, 288 insertions(+), 10 deletions(-)
  create mode 100644 src/llama-memory-recurrent-copy.cpp
  create mode 100644 src/llama-memory-recurrent-copy.h
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index edf38e40c71e23ca6fc4959b881dcebb8b390c08..9e02f7ba015c474adbba7ad0ddb9ce72fb6bf972 100644
+index cd26368f7..5e693fa9d 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -34,6 +34,7 @@ set(LLAMA_CORE_SOURCES
@@ -28,7 +28,7 @@ index edf38e40c71e23ca6fc4959b881dcebb8b390c08..9e02f7ba015c474adbba7ad0ddb9ce72
      llama-model-saver.cpp
 diff --git a/src/llama-memory-recurrent-copy.cpp b/src/llama-memory-recurrent-copy.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..9c269200b5ee32868709bcbbaa0f9fc4bd1d1dce
+index 000000000..9c269200b
 --- /dev/null
 +++ b/src/llama-memory-recurrent-copy.cpp
 @@ -0,0 +1,96 @@
@@ -130,7 +130,7 @@ index 0000000000000000000000000000000000000000..9c269200b5ee32868709bcbbaa0f9fc4
 +}
 diff --git a/src/llama-memory-recurrent-copy.h b/src/llama-memory-recurrent-copy.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..6577e206d50829393e3a82b3df652f75331f08ab
+index 000000000..6577e206d
 --- /dev/null
 +++ b/src/llama-memory-recurrent-copy.h
 @@ -0,0 +1,20 @@
@@ -155,7 +155,7 @@ index 0000000000000000000000000000000000000000..6577e206d50829393e3a82b3df652f75
 +        const std::vector<std::vector<llama_recurrent_copy_row>> & groups,
 +        std::vector<uint8_t> & scratch);
 diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
-index c488e921ced55272ac26d2316d79f92e7e95fa6f..a670a77126bc7afd773dc873e6cd996488b28547 100644
+index b0fceaae6..6cc44d9ef 100644
 --- a/src/llama-memory-recurrent.cpp
 +++ b/src/llama-memory-recurrent.cpp
 @@ -1,5 +1,6 @@
@@ -165,7 +165,20 @@ index c488e921ced55272ac26d2316d79f92e7e95fa6f..a670a77126bc7afd773dc873e6cd9964
  
  #include "ggml-backend.h"
  #include "llama-impl.h"
-@@ -535,7 +536,7 @@ bool llama_memory_recurrent::prepare(const std::vector<llama_ubatch> & ubatches)
+@@ -304,9 +305,10 @@ bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos
+                 const bool pending = rs_idx[seq_id] != 0;
+                 if (!pending && rollback >= 1 && rollback <= (llama_pos) cell.rs_max) {
+                     if (rs_replay) {
+-                        // the next ubatch replays only the kept pending tokens
++                        // The next ubatch replays only the kept pending tokens.
++                        // Until then, another trim can shorten that same window.
+                         cell.rs_pend -= rollback;
+-                        cell.rs_max = 0;
++                        cell.rs_max -= rollback;
+                     } else {
+                         set_rs_idx(seq_id, (uint32_t) rollback);
+                     }
+@@ -600,7 +602,7 @@ bool llama_memory_recurrent::prepare(const std::vector<llama_ubatch> & ubatches)
      bool success = true;
  
      for (const auto & ubatch : ubatches) {
@@ -174,7 +187,7 @@ index c488e921ced55272ac26d2316d79f92e7e95fa6f..a670a77126bc7afd773dc873e6cd9964
              success = false;
              break;
          }
-@@ -549,7 +550,7 @@ bool llama_memory_recurrent::prepare(const std::vector<llama_ubatch> & ubatches)
+@@ -614,7 +616,7 @@ bool llama_memory_recurrent::prepare(const std::vector<llama_ubatch> & ubatches)
      return success;
  }
  
@@ -183,19 +196,22 @@ index c488e921ced55272ac26d2316d79f92e7e95fa6f..a670a77126bc7afd773dc873e6cd9964
      const uint32_t n_seq_tokens = ubatch.n_seq_tokens;
      const uint32_t n_seqs       = ubatch.n_seqs;
  
-@@ -682,6 +683,7 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
- 
-             std::swap(dst_cell.pos, src_cell.pos);
-             std::swap(dst_cell.src, src_cell.src);
-+            std::swap(dst_cell.rs_max, src_cell.rs_max);
+@@ -751,10 +753,6 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
+             std::swap(dst_cell.rs_max, src_cell.rs_max);
+             std::swap(dst_cell.rs_pend, src_cell.rs_pend);
              std::swap(dst_cell.seq_id, src_cell.seq_id);
+-            // the cell moved out only gets its final state copied, its rollback snapshots stay behind
+-            if (!rs_replay) {
+-                src_cell.rs_max = 0;
+-            }
  
              // swap tails
-@@ -751,6 +753,10 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
+             for (uint32_t j = 0; j < size; ++j) {
+@@ -828,6 +826,10 @@ bool llama_memory_recurrent::find_slot(const llama_ubatch & ubatch) {
          }
      }
  
-+    if (!planning && n_rs_seq > 0) {
++    if (!planning && !rs_replay && n_rs_seq > 0) {
 +        preserve_peer_rollback(min, max, n_seqs);
 +    }
 +
@@ -203,10 +219,10 @@ index c488e921ced55272ac26d2316d79f92e7e95fa6f..a670a77126bc7afd773dc873e6cd9964
      head = min;
      n    = max - min + 1;
 diff --git a/src/llama-memory-recurrent.h b/src/llama-memory-recurrent.h
-index 97fcc2c7cb1fc667cd98812be4590b231c158951..d3b51efc999d294d0cf6b0f636fef3af30896724 100644
+index 3e4a510a3..3ea4a7f22 100644
 --- a/src/llama-memory-recurrent.h
 +++ b/src/llama-memory-recurrent.h
-@@ -58,7 +58,7 @@ public:
+@@ -59,7 +59,7 @@ public:
      bool prepare(const std::vector<llama_ubatch> & ubatches);
  
      // find a contiguous slot of memory cells and emplace the ubatch there
@@ -215,8 +231,8 @@ index 97fcc2c7cb1fc667cd98812be4590b231c158951..d3b51efc999d294d0cf6b0f636fef3af
  
      bool get_can_shift() const override;
  
-@@ -127,6 +127,10 @@ public:
-     std::vector<ggml_tensor *> graph_p_l;
+@@ -142,6 +142,10 @@ public:
+     std::vector<ggml_tensor *> graph_spgb_l;
  
  private:
 +    // Reused only when a peer update relocates live rollback history.
@@ -227,7 +243,7 @@ index 97fcc2c7cb1fc667cd98812be4590b231c158951..d3b51efc999d294d0cf6b0f636fef3af
      const llama_hparams & hparams;
  
 diff --git a/src/skippy/tests/verify_rollback.cpp b/src/skippy/tests/verify_rollback.cpp
-index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce672d172c7 100644
+index 08439cd22..1ec03f8b9 100644
 --- a/src/skippy/tests/verify_rollback.cpp
 +++ b/src/skippy/tests/verify_rollback.cpp
 @@ -7,6 +7,9 @@
@@ -266,7 +282,7 @@ index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce6
      size_t bytes = 0;
      skippy_error * error = nullptr;
      ok(skippy_prefill_chunk(session, tokens.data(), tokens.size(), nullptr, 0, nullptr, 0, &bytes, &error), error);
-@@ -419,9 +425,137 @@ void speculate_shared(const char * path, uint32_t depth) {
+@@ -419,9 +425,157 @@ void speculate_shared(const char * path, uint32_t depth) {
      release(model);
  }
  
@@ -275,15 +291,25 @@ index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce6
 +    CHECK(memory != nullptr);
 +    const int32_t tail = memory->cells[session->seq_id].tail;
 +    CHECK(tail >= 0);
-+    const size_t row = plane * memory->size + static_cast<size_t>(tail);
++    const int32_t source = memory->cells[tail].src;
++    const size_t row = plane * memory->size + static_cast<size_t>(source >= 0 ? source : tail);
 +    std::vector<uint8_t> bytes;
-+    for (const auto * tensors : {&memory->r_l, &memory->s_l, &memory->p_l}) {
++    const auto append = [&](const std::vector<ggml_tensor *> * tensors) {
 +        for (auto * tensor : *tensors) {
 +            if (!tensor) continue;
++            CHECK(row < static_cast<size_t>(tensor->ne[1]));
 +            const size_t size = ggml_row_size(tensor->type, tensor->ne[0]);
 +            const size_t offset = bytes.size();
 +            bytes.resize(offset + size);
 +            ggml_backend_tensor_get(tensor, bytes.data() + offset, row * tensor->nb[1], size);
++        }
++    };
++    for (const auto * tensors : {&memory->r_l, &memory->s_l, &memory->p_l}) {
++        append(tensors);
++    }
++    if (memory->rs_replay) {
++        for (const auto * tensors : {&memory->spk_l, &memory->spv_l, &memory->spgb_l}) {
++            append(tensors);
 +        }
 +    }
 +    return bytes;
@@ -329,7 +355,9 @@ index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce6
 +    ok(skippy_verify_batch_sampled(requests, 2, &error), error);
 +    CHECK(counts[0] == ((mode & 1) ? 2 : WINDOW) && counts[1] == ((mode & 2) ? WINDOW - 1 : 1));
 +    const bool in_place = sessions[1]->inplace_verify_window.valid;
-+    const auto snapshot = in_place ? recurrent_row(sessions[1], WINDOW - 1) : std::vector<uint8_t>{};
++    auto * memory = skippy_memory_recurrent_adapter(sessions[1]->ctx->get_memory());
++    const bool replay = memory->rs_replay;
++    const auto snapshot = in_place && !replay ? recurrent_row(sessions[1], WINDOW - 1) : std::vector<uint8_t>{};
 +    error = nullptr;
 +    if (counts[0] == WINDOW) {
 +        ok(skippy_retire_verify_checkpoint(sessions[0], prompts[0].size() - 1, WINDOW, &error), error);
@@ -340,9 +368,14 @@ index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce6
 +        error = nullptr;
 +        ok(skippy_trim_session(sessions[1], prompts[1].size() - 1 + counts[1], &error), error);
 +    }
-+    auto * memory = skippy_memory_recurrent_adapter(sessions[1]->ctx->get_memory());
 +    std::vector<std::vector<uint8_t>> history;
-+    if (in_place) {
++    uint32_t replay_pending = 0;
++    if (in_place && replay) {
++        const auto & cell = memory->cells[memory->cells[sessions[1]->seq_id].tail];
++        replay_pending = cell.rs_pend;
++        CHECK(replay_pending > 0);
++        history.push_back(recurrent_row(sessions[1], 0));
++    } else if (in_place) {
 +        const auto pending = memory->rs_idx[sessions[1]->seq_id];
 +        const auto depth = memory->cells[memory->cells[sessions[1]->seq_id].tail].rs_max;
 +        for (uint32_t plane = pending; plane <= depth; ++plane) {
@@ -364,7 +397,11 @@ index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce6
 +    ok(skippy_iteration_batch_sampled(peers, 2, nullptr, nullptr, nullptr, nullptr,
 +            indexes, predictions, 2, &count, &error), error);
 +    CHECK(count == 2 && predictions[0] == expected[0].tokens[counts[0]] && predictions[1] == expected[2].tokens[0]);
-+    if (in_place) {
++    if (in_place && replay) {
++        const auto & cell = memory->cells[memory->cells[sessions[1]->seq_id].tail];
++        CHECK(cell.rs_pend == replay_pending);
++        CHECK(recurrent_row(sessions[1], 0) == history.front());
++    } else if (in_place) {
 +        const auto pending = memory->rs_idx[sessions[1]->seq_id];
 +        for (size_t plane = 0; plane < history.size(); ++plane) {
 +            CHECK(recurrent_row(sessions[1], pending + plane) == history[plane]);
@@ -373,8 +410,7 @@ index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce6
 +
 +    error = nullptr;
 +    ok(skippy_trim_session(sessions[1], prompts[1].size(), &error), error);
-+    if (in_place) {
-+        auto * memory = skippy_memory_recurrent_adapter(sessions[1]->ctx->get_memory());
++    if (in_place && !replay) {
 +        CHECK(recurrent_row(sessions[1], memory->rs_idx[sessions[1]->seq_id]) == snapshot);
 +    }
 +    llama_token token = outputs[1][0];
@@ -404,7 +440,7 @@ index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce6
      // `sliding-window`: the fixture's attention slides, so no window may roll
      // back in place and every one takes a host checkpoint.
      // `native-rollback`: the memory rewinds through its own seq_rm.
-@@ -456,6 +590,7 @@ int main(int argc, char ** argv) {
+@@ -456,6 +610,7 @@ int main(int argc, char ** argv) {
      if (!native_rollback) {
          speculate_shared(argv[1], WINDOW + 2);
          speculate_shared(argv[1], 1);

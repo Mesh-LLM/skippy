@@ -105,13 +105,14 @@ same Rust crate.
 
 ## ABI Contract
 
-The staged ABI is versioned as `0.1.90`. The patch header in
+The staged ABI is versioned as `0.1.94`. The patch header in
 `llama_cpp/patches/` and the Rust constants in
 `crates/skippy-ffi/src/lib.rs` are the source of truth, so keep this README
 aligned with those files instead of treating it as canonical prose.
 
-ABI `0.1.90` incorporates the newer upstream generated declarations and public C device-row entry points. It retains the shared verification contract introduced by ABI `0.1.88`, which adds `skippy_verify_batch_sampled` and its request descriptor for
-shared target verification.
+ABI `0.1.94` combines the b12780 upstream C layouts with the shared target verification API, device row entry points, and their request descriptors. Rebuild the native runtime and callers from the matching source recipe.
+
+ABI `0.1.88` includes b12780’s enlarged `llama_model_quantize_params`, which crosses the FFI boundary by value and by pointer.
 
 ABI `0.1.87` removes the callback-backed checkpoint loader. The staged
 model loaders accept GGUF files and GGUF package parts.

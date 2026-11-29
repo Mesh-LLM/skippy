@@ -186,7 +186,7 @@ deadline handling.
 
 - `serve --stage-transport binary` is the tuned binary stage-to-stage path.
 - Binary stages participate in the breaking generation-18 stage protocol.
-  Stage compatibility requires the complete `stage-generation-18` control,
+  Stage compatibility requires the complete `stage-generation-19` control,
   status-list, strict-content-identity, stage-admission, and stale-window-discard
   bundle, including bounded causal decision readouts. Older peers are rejected
   during split planning rather than being mixed into a generation-18 topology.

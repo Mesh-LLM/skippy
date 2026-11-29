@@ -22,6 +22,7 @@ from lib.inference_inputs import admit, fixture, input_hashes, record
 from lib.inference_ladder import plan
 from lib.inference_admission import split_admissions_digest
 from lib.inference_probe import measure
+from lib.inference_failure import failure_diagnostics, record_failure
 from lib.inference_peer import PeerControl, port_available
 
 
@@ -104,7 +105,7 @@ def execute(profile, key, mode):
     if available_memory() < sum(file["size"] for file in inputs["files"]) + 16 * 1024**3:
         raise ValueError("insufficient free unified memory for weights and runtime reserve")
     peer_context = PeerControl.from_environment(sha, key, profile) if mode == "split" else nullcontext()
-    with peer_context as peer:
+    with failure_diagnostics(output, sha, f"{key}-{mode}", profile), peer_context as peer:
         if peer is not None:
             peer.phase = "preparing"
         model = admit(key, inputs)
@@ -165,6 +166,9 @@ def execute(profile, key, mode):
                     "split_admissions_sha256": (split_admissions_digest(read_json(output / "split-admissions.json"))
                                                  if mode == "split" else None),
                 })
+            except (Exception, KeyboardInterrupt) as error:
+                record_failure(output, sha, f"{key}-{mode}", profile, error, server.pid)
+                raise
             finally:
                 stop(server)
 
