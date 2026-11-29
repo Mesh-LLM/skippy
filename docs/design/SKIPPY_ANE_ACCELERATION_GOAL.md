@@ -147,13 +147,45 @@ baselines.
 
 ## Gates
 
+### Gate 1 interim findings (2026-11-29)
+
+Prefix reuse for the pinned model is currently unavailable in Skippy, at
+two independent layers:
+
+1. The default `--prefix-cache auto` mode resolves to `Disabled`, so a
+   server started without an explicit flag re-prefills every conversation
+   on every request.
+2. With an explicit `--prefix-cache on` (mode `lookup-record`), the
+   integration still does not construct: no `stage.kv_payload_selected`
+   telemetry event is emitted with debug telemetry, `cached_tokens` stays
+   0 across growing conversations, and prefill time keeps scaling with the
+   full prompt. `KvStageIntegration` returns `None` because the native
+   memory behind `inkling2_loop` (hybrid ISWA KV plus recurrent
+   short-convolution/loop state) admits no cache representation yet.
+
+Consequence: the goal's cached agent-loop scenario cannot be measured
+today. The no-cache measurements stand as the current-behavior record:
+locally, median 44.4 s model time per step with 89% redundant re-prefill
+(8k: 12.3 s, 74%; 32k: 81.2 s, 92%; 64k: 179 s, 95%, timing out at the
+server's 600 s request limit). The fleet job (`job_8ybqhf4sknzd10n`)
+reproduces the same cache-hit 0.0 behavior on the M3 Ultra.
+
+Derived projection, clearly not a measurement: with reuse working, a warm
+step is suffix prefill plus decode — roughly 1–12 s of prefill against
+5–18 s of decode across the session shapes, i.e. a suffix-prefill share
+near 15–45%. At the published 1.38x hybrid reference speedup that bounds
+the step-time gain at ~4–10%, below this goal's 15% acceptance target.
+Enabling hybrid prefix reuse itself removes the 89–95% redundant share —
+an order of magnitude larger than any ANE prefill offload could deliver
+on the remaining suffix — and is therefore the prerequisite this gate
+now blocks on.
+
 1. **Metal baseline and phase breakdown.** Run the existing hill-climb
    baseline on the pinned IQ4_NL artifact and add the cached agent-step
    phase, measuring complete steps, suffix prefill, decode, expert
    execution and cache reuse. Exit decision: if suffix prefill occupies a
    small share of model time in the cached loop, record an early no-go
-   before building a sidecar.
-2. **Candidate location.** Use the existing command-buffer profile
+   before building a sidecar.2. **Candidate location.** Use the existing command-buffer profile
    (`profile_from_spans.py`) to rank op classes and layer visits, extended
    from decode steps to suffix-prefill windows, and measure handoff and
    synchronization overhead. Protect state-carrying recurrent branches;
@@ -188,6 +220,7 @@ baselines.
 | 2026-11-29 | Goal set. No implementation started. |
 | 2026-11-29 | Gate 1 kicked off: cached agent-step phase added to the `inkling2-metal-baseline` harness (commit `afc74e63`) and launched through the jianyang fleet on a james-lab Metal host (`job_8ybqhf4sknzd10n`). Qualification evidence comes from fleet jobs; local dev-machine runs are contrast material only. |
 | 2026-11-29 | A local contrast run (M5 Max, cache off) exposed that Skippy's default `--prefix-cache auto` resolves to disabled: the agent loop re-prefilled the whole conversation every step — median 44.4 s model time per step, 89% redundant prefill, cache hit 0.0, and 64k-session requests timing out. The harness now starts the agent phase with an explicit `--prefix-cache on`; prompt-reuse defaults are a serving decision this goal records rather than assumes. |
+| 2026-11-29 | Diagnosis completed: prefix reuse is unavailable for `inkling2_loop` at a second, deeper layer — with `--prefix-cache on`, no KV integration is constructed because the hybrid memory admits no cache representation. The cached-scenario measurement blocks on that Skippy capability; the goal record now separates current-behavior (no-cache) measurements from the cached scenario, and the derived projection puts hybrid ANE prefill offload below the 15% acceptance target even before measurement. |
 
 ## References
 
