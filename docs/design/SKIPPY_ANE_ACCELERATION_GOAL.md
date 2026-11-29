@@ -169,7 +169,6 @@ locally, median 44.4 s model time per step with 89% redundant re-prefill
 (8k: 12.3 s, 74%; 32k: 81.2 s, 92%; 64k: 179 s, 95%, timing out at the
 server's 600 s request limit). The fleet job (`job_8ybqhf4sknzd10n`)
 reproduces the same cache-hit 0.0 behavior on the M3 Ultra.
-
 Derived projection, clearly not a measurement: with reuse working, a warm
 step is suffix prefill plus decode — roughly 1–12 s of prefill against
 5–18 s of decode across the session shapes, i.e. a suffix-prefill share
@@ -179,6 +178,37 @@ Enabling hybrid prefix reuse itself removes the 89–95% redundant share —
 an order of magnitude larger than any ANE prefill offload could deliver
 on the remaining suffix — and is therefore the prerequisite this gate
 now blocks on.
+
+**Blocking work item — prefix reuse for hybrid models.** The diagnostic
+trail, for whoever picks it up:
+
+- CLI: `--prefix-cache on` maps to `lookup-record`
+  (`crates/skippy-cli/src/serve_settings/resolution.rs`).
+- Construction: `KvStageIntegration::from_runtime_with_l3_manager` in
+  `crates/skippy-serving/src/frontend/generation/server.rs`; it emits
+  `stage.kv_payload_selected` telemetry only when construction succeeds —
+  absent here, which is the observed evidence.
+- Capability source: `crates/skippy-runtime/src/native.rs`
+  (`loaded_model_capability` → `skippy_model_memory_cache_capabilities`
+  native bits).
+- Admission gates: `crates/skippy-serving/src/kv_integration/config.rs`
+  (`effective_cache_config`; note `auto` → disabled) and
+  `cache_payload.rs` (`effective_cache_payload` needs `resident`,
+  `kv_recurrent` or `full_state`).
+- Native admission: `llama_cpp/patches/0035` —
+  `admit_skippy_cache_capabilities` over the loaded memory; inkling2's
+  hybrid memory (ISWA attention plus recurrent short-convolution/loop
+  state) currently admits nothing.
+- Serving reuse path for hybrid state:
+  `crates/skippy-serving/src/frontend/prefix_cache.rs`
+  (`retains_recurrent_checkpoints`, the exact-state catalog with 16
+  entries) — the record/restore machinery a fix must engage.
+
+A fix must make inkling2_loop's memory admit at least one representation
+(the recurrent exact-state snapshot is the natural candidate) so that
+`lookup-record` constructs and the exact-state record/restore path
+engages for growing conversations. Until then, no cached-scenario
+measurement exists for this model on any hardware.
 
 1. **Metal baseline and phase breakdown.** Run the existing hill-climb
    baseline on the pinned IQ4_NL artifact and add the cached agent-step
