@@ -587,16 +587,19 @@ fn l3_payload_kind(payload: StagePrefixCachePayload) -> &'static str {
 /// run after the first — measured at 8x on an M4 mini. Cutting per run into
 /// fixed token windows writes only the new rows.
 ///
-/// Returns `None` when the layout is not one this mapping can state exactly;
-/// the store then falls back to fixed-size cutting, which is correct but not
-/// cheap.
+/// Falls back to fixed-size segments for layouts without contiguous token rows.
+/// In particular, windowing each transposed V column separately creates hundreds
+/// of thousands of segment records for a short checkpoint. Fixed-size packing
+/// bounds that metadata and preserves the native bytes and restore descriptor.
 pub(super) fn kv_page_geometry(
     desc: &RuntimeKvPageDesc,
     payload_bytes: u64,
 ) -> Option<PayloadGeometry> {
-    // A composite (ISWA) page is two independently-shaped components; its
-    // geometry is not this single-run description.
-    if desc.component_count != 0 || desc.token_count == 0 || desc.layer_count == 0 {
+    if desc.component_count != 0
+        || desc.flags & skippy_runtime::KV_PAGE_FLAG_V_TRANSPOSED != 0
+        || desc.token_count == 0
+        || desc.layer_count == 0
+    {
         return None;
     }
     let rows = desc.token_count;
@@ -614,35 +617,7 @@ pub(super) fn kv_page_geometry(
             column: 0,
         });
     }
-    let transposed = desc.flags & skippy_runtime::KV_PAGE_FLAG_V_TRANSPOSED != 0;
-    if transposed {
-        // Transposed V is stored column-major, but each column is still one
-        // contiguous run of one element per token, so it windows the same way.
-        // The column count is not in the descriptor; derive it from the bytes
-        // the K and indexer runs do not claim.
-        let element_bytes = u64::from(desc.v_element_bytes);
-        let k_idx_stride = u64::from(desc.k_idx_row_bytes);
-        let claimed = u64::from(layers)
-            .checked_mul(rows)?
-            .checked_mul(k_stride.checked_add(k_idx_stride)?)?;
-        let v_bytes = payload_bytes.checked_sub(claimed)?;
-        let per_layer = v_bytes.checked_div(u64::from(layers))?;
-        let column_bytes = rows.checked_mul(element_bytes)?;
-        if element_bytes == 0 || column_bytes == 0 || per_layer % column_bytes != 0 {
-            return None;
-        }
-        let columns = u32::try_from(per_layer / column_bytes).ok()?;
-        for layer in 0..layers {
-            for column in 0..columns {
-                blocks.push(GeometryBlock {
-                    stride: element_bytes,
-                    kind: GeometryKind::Value,
-                    layer,
-                    column,
-                });
-            }
-        }
-    } else if desc.v_row_bytes > 0 {
+    if desc.v_row_bytes > 0 {
         for layer in 0..layers {
             blocks.push(GeometryBlock {
                 stride: u64::from(desc.v_row_bytes),
@@ -1425,23 +1400,17 @@ mod tests {
     }
 
     #[test]
-    fn kv_page_geometry_windows_transposed_value_columns() {
-        // Transposed V is column-major, but each column is one contiguous run
-        // of one element per token, so it windows like any other run.
-        let mut desc = kv_desc(2, 256, 1024, 0);
+    fn kv_page_geometry_uses_fixed_size_packing_for_transposed_values() {
+        let mut desc = kv_desc(48, 533, 1024, 0);
         desc.flags = skippy_runtime::KV_PAGE_FLAG_V_TRANSPOSED;
         desc.v_element_bytes = 2;
-        let columns = 512u64;
-        let payload = desc.payload_bytes + u64::from(desc.layer_count) * columns * 256 * 2;
-        let geometry = kv_page_geometry(&desc, payload).expect("transposed page");
+        let value_columns = 512_u64;
+        desc.payload_bytes += u64::from(desc.layer_count)
+            * desc.token_count
+            * value_columns
+            * u64::from(desc.v_element_bytes);
 
-        let value_blocks = geometry
-            .blocks
-            .iter()
-            .filter(|block| block.kind == GeometryKind::Value)
-            .count();
-        assert_eq!(value_blocks as u64, u64::from(desc.layer_count) * columns);
-        assert!(geometry.matches(payload));
+        assert!(kv_page_geometry(&desc, desc.payload_bytes).is_none());
     }
 
     #[test]
