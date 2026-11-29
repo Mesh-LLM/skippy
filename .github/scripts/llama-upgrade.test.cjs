@@ -9,6 +9,19 @@ const job = (text, name) => jobs(text).find(item => item.startsWith(`  ${name}:\
 const permissions = text => [...text.matchAll(/^    permissions:\n((?:      [\w-]+: \w+\n)+)/gm)]
   .flatMap(match => [...match[1].matchAll(/^      ([\w-]+): (\w+)$/gm)].map(([, name, access]) => [name, access]));
 
+test('evening upgrades resolve first and unchanged scheduled pins cannot enter native CI or publication', () => {
+  const controller = workflow('llama-upgrade.yml');
+  assert.match(controller, /^  schedule:\n    - cron: '17 20 \* \* \*'\n      timezone: Australia\/Sydney$/m);
+  assert.match(controller, /^  workflow_dispatch:/m);
+  assert.match(controller, /FORCE_CHECK: \$\{\{ inputs\.force_check \|\| false \}\}/);
+  assert.match(controller, /group: skippy-llama-upgrade\n  cancel-in-progress: false/);
+  assert.match(job(controller, 'publisher_preflight'), /needs\.resolve\.outputs\.validate == 'true'/);
+  assert.match(job(controller, 'candidate'), /needs\.resolve\.outputs\.validate == 'true'/);
+  assert.match(job(controller, 'qualify'), /needs\.candidate\.outputs\.validate == 'true'/);
+  assert.match(job(controller, 'result'), /needs\.candidate\.outputs\.validate == 'true'/);
+  assert.match(job(controller, 'publish'), /needs\.candidate\.outputs\.changed == 'true'/);
+});
+
 test('all three full-CI calls grant the reusable CI read permissions', () => {
   const required = permissions(workflow('ci.yml'));
   assert.ok(required.length > 0);

@@ -104,7 +104,12 @@ contract; no downstream product's workflow topology applies here.
   It cannot move an existing tag or publish an incomplete
   artifact matrix. Canary runs leave main, tags, and publication untouched.
 - `.github/workflows/llama-upgrade.yml` keeps control on protected main, prepares
-  an immutable candidate and runs existing full CI. Graph contracts and
+  an immutable candidate and runs existing full CI. It runs nightly at 20:17
+  Australia/Sydney (including daylight saving) and on manual dispatch. Resolve
+  the latest published release first; an unchanged immutable pin stops in the
+  read-only hosted resolver before PR queries, publisher authentication or native
+  work. Only explicit manual `force_check=true` validates an unchanged pin and
+  never publishes it. Graph contracts and
   small synthetic execution tests remain the architectural regression gate.
   There is no additional live-model CPU, CUDA or Spark upgrade battery.
   Registered synthetic cases must match their metadata and test modes. Uncovered

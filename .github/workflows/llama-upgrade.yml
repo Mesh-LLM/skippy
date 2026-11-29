@@ -10,9 +10,9 @@ on:
         description: Check the unchanged pin without opening an upgrade PR.
         type: boolean
         default: false
-  # Enable after the unchanged-pin and changed-pin acceptance runs in ci/README.md.
-  # schedule:
-  #   - cron: '17 3 * * *'
+  schedule:
+    - cron: '17 20 * * *'
+      timezone: Australia/Sydney
 permissions:
   contents: read
 concurrency:

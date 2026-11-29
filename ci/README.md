@@ -284,7 +284,8 @@ identities, and verdicts. Native logs, lab receipts, and native access
 credentials stay in their existing systems.
 
 Scheduled, manual and reusable full/candidate validation bypass path selection.
-Tagged releases and manual llama upgrades retain their explicit triggers. The
+Tagged releases retain their explicit triggers; llama upgrades run each evening
+and on manual dispatch. The
 `CI images` workflow retains its native paths for its workflow,
 `ci/Dockerfile*`, `ci/targets.json`, `scripts/ci-preserve-cuda-license.sh`,
 `rust-toolchain.toml` and `ci/images.just`.
@@ -808,6 +809,15 @@ inference, CPU family sweep, CUDA split battery or Spark dispatch runs inside
 the upgrade workflow. The four established inference models retain their
 separate PR/manual/nightly/release policy in `inference.yml`.
 
+The workflow runs every evening at **20:17 Australia/Sydney**, including daylight
+saving changes, and remains manually dispatchable. The read-only hosted resolver
+selects the latest published llama.cpp release and compares its peeled commit to
+`llama_cpp/upstream.txt`. If the pin matches, it reports that Skippy is already
+current and stops before querying open upgrade PRs, publisher authentication,
+native preparation, repair, full CI or PR publication. A changed pin follows the
+existing verified-candidate publication flow; an open upgrade PR for that pin
+also avoids duplicate preparation.
+
 The successful path has one full CI pass. A failed candidate may receive one
 agent repair followed by full CI on a fresh candidate. Preparation and repair
 run directly on the native JY Linux runner in group
@@ -823,10 +833,8 @@ jobs do not use the hosted CPU container, which would hide the runner
 installation. Just remains pinned; GitHub CLI is checked with `gh --version`
 and used directly from the managed image. Native prerequisites include
 LLVM/Clang 22 under `/usr/lib/llvm-22`. A preflight checks the repair executable
-and native tools before preparation. The schedule stays disabled until
-unchanged-pin and changed-pin
-acceptance pilots demonstrate preparation, repair, full CI and exact-source PR
-publication. Use `force_check=true` to check the unchanged pin without opening
+and native tools before preparation. Use manual dispatch with `force_check=true`
+to check the unchanged pin without opening
 an upgrade PR; the previous `force_certify` and `suite` inputs are removed.
 
 ### Graph coverage
@@ -1025,7 +1033,8 @@ rejects a failed row. Then exercise a canary and a dispatched prerelease. Verify
 all enabled bundles, private authenticated downloads, clean installation and
 CPU/Metal/CUDA serving.
 Exercise partial draft upload recovery and published-release overwrite refusal.
-Enable the llama schedule only after source regeneration, full candidate CI,
-bounded repair and exact-commit PR publication work in acceptance pilots.
+Keep source regeneration, bounded repair, full candidate CI and exact-commit PR
+publication gates on scheduled llama upgrades. An already-current release must
+finish at hosted resolution without entering those stages.
 
 No hosted/hardware capacity or secret configuration is implied by these files.
