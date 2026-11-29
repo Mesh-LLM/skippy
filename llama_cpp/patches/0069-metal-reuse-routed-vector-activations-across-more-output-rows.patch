@@ -1,4 +1,4 @@
-From 5b56b3f1f9a1af934fd4c5533e84dbe09bbd948f Mon Sep 17 00:00:00 2001
+From a8654cd71f68d09faca737773b3bb256f00b93a1 Mon Sep 17 00:00:00 2001
 From: Codex <codex@localhost>
 Date: Mon, 16 Nov 2026 05:06:29 +1100
 Subject: [PATCH] metal: tune routed vector reuse and bounded offsets
@@ -39,7 +39,7 @@ The public Skippy ABI and stored model bytes remain unchanged.
  create mode 100644 tests/test-metal-routed-u32.cpp
 
 diff --git a/ggml/src/ggml-metal/CMakeLists.txt b/ggml/src/ggml-metal/CMakeLists.txt
-index b36e3b56b..95a6f6a97 100644
+index bcd43abd6e35245b4e18b1856d6de8d70e8c6575..462ff258b0d74f7c28f8111b6d04f6861892bbcd 100644
 --- a/ggml/src/ggml-metal/CMakeLists.txt
 +++ b/ggml/src/ggml-metal/CMakeLists.txt
 @@ -30,6 +30,7 @@ set(METALLIB_COMMON "${CMAKE_CURRENT_SOURCE_DIR}/../ggml-common.h")
@@ -58,8 +58,8 @@ index b36e3b56b..95a6f6a97 100644
 +    kernels/routed_u32_r4.metal
      kernels/mul_mv_mma.metal
      kernels/mul_mm.metal
-     kernels/quantize.metal
-@@ -115,12 +118,17 @@ if (GGML_METAL_EMBED_LIBRARY)
+     kernels/mul_mm_tensor.metal
+@@ -116,12 +119,17 @@ if (GGML_METAL_EMBED_LIBRARY)
              list(APPEND HEADERS_FOR_SRC ${METALLIB_KERNELS_FA_VEC_COMMON})
          endif()
  
@@ -78,7 +78,7 @@ index b36e3b56b..95a6f6a97 100644
              # Step 3: inline ggml-common.h (replacing __embed_ggml-common.h__ sentinel)
              COMMAND sed -e "/__embed_ggml-common.h__/r ${METALLIB_COMMON}" -e "/__embed_ggml-common.h__/d" < "${EMBED}.tmp2" > "${EMBED}.tmp3"
              # Step 4: inline ggml-metal-impl.h
-@@ -154,6 +162,7 @@ else()
+@@ -155,6 +163,7 @@ else()
      configure_file(kernels/common.h     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/kernels/common.h     COPYONLY)
      configure_file(kernels/dequantize.h ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/kernels/dequantize.h COPYONLY)
      configure_file(kernels/quantize.h   ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/kernels/quantize.h   COPYONLY)
@@ -86,7 +86,7 @@ index b36e3b56b..95a6f6a97 100644
      foreach(hdr ${METALLIB_KERNELS_FA_SHARED})
          get_filename_component(hdr_name ${hdr} NAME)
          configure_file(${hdr} ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/kernels/${hdr_name} COPYONLY)
-@@ -215,7 +224,7 @@ else()
+@@ -216,7 +225,7 @@ else()
          add_custom_command(
              OUTPUT ${AIR}
              COMMAND xcrun -sdk ${METAL_SDK} metal ${XC_FLAGS} -I ${CMAKE_RUNTIME_OUTPUT_DIRECTORY} -c ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${src} -o ${AIR}
@@ -96,7 +96,7 @@ index b36e3b56b..95a6f6a97 100644
              VERBATIM
          )
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index c6bda5e35..7bd479caf 100644
+index 2fc573006e16ba3c30ee0bba5c973851b8242a9d..4909552e9cc7bdfa756454c98d3b85401cff6166 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
 @@ -3,6 +3,10 @@
@@ -110,7 +110,7 @@ index c6bda5e35..7bd479caf 100644
  
  #include "ggml-impl.h"
  
-@@ -1540,10 +1544,34 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -1577,10 +1581,34 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
              }
      };
  
@@ -146,7 +146,7 @@ index c6bda5e35..7bd479caf 100644
          ggml_metal_cv_t cv = ggml_metal_cv_init();
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index e8738624f..ccc75e0d0 100644
+index e8738624f11297a9525fdfbe64753ed86f1ef365..ccc75e0d021c4d92b54c44bf8fc03363ccbe058e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
 @@ -104,6 +104,7 @@ ggml_metal_library_t ggml_metal_library_init_from_source(ggml_metal_device_t dev
@@ -158,7 +158,7 @@ index e8738624f..ccc75e0d0 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline    (ggml_metal_library_t lib, const char * name);
  struct ggml_metal_pipeline_with_params ggml_metal_library_compile_pipeline(ggml_metal_library_t lib, const char * base, const char * name, ggml_metal_cv_t cv);
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 77cbc4c0c..d3fd6a082 100644
+index 52fe84b044002cc9d90810c3735790323e176412..d4ce6a5d808415fab823510e88d162900386b2cb 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -131,6 +131,8 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
@@ -169,8 +169,8 @@ index 77cbc4c0c..d3fd6a082 100644
 +    X(ROUTED_U32_R4,   routed_u32_r4)  \
      X(MUL_MV_MMA,      mul_mv_mma)     \
      X(MUL_MM,          mul_mm)         \
-     X(QUANTIZE,        quantize)       \
-@@ -181,6 +183,9 @@ struct ggml_metal_library {
+     X(MUL_MM_TENSOR,   mul_mm_tensor)  \
+@@ -182,6 +184,9 @@ struct ggml_metal_library {
      // kernels from a second metallib, resolved ahead of the combined library
      NSSet<NSString *> * override_fns;
  
@@ -180,7 +180,7 @@ index 77cbc4c0c..d3fd6a082 100644
      ggml_metal_device_t dev;
      ggml_metal_pipelines_t pipelines; // cache of compiled pipelines
  
-@@ -850,6 +855,10 @@ void ggml_metal_library_free(ggml_metal_library_t lib) {
+@@ -851,6 +856,10 @@ void ggml_metal_library_free(ggml_metal_library_t lib) {
          [lib->override_fns release];
      }
  
@@ -191,7 +191,7 @@ index 77cbc4c0c..d3fd6a082 100644
      ggml_metal_pipelines_free(lib->pipelines);
  
      if (lib->pso_archive) {
-@@ -869,6 +878,27 @@ ggml_metal_device_t ggml_metal_library_get_device(ggml_metal_library_t lib) {
+@@ -870,6 +879,27 @@ ggml_metal_device_t ggml_metal_library_get_device(ggml_metal_library_t lib) {
      return lib->dev;
  }
  
@@ -221,7 +221,7 @@ index 77cbc4c0c..d3fd6a082 100644
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-routed-offsets.h b/ggml/src/ggml-metal/ggml-metal-routed-offsets.h
 new file mode 100644
-index 000000000..30fc69a5d
+index 0000000000000000000000000000000000000000..30fc69a5d28ed6c2b9dc2f22d6e9ed0bc25de34e
 --- /dev/null
 +++ b/ggml/src/ggml-metal/ggml-metal-routed-offsets.h
 @@ -0,0 +1,70 @@
@@ -297,7 +297,7 @@ index 000000000..30fc69a5d
 +} // namespace ggml_metal_routed_offsets
 diff --git a/ggml/src/ggml-metal/ggml-metal-routed-tuning.h b/ggml/src/ggml-metal/ggml-metal-routed-tuning.h
 new file mode 100644
-index 000000000..d65eb01aa
+index 0000000000000000000000000000000000000000..d65eb01aa1439fddec00134c5816b7a9a19cbd9c
 --- /dev/null
 +++ b/ggml/src/ggml-metal/ggml-metal-routed-tuning.h
 @@ -0,0 +1,27 @@
@@ -329,7 +329,7 @@ index 000000000..d65eb01aa
 +
 +} // namespace ggml_metal_routed_tuning
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index de9d76ff6..64a040c09 100644
+index 08873502e4db52f05b21d48f9714750eafaa5612..c50e197e0310c1c3a8287ca05059a0a33e955311 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
 @@ -1,171 +1,5 @@
@@ -606,7 +606,7 @@ index de9d76ff6..64a040c09 100644
  
  template<int nr0, typename args_t>
  void kernel_mul_mv_q1_0_f32_impl(
-@@ -3408,6 +3149,7 @@ template [[host_name("kernel_mul_mv_id_q1_0_f32")]]    kernel kernel_mul_mv_id_t
+@@ -3529,6 +3270,7 @@ template [[host_name("kernel_mul_mv_id_q1_0_f32")]]    kernel kernel_mul_mv_id_t
  template [[host_name("kernel_mul_mv_id_q2_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_0_f32_impl<N_R0_Q2_0>>>;
  template [[host_name("kernel_mul_mv_id_q4_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q4_0, N_R0_Q4_0>>>;
  template [[host_name("kernel_mul_mv_id_q4_1_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q4_1, N_R0_Q4_1>>>;
@@ -614,7 +614,7 @@ index de9d76ff6..64a040c09 100644
  template [[host_name("kernel_mul_mv_id_q5_0_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q5_0, N_R0_Q5_0>>>;
  template [[host_name("kernel_mul_mv_id_q5_1_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<mul_vec_q_n_f32_impl<block_q5_1, N_R0_Q5_1>>>;
  
-@@ -3417,6 +3159,8 @@ template [[host_name("kernel_mul_mv_id_q2_K_f32")]]    kernel kernel_mul_mv_id_t
+@@ -3539,6 +3281,8 @@ template [[host_name("kernel_mul_mv_id_q2_K_f32")]]    kernel kernel_mul_mv_id_t
  template [[host_name("kernel_mul_mv_id_q3_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q3_K_f32_impl   <N_R0_Q3_K>>>;
  template [[host_name("kernel_mul_mv_id_q4_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q4_K_f32_impl   <N_R0_Q4_K>>>;
  template [[host_name("kernel_mul_mv_id_q5_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q5_K_f32_impl   <N_R0_Q5_K>>>;
@@ -625,7 +625,7 @@ index de9d76ff6..64a040c09 100644
  template [[host_name("kernel_mul_mv_id_iq1_m_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq1_m_f32_disp<ggml_metal_kargs_mul_mv>>>;
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv_q_n.h b/ggml/src/ggml-metal/kernels/mul_mv_q_n.h
 new file mode 100644
-index 000000000..f156d5ca6
+index 0000000000000000000000000000000000000000..f156d5ca6af93429682520c3a750ba9b7a27d530
 --- /dev/null
 +++ b/ggml/src/ggml-metal/kernels/mul_mv_q_n.h
 @@ -0,0 +1,262 @@
@@ -893,7 +893,7 @@ index 000000000..f156d5ca6
 +}
 diff --git a/ggml/src/ggml-metal/kernels/routed_u32.metal b/ggml/src/ggml-metal/kernels/routed_u32.metal
 new file mode 100644
-index 000000000..182e21147
+index 0000000000000000000000000000000000000000..182e2114714c40ba23b0140c0dfeaca81d335b07
 --- /dev/null
 +++ b/ggml/src/ggml-metal/kernels/routed_u32.metal
 @@ -0,0 +1,75 @@
@@ -974,7 +974,7 @@ index 000000000..182e21147
 +}
 diff --git a/ggml/src/ggml-metal/kernels/routed_u32_r4.metal b/ggml/src/ggml-metal/kernels/routed_u32_r4.metal
 new file mode 100644
-index 000000000..739da5659
+index 0000000000000000000000000000000000000000..739da5659e341f1e311a02b936ae30996210629d
 --- /dev/null
 +++ b/ggml/src/ggml-metal/kernels/routed_u32_r4.metal
 @@ -0,0 +1,75 @@
@@ -1054,10 +1054,10 @@ index 000000000..739da5659
 +        sgitg);
 +}
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 0d5df5901..edde624cd 100644
+index 4364077411c9b334e5b91682e696576c3c08f800..1a5045a54e00b5db97a3a4dd2227f4f0b819f2aa 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -409,6 +409,10 @@ if (NOT LLAMA_SANITIZE_ADDRESS AND NOT GGML_SCHED_NO_REALLOC)
+@@ -410,6 +410,10 @@ if (NOT LLAMA_SANITIZE_ADDRESS AND NOT GGML_SCHED_NO_REALLOC)
    llama_build_and_test(test-opt.cpp  LABEL "main behavior backend"  LINK ggml)
  endif()
  if (GGML_METAL AND NOT GGML_BACKEND_DL)
@@ -1069,10 +1069,10 @@ index 0d5df5901..edde624cd 100644
      llama_build_and_test(test-metal-graph-optimize.cpp  LABEL "main behavior backend"  LINK ggml ggml-metal)
      target_include_directories(test-metal-graph-optimize PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/ggml/src/ggml-metal)
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index c4e5bf0b5..da0a1b385 100644
+index 88a180979e9e2be7a69beeec04be77400e43657f..60d06acd95912980a1949165a1630ea10c518f5b 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -10911,7 +10911,12 @@ static const ggml_type other_types[] = {
+@@ -11741,7 +11741,12 @@ static const ggml_type other_types[] = {
  #endif
  
  // Test cases for evaluation: should try to cover edge cases while using small input sizes to keep the runtime low
@@ -1087,7 +1087,7 @@ index c4e5bf0b5..da0a1b385 100644
  
 diff --git a/tests/test-backend-portable-routed.h b/tests/test-backend-portable-routed.h
 new file mode 100644
-index 000000000..9df3198a1
+index 0000000000000000000000000000000000000000..9df3198a1305f612e899d8ec22b73172f079f135
 --- /dev/null
 +++ b/tests/test-backend-portable-routed.h
 @@ -0,0 +1,43 @@
@@ -1135,7 +1135,7 @@ index 000000000..9df3198a1
 +    return cases;
 +}
 diff --git a/tests/test-metal-graph-optimize.cpp b/tests/test-metal-graph-optimize.cpp
-index e9ebdb8df..b65d1d8bf 100644
+index e9ebdb8df79710a15458251d4f1ab5a68cbc8bf6..b65d1d8bfac8bf3822fa955d890a0b1b94603acb 100644
 --- a/tests/test-metal-graph-optimize.cpp
 +++ b/tests/test-metal-graph-optimize.cpp
 @@ -8,6 +8,7 @@
@@ -1197,7 +1197,7 @@ index e9ebdb8df..b65d1d8bf 100644
          for (bool shared : { false, true }) {
 diff --git a/tests/test-metal-routed-u32.cpp b/tests/test-metal-routed-u32.cpp
 new file mode 100644
-index 000000000..341ce6ca4
+index 0000000000000000000000000000000000000000..341ce6ca424f55acc1d44494930c136003158a0c
 --- /dev/null
 +++ b/tests/test-metal-routed-u32.cpp
 @@ -0,0 +1,237 @@
