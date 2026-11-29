@@ -154,6 +154,14 @@ contract; no downstream product's workflow topology applies here.
   committed native changes against upstream. Upload unverified recovery on
   failure/cancellation before verbose logs; never admit it as CI evidence.
   A repaired candidate receives fresh full CI.
+  Re-export the applied core/model queue against the selected upstream before
+  generating compiler-owned shards. Before freezing, replay the complete queue
+  in a fresh repository fetched from upstream's reachable history only, without
+  local clone objects or alternates, and require the identical prepared native
+  SHA. Retain cold-replay evidence and failures with preparation diagnostics.
+  Patch application failures in `Run just llama-prepare` are candidate failures
+  and return to bounded source repair; recognized network/disk/runner failures
+  still stop source repair.
   Every local verification pass must run the existing CPU `just lint`,
   `just test` and `just llama-check` gates against the same prepared native
   tree before freezing a candidate. Source failures return to the same Goose

@@ -836,6 +836,17 @@ open upgrade PRs fail for reconciliation instead of discarding work. If the
 previous PR was merged or closed before resolution and a newer upstream release
 exists, the pipeline creates a new PR. Main already current still stops first.
 
+Preparation re-exports applied core/model commits so their patch preimages and
+contexts match the selected upstream; generated shards stay compiler-owned.
+It then independently replays the complete queue in a fresh Git repository
+containing only upstream's reachable history and requires the same native SHA.
+This catches queues that passed only because the preparation runner retained
+old intermediate patch objects. `cold-replay.json` is retained in preparation
+recovery evidence; failed replay status and mail patches reach the repair agent.
+Patch application failure in the Quality canary's `Run just llama-prepare` step
+is sent to candidate repair, while recognized network, disk and runner failures
+remain infrastructure failures.
+
 The successful path has one full CI pass. A failed candidate may receive one
 agent repair followed by full CI on a fresh candidate. Preparation and repair
 run directly on the native JY Linux runner in group
