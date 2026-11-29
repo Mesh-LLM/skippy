@@ -5,7 +5,8 @@
 #
 # Phases (each writes JSON to the artifact dir and one INKLING2_RESULT line to the log):
 #   host inventory, HF cache, GPU membench, then per quant: GGUF inventory, c1 bench
-#   (coherence sample, decode, prefill, TTFT), c4 bench, GPU command-buffer profile and
+#   (coherence sample, decode, prefill, TTFT), cached agent-step sessions (8k/32k/64k
+#   retained context, the ANE goal's gate 1), c4 bench, GPU command-buffer profile and
 #   the ceilings. A failed phase is recorded and the job continues with the next one, so
 #   one broken measurement never hides the others; the exit status is non-zero if any
 #   phase failed. Written for the system bash 3.2.
@@ -132,13 +133,15 @@ PY
 }
 
 start_server() {
-  # start_server TAG MODEL_PATH CTX CONCURRENCY -> sets SERVER_PID; fails if not ready
-  local tag="$1" model="$2" ctx="$3" conc="$4" i ready=0
+  # start_server TAG MODEL_PATH CTX CONCURRENCY [EXTRA_FLAGS...] -> sets SERVER_PID; fails if not ready
+  local tag="$1" model="$2" ctx="$3" conc="$4"; shift 4
+  local i ready=0
   "$SKIPPY" --runtime-bundle "$BUNDLE" --debug serve \
     --model-path "$model" --model-id "$MODEL_ID" --ctx-size "$ctx" --n-gpu-layers 999 \
     --bind-addr "127.0.0.1:$PORT" --generation-concurrency "$conc" \
     --speculative-strategy disabled --startup-timeout-secs 1500 \
     --telemetry-level "${TELEMETRY_LEVEL:-summary}" --telemetry-queue-capacity "${TELEMETRY_QUEUE:-1024}" \
+    "$@" \
     >"$OUT/server_$tag.stdout.log" 2>"$OUT/server_$tag.stderr.log" &
   SERVER_PID=$!
   for i in $(seq 1 1800); do
@@ -191,6 +194,20 @@ run_quant() {
   else FAILED=1; FAILURES="$FAILURES server_c1_$q"; fi
   stop_server
 
+  # Gate 1 of the ANE goal (docs/design/SKIPPY_ANE_ACCELERATION_GOAL.md): cached
+  # multi-step agent sessions measuring model time per step. Own server because
+  # the sessions reach ~64k retained tokens, beyond CTX; single-stream, as an
+  # agent loop is. Prompt reuse is explicit: Skippy's default prefix-cache mode
+  # `auto` resolves to disabled, which re-prefills the whole conversation every
+  # step (measured locally: 44s median per step, 89% redundant prefill).
+  if start_server "agent_$q" "$path" "${INKLING2_AGENT_CTX:-65536}" 1 \
+      --prefix-cache "${INKLING2_AGENT_PREFIX_CACHE:-on}"; then
+    phase "agent_$q" python3 "$HERE/agent_steps.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant "$q" \
+      --sessions "${INKLING2_AGENT_SESSIONS:-8k,32k,64k}" --server-pid "$SERVER_PID" \
+      --tag "agent_$q" --out "$OUT/agent_$q.json"
+  else FAILED=1; FAILURES="$FAILURES server_agent_$q"; fi
+  stop_server
+
   if start_server "c4_$q" "$path" "$CTX" 4; then
     phase "bench_c4_$q" python3 "$HERE/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant "$q" \
       --phases c4 --concurrency 4 --reps 3 --server-pid "$SERVER_PID" --tag "bench_c4_$q" --out "$OUT/bench_c4_$q.json"
@@ -223,6 +240,9 @@ run_quant() {
     --membench "$OUT/membench.json" --bench "$OUT/bench_c1_$q.json" --bench "$OUT/bench_c4_$q.json" \
     --profile "$OUT/profile_$q.json" --loop-layers "$LOOP_LAYERS" --loop-passes "$LOOP_PASSES" \
     --tag "ceiling_$q" --out "$OUT/ceiling_$q.json"
+
+  phase "gate1_summary_$q" python3 "$HERE/gate1_summary.py" --artifact-dir "$OUT" --quant "$q" \
+    --tag "gate1_$q" --out "$OUT/gate1_$q.json"
 }
 
 log "Inkling 2 Mini Metal baseline: commit ${JIANYANG_COMMIT:-?} on $(hostname)"

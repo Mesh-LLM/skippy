@@ -139,18 +139,28 @@ class Server:
         except Exception:
             return False
 
-    def _body(self, prompt, max_tokens, ignore_eos, temperature):
+    def _body(self, messages, max_tokens, ignore_eos, temperature):
         return {
             "model": self.model,
-            "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+            "messages": messages,
             "temperature": temperature, "seed": 42, "max_tokens": max_tokens,
             "ignore_eos": ignore_eos, "stream": False,
         }
 
     def chat(self, prompt, max_tokens, ignore_eos=False, temperature=0.0, timeout=3600):
-        """Non-streaming chat completion. Returns the server's usage and timings."""
+        """Two-message chat completion (system + user), as the fixed panels need."""
+        return self.chat_messages(
+            [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+            max_tokens, ignore_eos, temperature, timeout)
+
+    def chat_messages(self, messages, max_tokens, ignore_eos=False, temperature=0.0, timeout=3600):
+        """Non-streaming chat completion over a full message list.
+
+        Returns the server's usage and timings. Message history is sent in full;
+        prefix-cache reuse is the server's to make, and is reported as cached_tokens.
+        """
         conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
-        payload = json.dumps(self._body(prompt, max_tokens, ignore_eos, temperature)).encode()
+        payload = json.dumps(self._body(messages, max_tokens, ignore_eos, temperature)).encode()
         t0 = time.perf_counter()
         try:
             conn.request("POST", self.path + "/v1/chat/completions", body=payload,
@@ -187,7 +197,8 @@ class Server:
 
     def stream_ttft(self, prompt, max_tokens=8, ignore_eos=True, timeout=3600):
         """Streaming chat completion: time to the first chunk and to the first piece of text."""
-        body = self._body(prompt, max_tokens, ignore_eos, 0.0)
+        body = self._body([{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+                          max_tokens, ignore_eos, 0.0)
         body.update({"stream": True, "stream_options": {"include_usage": True}})
         conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
         payload = json.dumps(body).encode()
