@@ -1,0 +1,209 @@
+# Inkling 2 Mini decode on Metal — hill-climb PLAN
+
+Baseline established for the IQ4_NL (Q4) hill climb. Nothing here is optimised yet: the
+only commit under test is the current `main` build (`9c1528f3`), and the node is pinned.
+All times are local (UTC+11) with UTC in brackets where it matters.
+
+## Targets and constraints (from the task)
+
+| Item | Value |
+|---|---|
+| Metric | decode tok/s, c1 (primary) and c4; prefill pp512/2k/4k/8k; TTFT |
+| Baseline | **IQ4_NL, speculation OFF** (pure target). DSpark recorded separately (lossless) |
+| Out of scope | TurboQuant; any optimisation in this step |
+| Quality | greedy output equivalence on a fixed 20-prompt set (`baseline-outputs/`) is the later gate |
+| Rules | one GPU job at a time; never kill a server mid-batch; void a run if the environment changed; no `pkill -f`; release the node when done; no secrets |
+
+## Environment
+
+| Item | Value | Source |
+|---|---|---|
+| Lab | jianyang, network `james-lab` (au-syd-01) | `jy networks` |
+| Node | `macstudio-4f19n3` for the baseline run (`macstudio-2l0352` preferred but held by another campaign), pinned with `target.nodes` | `jy job job_6fzbggpynd4sh7w` |
+| Chip / RAM | **Apple M3 Ultra, 256 GB unified memory**, 32 CPU cores (24P + 8E), 80-core GPU, Mac Studio (Mac15,14), macOS 26.7.1; measured 815.76 GB/s (99.7 % of 819), 21.32 TFLOPS FP16 FMA; no throttle during the run | preflight of `job_jndv7xfsfm43ppk`, `results/membench.json` |
+| Model cache | `/Users/Shared/jianyang/model-store/huggingface/hub/models--ggml-org--Inkling-2-Mini-GGUF/snapshots/0bdc580634ceac4c4d921f452777bf44228de9af/Inkling-2-Mini-IQ4_NL.gguf` (symlink to `blobs/2f/2f6a4375…7d9`, sha256 verified in the job log) | `results/gguf_inventory_IQ4_NL.json`, log line `INKLING2_NOTE model path=` |
+| Build | `just build backend="metal"` at `e93c56ff` (build inputs identical to `9c1528f3`: the diff is `.gi/templates.yaml` and `evals/` only, verified with `git diff --stat 9c1528f3..e93c56ff`). Scripts fixed afterwards at `796aacb4` (same diff-only-`.gi/`+`evals/` property, verified with `git diff --stat 9c1528f3..796aacb4`) | local git |
+| Model | `ggml-org/Inkling-2-Mini-GGUF`, `Inkling-2-Mini-IQ4_NL.gguf`, revision `0bdc580634ceac4c4d921f452777bf44228de9af` (= current `main`), LFS sha256 `cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4`, 17,627,940,768 bytes | HF tree API |
+
+## What the cancelled worker left, and what was reused
+
+- Branch `inkling2-metal-hillclimb` at `e93c56ff` (already pushed before this run; not
+  touched further): `.gi/templates.yaml` templates plus `scripts/{preflight,bootstrap_tools,
+  run_baseline,bench,ceiling,gguf_inventory,profile_from_spans}.py|sh`.
+- Reviewed against the sources before reuse:
+  - `skippy serve` flags used by `run_baseline.sh` exist (`--speculative-strategy` is a
+    catalogue option built into clap by `serve_settings::command()`; the same flag set is
+    used by `scripts/inference-execute.py`).
+  - telemetry attribute names in `profile_from_spans.py` match `telemetry/gpu_commands.rs`.
+  - `SKIPPY_TELEMETRY_STDERR` exists (`telemetry/stderr_sink.rs`); `GGML_METAL_OP_PROFILE`
+    exists (Skippy patch `0022`, Metal splits a graph into one command buffer per run of
+    same-class nodes).
+  - HF revision and both sha256 pins match the HF tree API.
+- Not reused as-is: the committed template's defaults (`QUANTS="Q8_0 IQ4_NL"` would download
+  the 27.8 GB Q8_0 first and can skip IQ4_NL on a deadline; prefill lengths fixed at 2k/8k).
+  Since nothing may be committed for this run, the job was launched with `jy submit` and a
+  self-contained spec (`job/spec-iq4nl.json`, built by `job/make_spec.py`) that pins the
+  node, sets `INKLING2_QUANTS=IQ4_NL`, `INKLING2_REPS=8`, and carries two supplementary
+  scripts inside `command` as a base64 tarball (`job/extra_bench.py`, `job/run_extra.sh`).
+- Stale state: the worker's only job (`job_na4dsnhqk76wga7`, preflight on
+  `macstudio-4f19n3`) had already ended. The three open jy leases (`lse_yze3c3yj4gye0qr`,
+  `lse_1avbbc1rgzzssc7`, `lse_pyrr2cratgyc2cw`) belong to the three long-running jobs of
+  other sessions (their run ids are not the worker's) and were left alone.
+
+## Commands
+
+```bash
+# build the spec (local, nothing committed) and submit
+python3 evals/inkling2-metal-hillclimb/job/make_spec.py --node macstudio-4f19n3   # job/spec-iq4nl.json (reps 8 at the time)
+jy submit evals/inkling2-metal-hillclimb/job/spec-iq4nl.json                  # -> job_jndv7xfsfm43ppk
+# watch / collect: every INKLING2_RESULT line -> results/<tag>.json, quality -> baseline-outputs/
+python3 evals/inkling2-metal-hillclimb/job/collect.py job_jndv7xfsfm43ppk
+jy job job_jndv7xfsfm43ppk
+# ceilings and the kernel ranking from the collected results
+python3 scripts/ceiling.py --inventory results/gguf_inventory_IQ4_NL.json --membench results/membench.json --bench results/bench_c1_IQ4_NL.json --bench results/bench_c4_IQ4_NL.json --loop-layers 6-17 --loop-passes 3 --tag ceiling_IQ4_NL --out results/ceiling_IQ4_NL.json
+python3 job/analyze_profile.py --step-ms 34.08
+```
+
+The live log stops at a line over 64 KB (the lab agent retries the oversized append and queues everything
+behind it); the complete archived log arrives when the run ends, so `collect.py` is run after
+completion. `job/spec-iq4nl-recover.json` (a full re-measure at `796aacb4`) was submitted as
+`job_j7ny827r54eh82m` and cancelled while still queued once the archived log proved complete.
+
+Equivalent repo-template form (the committed template, for later runs once a commit is allowed):
+
+```bash
+jy repos run skippy inkling2-metal-baseline --ref e93c56ff5518 --node macstudio-2l0352
+```
+
+## Log
+
+- **2026-11-27 23:35 (+11) / 12:35Z** — Restart. Read the skill; found the worker's commit on
+  the branch, its preflight job, and its scripts. Verified scripts against Skippy sources
+  and HF. No stale job from the worker; leases not attributable to it, left alone.
+- **2026-11-27 23:46 (+11) / 12:46Z** — Submitted `job_6fzbggpynd4sh7w` (build + IQ4_NL
+  baseline + profile + extras). Claimed by `macstudio-2l0352` at 12:46:58Z.
+- **2026-11-27 23:52 (+11) / 12:52Z** — llama.cpp Metal build at ~150/452 objects after 5 min.
+  Architecture read from the pinned upstream (`src/models/inkling2.cpp`, `inkling2-loop.cpp`)
+  so the profile can be attributed: per layer visit the attention block alone reads `wq`,
+  `wqkv_gate`, `wo` (2304 x 6144 each), `wk`, `wv` (2304 x 2048), `attn_rel`, `attn_sink_proj`
+  and on full-attention layers `attn_k/v_conv_proj`; then depth-mix matmuls (`*_res_query`),
+  `clip` chains, convolutions, and on loop passes 4 rank-64 gate controls; then the MoE
+  (router 2304x128, `ffn_gate_up_exps`, `ffn_down_exps`) and a post convolution.
+
+- **2026-11-28 00:05 (+11) / 13:05Z — FAILED RUN 1 (`job_6fzbggpynd4sh7w`, `macstudio-2l0352`, 12:46:58Z → 12:52:15Z).**
+  Build succeeded in 11 min (llama.cpp Metal 452 objects, Rust `dev` profile 1 min 05 s,
+  toolchain already on the node: just 1.59, cmake 4.4.4, rustc 1.99.1, Xcode 27.1). The
+  measurement wrapper then died with `exit 1` before any phase, at its
+  `ps … | grep -E '[s]kippy…' | head` line: the node agent writes the command into
+  `run.sh` behind `#!/bin/bash` + `set -euo pipefail` (`pilot/agent/src/runner.rs:757`),
+  so errexit was on, and `grep` returned 1 because no other skippy server existed on the
+  node. No measurement was taken and nothing was left on the node (`retain: never`).
+  Fix: `set +e` at the top of the wrapper; re-simulated locally under the same preamble.
+- **2026-11-28 00:08 (+11) / 13:08Z — node change.** `macstudio-2l0352` is held by another
+  campaign (a queue of twelve `V3 … cooled c1 … qwen35-4b` jobs pinned to it, created
+  12:48Z-13:05Z, each with a 3 h budget). My resubmission there (`job_9pfx8p80dx7pvk5`) was
+  queued behind all of them, so I cancelled it (own job, never started) and submitted
+  **`job_hrgab8c8q8aspa1` pinned to `macstudio-4f19n3`** at 13:08:37Z, behind the one CI
+  Metal job that was running there. Same silicon as `2l0352` (Apple M3 Ultra, 256 GB,
+  80-core GPU, from the earlier preflight); the job's own preflight is the record.
+  Nodes are serialised: the V3 job was claimed 8 s after run 1 ended.
+
+- **2026-11-28 00:25 (+11) / 13:25Z** — (earlier worker) submitted `job_jndv7xfsfm43ppk` at `e93c56ff`
+  with `INKLING2_REPS=8`, pinned to `macstudio-4f19n3`; claimed at 13:25:21Z (`run_hyk1bq3sg7nfd3p`).
+- **2026-11-28 00:42 (+11) / 13:42Z** — Restart. Job 4 running: build 7 min, model sha256 verified
+  (`INKLING2_NOTE … match=yes`), c1/c4/prefill/TTFT done, class profile done, extras under way.
+  The `model_IQ4_NL` phase shows rc=1 because `ensure_model` logs inside a `$(...)`, so its log
+  lines became `path`; harmless (the wrapper had already written `model_IQ4_NL.path`).
+- **13:43Z–14:03Z** — The live stdout froze right after the profile phase: `profile_from_spans.py`
+  prints its result as one ~357 KB line, the lab agent's live-log append is capped at 64 KB and
+  retries forever, so every later line waited (the stderr summary of the same script had been
+  queued just before it and got through). Read the agent source (`~/code/jianyang`,
+  `pilot/agent/src/runner.rs`: `TAIL_MAX_CHUNK_BYTES`, "will retry") to confirm. Two real script
+  defects were found on the way: `ceiling.py` read `inkling.*` keys while the inventory writes
+  `inkling2_loop.*` (KV bytes and attention FLOPs were 0), and the `record_model` capture above.
+- **14:00Z** — Committed the script fixes to `inkling2-metal-hillclimb` as **`796aacb4`** and
+  pushed (only `.gi/`/`evals/` differ from `9c1528f3`): results over 6 KB are printed as
+  `INKLING2_RESULT_PART` lines (`profile_from_spans.py`, `gguf_inventory.py`; `collect.py`
+  reassembles them), `ceiling.py` resolves keys under `general.architecture` and reads
+  `head_count` as the per-layer list, `ensure_model` logs to stderr and takes the path from the
+  hf CLI's `path:` line. All tested locally (synthetic telemetry, chatty fake `hf`, real inventory).
+  Submitted `job_j7ny827r54eh82m` (full re-measure at `796aacb4`) as insurance.
+- **14:03:22Z** — Run 4 reported on its own (`failed`: exit code 1 from the model phase only,
+  elapsed 594 s for `run_baseline.sh` + extras), and the **complete archived log** arrived with
+  it: 13 result tags including the full profile and the 20 quality prompts. Cancelled
+  `job_j7ny827r54eh82m` while still queued (0 runs aborted). Its lease closed with the run; the
+  open leases (`lse_*` for `run_53dkq…`, `run_x0rjat…`, etc.) belong to other sessions and were
+  left alone.
+- **14:05Z–14:25Z** — Collected and analysed: `results/*.json`, `baseline-outputs/IQ4_NL/`,
+  ceilings recomputed with the fixed script, kernel ranking from the two raw steady-state steps
+  (`job/analyze_profile.py`), ledger, best-config, THEORY.md.
+
+## Results
+
+Run 4 `job_jndv7xfsfm43ppk`, `macstudio-4f19n3`, `e93c56ff` (build inputs = `9c1528f3`), IQ4_NL, speculation off,
+ctx 12288, 13:32Z–14:03Z, no throttle. All phases ok except the cosmetic model-phase rc.
+
+| Metric | Baseline | Ceiling | % of ceiling | n |
+|---|---:|---:|---:|---:|
+| decode c1 tok/s (~1 030-token prompt, 1 000 tokens) | **29.34** (29.31–29.40; 34.08 ms/step) | 188.0 (bandwidth, 4.339 GB/token) | 15.6 % | 8 |
+| decode c4 tok/s aggregate (≈17.1 per stream) | **66.6** (64.5–68.6) | 330.6 | 20.1 % | 4 |
+| decode pp512/tg512, pp2048/tg512 tok/s | 29.39 / 28.93 | — | — | 8 / 8 |
+| prefill pp512 / pp2048 / pp4096 / pp8192 tok/s | **685.9 / 670.1 / 586.6 / 438.5** | 1022 / 1002 / 993 / 975 (50 % FMA peak) | 67 / 67 / 59 / 45 % | 3 each |
+| TTFT ms (1 034 prompt tokens; first chunk 3.4 ms) | **1 492** | ≈ 1 030 | 69 % | 3 |
+| raw `llama-bench` pp512 / tg512 tok/s (same build) | 851.5 / 29.10 | — | — | 3 |
+| native-mtp c1 tok/s (0 drafts produced) | 27.34 | — | −6.8 % vs off | 6 |
+| DSpark | not measured (no qualified drafter) | see THEORY.md §2 | — | — |
+| quality, 20-prompt greedy set | 20/20 status 200, all `finish=stop`, no looping | — | — | 20 |
+
+Profile (split graph, two raw steady-state steps, 37.5 ms GPU time, 2 708 command buffers): `other`
+(norms, clip chains, gates, softmax, adds) 52.6 %; dense matmuls 22.2 % (attention projections 12 %,
+rank-64 loop gates ≈ 6 %, router 1 %); MoE expert GEMMs 9.4 % (gate_up 42.5 µs, down 28.1 µs per
+visit); short-conv recurrent ops 8.6 %; attention core 4.0 %; LM head 1.6 %; KV write 1.5 %. A
+standard layer visit takes 0.61 ms in 47 buffers for 66 MB (81 µs at peak); gated loop passes add
+0.265 ms and 14 buffers each (6.4 ms per step). c1 vs c4 puts 24.8 ms (73 %) of the step in
+batch-invariant cost. Top candidates: batch the rank-64 gate GEMVs (−4.5 ms/step est.), fuse the
+elementwise chains (−8 to −10 ms est.), MoE epilogues + down kernel (−1.6 ms est.). Details and
+assumptions: `THEORY.md`.
+
+Files: `results/{bench_c1,bench_c4,bench_c4_more,pp_tg,prefill_more,bench_c1_IQ4_NL_dspark,accept_IQ4_NL_dspark,quality_IQ4_NL,gguf_inventory_IQ4_NL,profile_IQ4_NL,ceiling_IQ4_NL,membench,job}.json`,
+`baseline-outputs/IQ4_NL/{q00..q19}.{json,txt}, outputs.jsonl`, `ledger.jsonl` (one line for run 4),
+`best-config.json` (baseline set, `best: null`).
+
+## STATUS
+
+Baseline **done and valid** at 14:03Z. `best-config.json` points at `configs/baseline-iq4_nl.json`
+(no candidate yet). Not verified: DSpark (needs a pinned third-party drafter + `dflash` strategy),
+the three kernel gains (estimates from the split-graph profile, not measured), prefill ceilings
+beyond the FMA-peak assumption, and the fixed scripts on a real node (the re-measure was cancelled
+once run 4 proved complete; `796aacb4` is pushed on `inkling2-metal-hillclimb` and is what the next
+candidate run should build from). Node released: no lease of this campaign is open.
+
+## SESSION HANDOFF (2026-11-29 11:12 +11)
+
+Delegates abandoned. Lead agent works directly, driving jy itself. State: baseline valid (c1 29.34 tok/s, 15.6% ceiling); `just llama-prepare` running detached (nohup pid in /tmp/llama-prepare.pid). Next: pick top elementwise fusion from results/profile_IQ4_NL.json (52.6% "other"), smallest lossless ggml-metal kernel, patch into llama_cpp/patches/ queue, build backend=metal, commit+push branch inkling2-metal-hillclimb, submit A/B job via .gi/templates.yaml Metal template on macstudio-4f19n3, greedy 20-prompt gate vs baseline-outputs/IQ4_NL. Accept iff beats both controls, no >3% regress, token-exact. No TurboQuant. Heartbeat d2075ff5 watches.
+
+## CANDIDATE 1: row L2-clip fusion (2026-11-29, in flight)
+
+Target: the 9-op `clip()` chain (MUL+sqr+sum_rows+sqrt+scale_bias+fill+div+clamp+mul),
+3x per layer visit x 48 visits = ~1200 dispatches/step of the 8156-elementwise budget.
+Patch 0060-metal-fuse-row-l2-clip-chains.patch adds two Metal fusion patterns:
+
+1. MUL_SQR: MUL+SQR one pass (product kept for the final mul, square for sum_rows)
+2. L2CLIP: SQRT+SCALE+FILL+DIV+CLAMP+MUL epilogue one pass over x
+
+Together: 9 kernels -> 3 per clip call (pattern A, sum_rows, pattern B). Same per-element
+ops in the same order -> bit-identical by construction. `test_clip_fuse` added to
+test-backend-ops (Q/K/R shapes, multi-token, 4D fallback) - all 7 pass on MTL0.
+
+Bugs found on the way (all fixed in patch): i1 = (idx/ne00) % ne01 needed the modulo
+(wrong rows for ne[2]>1); L2CLIP check wrongly required div->src[1] null so the pattern
+never fired. A build-system trap wasted an hour: the embedded metallib .s uses .incbin
+(static text), so sccache served a stale .s.o and kernel edits never reached the binary
+on incremental rebuilds; fresh build dirs are safe (unique .s path per build). A proper
+CMake hash-of-source fix is a follow-up, not in this patch; lab jobs build fresh.
+
+A/B job (inkling2-metal-ab template, run_ab.sh): one binary, control = fusion disabled
+via GGML_METAL_FUSION_DISABLE=1, candidate = default. Both c1 (>=6 samples) + 20-prompt
+greedy quality in the log; candidate adds c4/prefill512/TTFT; fusion counters in stderr.
+Accept iff candidate beats the control median and the 29.34 ledger baseline, c4/pp/TTFT
+within 3%, and the greedy digest matches baseline-outputs/IQ4_NL.

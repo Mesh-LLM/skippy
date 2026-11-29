@@ -25,11 +25,12 @@ from extra_bench import PROMPTS  # noqa: E402
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base-url", default="http://127.0.0.1:19339")
+    parser.add_argument("--model-id", default="inkling2-mini")
     parser.add_argument("--max-tokens", type=int, default=512)
     parser.add_argument("--tag", required=True)
     args = parser.parse_args()
 
-    server = bench.Server(args.base_url)
+    server = bench.Server(args.base_url, args.model_id)
     outs = []
     for i, prompt in enumerate(PROMPTS):
         r = server.chat(prompt, args.max_tokens, ignore_eos=False)

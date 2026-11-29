@@ -147,8 +147,8 @@ stop
 # ---- fusion counters -----------------------------------------------------
 
 for tag in ctl cand cand4; do
-  log "fusion stats ($tag): $(grep -c 'fusion stats' "$OUT/server_ab_$tag.stderr.log" 2>/dev/null) marker(s); MUL+SQR / L2CLIP lines:"
-  grep -E 'MUL\+SQR|SQRT\+SCALE\+FILL' "$OUT/server_ab_$tag.stderr.log" 2>/dev/null | tail -n 4 | cut -c1-200
+  log "fusion stats ($tag): $(grep -c 'fusion stats' "$OUT/server_ab_$tag.stdout.log" 2>/dev/null) marker(s); MUL+SQR / L2CLIP lines:"
+  grep -E 'MUL\+SQR|SQRT\+SCALE\+FILL' "$OUT/server_ab_$tag.stdout.log" "$OUT/server_ab_$tag.stderr.log" 2>/dev/null | tail -n 4 | cut -c1-200
 done
 
 log "ab finished FAIL=$FAIL"

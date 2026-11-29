@@ -1,6 +1,6 @@
-From d2eb656fd4e02c7f016a398524cf25f217375dd3 Mon Sep 17 00:00:00 2001
+From e4d5776a9815b2b91718c0661844d3aac22be9e5 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
-Date: Sun, 29 Nov 2026 11:46:11 +1100
+Date: Sun, 29 Nov 2026 14:40:40 +1100
 Subject: [PATCH] metal: fuse the row L2-clip chains
 
 fuse MUL+SQR into one pass that keeps the product for the later node
@@ -9,7 +9,9 @@ FILL+DIV+CLAMP+MUL epilogue into one pass over x. the inkling2 clip
 chain drops from 9 kernels to 3 per call.
 
 the fused kernels apply the same per-element ops in the same order,
-so the results stay bit-identical to the unfused chain.
+so the results stay bit-identical to the unfused chain. adds a
+test_clip_fuse whole-graph case that covers the inkling2 Q/K/R shapes,
+multi-token batches and the 4D fallback
 ---
  ggml/src/ggml-metal/ggml-metal-device.cpp |  30 +++++
  ggml/src/ggml-metal/ggml-metal-device.h   |   2 +
@@ -18,8 +20,9 @@ so the results stay bit-identical to the unfused chain.
  ggml/src/ggml-metal/ggml-metal-impl.h     |  28 ++++
  ggml/src/ggml-metal/ggml-metal-ops.cpp    | 115 ++++++++++++++++
  ggml/src/ggml-metal/ggml-metal-ops.h      |   2 +
- ggml/src/ggml-metal/kernels/misc.metal    |  63 +++++++++
- 8 files changed, 399 insertions(+)
+ ggml/src/ggml-metal/kernels/misc.metal    |  64 +++++++++
+ tests/test-backend-ops.cpp                |  77 ++++++++++-
+ 9 files changed, 472 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
 index 348735d1e..15a9e21e7 100644
@@ -76,7 +79,7 @@ index 0b821bafb..c8d8bcdba 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d_mm        (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d_mm_reduce (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-index 7b55a301e..0260e8514 100644
+index 7b55a301e..05096419f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 @@ -341,6 +341,155 @@ static bool ggml_metal_fusion_check_snake(
@@ -169,7 +172,7 @@ index 7b55a301e..0260e8514 100644
 +    const ggml_tensor * clamp_n = nodes[4];
 +    const ggml_tensor * mul_n   = nodes[5];
 +
-+    if (sqrt_n->src[1] || scale_n->src[1] || fill_n->src[1] || clamp_n->src[1] || div_n->src[1]) {
++    if (sqrt_n->src[1] || scale_n->src[1] || fill_n->src[1] || clamp_n->src[1]) {
 +        return false;
 +    }
 +
@@ -463,10 +466,10 @@ index 7dae178d5..b06c6e2a3 100644
  int ggml_metal_op_pad               (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_pad_reflect_1d    (ggml_metal_op_t ctx, int idx);
 diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
-index 5dfd4a60c..2ba6e3079 100644
+index 5dfd4a60c..261401d4c 100644
 --- a/ggml/src/ggml-metal/kernels/misc.metal
 +++ b/ggml/src/ggml-metal/kernels/misc.metal
-@@ -539,6 +539,69 @@ template [[host_name("kernel_snake_f16")]]  kernel void kernel_snake<half>(const
+@@ -539,6 +539,70 @@ template [[host_name("kernel_snake_f16")]]  kernel void kernel_snake<half>(const
  template [[host_name("kernel_snake_bf16")]] kernel void kernel_snake<bfloat>(constant ggml_metal_kargs_snake &, device const bfloat *, device const float *, device const float *, device bfloat *, uint, uint, uint);
  #endif
  
@@ -488,7 +491,7 @@ index 5dfd4a60c..2ba6e3079 100644
 +    }
 +
 +    const int i0 = idx % args.ne00;
-+    const int i1 = idx / args.ne00;
++    const int i1 = (idx / args.ne00) % args.ne01;
 +    const int i2 = idx / (args.ne00 * args.ne01);
 +
 +    device const float * x = (device const float *) (src0 + i1*args.nb01 + i2*args.nb02);
@@ -519,7 +522,7 @@ index 5dfd4a60c..2ba6e3079 100644
 +    }
 +
 +    const int i0 = idx % args.ne00;
-+    const int i1 = idx / args.ne00;
++    const int i1 = (idx / args.ne00) % args.ne01;
 +    const int i2 = idx / (args.ne00 * args.ne01);
 +
 +    device const float * sum = (device const float *) (src_sum + i1*args.nb01s + i2*args.nb02s);
@@ -530,12 +533,115 @@ index 5dfd4a60c..2ba6e3079 100644
 +    const float nrm = args.scale * sqrt(sum[0]) + args.bias;
 +    const float f   = clamp(args.val / nrm, args.cmin, args.cmax);
 +
++
 +    d[i0] = x[i0] * f;
 +}
 +
  template<int N, typename src_t>
  kernel void kernel_fwht(
          constant ggml_metal_kargs_fwht & args,
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index c4e5bf0b5..3e73a0acb 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -1609,11 +1609,6 @@ struct test_case {
+             double err = ud->tc->err(f1.data(), f2.data(), f1.size());
+             if (err > ud->tc->max_err(ud->backend1)) {
+                 printf("[%s] ERR = %.9f > %.9f ", ggml_op_desc(t1), err, ud->tc->max_err(ud->backend1));
+-                //for (int i = 0; i < (int) f1.size(); i++) {
+-                //    printf("%5d %9.6f %9.6f, diff = %9.6f\n", i, f1[i], f2[i], f1[i] - f2[i]);
+-                //}
+-                //printf("\n");
+-                //exit(1);
+                 ud->ok = false;
+             }
+             return true;
+@@ -4771,6 +4766,68 @@ struct test_snake_fuse : public test_case {
+     }
+ };
+ 
++// row L2-clip chain (inkling2): out = x * min(1, t / (sqrt(sum_rows(x^2)) + eps)),
++// with an optional per-channel scale on x first. The Metal backend fuses the
++// leading MUL+SQR and the whole SQRT..MUL epilogue into single kernels.
++struct test_clip_fuse : public test_case {
++    const bool with_scale;
++    const std::array<int64_t, 4> ne;   // [W, rows, tokens, D3]
++
++    std::string op_desc(ggml_tensor * t) override {
++        GGML_UNUSED(t);
++        return "CLIP_FUSE" + std::string(with_scale ? "" : "_NO_SCALE");
++    }
++
++    bool run_whole_graph() override { return true; }
++
++    std::string vars() override {
++        return VARS_TO_STR2(with_scale, ne);
++    }
++
++    test_clip_fuse(bool with_scale = true,
++            std::array<int64_t, 4> ne = {128, 24, 1, 1})
++        : with_scale(with_scale), ne(ne) {}
++
++    ggml_tensor * build_graph(ggml_context * ctx) override {
++        ggml_tensor * cur = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, ne[0], ne[1], ne[2], ne[3]);
++        ggml_set_name(cur, "cur");
++
++        ggml_tensor * x = cur;
++
++        if (with_scale) {
++            ggml_tensor * scale = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, ne[0], ne[1]);
++            ggml_set_name(scale, "scale");
++
++            x = ggml_mul(ctx, cur, scale);
++            ggml_set_name(x, "x");
++        }
++
++        // the exact 8-op chain that llama_model_inkling2::graph::clip emits
++        ggml_tensor * norm = ggml_sqrt(ctx, ggml_sum_rows(ctx, ggml_sqr(ctx, x)));
++        norm = ggml_scale_bias(ctx, norm, 1.0f, 1e-6f);
++
++        ggml_tensor * factor = ggml_div(ctx, ggml_fill(ctx, norm, 22.627417f), norm);
++        factor = ggml_clamp(ctx, factor, 0.0f, 1.0f);
++
++        ggml_tensor * out = ggml_mul(ctx, x, factor);
++        ggml_set_name(out, "out");
++
++        return out;
++    }
++
++    void initialize_tensors(ggml_context * ctx) override {
++        // values past the clip threshold so both clamp branches are exercised
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
++            const std::string name = ggml_get_name(t);
++            if (name == "cur") {
++                init_tensor_uniform(t, -30.0f, 30.0f);
++            } else if (name == "scale") {
++                init_tensor_uniform(t, 0.25f, 1.75f);
++            }
++        }
++    }
++};
++
+ 
+ struct test_dsv4_hc : public test_case {
+     static constexpr int64_t hc = 4;
+@@ -10989,6 +11046,16 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         test_cases.emplace_back(new test_snake_fuse(type, {  64,  32, 2, 3}));   // ne[2] > 1 and ne[3] > 1
+     }
+ 
++    // row L2-clip chain (inkling2): the inkling2 Q/K/R clips, plus multi-token and
++    // fallback shapes (4D must not fuse)
++    test_cases.emplace_back(new test_clip_fuse(true,  {128, 24, 1, 1}));   // Q clip
++    test_cases.emplace_back(new test_clip_fuse(true,  {128,  8, 1, 1}));   // K clip width
++    test_cases.emplace_back(new test_clip_fuse(true,  { 16, 24, 1, 1}));   // R clip
++    test_cases.emplace_back(new test_clip_fuse(true,  { 96,  7, 5, 1}));   // multi-token
++    test_cases.emplace_back(new test_clip_fuse(false, {128,  8, 1, 1}));   // no per-channel scale
++    test_cases.emplace_back(new test_clip_fuse(false, { 16, 24, 3, 1}));   // no scale, multi-token
++    test_cases.emplace_back(new test_clip_fuse(true,  {128, 24, 1, 2}));   // ne[3] > 1: must not fuse
++
+     test_cases.emplace_back(new test_dsv4_hc_comb(1, 1));
+     test_cases.emplace_back(new test_dsv4_hc_comb(17, 4));
+     test_cases.emplace_back(new test_dsv4_hc_comb(257, 8));
 -- 
 2.56.0
 
