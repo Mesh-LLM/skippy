@@ -9,7 +9,7 @@ separately and remain outside the primary decoder stage interval.
 
 ---
 diff --git a/src/models/bailingmoe3.cpp b/src/models/bailingmoe3.cpp
-index 06295e71b6fad4e07c6599e1205a3dedbcc4004a..4a3a9cbc9ab0cba608b515fcb7c5f8467deea224 100644
+index e1c9c3c146e9332652e82e2310a4b08c7f9b9121..aa8b8439d770659329ee86322285c37103840216 100644
 --- a/src/models/bailingmoe3.cpp
 +++ b/src/models/bailingmoe3.cpp
 @@ -225,6 +225,8 @@ llama_model_bailingmoe3::graph::graph(const llm_graph_params & params) :

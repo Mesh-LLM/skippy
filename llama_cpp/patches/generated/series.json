@@ -1,5 +1,5 @@
 {
-  "full_patch_sha256": "c09a7108de0f9c3f68be61d9c5450ba70c77a86d02cc110c838fcd0f63d4733f",
+  "full_patch_sha256": "c198eae0c4308d3f12b3d0390e7e27169585d98dfb8da4264a36015879ba8c03",
   "generator_version": "0.5.0",
   "schema_version": 1,
   "shards": [
@@ -59,7 +59,7 @@
         "bailingmoe3"
       ],
       "file": "0006-family-bailingmoe3.patch",
-      "sha256": "c851908b90ba8d44080f178e289af8a7bf065d6e47c5b42b632a4d801511be97",
+      "sha256": "4e442f8f709f06ea6a788d28a8cde61a4d98e1a8a2259b3aaf58bf1cd89e5407",
       "sources": [
         "src/models/bailingmoe3.cpp"
       ]

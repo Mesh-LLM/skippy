@@ -1,4 +1,4 @@
-From 521de5142d36430bb764e4c6eff0dcd9ebb63dd2 Mon Sep 17 00:00:00 2001
+From 43e00e94929da1ab48dae0740b7bf509f414f5c4 Mon Sep 17 00:00:00 2001
 From: Virgile-pct <pourchetvirgile@gmail.com>
 Date: Wed, 21 Oct 2026 23:42:33 +0200
 Subject: [PATCH] skippy: record per-token logprobs while sampling
@@ -144,7 +144,7 @@ index 1b42f32c0c68b206273cdb4d992bad2419b6e6be..c1a755c4cc795170d3a71ae89f91a05e
  
  #ifdef __cplusplus
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 00b9dac516d37dd84973e538bee9650f648ee86d..37d87b23c3a8b69f4687f425f1d7398f2269aa2c 100644
+index 8ad230e423fbd379b9315d6c318c9d92134018ad..2746e6bf87969a515b8f2bfb3994a3570073375c 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -89,6 +89,7 @@ add_library(llama

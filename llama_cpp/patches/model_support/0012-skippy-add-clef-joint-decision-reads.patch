@@ -1,4 +1,4 @@
-From 447b53c655d73c7b6fd0513b5629f93c951ab1df Mon Sep 17 00:00:00 2001
+From 9674df70ea5b4cf4264c4b608f42df18e7b39f89 Mon Sep 17 00:00:00 2001
 From: Michael Neale <14976+michaelneale@users.noreply.github.com>
 Date: Thu, 29 Oct 2026 17:27:44 +1100
 Subject: [PATCH] skippy: add clef joint decision reads
@@ -202,7 +202,7 @@ index d014c10da1e5fe6fd0cbd957a4ee61bbe3c2b884..63a16bd85b67620114d5a76537140610
  enum skippy_status {
      SKIPPY_STATUS_OK                      = 0,
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index fda659913208dd73888ae1ea85705926123048e9..761a427f56f331db2608a23ac449b5bcd46e1d3b 100644
+index 41fc936e93d78accb11bc0dc1a9447e3892d2852..4f568de0fac3147fea085e7132fba962463a8a61 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -103,6 +103,8 @@ add_library(llama

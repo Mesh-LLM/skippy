@@ -1,4 +1,4 @@
-From 99eefce3e9f5eb45b6ea3818f8f80d60b3cfeef9 Mon Sep 17 00:00:00 2001
+From 6b2c9ce9fd4a43dfa9d6f6dcc8bf79ab82f23e43 Mon Sep 17 00:00:00 2001
 From: Daniel Winter <danielwinterw@gmail.com>
 Date: Sun, 27 Sep 2026 21:12:21 +1000
 Subject: [PATCH] models: add Laya decision model support
@@ -264,7 +264,7 @@ index 0000000000000000000000000000000000000000..002fac5980f2d02c84d0408640e21d5a
 +
 +#endif // SKIPPY_LAYA_H
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index f8c872fe76f70ed6166afc47357711d8a44b7bc9..ee12298b47a7f389095d2ab7d3207ef4b477d666 100644
+index 7e174b4d3e96ee60f91a6e515cc1dab22af53cf6..3a5c175308f6b82f8beb2f4a8d036e5fe5f756f7 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -101,6 +101,8 @@ add_library(llama

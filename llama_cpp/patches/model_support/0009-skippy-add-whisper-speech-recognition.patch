@@ -1,4 +1,4 @@
-From 9108b7de60d43a2c7975b4ef8c185fe8d1911064 Mon Sep 17 00:00:00 2001
+From 92d6facd904e512a759d5ec9b2a3750a7759cfff Mon Sep 17 00:00:00 2001
 From: Daniel Winter <danielwinterw@gmail.com>
 Date: Thu, 22 Oct 2026 17:15:05 +1100
 Subject: [PATCH] skippy: add Whisper speech recognition
@@ -238,7 +238,7 @@ index 2c9342d9168d2663babb5922f68d6ddfa9e706dc..cc08d38990445089e9fc86d30fbb2bb9
  enum skippy_status {
      SKIPPY_STATUS_OK                      = 0,
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index a961445c68c5ac1bef7ba2a0a9d1c629ba5c5db0..00b9dac516d37dd84973e538bee9650f648ee86d 100644
+index c36c211cf2f37ceac6599520eb81da15e3e56d76..8ad230e423fbd379b9315d6c318c9d92134018ad 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -103,6 +103,7 @@ add_library(llama

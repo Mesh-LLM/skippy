@@ -1,4 +1,4 @@
-From dda949784471439daee190e9cc6263ba25229097 Mon Sep 17 00:00:00 2001
+From d5a40d3f75704cfcc46e186c8e919f8db7296a05 Mon Sep 17 00:00:00 2001
 From: James Dumay <jameswdumay@gmail.com>
 Date: Fri, 6 Nov 2026 10:32:22 -0800
 Subject: [PATCH] models: add inkling family support
@@ -887,10 +887,10 @@ index 5d106837bf2cd451fa5f2339ebb7dcf128577a8d..8f6cb7345600940b5b6f70fba88acc55
      // the trunk tensors through ctx_other (see graph_mtp in nemotron-h-moe.cpp).
      // Without this clause the constructor silently drops params.ctx_other and
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 4bb2489eb84cfddc7f78bba201fee272f31a3b74..0c98759ee508544c86317dd9b6cef7862d0e3359 100644
+index 49229263a58c6fe971a451e4fca257a3fa77ebd4..562424754b98100a26f4e1666b92d1b973a84da2 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -3889,10 +3889,27 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3909,10 +3909,27 @@ ggml_tensor * llm_graph_context::build_attn_mha(
  
      ggml_tensor * cur;
  
@@ -920,7 +920,7 @@ index 4bb2489eb84cfddc7f78bba201fee272f31a3b74..0c98759ee508544c86317dd9b6cef786
  
          if (k_scale) {
              q = ggml_mul(ctx0, q, k_scale);
-@@ -3912,10 +3929,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3932,10 +3949,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          }
  
          if (kv_rows) {
