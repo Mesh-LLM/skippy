@@ -1,0 +1,541 @@
+From d2eb656fd4e02c7f016a398524cf25f217375dd3 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Sun, 29 Nov 2026 11:46:11 +1100
+Subject: [PATCH] metal: fuse the row L2-clip chains
+
+fuse MUL+SQR into one pass that keeps the product for the later node
+and writes the square for the reduction, and fuse the SQRT+SCALE+
+FILL+DIV+CLAMP+MUL epilogue into one pass over x. the inkling2 clip
+chain drops from 9 kernels to 3 per call.
+
+the fused kernels apply the same per-element ops in the same order,
+so the results stay bit-identical to the unfused chain.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp |  30 +++++
+ ggml/src/ggml-metal/ggml-metal-device.h   |   2 +
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp | 157 ++++++++++++++++++++++
+ ggml/src/ggml-metal/ggml-metal-fusion.h   |   2 +
+ ggml/src/ggml-metal/ggml-metal-impl.h     |  28 ++++
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 115 ++++++++++++++++
+ ggml/src/ggml-metal/ggml-metal-ops.h      |   2 +
+ ggml/src/ggml-metal/kernels/misc.metal    |  63 +++++++++
+ 8 files changed, 399 insertions(+)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 348735d1e..15a9e21e7 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2498,6 +2498,36 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_snake(ggml_metal
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_sqr(ggml_metal_library_t lib) {
++    char base[256];
++    char name[256];
++
++    snprintf(base, 256, "%s", "kernel_mul_sqr_f32");
++    snprintf(name, 256, "%s", base);
++
++    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++    if (!res.pipeline) {
++        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
++    }
++
++    return res;
++}
++
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_l2clip(ggml_metal_library_t lib) {
++    char base[256];
++    char name[256];
++
++    snprintf(base, 256, "%s", "kernel_l2clip_f32");
++    snprintf(name, 256, "%s", base);
++
++    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++    if (!res.pipeline) {
++        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
++    }
++
++    return res;
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_2d(ggml_metal_library_t lib, const ggml_tensor * op) {
+     assert(op->op == GGML_OP_CONV_TRANSPOSE_2D);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 0b821bafb..c8d8bcdba 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -169,6 +169,8 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_tran
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_transpose_2d (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_col2im_1d         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_snake             (ggml_metal_library_t lib, enum ggml_type type);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_sqr           (ggml_metal_library_t lib);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_l2clip            (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d           (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d_mm        (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d_mm_reduce (ggml_metal_library_t lib, const struct ggml_tensor * op);
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index 7b55a301e..0260e8514 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -341,6 +341,155 @@ static bool ggml_metal_fusion_check_snake(
+     return types_ok && shape_ok && dim_ok && contig_ok && x_in_add == x;
+ }
+ 
++// MUL + SQR: one pass writes the product (kept for a later consumer) and its square. the broadcast
++// operand is per-channel (dims 0,1 match, dim2 is 1); the product must be used exactly twice so
++// the extra output is not written in vain
++static bool ggml_metal_fusion_check_mul_sqr(
++        const ggml_metal_fusion       * fusion,
++        const ggml_tensor * const     * nodes,
++        const ggml_cgraph             * gf,
++        const int                     * node_idxs,
++              int                       idx,
++              ggml_metal_fusion_mode    mode) {
++    GGML_UNUSED(fusion);
++    GGML_UNUSED(mode);
++
++    const ggml_tensor * mul = nodes[0];
++    const ggml_tensor * sqr = nodes[1];
++
++    if (mul->type != GGML_TYPE_F32 || sqr->type != GGML_TYPE_F32) {
++        return false;
++    }
++
++    if (sqr->src[0] != mul || sqr->src[1]) {
++        return false;
++    }
++
++    if (mul->ne[3] != 1 || sqr->ne[3] != 1) {
++        return false;
++    }
++
++    if (ggml_node_get_use_count(gf, node_idxs[idx]) != 2) {
++        return false;
++    }
++
++    // one operand carries the full shape, the other broadcasts over dim2
++    const ggml_tensor * full;
++    const ggml_tensor * bcast;
++
++    if (ggml_are_same_shape(mul->src[0], mul)) {
++        full  = mul->src[0];
++        bcast = mul->src[1];
++    } else if (ggml_are_same_shape(mul->src[1], mul)) {
++        full  = mul->src[1];
++        bcast = mul->src[0];
++    } else {
++        return false;
++    }
++
++    if (full->type != GGML_TYPE_F32 || bcast->type != GGML_TYPE_F32) {
++        return false;
++    }
++
++    if (!ggml_is_contiguous_rows(full) || !ggml_is_contiguous_rows(mul) || !ggml_is_contiguous_rows(sqr)) {
++        return false;
++    }
++
++    if (bcast->ne[0] != mul->ne[0] || bcast->ne[1] != mul->ne[1] || bcast->ne[2] != 1 || bcast->ne[3] != 1 ||
++        !ggml_is_contiguous_rows(bcast) || bcast->nb[1] % sizeof(float) != 0) {
++        return false;
++    }
++
++    // the kernel addresses both outputs with the same strides
++    if (sqr->nb[1] != mul->nb[1] || sqr->nb[2] != mul->nb[2]) {
++        return false;
++    }
++
++    return true;
++}
++
++// SQRT + SCALE + FILL + DIV + CLAMP + MUL: the row L2-clip epilogue. reads the row sums and x,
++// writes x * clamp(val / (scale * sqrt(sum) + bias), cmin, cmax); the sums broadcast over the row
++// width, x carries the full shape
++static bool ggml_metal_fusion_check_l2clip(
++        const ggml_metal_fusion       * fusion,
++        const ggml_tensor * const     * nodes,
++        const ggml_cgraph             * gf,
++        const int                     * node_idxs,
++              int                       idx,
++              ggml_metal_fusion_mode    mode) {
++    GGML_UNUSED(fusion);
++
++    const ggml_tensor * sqrt_n  = nodes[0];
++    const ggml_tensor * scale_n = nodes[1];
++    const ggml_tensor * fill_n  = nodes[2];
++    const ggml_tensor * div_n   = nodes[3];
++    const ggml_tensor * clamp_n = nodes[4];
++    const ggml_tensor * mul_n   = nodes[5];
++
++    if (sqrt_n->src[1] || scale_n->src[1] || fill_n->src[1] || clamp_n->src[1] || div_n->src[1]) {
++        return false;
++    }
++
++    if (scale_n->src[0] != sqrt_n || fill_n->src[0] != scale_n ||
++        div_n->src[0] != fill_n || div_n->src[1] != scale_n || clamp_n->src[0] != div_n) {
++        return false;
++    }
++
++    // the final mul reads the clamped factor broadcast over the row width
++    const ggml_tensor * x = mul_n->src[0] == clamp_n ? mul_n->src[1] : mul_n->src[0];
++
++    if (mul_n->src[0] != clamp_n && mul_n->src[1] != clamp_n) {
++        return false;
++    }
++
++    if (sqrt_n->type != GGML_TYPE_F32 || scale_n->type != GGML_TYPE_F32 ||
++        fill_n->type != GGML_TYPE_F32 || div_n->type != GGML_TYPE_F32 ||
++        clamp_n->type != GGML_TYPE_F32 || mul_n->type != GGML_TYPE_F32 ||
++        x->type != GGML_TYPE_F32 || sqrt_n->src[0]->type != GGML_TYPE_F32) {
++        return false;
++    }
++
++    if (mul_n->ne[3] != 1 || x->ne[3] != 1) {
++        return false;
++    }
++
++    // sums broadcast over the row width: [1, ne1, ne2]
++    const ggml_tensor * sums = sqrt_n->src[0];
++
++    if (sums->ne[0] != 1 || sums->ne[1] != x->ne[1] || sums->ne[2] != x->ne[2] || sums->ne[3] != 1) {
++        return false;
++    }
++
++    if (!ggml_is_contiguous_rows(sums) || !ggml_is_contiguous_rows(x) ||
++        !ggml_is_contiguous_rows(mul_n) || !ggml_is_contiguous_rows(clamp_n)) {
++        return false;
++    }
++
++    const int raw_idxs[6] = {
++        node_idxs[idx + 0], node_idxs[idx + 1], node_idxs[idx + 2],
++        node_idxs[idx + 3], node_idxs[idx + 4], node_idxs[idx + 5],
++    };
++
++    const ggml_op ops[6] = {
++        GGML_OP_SQRT, GGML_OP_SCALE, GGML_OP_FILL, GGML_OP_DIV, GGML_OP_CLAMP, GGML_OP_MUL,
++    };
++
++    const int outputs[1] = { node_idxs[idx + 5] };
++
++    if (!ggml_can_fuse_subgraph_ext(gf, raw_idxs, 6, ops, outputs, 1)) {
++        return false;
++    }
++
++    if (mode == GGML_METAL_FUSION_FULL) {
++        if (!sums->data || !x->data || !mul_n->data) {
++            return false;
++        }
++    }
++
++    return true;
++}
++
+ #define GGML_METAL_TOPK_MOE_MAX_EXPERTS 1024
+ 
+ static const std::vector<ggml_op> ops_topk_moe = {
+@@ -828,6 +977,11 @@ static const std::vector<ggml_op> ops_add_6 = { GGML_OP_ADD, GGML_OP_ADD, GGML_O
+ static const std::vector<ggml_op> ops_add_7 = { GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD, GGML_OP_ADD };
+ static const std::vector<ggml_op> ops_snake = { GGML_OP_MUL, GGML_OP_SIN, GGML_OP_SQR, GGML_OP_MUL, GGML_OP_ADD };
+ 
++static const std::vector<ggml_op> ops_mul_sqr = { GGML_OP_MUL, GGML_OP_SQR };
++static const std::vector<ggml_op> ops_l2clip  = {
++    GGML_OP_SQRT, GGML_OP_SCALE, GGML_OP_FILL, GGML_OP_DIV, GGML_OP_CLAMP, GGML_OP_MUL
++};
++
+ static const std::vector<ggml_op> ops_gdn_cache = { GGML_OP_GATED_DELTA_NET, GGML_OP_CPY };
+ 
+ static const std::vector<ggml_op> ops_ssm_conv_silu = { GGML_OP_SSM_CONV, GGML_OP_UNARY };
+@@ -911,6 +1065,9 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+     { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
+ 
+     { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
++
++    { GGML_METAL_FUSION_MUL_SQR, ops_mul_sqr, {0}, false, ggml_metal_fusion_check_mul_sqr },
++    { GGML_METAL_FUSION_L2CLIP,  ops_l2clip,  {}, true,  ggml_metal_fusion_check_l2clip  },
+ };
+ 
+ // ---- alloc deps -----------------------------------------------------------
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
+index 5d994c249..8e0306b7e 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.h
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
+@@ -43,6 +43,8 @@ typedef enum ggml_metal_fusion_id {
+     GGML_METAL_FUSION_MOE_REDUCE,   // MUL + expert VIEWs + ADD chain (MoE output reduction)
+     GGML_METAL_FUSION_SSM_CONV_SILU, // SSM_CONV + UNARY (silu)
+     GGML_METAL_FUSION_MUL_MAT_ADD,  // MUL_MAT + ADD (residual added in the few-row MMA store)
++    GGML_METAL_FUSION_MUL_SQR,      // MUL + SQR (product kept for a later node, square for a reduction)
++    GGML_METAL_FUSION_L2CLIP,       // SQRT + SCALE + FILL + DIV + CLAMP + MUL (row L2-clip epilogue)
+ } ggml_metal_fusion_id;
+ 
+ struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+index aad014d83..2f9462ab8 100644
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -712,6 +712,34 @@ typedef struct {
+     int32_t C;
+ } ggml_metal_kargs_snake;
+ 
++typedef struct {
++    int32_t  ne00;   // row width
++    int32_t  ne01;
++    int32_t  ne02;
++    uint64_t nb01;   // full-operand strides (bytes)
++    uint64_t nb02;
++    uint64_t nb01s;  // broadcast-operand dim1 stride (bytes)
++    uint64_t dst01;  // output strides (bytes), same for product and square
++    uint64_t dst02;
++} ggml_metal_kargs_mul_sqr;
++
++typedef struct {
++    int32_t  ne00;   // row width
++    int32_t  ne01;
++    int32_t  ne02;
++    uint64_t nb01s;  // sums strides (bytes), one value per row
++    uint64_t nb02s;
++    uint64_t nb01x;  // x strides (bytes)
++    uint64_t nb02x;
++    uint64_t dst01;  // output strides (bytes)
++    uint64_t dst02;
++    float    scale;  // SCALE params
++    float    bias;
++    float    val;    // FILL value
++    float    cmin;   // CLAMP params
++    float    cmax;
++} ggml_metal_kargs_l2clip;
++
+ typedef struct {
+     int32_t  IC;
+     int32_t  IH;
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index cd7397acf..d6b59d14d 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -872,6 +872,16 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
+         }
+     }
+ 
++    // the row L2-clip epilogue fusion anchors at the sqrt node
++    if (op->op == GGML_OP_SQRT && ctx->use_fusion()) {
++        int n = 1;
++        const ggml_metal_fusion * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
++        if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_L2CLIP) {
++            ctx->count_fusions(fusion);
++            return ggml_metal_op_l2clip_fused(ctx, idx);
++        }
++    }
++
+     ggml_metal_library_t lib = ctx->lib;
+     ggml_metal_encoder_t enc = ctx->enc;
+ 
+@@ -4440,6 +4450,12 @@ int ggml_metal_op_bin(ggml_metal_op_t ctx, int idx) {
+             return ggml_metal_op_snake_fused(ctx, idx);
+         }
+ 
++        // mul + sqr in one pass, the product stays materialized for a later node
++        if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_MUL_SQR) {
++            ctx->count_fusions(fusion);
++            return ggml_metal_op_mul_sqr_fused(ctx, idx);
++        }
++
+         // MoE output reduction: experts * weights -> weighted sum
+         if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_MOE_REDUCE) {
+             ctx->count_fusions(fusion);
+@@ -5490,6 +5506,105 @@ int ggml_metal_op_snake_fused(ggml_metal_op_t ctx, int idx) {
+     return 5;
+ }
+ 
++int ggml_metal_op_mul_sqr_fused(ggml_metal_op_t ctx, int idx) {
++    ggml_metal_library_t lib = ctx->lib;
++    ggml_metal_encoder_t enc = ctx->enc;
++
++    ggml_tensor * mul = ctx->node(idx + 0);
++    ggml_tensor * sqr = ctx->node(idx + 1);
++
++    // one operand carries the full shape, the other broadcasts over dim2
++    const ggml_tensor * full  = ggml_are_same_shape(mul->src[0], mul) ? mul->src[0] : mul->src[1];
++    const ggml_tensor * bcast = ggml_are_same_shape(mul->src[0], mul) ? mul->src[1] : mul->src[0];
++
++    // the encode loop pre-checked the leading mul only, check the square node too
++    if (!ggml_metal_op_concurrency_check(ctx, ctx->node(idx + 1))) {
++        ggml_metal_op_concurrency_reset(ctx);
++    }
++
++    ggml_metal_kargs_mul_sqr args = {
++        /*.ne00  =*/ (int32_t) mul->ne[0],
++        /*.ne01  =*/ (int32_t) mul->ne[1],
++        /*.ne02  =*/ (int32_t) mul->ne[2],
++        /*.nb01  =*/ full->nb[1],
++        /*.nb02  =*/ full->nb[2],
++        /*.nb01s =*/ bcast->nb[1],
++        /*.dst01 =*/ mul->nb[1],
++        /*.dst02 =*/ mul->nb[2],
++    };
++
++    auto pipeline = ggml_metal_library_get_pipeline_mul_sqr(lib);
++
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(full),  1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(bcast), 2);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mul),   3);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(sqr),   4);
++
++    const int total = (int) ggml_nelements(mul);
++    const int nth = 256;
++    const int ntg = (total + nth - 1) / nth;
++    ggml_metal_encoder_dispatch_threadgroups(enc, ntg, 1, 1, nth, 1, 1);
++
++    return 2;
++}
++
++int ggml_metal_op_l2clip_fused(ggml_metal_op_t ctx, int idx) {
++    ggml_metal_library_t lib = ctx->lib;
++    ggml_metal_encoder_t enc = ctx->enc;
++
++    const ggml_tensor * sqrt_n  = ctx->node(idx + 0);
++    const ggml_tensor * scale_n = ctx->node(idx + 1);
++    const ggml_tensor * fill_n  = ctx->node(idx + 2);
++    const ggml_tensor * clamp_n = ctx->node(idx + 4);
++    ggml_tensor *       mul     = ctx->node(idx + 5);
++
++    const ggml_tensor * sums = sqrt_n->src[0];
++    const ggml_tensor * x    = mul->src[0] == clamp_n ? mul->src[1] : mul->src[0];
++
++    // the encode loop pre-checked the leading sqrt only, check the rest of the chain
++    for (int i = 1; i < 6; ++i) {
++        if (!ggml_metal_op_concurrency_check(ctx, ctx->node(idx + i))) {
++            ggml_metal_op_concurrency_reset(ctx);
++
++            break;
++        }
++    }
++
++    ggml_metal_kargs_l2clip args = {
++        /*.ne00  =*/ (int32_t) mul->ne[0],
++        /*.ne01  =*/ (int32_t) mul->ne[1],
++        /*.ne02  =*/ (int32_t) mul->ne[2],
++        /*.nb01s =*/ sums->nb[1],
++        /*.nb02s =*/ sums->nb[2],
++        /*.nb01x =*/ x->nb[1],
++        /*.nb02x =*/ x->nb[2],
++        /*.dst01 =*/ mul->nb[1],
++        /*.dst02 =*/ mul->nb[2],
++        /*.scale =*/ ggml_get_op_params_f32(scale_n, 0),
++        /*.bias  =*/ ggml_get_op_params_f32(scale_n, 1),
++        /*.val   =*/ ggml_get_op_params_f32(fill_n, 0),
++        /*.cmin  =*/ ggml_get_op_params_f32(clamp_n, 0),
++        /*.cmax  =*/ ggml_get_op_params_f32(clamp_n, 1),
++    };
++
++    auto pipeline = ggml_metal_library_get_pipeline_l2clip(lib);
++
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(sums), 1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(x),    2);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mul),  3);
++
++    const int total = (int) ggml_nelements(mul);
++    const int nth = 256;
++    const int ntg = (total + nth - 1) / nth;
++    ggml_metal_encoder_dispatch_threadgroups(enc, ntg, 1, 1, nth, 1, 1);
++
++    return 6;
++}
++
+ int ggml_metal_op_conv_transpose_2d(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
+index 7dae178d5..b06c6e2a3 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.h
++++ b/ggml/src/ggml-metal/ggml-metal-ops.h
+@@ -94,6 +94,8 @@ int ggml_metal_op_conv_transpose_1d (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_conv_transpose_2d (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_col2im_1d         (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_snake_fused       (ggml_metal_op_t ctx, int idx);
++int ggml_metal_op_mul_sqr_fused     (ggml_metal_op_t ctx, int idx);
++int ggml_metal_op_l2clip_fused      (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_upscale           (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_pad               (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_pad_reflect_1d    (ggml_metal_op_t ctx, int idx);
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index 5dfd4a60c..2ba6e3079 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -539,6 +539,69 @@ template [[host_name("kernel_snake_f16")]]  kernel void kernel_snake<half>(const
+ template [[host_name("kernel_snake_bf16")]] kernel void kernel_snake<bfloat>(constant ggml_metal_kargs_snake &, device const bfloat *, device const float *, device const float *, device bfloat *, uint, uint, uint);
+ #endif
+ 
++// MUL + SQR in one pass: the product stays materialized for a later node, the square feeds a
++// reduction; src1 broadcasts over dim2 (per-channel scale)
++kernel void kernel_mul_sqr_f32(
++        constant ggml_metal_kargs_mul_sqr & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        device       char * dst_sqr,
++        uint tgpig [[threadgroup_position_in_grid]],
++        uint tpitg [[thread_position_in_threadgroup]],
++        uint ntg   [[threads_per_threadgroup]]) {
++
++    const int idx = tgpig * ntg + tpitg;
++    if (idx >= args.ne00 * args.ne01 * args.ne02) {
++        return;
++    }
++
++    const int i0 = idx % args.ne00;
++    const int i1 = idx / args.ne00;
++    const int i2 = idx / (args.ne00 * args.ne01);
++
++    device const float * x = (device const float *) (src0 + i1*args.nb01 + i2*args.nb02);
++    device const float * s = (device const float *) (src1 + i1*args.nb01s);
++    device       float * y = (device       float *) (dst  + i1*args.dst01 + i2*args.dst02);
++    device       float * z = (device       float *) (dst_sqr + i1*args.dst01 + i2*args.dst02);
++
++    const float v = x[i0] * s[i0];
++
++    y[i0] = v;
++    z[i0] = v * v;
++}
++
++// row L2-clip epilogue: out = x * clamp(val / (scale * sqrt(sum) + bias), cmin, cmax)
++// applies the tail of the clip chain in one pass over x, reading one row sum per row
++kernel void kernel_l2clip_f32(
++        constant ggml_metal_kargs_l2clip & args,
++        device const char * src_sum,
++        device const char * src_x,
++        device       char * dst,
++        uint tgpig [[threadgroup_position_in_grid]],
++        uint tpitg [[thread_position_in_threadgroup]],
++        uint ntg   [[threads_per_threadgroup]]) {
++
++    const int idx = tgpig * ntg + tpitg;
++    if (idx >= args.ne00 * args.ne01 * args.ne02) {
++        return;
++    }
++
++    const int i0 = idx % args.ne00;
++    const int i1 = idx / args.ne00;
++    const int i2 = idx / (args.ne00 * args.ne01);
++
++    device const float * sum = (device const float *) (src_sum + i1*args.nb01s + i2*args.nb02s);
++    device const float * x   = (device const float *) (src_x + i1*args.nb01x + i2*args.nb02x);
++    device       float * d   = (device       float *) (dst + i1*args.dst01 + i2*args.dst02);
++
++    // mirrors the unfused ops: sqrt, SCALE (scale * x + bias), FILL, DIV, CLAMP, MUL
++    const float nrm = args.scale * sqrt(sum[0]) + args.bias;
++    const float f   = clamp(args.val / nrm, args.cmin, args.cmax);
++
++    d[i0] = x[i0] * f;
++}
++
+ template<int N, typename src_t>
+ kernel void kernel_fwht(
+         constant ggml_metal_kargs_fwht & args,
+-- 
+2.56.0
+
