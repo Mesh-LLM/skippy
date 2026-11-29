@@ -898,9 +898,15 @@ compatibility. There is no family certification or experimental bypass.
 
 On the JY workflow jobs, the default repair command is
 `goose run --with-builtin developer --text`, with the diagnostic
-prompt appended as one argument. `GOOSE_MODE=auto` keeps repair noninteractive and session naming is disabled. The JY runner must
-already provide Goose and its provider authentication. A repository variable
-`SKIPPY_UPGRADE_REPAIR_COMMAND` may override the command with a JSON argv array.
+prompt appended as one argument. The preparation step and both CI repair rounds
+set `GOOSE_MODEL=glm-5.3` and `GOOSE_THINKING_EFFORT=high` in the step environment
+so they take precedence over runner defaults. The JY runner provides Goose and
+provider authentication. Its gateway grant must include `glm-5.3`. The repair
+controller sets `output_config.effort` in the job-scoped Z.AI gateway profile so
+Goose passes the selected effort to the Anthropic-compatible endpoint.
+`GOOSE_MODE=auto` keeps repair noninteractive and session naming is disabled.
+The repository variable `SKIPPY_UPGRADE_REPAIR_COMMAND` may override the command
+with a JSON argv array.
 The preflight verifies the selected executable without opening an agent session.
 Build, generation and repair subprocesses inherit the job environment, including
 Goose configuration, JY's job-scoped `JIANYANG_GATEWAY_TOKEN`, GitHub Actions
