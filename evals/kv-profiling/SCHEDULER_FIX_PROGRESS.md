@@ -50,8 +50,11 @@ model, product, and native settings. This is a diagnostic result, not a
 relative timing pass. The [file-descriptor addendum](SCHEDULER_PERFORMANCE_FD_ADDENDUM.md)
 was registered before a new balanced Coder comparison, with limit 1024
 applied to every arm and all original performance margins retained. Its
-first half is `job_wh5e6eqr9f9a759`, pending. The four-model claim remains
-**UNPROVEN**.
+first half `job_wh5e6eqr9f9a759` completed the current-Skippy cell 256/256,
+then failed the vanilla separate-slot thermal guard (pressure level 1).
+That half is excluded; the same immutable spec is being rerun as
+`job_z02pkxdf82j82sa` after more than 25 minutes of idle cooling. The
+four-model claim remains **UNPROVEN**.
 
 The 30-second TTFT SLO failed in every arm of the historical Qwen3.5 c128 and
 Coder c256 runs. Output differences and earlier task-quality failures remain
