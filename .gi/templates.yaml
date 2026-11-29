@@ -1047,6 +1047,45 @@
       },
       "retain": "never",
       "command": "cd \"$JIANYANG_REPO_DIR\" && bash evals/inkling2-metal-hillclimb/job/run_ab.sh"
+    },
+    {
+      "key": "inkling2-metal-ab-quality",
+      "name": "Inkling 2 Mini Metal A/B quality gate (row L2-clip fusion)",
+      "group": "Inference",
+      "target": {
+        "executor": "lab",
+        "selector": {
+          "os": {
+            "family": "macos"
+          },
+          "arch": {
+            "in": [
+              "aarch64"
+            ]
+          },
+          "accelerator": {
+            "backend": "metal"
+          },
+          "memory": {
+            "system_gib": {
+              "min": 64
+            }
+          },
+          "network": {
+            "in": [
+              "james-lab"
+            ]
+          }
+        }
+      },
+      "build": "cd \"${repo_dir}\" && bash evals/inkling2-metal-hillclimb/scripts/bootstrap_tools.sh && just build backend=\"metal\"",
+      "budget": {
+        "max_usd": 0,
+        "max_duration_s": 3600,
+        "grace_s": 120
+      },
+      "retain": "never",
+      "command": "cd \"$JIANYANG_REPO_DIR\" && INKLING2_QUALITY_ONLY=1 bash evals/inkling2-metal-hillclimb/job/run_ab.sh"
     }
   ]
 }

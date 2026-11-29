@@ -20,6 +20,8 @@ S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$S/../../.." && pwd)"
 OUT="${JIANYANG_ARTIFACT_DIR:-$REPO/target/inkling2-hillclimb}"
 mkdir -p "$OUT/quality-ab"
+# INKLING2_QUALITY_ONLY=1: run just the two 20-prompt greedy quality sets
+QUALITY_ONLY="${INKLING2_QUALITY_ONLY:-0}"
 SKIPPY="$REPO/target/debug/skippy"
 BUNDLE="$REPO/target/debug/native-runtimes"
 PORT="${INKLING2_PORT:-19339}"
@@ -117,8 +119,10 @@ others="$(ps -axo pid,pcpu,etime,command | grep -E '[s]kippy .*serve' | head -n 
 
 CONC=1
 if start ctl "GGML_METAL_FUSION_DISABLE=1"; then
-  phase ctl_c1 python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
-    --phases sanity,c1 --reps "$REPS" --tag bench_ab_ctl_IQ4_NL --out "$OUT/bench_ab_ctl_IQ4_NL.json"
+  if [[ "$QUALITY_ONLY" != 1 ]]; then
+    phase ctl_c1 python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
+      --phases sanity,c1 --reps "$REPS" --tag bench_ab_ctl_IQ4_NL --out "$OUT/bench_ab_ctl_IQ4_NL.json"
+  fi
   phase ctl_quality python3 "$S/ab_quality.py" --base-url "$BASE" --max-tokens 512 --tag ab_ctl
 fi
 stop
@@ -128,19 +132,23 @@ pmset -g therm 2>/dev/null | tr '\n' ' '; echo
 
 CONC=1
 if start cand ""; then
-  phase cand_c1 python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
-    --phases sanity,c1 --reps "$REPS" --tag bench_ab_cand_IQ4_NL --out "$OUT/bench_ab_cand_IQ4_NL.json"
+  if [[ "$QUALITY_ONLY" != 1 ]]; then
+    phase cand_c1 python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
+      --phases sanity,c1 --reps "$REPS" --tag bench_ab_cand_IQ4_NL --out "$OUT/bench_ab_cand_IQ4_NL.json"
+    phase cand_prefill python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
+      --phases prefill,ttft --prefill-lengths 512 --tag bench_ab_cand_extra_IQ4_NL --out "$OUT/bench_ab_cand_extra_IQ4_NL.json"
+  fi
   phase cand_quality python3 "$S/ab_quality.py" --base-url "$BASE" --max-tokens 512 --tag ab_cand
-  phase cand_prefill python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
-    --phases prefill,ttft --prefill-lengths 512 --tag bench_ab_cand_extra_IQ4_NL --out "$OUT/bench_ab_cand_extra_IQ4_NL.json"
 fi
 stop
 pmset -g therm 2>/dev/null | tr '\n' ' '; echo
 
 CONC=4
-if start cand4 ""; then
-  phase cand_c4 python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
-    --phases c4 --concurrency 4 --reps "$REPS" --tag bench_ab_cand_c4_IQ4_NL --out "$OUT/bench_ab_cand_c4_IQ4_NL.json"
+if [[ "$QUALITY_ONLY" != 1 ]]; then
+  if start cand4 ""; then
+    phase cand_c4 python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
+      --phases c4 --concurrency 4 --reps "$REPS" --tag bench_ab_cand_c4_IQ4_NL --out "$OUT/bench_ab_cand_c4_IQ4_NL.json"
+  fi
 fi
 stop
 
