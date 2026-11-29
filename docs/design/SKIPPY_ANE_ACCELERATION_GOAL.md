@@ -210,6 +210,51 @@ A fix must make inkling2_loop's memory admit at least one representation
 engages for growing conversations. Until then, no cached-scenario
 measurement exists for this model on any hardware.
 
+### Gate 1 fleet baseline (2026-11-29, record)
+
+Record of the current run, from the completed jianyang job
+`job_8ybqhf4sknzd10n` (attempt 3, harness commit `afc74e63`, elapsed
+11,604 s, all phases green) on **macstudio-4f19n3 / lab29B8C0006608,
+Apple M3 Ultra 256 GB, macOS 27.2.1** — the same host after the upgrade
+reboot; one earlier attempt was lost to that reboot and requeued. The
+pinned artifact's SHA-256 was verified in-job. Artifacts extracted to
+`target/inkling2-gate1-fleet/` from the saved job log.
+
+**Metal baseline, IQ4_NL (the pinned qualification artifact):**
+
+| Measurement | Value |
+| --- | --- |
+| c1 single-stream greedy decode | 29.27 tok/s (34.2 ms/step; six samples 29.13–29.37) |
+| Prefill rate | 681.4 tok/s @2k; 440.5 tok/s @8k |
+| TTFT, ~1k prompt | 1452 ms |
+| c4, 4 streams | 68.94 tok/s aggregate (17.23 per stream) |
+| Peak memory, c1 / agent server | 18.49 / 28.12 GiB |
+| Decode-step op classes | other 46.4%, matmul 41.6%, recurrent 6.0%, attention 5.0%, kv_write 1.0% |
+| Ceilings (measured bandwidth/compute) | decode 189.1 tok/s (measured 15.5%); c4 332.4 (20.7%); prefill 1003 / 976 tok/s @2k/8k (measured 68% / 45%) |
+
+**Agent-step sessions, current behavior (no prefix reuse):** 48 warm
+steps, median 34.9 s model time per step, prefill share 0.83, decode
+27.14 tok/s, cache hit 0.0. Per session: 8k — 8.44 s/step (50% prefill);
+32k — 46.9 s/step (86%); 64k — 160.7 s/step (93%). The Q8_0 diagnostic
+arm: c1 28.26 tok/s, c4 60.18 tok/s aggregate, agent median 39.5 s/step
+(84% prefill), 37.73 GiB.
+
+**Gate 1 exit evaluation.** The cached-scenario measurement remains
+blocked on hybrid prefix reuse. Derived, not measured: with reuse
+working, a warm step is suffix prefill plus decode, bounding the
+suffix-prefill share near 15–45% across the session shapes; at the
+published 1.38x hybrid reference speedup that bounds ANE prefill
+offload at ~4–12% step-time reduction — below this goal's 15%
+acceptance target across the projected range. The derived evidence
+therefore supports an early no-go for the prefill-sidecar-first
+strategy, to be confirmed by real cached measurements once reuse
+exists; a go decision would need a prefill speedup beyond the published
+evidence, or a target that includes decode. The dominant optimization
+remains enabling reuse itself: it removes up to 93% of warm-step model
+time at 64k retained context. Separately, decode at 15.5% of its
+measured bandwidth ceiling is a Metal hill-climb item independent of
+this goal.
+
 1. **Metal baseline and phase breakdown.** Run the existing hill-climb
    baseline on the pinned IQ4_NL artifact and add the cached agent-step
    phase, measuring complete steps, suffix prefill, decode, expert
@@ -252,6 +297,7 @@ measurement exists for this model on any hardware.
 | 2026-11-29 | A local contrast run (M5 Max, cache off) exposed that Skippy's default `--prefix-cache auto` resolves to disabled: the agent loop re-prefilled the whole conversation every step — median 44.4 s model time per step, 89% redundant prefill, cache hit 0.0, and 64k-session requests timing out. The harness now starts the agent phase with an explicit `--prefix-cache on`; prompt-reuse defaults are a serving decision this goal records rather than assumes. |
 | 2026-11-29 | Diagnosis completed: prefix reuse is unavailable for `inkling2_loop` at a second, deeper layer — with `--prefix-cache on`, no KV integration is constructed because the hybrid memory admits no cache representation. The cached-scenario measurement blocks on that Skippy capability; the goal record now separates current-behavior (no-cache) measurements from the cached scenario, and the derived projection puts hybrid ANE prefill offload below the 15% acceptance target even before measurement. |
 | 2026-11-29 | Fleet hardware after the upgrade wave: both james-lab ≥64 GiB Metal hosts (M1 Ultra 128 GB, M3 Ultra 256 GB) now run macOS 27.2.1, so public Core AI is available on fleet Metal hosts for the eventual ANE gates; the M6 minis remain 24 GB and still cannot host the pinned 17.63 GB artifact. The fleet job was interrupted once by an upgrade reboot and requeued; its Q8_0 arm (48 warm no-cache steps: median 39.7 s model time/step, 84% re-prefill, cache hit 0.0, c4 aggregate 60.2 tok/s) is preserved in the job log for extraction. |
+| 2026-11-29 | Gate 1 fleet baseline recorded: job `job_8ybqhf4sknzd10n` succeeded on the upgraded M3 Ultra (11,604 s, all phases green, artifact SHA-256 verified in-job). IQ4_NL: decode 29.27 tok/s, prefill 681/440 tok/s @2k/8k, c4 68.9 aggregate, decode 15.5% of its measured bandwidth ceiling; agent sessions (no reuse) 8.4/46.9/160.7 s per step at 8k/32k/64k with prefill share 0.50/0.86/0.93 and cache hit 0.0. The derived early-no-go evaluation for the prefill-sidecar-first strategy is recorded in the gate-1 section; the cached-scenario measurement remains blocked on hybrid prefix reuse. |
 
 ## References
 
