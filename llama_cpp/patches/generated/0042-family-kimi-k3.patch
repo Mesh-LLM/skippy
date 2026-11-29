@@ -9,7 +9,7 @@ separately and remain outside the primary decoder stage interval.
 
 ---
 diff --git a/src/models/kimi-k3.cpp b/src/models/kimi-k3.cpp
-index 8ed249f71421c4d769cd0161f65d4899b2180088..0fab139c9688e30ab99dd2255bc6d71a7afd8dc4 100644
+index e4cb022c0f2ad35f879c14f137c70b517dddfd82..3a95f8a93b12373d8b83515bc9e2229cfed0a7fa 100644
 --- a/src/models/kimi-k3.cpp
 +++ b/src/models/kimi-k3.cpp
 @@ -274,6 +274,8 @@ llama_model_kimi_k3::graph::graph(const llm_graph_params & params) :

@@ -1,4 +1,4 @@
-From 756649f29efb149e39756bb9e41169f20186cc80 Mon Sep 17 00:00:00 2001
+From fc5cf2c232255c7508c024306cc7e955c6c4ca92 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Mon, 9 Nov 2026 09:20:42 +1100
 Subject: [PATCH] test(skippy): cover head-input publication and stage capture
@@ -15,7 +15,7 @@ case runs in native-rollback mode.
  3 files changed, 134 insertions(+), 17 deletions(-)
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 761a427f5..ac5698b88 100644
+index 761a427f56f331db2608a23ac449b5bcd46e1d3b..ac5698b88969c4859c2bd5de11c330e209e7f8ed 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -529,6 +529,9 @@ if (LLAMA_STAGE_BUILD_TESTS)
@@ -49,7 +49,7 @@ index 761a427f5..ac5698b88 100644
          NAME skippy_generate_mamba2_fixture
          COMMAND skippy-model-fixture-generator
 diff --git a/src/skippy/tests/graph_build_inputs.cpp b/src/skippy/tests/graph_build_inputs.cpp
-index 5fbf171f8..628ef1174 100644
+index 5fbf171f8352adf1e41e18087c7fa1a1da4f35bd..628ef1174150248e01de311bbae58bc18dce1233 100644
 --- a/src/skippy/tests/graph_build_inputs.cpp
 +++ b/src/skippy/tests/graph_build_inputs.cpp
 @@ -13,7 +13,9 @@ static const skippy::log_gate::installer skippy_log_gate_installer{};
@@ -236,7 +236,7 @@ index 5fbf171f8..628ef1174 100644
          return rc;
      }
 diff --git a/src/skippy/tests/graph_contract_cases.cmake b/src/skippy/tests/graph_contract_cases.cmake
-index 0d1bbf6e7..fdcdc631f 100644
+index 0d1bbf6e729562f1ea075700522c740cb50f8a69..fdcdc631fa672bdd052fa77e3e3b9bbd74a749e9 100644
 --- a/src/skippy/tests/graph_contract_cases.cmake
 +++ b/src/skippy/tests/graph_contract_cases.cmake
 @@ -135,3 +135,26 @@ add_test(NAME skippy_glm5_next_stage_layer_inputs COMMAND skippy-graph-build-inp
@@ -266,6 +266,3 @@ index 0d1bbf6e7..fdcdc631f 100644
 +    "${SKIPPY_MODEL_FIXTURE_DIR}/contract-qwen3-dense/graph-contract.gguf" 0)
 +set_tests_properties(skippy_qwen3_head_input_not_published PROPERTIES
 +    FIXTURES_REQUIRED contract-qwen3-dense TIMEOUT 900)
--- 
-2.56.1
-

@@ -1,4 +1,4 @@
-From 0b50da72c8370645c621c997d368d0996daeb38e Mon Sep 17 00:00:00 2001
+From 2b80360c802553d74f57ca63e5af60a859aad5c4 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sat, 7 Nov 2026 21:19:15 +1100
 Subject: [PATCH] ggml-metal: read consecutive row-list blocks like dense
@@ -22,7 +22,7 @@ Claude-Session: https://claude.ai/code/session_01QA3dWey3RBtBgDz1Tery9Y
  1 file changed, 24 insertions(+), 9 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/kernels/fa_vec_common.metal b/ggml/src/ggml-metal/kernels/fa_vec_common.metal
-index cf37e4924..a67106b83 100644
+index cf37e492442b2088b41947c3692954fd94b6de6d..a67106b832d69820bb3ea350f06a61e92c15792a 100644
 --- a/ggml/src/ggml-metal/kernels/fa_vec_common.metal
 +++ b/ggml/src/ggml-metal/kernels/fa_vec_common.metal
 @@ -237,8 +237,23 @@ kernel void kernel_flash_attn_ext_vec(
@@ -107,6 +107,3 @@ index cf37e4924..a67106b83 100644
  
                          FOR_UNROLL (short ii = 0; ii < DV4/NL; ++ii) {
                              const short i = ii*NL + tx;
--- 
-2.56.1
-
