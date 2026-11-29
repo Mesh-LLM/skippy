@@ -1,8 +1,11 @@
 //! Capture resident prefixes for optional persistence during scheduler idle time.
 use super::*;
 use crate::runtime_state::RuntimeState;
-use config::durable_spill::{DurableSpillSender, NativeSpillExtension, PendingDurableSpill};
+use config::durable_spill::{DurableSpillSender, NativeSpillExtension};
 use std::num::NonZeroU64;
+
+pub(super) mod kv_chunks;
+mod work;
 
 #[derive(Debug)]
 pub(super) struct NativeOffloadClaim {
@@ -98,175 +101,48 @@ impl KvStageIntegration {
         runtime.drop_resident_prefix_sequence(session, victim.value.seq_id)
     }
 
-    pub(crate) fn offer_idle_prefix_capture(
+    pub(crate) fn offer_prefix_capture(
         self: &Arc<Self>,
         runtime: &mut RuntimeState,
+        session_id: &str,
         identity: PrefillKvIdentity,
         preferred: bool,
     ) {
         let cache = Arc::downgrade(self);
-        runtime.offer_idle_prefix_capture(preferred, move |runtime| {
-            if let Some(cache) = cache.upgrade()
-                && let Err(error) = cache.capture_resident_prefix_for_l3(runtime, &identity)
-            {
-                tracing::debug!(%error, "idle durable prefix capture skipped");
+        let mut capture = None;
+        runtime.offer_prefix_capture(session_id, preferred, move |runtime, session| {
+            let Some(cache) = cache.upgrade() else {
+                return std::ops::ControlFlow::Break(());
+            };
+            match cache.advance_prefix_capture(runtime, session, &identity, &mut capture) {
+                Ok(std::ops::ControlFlow::Continue(())) => std::ops::ControlFlow::Continue(()),
+                Ok(std::ops::ControlFlow::Break(_)) => std::ops::ControlFlow::Break(()),
+                Err(error) => {
+                    tracing::debug!(%error, "durable prefix capture abandoned");
+                    std::ops::ControlFlow::Break(())
+                }
             }
         });
     }
 
-    /// Read an exact, still-resident checkpoint while holding the runtime.
-    /// The spill worker receives an owned payload, so persistence can outlive
-    /// the native prefix and does not hold any KV cells.
+    #[cfg(test)]
     pub(crate) fn capture_resident_prefix_for_l3(
         &self,
         runtime: &mut RuntimeState,
         identity: &PrefillKvIdentity,
     ) -> Result<bool> {
-        if self.l3.is_none() || !runtime.is_idle_for_prefix_capture() {
-            return Ok(false);
-        }
-        let entry = self
-            .radix
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .resident_exact(&identity.namespace, &identity.token_ids)
-            .map(|entry| entry.value);
-        let Some(entry) = entry else {
-            return Ok(false);
-        };
-        // This lane provides access to the shared model. It owns no prompt
-        // cells. Runtime serialization precludes concurrent native eviction
-        // until the capture returns.
-        const SESSION: &str = "native-prefix-durable-capture";
+        let mut capture = None;
+        const SESSION: &str = "test-durable-prefix-capture";
         runtime.ensure_session_active(SESSION)?;
-        let result = self.offload_native_prefix(runtime, SESSION, identity, &entry);
+        let result = loop {
+            match self.advance_prefix_capture(runtime, SESSION, identity, &mut capture) {
+                Ok(std::ops::ControlFlow::Continue(())) => {}
+                Ok(std::ops::ControlFlow::Break(committed)) => break Ok(committed),
+                Err(error) => break Err(error),
+            }
+        };
         runtime.drop_session_timed(SESSION)?;
         result
-    }
-
-    fn offload_native_prefix(
-        &self,
-        runtime: &mut RuntimeState,
-        session: &str,
-        identity: &PrefillKvIdentity,
-        entry: &RadixResidentEntry,
-    ) -> Result<bool> {
-        let sender = self
-            .exact_state_record_worker
-            .durable_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let Some(sender) = sender else {
-            return Ok(false);
-        };
-        let Some(capabilities) = self.loaded_memory_cache else {
-            return Ok(false);
-        };
-        if self.l3.is_none() {
-            return Ok(false);
-        }
-        if sender.has_native_checkpoint(&identity.namespace, &identity.token_ids) {
-            return Ok(false);
-        }
-        let Some(claim) = NativeOffloadClaim::acquire(
-            &self.inflight_records,
-            &identity.namespace,
-            &identity.token_ids,
-        ) else {
-            return Ok(false);
-        };
-        let sequence = entry.seq_id;
-        let tokens = entry.token_count;
-        let desc = if capabilities.resident_attention {
-            Some(runtime.resident_kv_page_desc(session, sequence, 0..tokens)?)
-        } else {
-            None
-        };
-        let recurrent_bytes = if capabilities.resident_checkpoint {
-            runtime.resident_recurrent_state_bytes(session, sequence)?
-        } else {
-            0
-        };
-        let incremental = desc
-            .as_ref()
-            .and_then(|full| incremental_capture(&sender, identity, full, recurrent_bytes))
-            .and_then(|extension| {
-                let start = extension.reused_rows.get();
-                let tail = runtime
-                    .resident_kv_page_desc(session, sequence, start..tokens)
-                    .ok()?;
-                let tail_geometry = config::kv_page_geometry(&tail, tail.payload_bytes)?;
-                if tail.token_start != start
-                    || tail.token_count != tokens - start
-                    || tail_geometry.blocks != extension.geometry.blocks
-                    || tail_geometry.window_rows != extension.geometry.window_rows
-                {
-                    return None;
-                }
-                Some((extension, tail.payload_bytes))
-            });
-        let (start, kv_bytes) = incremental.as_ref().map_or_else(
-            || (0, desc.as_ref().map_or(0, |desc| desc.payload_bytes)),
-            |(extension, bytes)| (extension.reused_rows.get(), *bytes),
-        );
-        let bytes = kv_bytes
-            .checked_add(recurrent_bytes as u64)
-            .ok_or_else(|| anyhow::anyhow!("native offload size overflow"))?;
-        // An idle capture is advisory. Bound the bytes of a single capture
-        // independently from the disk queue, which can hold multiple copies.
-        const MAX_IDLE_CAPTURE_BYTES: u64 = 1024 * 1024 * 1024;
-        if bytes == 0 || bytes > MAX_IDLE_CAPTURE_BYTES {
-            return Ok(false);
-        }
-        let Some(reservation) = sender.try_reserve(bytes) else {
-            return Ok(false);
-        };
-        let kv = if kv_bytes > 0 {
-            let page = runtime.export_resident_kv_page(
-                session,
-                sequence,
-                start..tokens,
-                usize::try_from(kv_bytes)?,
-            )?;
-            anyhow::ensure!(
-                page.desc.token_start == start
-                    && page.desc.token_count == tokens - start
-                    && page.payload.len() as u64 == kv_bytes,
-                "resident export no longer matches its sized token range"
-            );
-            page.payload
-        } else {
-            Vec::new()
-        };
-        let recurrent = if recurrent_bytes > 0 {
-            runtime.export_resident_recurrent_state(session, sequence, recurrent_bytes)?
-        } else {
-            Vec::new()
-        };
-        let payload = if capabilities.resident_attention {
-            ExactStatePayload::kv_recurrent(kv, recurrent)
-        } else {
-            anyhow::ensure!(
-                capabilities.resident_checkpoint && !recurrent.is_empty(),
-                "resident prefix has no complete export component"
-            );
-            ExactStatePayload::recurrent_only(recurrent)
-        };
-        Ok(sender.send_reserved(
-            PendingDurableSpill {
-                page_id: entry.page_id.clone(),
-                payload,
-                extra: ExactStateExtra { kv_desc: desc },
-                namespace: identity.namespace.clone(),
-                token_ids: identity.token_ids.to_vec(),
-                l3_cost: None,
-                native_raw: true,
-                extension: incremental.map(|(extension, _)| extension),
-            },
-            reservation,
-            claim,
-        ))
     }
 }
 

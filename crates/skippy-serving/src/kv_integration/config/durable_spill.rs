@@ -1,3 +1,4 @@
+use super::super::resident_offload::kv_chunks::KvCaptureChunks;
 use super::*;
 use anyhow::Context;
 use std::{collections::VecDeque, num::NonZeroU64};
@@ -14,13 +15,48 @@ pub(in crate::kv_integration) struct DurableRecordTarget<'a> {
 #[derive(Debug)]
 pub(in crate::kv_integration) struct PendingDurableSpill {
     pub(in crate::kv_integration) page_id: String,
-    pub(in crate::kv_integration) payload: skippy_cache::ExactStatePayload,
+    pub(in crate::kv_integration) payload: DurableSpillPayload,
     pub(in crate::kv_integration) extra: super::super::ExactStateExtra,
     pub(in crate::kv_integration) namespace: String,
     pub(in crate::kv_integration) token_ids: Vec<i32>,
     pub(in crate::kv_integration) native_raw: bool,
     pub(in crate::kv_integration) l3_cost: Option<skippy_cache::policy::CostSample>,
     pub(in crate::kv_integration) extension: Option<NativeSpillExtension>,
+}
+
+#[derive(Debug)]
+pub(in crate::kv_integration) enum DurableSpillPayload {
+    Assembled(skippy_cache::ExactStatePayload),
+    KvChunks {
+        chunks: Box<KvCaptureChunks>,
+        recurrent: Vec<u8>,
+    },
+}
+
+impl From<skippy_cache::ExactStatePayload> for DurableSpillPayload {
+    fn from(payload: skippy_cache::ExactStatePayload) -> Self {
+        Self::Assembled(payload)
+    }
+}
+
+impl DurableSpillPayload {
+    fn byte_len(&self) -> u64 {
+        match self {
+            Self::Assembled(payload) => payload.byte_len(),
+            Self::KvChunks { chunks, recurrent } => {
+                chunks.descriptor().payload_bytes + recurrent.len() as u64
+            }
+        }
+    }
+
+    fn assemble(self) -> Result<skippy_cache::ExactStatePayload> {
+        match self {
+            Self::Assembled(payload) => Ok(payload),
+            Self::KvChunks { chunks, recurrent } => Ok(
+                skippy_cache::ExactStatePayload::kv_recurrent(chunks.assemble()?, recurrent),
+            ),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -307,6 +343,10 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
     {
         return;
     }
+    let Ok(payload) = payload.assemble() else {
+        tracing::debug!(%page_id, "durable checkpoint assembly failed");
+        return;
+    };
     let kv_desc_json = extra
         .kv_desc
         .as_ref()
@@ -425,7 +465,7 @@ mod tests {
     fn pending(bytes: usize) -> PendingDurableSpill {
         PendingDurableSpill {
             page_id: format!("spill-{bytes}"),
-            payload: skippy_cache::ExactStatePayload::full_state(vec![7; bytes]),
+            payload: skippy_cache::ExactStatePayload::full_state(vec![7; bytes]).into(),
             extra: super::super::super::ExactStateExtra::default(),
             namespace: "model".to_string(),
             token_ids: vec![1, 2],

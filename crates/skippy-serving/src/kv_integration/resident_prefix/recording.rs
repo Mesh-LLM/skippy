@@ -26,7 +26,7 @@ impl KvStageIntegration {
             let mut identity = identity.clone();
             identity.token_ids.truncate(record.token_count);
             identity.identity.token_count = record.token_count as u64;
-            self.offer_idle_prefix_capture(runtime, identity, false);
+            self.offer_prefix_capture(runtime, session_id, identity, false);
         }
         Ok(record)
     }

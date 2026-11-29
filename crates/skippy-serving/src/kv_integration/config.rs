@@ -811,7 +811,7 @@ fn store_exact_radix_record_with_codec(
         page_id,
         native_raw: false,
         extension: None,
-        payload,
+        payload: payload.into(),
         extra,
         namespace,
         token_ids,

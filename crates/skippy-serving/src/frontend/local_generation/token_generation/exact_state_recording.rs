@@ -269,7 +269,7 @@ impl StageOpenAiBackend {
                     decision_prefix,
                     "chat_prefix_checkpoint" | "shared_prefill_checkpoint"
                 );
-                kv.offer_idle_prefix_capture(runtime, identity, preferred);
+                kv.offer_prefix_capture(runtime, session_id, identity, preferred);
             }
             return recorded;
         }
