@@ -108,7 +108,11 @@ contract; no downstream product's workflow topology applies here.
   Australia/Sydney (including daylight saving) and on manual dispatch. Resolve
   the latest published release first; an unchanged immutable pin stops in the
   read-only hosted resolver before PR queries, publisher authentication or native
-  work. Only explicit manual `force_check=true` validates an unchanged pin and
+  work. An open same-repository automation PR for the selected upstream pin is
+  reused by reporting its URL and stopping, including when repair commits or
+  main merges have advanced its head beyond the original branch-name hash.
+  Read the pin at its current head; its own exact-head PR checks still govern.
+  Only explicit manual `force_check=true` validates an unchanged pin and
   never publishes it. Graph contracts and
   small synthetic execution tests remain the architectural regression gate.
   There is no additional live-model CPU, CUDA or Spark upgrade battery.

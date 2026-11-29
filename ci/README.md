@@ -816,7 +816,12 @@ selects the latest published llama.cpp release and compares its peeled commit to
 current and stops before querying open upgrade PRs, publisher authentication,
 native preparation, repair, full CI or PR publication. A changed pin follows the
 existing verified-candidate publication flow; an open upgrade PR for that pin
-also avoids duplicate preparation.
+also avoids duplicate preparation. Reuse includes repair commits and main merges
+on the existing same-repository `automation/llama-*` branch: compare the pin at
+its current head, since the branch name retains the original candidate hash.
+The run reports the existing PR URL and stops. Repairs remain on that PR with
+their own exact-head PR checks. A PR pinned to a different upstream commit does
+not suppress an upgrade to the newly selected release.
 
 The successful path has one full CI pass. A failed candidate may receive one
 agent repair followed by full CI on a fresh candidate. Preparation and repair

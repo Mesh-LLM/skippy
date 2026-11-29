@@ -2,6 +2,7 @@
 
 import importlib.util
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -87,6 +88,61 @@ class Resolution(unittest.TestCase):
                     self.assertEqual(upgrade_resolution.latest(), NEW if annotated else CURRENT)
                 self.assertEqual(remote.call_args.args[0][-2:],
                                  ["refs/tags/b12780", "refs/tags/b12780^{}"])
+
+
+class ExistingUpgrade(unittest.TestCase):
+    def pull(self, **changes):
+        return {"headRefName": "automation/llama-" + CURRENT[:12], "headRefOid": NEW,
+                "baseRefName": "main", "isCrossRepository": False,
+                "url": "https://github.com/Mesh-LLM/skippy/pull/123", **changes}
+
+    def find(self, pull, pin=NEW):
+        def gh(*args, **_options):
+            if args[:2] == ("pr", "list"):
+                return json.dumps([pull])
+            self.assertEqual(args[-1],
+                             f"/repos/Mesh-LLM/skippy/contents/llama_cpp/upstream.txt?ref={NEW}")
+            return pin
+        with patch.object(upgrade_resolution, "gh", side_effect=gh) as api:
+            result = upgrade_resolution.open_upgrade(NEW)
+        return result, api
+
+    def test_repair_and_merge_commits_reuse_the_original_pr_branch(self):
+        pull = self.pull()
+        result, api = self.find(pull)
+        self.assertEqual(result, pull["url"])
+        self.assertEqual(api.call_count, 2)
+
+    def test_a_different_upstream_pin_does_not_block_the_new_release(self):
+        result, _ = self.find(self.pull(), pin=CURRENT)
+        self.assertIsNone(result)
+
+    def test_forks_and_other_branches_cannot_suppress_upgrades(self):
+        for change in ({"isCrossRepository": True}, {"isCrossRepository": None},
+                       {"baseRefName": "other"}, {"headRefName": "unrelated"}):
+            with self.subTest(change=change):
+                result, api = self.find(self.pull(**change))
+                self.assertIsNone(result)
+                self.assertEqual(api.call_count, 1)
+
+    def test_malformed_automation_identity_still_fails_closed(self):
+        for change in ({"headRefName": "automation/llama-not-a-hash"},
+                       {"headRefOid": "main"}, {"url": "https://github.com/other/repo/pull/123"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.find(self.pull(**change))
+
+    def test_publisher_reports_existing_repair_pr_without_pushing_or_replacing_it(self):
+        spec = importlib.util.spec_from_file_location(
+            "upgrade_publisher", Path(__file__).resolve().parents[1] / "upgrade-publish.py")
+        publisher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(publisher)
+        pull = self.pull()
+        with patch.object(publisher, "open_upgrade", return_value=pull["url"]), \
+             patch.object(publisher, "authenticated") as write, \
+             patch("sys.stdout", io.StringIO()) as stdout:
+            publisher.publish({"candidate_sha": "c" * 40, "upstream_sha": NEW})
+        write.assert_not_called()
+        self.assertEqual(stdout.getvalue().strip(), pull["url"])
 
 
 if __name__ == "__main__":

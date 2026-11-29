@@ -1,7 +1,8 @@
-"""Resolve published upstream pins and find existing immutable upgrade PRs."""
+"""Resolve published upstream pins and find existing upgrade and repair PRs."""
 
 import json
 import os
+import re
 
 from .ci_process import command
 from .upgrade_source import validate_sha
@@ -18,17 +19,21 @@ def gh(*args, timeout=180):
 def open_upgrade(upstream):
     validate_sha(upstream)
     pulls = json.loads(gh("pr", "list", "--repo", REPO, "--state", "open", "--base", "main",
-                          "--limit", "1000", "--json", "headRefName,headRefOid,baseRefName,url"))
+                          "--limit", "1000", "--json", "headRefName,headRefOid,baseRefName,url,isCrossRepository"))
     if not isinstance(pulls, list) or len(pulls) >= 1000:
         raise ValueError("open PR query may be truncated")
     for pr in pulls:
         branch = pr["headRefName"]
-        if pr["baseRefName"] != "main" or not branch.startswith("automation/llama-"):
+        if (pr.get("isCrossRepository") is not False or pr["baseRefName"] != "main"
+                or not branch.startswith("automation/llama-")):
             continue
         oid = validate_sha(pr["headRefOid"])
         url = pr["url"]
-        if branch != f"automation/llama-{oid[:12]}" or not url.startswith(f"https://github.com/{REPO}/pull/"):
-            raise ValueError("open upgrade PR has inconsistent immutable branch identity")
+        # The publisher names the branch after its initial candidate. Repairs and
+        # main merges advance the head while retaining that branch and PR.
+        if (not re.fullmatch(r"automation/llama-[0-9a-f]{12}", branch)
+                or not url.startswith(f"https://github.com/{REPO}/pull/")):
+            raise ValueError("open upgrade PR has invalid automation branch identity")
         pin = gh("api", "-H", "Accept: application/vnd.github.raw+json",
                  f"/repos/{REPO}/contents/llama_cpp/upstream.txt?ref={oid}").strip()
         if validate_sha(pin) == upstream:
