@@ -47,28 +47,29 @@ def resolve(upstream, force):
 
 def save_preparation_diagnostics(checkout, destination):
     """Keep patch failures inspectable after the disposable checkout is removed."""
-    source = checkout / ".deps/llama.cpp"
-    for name in ("graph-coverage.json", "abi-compatibility.json"):
+    for name in ("graph-coverage.json", "abi-compatibility.json", "cold-replay.json"):
         report = checkout / "target/llama-regeneration" / name
         if report.is_file():
             destination.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(report, destination / name)
-    if not (source / ".git").is_dir():
-        return
-    destination.mkdir(parents=True, exist_ok=True)
-    for name, args in {
-        "source-status.txt": ("status", "--short"),
-        "source.diff": ("diff", "HEAD", "--"),
-        # Even this read-only am operation checks committer identity on clean CI hosts.
-        "failed.patch": ("-c", "user.name=Skippy diagnostics", "-c", "user.email=ci@skippy.local",
-                         "am", "--show-current-patch=diff"),
-    }.items():
-        try:
-            text = git(source, *args)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            # There is no active mail patch when failure occurs during compilation.
+    for prefix, source in (("", checkout / ".deps/llama.cpp"),
+                           ("cold-", checkout / "target/llama-regeneration/cold-replay")):
+        if not (source / ".git").is_dir():
             continue
-        (destination / name).write_text(text + "\n", encoding="utf-8")
+        destination.mkdir(parents=True, exist_ok=True)
+        for name, args in {
+            "source-status.txt": ("status", "--short"),
+            "source.diff": ("diff", "HEAD", "--"),
+            # Even this read-only am operation checks committer identity on clean CI hosts.
+            "failed.patch": ("-c", "user.name=Skippy diagnostics", "-c", "user.email=ci@skippy.local",
+                             "am", "--show-current-patch=diff"),
+        }.items():
+            try:
+                text = git(source, *args)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                # There is no active mail patch when failure occurs during compilation.
+                continue
+            (destination / (prefix + name)).write_text(text + "\n", encoding="utf-8")
 
 
 def prepare(upstream, repair_bundle=None, diagnostics=None, previous=None):
@@ -113,6 +114,7 @@ def prepare(upstream, repair_bundle=None, diagnostics=None, previous=None):
 
                 verify_or_repair(checkout, directory / "diagnostics", verify, repair, save_preparation_diagnostics,
                                  initial_repair=bool(repair_bundle) or conflicts)
+                save_preparation_diagnostics(checkout, directory / "diagnostics/recovery")
                 check_changes(checkout, "HEAD")
                 git(checkout, "add", "--", *(path for path in ALLOWED if (checkout / path).exists()))
                 timestamp = int(git(checkout, "show", "-s", "--format=%ct", base)) + 1
