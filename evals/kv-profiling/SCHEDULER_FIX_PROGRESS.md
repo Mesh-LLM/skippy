@@ -52,9 +52,14 @@ was registered before a new balanced Coder comparison, with limit 1024
 applied to every arm and all original performance margins retained. Its
 first half `job_wh5e6eqr9f9a759` completed the current-Skippy cell 256/256,
 then failed the vanilla separate-slot thermal guard (pressure level 1).
-That half is excluded; the same immutable spec is being rerun as
-`job_z02pkxdf82j82sa` after more than 25 minutes of idle cooling. The
-four-model claim remains **UNPROVEN**.
+That half is excluded. The same immutable spec was rerun as
+`job_z02pkxdf82j82sa` after more than 25 minutes of idle cooling; Skippy
+and vanilla separate slots each completed 256/256, then vanilla unified
+hit thermal pressure level 1. This half is excluded too. The addendum now
+registers a 600-second cooldown before every arm and the original eight
+rounds split into smaller jobs, with all timing margins unchanged. Round 0
+is running as `job_092xm6yk5fkqrwx`. The four-model claim remains
+**UNPROVEN**.
 
 The 30-second TTFT SLO failed in every arm of the historical Qwen3.5 c128 and
 Coder c256 runs. Output differences and earlier task-quality failures remain
