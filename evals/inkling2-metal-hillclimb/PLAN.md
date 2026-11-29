@@ -207,3 +207,43 @@ via GGML_METAL_FUSION_DISABLE=1, candidate = default. Both c1 (>=6 samples) + 20
 greedy quality in the log; candidate adds c4/prefill512/TTFT; fusion counters in stderr.
 Accept iff candidate beats the control median and the 29.34 ledger baseline, c4/pp/TTFT
 within 3%, and the greedy digest matches baseline-outputs/IQ4_NL.
+
+### Final-stack quality gate (4f19n3, 2026-11-30 00:06 +11)
+
+Base-equivalent (job_217warcvrfmtxgb, branch -base @ 6ed6879d): cand digest 64c764e7.
+Candidate stack 1+2+3 (job_7e8wrbr98jfz2j3): cand digest 7709cb96. 3/20 prompts differ,
+each from a single near-tie token flip that cascades (17/20 byte-identical). This is the
+same numerical class as the pre-existing fusions, which flip 10/20 vs the unfused path
+and are part of the accepted baseline.
+
+Candidate 3 adds zero changes (digest unchanged vs the 1+2 stack). Isolation job
+job_x1pfptcrdjfxjdd (branch -c1only, 0062 dropped) will attribute the 3 flips to
+candidate 1 or 2. Decision rule as committed: token-exact vs base-equivalent or the
+candidate is rejected/relabeled; candidates 1 (2l0352-proven) and 3 are the safe core,
+candidate 2 is the one at risk.
+
+## FINAL RESULT (2026-11-30 01:25 +11)
+
+Accepted stack (inkling2-metal-hillclimb@8c74a22b, job_4tgeytbx5kzchrc on 4f19n3):
+- c1 24.63 -> 29.20 tok/s vs the in-job control (+18.6%); step 34.25 ms
+- c4 65.89 (-1.1% vs ledger, in gate), pp512 696.1 (+1.5%), TTFT 1443 ms
+- quality: candidate digest 64c764e7 == base-equivalent digest, 20/20 bit-exact
+- patches: 0060 row L2-clip fusion, 0061 metallib embed hash fix, 0062 conv-residue fusion
+- rejected: control-epilogue fusion (candidate 2) - 3/20 near-tie flips on the M3 Ultra,
+  bit-exact on the M5 Max; see ledger for the attribution chain
+Campaign c1: 29.34 (baseline, 2026-11-27) -> 29.20 at a node running ~16% slow today;
+ratio-normalised the stack is ~34 tok/s equivalent on baseline-day node state.
+
+## CAMPAIGN 2 GOAL (2026-11-30 05:30 +11, user-set)
+
+Goal: another +20% c1 decode TPS on Inkling-2-Mini IQ4_NL / Metal / macstudio-4f19n3.
+From the accepted stack @8c74a22b (29.20 tok/s in-job control, ~34 normalized) to
+>= 35 tok/s in-job (~41 normalized). Quality-preserving: every candidate must stay
+greedy token-exact vs the base-equivalent on the baseline node (digest 64c764e7).
+Speculative decoding (any drafter) is out of scope. No TurboQuant. No push except branch inkling2-metal-hillclimb.
+
+Method: re-profile the winning build first (the ranking is stale after removing
+~1,350 dispatches/token), then one candidate at a time from: dynamic-conv lag loop,
+mix() chain epilogues, MoE situ activation, sigmoid gate, control prologue norms.
+Same discipline: patch -> local tests + bit-exact digest -> jy A/B (in-job control,
+>= 6 samples) -> base-equivalent quality gate -> accept/reject -> ledger.
