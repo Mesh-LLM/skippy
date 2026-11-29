@@ -27,3 +27,35 @@ and `performance-only-v3-coder-fd1024-h1.spec.json` (SHA-256
 They differ from the original halves only in the uniform limit prelude and job
 metadata. No comparative timing result is asserted by this addendum. The three
 failed first cells remain failed evidence.
+
+## Thermal controlled replacement registered before its first run
+
+The first balanced half `job_wh5e6eqr9f9a759` completed the Skippy cell,
+then hit thermal pressure level 1 during vanilla separate slots. Its
+same-spec rerun `job_z02pkxdf82j82sa` completed Skippy and vanilla separate
+slots, then hit level 1 during vanilla unified. Both halves are excluded;
+their audits have SHA-256
+`b0aa9b6c0017a65150d9007d3d615324b3cec2f21f2f4740ff86810144c41d1e`
+and `b2d8fda5cf5bda8e8bd0e28f7eed85884666ddd0a043ffd0e4cc1a18b811b2ee`.
+Their before-cell readings were nominal, so the original 120-second cooldown
+did not prevent heat accumulating across cells.
+
+The replacement uses a **600-second cooldown before every cell**, keeps the
+nominal thermal guard throughout each benchmark, and partitions the same eight
+registered rounds into jobs `[0]`, `[1]`, `[2,3]`, `[4,5]`, `[6,7]`. Each arm
+still starts a fresh server process and receives the same 256 fixed prompts
+in the original round order. Every arm inherits soft open-file limit 1024.
+Only the host runner's accepted round groups and cooldown are changed; the
+model, product, native bundle, workload, request IDs, backend/cache settings,
+paired statistics, and 2% margins are unchanged. No timing from a partially
+completed or thermally invalid job will be admitted.
+
+The five local sealed specs, in round order, have SHA-256:
+
+| Rounds | Spec SHA-256 |
+| --- | --- |
+| `[0]` | `59015a9d69af7f7d9b1e0071de36ebc8c7645cbd36190190c47ded82242ccb79` |
+| `[1]` | `5e0320745235d08406d7e190a916bf99cd7cd30f5ffb37424f45c2fb19b23771` |
+| `[2,3]` | `ace4b87cee68a59cbae181f5753ec1a1954adfe61af9914308f0b5d9e1c99045` |
+| `[4,5]` | `c07e6bf2755385de6bd9edf413b06d5b34b6d5c60e80abbd2053faf75baf2439` |
+| `[6,7]` | `77225f78f682b76d5b9659ddcd4b4d30755389b29ea6ed993f0b53c120dc4886` |
