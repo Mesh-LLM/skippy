@@ -18,9 +18,12 @@ AIPERF = ["uv", "tool", "run", "--python", "3.12", "--constraints", "ci/aiperf-r
 # instead of generated prompts. `bound` is what ends it: AgentX paces its turns from the traces'
 # own gaps, so it runs for a time; ShareGPT sends each turn once the last is answered, so it runs
 # for a number of requests.
+# `smallest_tokens` is the corpus's shortest conversation at its pinned revision, input and output
+# together: AIPerf replays only those that fit the context, so a model serving less has none to
+# replay. AgentX's shortest carries a coding agent's system prompt; ShareGPT's turns all fit.
 DATASETS = {
-    "agentx": {"corpus": "ci/inference-corpus.json", "bound": "duration_s"},
-    "sharegpt": {"corpus": "ci/inference-chat-corpus.json", "bound": "requests"},
+    "agentx": {"corpus": "ci/inference-corpus.json", "bound": "duration_s", "smallest_tokens": 44048},
+    "sharegpt": {"corpus": "ci/inference-chat-corpus.json", "bound": "requests", "smallest_tokens": None},
 }
 # AgentX's scenario holds a shorter run to be no submission; a comparison is not one.
 AGENTX_MINIMUM_S = 900

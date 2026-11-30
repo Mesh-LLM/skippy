@@ -20,7 +20,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 262144
   },
   "qwen35-2b": {
     "repo": "unsloth/Qwen3.5-2B-GGUF",
@@ -43,7 +44,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 262144
   },
   "qwen35-4b": {
     "repo": "unsloth/Qwen3.5-4B-GGUF",
@@ -66,7 +68,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 262144
   },
   "qwen35-9b": {
     "repo": "unsloth/Qwen3.5-9B-GGUF",
@@ -89,7 +92,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 262144
   },
   "qwen38-27b": {
     "repo": "unsloth/Qwen3.8-27B-GGUF",
@@ -112,7 +116,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 262144
   },
   "qwen3-coder-30b-a3b": {
     "repo": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
@@ -135,7 +140,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 262144
   },
   "qwen36-35b-a3b": {
     "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
@@ -158,7 +164,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 262144
   },
   "qwen38-flash-next": {
     "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
@@ -196,7 +203,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 262144
   },
   "perf-llama-3-2-1b-q4": {
     "repo": "bartowski/Llama-3.2-1B-Instruct-GGUF",
@@ -218,7 +226,8 @@
       "special_tokens_map.json",
       "tokenizer.json",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 131072
   },
   "perf-gemma3-1b-q4": {
     "repo": "ggml-org/gemma-3-1b-it-GGUF",
@@ -241,7 +250,8 @@
       "tokenizer.json",
       "tokenizer.model",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 32768
   },
   "perf-gpt-oss-20b-mxfp4": {
     "repo": "ggml-org/gpt-oss-20b-GGUF",
@@ -263,7 +273,8 @@
       "special_tokens_map.json",
       "tokenizer.json",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 131072
   },
   "perf-deepseek2-coder-lite-q4": {
     "repo": "bartowski/DeepSeek-Coder-V2-Lite-Instruct-GGUF",
@@ -283,7 +294,8 @@
       "config.json",
       "tokenizer.json",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 163840
   },
   "perf-phi4-q4": {
     "repo": "unsloth/phi-4-GGUF",
@@ -306,7 +318,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 16384
   },
   "perf-mistral-small-24b-q4": {
     "repo": "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
@@ -328,7 +341,8 @@
       "special_tokens_map.json",
       "tokenizer.json",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 131072
   },
   "perf-falcon-mamba-7b-q4": {
     "repo": "bartowski/falcon-mamba-7b-GGUF",
@@ -349,7 +363,8 @@
       "special_tokens_map.json",
       "tokenizer.json",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 1048576
   },
   "perf-granite-4-h-350m-q4": {
     "repo": "ibm-granite/granite-4.0-h-350m-GGUF",
@@ -373,7 +388,8 @@
       "tokenizer.json",
       "tokenizer_config.json",
       "vocab.json"
-    ]
+    ],
+    "trained_context": 1048576
   },
   "perf-falcon-h1-1-5b-q4": {
     "repo": "tiiuae/Falcon-H1-1.5B-Instruct-GGUF",
@@ -395,7 +411,8 @@
       "special_tokens_map.json",
       "tokenizer.json",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 131072
   },
   "perf-jamba2-3b-q4": {
     "repo": "bartowski/ai21labs_AI21-Jamba2-3B-GGUF",
@@ -417,7 +434,8 @@
       "special_tokens_map.json",
       "tokenizer.json",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 262144
   },
   "perf-lfm2-350m-q4": {
     "repo": "LiquidAI/LFM2-350M-GGUF",
@@ -439,7 +457,8 @@
       "special_tokens_map.json",
       "tokenizer.json",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 128000
   },
   "perf-nemotron35-lightning-30b-a3b-q4": {
     "repo": "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
@@ -461,6 +480,7 @@
       "special_tokens_map.json",
       "tokenizer.json",
       "tokenizer_config.json"
-    ]
+    ],
+    "trained_context": 1048576
   }
 }

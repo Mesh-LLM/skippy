@@ -190,6 +190,13 @@ keeps only the AgentX traces that fit it, so a model's conversation numbers
 compare its arms with each other, not with another model's. A generated point
 longer than a model's trained context fails that model's step.
 
+Each model's pin in `inference-artifacts.json` carries that `trained_context`, and
+admission refuses weights whose header says otherwise. So a plan is checked before
+anything is built: a conversation point whose dataset's shortest conversation
+(44,048 tokens for AgentX, whose every trace carries a coding agent's system
+prompt) does not fit the lane a model is served is refused, naming the server to
+leave out. gemma3-1b (32,768) and phi-4 (16,384) cannot replay AgentX.
+
 An arm that lacks a setting, such as `--kv-pool-tokens` on a commit from before
 the pool existed, runs without it. Each sample records what was applied and
 what the arm did not support. All arms are probed before model measurements begin.

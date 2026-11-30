@@ -86,6 +86,18 @@ def model_context(shape, server, trained):
     return min(lane_context(shape, server), trained)
 
 
+def conversations_fit(key, trained, shape):
+    """Every conversation point in `shape` must hold its dataset's shortest conversation in the
+    context `key` serves a lane, or AIPerf would load the dataset and find nothing to replay."""
+    for server in shape["servers"]:
+        context = model_context(shape, server, trained)
+        for point in server["points"]:
+            smallest = (dataset(point) or {}).get("smallest_tokens")
+            if smallest is not None and context < smallest:
+                raise ValueError(f'{key} serves {context} tokens a lane, fewer than the shortest '
+                                 f'{point["dataset"]} conversation ({smallest}): leave {server["id"]} out')
+
+
 def request_tokens(point):
     """What one request of generated prompts holds at its longest: prefix, prompt and output."""
     return point["depth"] + point["input_tokens"] + point["output_tokens"]
@@ -328,6 +340,8 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
             request_rate(point, backend)
     if entry["pin_required"] and node is None:
         raise ValueError(f"a {backend} plan must name exactly one node: its GPUs differ between hosts")
+    for key in keys:
+        conversations_fit(key, fixture(key)["trained_context"], shape)
     largest = max(sum(file["size"] for file in fixture(key)["files"]) for key in keys)
     if entry["selector"]:
         selector = {key: value for key, value in entry["selector"].items() if key != "memory"}

@@ -408,7 +408,11 @@ def prepare_model(key):
     if available < sum(file["size"] for file in inputs["files"]) + entry["reserve_gib"] * 1024**3:
         raise ValueError(f"{key}: insufficient {plan['backend']} free memory for weights and reserve")
     model = admit_model(key, inputs)
-    inputs = {**inputs, "tokenizer_path": str(tokenizer(inputs)), "trained_context": trained_context(model)}
+    # the plan was checked against the pin, so the pin must say what the verified weights say
+    if trained_context(model) != inputs["trained_context"]:
+        raise ValueError(f'{key}: its GGUF was trained for {trained_context(model)} tokens, '
+                         f'its pin says {inputs["trained_context"]}')
+    inputs = {**inputs, "tokenizer_path": str(tokenizer(inputs))}
     record["models"][key] = {"repo": inputs["repo"], "revision": inputs["revision"], "files": inputs["files"],
                              "trained_context": inputs["trained_context"]}
     MODELS.mkdir(parents=True, exist_ok=True)

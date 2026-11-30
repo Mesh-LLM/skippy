@@ -148,6 +148,18 @@ class ConversationTests(unittest.TestCase):
                 measure(built, "", "/m.gguf", {**inputs, "trained_context": 8000}, "m", 0, long, shape,
                         Path(directory))
             self.assertEqual(start.call_count, 1)
+
+    def test_a_plan_refuses_a_replay_whose_shortest_conversation_the_model_cannot_hold(self):
+        arm_list = performance_plan.arms("a" * 40, "b" * 40, None)
+        agentx, sharegpt = ["lanes1-agentx-ctx64k"], ["lanes4-sharegpt"]
+        for key in performance_plan.read_json(performance_plan.ROOT / "ci/inference-artifacts.json"):
+            self.assertGreater(performance_plan.fixture(key)["trained_context"], 0)
+        # gemma3-1b was trained on 32,768 tokens, AgentX's shortest conversation is 44,048
+        with self.assertRaisesRegex(ValueError, "fewer than the shortest agentx conversation"):
+            performance_plan.job_spec("d" * 40, arm_list, ["perf-gemma3-1b-q4"], 1, None, "x", servers=agentx)
+        performance_plan.job_spec("d" * 40, arm_list, ["perf-gemma3-1b-q4"], 1, None, "x", servers=sharegpt)
+        performance_plan.job_spec("d" * 40, arm_list, ["perf-falcon-h1-1-5b-q4"], 1, None, "x", servers=agentx)
+
     def test_the_shipped_conversation_servers_run_only_when_named(self):
         shipped = performance_plan.read_json(performance_plan.SCENARIO)["servers"]
         replaying = [server["id"] for server in shipped if any("dataset" in point for point in server["points"])]
@@ -221,7 +233,8 @@ class ConversationTests(unittest.TestCase):
     def test_a_replaying_plan_is_bounded_by_its_time_and_estimates_it(self):
         arm_list = performance_plan.arms("a" * 40, "b" * 40, None)
         agentx = CONVERSATIONS["points"][0]
-        traces = {**CONVERSATIONS, "id": "lanes1-agentx", "lanes": 1, "points": [agentx]}
+        # a lane long enough for AgentX's shortest conversation, as the shipped AgentX server's
+        traces = {**CONVERSATIONS, "id": "lanes1-agentx", "lanes": 1, "context_per_lane": 65536, "points": [agentx]}
         with patch.object(performance_plan, "read_json", return_value=with_server(traces)):
             harness = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, None, "any",
                                                 servers=[traces["id"]])["harness"]
