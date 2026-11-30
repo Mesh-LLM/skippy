@@ -2,13 +2,13 @@
 
 Skippy is an AI inference engine for local and distributed workloads. It is the inference engine that powers Mesh LLM.
 
-Built on llama.cpp, Skippy adds production-focused model and runtime management, OpenAI- and Anthropic-compatible APIs, explicit pipeline parallelism, multi-tier KV caching,  memory-aware scheduling, and hardware-specific optimizations.
+Built on llama.cpp, Skippy adds production-focused model and runtime management, OpenAI- and Anthropic-compatible APIs, explicit pipeline parallelism, multi-tier KV caching, memory-aware scheduling, and hardware-specific optimizations.
 
 Skippy supports CPU inference and GPU acceleration through Metal, CUDA, ROCm, and Vulkan. Run it on a single machine or divide one verified model across an ordered set of workers. A single CLI and configuration model takes you from local inference to multi-machine serving.
 
-## CI, testing and performance 
+## CI, testing and performance
 
-skippy needs to perform well across a huge range of hardware. GitHub runners can’t provide the baselines needed to detect subtle performance variations across platforms as varied as windows and dgx sparks and AMD ai pcs, macOS metal and CPUs and more. There is hardware  made available in a lab environment but does mean that pull requests have to be carefully approved by a maintainer before they can run. The benefit is we know we can keep supporting the variety of hardware while continuously approving performance. 
+Skippy needs to perform well across a wide range of hardware: Windows, DGX Spark, AMD AI PCs, macOS with Metal, plain CPUs, and more. GitHub-hosted runners can't provide the baselines needed to detect subtle performance changes across platforms this varied, so CI also runs on dedicated lab hardware. As a result, a maintainer must approve pull requests before they run on that hardware. In return, we can keep supporting this variety of hardware while continuously improving performance.
 
 ## Build and run
 
