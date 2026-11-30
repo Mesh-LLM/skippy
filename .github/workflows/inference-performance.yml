@@ -15,7 +15,7 @@ on:
         type: boolean
         default: true
       models:
-        description: Comma-separated ci/inference-ladder.json ids.
+        description: Comma-separated ci/inference-artifacts.json model ids.
         type: string
         default: qwen35-4b
       nodes:

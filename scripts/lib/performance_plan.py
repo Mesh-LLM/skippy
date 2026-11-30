@@ -103,20 +103,21 @@ def conversation_point(point, context, pool):
 def scenario(named=None):
     """The checked scenario; with `named`, only those servers and their points, to rerun one
     workload without the rest. A server with its own `skippy_flags` is a variant of another,
-    run only when named, so a campaign keeps the same cells."""
+    and one that replays conversations takes minutes a point: both run only when named, so a
+    campaign keeps the same cells and about the same time."""
     value = read_json(SCENARIO)
     if (set(value) != {"schema_version", "context_per_lane", "warmup_requests", "servers"}
             or value["schema_version"] != 1 or not value["servers"]):
         raise ValueError("invalid performance scenario")
     count(value["context_per_lane"], "context_per_lane")
     count(value["warmup_requests"], "warmup_requests", 0)
-    servers, points, variants = set(), set(), set()
+    servers, points, named_only = set(), set(), set()
     for server in value["servers"]:
         if set(server) - {"skippy_flags", "context_per_lane"} != SERVER_FIELDS or not server["points"]:
             raise ValueError("invalid performance server")
         if "skippy_flags" in server:
             skippy_flags(server)
-            variants.add(server["id"])
+            named_only.add(server["id"])
         if server["id"] in servers:
             raise ValueError(f'duplicate performance server: {server["id"]}')
         servers.add(server["id"])
@@ -130,12 +131,13 @@ def scenario(named=None):
             points.add(point["id"])
             if "dataset" in point:
                 conversation_point(point, context, server["pool_tokens"])
+                named_only.add(server["id"])
             else:
                 generated_point(point, context)
             if point["concurrency"] > lanes:
                 raise ValueError(f'{point["id"]}: concurrency exceeds the server\'s lanes')
     if named is None:
-        return {**value, "servers": [server for server in value["servers"] if server["id"] not in variants]}
+        return {**value, "servers": [server for server in value["servers"] if server["id"] not in named_only]}
     unknown = set(named) - servers
     if not named or unknown:
         raise ValueError(f"unknown performance servers: {', '.join(sorted(unknown)) or 'none named'}")

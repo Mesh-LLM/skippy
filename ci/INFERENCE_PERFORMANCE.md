@@ -127,6 +127,12 @@ output, sixteen lanes with and without a 4,096-token shared prefix in a 32K
 pool, and four lanes at that depth with 16K and 32K pools: the cells where KV
 pressure and batching show.
 
+Two more servers replay conversations, minutes a point: one lane at a 64K
+context for ten minutes of AgentX's traces, and four lanes for 64 ShareGPT
+turns, each with a grid and a branch admission variant. Like a variant, each
+runs only when a plan names it in `SERVERS`, so a default campaign keeps its
+cells and its time.
+
 A server with `skippy_flags` is a variant of another: the same lanes and pool,
 with Skippy flags of its own, such as a larger prefill step. It runs only when a
 plan names it in `SERVERS`, so a campaign keeps the same cells. Its flags reach

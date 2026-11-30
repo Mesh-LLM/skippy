@@ -78,8 +78,8 @@ class ScenarioTests(unittest.TestCase):
 
 
 CONVERSATIONS = {"id": "lanes4-conversations", "lanes": 4, "pool_tokens": None, "context_per_lane": 16384,
-                 "points": [{"id": "c1-agentx", "dataset": "agentx", "concurrency": 1, "duration_s": 600},
-                            {"id": "c4-sharegpt", "dataset": "sharegpt", "concurrency": 4, "requests": 32}]}
+                 "points": [{"id": "test-c1-agentx", "dataset": "agentx", "concurrency": 1, "duration_s": 600},
+                            {"id": "test-c4-sharegpt", "dataset": "sharegpt", "concurrency": 4, "requests": 32}]}
 
 
 def with_server(server):
@@ -90,6 +90,15 @@ def with_server(server):
 
 
 class ConversationTests(unittest.TestCase):
+    def test_the_shipped_conversation_servers_run_only_when_named(self):
+        shipped = performance_plan.read_json(performance_plan.SCENARIO)["servers"]
+        replaying = [server["id"] for server in shipped if any("dataset" in point for point in server["points"])]
+        self.assertFalse(set(replaying) & {server["id"] for server in performance_plan.scenario()["servers"]})
+        named = performance_plan.scenario(replaying)["servers"]
+        self.assertEqual({point["dataset"] for server in named for point in server["points"]}, set(DATASETS))
+        self.assertEqual({server.get("skippy_flags", {}).get("batch-checkpoint-admission") for server in named},
+                         {None, "grid", "branch"})
+
     def test_every_dataset_is_pinned_to_a_commit(self):
         for entry in DATASETS.values():
             corpus = performance_plan.read_json(performance_plan.ROOT / entry["corpus"])
@@ -147,7 +156,8 @@ class ConversationTests(unittest.TestCase):
                 run_point("http://e", agentx, "m@r", "/t", 2, Path(directory) / "run" / agentx["id"],
                           may_reject=False, context=16384)
             self.assertTrue((Path(directory) / "run").is_dir())
-        self.assertEqual([call.args[2] for call in verify.call_args_list], ["c1-agentx-before", "c1-agentx-after"])
+        self.assertEqual([call.args[2] for call in verify.call_args_list],
+                         ["test-c1-agentx-before", "test-c1-agentx-after"])
         self.assertIn("--max-context-length", load.call_args.args[0])
 
     def test_a_replaying_plan_is_bounded_by_its_time_and_estimates_it(self):
@@ -746,7 +756,7 @@ class ReportTests(unittest.TestCase):
     def test_a_conversation_row_names_its_dataset_and_has_no_generated_shape(self):
         shape = {**performance_plan.scenario(), "servers": [CONVERSATIONS]}
         sample = {"model": "qwen35-4b", "round": 1, "arm": "candidate", "server": CONVERSATIONS["id"],
-                  "point": "c1-agentx", "applied": {}, "unsupported": [], "metrics": {"output_tok_s": 40.0},
+                  "point": "test-c1-agentx", "applied": {}, "unsupported": [], "metrics": {"output_tok_s": 40.0},
                   "rejected": None}
         record = {"harness": "d" * 40, "scenario_sha256": "e" * 64, "host": {"backend": "metal"},
                   "arms": [{"label": "candidate", "kind": "skippy", "sha": "a" * 40, "binary_sha256": "f" * 64}],
