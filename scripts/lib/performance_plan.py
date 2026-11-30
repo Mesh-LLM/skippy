@@ -178,15 +178,16 @@ def pull_request_head(pull, repository):
 def arms(candidate, baseline, reference, baseline_reference=None):
     """Candidate and baseline are Skippy commits; reference is llama.cpp's own server at the candidate's
     pin. A baseline on another pin adds llama.cpp at that pin as baseline-reference, so a change that
-    moves the pin shows whether llama.cpp moved as well as whether Skippy did."""
-    if not SHA.fullmatch(candidate) or not SHA.fullmatch(baseline):
+    moves the pin shows whether llama.cpp moved as well as whether Skippy did. Without a baseline the
+    plan compares the candidate's servers with each other instead: see `comparison`."""
+    commits = {"candidate": candidate} if baseline is None else {"candidate": candidate, "baseline": baseline}
+    if not all(SHA.fullmatch(sha) for sha in commits.values()):
         raise ValueError("arms must be immutable 40-digit commit SHAs")
-    result = [{"label": "candidate", "kind": "skippy", "sha": candidate, "path": "candidate"},
-              {"label": "baseline", "kind": "skippy", "sha": baseline, "path": "baseline"}]
+    result = [{"label": label, "kind": "skippy", "sha": sha, "path": label} for label, sha in commits.items()]
     pins = [("reference", reference)]
     if baseline_reference not in (None, reference):
-        if reference is None:
-            raise ValueError("a baseline reference needs the reference arm")
+        if reference is None or baseline is None:
+            raise ValueError("a baseline reference needs the baseline and reference arms")
         pins.append(("baseline-reference", baseline_reference))
     for label, pin in pins:
         if pin is None:
@@ -195,6 +196,27 @@ def arms(candidate, baseline, reference, baseline_reference=None):
             raise ValueError(f"the {label} pin must be a 40-digit llama.cpp commit")
         result.append({"label": label, "kind": "llama-server", "sha": pin, "path": label})
     return result
+
+
+def comparison(arm_list, servers):
+    """What a plan compares: the candidate with the baseline commit on every server, or, without a
+    baseline, the candidate's named servers with each other. Those must differ in their
+    `skippy_flags` and nothing else, so whatever changes between them is the flags'."""
+    if any(arm["label"] == "baseline" for arm in arm_list):
+        return "commits"
+    shape = scenario(servers) if servers else None
+    if shape is None or len(shape["servers"]) < 2:
+        raise ValueError("a plan without a baseline compares servers, so it must name at least two")
+
+    def setup(server):
+        return (server["lanes"], server["pool_tokens"], lane_context(shape, server),
+                [{key: value for key, value in point.items() if key != "id"} for point in server["points"]])
+
+    first, *rest = shape["servers"]
+    flags = [json.dumps(server.get("skippy_flags", {}), sort_keys=True) for server in shape["servers"]]
+    if any(setup(server) != setup(first) for server in rest) or len(set(flags)) != len(flags):
+        raise ValueError("servers compared with each other must differ in their skippy_flags and nothing else")
+    return "servers"
 
 
 def round_order(arm_list, index):
@@ -283,6 +305,7 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
     if backend not in BACKENDS:
         raise ValueError(f"unknown backend {backend!r}; the table holds {', '.join(sorted(BACKENDS))}")
     shape = scenario(servers)
+    compared = comparison(arm_list, servers)
     entry = BACKENDS[backend]
     for server in shape["servers"]:
         for point in server["points"]:
@@ -318,7 +341,8 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
     return {
         "name": f"skippy-inference-performance-{label}",
         "description": entry["description"] + " of " + ", ".join(
-            f'{arm["label"]} {arm["sha"][:12]}' for arm in arm_list) + f" on {', '.join(keys)}.",
+            f'{arm["label"]} {arm["sha"][:12]}' for arm in arm_list)
+            + (f" across {', '.join(servers)}" if compared == "servers" else "") + f" on {', '.join(keys)}.",
         "priority": 50,
         "target": target,
         "runtime": {

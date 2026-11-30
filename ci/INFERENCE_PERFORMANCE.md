@@ -141,6 +141,14 @@ itself (context, lanes, pool, speculation, telemetry). An arm whose build lacks
 one of them fails before any round, since without it the variant would measure
 the server it varies.
 
+A plan admitted without `BASELINE` compares servers instead of commits: the
+candidate alone, on two or more servers named in `SERVERS` that differ in their
+`skippy_flags` and nothing else, such as a server and its variant or two
+variants of one server. Admission and the job both refuse any other set, since
+a change between servers of different shapes would not be the flags'. The
+workflow always names a baseline, so admit such a plan with
+`just inference-performance-admit`.
+
 A point drives its server one of three ways. By default AIPerf keeps `concurrency`
 requests in flight, sending the next as one finishes. Requests that finish together
 are then replaced together, so a policy that lets them finish together keeps every

@@ -28,8 +28,8 @@ from lib.jy_qualification import ORIGIN, Pilot
 from lib.performance_arms import build, capabilities, may_reject, server_args, server_flags, supports
 from lib.performance_backends import BACKENDS
 from lib.performance_load import request_rate, run_point, tokenizer
-from lib.performance_plan import (SCENARIO, arms, branch_name, job_spec, model_context, models, nodes,
-                                  pull_request_head, pull_request_number, request_tokens, scenario)
+from lib.performance_plan import (SCENARIO, arms, branch_name, comparison, job_spec, model_context, models,
+                                  nodes, pull_request_head, pull_request_number, request_tokens, scenario)
 from lib.performance_report import markdown, rows, summarize
 
 REPO = "Mesh-LLM/skippy"
@@ -102,13 +102,15 @@ def committed_at(arm_list):
 def admit(evidence):
     harness = capture(["git", "rev-parse", "HEAD"]).strip()
     candidate, candidate_pull, candidate_branch = resolve(os.environ["CANDIDATE"])
-    baseline, baseline_pull, baseline_branch = resolve(os.environ["BASELINE"])
+    baseline, baseline_pull, baseline_branch = (resolve(os.environ["BASELINE"]) if os.environ.get("BASELINE")
+                                                else (None, None, None))
     pull_requests = {"candidate": candidate_pull, "baseline": baseline_pull}
     branches = {"candidate": candidate_branch, "baseline": baseline_branch}
     with_reference = os.environ.get("REFERENCE", "true") == "true"
     trace = os.environ.get("TRACE", "false") == "true"
     backend = os.environ.get("BACKEND") or "metal"
-    arm_list = (arms(candidate, baseline, reference_pin(candidate), reference_pin(baseline)) if with_reference
+    arm_list = (arms(candidate, baseline, reference_pin(candidate),
+                     None if baseline is None else reference_pin(baseline)) if with_reference
                 else arms(candidate, baseline, None))
     keys = models([key.strip() for key in os.environ["MODELS"].split(",") if key.strip()])
     pins = nodes([node.strip() for node in os.environ.get("NODES", "").split(",") if node.strip()])
@@ -241,13 +243,14 @@ def native_plan():
     if capture(["git", "rev-parse", "HEAD"]).strip() != plan["harness"]:
         raise ValueError("harness checkout differs from the admitted harness commit")
     labels = {arm["label"]: arm["sha"] for arm in plan["arms"]}
-    expected = arms(labels["candidate"], labels["baseline"], labels.get("reference"),
+    expected = arms(labels["candidate"], labels.get("baseline"), labels.get("reference"),
                     labels.get("baseline-reference"))
     if plan.get("backend") not in BACKENDS:
         raise ValueError(f'performance plan backend {plan.get("backend")!r} has no entry in the table')
     if (plan["arms"] != expected or plan["models"] != models(plan["models"])
             or type(plan.get("trace")) is not bool):
         raise ValueError("performance plan arms, models or trace flag are malformed")
+    comparison(plan["arms"], plan.get("servers"))
     return plan
 
 

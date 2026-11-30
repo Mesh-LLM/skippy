@@ -298,6 +298,33 @@ class PlanTests(unittest.TestCase):
         firsts = [performance_plan.round_order(arm_list, index)[0]["label"] for index in range(3)]
         self.assertEqual(sorted(firsts), ["baseline", "candidate", "reference"])
 
+    def test_without_a_baseline_a_plan_compares_servers_that_differ_only_in_flags(self):
+        self.assertEqual([arm["label"] for arm in performance_plan.arms(self.candidate, None, self.pin)],
+                         ["candidate", "reference"])
+        with self.assertRaises(ValueError):
+            performance_plan.arms(self.candidate, None, self.pin, "d" * 40)
+        alone = performance_plan.arms(self.candidate, None, None)
+        servers = ["lanes4-pool32k", "lanes4-pool32k-prefill2048"]
+        self.assertEqual(performance_plan.comparison(alone, servers), "servers")
+        self.assertEqual(performance_plan.comparison(performance_plan.arms(self.candidate, self.baseline, None), None),
+                         "commits")
+        spec = performance_plan.job_spec("d" * 40, alone, ["qwen35-4b"], 3, None, "any", servers=servers)
+        self.assertEqual([line for line in spec["runtime"]["command"].splitlines() if "build-arm" in line],
+                         ["just inference-performance-build-arm candidate"])
+        native_plan = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))["native_plan"]
+        plan = spec["runtime"]["env"]["SKIPPY_PERFORMANCE_PLAN"]
+        with patch.dict(native_plan.__globals__, capture=lambda _: "d" * 40), \
+                patch.dict("os.environ", SKIPPY_PERFORMANCE_PLAN=plan):
+            self.assertEqual(native_plan(), json.loads(plan))
+        for named in (None, ["lanes4-pool32k"], ["lanes4-pool32k", "lanes1-agentx-ctx64k"]):
+            with self.assertRaises(ValueError):
+                performance_plan.job_spec("d" * 40, alone, ["qwen35-4b"], 3, None, "any", servers=named)
+        twin = {**performance_plan.scenario([servers[1]])["servers"][0], "id": "test-twin"}
+        twin["points"] = [{**point, "id": "test-twin-" + point["id"]} for point in twin["points"]]
+        with patch.object(performance_plan, "read_json", return_value=with_server(twin)):
+            with self.assertRaises(ValueError):
+                performance_plan.comparison(alone, [servers[1], "test-twin"])
+
     def test_job_runs_every_arm_from_its_own_checkout_on_a_metal_host(self):
         arm_list = performance_plan.arms(self.candidate, self.baseline, self.pin)
         spec = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, "macstudio-2l0352", "m1")
