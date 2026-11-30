@@ -465,3 +465,21 @@ Estimated value: ~1.5-3 ms/step if the remaining elementwise soup is launch-domi
 
 - Fresh profile of the 0025-0027 stack submitted (spec-ab-prof.json) — re-ranks the
   remaining waste with the batchings live before the kernel work starts.
+
+## SESSION 4 (2026-11-30 evening): the mix() prep fusion landed
+
+Candidate 13 = core patch 0068 (metal: fuse the mix() concat cascade into one copy
+kernel), at inkling2-metal-hillclimb@cd1f3bf6, queue sha bcc0d506.
+
+- LOCAL: bit-exact (digest 54f39743 == the stack), kernel compiled + dispatched
+- A/B SUBMITTED: job_pnkmt15p8k44g7y, queued behind foreign node work when the session
+  closed. Verdict: ctl (INKLING2_MIX_PREP_DISABLE=1) vs cand (default), same-binary,
+  run_ab_mix.sh. Record the c1/digest in the ledger when it lands.
+- Implementation findings (all in the ledger): the fusion matcher works on
+  view-transparent idxs indices; the graph OPTIMIZER interleaves independent ops
+  (the mix query repeat) between the cascade's concats so only 2-3-node adjacent runs
+  match; mid-cascade anchors carry a multi-row accumulated tail (the kernel stacks m
+  single-row views + the tail); MSL forbids pointer arrays (switch over named args).
+
+Next after the verdict: the lag-loop cont(transpose) pairs (96/token), the kq_b
+permute-cont pairs (96/token), then the mul_mv kernel work.
