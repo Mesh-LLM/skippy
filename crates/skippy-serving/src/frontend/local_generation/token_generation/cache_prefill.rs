@@ -24,16 +24,19 @@ fn deferred_suffix_split(
 /// Recurrent state resumes only at a checkpoint that is a whole prefix of the
 /// request, so each kind serves requests the others cannot: the chat boundary
 /// the next turn of the same conversation, the system boundary any request
-/// with the same system messages, and the shared grid a request sharing an
-/// earlier part without message boundaries. Every distinct one is kept. A
-/// boundary the cache would not record, being shorter than `min_tokens`, is not
-/// worth splitting the prefill for. Candidates earlier in the list name a
-/// boundary they share.
+/// with the same system messages, the shared grid a request sharing an
+/// earlier part without message boundaries, and the branch point a request
+/// sharing this one's prefix up to where it left the cached paths. Every
+/// distinct one is kept. A boundary the cache would not record, being shorter
+/// than `min_tokens`, is not worth splitting the prefill for, nor is a branch
+/// point less than `min_branch_gain` past the boundary before it. Candidates
+/// earlier in the list name a boundary they share.
 fn deferred_checkpoint_boundaries(
-    candidates: [(Option<usize>, DeferredCheckpointKind); 3],
+    candidates: [(Option<usize>, DeferredCheckpointKind); 4],
     restored_prefill_tokens: usize,
     prompt_token_count: usize,
     min_tokens: u64,
+    min_branch_gain: usize,
 ) -> Vec<(usize, DeferredCheckpointKind)> {
     let valid = |boundary: &usize| {
         *boundary > restored_prefill_tokens
@@ -46,6 +49,15 @@ fn deferred_checkpoint_boundaries(
         .collect();
     boundaries.sort_by_key(|&(boundary, _)| boundary);
     boundaries.dedup_by_key(|&mut (boundary, _)| boundary);
+    let mut previous = restored_prefill_tokens;
+    boundaries.retain(|&(boundary, kind)| {
+        let worth_a_pass = kind != DeferredCheckpointKind::BranchPoint
+            || boundary >= previous.saturating_add(min_branch_gain);
+        if worth_a_pass {
+            previous = boundary;
+        }
+        worth_a_pass
+    });
     boundaries
 }
 
@@ -58,6 +70,8 @@ enum DeferredCheckpointKind {
     SystemPrefix,
     /// The stride grid's boundary before the prompt's tail.
     SharedGrid,
+    /// Where the prompt leaves every path the cache holds.
+    BranchPoint,
 }
 
 impl DeferredCheckpointKind {
@@ -66,6 +80,7 @@ impl DeferredCheckpointKind {
             Self::ChatPrefix => "chat_prefix",
             Self::SystemPrefix => "system_prefix",
             Self::SharedGrid => "shared_grid",
+            Self::BranchPoint => "branch_point",
         }
     }
 
@@ -74,7 +89,15 @@ impl DeferredCheckpointKind {
             Self::ChatPrefix => "chat_prefix_checkpoint",
             Self::SystemPrefix => "system_prefix_checkpoint",
             Self::SharedGrid => "shared_prefill_checkpoint",
+            Self::BranchPoint => "branch_point_checkpoint",
         }
+    }
+
+    /// A branch point stays resident. Where it falls depends on what this
+    /// cache held when the prompt arrived, so a restarted stage could not
+    /// derive it from the prompt, as it can every other boundary.
+    fn writes_through_l3(self) -> bool {
+        self != Self::BranchPoint
     }
 }
 
@@ -247,7 +270,7 @@ impl StageOpenAiBackend {
                     request.ids,
                     request.prompt_token_ids[..boundary].to_vec(),
                     kind.decision_prefix(),
-                    true,
+                    kind.writes_through_l3(),
                     ExactStateKvExport::Now,
                 ) {
                     record.resident_enqueued_checkpoints =
@@ -470,6 +493,8 @@ impl StageOpenAiBackend {
             .map(|checkpoint_tokens| {
                 kv.prefill_identity(&self.config, &base, 0, checkpoint_tokens)
             });
+        let mut branch_checkpoint =
+            kv.branch_point_identity(&self.config, &base, 0, prefill_tokens);
         let boundary_of = |checkpoint: &Option<PrefillKvIdentity>| {
             checkpoint
                 .as_ref()
@@ -478,16 +503,19 @@ impl StageOpenAiBackend {
         let shared_boundary = boundary_of(&shared_checkpoint);
         let chat_boundary = boundary_of(&chat_checkpoint);
         let system_boundary = boundary_of(&system_checkpoint);
+        let branch_boundary = boundary_of(&branch_checkpoint);
         let prompt_tokens = prefill_tokens.len().saturating_add(1);
         let boundaries = deferred_checkpoint_boundaries(
             [
                 (chat_boundary, DeferredCheckpointKind::ChatPrefix),
                 (system_boundary, DeferredCheckpointKind::SystemPrefix),
                 (shared_boundary, DeferredCheckpointKind::SharedGrid),
+                (branch_boundary, DeferredCheckpointKind::BranchPoint),
             ],
             restored_prefill_tokens,
             prompt_tokens,
             kv.checkpoint_policy.min_tokens,
+            usize::try_from(kv.checkpoint_policy.stride_tokens).unwrap_or(usize::MAX),
         );
         if self.telemetry.is_debug_enabled() {
             let mut attrs = self.openai_attrs(request.ids);
@@ -512,6 +540,10 @@ impl StageOpenAiBackend {
                 "skippy.kv.system_checkpoint_tokens".to_string(),
                 json!(system_boundary),
             );
+            attrs.insert(
+                "skippy.kv.branch_checkpoint_tokens".to_string(),
+                json!(branch_boundary),
+            );
             let kinds: Vec<_> = boundaries.iter().map(|&(_, kind)| kind.as_str()).collect();
             attrs.insert("skippy.kv.checkpoint_kinds".to_string(), json!(kinds));
             self.telemetry
@@ -524,6 +556,7 @@ impl StageOpenAiBackend {
                     DeferredCheckpointKind::ChatPrefix => chat_checkpoint.take(),
                     DeferredCheckpointKind::SystemPrefix => system_checkpoint.take(),
                     DeferredCheckpointKind::SharedGrid => shared_checkpoint.take(),
+                    DeferredCheckpointKind::BranchPoint => branch_checkpoint.take(),
                 }
                 .map(|identity| (identity, kind))
             })
@@ -793,7 +826,7 @@ fn deferred_suffix_split_respects_restore_and_prompt_boundaries() {
 #[cfg(test)]
 #[test]
 fn deferred_checkpoints_keep_every_distinct_boundary_in_prompt_order() {
-    use DeferredCheckpointKind::{ChatPrefix, SharedGrid, SystemPrefix};
+    use DeferredCheckpointKind::{BranchPoint, ChatPrefix, SharedGrid, SystemPrefix};
     let prompt = 10;
     for (chat, system, shared, restored, expected) in [
         // The next turn needs the chat boundary, a new conversation with the
@@ -836,10 +869,12 @@ fn deferred_checkpoints_keep_every_distinct_boundary_in_prompt_order() {
                 [
                     (chat, ChatPrefix),
                     (system, SystemPrefix),
-                    (shared, SharedGrid)
+                    (shared, SharedGrid),
+                    (None, BranchPoint),
                 ],
                 restored,
                 prompt,
+                0,
                 0,
             ),
             expected,
@@ -851,20 +886,111 @@ fn deferred_checkpoints_keep_every_distinct_boundary_in_prompt_order() {
 #[cfg(test)]
 #[test]
 fn deferred_checkpoints_skip_boundaries_the_cache_would_not_record() {
-    use DeferredCheckpointKind::{ChatPrefix, SharedGrid, SystemPrefix};
+    use DeferredCheckpointKind::{BranchPoint, ChatPrefix, SharedGrid, SystemPrefix};
     assert_eq!(
         deferred_checkpoint_boundaries(
             [
                 (Some(300), ChatPrefix),
                 (Some(40), SystemPrefix),
-                (Some(256), SharedGrid)
+                (Some(256), SharedGrid),
+                (Some(200), BranchPoint),
             ],
             0,
             400,
             256,
+            0,
         ),
         vec![(256, SharedGrid), (300, ChatPrefix)]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn deferred_checkpoints_keep_a_branch_point_worth_its_pass() {
+    use DeferredCheckpointKind::{BranchPoint, ChatPrefix, SharedGrid, SystemPrefix};
+    // A 4096-token prefix shared by prompts with different 512-token tails.
+    let (prompt, chat, grid, gain) = (4620, Some(4614), Some(4480), 128);
+    for (system, branch, restored, expected) in [
+        // The second prompt with the prefix records where it left the first.
+        (
+            None,
+            Some(4100),
+            0,
+            vec![(4100, BranchPoint), (4480, SharedGrid), (4614, ChatPrefix)],
+        ),
+        // Every later one restored it.
+        (
+            None,
+            Some(4100),
+            4100,
+            vec![(4480, SharedGrid), (4614, ChatPrefix)],
+        ),
+        // Less than a stride past what it restored or records below it.
+        (
+            None,
+            Some(4100),
+            4000,
+            vec![(4480, SharedGrid), (4614, ChatPrefix)],
+        ),
+        (
+            Some(4000),
+            Some(4100),
+            0,
+            vec![(4000, SystemPrefix), (4480, SharedGrid), (4614, ChatPrefix)],
+        ),
+        (
+            Some(3972),
+            Some(4100),
+            0,
+            vec![
+                (3972, SystemPrefix),
+                (4100, BranchPoint),
+                (4480, SharedGrid),
+                (4614, ChatPrefix),
+            ],
+        ),
+        // A prompt sent again, whose chat checkpoint is close enough.
+        (
+            None,
+            Some(4619),
+            0,
+            vec![(4480, SharedGrid), (4614, ChatPrefix)],
+        ),
+        // A boundary another kind records keeps that kind.
+        (
+            None,
+            Some(4480),
+            0,
+            vec![(4480, SharedGrid), (4614, ChatPrefix)],
+        ),
+    ] {
+        assert_eq!(
+            deferred_checkpoint_boundaries(
+                [
+                    (chat, ChatPrefix),
+                    (system, SystemPrefix),
+                    (grid, SharedGrid),
+                    (branch, BranchPoint),
+                ],
+                restored,
+                prompt,
+                256,
+                gain,
+            ),
+            expected,
+            "system {system:?} branch {branch:?} restored {restored}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_branch_point_stays_out_of_the_durable_tier() {
+    use DeferredCheckpointKind::{BranchPoint, ChatPrefix, SharedGrid, SystemPrefix};
+    assert!(ChatPrefix.writes_through_l3());
+    assert!(SystemPrefix.writes_through_l3());
+    assert!(SharedGrid.writes_through_l3());
+    assert!(!BranchPoint.writes_through_l3());
 }
 
 #[cfg(test)]

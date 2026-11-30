@@ -49,13 +49,22 @@ impl KvStageIntegration {
         PrefillKvIdentity {
             identity,
             page_id: self.bind_model_content(prefix.page_id),
-            namespace: self.bind_model_content(prefix_namespace_hash(
-                config,
-                token_start,
-                base.chat_template_id.as_deref(),
-            )),
+            namespace: self.radix_namespace(config, base, token_start),
             token_ids: token_ids.to_vec(),
         }
+    }
+
+    fn radix_namespace(
+        &self,
+        config: &StageConfig,
+        base: &MessageBase,
+        token_start: u64,
+    ) -> String {
+        self.bind_model_content(prefix_namespace_hash(
+            config,
+            token_start,
+            base.chat_template_id.as_deref(),
+        ))
     }
 
     fn bind_model_content(&self, identity: String) -> String {
@@ -152,6 +161,29 @@ impl KvStageIntegration {
             .map(|checkpoint| {
                 self.prefill_identity(config, base, token_start, &token_ids[..checkpoint as usize])
             })
+    }
+
+    /// The prompt's prefix up to where it leaves every path the cache holds.
+    ///
+    /// Recurrent state resumes only at a recorded boundary, and a prompt that
+    /// branches from a cached one before that one's checkpoints shares none of
+    /// them. Recording the state where it branches, as Marconi admits states at
+    /// prefix-tree branch points, lets every later prompt with that prefix
+    /// resume there. Resident and recurrent entries both mark a path.
+    pub(crate) fn branch_point_identity(
+        &self,
+        config: &StageConfig,
+        base: &MessageBase,
+        token_start: u64,
+        token_ids: &[i32],
+    ) -> Option<PrefillKvIdentity> {
+        let namespace = self.radix_namespace(config, base, token_start);
+        let shared = self
+            .radix
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .shared_path_tokens(&namespace, token_ids);
+        (shared > 0).then(|| self.prefill_identity(config, base, token_start, &token_ids[..shared]))
     }
 
     pub(crate) fn exact_shared_checkpoint_token_count(&self, token_count: u64) -> Option<u64> {
@@ -409,6 +441,71 @@ mod tests {
 
         assert_eq!(hit.matched_tokens, 2214);
         assert_eq!(hit.value.page_id, recorded.page_id);
+    }
+
+    #[test]
+    fn branch_point_is_where_a_prompt_leaves_the_cached_paths() {
+        let config = StageConfig {
+            ctx_size: 8192,
+            model_id: "tiiuae/Falcon-H1-0.5B-Instruct-GGUF:Q4_K_M".to_string(),
+            kv_cache: Some(StageKvCacheConfig {
+                min_tokens: 256,
+                shared_prefix_stride_tokens: 128,
+                ..test_config().kv_cache.expect("test cache config")
+            }),
+            ..test_config()
+        };
+        let kv =
+            KvStageIntegration::from_test_state(&config, skippy_runtime::ModelStateKind::Recurrent)
+                .unwrap()
+                .expect("cache enabled");
+        let base = test_base();
+        let first = (0..4620).collect::<Vec<_>>();
+        let sibling: Vec<_> = first[..4100]
+            .iter()
+            .copied()
+            .chain(100_000..100_520)
+            .collect();
+        assert!(
+            kv.branch_point_identity(&config, &base, 0, &sibling)
+                .is_none()
+        );
+
+        // The first prompt's only checkpoint lies past where the sibling leaves it.
+        let grid = kv
+            .exact_shared_checkpoint_identity(&config, &base, 0, &first)
+            .expect("grid checkpoint");
+        assert_eq!(grid.identity.token_count, 4480);
+        kv.radix
+            .lock()
+            .unwrap()
+            .insert_recurrent(
+                grid.namespace.clone(),
+                &grid.token_ids,
+                1,
+                super::super::RadixExactEntry::new(
+                    grid.page_id.clone(),
+                    ExactStatePayload::kv_recurrent(Vec::new(), vec![1]),
+                    ExactStateExtra::default(),
+                    true,
+                ),
+            )
+            .unwrap();
+        let branch = kv
+            .branch_point_identity(&config, &base, 0, &sibling)
+            .expect("branch point");
+        assert_eq!(branch.identity.token_count, 4100);
+        assert_eq!(branch.token_ids, sibling[..4100]);
+        assert_eq!(branch.namespace, grid.namespace);
+
+        let other_template = MessageBase {
+            chat_template_id: Some("other".to_string()),
+            ..test_base()
+        };
+        assert!(
+            kv.branch_point_identity(&config, &other_template, 0, &sibling)
+                .is_none()
+        );
     }
 
     #[test]
