@@ -170,6 +170,15 @@ answers beside its AIPerf export. A server may set its own `context_per_lane` fo
 conversations longer than the scenario's, and its pool, if it has one, must hold
 that much for each conversation in flight.
 
+Every model is served a lane no longer than it was trained on: the server's
+context per lane, cut to the `context_length` in the model's GGUF header, which
+the record keeps beside the model's revision. Past it a model has never seen a
+position and writes nonsense, which a mixture of experts routes through other
+experts than real text, so its speed would not be its speed. A shorter lane also
+keeps only the AgentX traces that fit it, so a model's conversation numbers
+compare its arms with each other, not with another model's. A generated point
+longer than a model's trained context fails that model's step.
+
 An arm that lacks a setting, such as `--kv-pool-tokens` on a commit from before
 the pool existed, runs without it. Each sample records what was applied and
 what the arm did not support. All arms are probed before model measurements begin.
@@ -233,9 +242,10 @@ Stored rows retain their actual timestamps for future trend analysis.
 For graphs over time it also writes `LABEL-rows.jsonl` beside each job's
 `LABEL-performance.json`, LABEL being the job's node or `any`: one row per measured sample,
 with the job, when the run started, the host, the arm's commit and when it was
-committed, the model revision, the server's lanes, pool and context per lane, the
-point's concurrency, dataset, depth, token counts, requests and duration (null
-where the point has none), the round, and each metric as its own column.
+committed, the model revision, the server's lanes and pool, the lane the model
+was served, the point's concurrency, dataset, depth, token counts, requests and
+duration (null where the point has none), the round, and each metric as its own
+column.
 A rejected point keeps its row, with null metrics and the `rejected` entry as JSON text.
 An arm taken from a pull request has `on_main` false and its number in
 `pull_request`; one taken from a branch has `on_main` false and its name in `branch`;
@@ -258,3 +268,7 @@ group by all order by committed_at, model, point, arm;
   and `ignore_eos` handling are taken from its documentation; the first run
   confirms them, and a renamed metric shows as null with the raw export kept.
 - Nothing here has run on hardware yet.
+- Admission counts weights and a fixed reserve, sized for the CI ladder at a
+  32K pool, not the KV cache a longer lane needs: about 10 GiB for a 24B dense
+  model at 64K. A model whose cache outgrows the reserve can spill KV to host
+  memory on a discrete GPU; its server log shows the KV buffer sizes.

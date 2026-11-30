@@ -9,7 +9,7 @@ from .inference_charts import health_charts
 from .inference_markdown import HEALTH_LABELS, health_sections, plain, table
 from .inference_nightly_metrics import metric_value
 from .performance_load import request_rate
-from .performance_plan import lane_context
+from .performance_plan import model_context
 
 # Higher is better for rates; lower is better for latencies.
 HEADLINE = {"output_tok_s": "higher", "ttft_ms_p50": "lower", "itl_ms_p50": "lower"}
@@ -165,7 +165,7 @@ def rows(record, shape, committed_at, job, pull_requests, branches=None):
             "pull_request": pull_request, "branch": branch,
             "model": sample["model"], "model_revision": record["models"][sample["model"]]["revision"],
             "server": sample["server"], "lanes": server["lanes"], "pool_tokens": server["pool_tokens"],
-            "context_per_lane": lane_context(shape, server),
+            "context_per_lane": model_context(shape, server, record["models"][sample["model"]]["trained_context"]),
             "point": sample["point"], "concurrency": point["concurrency"], "dataset": point.get("dataset"),
             "depth": point.get("depth"), "input_tokens": point.get("input_tokens"),
             "output_tokens": point.get("output_tokens"), "requests": point.get("requests"),

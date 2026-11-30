@@ -70,6 +70,18 @@ def lane_context(shape, server):
     return server.get("context_per_lane", shape["context_per_lane"])
 
 
+def model_context(shape, server, trained):
+    """The lane a model is served with: the server's, cut to what the model was trained on.
+    Past that it has never seen a position, so it writes nonsense, and a mixture of experts
+    routes nonsense through other experts than real text would."""
+    return min(lane_context(shape, server), trained)
+
+
+def request_tokens(point):
+    """What one request of generated prompts holds at its longest: prefix, prompt and output."""
+    return point["depth"] + point["input_tokens"] + point["output_tokens"]
+
+
 def generated_point(point, context):
     """A point of generated prompts: its request shape, which one lane must hold whole."""
     if set(point) - {"request_rate"} != POINT_FIELDS:
@@ -79,7 +91,7 @@ def generated_point(point, context):
     for field in ("concurrency", "input_tokens", "output_tokens", "requests"):
         count(point[field], f'{point["id"]} {field}')
     count(point["depth"], f'{point["id"]} depth', 0)
-    if point["depth"] + point["input_tokens"] + point["output_tokens"] > context:
+    if request_tokens(point) > context:
         raise ValueError(f'{point["id"]}: one request exceeds a lane\'s context')
 
 

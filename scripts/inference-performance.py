@@ -20,6 +20,7 @@ from urllib.request import Request
 from lib.ci_artifacts import digest, read_json, write_json
 from lib.ci_process import cancel_on_signal, capture, command, start, stop
 from lib.ci_smoke import curl
+from lib.gguf_header import trained_context
 from lib.inference_checks import ENDPOINT, offload
 from lib.inference_inputs import admit as admit_model
 from lib.inference_inputs import fixture
@@ -27,8 +28,8 @@ from lib.jy_qualification import ORIGIN, Pilot
 from lib.performance_arms import build, capabilities, may_reject, server_args, server_flags, supports
 from lib.performance_backends import BACKENDS
 from lib.performance_load import request_rate, run_point, tokenizer
-from lib.performance_plan import (SCENARIO, arms, branch_name, job_spec, lane_context, models, nodes,
-                                  pull_request_head, pull_request_number, scenario)
+from lib.performance_plan import (SCENARIO, arms, branch_name, job_spec, model_context, models, nodes,
+                                  pull_request_head, pull_request_number, request_tokens, scenario)
 from lib.performance_report import markdown, rows, summarize
 
 REPO = "Mesh-LLM/skippy"
@@ -302,7 +303,11 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
             prefixes=("MTL",), backend=None):
     """`index` is the round, or None for a diagnostic pass that writes `trace`."""
     coordinate = f'{inputs["repo"]}@{inputs["revision"]}'
-    context = lane_context(shape, server)
+    context = model_context(shape, server, inputs["trained_context"])
+    beyond = [point["id"] for point in server["points"]
+              if "dataset" not in point and request_tokens(point) > context]
+    if beyond:
+        raise ValueError(f'{key} was trained on {context} tokens, fewer than {", ".join(beyond)} sends')
     args, applied, missing = server_args(built, help_text, model, coordinate, context, server)
     overrides = None if trace is None else traced(built, help_text, args, applied, missing, trace)
     pass_name = "trace" if index is None else f"r{index + 1}"
@@ -377,8 +382,9 @@ def prepare_model(key):
     if available < sum(file["size"] for file in inputs["files"]) + entry["reserve_gib"] * 1024**3:
         raise ValueError(f"{key}: insufficient {plan['backend']} free memory for weights and reserve")
     model = admit_model(key, inputs)
-    inputs = {**inputs, "tokenizer_path": str(tokenizer(inputs))}
-    record["models"][key] = {"repo": inputs["repo"], "revision": inputs["revision"], "files": inputs["files"]}
+    inputs = {**inputs, "tokenizer_path": str(tokenizer(inputs)), "trained_context": trained_context(model)}
+    record["models"][key] = {"repo": inputs["repo"], "revision": inputs["revision"], "files": inputs["files"],
+                             "trained_context": inputs["trained_context"]}
     MODELS.mkdir(parents=True, exist_ok=True)
     write_json(MODELS / f"{key}.json", {"model": str(model), "inputs": inputs})
     write_json(artifacts() / RECORD, record)

@@ -1,6 +1,7 @@
 """Offline checks for the performance comparison's plan, servers, parsing and report."""
 
 import json
+import struct
 import unittest
 from pathlib import Path
 from runpy import run_path
@@ -8,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from lib import performance_arms, performance_backends, performance_plan
+from lib.gguf_header import trained_context
 from lib.performance_arms import REQUIRED, capabilities, may_reject, server_args
 from lib.performance_load import (DATASETS, conversation_args, measurements, profile_args, rejection,
                                   request_rate, run_point)
@@ -89,7 +91,63 @@ def with_server(server):
     return shape
 
 
+def gguf(path, *pairs):
+    """A GGUF v3 header of (key, type, value) pairs and no tensors; arrays are (item type, values)."""
+    def string(text):
+        data = text.encode()
+        return struct.pack("<Q", len(data)) + data
+
+    def scalar(kind, value):
+        return string(value) if kind == 8 else struct.pack("<I", value)
+
+    body = b""
+    for key, kind, value in pairs:
+        body += string(key) + struct.pack("<I", kind)
+        if kind == 9:
+            item, values = value
+            body += struct.pack("<IQ", item, len(values)) + b"".join(scalar(item, entry) for entry in values)
+        else:
+            body += scalar(kind, value)
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, len(pairs)) + body)
+
+
 class ConversationTests(unittest.TestCase):
+    def test_the_trained_context_is_read_past_the_vocabulary_in_either_order(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "m.gguf"
+            gguf(path, ("general.architecture", 8, "llama"), ("tokenizer.ggml.tokens", 9, (8, ["a", "bc"])),
+                 ("tokenizer.ggml.token_type", 9, (4, [1, 1])), ("llama.context_length", 4, 131072))
+            self.assertEqual(trained_context(path), 131072)
+            gguf(path, ("gemma3.context_length", 4, 32768), ("general.architecture", 8, "gemma3"))
+            self.assertEqual(trained_context(path), 32768)
+            for pairs in ([("general.architecture", 8, "llama"), ("gemma3.context_length", 4, 32768)],
+                          [("llama.context_length", 4, 0), ("general.architecture", 8, "llama")]):
+                gguf(path, *pairs)
+                with self.assertRaises(ValueError):
+                    trained_context(path)
+            path.write_bytes(b"PK\x03\x04")
+            with self.assertRaises(ValueError):
+                trained_context(path)
+
+    def test_a_model_is_served_no_more_context_than_it_was_trained_on(self):
+        measure = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))["measure"]
+        built = {"label": "reference", "kind": "llama-server", "binary": "/b/llama-server"}
+        server = {**CONVERSATIONS, "points": CONVERSATIONS["points"][:1]}
+        inputs = {"repo": "org/m", "revision": "rev", "tokenizer_path": "/t", "trained_context": 12000}
+        shape = {"context_per_lane": 8192, "warmup_requests": 2}
+        start, load = Mock(return_value=Mock()), Mock(return_value=({"output_tok_s": 1.0}, None))
+        with TemporaryDirectory() as directory, patch.dict(
+                measure.__globals__, start=start, ready=Mock(), offload=Mock(), stop=Mock(), run_point=load):
+            measure(built, "", "/m.gguf", inputs, "m", 0, server, shape, Path(directory))
+            args = start.call_args.args[0]
+            self.assertEqual((load.call_args.kwargs["context"], args[args.index("-c") + 1]), (12000, str(12000 * 4)))
+            long = {"id": "lanes1-long", "lanes": 1, "pool_tokens": None, "points": [
+                {"id": "c1-long", "concurrency": 1, "depth": 8000, "input_tokens": 64, "output_tokens": 64,
+                 "requests": 1}]}
+            with self.assertRaisesRegex(ValueError, "trained on 8000 tokens"):
+                measure(built, "", "/m.gguf", {**inputs, "trained_context": 8000}, "m", 0, long, shape,
+                        Path(directory))
+            self.assertEqual(start.call_count, 1)
     def test_the_shipped_conversation_servers_run_only_when_named(self):
         shipped = performance_plan.read_json(performance_plan.SCENARIO)["servers"]
         replaying = [server["id"] for server in shipped if any("dataset" in point for point in server["points"])]
@@ -611,7 +669,7 @@ class RejectionTests(unittest.TestCase):
         measure = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))["measure"]
         built = {"label": "reference", "kind": "llama-server", "binary": "/b/llama-server"}
         server = {"id": "lanes4-pool16k", "lanes": 4, "pool_tokens": 16384, "points": [self.point]}
-        inputs = {"repo": "org/m", "revision": "rev", "tokenizer_path": "/t"}
+        inputs = {"repo": "org/m", "revision": "rev", "tokenizer_path": "/t", "trained_context": 32768}
         shape = {"context_per_lane": 8192, "warmup_requests": 2}
         rejected = {"requests": 4, "failed": 4, "cut_short": 0, "errors": []}
         process, load = Mock(), Mock(return_value=({"output_tok_s": None}, rejected))
@@ -730,7 +788,8 @@ class ReportTests(unittest.TestCase):
                   "host": {"chip": "Apple M1 Ultra", "node": "n1"},
                   "arms": [{"label": "baseline", "kind": "skippy", "sha": "b" * 40, "binary_sha256": "f" * 64},
                            {"label": "candidate", "kind": "skippy", "sha": "a" * 40, "binary_sha256": "f" * 64}],
-                  "models": {"qwen35-4b": {"revision": "r1"}}, "samples": [measured, {**measured, "arm": "candidate"}],
+                  "models": {"qwen35-4b": {"revision": "r1", "trained_context": 262144}},
+                  "samples": [measured, {**measured, "arm": "candidate"}],
                   "diagnostic": {"samples": [{**measured, "round": None}]}}
         row, pulled = performance_report.rows(record, shape, {"b" * 40: "2026-11-20T10:16:30Z"}, "job_1",
                                               {"candidate": 130, "baseline": None})
@@ -760,10 +819,11 @@ class ReportTests(unittest.TestCase):
                   "rejected": None}
         record = {"harness": "d" * 40, "scenario_sha256": "e" * 64, "host": {"backend": "metal"},
                   "arms": [{"label": "candidate", "kind": "skippy", "sha": "a" * 40, "binary_sha256": "f" * 64}],
-                  "models": {"qwen35-4b": {"revision": "r1"}}, "samples": [sample]}
+                  "models": {"qwen35-4b": {"revision": "r1", "trained_context": 12000}}, "samples": [sample]}
         row, = performance_report.rows(record, shape, {}, "job_1", {})
+        # served at the 12,000 tokens the model was trained on, not the server's 16,384
         self.assertEqual((row["schema_version"], row["dataset"], row["duration_s"], row["context_per_lane"]),
-                         (3, "agentx", 600, 16384))
+                         (3, "agentx", 600, 12000))
         self.assertEqual((row["depth"], row["input_tokens"], row["requests"], row["request_rate"]),
                          (None, None, None, None))
 
