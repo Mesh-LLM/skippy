@@ -146,5 +146,7 @@ def may_reject(built, server, point):
     held to every point, and so is `llama-server` inside its pool.
     """
     pool = server["pool_tokens"]
-    in_flight = point["concurrency"] * (point["depth"] + point["input_tokens"] + point["output_tokens"])
-    return built["kind"] == "llama-server" and pool is not None and in_flight > pool
+    if built["kind"] != "llama-server" or pool is None or "dataset" in point:
+        # A conversation point's pool holds a full lane for each conversation, as the scenario checks.
+        return False
+    return point["concurrency"] * (point["depth"] + point["input_tokens"] + point["output_tokens"]) > pool

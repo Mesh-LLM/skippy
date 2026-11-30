@@ -9,10 +9,21 @@ from pathlib import Path
 
 from .ci_artifacts import read_json
 from .ci_process import command
+from .inference_checks import verify_corpus
 from .inference_inputs import downloaded_path, safe_relative
 
 AIPERF = ["uv", "tool", "run", "--python", "3.12", "--constraints", "ci/aiperf-requirements.lock",
           "--from", "aiperf==0.13.0", "aiperf", "profile"]
+# A conversation point replays recorded conversations, each turn sent with the turns before it,
+# instead of generated prompts. `bound` is what ends it: AgentX paces its turns from the traces'
+# own gaps, so it runs for a time; ShareGPT sends each turn once the last is answered, so it runs
+# for a number of requests.
+DATASETS = {
+    "agentx": {"corpus": "ci/inference-corpus.json", "bound": "duration_s"},
+    "sharegpt": {"corpus": "ci/inference-chat-corpus.json", "bound": "requests"},
+}
+# AgentX's scenario holds a shorter run to be no submission; a comparison is not one.
+AGENTX_MINIMUM_S = 900
 # Output name -> (AIPerf export metric, statistic). Missing metrics stay null; the raw
 # export is retained beside them, so a renamed field is visible rather than zero.
 METRICS = {
@@ -49,19 +60,45 @@ def request_rate(point, backend):
     return rates[backend]
 
 
-def profile_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, rate=None):
-    args = [
+def dataset(point):
+    """The dataset a conversation point replays, or None for a point of generated prompts."""
+    return DATASETS[point["dataset"]] if "dataset" in point else None
+
+
+def common_args(endpoint, point, coordinate, tokenizer_path, directory):
+    return [
         *AIPERF, "--ui", "simple", "--url", endpoint, "--endpoint-type", "chat", "--streaming",
         # Nothing here reads AIPerf's server metrics or GPU telemetry, and under load their
         # optional collectors miss heartbeats, which marks the whole run incomplete.
         "--no-server-metrics", "--no-gpu-telemetry",
         "--model", coordinate, "--tokenizer", str(tokenizer_path), "--random-seed", "42",
         "--use-server-token-count", "--concurrency", str(point["concurrency"]),
+        "--artifact-dir", str(directory),
+    ]
+
+
+def conversation_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, context, corpus):
+    args = [*common_args(endpoint, point, coordinate, tokenizer_path, directory),
+            "--public-dataset", corpus["alias"]]
+    if point["dataset"] == "agentx":
+        # The scenario the nightly runs: it sets the trace pacing and ignore_eos itself, and
+        # keeps only the traces whose turns fit a lane.
+        args += ["--scenario", "inferencex-agentx-mvp", "--max-context-length", str(context),
+                 "--cache-bust", "first-turn-prefix", "--benchmark-duration", str(point["duration_s"])]
+        return args + (["--unsafe-override"] if point["duration_s"] < AGENTX_MINIMUM_S else [])
+    # Each turn asks for its recorded reply's length and gets all of it, so every arm
+    # generates the same tokens whatever its model would have stopped at.
+    return args + ["--request-count", str(point["requests"]), "--warmup-request-count", str(warmup),
+                   "--extra-inputs", "ignore_eos:true"]
+
+
+def profile_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, rate=None):
+    args = [
+        *common_args(endpoint, point, coordinate, tokenizer_path, directory),
         "--request-count", str(point["requests"]), "--warmup-request-count", str(warmup),
         "--synthetic-input-tokens-mean", str(point["input_tokens"]),
         "--synthetic-input-tokens-stddev", "0", "--output-tokens-mean", str(point["output_tokens"]),
         "--output-tokens-stddev", "0", "--extra-inputs", "ignore_eos:true",
-        "--artifact-dir", str(directory),
     ]
     if rate is not None:
         # Requests arrive on their own schedule, seeded so every arm sees the same one, and the
@@ -114,23 +151,33 @@ def rejection(directory, requests):
                        for error, count in sorted(failed.items())]}
 
 
-def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Path, *, may_reject,
+def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Path, *, may_reject, context,
               rate=None):
-    """One point's metrics, or null metrics and what the server rejected where it may reject."""
-    failure = None
+    """One point's metrics, or null metrics and what the server rejected where it may reject.
+    `context` is a lane's, which every turn of a replayed AgentX trace must fit."""
+    failure, entry = None, dataset(point)
+    if entry is None:
+        args = profile_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, rate)
+    else:
+        corpus = read_json(Path(entry["corpus"]))
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        # The loader resolves the dataset's main branch; the pin holds only if main has not moved.
+        verify_corpus(corpus, directory.parent, f'{point["id"]}-before')
+        args = conversation_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, context, corpus)
     # AIPerf stages its ZeroMQ event bus under TMPDIR, and the job's own TMPDIR
     # lives under the workspace, whose path can exceed the 103-byte unix-socket
     # limit (this Mac's "Application Support" tree) before AIPerf adds its own
     # nesting. Anchor a short, space-free TMPDIR at /tmp instead.
     short_tmp = Path(tempfile.mkdtemp(prefix="aiperf-tmp-", dir="/tmp"))
     try:
-        command(profile_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, rate),
-                timeout=5400, overrides={"TMPDIR": str(short_tmp)})
+        command(args, timeout=5400, overrides={"TMPDIR": str(short_tmp)})
     except subprocess.CalledProcessError as error:
         # AIPerf exits non-zero, with no summary export, when every measured request failed.
         failure = error
     finally:
         shutil.rmtree(short_tmp, ignore_errors=True)
+    if entry is not None:
+        verify_corpus(corpus, directory.parent, f'{point["id"]}-after')
     rejected = rejection(directory, point["requests"]) if may_reject else None
     if rejected is not None:
         return dict.fromkeys(METRICS), rejected

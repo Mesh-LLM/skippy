@@ -9,7 +9,8 @@ from unittest.mock import Mock, patch
 
 from lib import performance_arms, performance_backends, performance_plan
 from lib.performance_arms import REQUIRED, capabilities, may_reject, server_args
-from lib.performance_load import measurements, profile_args, rejection, request_rate, run_point
+from lib.performance_load import (DATASETS, conversation_args, measurements, profile_args, rejection,
+                                  request_rate, run_point)
 from lib import performance_report
 from lib.performance_report import markdown, summarize
 
@@ -74,6 +75,95 @@ class ScenarioTests(unittest.TestCase):
             with patch.object(performance_plan, "read_json", return_value=broken):
                 with self.assertRaises(ValueError):
                     performance_plan.scenario()
+
+
+CONVERSATIONS = {"id": "lanes4-conversations", "lanes": 4, "pool_tokens": None, "context_per_lane": 16384,
+                 "points": [{"id": "c1-agentx", "dataset": "agentx", "concurrency": 1, "duration_s": 600},
+                            {"id": "c4-sharegpt", "dataset": "sharegpt", "concurrency": 4, "requests": 32}]}
+
+
+def with_server(server):
+    """The shipped scenario plus `server`, as `read_json` would return it."""
+    shape = performance_plan.read_json(performance_plan.SCENARIO)
+    shape["servers"].append(json.loads(json.dumps(server)))
+    return shape
+
+
+class ConversationTests(unittest.TestCase):
+    def test_every_dataset_is_pinned_to_a_commit(self):
+        for entry in DATASETS.values():
+            corpus = performance_plan.read_json(performance_plan.ROOT / entry["corpus"])
+            self.assertEqual(set(corpus), {"repo", "revision", "alias"})
+            self.assertRegex(corpus["revision"], "^[0-9a-f]{40}$")
+
+    def test_a_conversation_point_names_a_dataset_and_only_the_bound_it_runs_to(self):
+        with patch.object(performance_plan, "read_json", return_value=with_server(CONVERSATIONS)):
+            server, = performance_plan.scenario([CONVERSATIONS["id"]])["servers"]
+        self.assertEqual(performance_plan.lane_context({"context_per_lane": 8192}, server), 16384)
+        for change in ({"dataset": "wikipedia"}, {"dataset": ["agentx"]}, {"requests": 8}, {"duration_s": 59},
+                       {"duration_s": 3601}, {"depth": 0}, {"concurrency": 5}):
+            broken = json.loads(json.dumps(CONVERSATIONS))
+            broken["points"][0].update(change)
+            with patch.object(performance_plan, "read_json", return_value=with_server(broken)):
+                with self.assertRaises(ValueError):
+                    performance_plan.scenario([broken["id"]])
+
+    def test_a_conversation_servers_pool_holds_a_full_lane_for_each_conversation_in_flight(self):
+        reference = {"label": "reference", "kind": "llama-server", "binary": "/b/llama-server"}
+        for pool in (16384 * 4, 16384 * 4 - 1):
+            server = {**CONVERSATIONS, "pool_tokens": pool}
+            with patch.object(performance_plan, "read_json", return_value=with_server(server)):
+                if pool < 16384 * 4:
+                    with self.assertRaises(ValueError):
+                        performance_plan.scenario([server["id"]])
+                    continue
+                checked, = performance_plan.scenario([server["id"]])["servers"]
+            # Fitted, a conversation's failed request is a fault on every arm.
+            self.assertFalse(any(may_reject(reference, checked, point) for point in checked["points"]))
+
+    def test_a_conversation_point_replays_its_dataset_instead_of_generated_prompts(self):
+        agentx, sharegpt = CONVERSATIONS["points"]
+        args = conversation_args("http://e", agentx, "m@r", "/t", 2, Path("/a"), 16384, {"alias": "traces"})
+        self.assertEqual([args[args.index(flag) + 1] for flag in ("--scenario", "--public-dataset",
+                                                                 "--max-context-length", "--benchmark-duration")],
+                         ["inferencex-agentx-mvp", "traces", "16384", "600"])
+        self.assertIn("--unsafe-override", args)
+        full = conversation_args("http://e", {**agentx, "duration_s": 900}, "m@r", "/t", 2, Path("/a"), 16384,
+                                 {"alias": "traces"})
+        self.assertNotIn("--unsafe-override", full)
+        chat = conversation_args("http://e", sharegpt, "m@r", "/t", 2, Path("/a"), 16384, {"alias": "sharegpt"})
+        self.assertEqual([chat[chat.index(flag) + 1] for flag in ("--public-dataset", "--request-count",
+                                                                 "--concurrency", "--extra-inputs")],
+                         ["sharegpt", "32", "4", "ignore_eos:true"])
+        self.assertFalse([arg for arg in chat if arg.startswith("--synthetic") or arg == "--scenario"])
+
+    def test_a_conversation_point_checks_its_pin_before_and_after_even_when_aiperf_fails(self):
+        from subprocess import CalledProcessError
+        from tempfile import TemporaryDirectory
+        agentx = CONVERSATIONS["points"][0]
+        with TemporaryDirectory() as directory, patch("lib.performance_load.verify_corpus") as verify, \
+                patch("lib.performance_load.command", side_effect=CalledProcessError(1, ["aiperf"])) as load:
+            with self.assertRaises(CalledProcessError):
+                run_point("http://e", agentx, "m@r", "/t", 2, Path(directory) / "run" / agentx["id"],
+                          may_reject=False, context=16384)
+            self.assertTrue((Path(directory) / "run").is_dir())
+        self.assertEqual([call.args[2] for call in verify.call_args_list], ["c1-agentx-before", "c1-agentx-after"])
+        self.assertIn("--max-context-length", load.call_args.args[0])
+
+    def test_a_replaying_plan_is_bounded_by_its_time_and_estimates_it(self):
+        arm_list = performance_plan.arms("a" * 40, "b" * 40, None)
+        agentx = CONVERSATIONS["points"][0]
+        traces = {**CONVERSATIONS, "id": "lanes1-agentx", "lanes": 1, "points": [agentx]}
+        with patch.object(performance_plan, "read_json", return_value=with_server(traces)):
+            harness = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, None, "any",
+                                                servers=[traces["id"]])["harness"]
+        self.assertEqual((harness["trace"]["kind"], harness["duration_s"]), ("file", 600 * 3 * 2))
+        self.assertNotIn("request_count", harness)
+        generated = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, None, "any")["harness"]
+        self.assertEqual(generated["trace"]["kind"], "synthetic")
+        self.assertNotIn("duration_s", generated)
+        self.assertAlmostEqual(performance_plan.measure_minutes(CONVERSATIONS, "metal"),
+                               0.5 + (120 + 600 + 120 + 32 * 4) / 60)
 
 
 class PlanTests(unittest.TestCase):
@@ -458,7 +548,7 @@ class RejectionTests(unittest.TestCase):
 
     def drive(self, directory, may_reject):
         return run_point("http://127.0.0.1:9337", self.point, "org/m@rev", "/t", 2, Path(directory),
-                         may_reject=may_reject)
+                         may_reject=may_reject, context=8192)
 
     def test_rejection_counts_failed_and_cut_short_requests_among_the_measured_ones(self):
         from tempfile import TemporaryDirectory
@@ -650,6 +740,22 @@ class ReportTests(unittest.TestCase):
         record["samples"] = [{**measured, "metrics": {"output_tok_s": None}, "rejected": rejected}]
         stored, = performance_report.rows(record, shape, {}, "job_1", {})
         self.assertEqual((stored["output_tok_s"], json.loads(stored["rejected"])), (None, rejected))
+        self.assertEqual((stored["dataset"], stored["duration_s"], stored["context_per_lane"]),
+                         (None, None, shape["context_per_lane"]))
+
+    def test_a_conversation_row_names_its_dataset_and_has_no_generated_shape(self):
+        shape = {**performance_plan.scenario(), "servers": [CONVERSATIONS]}
+        sample = {"model": "qwen35-4b", "round": 1, "arm": "candidate", "server": CONVERSATIONS["id"],
+                  "point": "c1-agentx", "applied": {}, "unsupported": [], "metrics": {"output_tok_s": 40.0},
+                  "rejected": None}
+        record = {"harness": "d" * 40, "scenario_sha256": "e" * 64, "host": {"backend": "metal"},
+                  "arms": [{"label": "candidate", "kind": "skippy", "sha": "a" * 40, "binary_sha256": "f" * 64}],
+                  "models": {"qwen35-4b": {"revision": "r1"}}, "samples": [sample]}
+        row, = performance_report.rows(record, shape, {}, "job_1", {})
+        self.assertEqual((row["schema_version"], row["dataset"], row["duration_s"], row["context_per_lane"]),
+                         (3, "agentx", 600, 16384))
+        self.assertEqual((row["depth"], row["input_tokens"], row["requests"], row["request_rate"]),
+                         (None, None, None, None))
 
 
 if __name__ == "__main__":

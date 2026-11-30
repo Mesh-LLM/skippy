@@ -117,7 +117,9 @@ for the start, each model, each arm's server in each round, each trace pass and
 the final archive), and after each the command writes the percent of the job's
 expected time spent to `$JIANYANG_PROGRESS_PATH`, with what just finished. The
 expected times are rough: fifteen minutes for a Skippy build, five for
-`llama-server`, and half a minute per server start plus two seconds per request.
+`llama-server`, and half a minute per server start plus two seconds per request,
+or for a conversation point two minutes to load its dataset plus its duration or
+four seconds a turn.
 A failed step names itself on stderr and the archive still runs.
 
 The scenario covers one request at a time, four lanes with short and long
@@ -133,7 +135,7 @@ itself (context, lanes, pool, speculation, telemetry). An arm whose build lacks
 one of them fails before any round, since without it the variant would measure
 the server it varies.
 
-A point drives its server one of two ways. By default AIPerf keeps `concurrency`
+A point drives its server one of three ways. By default AIPerf keeps `concurrency`
 requests in flight, sending the next as one finishes. Requests that finish together
 are then replaced together, so a policy that lets them finish together keeps every
 wave as synchronized as the first. A point with `request_rate` instead sends requests
@@ -142,6 +144,25 @@ at that many a second, in a Poisson schedule seeded the same for every arm, with
 slowest arm served with four in flight on the lab's host for it, as each backend's
 hardware serves a different rate; a plan for a backend a rate point has no rate for
 is refused.
+
+A point with `dataset` replays recorded conversations instead of generated prompts,
+`concurrency` of them at a time, each turn sent with every turn before it, so a
+conversation re-reads its own growing prefix the way a chat client does:
+
+- `agentx` replays the Claude Code traces admitted in `inference-corpus.json` under
+  the nightly's `inferencex-agentx-mvp` scenario, keeping only traces whose peak
+  context fits a lane. The traces pace their own turns, so the point runs for
+  `duration_s` (60 to 3,600 seconds); below the scenario's 900 it passes
+  `--unsafe-override`, which marks the run as no submission and changes nothing else.
+- `sharegpt` replays ShareGPT's conversations, as split to about 2,048 tokens,
+  pinned in `inference-chat-corpus.json`, for `requests` turns. Each turn asks for
+  its recorded reply's length with `ignore_eos`, so every arm generates the same tokens.
+
+AIPerf's loaders resolve each dataset's main branch, so the point checks main
+against the pin before and after it runs, as qualification does, and keeps both
+answers beside its AIPerf export. A server may set its own `context_per_lane` for
+conversations longer than the scenario's, and its pool, if it has one, must hold
+that much for each conversation in flight.
 
 An arm that lacks a setting, such as `--kv-pool-tokens` on a commit from before
 the pool existed, runs without it. Each sample records what was applied and
@@ -156,7 +177,8 @@ A failed request fails the job: a point counts only when AIPerf reports every
 request served. `llama-server` has one exception. It frees KV from idle slots
 only, so at a point whose requests, all in flight, need more than its pool holds
 it fails them: sixteen lanes at depth 4,096 in the 32K pool, and four lanes at
-that depth in the 16K pool. There the failures are its result. The sample keeps
+that depth in the 16K pool. There the failures are its result; a conversation
+point's pool is held to fit, so there they are faults as well. The sample keeps
 them as `rejected`, with null metrics, and the summary table shows `rejected` for
 that arm. The server must still be running afterwards, or the job fails. A Skippy
 arm is held to every point.
@@ -205,8 +227,9 @@ Stored rows retain their actual timestamps for future trend analysis.
 For graphs over time it also writes `LABEL-rows.jsonl` beside each job's
 `LABEL-performance.json`, LABEL being the job's node or `any`: one row per measured sample,
 with the job, when the run started, the host, the arm's commit and when it was
-committed, the model revision, the server's lanes and pool, the point's
-concurrency, depth and token counts, the round, and each metric as its own column.
+committed, the model revision, the server's lanes, pool and context per lane, the
+point's concurrency, dataset, depth, token counts, requests and duration (null
+where the point has none), the round, and each metric as its own column.
 A rejected point keeps its row, with null metrics and the `rejected` entry as JSON text.
 An arm taken from a pull request has `on_main` false and its number in
 `pull_request`; one taken from a branch has `on_main` false and its name in `branch`;

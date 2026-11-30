@@ -103,7 +103,7 @@ def verify_corpus(corpus, output, phase):
                              f'https://huggingface.co/api/datasets/{corpus["repo"]}/revision/main'], 60, local=False))
     write_json(output / f"corpus-{phase}.json", result)
     if not re.fullmatch(r"[0-9a-f]{40}", corpus["revision"]) or result.get("sha") != corpus["revision"]:
-        raise ValueError("AgentX corpus revision differs from the admitted pin")
+        raise ValueError(f'{corpus["repo"]} revision differs from the admitted pin')
 
 
 def retain(directory, output):

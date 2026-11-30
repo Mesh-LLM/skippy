@@ -9,6 +9,7 @@ from .inference_charts import health_charts
 from .inference_markdown import HEALTH_LABELS, health_sections, plain, table
 from .inference_nightly_metrics import metric_value
 from .performance_load import request_rate
+from .performance_plan import lane_context
 
 # Higher is better for rates; lower is better for latencies.
 HEADLINE = {"output_tok_s": "higher", "ttft_ms_p50": "lower", "itl_ms_p50": "lower"}
@@ -151,7 +152,7 @@ def rows(record, shape, committed_at, job, pull_requests, branches=None):
         branch = (branches or {}).get(sample["arm"])
         server, point = points[(sample["server"], sample["point"])]
         yield {
-            "schema_version": 2, "job": job, "started_at": record.get("started_at"),
+            "schema_version": 3, "job": job, "started_at": record.get("started_at"),
             "harness": record["harness"], "scenario_sha256": record["scenario_sha256"],
             "backend": host.get("backend"), "gpu": host.get("gpu"), "chip": host.get("chip"),
             "macos": host.get("macos"), "os": host.get("os"), "os_version": host.get("os_version"),
@@ -164,9 +165,11 @@ def rows(record, shape, committed_at, job, pull_requests, branches=None):
             "pull_request": pull_request, "branch": branch,
             "model": sample["model"], "model_revision": record["models"][sample["model"]]["revision"],
             "server": sample["server"], "lanes": server["lanes"], "pool_tokens": server["pool_tokens"],
-            "point": sample["point"], "concurrency": point["concurrency"], "depth": point["depth"],
-            "input_tokens": point["input_tokens"], "output_tokens": point["output_tokens"],
-            "requests": point["requests"], "request_rate": request_rate(point, host.get("backend")),
+            "context_per_lane": lane_context(shape, server),
+            "point": sample["point"], "concurrency": point["concurrency"], "dataset": point.get("dataset"),
+            "depth": point.get("depth"), "input_tokens": point.get("input_tokens"),
+            "output_tokens": point.get("output_tokens"), "requests": point.get("requests"),
+            "duration_s": point.get("duration_s"), "request_rate": request_rate(point, host.get("backend")),
             "round": sample["round"],
             "applied": json.dumps(sample["applied"], sort_keys=True),
             "unsupported": json.dumps(sample["unsupported"]),

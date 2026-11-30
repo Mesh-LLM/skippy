@@ -9,7 +9,7 @@ from pathlib import Path
 from .ci_artifacts import digest, read_json
 from .inference_inputs import fixture
 from .performance_backends import BACKENDS
-from .performance_load import request_rate
+from .performance_load import DATASETS, dataset, request_rate
 
 ROOT = Path(__file__).resolve().parents[2]
 SCENARIO = ROOT / "ci/inference-performance.json"
@@ -22,6 +22,9 @@ NODE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 MAX_ROUNDS = 9
 POINT_FIELDS = {"id", "concurrency", "depth", "input_tokens", "output_tokens", "requests"}
 SERVER_FIELDS = {"id", "lanes", "pool_tokens", "points"}
+# A conversation point's run is long enough to replay whole conversations, and ends well
+# inside the time AIPerf is given.
+DURATION_S = range(60, 3601)
 SKIPPY_FLAG = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 FLAG_VALUE = re.compile(r"[A-Za-z0-9._,:-]{1,64}")
 # server_args sets these on every Skippy arm, so a variant's own flags cannot change them
@@ -62,6 +65,41 @@ def rates(point):
     return value
 
 
+def lane_context(shape, server):
+    """A server's context per lane: its own, for conversations that outgrow the scenario's."""
+    return server.get("context_per_lane", shape["context_per_lane"])
+
+
+def generated_point(point, context):
+    """A point of generated prompts: its request shape, which one lane must hold whole."""
+    if set(point) - {"request_rate"} != POINT_FIELDS:
+        raise ValueError("invalid or duplicate performance point")
+    if "request_rate" in point:
+        rates(point)
+    for field in ("concurrency", "input_tokens", "output_tokens", "requests"):
+        count(point[field], f'{point["id"]} {field}')
+    count(point["depth"], f'{point["id"]} depth', 0)
+    if point["depth"] + point["input_tokens"] + point["output_tokens"] > context:
+        raise ValueError(f'{point["id"]}: one request exceeds a lane\'s context')
+
+
+def conversation_point(point, context, pool):
+    """A point replaying a pinned dataset, with only the bound its dataset runs to. A
+    conversation grows toward a lane's context, so the pool must hold a full lane for each one
+    in flight: a failed request is then a fault on every arm, never a pool `llama-server`
+    could not fit."""
+    entry = DATASETS.get(point["dataset"]) if type(point["dataset"]) is str else None
+    if entry is None or set(point) != {"id", "dataset", "concurrency", entry["bound"]}:
+        raise ValueError(f'{point["id"]}: a conversation point names one of {", ".join(DATASETS)} '
+                         "and the bound it runs to")
+    concurrency = count(point["concurrency"], f'{point["id"]} concurrency')
+    bound = count(point[entry["bound"]], f'{point["id"]} {entry["bound"]}')
+    if entry["bound"] == "duration_s" and bound not in DURATION_S:
+        raise ValueError(f'{point["id"]}: duration_s must be {DURATION_S.start} to {DURATION_S.stop - 1}')
+    if pool is not None and pool < concurrency * context:
+        raise ValueError(f'{point["id"]}: the pool must hold a full lane for every conversation in flight')
+
+
 def scenario(named=None):
     """The checked scenario; with `named`, only those servers and their points, to rerun one
     workload without the rest. A server with its own `skippy_flags` is a variant of another,
@@ -70,11 +108,11 @@ def scenario(named=None):
     if (set(value) != {"schema_version", "context_per_lane", "warmup_requests", "servers"}
             or value["schema_version"] != 1 or not value["servers"]):
         raise ValueError("invalid performance scenario")
-    context = count(value["context_per_lane"], "context_per_lane")
+    count(value["context_per_lane"], "context_per_lane")
     count(value["warmup_requests"], "warmup_requests", 0)
     servers, points, variants = set(), set(), set()
     for server in value["servers"]:
-        if set(server) - {"skippy_flags"} != SERVER_FIELDS or not server["points"]:
+        if set(server) - {"skippy_flags", "context_per_lane"} != SERVER_FIELDS or not server["points"]:
             raise ValueError("invalid performance server")
         if "skippy_flags" in server:
             skippy_flags(server)
@@ -83,21 +121,19 @@ def scenario(named=None):
             raise ValueError(f'duplicate performance server: {server["id"]}')
         servers.add(server["id"])
         lanes = count(server["lanes"], f'{server["id"]} lanes')
+        context = count(lane_context(value, server), f'{server["id"]} context_per_lane')
         if server["pool_tokens"] is not None and count(server["pool_tokens"], "pool_tokens") < context:
             raise ValueError(f'{server["id"]}: a KV pool must hold at least one lane\'s context')
         for point in server["points"]:
-            if set(point) - {"request_rate"} != POINT_FIELDS or point["id"] in points:
+            if type(point) is not dict or "id" not in point or point["id"] in points:
                 raise ValueError("invalid or duplicate performance point")
-            if "request_rate" in point:
-                rates(point)
             points.add(point["id"])
-            for field in ("concurrency", "input_tokens", "output_tokens", "requests"):
-                count(point[field], f'{point["id"]} {field}')
-            count(point["depth"], f'{point["id"]} depth', 0)
+            if "dataset" in point:
+                conversation_point(point, context, server["pool_tokens"])
+            else:
+                generated_point(point, context)
             if point["concurrency"] > lanes:
                 raise ValueError(f'{point["id"]}: concurrency exceeds the server\'s lanes')
-            if point["depth"] + point["input_tokens"] + point["output_tokens"] > context:
-                raise ValueError(f'{point["id"]}: one request exceeds a lane\'s context')
     if named is None:
         return {**value, "servers": [server for server in value["servers"] if server["id"] not in variants]}
     unknown = set(named) - servers
@@ -155,8 +191,12 @@ def round_order(arm_list, index):
 
 def measure_minutes(server, backend):
     """A server's start and its points' requests: about two seconds each when kept in flight,
-    and as long as their arrivals take at a point's own rate."""
+    and as long as their arrivals take at a point's own rate. A conversation point loads its
+    dataset for about two minutes, then runs its own time or about four seconds a turn."""
     def seconds(point):
+        entry = dataset(point)
+        if entry is not None:
+            return 120 + (point["duration_s"] if entry["bound"] == "duration_s" else point["requests"] * 4)
         rate = request_rate(point, backend)
         return point["requests"] * 2 if rate is None else point["requests"] / rate + 10
     return 0.5 + sum(seconds(point) for point in server["points"]) / 60
@@ -255,6 +295,12 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
     if servers is not None:
         plan["servers"] = servers
     points = [point for server in shape["servers"] for point in server["points"]]
+    runs = rounds * len(arm_list) * len(keys)
+    # A replayed point's requests are the dataset's; the scenario names it at its pin.
+    request_trace = {"kind": "file" if any(dataset(point) for point in points) else "synthetic",
+                     "ref": f"ci/inference-performance.json@{harness}", "sha256": digest(SCENARIO)}
+    bounds = {"request_count": sum(point.get("requests", 0) for point in points) * runs,
+              "duration_s": sum(point.get("duration_s", 0) for point in points) * runs}
     return {
         "name": f"skippy-inference-performance-{label}",
         "description": entry["description"] + " of " + ", ".join(
@@ -272,12 +318,11 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
             "command": job_command(job_steps(arm_list, keys, rounds, shape["servers"], trace, backend)),
         },
         "harness": {
-            "name": "custom", "version": "aiperf-0.13.0",
-            "trace": {"kind": "synthetic", "ref": f"ci/inference-performance.json@{harness}",
-                      "sha256": digest(SCENARIO)},
+            "name": "custom", "version": "aiperf-0.13.0", "trace": request_trace,
             "seed": 42, "warmup_requests": shape["warmup_requests"],
             "concurrency": sorted({point["concurrency"] for point in points}),
-            "request_count": sum(point["requests"] for point in points) * rounds * len(arm_list) * len(keys),
+            # JY needs at least one; a bound no point uses stays out rather than reading zero.
+            **{name: value for name, value in bounds.items() if value},
         },
         "budget": {"max_usd": 0, "max_duration_s": 18000, "grace_s": 300},
     }

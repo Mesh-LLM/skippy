@@ -27,8 +27,8 @@ from lib.jy_qualification import ORIGIN, Pilot
 from lib.performance_arms import build, capabilities, may_reject, server_args, server_flags, supports
 from lib.performance_backends import BACKENDS
 from lib.performance_load import request_rate, run_point, tokenizer
-from lib.performance_plan import (SCENARIO, arms, branch_name, job_spec, models, nodes, pull_request_head,
-                                  pull_request_number, scenario)
+from lib.performance_plan import (SCENARIO, arms, branch_name, job_spec, lane_context, models, nodes,
+                                  pull_request_head, pull_request_number, scenario)
 from lib.performance_report import markdown, rows, summarize
 
 REPO = "Mesh-LLM/skippy"
@@ -302,8 +302,8 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
             prefixes=("MTL",), backend=None):
     """`index` is the round, or None for a diagnostic pass that writes `trace`."""
     coordinate = f'{inputs["repo"]}@{inputs["revision"]}'
-    args, applied, missing = server_args(built, help_text, model, coordinate,
-                                         shape["context_per_lane"], server)
+    context = lane_context(shape, server)
+    args, applied, missing = server_args(built, help_text, model, coordinate, context, server)
     overrides = None if trace is None else traced(built, help_text, args, applied, missing, trace)
     pass_name = "trace" if index is None else f"r{index + 1}"
     name = f'{key}-{pass_name}-{built["label"]}-{server["id"]}'
@@ -318,7 +318,7 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
                 metrics, rejected = run_point(ENDPOINT, point, coordinate, inputs["tokenizer_path"],
                                               shape["warmup_requests"], WORK / "aiperf" / name / point["id"],
                                               may_reject=may_reject(built, server, point),
-                                              rate=request_rate(point, backend))
+                                              rate=request_rate(point, backend), context=context)
                 # A rejection is the answer of a server that is still serving; one that died is a fault.
                 if rejected is not None and process.poll() is not None:
                     raise RuntimeError("server exited while it was rejecting requests; inspect its log")
