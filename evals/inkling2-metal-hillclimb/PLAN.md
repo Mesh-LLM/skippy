@@ -377,3 +377,51 @@ during the first graph build after load - most likely the mid-build backend allo
 downstream of the batched mm. Reverted to keep the tree at the cand-10 state; the
 generalized concat helper design stands. Debug in a fresh session: run the local server
 under lldb to get the abort site, or move the concat surgery to a post-load hook.
+
+## SESSION 3 (2026-11-30 15:40 +11): campaign toward +50% continues
+
+Stack at session start: 0060-0067 (9 fusions), c1 31.0 in-job on a slow node day.
+
+### Delivered this session
+
+- **model_support/0025 (candidate 10, batched ctrl gain/forget)**: one [rank, 2*n_embd]
+  weight + one mm + two views replaces the launch-bound rank-64 GEMV pair. Follows the
+  diffusion-gemma synthetic-weight pattern (device default buft, WEIGHTS usage flag,
+  mutex, graceful fallback). VERDICT (job_hkb8c9rzny74g4g): c1 31.45 -> 31.75 (+0.96%),
+  digest 82bcb88c -> bd20c735, 5/20 near-tie flips (approved ulp class).
+- **model_support/0026 (candidate 11, batched attention projections)**: wq+attn_rel+
+  attn_sink_proj rows stacked per physical layer (wqkv_gate stays separate: its mm feeds
+  the 0063 sigmoid-gate fusion which requires a contiguous input). Strided 3d views of
+  the batched mm feed the clip chains directly (reshape_3d asserts contiguity; the fused
+  clip kernels take nb01/nb02). VERDICT: value-exact (0/20 additional flips), c1 neutral
+  (the attn projections were already at ~56% of peak bandwidth, not launch-bound).
+- **model_support/0027 (candidate 12, copy elimination)**: the message() and mixed-input
+  ggml_cont copies dropped (consumers read rows via strides). INKLING2_CONT_KEEP toggles
+  for A/B. A/B job_r94awe1yz71ed2t at d1f7b8fc (three phases: ctl = exact old stack,
+  gf = cand 10 only, cand = all three).
+- Patch-queue lessons recorded in the ledger: graph-level patches touching the inkling2
+  loop files belong in model_support/ (after 0001 creates those files), regenerated from
+  the model_support-0024 base; local 3-way git am can silently mask a broken queue.
+
+### Where the remaining time lives (op-census refreshed, session 3)
+
+Per decode graph (~5126 nodes): MUL_MAT 785, CONCAT 548, RMS_NORM 514, ADD 488, CONT 480
+(144 remain after 0027), MUL 425, UNARY 302, CPY 289, SSM_CONV 192, SUB/SQRT 144 each,
+SOFT_MAX/REPEAT 120 each, MUL_MAT_ID 96, FLASH_ATTN 48.
+
+The next big levers, ranked:
+1. **mix() prep fusion** (~576 dispatches/token): the mix() concat cascade (up to ~11
+   CONCATs per visit, O(K^2) bytes) + cont(transpose(states)) feeding the final mm.
+   Design: ONE kernel reading K block tensors, writing (a) the concat-layout states for
+   rms_norm+mm#1 and (b) the transposed layout for the final mm (both raw copies,
+   bit-exact by construction; rms_norm stays standalone). The K-src problem: fixed
+   16-pointer kernel signature with dummy slots, or a pointer-array args buffer.
+2. **mul_mv mid-size GEMV tuning** (g13's thread/unroll notes, MIT attribution): the
+   attn projections run at ~460 GB/s (56%); the router/mid GEMVs at 12-18%.
+3. **The dynamic-conv lag loop**: per lag a view + cont(transpose) + MUL + ADD
+   (roadmap item from campaign 1; the cont(transpose) per lag is eliminable only with a
+   stride-aware window mul or a fused lag kernel).
+4. The 96 cont(permute) pairs around the kq_b table gather.
+
+Node-day note: 4f19n3 ran FAST this session (stack control 31.45 vs 24.49 last session);
+only in-job paired phases are comparable.
