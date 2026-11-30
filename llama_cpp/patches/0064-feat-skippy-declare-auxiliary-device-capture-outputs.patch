@@ -1,4 +1,4 @@
-From 113ec759293961e2179cbb75ec8014a6643eff85 Mon Sep 17 00:00:00 2001
+From 9f48b32f8ba6ffc28a3223e1d1a7c4158899269f Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 15:16:21 +1100
 Subject: [PATCH] feat(skippy): declare auxiliary device capture outputs
@@ -12,10 +12,10 @@ Subject: [PATCH] feat(skippy): declare auxiliary device capture outputs
  5 files changed, 30 insertions(+), 3 deletions(-)
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index dd066de2441eef90c1b67649aba575eebe5bc9bc..1c032bb27a9ef6ce8e8765c3e3d41343ee9a31b4 100644
+index 49229263a58c6fe971a451e4fca257a3fa77ebd4..31974c7a5ed4bc71e782251667865ea8e68250cd 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -5051,6 +5051,11 @@ void llm_graph_context::build_layer_inp_dev() const {
+@@ -5543,6 +5543,11 @@ void llm_graph_context::build_layer_inp_dev() const {
  
      // row layout: [layer_0 | layer_1 | ...] in ascending layer id order
      int64_t col = 0;
@@ -27,7 +27,7 @@ index dd066de2441eef90c1b67649aba575eebe5bc9bc..1c032bb27a9ef6ce8e8765c3e3d41343
      for (size_t il = 0; il < cparams.embeddings_layer_inp.size(); ++il) {
          if (!cparams.embeddings_layer_inp[il]) {
              continue;
-@@ -5061,7 +5066,9 @@ void llm_graph_context::build_layer_inp_dev() const {
+@@ -5553,7 +5558,9 @@ void llm_graph_context::build_layer_inp_dev() const {
          GGML_ASSERT(src->ne[0] == n_embd);
  
          ggml_tensor * dst = ggml_view_2d(ctx0, layer_inp_dev, n_embd, layer_inp_dev->ne[1], layer_inp_dev->nb[1], col*n_embd*ggml_element_size(layer_inp_dev));
@@ -39,7 +39,7 @@ index dd066de2441eef90c1b67649aba575eebe5bc9bc..1c032bb27a9ef6ce8e8765c3e3d41343
      }
      GGML_ASSERT(col*n_embd == layer_inp_dev->ne[0]);
 diff --git a/src/skippy/state_effects.cpp b/src/skippy/state_effects.cpp
-index b33ed2d5d881faa7aaff49767c907944c83069c8..ba47e4fec2745e8024822485e7a5d197666c80c9 100644
+index 3b5690fc348052f6282c5c90082bf04978a67180..cfb4c7e15c6820515095038dd1dc846bca0589f1 100644
 --- a/src/skippy/state_effects.cpp
 +++ b/src/skippy/state_effects.cpp
 @@ -44,6 +44,7 @@ static bool state_kind_known(skippy_state_kind kind) {
@@ -123,6 +123,3 @@ index d5e26d9849a985ae6ae29a1c7011bf7ab61ec0a2..fcadb119e90c201f76d8a3c13a5f7b81
      capabilities(skippy_state_kind::kv_key);
      // Malformed ownership and missing graph admission must never advertise a
      // partial exporter, even when the underlying memory supports KV pages.
--- 
-2.56.0
-

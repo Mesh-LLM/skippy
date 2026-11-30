@@ -1,4 +1,4 @@
-From 0adedf4e3ed0317e5fb1dd0a6be3eb44951c2edf Mon Sep 17 00:00:00 2001
+From e752c1a3abb70237a45af4319c2cd3f1af72b4a5 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 15:48:34 +1100
 Subject: [PATCH] feat(skippy): share target forwards across speculative lanes
@@ -260,10 +260,10 @@ index 46b0d1a270fc8ef7b445f9f4c318bdcf6d81f64f..4f1dfa21a0f085dadc7cf63a068a13a1
          struct skippy_session * const * sessions,
          const llama_token * token_ids,
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index 1e636d0f3d17323962140fec935f3bfa6841d88d..9c7ca2a8440f79036f814e53331ee53283c2b303 100644
+index 9d465e25f0336754cd56a19bd3cc21a6eb116072..ee555231fc919d93e7d3016ebe93aca83c69f78d 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
-@@ -949,6 +949,48 @@ void dense_resident_configuration(const char * path, skippy_runtime_config confi
+@@ -1001,6 +1001,48 @@ void dense_resident_configuration(const char * path, skippy_runtime_config confi
      }
  }
  
@@ -312,7 +312,7 @@ index 1e636d0f3d17323962140fec935f3bfa6841d88d..9c7ca2a8440f79036f814e53331ee532
  } // namespace
  
  int main(int argc, char ** argv) {
-@@ -1040,5 +1082,6 @@ int main(int argc, char ** argv) {
+@@ -1101,5 +1143,6 @@ int main(int argc, char ** argv) {
      if (resident && !require_recurrent) {
          dense_resident_configuration(argv[1], config);
      }
@@ -435,6 +435,3 @@ index f479a8e4ec0bb387d0f17c96d9319b7ec2976892..08439cd223c19f517412cb52500ca96c
 +    }
      return 0;
  }
--- 
-2.56.0
-

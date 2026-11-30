@@ -62,6 +62,15 @@ impl DFlashDraft {
         anchor: i32,
         max_tokens: usize,
     ) -> Result<Vec<i32>> {
+        #[cfg(target_os = "macos")]
+        if let Some(ane) = self.ane.as_mut() {
+            let draft_tokens = max_tokens.min(self.info.max_draft_tokens);
+            if draft_tokens == 0 {
+                return Ok(Vec::new());
+            }
+            ane.truncate(seq_id, position);
+            return ane.propose(seq_id, position, anchor, draft_tokens);
+        }
         let mut outputs = self.propose_blocks(&[NoiseBlock {
             seq_id,
             position,
@@ -71,10 +80,15 @@ impl DFlashDraft {
         Ok(outputs.remove(0))
     }
 
+    /// Shared forwards run on the native draft context only; an ANE draft
+    /// proposes lane by lane.
     pub(super) fn blocks_fit(&self, blocks: &[NoiseBlock]) -> bool {
+        let Some(ctx) = self.native_ctx else {
+            return false;
+        };
         let capacity = self
             .n_ubatch
-            .min(unsafe { (self.api.n_batch)(self.ctx) } as usize);
+            .min(unsafe { (self.api.n_batch)(ctx.as_ptr()) } as usize);
         plan_blocks(
             blocks,
             self.info.max_draft_tokens,
@@ -101,6 +115,9 @@ impl DFlashDraft {
             self.n_ubatch,
         )
         .context("invalid draft block layout")?;
+        let ctx = self
+            .native_ctx
+            .context("DFlash has no native draft context")?;
         self.batch.clear();
         for (block, span) in blocks.iter().zip(&spans) {
             if span.drafts == 0 {
@@ -124,11 +141,11 @@ impl DFlashDraft {
         let outputs = if spans.iter().all(|span| span.rows == 0) {
             Ok(vec![Vec::new(); blocks.len()])
         } else {
-            let rc = unsafe { (self.api.decode)(self.ctx, self.batch.as_raw(self.mrope)) };
+            let rc = unsafe { (self.api.decode)(ctx.as_ptr(), self.batch.as_raw(self.mrope)) };
             if rc == 0 {
                 spans
                     .into_iter()
-                    .map(|span| self.read_block_at(span.offset, span.drafts))
+                    .map(|span| self.read_block_at(ctx, span.offset, span.drafts))
                     .collect()
             } else {
                 Err(anyhow!("draft block decode failed with status {rc}"))
@@ -142,12 +159,17 @@ impl DFlashDraft {
         outputs
     }
 
-    fn read_block_at(&self, offset: usize, drafts: usize) -> Result<Vec<i32>> {
+    fn read_block_at(
+        &self,
+        ctx: NonNull<Opaque>,
+        offset: usize,
+        drafts: usize,
+    ) -> Result<Vec<i32>> {
         if drafts == 0 {
             return Ok(Vec::new());
         }
         if self.info.variant == DFlashVariant::DFlash2 {
-            let lattice = unsafe { (self.api.get_embeddings_nextn)(self.ctx) };
+            let lattice = unsafe { (self.api.get_embeddings_nextn)(ctx.as_ptr()) };
             anyhow::ensure!(!lattice.is_null(), "DFlash2 selector produced no lattice");
             let lattice = unsafe {
                 std::slice::from_raw_parts(
@@ -171,7 +193,7 @@ impl DFlashDraft {
                 tokens.push(token);
                 continue;
             }
-            let logits = unsafe { (self.api.get_logits_ith)(self.ctx, row) };
+            let logits = unsafe { (self.api.get_logits_ith)(ctx.as_ptr(), row) };
             anyhow::ensure!(
                 !logits.is_null(),
                 "draft produced no logits for block row {row}"
