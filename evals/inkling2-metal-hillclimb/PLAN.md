@@ -368,3 +368,12 @@ same shape per layer) - same cached-concat pattern on [n_embd, n_conv*n_head_kv]
 The 28-57MB groups run at 12-18% of peak; port g13's unroll/register notes (BK=24,
 row-major Ks/Vs with LDV=D+8, 64-register cliff) into the mul_mv IQ4_NL path. MIT
 license, attribution in the file header.
+
+### Candidate 11 status: aborted on first run (2026-11-30 14:25)
+
+The 4-way attention-projection concat builds cleanly but the model aborts (trap 6)
+during the first graph build after load - most likely the mid-build backend allocation
+(alloc_ctx_tensors_from_buft during graph construction) or a view/reshape interaction
+downstream of the batched mm. Reverted to keep the tree at the cand-10 state; the
+generalized concat helper design stands. Debug in a fresh session: run the local server
+under lldb to get the abort site, or move the concat surgery to a post-load hook.
