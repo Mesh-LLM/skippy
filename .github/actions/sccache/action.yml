@@ -56,6 +56,10 @@ runs:
               target=x86_64-pc-windows-msvc
               checksum=130e4f8eb672e76590e9993c2ab890c4763b88238577bb11d8062158c7698353
               ;;
+            Windows/ARM64)
+              target=aarch64-pc-windows-msvc
+              checksum=a680e8e6058b033cd6ff56d56b2219ca13f1c1a45f50fb3b04f4ed80851f5c2b
+              ;;
             *)
               echo "sccache $version is not provisioned for $RUNNER_OS/$RUNNER_ARCH" >&2
               exit 1

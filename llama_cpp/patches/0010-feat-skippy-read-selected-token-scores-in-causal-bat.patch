@@ -1,4 +1,4 @@
-From 5df98009e30e637f45de93a8660fba4cc30bc86f Mon Sep 17 00:00:00 2001
+From 8d4d96a1c16c802f81e88c6ee5e351f7b50589b7 Mon Sep 17 00:00:00 2001
 From: IvGolovach <20299097+IvGolovach@users.noreply.github.com>
 Date: Fri, 23 Oct 2026 12:00:00 -0700
 Subject: [PATCH] feat(skippy): read selected token scores in causal batches
@@ -17,7 +17,7 @@ Readouts do not invoke samplers or advance generation history.
  create mode 100644 src/skippy/tests/selected_logits.cpp
 
 diff --git a/include/skippy/execution.h b/include/skippy/execution.h
-index 7098677d8..bf9fb497c 100644
+index 7098677d8bf27a333c7438dc4895d1859fc8eab4..bf9fb497cfc4a9c78d9e6f7af065cf8ca0303641 100644
 --- a/include/skippy/execution.h
 +++ b/include/skippy/execution.h
 @@ -15,6 +15,23 @@
@@ -54,7 +54,7 @@ index 7098677d8..bf9fb497c 100644
  
  /**
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index dc8465589..a2cd419b3 100644
+index dc8465589e3442163f1d2386f5a6fe4a8aa4d56c..a2cd419b38c45b1cabb1681fa964209acfbe058f 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -168,6 +168,10 @@ endif()
@@ -69,7 +69,7 @@ index dc8465589..a2cd419b3 100644
          skippy/tests/hardware_application_probe.cpp)
      target_include_directories(skippy-hardware-application-probe PRIVATE .)
 diff --git a/src/skippy/execution-batch.cpp b/src/skippy/execution-batch.cpp
-index 31a65905b..07ccf0b7a 100644
+index 31a65905b97fb3187642dcc9f580282568670b1d..07ccf0b7a9bdb11033af34c457d897cfa8dc5e3c 100644
 --- a/src/skippy/execution-batch.cpp
 +++ b/src/skippy/execution-batch.cpp
 @@ -5,6 +5,7 @@
@@ -186,7 +186,7 @@ index 31a65905b..07ccf0b7a 100644
              // sparse output-row translation internally.
 diff --git a/src/skippy/selected_logits.h b/src/skippy/selected_logits.h
 new file mode 100644
-index 000000000..0fa526e5d
+index 0000000000000000000000000000000000000000..0fa526e5d8bf3ec8cbebf9caceba774562a82287
 --- /dev/null
 +++ b/src/skippy/selected_logits.h
 @@ -0,0 +1,43 @@
@@ -235,7 +235,7 @@ index 000000000..0fa526e5d
 +#endif
 diff --git a/src/skippy/tests/selected_logits.cpp b/src/skippy/tests/selected_logits.cpp
 new file mode 100644
-index 000000000..d33237d1a
+index 0000000000000000000000000000000000000000..d33237d1a62c4200d6659f14b13488f4c04f726c
 --- /dev/null
 +++ b/src/skippy/tests/selected_logits.cpp
 @@ -0,0 +1,25 @@
@@ -264,6 +264,3 @@ index 000000000..d33237d1a
 +    if (skippy_selected_log_probabilities(inf.data(), inf.size(), selected.data() + 1, 1, result.data())) return 8;
 +    return 0;
 +}
--- 
-2.56.1
-

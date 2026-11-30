@@ -1,4 +1,4 @@
-From 0d929ec92aac68df847e9ecf9d9a7448875932d5 Mon Sep 17 00:00:00 2001
+From ab6470447644fde3c84e3a542218382f5c3556fb Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sun, 15 Nov 2026 07:46:13 +1100
 Subject: [PATCH] quant: preserve affine codes in Q4_K to Q4_1 conversion
@@ -62,7 +62,7 @@ index 0000000000000000000000000000000000000000..9b5039e36745e59154e91aebdc3cba28
 +    return true;
 +}
 diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
-index 69379305bfc45e289d67099946debbc95a79e25b..2cbe4e5668376c1242eda99929182a4e1d57c081 100644
+index 7dc9cf36a28af65765cf6af1d95804132c2181e6..29a21d57bf4f4cdb29300011f77905887f12a87d 100644
 --- a/src/llama-quant.cpp
 +++ b/src/llama-quant.cpp
 @@ -1,4 +1,5 @@
@@ -71,7 +71,7 @@ index 69379305bfc45e289d67099946debbc95a79e25b..2cbe4e5668376c1242eda99929182a4e
  #include "llama-model.h"
  #include "llama-model-loader.h"
  #include "llama-ext.h"
-@@ -1402,6 +1403,17 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
+@@ -3714,6 +3715,17 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
  
                      const void * src = load_range(ir*row_size_src, nrows_cur*row_size_src);
  
@@ -89,7 +89,7 @@ index 69379305bfc45e289d67099946debbc95a79e25b..2cbe4e5668376c1242eda99929182a4e
                      const float * f32_data;
                      if (tensor->type == GGML_TYPE_F32) {
                          f32_data = (const float *) src;
-@@ -1413,10 +1425,6 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
+@@ -3725,10 +3737,6 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                          f32_data = (const float *) f32_conv_buf.data();
                      }
  
@@ -101,10 +101,10 @@ index 69379305bfc45e289d67099946debbc95a79e25b..2cbe4e5668376c1242eda99929182a4e
                      const int64_t nthread_use = nthread > 1 ? std::max((int64_t)1, std::min((int64_t)nthread, nchunk)) : 1;
  
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index f8b78e11bc93297f9dbc81ebe5089984a9113919..9ba4a4fa82cfdaa6ef4f3c66490ed8d3324a8cef 100644
+index d6d3d4533f980e1b4e9a7c686cbf526c260818e1..8f18b70a642ca2abef4d392497a8255d9ac875e2 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -445,6 +445,7 @@ if (NOT GGML_BACKEND_DL AND GGML_CPU)
+@@ -459,6 +459,7 @@ if (NOT GGML_BACKEND_DL AND GGML_CPU)
      # these tests use the backends directly and cannot be built with dynamic loading
      llama_build_and_test(test-barrier.cpp  LABEL "main behavior"  LINK ggml)
      llama_build_and_test(test-quantize-fns.cpp  LABEL "main behavior"  LINK ggml)
@@ -206,6 +206,3 @@ index 0000000000000000000000000000000000000000..77101df97feb7817218a5d53728adeb0
 +    ggml_free(ctx);
 +    return nmse < 1e-6 ? 0 : 1;
 +}
--- 
-2.56.0
-

@@ -1,4 +1,4 @@
-From 1a0005ecf541afff81aefe5655cb33df822792b7 Mon Sep 17 00:00:00 2001
+From 63063bf302cfacab68766e8f7730eb1d0d8fedeb Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 23 Nov 2026 09:41:37 +1100
 Subject: [PATCH] memory: avoid redundant recurrent staging and admit Metal
@@ -21,10 +21,10 @@ Subject: [PATCH] memory: avoid redundant recurrent staging and admit Metal
  create mode 100644 src/skippy/tests/recurrent_copy.cpp
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 2e5413e07..433974243 100644
+index f9bac503dbfd07c15ebcf2726e0816cbc6aa4414..51ad1fb4f45f47b3dc83adce4be967efcd44e3a2 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1546,7 +1546,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -1594,7 +1594,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
  
      const auto * props = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
      const int tuned_rows = ggml_metal_routed_tuning::rows(
@@ -34,7 +34,7 @@ index 2e5413e07..433974243 100644
          nr0 = tuned_rows;
          suffix = tsrc0 == GGML_TYPE_Q4_K ? "_r4" : tsrc0 == GGML_TYPE_Q4_1 ? "_r8" : "_r2";
 diff --git a/ggml/src/ggml-metal/ggml-metal-routed-offsets.h b/ggml/src/ggml-metal/ggml-metal-routed-offsets.h
-index 30fc69a5d..d9aa8aeda 100644
+index 30fc69a5d28ed6c2b9dc2f22d6e9ed0bc25de34e..d9aa8aeda7a8043d72abaf9a52fd112a566af6e2 100644
 --- a/ggml/src/ggml-metal/ggml-metal-routed-offsets.h
 +++ b/ggml/src/ggml-metal/ggml-metal-routed-offsets.h
 @@ -38,8 +38,8 @@ inline bool eligible_geometry(const ggml_tensor * op, ggml_metal_device_id devic
@@ -49,7 +49,7 @@ index 30fc69a5d..d9aa8aeda 100644
      const auto * input = op->src[1];
      const auto * ids = op->src[2];
 diff --git a/ggml/src/ggml-metal/ggml-metal-routed-tuning.h b/ggml/src/ggml-metal/ggml-metal-routed-tuning.h
-index d65eb01aa..6c30b5b11 100644
+index d65eb01aa1439fddec00134c5816b7a9a19cbd9c..6c30b5b111cd8482b71da325596b37ebdcc0c276 100644
 --- a/ggml/src/ggml-metal/ggml-metal-routed-tuning.h
 +++ b/ggml/src/ggml-metal/ggml-metal-routed-tuning.h
 @@ -1,21 +1,28 @@
@@ -85,7 +85,7 @@ index d65eb01aa..6c30b5b11 100644
          return fallback;
      }
 diff --git a/ggml/src/ggml-metal/ggml-metal-tuning.cpp b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
-index f8ff94114..5cc94f3e5 100644
+index f8ff941144c1742b9480ad8272ea7e3a1416b48f..5cc94f3e555fabfcd43b0b06f33a9eb5d0ff837f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-tuning.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
 @@ -6,8 +6,10 @@
@@ -102,7 +102,7 @@ index f8ff94114..5cc94f3e5 100644
  
  int fa_vec_ne11_bucket(int64_t ne11) {
 diff --git a/ggml/src/ggml-metal/ggml-metal-tuning.h b/ggml/src/ggml-metal/ggml-metal-tuning.h
-index 3d858b56f..183cb0666 100644
+index 3d858b56f84698d0fa3330166f448869d620f22e..183cb06664958c55f792e9ea2bf41825fd952c07 100644
 --- a/ggml/src/ggml-metal/ggml-metal-tuning.h
 +++ b/ggml/src/ggml-metal/ggml-metal-tuning.h
 @@ -10,7 +10,7 @@ namespace ggml_metal_tuning {
@@ -115,10 +115,10 @@ index 3d858b56f..183cb0666 100644
  // FA vec selection buckets. ne01 (query rows) splits decode (==1) from batch (>=2), the
  // batch side refined into {2,3,4,5}: Q>1 reuses one K/V load across rows, so it only pays
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index 8dc54b26a..d4261b6b7 100644
+index 1e3b5e1c747b0ab5d58d008997359121ae5ba2e7..d6238a1ed93a0706371ef5ce1d9dafa1216b1c2d 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
-@@ -1015,7 +1015,7 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
+@@ -1020,7 +1020,7 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
  
  static bool ggml_backend_metal_prefers_host_greedy(ggml_backend_dev_t dev) {
      const auto * props = ggml_metal_device_get_props((ggml_metal_device_t) dev->context);
@@ -128,10 +128,10 @@ index 8dc54b26a..d4261b6b7 100644
  
  static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const char * name) {
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 4aeb1b11e..e4ed468c7 100644
+index 8296008688794bca78a4d49d5b4dda0e941ee95d..449e8e546cbead626aaef76ba292378226dc0378 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -500,6 +500,12 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -441,6 +441,12 @@ if (LLAMA_STAGE_BUILD_TESTS)
      set_tests_properties(skippy_generate_gemma_fixture PROPERTIES
          FIXTURES_SETUP skippy-model-loader-fixtures)
  
@@ -145,7 +145,7 @@ index 4aeb1b11e..e4ed468c7 100644
      target_include_directories(skippy-verify-rollback PRIVATE .)
      target_compile_features(skippy-verify-rollback PRIVATE cxx_std_17)
 diff --git a/src/llama-memory-recurrent-copy.cpp b/src/llama-memory-recurrent-copy.cpp
-index 9c269200b..e92039d4b 100644
+index 9c269200b5ee32868709bcbbaa0f9fc4bd1d1dce..e92039d4bfe1a2a5ee43ff2c822c790525065f20 100644
 --- a/src/llama-memory-recurrent-copy.cpp
 +++ b/src/llama-memory-recurrent-copy.cpp
 @@ -3,37 +3,87 @@
@@ -246,7 +246,7 @@ index 9c269200b..e92039d4b 100644
  
  void llama_memory_recurrent::preserve_peer_rollback(uint32_t first, uint32_t last, uint32_t n_seqs) {
 diff --git a/src/llama-memory-recurrent-copy.h b/src/llama-memory-recurrent-copy.h
-index 6577e206d..7ed33ed71 100644
+index 6577e206d50829393e3a82b3df652f75331f08ab..7ed33ed71fdfb3a41defb2a69f289af8640b6331 100644
 --- a/src/llama-memory-recurrent-copy.h
 +++ b/src/llama-memory-recurrent-copy.h
 @@ -12,9 +12,15 @@ struct llama_recurrent_copy_row {
@@ -268,7 +268,7 @@ index 6577e206d..7ed33ed71 100644
          std::vector<uint8_t> & scratch);
 diff --git a/src/skippy/tests/recurrent_copy.cpp b/src/skippy/tests/recurrent_copy.cpp
 new file mode 100644
-index 000000000..ca9641b9a
+index 0000000000000000000000000000000000000000..ca9641b9a9e37360f2fa12e34b14644af1a785a6
 --- /dev/null
 +++ b/src/skippy/tests/recurrent_copy.cpp
 @@ -0,0 +1,52 @@
@@ -325,7 +325,7 @@ index 000000000..ca9641b9a
 +    check(buft, {{{0, 0}, {1, 1}}}, true); // identity-only: no allocation/copy
 +}
 diff --git a/tests/test-metal-graph-optimize.cpp b/tests/test-metal-graph-optimize.cpp
-index b65d1d8bf..75d4dd856 100644
+index b65d1d8bfac8bf3822fa955d890a0b1b94603acb..75d4dd85612618231f2690532ae7ca6ddb3db912 100644
 --- a/tests/test-metal-graph-optimize.cpp
 +++ b/tests/test-metal-graph-optimize.cpp
 @@ -396,6 +396,13 @@ int main() {
@@ -343,7 +343,7 @@ index b65d1d8bf..75d4dd856 100644
          { "native simdgroup matrices",       true,  true },
          { "probed or no simdgroup matrices", false, true },
 diff --git a/tests/test-metal-routed-u32.cpp b/tests/test-metal-routed-u32.cpp
-index 341ce6ca4..d15a76355 100644
+index 341ce6ca424f55acc1d44494930c136003158a0c..d15a7635524f55fbc90f3479ce9e8a98a95320a8 100644
 --- a/tests/test-metal-routed-u32.cpp
 +++ b/tests/test-metal-routed-u32.cpp
 @@ -50,10 +50,11 @@ static int policy_checks() {
@@ -359,6 +359,3 @@ index 341ce6ca4..d15a76355 100644
      for (auto * tensor : {w, x, ids, out}) {
          auto saved = *tensor;
          tensor->nb[1] = UINT64_MAX;
--- 
-2.54.0 (Apple Git-157)
-

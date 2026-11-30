@@ -105,20 +105,25 @@ same Rust crate.
 
 ## ABI Contract
 
-The staged ABI is versioned as `0.1.91`. The patch header in
+The staged ABI is versioned as `0.1.93`. The patch header in
 `llama_cpp/patches/` and the Rust constants in
 `crates/skippy-ffi/src/lib.rs` are the source of truth, so keep this README
 aligned with those files instead of treating it as canonical prose.
 
-ABI `0.1.91` adds `skippy_model_checkpoint_parts` and `skippy_import_checkpoint`,
+ABI `0.1.93` adds `skippy_model_checkpoint_parts` and `skippy_import_checkpoint`,
 which name and import a stage checkpoint whole, and makes
 `skippy_import_recurrent_state` refuse a recurrent state its attention cells do
 not end with.
 
-ABI `0.1.90` incorporated the newer upstream generated declarations and public C device-row entry points.
-
-ABI `0.1.88` adds `skippy_verify_batch_sampled` and its request descriptor for
-shared target verification.
+ABI `0.1.92` combines llama.cpp b12780's enlarged `llama_model_quantize_params`
+(ABI `0.1.88` on main), which crosses the FFI boundary both by value and by
+pointer, with the shared verification contract, which adds
+`skippy_verify_batch_sampled` and its request descriptor for shared target
+verification. The exact-version loader gate rejects older runtimes before
+resolving or calling these APIs. The version covers consumed upstream C layouts
+as well as Skippy's own exports; changes to either require a distinct ABI
+identity. Rebuild the native runtime and callers together from the matching
+patch recipe.
 
 ABI `0.1.87` removes the callback-backed checkpoint loader. The staged
 model loaders accept GGUF files and GGUF package parts.

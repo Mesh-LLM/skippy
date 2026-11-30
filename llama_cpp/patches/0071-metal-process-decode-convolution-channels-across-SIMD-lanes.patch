@@ -1,4 +1,4 @@
-From e1b1bf957d66f802213b344dc201c6f294e31fe4 Mon Sep 17 00:00:00 2001
+From 99d7f92ce15cd33f62fa51de5f2a4cc98d5ef3fe Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sun, 15 Nov 2026 21:45:46 +1100
 Subject: [PATCH] metal: process decode convolution channels across SIMD lanes
@@ -6,16 +6,16 @@ Subject: [PATCH] metal: process decode convolution channels across SIMD lanes
 ---
  ggml/src/ggml-metal/ggml-metal-ops.cpp |  5 ++++-
  ggml/src/ggml-metal/kernels/ssm.metal  | 10 ++++++++--
- tests/test-backend-ops.cpp             |  3 +++
+ tests/test-backend-ops.cpp             |  2 ++
  tests/test-backend-ssm-conv-channels.h | 18 ++++++++++++++++++
- 4 files changed, 33 insertions(+), 3 deletions(-)
+ 4 files changed, 32 insertions(+), 3 deletions(-)
  create mode 100644 tests/test-backend-ssm-conv-channels.h
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 4183f8eb4dd43e17dc2338222de392ce2519e51a..f0b6c4d3186b4c992c6d611e6607b29729aef808 100644
+index a8e3462808de4161d597877fd52e53248630ec41..32e124d742c46efe4469697716bc315a14e325a4 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -1939,7 +1939,10 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
+@@ -1946,7 +1946,10 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
          ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[1]), 2);
          ggml_metal_encoder_set_buffer(enc, bid_dst, 3);
  
@@ -56,19 +56,18 @@ index b21c53b74c7b008f32f0f472ab710b66dee23002..882be2b0fe6c67717b764fc9a1235e12
      const int64_t i3 = tgpig.z;
  
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index 3e85aaff081ca96eeaad8ede31666d33f5d1c24c..cda02f934ba83e9bfe0aa1a2544e283d0b7ff944 100644
+index 8d70e50aff3bf227d1a92c75527da612c3d2bc2b..eb5b6d52e62da57c29207c751982f48cf5f98fa0 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -4863,6 +4863,8 @@ struct test_ssm_conv_bias_silu : public test_case {
+@@ -5648,6 +5648,7 @@ struct test_ssm_conv_concat_fusion : public test_case {
+         return conv_out_node;
      }
  };
- 
 +#include "test-backend-ssm-conv-channels.h"
-+
+ 
  // GGML_OP_SSM_SCAN
  struct test_ssm_scan : public test_case {
-     const ggml_type type;
-@@ -10658,6 +10660,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -12152,6 +12153,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
          return make_portable_routed_cases();
      }
      std::vector<std::unique_ptr<test_case>> test_cases;
@@ -100,6 +99,3 @@ index 0000000000000000000000000000000000000000..6f4f90d565e52d73e5d53fa5d5e22674
 +        }
 +    }
 +}
--- 
-2.56.0
-

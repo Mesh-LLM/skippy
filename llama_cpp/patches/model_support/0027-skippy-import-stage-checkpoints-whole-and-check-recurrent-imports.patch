@@ -1,4 +1,4 @@
-From 68cebf9eb0aba02982eb48ccacf9b8f28301e2f8 Mon Sep 17 00:00:00 2001
+From 2fbaa6a89ed1cabaafd7b7ff4e12cd84536a9c4a Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sat, 21 Nov 2026 22:30:00 +1100
 Subject: [PATCH] skippy: import stage checkpoints whole, and check recurrent
@@ -39,23 +39,23 @@ native ABI moves to 0.1.91.
  4 files changed, 182 insertions(+), 18 deletions(-)
 
 diff --git a/include/skippy/common.h b/include/skippy/common.h
-index ee9bb3f1f928885d3256ebcb2a6fe4b46fdbb386..5a2a5cbc03a0faba3f738b1024830d0c4f49e030 100644
+index 465c7bf45e5bd3b0354977a3b6c735d58d12f927..f3887a80e1b3ba7f1d57610a80fe6870e21b9085 100644
 --- a/include/skippy/common.h
 +++ b/include/skippy/common.h
 @@ -46,7 +46,7 @@ extern "C" {
  
  #define SKIPPY_ABI_VERSION_MAJOR 0
  #define SKIPPY_ABI_VERSION_MINOR 1
--#define SKIPPY_ABI_VERSION_PATCH 90
-+#define SKIPPY_ABI_VERSION_PATCH 91
+-#define SKIPPY_ABI_VERSION_PATCH 92
++#define SKIPPY_ABI_VERSION_PATCH 93
  
  #if defined(_MSC_VER)
  #define SKIPPY_DEPRECATED(message) __declspec(deprecated(message))
 diff --git a/include/skippy/state.h b/include/skippy/state.h
-index fc5dcd3894938bfe35a9957d8295b95ba93a4910..525ab0ae30ccb3a80cbab5e00b57c10dd03cc213 100644
+index 6f8a934844112295a656a7bd33f7326d2ae1cc2e..49dca0cfd21d6efb7c30a113c0405ae185cf5480 100644
 --- a/include/skippy/state.h
 +++ b/include/skippy/state.h
-@@ -143,7 +143,10 @@ LLAMA_API enum skippy_status skippy_export_full_state(
+@@ -145,7 +145,10 @@ LLAMA_API enum skippy_status skippy_export_full_state(
          size_t * out_bytes,
          struct skippy_error ** out_error);
  
@@ -67,7 +67,7 @@ index fc5dcd3894938bfe35a9957d8295b95ba93a4910..525ab0ae30ccb3a80cbab5e00b57c10d
  LLAMA_API enum skippy_status skippy_export_recurrent_state(
          struct skippy_session * session,
          void * output,
-@@ -160,13 +163,55 @@ LLAMA_API enum skippy_status skippy_import_full_state(
+@@ -162,13 +165,55 @@ LLAMA_API enum skippy_status skippy_import_full_state(
          size_t input_bytes,
          struct skippy_error ** out_error);
  
@@ -125,10 +125,10 @@ index fc5dcd3894938bfe35a9957d8295b95ba93a4910..525ab0ae30ccb3a80cbab5e00b57c10d
  LLAMA_API enum skippy_status skippy_trim_session(
          struct skippy_session * session,
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index bbd592fe85f3141386a9cf83ebbe3437a729faa2..75840e4207d351a2914d15380dc19020de202854 100644
+index ebe660b64c9f5411a72bc271468d244dd29ba411..6a23de773b959875a79a0ab561cfa8f34dcccf03 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
-@@ -16,6 +16,7 @@
+@@ -20,6 +20,7 @@
  #include <cstring>
  #include <limits>
  #include <stdexcept>
@@ -136,7 +136,7 @@ index bbd592fe85f3141386a9cf83ebbe3437a729faa2..75840e4207d351a2914d15380dc19020
  
  namespace {
  
-@@ -31,6 +32,28 @@ llama_memory_t attention_memory(llama_memory_t memory) {
+@@ -35,6 +36,28 @@ llama_memory_t attention_memory(llama_memory_t memory) {
      return skippy_memory_recurrent_adapter(memory) ? nullptr : memory;
  }
  
@@ -165,7 +165,7 @@ index bbd592fe85f3141386a9cf83ebbe3437a729faa2..75840e4207d351a2914d15380dc19020
  skippy_status validate_session(skippy_session * session, int32_t cache_seq_id,
          skippy_error ** error) {
      if (!session || !session->ctx || !session->stage_model || !session->ctx->get_memory()) {
-@@ -376,10 +399,82 @@ enum skippy_status skippy_import_recurrent_state(skippy_session * session, const
+@@ -402,10 +425,82 @@ enum skippy_status skippy_import_recurrent_state(skippy_session * session, const
          if (reader.n_bytes() != bytes) {
              throw std::runtime_error("recurrent checkpoint has trailing data");
          }
@@ -249,10 +249,10 @@ index bbd592fe85f3141386a9cf83ebbe3437a729faa2..75840e4207d351a2914d15380dc19020
          int32_t cache_seq_id, void * output, size_t capacity, size_t * bytes, skippy_error ** error) {
      if (!bytes) {
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index cf943665c80ea77413f17d8ba0f923001e09fc70..24933490e931b211f8faa6e1ce33575613b93fb4 100644
+index fea240bea9869846b35169b7ef85b4ce2d04454a..2d20c55bb928be06d0f420f1e92406edcb68468c 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
-@@ -230,23 +230,23 @@ struct snapshot {
+@@ -231,23 +231,23 @@ struct snapshot {
          }
      }
  
@@ -289,7 +289,7 @@ index cf943665c80ea77413f17d8ba0f923001e09fc70..24933490e931b211f8faa6e1ce335756
          CHECK(session->token_history == prefix);
      }
  };
-@@ -625,9 +625,12 @@ std::vector<float> decode_logits(skippy_session * session, llama_token token) {
+@@ -677,9 +677,12 @@ void raw_import_reclaims_chunks(skippy_model * model) {
  
  // A hybrid checkpoint is the composition of an independently exported attention
  // page and recurrent-only component. Restoring the recurrent component alone
@@ -304,7 +304,7 @@ index cf943665c80ea77413f17d8ba0f923001e09fc70..24933490e931b211f8faa6e1ce335756
      const std::vector<llama_token> prefix(128, 1);
      auto * source = create(model);
      prefill(source, prefix);
-@@ -638,6 +641,27 @@ void state_round_trip(skippy_model * model) {
+@@ -690,6 +693,27 @@ void state_round_trip(skippy_model * model) {
      const snapshot checkpoint(source, false);
      release(source);
  
@@ -332,6 +332,3 @@ index cf943665c80ea77413f17d8ba0f923001e09fc70..24933490e931b211f8faa6e1ce335756
      auto * restored = create(model);
      checkpoint.restore(restored, prefix);
      const auto restored_page = export_page(restored, prefix.size());
--- 
-2.43.0
-

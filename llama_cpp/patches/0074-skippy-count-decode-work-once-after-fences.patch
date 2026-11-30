@@ -1,4 +1,4 @@
-From e8cb99e030813e85ccd7f7a21e6f76f7cbe75565 Mon Sep 17 00:00:00 2001
+From caab9993f1712c3be0d1bb1f810181d975374ae1 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Sat, 28 Nov 2026 18:37:46 +1100
 Subject: [PATCH] skippy: count decode work once after synchronization fences
@@ -9,10 +9,10 @@ Subject: [PATCH] skippy: count decode work once after synchronization fences
  2 files changed, 7 insertions(+), 7 deletions(-)
 
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 096124f7c..adfc3e0b7 100644
+index f2a65001efa9dfc4727f38ce2001bd5f0d8246fb..b6bd6ff99307bd8081800706c4a5dd5aa6cd5d42 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -2436,12 +2436,6 @@ int llama_context::decode(
+@@ -2439,12 +2439,6 @@ int llama_context::decode(
      output_swaps.clear();
      embd_batch_idxs.clear();
  
@@ -26,10 +26,10 @@ index 096124f7c..adfc3e0b7 100644
  
      if (t_compute_start_us == 0) {
 diff --git a/src/skippy/tests/async_state.cpp b/src/skippy/tests/async_state.cpp
-index ba1de093b..972a8b25b 100644
+index efe8d28baabdc62c2b96a6f8cca2df6eae766a41..1937d38b777d67ef62be0b398cca585f6102fa41 100644
 --- a/src/skippy/tests/async_state.cpp
 +++ b/src/skippy/tests/async_state.cpp
-@@ -222,7 +222,13 @@ void test_sampler_reservations(skippy_session * first, skippy_session * second)
+@@ -200,7 +200,13 @@ void test_sampler_reservations(skippy_session * first, skippy_session * second)
      const uint64_t reserved_before_detach = first->ctx->get_sched_reserve_count();
      CHECK(llama_set_sampler(first->ctx, first->seq_id, nullptr));
      first->ctx->sched_reserve();
@@ -44,6 +44,3 @@ index ba1de093b..972a8b25b 100644
      llama_sampler_free(replacement);
      llama_sampler_free(shape_chain);
  }
--- 
-2.56.0
-

@@ -1,4 +1,4 @@
-From f7e0741f075b9ce5d18e3703110a09b9fe67dc79 Mon Sep 17 00:00:00 2001
+From 27c2fdd0b76552155305bf34722269ae797bfe1c Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 20:05:07 +1100
 Subject: [PATCH] metal: prefer host greedy sampling on qualified shared-memory
@@ -50,10 +50,10 @@ index d36a0b639f83b9ba31826de823fa6230d201547a..3d858b56f84698d0fa3330166f448869
  // batch side refined into {2,3,4,5}: Q>1 reuses one K/V load across rows, so it only pays
  // off once ne01 aligns with Q. ne11 (KV length) is bucketed too, as the Q>1 crossover is
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index 833fe85494e37d00d9545ca6980111de6e5c624c..8dc54b26a7730163e733184fc1235b2103095e02 100644
+index c54e571c84e773c65b6a880628a2a729880ad04d..1e3b5e1c747b0ab5d58d008997359121ae5ba2e7 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
-@@ -1013,7 +1013,15 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
+@@ -1018,7 +1018,15 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
      ggml_metal_fusion_info_set_enabled((struct ggml_metal_fusion_info *) finfo, enabled);
  }
  
@@ -149,6 +149,3 @@ index 29e700cd891c341b45a62f80902aaa4a45376b12..e9ebdb8df79710a15458251d4f1ab5a6
  
      return failures == 0 ? 0 : 1;
  }
--- 
-2.56.0
-
