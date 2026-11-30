@@ -350,22 +350,28 @@ class BuildRootTests(unittest.TestCase):
                              Path("/work/run_a/workspace/candidate"))
         command.assert_not_called()
 
-    def test_a_path_with_a_space_builds_from_a_clone_without_one(self):
-        with TemporaryDirectory() as temporary, \
-             patch("lib.performance_arms.tempfile.gettempdir", return_value=temporary), \
-             patch("lib.performance_arms.Path.cwd",
-                   return_value=Path("/Users/gi/Application Support/work/run_a/workspace/harness")), \
-             patch("lib.performance_arms.command") as command:
-            source = Path("/Users/gi/Application Support/work/run_a/workspace/candidate")
-            target = performance_arms.build_root(source, "candidate")
-        self.assertEqual(target, Path(temporary) / "skippy-performance" / "run_a" / "candidate")
+    def test_a_path_with_a_space_builds_from_a_clone_in_the_first_scratch_place_without_one(self):
+        with TemporaryDirectory() as temporary:
+            spaced, missing, plain = Path(temporary) / "jy tmp", Path(temporary) / "missing", Path(temporary) / "caches"
+            spaced.mkdir()
+            plain.mkdir()
+            with patch("lib.performance_arms.scratch_places", return_value=[spaced, missing, plain]), \
+                 patch("lib.performance_arms.Path.cwd",
+                       return_value=Path("/Users/gi/Application Support/work/run_a/workspace/harness")), \
+                 patch("lib.performance_arms.command") as command:
+                source = Path("/Users/gi/Application Support/work/run_a/workspace/candidate")
+                target = performance_arms.build_root(source, "candidate")
+        self.assertEqual(target, plain / "skippy-performance" / "run_a" / "candidate")
         command.assert_called_once_with(["cp", "-cR", str(source), str(target)], timeout=1800)
 
-    def test_no_clone_location_without_a_space_is_an_error(self):
-        with patch("lib.performance_arms.tempfile.gettempdir", return_value="/tmp/has space"), \
-             patch("lib.performance_arms.Path.cwd", return_value=Path("/a b/run_a/workspace/harness")):
-            with self.assertRaises(ValueError):
-                performance_arms.build_root(Path("/a b/run_a/workspace/candidate"), "candidate")
+    def test_no_scratch_place_without_a_space_is_an_error(self):
+        with TemporaryDirectory() as temporary:
+            spaced = Path(temporary) / "jy tmp"
+            spaced.mkdir()
+            with patch("lib.performance_arms.scratch_places", return_value=[spaced]), \
+                 patch("lib.performance_arms.Path.cwd", return_value=Path("/a b/run_a/workspace/harness")):
+                with self.assertRaises(ValueError):
+                    performance_arms.build_root(Path("/a b/run_a/workspace/candidate"), "candidate")
 
 
 class BackendTests(unittest.TestCase):

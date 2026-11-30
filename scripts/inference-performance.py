@@ -414,7 +414,8 @@ def finish_measurement():
     if TRACES.is_dir():
         with tarfile.open(output / "traces.tar.gz", "w:gz") as archive:
             archive.add(TRACES, arcname="traces")
-    shutil.rmtree(build_copies(), ignore_errors=True)
+    if copies := build_copies():
+        shutil.rmtree(copies, ignore_errors=True)
 
 
 def main():

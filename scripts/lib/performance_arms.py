@@ -28,9 +28,17 @@ def checkout(arm):
     return build_root(path.resolve(), arm["label"])
 
 
+def scratch_places():
+    """Where arm clones may go, in order of preference. JY points TMPDIR into its work directory."""
+    return [Path(tempfile.gettempdir()), Path.home() / "Library" / "Caches", Path("/tmp")]
+
+
 def build_copies():
-    """This run's arm clones, keyed by the JY run directory the harness checkout sits in."""
-    return Path(tempfile.gettempdir()) / "skippy-performance" / Path.cwd().resolve().parents[1].name
+    """This run's arm clones, keyed by the JY run directory the harness checkout sits in, under
+    the first scratch place that exists and has no space in its path; None if there is none."""
+    run = Path.cwd().resolve().parents[1].name
+    return next((place / "skippy-performance" / run for place in scratch_places()
+                 if " " not in str(place) and place.is_dir()), None)
 
 
 def build_root(path, label):
@@ -38,9 +46,10 @@ def build_root(path, label):
     work directory is under "Application Support", so an arm on such a path builds from a clone."""
     if " " not in str(path):
         return path
-    target = build_copies() / label
-    if " " in str(target):
-        raise ValueError(f"{label}: no directory without a space to build in")
+    copies = build_copies()
+    if copies is None:
+        raise ValueError(f"{label}: no scratch directory without a space to build in")
+    target = copies / label
     shutil.rmtree(target, ignore_errors=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     command(["cp", "-cR", str(path), str(target)], timeout=1800)
