@@ -1,7 +1,8 @@
-From 5526593198f6790aa0510cc5b773a30821aafb75 Mon Sep 17 00:00:00 2001
+From 31ed8e713c74a155f28830ca6038b91595598762 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
-Date: Mon, 30 Nov 2026 16:41:58 +1100
-Subject: [PATCH] models: batch the inkling2 control gain/forget projections
+Date: Mon, 30 Nov 2026 17:20:25 +1100
+Subject: [PATCH 1/2] models: batch the inkling2 control gain/forget
+ projections
 
 stack the ctrl_gain/ctrl_forget rows into one [rank, 2*n_embd] weight in a
 device weights buffer (built once at first graph build, diffusion-gemma
@@ -129,7 +130,7 @@ index 63fdc84c9..5c1a701b5 100644
      const int end   = m.core_end;
  
 diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 1dccace08..c4ca23e03 100644
+index 618e36861..2f9a344fc 100644
 --- a/src/models/inkling2.cpp
 +++ b/src/models/inkling2.cpp
 @@ -242,8 +242,19 @@ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tenso
@@ -189,4 +190,3 @@ index 43647a210..5e5a66861 100644
  
 -- 
 2.56.0
-
