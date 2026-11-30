@@ -262,10 +262,10 @@ impl RuntimeState {
     pub fn session_stats(&self) -> RuntimeSessionStats {
         let mut max_session_tokens = 0u64;
         let mut total_session_tokens = 0u64;
-        // Graph reuse is the single biggest lever on split decode throughput and
-        // was previously invisible to the host: llama counts it, but the counter
-        // stopped at the C++ boundary, so the hit rate could only be inferred
-        // from throughput deltas between builds.
+        // Graph reuse is the single biggest lever on split decode throughput
+        // and is invisible to the host without this counter: llama counts it,
+        // but the count stops at the C++ boundary, so the hit rate can only be
+        // inferred from throughput deltas between builds.
         let mut graphs_reused = 0u64;
         let mut tokens_evaluated = 0u64;
         let mut lanes = (0..self.lane_count as usize)
