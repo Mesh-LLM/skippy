@@ -236,9 +236,9 @@ ratio-normalised the stack is ~34 tok/s equivalent on baseline-day node state.
 
 ## CAMPAIGN 2 GOAL (2026-11-30 05:30 +11, user-set)
 
-Goal: another +20% c1 decode TPS on Inkling-2-Mini IQ4_NL / Metal / macstudio-4f19n3.
-From the accepted stack @8c74a22b (29.20 tok/s in-job control, ~34 normalized) to
->= 35 tok/s in-job (~41 normalized). Quality-preserving: every candidate must stay
+Goal (raised 2026-11-30 07:08 +11, user-set): +50% c1 decode TPS on Inkling-2-Mini
+IQ4_NL / Metal / macstudio-4f19n3. From the campaign-1 accepted stack @8c74a22b
+(29.20 tok/s in-job control, ~34 normalized) to >= 43.8 tok/s in-job (~51 normalized). Quality-preserving: every candidate must stay
 greedy token-exact vs the base-equivalent on the baseline node (digest 64c764e7).
 Speculative decoding (any drafter) is out of scope. No TurboQuant. No push except branch inkling2-metal-hillclimb.
 
@@ -247,3 +247,69 @@ Method: re-profile the winning build first (the ranking is stale after removing
 mix() chain epilogues, MoE situ activation, sigmoid gate, control prologue norms.
 Same discipline: patch -> local tests + bit-exact digest -> jy A/B (in-job control,
 >= 6 samples) -> base-equivalent quality gate -> accept/reject -> ledger.
+
+## SESSION HANDOFF (2026-11-30 10:20 +11)
+
+Campaign 2 state: accepted stack 0060-0064 @ inkling2-metal-hillclimb 39a4ca13, c1
+29.33 tok/s in-job (+20.1% vs in-job control, node ~16% slow vs ledger baseline days),
+bit-exact quality (digest 64c764e7 on 4f19n3). Goal is +50% (43.8 tok/s in-job).
+
+Rejected in campaign 2: candidate 6 SiTU fusion (8/20 M5 Max greedy flips; hypothesis:
+MSL exp precision paths differ per compilation context - see ledger). Candidate 2
+(control-epilogue) rejected in campaign 1 (3/20 M3 Ultra flips, fma-contraction class).
+
+Next levers (ranked): (1) matmul side - the loop's rank-64 lora GEMVs (42/step,
+profile 1.75ms) and the 3-node 91.6/step GEMM pattern need MUL_MAT-level kernels;
+(2) SiTU retry with bit-identical transcendental evaluation; (3) small safe chains
+(tau ~40/token, mix() concat epilogue). All elementwise fusion infrastructure is in
+place (fusion table, encoders, tests, quality-gate jobs) - see patches 0060-0064 for
+worked examples. Labs jobs: inkling2-metal-ab (A/B), -quality (base-equiv gate),
+-profile (re-profile). Build iteration gotchas: just build re-prepares .deps (wipes
+uncommitted edits) - use scripts/build-llama.sh directly + package without --build.
+
+## FINAL (2026-11-30 12:30 +11)
+
+Campaign 2 closes at +24.2% (c1 24.41 -> 30.34 in-job, stack bff18457 = patches
+0060-0066): the full SiTU was re-accepted on user approval - its 6/20 near-tie greedy
+flips are the same ulp class as the baseline's own shipped fusions (10/20 vs unfused). Two campaigns, 8 candidates,
+6 accepted, 2 rejected (control-epilogue: fma contraction; full SiTU: transcendental
+precision paths - both with perf gains left on the table if a bit-exact form is found).
+
+Key methodology findings for the next session:
+- the M5 Max local digest is NOT a canary: fusion-table entries shift the graph-optimizer
+  reorder -> concurrent execution order -> ulp-class changes even with all fusions off.
+  Only the M3 Ultra same-binary A/B + base-equivalent digest is valid.
+- mul->add chains in one kernel expression risk fma contraction on the M3 Ultra
+  (candidate 2); in-kernel exp/tanh evaluate differently from the unary kernels
+  (candidate 8). Safe fusions: mul-only chains, div/clamp, reductions with the exact
+  standalone thread layout, scale*x+bias when the expression shape is preserved.
+- matmul-side roadmap (the remaining ~28% to the +50% goal): batched control-region
+  GEMVs (graph-level, concat ctrl_down/gain/forget weights at load), Q8 KV
+  flash-decoding, fused MoE GEMM+GLU. See g13 ARCHITECTURE.md (fused kernel table)
+  and MTPLX kernels/ for the reference designs.
+
+## WHERE THE REMAINING TIME LIVES (2026-11-30 13:30 +11 analysis)
+
+Step is now 32.3 ms (31.0 tok/s). The elementwise soup is ~75% fused. The matmul stage
+dominates: ~12-24 ms real (profile-mode measures 24 ms inflated ~2x). The weights+KV
+bytes per token (~4.34 GB) at 819 GB/s floor the stage at 5.3 ms - the GEMV kernels run
+at roughly 22-44% of achievable bandwidth. At 80% efficiency the step would be ~15 ms
+(67 tok/s) - far past the +50% goal.
+
+The inefficiency decomposes into:
+1. ~180 rank-64 lora GEMVs per token (74 KB each): 0.09 us of bandwidth work vs ~2-4 us
+   launch+tail per dispatch - launch-bound. Fix: batch the control-region triple
+   (ctrl_down/gain/forget share the same input) 3->1 via weight concat. Caveat: the
+   weights are quantized (IQ4_NL-class); ggml_concat does not support quantized types,
+   so the concat must happen at LOAD time (dequant+concat into one F16 [3r, n_embd]
+   tensor, ~884 KB) - a model-support patch touching load_arch_tensors + control().
+   Est +1-2%.
+2. The big dense GEMVs and the MoE expert GEMM (mul_mat_id) efficiency: the mul_mv
+   dequant kernel family for the small-batch (n_tokens=1) case - the real kernel work.
+   Reference: g13's kernel table (5.19 TF prefill GQA-3 kernels, Q8 KV attention,
+   whole-expert MoE fusion) and MTPLX's kernels/ (laguna_moe_merged, qmv4_matmul).
+3. The 48-visit loop re-reads the loop layers' weights 3x per token - irreducible at
+   the graph level (different inputs per pass), only GEMV efficiency helps.
+
+The next session should start with a GEMV kernel profile (per-mul_mv-shape timing on
+the M3 Ultra) to rank 1 vs 2 before implementing.
