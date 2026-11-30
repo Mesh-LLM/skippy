@@ -24,3 +24,4 @@
 0024-models-preserve-checkpoint-layouts-and-head-scales.patch
 0025-models-batch-inkling2-ctrl-gf.patch
 0026-models-batch-inkling2-attn-projections.patch
+0027-models-drop-redundant-inkling2-cont-copies.patch

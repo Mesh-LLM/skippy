@@ -119,7 +119,7 @@ others="$(ps -axo pid,pcpu,etime,command | grep -E '[s]kippy .*serve' | head -n 
 # ---- control: the accepted stack (both batchings env-disabled) -------------
 
 CONC=1
-if start ctl "INKLING2_CTRL_GF_DISABLE=1 INKLING2_ATTN_BAT_DISABLE=1"; then
+if start ctl "INKLING2_CTRL_GF_DISABLE=1 INKLING2_ATTN_BAT_DISABLE=1 INKLING2_CONT_KEEP=1"; then
   if [[ "$QUALITY_ONLY" != 1 ]]; then
     phase ctl_c1 python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
       --phases sanity,c1 --reps "$REPS" --tag bench_ab_ctl_IQ4_NL --out "$OUT/bench_ab_ctl_IQ4_NL.json"
@@ -133,7 +133,7 @@ pmset -g therm 2>/dev/null | tr '\n' ' '; echo
 # ---- gf only: the batched ctrl gain/forget --------------------------------
 
 CONC=1
-if start gf "INKLING2_ATTN_BAT_DISABLE=1"; then
+if start gf "INKLING2_ATTN_BAT_DISABLE=1 INKLING2_CONT_KEEP=1"; then
   if [[ "$QUALITY_ONLY" != 1 ]]; then
     phase gf_c1 python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
       --phases sanity,c1 --reps "$REPS" --tag bench_ab_gf_IQ4_NL --out "$OUT/bench_ab_gf_IQ4_NL.json"
