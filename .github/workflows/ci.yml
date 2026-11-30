@@ -1192,10 +1192,52 @@ jobs:
           backend: rocm
           candidate-artifact: ${{ inputs.candidate_artifact }}
           candidate-sha: ${{ inputs.candidate_sha }}
+
+  # Manifest-and-source scan only: no Rust build, native source, or sccache
+  # is needed. The job still uses the compiler image and the candidate-source
+  # admission step so upgrade-candidate runs scan the validated candidate
+  # tree exactly like quality, never the caller's fallback SHA.
+  cargo_machete:
+    name: Unused dependency check
+    needs: [changes, plan]
+    if: >-
+      !cancelled() && needs.changes.result == 'success' &&
+      needs.plan.result == 'success' && needs.changes.outputs.code == 'true'
+    runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    container:
+      image: ghcr.io/${{ needs.plan.outputs.registry-owner }}/skippy-ci-cpu@${{ needs.plan.outputs.cpu_digest }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
+          allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/source
+        with:
+          artifact: ${{ inputs.candidate_artifact }}
+          sha: ${{ inputs.candidate_sha }}
+      - uses: taiki-e/install-action@26e9283f268b880168bdbd2c545dfcd60ec2c6ab # v2
+        with:
+          # Pinned so a future cargo-machete release with different heuristics
+          # cannot break unrelated pull requests.
+          tool: cargo-machete@0.9.2
+      - name: Flag unused dependencies
+        run: cargo-machete
+
   gate:
     name: ${{ needs.plan.outputs.profile == 'full' && 'Full CI gate' || (github.event_name == 'pull_request_target' && 'Same-repository CI' || 'CI') }}
     needs: [
-      changes, automation, plan, quality, native_contracts,
+      changes, automation, plan, quality, cargo_machete, native_contracts,
       package_darwin_aarch64_cpu, package_darwin_aarch64_metal,
       package_linux_x86_64_cpu, package_linux_x86_64_cuda12, package_linux_x86_64_cuda13, package_linux_x86_64_rocm, package_linux_x86_64_vulkan,
       package_linux_aarch64_cpu, package_linux_aarch64_cuda12, package_linux_aarch64_cuda13,
@@ -1257,6 +1299,7 @@ jobs:
             requireResult('automation', automation);
             requireResult('plan', selected);
             requireResult('quality', code);
+            requireResult('cargo_machete', code);
             requireResult('native_contracts', full || paths.native === 'true');
             requireResult('smoke_linux_x86_64_vulkan_nvidia', full);
             requireResult('smoke_linux_x86_64_vulkan_amd', full);
