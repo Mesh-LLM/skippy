@@ -313,3 +313,34 @@ The inefficiency decomposes into:
 
 The next session should start with a GEMV kernel profile (per-mul_mv-shape timing on
 the M3 Ultra) to rank 1 vs 2 before implementing.
+
+### GEMV profile results (job_6vjbqyr3y25vmhc, 4f19n3, 2026-11-30)
+
+Profile-mode matmul total: 11.93 ms/step. The waste ranking (achieved GB/s vs the 819 peak):
+1. control-region 3-mm groups: 171 MB/step at 127 GB/s (15.5%) = 1.35 ms - the rank-64
+   lora GEMVs, launch/tail bound. THE #1 target; the load-time gain/forget weight concat
+   (same-input batching) is the fix (see the earlier design + the hadamard-metadata caveat).
+2. tiny-GEMV family (~244 calls/step, 1-3 MB each, <10 GB/s): ~1.85 ms - the loop's small
+   projections (attn_rel, sink, wqkv_gate, mix queries). Fix: graph-level batching where
+   inputs coincide + a dedicated small-GEMV kernel with lower launch overhead.
+3. mid-size GEMVs (28-57 MB groups at 12-18%): ~0.7 ms - mul_mv thread-shape tuning
+   (g13's unroll/register notes apply).
+4. The big MoE/dense GEMMs are already fast (the >819 readings are profile-mode byte
+   miscounts; their ms is small: 3.0 ms combined).
+
+Recoverable from 1-3: ~3.5 ms/step of the 32.3 -> c1 ~34.5 in-job (+39% total), before
+any GEMV kernel rewrite. The full 50% needs the mul_mv kernel work (g13/MTPLX structure
+port, MIT/Apache-2.0, attribution required).
+
+### Control-GEMV concat: design clearance (2026-11-30 14:00 +11)
+
+Verified safe to implement: build_hadamard_input is a registry lookup; inkling2 has ZERO
+hadamard entries (grep across models/ + the hdmd population code), so build_lora_mm on a
+combined tensor behaves identically to the originals (plain mul_mat, no w_s, no loras on
+ctrl weights in practice). What blocks it in-session: no post-load weight-transform hook
+exists in the model loader (the hadamard path is prism-only), so the surgery needs a new
+arch-level post-load step that allocates the combined [rank, 2*n_embd] tensor (same quant
+type, row-wise memcpy: row j < n_embd from ctrl_gain, else ctrl_forget) in a weight-class
+backend buffer, plus control() switched to one build_lora_mm + two ggml_view_2d rows.
+Estimated +1.5-2% (kills ~1.1 ms/step of the #1 GEMV waste). Implement in a fresh session;
+the hadamard clearance is already verified here.
