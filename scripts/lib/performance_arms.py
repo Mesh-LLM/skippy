@@ -1,6 +1,8 @@
 """Build each comparison arm the same way and start its server with the settings it supports."""
 
 import re
+import shutil
+import tempfile
 from pathlib import Path
 
 from .ci_artifacts import digest
@@ -23,7 +25,26 @@ def checkout(arm):
     if capture(["git", "-C", str(path), "rev-parse", "HEAD"]).strip() != arm["sha"]:
         raise ValueError(f'{arm["label"]} checkout differs from its admitted commit')
     command(["git", "-C", str(path), "diff", "--exit-code", "HEAD"], timeout=30)
-    return path.resolve()
+    return build_root(path.resolve(), arm["label"])
+
+
+def build_copies():
+    """This run's arm clones, keyed by the JY run directory the harness checkout sits in."""
+    return Path(tempfile.gettempdir()) / "skippy-performance" / Path.cwd().resolve().parents[1].name
+
+
+def build_root(path, label):
+    """Skippy's static native build passes its root unquoted in CMAKE_C_FLAGS, and JY's macOS
+    work directory is under "Application Support", so an arm on such a path builds from a clone."""
+    if " " not in str(path):
+        return path
+    target = build_copies() / label
+    if " " in str(target):
+        raise ValueError(f"{label}: no directory without a space to build in")
+    shutil.rmtree(target, ignore_errors=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    command(["cp", "-cR", str(path), str(target)], timeout=1800)
+    return target
 
 
 def toolkit_overrides(script):

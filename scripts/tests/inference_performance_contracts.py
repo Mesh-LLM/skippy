@@ -341,6 +341,33 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(any(may_reject(self.skippy, server, point) for server, point in cells))
 
 
+class BuildRootTests(unittest.TestCase):
+    """JY's macOS work directory has a space, which Skippy's static native build cannot take."""
+
+    def test_a_path_without_a_space_builds_in_place(self):
+        with patch("lib.performance_arms.command") as command:
+            self.assertEqual(performance_arms.build_root(Path("/work/run_a/workspace/candidate"), "candidate"),
+                             Path("/work/run_a/workspace/candidate"))
+        command.assert_not_called()
+
+    def test_a_path_with_a_space_builds_from_a_clone_without_one(self):
+        with TemporaryDirectory() as temporary, \
+             patch("lib.performance_arms.tempfile.gettempdir", return_value=temporary), \
+             patch("lib.performance_arms.Path.cwd",
+                   return_value=Path("/Users/gi/Application Support/work/run_a/workspace/harness")), \
+             patch("lib.performance_arms.command") as command:
+            source = Path("/Users/gi/Application Support/work/run_a/workspace/candidate")
+            target = performance_arms.build_root(source, "candidate")
+        self.assertEqual(target, Path(temporary) / "skippy-performance" / "run_a" / "candidate")
+        command.assert_called_once_with(["cp", "-cR", str(source), str(target)], timeout=1800)
+
+    def test_no_clone_location_without_a_space_is_an_error(self):
+        with patch("lib.performance_arms.tempfile.gettempdir", return_value="/tmp/has space"), \
+             patch("lib.performance_arms.Path.cwd", return_value=Path("/a b/run_a/workspace/harness")):
+            with self.assertRaises(ValueError):
+                performance_arms.build_root(Path("/a b/run_a/workspace/candidate"), "candidate")
+
+
 class BackendTests(unittest.TestCase):
     """The backend table drives every arm's build; one entry changes no other entry's commands."""
     skippy = {"label": "candidate", "kind": "skippy", "sha": "a" * 40, "path": "candidate"}
