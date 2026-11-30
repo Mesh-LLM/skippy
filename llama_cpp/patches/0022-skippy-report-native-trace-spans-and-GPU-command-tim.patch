@@ -1,4 +1,4 @@
-From 607d31984687e4f404c56d134aaf7fbcd85ad5ba Mon Sep 17 00:00:00 2001
+From d736fc4aa2e40b8924fc944fb4f6ce5ace1537d2 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Mon, 2 Nov 2026 09:00:00 +1100
 Subject: [PATCH] skippy: report native trace spans and GPU command timing
@@ -110,7 +110,7 @@ Claude-Session: https://claude.ai/code/session_01QA3dWey3RBtBgDz1Tery9Y
  create mode 100644 tests/test-skippy-tracing.cpp
 
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index cc98ce7a4..830ffa1df 100644
+index 60096c0df2d86f735355acb9744d3c1e4115c711..c73210ab5baa4c10e76e8e6ea330c83dd47cf6d5 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
 @@ -270,6 +270,111 @@ extern "C" {
@@ -226,7 +226,7 @@ index cc98ce7a4..830ffa1df 100644
      // Backend registry
      //
 diff --git a/ggml/src/ggml-metal/CMakeLists.txt b/ggml/src/ggml-metal/CMakeLists.txt
-index 14168ffec..bcd43abd6 100644
+index 14168ffec1516f46f2f0f4cfd2585643bc3fc159..bcd43abd6e35245b4e18b1856d6de8d70e8c6575 100644
 --- a/ggml/src/ggml-metal/CMakeLists.txt
 +++ b/ggml/src/ggml-metal/CMakeLists.txt
 @@ -12,6 +12,7 @@ ggml_add_backend_library(ggml-metal
@@ -238,7 +238,7 @@ index 14168ffec..bcd43abd6 100644
                          )
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index b35067724..539aca161 100644
+index b3506772427d512633115a6fed61f87dc1255fdd..539aca1614ccb4f4dc6d3cef94ffd8333765bf5a 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -7,6 +7,7 @@
@@ -462,7 +462,7 @@ index b35067724..539aca161 100644
              [cmd_buf commit];
          }
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index b03b925c6..52fe84b04 100644
+index b03b925c650ca5ab45c9f6b49280a5e8742a8fcf..52fe84b044002cc9d90810c3735790323e176412 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -5,6 +5,7 @@
@@ -562,7 +562,7 @@ index b03b925c6..52fe84b04 100644
          struct ggml_metal_buffer_id bid_src = ggml_metal_buffer_get_id(buf, tensor);
 diff --git a/ggml/src/ggml-metal/ggml-metal-timing.cpp b/ggml/src/ggml-metal/ggml-metal-timing.cpp
 new file mode 100644
-index 000000000..8bf274932
+index 0000000000000000000000000000000000000000..8bf274932ded2425d57ff2ffc503a52f11d50d1f
 --- /dev/null
 +++ b/ggml/src/ggml-metal/ggml-metal-timing.cpp
 @@ -0,0 +1,529 @@
@@ -1097,7 +1097,7 @@ index 000000000..8bf274932
 +}
 diff --git a/ggml/src/ggml-metal/ggml-metal-timing.h b/ggml/src/ggml-metal/ggml-metal-timing.h
 new file mode 100644
-index 000000000..3cbe29099
+index 0000000000000000000000000000000000000000..3cbe29099d2d332bdaf4fdac4d0192b8eb64eeae
 --- /dev/null
 +++ b/ggml/src/ggml-metal/ggml-metal-timing.h
 @@ -0,0 +1,102 @@
@@ -1204,7 +1204,7 @@ index 000000000..3cbe29099
 +}
 +#endif
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index ad7573851..c54e571c8 100644
+index ad75738511e1ea131b394c6953d57b7cafbdeef4..c54e571c84e773c65b6a880628a2a729880ad04d 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -7,6 +7,7 @@
@@ -1232,7 +1232,7 @@ index ad7573851..c54e571c8 100644
          return (void *)ggml_backend_metal_tuning_set_fa_vec_override;
      }
 diff --git a/include/skippy.h b/include/skippy.h
-index dc8cbb431..8d710ed64 100644
+index dc8cbb431d31b21358507ce9136debd0fbe1fbbf..8d710ed646eb00880f69437e5a2130d6ab423047 100644
 --- a/include/skippy.h
 +++ b/include/skippy.h
 @@ -12,6 +12,7 @@
@@ -1244,7 +1244,7 @@ index dc8cbb431..8d710ed64 100644
  #include "skippy/runtime.h"
  #include "skippy/model_source.h"
 diff --git a/include/skippy/common.h b/include/skippy/common.h
-index cbba91849..0e7b4f8a2 100644
+index cbba9184990715d863c59a19fa68a3a08f72d591..0e7b4f8a2bd23f59f547d121309f79ac66dee349 100644
 --- a/include/skippy/common.h
 +++ b/include/skippy/common.h
 @@ -102,6 +102,8 @@ enum skippy_feature {
@@ -1258,7 +1258,7 @@ index cbba91849..0e7b4f8a2 100644
  #define SKIPPY_FEATURE_NON_CHAT_WORKLOADS     ((uint64_t)1 << 37)
 diff --git a/include/skippy/tracing.h b/include/skippy/tracing.h
 new file mode 100644
-index 000000000..e9e57357c
+index 0000000000000000000000000000000000000000..e9e57357c8c752581566e1cfa902f6c44b60eee3
 --- /dev/null
 +++ b/include/skippy/tracing.h
 @@ -0,0 +1,197 @@
@@ -1460,7 +1460,7 @@ index 000000000..e9e57357c
 +
 +#endif // SKIPPY_TRACING_H
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index fb1c5b560..9321a2102 100644
+index fb1c5b560dadc653821969f338d32bf0d5a51a15..9321a210276735bd66baaf3fac66c17aec3b47a9 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -64,6 +64,7 @@ add_library(llama
@@ -1472,7 +1472,7 @@ index fb1c5b560..9321a2102 100644
              skippy/graph_dependencies.cpp
              skippy/graph_identity.cpp
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 61aea8a12..c4230801d 100644
+index 9b1c1a4df93182f4634e7c798f3ddc4fcd883c29..26e1a100cc67977e07f6cc0793ad1d96d5b33624 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -17,6 +17,7 @@
@@ -1483,7 +1483,7 @@ index 61aea8a12..c4230801d 100644
  
  #include <algorithm>
  #include <atomic>
-@@ -522,6 +523,7 @@ llama_context::llama_context(
+@@ -509,6 +510,7 @@ llama_context::llama_context(
      }
  
      if (!hparams.vocab_only) {
@@ -1491,7 +1491,7 @@ index 61aea8a12..c4230801d 100644
          // GPU backends
          for (const auto & dev : model.devices) {
              ggml_backend_t backend = ggml_backend_dev_init(dev.dev, nullptr);
-@@ -603,6 +605,8 @@ llama_context::llama_context(
+@@ -590,6 +592,8 @@ llama_context::llama_context(
              /*.no_alloc  =*/ model.no_alloc(),
          };
  
@@ -1500,7 +1500,7 @@ index 61aea8a12..c4230801d 100644
          memory.reset(model.create_memory(params_mem, cparams, graph_build_inputs.selection));
      }
  
-@@ -863,6 +867,8 @@ void llama_context::sched_reserve(const skippy_graph_build_inputs & graph_build_
+@@ -850,6 +854,8 @@ void llama_context::sched_reserve(const skippy_graph_build_inputs & graph_build_
          return;
      }
  
@@ -1509,7 +1509,7 @@ index 61aea8a12..c4230801d 100644
      sched_need_reserve = false;
      ++sched_reserve_count;
  
-@@ -1032,7 +1038,11 @@ void llama_context::synchronize() {
+@@ -1019,7 +1025,11 @@ void llama_context::synchronize() {
          return;
      }
  
@@ -1522,7 +1522,7 @@ index 61aea8a12..c4230801d 100644
  
      // FIXME: if multiple single tokens are evaluated without a synchronization,
      // the stats will be added to the prompt evaluation stats
-@@ -1150,6 +1160,8 @@ bool llama_context::memory_update(
+@@ -1137,6 +1147,8 @@ bool llama_context::memory_update(
                  }
          }
  
@@ -1531,7 +1531,7 @@ index 61aea8a12..c4230801d 100644
          // reset the previous graph results to make sure that they won't be reused
          // TODO: make mctx->apply() report if a graph reserve is needed, then reset graph results only if the memory module reset the scheduler
          for (auto & res : gf_res_prev) {
-@@ -1933,7 +1945,13 @@ llm_graph_result * llama_context::process_ubatch(
+@@ -1920,7 +1932,13 @@ llm_graph_result * llama_context::process_ubatch(
          llama_memory_context_i * mctx,
          ggml_status & ret,
          const skippy_graph_build_inputs & graph_build_inputs) {
@@ -1546,7 +1546,7 @@ index 61aea8a12..c4230801d 100644
          LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
          ret = GGML_STATUS_FAILED;
          return nullptr;
-@@ -1948,6 +1966,7 @@ llm_graph_result * llama_context::process_ubatch(
+@@ -1935,6 +1953,7 @@ llm_graph_result * llama_context::process_ubatch(
  
      if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
          //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
@@ -1554,7 +1554,7 @@ index 61aea8a12..c4230801d 100644
  
          n_reused++;
      } else {
-@@ -1959,7 +1978,10 @@ llm_graph_result * llama_context::process_ubatch(
+@@ -1946,7 +1965,10 @@ llm_graph_result * llama_context::process_ubatch(
  
          //const auto t_start_us = ggml_time_us();
  
@@ -1565,7 +1565,7 @@ index 61aea8a12..c4230801d 100644
  
          //LLAMA_LOG_INFO("graph build time: %.3f ms\n", (ggml_time_us() - t_start_us)/1000.0);
  
-@@ -1979,11 +2001,13 @@ llm_graph_result * llama_context::process_ubatch(
+@@ -1966,11 +1988,13 @@ llm_graph_result * llama_context::process_ubatch(
              return nullptr;
          }
  
@@ -1579,7 +1579,7 @@ index 61aea8a12..c4230801d 100644
  
          gf_res_prev_active = res;
      }
-@@ -1993,12 +2017,16 @@ llm_graph_result * llama_context::process_ubatch(
+@@ -1980,12 +2004,16 @@ llm_graph_result * llama_context::process_ubatch(
          //const auto t_start_us = ggml_time_us();
  
          // FIXME this call causes a crash if any model inputs were not used in the graph and were therefore not allocated
@@ -1596,7 +1596,7 @@ index 61aea8a12..c4230801d 100644
      if (status != GGML_STATUS_SUCCESS) {
          LLAMA_LOG_ERROR("%s: failed to compute graph, compute status: %d\n", __func__, status);
          ret = status;
-@@ -2299,6 +2327,8 @@ int llama_context::decode(
+@@ -2286,6 +2314,8 @@ int llama_context::decode(
          return encode(batch_inp, graph_build_inputs);
      }
  
@@ -1605,7 +1605,7 @@ index 61aea8a12..c4230801d 100644
      if (batch_inp.tokens.empty()) {
          LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
          return -1;
-@@ -2365,12 +2395,14 @@ int llama_context::decode(
+@@ -2352,12 +2382,14 @@ int llama_context::decode(
          }
      }
  
@@ -1620,7 +1620,7 @@ index 61aea8a12..c4230801d 100644
  
      const uint32_t n_tokens_all  = balloc->get_n_tokens();
      const uint32_t n_outputs_all = balloc->get_n_outputs();
-@@ -2411,6 +2443,8 @@ int llama_context::decode(
+@@ -2398,6 +2430,8 @@ int llama_context::decode(
  
      llama_memory_context_ptr mctx;
  
@@ -1629,7 +1629,7 @@ index 61aea8a12..c4230801d 100644
      while (true) {
          mctx = memory->init_batch(*balloc, cparams.n_ubatch, embd_all);
          if (!mctx) {
-@@ -2454,11 +2488,15 @@ int llama_context::decode(
+@@ -2441,11 +2475,15 @@ int llama_context::decode(
          break;
      }
  
@@ -1645,7 +1645,7 @@ index 61aea8a12..c4230801d 100644
  
      int64_t n_outputs_prev = 0;
      int64_t n_tokens_prev  = 0;
-@@ -2561,6 +2599,9 @@ int llama_context::decode(
+@@ -2548,6 +2586,9 @@ int llama_context::decode(
          //    ggml_graph_dump_dot(gf, NULL, "llama.dot");
          //}
  
@@ -1655,7 +1655,7 @@ index 61aea8a12..c4230801d 100644
          auto * t_logits  = res->get_logits();
          auto * t_embd    = cparams.embeddings       ? res->get_embd()     : nullptr;
          auto * t_h_nextn = cparams.embeddings_nextn ? res->get_h_nextn()  : nullptr;
-@@ -2700,10 +2741,13 @@ int llama_context::decode(
+@@ -2687,10 +2728,13 @@ int llama_context::decode(
              copy_tensor_async_rows(res->t_candidates,     sampling.candidates, stride, n_outputs_prev, sched.get(), &sampling.candidates_count);
          }
  
@@ -1669,7 +1669,7 @@ index 61aea8a12..c4230801d 100644
              ggml_backend_sched_synchronize(sched.get());
          }
      } while (mctx->next());
-@@ -3255,6 +3299,8 @@ ggml_cgraph * llama_context::graph_reserve(uint32_t                          n_t
+@@ -3242,6 +3286,8 @@ ggml_cgraph * llama_context::graph_reserve(uint32_t                          n_t
      LLAMA_LOG_DEBUG("%s: reserving a graph for ubatch with n_tokens = %4u, n_seqs = %2u, n_outputs = %4u\n", __func__, n_tokens, n_seqs, n_outputs);
      GGML_ASSERT(n_outputs >= 1);
  
@@ -1678,7 +1678,7 @@ index 61aea8a12..c4230801d 100644
      if (n_tokens % n_seqs != 0) {
          n_tokens = ((n_tokens + (n_seqs - 1)) / n_seqs) * n_seqs; // round to next multiple of n_seqs
          LLAMA_LOG_DEBUG("%s: making n_tokens a multiple of n_seqs - n_tokens = %u, n_seqs = %u, n_outputs = %u\n", __func__, n_tokens, n_seqs, n_outputs);
-@@ -4281,6 +4327,7 @@ size_t llama_context::state_seq_get_size(llama_seq_id seq_id, llama_state_seq_fl
+@@ -4269,6 +4315,7 @@ size_t llama_context::state_seq_get_size(llama_seq_id seq_id, llama_state_seq_fl
  }
  
  size_t llama_context::state_seq_get_data(llama_seq_id seq_id, uint8_t * dst, size_t size, llama_state_seq_flags flags) {
@@ -1686,7 +1686,7 @@ index 61aea8a12..c4230801d 100644
      std::unique_ptr<llama_io_write_i> io;
      if (flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE) {
          io = std::make_unique<llama_io_write_device>(dst, size, mem_storage[seq_id]);
-@@ -4300,6 +4347,7 @@ size_t llama_context::state_seq_get_data(llama_seq_id seq_id, uint8_t * dst, siz
+@@ -4288,6 +4335,7 @@ size_t llama_context::state_seq_get_data(llama_seq_id seq_id, uint8_t * dst, siz
  }
  
  size_t llama_context::state_seq_set_data(llama_seq_id seq_id, const uint8_t * src, size_t size, llama_state_seq_flags flags) {
@@ -1695,7 +1695,7 @@ index 61aea8a12..c4230801d 100644
  
      try {
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 4d734dd71..c6a0c792a 100644
+index 8d1e65c6d13dda36a1ca3312400b556face77afc..da0994238f7aae8591bd9ad1e6098dbeb8a585d1 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -1,4 +1,5 @@
@@ -1760,7 +1760,7 @@ index 4d734dd71..c6a0c792a 100644
      if (input == nullptr) {
          error = "input payload is required";
          return false;
-@@ -3692,6 +3700,7 @@ ggml_cgraph * llama_kv_cache::build_graph_shift(llm_graph_result * res, llama_co
+@@ -3689,6 +3697,7 @@ ggml_cgraph * llama_kv_cache::build_graph_shift(llm_graph_result * res, llama_co
  }
  
  void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) const {
@@ -1768,7 +1768,7 @@ index 4d734dd71..c6a0c792a 100644
      // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
      if (other) {
          return;
-@@ -3764,6 +3773,7 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
+@@ -3761,6 +3770,7 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
  }
  
  void llama_kv_cache::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
@@ -1777,7 +1777,7 @@ index 4d734dd71..c6a0c792a 100644
  }
  
 diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
-index 4947973df..5ec143b97 100644
+index 5c0e32e03749fade7af0bb042bd656e061b9d517..3f4e7a9d64d9b890ec585b45361dc2ce3025bdb5 100644
 --- a/src/llama-memory-recurrent.cpp
 +++ b/src/llama-memory-recurrent.cpp
 @@ -1,4 +1,5 @@
@@ -1786,7 +1786,7 @@ index 4947973df..5ec143b97 100644
  
  #include "ggml-backend.h"
  #include "llama-impl.h"
-@@ -215,6 +216,7 @@ llama_memory_recurrent::llama_memory_recurrent(
+@@ -231,6 +232,7 @@ llama_memory_recurrent::llama_memory_recurrent(
  }
  
  void llama_memory_recurrent::clear(bool data) {
@@ -1794,7 +1794,7 @@ index 4947973df..5ec143b97 100644
      for (int32_t i = 0; i < (int32_t) size; ++i) {
          cells[i].pos = -1;
          cells[i].seq_id.clear();
-@@ -238,6 +240,7 @@ void llama_memory_recurrent::clear(bool data) {
+@@ -254,6 +256,7 @@ void llama_memory_recurrent::clear(bool data) {
  }
  
  bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
@@ -1802,7 +1802,7 @@ index 4947973df..5ec143b97 100644
      uint32_t new_head = size;
  
      if (p0 < 0) {
-@@ -341,6 +344,7 @@ bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos
+@@ -357,6 +360,7 @@ bool llama_memory_recurrent::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos
  }
  
  void llama_memory_recurrent::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) {
@@ -1810,7 +1810,7 @@ index 4947973df..5ec143b97 100644
      if (seq_id_src == seq_id_dst) {
          return;
      }
-@@ -378,6 +382,7 @@ void llama_memory_recurrent::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id
+@@ -394,6 +398,7 @@ void llama_memory_recurrent::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id
  }
  
  void llama_memory_recurrent::seq_keep(llama_seq_id seq_id) {
@@ -1818,7 +1818,7 @@ index 4947973df..5ec143b97 100644
      uint32_t new_head = size;
  
      for (uint32_t i = 0; i < size; ++i) {
-@@ -410,6 +415,7 @@ void llama_memory_recurrent::seq_keep(llama_seq_id seq_id) {
+@@ -426,6 +431,7 @@ void llama_memory_recurrent::seq_keep(llama_seq_id seq_id) {
  }
  
  void llama_memory_recurrent::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos shift) {
@@ -1826,7 +1826,7 @@ index 4947973df..5ec143b97 100644
      if (shift == 0) {
          return;
      }
-@@ -882,6 +888,7 @@ size_t llama_memory_recurrent::size_p_bytes() const {
+@@ -898,6 +904,7 @@ size_t llama_memory_recurrent::size_p_bytes() const {
  }
  
  void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) const {
@@ -1834,7 +1834,7 @@ index 4947973df..5ec143b97 100644
      GGML_UNUSED(flags);
  
      std::vector<std::pair<uint32_t, uint32_t>> cell_ranges; // ranges, from inclusive, to exclusive
-@@ -963,6 +970,7 @@ void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq
+@@ -979,6 +986,7 @@ void llama_memory_recurrent::state_write(llama_io_write_i & io, llama_seq_id seq
  }
  
  void llama_memory_recurrent::state_read(llama_io_read_i & io, llama_seq_id seq_id, llama_state_seq_flags flags) {
@@ -1843,7 +1843,7 @@ index 4947973df..5ec143b97 100644
  
      uint32_t cell_count;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 970f18f98..0042d5def 100644
+index 6fb12e12793b8d63e700a15fa48f0c1e9ddd3676..f522436951c2f5d15b97d2d0d268e461c85418a4 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -1,4 +1,5 @@
@@ -1852,7 +1852,7 @@ index 970f18f98..0042d5def 100644
  
  #include "llama-arch.h"
  #include "llama-ext.h"
-@@ -2379,11 +2380,13 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2202,11 +2203,13 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
      }
  
      // load tensor data
@@ -1867,7 +1867,7 @@ index 970f18f98..0042d5def 100644
      if (use_mmap_buffer) {
          for (auto & mapping : ml.mappings) {
 diff --git a/src/llama-sampler.cpp b/src/llama-sampler.cpp
-index d8cd441a5..e52a94cd3 100644
+index d8cd441a55838e9b5b53ecf23a0f2be901787504..e52a94cd385e78ece504140bed8ef07c4189146d 100644
 --- a/src/llama-sampler.cpp
 +++ b/src/llama-sampler.cpp
 @@ -1,4 +1,5 @@
@@ -1911,7 +1911,7 @@ index d8cd441a5..e52a94cd3 100644
      }
  }
 diff --git a/src/llama-vocab.cpp b/src/llama-vocab.cpp
-index 674daaa23..6f168fa55 100644
+index 674daaa23fd7a78c06705d1e5f79ec2520083a6b..6f168fa5535c55014f8d5103ae37ec6a572f877a 100644
 --- a/src/llama-vocab.cpp
 +++ b/src/llama-vocab.cpp
 @@ -1,4 +1,5 @@
@@ -1929,7 +1929,7 @@ index 674daaa23..6f168fa55 100644
  }
  
 diff --git a/src/llama.cpp b/src/llama.cpp
-index 10beaeed4..bad9730ba 100644
+index 10beaeed437b806f70d4cf4382ef41a5b09334ee..bad9730ba0830c202cce3eb77225131aa8db4812 100644
 --- a/src/llama.cpp
 +++ b/src/llama.cpp
 @@ -1,4 +1,5 @@
@@ -1980,7 +1980,7 @@ index 10beaeed4..bad9730ba 100644
          return {0, model_ptr.release()};
      } catch (const std::exception & err) {
 diff --git a/src/skippy/abi.cpp b/src/skippy/abi.cpp
-index ceed6e5d3..15c5c343b 100644
+index ceed6e5d36ca9521bbba0d32a176defb2a425b3b..15c5c343bc42e295cb01a435d71b6d3b59096c3f 100644
 --- a/src/skippy/abi.cpp
 +++ b/src/skippy/abi.cpp
 @@ -43,6 +43,7 @@ uint64_t skippy_abi_features(void) {
@@ -1992,7 +1992,7 @@ index ceed6e5d3..15c5c343b 100644
             SKIPPY_FEATURE_UNLOAD_EVENTS |
             SKIPPY_FEATURE_NON_CHAT_WORKLOADS |
 diff --git a/src/skippy/activation.cpp b/src/skippy/activation.cpp
-index 7167e5f7a..885b602e9 100644
+index 7167e5f7a49541628823aee6dd5a695ec183f4d4..885b602e99b087b474437767e086e536f819a2a5 100644
 --- a/src/skippy/activation.cpp
 +++ b/src/skippy/activation.cpp
 @@ -7,6 +7,7 @@
@@ -2020,7 +2020,7 @@ index 7167e5f7a..885b602e9 100644
      int32_t rc = 0;
      const bool decoded = skippy_contain_native_failure(
 diff --git a/src/skippy/execution-batch.cpp b/src/skippy/execution-batch.cpp
-index 40faff815..a31540652 100644
+index 40faff815be00b44a316945bcf7d345cb008b9ce..a3154065215415d29def38414375bcb7dcc2ff05 100644
 --- a/src/skippy/execution-batch.cpp
 +++ b/src/skippy/execution-batch.cpp
 @@ -6,6 +6,7 @@
@@ -2058,7 +2058,7 @@ index 40faff815..a31540652 100644
      for (size_t request_index = 0; request_index < request_count; ++request_index) {
          const auto & request = requests[request_index];
 diff --git a/src/skippy/model_loading.cpp b/src/skippy/model_loading.cpp
-index bbc1c2d42..a4bf2a475 100644
+index bbc1c2d4204ec72a331fab992a8abce333e5eeec..a4bf2a4756970f79ae7ea59680de0f49da59dd17 100644
 --- a/src/skippy/model_loading.cpp
 +++ b/src/skippy/model_loading.cpp
 @@ -22,6 +22,7 @@
@@ -2153,7 +2153,7 @@ index bbc1c2d42..a4bf2a475 100644
      enum skippy_status device_status = skippy_apply_selected_backend_device(config, model_params, selected_devices, out_error);
      if (device_status != SKIPPY_STATUS_OK) {
 diff --git a/src/skippy/sampling.cpp b/src/skippy/sampling.cpp
-index b688fce73..671ccbb3c 100644
+index b688fce731da6af004ad3d6444cd9d679a890324..671ccbb3cc487caff8774de0420d26c5fb43063d 100644
 --- a/src/skippy/sampling.cpp
 +++ b/src/skippy/sampling.cpp
 @@ -7,6 +7,7 @@
@@ -2173,7 +2173,7 @@ index b688fce73..671ccbb3c 100644
              session->stage_model == nullptr || session->stage_model->model == nullptr) {
          return LLAMA_TOKEN_NULL;
 diff --git a/src/skippy/speculative_decoding.cpp b/src/skippy/speculative_decoding.cpp
-index 7f55c0d88..3fb86667d 100644
+index 7f55c0d88d493f9d9aae9245877dd208bbfcf54e..3fb86667d61e1c68748faa9133a7952ebd4af596 100644
 --- a/src/skippy/speculative_decoding.cpp
 +++ b/src/skippy/speculative_decoding.cpp
 @@ -6,6 +6,7 @@
@@ -2194,7 +2194,7 @@ index 7f55c0d88..3fb86667d 100644
          return SKIPPY_STATUS_INVALID_ARGUMENT;
 diff --git a/src/skippy/trace_scope.h b/src/skippy/trace_scope.h
 new file mode 100644
-index 000000000..b64d9da37
+index 0000000000000000000000000000000000000000..b64d9da37e7f08800fee12329d90e6835b7e7d43
 --- /dev/null
 +++ b/src/skippy/trace_scope.h
 @@ -0,0 +1,61 @@
@@ -2261,7 +2261,7 @@ index 000000000..b64d9da37
 +} // namespace skippy_trace
 diff --git a/src/skippy/tracing.cpp b/src/skippy/tracing.cpp
 new file mode 100644
-index 000000000..9aa48e08c
+index 0000000000000000000000000000000000000000..9aa48e08c0710174796a9bf7c1303810361a833d
 --- /dev/null
 +++ b/src/skippy/tracing.cpp
 @@ -0,0 +1,272 @@
@@ -2538,7 +2538,7 @@ index 000000000..9aa48e08c
 +    }
 +}
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index c1faa202f..41513426b 100644
+index 2e017268d51396c450c2d12b672f6ea29ff962db..c152c27d5de2d8a5f0ef291a14d7b04254004525 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -185,6 +185,9 @@ llama_build_and_test(test-skippy-rerank-template.cpp)
@@ -2551,7 +2551,7 @@ index c1faa202f..41513426b 100644
      llama_build_and_test(test-skippy-cachegen-import.cpp)
      llama_build_and_test(test-skippy-sampling-suppress.cpp)
      llama_build_and_test(test-skippy-kv-page-export.cpp)
-@@ -344,6 +347,7 @@ llama_build_and_test(test-chat-template.cpp  LABEL behavior)
+@@ -350,6 +353,7 @@ llama_build_and_test(test-chat-template.cpp  LABEL behavior)
  
  if (GGML_METAL)
      llama_build_and_test(test-skippy-cachegen-metal.cpp)
@@ -2561,7 +2561,7 @@ index c1faa202f..41513426b 100644
  llama_build(test-chat-analysis.cpp)
 diff --git a/tests/test-skippy-tracing-metal.cpp b/tests/test-skippy-tracing-metal.cpp
 new file mode 100644
-index 000000000..365052e0e
+index 0000000000000000000000000000000000000000..365052e0ed4accc3789f38664163f2c90798d943
 --- /dev/null
 +++ b/tests/test-skippy-tracing-metal.cpp
 @@ -0,0 +1,155 @@
@@ -2722,7 +2722,7 @@ index 000000000..365052e0e
 +}
 diff --git a/tests/test-skippy-tracing.cpp b/tests/test-skippy-tracing.cpp
 new file mode 100644
-index 000000000..804c2f7e0
+index 0000000000000000000000000000000000000000..804c2f7e0405196fc1f2bc665f0471335b90d6ae
 --- /dev/null
 +++ b/tests/test-skippy-tracing.cpp
 @@ -0,0 +1,306 @@
@@ -3032,6 +3032,3 @@ index 000000000..804c2f7e0
 +    std::printf("ok\n");
 +    return 0;
 +}
--- 
-2.56.1
-

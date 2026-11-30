@@ -9,7 +9,7 @@ separately and remain outside the primary decoder stage interval.
 
 ---
 diff --git a/src/models/laguna.cpp b/src/models/laguna.cpp
-index a92fe67dbbc4400ac9f542689d210ec1bc510c19..dfa89c0190a0038f4ecf497de4f162466a62fb13 100644
+index 7544d0d1b5b390ca1b60069562b0fc60b9c12b35..5c9c930f226e29348789795f380e7c3c1d567673 100644
 --- a/src/models/laguna.cpp
 +++ b/src/models/laguna.cpp
 @@ -188,6 +188,8 @@ llama_model_laguna::graph::graph(const llm_graph_params & params) : llm_graph_co
