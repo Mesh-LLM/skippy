@@ -1,0 +1,104 @@
+From 9e384fc4a9061e102d467be0a10654702223875e Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Mon, 30 Nov 2026 12:11:11 +1100
+Subject: [PATCH] Speed up unique argmax on Apple platforms
+
+Use Accelerate for the raw maximum and keep scalar handling for ambiguous rows, non-finite values and biases that could change the result.
+---
+ src/skippy/sampling_argmax.cpp        | 38 +++++++++++++++++++++++++++
+ src/skippy/tests/sampling_history.cpp | 16 +++++++++++
+ 2 files changed, 54 insertions(+)
+
+diff --git a/src/skippy/sampling_argmax.cpp b/src/skippy/sampling_argmax.cpp
+index 42e777f89..addf91e31 100644
+--- a/src/skippy/sampling_argmax.cpp
++++ b/src/skippy/sampling_argmax.cpp
+@@ -6,6 +6,10 @@
+ #include <limits>
+ #include <utility>
+ 
++#if defined(__APPLE__)
++#include <Accelerate/Accelerate.h>
++#endif
++
+ static bool skippy_sampler_preserves_argmax(
+         uint32_t sampler_type,
+         const skippy_sampling_config * sampling,
+@@ -93,6 +97,34 @@ void skippy_prepare_argmax_plan(
+     }
+ }
+ 
++#if defined(__APPLE__)
++static llama_token skippy_try_accelerated_unique_argmax(const float * logits, int32_t count,
++        const skippy_argmax_plan & plan) {
++    float maximum = 0;
++    vDSP_Length index = 0;
++    vDSP_maxvi(logits, 1, &maximum, &index, static_cast<vDSP_Length>(count));
++    if (!std::isfinite(maximum) || index >= static_cast<vDSP_Length>(count) ||
++            (!plan.biased.empty() && plan.biased[index])) {
++        return LLAMA_TOKEN_NULL;
++    }
++
++    // Reject rows where raw ties or NaNs might change the scalar result.
++    unsigned matches = 0;
++    unsigned nans = 0;
++    for (int32_t i = 0; i < count; ++i) {
++        matches += logits[i] == maximum;
++        nans += std::isnan(logits[i]);
++    }
++    if (matches != 1 || nans != 0) return LLAMA_TOKEN_NULL;
++    for (size_t i = 0; i < plan.biased_tokens.size(); ++i) {
++        float value = logits[plan.biased_tokens[i]];
++        for (float bias : plan.biased_values[i]) value += bias;
++        if (!(value < maximum)) return LLAMA_TOKEN_NULL;
++    }
++    return static_cast<llama_token>(index);
++}
++#endif
++
+ llama_token skippy_select_unique_argmax(
+         const float * logits,
+         int32_t n_vocab,
+@@ -100,6 +132,12 @@ llama_token skippy_select_unique_argmax(
+     if (logits == nullptr || n_vocab <= 0) {
+         return LLAMA_TOKEN_NULL;
+     }
++#if defined(__APPLE__)
++    const auto accelerated = skippy_try_accelerated_unique_argmax(logits, n_vocab, plan);
++    if (accelerated != LLAMA_TOKEN_NULL) {
++        return accelerated;
++    }
++#endif
+     llama_token best_token = LLAMA_TOKEN_NULL;
+     float best = -std::numeric_limits<float>::infinity();
+     bool tied = false;
+diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
+index 9d465e25f..3675a206a 100644
+--- a/src/skippy/tests/sampling_history.cpp
++++ b/src/skippy/tests/sampling_history.cpp
+@@ -544,6 +544,22 @@ void argmax_path(skippy_model * model) {
+     skippy_prepare_argmax_plan(&plan, {}, 2);
+     CHECK(skippy_select_unique_argmax(logits, 2, plan) == 0);
+ 
++    const float tied[] = {3.0f, 3.0f};
++    CHECK(skippy_select_unique_argmax(tied, 2, plan) == LLAMA_TOKEN_NULL);
++    const float nan[] = {std::numeric_limits<float>::quiet_NaN(), 1.0f};
++    CHECK(skippy_select_unique_argmax(nan, 2, plan) == LLAMA_TOKEN_NULL);
++    const float infinity[] = {std::numeric_limits<float>::infinity(), 1.0f};
++    CHECK(skippy_select_unique_argmax(infinity, 2, plan) == LLAMA_TOKEN_NULL);
++
++    // A suppressed raw maximum and a bias-induced tie require the scalar rules.
++    const float unique[] = {3.0f, 2.0f};
++    skippy_prepare_argmax_plan(&plan, {{0, -std::numeric_limits<float>::infinity()}}, 2);
++    CHECK(skippy_select_unique_argmax(unique, 2, plan) == 1);
++    skippy_prepare_argmax_plan(&plan, {{1, 1.0f}}, 2);
++    CHECK(skippy_select_unique_argmax(unique, 2, plan) == LLAMA_TOKEN_NULL);
++    skippy_prepare_argmax_plan(&plan, {{1, 2.0f}}, 2);
++    CHECK(skippy_select_unique_argmax(unique, 2, plan) == 1);
++
+     // Each request can only select the top biased logit, so it must not run the full chain.
+     auto ignore_eos = temperature_zero_config();
+     ignore_eos.flags |= SKIPPY_SAMPLING_FLAG_IGNORE_EOS;
+-- 
+2.56.0
+
