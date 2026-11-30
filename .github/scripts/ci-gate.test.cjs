@@ -21,7 +21,7 @@ function results({ automation = true, code = true, packages = false, native = fa
   const required = ['changes'];
   if (automation) required.push('automation');
   if (selected) required.push('plan');
-  if (code) required.push('quality');
+  if (code) required.push('quality', 'cargo_machete');
   if (full) required.push('native_contracts', 'smoke_linux_x86_64_vulkan_nvidia', 'smoke_linux_x86_64_vulkan_amd', ...packageJobs, ...windowsSmokes);
   else if (packages) required.push(...prPackages);
   if (native) required.push('native_contracts');
@@ -562,11 +562,33 @@ test('main can reuse only a receipt for the exact release dispatch and candidate
 
 test('every candidate checkout opts in to fork code only for the approved-fork controller (real #222 context)', () => {
   const refs = workflow.match(/^ +ref: \$\{\{ env\.SKIPPY_CI_SOURCE_REF \}\}\n.*$/gm);
-  assert.equal(refs.length, 27);
+  assert.equal(refs.length, 28);
   for (const ref of refs) assert.match(ref, /\n +allow-unsafe-pr-checkout: \$\{\{ inputs\.approved_fork_pr != '' \}\}$/);
   assert.equal(workflow.match(/allow-unsafe-pr-checkout:/g).length, refs.length);
 });
 
+
+test('the cargo-machete gate requirement fails in both directions', () => {
+  const code = results({ code: true });
+  code.cargo_machete.result = 'failure';
+  assert.throws(() => gate(code), /cargo_machete must be success/);
+  const packagesOnly = results({ code: false, packages: true });
+  packagesOnly.cargo_machete.result = 'success';
+  assert.throws(() => gate(packagesOnly), /cargo_machete must be skipped/);
+});
+
+test('the cargo-machete job gates on the code route and the plan result', () => {
+  const body = workflow.split('\n  cargo_machete:\n')[1].split('\n  gate:\n')[0];
+  const condition = body.match(/^    if: >-\n([\s\S]+?)\n    runs-on/m)[1].replace('!cancelled()', 'true').replace(/\s+/g, ' ');
+  const shouldRun = new Function('needs', `return (${condition})`);
+  const changes = { result: 'success', outputs: { code: 'true' } };
+  assert.equal(shouldRun({ changes, plan: { result: 'success' } }), true);
+  assert.equal(shouldRun({ changes: { result: 'success', outputs: { code: 'false' } }, plan: { result: 'success' } }), false);
+  assert.equal(shouldRun({ changes: { result: 'skipped' }, plan: { result: 'success' } }), false);
+  assert.equal(shouldRun({ changes, plan: { result: 'skipped' } }), false);
+  assert.match(body, /uses: \.\/\.github\/actions\/source\n/);
+  assert.match(body, /skippy-ci-cpu@\$\{\{ needs\.plan\.outputs\.cpu_digest \}\}/);
+});
 
 test('full CI requires both Windows GPU results and PR checks skip them', () => {
   for (const release of [false, true]) {
