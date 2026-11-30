@@ -1,0 +1,84 @@
+From 7d0c308f8f5bdcc81d66a2d5d1eb98810f0b016f Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Mon, 30 Nov 2026 14:06:54 +1100
+Subject: [PATCH] models: batch the inkling2 control gain/forget projections
+
+ctrl_gain and ctrl_forget share their mm input, so one [rank,
+2*n_embd] weight with the rows stacked (built once on first use and
+cached on the weight backend) covers both tanh inputs in one mm plus
+two views. the mm computes each row independently, so the result is
+bit-identical to the two separate mms; halves the launch-bound
+rank-64 GEMV dispatches per control call
+---
+ src/models/inkling2.cpp | 43 +++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 1dccace08..6d3145966 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -1,6 +1,10 @@
+ #include "models.h"
+ #include "../llama-memory-hybrid-iswa.h"
+ 
++#include <memory>
++#include <unordered_map>
++#include <vector>
++
+ void llama_model_inkling2::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
+     ml.get_key(LLM_KV_ATTENTION_QK_CLIP,           hparams.f_qk_clip);
+@@ -237,13 +241,48 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
+     return ggml_scale(ctx0, ggml_add(ctx0, cur, out), 1.0f/sqrtf((dynamic ? 2 : 1)*n_conv + 1));
+ }
+ 
++// batched gain/forget weight: ctrl_gain and ctrl_forget share their mm input, so one
++// [rank, 2*n_embd] weight with the rows stacked halves the small-GEMV dispatches; built
++// once on first use and cached (the mm computes each row independently, so the result
++// is bit-identical to the two separate mms)
++static ggml_tensor * inkling2_ctrl_gf(const ggml_tensor * gain, const ggml_tensor * forget) {
++    static std::unordered_map<const ggml_tensor *, ggml_tensor *> cache;
++    static std::vector<std::unique_ptr<ggml_context, void (*)(ggml_context *)>> keep;
++
++    auto it = cache.find(gain);
++    if (it != cache.end()) {
++        return it->second;
++    }
++
++    GGML_ASSERT(gain->type == forget->type && ggml_are_same_shape(gain, forget));
++
++    ggml_init_params ip = { 0, NULL, false };
++    keep.push_back({ggml_init(ip), ggml_free});
++
++    ggml_tensor * combined = ggml_new_tensor_2d(keep.back().get(), gain->type, gain->ne[0], 2*gain->ne[1]);
++    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors_from_buft(
++        keep.back().get(), ggml_backend_buffer_get_type(gain->buffer));
++    GGML_ASSERT(buf && combined->data);
++
++    const size_t row_bytes = gain->nb[1];
++    std::vector<uint8_t> rows(2*gain->ne[1] * row_bytes);
++    ggml_backend_tensor_get(gain,   rows.data(), 0, gain->ne[1] * row_bytes);
++    ggml_backend_tensor_get(forget, rows.data() + gain->ne[1] * row_bytes, 0, forget->ne[1] * row_bytes);
++    ggml_backend_tensor_set(combined, rows.data(), 0, rows.size());
++
++    cache[gain] = combined;
++    return combined;
++}
++
+ // mix a cross-pass message into a looped layer input: (1 - forget)*cur + gain*message, both gated on cur and message
+ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl) {
+     ggml_tensor * gate = ggml_concat(ctx0, ggml_rms_norm(ctx0, cur, 1e-6f), ggml_rms_norm(ctx0, message, 1e-6f), 0);
+     gate = build_lora_mm(loop.ctrl_down[ctrl], gate);
+ 
+-    ggml_tensor * gain   = ggml_tanh(ctx0, build_lora_mm(loop.ctrl_gain[ctrl],   gate));
+-    ggml_tensor * forget = ggml_tanh(ctx0, build_lora_mm(loop.ctrl_forget[ctrl], gate));
++    // one batched mm covers both tanh inputs: rows [0, n_embd) are the gain, the rest forget
++    ggml_tensor * gf = build_lora_mm(inkling2_ctrl_gf(loop.ctrl_gain[ctrl], loop.ctrl_forget[ctrl]), gate);
++    ggml_tensor * gain   = ggml_tanh(ctx0, ggml_view_2d(ctx0, gf, n_embd, n_tokens, gf->nb[1], 0));
++    ggml_tensor * forget = ggml_tanh(ctx0, ggml_view_2d(ctx0, gf, n_embd, n_tokens, gf->nb[1], n_embd*gf->nb[1]));
+ 
+     return ggml_add(ctx0, ggml_sub(ctx0, cur, ggml_mul(ctx0, forget, cur)), ggml_mul(ctx0, gain, message));
+ }
+-- 
+2.56.0
+
