@@ -425,3 +425,43 @@ The next big levers, ranked:
 
 Node-day note: 4f19n3 ran FAST this session (stack control 31.45 vs 24.49 last session);
 only in-job paired phases are comparable.
+
+### mix() prep fusion — implementation design (next session, first act)
+
+Target: per mix() call the cascade `states = concat(block_k, concat(block_{k+1}, ...))`
+(up to ~11 CONCATs, O(K^2) copied bytes) plus `cont(transpose(states))` feeding the
+final mm. ~576 dispatches/token total.
+
+**Kernel** (`kernel_mix_prep_f32`, misc.metal):
+- signature: `constant kargs_mix_prep & args, device const char * src0..src11,
+  device char * dst_cat, device char * dst_T` — 12 fixed src slots (dummy-bind dst_cat
+  for unused), the block count lives in kargs (`n_src`, plus ne/strides).
+- work: element (e, k, t) of the concat layout: read from src_k at
+  `e*nb0 + t*nb1` (each block is [n_embd, n_tokens]); write dst_cat at
+  `e*4 + k*n_embd*4 + t*K*n_embd*4` AND dst_T at `k*4 + e*K*4 + t*n_embd*K*4`.
+  Both outputs are raw copies of the same values — bit-exact by construction.
+- consumers stay standalone: rms_norm + mm#1 read dst_cat (contiguous, exactly the old
+  concat output); the final mm reads dst_T (exactly the old cont(transpose) output).
+
+**Fusion pattern** (ggml-metal-fusion.cpp):
+- match: a right-leaning CONCAT chain (CONCAT(block_i, CONCAT(...)) of depth K <= 12,
+  all srcs [n_embd, n_tokens] F32, same shapes) whose root has exactly TWO consumers:
+  (a) the RMS_NORM/mm path and (b) CONT(TRANSPOSE(root)); the CONT(TRANSPOSE) node
+  must be the ONLY other user.
+- replace: the whole chain + the CONT + TRANSPOSE nodes with one MIX_PREP dispatch;
+  the scheduler's use-count bookkeeping: root use drops to 0 (elided), the downstream
+  mm's src becomes dst_T.
+- check: no w_s/loras/hadamard interplay (mix is pure graph machinery); dst tensors
+  allocated by the normal compute allocator (they are graph outputs of the fused node).
+
+**Validation ladder**: unit test in test-backend-ops building the exact mix subgraph
+(concat cascade + transpose+cont + both mms) vs the fused path, bitwise; then the
+standard M3 Ultra 3-phase A/B (add INKLING2_MIX_PREP_DISABLE toggle from day one).
+
+Estimated value: ~1.5-3 ms/step if the remaining elementwise soup is launch-dominated
+(the op census says CONCAT 548 + CONT 480 + CPY 289 nodes/graph; measure after landing).
+
+### Also queued
+
+- Fresh profile of the 0025-0027 stack submitted (spec-ab-prof.json) — re-ranks the
+  remaining waste with the batchings live before the kernel work starts.
