@@ -344,3 +344,27 @@ type, row-wise memcpy: row j < n_embd from ctrl_gain, else ctrl_forget) in a wei
 backend buffer, plus control() switched to one build_lora_mm + two ggml_view_2d rows.
 Estimated +1.5-2% (kills ~1.1 ms/step of the #1 GEMV waste). Implement in a fresh session;
 the hadamard clearance is already verified here.
+
+### Candidate 11 design (planned while cand-10 A/B runs): attention-input projection batching
+
+Per layer visit, FOUR projections read the SAME input (the normed/mixed cur):
+wq [n_embd, n_embd*24], wqkv_gate [n_embd, n_embd], attn_sink_proj [n_embd, n_head],
+attn_rel [n_embd, n_rel*n_head]. Same first-use-cached row-concat as candidate 10:
+one [n_embd + n_embd + n_head + n_rel*n_head, n_embd] weight (stack along ne[1]) ->
+one mm + 4 views -> saves 3 launch-bound GEMVs per visit x 48 visits = ~144 launches
+(~0.4-0.6 ms/step, the #2 GEMV waste family). Caveats: (a) the hadamard registry is
+empty for inkling2 so build_lora_mm is a plain mul_mat - cleared; (b) the concat rows
+for DIFFERENT quant block layouts must stay row-aligned (all are [*, n_embd] with
+n_embd % block == 0 - safe); (c) w_s scales: none of these four carry separate scale
+tensors in the GGUF - verified in inkling2.cpp load_arch_tensors. Implementation:
+the inkling2_ctrl_gf helper generalizes to a variadic "concat rows on first use".
+
+### Candidate 12 design: extend to the K/V conv-input projections
+wk and wv read the same conv outputs? No - each reads its own convolve() result;
+not batchable. Instead: batch the DYNAMIC conv's k/v_conv_proj pairs (same input,
+same shape per layer) - same cached-concat pattern on [n_embd, n_conv*n_head_kv].
+
+### Candidate 13 (kernel): mul_mv thread-shape for the mid-size GEMVs
+The 28-57MB groups run at 12-18% of peak; port g13's unroll/register notes (BK=24,
+row-major Ks/Vs with LDV=D+8, 64-register cliff) into the mul_mv IQ4_NL path. MIT
+license, attribution in the file header.
