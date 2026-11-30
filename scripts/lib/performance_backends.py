@@ -218,7 +218,11 @@ BACKENDS = {
         "memory_key": "system_gib",
         "reserve_gib": RESERVE_GIB,
         "pin_required": False,
-        "skippy_env": {"LLAMA_STAGE_BACKEND": "metal", "LLAMA_STAGE_LINK_MODE": "static"},
+        # ggml-metal's @available checks call __isPlatformVersionAtLeast. rustc links with
+        # -nodefaultlibs, so clang leaves out compiler-rt, and ld64.lld does not take std's weak
+        # definition; -fapple-link-rtlib links compiler-rt's builtins whichever linker is used.
+        "skippy_env": {"LLAMA_STAGE_BACKEND": "metal", "LLAMA_STAGE_LINK_MODE": "static",
+                       "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS": "-C link-arg=-fapple-link-rtlib"},
         "reference_cmake": ["-DGGML_METAL=ON"],
         "tool_check": ["xcrun", "--find", "swift"],
         "toolkit_script": None,

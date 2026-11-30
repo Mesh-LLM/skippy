@@ -406,6 +406,14 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(configure[1]["overrides"], {"CUDACXX": "/c/bin/nvcc"})
         self.assertEqual(make[1]["overrides"], {"CUDACXX": "/c/bin/nvcc"})
 
+    def test_the_metal_entry_links_compiler_rt_into_skippy(self):
+        calls, _ = self.build(self.skippy, "metal")
+        just, cargo = calls[0], calls[1]
+        self.assertEqual(cargo[0][:3], ["cargo", "build", "--locked"])
+        self.assertEqual(cargo[1]["overrides"]["CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS"],
+                         "-C link-arg=-fapple-link-rtlib")
+        self.assertEqual(cargo[1]["overrides"], just[1]["overrides"])
+
     def test_the_metal_entry_builds_the_reference_without_a_toolkit_environment(self):
         calls, _ = self.build(self.reference, "metal")
         self.assertIn("-DGGML_METAL=ON", calls[0][0])
