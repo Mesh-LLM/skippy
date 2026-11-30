@@ -309,8 +309,8 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(performance_plan.comparison(performance_plan.arms(self.candidate, self.baseline, None), None),
                          "commits")
         spec = performance_plan.job_spec("d" * 40, alone, ["qwen35-4b"], 3, None, "any", servers=servers)
-        self.assertEqual([line for line in spec["runtime"]["command"].splitlines() if "build-arm" in line],
-                         ["just inference-performance-build-arm candidate"])
+        self.assertEqual([line[line.index("just "):] for line in spec["runtime"]["command"].splitlines()
+                          if "build-arm" in line], ["just inference-performance-build-arm candidate"])
         native_plan = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))["native_plan"]
         plan = spec["runtime"]["env"]["SKIPPY_PERFORMANCE_PLAN"]
         with patch.dict(native_plan.__globals__, capture=lambda _: "d" * 40), \
@@ -353,16 +353,24 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn("build", spec["runtime"]["workspace"])
         lines = spec["runtime"]["command"].splitlines()
         self.assertEqual(lines[0], "set -euo pipefail")
-        self.assertEqual((lines[4], lines[-1]), ('progress 0 "starting"', 'progress 100 "done"'))
-        steps = [line for line in lines if line.startswith("just ")]
+        self.assertEqual((lines[5], lines[-1]), ('progress 0 "starting"', 'progress 100 "done"'))
+        steps = [line for line in lines if line.startswith(("just ", "ticked "))]
         reports = [line for line in lines if line.startswith("progress ")][1:-1]
         self.assertEqual(len(steps), len(reports))
         percents = [int(report.split()[1]) for report in reports]
         self.assertEqual(percents, sorted(percents))
         self.assertLess(percents[-1], 100)
-        self.assertEqual(steps[1:4], [f"just inference-performance-build-arm {arm}"
-                                      for arm in ("candidate", "baseline", "reference")])
-        measured = [step.split()[5] for step in steps if " measure " in step]
+        self.assertEqual([step[step.index("just "):] for step in steps[1:4]],
+                         [f"just inference-performance-build-arm {arm}"
+                          for arm in ("candidate", "baseline", "reference")])
+        # a long step ticks between the percent before it and the one it reports
+        for step, report in zip(steps, reports):
+            if step.startswith("ticked "):
+                start, end, minutes = map(int, step.split()[1:4])
+                self.assertEqual((end, minutes >= performance_plan.TICK_MINUTES), (int(report.split()[1]), True))
+                self.assertLess(start, end)
+        self.assertTrue(steps[1].startswith("ticked "))
+        measured = [step[step.index("just "):].split()[5] for step in steps if " measure " in step]
         per_round = len(measured) // 3
         # every arm leads one round
         self.assertEqual([measured[index * per_round] for index in range(3)],

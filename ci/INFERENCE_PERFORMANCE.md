@@ -119,7 +119,9 @@ expected time spent to `$JIANYANG_PROGRESS_PATH`, with what just finished. The
 expected times are rough: fifteen minutes for a Skippy build, five for
 `llama-server`, and half a minute per server start plus two seconds per request,
 or for a conversation point two minutes to load its dataset plus its duration or
-four seconds a turn.
+four seconds a turn. A step expected to take two minutes or more also reports
+once a minute while it runs, climbing toward the percent it will report when it
+ends, so a build or a replay never sits still for a quarter of an hour.
 A failed step names itself on stderr and the archive still runs.
 
 The scenario covers one request at a time, four lanes with short and long

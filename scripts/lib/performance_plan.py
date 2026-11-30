@@ -35,6 +35,15 @@ BUILD_MINUTES = {"skippy": 15, "llama-server": 5}
 NOTE = re.compile(r"[A-Za-z0-9 ._:+-]{1,59}")
 PROGRESS = ("progress() { printf '%s%% %s\\n' \"$1\" \"$2\" > \"$JIANYANG_PROGRESS_PATH\"; "
             "echo \"PROGRESS ${JIANYANG_NODE:-?} $(date +%T) $1% $2\"; }")
+# A step of at least TICK_MINUTES reports a tick a minute between its start and end, so a watcher sees
+# a 15-minute build or a 12-minute replay move. A failed step names itself and exits, since the ERR trap
+# would only see the function's return.
+TICK_MINUTES = 2
+TICKED = ("ticked() { local start=$1 end=$2 minutes=$3 note=$4 ticker status=0; shift 4; "
+          "( for i in $(seq 1 \"$minutes\"); do sleep 60; "
+          "progress $(( start + (end - start) * i / (minutes + 1) )) \"$i min toward $note\"; done ) & ticker=$!; "
+          "\"$@\" || status=$?; kill \"$ticker\" 2>/dev/null || true; wait \"$ticker\" 2>/dev/null || true; "
+          "if [ \"$status\" -ne 0 ]; then echo \"inference performance stopped at: $*\" >&2; exit \"$status\"; fi; }")
 
 
 def count(value, name, minimum=1):
@@ -261,10 +270,11 @@ def job_steps(arm_list, keys, rounds, servers, trace, backend):
 
 def job_command(steps):
     """A shell script that runs `steps` from the harness checkout and reports progress after each:
-    the percent of the expected time spent, never falling, and 100 only once all have run. A
-    failure names the command that stopped it and still archives what was measured."""
+    the percent of the expected time spent, never falling, and 100 only once all have run; a long
+    step ticks once a minute on its way. A failure names the command that stopped it and still
+    archives what was measured."""
     total = sum(minutes for _, _, minutes in steps)
-    lines = ["set -euo pipefail", PROGRESS,
+    lines = ["set -euo pipefail", PROGRESS, TICKED,
              "trap 'echo \"inference performance stopped at: $BASH_COMMAND\" >&2' ERR",
              "trap 'status=$?; if [ \"$status\" -ne 0 ]; then just inference-performance-step finish "
              ">/dev/null 2>&1 || true; fi' EXIT",
@@ -274,8 +284,14 @@ def job_command(steps):
         note = note[:59]
         if not NOTE.fullmatch(note):
             raise ValueError(f"progress note {note!r} needs letters, digits and . _ : + - only")
+        start = min(99, math.floor(spent / total * 100))
         spent += minutes
-        lines += [shlex.join(["just", *args]), f'progress {min(99, math.floor(spent / total * 100))} "{note}"']
+        end = min(99, math.floor(spent / total * 100))
+        run = shlex.join(["just", *args])
+        if minutes >= TICK_MINUTES and end > start:
+            # the note leaves room for "NN min toward " within the 59 characters a note may take
+            run = f"ticked {start} {end} {math.floor(minutes)} {shlex.quote(note[:45])} {run}"
+        lines += [run, f'progress {end} "{note}"']
     lines.append('progress 100 "done"')
     return "\n".join(lines) + "\n"
 
