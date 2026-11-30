@@ -828,6 +828,22 @@ class ReportTests(unittest.TestCase):
                          "70.0 (68.0–72.0, n=2); rejected n=1")
         self.assertEqual(performance_report.cell(None, 0), "—")
 
+    def test_collecting_keeps_the_runs_logs_and_aiperf_exports_with_the_evidence(self):
+        keep_logs = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))["keep_logs"]
+        names = (("log", "job.log"), ("log", "build-candidate.log"), ("log", "m-r1-candidate-s.log"),
+                 ("raw", "aiperf.tar.gz"), ("raw", "performance.json"))
+        pilot, fetched = Mock(), []
+        pilot.api.return_value = {"artifacts": [{"key": f"p/j/r/{kind}/{name}"} for kind, name in names]}
+        with TemporaryDirectory() as directory:
+            def download(_pilot, _run, name, path):
+                fetched.append((name, str(path.relative_to(directory))))
+            with patch.dict(keep_logs.__globals__, download=download):
+                keep_logs(pilot, "run_1", "spark", Path(directory))
+        pilot.api.assert_called_once_with("GET", "/v1/artifacts/run_1")
+        self.assertEqual(fetched, [("build-candidate.log", "spark-logs/build-candidate.log"),
+                                   ("m-r1-candidate-s.log", "spark-logs/m-r1-candidate-s.log"),
+                                   ("aiperf.tar.gz", "spark-aiperf.tar.gz")])
+
     def test_stored_rows_carry_their_arm_point_and_host_but_not_the_trace_pass(self):
         shape = performance_plan.scenario()
         server = shape["servers"][0]

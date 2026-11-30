@@ -209,6 +209,13 @@ them as `rejected`, with null metrics, and the summary table shows `rejected` fo
 that arm. The server must still be running afterwards, or the job fails. A Skippy
 arm is held to every point.
 
+## Logs
+
+The controller also keeps each run's logs beside its evidence, for a job that
+failed as well as one that succeeded: every server's and build's log under
+`LABEL-logs/`, and AIPerf's per-request exports as `LABEL-aiperf.tar.gz`. They
+are what a failed or surprising point is read from.
+
 ## Traces
 
 With `trace` on, each job runs the candidate once more per model and server after

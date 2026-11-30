@@ -162,6 +162,20 @@ def wait(pilot, identifier, evidence, deadline):
     raise RuntimeError(f"{identifier} did not finish before the controller deadline")
 
 
+def keep_logs(pilot, run_id, label, evidence):
+    """Each server's log, the builds' logs and AIPerf's per-request exports, beside the measurements:
+    what a surprising or failed point is read from, kept with the evidence rather than only in JY."""
+    listed = pilot.api("GET", f"/v1/artifacts/{run_id}")["artifacts"]
+    names = {key.rsplit("/", 2)[2] for key in (artifact["key"] for artifact in listed)}
+    logs = evidence / f"{label}-logs"
+    for name in sorted(names):
+        if name.endswith(".log") and name != "job.log":
+            logs.mkdir(parents=True, exist_ok=True)
+            download(pilot, run_id, name, logs / name)
+    if "aiperf.tar.gz" in names:
+        download(pilot, run_id, "aiperf.tar.gz", evidence / f"{label}-aiperf.tar.gz")
+
+
 def download(pilot, run_id, name, path):
     """An artifact that is not JSON, streamed to `path`."""
     # Artifacts are namespaced by kind: raw/, log/ and trace/ files are served
@@ -197,6 +211,7 @@ def collect(pilot, job, plan, label, evidence):
         encoding="utf-8")
     if plan["trace"]:
         download(pilot, run_id, "traces.tar.gz", evidence / f"{label}-traces.tar.gz")
+    keep_logs(pilot, run_id, label, evidence)
     host = f'{result["host"].get("gpu") or result["host"].get("chip") or "unknown device"}' \
            f' ({result["host"].get("node") or "unknown node"})'
     summary = summarize(result["samples"])
@@ -229,6 +244,11 @@ def dispatch(evidence):
     for job, spec in zip(finished, plan["jobs"]):
         if job["status"] != "succeeded":
             failures.append(f'{spec["label"]}: {job["status"]}')
+            # a failed run's logs are what explain it; losing them must not hide the failure itself
+            try:
+                keep_logs(pilot, resource_id((job.get("runs") or [{}])[-1].get("id")), spec["label"], evidence)
+            except (OSError, ValueError, KeyError) as error:
+                print(f'{spec["label"]}: logs not kept: {error}', file=sys.stderr)
             continue
         reports.append(collect(pilot, job, plan, spec["label"], evidence))
     report = off_main(plan["pull_requests"], plan.get("branches")) + "\n".join(reports)
