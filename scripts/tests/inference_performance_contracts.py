@@ -744,6 +744,22 @@ class ReportTests(unittest.TestCase):
         self.assertIn("round ranges overlap", markdown("t", "h", close, self.record))
         self.assertNotIn("llama.cpp change", markdown("t", "h", rows, self.record))
 
+    def test_a_server_comparison_measures_each_server_against_the_first_named(self):
+        servers = ["lanes4-pool32k-prefill2048", "lanes4-pool32k"]
+        shape = performance_plan.scenario(servers)
+        points = {server["id"]: server["points"][0]["id"] for server in shape["servers"]}
+        rows = summarize([{"model": "m", "server": server, "point": points[server], "arm": "candidate",
+                           "metrics": {"output_tok_s": value}, "rejected": None}
+                          for server, values in ((servers[0], (100, 102, 98)), (servers[1], (120, 118, 121)))
+                          for value in values])
+        performance_report.against_control(rows, shape, servers)
+        control, other = sorted(rows, key=lambda row: row["server"] != servers[0])
+        self.assertEqual(performance_report.verdict(control), "Control")
+        self.assertAlmostEqual(other["candidate_vs_control"]["percent"], 20.0)
+        report = markdown("t", "h", rows, self.record)
+        self.assertIn("+20.00% · Improved", report)
+        self.assertIn("compared with lanes4-pool32k-prefill2048, the first named", report)
+
     def test_a_moved_pin_says_whether_llama_cpp_moved_too(self):
         def sample(arm, value):
             return {"model": "m", "server": "s", "point": "p", "arm": arm, "metrics": {"output_tok_s": value},

@@ -60,21 +60,44 @@ def cell(stats, rejected):
     return f"{measured}; rejected n={rejected}" if rejected else measured
 
 
-def described(row, delta, measured, previous):
-    result = classify(row["metric"], row["arms"][measured]["median"], row["arms"][previous]["median"])
+def against_control(rows, shape, servers):
+    """In a comparison of servers, each server's candidate against the first server named, at the point
+    in the same place: the servers differ only in their flags, so a change between them is the flags'."""
+    places = {server["id"]: [point["id"] for point in server["points"]] for server in shape["servers"]}
+    control = servers[0]
+    candidate = {(row["model"], row["server"], row["point"], row["metric"]): row["arms"].get("candidate")
+                 for row in rows}
+    for row in rows:
+        twin = places[control][places[row["server"]].index(row["point"])]
+        row["control"] = {"server": control,
+                          "stats": candidate.get((row["model"], control, twin, row["metric"]))}
+        row["candidate_vs_control"] = (None if row["server"] == control
+                                       else change(row["arms"].get("candidate"), row["control"]["stats"]))
+    return rows
+
+
+def described(metric, delta, measured, previous):
+    result = classify(metric, measured["median"], previous["median"])
     overlap = "; round ranges overlap" if delta["ranges_overlap"] else "; round ranges do not overlap"
     return f'{delta["percent"]:+.2f}% · {HEALTH_LABELS[result]}{overlap}'
 
 
 def verdict(row):
+    arms = row["arms"]
+    if "control" in row:
+        if row["server"] == row["control"]["server"]:
+            return "Control"
+        delta = row["candidate_vs_control"]
+        return "New series" if delta is None else described(row["metric"], delta, arms["candidate"],
+                                                            row["control"]["stats"])
     delta = row["candidate_vs_baseline"]
-    return "New series" if delta is None else described(row, delta, "candidate", "baseline")
+    return "New series" if delta is None else described(row["metric"], delta, arms["candidate"], arms["baseline"])
 
 
 def llama_change(row):
     """llama.cpp at the candidate's pin against the baseline's: moving with Skippy means llama.cpp moved."""
-    delta = row["reference_vs_baseline_reference"]
-    return "—" if delta is None else described(row, delta, "reference", "baseline-reference")
+    delta, arms = row["reference_vs_baseline_reference"], row["arms"]
+    return "—" if delta is None else described(row["metric"], delta, arms["reference"], arms["baseline-reference"])
 
 
 def report_view(host, rows, record):
@@ -98,6 +121,8 @@ def report_view(host, rows, record):
                                       for label, title in ARM_TITLES.items() if label in arms]}
         if "baseline" in arms:
             metric["reference"] = {"value": arms["baseline"]["median"]}
+        elif row.get("candidate_vs_control"):
+            metric["reference"] = {"value": row["control"]["stats"]["median"]}
         configuration["metrics"].append(metric)
     run = {"id": "controlled", "source_sha": candidate["sha"], "started_at": record["started_at"],
            "profile": "controlled performance", "measurement_kind": "controlled", "outcome": "passed",
@@ -114,6 +139,10 @@ def markdown(title, host, rows, record):
              "Rejected is the number of rounds in which its server failed requests at a point "
              "that needs more KV than its pool holds.", ""]
     pinned = any("baseline-reference" in row["arms"] for row in rows)
+    control = next((row["control"]["server"] for row in rows if "control" in row), None)
+    if control is not None:
+        lines += [f"Servers are compared with {plain(control)}, the first named: each differs from it only "
+                  "in its Skippy flags, so Change is the flags' effect on the candidate.", ""]
     if pinned:
         lines += ["The candidate moves the llama.cpp pin, so Baseline reference is llama.cpp at the "
                   "baseline's pin, and llama.cpp change compares the two references: a change in both "

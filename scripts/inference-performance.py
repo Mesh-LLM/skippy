@@ -30,7 +30,7 @@ from lib.performance_backends import BACKENDS
 from lib.performance_load import request_rate, run_point, tokenizer
 from lib.performance_plan import (SCENARIO, arms, branch_name, comparison, job_spec, model_context, models,
                                   nodes, pull_request_head, pull_request_number, request_tokens, scenario)
-from lib.performance_report import markdown, rows, summarize
+from lib.performance_report import against_control, markdown, rows, summarize
 
 REPO = "Mesh-LLM/skippy"
 LLAMA_REPO = "ggml-org/llama.cpp"
@@ -199,7 +199,10 @@ def collect(pilot, job, plan, label, evidence):
         download(pilot, run_id, "traces.tar.gz", evidence / f"{label}-traces.tar.gz")
     host = f'{result["host"].get("gpu") or result["host"].get("chip") or "unknown device"}' \
            f' ({result["host"].get("node") or "unknown node"})'
-    return markdown(f"Inference performance: {label}", host, summarize(result["samples"]), result)
+    summary = summarize(result["samples"])
+    if comparison(plan["arms"], plan.get("servers")) == "servers":
+        against_control(summary, scenario(plan["servers"]), plan["servers"])
+    return markdown(f"Inference performance: {label}", host, summary, result)
 
 
 def dispatch(evidence):

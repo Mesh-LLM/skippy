@@ -145,7 +145,8 @@ A plan admitted without `BASELINE` compares servers instead of commits: the
 candidate alone, on two or more servers named in `SERVERS` that differ in their
 `skippy_flags` and nothing else, such as a server and its variant or two
 variants of one server. Admission and the job both refuse any other set, since
-a change between servers of different shapes would not be the flags'. The
+a change between servers of different shapes would not be the flags'. Its
+report compares each server with the first one named, point for point. The
 workflow always names a baseline, so admit such a plan with
 `just inference-performance-admit`.
 
