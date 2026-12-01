@@ -1,6 +1,7 @@
 """Offline checks for the performance comparison's plan, servers, parsing and report."""
 
 import json
+import re
 import struct
 import unittest
 from pathlib import Path
@@ -659,6 +660,14 @@ class BackendTests(unittest.TestCase):
         with patch("lib.performance_backends.Path") as path:
             path.return_value.read_text.return_value = "MemAvailable: 209715200 kB\n"  # 200 GiB
             self.assertEqual(performance_backends.rocm_free(host), 140 * gib)
+
+    def test_the_workflow_offers_every_backend_in_the_table_and_passes_it_to_admit(self):
+        workflow = (Path(__file__).resolve().parents[2]
+                    / ".github/workflows/inference-performance.yml").read_text(encoding="utf-8")
+        offered = re.search(r"\n      backend:\n(?:        .*\n)*?        options: \[([^\]]+)\]", workflow)[1]
+        self.assertEqual(sorted(name.strip() for name in offered.split(",")), sorted(performance_backends.BACKENDS))
+        for line in ("BACKEND: ${{ inputs.backend }}", "SERVERS: ${{ inputs.servers }}"):
+            self.assertIn(line, workflow)
 
 
 class RejectionTests(unittest.TestCase):

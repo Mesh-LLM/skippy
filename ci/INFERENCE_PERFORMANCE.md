@@ -1,7 +1,7 @@
 # Inference qualification (performance)
 
 `inference-performance.yml` compares two Skippy commits, and optionally
-llama.cpp's own server, on the same Metal machine. It is separate from
+llama.cpp's own server, on the same machine. It is separate from
 qualification: qualification proves one commit works; this measures whether
 one commit is faster than another, so it needs every arm on one host, repeated
 rounds, and load that exercises batching.
@@ -21,8 +21,10 @@ gh workflow run inference-performance.yml -f candidate=main \
 | `candidate` | ref or SHA on main to measure, `pr:N` for the head of open pull request N, or `branch:NAME` for a branch's head; default `main` |
 | `baseline` | ref, SHA, `pr:N` or `branch:NAME` to compare against; passing the candidate again gives an A/A noise run |
 | `reference` | add llama.cpp's `llama-server` at the candidate's `llama_cpp/upstream.txt` pin; default on |
+| `backend` | the backend every job runs on, one of the table's below; default `metal` |
 | `models` | `ci/inference-ladder.json` ids; shards are the hash-pinned files in `ci/inference-artifacts.json` |
-| `nodes` | Metal nodes, one job each; empty runs one job on any Metal Mac with room for the largest model plus 16 GiB |
+| `nodes` | nodes of that backend, one job each; empty runs one job on any Metal Mac or Spark with room for the largest model plus 16 GiB, and is refused for a backend that must be pinned |
+| `servers` | `ci/inference-performance.json` server ids; empty runs the scenario's default servers |
 | `rounds` | rounds per arm, at most 9; default 3 |
 | `trace` | after the rounds, one diagnostic pass of the candidate with debug telemetry; default off |
 
@@ -43,7 +45,8 @@ The table holds `metal` (any Apple M-series Mac whose Metal device is its own GP
 121) and `cuda-x86` (a discrete NVIDIA GPU on Linux x86_64). The Spark's reference arm
 builds with `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121`, configuring with the same
 toolkit environment `scripts/lib/cuda-toolkit.sh` resolves for Skippy's build. The
-GitHub workflow still dispatches Metal only.
+GitHub workflow passes its `backend` input to `admit` as `BACKEND`, and its
+`servers` input as `SERVERS`.
 
 `cuda-x86` differs from the Spark in four ways, all in its table entry:
 
@@ -293,7 +296,6 @@ group by all order by committed_at, model, point, arm;
 
 ## Limits
 
-- Metal only for now; Sparks follow the same shape with a CUDA build.
 - Results live in artifacts, not yet in `jy result`.
 - AIPerf's prefix flags (`--prefix-prompt-length`, `--prefix-prompt-pool-size`)
   and `ignore_eos` handling are taken from its documentation; the first run

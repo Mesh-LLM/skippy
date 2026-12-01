@@ -169,7 +169,7 @@ the final qualification status to pass. Manual PR and release profiles retain
 their own qualification contracts.
 
 `inference-performance.yml` is manual/reusable and compares protected-main commits or admitted same-repository PR heads
-on one Metal host at a time; it reports into the run summary and gates nothing
+on one host of a chosen backend at a time; it reports into the run summary and gates nothing
 (see [`INFERENCE_PERFORMANCE.md`](INFERENCE_PERFORMANCE.md)).
 
 Scheduled, manual and reusable full/candidate validation bypass path selection.
