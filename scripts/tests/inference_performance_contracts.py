@@ -563,6 +563,16 @@ class RejectionTests(unittest.TestCase):
                 with self.assertRaises(CalledProcessError):
                     self.drive(directory, may_reject=True)
 
+    def test_a_server_that_may_not_reject_fails_a_point_it_cut_short(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            self.write(directory, served=3, cut_short=1)
+            (Path(directory) / "profile_export_aiperf.json").write_text(json.dumps(self.summary))
+            with patch("lib.performance_load.command"):
+                with self.assertRaisesRegex(ValueError, "cut 1 of 4 streams short"):
+                    self.drive(directory, may_reject=False)
+                self.assertEqual(self.drive(directory, may_reject=True)[1]["cut_short"], 1)
+
     def test_a_rejected_point_is_a_sample_only_while_its_server_stays_up(self):
         from tempfile import TemporaryDirectory
         measure = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))["measure"]

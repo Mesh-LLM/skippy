@@ -116,7 +116,12 @@ def rejection(directory, requests):
 
 def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Path, *, may_reject,
               rate=None):
-    """One point's metrics, or null metrics and what the server rejected where it may reject."""
+    """One point's metrics, or null metrics and what the server rejected where it may reject.
+
+    AIPerf counts a stream cut short as served and measures the point from the requests that
+    finished. Where the server may not reject, that would report a broken point as a fast one,
+    so a cut-short stream fails the point instead.
+    """
     failure = None
     # AIPerf stages its ZeroMQ event bus under TMPDIR, and the job's own TMPDIR
     # lives under the workspace, whose path can exceed the 103-byte unix-socket
@@ -131,11 +136,14 @@ def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Pa
         failure = error
     finally:
         shutil.rmtree(short_tmp, ignore_errors=True)
-    rejected = rejection(directory, point["requests"]) if may_reject else None
-    if rejected is not None:
+    rejected = rejection(directory, point["requests"])
+    if rejected is not None and may_reject:
         return dict.fromkeys(METRICS), rejected
     if failure is not None:
         raise failure
+    if rejected is not None and rejected["cut_short"]:
+        raise ValueError(f'{point["id"]}: the server cut {rejected["cut_short"]} of '
+                         f'{rejected["requests"]} streams short')
     # AIPerf 0.13.0 writes the summary at the artifact root and each phase under
     # phases/, so a recursive search sees three exports; the summary is the file
     # this point's numbers come from.
