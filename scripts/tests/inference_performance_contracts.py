@@ -753,6 +753,19 @@ class RejectionTests(unittest.TestCase):
             self.write(directory, served=4)
             self.assertIsNone(rejection(Path(directory), 4))
 
+    def test_only_a_full_pool_counts_as_a_rejection_and_any_other_error_fails_the_point(self):
+        from tempfile import TemporaryDirectory
+        empty_stream = {"code": None, "type": "InvalidInferenceResultError",
+                        "message": "Invalid inference result: No responses with actual content were received"}
+        unrelated = {"code": 503, "type": "Service Unavailable", "message": "Loading model"}
+        with TemporaryDirectory() as directory:
+            self.write(directory, failed=[self.refused, empty_stream], served=2)
+            self.assertEqual(rejection(Path(directory), 4)["failed"], 2)
+        with TemporaryDirectory() as directory:
+            self.write(directory, failed=[self.refused, unrelated], served=2)
+            with self.assertRaisesRegex(ValueError, "1 of 4 requests failed with errors that are not a full KV pool"):
+                rejection(Path(directory), 4)
+
     def test_a_point_the_server_may_reject_keeps_what_it_rejected_in_place_of_metrics(self):
         from subprocess import CalledProcessError
         from tempfile import TemporaryDirectory

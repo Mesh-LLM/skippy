@@ -129,13 +129,19 @@ def measurements(export):
             for name, (metric, statistic) in METRICS.items()}
 
 
+# How llama-server's answer reads when the requests in flight need more KV than its pool holds: a 500
+# naming the context or, mid-stream, an error event AIPerf records as a response without content.
+POOL_FULL = ("Context size has been exceeded", "No responses with actual content were received")
+
+
 def rejection(directory, requests):
     """What the server failed among the measured requests, from AIPerf's per-request export.
 
     AIPerf records an error for a request the server answers with one. A stream that ends on
     an error event it counts as served and leaves without an output length: that request is
     cut short here. None when nothing failed, and None unless the export accounts for every
-    measured request, so a load run that broke off is never taken for the server's answer.
+    measured request, so a load run that broke off is never taken for the server's answer. Any
+    other error is a fault, at this point as at every other: it raises.
     """
     exports = list(directory.rglob("profile_export.jsonl"))
     if len(exports) != 1:
@@ -149,6 +155,10 @@ def rejection(directory, requests):
                     and "output_sequence_length" not in (record.get("metrics") or {}))
     if len(measured) != requests or not (failed or cut_short):
         return None
+    unexplained = [error for error in failed if not any(text in error for text in POOL_FULL)]
+    if unexplained:
+        raise ValueError(f"{sum(failed[error] for error in unexplained)} of {requests} requests failed "
+                         f"with errors that are not a full KV pool, such as {json.loads(unexplained[0])}")
     return {"requests": requests, "failed": sum(failed.values()), "cut_short": cut_short,
             "errors": [{"error_details": json.loads(error), "count": count}
                        for error, count in sorted(failed.items())]}
