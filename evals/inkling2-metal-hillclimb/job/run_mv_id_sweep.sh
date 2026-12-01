@@ -97,12 +97,12 @@ for cfg in "${CONFIGS[@]}"; do
   if [[ "$rc" != 0 ]]; then
     log "bench $tag FAILED rc=$rc"
   fi
-  if ! grep -q "mul_mv_id iq4_nl tuning: base=" "$OUT/server_sweep_$tag.stderr.log" 2>/dev/null; then
-    log "FATAL: tuning knob did not fire for $tag (no firing-proof line) - the build lacks patch 0070"
+  if ! grep -q "MUL_MV_ID_TUNING base=" "$OUT/server_sweep_$tag.stderr.log" 2>/dev/null; then
+    log "FATAL: tuning knob did not fire for $tag (no firing-proof line) - the build lacks patch 0069"
     stop
     exit 1
   fi
-  grep -m1 "mul_mv_id iq4_nl tuning: base=" "$OUT/server_sweep_$tag.stderr.log" | sed 's/^/  fired: /'
+  grep -m1 "MUL_MV_ID_TUNING base=" "$OUT/server_sweep_$tag.stderr.log" | sed 's/^/  fired: /'
   stop
   unset GGML_METAL_MUL_MV_ID_NSG GGML_METAL_MUL_MV_ID_NR0
 done

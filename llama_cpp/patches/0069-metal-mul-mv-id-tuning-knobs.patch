@@ -6,11 +6,12 @@ Subject: [PATCH] metal: tuning knobs for the MoE expert IQ4_NL GEMV
 env-selected thread shape (GGML_METAL_MUL_MV_ID_NSG/NR0) and a
 register-table dequant variant (GGML_METAL_MUL_MV_ID_SEL) for the
 kernel_mul_mv_id_iq4_nl_f32 family, plus the nr0=1/4 kernel symbols.
-the selected base name is logged once per process so a sweep can prove
-the knobs fired. tuning instrumentation only - no default-path change.
+the selected base name is written to stderr once per process so a sweep
+can prove the knobs fired (the ggml INFO level is filtered by the server).
+tuning instrumentation only - no default-path change.
 ---
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 24c295e91..aa7bf2fbc 100644
+index cd9e07850..abd2edcce 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
 @@ -1511,6 +1511,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
@@ -37,7 +38,7 @@ index 24c295e91..aa7bf2fbc 100644
 +                    }
 +                    if (nsg_ov || nr0_ov || getenv("GGML_METAL_MUL_MV_ID_SEL")) {
 +                        // firing proof: the sweep must find this line, else the knobs are not in the build
-+                        GGML_LOG_INFO("%s: mul_mv_id iq4_nl tuning: base=%s nsg=%d nr0=%d\n", __func__, base, (int) nsg, (int) nr0);
++                        fprintf(stderr, "MUL_MV_ID_TUNING base=%s nsg=%d nr0=%d\n", base, (int) nsg, (int) nr0);
 +                    }
 +                }
              } break;
