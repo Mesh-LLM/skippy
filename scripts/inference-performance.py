@@ -397,7 +397,7 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
             for point in server["points"]:
                 metrics, rejected = run_point(ENDPOINT, point, coordinate, inputs["tokenizer_path"],
                                               shape["warmup_requests"], WORK / "aiperf" / name / point["id"],
-                                              may_reject=may_reject(built, server, point),
+                                              may_reject=may_reject(built, server, point), server_log=log,
                                               rate=request_rate(point, backend), context=context)
                 # A rejection is the answer of a server that is still serving; one that died is a fault.
                 if rejected is not None and process.poll() is not None:

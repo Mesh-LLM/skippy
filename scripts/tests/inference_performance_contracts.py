@@ -224,9 +224,11 @@ class ConversationTests(unittest.TestCase):
         agentx = CONVERSATIONS["points"][0]
         with TemporaryDirectory() as directory, patch("lib.performance_load.verify_corpus") as verify, \
                 patch("lib.performance_load.command", side_effect=CalledProcessError(1, ["aiperf"])) as load:
+            log = Path(directory) / "server.log"
+            log.touch()
             with self.assertRaises(CalledProcessError):
                 run_point("http://e", agentx, "m@r", "/t", 2, Path(directory) / "run" / agentx["id"],
-                          may_reject=False, context=16384)
+                          may_reject=False, server_log=log, context=16384)
             self.assertTrue((Path(directory) / "run").is_dir())
         self.assertEqual([call.args[2] for call in verify.call_args_list],
                          ["test-c1-agentx-before", "test-c1-agentx-after"])
@@ -728,6 +730,8 @@ class RejectionTests(unittest.TestCase):
     point = {"id": "c4-depth4096-pool16k", "concurrency": 4, "depth": 4096, "input_tokens": 512,
              "output_tokens": 128, "requests": 4}
     refused = {"code": 500, "type": "Internal Server Error", "message": "Context size has been exceeded."}
+    # what llama-server logs sending for each request its pool turns away
+    full = "Context size has been exceeded."
     summary = {"request_count": {"avg": 4}, "request_error_rate": {"avg": 0}, "error_summary": [],
                "is_complete": True, "output_token_throughput": {"avg": 120.5}}
 
@@ -744,24 +748,39 @@ class RejectionTests(unittest.TestCase):
         (Path(directory) / "profile_export.jsonl").write_text(
             "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
 
-    def drive(self, directory, may_reject):
-        return run_point("http://127.0.0.1:9337", self.point, "org/m@rev", "/t", 2, Path(directory),
-                         may_reject=may_reject, context=8192)
+    def drive(self, directory, may_reject, sent=(), fails=False):
+        """run_point with AIPerf faked: the server logs sending `sent` while the point runs, and
+        AIPerf exits non-zero, with no summary export, when every measured request failed."""
+        from subprocess import CalledProcessError
+        log = Path(directory) / "server.log"
+        # an earlier point's error, which is not this point's answer
+        log.write_text("0.01.000.000 E srv    send_error: task id = 0, error: Loading model\n", encoding="utf-8")
+
+        def load(*_, **__):
+            with log.open("a", encoding="utf-8") as stream:
+                stream.writelines(f"0.47.014.510 E srv    send_error: task id = {task}, error: {text}\n"
+                                  for task, text in enumerate(sent, 1))
+            if fails:
+                raise CalledProcessError(1, ["aiperf"])
+
+        with patch("lib.performance_load.command", side_effect=load):
+            return run_point("http://127.0.0.1:9337", self.point, "org/m@rev", "/t", 2, Path(directory),
+                             may_reject=may_reject, server_log=log, context=8192)
 
     def test_rejection_counts_failed_and_cut_short_requests_among_the_measured_ones(self):
         from tempfile import TemporaryDirectory
         other = dict(self.refused, code=503)
         with TemporaryDirectory() as directory:
             self.write(directory, failed=[self.refused, other, self.refused], cut_short=1)
-            self.assertEqual(rejection(Path(directory), 4), {
+            self.assertEqual(rejection(Path(directory), 4, [self.full] * 4), {
                 "requests": 4, "failed": 3, "cut_short": 1,
                 "errors": [{"error_details": self.refused, "count": 2}, {"error_details": other, "count": 1}]})
             # A load run that broke off before every request is not the server's answer.
-            self.assertIsNone(rejection(Path(directory), 5))
+            self.assertIsNone(rejection(Path(directory), 5, [self.full] * 4))
         with TemporaryDirectory() as directory:
-            self.assertIsNone(rejection(Path(directory), 4))
+            self.assertIsNone(rejection(Path(directory), 4, []))
             self.write(directory, served=4)
-            self.assertIsNone(rejection(Path(directory), 4))
+            self.assertIsNone(rejection(Path(directory), 4, []))
 
     def test_only_a_full_pool_counts_as_a_rejection_and_any_other_error_fails_the_point(self):
         from tempfile import TemporaryDirectory
@@ -770,33 +789,37 @@ class RejectionTests(unittest.TestCase):
         unrelated = {"code": 503, "type": "Service Unavailable", "message": "Loading model"}
         with TemporaryDirectory() as directory:
             self.write(directory, failed=[self.refused, empty_stream], served=2)
-            self.assertEqual(rejection(Path(directory), 4)["failed"], 2)
+            self.assertEqual(rejection(Path(directory), 4, [self.full] * 2)["failed"], 2)
         with TemporaryDirectory() as directory:
             self.write(directory, failed=[self.refused, unrelated], served=2)
             with self.assertRaisesRegex(ValueError, "1 of 4 requests failed with errors that are not a full KV pool"):
-                rejection(Path(directory), 4)
+                rejection(Path(directory), 4, [self.full] * 2)
+
+    def test_every_request_failed_or_cut_short_needs_the_server_to_have_logged_a_full_pool(self):
+        from tempfile import TemporaryDirectory
+        # AIPerf keeps no reason for a stream the server ended part-way; the server's own log does.
         with TemporaryDirectory() as directory:
             self.write(directory, served=3, cut_short=1)
-            with self.assertRaisesRegex(ValueError, "1 of 4 streams ended without output"):
-                rejection(Path(directory), 4)
+            self.assertEqual(rejection(Path(directory), 4, [self.full])["cut_short"], 1)
+            with self.assertRaisesRegex(ValueError, "the server logged only 0 refusals"):
+                rejection(Path(directory), 4, [])
+            with self.assertRaisesRegex(ValueError, "the server sent errors that are not a full KV pool"):
+                rejection(Path(directory), 4, [self.full, "Invalid input batch."])
 
     def test_a_point_the_server_may_reject_keeps_what_it_rejected_in_place_of_metrics(self):
         from subprocess import CalledProcessError
         from tempfile import TemporaryDirectory
         with TemporaryDirectory() as directory:
             self.write(directory, failed=[self.refused] * 4)
-            # AIPerf exits non-zero, with no summary export, when every measured request failed.
-            with patch("lib.performance_load.command", side_effect=CalledProcessError(1, ["aiperf"])):
-                metrics, rejected = self.drive(directory, may_reject=True)
-                self.assertEqual((metrics["output_tok_s"], set(metrics.values())), (None, {None}))
-                self.assertEqual((rejected["failed"], rejected["cut_short"]), (4, 0))
-                with self.assertRaises(CalledProcessError):
-                    self.drive(directory, may_reject=False)
+            metrics, rejected = self.drive(directory, may_reject=True, sent=[self.full] * 4, fails=True)
+            self.assertEqual((metrics["output_tok_s"], set(metrics.values())), (None, {None}))
+            self.assertEqual((rejected["failed"], rejected["cut_short"]), (4, 0))
+            with self.assertRaises(CalledProcessError):
+                self.drive(directory, may_reject=False, fails=True)
         with TemporaryDirectory() as directory:
             self.write(directory, failed=[self.refused], served=2, cut_short=1)
             (Path(directory) / "profile_export_aiperf.json").write_text(json.dumps(self.summary))
-            with patch("lib.performance_load.command"):
-                self.assertEqual(self.drive(directory, may_reject=True)[1]["cut_short"], 1)
+            self.assertEqual(self.drive(directory, may_reject=True, sent=[self.full] * 2)[1]["cut_short"], 1)
 
     def test_a_point_the_server_served_is_measured_and_a_broken_load_run_still_fails(self):
         from subprocess import CalledProcessError
@@ -804,12 +827,10 @@ class RejectionTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             self.write(directory, served=4)
             (Path(directory) / "profile_export_aiperf.json").write_text(json.dumps(self.summary))
-            with patch("lib.performance_load.command"):
-                metrics, rejected = self.drive(directory, may_reject=True)
+            metrics, rejected = self.drive(directory, may_reject=True)
             self.assertEqual((metrics["output_tok_s"], rejected), (120.5, None))
-            with patch("lib.performance_load.command", side_effect=CalledProcessError(1, ["aiperf"])):
-                with self.assertRaises(CalledProcessError):
-                    self.drive(directory, may_reject=True)
+            with self.assertRaises(CalledProcessError):
+                self.drive(directory, may_reject=True, fails=True)
 
     def test_a_rejected_point_is_a_sample_only_while_its_server_stays_up(self):
         from tempfile import TemporaryDirectory
@@ -827,6 +848,7 @@ class RejectionTests(unittest.TestCase):
             sample, = measure(built, "", "/m.gguf", inputs, "m", 0, server, shape, Path(directory))
             self.assertEqual((sample["rejected"], sample["metrics"]), (rejected, {"output_tok_s": None}))
             self.assertTrue(load.call_args.kwargs["may_reject"])
+            self.assertEqual(load.call_args.kwargs["server_log"].suffix, ".log")
             process.poll.return_value = 1
             with self.assertRaisesRegex(RuntimeError, "exited while it was rejecting"):
                 measure(built, "", "/m.gguf", inputs, "m", 0, server, shape, Path(directory))

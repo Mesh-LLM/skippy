@@ -1,6 +1,7 @@
 """Drive one load point with the pinned AIPerf and read back what it measured."""
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -132,17 +133,28 @@ def measurements(export):
 # How llama-server's answer reads when the requests in flight need more KV than its pool holds: a 500
 # naming the context or, mid-stream, an error event AIPerf records as a response without content.
 POOL_FULL = ("Context size has been exceeded", "No responses with actual content were received")
+# The line llama-server logs for each error it sends a client, before the stream or within it.
+SENT = re.compile(r"send_error: task id = \d+, error: (.*)")
 
 
-def rejection(directory, requests):
-    """What the server failed among the measured requests, from AIPerf's per-request export.
+def sent_errors(log, offset):
+    """The errors a server's log says it sent after its first `offset` bytes."""
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        return [found.group(1).strip() for found in SENT.finditer(stream.read().decode("utf-8", "replace"))]
+
+
+def rejection(directory, requests, sent):
+    """What the server failed among the measured requests, from AIPerf's per-request export,
+    checked against `sent`, the errors the server logged sending while the point ran.
 
     AIPerf records an error for a request the server answers with one. A stream that ends on
     an error event it counts as served and leaves without an output length: that request is
-    cut short here. None when nothing failed, and None unless the export accounts for every
-    measured request, so a load run that broke off is never taken for the server's answer. Any
-    other error is a fault, at this point as at every other: it raises. So do cut-short streams
-    when no request failed for a full pool, since nothing then shows the pool ended them.
+    cut short here. Neither always keeps the server's reason, so the server must have logged a
+    full pool for every request failed or cut short. None when nothing failed, and None unless
+    the export accounts for every measured request, so a load run that broke off is never taken
+    for the server's answer. Any other error, in the export or the server's log, is a fault, at
+    this point as at every other: it raises.
     """
     exports = list(directory.rglob("profile_export.jsonl"))
     if len(exports) != 1:
@@ -160,17 +172,22 @@ def rejection(directory, requests):
     if unexplained:
         raise ValueError(f"{sum(failed[error] for error in unexplained)} of {requests} requests failed "
                          f"with errors that are not a full KV pool, such as {json.loads(unexplained[0])}")
-    if not failed:
-        raise ValueError(f"{cut_short} of {requests} streams ended without output, "
-                         "and no request failed for a full KV pool")
+    other = sorted({text for text in sent if POOL_FULL[0] not in text})
+    if other:
+        raise ValueError(f"the server sent errors that are not a full KV pool, such as {other[0]!r}")
+    ended = sum(failed.values()) + cut_short
+    if len(sent) < ended:
+        raise ValueError(f"{ended} of {requests} requests failed or were cut short, but the server "
+                         f"logged only {len(sent)} refusals for a full KV pool")
     return {"requests": requests, "failed": sum(failed.values()), "cut_short": cut_short,
             "errors": [{"error_details": json.loads(error), "count": count}
                        for error, count in sorted(failed.items())]}
 
 
-def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Path, *, may_reject, context,
-              rate=None):
+def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Path, *, may_reject, server_log,
+              context, rate=None):
     """One point's metrics, or null metrics and what the server rejected where it may reject.
+    `server_log` is the server's log, whose lines from this point give its reasons for a rejection.
     `context` is a lane's, which every turn of a replayed AgentX trace must fit."""
     failure, entry = None, dataset(point)
     if entry is None:
@@ -186,6 +203,7 @@ def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Pa
     # limit (this Mac's "Application Support" tree) before AIPerf adds its own
     # nesting. Anchor a short, space-free TMPDIR at /tmp instead.
     short_tmp = Path(tempfile.mkdtemp(prefix="aiperf-tmp-", dir="/tmp"))
+    offset = server_log.stat().st_size
     try:
         command(args, timeout=5400, overrides={"TMPDIR": str(short_tmp)})
     except subprocess.CalledProcessError as error:
@@ -195,7 +213,7 @@ def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Pa
         shutil.rmtree(short_tmp, ignore_errors=True)
     if entry is not None:
         verify_corpus(corpus, directory.parent, f'{point["id"]}-after')
-    rejected = rejection(directory, point["requests"]) if may_reject else None
+    rejected = rejection(directory, point["requests"], sent_errors(server_log, offset)) if may_reject else None
     if rejected is not None:
         return dict.fromkeys(METRICS), rejected
     if failure is not None:
