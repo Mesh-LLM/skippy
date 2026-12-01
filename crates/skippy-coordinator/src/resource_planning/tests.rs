@@ -286,8 +286,8 @@ fn explicit_parallel_with_auto_context() {
 
 #[test]
 fn auto_slots_capped_at_llama_server_default() {
-    // Regression: a small model on a huge-VRAM box used to plan
-    // `slots = 16` because the VRAM-derived per-lane math pretended
+    // Regression: a small model on a huge-VRAM box must not plan
+    // `slots = 16` because the VRAM-derived per-lane math pretends
     // each lane carved off its own `n_ctx × bytes/token` allocation.
     // With `kv_unified = true` (skippy patch 0034) those 16 lanes
     // race for the same `n_ctx` cell pool, and 3 concurrent agent

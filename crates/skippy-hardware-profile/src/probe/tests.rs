@@ -23,8 +23,8 @@ fn first_line_keeps_only_the_first_record() {
 }
 
 /// #3067: a probe tool that exits by itself must be reaped and return its
-/// output. On Windows the job-object wait used to block forever here, which
-/// hung every hardware survey.
+/// output. On Windows the job-object wait must not block forever here, or
+/// every hardware survey hangs.
 #[test]
 fn probe_that_exits_on_its_own_returns_its_output() {
     let (done_tx, done_rx) = mpsc::channel();

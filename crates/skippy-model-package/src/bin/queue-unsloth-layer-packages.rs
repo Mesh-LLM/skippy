@@ -881,7 +881,7 @@ fn repo_queued_recently(repo_info: &ModelInfo, retry_queued_after: Duration) -> 
 
 /// Check the candidate's target repo for a fresh queue marker before any
 /// cataloged/published/failure state, so `QueueStatus::Queued` can never be
-/// shadowed by them (the double-submit bug in the `--republish` review).
+/// shadowed by them (the `--republish` double-submit bug).
 async fn recently_queued_target_repo(
     client: &HFClient,
     candidate: &Candidate,
@@ -1479,7 +1479,7 @@ mod tests {
 
     #[test]
     fn republish_cannot_resubmit_an_in_flight_job() {
-        // Regression (PR #1718 review): run 1 `--republish --confirm` writes
+        // Regression: run 1 `--republish --confirm` writes
         // automation/queue.json and submits the job; run 2 must skip it, not
         // submit (and pay for) the same job again.
         let status = QueueStatus::Queued {
