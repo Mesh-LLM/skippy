@@ -768,10 +768,16 @@ fn store_exact_radix_record_with_codec(
                 if let Some(replaced) = replaced {
                     released.push(replaced.payload);
                 }
+                // Count pressure follows use, not prefix position: a
+                // checkpoint that a longer retained checkpoint extends is
+                // often the branch point sibling conversations still match,
+                // so the coldest entry leaves first. Superseded reclaim
+                // ahead of recency belongs to the hard byte pass in
+                // `exact_state_retention`.
                 while radix.stats().recurrent_entries > max_entries {
-                    let Some(evicted) = radix.evict_lru_superseded_recurrent().or_else(|| {
+                    let Some(evicted) =
                         radix.evict_recurrent_by_retention(RadixExactEntry::retention_priority)
-                    }) else {
+                    else {
                         break;
                     };
                     released.push(evicted.value.payload);

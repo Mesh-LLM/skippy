@@ -29,11 +29,20 @@ pub(super) fn enforce_exact_state_limits(
     // recurrent state, so one snapshot can legitimately exceed it. Hold a
     // working set of conversations past the soft cap (never more than the
     // configured entry limit) so concurrent sessions on a stage stop evicting
-    // each other. The floor counts each conversation's latest continuation:
-    // a checkpoint that a longer retained checkpoint extends is evicted first.
+    // each other. The floor counts each conversation's latest continuation.
+    // The soft pass also stops at that floor: a checkpoint that a longer
+    // retained checkpoint extends is often the branch point sibling
+    // conversations still match, so only the hard ceiling below may evict
+    // it ahead of recency.
     let retention_floor = EXACT_STATE_MIN_RETAINED_ENTRIES.min(max_entries);
     let conversations = RetentionFloor::Conversations(retention_floor.max(1));
-    evict_exact_entries_over(radix, blobs, limits.soft_bytes, conversations)?;
+    evict_exact_entries_over(
+        radix,
+        blobs,
+        limits.soft_bytes,
+        conversations,
+        InteriorReclaim::FloorBounded,
+    )?;
     // Zero means unbounded: no hard pass at all.
     if limits.hard_bytes > 0 {
         // An explicit operator budget is a strict ceiling: only one
@@ -48,7 +57,13 @@ pub(super) fn enforce_exact_state_limits(
                 .saturating_mul(u64::try_from(retention_floor).unwrap_or(u64::MAX));
             (limits.hard_bytes.max(floor_bytes), conversations)
         };
-        evict_exact_entries_over(radix, blobs, hard_limit, hard_floor)?;
+        evict_exact_entries_over(
+            radix,
+            blobs,
+            hard_limit,
+            hard_floor,
+            InteriorReclaim::SupersededFirst,
+        )?;
         let retained = blobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -93,12 +108,32 @@ enum RetentionFloor {
     SingleSnapshot,
 }
 
-/// Evict superseded checkpoints first, then evict by recency above the floor.
+/// Whether a byte-pressure pass may reclaim superseded checkpoints ahead of
+/// its retention floor.
+#[derive(Clone, Copy)]
+enum InteriorReclaim {
+    /// Recency and the floor are the whole policy. The attention-derived
+    /// soft cap structurally undercounts indivisible snapshots, so the
+    /// catalog sits over it even at the floor and it must not be read as
+    /// pressure: a checkpoint that a longer retained checkpoint extends is
+    /// often the branch point sibling conversations still match, and
+    /// evicting it on prefix position alone drops the only entry those
+    /// siblings can reuse.
+    FloorBounded,
+    /// Superseded checkpoints may be reclaimed ahead of the floor: a hard
+    /// byte ceiling outranks hit rate, and every conversation keeps its
+    /// latest continuation.
+    SupersededFirst,
+}
+
+/// Evict by recency above the floor; superseded checkpoints first only when
+/// [`InteriorReclaim::SupersededFirst`] allows reclaiming them below it.
 fn evict_exact_entries_over(
     radix: &Mutex<UnifiedRadixCache<RadixResidentEntry, RadixExactEntry>>,
     blobs: &Mutex<CacheBlobStore>,
     limit_bytes: u64,
     floor: RetentionFloor,
+    interior_reclaim: InteriorReclaim,
 ) -> Result<()> {
     if limit_bytes == 0 {
         return Ok(());
@@ -114,7 +149,11 @@ fn evict_exact_entries_over(
         }
         let evicted = {
             let mut radix = radix.lock().unwrap_or_else(PoisonError::into_inner);
-            radix.evict_lru_superseded_recurrent().or_else(|| {
+            let superseded = match interior_reclaim {
+                InteriorReclaim::SupersededFirst => radix.evict_lru_superseded_recurrent(),
+                InteriorReclaim::FloorBounded => None,
+            };
+            superseded.or_else(|| {
                 let above_floor = match floor {
                     RetentionFloor::Conversations(minimum) => {
                         radix.recurrent_leaf_entries() > minimum
