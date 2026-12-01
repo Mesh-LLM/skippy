@@ -45,7 +45,7 @@
     "src/buckets/mod.rs": "56974b7e791ade178e719e17ac71c2a93ebd5f43492a37fcff9f27a3d045b567",
     "src/buckets/sync.rs": "d3976676a12fcaec95e33d7e79d1e6bc72757d07b7dc18abc650e440d282c1bd",
     "src/cache/mod.rs": "94efb1f3921a2a0834a76889914cb71aafb252425243cf210343a085320f1e7c",
-    "src/cache/storage.rs": "8e0f3f7067c17387f8dae1c41dba8bb191b5b1ff85a2f6f102cd2893b4c5c044",
+    "src/cache/storage.rs": "d2c7aeb27b4a671fa2c3779c53384ad89b859348d8e236977103bca69e639b15",
     "src/client.rs": "fe8ea3dd91926ace8ff60437a1416296ec33d52c7c28881a29244e046a402af2",
     "src/constants.rs": "34d97259c711ccece77966d56a9c95009650a7620d8fa6aa4f104fa3d8949b06",
     "src/error.rs": "3dc93fadd8d44779d3dbe2a3ea5b413eb5c3ee78a027e4be327470684626eabf",

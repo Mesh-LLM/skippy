@@ -517,6 +517,7 @@ mod tests {
         read_ref, ref_path, repo_folder_name, scan_cache_dir, scan_cached_repo_dir, snapshot_path,
         write_ref,
     };
+    // Only the symlink and nested-ref tests use these, and they skip Windows.
     #[cfg(not(windows))]
     use super::{create_pointer_symlink, read_commit_refs};
 
