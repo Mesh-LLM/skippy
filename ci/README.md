@@ -1045,7 +1045,10 @@ The protected-main resolver selects the immutable upstream revision before any
 native preparation. For a changed pin requiring validation, a separate hosted
 publisher preflight checks the `SKIPPY_UPGRADE_APP_ID` Actions variable and
 `SKIPPY_UPGRADE_APP_PRIVATE_KEY` Actions secret, then requests a repository-scoped
-App token with Contents and Pull requests write permissions. Missing settings,
+App token with Contents and Pull requests write permissions. Set the protected
+`SKIPPY_UPGRADE_APP_BOT_ID` variable to the App bot account's numeric GitHub user ID
+(not the App ID). The preflight checks that ID against the bot belonging to the
+authenticated App's `app-slug` output. Missing settings,
 an invalid key, a missing repository installation or insufficient App permissions
 stop the run before Goose or native builds start. The preflight token is revoked
 on job completion and is never passed to a build job. No-op runs and explicit
@@ -1054,6 +1057,11 @@ unchanged-pin force checks do not require publication credentials.
 Configure those settings with an App installed on this repository before running
 a changed-pin upgrade. Repository source cannot provision or recover its private
 key. These settings are separate from JY's installed Goose/provider configuration.
+Same-repository CI, inference admission and upgrade continuation verify the bot's
+immutable account ID on the current PR. Bot admission is limited to upgrade
+branches targeting main; collaborator admission and approved-fork controls remain
+in place. Repository tokens do not need access to private `/apps/{slug}` metadata,
+and no publisher credential is exposed to native jobs.
 The final publisher requests a fresh scoped App token after full CI. Only the
 preflight and publisher receive the private key; preparation, repair and CI do not.
 The publisher verifies the immutable bundle's source and
