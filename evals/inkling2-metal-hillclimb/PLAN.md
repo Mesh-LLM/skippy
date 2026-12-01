@@ -547,3 +547,33 @@ download the model token-free; branch pushes verified before submission.
    is the only known lever that multiplies tok/s beyond graph efficiency.
 3. c4-concurrent scheduling: the M5 Pro ran c4 at 53.6 aggregate (14.16/stream) - the batched
    path has its own headroom.
+
+## SESSION 6 (2026-12-01 evening): Phase 0 + Phase 1 first experiment done
+
+Goal: kernel-efficiency path to its measured limit (no speculative decoding), M5 Pro gate.
+
+- PHASE 0 (job_szj0jh11c51h8d2): the M5 Pro profile. matmul 60.6% of GPU (17.79ms/step);
+  the two MoE MUL_MAT_ID IQ4_NL GEMV families at ~100GB/s vs the lm_head's 298GB/s
+  on the same node - a 3x bandwidth gap worth ~3.6ms/step (+11.5% c1 if closed).
+  Shapes: gate_up [ne00=2304, ne01=6720] x 2 experts/dispatch; down [ne00=3360, ne01=2304].
+- PHASE 1 EXPERIMENT 1 (job_h3xvbe3w4ggcmah): the (nsg, nr0) thread-shape sweep - FLAT
+  (+/-0.14% over 8 configs including the M1-era default). The thread shape is NOT the
+  bottleneck. THE LIMITER: the IQ4_NL dequant path (per-nibble shmem table lookups +
+  bit manipulation) - compute/LSU-bound, not occupancy-bound.
+
+### Phase 1 next experiment (the concrete remaining candidate)
+
+A kernel-internal dequant redesign for kernel_mul_mv_id_iq4_nl_f32 (and the plain
+kernel_mul_mv_iq4_nl_f32, which shares the impl):
+1. Register-resident kvalues table: replace the shmem table loads with a 16-way predicated
+   select (MSL switch compiles to predication) - removes the shared-memory dependency and
+   its latency/bank conflicts from the inner loop.
+2. If that is not enough: restructure the nibble extraction to process uint32 code words
+   with vectorized selects (float4 paths per nibble group).
+Both preserve values exactly (the same kvalues constants, the same arithmetic order) -
+bit-exact verifiable via test-backend-ops + the in-job digest gate.
+The sweep instrumentation (GGML_METAL_MUL_MV_ID_NSG/NR0 env knobs + the _r1/_r4 template
+variants) is LOCAL-ONLY in .deps - revert before generating the shipped patch, or keep the
+knobs out of it.
+Sizing note: the plain (non-id) kernel_mul_mv_iq4_nl_f32 also serves the 7.53MB/48-per-step
+family (the dense/ctrl GEMVs) - the same fix helps both.
