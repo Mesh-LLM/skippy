@@ -735,16 +735,18 @@ class RejectionTests(unittest.TestCase):
     summary = {"request_count": {"avg": 4}, "request_error_rate": {"avg": 0}, "error_summary": [],
                "is_complete": True, "output_token_throughput": {"avg": 120.5}}
 
-    def write(self, directory, failed=(), served=0, cut_short=0):
+    def write(self, directory, failed=(), served=0, cut_short=0, warmup_cut_short=0):
         """AIPerf's per-request export: two warmup requests, then the measured ones."""
         def request(phase, error, metrics):
             return {"metadata": {"benchmark_phase": phase}, "error": error, "metrics": metrics}
 
         whole = {"output_sequence_length": {"value": 128, "unit": "tokens"}}
-        records = ([request("warmup", None, whole)] * 2
+        partial = {"request_latency": {"value": 9.5, "unit": "ms"}}
+        records = ([request("warmup", None, whole)] * (2 - warmup_cut_short)
+                   + [request("warmup", None, partial)] * warmup_cut_short
                    + [request("profiling", error, {}) for error in failed]
                    + [request("profiling", None, whole)] * served
-                   + [request("profiling", None, {"request_latency": {"value": 9.5, "unit": "ms"}})] * cut_short)
+                   + [request("profiling", None, partial)] * cut_short)
         (Path(directory) / "profile_export.jsonl").write_text(
             "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
 
@@ -801,10 +803,17 @@ class RejectionTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             self.write(directory, served=3, cut_short=1)
             self.assertEqual(rejection(Path(directory), 4, [self.full])["cut_short"], 1)
-            with self.assertRaisesRegex(ValueError, "the server logged only 0 refusals"):
-                rejection(Path(directory), 4, [])
+            # A refusal beyond the requests that ended, a warmup one's or another's, stands in for none.
+            for sent in ([], [self.full] * 2):
+                with self.subTest(refusals=len(sent)), \
+                        self.assertRaisesRegex(ValueError, f"the server logged {len(sent)} refusals"):
+                    rejection(Path(directory), 4, sent)
             with self.assertRaisesRegex(ValueError, "the server sent errors that are not a full KV pool"):
                 rejection(Path(directory), 4, [self.full, "Invalid input batch."])
+        with TemporaryDirectory() as directory:
+            self.write(directory, served=3, cut_short=1, warmup_cut_short=1)
+            with self.assertRaisesRegex(ValueError, "a warmup request failed or was cut short as well"):
+                rejection(Path(directory), 4, [self.full] * 2)
 
     def test_a_point_the_server_may_reject_keeps_what_it_rejected_in_place_of_metrics(self):
         from subprocess import CalledProcessError

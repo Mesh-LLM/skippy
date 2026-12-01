@@ -151,7 +151,8 @@ def rejection(directory, requests, sent):
     AIPerf records an error for a request the server answers with one. A stream that ends on
     an error event it counts as served and leaves without an output length: that request is
     cut short here. Neither always keeps the server's reason, so the server must have logged a
-    full pool for every request failed or cut short. None when nothing failed, and None unless
+    full pool once for each request failed or cut short. Its log has no phases, so that holds
+    only while every warmup request was served in full. None when nothing failed, and None unless
     the export accounts for every measured request, so a load run that broke off is never taken
     for the server's answer. Any other error, in the export or the server's log, is a fault, at
     this point as at every other: it raises.
@@ -161,8 +162,9 @@ def rejection(directory, requests, sent):
         return None
     # One record a line. A server's own error text sits inside a record, so split on newlines alone.
     records = [json.loads(line) for line in exports[0].read_text(encoding="utf-8").split("\n") if line.strip()]
-    measured = [record for record in records
-                if (record.get("metadata") or {}).get("benchmark_phase") == "profiling"]
+    measured, warmup = ([record for record in records
+                         if (record.get("metadata") or {}).get("benchmark_phase") == phase]
+                        for phase in ("profiling", "warmup"))
     failed = Counter(json.dumps(record["error"], sort_keys=True) for record in measured if record.get("error"))
     cut_short = sum(1 for record in measured if not record.get("error")
                     and "output_sequence_length" not in (record.get("metrics") or {}))
@@ -172,13 +174,17 @@ def rejection(directory, requests, sent):
     if unexplained:
         raise ValueError(f"{sum(failed[error] for error in unexplained)} of {requests} requests failed "
                          f"with errors that are not a full KV pool, such as {json.loads(unexplained[0])}")
+    if any(record.get("error") or "output_sequence_length" not in (record.get("metrics") or {})
+           for record in warmup):
+        raise ValueError("a warmup request failed or was cut short as well, so the server's refusals "
+                         "cannot be matched to the measured requests")
     other = sorted({text for text in sent if POOL_FULL[0] not in text})
     if other:
         raise ValueError(f"the server sent errors that are not a full KV pool, such as {other[0]!r}")
     ended = sum(failed.values()) + cut_short
-    if len(sent) < ended:
+    if len(sent) != ended:
         raise ValueError(f"{ended} of {requests} requests failed or were cut short, but the server "
-                         f"logged only {len(sent)} refusals for a full KV pool")
+                         f"logged {len(sent)} refusals for a full KV pool")
     return {"requests": requests, "failed": sum(failed.values()), "cut_short": cut_short,
             "errors": [{"error_details": json.loads(error), "count": count}
                        for error, count in sorted(failed.items())]}
