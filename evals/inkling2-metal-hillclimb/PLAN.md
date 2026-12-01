@@ -595,3 +595,20 @@ family (the dense/ctrl GEMVs) - the same fix helps both.
 - Campaign state: 14 accepted patches, ~+32% in-job, +50% unreachable without new levers;
   the honest ceiling estimate stands at ~+38-42% pending Phase 1's outcome. Phases 2 (stacking)
   and 3 (megakernel revival) remain unstarted.
+
+## SESSION 7 (2026-12-02): the Phase-1 sweeps were vacuous - instrumentation never reached the nodes
+
+Both Phase-1 sweeps measured nothing. The GGML_METAL_MUL_MV_ID_{NSG,NR0,SEL} knobs lived
+only in the local .deps tree; jobs build a fresh upstream clone + the llama_cpp/patches
+queue, which had no such patch. The nr0=1/4 configs even named kernel symbols that were
+never instantiated - had the knobs been live, half the sweep servers would have died at
+pipeline creation instead of reporting a c1. So "thread shape flat" and "register table
+flat" are identical-config runs, not evidence.
+
+Fix in this session:
+- llama_cpp/patches/0069-metal-mul-mv-id-tuning-knobs.patch: the env knobs, the
+  kernel_mul_mv_id_iq4_nl_f32_r1/_r4 instantiations, and a one-shot firing-proof log line.
+- run_mv_id_sweep.sh / run_mv_sel_sweep.sh abort unless that line appears in the server log.
+
+Next: re-run the thread-shape and register-table sweeps with the proof, then design the
+coalescing/layout-aware decomposition on real data instead of a guessed bottleneck.
