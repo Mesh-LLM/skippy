@@ -21,6 +21,10 @@ automation-contracts: inference-contracts
 inference-performance-nightly-plan:
     @"{{ automation_python }}" scripts/inference-performance-nightly.py plan
 
+[positional-arguments]
+inference-performance-nightly-report evidence:
+    @"{{ automation_python }}" scripts/inference-performance-nightly.py report "$@"
+
 inference-performance-nightly-verdict:
     @"{{ automation_python }}" scripts/inference-performance-nightly.py verdict
 

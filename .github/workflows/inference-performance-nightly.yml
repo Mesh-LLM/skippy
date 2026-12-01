@@ -65,9 +65,52 @@ jobs:
       label: ${{ matrix.id }}
     secrets:
       JIANYANG_INFERENCE_SSH_KEY: ${{ secrets.JIANYANG_INFERENCE_SSH_KEY }}
+  report:
+    name: Check the evidence and compare with the last nightly
+    needs: [plan, measure]
+    # After a failed lane too: the lanes that finished are still checked and compared.
+    if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'unchanged'
+    runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      regressions: ${{ steps.report.outputs.regressions }}
+      unverified: ${{ steps.report.outputs.unverified }}
+    env:
+      EVIDENCE: target/ci-evidence/inference-performance-nightly
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: 'false'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        continue-on-error: true
+        with:
+          # A rerun of the lanes that failed keeps what earlier attempts uploaded for the others.
+          pattern: inference-performance-*-${{ github.run_id }}-*
+          path: ${{ env.EVIDENCE }}
+      - id: report
+        name: Check each lane's evidence and find where Skippy regressed
+        env:
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          BASELINE: ${{ needs.plan.outputs.baseline }}
+          MODE: ${{ needs.plan.outputs.mode }}
+        run: just inference-performance-nightly-report "$EVIDENCE"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: nightly-inference-performance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.EVIDENCE }}/nightly
+          if-no-files-found: error
+          retention-days: 90
   verdict:
     name: Nightly performance verdict
-    needs: [plan, measure]
+    needs: [plan, measure, report]
     if: always() && needs.plan.result != 'skipped'
     runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -84,4 +127,7 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           MODE: ${{ needs.plan.outputs.mode }}
           MEASURE: ${{ needs.measure.result }}
+          REPORT: ${{ needs.report.result }}
+          REGRESSIONS: ${{ needs.report.outputs.regressions }}
+          UNVERIFIED: ${{ needs.report.outputs.unverified }}
         run: just inference-performance-nightly-verdict

@@ -28,6 +28,14 @@ test('every lane measures the same two commits against llama.cpp and keeps its o
   ]) assert.ok(measure.includes(line), line);
 });
 
+test('the report runs after a failed lane, over the evidence of every attempt, and holds no credentials', () => {
+  const report = job('report');
+  assert.ok(report.includes(
+    "if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'unchanged'"));
+  assert.ok(report.includes('pattern: inference-performance-*-${{ github.run_id }}-*'));
+  assert.ok(!report.includes('secrets.'));
+});
+
 test('the verdict runs after a failed lane and reads every job it depends on', () => {
   const verdict = job('verdict');
   assert.ok(verdict.includes("if: always() && needs.plan.result != 'skipped'"));

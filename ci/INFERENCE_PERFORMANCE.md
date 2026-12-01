@@ -50,6 +50,24 @@ A night that fails leaves the baseline where it was, so the next night compares 
 commit that passed. A dispatch with `rebaseline` measures main against itself, which gives the
 spread of two equal builds, and once it passes that commit is the next night's baseline.
 
+After the lanes, the `report` job checks each job's evidence against its plan and compares the
+two commits cell by cell: each model, point and headline metric. The checks are what makes a
+finished job a measurement: it ran on the pinned node, every arm measured every point each
+round, no arm ran without a setting, every request wrote the output length asked for, no
+metric is missing, and only `llama-server` rejected requests, only where its pool could not
+hold them.
+
+A cell is regressed when tonight's median is worse than the baseline's by more than the shared
+1% tolerance and none of its rounds reaches the baseline's; improved is the same the other
+way. Past the tolerance with overlapping rounds counts as neither. A regression is llama.cpp's
+when the pin moved and `llama-server` lost as much at that cell, to within the tolerance;
+otherwise it is Skippy's. A cell an arm did not measure is never a regression.
+
+The night's log is the run summary and the `nightly-inference-performance-RUN-ATTEMPT`
+artifact, kept 90 days: `nightly.md`, and `nightly.json` with every lane's checks and cells. The
+`verdict` job then fails the run when a lane did not finish, a lane's checks did not hold, or
+Skippy regressed in any cell. An accepted regression is cleared with a `rebaseline` dispatch.
+
 ## Backends
 
 `admit` reads `BACKEND` (default `metal`) and refuses any value that has no entry in the
