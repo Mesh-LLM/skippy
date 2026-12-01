@@ -157,6 +157,37 @@ impl Default for KvRecordResult {
     }
 }
 
+impl KvRecordResult {
+    /// Note how freeing one native decode batch of cells went. Decode adds a
+    /// cell per session each step and evicts nothing itself, so a pool left
+    /// full of idle cached prefixes fails every request in the batch that
+    /// runs out.
+    fn with_decode_headroom(
+        mut self,
+        eviction: anyhow::Result<crate::kv_integration::ResidentPrefixEviction>,
+    ) -> Self {
+        match eviction {
+            Ok(eviction) => {
+                self.proactive_eviction_status = if eviction.evicted_entries > 0 {
+                    "evicted"
+                } else {
+                    "noop"
+                };
+                self.proactive_eviction_target_tokens = eviction.target_tokens;
+                self.proactive_evicted_entries = eviction.evicted_entries;
+                self.proactive_evicted_tokens = eviction.evicted_tokens;
+            }
+            Err(error) => {
+                self.proactive_eviction_status = "error";
+                self.proactive_eviction_error_kind = Some(proactive_eviction_error_kind(&error));
+                self.proactive_eviction_error =
+                    Some(error.context("evict resident-prefix KV before local OpenAI decode"));
+            }
+        }
+        self
+    }
+}
+
 fn insert_resident_capacity_attrs(
     attrs: &mut BTreeMap<String, serde_json::Value>,
     decision: &crate::kv_integration::ResidentCapacityDecision,
