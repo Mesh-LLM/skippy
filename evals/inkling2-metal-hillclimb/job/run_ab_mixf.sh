@@ -94,12 +94,15 @@ MODEL=""
 if [[ -n "${MODEL_DIR:-}" && -f "$MODEL_DIR/Inkling-2-Mini-IQ4_NL.gguf" ]]; then
   MODEL="$MODEL_DIR/Inkling-2-Mini-IQ4_NL.gguf"
 fi
+# the fleet-injected HF_TOKEN is revoked (401 -> "repo not found"); the model repo
+# is public, so download anonymously from a writable cache dir
 if [[ -z "$MODEL" && -x "$SKIPPY" ]]; then
+  mkdir -p "$OUT/hf-home"
   if command -v hf >/dev/null 2>&1; then
-    MODEL="$(hf download "$HF_REPO" Inkling-2-Mini-IQ4_NL.gguf --revision "$HF_REVISION" 2>"$OUT/hf_download_ab.log" | awk '{sub(/^[[:space:]]*path:[[:space:]]*/, "")} /^\//{p=$0} END{print p}')"
+    MODEL="$(env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN HF_HOME="$OUT/hf-home" hf download "$HF_REPO" Inkling-2-Mini-IQ4_NL.gguf --revision "$HF_REVISION" 2>"$OUT/hf_download_ab.log" | awk '{sub(/^[[:space:]]*path:[[:space:]]*/, "")} /^\//{p=$0} END{print p}')"
   else
     python3 -m pip install --user -q huggingface_hub >>"$OUT/hf_download_ab.log" 2>&1 || true
-    MODEL="$(python3 - "$HF_REPO" Inkling-2-Mini-IQ4_NL.gguf "$HF_REVISION" 2>>"$OUT/hf_download_ab.log" <<'PY'
+    MODEL="$(env -u HF_TOKEN -u HUGGING_FACE_HUB_TOKEN HF_HOME="$OUT/hf-home" python3 - "$HF_REPO" Inkling-2-Mini-IQ4_NL.gguf "$HF_REVISION" 2>>"$OUT/hf_download_ab.log" <<'PY'
 import sys
 from huggingface_hub import hf_hub_download
 print(hf_hub_download(sys.argv[1], sys.argv[2], revision=sys.argv[3]))

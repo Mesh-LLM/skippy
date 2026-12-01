@@ -1,0 +1,214 @@
+{
+  "assigned_agent_id": null,
+  "attempts": 1,
+  "cost_usd": 0,
+  "created_at": "2026-11-27T12:46:56.186Z",
+  "executor": "lab",
+  "formation_id": null,
+  "formation_rank": null,
+  "formation_role": null,
+  "id": "job_6fzbggpynd4sh7w",
+  "idempotency_key": "cli-0c52988682b138e610930bb1f7417dd9",
+  "labels": {
+    "commit": "e93c56ff5518",
+    "experiment": "inkling2-metal-baseline",
+    "quant": "IQ4_NL",
+    "repo": "skippy"
+  },
+  "launched_by": {
+    "email": "jdumay@carbon.local",
+    "fingerprint": "SHA256:TUADMMumzNpxzMbEsv8En5Ap6NH7gF27EliesqCHdY0",
+    "key": "session:James MacBook Pro M5 Max",
+    "kind": "session",
+    "person": "James MacBook Pro M5 Max",
+    "retired": false
+  },
+  "machine": {
+    "agent_id": "agt_e85gsewhhp1hd6p",
+    "agent_version": "0.9.54+g36b3e16d",
+    "draining": false,
+    "executor": "lab",
+    "host": {
+      "arch": "arm64",
+      "chip": "Apple M1 Ultra",
+      "cpu_cores": 20,
+      "cpu_efficiency_cores": 4,
+      "cpu_performance_cores": 16,
+      "gpu": "Apple M1 Ultra",
+      "gpu_count": 1,
+      "gpu_memory_gb": null,
+      "hostname": "labA0D23B90AE1A",
+      "kernel": "25.6.0",
+      "lan_ip": "10.2.10.166",
+      "memory_gb": 128,
+      "os": "macOS 26.7.1",
+      "unified_memory": true
+    },
+    "lan_ip": "10.2.10.166",
+    "last_seen_at": "2026-11-27T13:06:38.329Z",
+    "location": null,
+    "name": "macstudio-2l0352",
+    "network": {
+      "key": "james-lab",
+      "name": "au-syd-01"
+    },
+    "node": "macstudio-2l0352",
+    "provider": "lab",
+    "public_ip": "159.196.105.202",
+    "telemetry": {
+      "age_s": 15,
+      "at": "2026-11-27T13:06:27.000Z",
+      "cpu_pct": 1.185678005218506,
+      "disk_total_gb": 926.351718902588,
+      "disk_used_gb": 485.195951548405,
+      "gpu_memory_total_gb": null,
+      "gpu_memory_used_gb": 8.1656494140625,
+      "gpu_pct": 0,
+      "gpus": [
+        {
+          "index": 0,
+          "memory_total_gb": null,
+          "memory_used_gb": 8.1656494140625,
+          "name": "Apple M1 Ultra",
+          "power_w": null,
+          "temp_c": null,
+          "util_pct": 0
+        }
+      ],
+      "load_1m": 1.5693359375,
+      "memory_pressure": "normal",
+      "memory_total_gb": 128,
+      "memory_used_gb": 17.216888427734375,
+      "swap_used_gb": 0.00140380859375,
+      "system_power_source": "smc_pstr",
+      "system_power_w": 9.434486389160156,
+      "temp_c": 55.92308044433594,
+      "thermal": "nominal",
+      "throttle_reasons": [],
+      "throttled": false
+    }
+  },
+  "max_attempts": 1,
+  "name": "skippy-inkling2-metal-baseline-iq4nl-e93c56ff5518",
+  "placement": null,
+  "priority": 50,
+  "project_id": "prj_pvxnk6fgs2sa52a",
+  "repo_id": null,
+  "repo_ref": null,
+  "repo_rev": null,
+  "repo_template": null,
+  "rerun_of": null,
+  "runs": [
+    {
+      "agent_id": "agt_e85gsewhhp1hd6p",
+      "attempt": 1,
+      "claimed_at": "2026-11-27T12:46:57.908Z",
+      "deadline_at": "2026-11-27T15:51:57.908Z",
+      "ended_at": "2026-11-27T12:52:15.898Z",
+      "error": "job exited with code 1",
+      "id": "run_6ayz5btqee6e3r0",
+      "machine_name": null,
+      "machine_node": "macstudio-2l0352",
+      "placement": {
+        "kind": "inline",
+        "target": {
+          "executor": "lab",
+          "nodes": [
+            "macstudio-2l0352"
+          ],
+          "num_nodes": 1,
+          "spot": false
+        }
+      },
+      "provider": "lab",
+      "started_at": "2026-11-27T12:46:58.838Z",
+      "status": "failed"
+    }
+  ],
+  "schedule": null,
+  "schedule_id": null,
+  "source": "jy",
+  "spec": {
+    "budget": {
+      "grace_s": 300,
+      "max_duration_s": 10800,
+      "max_usd": 0
+    },
+    "harness": {
+      "args": {},
+      "concurrency": [
+        1
+      ],
+      "name": "custom",
+      "percentiles": [
+        50,
+        90,
+        95,
+        99
+      ],
+      "request_count": 1,
+      "seed": 0,
+      "trace": {
+        "kind": "synthetic",
+        "ref": "none"
+      },
+      "version": "adhoc",
+      "warmup_requests": 0
+    },
+    "labels": {
+      "commit": "e93c56ff5518",
+      "experiment": "inkling2-metal-baseline",
+      "quant": "IQ4_NL",
+      "repo": "skippy"
+    },
+    "name": "skippy-inkling2-metal-baseline-iq4nl-e93c56ff5518",
+    "priority": 50,
+    "retries": 0,
+    "runtime": {
+      "command": "set -uo pipefail\ncd \"${JIANYANG_REPO_DIR:-skippy}\" || exit 90\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH\"\nS=evals/inkling2-metal-hillclimb/scripts\nOUT=\"${JIANYANG_ARTIFACT_DIR:-$PWD/target/inkling2-hillclimb}\"\nmkdir -p \"$OUT/extra\" \"$OUT/quality\"\necho \"=== build artefacts ===\"\ngit rev-parse HEAD\nls -la target/debug/skippy 2>&1\nls target/debug/native-runtimes 2>&1 | head -n 8\necho \"=== other GPU users on this host ===\"\nps -axo pid,pcpu,etime,command | grep -E '[s]kippy|[l]lama-(server|cli|bench)' | cut -c1-200 | head -n 8\nbase64 -d <<'XEOF' | tar -xzf - -C \"$S\"\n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\nXEOF\necho \"INKLING2_NOTE scripts: $(shasum -a 256 \"$S/extra_bench.py\" \"$S/run_extra.sh\" | awk '{print substr($1,1,12), $2}' | tr '\\n' ' ')\"\n# Keep the node's shared HF hub cache when this job can write it, else fall back to the user cache.\nHUB=\"${HF_HUB_CACHE:-${HUGGINGFACE_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}}\"\nif ( mkdir -p \"$HUB\" 2>/dev/null && touch \"$HUB/.inkling2_write_test\" 2>/dev/null ); then\n  rm -f \"$HUB/.inkling2_write_test\"\nelse\n  echo \"INKLING2_NOTE hub cache $HUB is not writable; using \\$HOME/.cache/huggingface\"\n  export HF_HOME=\"$HOME/.cache/huggingface\"; unset HF_HUB_CACHE HUGGINGFACE_HUB_CACHE\nfi\necho \"INKLING2_NOTE node=$(hostname) hf_home=${HF_HOME:-} hub=${HF_HUB_CACHE:-$HUB}\"\n# Thermal pressure, free pages and GPU activity, every 15 s; stopped by PID at the end.\nCLS=IOAccelerator\nioreg -r -c IOAccelerator -d 1 -w 0 2>/dev/null | grep -q PerformanceStatistics || CLS=AGXAccelerator\nioreg -r -c \"$CLS\" -d 1 -w 0 2>/dev/null | grep -o '\"PerformanceStatistics\" = {[^}]*}' | head -n 1 > \"$OUT/gpu_perfstats_keys.txt\" 2>/dev/null\necho \"=== GPU PerformanceStatistics keys ===\"; cut -c1-900 \"$OUT/gpu_perfstats_keys.txt\"\n( while :; do\n    printf 'T %s %s | %s | %s\\n' \"$(date +%s)\" \"$(vm_stat 2>/dev/null | awk '/Pages free/{gsub(\"\\\\.\",\"\",$3); print \"free_pages=\" $3}')\" \"$(pmset -g therm 2>/dev/null | grep -v '^Note' | tr -s ' \\t' ' ' | tr '\\n' ';')\" \"$(ioreg -r -c \"$CLS\" -d 1 -w 0 2>/dev/null | grep -o '\"PerformanceStatistics\" = {[^}]*}' | head -n 1 | grep -o -E '\"(GPU Activity\\(%\\)|Device Utilization %|Renderer Utilization %|Tiler Utilization %|GPU Core Clock\\(MHz\\)|In use system memory|Alloc system memory)\" ?= ?[0-9]+' | tr -s ' ' | tr '\\n' ';')\"\n    sleep 15\n  done ) > \"$OUT/thermal_timeline.log\" 2>&1 &\nSAMPLER=$!\ntrap 'kill \"$SAMPLER\" 2>/dev/null' EXIT\nsleep 3\nbash \"$S/run_baseline.sh\"; RC=$?\necho \"INKLING2_RESULT wrapper_baseline_rc $RC\"\nbash \"$S/run_extra.sh\"; RC2=$?\necho \"INKLING2_RESULT wrapper_extra_rc $RC2\"\nkill \"$SAMPLER\" 2>/dev/null; wait \"$SAMPLER\" 2>/dev/null\necho \"=== thermal timeline: first 3 samples, then every 10th ===\"\nawk 'NR<=3 || NR%10==0' \"$OUT/thermal_timeline.log\" 2>/dev/null | cut -c1-360\necho \"=== samples with a CPU speed/scheduler limit or a thermal warning (empty = none) ===\"\ngrep -E 'Speed_Limit|Scheduler_Limit|thermal' \"$OUT/thermal_timeline.log\" 2>/dev/null | head -n 20 | cut -c1-300\necho \"=== peak GPU utilisation and memory seen by the sampler ===\"\ngrep -o -E '\"Device Utilization %\" ?= ?[0-9]+' \"$OUT/thermal_timeline.log\" 2>/dev/null | grep -o -E '[0-9]+$' | sort -n | tail -n 1\ngrep -o -E '\"In use system memory\" ?= ?[0-9]+' \"$OUT/thermal_timeline.log\" 2>/dev/null | grep -o -E '[0-9]+$' | sort -n | tail -n 1 | awk '{printf \"peak in-use GPU system memory: %.2f GiB\\n\", $1/1073741824}'\necho \"=== end ===\"\nexit $(( RC || RC2 ))\n",
+      "env": {
+        "INKLING2_CTX": "12288",
+        "INKLING2_QUANTS": "IQ4_NL",
+        "INKLING2_REPS": "8",
+        "JIANYANG_COMMIT": "e93c56ff55186b555f3a17dec863cb0486b9d83e",
+        "JIANYANG_REPO_DIR": "skippy"
+      },
+      "flags": {
+        "build_inputs_equal": "9c1528f3",
+        "experiment": "inkling2-metal-baseline",
+        "quant": "IQ4_NL",
+        "ref": "branch:inkling2-metal-hillclimb",
+        "repo": "skippy"
+      },
+      "model_package": {
+        "egress": "lab_only",
+        "ref": "none"
+      },
+      "volumes": [],
+      "workspace": {
+        "build": "cd \"${repo_dir:-skippy}\" && bash evals/inkling2-metal-hillclimb/scripts/bootstrap_tools.sh && just build backend=\"metal\"",
+        "repos": [
+          {
+            "path": "skippy",
+            "rev": "e93c56ff55186b555f3a17dec863cb0486b9d83e",
+            "submodules": false,
+            "url": "https://github.com/Mesh-LLM/skippy.git"
+          }
+        ],
+        "retain": "on_failure"
+      }
+    },
+    "target": {
+      "executor": "lab",
+      "nodes": [
+        "macstudio-2l0352"
+      ],
+      "num_nodes": 1,
+      "spot": false
+    }
+  },
+  "status": "failed",
+  "status_detail": "job exited with code 1",
+  "sweep_id": null,
+  "updated_at": "2026-11-27T12:52:15.898Z"
+}

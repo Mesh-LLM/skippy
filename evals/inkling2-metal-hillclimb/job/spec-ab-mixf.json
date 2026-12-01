@@ -1,6 +1,6 @@
 {
   "spec": {
-    "name": "skippy-inkling2-metal-ab-mixf-m5pro-1b774f50",
+    "name": "skippy-inkling2-metal-ab-mixf-m5pro-tokfree",
     "priority": 50,
     "retries": 0,
     "target": {
@@ -43,15 +43,7 @@
         "INKLING2_CTX": "12288"
       },
       "command": "# Two same-binary phases for the mix-prep fusion: control disables it via env\n# (the rest of the stack, batchings included, stays on), candidate runs default.\nset +e\nset -uo pipefail\ncd \"${JIANYANG_REPO_DIR:-skippy}\" || exit 90\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH\" PYTHONUNBUFFERED=1 HF_HUB_DISABLE_PROGRESS_BARS=1\nexport INKLING2_PORT=19339\nbash evals/inkling2-metal-hillclimb/job/run_ab_mixf.sh\nrc=$?\necho \"run_ab_mix rc=$rc\"\nexit $rc\n",
-      "volumes": [],
-      "models": [
-        {
-          "ref": "hf:ggml-org/Inkling-2-Mini-GGUF@0bdc580634ceac4c4d921f452777bf44228de9af",
-          "env": "MODEL_DIR",
-          "delivery": "cache",
-          "pin": true
-        }
-      ]
+      "volumes": []
     },
     "harness": {
       "name": "custom",

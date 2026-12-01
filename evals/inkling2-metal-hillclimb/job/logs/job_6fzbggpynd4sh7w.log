@@ -1,0 +1,1905 @@
+[out] bootstrap: just present (/opt/homebrew/bin/just)
+[out] bootstrap: cmake present (/opt/homebrew/bin/cmake)
+[out] bootstrap: ninja present (/opt/homebrew/bin/ninja)
+[err] info: using existing install for 1.99.1-aarch64-apple-darwin
+[err] info: the active toolchain `1.99.1-aarch64-apple-darwin` has been installed
+[err] info: it's active because: overridden by '/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/rust-toolchain.toml'
+[out] cargo 1.99.1 (5f94df478 2026-08-27)
+[out] rustc 1.99.1 (58cf8f9c3 2026-10-13)
+[out] just 1.59.0
+[out] cmake version 4.4.4
+[out] Xcode 27.1
+[out] Build version 27A9275
+[err] Cloning into '/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp'...
+[out] HEAD is now at 15fcfc735 convert : preserve pooler for BertForSequenceClassification (#33122)
+[err] HEAD is now at 5bacb7c86 llama : copy all experts of a host weight shared by several nodes (#32807)
+[out] HEAD is now at 5bacb7c86 llama : copy all experts of a host weight shared by several nodes (#32807)
+[out] Applying: feat(skippy): define graph-derived native ABI
+[out] Applying: feat(skippy): realize admitted stages from live graphs
+[out] Applying: feat(llama): integrate live stage planning and execution
+[out] Applying: feat(models): expose stage-independent graph semantics
+[out] Applying: build(skippy): wire native runtime and backend support
+[out] Applying: test(skippy): cover live graph and state contracts
+[out] Applying: fix(skippy): keep native MTP state across verify trims
+[out] Applying: fix(skippy): stop re-attaching backend samplers between verify windows
+[out] Applying: server: use a secure RNG for generated IDs
+[out] Applying: feat(skippy): read selected token scores in causal batches
+[out] Applying: grammar: match literal lazy triggers without regex
+[out] Applying: feat(skippy): place routed experts of a block range in host memory
+[out] Applying: fix(skippy): take the argmax path for temperature-0 chains that can only pick the top logit
+[out] Applying: skippy: size recurrent rollback for speculative verify
+[out] Applying: skippy: roll back staged verify windows in place
+[out] Applying: skippy: report published layer inputs including head input
+[out] Applying: skippy: retain fatal CUDA diagnostics during quiet device discovery
+[out] Applying: test: bound MiMo2 KV geometry and derive fused MTP shape from hparams
+[out] Applying: skippy: release temporary MTP planning contexts
+[out] Applying: skippy: restore resident prefixes as shared cells plus recurrent checkpoints
+[out] Applying: skippy: open models without rollback snapshots unless a plan needs them
+[out] Applying: skippy: report native trace spans and GPU command timing
+[out] Applying: skippy: sample a batch's requests concurrently
+[out] Applying: skippy: trace K/V row-list runs
+[out] Applying: ggml-metal: read consecutive row-list blocks like dense attention
+[out] Applying: llama: keep a sequence's unified-pool cells in chunks
+[out] Applying: ggml-metal: compile a gather-free row-list attention variant
+[out] Applying: ggml-metal: let GGML_METAL_CAPTURE_DIR choose where a capture is written
+[out] Applying: tests: per-call cost of ordinary vs row-list decode attention
+[out] Applying: llama, ggml-metal: start every row-list run on an attention block
+[out] Applying: ggml-metal: GGML_METAL_ROWS_DEBUG counts the row-attention variant choices
+[out] Applying: ggml, skippy: report every backend buffer's life as a trace span
+[out] Applying: llama: zero KV pool cells as the high-water mark advances, not at creation
+[out] Applying: llama: give the pages of freed KV chunks back to the kernel
+[out] Applying: skippy: size the unified KV pool and choose its memory behaviour from the runtime config
+[out] Applying: llama: place each request's share of a batch together in the KV pool
+[out] Applying: skippy: sample a wave through a configurable executor
+[out] Applying: tests: check row-list attention over the lists a unified KV pool produces
+[out] Applying: llama: reclaim released chunks before compaction copies rows into them
+[out] Applying: ggml-metal: check every row-list entry before reading a block from the cache
+[out] Applying: skippy: a helper takes a run's tasks only while that run admits it
+[out] Applying: skippy: apply the KV memory options to every attention cache a memory owns
+[out] Applying: test-skippy: restore both hybrid checkpoint components
+[out] Applying: test-skippy: admit separate resident capability components
+[out] Applying: ggml-metal: classify empty command buffers as other work
+[out] Applying: Skip clearing reclaimed KV chunks fully overwritten by raw import
+[out] Applying: test: align fused operation diagnostics with upstream
+[out] Applying: cuda: retain device initialization without optional NVML headers
+[out] Applying: skippy: track upstream in-place state fill effects
+[out] Applying: sampling: begin each logical batch transaction
+[out] Applying: lora: retain the primal activation for adapter deltas
+[out] Applying: cachegen: import only into empty KV cells
+[out] Applying: cache: restore composite attention occupancy reporting
+[out] Applying: test: expect native fill operations in recurrent planning proofs
+[out] Applying: skippy: preserve loader, sampling and position contracts
+[out] Applying: skippy: keep the text chat bridge compatible with token-aware parsers
+[out] Applying: test: retain CacheGen fixture parameters through cache destruction
+[out] Applying: graph: preserve registered expert scales in explicit overload
+[out] Applying: graph: share MoE routing across optional projection scales
+[out] Applying: models: add inkling family support
+[out] Applying: fix(kimi-k3): name residual checkpoint activation ports
+[out] Applying: llama: port DiffusionGemma support
+[out] Applying: skippy: add DiffusionGemma system-one reads
+[out] Applying: skippy: query diffusion canvas length
+[out] Applying: models: add Laya decision model support
+[out] Applying: fix(muse-glimmer): parse implicit reasoning continuations
+[out] Applying: models: add Qwen3-MoE native MTP
+[out] Applying: skippy: add Whisper speech recognition
+[out] Applying: skippy: record per-token logprobs while sampling
+[out] Applying: models: expose glm5-next stage graph semantics
+[out] Applying: skippy: add clef joint decision reads
+[out] Applying: models: expose Metis16 delegated pass layers
+[out] Applying: test(skippy): cover head-input publication and stage capture
+[out] Applying: models: add Laguna DFlash drafts
+[out] Applying: dflash : add DSpine draft model support
+[out] Applying: skippy: remove callback-backed checkpoint serving
+[out] Applying: models: shape dflash inkling2 zonos3 builders for stage proofs
+[out] Applying: gemma4: register request inputs for shared KV pruning
+[out] Applying: minimax-m3: load indexer tensors by attention role
+[out] Applying: inkling: preserve media-aware template routing
+[out] Applying: dspine: populate the graph-owned lattice stash
+[out] Applying: muse-glimmer: retain token-aware continuation and turn boundaries
+[out] Applying: models: preserve checkpoint layouts and head scales
+[out] Applying: skippy: annotate afmoe graph semantics
+[out] Applying: skippy: annotate apertus graph semantics
+[out] Applying: skippy: annotate arcee graph semantics
+[out] Applying: skippy: annotate arwkv7--rwkv7 graph semantics
+[out] Applying: skippy: annotate bailingmoe2 graph semantics
+[out] Applying: skippy: annotate bailingmoe3 graph semantics
+[out] Applying: skippy: annotate bloom graph semantics
+[out] Applying: skippy: annotate chameleon graph semantics
+[out] Applying: skippy: annotate cohere2 graph semantics
+[out] Applying: skippy: annotate deepseek2--glm47-flash--mistral4 graph semantics
+[out] Applying: skippy: annotate deepseek32 graph semantics
+[out] Applying: skippy: annotate deepseek4 graph semantics
+[out] Applying: skippy: annotate dots1 graph semantics
+[out] Applying: skippy: annotate ernie4-5 graph semantics
+[out] Applying: skippy: annotate ernie4-5-moe graph semantics
+[out] Applying: skippy: annotate exaone4 graph semantics
+[out] Applying: skippy: annotate falcon-dense graph semantics
+[out] Applying: skippy: annotate falcon-h1 graph semantics
+[out] Applying: skippy: annotate gemma graph semantics
+[out] Applying: skippy: annotate gemma2 graph semantics
+[out] Applying: skippy: annotate gemma3 graph semantics
+[out] Applying: skippy: annotate gemma3n graph semantics
+[out] Applying: skippy: annotate gemma4 graph semantics
+[out] Applying: skippy: annotate glm-dsa graph semantics
+[out] Applying: skippy: annotate glm4--glm4-expansion graph semantics
+[out] Applying: skippy: annotate glm4-expansion graph semantics
+[out] Applying: skippy: annotate glm45-air graph semantics
+[out] Applying: skippy: annotate gpt-oss graph semantics
+[out] Applying: skippy: annotate gptneox graph semantics
+[out] Applying: skippy: annotate granite-dense--granite-moe--minicpm graph semantics
+[out] Applying: skippy: annotate granite-hybrid graph semantics
+[out] Applying: skippy: annotate granite-swa graph semantics
+[out] Applying: skippy: annotate granite-switch graph semantics
+[out] Applying: skippy: annotate grovemoe graph semantics
+[out] Applying: skippy: annotate hunyuan-dense graph semantics
+[out] Applying: skippy: annotate hy-v3 graph semantics
+[out] Applying: skippy: annotate inkling graph semantics
+[out] Applying: skippy: annotate internlm2 graph semantics
+[out] Applying: skippy: annotate jais graph semantics
+[out] Applying: skippy: annotate jais2 graph semantics
+[out] Applying: skippy: annotate jamba2 graph semantics
+[out] Applying: skippy: annotate kimi-k3 graph semantics
+[out] Applying: skippy: annotate kimi-linear graph semantics
+[out] Applying: skippy: annotate laguna graph semantics
+[out] Applying: skippy: annotate lfm2--lfm2-moe--lfm2-vl graph semantics
+[out] Applying: skippy: annotate llama graph semantics
+[out] Applying: skippy: annotate llama--olmo2 graph semantics
+[out] Applying: skippy: annotate llama4 graph semantics
+[out] Applying: skippy: annotate maincoder graph semantics
+[out] Applying: skippy: annotate mamba--mamba2 graph semantics
+[out] Applying: skippy: annotate mellum graph semantics
+[out] Applying: skippy: annotate mimo2 graph semantics
+[out] Applying: skippy: annotate minicpm3 graph semantics
+[out] Applying: skippy: annotate minimax-m2 graph semantics
+[out] Applying: skippy: annotate minimax-m3 graph semantics
+[out] Applying: skippy: annotate mistral-small--mistral3 graph semantics
+[out] Applying: skippy: annotate mpt graph semantics
+[out] Applying: skippy: annotate muse-glimmer graph semantics
+[out] Applying: skippy: annotate nemotron--nemotron-nano graph semantics
+[out] Applying: skippy: annotate nemotron-expansion graph semantics
+[out] Applying: skippy: annotate phi2 graph semantics
+[out] Applying: skippy: annotate phi3--phi4 graph semantics
+[out] Applying: skippy: annotate qwen2 graph semantics
+[out] Applying: skippy: annotate qwen2-moe graph semantics
+[out] Applying: skippy: annotate qwen2-vl graph semantics
+[out] Applying: skippy: annotate qwen3-dense graph semantics
+[out] Applying: skippy: annotate qwen3-moe graph semantics
+[out] Applying: skippy: annotate qwen3-next graph semantics
+[out] Applying: skippy: annotate qwen3-vl graph semantics
+[out] Applying: skippy: annotate qwen35 graph semantics
+[out] Applying: skippy: annotate qwen35moe graph semantics
+[out] Applying: skippy: annotate qwen3vlmoe graph semantics
+[out] Applying: skippy: annotate qwen4exp graph semantics
+[out] Applying: skippy: annotate rwkv6 graph semantics
+[out] Applying: skippy: annotate rwkv7 graph semantics
+[out] Applying: skippy: annotate smollm3 graph semantics
+[out] Applying: skippy: annotate spark2-5 graph semantics
+[out] Applying: skippy: annotate stablelm graph semantics
+[out] Applying: skippy: annotate starcoder2 graph semantics
+[out] Applying: skippy: annotate step35 graph semantics
+[out] Applying: skippy: annotate unmapped graph semantics
+[out] prepared llama.cpp
+[out]   upstream: 5bacb7c868a2bc98682de15f447fc1ce17c9c49c
+[out]   patched:  16e5b2c1eb2aa996c30e50492e432fadc88a6c43
+[out]   workdir:  /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp
+[out] using CMake generator: Ninja
+[out] using sccache for llama.cpp C/C++ compilation: /opt/homebrew/bin/sccache
+[err] From https://github.com/ggml-org/whisper.cpp
+[err]  * branch            231638a0717b7822784297e5980965ffcec05810 -> FETCH_HEAD
+[out] prepared whisper.cpp
+[out]   upstream: 231638a0717b7822784297e5980965ffcec05810
+[out]   workdir:  /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/whisper.cpp
+[out] -- The C compiler identification is AppleClang 21.0.0.21000334
+[out] -- The CXX compiler identification is AppleClang 21.0.0.21000334
+[out] -- Detecting C compiler ABI info
+[out] -- Detecting C compiler ABI info - done
+[out] -- Check for working C compiler: /usr/bin/cc - skipped
+[out] -- Detecting C compile features
+[out] -- Detecting C compile features - done
+[out] -- Detecting CXX compiler ABI info
+[out] -- Detecting CXX compiler ABI info - done
+[out] -- Check for working CXX compiler: /usr/bin/c++ - skipped
+[out] -- Detecting CXX compile features
+[out] -- Detecting CXX compile features - done
+[out] -- llama.cpp version: 1.0.0-dev
+[err] CMAKE_BUILD_TYPE=Release
+[out] -- Found Git: /usr/bin/git (found version "2.54.0 (Apple Git-157)")
+[out] -- The ASM compiler identification is AppleClang
+[out] -- Found assembler: /usr/bin/cc
+[out] -- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+[out] -- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+[out] -- Found Threads: TRUE
+[out] -- CMAKE_SYSTEM_PROCESSOR: arm64
+[out] -- GGML_SYSTEM_ARCH: ARM
+[out] -- Could NOT find OpenMP_C (missing: OpenMP_C_FLAGS OpenMP_C_LIB_NAMES) 
+[out] -- Could NOT find OpenMP_CXX (missing: OpenMP_CXX_FLAGS OpenMP_CXX_LIB_NAMES) 
+[out] -- Could NOT find OpenMP (missing: OpenMP_C_FOUND OpenMP_CXX_FOUND) 
+[err] CMake Warning at ggml/src/CMakeLists.txt:347 (message):
+[err]   OpenMP not found
+[err] 
+[err] 
+[out] -- Including CPU backend
+[out] -- Accelerate framework found
+[out] -- ARM detected
+[out] -- Performing Test GGML_COMPILER_SUPPORTS_FP16_FORMAT_I3E
+[out] -- Performing Test GGML_COMPILER_SUPPORTS_FP16_FORMAT_I3E - Failed
+[out] -- Checking for ARM features using flags:
+[out] -- Performing Test HAVE_DOTPROD
+[out] -- Performing Test HAVE_DOTPROD - Success
+[out] -- Performing Test HAVE_SVE
+[out] -- Performing Test HAVE_SVE - Failed
+[out] -- Performing Test HAVE_MATMUL_INT8
+[out] -- Performing Test HAVE_MATMUL_INT8 - Failed
+[out] -- Performing Test HAVE_FMA
+[out] -- Performing Test HAVE_FMA - Success
+[out] -- Performing Test HAVE_FP16_VECTOR_ARITHMETIC
+[out] -- Performing Test HAVE_FP16_VECTOR_ARITHMETIC - Success
+[out] -- Performing Test HAVE_SME
+[out] -- Performing Test HAVE_SME - Failed
+[out] -- Adding CPU backend variant ggml-cpu:  
+[out] -- Looking for dgemm_
+[out] -- Looking for dgemm_ - found
+[out] -- Found BLAS: /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Accelerate.framework
+[out] -- BLAS found, Libraries: /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Accelerate.framework
+[out] -- BLAS found, Includes: 
+[out] -- Including BLAS backend
+[out] -- Metal framework found
+[out] -- Including METAL backend
+[out] -- ggml version: 1.0.0
+[out] -- ggml commit:  16e5b2c1e
+[err] CMake Warning (deprecated) at /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/whisper.cpp/CMakeLists.txt:1 (cmake_minimum_required):
+[err]   Compatibility with CMake < 3.10 will be removed from a future version of
+[err]   CMake.
+[err] 
+[err]   Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+[err]   to tell CMake that the project requires at least <min> but has been updated
+[err]   to work with policies introduced by <max> or earlier.
+[err] This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+[err] to suppress it.
+[err] 
+[out] -- whisper.cpp version: 1.9.5-dev
+[out] -- Generating embedded license file for target: llama-app
+[out] -- Configuring done (2.1s)
+[out] -- Generating done (0.1s)
+[out] -- Build files have been written to: /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a
+[out] [1/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/hbm.cpp.o
+[out] [2/452] Building C object ggml/src/CMakeFiles/ggml-base.dir/ggml-alloc.c.o
+[out] [3/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/tiled/tiled-kernel.cpp.o
+[out] [4/452] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-threading.cpp.o
+[out] [5/452] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml.cpp.o
+[out] [6/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/traits.cpp.o
+[out] [7/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/amx/mmq.cpp.o
+[out] [8/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/amx/amx.cpp.o
+[out] [9/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/tiled/tiled.cpp.o
+[out] [10/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/ggml-cpu.cpp.o
+[out] [11/452] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-opt.cpp.o
+[out] [12/452] Building C object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/ggml-cpu.c.o
+[out] [13/452] Building C object ggml/src/CMakeFiles/ggml-base.dir/ggml.c.o
+[out] [14/452] Building C object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/arch/arm/quants.c.o
+[out] [15/452] Building C object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/quants.c.o
+[out] [16/452] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-backend.cpp.o
+[out] [17/452] Building CXX object src/CMakeFiles/llama-clef-template.dir/__/common/unicode.cpp.o
+[out] [18/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/arch/arm/repack.cpp.o
+[out] [19/452] Building CXX object src/CMakeFiles/llama-clef-template.dir/__/common/jinja/lexer.cpp.o
+[out] [20/452] Building CXX object vendor/hash/CMakeFiles/vendor-hash.dir/sha1/sha1.c.o
+[out] [21/452] Building CXX object vendor/hash/CMakeFiles/vendor-hash.dir/hash.cpp.o
+[out] [22/452] Building C object vendor/hash/CMakeFiles/vendor-hash.dir/sha256/sha256.c.o
+[out] [23/452] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/gguf.cpp.o
+[out] [24/452] Building CXX object ggml/src/CMakeFiles/ggml-base.dir/ggml-backend-meta.cpp.o
+[out] [25/452] Building CXX object src/CMakeFiles/llama-clef-template.dir/__/common/jinja/string.cpp.o
+[out] [26/452] Building C object vendor/hash/CMakeFiles/vendor-hash.dir/xxhash/xxhash.c.o
+[out] [27/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/binary-ops.cpp.o
+[out] [28/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/llamafile/sgemm.cpp.o
+[out] [29/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/vec.cpp.o
+[out] [30/452] Linking CXX static library vendor/hash/libvendor-hash.a
+[out] [31/452] Building CXX object common/CMakeFiles/llama-common-base.dir/build-info.cpp.o
+[out] [32/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/unary-ops.cpp.o
+[out] [33/452] Linking CXX static library common/libllama-common-base.a
+[out] [34/452] Building CXX object src/CMakeFiles/llama-clef-template.dir/__/common/jinja/parser.cpp.o
+[out] [35/452] Building CXX object ggml/src/ggml-blas/CMakeFiles/ggml-blas.dir/ggml-blas.cpp.o
+[out] [36/452] Building C object ggml/src/CMakeFiles/ggml-base.dir/ggml-quants.c.o
+[out] [37/452] Linking CXX shared library bin/libggml-base.1.0.0.dylib
+[out] [38/452] Creating library symlink bin/libggml-base.1.dylib bin/libggml-base.dylib
+[out] [39/452] Generate embedded Metal library for cachegen
+[out] [40/452] Generate embedded Metal library for fa_tensor
+[out] [41/452] Generate embedded Metal library for fa_q4_1
+[out] [42/452] Generate embedded Metal library for fa_aux
+[out] [43/452] Generate embedded Metal library for fa_q5_0
+[out] [44/452] Generate embedded Metal library for fa_f32
+[out] [45/452] Generate embedded Metal library for fa_q4_0
+[out] [46/452] Generate embedded Metal library for fa_q8_0
+[out] [47/452] Generate embedded Metal library for fa_vec_f16
+[out] [48/452] Generate embedded Metal library for fa_vec_q4_1
+[out] [49/452] Generate embedded Metal library for fa_vec_f32
+[out] [50/452] Generate embedded Metal library for fa_f16
+[out] [51/452] Generate embedded Metal library for fa_q5_1
+[out] [52/452] Generate embedded Metal library for fa_vec_q4_0
+[out] [53/452] Generate embedded Metal library for fa_vec_q5_0
+[out] [54/452] Generate embedded Metal library for fa_vec_q5_1
+[out] [55/452] Generate embedded Metal library for norm
+[out] [56/452] Generate embedded Metal library for softmax
+[out] [57/452] Generate embedded Metal library for fa_vec_q8_0
+[out] [58/452] Generate embedded Metal library for binbcast
+[out] [59/452] Generate embedded Metal library for reduce
+[out] [60/452] Generate embedded Metal library for ssm
+[out] [61/452] Generate embedded Metal library for mul_mv_mma
+[out] [62/452] Generate embedded Metal library for mul_mm
+[out] [63/452] Generate embedded Metal library for tri
+[out] [64/452] Generate embedded Metal library for quantize
+[out] [65/452] Generate embedded Metal library for unary
+[out] [66/452] Generate embedded Metal library for mul_mv
+[out] [67/452] Generate embedded Metal library for wkv
+[out] [68/452] Generate embedded Metal library for solve_tri
+[out] [69/452] Generate embedded Metal library for gated_delta_net
+[out] [70/452] Generate embedded Metal library for upscale
+[out] [71/452] Generate embedded Metal library for rope
+[out] [72/452] Generate embedded Metal library for argsort
+[out] [73/452] Generate embedded Metal library for conv
+[out] [74/452] Generate embedded Metal library for pool
+[out] [75/452] Generate embedded Metal library for misc
+[out] [76/452] Linking CXX shared library bin/libggml-blas.1.0.0.dylib
+[out] [77/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_aux.s.o
+[out] [78/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-cachegen.s.o
+[out] [79/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_f32.s.o
+[out] [80/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_f16.s.o
+[out] [81/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_q4_0.s.o
+[out] [82/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_q4_1.s.o
+[out] [83/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_q5_0.s.o
+[out] [84/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_q8_0.s.o
+[out] [85/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_q5_1.s.o
+[out] [86/452] Building CXX object src/CMakeFiles/llama-clef-template.dir/__/common/jinja/caps.cpp.o
+[out] [87/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_vec_f16.s.o
+[out] [88/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_tensor.s.o
+[out] [89/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_vec_f32.s.o
+[out] [90/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_vec_q4_0.s.o
+[out] [91/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_vec_q4_1.s.o
+[out] [92/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_vec_q5_0.s.o
+[out] [93/452] Building CXX object src/CMakeFiles/llama-clef-template.dir/__/common/jinja/runtime.cpp.o
+[out] [94/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_vec_q5_1.s.o
+[out] [95/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-fa_vec_q8_0.s.o
+[out] [96/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-mul_mv_mma.s.o
+[out] [97/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-mul_mm.s.o
+[out] [98/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-mul_mv.s.o
+[out] [99/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-quantize.s.o
+[out] [100/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-softmax.s.o
+[out] [101/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-norm.s.o
+[out] [102/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-binbcast.s.o
+[out] [103/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-unary.s.o
+[out] [104/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-reduce.s.o
+[out] [105/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-tri.s.o
+[out] [106/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-ssm.s.o
+[out] [107/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/repack.cpp.o
+[out] [108/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-wkv.s.o
+[out] [109/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-solve_tri.s.o
+[out] [110/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-gated_delta_net.s.o
+[out] [111/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-conv.s.o
+[out] [112/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-upscale.s.o
+[out] [113/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-rope.s.o
+[out] [114/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-argsort.s.o
+[out] [115/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-pool.s.o
+[out] [116/452] Creating library symlink bin/libggml-blas.1.dylib bin/libggml-blas.dylib
+[out] [117/452] Building ASM object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/autogenerated/ggml-metal-embed-misc.s.o
+[out] [118/452] Building CXX object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/ggml-metal-tuning.cpp.o
+[out] [119/452] Building C object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/ggml-metal-context.m.o
+[out] [120/452] Building CXX object whisper/src/CMakeFiles/whisper.dir/aneforge/whisper-aneforge.cpp.o
+[out] [121/452] Building CXX object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/ggml-metal-common.cpp.o
+[out] [122/452] Building CXX object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/ggml-metal.cpp.o
+[out] [123/452] Building CXX object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/ggml-metal-timing.cpp.o
+[out] [124/452] Building CXX object ggml/src/CMakeFiles/ggml.dir/ggml-backend-dl.cpp.o
+[out] [125/452] Building C object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/ggml-metal-device.m.o
+[out] [126/452] Building CXX object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/ggml-metal-device.cpp.o
+[out] [127/452] Building CXX object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/ggml-metal-fusion.cpp.o
+[out] [128/452] Building CXX object ggml/src/CMakeFiles/ggml.dir/ggml-backend-reg.cpp.o
+[out] [129/452] Building CXX object ggml/src/ggml-metal/CMakeFiles/ggml-metal.dir/ggml-metal-ops.cpp.o
+[out] [130/452] Building CXX object src/CMakeFiles/llama.dir/llama.cpp.o
+[out] [131/452] Linking CXX shared library bin/libggml-metal.1.0.0.dylib
+[out] [132/452] Creating library symlink bin/libggml-metal.1.dylib bin/libggml-metal.dylib
+[out] [133/452] Building CXX object src/CMakeFiles/llama.dir/llama-hparams.cpp.o
+[out] [134/452] Building CXX object src/CMakeFiles/llama.dir/llama-cparams.cpp.o
+[out] [135/452] Building CXX object src/CMakeFiles/llama.dir/llama-arch.cpp.o
+[out] [136/452] Building CXX object src/CMakeFiles/llama.dir/llama-impl.cpp.o
+[out] [137/452] Building CXX object src/CMakeFiles/llama.dir/llama-adapter.cpp.o
+[out] [138/452] Building CXX object src/CMakeFiles/llama.dir/llama-io.cpp.o
+[out] [139/452] Building CXX object src/CMakeFiles/llama-clef-template.dir/__/common/jinja/value.cpp.o
+[out] [140/452] Building CXX object src/CMakeFiles/llama.dir/llama-chat.cpp.o
+[out] [141/452] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa.cpp.o
+[out] [142/452] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-iswa.cpp.o
+[out] [143/452] Building CXX object src/CMakeFiles/llama.dir/llama-batch.cpp.o
+[out] [144/452] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsa-iswa.cpp.o
+[out] [145/452] Building CXX object src/CMakeFiles/llama.dir/llama-memory.cpp.o
+[out] [146/452] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-msa.cpp.o
+[out] [147/452] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid.cpp.o
+[out] [148/452] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-iswa.cpp.o
+[out] [149/452] Building CXX object src/CMakeFiles/llama.dir/llama-mmap.cpp.o
+[out] [150/452] Building CXX object src/CMakeFiles/llama.dir/llama-moe-cache.cpp.o
+[out] [151/452] Building CXX object ggml/src/CMakeFiles/ggml-cpu.dir/ggml-cpu/ops.cpp.o
+[out] [152/452] Linking CXX shared library bin/libggml-cpu.1.0.0.dylib
+[out] [153/452] Creating library symlink bin/libggml-cpu.1.dylib bin/libggml-cpu.dylib
+[out] [154/452] Linking CXX shared library bin/libggml.1.0.0.dylib
+[out] [155/452] Creating library symlink bin/libggml.1.dylib bin/libggml.dylib
+[out] [156/452] Building CXX object src/CMakeFiles/llama.dir/llama-memory-recurrent.cpp.o
+[out] [157/452] Building CXX object src/CMakeFiles/llama.dir/llama-graph.cpp.o
+[out] [158/452] Building CXX object src/CMakeFiles/llama.dir/llama-context.cpp.o
+[out] [159/452] Building CXX object src/CMakeFiles/llama.dir/llama-grammar.cpp.o
+[out] [160/452] Building CXX object src/CMakeFiles/llama.dir/llama-model-saver.cpp.o
+[out] [161/452] Building CXX object src/CMakeFiles/llama.dir/llama-memory-hybrid-idx.cpp.o
+[out] [162/452] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx.o
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx:4:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/activation.cpp:816:25: warning: 'llama_batch_init' is deprecated: use llama_batch_ext_init instead [-Wdeprecated-declarations]
+[out]   816 |     llama_batch batch = llama_batch_init(n_tokens, 0, 1);
+[out]       |                         ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1028:5: note: 'llama_batch_init' has been explicitly marked deprecated here
+[out]  1028 |     DEPRECATED(LLAMA_API struct llama_batch llama_batch_init(
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx:4:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/activation.cpp:861:5: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   861 |     llama_batch_free(batch);
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx:37:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/workloads.cpp:100:25: warning: 'llama_batch_init' is deprecated: use llama_batch_ext_init instead [-Wdeprecated-declarations]
+[out]   100 |     llama_batch batch = llama_batch_init(static_cast<int32_t>(token_count), 0, 1);
+[out]       |                         ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1028:5: note: 'llama_batch_init' has been explicitly marked deprecated here
+[out]  1028 |     DEPRECATED(LLAMA_API struct llama_batch llama_batch_init(
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx:37:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/workloads.cpp:121:46: warning: 'llama_decode' is deprecated: use llama_process with LLAMA_PROCESS_TYPE_DECODE instead [-Wdeprecated-declarations]
+[out]   121 |             out_error, [&] { decode_status = llama_decode(session->ctx, batch); });
+[out]       |                                              ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1061:5: note: 'llama_decode' has been explicitly marked deprecated here
+[out]  1061 |     DEPRECATED(LLAMA_API int32_t llama_decode(
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx:37:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/workloads.cpp:122:5: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   122 |     llama_batch_free(batch);
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx:37:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/workloads.cpp:355:25: warning: 'llama_batch_get_one' is deprecated: use llama_batch_ext_init and llama_batch_ext_add_token instead [-Wdeprecated-declarations]
+[out]   355 |     llama_batch batch = llama_batch_get_one(const_cast<llama_token *>(token_ids), static_cast<int32_t>(token_count));
+[out]       |                         ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1016:5: note: 'llama_batch_get_one' has been explicitly marked deprecated here
+[out]  1016 |     DEPRECATED(LLAMA_API struct llama_batch llama_batch_get_one(
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_0_cxx.cxx:37:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/workloads.cpp:356:9: warning: 'llama_encode' is deprecated: use llama_process with LLAMA_PROCESS_TYPE_ENCODE instead [-Wdeprecated-declarations]
+[out]   356 |     if (llama_encode(session->ctx, batch) != 0) {
+[out]       |         ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1044:5: note: 'llama_encode' has been explicitly marked deprecated here
+[out]  1044 |     DEPRECATED(LLAMA_API int32_t llama_encode(
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] 7 warnings generated.
+[out] [163/452] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache-dsv4.cpp.o
+[out] [164/452] Building CXX object src/CMakeFiles/llama.dir/__/common/reasoning-budget.cpp.o
+[out] [165/452] Building CXX object src/CMakeFiles/llama.dir/__/common/sampling-timing.cpp.o
+[out] [166/452] Building CXX object src/CMakeFiles/llama.dir/__/common/tokenization.cpp.o
+[out] [167/452] Building CXX object src/CMakeFiles/llama.dir/__/common/sampling-config.cpp.o
+[out] [168/452] Building CXX object src/CMakeFiles/llama.dir/__/common/log-terminal.cpp.o
+[out] [169/452] Building CXX object src/CMakeFiles/llama.dir/__/common/log.cpp.o
+[out] [170/452] Building CXX object src/CMakeFiles/llama.dir/__/common/sampling.cpp.o
+[out] [171/452] Building CXX object src/CMakeFiles/llama.dir/llama-sampler.cpp.o
+[out] [172/452] Building CXX object src/CMakeFiles/llama.dir/__/common/llguidance.cpp.o
+[out] [173/452] Building CXX object src/CMakeFiles/llama.dir/llama-quant.cpp.o
+[out] [174/452] Building CXX object src/CMakeFiles/llama.dir/__/common/regex-escape.cpp.o
+[out] [175/452] Building CXX object src/CMakeFiles/llama.dir/llama-model-loader.cpp.o
+[out] [176/452] Building CXX object src/CMakeFiles/llama.dir/models/afmoe.cpp.o
+[out] [177/452] Building CXX object src/CMakeFiles/llama.dir/models/apertus.cpp.o
+[out] [178/452] Building CXX object whisper/src/CMakeFiles/whisper.dir/whisper.cpp.o
+[out] [179/452] Building CXX object src/CMakeFiles/llama.dir/models/arctic.cpp.o
+[out] [180/452] Building CXX object src/CMakeFiles/llama.dir/models/arcee.cpp.o
+[out] [181/452] Building CXX object src/CMakeFiles/llama.dir/llama-kv-cache.cpp.o
+[out] [182/452] Building CXX object src/CMakeFiles/llama.dir/models/arwkv7.cpp.o
+[out] [183/452] Building CXX object src/CMakeFiles/llama.dir/models/baichuan.cpp.o
+[out] [184/452] Building CXX object src/CMakeFiles/llama.dir/llama-vocab.cpp.o
+[out] [185/452] Building CXX object src/CMakeFiles/llama.dir/models/bailingmoe.cpp.o
+[out] [186/452] Building CXX object src/CMakeFiles/llama.dir/models/bailingmoe2.cpp.o
+[out] [187/452] Building CXX object src/CMakeFiles/llama.dir/models/beam.cpp.o
+[out] [188/452] Building CXX object vendor/cpp-httplib/CMakeFiles/cpp-httplib.dir/httplib.cpp.o
+[out] [189/452] Building CXX object src/CMakeFiles/llama.dir/models/bailingmoe3.cpp.o
+[out] [190/452] Building CXX object src/CMakeFiles/llama.dir/models/bert.cpp.o
+[out] [191/452] Building CXX object src/CMakeFiles/llama.dir/models/bitnet.cpp.o
+[out] [192/452] Building CXX object src/CMakeFiles/llama.dir/models/bloom.cpp.o
+[out] [193/452] Building CXX object src/CMakeFiles/llama.dir/models/chameleon.cpp.o
+[out] [194/452] Building CXX object src/CMakeFiles/llama.dir/models/chatglm.cpp.o
+[out] [195/452] Building CXX object src/CMakeFiles/llama.dir/models/clip.cpp.o
+[out] [196/452] Building CXX object src/CMakeFiles/llama.dir/unicode.cpp.o
+[out] [197/452] Building CXX object src/CMakeFiles/llama.dir/unicode-data.cpp.o
+[out] [198/452] Building CXX object src/CMakeFiles/llama.dir/models/clef.cpp.o
+[out] [199/452] Building CXX object src/CMakeFiles/llama.dir/models/clover-moe.cpp.o
+[out] [200/452] Building CXX object src/CMakeFiles/llama.dir/models/cogvlm.cpp.o
+[out] [201/452] Building CXX object src/CMakeFiles/llama.dir/models/codeshell.cpp.o
+[out] [202/452] Building CXX object src/CMakeFiles/llama.dir/__/common/json.cpp.o
+[out] [203/452] Building CXX object src/CMakeFiles/llama.dir/models/cohere2.cpp.o
+[out] [204/452] Building CXX object src/CMakeFiles/llama.dir/llama-model.cpp.o
+[out] [205/452] Building CXX object src/CMakeFiles/llama.dir/models/cohere2moe.cpp.o
+[out] [206/452] Building CXX object src/CMakeFiles/llama.dir/models/dbrx.cpp.o
+[out] [207/452] Building CXX object src/CMakeFiles/llama.dir/models/command-r.cpp.o
+[out] [208/452] Building CXX object src/CMakeFiles/llama.dir/models/deci.cpp.o
+[out] [209/452] Building CXX object src/CMakeFiles/llama.dir/models/deepseek2ocr.cpp.o
+[out] [210/452] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx.o
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:319:29: warning: 'llama_batch_init' is deprecated: use llama_batch_ext_init instead [-Wdeprecated-declarations]
+[out]   319 |         llama_batch batch = llama_batch_init(n_decode, n_hidden, 1);
+[out]       |                             ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1028:5: note: 'llama_batch_init' has been explicitly marked deprecated here
+[out]  1028 |     DEPRECATED(LLAMA_API struct llama_batch llama_batch_init(
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:323:17: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   323 |                 llama_batch_free(batch);
+[out]       |                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:348:21: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   348 |                     llama_batch_free(batch);
+[out]       |                     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:417:17: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   417 |                 llama_batch_free(batch);
+[out]       |                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:425:9: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   425 |         llama_batch_free(batch);
+[out]       |         ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:566:33: warning: 'llama_batch_init' is deprecated: use llama_batch_ext_init instead [-Wdeprecated-declarations]
+[out]   566 |             llama_batch batch = llama_batch_init(n_rows, n_hidden, 1);
+[out]       |                                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1028:5: note: 'llama_batch_init' has been explicitly marked deprecated here
+[out]  1028 |     DEPRECATED(LLAMA_API struct llama_batch llama_batch_init(
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:569:17: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   569 |                 llama_batch_free(batch);
+[out]       |                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:600:17: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   600 |                 llama_batch_free(batch);
+[out]       |                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:606:17: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   606 |                 llama_batch_free(batch);
+[out]       |                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:628:13: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   628 |             llama_batch_free(batch);
+[out]       |             ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/speculative_decoding.cpp:687:17: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   687 |                 llama_batch_free(batch);
+[out]       |                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:34:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/system_one.cpp:48:33: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]    48 |     ~system_one_batch_guard() { llama_batch_free(batch); }
+[out]       |                                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:34:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/system_one.cpp:190:17: warning: 'llama_batch_init' is deprecated: use llama_batch_ext_init instead [-Wdeprecated-declarations]
+[out]   190 |                 llama_batch_init(batch_capacity, 0, 1));
+[out]       |                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1028:5: note: 'llama_batch_init' has been explicitly marked deprecated here
+[out]  1028 |     DEPRECATED(LLAMA_API struct llama_batch llama_batch_init(
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_2_cxx.cxx:43:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/tools/laya/laya.cpp:270:31: warning: comparison of integers of different signs: 'int64_t' (aka 'long long') and 'size_t' (aka 'unsigned long') [-Wsign-compare]
+[out]   270 |         for (int64_t i = 0; i < gguf_get_arr_n(ctx_gguf, tid); ++i) {
+[out]       |                             ~ ^ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/tools/laya/laya.cpp:522:24: warning: unused variable 'cpt' [-Wunused-variable]
+[out]   522 |         const uint32_t cpt = laya_cpt_from_utf8(word.c_str() + i, word.size() - i, len);
+[out]       |                        ^~~
+[out] 15 warnings generated.
+[out] [211/452] Building CXX object src/CMakeFiles/llama.dir/models/deepseek2.cpp.o
+[out] [212/452] Building CXX object src/CMakeFiles/llama.dir/models/deepseek.cpp.o
+[out] [213/452] Building CXX object src/CMakeFiles/llama.dir/models/deepseek32.cpp.o
+[out] [214/452] Building CXX object src/CMakeFiles/llama.dir/models/delta-net-base.cpp.o
+[out] [215/452] Building CXX object src/CMakeFiles/llama.dir/models/dflash2.cpp.o
+[out] [216/452] Building CXX object src/CMakeFiles/llama.dir/models/deepseek4.cpp.o
+[out] [217/452] Building CXX object src/CMakeFiles/llama.dir/models/domyn-edge.cpp.o
+[out] [218/452] Building CXX object src/CMakeFiles/llama.dir/models/dots1.cpp.o
+[out] [219/452] Building CXX object src/CMakeFiles/llama.dir/models/dflash.cpp.o
+[out] [220/452] Building CXX object src/CMakeFiles/llama.dir/Unity/unity_1_cxx.cxx.o
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_1_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/sampling.cpp:145:25: warning: 'llama_batch_init' is deprecated: use llama_batch_ext_init instead [-Wdeprecated-declarations]
+[out]   145 |     llama_batch batch = llama_batch_init(n_tokens, 0, 1);
+[out]       |                         ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1028:5: note: 'llama_batch_init' has been explicitly marked deprecated here
+[out]  1028 |     DEPRECATED(LLAMA_API struct llama_batch llama_batch_init(
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a/src/CMakeFiles/llama.dir/Unity/unity_1_cxx.cxx:25:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/sampling.cpp:162:5: warning: 'llama_batch_free' is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+[out]   162 |     llama_batch_free(batch);
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:1035:5: note: 'llama_batch_free' has been explicitly marked deprecated here
+[out]  1035 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+[out]       |     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../include/skippy/../llama.h:30:56: note: expanded from macro 'DEPRECATED'
+[out]    30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+[out]       |                                                        ^
+[out] 2 warnings generated.
+[out] [221/452] Building CXX object src/CMakeFiles/llama.dir/models/dream.cpp.o
+[out] [222/452] Building CXX object src/CMakeFiles/llama.dir/models/deepseek41.cpp.o
+[out] [223/452] Building CXX object src/CMakeFiles/llama.dir/models/dots3note.cpp.o
+[out] [224/452] Building CXX object src/CMakeFiles/llama.dir/models/diffusion-gemma.cpp.o
+[out] [225/452] Building CXX object src/CMakeFiles/llama.dir/models/eagle3.cpp.o
+[out] [226/452] Building CXX object src/CMakeFiles/llama.dir/models/ernie4-5-moe.cpp.o
+[out] [227/452] Building CXX object src/CMakeFiles/llama.dir/models/eurobert.cpp.o
+[out] [228/452] Building CXX object src/CMakeFiles/llama.dir/models/ernie4-5.cpp.o
+[out] [229/452] Building CXX object src/CMakeFiles/llama.dir/models/exaone-moe.cpp.o
+[out] [230/452] Building CXX object src/CMakeFiles/llama.dir/skippy/asr.cpp.o
+[out] In file included from /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/skippy/asr.cpp:37:
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12798:29: warning: cast from 'const char *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  12798 |     return ((unsigned char*)str1)[0] - ((unsigned char*)str2)[0];
+[out]        |                             ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12798:57: warning: cast from 'const char *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  12798 |     return ((unsigned char*)str1)[0] - ((unsigned char*)str2)[0];
+[out]        |                                                         ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12821:30: warning: cast from 'const wchar_t *' to 'unsigned short *' drops const qualifier [-Wcast-qual]
+[out]  12821 |     return ((unsigned short*)str1)[0] - ((unsigned short*)str2)[0];
+[out]        |                              ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12821:59: warning: cast from 'const wchar_t *' to 'unsigned short *' drops const qualifier [-Wcast-qual]
+[out]  12821 |     return ((unsigned short*)str1)[0] - ((unsigned short*)str2)[0];
+[out]        |                                                           ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:17132:63: warning: cast from 'void *const volatile *' to 'volatile unsigned long long *' drops const qualifier [-Wcast-qual]
+[out]  17132 |         return ma_atomic_is_lock_free_64((volatile ma_uint64*)ptr);
+[out]        |                                                               ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:17136:71: warning: cast from 'void *const volatile *' to 'volatile unsigned long long *' drops const qualifier [-Wcast-qual]
+[out]  17136 |         return (void*)ma_atomic_load_explicit_64((volatile ma_uint64*)ptr, order);
+[out]        |                                                                       ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:44812:12: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  44812 |     return ma_offset_ptr(p, offsetInFrames * ma_get_bytes_per_frame(format, channels));
+[out]        |            ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:44940:31: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  44940 |     pSamplesIn8  = (ma_uint8*)pSamplesIn;
+[out]        |                               ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:46912:30: warning: cast from 'const float *' to '__attribute__((neon_vector_type(4))) float *' drops const qualifier [-Wcast-qual]
+[out]  46912 |         x0 = *((float32x4_t*)(src_f32 + i) + 0);
+[out]        |                              ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:46913:30: warning: cast from 'const float *' to '__attribute__((neon_vector_type(4))) float *' drops const qualifier [-Wcast-qual]
+[out]  46913 |         x1 = *((float32x4_t*)(src_f32 + i) + 1);
+[out]        |                              ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:47283:40: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  47283 |                     const void* pSrc = ma_offset_ptr(pInterleavedPCMFrames, (iPCMFrame*channels+iChannel)*sampleSizeInBytes);
+[out]        |                                        ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:47329:40: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  47329 |                     const void* pSrc = ma_offset_ptr(ppDeinterleavedPCMFrames[iChannel], iPCMFrame*sampleSizeInBytes);
+[out]        |                                        ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:51102:26: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  51102 |             pFramesIn  = ma_offset_ptr(pFramesIn,  interpolatedFrameCount * pGainer->config.channels * sizeof(float));
+[out]        |                          ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:51356:90: warning: cast from 'const void *' to 'float *' drops const qualifier [-Wcast-qual]
+[out]  51356 |         case ma_format_f32: ma_stereo_balance_pcm_frames_f32((float*)pFramesOut, (float*)pFramesIn, frameCount, pan); break;
+[out]        |                                                                                          ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:51410:86: warning: cast from 'const void *' to 'float *' drops const qualifier [-Wcast-qual]
+[out]  51410 |         case ma_format_f32: ma_stereo_pan_pcm_frames_f32((float*)pFramesOut, (float*)pFramesIn, frameCount, pan); break;
+[out]        |                                                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:51542:23: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  51542 |         pFramesIn   = ma_offset_ptr(pFramesIn,  ma_get_bytes_per_frame(pFader->config.format, pFader->config.channels)*absCursorInFrames);
+[out]        |                       ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:52154:50: warning: cast from 'const ma_atomic_vec3f *' to 'ma_atomic_vec3f *' drops const qualifier [-Wcast-qual]
+[out]  52154 |     return ma_atomic_vec3f_get((ma_atomic_vec3f*)&pListener->position); /* Naughty const-cast. It's just for atomically loading the vec3 which should be safe. */
+[out]        |                                                  ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:52172:50: warning: cast from 'const ma_atomic_vec3f *' to 'ma_atomic_vec3f *' drops const qualifier [-Wcast-qual]
+[out]  52172 |     return ma_atomic_vec3f_get((ma_atomic_vec3f*)&pListener->direction);    /* Naughty const-cast. It's just for atomically loading the vec3 which should be safe. */
+[out]        |                                                  ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:52190:50: warning: cast from 'const ma_atomic_vec3f *' to 'ma_atomic_vec3f *' drops const qualifier [-Wcast-qual]
+[out]  52190 |     return ma_atomic_vec3f_get((ma_atomic_vec3f*)&pListener->velocity); /* Naughty const-cast. It's just for atomically loading the vec3 which should be safe. */
+[out]        |                                                  ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:52891:53: warning: cast from 'const ma_attenuation_model *' to 'unsigned int *' drops const qualifier [-Wcast-qual]
+[out]  52891 |     return (ma_attenuation_model)ma_atomic_load_i32(&pSpatializer->attenuationModel);
+[out]        |                                                     ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:52909:47: warning: cast from 'const ma_positioning *' to 'unsigned int *' drops const qualifier [-Wcast-qual]
+[out]  52909 |     return (ma_positioning)ma_atomic_load_i32(&pSpatializer->positioning);
+[out]        |                                               ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:53083:50: warning: cast from 'const ma_atomic_vec3f *' to 'ma_atomic_vec3f *' drops const qualifier [-Wcast-qual]
+[out]  53083 |     return ma_atomic_vec3f_get((ma_atomic_vec3f*)&pSpatializer->position);  /* Naughty const-cast. It's just for atomically loading the vec3 which should be safe. */
+[out]        |                                                  ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:53101:50: warning: cast from 'const ma_atomic_vec3f *' to 'ma_atomic_vec3f *' drops const qualifier [-Wcast-qual]
+[out]  53101 |     return ma_atomic_vec3f_get((ma_atomic_vec3f*)&pSpatializer->direction); /* Naughty const-cast. It's just for atomically loading the vec3 which should be safe. */
+[out]        |                                                  ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:53119:50: warning: cast from 'const ma_atomic_vec3f *' to 'ma_atomic_vec3f *' drops const qualifier [-Wcast-qual]
+[out]  53119 |     return ma_atomic_vec3f_get((ma_atomic_vec3f*)&pSpatializer->velocity);  /* Naughty const-cast. It's just for atomically loading the vec3 which should be safe. */
+[out]        |                                                  ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:56570:38: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  56570 |             pFramesInThisIteration = ma_offset_ptr(pFramesIn, framesProcessedIn * ma_get_bytes_per_frame(pConverter->formatIn, pConverter->channelsIn));
+[out]        |                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:56716:42: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  56716 |                 pFramesInThisIteration = ma_offset_ptr(pFramesIn, framesProcessed * ma_get_bytes_per_frame(pConverter->formatIn, pConverter->channelsIn));
+[out]        |                                          ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:56841:33: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  56841 |             pRunningFramesIn  = ma_offset_ptr(pFramesIn,  framesProcessedIn  * ma_get_bytes_per_frame(pConverter->formatIn, pConverter->channelsIn));
+[out]        |                                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:56997:33: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  56997 |             pRunningFramesIn  = ma_offset_ptr(pFramesIn,  framesProcessedIn  * ma_get_bytes_per_frame(pConverter->formatIn, pConverter->channelsIn));
+[out]        |                                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:60317:153: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  60317 |             ma_copy_pcm_frames(ma_offset_ptr(pFramesOut, totalFramesRead * ma_get_bytes_per_frame(pAudioBufferRef->format, pAudioBufferRef->channels)), ma_offset_ptr(pAudioBufferRef->pData, pAudioBufferRef->cursor * ma_get_bytes_per_frame(pAudioBufferRef->format, pAudioBufferRef->channels)), framesToRead, pAudioBufferRef->format, pAudioBufferRef->channels);
+[out]        |                                                                                                                                                         ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:60375:20: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  60375 |     *ppFramesOut = ma_offset_ptr(pAudioBufferRef->pData, pAudioBufferRef->cursor * ma_get_bytes_per_frame(pAudioBufferRef->format, pAudioBufferRef->channels));
+[out]        |                    ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:12396:54: note: expanded from macro 'ma_offset_ptr'
+[out]  12396 | #define ma_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                      ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:60550:24: warning: cast from 'const void *' to 'void *' drops const qualifier [-Wcast-qual]
+[out]  60550 |         ma_free((void*)pAudioBuffer->ref.pData, &pAudioBuffer->allocationCallbacks);    /* Naugty const cast, but OK in this case since we've guarded it with the ownsData check. */
+[out]        |                        ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:60854:66: warning: cast from 'ma_paged_audio_buffer_page **' to 'volatile void **' must have all intermediate pointers const qualified to be safe [-Wcast-qual]
+[out]  60854 |         if (ma_atomic_compare_exchange_weak_ptr((volatile void**)&pData->pTail, (void**)&pOldTail, pNewTail)) {
+[out]        |                                                                  ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:60854:49: warning: cast from 'volatile void *' to 'void *volatile' drops volatile qualifier [-Wcast-qual]
+[out]  60854 |         if (ma_atomic_compare_exchange_weak_ptr((volatile void**)&pData->pTail, (void**)&pOldTail, pNewTail)) {
+[out]        |                                                 ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:81048:12: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  81048 |     return ma_dr_wav_offset_ptr(pReader->pBuffer, pReader->cursor);
+[out]        |            ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:80226:61: note: expanded from macro 'ma_dr_wav_offset_ptr'
+[out]  80226 | #define ma_dr_wav_offset_ptr(p, offset)        (((ma_uint8*)(p)) + (offset))
+[out]        |                                                             ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:85607:39: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  85607 |     const ma_uint8* pNum = (ma_uint8*)pData;
+[out]        |                                       ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:85626:39: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  85626 |     const ma_uint8* pNum = (ma_uint8*)pData;
+[out]        |                                       ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:95961:100: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out]  95961 |                 frameBytes = MA_DR_MP3_MIN((size_t)firstFrameInfo.frame_bytes, (size_t)((ma_uint8*)pDataBufferEnd - pFirstFrameData));
+[out]        |                                                                                                    ^
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/../vendor/miniaudio/miniaudio.h:95961:100: warning: cast from 'const void *' to 'unsigned char *' drops const qualifier [-Wcast-qual]
+[out] 38 warnings generated.
+[out] [231/452] Building CXX object src/CMakeFiles/llama.dir/models/exaone.cpp.o
+[out] [232/452] Building CXX object src/CMakeFiles/llama.dir/models/dspark.cpp.o
+[out] [233/452] Building CXX object src/CMakeFiles/llama.dir/models/exaone4.cpp.o
+[out] [234/452] Building CXX object src/CMakeFiles/llama.dir/models/falcon-h1.cpp.o
+[out] [235/452] Building CXX object src/CMakeFiles/llama.dir/models/flint.cpp.o
+[out] [236/452] Building CXX object src/CMakeFiles/llama.dir/models/falcon.cpp.o
+[out] [237/452] Building CXX object src/CMakeFiles/llama.dir/models/gemma-embedding2.cpp.o
+[out] [238/452] Building CXX object src/CMakeFiles/llama.dir/models/gemma-embedding.cpp.o
+[out] [239/452] Building CXX object src/CMakeFiles/llama.dir/models/gemma2.cpp.o
+[out] [240/452] Building CXX object src/CMakeFiles/llama.dir/models/gemma.cpp.o
+[out] [241/452] Building CXX object src/CMakeFiles/llama.dir/models/gemma3.cpp.o
+[out] [242/452] Building CXX object src/CMakeFiles/llama.dir/models/gemma4-assistant.cpp.o
+[out] [243/452] Building CXX object src/CMakeFiles/llama.dir/models/gemma3n.cpp.o
+[out] [244/452] Building CXX object src/CMakeFiles/llama.dir/models/glm4.cpp.o
+[out] [245/452] Building CXX object src/CMakeFiles/llama.dir/models/glm4-moe.cpp.o
+[out] [246/452] Building CXX object src/CMakeFiles/llama.dir/models/granite-moe.cpp.o
+[out] [247/452] Building CXX object src/CMakeFiles/llama.dir/models/glm-dsa.cpp.o
+[out] [248/452] Building CXX object src/CMakeFiles/llama.dir/models/gptneox.cpp.o
+[out] [249/452] Building CXX object src/CMakeFiles/llama.dir/models/gpt2.cpp.o
+[out] [250/452] Building CXX object src/CMakeFiles/llama.dir/models/granite-hybrid.cpp.o
+[out] [251/452] Building CXX object src/CMakeFiles/llama.dir/models/gemma4.cpp.o
+[out] [252/452] Building CXX object src/CMakeFiles/llama.dir/models/glm5-next.cpp.o
+[out] [253/452] Building CXX object src/CMakeFiles/llama.dir/models/grok.cpp.o
+[out] [254/452] Building CXX object src/CMakeFiles/llama.dir/models/granite-switch.cpp.o
+[out] [255/452] Building CXX object src/CMakeFiles/llama.dir/models/granite-swa.cpp.o
+[out] [256/452] Building CXX object src/CMakeFiles/llama.dir/models/granite.cpp.o
+[out] [257/452] Building CXX object src/CMakeFiles/llama.dir/models/hunyuan-dense.cpp.o
+[out] [258/452] Building CXX object src/CMakeFiles/llama.dir/models/hrm-text.cpp.o
+[out] [259/452] Building CXX object src/CMakeFiles/llama.dir/models/hunyuan-moe.cpp.o
+[out] [260/452] Building CXX object src/CMakeFiles/llama.dir/models/grovemoe.cpp.o
+[out] [261/452] Building CXX object src/CMakeFiles/llama.dir/models/hunyuan-vl.cpp.o
+[out] [262/452] Building CXX object src/CMakeFiles/llama.dir/models/hy-v3.cpp.o
+[out] [263/452] Building CXX object src/CMakeFiles/llama.dir/models/hy-v4.cpp.o
+[out] [264/452] Building CXX object src/CMakeFiles/llama.dir/models/inkling2-loop.cpp.o
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/src/models/inkling2-loop.cpp:123:36: warning: comparison of integers of different signs: 'int' and 'uint32_t' (aka 'unsigned int') [-Wsign-compare]
+[out]   123 |     for (int ip = m.core_start; ip < m.core_start + n_layer_core; ++ip) {
+[out]       |                                 ~~ ^ ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+[out] 1 warning generated.
+[out] [265/452] Building CXX object src/CMakeFiles/llama.dir/models/internlm2.cpp.o
+[out] [266/452] Building CXX object src/CMakeFiles/llama.dir/models/jais.cpp.o
+[out] [267/452] Building CXX object src/CMakeFiles/llama.dir/models/jamba.cpp.o
+[out] [268/452] Building CXX object src/CMakeFiles/llama.dir/models/jina-bert-v2.cpp.o
+[out] [269/452] Building CXX object src/CMakeFiles/llama.dir/models/jais2.cpp.o
+[out] [270/452] Building CXX object src/CMakeFiles/llama.dir/models/inkling.cpp.o
+[out] [271/452] Building CXX object src/CMakeFiles/llama.dir/models/jina-bert-v3.cpp.o
+[out] [272/452] Building CXX object src/CMakeFiles/llama.dir/models/inkling2.cpp.o
+[out] [273/452] Building CXX object src/CMakeFiles/llama.dir/models/k2-horizon.cpp.o
+[out] [274/452] Building CXX object src/CMakeFiles/llama.dir/models/kimi-k3.cpp.o
+[out] [275/452] Building CXX object src/CMakeFiles/llama.dir/models/kokoro.cpp.o
+[out] [276/452] Building CXX object src/CMakeFiles/llama.dir/models/kolibri1.cpp.o
+[out] [277/452] Building CXX object src/CMakeFiles/llama.dir/models/kimi-k31.cpp.o
+[out] [278/452] Building CXX object src/CMakeFiles/llama.dir/models/laguna.cpp.o
+[out] [279/452] Building CXX object src/CMakeFiles/llama.dir/models/lfm-base.cpp.o
+[out] [280/452] Building CXX object src/CMakeFiles/llama.dir/models/kimi-linear.cpp.o
+[out] [281/452] Building CXX object src/CMakeFiles/llama.dir/models/lfm2moe.cpp.o
+[out] [282/452] Building CXX object src/CMakeFiles/llama.dir/models/lfm2.cpp.o
+[out] [283/452] Building CXX object src/CMakeFiles/llama.dir/models/llada-moe.cpp.o
+[out] [284/452] Building CXX object src/CMakeFiles/llama.dir/models/lfm3.cpp.o
+[out] [285/452] Building CXX object src/CMakeFiles/llama.dir/models/lilicorr.cpp.o
+[out] [286/452] Building CXX object src/CMakeFiles/llama.dir/models/limite.cpp.o
+[out] [287/452] Building CXX object src/CMakeFiles/llama.dir/models/llama-embed.cpp.o
+[out] [288/452] Building CXX object src/CMakeFiles/llama.dir/models/llada.cpp.o
+[out] [289/452] Building CXX object src/CMakeFiles/llama.dir/models/llama.cpp.o
+[out] [290/452] Building CXX object src/CMakeFiles/llama.dir/models/maincoder.cpp.o
+[out] [291/452] Building CXX object src/CMakeFiles/llama.dir/models/llama4.cpp.o
+[out] [292/452] Building CXX object src/CMakeFiles/llama.dir/models/maion-coder.cpp.o
+[out] [293/452] Building CXX object src/CMakeFiles/llama.dir/models/mamba-base.cpp.o
+[out] [294/452] Building CXX object src/CMakeFiles/llama.dir/models/mamba.cpp.o
+[out] [295/452] Building CXX object src/CMakeFiles/llama.dir/models/mamba2.cpp.o
+[out] [296/452] Building CXX object src/CMakeFiles/llama.dir/models/maple.cpp.o
+[out] [297/452] Building CXX object src/CMakeFiles/llama.dir/models/minicpm.cpp.o
+[out] [298/452] Building CXX object src/CMakeFiles/llama.dir/models/mellum.cpp.o
+[out] [299/452] Building CXX object src/CMakeFiles/llama.dir/models/mimo2.cpp.o
+[out] [300/452] Building CXX object src/CMakeFiles/llama.dir/models/metis16.cpp.o
+[out] [301/452] Building CXX object src/CMakeFiles/llama.dir/models/minicpm3.cpp.o
+[out] [302/452] Building CXX object src/CMakeFiles/llama.dir/models/mistral4.cpp.o
+[out] [303/452] Building CXX object src/CMakeFiles/llama.dir/models/minimax-m2.cpp.o
+[out] [304/452] Building CXX object src/CMakeFiles/llama.dir/models/minimax-01.cpp.o
+[out] [305/452] Building CXX object src/CMakeFiles/llama.dir/models/moshi.cpp.o
+[out] [306/452] Building CXX object src/CMakeFiles/llama.dir/models/mistral3.cpp.o
+[out] [307/452] Building CXX object src/CMakeFiles/llama.dir/models/modern-bert.cpp.o
+[out] [308/452] Building CXX object src/CMakeFiles/llama.dir/models/mpt.cpp.o
+[out] [309/452] Building CXX object src/CMakeFiles/llama.dir/models/muse-glimmer.cpp.o
+[out] [310/452] Building CXX object src/CMakeFiles/llama.dir/models/mistral-large4.cpp.o
+[out] [311/452] Building CXX object src/CMakeFiles/llama.dir/models/muse-spark.cpp.o
+[out] [312/452] Building CXX object src/CMakeFiles/llama.dir/models/nanbeige.cpp.o
+[out] [313/452] Building CXX object src/CMakeFiles/llama.dir/models/nemotron-h-moe.cpp.o
+[out] [314/452] Building CXX object src/CMakeFiles/llama.dir/models/minimax-m3.cpp.o
+[out] [315/452] Building CXX object src/CMakeFiles/llama.dir/models/nemotron-h.cpp.o
+[out] [316/452] Building CXX object src/CMakeFiles/llama.dir/models/nemotron.cpp.o
+[out] [317/452] Building CXX object src/CMakeFiles/llama.dir/models/nomic-bert-moe.cpp.o
+[out] [318/452] Building CXX object src/CMakeFiles/llama.dir/models/neo-bert.cpp.o
+[out] [319/452] Building CXX object src/CMakeFiles/llama.dir/models/olmo.cpp.o
+[out] [320/452] Building CXX object src/CMakeFiles/llama.dir/models/nomic-bert.cpp.o
+[out] [321/452] Building CXX object src/CMakeFiles/llama.dir/models/olmo2.cpp.o
+[out] [322/452] Building CXX object src/CMakeFiles/llama.dir/models/olmoe.cpp.o
+[out] [323/452] Building CXX object src/CMakeFiles/llama.dir/models/openai-moe.cpp.o
+[out] [324/452] Building CXX object src/CMakeFiles/llama.dir/models/paddleocr.cpp.o
+[out] [325/452] Building CXX object src/CMakeFiles/llama.dir/models/pangu-embed.cpp.o
+[out] [326/452] Building CXX object src/CMakeFiles/llama.dir/models/openelm.cpp.o
+[out] [327/452] Building CXX object src/CMakeFiles/llama.dir/models/orion.cpp.o
+[out] [328/452] Building CXX object src/CMakeFiles/llama.dir/models/phi2.cpp.o
+[out] [329/452] Building CXX object src/CMakeFiles/llama.dir/models/phi3.cpp.o
+[out] [330/452] Building CXX object src/CMakeFiles/llama.dir/models/phimoe.cpp.o
+[out] [331/452] Building CXX object src/CMakeFiles/llama.dir/models/plamo.cpp.o
+[out] [332/452] Building CXX object src/CMakeFiles/llama.dir/models/plamo3.cpp.o
+[out] [333/452] Building CXX object src/CMakeFiles/llama.dir/models/plm.cpp.o
+[out] [334/452] Building CXX object src/CMakeFiles/llama.dir/models/plamo2.cpp.o
+[out] [335/452] Building CXX object src/CMakeFiles/llama.dir/models/pockettts.cpp.o
+[out] [336/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen.cpp.o
+[out] [337/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen2.cpp.o
+[out] [338/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen3.cpp.o
+[out] [339/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen2vl.cpp.o
+[out] [340/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen2moe.cpp.o
+[out] [341/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen35.cpp.o
+[out] [342/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen3tts.cpp.o
+[out] [343/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen35moe.cpp.o
+[out] [344/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen3moe.cpp.o
+[out] [345/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen3vlmoe.cpp.o
+[out] [346/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen3vl.cpp.o
+[out] [347/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen3next.cpp.o
+[out] [348/452] Building CXX object src/CMakeFiles/llama.dir/models/refact.cpp.o
+[out] [349/452] Building CXX object src/CMakeFiles/llama.dir/models/rnd1.cpp.o
+[out] [350/452] Building CXX object src/CMakeFiles/llama.dir/models/ricursive.cpp.o
+[out] [351/452] Building CXX object src/CMakeFiles/llama.dir/models/rwkv6qwen2.cpp.o
+[out] [352/452] Building CXX object src/CMakeFiles/llama.dir/models/rwkv6-base.cpp.o
+[out] [353/452] Building CXX object src/CMakeFiles/llama.dir/models/rwkv7.cpp.o
+[out] [354/452] Building CXX object src/CMakeFiles/llama.dir/models/rwkv6.cpp.o
+[out] [355/452] Building CXX object src/CMakeFiles/llama.dir/models/rwkv7-base.cpp.o
+[out] [356/452] Building CXX object src/CMakeFiles/llama.dir/models/seed-oss.cpp.o
+[out] [357/452] Linking CXX static library whisper/src/libwhisper.a
+[out] [358/452] Building CXX object src/CMakeFiles/llama.dir/models/smollm3.cpp.o
+[out] [359/452] Linking CXX static library vendor/cpp-httplib/libcpp-httplib.a
+[out] [360/452] Building CXX object src/CMakeFiles/llama.dir/models/smallthinker.cpp.o
+[out] [361/452] Building CXX object src/CMakeFiles/llama.dir/models/sensenova-u1.cpp.o
+[out] [362/452] Building CXX object src/CMakeFiles/llama.dir/models/qwen4exp.cpp.o
+[out] [363/452] Building CXX object src/CMakeFiles/llama.dir/models/spark2-5.cpp.o
+[out] [364/452] Building CXX object src/CMakeFiles/llama.dir/models/stablelm.cpp.o
+[out] [365/452] Building CXX object src/CMakeFiles/llama.dir/models/starcoder.cpp.o
+[out] [366/452] Building CXX object src/CMakeFiles/llama.dir/models/starcoder2.cpp.o
+[out] [367/452] Building CXX object src/CMakeFiles/llama.dir/models/t5encoder.cpp.o
+[out] [368/452] Building CXX object src/CMakeFiles/llama.dir/models/t5.cpp.o
+[out] [369/452] Building CXX object src/CMakeFiles/llama.dir/models/step35.cpp.o
+[out] [370/452] Building CXX object src/CMakeFiles/llama.dir/models/talkie.cpp.o
+[out] [371/452] Building CXX object src/CMakeFiles/llama.dir/models/tiny-voca.cpp.o
+[out] [372/452] Building CXX object src/CMakeFiles/llama.dir/models/xverse.cpp.o
+[out] [373/452] Building CXX object src/CMakeFiles/llama.dir/models/wavtokenizer-dec.cpp.o
+[out] [374/452] Building CXX object src/CMakeFiles/llama.dir/models/zonos3.cpp.o
+[out] [375/452] Building CXX object src/CMakeFiles/llama.dir/models/vllm-decision2.cpp.o
+[out] [376/452] Building CXX object src/CMakeFiles/llama.dir/models/zaya1.cpp.o
+[out] [377/452] Building CXX object src/CMakeFiles/llama.dir/models/xing4-0.cpp.o
+[out] [378/452] Linking CXX shared library bin/libllama.1.0.0.dylib
+[out] [379/452] Creating library symlink bin/libllama.1.dylib bin/libllama.dylib
+[out] [380/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/parsers.cpp.o
+[out] [381/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/functionary-v3-2.cpp.o
+[out] [382/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/cohere2moe.cpp.o
+[out] [383/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/gigachat-v3.cpp.o
+[out] [384/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/gpt-oss.cpp.o
+[out] [385/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/kimi-k2.cpp.o
+[out] [386/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/harmony-xml.cpp.o
+[out] [387/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/k2-horizon.cpp.o
+[out] [388/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/gemma4.cpp.o
+[out] [389/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/deepseek.cpp.o
+[out] [390/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/lfm2.cpp.o
+[out] [391/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/kimi-k3.cpp.o
+[out] [392/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/ling3.cpp.o
+[out] [393/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/llm-jp-harmony.cpp.o
+[out] [394/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/inkling.cpp.o
+[out] [395/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/ministral3.cpp.o
+[out] [396/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/minicpm5.cpp.o
+[out] [397/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/muse-glimmer.cpp.o
+[out] [398/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/minimax-m3.cpp.o
+[out] [399/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/muse-spark.cpp.o
+[out] [400/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/qwen3-coder.cpp.o
+[out] [401/452] Building CXX object common/CMakeFiles/llama-common.dir/file-lock.cpp.o
+[out] [402/452] Building CXX object common/CMakeFiles/llama-common.dir/parsers/translate-gemma.cpp.o
+[out] [403/452] Building CXX object common/CMakeFiles/llama-common.dir/console.cpp.o
+[out] [404/452] Building CXX object common/CMakeFiles/llama-common.dir/chat-auto-parser-helpers.cpp.o
+[out] [405/452] Building CXX object common/CMakeFiles/llama-common.dir/imatrix-loader.cpp.o
+[out] [406/452] Building CXX object common/CMakeFiles/llama-common.dir/ngram-mod.cpp.o
+[out] [407/452] Building CXX object common/CMakeFiles/llama-common.dir/chat-auto-parser-generator.cpp.o
+[out] [408/452] Building CXX object common/CMakeFiles/llama-common.dir/debug.cpp.o
+[out] [409/452] Building CXX object common/CMakeFiles/llama-common.dir/ngram-cache.cpp.o
+[out] [410/452] Building CXX object common/CMakeFiles/llama-common.dir/fit.cpp.o
+[out] [411/452] Building CXX object common/CMakeFiles/llama-common.dir/ngram-map.cpp.o
+[out] [412/452] Building CXX object common/CMakeFiles/llama-common.dir/chat-tts-norm.cpp.o
+[out] [413/452] Building CXX object common/CMakeFiles/llama-common.dir/json-schema.cpp.o
+[out] [414/452] Building CXX object common/CMakeFiles/llama-common.dir/sampling-report.cpp.o
+[out] [415/452] Building CXX object common/CMakeFiles/llama-common.dir/common.cpp.o
+[out] [416/452] Building CXX object common/CMakeFiles/llama-common.dir/hf-cache.cpp.o
+[out] [417/452] Building CXX object common/CMakeFiles/llama-common.dir/subproc.cpp.o
+[out] [418/452] Building CXX object common/CMakeFiles/llama-common.dir/unicode.cpp.o
+[out] [419/452] Building CXX object common/CMakeFiles/llama-common.dir/trie.cpp.o
+[out] [420/452] Building CXX object common/CMakeFiles/llama-common.dir/chat-peg-parser.cpp.o
+[out] [421/452] Building CXX object common/CMakeFiles/llama-common.dir/jinja/lexer.cpp.o
+[out] [422/452] Building CXX object common/CMakeFiles/llama-common.dir/jinja/string.cpp.o
+[out] [423/452] Building CXX object common/CMakeFiles/llama-common.dir/stage-chat.cpp.o
+[out] [424/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/Unity/unity_4_cxx.cxx.o
+[out] [425/452] Building CXX object common/CMakeFiles/llama-common.dir/json-schema-to-grammar.cpp.o
+[out] [426/452] Building CXX object common/CMakeFiles/llama-common.dir/download.cpp.o
+[out] [427/452] Building CXX object common/CMakeFiles/llama-common.dir/jinja/parser.cpp.o
+[out] [428/452] Building CXX object common/CMakeFiles/llama-common.dir/chat-diff-analyzer.cpp.o
+[out] [429/452] Building CXX object common/CMakeFiles/llama-common.dir/chat.cpp.o
+[out] [430/452] Building CXX object common/CMakeFiles/llama-common.dir/jinja/caps.cpp.o
+[out] [431/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/Unity/unity_2_cxx.cxx.o
+[out] [432/452] Building CXX object common/CMakeFiles/llama-common.dir/jinja/runtime.cpp.o
+[out] [433/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/Unity/unity_0_cxx.cxx.o
+[out] [434/452] Building CXX object common/CMakeFiles/llama-common.dir/preset.cpp.o
+[out] [435/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/Unity/unity_1_cxx.cxx.o
+[out] [436/452] Building CXX object common/CMakeFiles/llama-common.dir/speculative.cpp.o
+[out] [437/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/Unity/unity_3_cxx.cxx.o
+[out] [438/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-audio.cpp.o
+[out] [439/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-image.cpp.o
+[out] [440/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-graph.cpp.o
+[out] [441/452] Building CXX object common/CMakeFiles/llama-common.dir/peg-parser.cpp.o
+[out] /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama.cpp/common/peg-parser.cpp:2588:62: warning: missing field 'attr' initializer [-Wmissing-field-initializers]
+[out]  2588 |             arena.tokens_.tokens[tok] = common_peg_token{text};
+[out]       |                                                              ^
+[out] 1 warning generated.
+[out] [442/452] Building CXX object common/CMakeFiles/llama-common.dir/jinja/value.cpp.o
+[out] [443/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-subcontext.cpp.o
+[out] [444/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-helper-gen.cpp.o
+[out] [445/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd.cpp.o
+[out] [446/452] Building CXX object common/CMakeFiles/llama-common.dir/arg.cpp.o
+[out] [447/452] Linking CXX shared library bin/libllama-common.1.0.0.dylib
+[out] [448/452] Creating library symlink bin/libllama-common.1.dylib bin/libllama-common.dylib
+[out] [449/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-model.cpp.o
+[out] [450/452] Building CXX object tools/mtmd/CMakeFiles/mtmd.dir/mtmd-helper.cpp.o
+[out] [451/452] Linking CXX shared library bin/libmtmd.1.0.0.dylib
+[out] [452/452] Creating library symlink bin/libmtmd.1.dylib bin/libmtmd.dylib
+[out] built patched llama.cpp
+[out]   backend:   metal
+[out]   build dir: /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/.deps/llama-build/build-stage-abi-dynamic-metal-16e5b2c1eb2a
+[err]    Compiling proc-macro2 v1.0.107
+[err]    Compiling quote v1.0.47
+[err]    Compiling unicode-ident v1.0.27
+[err]    Compiling libc v0.2.191
+[err]    Compiling cfg-if v1.0.5
+[err]    Compiling memchr v2.8.3
+[err]    Compiling itoa v1.0.19
+[err]    Compiling bitflags v2.13.2
+[err]    Compiling log v0.4.35
+[err]    Compiling serde_core v1.0.229
+[err]    Compiling find-msvc-tools v0.1.15
+[err]    Compiling shlex v2.0.1
+[err]    Compiling pin-project-lite v0.2.17
+[err]    Compiling bytes v1.12.1
+[err]    Compiling allocator-api2 v0.2.21
+[err]    Compiling once_cell v1.21.4
+[err]    Compiling foldhash v0.2.0
+[err]    Compiling serde v1.0.229
+[err]    Compiling equivalent v1.0.3
+[err]    Compiling smallvec v1.16.5
+[err]    Compiling stable_deref_trait v1.2.1
+[err]    Compiling futures-core v0.3.34
+[err]    Compiling anyhow v1.0.104
+[err]    Compiling rustversion v1.0.23
+[err]    Compiling zmij v1.0.23
+[err]    Compiling dunce v1.0.5
+[err]    Compiling core-foundation-sys v0.8.7
+[err]    Compiling serde_json v1.0.154
+[err]    Compiling pkg-config v0.3.34
+[err]    Compiling fs_extra v1.3.0
+[err]    Compiling futures-sink v0.3.34
+[err]    Compiling tracing-core v0.1.36
+[err]    Compiling slab v0.4.12
+[err]    Compiling litemap v0.8.3
+[err]    Compiling hashbrown v0.17.1
+[err]    Compiling futures-io v0.3.34
+[err]    Compiling futures-channel v0.3.34
+[err]    Compiling thiserror v2.0.21
+[err]    Compiling aws-lc-rs v1.19.0
+[err]    Compiling typenum v1.20.1
+[err]    Compiling writeable v0.6.4
+[err]    Compiling utf_types v1.0.0
+[err]    Compiling http v1.5.0
+[err]    Compiling ryu v1.0.23
+[err]    Compiling icu_normalizer_data v2.4.0
+[err]    Compiling utf8_iter v1.1.0
+[err]    Compiling zeroize v1.9.1
+[err]    Compiling heck v0.5.0
+[err]    Compiling getrandom v0.4.3
+[err]    Compiling either v1.19.0
+[err]    Compiling icu_properties_data v2.4.0
+[err]    Compiling objc2 v0.6.5
+[err]    Compiling rand_core v0.10.1
+[err]    Compiling futures-task v0.3.34
+[err]    Compiling aho-corasick v1.1.5
+[err]    Compiling untrusted v0.9.0
+[err]    Compiling objc2-encode v4.1.0
+[err]    Compiling scopeguard v1.2.0
+[err]    Compiling percent-encoding v2.3.2
+[err]    Compiling regex-syntax v0.8.11
+[err]    Compiling rustls-pki-types v1.16.0
+[err]    Compiling rustix v1.1.6
+[err]    Compiling http-body v1.1.0
+[err]    Compiling system-configuration-sys v0.6.0
+[err]    Compiling httparse v1.10.1
+[err]    Compiling rustls v0.23.46
+[err]    Compiling indexmap v2.14.2
+[err]    Compiling tower-service v0.3.3
+[err]    Compiling crossbeam-utils v0.8.23
+[err]    Compiling subtle v2.6.1
+[err]    Compiling autocfg v1.5.1
+[err]    Compiling fnv v1.0.7
+[err]    Compiling try-lock v0.2.5
+[err]    Compiling atomic-waker v1.1.2
+[err]    Compiling want v0.3.2
+[err]    Compiling regex-automata v0.4.18
+[err]    Compiling num-traits v0.2.19
+[err]    Compiling syn v3.0.10
+[err]    Compiling syn v2.0.119
+[err]    Compiling itertools v0.14.0
+[err]    Compiling jobserver v0.1.35
+[err]    Compiling mio v1.2.5
+[err]    Compiling cc v1.11.2
+[err]    Compiling socket2 v0.6.5
+[err]    Compiling errno v0.3.15
+[err]    Compiling getrandom v0.2.17
+[err]    Compiling core-foundation v0.9.4
+[err]    Compiling num_threads v0.1.8
+[err]    Compiling form_urlencoded v1.2.2
+[err]    Compiling unicase v2.10.0
+[err]    Compiling time-core v0.1.9
+[err]    Compiling deranged v0.5.9
+[err]    Compiling powerfmt v0.2.1
+[err]    Compiling strsim v0.11.1
+[err]    Compiling ident_case v1.0.1
+[err]    Compiling static_assertions v1.1.0
+[err]    Compiling prettyplease v0.3.0
+[err]    Compiling num-conv v0.2.2
+[err]    Compiling cmake v0.1.58
+[err]    Compiling mime_guess v2.0.5
+[err]    Compiling encoding_rs v0.8.44
+[err]    Compiling security-framework-sys v2.17.0
+[err]    Compiling core-foundation v0.10.1
+[err]    Compiling time v0.3.55
+[err]    Compiling synstructure v0.14.0
+[err]    Compiling aws-lc-sys v0.47.0
+[err]    Compiling ring v0.17.14
+[err]    Compiling darling_core v0.24.1
+[err]    Compiling hybrid-array v0.4.15
+[err]    Compiling sync_wrapper v1.0.2
+[err]    Compiling base64 v0.23.1
+[err]    Compiling tracing-attributes v0.1.31
+[err]    Compiling version_check v0.9.5
+[err]    Compiling ipnet v2.12.2
+[err]    Compiling serde_derive v1.0.229
+[err]    Compiling zerofrom-derive v0.1.8
+[err]    Compiling yoke-derive v0.8.4
+[err]    Compiling tokio-macros v2.7.2
+[err]    Compiling zerovec-derive v0.11.7
+[err]    Compiling displaydoc v0.2.7
+[err]    Compiling futures-macro v0.3.34
+[err]    Compiling thiserror-impl v2.0.21
+[err]    Compiling tracing v0.1.44
+[err]    Compiling objc2-core-foundation v0.3.2
+[err]    Compiling zerofrom v0.1.8
+[err]    Compiling tokio v1.54.1
+[err]    Compiling system-configuration v0.7.0
+[err]    Compiling tower-layer v0.3.3
+[err]    Compiling futures-util v0.3.34
+[err]    Compiling darling_macro v0.24.1
+[err]    Compiling regex v1.13.1
+[err]    Compiling generic-array v0.14.7
+[err]    Compiling async-trait v0.1.92
+[err]    Compiling security-framework v3.7.0
+[err]    Compiling blake3 v1.8.7
+[err]    Compiling itertools v0.15.0
+[err]    Compiling mime v0.3.18
+[err]    Compiling option-ext v0.2.0
+[err]    Compiling lazy_static v1.5.1
+[err]    Compiling simdutf8 v0.1.5
+[err]    Compiling multiversion_no_op v1.0.0
+[err]    Compiling sharded-slab v0.1.7
+[err]    Compiling dirs-sys v0.5.0
+[err]    Compiling darling v0.24.1
+[err]    Compiling objc2-foundation v0.3.2
+[err]    Compiling block-buffer v0.12.1
+[err]    Compiling crypto-common v0.2.2
+[err]    Compiling bstr v1.13.1
+[err]    Compiling matchers v0.2.0
+[err]    Compiling http-body-util v0.1.5
+[err]    Compiling chacha20 v0.10.2
+[err]    Compiling prost-derive v0.14.6
+[err]    Compiling tracing-log v0.2.0
+[err]    Compiling thread_local v1.1.10
+[err]    Compiling arrayvec v0.7.8
+[err]    Compiling constant_time_eq v0.4.2
+[err]    Compiling glob v0.3.4
+[err]    Compiling nu-ansi-term v0.50.3
+[err]    Compiling yoke v0.8.4
+[err]    Compiling fastrand v2.5.0
+[err]    Compiling typewit v1.15.2
+[err]    Compiling const-oid v0.10.3
+[err]    Compiling tempfile v3.27.0
+[err]    Compiling clang-sys v1.9.1
+[err]    Compiling const_panic v0.2.17
+[err]    Compiling digest v0.11.3
+[err]    Compiling rand v0.10.4
+[err]    Compiling objc2-open-directory v0.3.2
+[err]    Compiling dirs v6.0.0
+[err]    Compiling crossbeam-channel v0.5.17
+[err]    Compiling objc2-io-kit v0.3.2
+[err]    Compiling objc2-system-configuration v0.3.2
+[err]    Compiling pin-project-internal v1.1.13
+[err]    Compiling git-version-macro v0.3.9
+[err]    Compiling cpufeatures v0.3.1
+[err]    Compiling iana-time-zone v0.1.65
+[err]    Compiling os_str_bytes v6.6.1
+[err]    Compiling symlink v0.1.0
+[err]    Compiling konst_proc_macros v0.4.1
+[err]    Compiling prettyplease v0.2.37
+[err]    Compiling foldhash v0.1.5
+[err]    Compiling hashbrown v0.15.5
+[err]    Compiling shellexpand v3.1.2
+[err]    Compiling git-version v0.3.9
+[err]    Compiling sha2 v0.11.1
+[err]    Compiling prost v0.14.6
+[err]    Compiling sysinfo v0.39.6
+[err]    Compiling konst v0.4.3
+[err]    Compiling pin-project v1.1.13
+[err]    Compiling whoami v2.1.3
+[err]    Compiling humantime v2.4.0
+[err]    Compiling colored v3.1.1
+[err]    Compiling fixedbitset v0.5.9
+[err]    Compiling twox-hash v2.1.5
+[err]    Compiling futures-executor v0.3.34
+[err]    Compiling crc32fast v1.5.5
+[err]    Compiling tracing-serde v0.2.0
+[err]    Compiling serde_urlencoded v0.7.1
+[err]    Compiling futures v0.3.34
+[err]    Compiling tracing-subscriber v0.3.23
+[err]    Compiling chrono v0.4.45
+[err]    Compiling minimal-lexical v0.2.1
+[err]    Compiling more-asserts v0.3.1
+[err]    Compiling oneshot v0.1.13
+[err]    Compiling const-str v1.1.0
+[err]    Compiling redb v3.1.3
+[err]    Compiling crypto-common v0.1.7
+[err]    Compiling digest v0.10.7
+[err]    Compiling nom v7.1.3
+[err]    Compiling libloading v0.8.9
+[err]    Compiling zerovec v0.11.9
+[err]    Compiling zerotrie v0.2.5
+[err]    Compiling lz4_flex v0.13.2
+[err]    Compiling petgraph v0.8.3
+[err]    Compiling tokio-util v0.7.20
+[err]    Compiling tower v0.5.3
+[err]    Compiling h2 v0.4.20
+[err]    Compiling tracing-appender v0.2.5
+[err]    Compiling approx v0.5.1
+[err]    Compiling strum_macros v0.28.0
+[err]    Compiling uuid v1.29.2
+[err]    Compiling castaway v0.2.4
+[err]    Compiling countio v0.3.0
+[err]    Compiling base64 v0.22.1
+[err]    Compiling signal-hook v0.3.18
+[err]    Compiling protoc-bin-vendored-macos-aarch_64 v3.3.0
+[err]    Compiling prost-types v0.14.6
+[err]    Compiling unicode-segmentation v1.13.3
+[err]    Compiling protoc-bin-vendored-linux-ppcle_64 v3.3.0
+[err]    Compiling safe-transmute v0.11.3
+[err]    Compiling multimap v0.10.1
+[err]    Compiling heapify v0.2.0
+[err]    Compiling protoc-bin-vendored-linux-x86_64 v3.3.0
+[err]    Compiling protoc-bin-vendored-linux-aarch_64 v3.3.0
+[err]    Compiling utf8parse v0.2.2
+[err]    Compiling parking_lot_core v0.9.12
+[err]    Compiling protoc-bin-vendored-win32 v3.3.0
+[err]    Compiling protoc-bin-vendored-linux-x86_32 v3.3.0
+[err]    Compiling spin v0.10.1
+[err]    Compiling protoc-bin-vendored-macos-x86_64 v3.3.0
+[err]    Compiling bytemuck v1.25.2
+[err]    Compiling bindgen v0.71.1
+[err]    Compiling protoc-bin-vendored-linux-s390_64 v3.3.0
+[err]    Compiling unicode-width v0.2.3
+[err]    Compiling protoc-bin-vendored v3.3.0
+[err]    Compiling crc-fast v1.10.0
+[err]    Compiling convert_case v0.10.0
+[err]    Compiling anstyle-parse v1.0.0
+[err]    Compiling unicode-truncate v2.0.1
+[err]    Compiling prost-build v0.14.6
+[err]    Compiling compact_str v0.9.1
+[err]    Compiling strum v0.28.0
+[err]    Compiling statrs v0.18.0
+[err]    Compiling cexpr v0.6.0
+[err]    Compiling tokio-retry v0.3.2
+[err]    Compiling kasuari v0.4.13
+[err]    Compiling serde_repr v0.1.21
+[err]    Compiling tinystr v0.8.5
+[err]    Compiling icu_locale_core v2.4.0
+[err]    Compiling potential_utf v0.1.6
+[err]    Compiling hyper v1.12.0
+[err]    Compiling signal-hook-registry v1.4.8
+[err]    Compiling serde_with v3.24.0
+[err]    Compiling itertools v0.13.0
+[err]    Compiling icu_collections v2.4.0
+[err]    Compiling lru v0.18.5
+[err]    Compiling anstyle-query v1.1.5
+[err]    Compiling critical-section v1.2.0
+[err]    Compiling shlex v1.3.0
+[err]    Compiling indoc v2.0.8
+[err]    Compiling urlencoding v2.1.3
+[err]    Compiling is_terminal_polyfill v1.70.2
+[err]    Compiling rustc-hash v2.1.3
+[err]    Compiling colorchoice v1.0.5
+[err]    Compiling anstyle v1.0.14
+[err]    Compiling skippy-protocol v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-protocol)
+[err]    Compiling derive_more-impl v2.1.1
+[err]    Compiling anstream v1.0.0
+[err]    Compiling skippy-model-ref v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model-ref)
+[err]    Compiling lock_api v0.4.14
+[err]    Compiling clap_lex v1.1.2
+[err]    Compiling litrs v1.0.1
+[err]    Compiling gearhash v0.1.4
+[err]    Compiling instability v0.3.14
+[err]    Compiling signal-hook-mio v0.2.5
+[err]    Compiling parking_lot v0.12.5
+[err]    Compiling bon-macros v3.10.3
+[err]    Compiling icu_provider v2.4.0
+[err]    Compiling ratatui-core v0.1.2
+[err]    Compiling clap_builder v4.6.7
+[err]    Compiling skippy-tokenizer v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-tokenizer)
+[err]    Compiling icu_properties v2.4.0
+[err]    Compiling icu_normalizer v2.4.0
+[err]    Compiling hyper-util v0.1.21
+[err]    Compiling derive_more v2.1.1
+[err]    Compiling document-features v0.2.12
+[err]    Compiling clap_derive v4.6.8
+[err]    Compiling hashbrown v0.16.1
+[err]    Compiling line-clipping v0.3.8
+[err]    Compiling skippy-model-artifact v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model-artifact)
+[err]    Compiling skippy-package-format v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-package-format)
+[err]    Compiling globset v0.4.21
+[err]    Compiling crossterm v0.29.0
+[err]    Compiling memmap2 v0.9.12
+[err]    Compiling fs2 v0.4.3
+[err]    Compiling ratatui-widgets v0.3.2
+[err]    Compiling pathdiff v0.2.3
+[err]    Compiling safetensors v0.8.0
+[err]    Compiling hex v0.4.3
+[err]    Compiling tokio-stream v0.1.19
+[err]    Compiling crossbeam-queue v0.3.14
+[err]    Compiling idna_adapter v1.2.2
+[err]    Compiling regex-lite v0.1.9
+[err]    Compiling idna v1.1.0
+[err]    Compiling same-file v1.0.6
+[err]    Compiling url v2.5.8
+[err]    Compiling clap v4.6.8
+[err]    Compiling tower-http v0.6.11
+[err]    Compiling ratatui-crossterm v0.1.2
+[err]    Compiling ratatui-macros v0.7.2
+[err]    Compiling skippy-model v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model)
+[err]    Compiling skippy-model-resolver v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model-resolver)
+[err]    Compiling ratatui v0.30.2
+[err]    Compiling skippy-cache v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-cache)
+[err]    Compiling bon v3.10.3
+[err]    Compiling skippy-ffi v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-ffi)
+[err]    Compiling skippy-runtime v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-runtime)
+[err]    Compiling rustls-webpki v0.103.17
+[err]    Compiling tokio-rustls v0.26.6
+[err]    Compiling rustls-platform-verifier v0.7.1
+[err]    Compiling hyper-rustls v0.27.10
+[err]    Compiling reqwest v0.13.5
+[err]    Compiling xet-runtime v1.8.1
+[err]    Compiling reqwest-middleware v0.5.2
+[err]    Compiling xet-core-structures v1.8.1
+[err]    Compiling xet-client v1.8.1
+[err]    Compiling xet-data v1.8.1
+[err]    Compiling hf-xet v1.8.1
+[err]    Compiling skippy-hf-hub v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-hf-hub)
+[err]    Compiling skippy-model-hf v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model-hf)
+[err]    Compiling skippy-package-builder v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-package-builder)
+[err]     Finished `release` profile [optimized] target(s) in 1m 51s
+[out] packaged native runtime:
+[out]   artifact: skippy-native-runtime-darwin-aarch64-metal
+[out]   primary:  /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/target/debug/native-runtimes/skippy-native-runtime-darwin-aarch64-metal/lib/libllama.dylib
+[out]   archive:  /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/target/debug/native-runtimes/skippy-native-runtime-darwin-aarch64-metal.tar.gz
+[err]    Compiling proc-macro2 v1.0.107
+[err]    Compiling quote v1.0.47
+[err]    Compiling unicode-ident v1.0.27
+[err]    Compiling libc v0.2.191
+[err]    Compiling cfg-if v1.0.5
+[err]    Compiling bitflags v2.13.2
+[err]    Compiling serde_core v1.0.229
+[err]    Compiling memchr v2.8.3
+[err]    Compiling itoa v1.0.19
+[err]    Compiling serde v1.0.229
+[err]    Compiling log v0.4.35
+[err]    Compiling equivalent v1.0.3
+[err]    Compiling once_cell v1.21.4
+[err]    Compiling pin-project-lite v0.2.17
+[err]    Compiling bytes v1.12.1
+[err]    Compiling zmij v1.0.23
+[err]    Compiling allocator-api2 v0.2.21
+[err]    Compiling foldhash v0.2.0
+[err]    Compiling typenum v1.20.1
+[err]    Compiling smallvec v1.16.5
+[err]    Compiling futures-core v0.3.34
+[err]    Compiling serde_json v1.0.154
+[err]    Compiling shlex v2.0.1
+[err]    Compiling find-msvc-tools v0.1.15
+[err]    Compiling thiserror v2.0.21
+[err]    Compiling tracing-core v0.1.36
+[err]    Compiling futures-sink v0.3.34
+[err]    Compiling anyhow v1.0.104
+[err]    Compiling rustversion v1.0.23
+[err]    Compiling version_check v0.9.5
+[err]    Compiling slab v0.4.12
+[err]    Compiling hashbrown v0.17.1
+[err]    Compiling futures-channel v0.3.34
+[err]    Compiling fnv v1.0.7
+[err]    Compiling core-foundation-sys v0.8.7
+[err]    Compiling futures-io v0.3.34
+[err]    Compiling http v1.5.0
+[err]    Compiling futures-task v0.3.34
+[err]    Compiling httparse v1.10.1
+[err]    Compiling strsim v0.11.1
+[err]    Compiling stable_deref_trait v1.2.1
+[err]    Compiling ryu v1.0.23
+[err]    Compiling percent-encoding v2.3.2
+[err]    Compiling scopeguard v1.2.0
+[err]    Compiling rand_core v0.10.1
+[err]    Compiling getrandom v0.4.3
+[err]    Compiling system-configuration-sys v0.6.0
+[err]    Compiling tower-service v0.3.3
+[err]    Compiling hybrid-array v0.4.15
+[err]    Compiling indexmap v2.14.2
+[err]    Compiling generic-array v0.14.7
+[err]    Compiling fastrand v2.5.0
+[err]    Compiling rustix v1.1.6
+[err]    Compiling try-lock v0.2.5
+[err]    Compiling pkg-config v0.3.34
+[err]    Compiling http-body v1.1.0
+[err]    Compiling either v1.19.0
+[err]    Compiling fs_extra v1.3.0
+[err]    Compiling atomic-waker v1.1.2
+[err]    Compiling dunce v1.0.5
+[err]    Compiling crossbeam-utils v0.8.23
+[err]    Compiling want v0.3.2
+[err]    Compiling objc2 v0.6.5
+[err]    Compiling httpdate v1.0.3
+[err]    Compiling crypto-common v0.2.2
+[err]    Compiling block-buffer v0.12.1
+[err]    Compiling form_urlencoded v1.2.2
+[err]    Compiling sync_wrapper v1.0.2
+[err]    Compiling objc2-encode v4.1.0
+[err]    Compiling const-oid v0.10.3
+[err]    Compiling base64 v0.23.1
+[err]    Compiling ipnet v2.12.2
+[err]    Compiling tower-layer v0.3.3
+[err]    Compiling heck v0.5.0
+[err]    Compiling mime v0.3.18
+[err]    Compiling digest v0.11.3
+[err]    Compiling multiversion_no_op v1.0.0
+[err]    Compiling aws-lc-rs v1.19.0
+[err]    Compiling writeable v0.6.4
+[err]    Compiling litemap v0.8.3
+[err]    Compiling ident_case v1.0.1
+[err]    Compiling simdutf8 v0.1.5
+[err]    Compiling utf_types v1.0.0
+[err]    Compiling http-body-util v0.1.5
+[err]    Compiling icu_normalizer_data v2.4.0
+[err]    Compiling utf8_iter v1.1.0
+[err]    Compiling icu_properties_data v2.4.0
+[err]    Compiling syn v3.0.10
+[err]    Compiling syn v2.0.119
+[err]    Compiling zeroize v1.9.1
+[err]    Compiling aho-corasick v1.1.5
+[err]    Compiling getrandom v0.3.4
+[err]    Compiling regex-syntax v0.8.11
+[err]    Compiling zerocopy v0.8.63
+[err]    Compiling untrusted v0.9.0
+[err]    Compiling jobserver v0.1.35
+[err]    Compiling cc v1.11.2
+[err]    Compiling synstructure v0.14.0
+[err]    Compiling regex-automata v0.4.18
+[err]    Compiling errno v0.3.15
+[err]    Compiling signal-hook-registry v1.4.8
+[err]    Compiling mio v1.2.5
+[err]    Compiling socket2 v0.6.5
+[err]    Compiling tracing-attributes v0.1.31
+[err]    Compiling cmake v0.1.58
+[err]    Compiling core-foundation v0.9.4
+[err]    Compiling getrandom v0.2.17
+[err]    Compiling rustls-pki-types v1.16.0
+[err]    Compiling prettyplease v0.3.0
+[err]    Compiling aws-lc-sys v0.47.0
+[err]    Compiling serde_derive v1.0.229
+[err]    Compiling tokio-macros v2.7.2
+[err]    Compiling thiserror-impl v2.0.21
+[err]    Compiling futures-macro v0.3.34
+[err]    Compiling zerofrom-derive v0.1.8
+[err]    Compiling yoke-derive v0.8.4
+[err]    Compiling tokio v1.54.1
+[err]    Compiling tracing v0.1.44
+[err]    Compiling futures-util v0.3.34
+[err]    Compiling zerovec-derive v0.11.7
+[err]    Compiling displaydoc v0.2.7
+[err]    Compiling system-configuration v0.7.0
+[err]    Compiling zerofrom v0.1.8
+[err]    Compiling encoding_rs v0.8.44
+[err]    Compiling ring v0.17.14
+[err]    Compiling async-trait v0.1.92
+[err]    Compiling rustls v0.23.46
+[err]    Compiling crypto-common v0.1.7
+[err]    Compiling block-buffer v0.10.4
+[err]    Compiling digest v0.10.7
+[err]    Compiling itertools v0.15.0
+[err]    Compiling subtle v2.6.1
+[err]    Compiling tempfile v3.27.0
+[err]    Compiling itertools v0.14.0
+[err]    Compiling regex v1.13.1
+[err]    Compiling cpufeatures v0.3.1
+[err]    Compiling unicase v2.10.0
+[err]    Compiling minimal-lexical v0.2.1
+[err]    Compiling autocfg v1.5.1
+[err]    Compiling prost-derive v0.14.6
+[err]    Compiling mime_guess v2.0.5
+[err]    Compiling sha2 v0.11.1
+[err]    Compiling blake3 v1.8.7
+[err]    Compiling num-traits v0.2.19
+[err]    Compiling objc2-core-foundation v0.3.2
+[err]    Compiling pin-project-internal v1.1.13
+[err]    Compiling security-framework-sys v2.17.0
+[err]    Compiling core-foundation v0.10.1
+[err]    Compiling base64 v0.22.1
+[err]    Compiling static_assertions v1.1.0
+[err]    Compiling security-framework v3.7.0
+[err]    Compiling num_threads v0.1.8
+[err]    Compiling objc2-io-kit v0.3.2
+[err]    Compiling deranged v0.5.9
+[err]    Compiling option-ext v0.2.0
+[err]    Compiling powerfmt v0.2.1
+[err]    Compiling arrayvec v0.7.8
+[err]    Compiling num-conv v0.2.2
+[err]    Compiling pin-project v1.1.13
+[err]    Compiling rand_core v0.9.5
+[err]    Compiling unicode-segmentation v1.13.3
+[err]    Compiling time-core v0.1.9
+[err]    Compiling glob v0.3.4
+[err]    Compiling constant_time_eq v0.4.2
+[err]    Compiling time v0.3.55
+[err]    Compiling dirs-sys v0.5.0
+[err]    Compiling clang-sys v1.9.1
+[err]    Compiling darling_core v0.24.1
+[err]    Compiling foldhash v0.1.5
+[err]    Compiling prettyplease v0.2.37
+[err]    Compiling prost v0.14.6
+[err]    Compiling hashbrown v0.15.5
+[err]    Compiling ppv-lite86 v0.2.21
+[err]    Compiling dirs v6.0.0
+[err]    Compiling uuid v1.29.2
+[err]    Compiling rand_chacha v0.9.0
+[err]    Compiling rand v0.9.5
+[err]    Compiling cpufeatures v0.2.17
+[err]    Compiling darling_macro v0.24.1
+[err]    Compiling libloading v0.8.9
+[err]    Compiling utf8parse v0.2.2
+[err]    Compiling lazy_static v1.5.1
+[err]    Compiling fixedbitset v0.5.9
+[err]    Compiling petgraph v0.8.3
+[err]    Compiling sharded-slab v0.1.7
+[err]    Compiling darling v0.24.1
+[err]    Compiling nom v7.1.3
+[err]    Compiling yoke v0.8.4
+[err]    Compiling futures-executor v0.3.34
+[err]    Compiling objc2-foundation v0.3.2
+[err]    Compiling matchers v0.2.0
+[err]    Compiling bstr v1.13.1
+[err]    Compiling chacha20 v0.10.2
+[err]    Compiling tokio-util v0.7.20
+[err]    Compiling iana-time-zone v0.1.65
+[err]    Compiling tracing-log v0.2.0
+[err]    Compiling thread_local v1.1.10
+[err]    Compiling protoc-bin-vendored-macos-x86_64 v3.3.0
+[err]    Compiling h2 v0.4.20
+[err]    Compiling tower v0.5.3
+[err]    Compiling protoc-bin-vendored-linux-s390_64 v3.3.0
+[err]    Compiling protoc-bin-vendored-macos-aarch_64 v3.3.0
+[err]    Compiling protoc-bin-vendored-linux-ppcle_64 v3.3.0
+[err]    Compiling crc32fast v1.5.5
+[err]    Compiling multimap v0.10.1
+[err]    Compiling protoc-bin-vendored-linux-x86_64 v3.3.0
+[err]    Compiling protoc-bin-vendored-linux-aarch_64 v3.3.0
+[err]    Compiling nu-ansi-term v0.50.3
+[err]    Compiling protoc-bin-vendored-win32 v3.3.0
+[err]    Compiling typewit v1.15.2
+[err]    Compiling bindgen v0.71.1
+[err]    Compiling serde_urlencoded v0.7.1
+[err]    Compiling tracing-serde v0.2.0
+[err]    Compiling protoc-bin-vendored-linux-x86_32 v3.3.0
+[err]    Compiling tracing-subscriber v0.3.23
+[err]    Compiling protoc-bin-vendored v3.3.0
+[err]    Compiling const_panic v0.2.17
+[err]    Compiling skippy-model-ref v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model-ref)
+[err]    Compiling cexpr v0.6.0
+[err]    Compiling rand v0.10.4
+[err]    Compiling objc2-open-directory v0.3.2
+[err]    Compiling anstyle-parse v1.0.0
+[err]    Compiling sha1 v0.10.7
+[err]    Compiling objc2-system-configuration v0.3.2
+[err]    Compiling crossbeam-channel v0.5.17
+[err]    Compiling git-version-macro v0.3.9
+[err]    Compiling itertools v0.13.0
+[err]    Compiling multer v3.1.0
+[err]    Compiling os_str_bytes v6.6.1
+[err]    Compiling chrono v0.4.45
+[err]    Compiling colorchoice v1.0.5
+[err]    Compiling hex v0.4.3
+[err]    Compiling data-encoding v2.11.1
+[err]    Compiling is_terminal_polyfill v1.70.2
+[err]    Compiling cfg_aliases v0.2.2
+[err]    Compiling anstyle v1.0.14
+[err]    Compiling shlex v1.3.0
+[err]    Compiling symlink v0.1.0
+[err]    Compiling anstyle-query v1.1.5
+[err]    Compiling konst_proc_macros v0.4.1
+[err]    Compiling rustc-hash v2.1.3
+[err]    Compiling anstream v1.0.0
+[err]    Compiling tungstenite v0.29.0
+[err]    Compiling tracing-appender v0.2.5
+[err]    Compiling nix v0.31.3
+[err]    Compiling hyper v1.12.0
+[err]    Compiling shellexpand v3.1.2
+[err]    Compiling git-version v0.3.9
+[err]    Compiling whoami v2.1.3
+[err]    Compiling konst v0.4.3
+[err]    Compiling sysinfo v0.39.6
+[err]    Compiling futures v0.3.34
+[err]    Compiling spin v0.9.9
+[err]    Compiling clap_lex v1.1.2
+[err]    Compiling humantime v2.4.0
+[err]    Compiling colored v3.1.1
+[err]    Compiling hyper-util v0.1.21
+[err]    Compiling prost-types v0.14.6
+[err]    Compiling more-asserts v0.3.1
+[err]    Compiling oneshot v0.1.13
+[err]    Compiling twox-hash v2.1.5
+[err]    Compiling redb v3.1.3
+[err]    Compiling const-str v1.1.0
+[err]    Compiling lz4_flex v0.13.2
+[err]    Compiling clap_builder v4.6.7
+[err]    Compiling tokio-tungstenite v0.29.0
+[err]    Compiling approx v0.5.1
+[err]    Compiling skippy-tokenizer v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-tokenizer)
+[err]    Compiling tokio-stream v0.1.19
+[err]    Compiling axum-core v0.5.6
+[err]    Compiling prost-build v0.14.6
+[err]    Compiling castaway v0.2.4
+[err]    Compiling clap_derive v4.6.8
+[err]    Compiling serde_path_to_error v0.1.20
+[err]    Compiling countio v0.3.0
+[err]    Compiling unicode-width v0.2.3
+[err]    Compiling crossbeam-epoch v0.9.21
+[err]    Compiling matchit v0.8.4
+[err]    Compiling heapify v0.2.0
+[err]    Compiling safe-transmute v0.11.3
+[err]    Compiling bytemuck v1.25.2
+[err]    Compiling spin v0.10.1
+[err]    Compiling compact_str v0.9.1
+[err]    Compiling statrs v0.18.0
+[err]    Compiling tokio-retry v0.3.2
+[err]    Compiling crc-fast v1.10.0
+[err]    Compiling zerovec v0.11.9
+[err]    Compiling zerotrie v0.2.5
+[err]    Compiling skippy-protocol v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-protocol)
+[err]    Compiling skippy-model-artifact v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model-artifact)
+[err]    Compiling skippy-package-format v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-package-format)
+[err]    Compiling serde_repr v0.1.21
+[err]    Compiling clap v4.6.8
+[err]    Compiling hashbrown v0.16.1
+[err]    Compiling serde_with v3.24.0
+[err]    Compiling darling_core v0.20.11
+[err]    Compiling ahash v0.8.12
+[err]    Compiling libloading v0.9.1
+[err]    Compiling crossbeam-deque v0.8.8
+[err]    Compiling urlencoding v2.1.3
+[err]    Compiling safetensors v0.8.0
+[err]    Compiling hyper-timeout v0.5.2
+[err]    Compiling strum_macros v0.28.0
+[err]    Compiling memmap2 v0.9.12
+[err]    Compiling fs2 v0.4.3
+[err]    Compiling parking_lot_core v0.9.12
+[err]    Compiling rayon-core v1.13.0
+[err]    Compiling gearhash v0.1.4
+[err]    Compiling signal-hook v0.3.18
+[err]    Compiling darling_macro v0.20.11
+[err]    Compiling darling v0.20.11
+[err]    Compiling strum v0.28.0
+[err]    Compiling process-wrap v10.0.1
+[err]    Compiling unicode-truncate v2.0.1
+[err]    Compiling bon-macros v3.10.3
+[err]    Compiling skippy-native-runtime v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-native-runtime)
+[err]    Compiling kasuari v0.4.13
+[err]    Compiling opentelemetry v0.32.0
+[err]    Compiling tinystr v0.8.5
+[err]    Compiling icu_locale_core v2.4.0
+[err]    Compiling potential_utf v0.1.6
+[err]    Compiling icu_collections v2.4.0
+[err]    Compiling convert_case v0.10.0
+[err]    Compiling icu_provider v2.4.0
+[err]    Compiling sysinfo v0.38.4
+[err]    Compiling icu_properties v2.4.0
+[err]    Compiling icu_normalizer v2.4.0
+[err]    Compiling crossbeam-queue v0.3.14
+[err]    Compiling idna_adapter v1.2.2
+[err]    Compiling axum v0.8.9
+[err]    Compiling idna v1.1.0
+[err]    Compiling skippy-model v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model)
+[err]    Compiling lru v0.18.5
+[err]    Compiling url v2.5.8
+[err]    Compiling indoc v2.0.8
+[err]    Compiling filetime v0.2.30
+[err]    Compiling critical-section v1.2.0
+[err]    Compiling bon v3.10.3
+[err]    Compiling skippy-hardware-profile v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-hardware-profile)
+[err]    Compiling derive_more-impl v2.1.1
+[err]    Compiling opentelemetry_sdk v0.32.1
+[err]    Compiling tower-http v0.6.11
+[err]    Compiling instability v0.3.14
+[err]    Compiling skippy-ffi v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-ffi)
+[err]    Compiling skippy-events v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-events)
+[err]    Compiling globset v0.4.21
+[err]    Compiling sha2 v0.10.9
+[err]    Compiling skippy-guardrails v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-guardrails)
+[err]    Compiling lock_api v0.4.14
+[err]    Compiling const-hex v1.19.3
+[err]    Compiling skippy-cache v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-cache)
+[err]    Compiling paste v1.0.15
+[err]    Compiling litrs v1.0.1
+[err]    Compiling adler2 v2.0.1
+[err]    Compiling esaxx-rs v0.1.10
+[err]    Compiling pathdiff v0.2.3
+[err]    Compiling bit-vec v0.8.0
+[err]    Compiling skippy-serving v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-serving)
+[err]    Compiling simd-adler32 v0.3.10
+[err]    Compiling document-features v0.2.12
+[err]    Compiling bit-set v0.8.0
+[err]    Compiling miniz_oxide v0.9.1
+[err]    Compiling signal-hook-mio v0.2.5
+[err]    Compiling derive_builder_core v0.20.2
+[err]    Compiling parking_lot v0.12.5
+[err]    Compiling skippy-config v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-config)
+[err]    Compiling tonic v0.14.9
+[err]    Compiling skippy-inference-api v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-inference-api)
+[err]    Compiling rayon v1.12.0
+[err]    Compiling derive_more v2.1.1
+[err]    Compiling ratatui-core v0.1.2
+[err]    Compiling derive_builder_macro v0.20.2
+[err]    Compiling skippy-model-resolver v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model-resolver)
+[err]    Compiling xattr v1.7.0
+[err]    Compiling monostate-impl v0.1.18
+[err]    Compiling line-clipping v0.3.8
+[err]    Compiling pastey v0.2.3
+[err]    Compiling base64 v0.13.1
+[err]    Compiling macro_rules_attribute-proc_macro v0.2.3
+[err]    Compiling skippy-metrics v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-metrics)
+[err]    Compiling regex-lite v0.1.9
+[err]    Compiling monostate v0.1.18
+[err]    Compiling tar v0.4.46
+[err]    Compiling tonic-prost v0.14.9
+[err]    Compiling macro_rules_attribute v0.2.3
+[err]    Compiling rayon-cond v0.4.0
+[err]    Compiling opentelemetry-proto v0.32.0
+[err]    Compiling derive_builder v0.20.2
+[err]    Compiling ratatui-widgets v0.3.2
+[err]    Compiling flate2 v1.1.11
+[err]    Compiling fancy-regex v0.17.0
+[err]    Compiling spm_precompiled v0.1.4
+[err]    Compiling skippy-model-package v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model-package)
+[err]    Compiling dary_heap v0.3.9
+[err]    Compiling skippy-subprocess v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/tools/process-supervision)
+[err]    Compiling nibble_vec v0.1.0
+[err]    Compiling unicode-normalization-alignments v0.1.12
+[err]    Compiling semver v1.0.28
+[err]    Compiling skippy-api v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-api)
+[err]    Compiling daachorse v3.0.3
+[err]    Compiling unicode_categories v0.1.1
+[err]    Compiling endian-type v0.2.0
+[err]    Compiling radix_trie v0.3.0
+[err]    Compiling skippy-coordinator v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-coordinator)
+[err]    Compiling skippy-topology v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-topology)
+[err]    Compiling skippy-runtime v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-runtime)
+[err]    Compiling skippy-analytics v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-analytics)
+[err]    Compiling same-file v1.0.6
+[err]    Compiling home v0.5.12
+[err]    Compiling winnow v1.0.5
+[err]    Compiling rustyline v18.0.1
+[err]    Compiling tabwriter v1.4.1
+[err]    Compiling toml_parser v1.1.5+spec-1.1.0
+[err]    Compiling toml_datetime v1.1.3+spec-1.1.0
+[err]    Compiling serde_spanned v1.1.3
+[err]    Compiling toml_writer v1.2.0+spec-1.1.0
+[err]    Compiling crossterm v0.29.0
+[err]    Compiling skippy-gpu-bench v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-gpu-bench)
+[err]    Compiling toml v1.2.1+spec-1.1.0
+[err]    Compiling ratatui-macros v0.7.2
+[err]    Compiling tokenizers v0.23.2
+[err]    Compiling ratatui-crossterm v0.1.2
+[err]    Compiling skippy-scheduler v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-scheduler)
+[err]    Compiling ratatui v0.30.2
+[err]    Compiling rustls-webpki v0.103.17
+[err]    Compiling tokio-rustls v0.26.6
+[err]    Compiling rustls-platform-verifier v0.7.1
+[err]    Compiling hyper-rustls v0.27.10
+[err]    Compiling reqwest v0.13.5
+[err]    Compiling xet-runtime v1.8.1
+[err]    Compiling reqwest-middleware v0.5.2
+[err]    Compiling skippy-runtime-install v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-runtime-install)
+[err]    Compiling xet-core-structures v1.8.1
+[err]    Compiling xet-client v1.8.1
+[err]    Compiling xet-data v1.8.1
+[err]    Compiling hf-xet v1.8.1
+[err]    Compiling skippy-hf-hub v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-hf-hub)
+[err]    Compiling skippy-model-hf v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-model-hf)
+[err]    Compiling skippy-commands v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-commands)
+[err]    Compiling skippy-cli v0.80.0 (/Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/crates/skippy-cli)
+[err]     Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 05s
+[out] Built standalone Skippy product:
+[out]   CLI:     /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/target/debug/skippy
+[out]   runtime: /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/target/debug/native-runtimes
+[out] Run Skippy with --runtime-bundle /Users/gi/Library/Application Support/jianyang/work/run_6ayz5btqee6e3r0/workspace/skippy/target/debug/native-runtimes.
+[out] === build artefacts ===
+[out] e93c56ff55186b555f3a17dec863cb0486b9d83e
+[out] -rwxr-xr-x  1 gi  staff  161800656 Nov 27 04:52 target/debug/skippy
+[out] skippy-native-runtime-darwin-aarch64-metal
+[out] skippy-native-runtime-darwin-aarch64-metal.tar.gz
+[out] skippy-native-runtime-darwin-aarch64-metal.tar.gz.sha256
+[out] === other GPU users on this host ===
