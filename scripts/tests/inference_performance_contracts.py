@@ -875,6 +875,8 @@ class ReportTests(unittest.TestCase):
         report = markdown("t", "h", rows, self.record)
         self.assertIn("+20.00% · Improved", report)
         self.assertIn("compared with lanes4-pool32k-prefill2048, the first named", report)
+        # the variant's chart draws the control it is compared with beside it
+        self.assertIn('x-axis ["lanes4-pool32k-prefill2048 (control)", "Candidate"]', report)
 
     def test_a_moved_pin_says_whether_llama_cpp_moved_too(self):
         def sample(arm, value):

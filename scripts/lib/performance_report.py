@@ -125,14 +125,15 @@ def report_view(host, rows, record):
             "outcome": "passed", "metrics": [],
         })
         arms = row["arms"]
+        compared = [(title, arms[label]["median"]) for label, title in ARM_TITLES.items() if label in arms]
         metric = {"metric": row["metric"], "workload": configuration["workload"],
-                  "measured": arms["candidate"]["median"],
-                  "comparison_arms": [(title, arms[label]["median"])
-                                      for label, title in ARM_TITLES.items() if label in arms]}
+                  "measured": arms["candidate"]["median"], "comparison_arms": compared}
         if "baseline" in arms:
             metric["reference"] = {"value": arms["baseline"]["median"]}
         elif row.get("candidate_vs_control"):
             metric["reference"] = {"value": row["control"]["stats"]["median"]}
+            # A chart draws these arms in place of its reference, so the server measured against is one.
+            compared.insert(0, (f'{row["control"]["server"]} (control)', row["control"]["stats"]["median"]))
         configuration["metrics"].append(metric)
     run = {"id": "controlled", "source_sha": candidate["sha"], "started_at": record["started_at"],
            "profile": "controlled performance", "measurement_kind": "controlled", "outcome": "passed",
