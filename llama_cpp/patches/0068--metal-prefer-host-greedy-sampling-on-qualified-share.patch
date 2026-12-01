@@ -1,4 +1,4 @@
-From f7e0741f075b9ce5d18e3703110a09b9fe67dc79 Mon Sep 17 00:00:00 2001
+From e7cfa983de7ae5d19b1f8e352fb317e6625502bb Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 20:05:07 +1100
 Subject: [PATCH] metal: prefer host greedy sampling on qualified shared-memory
@@ -13,7 +13,7 @@ Subject: [PATCH] metal: prefer host greedy sampling on qualified shared-memory
  5 files changed, 48 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-tuning.cpp b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
-index 0fe50277ea78a918aa9c2b02bbd13beb0f9e655b..f8ff941144c1742b9480ad8272ea7e3a1416b48f 100644
+index 0fe50277e..f8ff94114 100644
 --- a/ggml/src/ggml-metal/ggml-metal-tuning.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-tuning.cpp
 @@ -6,6 +6,10 @@
@@ -28,7 +28,7 @@ index 0fe50277ea78a918aa9c2b02bbd13beb0f9e655b..f8ff941144c1742b9480ad8272ea7e3a
      for (int i = 0; i < (int) std::size(FA_VEC_NE11_BUCKETS); ++i) {
          if (ne11 < FA_VEC_NE11_BUCKETS[i]) {
 diff --git a/ggml/src/ggml-metal/ggml-metal-tuning.h b/ggml/src/ggml-metal/ggml-metal-tuning.h
-index d36a0b639f83b9ba31826de823fa6230d201547a..3d858b56f84698d0fa3330166f448869d620f22e 100644
+index d36a0b639..3d858b56f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-tuning.h
 +++ b/ggml/src/ggml-metal/ggml-metal-tuning.h
 @@ -1,12 +1,17 @@
@@ -50,10 +50,10 @@ index d36a0b639f83b9ba31826de823fa6230d201547a..3d858b56f84698d0fa3330166f448869
  // batch side refined into {2,3,4,5}: Q>1 reuses one K/V load across rows, so it only pays
  // off once ne01 aligns with Q. ne11 (KV length) is bucketed too, as the Q>1 crossover is
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index 833fe85494e37d00d9545ca6980111de6e5c624c..8dc54b26a7730163e733184fc1235b2103095e02 100644
+index c54e571c8..1e3b5e1c7 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
-@@ -1013,7 +1013,15 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
+@@ -1018,7 +1018,15 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
      ggml_metal_fusion_info_set_enabled((struct ggml_metal_fusion_info *) finfo, enabled);
  }
  
@@ -70,7 +70,7 @@ index 833fe85494e37d00d9545ca6980111de6e5c624c..8dc54b26a7730163e733184fc1235b21
          return (void *)ggml_backend_metal_get_features;
      }
 diff --git a/src/skippy/sampling.cpp b/src/skippy/sampling.cpp
-index d9f980c394c805284bc274f28ad940f723f6a255..06f9a4735a7f9356be980a84d8b20626f92149a9 100644
+index d9f980c39..06f9a4735 100644
 --- a/src/skippy/sampling.cpp
 +++ b/src/skippy/sampling.cpp
 @@ -10,6 +10,7 @@
@@ -114,7 +114,7 @@ index d9f980c394c805284bc274f28ad940f723f6a255..06f9a4735a7f9356be980a84d8b20626
      if (session->ctx != nullptr &&
              // Activation-export and embedding contexts require every output
 diff --git a/tests/test-metal-graph-optimize.cpp b/tests/test-metal-graph-optimize.cpp
-index 29e700cd891c341b45a62f80902aaa4a45376b12..e9ebdb8df79710a15458251d4f1ab5a68cbc8bf6 100644
+index 29e700cd8..e9ebdb8df 100644
 --- a/tests/test-metal-graph-optimize.cpp
 +++ b/tests/test-metal-graph-optimize.cpp
 @@ -7,6 +7,7 @@

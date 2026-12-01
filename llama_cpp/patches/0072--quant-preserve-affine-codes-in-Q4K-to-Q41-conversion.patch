@@ -1,4 +1,4 @@
-From 0d929ec92aac68df847e9ecf9d9a7448875932d5 Mon Sep 17 00:00:00 2001
+From fd760bec8fbe71871a6fc1017cd2fda5fd3f2c5d Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sun, 15 Nov 2026 07:46:13 +1100
 Subject: [PATCH] quant: preserve affine codes in Q4_K to Q4_1 conversion
@@ -15,7 +15,7 @@ Transplant the existing 32-value integer grids and round only their affine coeff
 
 diff --git a/src/llama-quant-affine.h b/src/llama-quant-affine.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..9b5039e36745e59154e91aebdc3cba28f55e3916
+index 000000000..9b5039e36
 --- /dev/null
 +++ b/src/llama-quant-affine.h
 @@ -0,0 +1,42 @@
@@ -62,7 +62,7 @@ index 0000000000000000000000000000000000000000..9b5039e36745e59154e91aebdc3cba28
 +    return true;
 +}
 diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
-index 69379305bfc45e289d67099946debbc95a79e25b..2cbe4e5668376c1242eda99929182a4e1d57c081 100644
+index 7dc9cf36a..29a21d57b 100644
 --- a/src/llama-quant.cpp
 +++ b/src/llama-quant.cpp
 @@ -1,4 +1,5 @@
@@ -71,7 +71,7 @@ index 69379305bfc45e289d67099946debbc95a79e25b..2cbe4e5668376c1242eda99929182a4e
  #include "llama-model.h"
  #include "llama-model-loader.h"
  #include "llama-ext.h"
-@@ -1402,6 +1403,17 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
+@@ -3714,6 +3715,17 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
  
                      const void * src = load_range(ir*row_size_src, nrows_cur*row_size_src);
  
@@ -89,7 +89,7 @@ index 69379305bfc45e289d67099946debbc95a79e25b..2cbe4e5668376c1242eda99929182a4e
                      const float * f32_data;
                      if (tensor->type == GGML_TYPE_F32) {
                          f32_data = (const float *) src;
-@@ -1413,10 +1425,6 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
+@@ -3725,10 +3737,6 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                          f32_data = (const float *) f32_conv_buf.data();
                      }
  
@@ -101,10 +101,10 @@ index 69379305bfc45e289d67099946debbc95a79e25b..2cbe4e5668376c1242eda99929182a4e
                      const int64_t nthread_use = nthread > 1 ? std::max((int64_t)1, std::min((int64_t)nthread, nchunk)) : 1;
  
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index f8b78e11bc93297f9dbc81ebe5089984a9113919..9ba4a4fa82cfdaa6ef4f3c66490ed8d3324a8cef 100644
+index d6d3d4533..8f18b70a6 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -445,6 +445,7 @@ if (NOT GGML_BACKEND_DL AND GGML_CPU)
+@@ -459,6 +459,7 @@ if (NOT GGML_BACKEND_DL AND GGML_CPU)
      # these tests use the backends directly and cannot be built with dynamic loading
      llama_build_and_test(test-barrier.cpp  LABEL "main behavior"  LINK ggml)
      llama_build_and_test(test-quantize-fns.cpp  LABEL "main behavior"  LINK ggml)
@@ -114,7 +114,7 @@ index f8b78e11bc93297f9dbc81ebe5089984a9113919..9ba4a4fa82cfdaa6ef4f3c66490ed8d3
      llama_build_and_test(test-col2im-1d.cpp  LABEL "main behavior backend"  LINK ggml)
 diff --git a/tests/test-quantize-affine.cpp b/tests/test-quantize-affine.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..77101df97feb7817218a5d53728adeb052e1ea78
+index 000000000..77101df97
 --- /dev/null
 +++ b/tests/test-quantize-affine.cpp
 @@ -0,0 +1,88 @@

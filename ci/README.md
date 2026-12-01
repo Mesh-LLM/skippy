@@ -294,7 +294,8 @@ identities, and verdicts. Native logs, lab receipts, and native access
 credentials stay in their existing systems.
 
 Scheduled, manual and reusable full/candidate validation bypass path selection.
-Tagged releases and manual llama upgrades retain their explicit triggers. The
+Tagged releases retain their explicit triggers; llama upgrades run each evening
+and on manual dispatch. The
 `CI images` workflow retains its native paths for its workflow,
 `ci/Dockerfile*`, `ci/targets.json`, `scripts/ci-preserve-cuda-license.sh`,
 `rust-toolchain.toml` and `ci/images.just`.
@@ -830,6 +831,44 @@ inference, CPU family sweep, CUDA split battery or Spark dispatch runs inside
 the upgrade workflow. The four established inference models retain their
 separate PR/manual/nightly/release policy in `inference.yml`.
 
+The workflow runs every evening at **20:17 Australia/Sydney**, including daylight
+saving changes, and remains manually dispatchable. The read-only hosted resolver
+selects the latest published llama.cpp release and compares its peeled commit to
+`llama_cpp/upstream.txt`. If the pin matches, it reports that Skippy is already
+current and stops before querying open upgrade PRs, publisher authentication,
+native preparation, repair, full CI or PR publication. A changed pin follows the
+existing verified-candidate publication flow. If one same-repository
+`automation/llama-*` upgrade PR is still open, the resolver snapshots its current
+head, branch, PR number and pin, and admits its collaborator or configured
+publisher App author. Preparation carries that PR's allowlisted repair changes
+onto current protected main with a three-way merge, selects the latest upstream
+release and gives conflicts to the bounded repair session. This continues the
+same PR across releases, including when yesterday's PR has not been merged, and
+also rechecks a PR already on the selected release. Previous commits are retained
+in `previous-pr.bundle` in the preparation recovery artifact.
+
+The resulting direct-child candidate receives local verification and fresh full
+CI before publication. The publisher checks the open PR still has the resolved
+identity and pin, then replaces its branch with the exact successful candidate
+using `--force-with-lease` against the observed old head and refreshes the title
+and validation description. Concurrent edits or closure stop publication and
+require fresh resolution; a retry after the publisher's own completed push can
+finish refreshing the description. Non-upgrade changes on the old PR or multiple
+open upgrade PRs fail for reconciliation instead of discarding work. If the
+previous PR was merged or closed before resolution and a newer upstream release
+exists, the pipeline creates a new PR. Main already current still stops first.
+
+Preparation re-exports applied core/model commits so their patch preimages and
+contexts match the selected upstream; generated shards stay compiler-owned.
+It then independently replays the complete queue in a fresh Git repository
+containing only upstream's reachable history and requires the same native SHA.
+This catches queues that passed only because the preparation runner retained
+old intermediate patch objects. `cold-replay.json` is retained in preparation
+recovery evidence; failed replay status and mail patches reach the repair agent.
+Patch application failure in the Quality canary's `Run just llama-prepare` step
+is sent to candidate repair, while recognized network, disk and runner failures
+remain infrastructure failures.
+
 The successful path has one full CI pass. A failed candidate may receive one
 agent repair followed by full CI on a fresh candidate. Preparation and repair
 run directly on the native JY Linux runner in group
@@ -845,10 +884,8 @@ jobs do not use the hosted CPU container, which would hide the runner
 installation. Just remains pinned; GitHub CLI is checked with `gh --version`
 and used directly from the managed image. Native prerequisites include
 LLVM/Clang 22 under `/usr/lib/llvm-22`. A preflight checks the repair executable
-and native tools before preparation. The schedule stays disabled until
-unchanged-pin and changed-pin
-acceptance pilots demonstrate preparation, repair, full CI and exact-source PR
-publication. Use `force_check=true` to check the unchanged pin without opening
+and native tools before preparation. Use manual dispatch with `force_check=true`
+to check the unchanged pin without opening
 an upgrade PR; the previous `force_certify` and `suite` inputs are removed.
 
 ### Graph coverage
@@ -912,9 +949,15 @@ compatibility. There is no family certification or experimental bypass.
 
 On the JY workflow jobs, the default repair command is
 `goose run --with-builtin developer --text`, with the diagnostic
-prompt appended as one argument. `GOOSE_MODE=auto` keeps repair noninteractive and session naming is disabled. The JY runner must
-already provide Goose and its provider authentication. A repository variable
-`SKIPPY_UPGRADE_REPAIR_COMMAND` may override the command with a JSON argv array.
+prompt appended as one argument. The preparation step and both CI repair rounds
+set `GOOSE_MODEL=glm-5.3` and `GOOSE_THINKING_EFFORT=high` in the step environment
+so they take precedence over runner defaults. The JY runner provides Goose and
+provider authentication. Its gateway grant must include `glm-5.3`. The repair
+controller sets `output_config.effort` in the job-scoped Z.AI gateway profile so
+Goose passes the selected effort to the Anthropic-compatible endpoint.
+`GOOSE_MODE=auto` keeps repair noninteractive and session naming is disabled.
+The repository variable `SKIPPY_UPGRADE_REPAIR_COMMAND` may override the command
+with a JSON argv array.
 The preflight verifies the selected executable without opening an agent session.
 Build, generation and repair subprocesses inherit the job environment, including
 Goose configuration, JY's job-scoped `JIANYANG_GATEWAY_TOKEN`, GitHub Actions
@@ -1047,8 +1090,9 @@ rejects a failed row. Then exercise a canary and a dispatched prerelease. Verify
 all enabled bundles, private authenticated downloads, clean installation and
 CPU/Metal/CUDA serving.
 Exercise partial draft upload recovery and published-release overwrite refusal.
-Enable the llama schedule only after source regeneration, full candidate CI,
-bounded repair and exact-commit PR publication work in acceptance pilots.
+Keep source regeneration, bounded repair, full candidate CI and exact-commit PR
+publication gates on scheduled llama upgrades. An already-current release must
+finish at hosted resolution without entering those stages.
 
 No hosted/hardware capacity or secret configuration is implied by these files.
 

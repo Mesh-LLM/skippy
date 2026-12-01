@@ -1,4 +1,4 @@
-From ea2d499bfaea083c5ed3a38182a5f8c9bdd18e7c Mon Sep 17 00:00:00 2001
+From c67f3e8c0601ba6a9029628889e8ed4552cd00eb Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Mon, 23 Nov 2026 13:51:35 +1100
 Subject: [PATCH] Skip clearing reclaimed KV chunks fully overwritten by raw
@@ -12,10 +12,10 @@ Subject: [PATCH] Skip clearing reclaimed KV chunks fully overwritten by raw
  4 files changed, 88 insertions(+), 14 deletions(-)
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index cd6340976..86e25d60f 100644
+index c89e0f21c..b452ec36e 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -486,6 +486,12 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -495,6 +495,12 @@ if (LLAMA_STAGE_BUILD_TESTS)
          endforeach()
      endfunction()
      add_skippy_sampling_history_tests(gemma skippy-model-loader-fixtures dense)
@@ -29,7 +29,7 @@ index cd6340976..86e25d60f 100644
      add_skippy_sampling_history_tests(granitehybrid skippy-noalloc-granite-hybrid-fixture recurrent)
  
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index a06758f9d..0099261f9 100644
+index 1962d3a7a..e4ea26293 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -645,7 +645,7 @@ void llama_kv_cache::release_free_chunks(uint32_t stream) {
@@ -227,5 +227,5 @@ index 1e636d0f3..db4a27bd2 100644
          for (const bool full : {false, true}) {
              if (grammar) {
 -- 
-2.56.1
+2.56.0
 

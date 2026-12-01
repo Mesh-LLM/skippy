@@ -1,4 +1,4 @@
-From bb465d61c666859668d6688e3553b07d3e4baad8 Mon Sep 17 00:00:00 2001
+From c592f5bb8f8d61f973e210621f8f2d39a59004cb Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Sat, 28 Nov 2026 03:43:53 +1100
 Subject: [PATCH] metal: trace command buffers in chunked graph submission

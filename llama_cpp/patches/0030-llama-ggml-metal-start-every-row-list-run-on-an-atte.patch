@@ -1,4 +1,4 @@
-From f8442155749d16f1d8391a989b3a32186d853064 Mon Sep 17 00:00:00 2001
+From bc11fe2fa212afbb67dd9d6c26f38e9b2723635b Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sun, 8 Nov 2026 12:17:27 +1100
 Subject: [PATCH] llama, ggml-metal: start every row-list run on an attention
@@ -33,10 +33,10 @@ Claude-Session: https://claude.ai/code/session_01QA3dWey3RBtBgDz1Tery9Y
  create mode 100644 tests/test-skippy-kv-rows-aligned.cpp
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 3448e8b12..cd1acf45d 100644
+index 9d177288d..f1886e972 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -3626,19 +3626,29 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -3685,19 +3685,29 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
      GGML_ASSERT(!has_rows || ne11_attn % OP_FLASH_ATTN_EXT_NCPSG == 0);
      GGML_ASSERT(!has_rows || ne11_attn % OP_FLASH_ATTN_EXT_VEC_NCPSG == 0);
  
@@ -91,7 +91,7 @@ index adfe8d816..f61b0b919 100644
                      const int first = rows_list[ic];
                      const int last  = rows_list[ic + C - 1];
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index d16641afa..6097c870e 100644
+index fea9e839c..38215348a 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -2696,6 +2696,22 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
@@ -117,7 +117,7 @@ index d16641afa..6097c870e 100644
      for (uint32_t s = 0; s < n_slices; ++s) {
          // a cell shared by several sequences of the slice is counted once per sequence, an upper bound is enough
          uint32_t n = 0;
-@@ -3307,7 +3323,12 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
+@@ -3303,7 +3319,12 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
          const auto & cells = v_cells[0];
          int32_t * data = (int32_t *) attn_mask.rows->data;
  
@@ -252,7 +252,7 @@ index 6b15791a4..8775a4e6b 100644
      // return -1 if the sequence is not present
      llama_pos seq_pos_min(llama_seq_id seq_id) const {
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index b4656519d..dba88877a 100644
+index 713495529..26fe9aa16 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -193,6 +193,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
@@ -429,5 +429,5 @@ index 000000000..5cc440ab3
 +    return failures != 0;
 +}
 -- 
-2.56.1
+2.56.0
 

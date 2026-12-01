@@ -106,7 +106,6 @@ def execute(profile, key, mode):
         raise ValueError("insufficient free unified memory for weights and runtime reserve")
     peer_context = PeerControl.from_environment(sha, key, profile) if mode == "split" else nullcontext()
     with (
-        failure_diagnostics(output, sha, f"{key}-{mode}", profile),
         peer_context as peer,
         tempfile.TemporaryDirectory(prefix="skippy-inference-kv-", dir=Path.cwd()) as cache_dir,
     ):
@@ -130,7 +129,7 @@ def execute(profile, key, mode):
                 "--model-path", str(model), "--model-id", coordinate,
             ]
         log = output / "server.log"
-        with log.open("wb") as stream:
+        with failure_diagnostics(output, sha, f"{key}-{mode}", profile), log.open("wb") as stream:
             # Keep formation identity observable while the leader runs longer
             # nightly/release numerical checks, before starting its serving child.
             if not worker and profile != "pr":

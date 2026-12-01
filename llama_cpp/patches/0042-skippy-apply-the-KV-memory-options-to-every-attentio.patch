@@ -1,4 +1,4 @@
-From 1cec01daf71acdc9aea5cc904614f538169d2036 Mon Sep 17 00:00:00 2001
+From 627ec71a6052ebec7dac6f5ac51d9f8f3fe472a8 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Wed, 18 Nov 2026 20:05:54 +1100
 Subject: [PATCH] skippy: apply the KV memory options to every attention cache
@@ -56,5 +56,5 @@ index c62b1e629..a8a3757ca 100644
          return { iswa->get_base(), iswa->get_swa() };
      }
 -- 
-2.56.1
+2.56.0
 

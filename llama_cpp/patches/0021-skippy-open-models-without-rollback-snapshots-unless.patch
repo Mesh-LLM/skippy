@@ -1,4 +1,4 @@
-From 9dcf436aae694fbafdc9cf1e5f173f3af77df181 Mon Sep 17 00:00:00 2001
+From 2f57a6738a260030326559421e181698942a89b9 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Tue, 10 Nov 2026 21:05:00 +1100
 Subject: [PATCH] skippy: open models without rollback snapshots unless a plan
@@ -63,10 +63,10 @@ index 856c98f97..10ea60e7c 100644
  
  /** @brief Sentinel for `skippy_runtime_config` tri-state fields: keep the derived default. */
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 2e85dbfe1..fb1c5b560 100644
+index 85a8a59cc..d48a6ebaf 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -435,6 +435,33 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -444,6 +444,33 @@ if (LLAMA_STAGE_BUILD_TESTS)
      add_skippy_verify_rollback_test(qwen4exp qwen4exp-moe.gguf)
      # lfm2's fixture slides its attention window, so it checkpoints every window.
      add_skippy_verify_rollback_test(lfm2 lfm2-dense.gguf sliding-window)
@@ -770,5 +770,5 @@ index 000000000..f78090f2c
 +    return 0;
 +}
 -- 
-2.56.1
+2.56.0
 

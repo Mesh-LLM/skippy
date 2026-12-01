@@ -1,4 +1,4 @@
-From de42cb4d3632d3e287b77d5e48817b1d69bfb6cb Mon Sep 17 00:00:00 2001
+From 189fdd57775c79eafa75cb96f6924cc00e0fe3de Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Mon, 23 Nov 2026 14:44:16 +1100
 Subject: [PATCH] skippy: import raw KV pages from borrowed chunks
@@ -12,10 +12,10 @@ Subject: [PATCH] skippy: import raw KV pages from borrowed chunks
  5 files changed, 177 insertions(+), 22 deletions(-)
 
 diff --git a/include/skippy/state.h b/include/skippy/state.h
-index fc5dcd389..8dbf42c99 100644
+index 6f8a93484..489d72a4c 100644
 --- a/include/skippy/state.h
 +++ b/include/skippy/state.h
-@@ -216,6 +216,24 @@ LLAMA_API enum skippy_status skippy_import_kv_page(
+@@ -218,6 +218,24 @@ LLAMA_API enum skippy_status skippy_import_kv_page(
          size_t input_bytes,
          struct skippy_error ** out_error);
  
@@ -41,7 +41,7 @@ index fc5dcd389..8dbf42c99 100644
  LLAMA_API enum skippy_status skippy_import_cachegen_kv_page_v1(
          struct skippy_session * session,
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 7d7901d8e..652457368 100644
+index c030afcfe..6074b0a1d 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -2183,11 +2183,54 @@ bool llama_kv_cache::stage_import_kv_page(
@@ -100,7 +100,7 @@ index 7d7901d8e..652457368 100644
      if (desc.version != 1) {
          error = "unsupported native KV page descriptor version";
          return false;
-@@ -2287,6 +2330,21 @@ bool llama_kv_cache::stage_import_kv_page(
+@@ -2291,6 +2334,21 @@ bool llama_kv_cache::stage_import_kv_page(
          return true;
      }
  
@@ -122,7 +122,7 @@ index 7d7901d8e..652457368 100644
      llama_ubatch ubatch = {};
      auto udata = std::make_shared<llama_ubatch::data_t>();
      const uint32_t n_tokens = static_cast<uint32_t>(desc.token_count);
-@@ -2364,13 +2422,12 @@ bool llama_kv_cache::stage_import_kv_page(
+@@ -2368,13 +2426,12 @@ bool llama_kv_cache::stage_import_kv_page(
      apply_ubatch(sinfo, ubatch, overwrites_full_rows);
  
      const auto cell_runs = llama_kv_cache_cell_runs(sinfo.idxs[0]);
@@ -139,7 +139,7 @@ index 7d7901d8e..652457368 100644
          }
      }
  
-@@ -2382,9 +2439,8 @@ bool llama_kv_cache::stage_import_kv_page(
+@@ -2386,9 +2443,8 @@ bool llama_kv_cache::stage_import_kv_page(
              }
              auto * v = layer->v_stream[strm];
              for (const auto & run : cell_runs) {
@@ -151,7 +151,7 @@ index 7d7901d8e..652457368 100644
              }
          }
      } else {
-@@ -2396,10 +2452,8 @@ bool llama_kv_cache::stage_import_kv_page(
+@@ -2400,10 +2456,8 @@ bool llama_kv_cache::stage_import_kv_page(
              const uint32_t n_embd_v_gqa = hparams.n_embd_v_gqa(layer->il);
              for (uint32_t j = 0; j < n_embd_v_gqa; ++j) {
                  for (const auto & run : cell_runs) {
@@ -163,7 +163,7 @@ index 7d7901d8e..652457368 100644
                  }
              }
          }
-@@ -2410,14 +2464,13 @@ bool llama_kv_cache::stage_import_kv_page(
+@@ -2414,14 +2468,13 @@ bool llama_kv_cache::stage_import_kv_page(
          for (const auto * layer : selected) {
              auto * k_idx = layer->k_idx_stream[strm];
              for (const auto & run : cell_runs) {
@@ -182,7 +182,7 @@ index 7d7901d8e..652457368 100644
  
  static uint16_t skippy_cachegen_read_u16(const uint8_t * bytes) {
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index f77e14586..a886ac793 100644
+index 52c06ffa4..e1763c7ad 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -15,6 +15,7 @@ struct llama_hparams;
@@ -294,7 +294,7 @@ index bab58a50f..bc842ee9e 100644
  
  enum skippy_status skippy_import_cachegen_kv_page_v1(struct skippy_session *                  session,
 diff --git a/src/skippy/tests/async_state.cpp b/src/skippy/tests/async_state.cpp
-index efe8d28ba..ba1de093b 100644
+index 1937d38b7..972a8b25b 100644
 --- a/src/skippy/tests/async_state.cpp
 +++ b/src/skippy/tests/async_state.cpp
 @@ -71,6 +71,13 @@ void test_plain_restore_parity(skippy_session * source, skippy_session * target)

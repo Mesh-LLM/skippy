@@ -11,11 +11,11 @@
 //! calls [`drain_runtime_events`] on its own schedule and pays for all of
 //! that there.
 //!
-//! It used to call an installed `Box<dyn FnMut>` sink inline, under a
-//! mutex, and that sink went on to take an identity-registry lock,
-//! allocate several owned strings, reserve a slot, and submit -- all on the
-//! native worker's thread, with the sink mutex held for the whole of it.
-//! Two callbacks from different native threads serialized on that mutex
+//! The callback must not do more than that: an inline sink call under a
+//! mutex that goes on to take an identity-registry lock, allocate owned
+//! strings, reserve a slot, and submit runs all of it on the native
+//! worker's thread with the sink mutex held for the whole of it, and two
+//! callbacks from different native threads serialize on that mutex
 //! against each other and against every install or clear.
 //!
 //! ## Loss is bounded and counted
@@ -555,9 +555,9 @@ mod tests {
     /// still served: the trampoline takes no lock the clear path holds, so
     /// it can neither deadlock nor lose the record.
     ///
-    /// This used to be the delicate case -- the sink had to be kept alive
-    /// across a native call that was itself waiting for callbacks to
-    /// return. There is no sink to keep alive now.
+    /// With a sink this is the delicate case -- the sink must be kept alive
+    /// across a native call that is itself waiting for callbacks to
+    /// return. The ring has no such lifetime to manage.
     #[test]
     fn a_callback_during_native_clear_is_still_recorded() {
         let _test_guard = test_guard();

@@ -1,4 +1,4 @@
-From 1b3d6e6cca3bf7017c4e6ff89dd85b610f43af92 Mon Sep 17 00:00:00 2001
+From a54afa75ddde8773b6e586ee8ab52fac05dbd606 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 07:18:03 +1100
 Subject: [PATCH] test: align fused operation diagnostics with upstream
@@ -22,5 +22,5 @@ index f1a028195..5aab920cd 100644
          case LLM_FUSED_OP_DSV4_HC_COMB:       return "DeepSeek V4 HC comb";
          case LLM_FUSED_OP_DSV4_HC_POST:       return "DeepSeek V4 HC post";
 -- 
-2.56.1
+2.56.0
 

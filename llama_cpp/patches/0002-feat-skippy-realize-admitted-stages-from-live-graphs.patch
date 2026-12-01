@@ -1,4 +1,4 @@
-From 80217d28206f5240e9d0697a374638f5fef7f912 Mon Sep 17 00:00:00 2001
+From 15b4372009aa2a9729bfe96171982f339bff9356 Mon Sep 17 00:00:00 2001
 From: James Dumay <james@generalinference.xyz>
 Date: Tue, 13 Oct 2026 22:06:42 +1100
 Subject: [PATCH] feat(skippy): realize admitted stages from live graphs
@@ -1529,7 +1529,7 @@ index e6f4be6a2..9b4c5a7dc 100644
 +    static void init(llama_batch_ext & batch_ext, const llama_batch & batch_inp, size_t n_embd_row = 0, bool activation_positions = false);
  };
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index aa0b93045..d73188ffb 100644
+index 35308bf3e..545347cd7 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -2214,7 +2214,9 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
@@ -17982,5 +17982,5 @@ index 49e2b0755..93f8e4ef5 100644
          llama_token  token[3]    = { 5, 6, 7 };
          llama_pos    pos[3]      = { 3, 4, 5 };
 -- 
-2.56.1
+2.56.0
 

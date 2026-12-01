@@ -1,4 +1,4 @@
-From 1a0005ecf541afff81aefe5655cb33df822792b7 Mon Sep 17 00:00:00 2001
+From e5cad9c47ecd27b4a78c87aafc8d8a141c870f7e Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 23 Nov 2026 09:41:37 +1100
 Subject: [PATCH] memory: avoid redundant recurrent staging and admit Metal
@@ -21,10 +21,10 @@ Subject: [PATCH] memory: avoid redundant recurrent staging and admit Metal
  create mode 100644 src/skippy/tests/recurrent_copy.cpp
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 2e5413e07..433974243 100644
+index f9bac503d..51ad1fb4f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1546,7 +1546,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -1594,7 +1594,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
  
      const auto * props = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
      const int tuned_rows = ggml_metal_routed_tuning::rows(
@@ -115,10 +115,10 @@ index 3d858b56f..183cb0666 100644
  // FA vec selection buckets. ne01 (query rows) splits decode (==1) from batch (>=2), the
  // batch side refined into {2,3,4,5}: Q>1 reuses one K/V load across rows, so it only pays
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index 8dc54b26a..d4261b6b7 100644
+index 1e3b5e1c7..d6238a1ed 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
-@@ -1015,7 +1015,7 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
+@@ -1020,7 +1020,7 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
  
  static bool ggml_backend_metal_prefers_host_greedy(ggml_backend_dev_t dev) {
      const auto * props = ggml_metal_device_get_props((ggml_metal_device_t) dev->context);
@@ -128,10 +128,10 @@ index 8dc54b26a..d4261b6b7 100644
  
  static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const char * name) {
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 4aeb1b11e..e4ed468c7 100644
+index 829600868..449e8e546 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -500,6 +500,12 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -441,6 +441,12 @@ if (LLAMA_STAGE_BUILD_TESTS)
      set_tests_properties(skippy_generate_gemma_fixture PROPERTIES
          FIXTURES_SETUP skippy-model-loader-fixtures)
  
@@ -360,5 +360,5 @@ index 341ce6ca4..d15a76355 100644
          auto saved = *tensor;
          tensor->nb[1] = UINT64_MAX;
 -- 
-2.54.0 (Apple Git-157)
+2.56.0
 

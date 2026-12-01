@@ -478,8 +478,8 @@ fn l3_manager_from_env(config: &StageConfig) -> Result<Option<L3CacheManager>> {
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
     {
-        // There is no unbounded mode. Zero used to mean "no cap"; it is now
-        // rejected rather than silently reinterpreted.
+        // There is no unbounded mode. Zero is rejected rather than
+        // silently reinterpreted as "no cap".
         Some(0) => {
             let _ = skippy_events::diagnostics::emit(
                 skippy_events::diagnostics::ServingDiagnostic::Warning {

@@ -1,4 +1,4 @@
-From d9f08c76b06083ef157e96a5bac6455f25cb821b Mon Sep 17 00:00:00 2001
+From bfeb72c131a6cedbed12665c6794143beca44f69 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 13:13:03 +1100
 Subject: [PATCH] test: retain CacheGen fixture parameters through cache
@@ -23,5 +23,5 @@ index 3dcc05c64..094ec9769 100644
      llama_pos pos = kv_capacity;
      llama_seq_id seq = 1;
 -- 
-2.56.1
+2.56.0
 

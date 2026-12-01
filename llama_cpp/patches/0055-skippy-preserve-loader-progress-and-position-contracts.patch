@@ -1,4 +1,4 @@
-From 2131355cb1b6f70223bf87f743f610f50c761dbc Mon Sep 17 00:00:00 2001
+From a10c7ac57956d9a6a12996eca354966c07277e72 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 11:11:17 +1100
 Subject: [PATCH] skippy: preserve loader, sampling and position contracts
@@ -31,10 +31,10 @@ index fc5dcd389..6f8a93484 100644
  
  enum skippy_kv_page_codec {
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 0edcdb5e9..f042c2109 100644
+index ca18b3090..011055a63 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -2440,11 +2440,6 @@ int llama_context::decode(
+@@ -2430,11 +2430,6 @@ int llama_context::decode(
  
      GGML_ASSERT((cparams.causal_attn || cparams.n_ubatch >= n_tokens_all) && "non-causal attention requires n_ubatch >= n_tokens");
  
@@ -46,7 +46,7 @@ index 0edcdb5e9..f042c2109 100644
      // TODO: this clear of the buffer can easily be forgotten - need something better
      // sync first so any in-flight async copies into embd_seq complete before it is freed
      if (!embd_seq.empty()) {
-@@ -2454,6 +2449,12 @@ int llama_context::decode(
+@@ -2444,6 +2439,12 @@ int llama_context::decode(
      output_swaps.clear();
      embd_batch_idxs.clear();
  
@@ -59,7 +59,7 @@ index 0edcdb5e9..f042c2109 100644
      sched_reserve(graph_build_inputs);
  
      if (t_compute_start_us == 0) {
-@@ -5088,7 +5089,7 @@ llama_context * llama_init_from_model_with_graph_inputs(
+@@ -5084,7 +5085,7 @@ llama_context * llama_init_from_model_with_graph_inputs(
      }
  
      if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP &&
@@ -69,7 +69,7 @@ index 0edcdb5e9..f042c2109 100644
          return nullptr;
      }
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index deed32cbb..4b47eaf96 100644
+index e86784f5a..c030afcfe 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -2000,6 +2000,18 @@ bool llama_kv_cache::stage_export_kv_page(
@@ -113,10 +113,10 @@ index deed32cbb..4b47eaf96 100644
              desc.layer_end <= desc.layer_start ||
              static_cast<uint32_t>(desc.layer_end) > hparams.n_layer_all ||
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index 0e1fe9f27..9db5329d9 100644
+index 783705c0e..4da8cde42 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
-@@ -1701,7 +1701,10 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
+@@ -1788,7 +1788,10 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
      // unmap weights that a later context still has to upload.
      size_data = 0;
      if (!ctx_map.empty()) {
@@ -438,5 +438,5 @@ index 22b92c0a8..4145b5b0b 100644
              !check_exact_resident_selection(argv[1]) ||
              !check_multilane_context_capacity(argv[1])) {
 -- 
-2.56.1
+2.56.0
 

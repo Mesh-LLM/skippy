@@ -1,4 +1,4 @@
-From 251de2bf0b0b3c173a61c5fe338e285e3bc3cbc4 Mon Sep 17 00:00:00 2001
+From cab7580b8b8255c57f97025f43259df1a37d083b Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sun, 8 Nov 2026 11:03:23 +1100
 Subject: [PATCH] ggml-metal: let GGML_METAL_CAPTURE_DIR choose where a capture
@@ -31,5 +31,5 @@ index 539aca161..fdaf0fc14 100644
                  GGML_LOG_WARN("%s: capturing graph in %s\n", __func__, [path UTF8String]);
  
 -- 
-2.56.1
+2.56.0
 

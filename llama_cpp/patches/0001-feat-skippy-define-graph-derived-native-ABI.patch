@@ -1,4 +1,4 @@
-From c3c085fef9dcfd48fd501b1ff4b52a74ed4c2bb1 Mon Sep 17 00:00:00 2001
+From 0185b2ff6f1857859379999851ef6e983ab68d0a Mon Sep 17 00:00:00 2001
 From: James Dumay <james@generalinference.xyz>
 Date: Tue, 13 Oct 2026 22:06:42 +1100
 Subject: [PATCH] feat(skippy): define graph-derived native ABI
@@ -2249,5 +2249,5 @@ index 000000000..6aff32414
 +
 +#endif  // SKIPPY_WORKLOADS_H
 -- 
-2.56.1
+2.56.0
 

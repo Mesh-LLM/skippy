@@ -53,7 +53,7 @@ pub(in crate::frontend) struct InferenceGenerationIds {
     /// non-frontend callers (tests, direct embedding without a frontend
     /// request). Carried onto `GenerationStart`/`GenerationReceipt` so the
     /// runtime-event adapter can correlate a generation under the same
-    /// request root Task 11's OpenAI observer reserves.
+    /// request root the OpenAI frontend observer reserves.
     pub(in crate::frontend) frontend_request_id: Option<[u8; 16]>,
 }
 

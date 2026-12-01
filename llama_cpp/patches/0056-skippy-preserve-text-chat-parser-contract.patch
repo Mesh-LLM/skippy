@@ -1,4 +1,4 @@
-From dbab80d3a0c3da7e43c7f878b57b77fd282f5d88 Mon Sep 17 00:00:00 2001
+From cd14f0372b1f8f71572ef60d1b1a578038c0bd7a Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 13:04:07 +1100
 Subject: [PATCH] skippy: keep the text chat bridge compatible with token-aware
@@ -63,10 +63,10 @@ index c3362e2a7..d357342da 100644
          if (grammar != nullptr && grammar[0] != '\0') {
              params.grammar = grammar;
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 0ca07a326..436407741 100644
+index d79157d7f..64e6f1cca 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -349,6 +349,11 @@ llama_test_cmd(python3
+@@ -355,6 +355,11 @@ llama_test_cmd(python3
  llama_build_and_test(test-json-schema.cpp  LABEL behavior)
  llama_build_and_test(test-chat-auto-parser.cpp  LABEL behavior  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
  llama_build_and_test(test-chat-template.cpp  LABEL behavior)
@@ -186,5 +186,5 @@ index 000000000..62f23eb09
 +    }
 +}
 -- 
-2.56.1
+2.56.0
 

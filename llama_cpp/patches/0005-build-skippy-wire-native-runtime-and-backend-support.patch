@@ -1,4 +1,4 @@
-From a3f811db2eb7f2aa16af512b98ad31758388672b Mon Sep 17 00:00:00 2001
+From 72ec169df846d94fb143c9c26e6e6c0b07225e1c Mon Sep 17 00:00:00 2001
 From: James Dumay <james@generalinference.xyz>
 Date: Tue, 13 Oct 2026 22:06:42 +1100
 Subject: [PATCH] build(skippy): wire native runtime and backend support
@@ -1838,7 +1838,7 @@ index 39c1fbb48..bc4790fb8 100644
          foreach (TYPE_K IN LISTS FA_TYPES)
              if ("${TYPE_K}-${TYPE_V}" IN_LIST FA_COMBINATIONS)
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index a077e221e..cc98ce7a4 100644
+index 58e771d42..60096c0df 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
 @@ -243,6 +243,33 @@ extern "C" {
@@ -2187,7 +2187,7 @@ index 000000000..7118c9aa9
 +
 +#endif // !defined(GGML_USE_MUSA)
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 754b1033d..aa6fb297f 100644
+index 8bae60133..4700191f7 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -12,6 +12,7 @@
@@ -2198,7 +2198,7 @@ index 754b1033d..aa6fb297f 100644
  #include "ggml-cuda/clamp.cuh"
  #include "ggml-cuda/col2im-1d.cuh"
  #include "ggml-cuda/concat.cuh"
-@@ -91,6 +92,7 @@
+@@ -88,6 +89,7 @@
  #include <map>
  #include <memory>
  #include <mutex>
@@ -2206,7 +2206,7 @@ index 754b1033d..aa6fb297f 100644
  #include <cstdarg>
  #include <cstdio>
  #include <cstdlib>
-@@ -6671,7 +6673,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -4418,7 +4420,12 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                  return false;
              }
          case GGML_OP_DUP:
@@ -2220,7 +2220,7 @@ index 754b1033d..aa6fb297f 100644
          case GGML_OP_ARGMAX:
          case GGML_OP_COUNT_EQUAL:
              return true;
-@@ -7041,7 +7048,12 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -4788,7 +4795,12 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
      #endif
  
      #ifdef GGML_CUDA_FA_QUANTS
@@ -2234,7 +2234,7 @@ index 754b1033d..aa6fb297f 100644
      #endif
  
      {
-@@ -7076,6 +7088,329 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
+@@ -4823,6 +4835,329 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t
      GGML_UNUSED(reg);
  }
  
@@ -2564,7 +2564,7 @@ index 754b1033d..aa6fb297f 100644
  static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
      GGML_UNUSED(reg);
      if (strcmp(name, "ggml_backend_comm_init") == 0) {
-@@ -7101,6 +7436,11 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -4848,6 +5183,11 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_get_features") == 0) {
          return (void *)ggml_backend_cuda_get_features;
      }
@@ -2577,7 +2577,7 @@ index 754b1033d..aa6fb297f 100644
  }
  
 diff --git a/ggml/src/ggml-cuda/vendors/hip.h b/ggml/src/ggml-cuda/vendors/hip.h
-index a43814799..ed061411c 100644
+index a97233c1e..1ccfe1669 100644
 --- a/ggml/src/ggml-cuda/vendors/hip.h
 +++ b/ggml/src/ggml-cuda/vendors/hip.h
 @@ -32,6 +32,12 @@ typedef uint64_t ggml_cuda_thread_mask_t;
@@ -2606,7 +2606,7 @@ index 0ecc07c45..14168ffec 100644
      kernels/fa_f16.metal
      kernels/fa_f32.metal
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index c0466d62f..fa3e364bc 100644
+index c370ce9a7..009b4ce2e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
 @@ -1,6 +1,7 @@
@@ -2617,7 +2617,7 @@ index c0466d62f..fa3e364bc 100644
  
  #ifdef __cplusplus
  extern "C" {
-@@ -381,6 +382,12 @@ void   ggml_metal_buffer_clear        (ggml_metal_buffer_t buf, uint8_t value);
+@@ -382,6 +383,12 @@ void   ggml_metal_buffer_clear        (ggml_metal_buffer_t buf, uint8_t value);
  //
  struct ggml_metal_buffer_id ggml_metal_buffer_get_id(ggml_metal_buffer_t buf, const struct ggml_tensor * t);
  
@@ -4334,5 +4334,5 @@ index 640950c5c..4ea2217d0 100644
              cur = ggml_sqrt(ctx0, cur);
          }
 -- 
-2.56.1
+2.56.0
 

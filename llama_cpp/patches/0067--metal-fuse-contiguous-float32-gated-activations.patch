@@ -1,4 +1,4 @@
-From 761ea372985b504261f164255dd7672bb060b650 Mon Sep 17 00:00:00 2001
+From 5c2f864d3864cc17440649da703b1e7074f2ef09 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 19:12:07 +1100
 Subject: [PATCH] metal: fuse contiguous float32 gated activations
@@ -15,10 +15,10 @@ Subject: [PATCH] metal: fuse contiguous float32 gated activations
  8 files changed, 186 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 17be454a5938dff89c945cb0f7327a1f4a5855eb..e6c95c3af41650bc21ca42ea83d13688a3225a95 100644
+index 77dbbe7a0..e4a467436 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -303,6 +303,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_unary(ggml_metal
+@@ -314,6 +314,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_unary(ggml_metal
      return res;
  }
  
@@ -36,10 +36,10 @@ index 17be454a5938dff89c945cb0f7327a1f4a5855eb..e6c95c3af41650bc21ca42ea83d13688
      GGML_ASSERT(ggml_is_contiguous_1(op->src[0]));
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 7b66c9560b17a38ae33e8404b2745b531413f8e5..817049494f22750140e85b97dab97d80a4360a1b 100644
+index 2bbead4b5..492aafd34 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -118,6 +118,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_diag
+@@ -119,6 +119,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_diag
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_repeat            (ggml_metal_library_t lib, enum ggml_type tsrc);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_concat            (ggml_metal_library_t lib, enum ggml_type tsrc);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_unary             (ggml_metal_library_t lib, const struct ggml_tensor * op);
@@ -48,10 +48,10 @@ index 7b66c9560b17a38ae33e8404b2745b531413f8e5..817049494f22750140e85b97dab97d80
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_glu               (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sum               (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-index 6766b4bd998f4c16427ae1f76abd7fb203071193..737eb4cf26ee771ac2010f59731dbe4777cf8bb9 100644
+index f5e18f25d..1546621a7 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-@@ -815,6 +815,55 @@ static bool ggml_metal_fusion_check_mul_mat_add(
+@@ -823,6 +823,55 @@ static bool ggml_metal_fusion_check_mul_mat_add(
  
  // ---- patterns ------------------------------------------------------------
  
@@ -107,7 +107,7 @@ index 6766b4bd998f4c16427ae1f76abd7fb203071193..737eb4cf26ee771ac2010f59731dbe47
  static const std::vector<ggml_op> ops_norm_mul         = { GGML_OP_NORM, GGML_OP_MUL };
  static const std::vector<ggml_op> ops_norm_mul_add     = { GGML_OP_NORM, GGML_OP_MUL, GGML_OP_ADD };
  static const std::vector<ggml_op> ops_norm_scale       = { GGML_OP_NORM, GGML_OP_SCALE };
-@@ -863,6 +912,7 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
+@@ -871,6 +920,7 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
  };
  
  static const std::vector<ggml_op> ops_mul_mat_add = { GGML_OP_MUL_MAT, GGML_OP_ADD };
@@ -115,7 +115,7 @@ index 6766b4bd998f4c16427ae1f76abd7fb203071193..737eb4cf26ee771ac2010f59731dbe47
  
  static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
      { GGML_METAL_FUSION_NORM_MUL,     ops_norm_mul,         {}, false, ggml_metal_fusion_check_norm },
-@@ -913,6 +963,7 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+@@ -921,6 +971,7 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
      { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
  
      { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
@@ -124,7 +124,7 @@ index 6766b4bd998f4c16427ae1f76abd7fb203071193..737eb4cf26ee771ac2010f59731dbe47
  
  // ---- alloc deps -----------------------------------------------------------
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
-index 5d994c249a984a63c6bb8958c8befb8fbd33e47e..f49f02b7e410a61c864066dbb7227b52b61d531d 100644
+index 5d994c249..f49f02b7e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.h
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
 @@ -43,6 +43,7 @@ typedef enum ggml_metal_fusion_id {
@@ -136,10 +136,10 @@ index 5d994c249a984a63c6bb8958c8befb8fbd33e47e..f49f02b7e410a61c864066dbb7227b52
  
  struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp
 diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
-index 7fd9d97cff223b05e003b25e3444ee4c735f9284..823a4393363bc31988b9bc17d841e6ee47c2ab1c 100644
+index a8de8f7f6..6ed51e8bc 100644
 --- a/ggml/src/ggml-metal/ggml-metal-impl.h
 +++ b/ggml/src/ggml-metal/ggml-metal-impl.h
-@@ -247,6 +247,13 @@ typedef struct {
+@@ -252,6 +252,13 @@ typedef struct {
      float    max;
  } ggml_metal_kargs_unary;
  
@@ -154,10 +154,10 @@ index 7fd9d97cff223b05e003b25e3444ee4c735f9284..823a4393363bc31988b9bc17d841e6ee
      int32_t  ne00;
      int32_t  ne01;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 9e68f20d92d5757a14f97e64e451c9e89077ff2d..4183f8eb4dd43e17dc2338222de392ce2519e51a 100644
+index e853e57d6..a8e346280 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -862,6 +862,29 @@ int ggml_metal_op_acc(ggml_metal_op_t ctx, int idx) {
+@@ -869,6 +869,29 @@ int ggml_metal_op_acc(ggml_metal_op_t ctx, int idx) {
  int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
      ggml_tensor * op = ctx->node(idx);
  
@@ -188,7 +188,7 @@ index 9e68f20d92d5757a14f97e64e451c9e89077ff2d..4183f8eb4dd43e17dc2338222de392ce
      if (op->op == GGML_OP_UNARY && ctx->use_fusion() &&
          (ggml_get_unary_op(op) == GGML_UNARY_OP_SOFTPLUS || ggml_get_unary_op(op) == GGML_UNARY_OP_SIGMOID)) {
 diff --git a/ggml/src/ggml-metal/kernels/unary.metal b/ggml/src/ggml-metal/kernels/unary.metal
-index b361da996ffaa0d90346c99288ea0cff20d2440a..8ccb689fc1c4e25cda32531e5c9dbeb7a3d4ece5 100644
+index c8a441609..56c6e3b7d 100644
 --- a/ggml/src/ggml-metal/kernels/unary.metal
 +++ b/ggml/src/ggml-metal/kernels/unary.metal
 @@ -3,6 +3,30 @@
@@ -223,7 +223,7 @@ index b361da996ffaa0d90346c99288ea0cff20d2440a..8ccb689fc1c4e25cda32531e5c9dbeb7
  inline constexpr T ggml_metal_unary_cast(U x) {
      return (T) x;
 diff --git a/tests/test-metal-graph-optimize.cpp b/tests/test-metal-graph-optimize.cpp
-index c46987b12c4ef805b6850f6b6aaf7d8c3d143e77..29e700cd891c341b45a62f80902aaa4a45376b12 100644
+index c46987b12..29e700cd8 100644
 --- a/tests/test-metal-graph-optimize.cpp
 +++ b/tests/test-metal-graph-optimize.cpp
 @@ -273,13 +273,81 @@ static bool check_chained_pack_reader() {

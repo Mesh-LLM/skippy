@@ -601,7 +601,7 @@ impl PredictionReturnSinks {
 /// This is a *single bounded deadline*, not a retry budget: the sink is opened
 /// on the generation hot path, and `connect_downstream_socket` already bounds
 /// the connect itself, so wrapping this in an outer retry only compounds the
-/// worst-case stall (see PR #1011 review).
+/// worst-case stall.
 const RETURN_SINK_READY_READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Connect to `return_addr`, complete the ready handshake, and send the

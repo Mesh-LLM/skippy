@@ -1,4 +1,4 @@
-From 3d5cf0139546378726bdb58c88569ea1ac8a5ffd Mon Sep 17 00:00:00 2001
+From fe6671fdbfea003eaf79dc00e5c8828d717ea3b1 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Wed, 18 Nov 2026 20:05:26 +1100
 Subject: [PATCH] skippy: a helper takes a run's tasks only while that run
@@ -133,5 +133,5 @@ index e9b9284e0..677658b96 100644
      CHECK(skippy_task_pool::shared().helpers() <= skippy_task_pool::shared().ceiling());
      if (failures == 0) {
 -- 
-2.56.1
+2.56.0
 

@@ -1,4 +1,4 @@
-From 763a4ca6f43b96baee274f0dd579d40aefc85ad2 Mon Sep 17 00:00:00 2001
+From 812f1df3d909808cb5d566a18468090f82c8bdbd Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Tue, 10 Nov 2026 17:05:21 +1100
 Subject: [PATCH] skippy: size the unified KV pool and choose its memory
@@ -104,7 +104,7 @@ index 6d9028a18..fc5dcd389 100644
      SKIPPY_KV_PAGE_FLAG_V_TRANSPOSED      = 1 << 0,
      SKIPPY_KV_PAGE_FLAG_HAS_K_IDX         = 1 << 1,
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index fd08598b2..144a3e603 100644
+index f3400263e..d3394ba9d 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -426,9 +426,11 @@ llama_context::llama_context(
@@ -121,10 +121,10 @@ index fd08598b2..144a3e603 100644
              LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
              cparams.auto_fkvr = false;
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 9c68abc0c..b6833e580 100644
+index 60ae9769d..7422c0e5b 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -101,6 +101,9 @@ struct skippy_graph_build_inputs {
+@@ -102,6 +102,9 @@ struct skippy_graph_build_inputs {
      std::vector<std::string> activation_export_bindings;
      std::vector<std::string> resident_tensor_names;
      std::string execution_contract;
@@ -325,5 +325,5 @@ index 4875cf398..84e5d9c61 100644
 +void skippy_apply_kv_memory_config(llama_memory_t memory, const skippy_runtime_config * config);
  uint32_t skippy_graph_cache_capabilities(const llm_graph_result & result);
 -- 
-2.56.1
+2.56.0
 

@@ -1,4 +1,4 @@
-From f3b8b1a047359256739c46d9a7f77eb02a29e0bb Mon Sep 17 00:00:00 2001
+From 33d65a90aea33d4cdd5bd6d708b731605e5f616d Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Thu, 29 Oct 2026 19:55:52 -0400
 Subject: [PATCH] fix(skippy): take the argmax path for temperature-0 chains
@@ -17,7 +17,7 @@ Subject: [PATCH] fix(skippy): take the argmax path for temperature-0 chains
  create mode 100644 src/skippy/sampling_argmax.h
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 05108ad38..ead5ea4b4 100644
+index a2cd419b3..d3e29d8e2 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -50,6 +50,7 @@ add_library(llama
@@ -28,7 +28,7 @@ index 05108ad38..ead5ea4b4 100644
              skippy/execution-batch.cpp
              skippy/execution-single.cpp
              skippy/model_load_config.cpp
-@@ -417,7 +418,7 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -426,7 +427,7 @@ if (LLAMA_STAGE_BUILD_TESTS)
      target_compile_features(skippy-sampling-history PRIVATE cxx_std_17)
      target_link_libraries(skippy-sampling-history PRIVATE llama)
      function(add_skippy_sampling_history_tests family fixture state)
@@ -486,5 +486,5 @@ index b191ecf34..5ae8e15b4 100644
          for (const bool full : {false, true}) {
              if (grammar) {
 -- 
-2.56.1
+2.56.0
 

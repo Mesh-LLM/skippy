@@ -1,4 +1,4 @@
-From 5ab7d5111a34b8ebdc300069dd050cfcf4276621 Mon Sep 17 00:00:00 2001
+From 224131e6edbf4b1a06037441551184fdf30bdb23 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sun, 8 Nov 2026 20:18:33 +1100
 Subject: [PATCH] llama: zero KV pool cells as the high-water mark advances,
@@ -34,7 +34,7 @@ Claude-Session: https://claude.ai/code/session_01QA3dWey3RBtBgDz1Tery9Y
  6 files changed, 103 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index 208e129c2..284543ee0 100644
+index 83ad19bea..968afd56c 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
 @@ -64,6 +64,8 @@ extern "C" {
@@ -62,7 +62,7 @@ index 7b4d3a6d0..bf76ab6cc 100644
      return ggml_backend_buft_is_host(ggml_backend_buffer_get_type(buffer));
  }
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 6097c870e..ebbe8b8f6 100644
+index 38215348a..569aa54b4 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -62,6 +62,14 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
@@ -248,5 +248,5 @@ index 37d01ed11..b6b84c315 100644
      // the memory used by the tensors: the buffer sizes, or the simulated sizes if no_alloc is set
      std::map<ggml_backend_buffer_type_t, size_t> memory_breakdown() const;
 -- 
-2.56.1
+2.56.0
 

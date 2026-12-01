@@ -109,7 +109,24 @@ contract; no downstream product's workflow topology applies here.
   It cannot move an existing tag or publish an incomplete
   artifact matrix. Canary runs leave main, tags, and publication untouched.
 - `.github/workflows/llama-upgrade.yml` keeps control on protected main, prepares
-  an immutable candidate and runs existing full CI. Graph contracts and
+  an immutable candidate and runs existing full CI. It runs nightly at 20:17
+  Australia/Sydney (including daylight saving) and on manual dispatch. Resolve
+  the latest published release first; an unchanged immutable pin stops in the
+  read-only hosted resolver before PR queries, publisher authentication or native
+  work. If one same-repository automation upgrade PR is open, snapshot its
+  branch, head and pin and admit its collaborator or configured publisher App
+  author. Carry its allowlisted repairs onto current protected main with a
+  three-way merge, select the latest upstream pin and return conflicts to the
+  bounded repair session. Preserve the previous commits in the unverified
+  preparation recovery bundle. Freeze a direct-child candidate and run fresh
+  full CI even when the open PR already selects that upstream release. Publish
+  the exact successful candidate to the same branch using an explicit lease on
+  the observed old head, and refresh that PR's title and description. A changed
+  or closed PR requires fresh resolution; never overwrite concurrent repairs.
+  Multiple open upgrade PRs fail for reconciliation. If the previous PR was
+  merged or closed, a newer upstream release creates a new PR.
+  Only explicit manual `force_check=true` validates an unchanged pin and
+  never publishes it. Graph contracts and
   small synthetic execution tests remain the architectural regression gate.
   There is no additional live-model CPU, CUDA or Spark upgrade battery.
   Registered synthetic cases must match their metadata and test modes. Uncovered
@@ -142,6 +159,14 @@ contract; no downstream product's workflow topology applies here.
   committed native changes against upstream. Upload unverified recovery on
   failure/cancellation before verbose logs; never admit it as CI evidence.
   A repaired candidate receives fresh full CI.
+  Re-export the applied core/model queue against the selected upstream before
+  generating compiler-owned shards. Before freezing, replay the complete queue
+  in a fresh repository fetched from upstream's reachable history only, without
+  local clone objects or alternates, and require the identical prepared native
+  SHA. Retain cold-replay evidence and failures with preparation diagnostics.
+  Patch application failures in `Run just llama-prepare` are candidate failures
+  and return to bounded source repair; recognized network/disk/runner failures
+  still stop source repair.
   Every local verification pass must run the existing CPU `just lint`,
   `just test` and `just llama-check` gates against the same prepared native
   tree before freezing a candidate. Source failures return to the same Goose

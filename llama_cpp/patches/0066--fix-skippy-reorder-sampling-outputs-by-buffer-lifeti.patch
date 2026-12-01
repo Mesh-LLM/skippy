@@ -1,4 +1,4 @@
-From 62ecdb80249f657b997581e51b4dcdfbfb0fa2a9 Mon Sep 17 00:00:00 2001
+From be1f96cdc640e96f113d145b6cda5c78c7b9491b Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 16:40:17 +1100
 Subject: [PATCH] fix(skippy): reorder sampling outputs by buffer lifetime
@@ -13,10 +13,10 @@ Subject: [PATCH] fix(skippy): reorder sampling outputs by buffer lifetime
  create mode 100644 src/skippy/tests/output_reorder_fixture.cpp
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 89032747c612daf5ff1cbd91700edbf3b5f9e69e..edf38e40c71e23ca6fc4959b881dcebb8b390c08 100644
+index 5e6dcdfc1..b6e0fa6dc 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -475,6 +475,8 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -496,6 +496,8 @@ if (LLAMA_STAGE_BUILD_TESTS)
      target_link_libraries(skippy-sampling-history PRIVATE llama)
      add_test(NAME skippy_resident_checkpoint_gpu_long COMMAND skippy-sampling-history resident-gpu-long)
      set_tests_properties(skippy_resident_checkpoint_gpu_long PROPERTIES SKIP_RETURN_CODE 77)
@@ -26,10 +26,10 @@ index 89032747c612daf5ff1cbd91700edbf3b5f9e69e..edf38e40c71e23ca6fc4959b881dcebb
          foreach(mode grammar penalty resident argmax)
              add_test(NAME skippy_sampling_history_${family}_${mode}
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 1858847f76c49db2d0ca4e14b061414ba10e0908..57b96a094afce3f30679bb450e52f6ada3033e4c 100644
+index 011055a63..f2a65001e 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -3079,7 +3079,9 @@ void llama_context::output_reorder() {
+@@ -3087,7 +3087,9 @@ void llama_context::output_reorder() {
              }
          }
  
@@ -41,7 +41,7 @@ index 1858847f76c49db2d0ca4e14b061414ba10e0908..57b96a094afce3f30679bb450e52f6ad
              assert(sampling.probs.size > 0);
              assert(sampling.candidates.size > 0);
 diff --git a/src/llama-context.h b/src/llama-context.h
-index 020f55b788b2a38208046d6b6bfb02276d604ac4..096b47587b945722a26c818efd4e33db643f9a65 100644
+index e09428d41..3f7b1a0fa 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -123,6 +123,9 @@ struct llama_context {
@@ -56,7 +56,7 @@ index 020f55b788b2a38208046d6b6bfb02276d604ac4..096b47587b945722a26c818efd4e33db
  
 diff --git a/src/skippy/tests/output_reorder_fixture.cpp b/src/skippy/tests/output_reorder_fixture.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..4dd53a83ddc069a147003b4ba7d1f53a547fda57
+index 000000000..4dd53a83d
 --- /dev/null
 +++ b/src/skippy/tests/output_reorder_fixture.cpp
 @@ -0,0 +1,61 @@
@@ -123,10 +123,10 @@ index 0000000000000000000000000000000000000000..4dd53a83ddc069a147003b4ba7d1f53a
 +}
 \ No newline at end of file
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index 9c7ca2a8440f79036f814e53331ee53283c2b303..cf943665c80ea77413f17d8ba0f923001e09fc70 100644
+index ee555231f..fea240bea 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
-@@ -1032,6 +1032,7 @@ int main(int argc, char ** argv) {
+@@ -1090,6 +1090,7 @@ int main(int argc, char ** argv) {
      skippy_error * error = nullptr;
      const auto status = skippy_model_open(argv[1], &config, &model, &error);
      ok(status, error);

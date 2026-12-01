@@ -1,4 +1,4 @@
-From 1d3374f843d1076d856c09118306f2697c3ff406 Mon Sep 17 00:00:00 2001
+From 1c2baf00202d7a2414e5a96b8ec0a66292efa512 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Thu, 12 Nov 2026 12:25:11 +1100
 Subject: [PATCH] skippy: sample a wave through a configurable executor
@@ -71,7 +71,7 @@ index 31ce347ea..58b157319 100644
      // config.
      /** @brief Whether the backend offloads host tensor operations to device (mirrors upstream `op_offload`). SKIPPY_TRISTATE_AUTO preserves llama.cpp's derived default (enabled); FALSE/TRUE force the value. */
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index c6675d944..cd6340976 100644
+index ef3526dee..c89e0f21c 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -84,6 +84,8 @@ add_library(llama
@@ -397,7 +397,7 @@ index 000000000..e33523ea7
 +    std::vector<std::thread> threads; // grown by run() under `turn`
 +};
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 25b8bab5f..35dda15c4 100644
+index 4189d102d..18134816d 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -195,6 +195,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
@@ -587,5 +587,5 @@ index 000000000..e9b9284e0
 +    return failures == 0 ? 0 : 1;
 +}
 -- 
-2.56.1
+2.56.0
 

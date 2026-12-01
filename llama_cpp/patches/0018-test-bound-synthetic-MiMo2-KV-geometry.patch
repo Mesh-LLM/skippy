@@ -1,4 +1,4 @@
-From 802d48d103eabf055002cab1687c36e6ecc9f9b0 Mon Sep 17 00:00:00 2001
+From 35bc269d756620a97924bd67793fc4c767cf2fe5 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Tue, 17 Nov 2026 22:14:38 +1100
 Subject: [PATCH] test: bound MiMo2 KV geometry and derive fused MTP shape from
@@ -27,10 +27,10 @@ index c45915888..3a520bdda 100644
              gguf_add_tensor(output.get(), qkv);
          }
 diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
-index bc15ea0da..24f3e36f8 100644
+index f4c09dc49..37115641b 100644
 --- a/tests/test-llama-archs.cpp
 +++ b/tests/test-llama-archs.cpp
-@@ -398,6 +398,13 @@ static gguf_context_ptr get_gguf_ctx(
+@@ -400,6 +400,13 @@ static gguf_context_ptr get_gguf_ctx(
              arch == LLM_ARCH_ZAYA1) {
          n_head_kv = 2; // GQA coverage
      }
@@ -45,5 +45,5 @@ index bc15ea0da..24f3e36f8 100644
          n_head    = 4;
          n_head_kv = 2;
 -- 
-2.56.1
+2.56.0
 

@@ -1,10 +1,16 @@
+From 18dc36591d4bed54b24709537bf4c7c139884268 Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
+Date: Tue, 1 Dec 2026 13:25:16 +1100
 Subject: [PATCH] skippy: export resident KV in bounded slices
 
 Expose independent sliding-window components and recurrent byte ranges to
 allow eviction and generation between checkpoint copy steps.
-
 ---
+ include/skippy/state.h                | 27 ++++++++
+ src/skippy/resident_prefix.cpp        | 91 ++++++++++++++++++++++++++-
+ src/skippy/tests/sampling_history.cpp | 29 +++++++++
+ 3 files changed, 145 insertions(+), 2 deletions(-)
+
 diff --git a/include/skippy/state.h b/include/skippy/state.h
 index 489d72a4c..be7323fb3 100644
 --- a/include/skippy/state.h
@@ -51,7 +57,7 @@ index 489d72a4c..be7323fb3 100644
  LLAMA_API enum skippy_status skippy_session_resident_prefix_bytes(
          struct skippy_session * session,
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index ebe660b64..e140f53e3 100644
+index 57b1d78ac..10127d4ab 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
 @@ -19,6 +19,7 @@
@@ -62,7 +68,7 @@ index ebe660b64..e140f53e3 100644
  #include <stdexcept>
  
  namespace {
-@@ -434,10 +435,72 @@ enum skippy_status skippy_session_export_resident_recurrent_state(skippy_session
+@@ -433,10 +434,72 @@ enum skippy_status skippy_session_export_resident_recurrent_state(skippy_session
      } catch (const std::exception & exception) { return native_error(error, exception); }
  }
  
@@ -137,7 +143,7 @@ index ebe660b64..e140f53e3 100644
      if (bytes) { *bytes = 0; }
      const auto valid = validate_session(session, cache_seq_id, error);
      if (valid != SKIPPY_STATUS_OK) { return valid; }
-@@ -450,6 +513,10 @@ enum skippy_status skippy_session_export_resident_kv_page(skippy_session * sessi
+@@ -449,6 +512,10 @@ enum skippy_status skippy_session_export_resident_kv_page(skippy_session * sessi
              skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "resident KV export exceeds the saved prefix");
              return SKIPPY_STATUS_INVALID_ARGUMENT;
          }
@@ -148,7 +154,7 @@ index ebe660b64..e140f53e3 100644
          // This stack view neither claims an execution lane nor changes its
          // state. Only the explicitly requested cold payload is materialized.
          skippy_session view{};
-@@ -462,4 +529,24 @@ enum skippy_status skippy_session_export_resident_kv_page(skippy_session * sessi
+@@ -461,4 +528,24 @@ enum skippy_status skippy_session_export_resident_kv_page(skippy_session * sessi
      } catch (const std::exception & exception) { return native_error(error, exception); }
  }
  
@@ -220,3 +226,6 @@ index fea240bea..8764d65f8 100644
      }
      CHECK(a->token_history == history_a && b->token_history == history_b);
      CHECK(a->n_past == static_cast<int32_t>(prefix.size()) && b->n_past == a->n_past);
+-- 
+2.56.0
+

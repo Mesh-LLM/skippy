@@ -1,4 +1,4 @@
-From cea225ff603d5f916a2826f561ab91cc1ed1812d Mon Sep 17 00:00:00 2001
+From 0075a9dc806e9043f5bfed23cb0e4e23e6f4682d Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sun, 8 Nov 2026 19:48:49 +1100
 Subject: [PATCH] ggml, skippy: report every backend buffer's life as a trace
@@ -19,7 +19,7 @@ Claude-Session: https://claude.ai/code/session_01QA3dWey3RBtBgDz1Tery9Y
  3 files changed, 132 insertions(+)
 
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index 830ffa1df..208e129c2 100644
+index c73210ab5..83ad19bea 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
 @@ -375,6 +375,35 @@ extern "C" {
@@ -226,5 +226,5 @@ index 29e9047b1..48d827d34 100644
      // Skippy and llama report their own spans with or without a backend.
      return SKIPPY_STATUS_OK;
 -- 
-2.56.1
+2.56.0
 

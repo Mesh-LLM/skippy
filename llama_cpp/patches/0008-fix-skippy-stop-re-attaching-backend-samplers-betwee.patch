@@ -1,4 +1,4 @@
-From 44c5b53bb9b9f8db31fb9a68a2598dfd3787b252 Mon Sep 17 00:00:00 2001
+From 1e659ea03459ca72184873b2dc7e462b0313d88a Mon Sep 17 00:00:00 2001
 From: Daniel Winter <danielwinterw@gmail.com>
 Date: Sat, 10 Oct 2026 18:34:14 +0100
 Subject: [PATCH] fix(skippy): stop re-attaching backend samplers between
@@ -109,5 +109,5 @@ index bb3c0e621..2e9b20c48 100644
      const bool activation_input = skippy_is_filtered(session) && session->stage_model->config.layer_start > 0;
      status = skippy_checkpoint_verify_window(
 -- 
-2.56.1
+2.56.0
 

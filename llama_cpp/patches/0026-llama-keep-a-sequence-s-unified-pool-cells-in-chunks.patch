@@ -1,4 +1,4 @@
-From 751c9ca7542d404fddb5d5e6f0dedcc88e5ca7a5 Mon Sep 17 00:00:00 2001
+From 468eddd74583c8eb773ef0ac1eaca9a212676d67 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sat, 7 Nov 2026 21:27:50 +1100
 Subject: [PATCH] llama: keep a sequence's unified-pool cells in chunks
@@ -20,7 +20,7 @@ Claude-Session: https://claude.ai/code/session_01QA3dWey3RBtBgDz1Tery9Y
  3 files changed, 115 insertions(+)
 
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index b935162d2..d16641afa 100644
+index 389b920d8..fea9e839c 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -9,6 +9,7 @@
@@ -189,5 +189,5 @@ index 4fcb33d16..6b15791a4 100644
      llama_pos pos_get(uint32_t i) const {
          assert(i < pos.size());
 -- 
-2.56.1
+2.56.0
 

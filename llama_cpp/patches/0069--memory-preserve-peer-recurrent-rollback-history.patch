@@ -1,4 +1,4 @@
-From 9ac2986528e7affe8abf1180c1ab65979239434b Mon Sep 17 00:00:00 2001
+From 746f7958c47897f27f507b06482dc300ae59a8ab Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 22:15:39 +1100
 Subject: [PATCH] memory: preserve peer recurrent rollback history
@@ -15,7 +15,7 @@ Subject: [PATCH] memory: preserve peer recurrent rollback history
  create mode 100644 src/llama-memory-recurrent-copy.h
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index cd26368f7..5e693fa9d 100644
+index b6e0fa6dc..829600868 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -34,6 +34,7 @@ set(LLAMA_CORE_SOURCES
@@ -155,7 +155,7 @@ index 000000000..6577e206d
 +        const std::vector<std::vector<llama_recurrent_copy_row>> & groups,
 +        std::vector<uint8_t> & scratch);
 diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
-index b0fceaae6..6cc44d9ef 100644
+index 3f4e7a9d6..b13ebe1c7 100644
 --- a/src/llama-memory-recurrent.cpp
 +++ b/src/llama-memory-recurrent.cpp
 @@ -1,5 +1,6 @@
@@ -219,7 +219,7 @@ index b0fceaae6..6cc44d9ef 100644
      head = min;
      n    = max - min + 1;
 diff --git a/src/llama-memory-recurrent.h b/src/llama-memory-recurrent.h
-index 3e4a510a3..3ea4a7f22 100644
+index 956abcd06..68da55818 100644
 --- a/src/llama-memory-recurrent.h
 +++ b/src/llama-memory-recurrent.h
 @@ -59,7 +59,7 @@ public:

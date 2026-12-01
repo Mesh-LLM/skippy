@@ -1,4 +1,4 @@
-From 26c6c57e40e040c47aeaac0457db8ebf4f50691e Mon Sep 17 00:00:00 2001
+From 051a1c265f68f9cf814d269cd67a4634d33d9b7d Mon Sep 17 00:00:00 2001
 From: IvGolovach <20299097+IvGolovach@users.noreply.github.com>
 Date: Fri, 23 Oct 2026 12:00:00 -0700
 Subject: [PATCH] feat(skippy): read selected token scores in causal batches
@@ -265,5 +265,5 @@ index 000000000..d33237d1a
 +    return 0;
 +}
 -- 
-2.56.1
+2.56.0
 
