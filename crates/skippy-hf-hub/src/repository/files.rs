@@ -25,9 +25,11 @@ use serde::{Deserialize, Serialize};
 #[allow(unused_imports)] // used by intra-doc links
 use super::HFRepository;
 use crate::constants;
+#[cfg(not(target_family = "wasm"))]
 #[path = "commit_admission.rs"]
 mod commit_admission;
 use crate::error::{HFError, HFResult};
+#[cfg(not(target_family = "wasm"))]
 pub(super) use commit_admission::{admit_commit, admit_etag};
 
 /// LFS metadata attached to a repository file, when the file is stored in Git LFS.
@@ -41,6 +43,7 @@ pub struct BlobLfsInfo {
     #[serde(alias = "oid")]
     pub sha256: Option<String>,
     /// Size in bytes of the LFS pointer file stored in git.
+    #[serde(rename = "pointer_size", alias = "pointerSize")]
     pub pointer_size: Option<u64>,
 }
 
@@ -362,10 +365,13 @@ pub(super) fn extract_commit_hash(response: &reqwest::Response) -> Option<String
 pub(crate) fn extract_file_size(response: &reqwest::Response) -> Option<u64> {
     let headers = response.headers();
     if let Some(linked_size) = headers.get(constants::HEADER_X_LINKED_SIZE) {
-        return linked_size
+        let size = linked_size
             .to_str()
             .ok()
             .and_then(|value| value.parse().ok());
+        if size.is_some() || headers.contains_key(constants::HEADER_X_XET_HASH) {
+            return size;
+        }
     }
 
     // A redirect's Content-Length describes its body, not the target file.
@@ -458,12 +464,12 @@ mod tests {
     }
 
     #[test]
-    fn extract_file_size_does_not_fallback_when_linked_size_is_invalid() {
+    fn non_xet_file_size_falls_back_when_linked_size_is_invalid() {
         let resp = response_with(
             200,
             &[("x-linked-size", "invalid"), ("content-length", "341")],
         );
-        assert_eq!(extract_file_size(&resp), None);
+        assert_eq!(extract_file_size(&resp), Some(341));
     }
 
     #[test]
@@ -478,7 +484,14 @@ mod tests {
 
     #[test]
     fn extract_xet_file_size_rejects_invalid_linked_size() {
-        let resp = response_with(302, &[("x-xet-hash", "abc"), ("x-linked-size", "invalid")]);
+        let resp = response_with(
+            200,
+            &[
+                ("x-xet-hash", "abc"),
+                ("x-linked-size", "invalid"),
+                ("content-length", "341"),
+            ],
+        );
         let result = extract_xet_file_size(&resp, "model.bin");
         assert!(
             matches!(result, Err(HFError::MalformedResponse { .. })),
@@ -647,6 +660,14 @@ mod tests {
         assert_eq!(lfs.sha256.as_deref(), Some("realsha"));
         assert_eq!(lfs.pointer_size, Some(134));
         assert_eq!(lfs.size, Some(42));
+    }
+
+    #[test]
+    fn blob_lfs_info_round_trips_the_legacy_pointer_size() {
+        let json = serde_json::json!({"sha256": "realsha", "size": 42, "pointer_size": 134});
+        let info: super::BlobLfsInfo = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(info.pointer_size, Some(134));
+        assert_eq!(serde_json::to_value(info).unwrap(), json);
     }
 
     #[test]

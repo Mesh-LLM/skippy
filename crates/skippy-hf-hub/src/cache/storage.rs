@@ -367,8 +367,12 @@ fn scan_snapshot(snap_path: &Path, warnings: &mut Vec<CacheScanWarning>) -> Vec<
 }
 
 pub(crate) async fn scan_cache_dir(cache_dir: &Path) -> crate::error::HFResult<HFCacheInfo> {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return scan_cache_dir_blocking(cache_dir);
+    };
     let cache_dir = cache_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || scan_cache_dir_blocking(&cache_dir))
+    runtime
+        .spawn_blocking(move || scan_cache_dir_blocking(&cache_dir))
         .await
         .map_err(|e| crate::error::HFError::Other(format!("Cache scan task failed: {e}")))?
 }
@@ -610,6 +614,14 @@ mod tests {
             ),
             PathBuf::from("/cache/models--gpt2/.no_exist/aaa111/missing.json")
         );
+    }
+
+    #[test]
+    fn test_scan_cache_outside_tokio() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let result = futures::executor::block_on(scan_cache_dir(&missing)).unwrap();
+        assert!(result.repos.is_empty());
     }
 
     #[tokio::test]

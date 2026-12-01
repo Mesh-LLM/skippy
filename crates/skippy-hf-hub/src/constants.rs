@@ -4,6 +4,7 @@ pub(crate) const DEFAULT_HF_ENDPOINT: &str = "https://huggingface.co";
 /// Default revision (branch)
 pub(crate) const DEFAULT_REVISION: &str = "main";
 
+pub(crate) const HF_HUB_USER_AGENT_ORIGIN: &str = "HF_HUB_USER_AGENT_ORIGIN";
 pub(crate) const HF_ENDPOINT: &str = "HF_ENDPOINT";
 pub(crate) const HF_TOKEN: &str = "HF_TOKEN";
 pub(crate) const HF_TOKEN_PATH: &str = "HF_TOKEN_PATH";

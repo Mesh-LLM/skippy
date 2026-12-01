@@ -276,9 +276,12 @@ impl HFClientBuilder {
 
         let mut default_headers = self.headers.unwrap_or_default();
 
-        let user_agent = self
-            .user_agent
-            .unwrap_or_else(|| format!("hf-hub/{}", env!("CARGO_PKG_VERSION")));
+        let user_agent = self.user_agent.unwrap_or_else(|| {
+            match std::env::var(constants::HF_HUB_USER_AGENT_ORIGIN) {
+                Ok(origin) => format!("hf-hub/{}; {origin}", env!("CARGO_PKG_VERSION")),
+                Err(_) => format!("hf-hub/{}", env!("CARGO_PKG_VERSION")),
+            }
+        });
         default_headers.insert(
             USER_AGENT,
             HeaderValue::from_str(&user_agent).map_err(|e| {
@@ -286,6 +289,7 @@ impl HFClientBuilder {
             })?,
         );
 
+        #[cfg(not(target_family = "wasm"))]
         let configure = |builder: reqwest::ClientBuilder| {
             if let Some(timeout) = self.request_timeout {
                 builder
@@ -295,6 +299,9 @@ impl HFClientBuilder {
                 builder
             }
         };
+        #[cfg(target_family = "wasm")]
+        let configure = |builder: reqwest::ClientBuilder| builder;
+
         let client = match (self.client, &self.client_builder) {
             (Some(c), _) => c,
             (None, Some(make)) => make().build()?,
@@ -363,8 +370,8 @@ impl Default for HFClientBuilder {
 }
 
 impl HFClient {
-    /// Creates an unauthenticated client with default settings. Equivalent to
-    /// `HFClient::builder().build()`.
+    /// Creates a client with default settings, including any token resolved from
+    /// the environment or token file. Equivalent to `HFClient::builder().build()`.
     ///
     /// # Errors
     ///

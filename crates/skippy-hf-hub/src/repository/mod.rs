@@ -4,7 +4,7 @@
 //! [`HFClient::space`], and [`HFClient::kernel`] return a typed
 //! [`HFRepository<T>`](HFRepository) for the corresponding repo kind. All read/write
 //! file and revision APIs hang off that value; methods that differ per repo kind (such
-//! as [`info`](HFRepository::info)) are resolved at compile time via the [`RepoType`]
+//! as `info`) are resolved at compile time via the [`RepoType`]
 //! type parameter.
 //!
 //! Submodule pages group related builders and types:
@@ -284,39 +284,45 @@ where
 
 /// Model Card metadata parsed from a model repo's `README.md` YAML front matter.
 ///
+/// Serialization omits unset fields and writes normalized string lists as arrays.
+///
 /// Mirrors `huggingface_hub.ModelCardData`. Fields the card declares that aren't modeled above
 /// (e.g. `model-index`, `model_name`, or repo-specific custom keys) are preserved in `extra`.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct ModelCardData {
     /// Base model(s) this model derives from (e.g. a fine-tune or adapter).
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub base_model: Option<Vec<String>>,
     /// Dataset(s) used to train this model.
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub datasets: Option<Vec<String>>,
     /// Language(s) of the model's training data, as ISO 639 codes or special values like "code".
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub language: Option<Vec<String>>,
     /// Library used by this model (e.g. `"transformers"`, `"timm"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_name: Option<String>,
     /// License identifier (e.g. `"apache-2.0"`), or `"other"` when using `license_name`/`license_link`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     /// Name of the license, when `license` is `"other"`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_name: Option<String>,
     /// Link to the license, when `license` is `"other"`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_link: Option<String>,
     /// Metric names used to evaluate this model.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub metrics: Option<Vec<String>>,
     /// Pipeline tag associated with the model (e.g. `"text-classification"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline_tag: Option<String>,
     /// Hub tags declared on the card.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
     /// Fields present in the card's YAML front matter that aren't modeled above.
     #[serde(flatten)]
@@ -325,45 +331,56 @@ pub struct ModelCardData {
 
 /// Dataset Card metadata parsed from a dataset repo's `README.md` YAML front matter.
 ///
+/// Serialization omits unset fields and writes normalized string lists as arrays.
+///
 /// Mirrors `huggingface_hub.DatasetCardData`. Fields the card declares that aren't modeled above
 /// (e.g. `train-eval-index`, `tags`, or repo-specific custom keys) are preserved in `extra`.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct DatasetCardData {
     /// Language(s) of the dataset's data or metadata.
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub language: Option<Vec<String>>,
     /// License(s) of the dataset.
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub license: Option<Vec<String>>,
     /// How the dataset's annotations were created (e.g. `"crowdsourced"`, `"expert-generated"`).
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub annotations_creators: Option<Vec<String>>,
     /// How the dataset's text-based data was created.
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub language_creators: Option<Vec<String>>,
     /// Whether the dataset is monolingual, multilingual, a translation, or other.
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub multilinguality: Option<Vec<String>>,
     /// Order-of-magnitude bucket for the dataset's example count (e.g. `"1K<n<10K"`).
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub size_categories: Option<Vec<String>>,
     /// Whether the dataset is original or extended from another dataset.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_datasets: Option<Vec<String>>,
     /// Task categories the dataset supports (e.g. `"text-classification"`).
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub task_categories: Option<Vec<String>>,
     /// Specific tasks the dataset supports.
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub task_ids: Option<Vec<String>>,
     /// ID of the dataset on PapersWithCode.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paperswithcode_id: Option<String>,
     /// Human-readable name for the dataset (e.g. `"Cats vs. Dogs"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pretty_name: Option<String>,
     /// Available dataset configs.
-    #[serde(default, deserialize_with = "deserialize_string_or_vec")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "deserialize_string_or_vec")]
     pub config_names: Option<Vec<String>>,
     /// Fields present in the card's YAML front matter that aren't modeled above.
     #[serde(flatten)]
@@ -372,42 +389,44 @@ pub struct DatasetCardData {
 
 /// Space Card metadata parsed from a Space repo's `README.md` YAML front matter.
 ///
+/// Serialization omits unset fields.
+///
 /// Mirrors `huggingface_hub.SpaceCardData`. Fields the card declares that aren't modeled above
 /// are preserved in `extra`. See <https://huggingface.co/docs/hub/spaces-config-reference>.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 pub struct SpaceCardData {
     /// Title of the Space.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// SDK powering the Space (`"gradio"`, `"streamlit"`, `"docker"`, or `"static"`).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdk: Option<String>,
     /// Version of the SDK in use (Gradio/Streamlit only).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sdk_version: Option<String>,
     /// Python version used in the Space (Gradio/Streamlit only).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python_version: Option<String>,
     /// Path to the main application file, relative to the repo root.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_file: Option<String>,
     /// Port the application listens on (Docker SDK only).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_port: Option<u32>,
     /// License of the Space.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     /// ID of the original Space, if this one was duplicated.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicated_from: Option<String>,
     /// Models related to this Space.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
     /// Datasets related to this Space.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub datasets: Option<Vec<String>>,
     /// Hub tags declared on the card.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<String>>,
     /// Fields present in the card's YAML front matter that aren't modeled above.
     #[serde(flatten)]
@@ -433,7 +452,7 @@ pub enum CardData {
 /// Metadata for a model repository on the Hub.
 ///
 /// Returned by [`HFClient::list_models`] and by
-/// [`HFRepository::info`] when the repo is a model.
+/// `info` on the model [`HFRepository`].
 /// Most fields are optional because they depend on the `expand` parameter and the repo's state.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -526,7 +545,7 @@ pub struct ModelInfo {
 /// Metadata for a dataset repository on the Hub.
 ///
 /// Returned by [`HFClient::list_datasets`] and by
-/// [`HFRepository::info`] when the repo is a dataset.
+/// `info` on the dataset [`HFRepository`].
 /// Most fields are optional because they depend on the `expand` parameter and the repo's state.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -582,7 +601,7 @@ pub struct DatasetInfo {
 /// Metadata for a Space repository on the Hub.
 ///
 /// Returned by [`HFClient::list_spaces`] and by
-/// [`HFRepository::info`] when the repo is a Space.
+/// `info` on the Space [`HFRepository`].
 /// Most fields are optional because they depend on the `expand` parameter and the Space's state.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -641,7 +660,7 @@ pub struct SpaceInfo {
 
 /// Metadata for a kernel repository on the Hub.
 ///
-/// Returned by [`HFRepository::info`] when the repo is a kernel. The Hub's
+/// Returned by `info` on the kernel [`HFRepository`]. The Hub's
 /// `/api/kernels/{repo_id}` endpoint returns a slim shape compared with
 /// model/dataset/space repos — fields like `tags`, `cardData`, and `siblings`
 /// are not exposed by this endpoint and are intentionally absent here. Most
@@ -681,7 +700,7 @@ pub struct KernelInfo {
 }
 
 /// Repository metadata for a repo whose kind is only known at runtime, returned by
-/// [`HFRepository::<RepoTypeAny>::info`](HFRepository::info).
+/// `HFRepository::<RepoTypeAny>::info`.
 ///
 /// Wraps the same per-kind info structs the typed handles return ([`ModelInfo`],
 /// [`DatasetInfo`], [`SpaceInfo`], [`KernelInfo`]), tagged by the runtime repo kind.
@@ -948,7 +967,7 @@ pub struct RepoUrl {
 /// [`HFClient::model`], [`HFClient::dataset`], [`HFClient::space`], or
 /// [`HFClient::kernel`] — and binds together the client, owner, and repo name. The
 /// repo kind lives in the type system rather than in a runtime field, so methods
-/// that differ per repo kind (such as [`info`](HFRepository::info)) are dispatched
+/// that differ per repo kind (such as `info`) are dispatched
 /// at compile time and mismatches are impossible by construction.
 ///
 /// Cheap to clone — the inner [`HFClient`] is `Arc`-backed.
@@ -1963,7 +1982,7 @@ impl HFRepository<RepoTypeAny> {
     /// Use the accessor methods on [`RepoInfo`] to read data shared across repo kinds
     /// without matching, or match on the variant for the full kind-specific struct.
     /// For kernel repos the Hub returns the same slim shape as
-    /// [`HFRepository::<RepoTypeKernel>::info`](HFRepository::info) and silently ignores
+    /// `HFRepository::<RepoTypeKernel>::info` and silently ignores
     /// `expand`.
     #[doc = info_method_doc!()]
     #[builder(
@@ -2651,6 +2670,7 @@ mod tests {
         let json = serde_json::json!({
             "license": "mit",
             "language": "en",
+            "metrics": "accuracy",
             "datasets": ["squad", "glue"],
             "tags": ["nlp"],
             "custom_field": "keep me",
@@ -2658,6 +2678,7 @@ mod tests {
         let card: ModelCardData = serde_json::from_value(json).unwrap();
         assert_eq!(card.license.as_deref(), Some("mit"));
         assert_eq!(card.language, Some(vec!["en".to_string()]));
+        assert_eq!(card.metrics, Some(vec!["accuracy".to_string()]));
         assert_eq!(
             card.datasets,
             Some(vec!["squad".to_string(), "glue".to_string()])
@@ -2667,6 +2688,22 @@ mod tests {
             card.extra.get("custom_field"),
             Some(&serde_json::json!("keep me"))
         );
+    }
+
+    #[test]
+    fn card_serialization_omits_missing_fields_and_normalizes_lists() {
+        use serde_json::{from_value, json, to_value};
+
+        let model: ModelCardData =
+            from_value(json!({"metrics": "accuracy", "language": ["en"]})).unwrap();
+        assert_eq!(
+            to_value(model).unwrap(),
+            json!({"metrics": ["accuracy"], "language": ["en"]})
+        );
+        let dataset: super::DatasetCardData = from_value(json!({"license": "mit"})).unwrap();
+        assert_eq!(to_value(dataset).unwrap(), json!({"license": ["mit"]}));
+        let space: super::SpaceCardData = from_value(json!({"custom": true})).unwrap();
+        assert_eq!(to_value(space).unwrap(), json!({"custom": true}));
     }
 
     /// Real `/api/kernels/{repo_id}` response shape (slim — no `tags`,

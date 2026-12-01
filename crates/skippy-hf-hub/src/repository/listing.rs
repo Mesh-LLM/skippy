@@ -284,10 +284,14 @@ impl<T: RepoType> HFRepository<T> {
             sha: String,
         }
 
+        let commit_hash = self
+            .fetch_repo_info::<RevisionSha>(Some(revision.to_string()), None)
+            .await?
+            .sha;
         let entries = self
             .get_paths_info()
             .paths(vec![filename.clone()])
-            .revision(revision.to_string())
+            .revision(commit_hash.clone())
             .send()
             .await?;
         let entry = entries
@@ -310,24 +314,19 @@ impl<T: RepoType> HFRepository<T> {
             }
         };
 
-        let commit_hash = self
-            .fetch_repo_info::<RevisionSha>(Some(revision.to_string()), None)
-            .await?
-            .sha;
-
         Ok(FileMetadataInfo {
             // The Hub serves `X-Linked-Etag` (the LFS object's sha256) for LFS-backed files
             // and the git blob oid otherwise; `paths-info` reports both separately.
             etag: lfs.and_then(|lfs| lfs.sha256).unwrap_or(oid),
-            commit_hash,
             xet_hash,
             file_size: size,
             location: Some(self.hf_client.download_url(
                 self.repo_type.url_prefix(),
                 &self.repo_path(),
-                revision,
+                &commit_hash,
                 &filename,
             )?),
+            commit_hash,
             filename,
         })
     }
@@ -749,7 +748,7 @@ mod upstream_tests {
     async fn paths_info_fallback_matches_the_header_path_for_an_lfs_file() {
         let (client, server) = mock_hub(&[
             (
-                "POST /api/models/owner/repo/paths-info/main HTTP/1.1",
+                "POST /api/models/owner/repo/paths-info/deadbeef HTTP/1.1",
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 133\r\nConnection: close\r\n\r\n[{\"type\":\"file\",\"oid\":\"blobsha\",\"size\":42,\"lfs\":{\"oid\":\"realsha\",\"size\":42,\"pointerSize\":134},\"xetHash\":\"abc123\",\"path\":\"model.bin\"}]",
             ),
             (
@@ -770,13 +769,19 @@ mod upstream_tests {
         assert_eq!(metadata.commit_hash, "deadbeef");
         assert_eq!(metadata.etag, "realsha");
         assert_eq!(metadata.file_size, 42);
+        assert!(
+            metadata
+                .location
+                .unwrap()
+                .ends_with("/resolve/deadbeef/model.bin")
+        );
     }
 
     #[tokio::test]
     async fn paths_info_fallback_uses_the_blob_oid_for_a_plain_file() {
         let (client, server) = mock_hub(&[
             (
-                "POST /api/models/owner/repo/paths-info/main HTTP/1.1",
+                "POST /api/models/owner/repo/paths-info/deadbeef HTTP/1.1",
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 65\r\nConnection: close\r\n\r\n[{\"type\":\"file\",\"oid\":\"blobsha\",\"size\":570,\"path\":\"config.json\"}]",
             ),
             (
@@ -799,10 +804,16 @@ mod upstream_tests {
 
     #[tokio::test]
     async fn paths_info_fallback_surfaces_missing_file_errors() {
-        let (client, server) = mock_hub(&[(
-            "POST /api/models/owner/repo/paths-info/main HTTP/1.1",
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
-        )])
+        let (client, server) = mock_hub(&[
+            (
+                "GET /api/models/owner/repo/revision/main HTTP/1.1",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"sha\":\"deadbeef\"}",
+            ),
+            (
+                "POST /api/models/owner/repo/paths-info/deadbeef HTTP/1.1",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+            ),
+        ])
         .await;
         let result = client
             .model("owner", "repo")

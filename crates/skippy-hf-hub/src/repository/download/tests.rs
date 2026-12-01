@@ -1,10 +1,10 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 
 use crate::cache::storage as cache;
-use crate::test_support::mock_hub;
+use crate::test_support::{mock_hub, read_request_head};
 use crate::{HFClientBuilder, HFError};
 
 const TEST_COMMIT: &str = "0123456789012345678901234567890123456789";
@@ -285,6 +285,91 @@ async fn cache_download_does_not_store_failed_get_body() {
     assert!(!cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin").exists());
 }
 
+#[cfg(not(windows))]
+#[tokio::test]
+async fn headerless_304_revalidates_after_a_concurrent_ref_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_folder = "models--owner--repo";
+    let blob = cache::blob_path(dir.path(), repo_folder, TEST_ETAG);
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(&blob, b"old content").unwrap();
+    let lock = cache::acquire_lock(dir.path(), repo_folder, TEST_ETAG)
+        .await
+        .unwrap();
+    cache::create_pointer_symlink(
+        &lock,
+        dir.path(),
+        repo_folder,
+        OLD_COMMIT,
+        "model.bin",
+        TEST_ETAG,
+        false,
+    )
+    .await
+    .unwrap();
+    drop(lock);
+    cache::write_ref(dir.path(), repo_folder, "main", OLD_COMMIT)
+        .await
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let cache_dir = dir.path().to_path_buf();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let head = read_request_head(&mut socket)
+            .await
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(head.starts_with("head "));
+        assert!(head.contains(&format!("if-none-match: \"{TEST_ETAG}\"")));
+        cache::write_ref(&cache_dir, repo_folder, "main", TEST_COMMIT)
+            .await
+            .unwrap();
+        socket
+            .write_all(b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        drop(socket);
+
+        for method in ["HEAD ", "GET "] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let head = read_request_head(&mut socket).await.unwrap();
+            assert!(head.starts_with(method));
+            assert!(!head.to_ascii_lowercase().contains("if-none-match:"));
+            let mut response = format!(
+                "HTTP/1.1 200 OK\r\nETag: \"new-etag\"\r\nX-Repo-Commit: {TEST_COMMIT}\r\nContent-Length: 11\r\nConnection: close\r\n\r\n"
+            );
+            if method == "GET " {
+                response.push_str("new content");
+            }
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let client = HFClientBuilder::new()
+        .endpoint(endpoint)
+        .cache_dir(dir.path())
+        .retry_max_attempts(0)
+        .request_timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let path = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .send()
+        .await
+        .unwrap();
+
+    server.await.unwrap();
+    assert_eq!(
+        path,
+        cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin")
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"new content");
+    assert_eq!(std::fs::read(blob).unwrap(), b"old content");
+}
+
 async fn start_metadata_server(get_count: Arc<AtomicUsize>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -295,11 +380,9 @@ async fn start_metadata_server(get_count: Arc<AtomicUsize>) -> String {
             };
             let get_count = Arc::clone(&get_count);
             tokio::spawn(async move {
-                let mut request = vec![0; 4096];
-                let Ok(read) = socket.read(&mut request).await else {
+                let Some(request) = read_request_head(&mut socket).await else {
                     return;
                 };
-                let request = String::from_utf8_lossy(&request[..read]);
                 let is_get = request.starts_with("GET ");
                 if is_get {
                     get_count.fetch_add(1, Ordering::Relaxed);
@@ -327,11 +410,10 @@ async fn start_not_modified_server(saw_conditional_header: Arc<AtomicBool>) -> S
         let Ok((mut socket, _)) = listener.accept().await else {
             return;
         };
-        let mut request = vec![0; 4096];
-        let Ok(read) = socket.read(&mut request).await else {
+        let Some(request) = read_request_head(&mut socket).await else {
             return;
         };
-        let request = String::from_utf8_lossy(&request[..read]).to_ascii_lowercase();
+        let request = request.to_ascii_lowercase();
         saw_conditional_header.store(
             request.contains(&format!("if-none-match: \"{TEST_ETAG}\"")),
             Ordering::Relaxed,
@@ -573,6 +655,34 @@ async fn cache_download_returns_cached_xet_file_without_linked_size() {
 }
 
 #[tokio::test]
+async fn non_xet_download_enforces_content_length_when_linked_size_is_invalid() {
+    let (client, server) = mock_hub(&[
+        (
+            "HEAD /owner/repo/resolve/main/model.bin HTTP/1.1",
+            "HTTP/1.1 200 OK\r\nX-Linked-Size: invalid\r\nContent-Length: 10\r\nConnection: close\r\n\r\n",
+        ),
+        (
+            "GET /owner/repo/resolve/main/model.bin HTTP/1.1",
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd",
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let result = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .local_dir(dir.path())
+        .send()
+        .await;
+    server.abort();
+    assert!(
+        matches!(result, Err(HFError::Other(message)) if message.contains("expected 10 bytes"))
+    );
+    assert!(!dir.path().join("model.bin").exists());
+}
+
+#[tokio::test]
 async fn local_dir_download_rejects_xet_file_without_linked_size() {
     let xet_redirect = format!(
         "HTTP/1.1 302 Found\r\nLocation: {{endpoint}}/cdn\r\nX-Repo-Commit: {TEST_COMMIT}\r\nX-Linked-Etag: \"{TEST_ETAG}\"\r\nX-Xet-Hash: abc123\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -615,6 +725,48 @@ fn sizeless_xet_redirect() -> String {
     format!(
         "HTTP/1.1 302 Found\r\nLocation: {{endpoint}}/cdn\r\nX-Repo-Commit: {TEST_COMMIT}\r\nX-Linked-Etag: \"{TEST_ETAG}\"\r\nX-Xet-Hash: abc123\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     )
+}
+
+#[test]
+fn xet_group_selects_usable_size_and_rejects_conflicts() {
+    let mut metas = [
+        super::FileMetadataInfo {
+            filename: "unknown.bin".to_string(),
+            etag: TEST_ETAG.to_string(),
+            commit_hash: TEST_COMMIT.to_string(),
+            xet_hash: Some("abc123".to_string()),
+            file_size: 0,
+            location: None,
+        },
+        super::FileMetadataInfo {
+            filename: "known.bin".to_string(),
+            etag: TEST_ETAG.to_string(),
+            commit_hash: TEST_COMMIT.to_string(),
+            xet_hash: Some("abc123".to_string()),
+            file_size: 42,
+            location: None,
+        },
+    ];
+    let mut errors = std::collections::HashMap::from([(
+        metas[0].filename.clone(),
+        HFError::malformed_response("missing or invalid X-Linked-Size"),
+    )]);
+    for _ in 0..2 {
+        let chosen = super::select_xet_group_metadata(&metas, &mut errors).unwrap();
+        assert_eq!(chosen.file_size, 42);
+        metas.swap(0, 1);
+    }
+    metas[0].xet_hash = Some("different".to_string());
+    assert!(matches!(
+        super::select_xet_group_metadata(&metas, &mut errors),
+        Err(HFError::MalformedResponse { what, .. }) if what.contains("conflicting Xet hashes")
+    ));
+    metas[0].xet_hash = metas[1].xet_hash.clone();
+    errors.clear();
+    assert!(matches!(
+        super::select_xet_group_metadata(&metas, &mut errors),
+        Err(HFError::MalformedResponse { what, .. }) if what.contains("conflicting Xet file sizes")
+    ));
 }
 
 #[tokio::test]

@@ -56,6 +56,7 @@ tower-http = { version = "0.6.9", default-features = false }
 # needs the `js` feature on wasm32 to compile.
 getrandom = { version = "0.2", features = ["js"] }
 gloo-timers = { version = "0.3", features = ["futures"] }
+tokio = { version = "1", features = ["macros", "sync"] }
 wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]

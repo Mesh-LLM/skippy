@@ -107,22 +107,14 @@ fn requested_wait(resp: &Response) -> Option<Duration> {
     }
 }
 
-/// How long to sleep before the next attempt: the backoff `delay`, raised to the server-requested
-/// wait capped at [`MAX_RETRY_AFTER`]. `None` when the requested wait is longer than the
-/// `remaining_delays` could cover at that cap, since the remaining attempts would fail anyway.
-fn wait_before_retry(
-    delay: Duration,
-    requested: Option<Duration>,
-    remaining_delays: usize,
-) -> Option<Duration> {
-    let Some(requested) = requested else {
-        return Some(delay);
-    };
-    let budget = MAX_RETRY_AFTER.checked_mul(u32::try_from(remaining_delays).unwrap_or(u32::MAX));
-    if budget.is_some_and(|budget| requested > budget) {
-        return None;
+/// Use the longer of the backoff and the server's requested wait. Decline to retry
+/// when the requested wait exceeds the per-attempt budget.
+fn wait_before_retry(delay: Duration, requested: Option<Duration>) -> Option<Duration> {
+    match requested {
+        Some(wait) if wait > MAX_RETRY_AFTER => None,
+        Some(wait) => Some(delay.max(wait)),
+        None => Some(delay),
     }
-    Some(delay.max(requested.min(MAX_RETRY_AFTER)))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -199,8 +191,7 @@ where
             return result;
         };
         let requested = result.as_ref().ok().and_then(requested_wait);
-        let remaining_delays = config.max_attempts.saturating_sub(attempt);
-        let wait = wait_before_retry(delay, requested, remaining_delays);
+        let wait = wait_before_retry(delay, requested);
         if let (Ok(resp), Some(requested)) = (&result, requested) {
             match wait {
                 None => {
@@ -208,8 +199,7 @@ where
                         url = %resp.url(),
                         status = %resp.status(),
                         wait_secs = requested.as_secs(),
-                        remaining_delays,
-                        "server-requested wait exceeds retry budget, giving up"
+                        "server-requested wait exceeds per-attempt retry budget, giving up"
                     );
                     return result;
                 }
@@ -381,35 +371,32 @@ mod tests {
     #[test]
     fn wait_before_retry_uses_longer_of_backoff_and_requested() {
         let delay = Duration::from_millis(200);
-        assert_eq!(wait_before_retry(delay, None, 3), Some(delay));
+        assert_eq!(wait_before_retry(delay, None), Some(delay));
         assert_eq!(
-            wait_before_retry(delay, Some(Duration::from_millis(50)), 3),
+            wait_before_retry(delay, Some(Duration::from_millis(50))),
             Some(delay)
         );
         assert_eq!(
-            wait_before_retry(delay, Some(Duration::from_secs(3)), 3),
+            wait_before_retry(delay, Some(Duration::from_secs(3))),
             Some(Duration::from_secs(3))
         );
     }
 
     #[test]
-    fn wait_before_retry_is_capped() {
+    fn wait_before_retry_gives_up_beyond_per_attempt_budget() {
         let delay = Duration::from_millis(200);
         assert_eq!(
-            wait_before_retry(delay, Some(MAX_RETRY_AFTER * 3), 3),
+            wait_before_retry(delay, Some(MAX_RETRY_AFTER)),
             Some(MAX_RETRY_AFTER)
         );
-    }
-
-    #[test]
-    fn wait_before_retry_gives_up_beyond_budget() {
-        let delay = Duration::from_millis(200);
-        let over_budget = MAX_RETRY_AFTER * 3 + Duration::from_secs(1);
-        assert_eq!(wait_before_retry(delay, Some(over_budget), 3), None);
-        assert_eq!(
-            wait_before_retry(delay, Some(Duration::from_secs(61)), 1),
-            None
-        );
+        for response in [
+            response(503, Some("120")),
+            response_with_headers(429, Some("1"), Some("\"api\";r=0;t=120")),
+        ] {
+            let wait = requested_wait(&response);
+            assert_eq!(wait, Some(Duration::from_secs(120)));
+            assert_eq!(wait_before_retry(delay, wait), None);
+        }
     }
 
     /// Serves `first_reply` to the first request and `200 OK` afterwards; returns the URL and a
