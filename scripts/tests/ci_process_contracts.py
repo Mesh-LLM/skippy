@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, patch
 
-from lib.ci_process import command, command_logs, force_stop, group_alive
+from lib.ci_process import command, command_logs, force_stop, graceful_stop, group_alive
 
 
 class CommandCleanupContract(unittest.TestCase):
@@ -88,6 +88,22 @@ class ProcessGroupContract(unittest.TestCase):
             with self.subTest(rows=rows), patch("lib.ci_process.os.killpg", side_effect=PermissionError), \
                     patch("lib.ci_process.subprocess.check_output", return_value=rows):
                 self.assertEqual(group_alive(child), alive)
+
+    def test_a_refused_stop_signal_is_an_error_only_while_a_process_of_ours_can_run(self):
+        # The leader has exited, so killpg answers EPERM; what is left in the group decides.
+        for stopper in (graceful_stop, force_stop):
+            for state in ("S", "Z"):
+                child = Mock(pid=1234)
+                with self.subTest(stopper=stopper.__name__, state=state), \
+                        patch("lib.ci_process.os.killpg", side_effect=PermissionError), \
+                        patch("lib.ci_process.subprocess.check_output", return_value=f"1234 {os.getuid()} {state}\n"):
+                    if state == "S":
+                        with self.assertRaises(PermissionError):
+                            stopper(child)
+                    else:
+                        stopper(child)
+                        if stopper is force_stop:
+                            child.wait.assert_called_once_with(timeout=10)
 
 
 if __name__ == "__main__":
