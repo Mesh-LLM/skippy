@@ -238,7 +238,9 @@ def comparison(arm_list, servers):
                 [{key: value for key, value in point.items() if key != "id"} for point in server["points"]])
 
     first, *rest = shape["servers"]
-    flags = [json.dumps(server.get("skippy_flags", {}), sort_keys=True) for server in shape["servers"]]
+    # As the launcher passes them: 2048 and "2048" are one setting.
+    flags = [json.dumps({name: str(value) for name, value in server.get("skippy_flags", {}).items()},
+                        sort_keys=True) for server in shape["servers"]]
     if any(setup(server) != setup(first) for server in rest) or len(set(flags)) != len(flags):
         raise ValueError("servers compared with each other must differ in their skippy_flags and nothing else")
     return "servers"

@@ -359,9 +359,11 @@ class PlanTests(unittest.TestCase):
                 performance_plan.job_spec("d" * 40, alone, ["qwen35-4b"], 3, None, "any", servers=named)
         twin = {**performance_plan.scenario([servers[1]])["servers"][0], "id": "test-twin"}
         twin["points"] = [{**point, "id": "test-twin-" + point["id"]} for point in twin["points"]]
-        with patch.object(performance_plan, "read_json", return_value=with_server(twin)):
-            with self.assertRaises(ValueError):
-                performance_plan.comparison(alone, [servers[1], "test-twin"])
+        # the same flags, and the same flags written as strings, are one setting to the launcher
+        for flags in (twin["skippy_flags"], {name: str(value) for name, value in twin["skippy_flags"].items()}):
+            with patch.object(performance_plan, "read_json", return_value=with_server({**twin, "skippy_flags": flags})):
+                with self.assertRaises(ValueError):
+                    performance_plan.comparison(alone, [servers[1], "test-twin"])
 
     def test_job_runs_every_arm_from_its_own_checkout_on_a_metal_host(self):
         arm_list = performance_plan.arms(self.candidate, self.baseline, self.pin)
