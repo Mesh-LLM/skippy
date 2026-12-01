@@ -3,12 +3,13 @@
 
 Credentials come from MLFLOW_TRACKING_URI, MLFLOW_TRACKING_USERNAME and MLFLOW_TRACKING_PASSWORD,
 and the experiment's name from MLFLOW_EXPERIMENT_NAME. This repository's logs are public, so
-nothing here prints the server, the experiment or a run's address, and an error is printed
-without them.
+nothing this process writes names the server, the experiment or a run's address: the client's
+own run links are switched off, and whatever it or this script writes is redacted on its way out.
 """
 
 import argparse
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -23,6 +24,8 @@ REQUIRED = ("MLFLOW_TRACKING_URI", "MLFLOW_TRACKING_USERNAME", "MLFLOW_TRACKING_
             "MLFLOW_EXPERIMENT_NAME")
 # MLflow takes at most 100 parameters or tags and 1,000 entries in one batch.
 SMALL_BATCH, METRIC_BATCH = 100, 900
+# The part of a run's or an experiment's address that survives when the server's name is withheld.
+ADDRESS = re.compile(r"#/experiments/[^\s'\"]*")
 
 
 def batches(items, size):
@@ -41,6 +44,15 @@ def where(params, tags, without):
                          *(f"tags.`{name}` != {quoted(value)}" for name, value in (without or {}).items())])
 
 
+def client_settings():
+    """What the MLflow client reads from the environment, set before the client is made."""
+    # a server that does not answer fails the recording; it never hangs the job
+    os.environ.setdefault("MLFLOW_HTTP_REQUEST_TIMEOUT", "60")
+    os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "2")
+    # the client prints the address of every run it ends, and this log is public
+    os.environ["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"] = "true"
+
+
 class Experiment:
     """One MLflow experiment, as the calls the recorder makes."""
 
@@ -48,9 +60,7 @@ class Experiment:
         missing = [name for name in REQUIRED if not os.environ.get(name)]
         if missing:
             raise ValueError(f'not set: {", ".join(missing)}')
-        # a server that does not answer fails the recording; it never hangs the job
-        os.environ.setdefault("MLFLOW_HTTP_REQUEST_TIMEOUT", "60")
-        os.environ.setdefault("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "2")
+        client_settings()
         import mlflow
         from mlflow.entities import Metric, Param, RunTag
         from mlflow.tracking import MlflowClient
@@ -135,13 +145,29 @@ def record(root):
 
 
 def redacted(text):
-    """`text` without the tracking server, its experiment or its account, for a public log."""
+    """`text` without the tracking server, its experiment, its account or a run's address, for a
+    public log."""
     uri = os.environ.get("MLFLOW_TRACKING_URI", "")
     for private in (uri.rstrip("/"), urlsplit(uri).hostname, os.environ.get("MLFLOW_EXPERIMENT_NAME"),
                     os.environ.get("MLFLOW_TRACKING_USERNAME")):
         if private:
             text = text.replace(private, "[withheld]")
-    return text
+    return ADDRESS.sub("[withheld]", text)
+
+
+class Public:
+    """A stream of the public log. The client library writes to it as well as this script, a
+    warning about a failed connection names the server, and a later client may print what this
+    one does not: so everything written is redacted here, whoever writes it."""
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        return self.stream.write(redacted(text))
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
 
 
 def main():
@@ -151,6 +177,7 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout, sys.stderr = Public(sys.stdout), Public(sys.stderr)
     try:
         main()
     except Exception as error:  # MLflow and its HTTP client raise types of their own

@@ -1,7 +1,9 @@
 """Offline checks for the nightly performance comparison's lanes, baseline, evidence, regressions, verdict
 and recording."""
 
+import io
 import json
+import os
 import unittest
 from pathlib import Path
 from runpy import run_path
@@ -627,6 +629,20 @@ class RecorderTests(unittest.TestCase):
         for private in ("tracking.example.test", "Some experiment", "someone@"):
             self.assertNotIn(private, text)
         self.assertIn("[withheld]", text)
+
+    def test_what_the_client_writes_reaches_the_public_log_without_the_server_or_a_runs_address(self):
+        recorder = run_path(RECORDER)
+        environment = {"MLFLOW_TRACKING_URI": "https://tracking.example.test", "MLFLOW_TRACKING_USERNAME": "someone"}
+        log = io.StringIO()
+        with patch.dict("os.environ", environment):
+            recorder["client_settings"]()
+            # the client's own switch for the link it prints when a run ends
+            self.assertEqual(os.environ["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"], "true")
+            public = recorder["Public"](log)
+            print("View run nightly at: https://tracking.example.test/#/experiments/40/runs/0123abcd", file=public)
+            print("Connection to tracking.example.test timed out", file=public)
+        self.assertEqual(log.getvalue(), "View run nightly at: [withheld]/[withheld]\n"
+                                         "Connection to [withheld] timed out\n")
 
 
 class VerdictTests(unittest.TestCase):

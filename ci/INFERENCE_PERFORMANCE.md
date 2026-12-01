@@ -71,7 +71,9 @@ credentials, the `inference-records` environment's `SKIPPY_MLFLOW_TRACKING_URI`,
 `SKIPPY_MLFLOW_TRACKING_USERNAME`, `SKIPPY_MLFLOW_TRACKING_PASSWORD` and
 `SKIPPY_MLFLOW_EXPERIMENT` secrets, and it runs no measured code. It uses the client pinned in
 `ci/inference-record-requirements.txt`. This repository's logs are public, so it prints
-neither the server nor the experiment nor a run's address, and masks the server's name.
+neither the server nor the experiment nor a run's address, and masks the server's name. The
+MLflow client would print a link to every run it ends: that is switched off, and whatever the
+client or the script writes is redacted on its way to the log.
 
 - Each lane's job is a job run with a top-level run per arm and that arm's per-round detail
   beneath it: verified when its checks held, awaiting audit otherwise. Every arm's run carries
