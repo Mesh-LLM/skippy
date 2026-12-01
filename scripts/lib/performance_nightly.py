@@ -238,8 +238,8 @@ def markdown(report):
 def verdict(mode, results, totals=None):
     """(passed, sentence) for the night, from each workflow job's result by name and the report's
     counts. A night that measured nothing because main has not moved passes. A lane that did not
-    finish, evidence that did not hold and a regression in Skippy each fail it, so the baseline
-    stays at the last commit that passed."""
+    finish, evidence that did not hold, a regression in Skippy and a night left unrecorded each
+    fail it, so the baseline stays at the last commit that passed and was recorded."""
     if results.get("plan") != "success" or mode not in MODES:
         return False, "The nightly plan did not succeed."
     if mode == "unchanged":
@@ -252,6 +252,8 @@ def verdict(mode, results, totals=None):
         return False, f'The evidence checks did not hold on {totals["unverified"]} lane(s).'
     if totals["regressions"]:
         return False, f'Skippy regressed at {totals["regressions"]} cell(s) since the last successful nightly.'
+    if results.get("record") != "success":
+        return False, "The night was measured but not recorded."
     if mode == "noise":
         return True, "The A/A run finished; the next nightly compares with this commit."
     return True, "No regression in Skippy since the last successful nightly."

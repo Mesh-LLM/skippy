@@ -25,6 +25,10 @@ inference-performance-nightly-plan:
 inference-performance-nightly-report evidence:
     @"{{ automation_python }}" scripts/inference-performance-nightly.py report "$@"
 
+[positional-arguments]
+inference-performance-record evidence:
+    @"{{ automation_python }}" scripts/inference-performance-record.py "$@"
+
 inference-performance-nightly-verdict:
     @"{{ automation_python }}" scripts/inference-performance-nightly.py verdict
 

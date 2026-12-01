@@ -153,7 +153,11 @@ contract; no downstream product's workflow topology applies here.
   fails for an unfinished lane, evidence that did not hold, or a Skippy
   regression whose rounds do not overlap the baseline's; a regression
   llama.cpp's own server shares after a pin move is reported as llama.cpp's.
-  Never report an unmeasured cell as a regression.
+  Never report an unmeasured cell as a regression. Its record job alone holds
+  the MLflow tracking credentials, in the `inference-records` environment, and
+  runs no candidate or measured code. Recording is required for the night's
+  success. This repository's logs are public: never print the tracking
+  server, the experiment or a run's address.
 - The protected inference results-comment job alone receives pull-requests write
   permission for PR comments, plus read-only contents/actions. It receives no
   native dispatch credential and never executes candidate code.

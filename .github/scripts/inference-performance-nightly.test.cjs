@@ -36,6 +36,20 @@ test('the report runs after a failed lane, over the evidence of every attempt, a
   assert.ok(!report.includes('secrets.'));
 });
 
+test('only the recording job holds the tracking credentials, in its own environment', () => {
+  const record = job('record');
+  assert.ok(record.includes('environment: inference-records'));
+  assert.ok(record.includes("if: always() && !cancelled() && needs.report.result == 'success'"));
+  for (const name of ['TRACKING_URI', 'TRACKING_USERNAME', 'TRACKING_PASSWORD', 'EXPERIMENT']) {
+    assert.ok(record.includes(`secrets.SKIPPY_MLFLOW_${name}`), name);
+  }
+  assert.ok(record.includes('::add-mask::'));
+  assert.ok(!record.includes('JIANYANG_INFERENCE_SSH_KEY'));
+  for (const name of ['plan', 'measure', 'report', 'verdict']) {
+    assert.ok(!job(name).includes('MLFLOW'), name);
+  }
+});
+
 test('the verdict runs after a failed lane and reads every job it depends on', () => {
   const verdict = job('verdict');
   assert.ok(verdict.includes("if: always() && needs.plan.result != 'skipped'"));

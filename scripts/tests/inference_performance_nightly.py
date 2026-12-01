@@ -1,4 +1,5 @@
-"""Offline checks for the nightly performance comparison's lanes, baseline, evidence, regressions and verdict."""
+"""Offline checks for the nightly performance comparison's lanes, baseline, evidence, regressions, verdict
+and recording."""
 
 import json
 import unittest
@@ -7,13 +8,16 @@ from runpy import run_path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from lib import performance_nightly, performance_plan
+from lib import performance_nightly, performance_plan, performance_report
 from lib.performance_arms import may_reject
 from lib.performance_audit import audit
 from lib.performance_nightly import (cells, compared, evidence, lane_report, lanes, markdown, matrix, night,
                                      previous, verdict)
+from lib.performance_record import NOTE_LIMIT, Run, night_note, record_job, record_night, sha256
 
 SCRIPT = str(Path(__file__).resolve().parents[1] / "inference-performance-nightly.py")
+RECORDER = str(Path(__file__).resolve().parents[1] / "inference-performance-record.py")
+MACHINE = "metal:Apple M3 Ultra"
 CANDIDATE, BASELINE, PIN = "a" * 40, "b" * 40, "c" * 40
 LANE = {"id": "metal-studio", "backend": "metal", "node": "n1", "model": "qwen35-4b", "servers": None,
         "trace": False, "rounds": 3}
@@ -23,9 +27,9 @@ def shipped():
     return performance_plan.read_json(performance_nightly.NIGHTLY)
 
 
-def admitted(servers=None, trace=False, baseline_reference=None):
+def admitted(servers=None, trace=False, baseline_reference=None, baseline=BASELINE):
     """A plan as `admit` writes it, for one model on the node n1."""
-    return {"arms": performance_plan.arms(CANDIDATE, BASELINE, PIN, baseline_reference), "models": ["qwen35-4b"],
+    return {"arms": performance_plan.arms(CANDIDATE, baseline, PIN, baseline_reference), "models": ["qwen35-4b"],
             "rounds": 3, "trace": trace, "servers": servers, "jobs": [{"label": "n1"}]}
 
 
@@ -45,7 +49,10 @@ def measured(plan, rate=None):
                 samples.append({"model": plan["models"][0], "round": index + 1, "arm": arm["label"],
                                 "server": server["id"], "point": point["id"], "applied": {}, "unsupported": [],
                                 "metrics": dict.fromkeys(metrics) if rejected else metrics, "rejected": rejected})
-    record = {"host": {"node": "n1", "chip": "Apple M3 Ultra"}, "samples": samples}
+    record = {"harness": "d" * 40, "scenario_sha256": "e" * 64, "started_at": "2026-11-30T12:00:00+00:00",
+              "host": {"node": "n1", "chip": "Apple M3 Ultra", "backend": "metal"},
+              "arms": [{**arm, "binary_sha256": "f" * 64} for arm in plan["arms"]],
+              "models": {plan["models"][0]: {"revision": "r1", "trained_context": 262144}}, "samples": samples}
     if plan["trace"]:
         record["diagnostic"] = {"samples": [{"point": point["id"]} for _, point in points]}
     return record
@@ -334,20 +341,294 @@ class NightTests(unittest.TestCase):
         self.assertEqual(counts, ["regressions=7", "unverified=0"])
 
 
+class Memory:
+    """An experiment in memory, as the calls the recorder makes."""
+
+    def __init__(self):
+        self.runs, self.files = {}, {}
+
+    def run(self, run_id):
+        held = self.runs[run_id]
+        return Run(run_id, held["status"], dict(held["tags"]), dict(held["params"]), dict(held["metrics"]))
+
+    def find(self, key):
+        return next((self.run(run_id) for run_id, held in self.runs.items() if held["tags"].get("eval.key") == key),
+                    None)
+
+    def get(self, run_id):
+        return self.run(run_id)
+
+    def search(self, params, tags, without=None):
+        return [self.run(run_id) for run_id, held in self.runs.items()
+                if all(held["params"].get(name) == value for name, value in params.items())
+                and all(held["tags"].get(name) == value for name, value in tags.items())
+                and all(held["tags"].get(name) != value for name, value in (without or {}).items())]
+
+    def create(self, name, tags):
+        run_id = f"run{len(self.runs) + 1}"
+        self.runs[run_id] = {"name": name, "status": "RUNNING", "tags": dict(tags), "params": {}, "metrics": {}}
+        return run_id
+
+    def log(self, run_id, metrics=(), params=None, tags=None):
+        held = self.runs[run_id]
+        held["params"].update(params or {})
+        held["tags"].update(tags or {})
+        held["metrics"].update({key: value for key, value, _, _ in metrics})
+
+    def finish(self, run_id):
+        self.runs[run_id]["status"] = "FINISHED"
+
+    def attach(self, run_id, path):
+        self.files[(run_id, path.name)] = sha256(path) if path.is_file() else "a directory"
+
+    def artifact_sha256(self, run_id, name):
+        return self.files[(run_id, name)]
+
+    def link(self, run_id):
+        return f"link:{run_id}"
+
+    def keyed(self):
+        """Every run by the key it was recorded under."""
+        return {held["tags"]["eval.key"]: held for held in self.runs.values()}
+
+
+def write_job(directory, plan, record, pull_requests=None, branches=None):
+    """A job's evidence as the controller collects it, under the label n1 and the id job_1."""
+    committed = {arm["sha"]: "2026-11-30T10:00:00Z" for arm in plan["arms"]}
+    rows = performance_report.rows(record, performance_plan.scenario(plan.get("servers")), committed, "job_1",
+                                   pull_requests or {}, branches)
+    (directory / "n1-rows.jsonl").write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows),
+                                             encoding="utf-8")
+    (directory / "n1-performance.json").write_text(json.dumps(record), encoding="utf-8")
+    (directory / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (directory / "n1-logs").mkdir()
+    (directory / "n1-logs/build-candidate.log").write_text("built\n", encoding="utf-8")
+
+
+class RecordTests(unittest.TestCase):
+    rate = {"candidate": 80.0, "baseline": 100.0, "reference": 160.0, "baseline-reference": 200.0}
+    cell = "output_tok_s/c4-short"
+    beside_llama = "output_tok_s_vs_llama/c4-short"
+
+    def recorded(self, plan, standing="verified", **arms):
+        """The experiment after one job is recorded twice, its runs by key, and the ids it returned."""
+        tracking = Memory()
+        with TemporaryDirectory() as directory:
+            write_job(Path(directory), plan, measured(plan, rate=self.rate), **arms)
+            ids = record_job(tracking, Path(directory), "n1", "job_1", standing, extra={"eval.trigger": "nightly"})
+            count = len(tracking.runs)
+            self.assertEqual(record_job(tracking, Path(directory), "n1", "job_1", standing), ids)
+        self.assertEqual(len(tracking.runs), count)
+        return tracking, tracking.keyed(), ids
+
+    def test_a_nights_job_records_tonights_commit_as_main_and_the_last_nights_as_its_baseline(self):
+        tracking, runs, ids = self.recorded(admitted())
+        labels = ("candidate", "baseline", "reference")
+        arm = {label: runs[f"job:job_1:{label}"] for label in labels}
+        self.assertEqual(sorted(runs), sorted(
+            ["job:job_1", f"trend:{MACHINE}:qwen35-4b:main", f"trend:{MACHINE}:qwen35-4b:reference"]
+            + [f"job:job_1:{label}{part}" for label in labels for part in ("", ":detail")]))
+        self.assertEqual([arm[label]["tags"]["arm.role"] for label in labels], ["main", "baseline", "reference"])
+        self.assertEqual([arm[label]["name"] for label in labels],
+                         ["Skippy main · qwen35-4b · " + "a" * 12, "Skippy main (baseline) · qwen35-4b · " + "b" * 12,
+                          "llama-server · qwen35-4b · " + "c" * 12])
+        self.assertEqual([arm[label]["tags"].get("view.current") for label in labels], ["true", None, "true"])
+        self.assertEqual({held["status"] for held in runs.values()}, {"FINISHED"})
+        self.assertEqual(ids, {"job": tracking.find("job:job_1").run_id,
+                               "arms": {label: tracking.find(f"job:job_1:{label}").run_id for label in labels}})
+
+        self.assertEqual((arm["candidate"]["metrics"][self.cell], arm["reference"]["metrics"][self.cell]), (81.0, 161.0))
+        self.assertAlmostEqual(arm["candidate"]["metrics"][self.beside_llama], 81 / 161)
+        self.assertAlmostEqual(arm["baseline"]["metrics"][self.beside_llama], 101 / 161)
+        self.assertNotIn(self.beside_llama, arm["reference"]["metrics"])
+        # llama-server rejects this point, so it has no figure there and Skippy none beside it
+        self.assertEqual(arm["candidate"]["metrics"]["output_tok_s/c16-depth4096"], 81.0)
+        self.assertNotIn("output_tok_s/c16-depth4096", arm["reference"]["metrics"])
+        self.assertNotIn("output_tok_s_vs_llama/c16-depth4096", arm["candidate"]["metrics"])
+        self.assertEqual(runs["job:job_1:candidate:detail"]["tags"]["mlflow.parentRunId"], ids["arms"]["candidate"])
+        self.assertEqual(runs["job:job_1:candidate:detail"]["metrics"]["detail/lanes4/c4-short/output_tok_s/max"], 82.0)
+
+        trend = runs[f"trend:{MACHINE}:qwen35-4b:main"]
+        self.assertEqual((trend["name"], trend["tags"]["trend.job.job_1"], trend["metrics"][self.cell]),
+                         (f"trend · Skippy main · qwen35-4b · {MACHINE}", CANDIDATE, 81.0))
+        self.assertEqual(runs[f"trend:{MACHINE}:qwen35-4b:reference"]["metrics"][self.cell], 161.0)
+
+        job = runs["job:job_1"]
+        self.assertEqual((job["tags"]["eval.phase"], job["tags"]["eval.verification_state"], job["tags"]["eval.trigger"],
+                          job["params"]["machine_type"], job["params"]["models"]),
+                         ("campaign", "verified", "nightly", MACHINE, "qwen35-4b"))
+        self.assertEqual(arm["candidate"]["tags"]["eval.job_run"], ids["job"])
+        self.assertEqual({name for run_id, name in tracking.files if run_id == ids["job"]},
+                         {"n1-performance.json", "n1-rows.jsonl", "plan.json", "n1-logs"})
+
+    def test_a_moved_pin_measures_each_commit_beside_llama_cpp_at_its_own_pin(self):
+        _, runs, _ = self.recorded(admitted(baseline_reference="d" * 40))
+        old = runs["job:job_1:baseline-reference"]
+        self.assertEqual((old["tags"]["arm.role"], old["name"]),
+                         ("baseline-reference", "llama-server (baseline pin) · qwen35-4b · " + "d" * 12))
+        self.assertNotIn("view.current", old["tags"])
+        self.assertAlmostEqual(runs["job:job_1:candidate"]["metrics"][self.beside_llama], 81 / 161)
+        self.assertAlmostEqual(runs["job:job_1:baseline"]["metrics"][self.beside_llama], 101 / 201)
+        self.assertEqual(runs[f"trend:{MACHINE}:qwen35-4b:reference"]["metrics"][self.cell], 161.0)
+
+    def test_a_copy_of_tonights_commit_is_noise_and_never_current(self):
+        _, runs, _ = self.recorded(admitted(baseline=CANDIDATE))
+        copy = runs["job:job_1:baseline"]
+        self.assertEqual((copy["tags"]["arm.role"], copy["name"]),
+                         ("noise", "Skippy main (A/A copy) · qwen35-4b · " + "a" * 12))
+        self.assertNotIn("view.current", copy["tags"])
+        self.assertEqual(runs[f"trend:{MACHINE}:qwen35-4b:main"]["metrics"][self.cell], 81.0)
+
+    def test_a_tracked_branch_is_the_line_and_main_beside_it_is_its_baseline(self):
+        _, runs, _ = self.recorded(admitted(), branches={"candidate": "gen-ai-semconv"})
+        line, beside = runs["job:job_1:candidate"], runs["job:job_1:baseline"]
+        self.assertEqual((line["tags"]["arm.role"], line["name"], line["params"]["skippy_line"]),
+                         ("main", "Skippy gen-ai-semconv · qwen35-4b · " + "a" * 12, "gen-ai-semconv"))
+        self.assertEqual((beside["tags"]["arm.role"], beside["name"]),
+                         ("baseline", "Skippy main (baseline) · qwen35-4b · " + "b" * 12))
+        # the trend follows the tracked line, not the commit it was compared with
+        self.assertEqual(runs[f"trend:{MACHINE}:qwen35-4b:main"]["metrics"][self.cell], 81.0)
+
+    def test_beside_a_pull_request_main_keeps_its_own_role(self):
+        _, runs, _ = self.recorded(admitted(), pull_requests={"candidate": 130})
+        head, main = runs["job:job_1:candidate"], runs["job:job_1:baseline"]
+        self.assertEqual((head["tags"]["arm.role"], head["name"], head["tags"]["view.current"]),
+                         ("branch", "Skippy PR #130 · qwen35-4b · " + "a" * 12, "true"))
+        self.assertEqual((main["tags"]["arm.role"], main["name"], main["tags"]["view.current"]),
+                         ("main", "Skippy main · qwen35-4b · " + "b" * 12, "true"))
+        self.assertEqual(runs[f"trend:{MACHINE}:qwen35-4b:main"]["metrics"][self.cell], 101.0)
+
+    def test_an_unchecked_job_awaits_audit_and_a_diagnostic_one_stays_out_of_the_view(self):
+        _, runs, _ = self.recorded(admitted(), standing="unaudited")
+        self.assertEqual(runs["job:job_1"]["tags"]["eval.verification_state"], "completed, awaiting audit")
+        _, runs, _ = self.recorded(admitted(), standing="diagnostic")
+        self.assertEqual((runs["job:job_1"]["tags"]["eval.phase"], runs["job:job_1:candidate"]["tags"]["arm.role"]),
+                         ("diagnostic", "diagnostic"))
+        self.assertEqual([key for key in runs if key.startswith("trend:")], [])
+        self.assertEqual([key for key, held in runs.items() if "view.current" in held["tags"]], [])
+
+    def test_a_run_left_unfinished_stops_the_recording(self):
+        tracking, plan = Memory(), admitted()
+        tracking.create("left over", {"eval.key": "job:job_1"})
+        with TemporaryDirectory() as directory:
+            write_job(Path(directory), plan, measured(plan))
+            with self.assertRaisesRegex(RuntimeError, "inspect it"):
+                record_job(tracking, Path(directory), "n1", "job_1", "verified")
+
+    def night_of(self, mode, baseline):
+        result = measured(admitted(), rate=self.rate)
+        lane = {**{field: LANE[field] for field in ("id", "backend", "node", "model")}, "job": "job_1",
+                "host": "Apple M3 Ultra", "checks": [], "cells": cells(result, mode)}
+        return night(CANDIDATE, baseline, mode, [lane])
+
+    def test_the_night_is_a_run_with_its_counts_cells_log_and_record(self):
+        tracking, report = Memory(), self.night_of("commits", BASELINE)
+        run = {"url": "https://github.example/runs/11", "id": "11", "attempt": "1"}
+        with TemporaryDirectory() as directory:
+            files = [Path(directory) / "nightly.json", Path(directory) / "nightly.md"]
+            files[0].write_text(json.dumps(report), encoding="utf-8")
+            files[1].write_text(markdown(report), encoding="utf-8")
+            first = record_night(tracking, report, markdown(report), files, run, {"metal-studio": "run9"})
+            self.assertEqual(record_night(tracking, report, markdown(report), files, run, {}), first)
+            quiet = self.night_of("noise", CANDIDATE)
+            record_night(tracking, quiet, markdown(quiet), files, {**run, "attempt": "2"}, {})
+        runs = tracking.keyed()
+        held = runs["nightly:11:1"]
+        self.assertEqual((held["name"], held["status"]),
+                         ("nightly · Skippy main " + "a" * 12 + " against " + "b" * 12, "FINISHED"))
+        self.assertEqual([held["tags"][name] for name in ("eval.phase", "nightly.outcome", "eval.verification_state",
+                                                          "nightly.candidate", "nightly.baseline", "ci.run")],
+                         ["nightly", "regressed", "verified", CANDIDATE, BASELINE, run["url"]])
+        self.assertEqual((held["metrics"]["regressions"], held["metrics"]["cells"]), (7.0, 21.0))
+        self.assertAlmostEqual(held["metrics"]["vs_previous/metal-studio/output_tok_s/c4-short"], 81 / 101)
+        self.assertEqual(held["metrics"]["vs_previous/metal-studio/ttft_ms_p50/c4-short"], 1.0)
+        for expected in ("## Regressions", "## Recorded jobs", "- metal-studio: link:run9"):
+            self.assertIn(expected, held["tags"]["mlflow.note.content"])
+        self.assertEqual({name for run_id, name in tracking.files if run_id == first}, {"nightly.json", "nightly.md"})
+        noise = runs["nightly:11:2"]
+        self.assertEqual((noise["name"], noise["tags"]["nightly.outcome"]),
+                         ("nightly · Skippy main " + "a" * 12 + " against itself", "noise"))
+        self.assertIn("spread/metal-studio/output_tok_s/c4-short", noise["metrics"])
+        self.assertEqual([key for key in noise["metrics"] if key.startswith("vs_previous/")], [])
+
+    def test_a_log_longer_than_a_description_holds_is_cut_at_a_line_and_keeps_its_jobs(self):
+        self.assertEqual(night_note("short\n", []), "short\n")
+        long = "".join(f"| row {index} |\n" for index in range(2000))
+        note = night_note(long, ["- metal-studio: link:run9"])
+        self.assertLessEqual(len(note), NOTE_LIMIT)
+        self.assertTrue(note.startswith("| row 0 |\n| row 1 |\n"))
+        self.assertTrue(note.endswith("|\n\nThe rest of this log is in the attached nightly.md.\n"
+                                      "\n## Recorded jobs\n\n- metal-studio: link:run9\n"))
+
+
+class RecorderTests(unittest.TestCase):
+    def test_record_marks_a_job_verified_only_when_its_checks_held(self):
+        record, plan = run_path(RECORDER)["record"], admitted()
+        result = measured(plan, rate={"candidate": 80.0})
+        environment = {"RUN_URL": "https://github.example/runs/11", "GITHUB_RUN_ID": "11", "GITHUB_RUN_ATTEMPT": "1"}
+        for checks, state in (([], "verified"),
+                              (["baseline ran without --kv-pool-tokens"], "completed, awaiting audit")):
+            tracking = Memory()
+            lane = {**{field: LANE[field] for field in ("id", "backend", "node", "model")}, "job": "job_1",
+                    "host": "Apple M3 Ultra", "checks": checks, "cells": cells(result, "commits")}
+            unfinished = {**lane, "id": "cuda-spark", "job": None, "host": None, "cells": [],
+                          "checks": ["its job did not finish, so there is nothing to compare"]}
+            report = night(CANDIDATE, BASELINE, "commits", [lane, unfinished])
+            with TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "inference-performance-metal-studio-11-1").mkdir()
+                write_job(root / "inference-performance-metal-studio-11-1", plan, result)
+                (root / "nightly").mkdir()
+                (root / "nightly/nightly.json").write_text(json.dumps(report), encoding="utf-8")
+                (root / "nightly/nightly.md").write_text(markdown(report), encoding="utf-8")
+                both = [LANE, {**LANE, "id": "cuda-spark", "node": "n2"}]
+                with patch.dict(record.__globals__, Experiment=lambda: tracking, lanes=lambda: both), \
+                        patch.dict("os.environ", environment):
+                    record(root)
+            runs = tracking.keyed()
+            self.assertEqual((runs["job:job_1"]["tags"]["eval.verification_state"], runs["job:job_1"]["tags"]["ci.run"]),
+                             (state, environment["RUN_URL"]))
+            note = runs["nightly:11:1"]["tags"]["mlflow.note.content"]
+            self.assertIn(f'- metal-studio: link:{tracking.find("job:job_1").run_id}', note)
+            self.assertNotIn("- cuda-spark: link:", note)
+
+    def test_a_search_names_its_parameters_and_tags_and_refuses_a_quote(self):
+        where = run_path(RECORDER)["where"]
+        self.assertEqual(where({"machine_type": MACHINE}, {"arm.role": "main"}, {"arm.role": "ceiling"}),
+                         f"params.machine_type = '{MACHINE}' and tags.`arm.role` = 'main' "
+                         "and tags.`arm.role` != 'ceiling'")
+        self.assertEqual(where({}, {"eval.key": "job:job_1"}, None), "tags.`eval.key` = 'job:job_1'")
+        for value in ("it's", 4):
+            with self.assertRaises(ValueError):
+                where({"model": value}, {}, None)
+
+    def test_an_error_is_printed_without_the_server_its_experiment_or_its_account(self):
+        redacted = run_path(RECORDER)["redacted"]
+        environment = {"MLFLOW_TRACKING_URI": "https://tracking.example.test/",
+                       "MLFLOW_EXPERIMENT_NAME": "Some experiment", "MLFLOW_TRACKING_USERNAME": "someone@example.test"}
+        with patch.dict("os.environ", environment):
+            text = redacted("GET https://tracking.example.test/api failed (host='tracking.example.test'), "
+                            "in Some experiment, as someone@example.test")
+        for private in ("tracking.example.test", "Some experiment", "someone@"):
+            self.assertNotIn(private, text)
+        self.assertIn("[withheld]", text)
+
+
 class VerdictTests(unittest.TestCase):
     clean = {"regressions": 0, "unverified": 0}
 
-    def test_a_night_passes_only_when_every_lane_held_and_skippy_did_not_regress(self):
+    def test_a_night_passes_only_when_every_lane_held_skippy_did_not_regress_and_it_was_recorded(self):
         def passed(mode, totals=None, **results):
             return verdict(mode, results, totals)[0]
 
-        finished = {"plan": "success", "measure": "success", "report": "success"}
+        finished = {"plan": "success", "measure": "success", "report": "success", "record": "success"}
         self.assertTrue(passed("commits", self.clean, **finished))
         self.assertTrue(passed("noise", self.clean, **finished))
-        self.assertTrue(passed("unchanged", plan="success", measure="skipped", report="skipped"))
+        self.assertTrue(passed("unchanged", plan="success", measure="skipped", report="skipped", record="skipped"))
         for mode, change in (("commits", {"plan": "failure"}), ("", {}), ("commits", {"measure": "failure"}),
                              ("commits", {"measure": "cancelled"}), ("noise", {"measure": "skipped"}),
-                             ("commits", {"report": "failure"}), ("commits", {"report": "skipped"})):
+                             ("commits", {"report": "failure"}), ("commits", {"report": "skipped"}),
+                             ("commits", {"record": "failure"}), ("noise", {"record": "skipped"})):
             self.assertFalse(passed(mode, self.clean, **{**finished, **change}), (mode, change))
         self.assertFalse(passed("commits", None, **finished))
         self.assertFalse(passed("commits", {**self.clean, "regressions": 1}, **finished))
@@ -357,10 +638,11 @@ class VerdictTests(unittest.TestCase):
     def test_the_verdict_step_fails_the_run_unless_the_report_handed_on_clean_counts(self):
         settle = run_path(SCRIPT)["settle"]
         environment = {"PLAN": "success", "MODE": "commits", "MEASURE": "success", "REPORT": "success",
-                       "REGRESSIONS": "0", "UNVERIFIED": "0", "GITHUB_STEP_SUMMARY": ""}
+                       "RECORD": "success", "REGRESSIONS": "0", "UNVERIFIED": "0", "GITHUB_STEP_SUMMARY": ""}
         with patch.dict("os.environ", environment):
             settle()
-            for change in ({"REGRESSIONS": "2"}, {"UNVERIFIED": "1"}, {"REGRESSIONS": ""}, {"REPORT": "failure"}):
+            for change in ({"REGRESSIONS": "2"}, {"UNVERIFIED": "1"}, {"REGRESSIONS": ""}, {"REPORT": "failure"},
+                           {"RECORD": "failure"}):
                 with patch.dict("os.environ", change):
                     with self.assertRaises(SystemExit):
                         settle()

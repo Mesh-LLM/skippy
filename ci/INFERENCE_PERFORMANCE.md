@@ -64,9 +64,37 @@ when the pin moved and `llama-server` lost as much at that cell, to within the t
 otherwise it is Skippy's. A cell an arm did not measure is never a regression.
 
 The night's log is the run summary and the `nightly-inference-performance-RUN-ATTEMPT`
-artifact, kept 90 days: `nightly.md`, and `nightly.json` with every lane's checks and cells. The
-`verdict` job then fails the run when a lane did not finish, a lane's checks did not hold, or
-Skippy regressed in any cell. An accepted regression is cleared with a `rebaseline` dispatch.
+artifact, kept 90 days: `nightly.md`, and `nightly.json` with every lane's checks and cells.
+
+The `record` job then records the night in MLflow. It is the only job that holds the tracking
+credentials, the `inference-records` environment's `SKIPPY_MLFLOW_TRACKING_URI`,
+`SKIPPY_MLFLOW_TRACKING_USERNAME`, `SKIPPY_MLFLOW_TRACKING_PASSWORD` and
+`SKIPPY_MLFLOW_EXPERIMENT` secrets, and it runs no measured code. It uses the client pinned in
+`ci/inference-record-requirements.txt`. This repository's logs are public, so it prints
+neither the server nor the experiment nor a run's address, and masks the server's name.
+
+- Each lane's job is a job run with a top-level run per arm and that arm's per-round detail
+  beneath it: verified when its checks held, awaiting audit otherwise. Every arm's run carries
+  `params.machine_type` and `params.model`, the tag `arm.role`, and its medians as
+  `<field>/<point>`; a Skippy arm also carries each as a ratio of `llama-server`'s in the same
+  job, `<field>_vs_llama/<point>`.
+- Tonight's commit has the role `main`: it becomes the current run of its machine type and
+  model, and adds a point to their trend at the time of its commit. So does `llama-server` at
+  its pin, as `reference`.
+- The commit it was compared with is `baseline`, or `noise` when it is tonight's own commit
+  on an A/A night, and `llama-server` at an older pin is `baseline-reference`. None of them
+  is ever current or on a trend, so two commits of one line never share a role.
+- The night is a run tagged `eval.phase = nightly`, with the report's counts, each compared
+  cell as `vs_previous/LANE/FIELD/POINT` (above 1 is better, so latencies are inverted;
+  `spread/...` on an A/A night), the log as its description and `nightly.json` attached.
+
+A job already recorded is left as it is, so rerunning the `record` job records only what is
+missing. A run that an earlier attempt left unfinished stops the recording until it has been
+looked at. A traced lane's spans stay in its evidence artifact; they are not recorded yet.
+
+The `verdict` job then fails the run when a lane did not finish, a lane's checks did not hold,
+Skippy regressed in any cell, or the night was not recorded. An accepted regression is cleared
+with a `rebaseline` dispatch.
 
 ## Backends
 
