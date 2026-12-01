@@ -1,6 +1,6 @@
 {
   "spec": {
-    "name": "skippy-inkling2-metal-ab-mixf-406cdb5d",
+    "name": "skippy-inkling2-metal-ab-mixf-b652ab27",
     "priority": 50,
     "retries": 0,
     "target": {
@@ -20,7 +20,7 @@
         "repos": [
           {
             "url": "https://github.com/Mesh-LLM/skippy.git",
-            "rev": "406cdb5daa98",
+            "rev": "b652ab27151b8cc643c202fc6e87a6c189673096",
             "submodules": false,
             "path": "skippy"
           }
