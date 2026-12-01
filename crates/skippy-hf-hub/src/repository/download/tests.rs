@@ -1,0 +1,763 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::cache::storage as cache;
+use crate::test_support::mock_hub;
+use crate::{HFClientBuilder, HFError};
+
+const TEST_COMMIT: &str = "0123456789012345678901234567890123456789";
+const OLD_COMMIT: &str = "1111111111111111111111111111111111111111";
+const TEST_ETAG: &str = "etag-http";
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn not_modified_uses_response_commit_and_updates_ref() {
+    let saw_conditional_header = Arc::new(AtomicBool::new(false));
+    let endpoint = start_not_modified_server(Arc::clone(&saw_conditional_header)).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo_folder = "models--owner--repo";
+    let blob = cache::blob_path(dir.path(), repo_folder, TEST_ETAG);
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(&blob, b"unchanged content").unwrap();
+    let lock = cache::acquire_lock(dir.path(), repo_folder, TEST_ETAG)
+        .await
+        .unwrap();
+    cache::create_pointer_symlink(
+        &lock,
+        dir.path(),
+        repo_folder,
+        OLD_COMMIT,
+        "model.bin",
+        TEST_ETAG,
+        false,
+    )
+    .await
+    .unwrap();
+    drop(lock);
+    cache::write_ref(dir.path(), repo_folder, "main", OLD_COMMIT)
+        .await
+        .unwrap();
+
+    let client = HFClientBuilder::new()
+        .endpoint(endpoint)
+        .cache_dir(dir.path())
+        .build()
+        .unwrap();
+    let path = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .revision("main")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        path,
+        cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin")
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"unchanged content");
+    assert_eq!(
+        cache::read_ref(dir.path(), repo_folder, "main")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(TEST_COMMIT)
+    );
+    assert!(saw_conditional_header.load(Ordering::Relaxed));
+}
+
+#[tokio::test]
+async fn cache_download_reuses_regular_snapshot_and_updates_ref() {
+    let get_count = Arc::new(AtomicUsize::new(0));
+    let endpoint = start_metadata_server(Arc::clone(&get_count)).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let snapshot =
+        cache::snapshot_path(dir.path(), "models--owner--repo", TEST_COMMIT, "model.bin");
+    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    std::fs::write(&snapshot, b"cached without symlink").unwrap();
+
+    let client = HFClientBuilder::new()
+        .endpoint(endpoint)
+        .cache_dir(dir.path())
+        .build()
+        .unwrap();
+    let path = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .revision("main")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(path, snapshot);
+    assert_eq!(std::fs::read(path).unwrap(), b"cached without symlink");
+    assert_eq!(get_count.load(Ordering::Relaxed), 0);
+
+    let offline_path = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .revision("main")
+        .local_files_only(true)
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(offline_path, snapshot);
+}
+
+#[tokio::test]
+async fn concurrent_cache_downloads_recheck_after_lock() {
+    let get_count = Arc::new(AtomicUsize::new(0));
+    let endpoint = start_metadata_server(Arc::clone(&get_count)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = HFClientBuilder::new()
+        .endpoint(endpoint)
+        .cache_dir(dir.path())
+        .build()
+        .unwrap();
+
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let client = client.clone();
+        handles.push(tokio::spawn(async move {
+            client
+                .model("owner", "repo")
+                .download_file()
+                .filename("model.bin")
+                .send()
+                .await
+        }));
+    }
+
+    let mut paths = Vec::new();
+    for handle in handles {
+        paths.push(handle.await.unwrap().unwrap());
+    }
+
+    assert!(paths.iter().all(|path| path == &paths[0]));
+    assert_eq!(std::fs::read(&paths[0]).unwrap(), b"downloaded");
+    assert_eq!(get_count.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn relative_repo_paths_are_accepted() {
+    for path in [
+        "config.json",
+        "onnx/model.onnx",
+        "a/b/c/weights.safetensors",
+        "./config.json",
+        "dir/./file",
+        "dir/..hidden/file..txt",
+        "weights:v2/model.bin",
+        ":leading-colon.txt",
+    ] {
+        assert!(super::ensure_relative_repo_path(path).is_ok(), "{path}");
+    }
+}
+
+#[test]
+fn paths_that_leave_the_target_directory_are_rejected() {
+    for path in [
+        "",
+        ".",
+        "..",
+        "../escape.txt",
+        "a/../../escape.txt",
+        "a/..",
+        "/etc/passwd",
+    ] {
+        assert!(super::ensure_relative_repo_path(path).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn windows_style_paths_are_rejected_on_every_platform() {
+    for path in [
+        r"..\escape.txt",
+        r"a\..\..\escape.txt",
+        r"C:\escape.txt",
+        "C:escape.txt",
+        "a/C:escape.txt",
+        "1:escape.txt",
+        "::escape.txt",
+        "\u{e9}:escape.txt",
+        r"\escape.txt",
+        r"\server\share\x",
+        r"a/\server\share\x",
+    ] {
+        assert!(super::ensure_relative_repo_path(path).is_err(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn download_file_rejects_traversal_before_any_request() {
+    // No routes: a request would get a 404, so an InvalidParameter proves nothing was fetched.
+    let (client, server) = mock_hub(&[]).await;
+    let sandbox = tempfile::tempdir().unwrap();
+    let local_dir = sandbox.path().join("local_dir");
+    let result = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("../escape.txt")
+        .local_dir(local_dir.clone())
+        .send()
+        .await;
+    server.abort();
+
+    assert!(
+        matches!(&result, Err(HFError::InvalidParameter(msg)) if msg.contains("../escape.txt")),
+        "{result:?}"
+    );
+    assert!(!sandbox.path().join("escape.txt").exists());
+    assert!(!local_dir.exists());
+}
+
+#[tokio::test]
+async fn snapshot_download_rejects_traversal_in_the_repo_listing() {
+    let listing = r#"[{"type":"file","oid":"x","size":3,"path":"config.json"},{"type":"file","oid":"y","size":3,"path":"../escape.txt"}]"#;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{listing}",
+        listing.len()
+    );
+    let request = format!("GET /api/models/owner/repo/tree/{TEST_COMMIT}?recursive=true HTTP/1.1");
+    let (client, server) = mock_hub(&[(request.as_str(), response.as_str())]).await;
+    let sandbox = tempfile::tempdir().unwrap();
+    let local_dir = sandbox.path().join("local_dir");
+    let result = client
+        .model("owner", "repo")
+        .snapshot_download()
+        .revision(TEST_COMMIT)
+        .local_dir(local_dir.clone())
+        .send()
+        .await;
+    server.abort();
+
+    assert!(
+        matches!(&result, Err(HFError::MalformedResponse { what, .. }) if what.contains("../escape.txt")),
+        "{result:?}"
+    );
+    assert!(!sandbox.path().join("escape.txt").exists());
+}
+
+#[tokio::test]
+async fn cache_download_does_not_store_failed_get_body() {
+    let redirect = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {{endpoint}}/cdn/model.bin\r\nX-Repo-Commit: {TEST_COMMIT}\r\nX-Linked-Etag: \"{TEST_ETAG}\"\r\nX-Linked-Size: 10\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (hub, server) = mock_hub(&[
+        ("HEAD /owner/repo/resolve/main/model.bin HTTP/1.1", &redirect),
+        ("GET /owner/repo/resolve/main/model.bin HTTP/1.1", &redirect),
+        (
+            "GET /cdn/model.bin HTTP/1.1",
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 13\r\nConnection: close\r\n\r\nAccess Denied",
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = HFClientBuilder::new()
+        .endpoint(hub.endpoint())
+        .cache_dir(dir.path())
+        .retry_max_attempts(0)
+        .build()
+        .unwrap();
+
+    let result = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .send()
+        .await;
+    server.abort();
+
+    assert!(
+        matches!(result, Err(HFError::Forbidden { .. })),
+        "unexpected result: {result:?}"
+    );
+    let repo_folder = "models--owner--repo";
+    assert!(!cache::blob_path(dir.path(), repo_folder, TEST_ETAG).exists());
+    assert!(!cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin").exists());
+}
+
+async fn start_metadata_server(get_count: Arc<AtomicUsize>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let get_count = Arc::clone(&get_count);
+            tokio::spawn(async move {
+                let mut request = vec![0; 4096];
+                let Ok(read) = socket.read(&mut request).await else {
+                    return;
+                };
+                let request = String::from_utf8_lossy(&request[..read]);
+                let is_get = request.starts_with("GET ");
+                if is_get {
+                    get_count.fetch_add(1, Ordering::Relaxed);
+                }
+                let body = if is_get {
+                    b"downloaded".as_slice()
+                } else {
+                    b"".as_slice()
+                };
+                if is_get {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                let response = response_bytes(body);
+                let _ = socket.write_all(&response).await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+async fn start_not_modified_server(saw_conditional_header: Arc<AtomicBool>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut request = vec![0; 4096];
+        let Ok(read) = socket.read(&mut request).await else {
+            return;
+        };
+        let request = String::from_utf8_lossy(&request[..read]).to_ascii_lowercase();
+        saw_conditional_header.store(
+            request.contains(&format!("if-none-match: \"{TEST_ETAG}\"")),
+            Ordering::Relaxed,
+        );
+        let response = format!(
+            "HTTP/1.1 304 Not Modified\r\n\
+             X-Repo-Commit: {TEST_COMMIT}\r\n\
+             Connection: close\r\n\
+             \r\n"
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+    });
+    format!("http://{addr}")
+}
+
+fn response_bytes(body: &[u8]) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 200 OK\r\n\
+         ETag: \"{TEST_ETAG}\"\r\n\
+         X-Repo-Commit: {TEST_COMMIT}\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\
+         \r\n",
+        body.len()
+    )
+    .into_bytes()
+    .into_iter()
+    .chain(body.iter().copied())
+    .collect()
+}
+
+#[tokio::test]
+async fn stream_metadata_preserves_xet_headers_on_redirects() {
+    let xet_redirect = "HTTP/1.1 302 Found\r\nLocation: {endpoint}/cdn\r\nX-Xet-Hash: abc123\r\nX-Linked-Size: 42\r\nContent-Length: 123\r\nConnection: close\r\n\r\n";
+    for initial_response in [
+        xet_redirect,
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /renamed/repo/resolve/main/model.bin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ] {
+        let (client, server) = mock_hub(&[
+            (
+                "HEAD /owner/repo/resolve/main/model.bin HTTP/1.1",
+                initial_response,
+            ),
+            (
+                "HEAD /renamed/repo/resolve/main/model.bin HTTP/1.1",
+                xet_redirect,
+            ),
+            (
+                "HEAD /cdn HTTP/1.1",
+                "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nConnection: close\r\n\r\n",
+            ),
+        ])
+        .await;
+        let result = client
+            .model("owner", "repo")
+            .resolve_xet_hash_and_size("main", "model.bin")
+            .await;
+        server.abort();
+        assert_eq!(result.unwrap(), (Some("abc123".to_string()), Some(42)));
+    }
+}
+
+#[tokio::test]
+async fn stream_requests_xet_token_after_metadata_redirect() {
+    let (client, server) = mock_hub(&[
+        (
+            "HEAD /owner/repo/resolve/main/model.bin HTTP/1.1",
+            "HTTP/1.1 302 Found\r\nLocation: {endpoint}/cdn\r\nX-Xet-Hash: abc123\r\nX-Linked-Size: 42\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ),
+        ("HEAD /cdn HTTP/1.1", "HTTP/1.1 200 OK\r\nContent-Length: 42\r\nConnection: close\r\n\r\n"),
+        (
+            "GET /api/models/owner/repo/xet-read-token/main HTTP/1.1",
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ),
+    ])
+    .await;
+    let result = client
+        .model("owner", "repo")
+        .download_file_stream()
+        .filename("model.bin")
+        .send()
+        .await;
+    server.abort();
+    assert!(
+        matches!(result, Err(HFError::AuthRequired { context }) if context.url.ends_with("/xet-read-token/main"))
+    );
+}
+
+#[tokio::test]
+async fn local_dir_download_requests_xet_token_after_metadata_redirect() {
+    let xet_redirect = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {{endpoint}}/cdn\r\nX-Repo-Commit: {TEST_COMMIT}\r\nX-Linked-Etag: \"{TEST_ETAG}\"\r\nX-Xet-Hash: abc123\r\nX-Linked-Size: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (client, server) = mock_hub(&[
+        (
+            "HEAD /owner/repo/resolve/main/model.bin HTTP/1.1",
+            &xet_redirect,
+        ),
+        (
+            "GET /owner/repo/resolve/main/model.bin HTTP/1.1",
+            &xet_redirect,
+        ),
+        (
+            "HEAD /cdn HTTP/1.1",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n",
+        ),
+        (
+            "GET /cdn HTTP/1.1",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        ),
+        (
+            "GET /api/models/owner/repo/xet-read-token/main HTTP/1.1",
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let result = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .local_dir(dir.path())
+        .send()
+        .await;
+    server.abort();
+    assert!(
+        matches!(result, Err(HFError::AuthRequired { ref context }) if context.url.ends_with("/xet-read-token/main")),
+        "unexpected result: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn local_dir_download_with_local_files_only_skips_network() {
+    let (client, server) = mock_hub(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.json"), b"{}").unwrap();
+    let repo = client.model("owner", "repo");
+
+    let hit = repo
+        .download_file()
+        .filename("config.json")
+        .local_dir(dir.path())
+        .local_files_only(true)
+        .send()
+        .await;
+    let miss = repo
+        .download_file()
+        .filename("missing.json")
+        .local_dir(dir.path())
+        .local_files_only(true)
+        .send()
+        .await;
+    server.abort();
+
+    assert_eq!(hit.unwrap(), dir.path().join("config.json"));
+    assert!(
+        matches!(miss, Err(HFError::LocalEntryNotFound { .. })),
+        "unexpected result: {miss:?}"
+    );
+}
+
+#[tokio::test]
+async fn stream_rejects_xet_file_without_linked_size() {
+    let (client, server) = mock_hub(&[(
+        "HEAD /owner/repo/resolve/main/model.bin HTTP/1.1",
+        "HTTP/1.1 302 Found\r\nLocation: {endpoint}/cdn\r\nX-Xet-Hash: abc123\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )])
+    .await;
+    let result = client
+        .model("owner", "repo")
+        .download_file_stream()
+        .filename("model.bin")
+        .send()
+        .await
+        .map(|(content_length, _)| content_length);
+    server.abort();
+    assert!(
+        matches!(&result, Err(HFError::MalformedResponse { what, .. }) if what.contains("X-Linked-Size") && what.contains("model.bin")),
+        "unexpected result: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn cache_download_reports_http_error_before_missing_xet_size() {
+    let (client, server) = mock_hub(&[(
+        "HEAD /owner/repo/resolve/main/model.bin HTTP/1.1",
+        "HTTP/1.1 500 Internal Server Error\r\nX-Xet-Hash: abc123\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = HFClientBuilder::new()
+        .endpoint(client.endpoint())
+        .cache_dir(dir.path())
+        .retry_max_attempts(0)
+        .build()
+        .unwrap();
+    let result = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .send()
+        .await;
+    server.abort();
+    assert!(
+        matches!(&result, Err(HFError::Http { context }) if context.status == reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+        "unexpected result: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn cache_download_returns_cached_xet_file_without_linked_size() {
+    let xet_redirect = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {{endpoint}}/cdn\r\nX-Repo-Commit: {TEST_COMMIT}\r\nX-Linked-Etag: \"{TEST_ETAG}\"\r\nX-Xet-Hash: abc123\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (client, server) = mock_hub(&[(
+        "HEAD /owner/repo/resolve/main/model.bin HTTP/1.1",
+        &xet_redirect,
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let snapshot =
+        cache::snapshot_path(dir.path(), "models--owner--repo", TEST_COMMIT, "model.bin");
+    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    std::fs::write(&snapshot, b"cached xet content").unwrap();
+    let client = HFClientBuilder::new()
+        .endpoint(client.endpoint())
+        .cache_dir(dir.path())
+        .retry_max_attempts(0)
+        .build()
+        .unwrap();
+    let result = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .send()
+        .await;
+    server.abort();
+    assert_eq!(result.unwrap(), snapshot);
+}
+
+#[tokio::test]
+async fn local_dir_download_rejects_xet_file_without_linked_size() {
+    let xet_redirect = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {{endpoint}}/cdn\r\nX-Repo-Commit: {TEST_COMMIT}\r\nX-Linked-Etag: \"{TEST_ETAG}\"\r\nX-Xet-Hash: abc123\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    let (client, server) = mock_hub(&[(
+        "HEAD /owner/repo/resolve/main/model.bin HTTP/1.1",
+        &xet_redirect,
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let result = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .local_dir(dir.path())
+        .send()
+        .await;
+    server.abort();
+    assert!(
+        matches!(&result, Err(HFError::MalformedResponse { what, .. }) if what.contains("X-Linked-Size") && what.contains("model.bin")),
+        "unexpected result: {result:?}"
+    );
+}
+
+fn snapshot_listing_route(paths: &[&str]) -> (String, String) {
+    let entries: Vec<String> = paths
+        .iter()
+        .map(|path| format!(r#"{{"type":"file","oid":"x","size":2,"path":"{path}"}}"#))
+        .collect();
+    let listing = format!("[{}]", entries.join(","));
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{listing}",
+        listing.len()
+    );
+    let request = format!("GET /api/models/owner/repo/tree/{TEST_COMMIT}?recursive=true HTTP/1.1");
+    (request, response)
+}
+
+fn sizeless_xet_redirect() -> String {
+    format!(
+        "HTTP/1.1 302 Found\r\nLocation: {{endpoint}}/cdn\r\nX-Repo-Commit: {TEST_COMMIT}\r\nX-Linked-Etag: \"{TEST_ETAG}\"\r\nX-Xet-Hash: abc123\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+}
+
+#[tokio::test]
+async fn snapshot_download_rejects_uncached_xet_file_without_linked_size() {
+    let (listing_request, listing_response) = snapshot_listing_route(&["config.json", "model.bin"]);
+    let config_response = format!(
+        "HTTP/1.1 200 OK\r\nETag: \"etag-config\"\r\nX-Repo-Commit: {TEST_COMMIT}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n"
+    );
+    let config_get_response = format!("{config_response}{{}}");
+    let config_head = format!("HEAD /owner/repo/resolve/{TEST_COMMIT}/config.json HTTP/1.1");
+    let config_get = format!("GET /owner/repo/resolve/{TEST_COMMIT}/config.json HTTP/1.1");
+    let model_head = format!("HEAD /owner/repo/resolve/{TEST_COMMIT}/model.bin HTTP/1.1");
+    let xet_redirect = sizeless_xet_redirect();
+    let (hub, server) = mock_hub(&[
+        (&listing_request, &listing_response),
+        (&config_head, &config_response),
+        (&config_get, &config_get_response),
+        (&model_head, &xet_redirect),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = HFClientBuilder::new()
+        .endpoint(hub.endpoint())
+        .cache_dir(dir.path())
+        .retry_max_attempts(0)
+        .build()
+        .unwrap();
+    let result = client
+        .model("owner", "repo")
+        .snapshot_download()
+        .revision(TEST_COMMIT)
+        .send()
+        .await;
+    server.abort();
+    assert!(
+        matches!(&result, Err(HFError::MalformedResponse { what, .. }) if what.contains("X-Linked-Size") && what.contains("model.bin")),
+        "unexpected result: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn snapshot_download_reuses_cached_xet_blob_without_linked_size() {
+    let (listing_request, listing_response) = snapshot_listing_route(&["model.bin"]);
+    let model_head = format!("HEAD /owner/repo/resolve/{TEST_COMMIT}/model.bin HTTP/1.1");
+    let xet_redirect = sizeless_xet_redirect();
+    let (hub, server) = mock_hub(&[
+        (&listing_request, &listing_response),
+        (&model_head, &xet_redirect),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let repo_folder = "models--owner--repo";
+    let blob = cache::blob_path(dir.path(), repo_folder, TEST_ETAG);
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(&blob, b"cached xet content").unwrap();
+    let client = HFClientBuilder::new()
+        .endpoint(hub.endpoint())
+        .cache_dir(dir.path())
+        .retry_max_attempts(0)
+        .build()
+        .unwrap();
+    let result = client
+        .model("owner", "repo")
+        .snapshot_download()
+        .revision(TEST_COMMIT)
+        .send()
+        .await;
+    server.abort();
+    assert!(result.is_ok(), "unexpected result: {result:?}");
+    let snapshot_dir = result.unwrap();
+    assert_eq!(
+        snapshot_dir,
+        dir.path()
+            .join(repo_folder)
+            .join("snapshots")
+            .join(TEST_COMMIT)
+    );
+    assert_eq!(
+        std::fs::read(snapshot_dir.join("model.bin")).unwrap(),
+        b"cached xet content"
+    );
+}
+
+#[tokio::test]
+async fn snapshot_download_skips_existing_local_xet_file_without_linked_size() {
+    let (listing_request, listing_response) = snapshot_listing_route(&["model.bin"]);
+    let model_head = format!("HEAD /owner/repo/resolve/{TEST_COMMIT}/model.bin HTTP/1.1");
+    let xet_redirect = sizeless_xet_redirect();
+    let (client, server) = mock_hub(&[
+        (&listing_request, &listing_response),
+        (&model_head, &xet_redirect),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("model.bin"), b"local xet content").unwrap();
+    let result = client
+        .model("owner", "repo")
+        .snapshot_download()
+        .revision(TEST_COMMIT)
+        .local_dir(dir.path())
+        .send()
+        .await;
+    server.abort();
+    assert!(result.is_ok(), "unexpected result: {result:?}");
+    assert_eq!(result.unwrap(), dir.path());
+    assert_eq!(
+        std::fs::read(dir.path().join("model.bin")).unwrap(),
+        b"local xet content"
+    );
+}
+
+#[tokio::test]
+async fn stream_downloads_plain_http_files() {
+    let (client, server) = mock_hub(&[
+        (
+            "HEAD /owner/repo/resolve/main/config.json HTTP/1.1",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n",
+        ),
+        (
+            "GET /owner/repo/resolve/main/config.json HTTP/1.1",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        ),
+    ])
+    .await;
+    let result = client
+        .model("owner", "repo")
+        .download_file_to_bytes()
+        .filename("config.json")
+        .send()
+        .await;
+    server.abort();
+    assert_eq!(result.unwrap().as_ref(), b"{}");
+}
+
+#[tokio::test]
+async fn stream_metadata_preserves_missing_file_errors() {
+    let (client, server) = mock_hub(&[]).await;
+    let result = client
+        .model("owner", "repo")
+        .resolve_xet_hash_and_size("main", "missing.bin")
+        .await;
+    server.abort();
+    assert!(
+        matches!(result, Err(HFError::EntryNotFound { repo_id, path, .. }) if repo_id == "owner/repo" && path == "missing.bin")
+    );
+}
