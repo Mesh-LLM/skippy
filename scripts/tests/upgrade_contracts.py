@@ -57,7 +57,8 @@ class Repair(unittest.TestCase):
             checkout = root / "candidate"
             checkout.mkdir()
             self.checkout(checkout)
-            profile = root / "config/custom_providers/gateway.json"
+            # JY names Goose provider files after the selected provider.
+            profile = root / "config/custom_providers/custom_zai.json"
             profile.parent.mkdir(parents=True)
             flash = {"name": "glm-5.3-flash"}
             profile.write_text(json.dumps({"name": "custom_zai", "engine": "anthropic", "models": [flash]}))
