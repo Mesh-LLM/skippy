@@ -577,3 +577,21 @@ variants) is LOCAL-ONLY in .deps - revert before generating the shipped patch, o
 knobs out of it.
 Sizing note: the plain (non-id) kernel_mul_mv_iq4_nl_f32 also serves the 7.53MB/48-per-step
 family (the dense/ctrl GEMVs) - the same fix helps both.
+
+## SESSION 6 CLOSE: Phase 1 experiments 1+2 both flat — the coalescing hypothesis remains
+
+- register-table sweep (job_vp341wv1wa88erc): shmem kvalues table vs 16-way predicated select:
+  35.72 vs 35.69 - FLAT. Combined with the thread-shape sweep (job_h3xvbe3w4ggcmah, 8 configs
+  flat), two hypotheses for the MoE GEMV's 3x bandwidth gap are ELIMINATED by in-job measurement.
+- The remaining suspects (next session's design, in order):
+  1. The 18-byte block-strided code reads: thread (ix, it) reads 8B at stride 18B across the
+     warp - ~44% byte efficiency on the code stream. A layout-aware decomposition where each
+     thread reads CONTIGUOUS bytes (e.g. one thread per 16-byte code group, regrouping the
+     accumulation) is the next candidate. Sizing: it may also need the y-vector staging in
+     shmem to avoid re-reading it per row group.
+  2. The per-block f16 scale (xb.d) load chain - 1 conversion per 32 elements.
+  3. Consider also measuring a Q8_0 conversion of these experts on the same node as a
+     bandwidth-hardware bound reference (not a shipping candidate - quantization change).
+- Campaign state: 14 accepted patches, ~+32% in-job, +50% unreachable without new levers;
+  the honest ceiling estimate stands at ~+38-42% pending Phase 1's outcome. Phases 2 (stacking)
+  and 3 (megakernel revival) remain unstarted.
