@@ -522,3 +522,28 @@ Stack at open: core 0060-0068 + model_support 0025-0027 (14 patches), in-job c1 
    - the "other" class after all fusions: ~1,204 CBs/step at ~8us - the scattered elementwise
      remainder (ADD 441, MUL 389, UNARY 277, CPY 253, CONT 250, SQRT 126...)
    - CPY/CONT/GET_ROWS/SET_ROWS ~700: the recurrent-cache machinery (2 SET_ROWS + CPY per layer)
+
+## SESSION 5 CLOSE (2026-12-01): candidate 15 rejected on the M5 Pro gate
+
+The user retargeted the gate to the M5 Pro macminis (macmini-g2hg9f used; hk732f also online).
+Infra fixed along the way: the fleet HF_TOKEN is revoked (401 as repo-not-found) - jobs now
+download the model token-free; branch pushes verified before submission.
+
+- CANDIDATE 15 (mix megakernel, core 0069): REJECTED, -3.7% (32.06 ctl vs 30.88 cand, spreads
+  +/-0.03). Removed from the queue at 3a0409cc. THE LESSON: pipelined small dispatches beat one
+  latency-bound kernel at batch 1; the dispatch-count theory is wrong for small chains. Only
+  fuse chains whose members are throughput-bound (or redesign the fused kernel for full-GPU
+  occupancy: 2D (row, chunk) decomposition + simdgroup reductions - one session of work if
+  revisited, the matcher/check/harness all still exist in the git history at b652ab27).
+- The stack (14 patches) now has THREE node anchors: M3 Ultra 4f19n3 c1 32.16 (fast day) /
+  M5 Max laptop ~43.5 clean / M5 Pro macmini 32.06, and the stack digest 54f39743 reproduced
+  on all three machines.
+
+### Where the remaining +19% must come from (post-megakernel-lesson)
+
+1. The big matmul families at 19-25% of peak (the 382MB + 191MB/step GEMV families):
+   mul_mv kernel work - throughput-bound, the one place dispatch fusion's lesson does not apply.
+2. MTP/speculative decoding: native_mtp produced 0 drafts in the baseline; a qualified drafter
+   is the only known lever that multiplies tok/s beyond graph efficiency.
+3. c4-concurrent scheduling: the M5 Pro ran c4 at 53.6 aggregate (14.16/stream) - the batched
+   path has its own headroom.
