@@ -1,0 +1,87 @@
+name: Inference performance (nightly)
+on:
+  schedule:
+    # 04:37 in Sydney during daylight saving, after the qualification nightly has had the lab.
+    - cron: '37 17 * * *'
+  workflow_dispatch:
+    inputs:
+      rebaseline:
+        description: Measure main against itself, an A/A noise run, so the next nightly compares with this commit.
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  # A night holds lab machines for hours; a second run waits for it and never cancels it.
+  group: inference-performance-nightly
+  cancel-in-progress: false
+jobs:
+  plan:
+    # A schedule only fires on the default branch; a dispatch from any other ref stops here.
+    if: github.repository == 'Mesh-LLM/skippy' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      candidate: ${{ steps.plan.outputs.candidate }}
+      baseline: ${{ steps.plan.outputs.baseline }}
+      mode: ${{ steps.plan.outputs.mode }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: 'false'
+      - id: plan
+        name: Choose tonight's commits and lanes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REBASELINE: ${{ inputs.rebaseline }}
+        run: just inference-performance-nightly-plan
+  measure:
+    name: measure (${{ matrix.id }})
+    needs: plan
+    if: needs.plan.outputs.mode != 'unchanged'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # Every lane measures the same two commits, so the lanes differ only in machine and model.
+    uses: ./.github/workflows/inference-performance.yml
+    with:
+      candidate: ${{ needs.plan.outputs.candidate }}
+      baseline: ${{ needs.plan.outputs.baseline }}
+      reference: true
+      backend: ${{ matrix.backend }}
+      models: ${{ matrix.model }}
+      nodes: ${{ matrix.node }}
+      servers: ${{ matrix.servers }}
+      rounds: ${{ matrix.rounds }}
+      trace: ${{ matrix.trace }}
+      label: ${{ matrix.id }}
+    secrets:
+      JIANYANG_INFERENCE_SSH_KEY: ${{ secrets.JIANYANG_INFERENCE_SSH_KEY }}
+  verdict:
+    name: Nightly performance verdict
+    needs: [plan, measure]
+    if: always() && needs.plan.result != 'skipped'
+    runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: 'false'
+      - name: Settle the night's result
+        env:
+          PLAN: ${{ needs.plan.result }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          MEASURE: ${{ needs.measure.result }}
+        run: just inference-performance-nightly-verdict

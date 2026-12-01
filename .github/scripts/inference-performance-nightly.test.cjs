@@ -1,0 +1,36 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+
+const workflow = readFileSync(join(__dirname, '../workflows/inference-performance-nightly.yml'), 'utf8');
+const jobs = workflow.split('\njobs:\n')[1];
+const job = name => jobs.split(new RegExp(`(?:^|\\n)  ${name}:\\n`))[1].split(/\n  [a-z_]+:\n/)[0];
+
+test('the nightly runs on a schedule and only from protected main of this repository', () => {
+  assert.match(workflow, /\n  schedule:\n(?:    #.*\n)*    - cron: '\d+ \d+ \* \* \*'\n/);
+  assert.ok(job('plan').includes("if: github.repository == 'Mesh-LLM/skippy' && github.ref == 'refs/heads/main'"));
+  assert.ok(workflow.includes('cancel-in-progress: false'));
+});
+
+test('every lane measures the same two commits against llama.cpp and keeps its own evidence', () => {
+  const measure = job('measure');
+  for (const line of [
+    'needs: plan',
+    'matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}',
+    'uses: ./.github/workflows/inference-performance.yml',
+    'candidate: ${{ needs.plan.outputs.candidate }}',
+    'baseline: ${{ needs.plan.outputs.baseline }}',
+    'reference: true',
+    'backend: ${{ matrix.backend }}',
+    'nodes: ${{ matrix.node }}',
+    'label: ${{ matrix.id }}',
+  ]) assert.ok(measure.includes(line), line);
+});
+
+test('the verdict runs after a failed lane and reads every job it depends on', () => {
+  const verdict = job('verdict');
+  assert.ok(verdict.includes("if: always() && needs.plan.result != 'skipped'"));
+  const needs = verdict.match(/needs: \[([a-z_, ]+)\]/)[1].split(', ');
+  for (const name of needs) assert.ok(verdict.includes(`needs.${name}.result`), name);
+});

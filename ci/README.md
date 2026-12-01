@@ -170,7 +170,9 @@ their own qualification contracts.
 
 `inference-performance.yml` is manual/reusable and compares protected-main commits or admitted same-repository PR heads
 on one host of a chosen backend at a time; it reports into the run summary and gates nothing
-(see [`INFERENCE_PERFORMANCE.md`](INFERENCE_PERFORMANCE.md)).
+(see [`INFERENCE_PERFORMANCE.md`](INFERENCE_PERFORMANCE.md)). `inference-performance-nightly.yml`
+runs it every night for main against the commit its last successful run measured, one lane per
+pinned node.
 
 Scheduled, manual and reusable full/candidate validation bypass path selection.
 Tagged releases and manual llama upgrades retain their explicit triggers. The

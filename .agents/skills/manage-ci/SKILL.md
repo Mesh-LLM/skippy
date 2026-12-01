@@ -140,6 +140,14 @@ contract; no downstream product's workflow topology applies here.
   histories. Recipe changes start new series; audited historical equivalence
   is explicit and configuration/workload-bound. Never fill missing data or
   describe an unmeasured workload as a performance regression.
+- `.github/workflows/inference-performance-nightly.yml` runs nightly and on
+  dispatch from protected main. It calls `inference-performance.yml` once per
+  lane of `ci/inference-performance-nightly.json`: one model on one pinned
+  node, each node in one lane. Every lane measures the run's own head against
+  the head of the last successful nightly, with llama.cpp's server at each
+  commit's pin. The first night and a `rebaseline` dispatch measure main
+  against itself; a night on an unmoved main measures nothing and passes. A
+  failed night leaves the baseline at the last commit that passed.
 - The protected inference results-comment job alone receives pull-requests write
   permission for PR comments, plus read-only contents/actions. It receives no
   native dispatch credential and never executes candidate code.

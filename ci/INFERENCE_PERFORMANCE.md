@@ -28,6 +28,28 @@ gh workflow run inference-performance.yml -f candidate=main \
 | `rounds` | rounds per arm, at most 9; default 3 |
 | `trace` | after the rounds, one diagnostic pass of the candidate with debug telemetry; default off |
 
+## Nightly
+
+`inference-performance-nightly.yml` runs this comparison every night from main, and on
+dispatch. It measures the commit main is at when the run starts against the commit the last
+successful nightly measured, with `llama-server` at each one's pin, by calling
+`inference-performance.yml` once for each lane in `ci/inference-performance-nightly.json`.
+
+A lane is one model on one pinned node, and a node is in one lane: two jobs on a node would
+queue behind each other inside one controller's deadline, and a job of several models is
+recorded without its place in the results' history. A lane can name its `servers` and add a
+`trace` pass; `rounds` is shared by all of them.
+
+| night | baseline | measured |
+|---|---|---|
+| main has moved | the last successful nightly's commit | every lane |
+| the first night, or a dispatch with `rebaseline` | tonight's commit, an A/A run | every lane |
+| main has not moved | none | nothing, and the night passes |
+
+A night that fails leaves the baseline where it was, so the next night compares with the last
+commit that passed. A dispatch with `rebaseline` measures main against itself, which gives the
+spread of two equal builds, and once it passes that commit is the next night's baseline.
+
 ## Backends
 
 `admit` reads `BACKEND` (default `metal`) and refuses any value that has no entry in the
