@@ -1,20 +1,37 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 214748d517a5ddf057b32dc0024cdf910d541525 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
-Date: Wed, 2 Dec 2026 08:00:00 +1100
+Date: Wed, 2 Dec 2026 08:52:09 +1100
 Subject: [PATCH] metal: tuning knobs for the MoE expert IQ4_NL GEMV
 
-env-selected thread shape (GGML_METAL_MUL_MV_ID_NSG/NR0) and a
-register-table dequant variant (GGML_METAL_MUL_MV_ID_SEL) for the
-kernel_mul_mv_id_iq4_nl_f32 family, plus the nr0=1/4 kernel symbols.
-the selected base name is written to stderr once per process so a sweep
-can prove the knobs fired (the ggml INFO level is filtered by the server).
-tuning instrumentation only - no default-path change.
+env-selected thread shape (GGML_METAL_MUL_MV_ID_NSG) and row count
+(GGML_METAL_MUL_MV_ID_NR0) plus a register-table dequant variant
+(GGML_METAL_MUL_MV_ID_SEL) for the kernel_mul_mv_id_iq4_nl_f32 family.
+the row count selects its own kernel symbol (r1/r4/r8), so the grid the
+op builds and the rows the kernel computes agree. the selected base name
+is written to stderr once per process so a sweep can prove the knob fired
+(the ggml INFO level is filtered by the server). tuning instrumentation
+only - no default-path change.
 ---
+ ggml/src/ggml-metal/ggml-metal-device.cpp |  31 +++++-
+ ggml/src/ggml-metal/kernels/mul_mv.metal  | 120 ++++++++++++++++++++++
+ 2 files changed, 150 insertions(+), 1 deletion(-)
+
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index cd9e07850..abd2edcce 100644
+index fda0749bf..7768aa49b 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1511,6 +1511,29 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -1342,7 +1342,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+     const ggml_type tsrc0 = op->src[0]->type;
+     const ggml_type tsrc1 = op->src[1]->type;
+ 
+-    const char * suffix = "";
++    // the tuning knobs below select their kernel through this suffix
++    char suffix_buf[32] = {0};
++    const char * suffix = suffix_buf;
+ 
+     bool split = false;
+ 
+@@ -1511,6 +1513,27 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
                  nsg = N_SG_IQ4_NL;
                  nr0 = N_R0_IQ4_NL;
                  smem = 32*sizeof(float);
@@ -22,30 +39,41 @@ index cd9e07850..abd2edcce 100644
 +                // offline tuning knobs for the MoE expert GEMV (tuner/same-binary A/B only):
 +                // the thread shape is otherwise fixed at the M1-era (2, 2)
 +                {
-+                    static const int nsg_ov = getenv("GGML_METAL_MUL_MV_ID_NSG") ? atoi(getenv("GGML_METAL_MUL_MV_ID_NSG")) : 0;
-+                    static const int nr0_ov = getenv("GGML_METAL_MUL_MV_ID_NR0") ? atoi(getenv("GGML_METAL_MUL_MV_ID_NR0")) : 0;
++                    static const int  nsg_ov = getenv("GGML_METAL_MUL_MV_ID_NSG") ? atoi(getenv("GGML_METAL_MUL_MV_ID_NSG")) : 0;
++                    static const int  nr0_ov = getenv("GGML_METAL_MUL_MV_ID_NR0") ? atoi(getenv("GGML_METAL_MUL_MV_ID_NR0")) : 0;
++                    static const bool sel_ov = getenv("GGML_METAL_MUL_MV_ID_SEL") != nullptr;
++
 +                    if (nsg_ov == 1 || nsg_ov == 2 || nsg_ov == 4 || nsg_ov == 8) {
 +                        nsg = nsg_ov;
 +                    }
-+                    if (nr0_ov == 1 || nr0_ov == 4) {
-+                        nr0 = nr0_ov;
++                    if (nr0_ov == 1 || nr0_ov == 4 || nr0_ov == 8) {
 +                        // the row count is baked into the kernel symbol for non-default values
-+                        snprintf(base, 256, "kernel_mul_mv_id_%s_%s_r%d", ggml_type_name(tsrc0), ggml_type_name(tsrc1), nr0_ov);
++                        nr0 = nr0_ov;
++                        snprintf(suffix_buf, sizeof(suffix_buf), "_r%d", nr0_ov);
 +                    }
-+                    if (getenv("GGML_METAL_MUL_MV_ID_SEL") != nullptr) {
++                    if (sel_ov && !nr0_ov) {
 +                        // the register-table dequant variant (offline experiment)
-+                        snprintf(base, 256, "kernel_mul_mv_id_%s_%s_sel", ggml_type_name(tsrc0), ggml_type_name(tsrc1));
-+                    }
-+                    if (nsg_ov || nr0_ov || getenv("GGML_METAL_MUL_MV_ID_SEL")) {
-+                        // firing proof: the sweep must find this line, else the knobs are not in the build
-+                        fprintf(stderr, "MUL_MV_ID_TUNING base=%s nsg=%d nr0=%d\n", base, (int) nsg, (int) nr0);
++                        snprintf(suffix_buf, sizeof(suffix_buf), "_sel");
 +                    }
 +                }
              } break;
          case GGML_TYPE_IQ4_XS:
              {
+@@ -1533,6 +1556,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+     snprintf(base, 256, "kernel_mul_mv_id_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+     snprintf(name, 256, "%s_nsg=%d_split=%d", base, nsg, split);
+ 
++    // firing proof: a sweep must find this line, else its knobs are not in the build.
++    // printed after the base is final so it names the kernel that is actually compiled.
++    if (suffix_buf[0] != 0 || getenv("GGML_METAL_MUL_MV_ID_NSG")) {
++        fprintf(stderr, "MUL_MV_ID_TUNING base=%s nsg=%d nr0=%d smem=%zu\n", base, nsg, nr0, smem);
++    }
++
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+         ggml_metal_cv_t cv = ggml_metal_cv_init();
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index de9d76ff6..e06214642 100644
+index de9d76ff6..021d93b07 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
 @@ -2810,6 +2810,122 @@ kernel void kernel_mul_mv_iq1_m_f32(
@@ -171,12 +199,16 @@ index de9d76ff6..e06214642 100644
  template<int NR0, typename args_t>
  void kernel_mul_mv_iq4_nl_f32_impl(
          args_t args,
-@@ -3426,5 +3542,8 @@ template [[host_name("kernel_mul_mv_id_iq3_xxs_f32")]] kernel kernel_mul_mv_id_t
+@@ -3426,5 +3542,9 @@ template [[host_name("kernel_mul_mv_id_iq3_xxs_f32")]] kernel kernel_mul_mv_id_t
  template [[host_name("kernel_mul_mv_id_iq3_s_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq3_s_f32_disp<ggml_metal_kargs_mul_mv>>>;
  template [[host_name("kernel_mul_mv_id_iq2_s_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_s_f32_disp<ggml_metal_kargs_mul_mv>>>;
  template [[host_name("kernel_mul_mv_id_iq4_nl_f32")]]  kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq4_nl_f32_impl <N_R0_IQ4_NL>>>;
 +template [[host_name("kernel_mul_mv_id_iq4_nl_f32_sel")]]  kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq4_nl_sel_f32_impl <N_R0_IQ4_NL>>>;
 +template [[host_name("kernel_mul_mv_id_iq4_nl_f32_r1")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq4_nl_f32_impl <1>>>;
 +template [[host_name("kernel_mul_mv_id_iq4_nl_f32_r4")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq4_nl_f32_impl <4>>>;
++template [[host_name("kernel_mul_mv_id_iq4_nl_f32_r8")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq4_nl_f32_impl <8>>>;
  template [[host_name("kernel_mul_mv_id_iq4_xs_f32")]]  kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq4_xs_f32_impl <N_R0_IQ4_XS>>>;
  template [[host_name("kernel_mul_mv_id_tq2_0_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_tq2_0_f32_impl  <N_R0_TQ2_0>>>;
+-- 
+2.56.0
+

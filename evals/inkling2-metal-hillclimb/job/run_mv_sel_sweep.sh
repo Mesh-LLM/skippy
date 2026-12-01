@@ -63,9 +63,8 @@ for cfg in "${CONFIGS[@]}"; do
   if [[ "$cfg" == "sel" ]]; then
     tag="sel"
     log "=== config register-table (sel)"
-    export GGML_METAL_MUL_MV_ID_NSG="2"
-    export GGML_METAL_MUL_MV_ID_NR0="2"
     export GGML_METAL_MUL_MV_ID_SEL="1"
+    unset GGML_METAL_MUL_MV_ID_NSG GGML_METAL_MUL_MV_ID_NR0
   else
     nsg="${cfg%% *}"
     nr0="${cfg##* }"
@@ -105,7 +104,13 @@ for cfg in "${CONFIGS[@]}"; do
     stop
     exit 1
   fi
-  grep -m1 "MUL_MV_ID_TUNING base=" "$OUT/server_sweep_$tag.stderr.log" | sed 's/^/  fired: /'
+  proof="$(grep -m1 "MUL_MV_ID_TUNING base=" "$OUT/server_sweep_$tag.stderr.log")"
+  if [[ "$tag" == "sel" && "$proof" != *"base=kernel_mul_mv_id_iq4_nl_f32_sel "* ]]; then
+    log "FATAL: the sel knob did not select the register-table kernel - proof: $proof"
+    stop
+    exit 1
+  fi
+  printf '  fired: %s\n' "$proof"
   stop
   unset GGML_METAL_MUL_MV_ID_NSG GGML_METAL_MUL_MV_ID_NR0 GGML_METAL_MUL_MV_ID_SEL
 done

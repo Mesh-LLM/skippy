@@ -612,3 +612,28 @@ Fix in this session:
 
 Next: re-run the thread-shape and register-table sweeps with the proof, then design the
 coalescing/layout-aware decomposition on real data instead of a guessed bottleneck.
+
+## SESSION 8 (2026-12-02): the proof was live, the selection was not
+
+The re-run at cab92622 did prove the knobs were in the build, and it produced a valid
+answer for one of them - but patch 0069 wrote the selected kernel name into `base`
+inside the type switch, and `ggml_metal_library_get_pipeline_mul_mv_id` rebuilds `base`
+from `suffix` after the switch. So the proof printed a symbol the binary never compiled,
+and only nsg (a function constant plus the threadgroup size) actually changed anything.
+
+What the run does establish:
+- nsg at nr0=2: 35.51 / 35.50 / 35.46 / 35.31 for nsg 1 / 2 / 4 / 8. Flat to worse.
+  The M1-era nsg=2 stays; wider threadgroups only add idle lanes at ne01 rows/token.
+- nr0=1 at 30.31 is the default kernel with a 2x oversized grid (every row computed
+  twice) - valid text, 2x redundant work, not a row-blocking measurement.
+- nr0=4 servers never started (prewarm had no allowed token): the default kernel
+  computed half the rows for the nr0=4 grid. That is why 6 of 8 configs reported.
+- sel (35.45 vs 35.53) is again identical-config. The register-table hypothesis is
+  still untested.
+
+Fix: the knob now sets `suffix` (_r1/_r4/_r8/_sel), the proof prints after the base is
+final and includes smem, r8 is instantiated, and both sweep scripts abort unless the
+proof NAMES the expected symbol. Re-run is now 4 servers: (2,2) control, (2,4), (2,8),
+sel - the row-blocking and register-table questions in one job.
+
+Next candidates are queued in PIPELINE.md (the backlog prepared ahead of these runs).

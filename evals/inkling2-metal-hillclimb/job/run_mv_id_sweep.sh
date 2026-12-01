@@ -53,16 +53,11 @@ stop() {
 }
 trap 'stop' EXIT
 
-# the (nsg, nr0) grid: default is (2, 2)
+# the row-blocking grid at the default thread shape: nr0 selects its own kernel symbol
 CONFIGS=(
   "2 2"
-  "1 2"
-  "4 2"
-  "8 2"
-  "2 1"
   "2 4"
-  "4 4"
-  "4 1"
+  "2 8"
 )
 
 for cfg in "${CONFIGS[@]}"; do
@@ -102,7 +97,17 @@ for cfg in "${CONFIGS[@]}"; do
     stop
     exit 1
   fi
-  grep -m1 "MUL_MV_ID_TUNING base=" "$OUT/server_sweep_$tag.stderr.log" | sed 's/^/  fired: /'
+  proof="$(grep -m1 "MUL_MV_ID_TUNING base=" "$OUT/server_sweep_$tag.stderr.log")"
+  # the proof names the kernel that was actually compiled, so a non-default row count
+  # must show its own symbol; otherwise the knob changed the grid but not the kernel
+  expect=""
+  [[ "$nr0" != "2" ]] && expect="_r${nr0}"
+  if [[ -n "$expect" && "$proof" != *"base=kernel_mul_mv_id_iq4_nl_f32${expect} "* ]]; then
+    log "FATAL: knob did not select the ${expect} kernel for $tag - proof: $proof"
+    stop
+    exit 1
+  fi
+  printf '  fired: %s\n' "$proof"
   stop
   unset GGML_METAL_MUL_MV_ID_NSG GGML_METAL_MUL_MV_ID_NR0
 done
