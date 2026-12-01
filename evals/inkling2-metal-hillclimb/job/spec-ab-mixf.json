@@ -1,12 +1,13 @@
 {
   "spec": {
-    "name": "skippy-inkling2-metal-ab-mixf-b652ab27",
+    "name": "skippy-inkling2-metal-ab-mixf-m5pro",
     "priority": 50,
     "retries": 0,
     "target": {
       "executor": "lab",
       "nodes": [
-        "macstudio-4f19n3"
+        "macmini-hk732f",
+        "macmini-g2hg9f"
       ],
       "num_nodes": 1,
       "spot": false
