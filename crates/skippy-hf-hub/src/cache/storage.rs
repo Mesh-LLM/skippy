@@ -515,7 +515,6 @@ mod tests {
     };
     #[cfg(not(windows))]
     use super::{create_pointer_symlink, read_commit_refs};
-    use crate::cache::CacheScanWarning;
 
     #[test]
     fn test_repo_folder_name_model_with_org() {
@@ -959,6 +958,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn test_scan_broken_pointer_warns() {
+        use crate::cache::CacheScanWarning;
+
         let dir = tempfile::tempdir().unwrap();
         let snap = dir.path().join("models--org--repo/snapshots/abc123");
         std::fs::create_dir_all(&snap).unwrap();
