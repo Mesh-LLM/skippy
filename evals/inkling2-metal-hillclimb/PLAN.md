@@ -637,3 +637,32 @@ proof NAMES the expected symbol. Re-run is now 4 servers: (2,2) control, (2,4), 
 sel - the row-blocking and register-table questions in one job.
 
 Next candidates are queued in PIPELINE.md (the backlog prepared ahead of these runs).
+
+## SESSION 9 (2026-12-02): Phase 1's three cheap hypotheses are closed
+
+With the knob actually selecting kernels, both sweeps produced real numbers (M5 Pro gate):
+
+| config | c1 | step |
+|---|---|---|
+| nr0=2 (control) | 35.44 | 28.22ms |
+| nr0=4 | 35.22 | 28.39ms |
+| nr0=8 | 35.09 | 28.49ms |
+| default (control) | 35.41 | 28.24ms |
+| register-table sel | 15.47 | 64.64ms |
+
+- Row blocking is flat-to-worse: y re-read amplification and threadgroup launch cost are
+  not the limiter, and wider row blocks only add register pressure.
+- The register-table variant is 2.3x slower: a 16-way predicated select expands to ~16
+  compare/select per element against one threadgroup lookup. The table was already cheap.
+- Combined with the nsg sweep (35.51/35.50/35.46/35.31 for nsg 1/2/4/8), Phase 1's three
+  cheap hypotheses are closed by measurement: thread shape, row blocking, lookup mode.
+
+The only structural lever left in the block loop is the dequant load path: the 18-byte
+block stride forces four 2-byte device loads per thread per block. That is exactly what
+the prepared SoA repack removes (core 0070 + model_support 0028, `job_ke1es7znt89k2nd`).
+
+Phase 2 is closed by arithmetic, not by a run: every remaining same-input projection pair
+feeds convolve(), whose first node is ggml_reshape_3d with GGML_ASSERT(ggml_is_contiguous);
+a row view of a combined mm needs a cont each, so the "batch" would add a dispatch per
+visit. The one remaining stacking candidate with real value is the attention bias path
+(5 movable nodes per visit, ~+1.3% c1) - documented as P19b in PIPELINE.md.
