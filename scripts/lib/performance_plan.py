@@ -21,6 +21,8 @@ BRANCH = re.compile(r"branch:([A-Za-z0-9._/-]{1,200})")
 COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 NODE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 MAX_ROUNDS = 9
+# What JY gives one job, before its grace period.
+JOB_SECONDS = 18000
 POINT_FIELDS = {"id", "concurrency", "depth", "input_tokens", "output_tokens", "requests"}
 SERVER_FIELDS = {"id", "lanes", "pool_tokens", "points"}
 # A conversation point's run is long enough to replay whole conversations, and ends well
@@ -374,6 +376,11 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
                      "ref": f"ci/inference-performance.json@{harness}", "sha256": digest(SCENARIO)}
     bounds = {"request_count": sum(point.get("requests", 0) for point in points) * runs,
               "duration_s": sum(point.get("duration_s", 0) for point in points) * runs}
+    # Timed points run for their whole duration, so they alone show a campaign the job cannot finish.
+    timed = bounds["duration_s"] + (sum(point.get("duration_s", 0) for point in points) * len(keys) if trace else 0)
+    if timed > JOB_SECONDS:
+        raise ValueError(f"the timed points alone run {timed} s, past the job's {JOB_SECONDS} s: "
+                         "run fewer rounds, arms, models or timed servers")
     return {
         "name": f"skippy-inference-performance-{label}",
         "description": entry["description"] + " of " + ", ".join(
@@ -398,5 +405,5 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
             # JY needs at least one; a bound no point uses stays out rather than reading zero.
             **{name: value for name, value in bounds.items() if value},
         },
-        "budget": {"max_usd": 0, "max_duration_s": 18000, "grace_s": 300},
+        "budget": {"max_usd": 0, "max_duration_s": JOB_SECONDS, "grace_s": 300},
     }

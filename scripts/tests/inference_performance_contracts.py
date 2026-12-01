@@ -365,6 +365,14 @@ class PlanTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     performance_plan.comparison(alone, [servers[1], "test-twin"])
 
+    def test_a_campaign_whose_timed_points_outlast_the_job_is_refused(self):
+        arm_list = performance_plan.arms(self.candidate, self.baseline, self.pin)
+        timed = ["lanes1-agentx-ctx64k", "lanes1-agentx-ctx64k-admission-grid"]
+        spec = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, None, "any", servers=timed)
+        self.assertEqual(spec["budget"]["max_duration_s"], performance_plan.JOB_SECONDS)
+        with self.assertRaisesRegex(ValueError, "fewer rounds, arms, models or timed servers"):
+            performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 9, None, "any", servers=timed)
+
     def test_job_runs_every_arm_from_its_own_checkout_on_a_metal_host(self):
         arm_list = performance_plan.arms(self.candidate, self.baseline, self.pin)
         spec = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, "macstudio-2l0352", "m1")
