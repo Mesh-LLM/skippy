@@ -7943,10 +7943,10 @@ index 000000000..1f4adbb1c
 +}
 diff --git a/src/skippy/receipts_token_axis.cpp b/src/skippy/receipts_token_axis.cpp
 new file mode 100644
-index 000000000..a687268d0
+index 000000000..e0af3744e
 --- /dev/null
 +++ b/src/skippy/receipts_token_axis.cpp
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,431 @@
 +// Token-axis rules of the layer classifier; see receipts_token_axis.h.
 +
 +#include "receipts_token_axis.h"
@@ -8260,8 +8260,9 @@ index 000000000..a687268d0
 +//   (receipts_layers.cpp, receipts_mixing_state.cpp).
 +// Upstream removed ADD1 and both DIAG_MASK ops, and added SLEEP and SIGMOID_BACK.
 +// The new scheduling/training ops remain refused below. Skippy's core patch
-+// 0073 adds GATED_DELTA_NET_AT, which mixes tokens like GATED_DELTA_NET.
-+static_assert(GGML_OP_COUNT == 102, "ggml ops changed: review the receipt op table (see the comment above)");
++// 0073 adds GATED_DELTA_NET_AT, which mixes tokens like GATED_DELTA_NET, and
++// 0081 adds SSM_CONV_UPDATE, which mixes tokens like SSM_CONV.
++static_assert(GGML_OP_COUNT == 103, "ggml ops changed: review the receipt op table (see the comment above)");
 +
 +axis_rule token_axis_rules::clean_rule(const ggml_tensor * node) const {
 +    const ggml_tensor * x = node->src[0];
@@ -8379,10 +8380,10 @@ index 000000000..a687268d0
 +}  // namespace skippy_receipt_token_axis
 diff --git a/src/skippy/receipts_token_axis.h b/src/skippy/receipts_token_axis.h
 new file mode 100644
-index 000000000..1291974f6
+index 000000000..59930711f
 --- /dev/null
 +++ b/src/skippy/receipts_token_axis.h
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,118 @@
 +#pragma once
 +
 +// How each ggml op treats the token axis of its per-token and constant
@@ -8414,6 +8415,7 @@ index 000000000..1291974f6
 +    switch (op) {
 +        case GGML_OP_FLASH_ATTN_EXT:
 +        case GGML_OP_SSM_CONV:
++        case GGML_OP_SSM_CONV_UPDATE:
 +        case GGML_OP_SSM_SCAN:
 +        case GGML_OP_RWKV_WKV6:
 +        case GGML_OP_RWKV_WKV7:
