@@ -1,6 +1,6 @@
 {
  "spec": {
-  "name": "skippy-inkling2-metal-ab-soa-REVPLACEHOLDER",
+  "name": "skippy-inkling2-metal-ab-soa-f75d85f2944b-f75d85f2944b0d773d6fc04255c46245e59909cd",
   "priority": 50,
   "retries": 0,
   "target": {
@@ -21,7 +21,7 @@
     "repos": [
      {
       "url": "https://github.com/Mesh-LLM/skippy.git",
-      "rev": "REVPLACEHOLDER",
+      "rev": "f75d85f2944b0d773d6fc04255c46245e59909cd",
       "submodules": false,
       "path": "skippy"
      }
@@ -37,7 +37,7 @@
     "quant": "IQ4_NL"
    },
    "env": {
-    "JIANYANG_COMMIT": "REVPLACEHOLDER",
+    "JIANYANG_COMMIT": "f75d85f2944b0d773d6fc04255c46245e59909cd",
     "JIANYANG_REPO_DIR": "skippy",
     "INKLING2_REPS": "6",
     "INKLING2_CTX": "12288"
