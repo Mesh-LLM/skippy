@@ -141,7 +141,8 @@ def rejection(directory, requests):
     an error event it counts as served and leaves without an output length: that request is
     cut short here. None when nothing failed, and None unless the export accounts for every
     measured request, so a load run that broke off is never taken for the server's answer. Any
-    other error is a fault, at this point as at every other: it raises.
+    other error is a fault, at this point as at every other: it raises. So do cut-short streams
+    when no request failed for a full pool, since nothing then shows the pool ended them.
     """
     exports = list(directory.rglob("profile_export.jsonl"))
     if len(exports) != 1:
@@ -159,6 +160,9 @@ def rejection(directory, requests):
     if unexplained:
         raise ValueError(f"{sum(failed[error] for error in unexplained)} of {requests} requests failed "
                          f"with errors that are not a full KV pool, such as {json.loads(unexplained[0])}")
+    if not failed:
+        raise ValueError(f"{cut_short} of {requests} streams ended without output, "
+                         "and no request failed for a full KV pool")
     return {"requests": requests, "failed": sum(failed.values()), "cut_short": cut_short,
             "errors": [{"error_details": json.loads(error), "count": count}
                        for error, count in sorted(failed.items())]}

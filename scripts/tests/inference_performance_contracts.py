@@ -775,6 +775,10 @@ class RejectionTests(unittest.TestCase):
             self.write(directory, failed=[self.refused, unrelated], served=2)
             with self.assertRaisesRegex(ValueError, "1 of 4 requests failed with errors that are not a full KV pool"):
                 rejection(Path(directory), 4)
+        with TemporaryDirectory() as directory:
+            self.write(directory, served=3, cut_short=1)
+            with self.assertRaisesRegex(ValueError, "1 of 4 streams ended without output"):
+                rejection(Path(directory), 4)
 
     def test_a_point_the_server_may_reject_keeps_what_it_rejected_in_place_of_metrics(self):
         from subprocess import CalledProcessError
