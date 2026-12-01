@@ -156,7 +156,7 @@ ABI 0.1.78 -> 0.1.91.
  create mode 100644 tests/test-skippy-receipt-draw.cpp
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 6fdda991f..59aa24813 100644
+index 18485449f..358097863 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -28,6 +28,7 @@
@@ -167,7 +167,7 @@ index 6fdda991f..59aa24813 100644
  #include "ggml-cuda/fattn.cuh"
  #include "ggml-cuda/fp8.cuh"
  #include "ggml-cuda/fusion.cuh"
-@@ -5297,6 +5298,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -5303,6 +5304,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_cuda_diffusion_sample") == 0) {
          return (void *)ggml_cuda_diffusion_sample;
      }

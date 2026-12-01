@@ -2287,7 +2287,7 @@ index 0000000000000000000000000000000000000000..678611e0d856ad3840f5737aeea1c07b
 +        int                  n_tokens,
 +        float                inv_temp);
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9dda88744d744cd4accea4bd155321fa601b94d7..6fdda991f78e3db68886758c31c560d2307da1da 100644
+index bd8b33e9371587c54801e3b1a14b1a2120400f1c..18485449f0c3a02e522645c2263311cae0ade483 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -27,6 +27,7 @@
@@ -2298,7 +2298,7 @@ index 9dda88744d744cd4accea4bd155321fa601b94d7..6fdda991f78e3db68886758c31c560d2
  #include "ggml-cuda/fattn.cuh"
  #include "ggml-cuda/fp8.cuh"
  #include "ggml-cuda/fusion.cuh"
-@@ -5293,6 +5294,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -5299,6 +5300,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
          return (void *)ggml_cuda_cachegen_decode;
      }
  #endif // !defined(GGML_USE_MUSA)
