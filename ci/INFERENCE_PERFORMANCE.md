@@ -77,7 +77,8 @@ neither the server nor the experiment nor a run's address, and masks the server'
   beneath it: verified when its checks held, awaiting audit otherwise. Every arm's run carries
   `params.machine_type` and `params.model`, the tag `arm.role`, and its medians as
   `<field>/<point>`; a Skippy arm also carries each as a ratio of `llama-server`'s in the same
-  job, `<field>_vs_llama/<point>`.
+  job, `<field>_vs_llama/<point>`. When a job runs `llama-server` at two pins, each Skippy arm
+  is set beside the one at its own.
 - Tonight's commit has the role `main`: it becomes the current run of its machine type and
   model, and adds a point to their trend at the time of its commit. So does `llama-server` at
   its pin, as `reference`.

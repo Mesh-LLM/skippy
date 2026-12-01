@@ -498,6 +498,21 @@ class RecordTests(unittest.TestCase):
                          ("main", "Skippy main · qwen35-4b · " + "b" * 12, "true"))
         self.assertEqual(runs[f"trend:{MACHINE}:qwen35-4b:main"]["metrics"][self.cell], 101.0)
 
+    def test_a_moved_pin_measures_the_baseline_arm_at_its_own_pin_whatever_its_role(self):
+        moved = admitted(baseline_reference="d" * 40)
+        _, runs, _ = self.recorded(moved, pull_requests={"candidate": 130})
+        head, main = runs["job:job_1:candidate"], runs["job:job_1:baseline"]
+        self.assertEqual((head["tags"]["arm.role"], main["tags"]["arm.role"]), ("branch", "main"))
+        self.assertAlmostEqual(head["metrics"][self.beside_llama], 81 / 161)
+        self.assertAlmostEqual(main["metrics"][self.beside_llama], 101 / 201)
+        # the pull request's pin does not reach main's trend
+        self.assertAlmostEqual(runs[f"trend:{MACHINE}:qwen35-4b:main"]["metrics"][self.beside_llama], 101 / 201)
+
+        _, runs, _ = self.recorded(moved, standing="diagnostic")
+        self.assertEqual(runs["job:job_1:baseline"]["tags"]["arm.role"], "diagnostic")
+        self.assertAlmostEqual(runs["job:job_1:baseline"]["metrics"][self.beside_llama], 101 / 201)
+        self.assertAlmostEqual(runs["job:job_1:candidate"]["metrics"][self.beside_llama], 81 / 161)
+
     def test_an_unchecked_job_awaits_audit_and_a_diagnostic_one_stays_out_of_the_view(self):
         _, runs, _ = self.recorded(admitted(), standing="unaudited")
         self.assertEqual(runs["job:job_1"]["tags"]["eval.verification_state"], "completed, awaiting audit")

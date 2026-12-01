@@ -280,8 +280,9 @@ def record_job(tracking, evidence, label, job_id, standing, line=None, extra=Non
         else:
             role = role_of(arm_rows, candidate, line)
             title = role_label(role, arm_rows, line)
-        # a baseline is measured against llama.cpp at its own pin when the job ran it, else at the candidate's
-        beside = "baseline-reference" if role == "baseline" and "baseline-reference" in computed else "reference"
+        # The baseline arm is measured against llama.cpp at its own pin when the job ran it, whatever its role:
+        # it is `main` beside a pull request, and a pull request's pin must not move main's trend.
+        beside = "baseline-reference" if arm == "baseline" and "baseline-reference" in computed else "reference"
         view = headline(medians, computed.get(beside, (None, {}))[1] if head["kind"] == "skippy" else None)
         child = start_run(
             tracking, f"job:{job_id}:{arm}", f'{title} · {", ".join(models)} · {short(head["sha"])}',
