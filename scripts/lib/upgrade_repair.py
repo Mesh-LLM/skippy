@@ -17,12 +17,13 @@ def repair_argv():
 
 
 def _configure_jy_glm_effort():
+    provider_name = os.environ.get("GOOSE_PROVIDER")
     model_name = os.environ.get("GOOSE_MODEL")
     effort = os.environ.get("GOOSE_THINKING_EFFORT")
-    if os.environ.get("GOOSE_PROVIDER") != "custom_zai" or model_name != "glm-5.3" or not effort:
+    if provider_name != "custom_zai" or model_name != "glm-5.3" or not effort:
         return
 
-    path = Path(os.environ["GOOSE_PATH_ROOT"]) / "config/custom_providers/gateway.json"
+    path = Path(os.environ["GOOSE_PATH_ROOT"]) / "config/custom_providers" / f"{provider_name}.json"
     provider = read_json(path)
     model = next((model for model in provider["models"] if model["name"] == model_name), None)
     if model is None:
