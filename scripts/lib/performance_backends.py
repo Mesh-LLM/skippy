@@ -112,9 +112,18 @@ def cuda_x86_facts():
             "gpu_processes": processes or None}
 
 
+def gpu0_free():
+    free_mib = capture(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits",
+                        "-i", "0"]).strip()
+    if not free_mib.isdigit():
+        raise ValueError(f"nvidia-smi reported no free memory for GPU 0: {free_mib!r}")
+    return int(free_mib) * 1024**2
+
+
 def cuda_x86_free(host):
-    """The weights must fit GPU 0's own free VRAM, and Skippy may also hold KV in host RAM."""
-    return min(host["gpu_memory_free_bytes"], cuda_free(host))
+    """The weights must fit GPU 0's own free VRAM, and Skippy may also hold KV in host RAM. Both are
+    read at each model's admission: what the job saw at its start is evidence, not what is free now."""
+    return min(gpu0_free(), cuda_free(host))
 
 
 def rocm_agent():
@@ -152,8 +161,8 @@ def rocm_reference_cmake():
 
 def rocm_tool_check():
     capture(["rocminfo"])
-    if not shutil.which("rocm-smi") and not shutil.which("amd-smi"):
-        raise ValueError("the rocm backend requires rocm-smi or amd-smi for its memory figures")
+    if not shutil.which("rocm-smi"):
+        raise ValueError("the rocm backend requires rocm-smi for its memory figures")
 
 
 def _try_capture(args):
@@ -177,8 +186,8 @@ def rocm_memory():
                 return int(lines[1].split(",")[index].strip())
         raise ValueError(f"rocm-smi columns for {words} not found in {header}")
 
-    return (*field("vram", "total"), *field("vram", "used"), *field("gtt", "total"),
-            *field("gtt", "used"), len(lines) - 1)
+    return (field("vram", "total"), field("vram", "used"), field("gtt", "total"), field("gtt", "used"),
+            len(lines) - 1)
 
 
 def rocm_facts():
@@ -203,9 +212,10 @@ def rocm_facts():
 
 def rocm_free(host):
     """Unified AMD memory: the GPU allocates from its carve-out (VRAM) plus GTT, and the
-    kernel caps GTT, so both pools and MemAvailable bound what a model gets."""
-    return min(cuda_free(host), (host["vram_total_bytes"] - host["vram_used_bytes"])
-               + (host["gtt_total_bytes"] - host["gtt_used_bytes"]))
+    kernel caps GTT, so both pools and MemAvailable bound what a model gets. All three are
+    read at each model's admission."""
+    vram_total, vram_used, gtt_total, gtt_used, _ = rocm_memory()
+    return min(cuda_free(host), (vram_total - vram_used) + (gtt_total - gtt_used))
 
 
 # The unified reserve, shared system memory for everything beside the weights.

@@ -658,11 +658,14 @@ class BackendTests(unittest.TestCase):
 
     def test_cuda_x86_admission_takes_the_lesser_of_gpu0_free_vram_and_host_memory(self):
         meminfo = "MemAvailable: 2097152 kB\n"
-        for free_vram, expected in ((10 * 1024**3, 2 * 1024**3), (1 * 1024**3, 1 * 1024**3)):
-            with patch("lib.performance_backends.Path") as path:
+        # what was free at the job's start is not what each model is admitted against
+        started = {"gpu_memory_free_bytes": 12 * 1024**3}
+        for free_mib, expected in (("10240", 2 * 1024**3), ("1024", 1 * 1024**3)):
+            with patch("lib.performance_backends.Path") as path, \
+                    patch("lib.performance_backends.capture", return_value=free_mib + "\n") as capture:
                 path.return_value.read_text.return_value = meminfo
-                self.assertEqual(performance_backends.cuda_x86_free(
-                    {"gpu_memory_free_bytes": free_vram}), expected)
+                self.assertEqual(performance_backends.cuda_x86_free(started), expected)
+            self.assertIn("--query-gpu=memory.free", capture.call_args[0][0])
 
     def test_the_rocm_entry_builds_both_arms_for_the_pinned_gfx_target(self):
         calls = []
@@ -683,14 +686,24 @@ class BackendTests(unittest.TestCase):
 
     def test_rocm_admission_takes_the_lesser_of_memory_and_free_vram_plus_gtt(self):
         gib = 1024**3
-        host = {"vram_total_bytes": 90 * gib, "vram_used_bytes": 10 * gib,
-                "gtt_total_bytes": 80 * gib, "gtt_used_bytes": 20 * gib}
-        with patch("lib.performance_backends.Path") as path:
-            path.return_value.read_text.return_value = "MemAvailable: 104857600 kB\n"  # 100 GiB
-            self.assertEqual(performance_backends.rocm_free(host), 100 * gib)
-        with patch("lib.performance_backends.Path") as path:
-            path.return_value.read_text.return_value = "MemAvailable: 209715200 kB\n"  # 200 GiB
-            self.assertEqual(performance_backends.rocm_free(host), 140 * gib)
+        # rocm-smi's CSV, read now rather than at the job's start: 80 GiB of VRAM and 60 of GTT are free
+        csv = ("device,VRAM Total Memory (B),VRAM Total Used Memory (B),GTT Total Memory (B),"
+               f"GTT Total Used Memory (B)\ncard0,{90 * gib},{10 * gib},{80 * gib},{20 * gib}\n")
+        started = {"vram_total_bytes": 90 * gib, "vram_used_bytes": 85 * gib,
+                   "gtt_total_bytes": 80 * gib, "gtt_used_bytes": 75 * gib}
+        with patch("lib.performance_backends.capture", return_value=csv):
+            self.assertEqual(performance_backends.rocm_memory(), (90 * gib, 10 * gib, 80 * gib, 20 * gib, 1))
+            for meminfo, expected in (("MemAvailable: 104857600 kB\n", 100 * gib),
+                                      ("MemAvailable: 209715200 kB\n", 140 * gib)):
+                with patch("lib.performance_backends.Path") as path:
+                    path.return_value.read_text.return_value = meminfo
+                    self.assertEqual(performance_backends.rocm_free(started), expected)
+
+    def test_the_rocm_preflight_requires_the_memory_tool_the_job_reads(self):
+        with patch("lib.performance_backends.capture"), \
+                patch("lib.performance_backends.shutil.which", side_effect=lambda tool: tool == "amd-smi"):
+            with self.assertRaisesRegex(ValueError, "rocm-smi"):
+                performance_backends.rocm_tool_check()
 
     def test_the_workflow_offers_every_backend_in_the_table_and_passes_it_to_admit(self):
         workflow = (Path(__file__).resolve().parents[2]
