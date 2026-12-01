@@ -1,12 +1,11 @@
 {
   "spec": {
-    "name": "skippy-inkling2-metal-ab-mixf-m5pro",
+    "name": "skippy-inkling2-metal-ab-mixf-m5pro-staged",
     "priority": 50,
     "retries": 0,
     "target": {
       "executor": "lab",
       "nodes": [
-        "macmini-hk732f",
         "macmini-g2hg9f"
       ],
       "num_nodes": 1,
@@ -14,14 +13,15 @@
     },
     "runtime": {
       "model_package": {
-        "egress": "lab_only",
-        "ref": "none"
+        "ref": "hf:ggml-org/Inkling-2-Mini-GGUF@0bdc580634ceac4c4d921f452777bf44228de9af",
+        "sha256": "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4",
+        "egress": "any"
       },
       "workspace": {
         "repos": [
           {
             "url": "https://github.com/Mesh-LLM/skippy.git",
-            "rev": "b652ab27151b8cc643c202fc6e87a6c189673096",
+            "rev": "061ad36668b40fe9f304592b6db6fa6167b3d5bf",
             "submodules": false,
             "path": "skippy"
           }
@@ -43,7 +43,15 @@
         "INKLING2_CTX": "12288"
       },
       "command": "# Two same-binary phases for the mix-prep fusion: control disables it via env\n# (the rest of the stack, batchings included, stays on), candidate runs default.\nset +e\nset -uo pipefail\ncd \"${JIANYANG_REPO_DIR:-skippy}\" || exit 90\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH\" PYTHONUNBUFFERED=1 HF_HUB_DISABLE_PROGRESS_BARS=1\nexport INKLING2_PORT=19339\nbash evals/inkling2-metal-hillclimb/job/run_ab_mixf.sh\nrc=$?\necho \"run_ab_mix rc=$rc\"\nexit $rc\n",
-      "volumes": []
+      "volumes": [],
+      "models": [
+        {
+          "ref": "hf:ggml-org/Inkling-2-Mini-GGUF@0bdc580634ceac4c4d921f452777bf44228de9af",
+          "env": "MODEL_DIR",
+          "delivery": "cache",
+          "pin": true
+        }
+      ]
     },
     "harness": {
       "name": "custom",

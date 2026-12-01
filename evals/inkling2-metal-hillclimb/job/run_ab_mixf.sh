@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A/B job for the Inkling 2 Mini Metal hill climb, candidate 1 (row L2-clip fusion).
 # This is the `command` of the `same-binary incremental A/B for graph-level candidates: the control phase
-disables only the new behaviour via its env toggle, everything else stays on.
+# disables only the new behaviour via its env toggle, everything else stays on.
 #
 # One binary, two configurations: control runs with GGML_METAL_FUSION_DISABLE=1
 # (the unfused code paths of the same build), candidate runs with the fusions on
@@ -88,8 +88,13 @@ trap 'stop' EXIT
 
 # ---- model --------------------------------------------------------------
 
+# the harness stages the pinned model into $MODEL_DIR when the spec carries the
+# model_package ref; fall back to the hf download path for local runs
 MODEL=""
-if [[ -x "$SKIPPY" ]]; then
+if [[ -n "${MODEL_DIR:-}" && -f "$MODEL_DIR/Inkling-2-Mini-IQ4_NL.gguf" ]]; then
+  MODEL="$MODEL_DIR/Inkling-2-Mini-IQ4_NL.gguf"
+fi
+if [[ -z "$MODEL" && -x "$SKIPPY" ]]; then
   if command -v hf >/dev/null 2>&1; then
     MODEL="$(hf download "$HF_REPO" Inkling-2-Mini-IQ4_NL.gguf --revision "$HF_REVISION" 2>"$OUT/hf_download_ab.log" | awk '{sub(/^[[:space:]]*path:[[:space:]]*/, "")} /^\//{p=$0} END{print p}')"
   else
