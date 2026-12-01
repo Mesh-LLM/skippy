@@ -315,3 +315,33 @@ impl WebSocketErrorEvent {
         serde_json::to_value(self).expect("WebSocket error event serializes")
     }
 }
+
+/// Whether a browser `Origin` may open a Responses WebSocket: loopback
+/// origins and origins whose authority matches the request's `Host`. Browsers
+/// do not apply CORS to WebSocket upgrades, so every front door that accepts
+/// one should refuse other origins. A request without `Origin` is not a
+/// browser request and needs no check.
+pub fn websocket_origin_allowed(origin: &str, host: Option<&str>) -> bool {
+    let Some(authority) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    if authority.is_empty() || authority.contains(['/', '@']) {
+        return false;
+    }
+    if host.is_some_and(|host| host.eq_ignore_ascii_case(authority)) {
+        return true;
+    }
+    let hostname = match authority.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => authority
+            .rsplit_once(':')
+            .map_or(authority, |(name, _)| name),
+    };
+    hostname.eq_ignore_ascii_case("localhost")
+        || hostname
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}

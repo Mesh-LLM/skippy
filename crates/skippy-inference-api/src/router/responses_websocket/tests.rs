@@ -840,7 +840,7 @@ async fn live_post(address: SocketAddr, path: &str, body: Value) -> Value {
 
 #[test]
 fn origin_check_allows_loopback_and_same_host_only() {
-    use super::origin_allowed;
+    use crate::responses::websocket_origin_allowed as origin_allowed;
     for origin in [
         "http://localhost:3000",
         "http://127.0.0.1:9337",

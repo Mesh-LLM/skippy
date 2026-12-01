@@ -75,7 +75,7 @@ fn reject_cross_origin_upgrade(headers: &HeaderMap) -> Result<(), InferenceError
         .and_then(|value| value.to_str().ok());
     if origin
         .to_str()
-        .is_ok_and(|origin| origin_allowed(origin, host))
+        .is_ok_and(|origin| crate::responses::websocket_origin_allowed(origin, host))
     {
         return Ok(());
     }
@@ -84,31 +84,6 @@ fn reject_cross_origin_upgrade(headers: &HeaderMap) -> Result<(), InferenceError
         InferenceErrorKind::Permission,
         "cross-origin Responses WebSocket upgrade is not allowed",
     ))
-}
-
-fn origin_allowed(origin: &str, host: Option<&str>) -> bool {
-    let Some(authority) = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"))
-    else {
-        return false;
-    };
-    if authority.is_empty() || authority.contains(['/', '@']) {
-        return false;
-    }
-    if host.is_some_and(|host| host.eq_ignore_ascii_case(authority)) {
-        return true;
-    }
-    let hostname = match authority.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or_default(),
-        None => authority
-            .rsplit_once(':')
-            .map_or(authority, |(name, _)| name),
-    };
-    hostname.eq_ignore_ascii_case("localhost")
-        || hostname
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
 }
 
 struct Connection {

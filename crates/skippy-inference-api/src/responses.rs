@@ -28,6 +28,7 @@ pub use resource::{ResponseStatus, ResponsesUsage};
 pub(crate) use session::prepare_request;
 pub use session::{
     PreparedResponsesTurn, ResponsesSession, ResponsesSessionConfig, WebSocketErrorEvent,
+    websocket_origin_allowed,
 };
 pub use store::{
     CallerScope, FORWARDING_HEADERS, RESPONSE_STORAGE_ENV, ResponseStore, ResponseStoreLimits,
