@@ -65,6 +65,24 @@ class ScenarioTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     performance_plan.scenario([rated])
 
+    def test_a_workload_draws_its_own_prompts_and_a_variant_draws_its_workload_s(self):
+        names = [server["id"] for server in performance_plan.read_json(performance_plan.SCENARIO)["servers"]]
+        servers = {server["id"]: server for server in performance_plan.scenario(names)["servers"]}
+        short, long_output = servers["lanes4"]["points"]
+        self.assertNotEqual(short["seed"], long_output["seed"])
+        self.assertEqual(servers["lanes4-pool32k"]["points"][0]["seed"],
+                         servers["lanes4-pool32k-prompt-order"]["points"][0]["seed"])
+        args = profile_args("http://e", short, "m@r", "/t", 2, Path("/a"))
+        self.assertEqual(args[args.index("--random-seed") + 1], str(short["seed"]))
+
+    def test_one_server_cannot_send_the_same_prompts_twice(self):
+        shape = performance_plan.read_json(performance_plan.SCENARIO)
+        lanes4 = next(server for server in shape["servers"] if server["id"] == "lanes4")
+        lanes4["points"].append(dict(lanes4["points"][0], id="c4-short-again"))
+        with patch.object(performance_plan, "read_json", return_value=shape):
+            with self.assertRaisesRegex(ValueError, "same prompts"):
+                performance_plan.scenario()
+
     def test_a_variant_cannot_set_what_the_harness_sets_or_nothing(self):
         shape = performance_plan.read_json(performance_plan.SCENARIO)
         for flags in ({}, {"debug": 1}, {"kv-pool-tokens": 4096}, {"Prefill Chunk": 1},
@@ -477,7 +495,7 @@ class BackendTests(unittest.TestCase):
 
 class RejectionTests(unittest.TestCase):
     point = {"id": "c4-depth4096-pool16k", "concurrency": 4, "depth": 4096, "input_tokens": 512,
-             "output_tokens": 128, "requests": 4}
+             "output_tokens": 128, "requests": 4, "seed": 1}
     refused = {"code": 500, "type": "Internal Server Error", "message": "Context size has been exceeded."}
     summary = {"request_count": {"avg": 4}, "request_error_rate": {"avg": 0}, "error_summary": [],
                "is_complete": True, "output_token_throughput": {"avg": 120.5}}

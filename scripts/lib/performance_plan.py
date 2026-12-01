@@ -1,5 +1,6 @@
 """Plan a same-host performance comparison: its arms, rounds and the JY jobs that run them."""
 
+import hashlib
 import json
 import math
 import re
@@ -41,6 +42,15 @@ def count(value, name, minimum=1):
     return value
 
 
+def point_seed(seed, point):
+    """The seed for a point's prompts and arrivals, from its workload. Points on one server
+    that shared prompts would meet the earlier point's prompts in the server's cache; a variant
+    keeps the prompts of the workload it varies, so only its flags differ."""
+    workload = json.dumps({key: value for key, value in point.items() if key not in {"id", "seed"}},
+                          sort_keys=True)
+    return int.from_bytes(hashlib.sha256(f"{seed}/{workload}".encode()).digest()[:4], "big")
+
+
 def skippy_flags(server):
     """A variant server's own Skippy flags: names without the dashes, positive counts or short words."""
     flags = server["skippy_flags"]
@@ -68,11 +78,12 @@ def scenario(named=None):
     workload without the rest. A server with its own `skippy_flags` is a variant of another,
     run only when named, so a campaign keeps the same cells."""
     value = read_json(SCENARIO)
-    if (set(value) != {"schema_version", "context_per_lane", "warmup_requests", "servers"}
+    if (set(value) != {"schema_version", "context_per_lane", "warmup_requests", "seed", "servers"}
             or value["schema_version"] != 1 or not value["servers"]):
         raise ValueError("invalid performance scenario")
     context = count(value["context_per_lane"], "context_per_lane")
     count(value["warmup_requests"], "warmup_requests", 0)
+    count(value["seed"], "seed", 0)
     servers, points, variants = set(), set(), set()
     for server in value["servers"]:
         if set(server) - {"skippy_flags"} != SERVER_FIELDS or not server["points"]:
@@ -99,6 +110,11 @@ def scenario(named=None):
                 raise ValueError(f'{point["id"]}: concurrency exceeds the server\'s lanes')
             if point["depth"] + point["input_tokens"] + point["output_tokens"] > context:
                 raise ValueError(f'{point["id"]}: one request exceeds a lane\'s context')
+        seeds = [point_seed(value["seed"], point) for point in server["points"]]
+        if len(set(seeds)) != len(seeds):
+            raise ValueError(f'{server["id"]}: two points would send the same prompts')
+        for point, seed in zip(server["points"], seeds):
+            point["seed"] = seed
     if named is None:
         return {**value, "servers": [server for server in value["servers"] if server["id"] not in variants]}
     unknown = set(named) - servers
@@ -275,7 +291,7 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
             "name": "custom", "version": "aiperf-0.13.0",
             "trace": {"kind": "synthetic", "ref": f"ci/inference-performance.json@{harness}",
                       "sha256": digest(SCENARIO)},
-            "seed": 42, "warmup_requests": shape["warmup_requests"],
+            "seed": shape["seed"], "warmup_requests": shape["warmup_requests"],
             "concurrency": sorted({point["concurrency"] for point in points}),
             "request_count": sum(point["requests"] for point in points) * rounds * len(arm_list) * len(keys),
         },

@@ -2,6 +2,7 @@
   "schema_version": 1,
   "context_per_lane": 8192,
   "warmup_requests": 2,
+  "seed": 42,
   "servers": [
     {
       "id": "lanes1",

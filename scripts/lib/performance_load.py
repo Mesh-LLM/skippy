@@ -55,7 +55,7 @@ def profile_args(endpoint, point, coordinate, tokenizer_path, warmup, directory,
         # Nothing here reads AIPerf's server metrics or GPU telemetry, and under load their
         # optional collectors miss heartbeats, which marks the whole run incomplete.
         "--no-server-metrics", "--no-gpu-telemetry",
-        "--model", coordinate, "--tokenizer", str(tokenizer_path), "--random-seed", "42",
+        "--model", coordinate, "--tokenizer", str(tokenizer_path), "--random-seed", str(point["seed"]),
         "--use-server-token-count", "--concurrency", str(point["concurrency"]),
         "--request-count", str(point["requests"]), "--warmup-request-count", str(warmup),
         "--synthetic-input-tokens-mean", str(point["input_tokens"]),
