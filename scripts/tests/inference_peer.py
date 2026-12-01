@@ -203,7 +203,7 @@ class ExecuteTests(unittest.TestCase):
                  "admit": Mock(), "prepare_split": Mock(return_value=[]), "port_available": Mock(),
                  "PeerControl": Mock(from_environment=Mock(return_value=peer)),
                  "start": Mock(return_value=native), "stop": stop, "wait_for": Mock(), "offload": Mock(),
-                 "score": Mock(), "streaming": Mock(), "measure": Mock(),
+                 "score": Mock(), "responses": Mock(), "streaming": Mock(), "measure": Mock(),
              }):
             with self.assertRaisesRegex(RuntimeError, "missing acknowledgement"):
                 execute("pr", "fixture", "split")
