@@ -72,15 +72,20 @@ def machine_type(row):
     return f'{backend}:{row.get("gpu") or row.get("chip") or "unknown"}'
 
 
+# Set on a run once its read-back has passed: only such a run counts as recorded.
+READ_BACK = "eval.read_back"
+
+
 def start_run(tracking, key, name, description, tags, parent=None):
-    """A new run's id, or None when `key` is already recorded. A run left unfinished by an earlier
-    attempt stops the recording: it is inspected, never written over."""
+    """A new run's id, or None when `key` is already recorded and read back. A run left unfinished,
+    or finished but never read back, by an earlier attempt stops the recording: it is inspected,
+    never written over."""
     found = tracking.find(key)
     if found is not None:
-        if found.status == "FINISHED":
+        if found.status == "FINISHED" and found.tags.get(READ_BACK) == "passed":
             return None
-        raise RuntimeError(f"{name} exists as {found.run_id} with status {found.status}; "
-                           "inspect it before recording again")
+        state = "finished, but its read-back never passed" if found.status == "FINISHED" else found.status
+        raise RuntimeError(f"{name} exists as {found.run_id} ({state}); inspect it before recording again")
     every = {"eval.key": key, "eval.program": PROGRAM, "mlflow.note.content": description, **tags}
     if parent:
         every["mlflow.parentRunId"] = parent
@@ -96,6 +101,7 @@ def read_back(tracking, run_id, artifact, expected):
         raise RuntimeError(f"read-back of {run_id} failed: status {run.status}, metrics differing: {wrong[:5]}")
     if artifact is not None and tracking.artifact_sha256(run_id, Path(artifact).name) != sha256(artifact):
         raise RuntimeError(f"artifact {Path(artifact).name} on {run_id} differs from the local copy")
+    tracking.log(run_id, tags={READ_BACK: "passed"})
 
 
 def role_of(rows, candidate, line):

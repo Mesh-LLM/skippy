@@ -532,6 +532,20 @@ class RecordTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "inspect it"):
                 record_job(tracking, Path(directory), "n1", "job_1", "verified")
 
+    def test_a_job_whose_read_back_failed_is_not_taken_as_recorded_on_a_retry(self):
+        tracking, plan = Memory(), admitted()
+        with TemporaryDirectory() as directory:
+            write_job(Path(directory), plan, measured(plan))
+            stored = tracking.artifact_sha256
+            # the server holds other bytes than the evidence for the job's rows
+            tracking.artifact_sha256 = lambda run_id, name: ("0" * 64 if name == "n1-rows.jsonl"
+                                                              else stored(run_id, name))
+            with self.assertRaisesRegex(RuntimeError, "differs from the local copy"):
+                record_job(tracking, Path(directory), "n1", "job_1", "verified")
+            tracking.artifact_sha256 = stored
+            with self.assertRaisesRegex(RuntimeError, "read-back never passed"):
+                record_job(tracking, Path(directory), "n1", "job_1", "verified")
+
     def night_of(self, mode, baseline):
         result = measured(admitted(), rate=self.rate)
         lane = {**{field: LANE[field] for field in ("id", "backend", "node", "model")}, "job": "job_1",
