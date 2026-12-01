@@ -11,6 +11,7 @@ import subprocess
 import sys
 import traceback
 import tarfile
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,9 +83,9 @@ def resolve(ref):
 
 def off_main(pull_requests, branches=None):
     """A line for each arm taken from a pull request or a branch, so no report reads as main's."""
-    return "".join([*(f"The {label} is the head of #{number}, not a commit on main.\n\n"
+    return "".join([*(f"The {label} was selected from PR #{number}.\n\n"
                       for label, number in pull_requests.items() if number is not None),
-                    *(f"The {label} is the head of branch {name}, not a commit on main.\n\n"
+                    *(f"The {label} was selected from branch {name}.\n\n"
                       for label, name in (branches or {}).items() if name is not None)])
 
 
@@ -141,13 +142,22 @@ def resource_id(identifier):
 
 def cancel(pilot, ledger):
     failures = []
-    for identifier in read_json(ledger):
+    entries = read_json(ledger)
+    for entry in entries:
+        identifier = entry if isinstance(entry, str) else entry.get("id")
         try:
+            if identifier is None:
+                # JY replays the existing job for a project-scoped idempotency key.
+                recovered = pilot.api("POST", "/v1/jobs", {
+                    "spec": entry["spec"], "idempotency_key": entry["idempotency_key"]})
+                identifier = resource_id(recovered["id"])
+                entry["id"] = identifier
+                save_ledger(ledger, entries)
             job = pilot.api("GET", f"/v1/jobs/{resource_id(identifier)}")
             if job.get("status") not in TERMINAL:
                 pilot.api("POST", f"/v1/jobs/{identifier}/cancel")
-        except (OSError, ValueError, KeyError, RuntimeError) as error:
-            failures.append(f"{identifier}: {error}")
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+            failures.append(f"{identifier or entry.get('idempotency_key')}: {error}")
     if failures:
         raise RuntimeError("could not cancel: " + "; ".join(failures))
 
@@ -162,9 +172,10 @@ def wait(pilot, identifier, evidence, deadline):
     raise RuntimeError(f"{identifier} did not finish before the controller deadline")
 
 
-def keep_logs(pilot, run_id, label, evidence):
+def keep_logs(pilot, run_id, label, evidence, exports=True):
     """Each server's log, the builds' logs and AIPerf's per-request exports, beside the measurements:
-    what a surprising or failed point is read from, kept with the evidence rather than only in JY."""
+    what a surprising or failed point is read from, kept with the evidence rather than only in JY.
+    Without `exports`, the caller has fetched AIPerf's exports itself."""
     listed = pilot.api("GET", f"/v1/artifacts/{run_id}")["artifacts"]
     names = {key.rsplit("/", 2)[2] for key in (artifact["key"] for artifact in listed)}
     logs = evidence / f"{label}-logs"
@@ -172,7 +183,7 @@ def keep_logs(pilot, run_id, label, evidence):
         if name.endswith(".log") and name != "job.log":
             logs.mkdir(parents=True, exist_ok=True)
             download(pilot, run_id, name, logs / name)
-    if "aiperf.tar.gz" in names:
+    if exports and "aiperf.tar.gz" in names:
         download(pilot, run_id, "aiperf.tar.gz", evidence / f"{label}-aiperf.tar.gz")
 
 
@@ -185,13 +196,19 @@ def download(pilot, run_id, name, path):
         request = Request(f"{ORIGIN}/v1/artifacts/{run_id}/{kind}/{quote(name, safe='')}",
                           headers={"Authorization": "Bearer " + pilot.auth(),
                                    "User-Agent": "skippy-inference-ci/1.0"})
+        temporary = None
         try:
-            with pilot.opener.open(request, timeout=900) as response:
-                with path.open("wb") as stream:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False) as stream:
+                temporary = Path(stream.name)
+                with pilot.opener.open(request, timeout=900) as response:
                     shutil.copyfileobj(response, stream)
-                return
+            temporary.replace(path)
+            return
         except OSError as error:
             last = error
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
     raise last
 
 
@@ -209,54 +226,84 @@ def collect(pilot, job, plan, label, evidence):
                 for row in rows(result, scenario(plan.get("servers")), plan["committed_at"], job["id"],
                                 plan["pull_requests"], plan.get("branches"))),
         encoding="utf-8")
+    download(pilot, run_id, "aiperf.tar.gz", evidence / f"{label}-aiperf.tar.gz")
+    trace_notice = ""
     if plan["trace"]:
-        download(pilot, run_id, "traces.tar.gz", evidence / f"{label}-traces.tar.gz")
-    keep_logs(pilot, run_id, label, evidence)
+        try:
+            download(pilot, run_id, "traces.tar.gz", evidence / f"{label}-traces.tar.gz")
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            trace_notice = f"\nDiagnostic trace archive unavailable: {error}\n"
+    for failure in result.get("diagnostic", {}).get("failures", []):
+        trace_notice += f"\nDiagnostic trace failed: {failure}\n"
+    keep_logs(pilot, run_id, label, evidence, exports=False)
     host = f'{result["host"].get("gpu") or result["host"].get("chip") or "unknown device"}' \
            f' ({result["host"].get("node") or "unknown node"})'
     summary = summarize(result["samples"])
     if comparison(plan["arms"], plan.get("servers")) == "servers":
         against_control(summary, scenario(plan["servers"]), plan["servers"])
-    return markdown(f"Inference performance: {label}", host, summary, result)
+    return markdown(f"Inference performance: {label}", host, summary, result) + trace_notice
+
+
+def save_ledger(path, entries):
+    pending = path.with_suffix(".pending")
+    write_json(pending, entries)
+    pending.replace(path)
 
 
 def dispatch(evidence):
     pilot, plan = Pilot(), read_json(evidence / "plan.json")
-    ledger, identifiers = evidence / "jobs.json", []
-    write_json(ledger, identifiers)
+    ledger, submissions, identifiers = evidence / "jobs.json", [], []
+    save_ledger(ledger, submissions)
     run = f'{os.environ.get("GITHUB_RUN_ID", "local")}-{os.environ.get("GITHUB_RUN_ATTEMPT", "1")}'
     deadline = time.monotonic() + 20700
+    finished, polling_error = [], None
     try:
         for job in plan["jobs"]:
-            created = pilot.api("POST", "/v1/jobs", {
-                "spec": job["spec"], "idempotency_key": f'inference-performance-{run}-{job["label"]}'})
-            identifiers.append(resource_id(created["id"]))
-            write_json(ledger, identifiers)
+            entry = {"spec": job["spec"], "idempotency_key": f'inference-performance-{run}-{job["label"]}',
+                     "id": None}
+            submissions.append(entry)
+            save_ledger(ledger, submissions)
+            created = pilot.api("POST", "/v1/jobs", {key: entry[key] for key in ("spec", "idempotency_key")})
+            entry["id"] = resource_id(created["id"])
+            identifiers.append(entry["id"])
+            save_ledger(ledger, submissions)
             print(f'{job["label"]}: {created["id"]} {created.get("status")}', flush=True)
-        finished = [wait(pilot, identifier, evidence, deadline) for identifier in identifiers]
-    except (Exception, KeyboardInterrupt):
+        for identifier in identifiers:
+            finished.append(wait(pilot, identifier, evidence, deadline))
+    except (Exception, KeyboardInterrupt) as error:
         try:
             cancel(pilot, ledger)
-        except (OSError, ValueError, KeyError, RuntimeError) as cleanup:
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as cleanup:
             print(f"Cancellation incomplete: {cleanup}", file=sys.stderr)
-        raise
+        polling_error = error
     reports, failures = [], []
     for job, spec in zip(finished, plan["jobs"]):
         if job["status"] != "succeeded":
             failures.append(f'{spec["label"]}: {job["status"]}')
             # a failed run's logs are what explain it; losing them must not hide the failure itself
-            try:
-                keep_logs(pilot, resource_id((job.get("runs") or [{}])[-1].get("id")), spec["label"], evidence)
-            except (OSError, ValueError, KeyError) as error:
-                print(f'{spec["label"]}: logs not kept: {error}', file=sys.stderr)
+            run_id = (job.get("runs") or [{}])[-1].get("id")
+            if run_id:
+                try:
+                    keep_logs(pilot, resource_id(run_id), spec["label"], evidence)
+                except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+                    failures.append(f'{spec["label"]}: logs not kept: {error}')
             continue
-        reports.append(collect(pilot, job, plan, spec["label"], evidence))
-    report = off_main(plan["pull_requests"], plan.get("branches")) + "\n".join(reports)
+        try:
+            reports.append(collect(pilot, job, plan, spec["label"], evidence))
+        except Exception as error:
+            failures.append(f'{spec["label"]}: collection failed: {error}')
+    if polling_error is not None:
+        failures.append(f"Controller interrupted: {polling_error}")
+    report = off_main(plan.get("pull_requests", {}), plan.get("branches")) + "\n".join(reports)
+    if failures:
+        report += "\n## Incomplete jobs or evidence\n\n" + "\n".join("- " + error for error in failures) + "\n"
     (evidence / "summary.md").write_text(report, encoding="utf-8")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
             stream.write(report)
     print(report)
+    if polling_error is not None:
+        raise polling_error
     if failures:
         raise RuntimeError("performance jobs did not succeed: " + "; ".join(failures))
 
@@ -396,7 +443,7 @@ def start_measurement():
               "arms": built, "rounds": plan["rounds"], "models": {}, "samples": []}
     if plan["trace"]:
         # Tracing slows the arm it runs on, so its samples never join the comparison.
-        record["diagnostic"] = {"telemetry": "debug", "arm": "candidate", "samples": []}
+        record["diagnostic"] = {"telemetry": "debug", "arm": "candidate", "samples": [], "failures": []}
         TRACES.mkdir(parents=True, exist_ok=True)
     write_json(artifacts() / RECORD, record)
 
@@ -435,10 +482,18 @@ def measure_step(key, label, server_id, round_number=None):
         raise ValueError(f"{label} on {server_id} is not a step of the admitted plan")
     output = artifacts()
     record, prepared = read_json(output / RECORD), read_json(MODELS / f"{key}.json")
-    samples = measure(read_json(BUILT / f"{label}.json"), read_json(HELPS)[label], Path(prepared["model"]),
-                      prepared["inputs"], key, None if diagnostic else round_number - 1, server, shape,
-                      output, trace=TRACES / f"{key}-{server_id}" if diagnostic else None,
-                      prefixes=BACKENDS[plan["backend"]]["device_prefixes"], backend=plan["backend"])
+    try:
+        samples = measure(read_json(BUILT / f"{label}.json"), read_json(HELPS)[label], Path(prepared["model"]),
+                          prepared["inputs"], key, None if diagnostic else round_number - 1, server, shape,
+                          output, trace=TRACES / f"{key}-{server_id}" if diagnostic else None,
+                          prefixes=BACKENDS[plan["backend"]]["device_prefixes"], backend=plan["backend"])
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        if not diagnostic:
+            raise
+        # The trace pass only looks inside the measured run: a failed one is reported, not fatal.
+        record["diagnostic"]["failures"].append(f"{key}/{server_id}: {error}")
+        write_json(output / RECORD, record)
+        return
     (record["diagnostic"] if diagnostic else record)["samples"] += samples
     write_json(output / RECORD, record)
 

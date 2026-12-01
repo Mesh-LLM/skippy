@@ -12,11 +12,21 @@ Scheduled and manually dispatched nightly runs on protected main also executes b
 baselines. `just inference-contracts` checks this contract
 offline. Planning does not load weights or produce qualification evidence.
 
-The protected PR workflow uses native path routing. An applicable PR with the
-`qualify` label requires all eleven smoke configurations. An applicable PR
-without the label reports an intentional skip. Admission failures report
-failure on the PR head. Both platform matrices must pass for a qualification
-run to succeed.
+The protected same-repository PR controller starts without a native path filter.
+It paginates the complete current PR file list and applies the `inference` rules
+in protected-main `.github/path-filters.yml`, including removed/renamed paths.
+An implementation change after the first 300 files still requires all eleven PR
+configurations, seven on the Spark and four on Metal. Incomplete file lists, API
+errors and changed source/base identity fail routing; they never produce a
+passing skip. A complete unrelated diff reports `Not required for changed paths`
+without admission or native dispatch.
+
+Fork target events remain skipped. Approved forks use their existing protected
+controller's full-file route and unchanged admission boundary. Required runs
+never accept skipped admission, plans or matrix rows. The aggregate independently
+uses the same YAML route on the complete diff, so a missing or partial required
+qualification cannot pass. Manual, nightly and release qualification retain
+their existing complete rosters.
 
 ## Execution boundary
 
@@ -89,7 +99,8 @@ The repository secret `JIANYANG_INFERENCE_SSH_KEY` is a dedicated submitter SSH
 identity. The controller signs a challenge, caches a short-lived session for at
 most 30 minutes and renews it during long runs. No admin key is given to Actions
 or model jobs. The controller records launches and terminal snapshots under
-`target/ci-evidence/inference`; JY retains native logs and artifact directories.
+`target/ci-evidence/inference`; native attempt logs stream into the Actions
+qualification step and are copied into its uploaded evidence.
 Native artifacts include flat AgentX profile summaries and `agentx.tar.gz` with
 the complete nested request evidence, including when the client fails.
 
@@ -226,6 +237,18 @@ rates. Prefill counts prompt tokens minus cached tokens; decode counts generated
 tokens. These very short samples include startup/warmup effects and do not
 establish sustained throughput or a controlled speedup comparison.
 
+The comment also shows each phase's percentage change and main TPS against the
+latest successful `main` inference workflow run, with its run, attempt and commit
+linked. It reuses the matching PR-profile smoke artifacts, including those
+produced alongside nightly AgentX by the nightly publisher. This is distinct
+from the saved performance baseline in the public dataset, which can be older.
+Comparison requires unchanged harness/model/template inputs, matching serving
+host class and equal phase token counts. The reporter checks Git tree metadata
+without executing candidate code. AgentX receipts never substitute for smoke.
+Missing, expired or incompatible evidence shows `Unavailable`; it does not
+search older runs or change qualification verdicts. Physical machine placement
+and runtime conditions can differ, so these are descriptive smoke deltas.
+
 The protected controller retrieves `qualification.json` and `quality.json` from
 the successful native attempt and writes a numeric, per-configuration throughput
 receipt into the Actions evidence. Qualification identity must match the tested
@@ -241,7 +264,30 @@ The reporting job runs on success or failure, uses only protected-main code and
 has pull-requests-write permission without the native dispatch credential. Its payload
 never includes PR titles, candidate-generated Markdown or native log contents.
 It refuses to update a comment when the PR head changed or a newer run/attempt
-has already reported. Missing controller artifacts leave JY links unavailable;
-Actions outcomes still report. Comment failures are visible separately and do not
+has already reported. The report links directly to each configuration’s Actions
+log and the workflow’s saved evidence; no external lab login is needed.
+Missing controller artifacts do not hide Actions outcomes. Comment failures are visible separately and do not
 change the source-bound qualification verdict. GitHub artifact copies have a
-30-day retention period; JY job records link to the native evidence.
+30-day retention period. Per-attempt JSONL logs cover standalone jobs and both
+split members, including retries and failures. The controller reads incremental
+log pages during status polling and gives terminal logs a 30-second final drain window
+within the existing deadline; in-flight API reads retain their existing timeout
+and retry limits. Capture errors/gaps are visible in Actions and
+`*-logs/diagnostics.txt`; they do not change the native qualification verdict.
+Actions command processing is disabled around native output using a fresh,
+controller-only resume token. Lines are prefixed and control characters escaped.
+
+### Native failure diagnostics
+
+A serving failure records `failure-diagnostics.json` in the native artifact
+directory before child cleanup. It includes the source/configuration/run identity,
+server PID and log tail, GPU memory/process inventory, process names and RSS,
+`/proc/meminfo`, process limits and cgroup memory limits/events. Each file or
+command result is bounded to 64 KiB; truncated results are marked. Each diagnostic
+command has a five-second timeout. Process arguments and environment values are
+excluded. Missing tools or unreadable files are recorded as diagnostic errors.
+
+The same JSON is emitted to the native log stream, forwarded into Actions and
+retained in the per-attempt JSONL log artifact, so diagnosis does not require an
+external lab console. Evidence collection cannot turn a failed qualification into
+a pass or replace its original error; the successful path collects nothing.

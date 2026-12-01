@@ -36,8 +36,8 @@ pub use legacy_import::{
 pub use import::{NativeRuntimeImportOutcome, NativeRuntimeImportStatus, import_runtime_copy};
 
 pub use install::{
-    NativeRuntimeResolutionError, RejectedCandidate, install_native_runtime,
-    install_native_runtime_explicit,
+    NativeRuntimeFetchError, NativeRuntimeResolutionError, RejectedCandidate,
+    install_native_runtime, install_native_runtime_explicit,
 };
 pub use manifest::{
     NativeRuntimeCatalogSources, load_release_manifest,
@@ -115,6 +115,24 @@ mod tests {
             sha256: Some("a".repeat(64)),
             signature: signature.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn an_unreachable_catalog_without_a_bundle_returns_a_fetch_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut options = test_manifest_options();
+        options.manifest_url = Some(format!("http://{address}/native-runtimes.json"));
+        let error = runtime
+            .block_on(load_release_manifest_from_explicit_sources(options))
+            .unwrap_err();
+        assert!(error.downcast_ref::<NativeRuntimeFetchError>().is_some());
     }
 
     #[test]

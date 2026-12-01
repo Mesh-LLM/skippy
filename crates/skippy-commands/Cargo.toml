@@ -2,7 +2,7 @@
 name = "skippy-commands"
 edition.workspace = true
 license.workspace = true
-publish = false
+publish = ["crates-io"]
 version.workspace = true
 description = "Shared Skippy model commands and standalone command output"
 readme = "README.md"
@@ -20,10 +20,8 @@ ratatui = "0.30"
 skippy-hardware-profile = { path = "../skippy-hardware-profile", version = "0.80.0" }
 skippy-model-resolver = { path = "../skippy-model-resolver", version = "0.80.0" }
 anyhow.workspace = true
-hex = "0.4"
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
 rustyline = "18"
 uuid = { version = "1", features = ["v4"] }
@@ -38,7 +36,6 @@ skippy-api = { path = "../skippy-api", version = "0.80.0" }
 skippy-events = { path = "../skippy-events", version = "0.80.0" }
 skippy-protocol = { path = "../skippy-protocol", version = "0.80.0" }
 skippy-runtime-install = { path = "../skippy-runtime-install", version = "0.80.0" }
-skippy-topology = { path = "../skippy-topology", version = "0.80.0" }
 tokio = { version = "1", features = ["rt", "time", "macros", "fs"] }
 
 [dev-dependencies]

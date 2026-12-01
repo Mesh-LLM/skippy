@@ -248,6 +248,29 @@ class ConversationTests(unittest.TestCase):
         self.assertAlmostEqual(performance_plan.measure_minutes(CONVERSATIONS, "metal"),
                                0.5 + (120 + 600 + 120 + 32 * 4) / 60)
 
+    def test_case_only_ids_cannot_alias_on_apfs(self):
+        for key in ("server", "point"):
+            shape = performance_plan.read_json(performance_plan.SCENARIO)
+            if key == "server":
+                shape["servers"][1]["id"] = shape["servers"][0]["id"].upper()
+            else:
+                shape["servers"][1]["points"][0]["id"] = shape["servers"][0]["points"][0]["id"].upper()
+            with self.subTest(key=key), patch.object(performance_plan, "read_json", return_value=shape):
+                with self.assertRaisesRegex(ValueError, "duplicate"):
+                    performance_plan.scenario()
+
+    def test_evidence_ids_cannot_alias_or_escape_directories(self):
+        for key in ("server", "point"):
+            for invalid in ("./short", "../short", "a/b", "a\\b", ".", "..", "", 1):
+                broken = performance_plan.read_json(performance_plan.SCENARIO)
+                target = broken["servers"][0]
+                if key == "point":
+                    target = target["points"][0]
+                target["id"] = invalid
+                with self.subTest(key=key, invalid=invalid), patch.object(performance_plan, "read_json", return_value=broken):
+                    with self.assertRaises(ValueError):
+                        performance_plan.scenario()
+
 
 class PlanTests(unittest.TestCase):
     candidate, baseline, pin = "a" * 40, "b" * 40, "c" * 40
@@ -545,6 +568,14 @@ class ServerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported.*--microbatch-size"):
             server_args(self.skippy, " ".join(REQUIRED) + " --prefill-chunk-size <N>", "/m.gguf",
                         "org/m@rev", 8192, variant)
+
+    def test_reference_optional_flags_are_probed_and_omissions_recorded(self):
+        built = {"label": "reference", "kind": "llama-server", "binary": "/b/llama-server"}
+        for help_text in ("", "-kvu", "--alias", "-kvu --alias"):
+            args, _, missing = server_args(built, help_text, "/m.gguf", "org/m@rev", 8192, self.server)
+            for flag in ("-kvu", "--alias"):
+                self.assertEqual(flag in args, flag in help_text)
+                self.assertEqual(flag in missing, flag not in help_text)
 
     def test_llama_server_gets_the_same_cells(self):
         built = {"label": "reference", "kind": "llama-server", "binary": "/b/llama-server"}
@@ -884,6 +915,21 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(fetched, [("build-candidate.log", "spark-logs/build-candidate.log"),
                                    ("m-r1-candidate-s.log", "spark-logs/m-r1-candidate-s.log"),
                                    ("aiperf.tar.gz", "spark-aiperf.tar.gz")])
+
+    def test_different_applied_settings_keep_measurements_without_health_verdict(self):
+        samples = [{"model": "m", "server": "s", "point": "p", "arm": arm,
+                    "metrics": {"output_tok_s": value}, "applied": applied, "unsupported": missing}
+                   for arm, value, applied, missing in (
+                       ("baseline", 100, {}, ["--kv-pool-tokens"]),
+                       ("candidate", 120, {"kv_pool_tokens": 16384}, []))]
+        result = summarize(samples)
+        self.assertEqual(set(result[0]["arms"]), {"baseline", "candidate"})
+        self.assertIsNone(result[0]["candidate_vs_baseline"])
+        report = markdown("test", "Mac", result, self.record)
+        self.assertIn("Different settings", report)
+        self.assertIn("0 improvements", report)
+        self.assertIn("100.0 (", report)
+        self.assertIn("120.0 (", report)
 
     def test_stored_rows_carry_their_arm_point_and_host_but_not_the_trace_pass(self):
         shape = performance_plan.scenario()

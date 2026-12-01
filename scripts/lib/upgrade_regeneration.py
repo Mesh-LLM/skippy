@@ -8,8 +8,24 @@ from pathlib import Path
 
 from .ci_process import capture, command
 from .upgrade_source import PIN, git
+from .upgrade_replay import normalize_core, verify_replay
 
 SCRIPTS = Path(__file__).resolve().parents[1]
+
+
+def validate_patch_metadata(patches):
+    for patch in patches.rglob("*.patch"):
+        paths = command(["git", "apply", "--numstat", "-z", str(patch.resolve())], capture_stdout=True)
+        for entry in paths.split("\0"):
+            path = entry.rsplit("\t", 1)[-1]
+            if path.split("/", 1)[0].startswith(".skippy-"):
+                raise ValueError(f"repair patch contains preparation metadata: {patch}: {path}")
+
+
+def stage_patches(source, destination):
+    shutil.rmtree(destination, ignore_errors=True)
+    patches_only(source, destination, exclude_generated=True)
+    validate_patch_metadata(destination)
 
 
 def patches_only(source, destination, exclude_generated=False):
@@ -31,13 +47,14 @@ def patches_only(source, destination, exclude_generated=False):
 def regenerate(checkout):
     scratch = checkout / "target/llama-regeneration"
     patches, native, tools = (scratch / name for name in ("core-patches", "native", "rewriter"))
-    patches_only(checkout / "llama_cpp/patches", patches, exclude_generated=True)
+    stage_patches(checkout / "llama_cpp/patches", patches)
     source = checkout / ".deps/llama.cpp"
     env = {"LLAMA_WORKDIR": str(source), "LLAMA_PIN_FILE": str(checkout / PIN),
            "LLAMA_PATCH_DIR": str(patches), "LLAMA_STAGE_BUILD_DIR": str(native),
            "LLAMA_BUILD_DIR": str(native), "LLAMA_STAGE_BACKEND": "cpu", "LLAMA_STAGE_LINK_MODE": "static"}
     just = ["just", "--justfile", str(checkout / "Justfile")]
     command([*just, "llama-build"], overrides=env, timeout=7200)
+    normalize_core(checkout, source)
     base = git(source, "rev-parse", "HEAD")
     llvm = Path(os.environ["SKIPPY_REWRITER_LLVM_PREFIX"]).resolve(strict=True)
     command(["cmake", "-S", str(checkout / "scripts/tools/skippy-stage-rewriter"), "-B", str(tools),
@@ -46,6 +63,7 @@ def regenerate(checkout):
     command(["cmake", "--build", str(tools), "--parallel"], timeout=3600)
     command(["ctest", "--test-dir", str(tools), "--output-on-failure", "--no-tests=error"], timeout=600)
     generated, report = scratch / "generated", scratch / "report.json"
+    shutil.rmtree(generated, ignore_errors=True)
     family_map = checkout / "ci/llama-canary/generated-family-map.json"
     manifest = checkout / "ci/llama-canary/model-fixtures.json"
     argv = [sys.executable, str(SCRIPTS / "generate-skippy-family-patch.py"), "generate",
@@ -65,7 +83,7 @@ def regenerate(checkout):
              "--root", str(checkout), "--source-root", str(source), "--report", str(report),
              "--output", str(scratch / "graph-coverage.json")])
     destination = checkout / "llama_cpp/patches/generated"
-    shutil.rmtree(destination)
+    shutil.rmtree(destination, ignore_errors=True)
     patches_only(generated, destination)
     env.pop("LLAMA_PATCH_DIR")
     command([*just, "llama-build"], overrides=env, timeout=7200)
@@ -73,3 +91,4 @@ def regenerate(checkout):
             overrides=dict(env, SKIPPY_FFI_BINDGEN="regen"), timeout=3600)
     command([sys.executable, str(SCRIPTS / "generate-skippy-api-doc.py"),
              "--include-dir", str(source / "include/skippy"), "--output", str(checkout / "docs/native-api.md")])
+    verify_replay(checkout, source)

@@ -18,6 +18,7 @@ LLAMA = "https://github.com/ggml-org/llama.cpp.git"
 SHA = re.compile(r"[0-9a-f]{40}")
 PULL_REQUEST = re.compile(r"pr:([1-9][0-9]{0,6})")
 BRANCH = re.compile(r"branch:([A-Za-z0-9._/-]{1,200})")
+COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 NODE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 MAX_ROUNDS = 9
 POINT_FIELDS = {"id", "concurrency", "depth", "input_tokens", "output_tokens", "requests"}
@@ -148,20 +149,23 @@ def scenario(named=None):
     for server in value["servers"]:
         if set(server) - {"skippy_flags", "context_per_lane"} != SERVER_FIELDS or not server["points"]:
             raise ValueError("invalid performance server")
+        if not isinstance(server["id"], str) or not COMPONENT.fullmatch(server["id"]):
+            raise ValueError("server id must be one safe path component")
         if "skippy_flags" in server:
             skippy_flags(server)
             named_only.add(server["id"])
-        if server["id"] in servers:
+        if server["id"].lower() in servers:
             raise ValueError(f'duplicate performance server: {server["id"]}')
-        servers.add(server["id"])
+        servers.add(server["id"].lower())
         lanes = count(server["lanes"], f'{server["id"]} lanes')
         context = count(lane_context(value, server), f'{server["id"]} context_per_lane')
         if server["pool_tokens"] is not None and count(server["pool_tokens"], "pool_tokens") < context:
             raise ValueError(f'{server["id"]}: a KV pool must hold at least one lane\'s context')
         for point in server["points"]:
-            if type(point) is not dict or "id" not in point or point["id"] in points:
+            if (type(point) is not dict or not isinstance(point.get("id"), str)
+                    or not COMPONENT.fullmatch(point["id"]) or point["id"].lower() in points):
                 raise ValueError("invalid or duplicate performance point")
-            points.add(point["id"])
+            points.add(point["id"].lower())
             if "dataset" in point:
                 conversation_point(point, context, server["pool_tokens"])
                 named_only.add(server["id"])
@@ -171,7 +175,7 @@ def scenario(named=None):
                 raise ValueError(f'{point["id"]}: concurrency exceeds the server\'s lanes')
     if named is None:
         return {**value, "servers": [server for server in value["servers"] if server["id"] not in named_only]}
-    unknown = set(named) - servers
+    unknown = set(named) - {server["id"] for server in value["servers"]}
     if not named or unknown:
         raise ValueError(f"unknown performance servers: {', '.join(sorted(unknown)) or 'none named'}")
     return {**value, "servers": [server for server in value["servers"] if server["id"] in named]}

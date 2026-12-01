@@ -9,7 +9,7 @@ separately and remain outside the primary decoder stage interval.
 
 ---
 diff --git a/src/models/qwen3moe.cpp b/src/models/qwen3moe.cpp
-index c4cc708cd773eb48ed0d07458dbf69183a3398fa..c4a633a3b1bd26dee2b91bae5bff019087217353 100644
+index d79e15163bf1aa8e9198dbe04fbd365f10206014..9e3cdd99984f7179f194f478554bd78b0f03cde8 100644
 --- a/src/models/qwen3moe.cpp
 +++ b/src/models/qwen3moe.cpp
 @@ -122,6 +122,8 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
@@ -21,7 +21,7 @@ index c4cc708cd773eb48ed0d07458dbf69183a3398fa..c4a633a3b1bd26dee2b91bae5bff0190
          res->t_layer_inp[il] = inpL;
  
          ggml_tensor * inpSA = inpL;
-@@ -197,6 +199,7 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
+@@ -193,6 +195,7 @@ llama_model_qwen3moe::graph::graph(const llm_graph_params & params) : llm_graph_
  
          // input for next layer
          inpL = cur;

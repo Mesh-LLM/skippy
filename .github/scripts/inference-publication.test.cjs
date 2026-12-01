@@ -12,8 +12,9 @@ const evaluate = new AsyncFunction('process', 'github', 'context', 'core', scrip
 async function status(eventName, publication, overrides = {}) {
   const statuses = [];
   const failures = [];
+  // ROUTE and REQUIRED are what the workflow passes for a run its route selected, PR or not.
   const process = { env: {
-    SOURCE_SHA: 'a'.repeat(40), PLAN: 'success', RESULT: 'success', METAL: 'success',
+    SOURCE_SHA: 'a'.repeat(40), PLAN: 'success', RESULT: 'success', METAL: 'success', ROUTE: 'success', REQUIRED: 'true',
     PUBLICATION_REQUIRED: 'true', PUBLICATION: publication,
     RUN_URL: 'https://example.invalid/run', PROFILE: 'nightly', COMPARISON: 'skipped', ...overrides,
   } };
@@ -38,12 +39,14 @@ test('scheduled and manual nightly success requires successful publication', asy
   }
 });
 
-test('PR qualification and intentional opt-out retain their existing status contract', async () => {
+test('PR qualification requires admission and skipped plans cannot satisfy it', async () => {
   assert.deepEqual(await status('pull_request_target', 'skipped', { PUBLICATION_REQUIRED: 'false', PROFILE: 'pr', COMPARISON: 'success' }),
     { state: 'success', failures: [] });
-  assert.deepEqual(await status('pull_request_target', 'skipped', {
+  const skipped = await status('pull_request_target', 'skipped', {
     PUBLICATION_REQUIRED: '', PLAN: 'skipped', RESULT: 'skipped',
-  }), { state: 'success', failures: [] });
+  });
+  assert.equal(skipped.state, 'failure');
+  assert.equal(skipped.failures.length, 1);
 });
 
 test('publisher runs after qualification failures when publication was admitted', () => {

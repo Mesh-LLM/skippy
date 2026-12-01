@@ -2,8 +2,10 @@
 
 import os
 import importlib.util
+import json
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,12 +15,72 @@ from lib.ci_artifacts import read_json
 from lib.upgrade_source import git
 from lib.upgrade_repair import repair
 from lib.upgrade_preimages import seed_patch_preimages
+from lib.upgrade_replay import normalize_core, verify_replay
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 40
 
 
 class Repair(unittest.TestCase):
+    def test_repair_inherits_job_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp)
+            checkout = sandbox / "candidate"
+            checkout.mkdir()
+            self.checkout(checkout)
+            agent = sandbox / "agent.py"
+            expected = {
+                "JIANYANG_GATEWAY_TOKEN": "fixture-model-access",
+                "JIANYANG_API_KEY": "fixture-control-plane-key",
+                "GOOSE_PROVIDER": "fixture-provider", "GOOSE_MODEL": "fixture-model",
+                "GOOSE_PATH_ROOT": str(sandbox / "goose-config"),
+                "ACTIONS_RUNTIME_TOKEN": "fixture-cache-access",
+                "GITHUB_TOKEN": "fixture-github-access", "GH_TOKEN": "fixture-gh-access",
+                "GITHUB_OUTPUT": str(sandbox / "github-output"),
+            }
+            agent.write_text(
+                "import os\nfrom pathlib import Path\n"
+                f"expected = {expected!r}\n"
+                "assert {key: os.environ.get(key) for key in expected} == expected\n"
+                "Path('llama_cpp/patches').mkdir()\n"
+                "Path('llama_cpp/patches/0001-fix.patch').write_text('repair fixture')\n")
+            with patch.dict(os.environ, {
+                "SKIPPY_UPGRADE_REPAIR_COMMAND": json.dumps([sys.executable, str(agent)]),
+                **expected,
+            }):
+                repair(checkout, sandbox / "diagnostics")
+            self.assertEqual((checkout / "llama_cpp/patches/0001-fix.patch").read_text(), "repair fixture")
+
+    def test_jy_goose_sends_high_effort_on_the_granted_glm_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "candidate"
+            checkout.mkdir()
+            self.checkout(checkout)
+            profile = root / "config/custom_providers/gateway.json"
+            profile.parent.mkdir(parents=True)
+            flash = {"name": "glm-5.3-flash"}
+            profile.write_text(json.dumps({"name": "custom_zai", "engine": "anthropic", "models": [flash]}))
+
+            def agent(*_args, **_kwargs):
+                self.assertEqual(read_json(profile)["models"], [
+                    flash, {"name": "glm-5.3", "request_params": {"output_config": {"effort": "high"}}},
+                ])
+                (checkout / "llama_cpp/patches").mkdir()
+                (checkout / "llama_cpp/patches/0001-fix.patch").write_text("repair fixture")
+
+            with patch.dict(os.environ, {
+                "GOOSE_PATH_ROOT": str(root), "GOOSE_PROVIDER": "custom_zai",
+                "GOOSE_MODEL": "glm-5.3", "GOOSE_THINKING_EFFORT": "high",
+                "SKIPPY_UPGRADE_REPAIR_COMMAND": '["goose","run","--text"]',
+            }), patch("lib.upgrade_repair.command", side_effect=agent) as launch:
+                with self.assertRaisesRegex(ValueError, "grant must include glm-5.3"):
+                    repair(checkout, root)
+                launch.assert_not_called()
+                profile.write_text(json.dumps({**read_json(profile), "models": [flash, {"name": "glm-5.3"}]}))
+                repair(checkout, root)
+                launch.assert_called_once()
+
     def test_packaged_recipe_has_source_identity_without_an_architecture_roster(self):
         from lib.native_recipe import write_native_recipe
         with tempfile.TemporaryDirectory() as tmp:
@@ -43,6 +105,38 @@ class Repair(unittest.TestCase):
             write_native_recipe(root)
             self.assertNotEqual(read_json(root / "crates/skippy-api/src/native-recipe.json")["patch_queue_sha256"], before)
 
+    def test_agent_recipe_update_is_discarded_before_controller_recomputes_identity(self):
+        from lib.native_recipe import write_native_recipe
+        for existing in (False, True):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.checkout(root)
+                for kind in ("model_support", "generated"):
+                    directory = root / "llama_cpp/patches" / kind
+                    directory.mkdir(parents=True)
+                    (directory / "series").write_text("")
+                recipe = root / "crates/skippy-api/src/native-recipe.json"
+                recipe.parent.mkdir(parents=True)
+                if existing:
+                    write_native_recipe(root)
+                before = recipe.read_bytes() if existing else None
+                git(root, "add", ".")
+                git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@skippy.local",
+                    "-c", "commit.gpgsign=false", "commit", "-m", "recipe fixture")
+                def agent(*_args, **_kwargs):
+                    (root / "llama_cpp/patches/0001.patch").write_text("repaired native queue\n")
+                    recipe.write_text('{"patch_queue_sha256": "agent-supplied-value"}')
+                    git(root, "add", ".")
+                with patch.dict(os.environ, SKIPPY_UPGRADE_REPAIR_COMMAND='["agent"]'), \
+                     patch("lib.upgrade_repair.command", side_effect=agent):
+                    repair(root, root)
+                self.assertEqual(recipe.read_bytes() if recipe.exists() else None, before)
+                write_native_recipe(root)
+                result = read_json(recipe)
+                self.assertEqual(result["llama_upstream_sha"], SHA)
+                self.assertRegex(result["patch_queue_sha256"], r"^[0-9a-f]{64}$")
+                self.assertNotEqual(recipe.read_bytes(), before)
+
     def checkout(self, root):
         git(root, "init", "--initial-branch=main")
         (root / "llama_cpp").mkdir()
@@ -52,7 +146,9 @@ class Repair(unittest.TestCase):
             "-c", "commit.gpgsign=false", "commit", "-m", "base")
 
     def test_agent_cannot_change_qualification_or_selected_upstream(self):
-        for path in ("scripts/upgrade-publish.py", "llama_cpp/upstream.txt"):
+        for path in ("scripts/upgrade-publish.py", "llama_cpp/upstream.txt", ".github/workflows/ci.yml",
+                     "ci/llama-canary/model-fixtures.json",
+                     "crates/skippy-ffi/build.rs"):
             with self.subTest(path=path), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 self.checkout(root)
@@ -170,6 +266,31 @@ class PatchPreimages(unittest.TestCase):
             expected = second.copy()
             expected[23] = updated[23]
             self.assertEqual((native / "native.cpp").read_text(), "".join(expected))
+            # Recreate the real deterministic preparation, then prove the
+            # cache-dependent queue fails in an independent upstream-only repo.
+            from lib.ci_process import command
+            command(["just", "--justfile", str(checkout / "Justfile"), "llama-prepare"], overrides={
+                "LLAMA_UPSTREAM_URL": str(upstream), "LLAMA_WORKDIR": str(native),
+                "LLAMA_PIN_FILE": str(pin), "LLAMA_PATCH_DIR": str(patches),
+            })
+            prepared = git(native, "rev-parse", "HEAD")
+            with self.assertRaises(subprocess.CalledProcessError):
+                verify_replay(checkout, native)
+            cold = checkout / "target/llama-regeneration/cold-replay"
+            self.assertNotEqual(subprocess.run(
+                ["git", "-C", str(cold), "cat-file", "-e", preimage], capture_output=True).returncode, 0)
+            normalize_core(checkout, native)
+            verify_replay(checkout, native)
+            self.assertEqual(git(cold, "rev-parse", "HEAD"), prepared)
+            self.assertEqual((cold / "native.cpp").read_text(), "".join(expected))
+            # A stale success report cannot survive a later mismatched history.
+            git(native, "-c", "user.name=Fixture", "-c", "user.email=fixture@skippy.local",
+                "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "unexpected extra native commit")
+            with self.assertRaisesRegex(ValueError, "ordered patch queue"):
+                normalize_core(checkout, native)
+            with self.assertRaisesRegex(ValueError, "source identity"):
+                verify_replay(checkout, native)
+            self.assertFalse((cold.parent / "cold-replay.json").exists())
 
     def test_unchanged_pin_needs_no_seed_or_native_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:

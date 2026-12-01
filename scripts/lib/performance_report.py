@@ -20,12 +20,16 @@ ARM_TITLES = {"baseline": "Baseline", "candidate": "Candidate", "reference": "Re
 def summarize(samples):
     """Group by (model, server, point, metric), then by arm: median, min, max and n over rounds.
 
-    `rejected` counts, by arm, the rounds in which the arm's server rejected the point.
+    `rejected` counts, by arm, the rounds in which the arm's server rejected the point, and
+    `settings_match` says whether the candidate and baseline ran it with the same settings.
     """
-    groups, rejected = {}, {}
+    groups, rejected, settings = {}, {}, {}
     for sample in samples:
-        if sample["rejected"] is not None:
-            rounds = rejected.setdefault((sample["model"], sample["server"], sample["point"]), {})
+        key = sample["model"], sample["server"], sample["point"]
+        settings.setdefault(key, {}).setdefault(sample["arm"], set()).add(json.dumps({
+            "applied": sample.get("applied", {}), "unsupported": sorted(sample.get("unsupported", []))}, sort_keys=True))
+        if sample.get("rejected") is not None:
+            rounds = rejected.setdefault(key, {})
             rounds[sample["arm"]] = rounds.get(sample["arm"], 0) + 1
         for metric, value in sample["metrics"].items():
             if value is None:
@@ -36,9 +40,12 @@ def summarize(samples):
     for (model, server, point, metric), by_arm in sorted(groups.items()):
         arms = {arm: {"median": statistics.median(values), "min": min(values), "max": max(values),
                       "n": len(values)} for arm, values in sorted(by_arm.items())}
-        rows.append({"model": model, "server": server, "point": point, "metric": metric, "arms": arms,
-                     "rejected": rejected.get((model, server, point), {}),
-                     "candidate_vs_baseline": change(arms.get("candidate"), arms.get("baseline")),
+        by_settings = settings[(model, server, point)]
+        candidate, baseline = (by_settings.get(arm, set()) for arm in ("candidate", "baseline"))
+        matched = not candidate or not baseline or (len(candidate) == len(baseline) == 1 and candidate == baseline)
+        rows.append({"settings_match": matched, "model": model, "server": server, "point": point, "metric": metric,
+                     "arms": arms, "rejected": rejected.get((model, server, point), {}),
+                     "candidate_vs_baseline": change(arms.get("candidate"), arms.get("baseline")) if matched else None,
                      "reference_vs_baseline_reference": change(arms.get("reference"),
                                                                arms.get("baseline-reference"))})
     return rows
@@ -83,6 +90,8 @@ def described(metric, delta, measured, previous):
 
 
 def verdict(row):
+    if not row.get("settings_match", True):
+        return "Different settings — no matched-settings verdict"
     arms = row["arms"]
     if "control" in row:
         if row["server"] == row["control"]["server"]:
@@ -105,7 +114,8 @@ def report_view(host, rows, record):
     candidate = next(arm for arm in record["arms"] if arm["label"] == "candidate")
     configurations = {}
     for row in rows:
-        if row["metric"] not in HEADLINE or "candidate" not in row["arms"]:
+        if (row["metric"] not in HEADLINE or "candidate" not in row["arms"]
+                or not row.get("settings_match", True)):
             continue
         key = row["model"], row["server"], row["point"]
         configuration = configurations.setdefault(key, {
@@ -138,6 +148,9 @@ def markdown(title, host, rows, record):
              "Its measurements are shown separately from the candidate/baseline verdict. "
              "Rejected is the number of rounds in which its server failed requests at a point "
              "that needs more KV than its pool holds.", ""]
+    if any(not row.get("settings_match", True) for row in rows):
+        lines.extend(["Candidate and baseline applied different settings in some cells. Both measurements are "
+                      "retained below; those cells are excluded from matched-settings verdict counts.", ""])
     pinned = any("baseline-reference" in row["arms"] for row in rows)
     control = next((row["control"]["server"] for row in rows if "control" in row), None)
     if control is not None:

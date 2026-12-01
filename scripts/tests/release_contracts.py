@@ -1,13 +1,20 @@
 """Offline checks for release versioning and Git ref promotion."""
 
+import hashlib
 import importlib.util
+import io
+import json
 import os
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
+from contextlib import chdir
 from pathlib import Path
+from unittest.mock import patch
 
 from lib.release_version import bump, parse_tag
 
@@ -16,17 +23,206 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 TAG = "v0.81.0-rc.1"
 
 
-def release_script():
-    spec = importlib.util.spec_from_file_location("ci_release", SCRIPTS / "ci-release.py")
+def release_script(name="ci-release"):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
+class CrateReleaseContract(unittest.TestCase):
+    def setUp(self):
+        self.release = release_script("ci-crates")
+
+    def test_publication_order_requires_versioned_registry_dependencies(self):
+        dependency = {"name": "skippy-subprocess", "path": "/subprocess", "req": "^0.81.0", "kind": None}
+        api = {"id": "api", "name": "skippy-api", "version": "0.81.0", "publish": ["crates-io"],
+               "manifest_path": "/api/Cargo.toml", "dependencies": [dependency]}
+        subprocess_crate = {"id": "subprocess", "name": "skippy-subprocess", "version": "0.81.0",
+                            "publish": ["crates-io"], "manifest_path": "/subprocess/Cargo.toml", "dependencies": []}
+        meta = {"packages": [api, subprocess_crate], "workspace_members": ["api", "subprocess"]}
+        self.assertEqual(self.release.publish_order(meta, "0.81.0"), ["skippy-subprocess", "skippy-api"])
+        for package, key, value in ((subprocess_crate, "publish", []), (dependency, "req", "^0.80.0")):
+            with patch.dict(package, {key: value}), self.assertRaisesRegex(ValueError, "release-versioned"):
+                self.release.publish_order(meta, "0.81.0")
+
+    def test_resuming_skips_only_an_unyanked_package_from_the_release_commit(self):
+        name, version, commit = "skippy-subprocess", "0.81.0", "a" * 40
+        raw = io.BytesIO()
+        vcs = json.dumps({"git": {"sha1": commit}}).encode()
+        with tarfile.open(fileobj=raw, mode="w:gz") as crate:
+            member = tarfile.TarInfo(f"{name}-{version}/.cargo_vcs_info.json")
+            member.size = len(vcs)
+            crate.addfile(member, io.BytesIO(vcs))
+        archive = raw.getvalue()
+        entry = {"vers": version, "cksum": hashlib.sha256(archive).hexdigest(), "yanked": False}
+
+        def responses(**overrides):
+            row = json.dumps({**entry, **overrides}).encode()
+            return patch.object(self.release, "registry_request", side_effect=[io.BytesIO(row), io.BytesIO(archive)])
+
+        with responses():
+            self.assertTrue(self.release.published(name, version, commit))
+        with responses(vers="0.80.0"):
+            self.assertFalse(self.release.published(name, version, commit))
+        with responses(), self.assertRaisesRegex(ValueError, "different source"):
+            self.release.published(name, version, "b" * 40)
+        with responses(yanked=True), self.assertRaisesRegex(ValueError, "yanked"):
+            self.release.published(name, version, commit)
+        with responses(cksum="bad"), self.assertRaisesRegex(ValueError, "does not match"):
+            self.release.published(name, version, commit)
+
+    def test_bootstrap_honors_the_registry_retry_time(self):
+        log = ("received a 429 response. Please try again after Wed, 25 Nov 2026 12:00:00 GMT "
+               "and see https://crates.io/docs/rate-limits for more details.")
+        with patch.object(self.release.time, "time", return_value=1795607991):
+            self.assertEqual(self.release.retry_delay(log), 10)
+        self.assertIsNone(self.release.retry_delay("401 Unauthorized"))
+
+
+class WindowsRuntimeArtifactContract(unittest.TestCase):
+    @staticmethod
+    def pe_image(machine):
+        image = bytearray(256)
+        image[:2] = b"MZ"
+        struct.pack_into("<I", image, 60, 64)
+        image[64:68] = b"PE\0\0"
+        struct.pack_into("<H", image, 68, machine)
+        struct.pack_into("<H", image, 84, 112)
+        struct.pack_into("<H", image, 88, 0x20B)
+        return bytes(image)
+
+    def test_windows_arm64_rejects_wrong_machine_in_every_declared_binary(self):
+        verify = release_script("native-inspect").verify_directory
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {"lib/llama.dll": self.pe_image(0xAA64),
+                     "tools/runner.exe": self.pe_image(0xAA64),
+                     "extras/helper.dll": self.pe_image(0xAA64)}
+            manifest = {
+                "schema_version": 2,
+                "runtime": {
+                    "id": "skippy-native-runtime-windows-aarch64-cpu",
+                    "release_version": "0.80.0",
+                    "skippy_abi": "0.1.74",
+                    "platform": {"target": "aarch64-pc-windows-msvc", "os": "windows", "arch": "aarch64"},
+                    "backend": {"kind": "cpu"},
+                    "libraries": ["lib/llama.dll"],
+                    "files": {},
+                    "tools": {},
+                },
+                "build": {"llama_upstream_sha": "a" * 40, "llama_patched_sha": "b" * 40,
+                          "llama_patch_digest": "c" * 64, "primary_library": "lib/llama.dll"},
+            }
+            for candidate in (*files, None):
+                for name, arm_image in files.items():
+                    image = self.pe_image(0x8664) if name == candidate else arm_image
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(image)
+                    group = "tools" if name.endswith(".exe") else "files"
+                    manifest["runtime"][group][name] = hashlib.sha256(image).hexdigest()
+                manifest["build"]["library_sha256"] = manifest["runtime"]["files"]["lib/llama.dll"]
+                (root / "manifest.json").write_text(json.dumps(manifest))
+                if candidate is None:
+                    verify(root, False)
+                else:
+                    with self.assertRaisesRegex(ValueError, "runtime architecture mismatch"):
+                        verify(root, False)
+            (root / "lib" / "unlisted.dll").write_bytes(self.pe_image(0xAA64))
+            with self.assertRaisesRegex(ValueError, "unhashed runtime library"):
+                verify(root, False)
+
+
 class SmokeEvidenceContract(unittest.TestCase):
+    def test_windows_arm64_inventory_accepts_verified_package_without_smoke(self):
+        release = release_script()
+        host_id, variant = "windows-aarch64", "windows-aarch64-cpu"
+        host = {"target": "aarch64-pc-windows-msvc", "os": "windows", "arch": "aarch64"}
+        runtime = {"host": host_id, "backend": "cpu", "validation": "package"}
+        source = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), \
+             patch.object(release, "targets", return_value=({host_id: host}, {variant: runtime})), \
+             patch.object(release.artifacts, "source", return_value=source), \
+             patch.object(release, "version"), patch.object(release, "github_output") as output:
+            Path("llama_cpp").mkdir()
+            Path("llama_cpp/upstream.txt").write_text("b" * 40)
+            product = Path("product")
+            native = product / "native-runtimes" / variant
+            native.mkdir(parents=True)
+            release.artifacts.write_json(native / "manifest.json", {"runtime": {
+                "platform": host, "backend": {"kind": "cpu"},
+                "release_version": TAG[1:], "skippy_abi": "0.1.87",
+            }})
+            release.artifacts.receipt(product, "product", host["target"], variant)
+            artifacts = Path("release-artifacts")
+            archive = artifacts / f"release-product-{variant}" / f"skippy-{variant}.tar.gz"
+            release.artifacts.archive(product, archive)
+
+            release.inventory(TAG, artifacts, source)
+
+            output.assert_any_call("package_only", variant)
+            index = release.artifacts.read_json(Path("dist/release/release.json"))
+            self.assertEqual(index["variants"], [variant])
+            self.assertEqual(index["assets"][f"skippy-{TAG}-{variant}.tar.gz"],
+                             release.artifacts.digest(archive))
+
+    def test_linux_rocm_release_policy_rejects_archive_only_evidence(self):
+        release = release_script()
+        with patch.dict(os.environ, SKIPPY_CI_PROFILE="full", GITHUB_OUTPUT=""):
+            _, runtimes = release.targets()
+        runtime = runtimes["linux-x86_64-rocm"]
+        self.assertTrue(runtime["full_only"])
+        self.assertEqual(runtime["validation"], "inference")
+        artifact_only = [row["id"] for row in runtimes.values() if row["validation"] == "artifact"]
+        self.assertEqual(artifact_only, ["windows-x86_64-cpu", "windows-x86_64-vulkan"])
+        self.assertTrue(all(variant.startswith("windows-") for variant in artifact_only))
+        source, digest = "a" * 40, "b" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "release-product-linux-x86_64-rocm/evidence"
+            evidence.mkdir(parents=True)
+            report = {"source": source, "variant": runtime["id"], "backend": runtime["backend"],
+                      "archive_sha256": digest}
+            archive_check = evidence / "artifact-smoke.json"
+            release.artifacts.write_json(archive_check, report)
+            policy = {"artifact_only": runtime["validation"] == "artifact"}
+            with self.assertRaises(FileNotFoundError):
+                release.verify_smoke(root, runtime["id"], source, "rocm", digest, **policy)
+            archive_check.unlink()
+            release.artifacts.write_json(evidence / "smoke.json", report)
+            release.verify_smoke(root, runtime["id"], source, "rocm", digest, **policy)
+            with self.assertRaisesRegex(ValueError, "archive"):
+                release.verify_smoke(root, runtime["id"], source, "rocm", "c" * 64, **policy)
+
+    def test_windows_gpu_releases_require_matching_device_evidence(self):
+        release = release_script()
+        with patch.dict(os.environ, SKIPPY_CI_PROFILE="full", GITHUB_OUTPUT=""):
+            _, runtimes = release.targets()
+        source, digest = "a" * 40, "b" * 64
+        for variant in ("windows-x86_64-cuda12", "windows-x86_64-cuda13", "windows-x86_64-rocm"):
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as tmp:
+                runtime = runtimes[variant]
+                self.assertTrue(runtime["full_only"])
+                self.assertEqual(runtime["validation"], "inference")
+                root = Path(tmp)
+                embedded = root / f"release-product-{variant}" / "evidence"
+                embedded.mkdir(parents=True)
+                report = {"source": source, "variant": variant, "backend": runtime["backend"],
+                          "archive_sha256": digest}
+                release.artifacts.write_json(embedded / "artifact-smoke.json", report)
+                with self.assertRaises(FileNotFoundError):
+                    release.verify_smoke(root, variant, source, runtime["backend"], digest)
+                detached = root / f"release-device-evidence-{variant}"
+                detached.mkdir()
+                release.artifacts.write_json(detached / "smoke.json", report)
+                release.verify_smoke(root, variant, source, runtime["backend"], digest)
+                with self.assertRaisesRegex(ValueError, "archive"):
+                    release.verify_smoke(root, variant, source, runtime["backend"], "c" * 64)
+
     def test_remote_smoke_binds_to_the_original_archive(self):
         release = release_script()
-        variant = "linux-x86_64-cuda12"
+        variant = "windows-x86_64-cuda12"
         source = "a" * 40
         digest = "b" * 64
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,6 +298,55 @@ class RuntimeCatalogContract(unittest.TestCase):
         for edit in cases:
             with self.assertRaises(ValueError):
                 self.release.verify_catalog(changed(edit), TAG, self.archives)
+
+
+class PreparedReleaseContract(unittest.TestCase):
+    def setUp(self):
+        self.release = release_script()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = "a" * 40
+        self.variant = "linux-x86_64-cpu"
+        self.enterContext(patch.object(self.release.artifacts, "source", return_value=self.source))
+        self.enterContext(patch.object(self.release, "version", return_value="true"))
+        self.enterContext(patch.object(self.release, "targets", return_value=({}, {self.variant: {}})))
+        name = f"skippy-{TAG}-{self.variant}.tar.gz"
+        # Publisher verification uses the exact compressed bytes, without extraction.
+        self.archive = self.root / name
+        self.archive.write_bytes(b"verified compressed product")
+        digest = self.release.artifacts.digest(self.archive)
+        catalog = self.release.catalog(TAG, [self.release.catalog_entry({
+            "id": self.variant, "release_version": TAG[1:], "skippy_abi": "0.1.86",
+        }, TAG, name, digest)])
+        catalog_path = self.root / self.release.CATALOG
+        self.release.artifacts.write_json(catalog_path, catalog)
+        self.receipt = {
+            "schema_version": 1, "tag": TAG, "source": self.source,
+            "upstream_pin": "b" * 40, "variants": [self.variant],
+            "assets": {name: digest, self.release.CATALOG: self.release.artifacts.digest(catalog_path)},
+        }
+        self.release.artifacts.write_json(self.root / "release.json", self.receipt)
+        for file in list(self.root.iterdir()):
+            self.release.artifacts.write_checksum(file)
+
+    def test_prepared_assets_verify_without_unpacking_or_rebuilding_inventory(self):
+        with patch.object(self.release.artifacts, "unpack", side_effect=AssertionError("unexpected extraction")):
+            self.assertEqual(self.release.verify(self.root), self.receipt)
+
+    def test_changed_archive_bytes_fail_even_with_an_updated_checksum_sidecar(self):
+        self.archive.write_bytes(b"modified after preparation")
+        self.release.artifacts.write_checksum(self.archive)
+        with self.assertRaisesRegex(ValueError, "archive identity mismatch"):
+            self.release.verify(self.root)
+
+    def test_foreign_source_and_missing_archive_cannot_pass(self):
+        with patch.object(self.release.artifacts, "source", return_value="c" * 40):
+            with self.assertRaisesRegex(ValueError, "roster/source mismatch"):
+                self.release.verify(self.root)
+        self.archive.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.release.verify(self.root)
 
 
 class ReleaseContract(unittest.TestCase):

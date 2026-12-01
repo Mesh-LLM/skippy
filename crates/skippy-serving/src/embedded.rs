@@ -100,7 +100,7 @@ pub struct EmbeddedRuntimeOptions {
     pub telemetry_queue_capacity: usize,
     pub telemetry_level: TelemetryLevel,
     /// Optional session-lifecycle observer, attached to the loaded
-    /// `RuntimeState` at construction (plan task 12, §8.7).
+    /// `RuntimeState` at construction.
     pub session_lifecycle_observer: Option<Arc<dyn crate::runtime_state::SessionLifecycleObserver>>,
 }
 

@@ -1,7 +1,7 @@
-# process-supervision
+# skippy-subprocess
 
-`process-supervision` runs CI automation child processes under bounded
-supervision. It is a library only. Its normal dependencies are thiserror, libc
+`skippy-subprocess` provides bounded supervision for tuning trials and native GPU
+measurement helpers. It is a library only. Its normal dependencies are thiserror, libc
 on Unix, and windows-sys on Windows.
 
 It owns:
@@ -11,6 +11,8 @@ It owns:
   deadlines, readiness probes, bounded output capture, secret redaction
   (`Value::Secret`), and cleanup. Unix children keep their inherited process
   group. Windows children start suspended and join a kill-on-close job.
+- `spawn_owned`: the same tree ownership for a plain `Command` whose caller
+  manages its own I/O and lifetime. On Windows the job dies with this process.
 - `retained`: supervision of several long-lived members under one coordinator,
   with recovery and shutdown reporting.
 - `interrupt`: the process-wide SIGINT/SIGTERM (or console control) scope whose
