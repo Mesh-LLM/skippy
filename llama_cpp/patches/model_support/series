@@ -25,3 +25,4 @@
 0025-models-batch-inkling2-ctrl-gf.patch
 0026-models-batch-inkling2-attn-projections.patch
 0027-models-drop-redundant-inkling2-cont-copies.patch
+0028-models-repack-inkling2-iq4-nl-experts-for-the-soa-gemv.patch

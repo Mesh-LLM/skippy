@@ -1,0 +1,16 @@
+PROMPT: Write a haiku about autumn rain.
+
+<reasoning>
+The user wants a haiku about autumn rain. Need answer concise. Need ensure haiku form: 5-7-5 syllables ideally, about autumn rain. Need craft accurate syllables.
+
+Let's compose:
+Line1: "Autumn rain" = Au-tumn (2? Au-tumn = 2? Actually autumn = 2 syllables: au-tumn) + rain = 1 => 3? Need 5.
+Try:
+"Soft autumn rain" = Soft(1) au(1)tumn(1) rain(1)=4? autumn often 2 syllables (au-tumn), so soft1+2+1=4.
+Need 5: "Gentle autumn rain" = Gentle2? Gen-tle =2, autumn2, rain1 =5. Good.
+Line2 7: "falls on rustling leaves" = falls1 on1 rus-tling2 leaves1 =5? Need 7. "falls on rustling maple leaves" = falls1 on1 rus2 maple2 leaves1 =7? 1+1+2
+</reasoning>
+
+Gentle autumn rain  
+falls on rustling maple leaves  
+quiet puddles shine

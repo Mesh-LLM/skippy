@@ -1,0 +1,31 @@
+{
+ "i": 17,
+ "prompt": "What is the time complexity of binary search and why?",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 33,
+ "completion_tokens": 317,
+ "chars": 1071,
+ "reasoning_chars": 568,
+ "distinct_4gram_ratio": 1.0,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 10727.619208,
+  "predicted_n": 317,
+  "predicted_per_second": 29.549893024129794,
+  "prompt_ms": 155.38625,
+  "prompt_n": 33,
+  "prompt_per_second": 212.37400349129993,
+  "queue_wait_ms": 0.012625,
+  "suffix_prefill_n": 33
+ },
+ "text": "Binary search runs in **O(log n)** time.\n\nWhy: it works on a sorted array by repeatedly comparing the target to the middle element and discarding half of the remaining range. So the problem size goes from `n` to `n/2`, then `n/4`, and so on until it reaches 1. The number of halvings needed is about `log₂ n`.\n\nRecurrence: `T(n) = T(n/2) + O(1)`, which solves to `O(log n)`.\n\nBest case can be O(1) if the target is the middle element, but the standard worst-case/average-case complexity is **O(log n)**.",
+ "reasoning": "The user asks: What is the time complexity of binary search and why? Need answer concise. Need explain O(log n), because each step halves search space; number of halvings to reduce n to 1 is log2 n; comparisons proportional. Mention worst/average/best maybe best O(1) if found at middle, but standard complexity O(log n). Need final only. Ensure no extra tool mentions. Provide why. Could mention assumes sorted array and random access. Let's craft with formula: T(n)=T(n/2)+O(1), solves to O(log n). Also lower bound for comparison-based search. Keep moderate detail."
+}

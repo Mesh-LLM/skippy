@@ -1,0 +1,31 @@
+{
+ "i": 13,
+ "prompt": "Give three arguments for and against remote work.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 31,
+ "completion_tokens": 245,
+ "chars": 1116,
+ "reasoning_chars": 541,
+ "distinct_4gram_ratio": 1.0,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 8326.068625,
+  "predicted_n": 245,
+  "predicted_per_second": 29.42565225373698,
+  "prompt_ms": 179.452042,
+  "prompt_n": 31,
+  "prompt_per_second": 172.74810391959764,
+  "queue_wait_ms": 0.012125,
+  "suffix_prefill_n": 31
+ },
+ "text": "For remote work:\n- Flexibility improves work-life balance and lets people tailor schedules to personal needs.\n- Reduced commuting saves time and money and can lower stress and environmental impact.\n- It expands access to talent beyond a local area and can increase productivity for focused work.\n\nAgainst remote work:\n- It can increase isolation and weaken team cohesion and informal communication.\n- Boundaries between work and home blur, making overwork and burnout more likely.\n- Collaboration, supervision, and security can be harder to manage without in-person presence.",
+ "reasoning": "The user asks for three arguments for and against remote work. Need provide balanced concise answer. Need ensure no hidden CoT in final. We can list three pros and three cons. Need be accurate.\n\nPros: flexibility/work-life balance; reduced commute/time and costs; access to wider talent pool/productivity. Cons: isolation/communication challenges; blurred boundaries/overwork; management/collaboration/security issues. Need phrase as arguments.\n\nNeed final only. Ensure exactly three each. Could mention context-dependent. No need citations."
+}

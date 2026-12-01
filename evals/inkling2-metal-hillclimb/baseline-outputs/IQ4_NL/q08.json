@@ -1,0 +1,31 @@
+{
+ "i": 8,
+ "prompt": "What is the difference between TCP and UDP?",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 31,
+ "completion_tokens": 302,
+ "chars": 1291,
+ "reasoning_chars": 404,
+ "distinct_4gram_ratio": 1.0,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 10288.579708,
+  "predicted_n": 302,
+  "predicted_per_second": 29.352933890882582,
+  "prompt_ms": 179.534417,
+  "prompt_n": 31,
+  "prompt_per_second": 172.66884265427504,
+  "queue_wait_ms": 0.012707999999999999,
+  "suffix_prefill_n": 31
+ },
+ "text": "TCP (Transmission Control Protocol) and UDP (User Datagram Protocol) are both transport-layer protocols, but they differ mainly in reliability and overhead:\n\n- **TCP**\n  - Connection-oriented: establishes a connection before sending data.\n  - Reliable: ensures delivery, ordering, and error checking.\n  - Uses flow control and congestion control.\n  - Slower and heavier due to overhead.\n  - Used for web pages, email, file transfer, and other data where accuracy matters.\n\n- **UDP**\n  - Connectionless: sends data without establishing a connection.\n  - Unreliable: no guarantee of delivery, order, or duplicate protection.\n  - Lower overhead and faster.\n  - Used for streaming, gaming, voice/video calls, DNS, and real-time applications where speed matters more than perfect reliability.\n\nIn short: **TCP is reliable and ordered but slower; UDP is faster and lighter but less reliable.**",
+ "reasoning": "The user asks for the difference between TCP and UDP. Need answer concise. Need ensure accuracy: TCP connection-oriented, reliable, ordered, error-checked, flow/congestion control, higher overhead, slower; UDP connectionless, unreliable, unordered, no guarantees, lower overhead, faster, used for streaming/gaming/DNS. Mention use cases. No need for tools beyond thinking already used. Final answer only."
+}

@@ -1,0 +1,31 @@
+{
+ "i": 2,
+ "prompt": "What are the three branches of government in the United States?",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 34,
+ "completion_tokens": 85,
+ "chars": 394,
+ "reasoning_chars": 242,
+ "distinct_4gram_ratio": 1.0,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 2889.1842919999995,
+  "predicted_n": 85,
+  "predicted_per_second": 29.42006857622775,
+  "prompt_ms": 203.44075,
+  "prompt_n": 34,
+  "prompt_per_second": 167.1248262700565,
+  "queue_wait_ms": 0.017584,
+  "suffix_prefill_n": 34
+ },
+ "text": "The three branches are the legislative branch (Congress), the executive branch (the President and administration), and the judicial branch (the courts).",
+ "reasoning": "The user asks a factual question: three branches of government in the United States. Need answer concise. Need ensure accuracy: legislative, executive, judicial. Could mention Congress, President, courts. No need for extra. Final answer only."
+}

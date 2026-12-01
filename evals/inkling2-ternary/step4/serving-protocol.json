@@ -1,0 +1,133 @@
+{
+  "device_order": [
+    "James Lab M3 Ultra",
+    "M5 Pro or Max after decision eligibility"
+  ],
+  "memory": {
+    "loaded_process_footprint": "proc_pid_rusage RUSAGE_INFO_V4 ri_phys_footprint after warmup",
+    "loaded_process_resident": "proc_pid_rusage RUSAGE_INFO_V4 ri_resident_size after warmup",
+    "mapped_model_and_scratch": "Skippy runtime allocation logs",
+    "peak_process_footprint": "proc_pid_rusage RUSAGE_INFO_V4 ri_lifetime_max_phys_footprint after workload",
+    "peak_process_resident": "Darwin getrusage RUSAGE_CHILDREN ru_maxrss after reaping one benchmark server",
+    "peak_process_resident_launcher": "scripts/inkling-ternary-mac-server-usage.py",
+    "peak_resident_smoke_bytes": 76988416,
+    "probe_verified_against_a_live_local_process": true,
+    "smoke_clean_file_mapping_bytes": 67108864
+  },
+  "paired_aggregation": {
+    "confidence": "20,000 paired percentile bootstrap draws of the median",
+    "estimator": "median of candidate-to-baseline ratios across matched rounds",
+    "fixture_validation": "known paired ratio recovered and cached request rejected",
+    "routine": "scripts/inkling-ternary-serving-summary.py",
+    "seed": 42,
+    "validates": [
+      "workload digest and round identity",
+      "request order and exact token counts",
+      "zero cached tokens",
+      "positive finite timing and memory readings"
+    ]
+  },
+  "performance_and_peak_server_memory": "not_run",
+  "preflight": {
+    "client_fixture": "synthetic SSE events",
+    "exercises": [
+      "c1",
+      "c4 barrier",
+      "512/2048/4096/8192 prefill",
+      "loaded and peak footprint fields",
+      "reject mismatched lengths",
+      "reject cached requests"
+    ],
+    "mac_local_environment_evidence_id": "ev_17d3a7ed33154d6728e0f79a100049569fb438517c399ce5e91772c618b805ec"
+  },
+  "separate_followups": [
+    "operator profile with timings excluded from serving comparison",
+    "DSpark matched verification width and accepted draft tokens"
+  ],
+  "speed_gate": {
+    "confidence_interval": "95% paired rounds above parity",
+    "minimum_relative_gain": 0.05,
+    "primary": "paired client c1 decode"
+  },
+  "status": "workload_and_client_preflight_passed",
+  "workload": {
+    "client_metrics": [
+      "prefill_ttft",
+      "c1_decode",
+      "c4_aggregate_decode"
+    ],
+    "context_tokens": 12288,
+    "decode": {
+      "concurrency": [
+        1,
+        4
+      ],
+      "input_tokens": 1024,
+      "output_tokens": 1024
+    },
+    "engine_diagnostic": "prefill_tokens_per_second",
+    "gguf_and_official_output_identical": true,
+    "independent_gguf_vocabulary_sha256": "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4",
+    "kv": "F16/F16",
+    "official_tokenizer_sha256": "7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6",
+    "official_tokenizers_version": "0.23.3",
+    "orders": [
+      [
+        "iq4-nl",
+        "gsq-iq3-s",
+        "stock-ternary"
+      ],
+      [
+        "iq4-nl",
+        "stock-ternary",
+        "gsq-iq3-s"
+      ],
+      [
+        "gsq-iq3-s",
+        "iq4-nl",
+        "stock-ternary"
+      ],
+      [
+        "gsq-iq3-s",
+        "stock-ternary",
+        "iq4-nl"
+      ],
+      [
+        "stock-ternary",
+        "iq4-nl",
+        "gsq-iq3-s"
+      ],
+      [
+        "stock-ternary",
+        "gsq-iq3-s",
+        "iq4-nl"
+      ]
+    ],
+    "prefill_and_ttft": {
+      "input_tokens": [
+        512,
+        2048,
+        4096,
+        8192
+      ],
+      "output_tokens": 1
+    },
+    "prefix_cache": "off",
+    "request_route": "/v1/completions",
+    "rows": 60,
+    "sampling": {
+      "ignore_eos": true,
+      "seed": 42,
+      "temperature": 0,
+      "top_p": 1
+    },
+    "speculation": "disabled",
+    "tokenizer_commit": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
+    "warmup": {
+      "input_tokens": 512,
+      "output_tokens": 64,
+      "per_fresh_process": 1
+    },
+    "workload_sha256": "bf03c28993fdb9f540dbf2027169bcb2832f6cfa026aeb27dd865e569403b773"
+  }
+}

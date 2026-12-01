@@ -1,0 +1,31 @@
+{
+ "i": 15,
+ "prompt": "Name the planets in order from the Sun.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 31,
+ "completion_tokens": 93,
+ "chars": 347,
+ "reasoning_chars": 285,
+ "distinct_4gram_ratio": 0.9184,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 3167.344833,
+  "predicted_n": 93,
+  "predicted_per_second": 29.362132923150522,
+  "prompt_ms": 178.982458,
+  "prompt_n": 31,
+  "prompt_per_second": 173.20133127236411,
+  "queue_wait_ms": 0.012917,
+  "suffix_prefill_n": 31
+ },
+ "text": "Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune.",
+ "reasoning": "The user asks for the planets in order from the Sun. This is a factual astronomy question. Need answer concise. Ensure order: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune. Could mention dwarf planets not included. Need final only. No need for more tools. Provide list."
+}

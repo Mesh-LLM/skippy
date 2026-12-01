@@ -1,0 +1,13 @@
+PROMPT: Describe how a hash map handles collisions.
+
+<reasoning>
+The user asks to describe how a hash map handles collisions. Need answer concise. Need explain collision handling: when two keys hash to same index, strategies: chaining (linked list/bucket), open addressing (linear probing, quadratic probing, double hashing), cuckoo hashing maybe. Mention load factor, rehashing/resizing. Need final only. Ensure no extra tool mentions. Provide clear description.
+</reasoning>
+
+A hash map handles collisions—when two different keys hash to the same bucket—by using a collision-resolution strategy. Common approaches:
+
+- **Chaining:** Each bucket holds a list (or small structure) of key/value pairs that hash to that index. Collisions are stored together in the same bucket, and lookup scans that bucket.
+- **Open addressing:** The map probes for another empty slot when a collision occurs. Variants include linear probing (check next slot), quadratic probing (jump by increasing squares), and double hashing (use a second hash to choose the probe step).
+- **Cuckoo hashing:** Keys are placed in one of two possible buckets; if both are full, existing keys are moved to make room, with occasional rebuilds.
+
+As the map fills, its **load factor** rises; when it gets too high, the map is typically **resized/rehashed** to a larger table to reduce collisions and keep operations fast.

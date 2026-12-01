@@ -1,0 +1,7 @@
+PROMPT: Explain why the sky is blue in two sentences.
+
+<reasoning>
+The user asks for an explanation of why the sky is blue in two sentences. Need answer concise, exactly two sentences likely. Need ensure accuracy: sunlight contains all wavelengths; air molecules scatter shorter blue wavelengths more strongly (Rayleigh scattering), so blue light reaches our eyes from all directions while longer wavelengths scatter less. Need two sentences. No need for extra. Ensure exactly two sentences. Could say: "Sunlight contains all visible wavelengths, but air molecules scatter shorter blue wavelengths much more strongly than longer red ones. As a result, blue light is redirected toward our eyes from every part of the sky, making the sky appear blue." That's two sentences. Good.
+</reasoning>
+
+Sunlight contains all visible wavelengths, but air molecules scatter shorter blue wavelengths much more strongly than longer red ones. As a result, blue light is redirected toward our eyes from every part of the sky, making the sky appear blue.

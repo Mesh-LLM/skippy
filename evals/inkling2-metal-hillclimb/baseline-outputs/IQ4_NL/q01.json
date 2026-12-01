@@ -1,0 +1,31 @@
+{
+ "i": 1,
+ "prompt": "Write a Python function that returns the n-th Fibonacci number using memoisation.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 38,
+ "completion_tokens": 234,
+ "chars": 709,
+ "reasoning_chars": 287,
+ "distinct_4gram_ratio": 1.0,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 7969.940833,
+  "predicted_n": 234,
+  "predicted_per_second": 29.360318339015706,
+  "prompt_ms": 209.0975,
+  "prompt_n": 38,
+  "prompt_per_second": 181.7334018818972,
+  "queue_wait_ms": 0.0125,
+  "suffix_prefill_n": 38
+ },
+ "text": "```python\nfrom functools import lru_cache\n\n@lru_cache(maxsize=None)\ndef fib(n):\n    if n < 0:\n        raise ValueError(\"n must be non-negative\")\n    if n <= 1:\n        return n\n    return fib(n - 1) + fib(n - 2)\n```\n\nExample:\n\n```python\nprint(fib(10))  # 55\n```\n\nThis uses memoisation via `functools.lru_cache`, so each Fibonacci value is computed once and reused. For `n = 0`, it returns `0`; for `n = 1`, it returns `1`.",
+ "reasoning": "The user asks for a Python function returning n-th Fibonacci number using memoisation. This is benign coding. Need provide code and brief explanation. Need ensure correctness. We can give lru_cache or manual dict. Mention n=0 ->0, n=1->1. Provide example. No safety issue. Final concise."
+}
