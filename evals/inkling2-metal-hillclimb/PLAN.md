@@ -483,3 +483,42 @@ kernel), at inkling2-metal-hillclimb@cd1f3bf6, queue sha bcc0d506.
 
 Next after the verdict: the lag-loop cont(transpose) pairs (96/token), the kq_b
 permute-cont pairs (96/token), then the mul_mv kernel work.
+
+## SESSION 5 (2026-12-01): the mix megakernel, profile truth, toggle lesson
+
+Stack at open: core 0060-0068 + model_support 0025-0027 (14 patches), in-job c1 32.16 (fast node).
+
+- CANDIDATE 13 VERDICT recorded: bit-exact, flat - BUT the A/B was vacuous: INKLING2_MIX_PREP_DISABLE
+  never existed in the binary (commit-message only). The acceptance rests on the local cross-binary
+  digest (valid) not the job pairing. Toggles must be verified to fire.
+- PROFILE TRUTH: the decode step = TWO graphs (424 + 4338 nodes), ~7.4k dispatched nodes at
+  ~3-4us (launch+barrier), 343/424 barriered. Dispatch-serialization-bound. matmul class 12.2ms
+  (783 CBs, p50 8.7us) + other 9.8ms (1,204 CBs). The remaining lever is dispatch-count reduction.
+- CANDIDATE 14 (incremental cascade, model builder): redundant with mix-prep, reverted, no patch.
+- CANDIDATE 15 SUBMITTED (job_sbe1xmap48qj1m5): core 0069, the mix() depth-attention megakernel
+  [RMS_NORM, CONT, REPEAT, MUL_MAT, SOFT_MAX, MUL_MAT] -> ONE dispatch x ~93/step.
+  Fires across the full K range (K+1 in 2..5 - the mix states never go deeper; the 8/18/512
+  norms are control/clip norms). Ulp-class drift by construction (accepted basis).
+  Local signal unreliable (laptop thermals); the in-job ctl(INKLING2_MIX_DISABLE=1) vs cand pair
+  decides. If the kernel holds ~10us/mix: ~+6-8%. If flat/negative: the kernel is latency-bound
+  at T=1 and needs the row-round parallelization pushed further (phase 1 k-rounds are already
+  cooperative; the next step is 2D (row, chunk) decomposition + simd reductions).
+
+### Next session (verdict first)
+
+1. jy logs job_sbe1xmap48qj1m5: ctl vs cand c1 + digest + flip count. Record in the ledger.
+   - accept (ulp basis, positive): the stack reaches ~+35-38%; continue to 50 with:
+     - kernel occupancy work on 0069 if it measured < +4%: 2D (row,chunk) phase 1, simdgroup
+       reductions, maybe grid (T, nq, row-chunks)
+     - the small-GEMV weight-stacking extensions (wk+wv on SWA layers share input cur;
+       attn_k/v_conv_proj share the normed k/v) - bit-exact, +1-2%
+     - the convolve() lag-loop cont(transpose) batching (~96-192 dispatches)
+     - the big matmul families at 19-25% of peak (the 382MB/191MB items): mul_mv tuning
+   - reject (negative): the kernel latency floor at batch 1 is the wall; fall back to
+     dispatch-count work only, or revisit with the graph split into concurrent regions
+2. REMAINING STRUCTURE FACTS for the next lever choice:
+   - the 424-node loop/control graph runs per token too (~1.7ms): the code-predictor loop
+     machinery (23 SSM_CONV, 6 FLASH_ATTN) - a smaller but separate fusion target
+   - the "other" class after all fusions: ~1,204 CBs/step at ~8us - the scattered elementwise
+     remainder (ADD 441, MUL 389, UNARY 277, CPY 253, CONT 250, SQRT 126...)
+   - CPY/CONT/GET_ROWS/SET_ROWS ~700: the recurrent-cache machinery (2 SET_ROWS + CPY per layer)
