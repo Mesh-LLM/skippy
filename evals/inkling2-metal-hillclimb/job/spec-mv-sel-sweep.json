@@ -1,6 +1,6 @@
 {
   "spec": {
-    "name": "skippy-inkling2-metal-mv-sel-sweep-f8ff1d93",
+    "name": "skippy-inkling2-metal-mv-sel-sweep-61c60772",
     "priority": 50,
     "retries": 0,
     "target": {
@@ -21,7 +21,7 @@
         "repos": [
           {
             "url": "https://github.com/Mesh-LLM/skippy.git",
-            "rev": "f8ff1d930eef0e996e5f839f75309f1f6f4a28d5",
+            "rev": "61c60772e03687a3de2f450c9ab9665f88e46549",
             "submodules": false,
             "path": "skippy"
           }
@@ -37,7 +37,7 @@
         "quant": "IQ4_NL"
       },
       "env": {
-        "JIANYANG_COMMIT": "cd1f3bf6d3df9fada8aaec7852e7427f579badbd",
+        "JIANYANG_COMMIT": "61c60772e03687a3de2f450c9ab9665f88e46549",
         "JIANYANG_REPO_DIR": "skippy",
         "INKLING2_REPS": "6",
         "INKLING2_CTX": "12288"
