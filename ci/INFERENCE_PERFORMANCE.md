@@ -223,6 +223,12 @@ failed as well as one that succeeded: every server's and build's log under
 `LABEL-logs/`, and AIPerf's per-request exports as `LABEL-aiperf.tar.gz`. They
 are what a failed or surprising point is read from.
 
+Each measured server's startup also reports what it allocated beyond its
+weights, and every sample carries it as `memory`: each KV cache with its cells (a
+sliding-window model has two), the recurrent state, and the largest compute
+buffer on the device. Those are the figures a host's memory reserve is sized
+from, measured rather than estimated.
+
 ## Traces
 
 With `trace` on, each job runs the candidate once more per model and server after

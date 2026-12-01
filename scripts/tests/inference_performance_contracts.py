@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from lib import performance_arms, performance_backends, performance_plan
 from lib.gguf_header import trained_context
+from lib.inference_checks import memory_figures
 from lib.performance_arms import REQUIRED, capabilities, may_reject, server_args
 from lib.performance_load import (DATASETS, conversation_args, measurements, profile_args, rejection,
                                   request_rate, run_point)
@@ -493,6 +494,24 @@ class ServerTests(unittest.TestCase):
         self.assertIn("--generation-concurrency", args)
         self.assertEqual(applied["generation_concurrency"], 4)
         self.assertEqual(missing, ["--speculative-strategy", "--kv-pool-tokens", "--debug"])
+
+    def test_a_servers_log_gives_what_it_allocated_beyond_its_weights(self):
+        lines = ["llama_kv_cache: size = 1536.00 MiB ( 65536 cells,  24 layers,  2/1 seqs), K (f16):  768.00 MiB",
+                 "llama_kv_cache: size =  256.00 MiB (  4096 cells,  20 layers,  2/1 seqs), K (f16):  128.00 MiB",
+                 "llama_memory_recurrent: size =  437.91 MiB (     6 cells,  24 layers,  2 seqs  0 rs_seq)",
+                 "sched_reserve:      CUDA0 compute buffer size =   208.52 MiB",
+                 "sched_reserve:  CUDA_Host compute buffer size =    80.52 MiB",
+                 "sched_reserve:      CUDA0 compute buffer size =   190.00 MiB"]
+        with TemporaryDirectory() as directory:
+            log = Path(directory) / "server.log"
+            log.write_text("".join(json.dumps({"data": {"message": line + "\n"}, "type": "native_log"}) + "\n"
+                                   for line in lines), encoding="utf-8")
+            figures = memory_figures(log, ("CUDA",))
+        mib = 1024 ** 2
+        self.assertEqual(figures, {"kv_caches": [{"bytes": 1536 * mib, "cells": 65536},
+                                                 {"bytes": 256 * mib, "cells": 4096}],
+                                   "recurrent": [{"bytes": round(437.91 * mib), "cells": 6}],
+                                   "compute_bytes": round(208.52 * mib)})
 
     def test_measured_servers_run_at_debug_verbosity_for_offload_evidence(self):
         help_text = (" ".join(REQUIRED) + " --debug --generation-concurrency <N>"

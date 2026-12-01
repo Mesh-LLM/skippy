@@ -47,6 +47,26 @@ def offload(log, prefixes=("MTL",)):
     raise ValueError("server log has no positive GPU-layer offload evidence")
 
 
+KV_CACHE = re.compile(r"llama_kv_cache: size = +([0-9.]+) MiB \( *([0-9]+) cells")
+RECURRENT = re.compile(r"llama_memory_recurrent: size = +([0-9.]+) MiB \( *([0-9]+) cells")
+
+
+def memory_figures(log, prefixes=("MTL",)):
+    """What a server allocated beyond its weights, as llama.cpp reported it at startup: each KV
+    cache (a sliding-window model has two), the recurrent state, and the largest compute buffer on
+    the device, not the host. A model without a cache or state reports no line for it."""
+    compute = re.compile(rf"(?:{'|'.join(prefixes)})[0-9]+ compute buffer size = +([0-9.]+) MiB")
+    caches, recurrent, buffers = [], [], []
+    with log.open(encoding="utf-8") as stream:
+        for line in stream:
+            for pattern, found in ((KV_CACHE, caches), (RECURRENT, recurrent)):
+                if match := pattern.search(line):
+                    found.append({"bytes": round(float(match[1]) * 1024**2), "cells": int(match[2])})
+            if match := compute.search(line):
+                buffers.append(round(float(match[1]) * 1024**2))
+    return {"kv_caches": caches, "recurrent": recurrent, "compute_bytes": max(buffers, default=0)}
+
+
 def request(model, prompt, maximum, timeout, stream=False):
     payload = {"model": model, "messages": [{"role": "user", "content": prompt}],
                "temperature": 0, "seed": 42, "max_tokens": maximum,

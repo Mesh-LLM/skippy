@@ -21,7 +21,7 @@ from lib.ci_artifacts import digest, read_json, write_json
 from lib.ci_process import cancel_on_signal, capture, command, start, stop
 from lib.ci_smoke import curl
 from lib.gguf_header import trained_context
-from lib.inference_checks import ENDPOINT, offload
+from lib.inference_checks import ENDPOINT, memory_figures, offload
 from lib.inference_inputs import admit as admit_model
 from lib.inference_inputs import fixture
 from lib.jy_qualification import ORIGIN, Pilot
@@ -345,6 +345,8 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
         try:
             ready(process, 900)
             offload(log, prefixes)
+            # what this model needs beyond its weights on this server, so a later plan can size its host
+            memory = memory_figures(log, prefixes)
             for point in server["points"]:
                 metrics, rejected = run_point(ENDPOINT, point, coordinate, inputs["tokenizer_path"],
                                               shape["warmup_requests"], WORK / "aiperf" / name / point["id"],
@@ -356,7 +358,8 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
                 samples.append({"model": key, "round": None if index is None else index + 1,
                                 "arm": built["label"],
                                 "server": server["id"], "point": point["id"], "applied": applied,
-                                "unsupported": missing, "metrics": metrics, "rejected": rejected})
+                                "unsupported": missing, "metrics": metrics, "rejected": rejected,
+                                "memory": memory})
         finally:
             stop(process)
     return samples
