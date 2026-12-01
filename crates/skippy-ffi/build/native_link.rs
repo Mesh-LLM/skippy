@@ -263,6 +263,9 @@ fn link_main() {
 
     if target.contains("apple") {
         link_apple_openmp_libs(&cmake_cache);
+        if target.ends_with("apple-darwin") {
+            link_macos_compiler_rt(&cmake_cache);
+        }
         println!("cargo:rustc-link-lib=c++");
         println!("cargo:rustc-link-lib=framework=Accelerate");
         if has_metal {
@@ -680,6 +683,41 @@ fn link_apple_openmp_libs(cmake_cache: &std::path::Path) {
         let link_name = lib.strip_prefix("lib").unwrap_or(&lib);
         println!("cargo:rustc-link-lib=dylib={link_name}");
     }
+}
+
+/// Link the builtins archive of the compiler that built the native libraries.
+///
+/// An Objective-C `@available` check for a macOS newer than the deployment
+/// target, such as ggml-metal's macOS 15 residency sets, calls
+/// `__isPlatformVersionAtLeast`, which only compiler-rt defines. clang adds
+/// compiler-rt to its own links, but rustc links with `-nodefaultlibs`, so a
+/// static Rust binary is left with the symbol undefined.
+fn link_macos_compiler_rt(cmake_cache: &std::path::Path) {
+    let cache = read_cmake_cache(cmake_cache);
+    let compiler = cmake_cache_value(&cache, "CMAKE_C_COMPILER").unwrap_or_else(|| {
+        panic!(
+            "CMAKE_C_COMPILER is missing from {}; cannot locate compiler-rt",
+            cmake_cache.display()
+        )
+    });
+    let output = std::process::Command::new(compiler.trim())
+        .arg("-print-resource-dir")
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run {compiler} -print-resource-dir: {error}"));
+    assert!(
+        output.status.success(),
+        "{compiler} -print-resource-dir failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let runtime_dir =
+        std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()).join("lib/darwin");
+    assert!(
+        runtime_dir.join("libclang_rt.osx.a").is_file(),
+        "compiler-rt archive libclang_rt.osx.a is missing from {}",
+        runtime_dir.display()
+    );
+    println!("cargo:rustc-link-search=native={}", runtime_dir.display());
+    println!("cargo:rustc-link-lib=static=clang_rt.osx");
 }
 
 fn link_linux_hip_libs() {
