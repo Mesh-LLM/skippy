@@ -1,8 +1,8 @@
-From 7eeffcddc1de110330ca87ca99607ad45907ca29 Mon Sep 17 00:00:00 2001
+From b3f9b3912a508eed3ffac3a781331b435c68679e Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Fri, 27 Nov 2026 22:57:08 +1100
-Subject: [PATCH 70/72] llama: run a prompt chunk and the decodes of other
- sequences in one ubatch
+Subject: [PATCH] llama: run a prompt chunk and the decodes of other sequences
+ in one ubatch
 
 A hybrid model's memory splits a batch with split_equal, which takes the
 same number of tokens from every sequence. A batch with a prompt chunk
@@ -48,8 +48,10 @@ measured on GPUs. Without rs_replay, grouping is on as before.
 skippy-recurrent-retention decodes mixed steps of three sequences, with
 rollback tokens 0 and 2, and requires each to be one ubatch whose rows,
 accepted rollbacks and following replays match the same sequences
-decoded one per batch; with rollback 2 and the variable unset it
-requires the old splits instead.
+decoded one per batch, within 1e-5 relative as live_graph_reference.h
+compares logits across graph shapes (Metal runs a one-sequence batch
+with other kernels); with rollback 2 and the variable unset it requires
+the old splits instead.
 ---
  src/llama-batch.cpp                      | 227 ++++++++++++++++++++++-
  src/llama-batch.h                        |  48 ++++-
@@ -65,9 +67,9 @@ requires the old splits instead.
  src/models/models.h                      | 118 +++++++++++-
  src/models/qwen35.cpp                    | 148 ++++++++++-----
  src/models/qwen35moe.cpp                 | 109 +++++++----
- src/skippy/tests/recurrent_retention.cpp | 134 +++++++++++++
+ src/skippy/tests/recurrent_retention.cpp | 138 ++++++++++++++
  tests/test-batch-alloc.cpp               | 172 +++++++++++++++++
- 16 files changed, 1127 insertions(+), 152 deletions(-)
+ 16 files changed, 1131 insertions(+), 152 deletions(-)
 
 diff --git a/src/llama-batch.cpp b/src/llama-batch.cpp
 index cf1dfe8c6f9efdd687e45c7db6c886601044bcd5..5ecdca99681d734d79700ef41b577302d99bf767 100644
@@ -1679,7 +1681,7 @@ index 1b926691a406fd1cf7fa80967bfe482be550a3f3..a19cc9748ef29091d1ddd80ec5985fc8
  
  ggml_tensor * llama_model_qwen35moe::graph::build_layer_ffn(ggml_tensor * cur, const int il) {
 diff --git a/src/skippy/tests/recurrent_retention.cpp b/src/skippy/tests/recurrent_retention.cpp
-index f78090f2cb1983e0fb8f725d72440a7fa7455021..bb301baae882716b45cb74f946e63b4889f0901f 100644
+index f78090f2cb1983e0fb8f725d72440a7fa7455021..fa982d575d44dfc72c79e08e23ee95ff81abaf03 100644
 --- a/src/skippy/tests/recurrent_retention.cpp
 +++ b/src/skippy/tests/recurrent_retention.cpp
 @@ -7,9 +7,12 @@
@@ -1695,7 +1697,7 @@ index f78090f2cb1983e0fb8f725d72440a7fa7455021..bb301baae882716b45cb74f946e63b48
  #include <string>
  #include <vector>
  
-@@ -286,6 +289,134 @@ void cross_mode_restore(skippy_model * source_model, skippy_model * target_model
+@@ -286,6 +289,138 @@ void cross_mode_restore(skippy_model * source_model, skippy_model * target_model
      compare(reference, teacher_trace(restored.value), "cross-mode-current-state-import");
  }
  
@@ -1751,13 +1753,17 @@ index f78090f2cb1983e0fb8f725d72440a7fa7455021..bb301baae882716b45cb74f946e63b48
 +    return result;
 +}
 +
++// A batch of other rows takes other kernels than a batch of one sequence on some GPU backends,
++// so this compares as live_graph_reference.h compares logits across graph shapes: 1e-5 relative.
++constexpr float batch_shape_limit = 1e-5f;
++
 +float row_difference(const std::vector<float> & reference, const std::vector<float> & candidate) {
 +    CHECK(reference.size() == candidate.size());
 +    return std::transform_reduce(reference.begin(), reference.end(), candidate.begin(), 0.0f,
 +            [](float a, float b) { return std::max(a, b); },
 +            [](float a, float b) {
 +                CHECK(std::isfinite(a) && std::isfinite(b));
-+                return std::fabs(a - b);
++                return std::fabs(a - b) / (1 + std::fabs(a));
 +            });
 +}
 +
@@ -1822,15 +1828,15 @@ index f78090f2cb1983e0fb8f725d72440a7fa7455021..bb301baae882716b45cb74f946e63b48
 +        }
 +    }
 +    CHECK(skippy_set_native_span_callback(nullptr, nullptr) == SKIPPY_STATUS_OK);
-+    std::fprintf(stderr, "MIXED_STEPS retention=%u grouped=%d steps=%zu max_abs=%.9g limit=%.9g\n",
-+            retention, grouped ? 1 : 0, mixed_steps.size(), maximum, logit_limit);
-+    CHECK(maximum <= logit_limit);
++    std::fprintf(stderr, "MIXED_STEPS retention=%u grouped=%d steps=%zu max_rel=%.9g limit=%.9g\n",
++            retention, grouped ? 1 : 0, mixed_steps.size(), maximum, batch_shape_limit);
++    CHECK(maximum <= batch_shape_limit);
 +}
 +
  void defaults(const char * path) {
      CHECK(skippy_runtime_config_default().recurrent_rollback_tokens == 2);
      {
-@@ -333,6 +464,9 @@ int main(int argc, char ** argv) {
+@@ -333,6 +468,9 @@ int main(int argc, char ** argv) {
              cache_continuation(retained.value, argv[1], retained_config), "zero-versus-two");
      cross_mode_restore(off.value, retained.value);
      cross_mode_restore(retained.value, off.value);
