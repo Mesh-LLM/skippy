@@ -97,9 +97,14 @@ fn tensor_fraction_is_truncated_not_rounded_or_reexponented() {
 }
 
 #[test]
-fn matrix_candidates_do_not_enable_unqualified_metal_receipts() {
-    for backend in ["MTL0", "MTL1", "Metal"] {
-        assert_eq!(BackendFamily::of(backend), None);
+fn metal_profiles_are_selected_for_metal_q8_alone() {
+    use crate::ggml_types::GGML_Q8_0;
+    assert_eq!(
+        profiles_for(BackendFamily::Metal, GGML_Q8_0),
+        Some(&[Profile::Raw, Profile::F16Weights, Profile::MetalTensor][..])
+    );
+    for weight_type in (0..=40).filter(|t| *t != GGML_Q8_0) {
+        assert_eq!(profiles_for(BackendFamily::Metal, weight_type), None);
     }
     for family in [BackendFamily::Cpu, BackendFamily::Cuda] {
         for weight_type in 0..=40 {

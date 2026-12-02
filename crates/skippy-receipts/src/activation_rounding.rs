@@ -12,11 +12,13 @@
 pub enum Profile {
     Raw,
     F16,
-    /// Candidate legacy Metal matmul: both weights and activations round to f16.
-    /// Not admitted by `rounding_profiles` until end-to-end qualification.
+    /// Metal's `mul_mm` prefill kernel without the tensor API: the
+    /// activation and the dequantized weights both round to f16, and the
+    /// products are summed in f32.
     F16Weights,
-    /// Candidate Metal tensor matmul: f16 weights, f32 activations with the low 13
-    /// fraction bits discarded (toward zero, not round-to-nearest).
+    /// Metal's `mul_mm` prefill kernel with the tensor API: f16 weights, and
+    /// f32 activations with the low 13 fraction bits discarded (toward zero,
+    /// not to nearest; the f32 exponent is kept).
     MetalTensor,
     /// Rounded to bf16, as CPU bf16 dot products and cuBLAS bf16 do.
     Bf16,
@@ -73,12 +75,18 @@ impl Profile {
         }
     }
 
+    /// Whether the weights meet the activation rounded to f16 too.
+    pub(crate) fn rounds_weights(self) -> bool {
+        matches!(self, Self::F16Weights | Self::MetalTensor)
+    }
+
     /// The same profile must round weights in both the reference and a
     /// near-tie repair; changing only the activation models neither Metal path.
     pub(crate) fn weight(self, w: f64) -> f64 {
-        match self {
-            Self::F16Weights | Self::MetalTensor => f64::from(half::f16::from_f64(w).to_f32()),
-            _ => w,
+        if self.rounds_weights() {
+            f64::from(half::f16::from_f64(w).to_f32())
+        } else {
+            w
         }
     }
 
@@ -115,6 +123,13 @@ impl Profile {
             Self::CpuQ8K => quantize_q8_k(x),
         }
     }
+}
+
+/// Dequantized weights as an f16 kernel holds them.
+pub(crate) fn round_to_f16(w: &[f64]) -> Vec<f64> {
+    w.iter()
+        .map(|&v| f64::from(half::f16::from_f64(v).to_f32()))
+        .collect()
 }
 
 fn quantize_q8_blocks(profile: Profile, x: &[f32]) -> Vec<f64> {

@@ -378,6 +378,10 @@ ended as no audit.
   older kernel at the prefill cost above. It also needs a profile for how
   Metal dequantizes K-quant weights, or K-quant weights on Metal must
   stay without an audit.
+- Since 2026-12-02 the client has profiles for both Q8_0 prefill kernels,
+  and Q8_0 on an Apple M5 Max issues receipts. K-quant weights on Metal
+  stay without an audit. See
+  [Metal 2026-12-02](#metal-2026-12-02-m5-max-qualification-on-skippy).
 
 ### Sampling draws, 2026-11-10
 
@@ -887,6 +891,9 @@ the values fails honest nodes at the 1e-3 rule, so Metal has no backend
 family. Replay on Metal needed one correction: Metal has no pinned host
 buffers, and its asynchronous read accepts only memory that it mapped. So
 the recorder reads values into pageable memory with blocking copies.
+A later measurement on an Apple M5 Max found the rounding models that fit
+the two prefill kernels. See
+[Metal 2026-12-02](#metal-2026-12-02-m5-max-qualification-on-skippy).
 
 **ARM CPU (DGX Spark, Neon with i8mm and SVE), lab harness.** The CPU
 profile matches as on x86: `e` ≤ 4e-7 for q4_K, q4_0 (repacked) and q8_0,
@@ -1289,3 +1296,93 @@ than this arithmetic. The current audit time is in
 | Mesh | Two nodes on one machine, Qwen3-4B, debug build | Honest turns | Pass in about 8 s each |
 | Mesh | Same | Peer serves Q6_K, receipts name the Q8_0 file | Fail on every weight role, the input of layer 0 and the output head. The peer was blocked before the next request |
 | Mesh | Two-node split, empty cache | `skippy recheck-receipt --evidence FILE` | 12.7 s |
+
+## Metal 2026-12-02: M5 Max qualification on Skippy
+
+This measurement admits Metal for receipts on one device and one weight
+type. It does not replace [Metal, 2026-11-11](#metal-2026-11-11): Q4_K_M
+on Metal still has no profile.
+
+**Setup.** Apple M5 Max, 128 GB, device `MTL0` with the description
+`Apple M5 Max`. The machine was a desktop in use, not a quiet host. Skippy
+main `87bee44` with this change, release CLI from Rust 1.99.1, local Metal runtime with
+Skippy ABI 0.1.89, llama.cpp `918fe468dbaae80bcdaf975c1b368023f2578ead`
+and patch digest
+`c4f55cfd1cd452b4d190258c432d4f4d7d3c9d27a1caa41599090b9abcf1346a`.
+Qwen3-4B Q8_0 from `unsloth/Qwen3-4B-GGUF`, SHA-256
+`eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d`. Two
+stages on the same GPU, layers 0 to 18 and 18 to 36, from
+`skippy plan-split --ctx-size 4096 --n-gpu-layers -1`: one lane, f16 KV
+cache, ubatches of 512 tokens.
+
+**The arithmetic of the kernels.** Decode (`kernel_mul_mv_q8_0_f32`) fits
+the raw profile. Prefill fits two more profiles, by kernel:
+
+| Kernel | Selected by | Weights | Activations |
+|---|---|---|---|
+| `kernel_mul_mm_q8_0_f32` | `GGML_METAL_TENSOR_DISABLE` is set | Rounded to f16 | Rounded to f16, to nearest |
+| `kernel_mul_mm_tensor_q8_0_f32` | The variable is not set | Rounded to f16 | f32 with the low 13 bits of the fraction cut off |
+
+The variable counts when it is set to any value: `0` also turns the tensor
+API off. The fixtures in `crates/skippy-receipts/tests/fixtures/metal` hold
+the outputs of both kernels for K=256, M=16 and N=17. New captures on this
+machine were the same bytes. See `evals/receipts-metal`.
+
+**Served audits.** `skippy audit-receipt` against `skippy serve
+--stage-transport binary`, then `skippy recheck-receipt` on the evidence.
+
+| Kernel | Turns | Live audits | Offline rechecks | Worst matrix column error | The same evidence with the raw profile alone |
+|---|---|---|---|---|---|
+| Tensor API | Short, long prompt, cached prefix, sampled, long response, reasoning budget | 6 of 6 pass | 6 of 6 pass | 1.5e-6 | 5.0e-4 to 6.1e-4 |
+| Without the tensor API | The same six | 6 of 6 pass | 6 of 6 pass | 3.0e-6 | 3.5e-4 to 4.7e-4 |
+
+No audit had an unchecked operation or a repaired column. The long prompt
+had 2396 tokens in ubatches of at most 512 tokens. The turn on the cached prefix had
+challenges at two positions of the prefix. The sampled turn ran at
+temperature 0.8, top-p 0.95, top-k 40 with a fixed seed. The worst error of
+a row of the output head was 1.2e-7. An opening took 0.14 s to 1.5 s. The
+tolerance of a column is 1e-3, so the raw profile alone leaves a margin of
+1.6 times, and the Metal profiles leave more than 300 times.
+
+**A lower quantization that claims Q8_0.** The ignored test
+`metal_q8_positive_and_q6_as_q8_numerical_rejection` in `skippy-serving`
+ran with each kernel. It attaches a recorder below the admission of
+serving, so it is a control of the arithmetic and not a served turn. The
+honest Q8_0 turn passed the audit and the recheck. The turn that ran
+Qwen3-4B Q6_K (SHA-256
+`002b8b61c298976afc2c9c3ca65f9dbb28deba22c4b6381853dfaa92b5690022`) and
+claimed the Q8_0 file failed both: every checked column of every weight
+role failed, with worst column errors of 3.6e-2 and 2.7e-2 on the two
+kernels, and the output head failed with row errors of 8.6e-3 and
+1.2e-2. Through `skippy serve`, the Q6_K file gets no receipts: each
+stage prints `Receipts stay off for this model stage` with a reason such
+as `no rounding profile for q6_K weights (blk.0.attn_k.weight) on Metal`.
+
+**Cost of the recorder.** A prompt of 2416 tokens, 200 response tokens,
+greedy, streamed, with `--prefix-cache off --cache-idle-slots 0` on stage
+0. Each phase is a new pair of processes, one warm-up request and 8
+measured ones. Decode is the rate of streamed chunks after the first.
+
+| Round | Receipts | Median decode, chunks/s | Median time to the first chunk, s |
+|---|---|---|---|
+| 1 | On | 83.86 | 1.013 |
+| 1 | Off | 87.22 | 0.938 |
+| 2 | On | 83.90 | 1.040 |
+| 2 | Off | 84.59 | 1.105 |
+| 3 | On | 79.44 | 1.519 |
+| 3 | Off | 81.68 | 1.230 |
+| 4 | On | 77.55 | 1.427 |
+| 4 | Off | 79.69 | 1.407 |
+
+Decode was 3.9%, 0.8%, 2.7% and 2.7% slower with receipts on, against a
+serving budget of 3%. The rates fell from round to round with both
+settings, and other load on the machine moved single requests by up to
+20%, so this is an estimate and not a stable cost. The time to the first
+chunk does not show a cost of prefill: it was between 6% shorter and 23%
+longer with receipts on, and it varied as much inside one phase.
+
+**Not measured.** More than one lane. A single Metal stage through the
+CLI, because `skippy plan-split` needs two workers: the ignored test is
+the single-stage run. Any other Apple GPU. An Apple M4 Max passed the same
+kind of runs on a Mesh build in 2026-11, but nobody ran them on Skippy, so
+serving admits only `Apple M5 Max`. Any weight type except Q8_0.

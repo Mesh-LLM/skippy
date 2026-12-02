@@ -1,14 +1,21 @@
-# Metal receipt rounding: draft qualification
+# Metal receipt rounding: kernel calibration
 
-This is a **kernel calibration**, not end-to-end receipt qualification.
-Metal admission remains closed in `BackendFamily::of`. Neither candidate is
-selected for CPU or CUDA. Do not enable Metal based on this fixture alone.
+This tool captures the arithmetic of the Metal Q8_0 kernels, which the
+`Raw`, `F16Weights` and `MetalTensor` profiles model. It is a **kernel
+calibration**, not end-to-end receipt qualification. Receipts on Metal are
+admitted only for Q8_0 matrices on the exact device `Apple M5 Max`, after
+the served audits in
+[`docs/design/RECEIPTS_MEASUREMENTS.md`](../../docs/design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-m5-max-qualification-on-skippy).
+A pass of this fixture alone does not qualify another device or weight
+type. Neither Metal profile is selected for CPU or CUDA.
 
 ## Result
 
 On Apple M5 Max / macOS 27.2.1, Q8_0 matrix products from the prepared
 llama.cpp pin `8954f194837d2ec4d5f67f20c81b84abe63883ba`, with the patch queue
-from Skippy #180 (`5b554478292a319549ce1a5822eee598d8fcfa84`), fit:
+from Skippy #180 (`5b554478292a319549ce1a5822eee598d8fcfa84`), fit the
+profiles below. New captures on 2026-12-02 at the pin
+`918fe468dbaae80bcdaf975c1b368023f2578ead` were the same bytes.
 
 - Decode: ordinary dequantized weights and f32 activations (`Raw`).
 - Legacy prefill: both weights and activations rounded to f16 (`F16Weights`).
@@ -21,7 +28,7 @@ from Skippy #180 (`5b554478292a319549ce1a5822eee598d8fcfa84`), fit:
 Captured 2026-11-25, K=256, M=16, N=17. Relative error uses the production
 matrix check and its activation-derived floor; no near-tie repair was used:
 
-| Prefill path | Maximum error against Raw | Maximum error against candidate |
+| Prefill path | Maximum error against Raw | Maximum error against the Metal profile |
 |---|---:|---:|
 | Tensor API | 4.23438e-4 | 7.56634e-8 |
 | Legacy | 4.23677e-4 | 9.27801e-8 |
@@ -30,7 +37,7 @@ The offline regression requires error below 2e-6 (well below the unchanged
 production tolerance of 1e-3), checks decode separately, and rejects outputs
 scaled by 5%. This negative control is **not** a wrong-model serving audit.
 The legacy mode was tested on the same M5; this does not qualify older Macs.
-No performance or receipt-recording overhead claim is made.
+This fixture makes no performance or recording overhead claim.
 
 ## Reproduce
 
@@ -73,29 +80,26 @@ SHA-256:
 - `legacy.f32le`: `86cfd49af7e76a0ad555a8c9ccdd752e1fb6704b897ac1fe146a98760a75c9e1`
 
 The test reads these outputs; it never generates its expected output with
-the candidate Rust rounding implementation.
+the Rust rounding implementation under test.
 
-## Gates before enabling Metal
+## Qualification status
 
-1. Apply weight rounding consistently to output-head guide rows, full-row
-   checks, and precomputed head-key projections. Rounding `rᵀW` afterwards
-   is not equivalent to computing `rᵀround(W)`; retained key compatibility
-   needs an explicit decision and regression tests.
-2. Run real serving -> signed receipt -> opening -> audit -> offline
-   recheck with Q8_0: short and long prefill, decode, sampling, cached
-   prefixes, multiple lanes and stage splits. Cover both Metal kernel
-   paths. The earlier design measurements explicitly found a harness/live
-   discrepancy, so a synthetic kernel pass is insufficient.
-3. Reject a served lower quantization claiming Q8_0 in both live audits
-   and offline rechecks. Keep existing tolerances and fault attribution.
-4. Measure receipts on/off on the same release build and model, including
-   recording overhead, opening latency and memory. Do not silently disable
-   the tensor API to pass: that has a large prefill cost.
-5. Restrict admission to the qualified weight/kernel/device combinations;
-   keep partial offload, mixed backends and unsupported quantizations
-   fail-closed. Q4_K has a separate dequantization mismatch and is not
-   covered by these profiles. Larger shapes, extreme magnitudes, MoE and
-   other Apple generations remain unqualified.
+Metal was enabled for one configuration after these gates. The evidence is
+in the measurement that the first section links.
 
-No ABI, wire, hash-domain, runtime precision policy, dependency, or backend
-admission changes are made by this draft.
+| Gate | Status on Apple M5 Max, 2026-12-02 |
+|---|---|
+| Weight rounding in the output head: guide rows, full-row checks and head-key projections of `rᵀround(W)` | Done. A Q8_0 head key holds a second vector set, and the cache loader rebuilds a key without it |
+| Served turn, signed receipt, opening, audit and offline recheck with Q8_0, on both kernel paths | Pass for short and long prefill, decode, sampling, a cached prefix and a two-stage split. More than one lane is not measured |
+| A lower quantization that claims Q8_0 fails live and offline | Pass in the ignored native control on both kernel paths. Serving refuses the Q6_K file before it records |
+| Receipts on and off on one release build | Decode is 1% to 4% slower, against a budget of 3%. The cost of prefill is inside the noise. Openings took 0.14 s to 1.5 s. Memory is not measured |
+| Admission only for qualified combinations | Exact device description, Q8_0 for every matrix of the loaded files, full offload to one GPU, no host experts. Everything else serves without receipts |
+
+Still without receipts on Metal: Q4_K, which has a separate dequantization
+mismatch, every other K-quant, F32, F16 and BF16 matrices, partial offload,
+MoE host experts, and every Apple GPU except the M5 Max. To add a device,
+run the captures above, the ignored control
+`metal_q8_positive_and_q6_as_q8_numerical_rejection` with and without
+`GGML_METAL_TENSOR_DISABLE`, and served audits on that device, and then
+add its exact description to `QUALIFIED_METAL` in
+`crates/skippy-serving/src/receipts/audited_backend.rs`.
