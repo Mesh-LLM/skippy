@@ -78,7 +78,7 @@ fn l3_refusal_preserves_l1_record() {
         .join("skippy-server-l3-tests")
         .join(format!("refusal-preserves-l1-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let tier = L3Tier::open(&root, 4, "blake3:test-tier".to_string(), 4096).unwrap();
+    let tier = L3Tier::open(&root, 4, "blake3:test-tier".to_string(), L3SliceBytes::new(4096).unwrap()).unwrap();
     let budget = StorageBudget::new();
 
     store_exact_radix_record(

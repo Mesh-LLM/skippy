@@ -7,7 +7,7 @@ use anyhow::Result;
 use skippy_cache::{
     CacheBlobStore, GeometryBlock, GeometryKind, L3CacheManager, L3Tier, PayloadGeometry,
     ResidentActivationCache, ResidentCacheConfig, SparseCheckpointPolicy, StoreLimits,
-    UnifiedRadixCache, numerical_model_identity_for_stage,
+    L3SliceBytes, UnifiedRadixCache, numerical_model_identity_for_stage,
 };
 use skippy_protocol::{StageConfig, StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode};
 use skippy_runtime::{ModelStateKind, RuntimeKvPageDesc};
@@ -141,9 +141,14 @@ impl KvStageIntegration {
         let durable_payload = l3_manager
             .as_ref()
             .and_then(|_| durable_cache_payload(admitted));
+        let slice_bytes = L3SliceBytes::parse_override(
+            std::env::var(L3_SLICE_BYTES_ENV).ok().as_deref(),
+        )?;
         let l3 = l3_manager
             .zip(durable_payload)
-            .and_then(|(manager, payload)| l3_tier_for_manager(config, payload, manager));
+            .and_then(|(manager, payload)| {
+                l3_tier_for_manager(config, payload, manager, slice_bytes)
+            });
         let durable_payload = durable_payload.filter(|_| l3.is_some());
         if !admitted.resident && cache_config.l2_max_bytes > 0 && l3.is_none() {
             let _ = skippy_events::diagnostics::emit(
@@ -387,6 +392,7 @@ impl KvStageIntegration {
             exact_max_entries,
             exact_byte_limits,
             exact_state_record_worker,
+            slice_bytes,
             snapshot_export_failures: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             snapshot_headroom_skips: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             snapshot_size_probe_failures: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -454,7 +460,8 @@ impl KvStageIntegration {
 /// in weights, cache dtypes, layout or platform refuses stale state.
 const DEFAULT_L3_BUDGET_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const DEFAULT_L3_MINIMUM_FREE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
-const L3_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
+/// Operator override for [`L3SliceBytes`]. Unset keeps the default.
+const L3_SLICE_BYTES_ENV: &str = "SKIPPY_L3_SLICE_BYTES";
 /// Cap on rows per segment.
 ///
 /// Windows are the dedupe granularity: a turn leaves a partial window in every
@@ -520,6 +527,7 @@ fn l3_tier_for_manager(
     config: &StageConfig,
     payload: StagePrefixCachePayload,
     manager: L3CacheManager,
+    slice_bytes: L3SliceBytes,
 ) -> Option<Arc<L3Tier>> {
     let identity = match durable_identity::read(config, l3_payload_kind(payload)) {
         Ok(identity) => identity,
@@ -538,7 +546,7 @@ fn l3_tier_for_manager(
     };
     let model_identity = numerical_model_identity_for_stage(config);
     let root = manager.root().display().to_string();
-    let tier = manager.tier_for_model(model_identity, identity, L3_SEGMENT_BYTES);
+    let tier = manager.tier_for_model(model_identity, identity, slice_bytes);
     // Warm state must never be invisible: say what the tier can restore the
     // moment the stage comes up.
     match tier.status() {
@@ -594,6 +602,7 @@ fn l3_payload_kind(payload: StagePrefixCachePayload) -> &'static str {
 pub(super) fn kv_page_geometry(
     desc: &RuntimeKvPageDesc,
     payload_bytes: u64,
+    slice_bytes: L3SliceBytes,
 ) -> Option<PayloadGeometry> {
     if desc.component_count != 0
         || desc.flags & skippy_runtime::KV_PAGE_FLAG_V_TRANSPOSED != 0
@@ -640,7 +649,7 @@ pub(super) fn kv_page_geometry(
     // The window must depend only on the model's shape, never on this entry's
     // token count, or the boundaries move between turns and nothing dedupes.
     let widest = blocks.iter().map(|block| block.stride).max()?;
-    let window_rows = (L3_SEGMENT_BYTES as u64 / widest.max(1))
+    let window_rows = (slice_bytes.get() / widest.max(1))
         .clamp(1, L3_MAX_WINDOW_ROWS)
         .next_power_of_two()
         .min(L3_MAX_WINDOW_ROWS);
@@ -1353,7 +1362,7 @@ mod tests {
         // `stage_export_kv_page` writes them in.
         let desc = kv_desc(4, 2048, 1024, 1024);
         let geometry =
-            kv_page_geometry(&desc, desc.payload_bytes).expect("dense page must be describable");
+            kv_page_geometry(&desc, desc.payload_bytes, L3SliceBytes::DEFAULT).expect("dense page must be describable");
 
         assert_eq!(geometry.blocks.len(), 8);
         assert_eq!(geometry.rows, 2048);
@@ -1378,8 +1387,8 @@ mod tests {
         // and nothing is reused.
         let short = kv_desc(4, 2048, 1024, 1024);
         let long = kv_desc(4, 4096, 1024, 1024);
-        let short_geometry = kv_page_geometry(&short, short.payload_bytes).expect("short");
-        let long_geometry = kv_page_geometry(&long, long.payload_bytes).expect("long");
+        let short_geometry = kv_page_geometry(&short, short.payload_bytes, L3SliceBytes::DEFAULT).expect("short");
+        let long_geometry = kv_page_geometry(&long, long.payload_bytes, L3SliceBytes::DEFAULT).expect("long");
         assert_eq!(short_geometry.window_rows, long_geometry.window_rows);
         assert_eq!(short_geometry.blocks, long_geometry.blocks);
     }
@@ -1398,7 +1407,7 @@ mod tests {
         // A composite ISWA page is two differently-shaped components.
         let mut composite = kv_desc(4, 512, 1024, 1024);
         composite.component_count = 2;
-        assert!(kv_page_geometry(&composite, composite.payload_bytes).is_none());
+        assert!(kv_page_geometry(&composite, composite.payload_bytes, L3SliceBytes::DEFAULT).is_none());
 
         // Bytes that the described runs cannot account for.
         let desc = kv_desc(4, 512, 1024, 1024);
@@ -1416,7 +1425,7 @@ mod tests {
             * value_columns
             * u64::from(desc.v_element_bytes);
 
-        assert!(kv_page_geometry(&desc, desc.payload_bytes).is_none());
+        assert!(kv_page_geometry(&desc, desc.payload_bytes, L3SliceBytes::DEFAULT).is_none());
     }
 
     #[test]

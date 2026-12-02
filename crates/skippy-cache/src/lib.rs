@@ -6,6 +6,7 @@ pub mod identity;
 pub mod l2;
 pub mod l3;
 pub mod l3_remote;
+pub mod l3_slice;
 pub mod manager;
 pub mod payload;
 pub mod policy;
@@ -33,6 +34,9 @@ pub use l3::{
     MANIFEST_VERSION, ManifestPin, PayloadCodec, PayloadGeometry, Reservation,
     SegmentCodecIdentity, SegmentHold, SegmentPut, StoreLimits, StorePressure, StoreReconciliation,
     StoreUsage, StoredSegment, WriteRefusal, segment_digest,
+};
+pub use l3_slice::{
+    DEFAULT_L3_SLICE_BYTES, L3SliceBytes, MAX_L3_SLICE_BYTES, MIN_L3_SLICE_BYTES,
 };
 pub use l3_remote::{
     FetchStats, KvFetchClient, serve_connection, serve_store, serve_store_with_timeout,

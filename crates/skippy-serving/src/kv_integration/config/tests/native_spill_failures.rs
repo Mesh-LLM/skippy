@@ -23,7 +23,7 @@ fn pending(token: i32, bytes: usize) -> PendingDurableSpill {
 #[test]
 fn native_spill_queue_full_and_disconnect_release_bytes_and_claims() {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let sender = DurableSpillSender::new(tx, 64);
+    let sender = DurableSpillSender::new(tx, 64, L3SliceBytes::DEFAULT);
     let claims = Arc::new(Mutex::new(BTreeSet::new()));
     for (token, accepted) in [(1, true), (2, false)] {
         let claim = NativeOffloadClaim::acquire(&claims, "native-test", &[token]).unwrap();
@@ -50,7 +50,7 @@ fn native_spill_queue_full_and_disconnect_release_bytes_and_claims() {
 #[test]
 fn native_spill_underestimated_payload_releases_reservation_and_claim() {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let sender = DurableSpillSender::new(tx, 64);
+    let sender = DurableSpillSender::new(tx, 64, L3SliceBytes::DEFAULT);
     let claims = Arc::new(Mutex::new(BTreeSet::new()));
     let claim = NativeOffloadClaim::acquire(&claims, "native-test", &[1]).unwrap();
     assert!(!sender.send_reserved(pending(1, 17), sender.try_reserve(16).unwrap(), claim));
@@ -65,7 +65,7 @@ fn native_spill_underestimated_payload_releases_reservation_and_claim() {
 #[test]
 fn native_spill_blocked_and_refused_write_retains_then_releases_credits() {
     let root = tempfile::tempdir().unwrap();
-    let tier = Arc::new(L3Tier::open(root.path(), 1, "native-spill-refusal".into(), 4096).unwrap());
+    let tier = Arc::new(L3Tier::open(root.path(), 1, "native-spill-refusal".into(), L3SliceBytes::new(4096).unwrap()).unwrap());
     let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let pause = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let (sender, worker) = start_durable_spill_worker(

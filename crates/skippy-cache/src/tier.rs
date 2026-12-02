@@ -28,6 +28,7 @@ use crate::l3::{
 use crate::manager::{
     BenefitRestoreObservation, L3ActivitySnapshot, L3CacheManager, L3EffectiveStatus,
 };
+use crate::l3_slice::L3SliceBytes;
 use crate::payload::{ExactStatePayload, ExactStatePayloadKind};
 use crate::policy::{CostSample, EntryKey, SegmentId};
 
@@ -150,7 +151,7 @@ pub struct L3Tier {
     manager: L3CacheManager,
     model_identity: String,
     state_identity: String,
-    segment_bytes: usize,
+    slice_bytes: L3SliceBytes,
 }
 
 impl L3Tier {
@@ -160,13 +161,13 @@ impl L3Tier {
         root: impl Into<std::path::PathBuf>,
         budget_bytes: u64,
         state_identity: String,
-        segment_bytes: usize,
+        slice_bytes: L3SliceBytes,
     ) -> Result<Self> {
         Self::open_with_limits(
             root,
             StoreLimits::new(budget_bytes, 0),
             state_identity,
-            segment_bytes,
+            slice_bytes,
         )
     }
 
@@ -174,10 +175,10 @@ impl L3Tier {
         root: impl Into<std::path::PathBuf>,
         limits: StoreLimits,
         state_identity: String,
-        segment_bytes: usize,
+        slice_bytes: L3SliceBytes,
     ) -> Result<Self> {
         let manager = L3CacheManager::acquire(root.into(), limits)?;
-        Ok(manager.tier(state_identity, segment_bytes))
+        Ok(manager.tier(state_identity, slice_bytes))
     }
 
     pub fn open_with_identities(
@@ -185,23 +186,23 @@ impl L3Tier {
         limits: StoreLimits,
         model_identity: String,
         state_identity: String,
-        segment_bytes: usize,
+        slice_bytes: L3SliceBytes,
     ) -> Result<Self> {
         let manager = L3CacheManager::acquire(root.into(), limits)?;
-        Ok(manager.tier_for_model(model_identity, state_identity, segment_bytes))
+        Ok(manager.tier_for_model(model_identity, state_identity, slice_bytes))
     }
 
     pub(crate) fn from_manager(
         manager: L3CacheManager,
         model_identity: String,
         state_identity: String,
-        segment_bytes: usize,
+        slice_bytes: L3SliceBytes,
     ) -> Self {
         Self {
             manager,
             model_identity,
             state_identity,
-            segment_bytes: segment_bytes.max(1),
+            slice_bytes,
         }
     }
 
@@ -211,6 +212,11 @@ impl L3Tier {
 
     pub fn manager(&self) -> &L3CacheManager {
         &self.manager
+    }
+
+    /// The segment size and capture slice size this tier was opened with.
+    pub fn slice_bytes(&self) -> L3SliceBytes {
+        self.slice_bytes
     }
 
     pub fn state_identity(&self) -> &str {
@@ -442,7 +448,7 @@ impl L3Tier {
                 matches
             });
         let cuts = spill_segments::SpillSegmentPlan {
-            segment_bytes: self.segment_bytes as u64,
+            segment_bytes: self.slice_bytes.get(),
             kv_bytes,
             recurrent_bytes,
             native_kv: native_kv_passthrough,
@@ -451,7 +457,7 @@ impl L3Tier {
         .cuts(geometry);
         let segment_views = cuts
             .iter()
-            .map(|cut| wire.segment(cut.offset, cut.len, self.segment_bytes.max(1)))
+            .map(|cut| wire.segment(cut.offset, cut.len, self.slice_bytes.get_usize()))
             .collect::<Result<Vec<_>>>()?;
         let segment_slices = segment_views
             .iter()
@@ -827,6 +833,12 @@ mod tests {
     use crate::l3::{
         CODEC_NATIVE_KV_PAGE, CODEC_NATIVE_KV_PAGE_VERSION, GeometryBlock, GeometryKind,
     };
+    use crate::l3_slice::L3SliceBytes;
+
+    /// A validated slice size for tests that need a tier to open.
+    fn slice(bytes: u64) -> L3SliceBytes {
+        L3SliceBytes::new(bytes).expect("valid slice")
+    }
 
     #[test]
     fn streaming_prefix_hashes_match_the_existing_disk_keys() {
@@ -862,7 +874,7 @@ mod tests {
     }
 
     fn tier(name: &str, identity: &str) -> L3Tier {
-        L3Tier::open(temp_root(name), 0, identity.to_string(), 4096).expect("open tier")
+        L3Tier::open(temp_root(name), 0, identity.to_string(), slice(4096)).expect("open tier")
     }
 
     fn tokens(len: usize) -> Vec<i32> {
@@ -1406,7 +1418,7 @@ mod tests {
     #[test]
     fn status_counters_reconcile_with_what_the_tier_did() {
         let root = temp_root("status");
-        let tier = L3Tier::open(&root, 0, "blake3:status".to_string(), 4096).unwrap();
+        let tier = L3Tier::open(&root, 0, "blake3:status".to_string(), slice(4096)).unwrap();
         // Every 4096-byte segment distinct, so within-spill dedup does not
         // hide what the duplicate spill below is meant to show.
         let bytes: Vec<u8> = (0..10_000u32)
@@ -1600,7 +1612,7 @@ mod tests {
     #[test]
     fn identity_mismatch_is_refused_not_served() {
         let root = temp_root("identity");
-        let writer = L3Tier::open(&root, 0, "blake3:identity-a".to_string(), 4096).unwrap();
+        let writer = L3Tier::open(&root, 0, "blake3:identity-a".to_string(), slice(4096)).unwrap();
         writer
             .spill(
                 "ns",
@@ -1610,7 +1622,7 @@ mod tests {
                 None,
             )
             .expect("spill");
-        let reader = L3Tier::open(&root, 0, "blake3:identity-b".to_string(), 4096).unwrap();
+        let reader = L3Tier::open(&root, 0, "blake3:identity-b".to_string(), slice(4096)).unwrap();
         assert!(reader.fill_longest("ns", &tokens(128), 64).is_err());
     }
 
@@ -1621,7 +1633,7 @@ mod tests {
         let writer = manager.tier_for_model(
             "blake3:model-a".to_string(),
             "blake3:state".to_string(),
-            4096,
+            slice(4096),
         );
         writer
             .spill(
@@ -1635,7 +1647,7 @@ mod tests {
         let reader = manager.tier_for_model(
             "blake3:model-b".to_string(),
             "blake3:state".to_string(),
-            4096,
+            slice(4096),
         );
 
         assert!(reader.fill_longest("ns", &tokens(128), 64).is_err());
@@ -1740,8 +1752,8 @@ mod tests {
     #[test]
     fn restorable_summary_counts_matching_identity_only() {
         let root = temp_root("summary");
-        let tier_a = L3Tier::open(&root, 0, "blake3:identity-a".to_string(), 4096).unwrap();
-        let tier_b = L3Tier::open(&root, 0, "blake3:identity-b".to_string(), 4096).unwrap();
+        let tier_a = L3Tier::open(&root, 0, "blake3:identity-a".to_string(), slice(4096)).unwrap();
+        let tier_b = L3Tier::open(&root, 0, "blake3:identity-b".to_string(), slice(4096)).unwrap();
         tier_a
             .spill(
                 "ns",

@@ -16,6 +16,7 @@ use super::{
     PendingExactStateRecord, PrefillKvIdentity, StagePrefixCachePayload,
     exact_state::{CaptureAdmission, ExactStateAdmissionCredit},
     records::add_reconstruct_stats,
+    tier_metrics::{self, TierMissReason, TierTransition, record_transition},
 };
 
 const RESTORE_WORTH_TOKENS: u64 = 4_096;
@@ -62,16 +63,24 @@ impl StageL2 {
         let token_count = usize::try_from(location.token_count).ok()?;
         let tokens = identity.token_ids.get(..token_count)?;
         let key = self.cache_key(&identity.namespace, tokens);
-        let hit = self.tier.get(&key)?;
+        let Some(hit) = self.tier.get(&key) else {
+            record_transition(KvTier::L2, TierTransition::Miss(TierMissReason::Absent), None);
+            return None;
+        };
         if hit.token_count != location.token_count || hit.payload_digest != location.manifest_key {
             self.remove(&key);
+            record_transition(KvTier::L2, TierTransition::Miss(TierMissReason::Stale), None);
+            record_transition(KvTier::L2, TierTransition::Demote, Some(hit.token_count));
             return None;
         }
+        record_transition(KvTier::L2, TierTransition::Hit, Some(hit.token_count));
         Some((key, hit))
     }
 
     pub(crate) fn remove(&self, key: &str) {
-        let _ = self.tier.remove(key);
+        if let Some(evicted) = self.tier.remove(key) {
+            record_transition(KvTier::L2, TierTransition::Demote, Some(evicted.freed_bytes));
+        }
     }
 
     pub(super) fn contains_location(
@@ -114,10 +123,31 @@ impl StageL2 {
         payload: &skippy_cache::ExactStatePayload,
     ) -> bool {
         let key = self.cache_key(namespace, tokens);
-        let admitted = self
-            .tier
-            .admit_manifest_payload(key, manifest, payload)
-            .is_ok();
+        let admitted = match self.tier.admit_manifest_payload(key, manifest, payload) {
+            Ok(evictions) => {
+                record_transition(
+                    KvTier::L2,
+                    TierTransition::Promote,
+                    Some(manifest.token_count),
+                );
+                for eviction in evictions {
+                    record_transition(
+                        KvTier::L2,
+                        TierTransition::Demote,
+                        Some(eviction.freed_bytes),
+                    );
+                }
+                true
+            }
+            Err(refusal) => {
+                record_transition(
+                    KvTier::L2,
+                    TierTransition::Miss(tier_metrics::l2_refusal_reason(&refusal)),
+                    None,
+                );
+                false
+            }
+        };
         if let Some(observation) = self
             .promotions
             .lock()

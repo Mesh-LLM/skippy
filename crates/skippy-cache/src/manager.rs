@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     l3::{HandoffSegmentStore, StoreLimits, StoreReconciliation, StoreUsage, WriteRefusal},
+    l3_slice::L3SliceBytes,
     policy::{
         AdmissionDecisionKind, BenefitPolicy, CostSample, EntryKey, PolicyConfig, PolicyEntryState,
         SegmentId,
@@ -428,17 +429,17 @@ impl L3CacheManager {
             .insert(key, manifest);
     }
 
-    pub fn tier(&self, state_identity: String, segment_bytes: usize) -> L3Tier {
-        self.tier_for_model(state_identity.clone(), state_identity, segment_bytes)
+    pub fn tier(&self, state_identity: String, slice_bytes: L3SliceBytes) -> L3Tier {
+        self.tier_for_model(state_identity.clone(), state_identity, slice_bytes)
     }
 
     pub fn tier_for_model(
         &self,
         model_identity: String,
         state_identity: String,
-        segment_bytes: usize,
+        slice_bytes: L3SliceBytes,
     ) -> L3Tier {
-        L3Tier::from_manager(self.clone(), model_identity, state_identity, segment_bytes)
+        L3Tier::from_manager(self.clone(), model_identity, state_identity, slice_bytes)
     }
 
     pub fn root(&self) -> &Path {
@@ -671,6 +672,13 @@ mod tests {
         sync::{Arc, Barrier},
     };
 
+    use crate::l3_slice::{L3SliceBytes, MIN_L3_SLICE_BYTES};
+
+    /// The smallest accepted slice, for tests that only need a tier to open.
+    fn slice(bytes: u64) -> L3SliceBytes {
+        L3SliceBytes::new(bytes.max(MIN_L3_SLICE_BYTES)).expect("valid slice")
+    }
+
     use super::*;
     use crate::ExactStatePayload;
 
@@ -735,7 +743,7 @@ mod tests {
     fn activity_without_inventory_matches_activity() {
         let root = temp_root("activity-counters");
         let manager = L3CacheManager::acquire(&root, StoreLimits::new(1_000_000, 0)).unwrap();
-        let stage = manager.tier("state".to_string(), 4);
+        let stage = manager.tier("state".to_string(), slice(4));
         stage
             .spill(
                 "namespace",
@@ -763,8 +771,8 @@ mod tests {
     fn activity_and_store_accounting_are_node_wide() {
         let root = temp_root("node-status");
         let manager = L3CacheManager::acquire(&root, StoreLimits::new(1_000_000, 0)).unwrap();
-        let stage_a = manager.tier("state-a".to_string(), 4);
-        let stage_b = manager.tier("state-b".to_string(), 4);
+        let stage_a = manager.tier("state-a".to_string(), slice(4));
+        let stage_b = manager.tier("state-b".to_string(), slice(4));
 
         stage_a
             .spill(
@@ -809,8 +817,8 @@ mod tests {
     fn one_stage_cannot_evict_another_stages_pinned_manifest() {
         let root = temp_root("cross-stage-pin");
         let manager = L3CacheManager::acquire(&root, StoreLimits::new(1_000_000, 0)).unwrap();
-        let stage_a = manager.tier("state-a".to_string(), 4);
-        let stage_b = manager.tier("state-b".to_string(), 4);
+        let stage_a = manager.tier("state-a".to_string(), slice(4));
+        let stage_b = manager.tier("state-b".to_string(), slice(4));
         let key = stage_a
             .spill(
                 "namespace-a",
@@ -930,8 +938,8 @@ mod tests {
     fn model_clear_matches_internal_identity_exactly() {
         let root = temp_root("model-clear");
         let manager = L3CacheManager::acquire(&root, StoreLimits::new(1_000_000, 0)).unwrap();
-        let model_a = manager.tier_for_model("model-a".to_string(), "state-a".to_string(), 4);
-        let model_b = manager.tier_for_model("model-b".to_string(), "state-b".to_string(), 4);
+        let model_a = manager.tier_for_model("model-a".to_string(), "state-a".to_string(), slice(4));
+        let model_b = manager.tier_for_model("model-b".to_string(), "state-b".to_string(), slice(4));
         let key_a = model_a
             .spill(
                 "namespace-a",

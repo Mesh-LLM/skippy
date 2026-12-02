@@ -8,7 +8,7 @@ use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
-use skippy_cache::{L2Tier, L3Tier, UnifiedRadixCache, UnifiedRadixCacheStats};
+use skippy_cache::{L2InsertRefusal, L2Tier, L3Tier, UnifiedRadixCache, UnifiedRadixCacheStats};
 
 use super::{KvLifecycleEvent, KvStageIntegration, RadixExactEntry, RadixResidentEntry};
 use crate::telemetry::log_events::{self, KvAdmissionShortfall, KvEviction, KvLookup, KvTier};
@@ -83,6 +83,7 @@ pub(super) fn record_lifecycle(event: KvLifecycleEvent) {
                 tier: KvTier::L1,
                 matched_tokens: Some(matched_tokens as u64),
             });
+            record_transition(KvTier::L1, TierTransition::Hit, Some(matched_tokens as u64));
         }
         KvLifecycleEvent::CacheLookupMiss => {
             kv_tiers::record_l1_miss();
@@ -90,6 +91,11 @@ pub(super) fn record_lifecycle(event: KvLifecycleEvent) {
                 tier: KvTier::L1,
                 matched_tokens: None,
             });
+            record_transition(
+                KvTier::L1,
+                TierTransition::Miss(TierMissReason::Absent),
+                None,
+            );
         }
         KvLifecycleEvent::PrefixRestored {
             restored_tokens, ..
@@ -104,6 +110,11 @@ pub(super) fn record_lifecycle(event: KvLifecycleEvent) {
                 entries: evicted_entries as u64,
                 tokens: evicted_tokens,
             });
+            record_transition(
+                KvTier::L1,
+                TierTransition::Demote,
+                Some(evicted_tokens),
+            );
         }
         KvLifecycleEvent::CapacityApproachingLimit {
             admission_deficit_tokens,
@@ -123,6 +134,126 @@ pub(super) fn record_lookup(tier: KvTier, matched_tokens: Option<u64>) {
         tier,
         matched_tokens,
     });
+}
+
+/// Why a tier lookup found no reusable prefix. Each variant names one
+/// distinct cause, so a summary can tell a cold cache from an eviction,
+/// a budget refusal or a stale manifest without reading the decision text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TierMissReason {
+    /// The tier had no entry for this prefix.
+    Absent,
+    /// The matched prefix was shorter than the tier's minimum worth.
+    BelowMinTokens,
+    /// A stored entry no longer matched its durable manifest and was removed.
+    Stale,
+    /// The lookup itself failed, so the tier could not answer.
+    LookupError,
+    /// Admission of the entry into the tier was refused by its budget.
+    Refused,
+}
+
+impl TierMissReason {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::BelowMinTokens => "below_min_tokens",
+            Self::Stale => "stale",
+            Self::LookupError => "lookup_error",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+/// A state transition in one tier: the tier and what happened to an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TierTransition {
+    /// The tier answered a lookup with a reusable prefix.
+    Hit,
+    /// The tier answered a lookup with no reusable prefix.
+    Miss(TierMissReason),
+    /// An entry moved up into the tier from the tier below it.
+    Promote,
+    /// An entry moved down out of the tier, by eviction or invalidation.
+    Demote,
+    /// An entry was written into the durable tier.
+    Write,
+}
+
+impl TierTransition {
+    fn result(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Miss(_) => "miss",
+            Self::Promote => "promote",
+            Self::Demote => "demote",
+            Self::Write => "write",
+        }
+    }
+}
+
+/// `skippy.kv.tier`: one state transition in one tier of the KV cache,
+/// recorded next to the `stage.openai_kv_*_decision` events so a replay
+/// can join both by request. A miss carries its reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KvTierTransition {
+    pub(crate) tier: KvTier,
+    pub(crate) transition: TierTransition,
+    /// Prompt tokens the tier answered with, when it answered.
+    pub(crate) tokens: Option<u64>,
+}
+
+impl log_events::Event for KvTierTransition {
+    const NAME: &'static str = "skippy.kv.tier";
+    const SEVERITY: log_events::Severity = log_events::Severity::Info;
+
+    fn attributes(&self) -> std::collections::BTreeMap<String, serde_json::Value> {
+        let mut attributes = std::collections::BTreeMap::from([
+            (
+                "skippy.kv.tier".to_string(),
+                serde_json::json!(self.tier.name()),
+            ),
+            (
+                "skippy.kv.result".to_string(),
+                serde_json::json!(self.transition.result()),
+            ),
+        ]);
+        if let TierTransition::Miss(reason) = self.transition {
+            attributes.insert(
+                "skippy.kv.miss_reason".to_string(),
+                serde_json::json!(reason.name()),
+            );
+        }
+        if let Some(tokens) = self.tokens {
+            attributes.insert("skippy.kv.matched_tokens".to_string(), serde_json::json!(tokens));
+        }
+        attributes
+    }
+}
+
+/// Record one tier transition as the `skippy.kv.tier` event.
+pub(super) fn record_transition(
+    tier: KvTier,
+    transition: TierTransition,
+    tokens: Option<u64>,
+) {
+    log_events::record(&KvTierTransition {
+        tier,
+        transition,
+        tokens,
+    });
+}
+
+/// Name the bounded admission refusal of an L2 promotion.
+pub(crate) fn l2_refusal_reason(refusal: &L2InsertRefusal) -> TierMissReason {
+    match refusal {
+        L2InsertRefusal::EmptyPayload
+        | L2InsertRefusal::OverBudget { .. }
+        | L2InsertRefusal::ProtectedOvercommit { .. } => TierMissReason::Refused,
+        L2InsertRefusal::MalformedDigest
+        | L2InsertRefusal::DigestMismatch { .. }
+        | L2InsertRefusal::SegmentDigestMismatch { .. } => TierMissReason::Stale,
+    }
 }
 
 impl KvTierSource for StageTierSource {
@@ -222,6 +353,43 @@ fn l3(tier: &L3Tier) -> L3Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tier_transition_names_its_result_and_a_miss_names_its_reason() {
+        use log_events::Event;
+
+        let hit = KvTierTransition {
+            tier: KvTier::L2,
+            transition: TierTransition::Hit,
+            tokens: Some(512),
+        };
+        let attributes = hit.attributes();
+        assert_eq!(KvTierTransition::NAME, "skippy.kv.tier");
+        assert_eq!(attributes["skippy.kv.tier"], serde_json::json!("l2"));
+        assert_eq!(attributes["skippy.kv.result"], serde_json::json!("hit"));
+        assert_eq!(attributes["skippy.kv.matched_tokens"], serde_json::json!(512));
+        assert!(!attributes.contains_key("skippy.kv.miss_reason"));
+
+        let miss = KvTierTransition {
+            tier: KvTier::L3,
+            transition: TierTransition::Miss(TierMissReason::Stale),
+            tokens: None,
+        };
+        let attributes = miss.attributes();
+        assert_eq!(attributes["skippy.kv.result"], serde_json::json!("miss"));
+        assert_eq!(attributes["skippy.kv.miss_reason"], serde_json::json!("stale"));
+        assert!(!attributes.contains_key("skippy.kv.matched_tokens"));
+
+        for transition in [TierTransition::Promote, TierTransition::Demote] {
+            let attributes = KvTierTransition {
+                tier: KvTier::L2,
+                transition,
+                tokens: None,
+            }
+            .attributes();
+            assert!(!attributes.contains_key("skippy.kv.miss_reason"));
+        }
+    }
 
     #[test]
     fn l1_readings_come_from_the_radix_stats_and_the_checkpoint_budget() {

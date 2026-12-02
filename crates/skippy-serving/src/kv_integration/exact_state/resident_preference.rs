@@ -90,13 +90,34 @@ impl KvStageIntegration {
                 };
                 // Corrupt/unavailable storage remains a cache miss. The
                 // prepared None must never trigger a retry under runtime lock.
-                let location = l3
-                    .locate_longest(&identity.namespace, tokens, MAX_PREFIX_PROBES)
-                    .ok()
-                    .flatten();
+                let located = l3.locate_longest(&identity.namespace, tokens, MAX_PREFIX_PROBES);
+                let location = located.as_ref().ok().cloned().flatten();
                 super::super::tier_metrics::record_lookup(
                     crate::telemetry::log_events::KvTier::L3,
                     location.as_ref().map(|location| location.token_count),
+                );
+                let (transition, tokens_matched) = match (location.as_ref(), located.as_ref()) {
+                    (Some(location), _) => (
+                        super::super::tier_metrics::TierTransition::Hit,
+                        Some(location.token_count),
+                    ),
+                    (None, Ok(_)) => (
+                        super::super::tier_metrics::TierTransition::Miss(
+                            super::super::tier_metrics::TierMissReason::Absent,
+                        ),
+                        None,
+                    ),
+                    (None, Err(_)) => (
+                        super::super::tier_metrics::TierTransition::Miss(
+                            super::super::tier_metrics::TierMissReason::LookupError,
+                        ),
+                        None,
+                    ),
+                };
+                super::super::tier_metrics::record_transition(
+                    crate::telemetry::log_events::KvTier::L3,
+                    transition,
+                    tokens_matched,
                 );
                 location
             })

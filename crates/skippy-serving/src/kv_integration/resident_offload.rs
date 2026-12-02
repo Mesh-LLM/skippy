@@ -156,9 +156,10 @@ fn incremental_capture(
 ) -> Option<NativeSpillExtension> {
     let base = sender.native_base(&identity.namespace, &identity.token_ids)?;
     let base_desc = serde_json::from_str(base.kv_desc_json.as_deref()?).ok()?;
-    let base_geometry = config::kv_page_geometry(&base_desc, base.kv_bytes)?;
+    let slice_bytes = sender.slice_bytes();
+    let base_geometry = config::kv_page_geometry(&base_desc, base.kv_bytes, slice_bytes)?;
     let total = full.payload_bytes.checked_add(recurrent_bytes as u64)?;
-    let geometry = config::kv_page_geometry(full, total)?;
+    let geometry = config::kv_page_geometry(full, total, slice_bytes)?;
     if base_geometry.blocks != geometry.blocks
         || base_geometry.window_rows != geometry.window_rows
         || base_geometry.rows != base.token_count

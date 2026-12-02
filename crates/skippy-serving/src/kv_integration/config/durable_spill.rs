@@ -86,6 +86,7 @@ struct QueuedDurableSpill {
 
 #[derive(Debug, Clone)]
 pub(in crate::kv_integration) struct DurableSpillSender {
+    slice_bytes: L3SliceBytes,
     tx: std::sync::mpsc::SyncSender<QueuedDurableSpill>,
     held_bytes: Arc<std::sync::atomic::AtomicU64>,
     byte_cap: u64,
@@ -93,6 +94,10 @@ pub(in crate::kv_integration) struct DurableSpillSender {
 }
 
 impl DurableSpillSender {
+    pub(in crate::kv_integration) fn slice_bytes(&self) -> L3SliceBytes {
+        self.slice_bytes
+    }
+
     pub(in crate::kv_integration) fn has_native_checkpoint(
         &self,
         namespace: &str,
@@ -105,8 +110,13 @@ impl DurableSpillSender {
             .any(|entry| entry.namespace == namespace && entry.tokens == tokens)
     }
 
-    fn new(tx: std::sync::mpsc::SyncSender<QueuedDurableSpill>, byte_cap: u64) -> Self {
+    fn new(
+        tx: std::sync::mpsc::SyncSender<QueuedDurableSpill>,
+        byte_cap: u64,
+        slice_bytes: L3SliceBytes,
+    ) -> Self {
         Self {
+            slice_bytes,
             tx,
             held_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             byte_cap,
@@ -259,7 +269,7 @@ pub(in crate::kv_integration) fn start_durable_spill_worker(
         return Ok((None, None));
     };
     let (tx, rx) = std::sync::mpsc::sync_channel::<QueuedDurableSpill>(EXACT_STATE_RECORD_CAPACITY);
-    let sender = DurableSpillSender::new(tx, byte_cap);
+    let sender = DurableSpillSender::new(tx, byte_cap, l3.slice_bytes());
     let recent_checkpoints = Arc::clone(&sender.recent_checkpoints);
     let task = std::thread::Builder::new()
         .name(format!("skippy-l3-spill-{stage_id}"))
@@ -347,7 +357,7 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
     let geometry = extra
         .kv_desc
         .as_ref()
-        .and_then(|desc| kv_page_geometry(desc, payload.byte_len()));
+        .and_then(|desc| kv_page_geometry(desc, payload.byte_len(), l3.slice_bytes()));
     let cachegen_spill = if cachegen_enabled && !native_raw {
         match (extra.kv_desc.as_ref(), payload.kv_bytes().ok().flatten()) {
             (Some(desc), Some(kv)) if !kv.is_empty() && cachegen_descriptor_is_qualified(desc) => {
@@ -411,6 +421,17 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
         })
     };
     emit_l3_state_transitions(l3);
+    let written_tokens = u64::try_from(token_ids.len()).unwrap_or(u64::MAX);
+    let transition = if spill.is_ok() {
+        super::tier_metrics::TierTransition::Write
+    } else {
+        super::tier_metrics::TierTransition::Miss(super::tier_metrics::TierMissReason::Refused)
+    };
+    super::tier_metrics::record_transition(
+        crate::telemetry::log_events::KvTier::L3,
+        transition,
+        Some(written_tokens),
+    );
     if let Err(error) = spill {
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !WARNED.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -471,7 +492,7 @@ mod tests {
     #[test]
     fn spill_byte_reservation_covers_queued_and_active_payloads() {
         let (tx, rx) = std::sync::mpsc::sync_channel(2);
-        let sender = DurableSpillSender::new(tx, 10);
+        let sender = DurableSpillSender::new(tx, 10, L3SliceBytes::DEFAULT);
 
         assert!(sender.try_send(pending(8)));
         assert!(!sender.try_send(pending(8)));
@@ -502,7 +523,7 @@ mod native_reservation_tests {
     #[test]
     fn native_export_reservation_is_strict_and_released_without_materialization() {
         let (tx, _rx) = std::sync::mpsc::sync_channel(2);
-        let sender = DurableSpillSender::new(tx, 10);
+        let sender = DurableSpillSender::new(tx, 10, L3SliceBytes::DEFAULT);
         let held = sender.try_reserve(8).unwrap();
         assert!(sender.try_reserve(3).is_none());
         assert!(sender.try_reserve(11).is_none());

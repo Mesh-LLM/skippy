@@ -20,7 +20,7 @@ pub(crate) enum KvTier {
 }
 
 impl KvTier {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::L1 => "l1",
             Self::L2 => "l2",
