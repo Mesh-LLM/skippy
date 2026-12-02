@@ -50,6 +50,14 @@ impl RuntimeState {
         }
     }
 
+    /// Whether a capture job is offered and not yet committed or abandoned.
+    /// The scheduler leaves one queued behind an in-flight request, so tests
+    /// need to see it even when `has_prefix_capture_work` withholds it.
+    #[cfg(test)]
+    pub(crate) fn has_offered_prefix_capture(&self) -> bool {
+        self.prefix_capture.is_some() || self.next_prefix_capture.is_some()
+    }
+
     pub(crate) fn has_prefix_capture_work(&self) -> bool {
         self.parked_session_ends.is_empty()
             && self.prefix_capture.as_ref().is_some_and(|job| {

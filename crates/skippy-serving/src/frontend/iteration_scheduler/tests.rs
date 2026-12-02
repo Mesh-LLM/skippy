@@ -615,6 +615,10 @@ fn queued_runtime_command_runs_between_prefix_capture_steps() {
     let steps = Arc::new(AtomicUsize::new(0));
     let capture_steps = Arc::clone(&steps);
     let timeout = Duration::from_secs(5);
+    // The capture source must drain before the offered capture may copy:
+    // capture steps are gated on no request being in flight.
+    runtime.end_session_timed("capture-source").unwrap();
+    runtime.complete_parked_session_ends();
     runtime.offer_prefix_capture("capture-source", true, move |_, _| {
         if capture_steps.fetch_add(1, Ordering::Relaxed) == 0 {
             started.send(()).unwrap();
@@ -641,23 +645,13 @@ fn queued_runtime_command_runs_between_prefix_capture_steps() {
 
 #[test]
 fn prefix_capture_stays_off_the_decode_path_until_requests_drain() {
-    let mut runtime = RuntimeState::split_dflash_final_stage_for_test();
-    runtime.ensure_session_active("decoding-request").unwrap();
-    eprintln!(
-        "DEBUG sessions={} capture_work={}",
-        runtime.active_session_count(),
-        runtime.has_prefix_capture_work()
-    );
+    let runtime = Arc::new(Mutex::new(RuntimeState::split_dflash_final_stage_for_test()));
     let steps = Arc::new(AtomicUsize::new(0));
     let capture_steps = Arc::clone(&steps);
-    runtime.offer_prefix_capture("decoding-request", true, move |_, _| {
-        capture_steps.fetch_add(1, Ordering::Relaxed);
-        std::ops::ControlFlow::Continue(())
-    });
     let (commands, receiver) = std_mpsc::sync_channel(8);
     let mut worker = SchedulerWorker {
         compute_meter: std::sync::Arc::default(),
-        runtime: Arc::new(Mutex::new(runtime)),
+        runtime: Arc::clone(&runtime),
         scheduler: Scheduler::new(build_scheduler_config(3, 64, 0, Some(8), Some(8), 8, false)),
         requests: BTreeMap::new(),
         direct_iterations: VecDeque::new(),
@@ -685,25 +679,142 @@ fn prefix_capture_stays_off_the_decode_path_until_requests_drain() {
     // An active request keeps the offered capture queued: neither the
     // post-turn hook nor the idle wait may copy or assemble it. The worker
     // still serves queued commands while a capture waits.
-    assert!(worker.run_prefix_capture_after_work());
-    assert_eq!(steps.load(Ordering::Relaxed), 0);
-    drop(commands);
-    assert!(!worker.wait_idle());
-    assert_eq!(steps.load(Ordering::Relaxed), 0);
-    assert_eq!(
-        worker.runtime.lock().unwrap().active_session_count(),
-        1,
-        "the offered capture is still queued behind the active request"
-    );
-
-    // Once the request drains, the idle wait advances the same capture.
+    let (reply, events) = std_mpsc::channel();
+    worker.submit(ScheduledRequest {
+        id: "decoding-request".into(),
+        priority: 0,
+        prompt_tokens: vec![1, 2],
+        max_tokens: 2,
+        sampling: None,
+        chat_sampling_metadata: None,
+        generated_tokens: Vec::new(),
+        runtime_configured: false,
+        retain_runtime: true,
+        reply,
+    });
+    // A checkpoint this request recorded offers a capture of its own prefix,
+    // exactly as recording does mid-generation.
     worker
         .runtime
         .lock()
         .unwrap()
-        .drop_session_timed("decoding-request")
-        .unwrap();
+        .offer_prefix_capture("decoding-request", true, move |_, _| {
+            capture_steps.fetch_add(1, Ordering::Relaxed);
+            std::ops::ControlFlow::Continue(())
+        });
+
+    assert!(worker.run_prefix_capture_after_work());
+    assert_eq!(steps.load(Ordering::Relaxed), 0);
+    // One decode step runs, then the request waits on its token
+    // acknowledgement: it is in flight and the capture must stay queued.
+    // A scheduler turn admits the request: its runtime session exists, so
+    // the request is in flight even between decode steps. The modelless
+    // fixture has no native model to set up a session, so admit it first.
+    {
+        let mut runtime = worker.runtime.lock().unwrap();
+        runtime.ensure_session_active("decoding-request").unwrap();
+        runtime.track_session_tokens_for_test("decoding-request", 2);
+    }
+    worker.run_work_turn();
+    assert_eq!(worker.runtime.lock().unwrap().active_session_count(), 1);
+    assert!(worker.run_prefix_capture_after_work());
+    assert_eq!(steps.load(Ordering::Relaxed), 0);
+    let SchedulerEvent::Token { ack, .. } = events.recv().unwrap() else {
+        panic!("expected token event");
+    };
+    drop(commands);
     assert!(!worker.wait_idle());
+    assert_eq!(steps.load(Ordering::Relaxed), 0);
+    assert!(
+        worker.runtime.lock().unwrap().has_offered_prefix_capture(),
+        "the offered capture is still queued behind the active request"
+    );
+
+    // Once the request drains, the same queued capture completes: stopping
+    // it drops its runtime session, and the next post-turn hook copies it.
+    ack.send(TokenControl::Stop).unwrap();
+    worker.apply_pending_controls();
+    assert!(worker.requests.is_empty());
+    assert_eq!(worker.runtime.lock().unwrap().active_session_count(), 0);
+    assert!(worker.run_prefix_capture_after_work());
+    assert_eq!(steps.load(Ordering::Relaxed), 1);
+    assert!(worker.run_prefix_capture_after_work());
+    assert_eq!(steps.load(Ordering::Relaxed), 1, "the capture committed");
+    assert!(!worker.runtime.lock().unwrap().has_offered_prefix_capture());
+}
+
+/// A capture offered while a request decodes stays queued when the idle wait
+/// cannot start it. The worker must then block for commands instead of
+/// spinning, and serve the deferred capture once the session drains.
+#[test]
+fn deferred_prefix_capture_is_serviced_after_the_session_drains() {
+    let runtime = Arc::new(Mutex::new(RuntimeState::split_dflash_final_stage_for_test()));
+    runtime
+        .lock()
+        .unwrap()
+        .ensure_session_active("decoding-request")
+        .unwrap();
+    let steps = Arc::new(AtomicUsize::new(0));
+    let capture_steps = Arc::clone(&steps);
+    runtime
+        .lock()
+        .unwrap()
+        .offer_prefix_capture("decoding-request", true, move |_, _| {
+            capture_steps.fetch_add(1, Ordering::Relaxed);
+            std::ops::ControlFlow::Continue(())
+        });
+    let (commands, receiver) = std_mpsc::sync_channel(8);
+    let mut worker = SchedulerWorker {
+        compute_meter: std::sync::Arc::default(),
+        runtime: Arc::clone(&runtime),
+        scheduler: Scheduler::new(build_scheduler_config(3, 64, 0, Some(8), Some(8), 8, false)),
+        requests: BTreeMap::new(),
+        direct_iterations: VecDeque::new(),
+        verifications: VecDeque::new(),
+        drafts: VecDeque::new(),
+        max_verify_iteration_tokens: 512,
+        cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
+        commands: receiver,
+        kv_capacity_tokens: 64,
+        max_direct_batch_size: 3,
+        direct_group_batch_size: 3,
+        batch_policy: crate::frontend::iteration_scheduler::batch_policy::default_policy(),
+        max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
+        max_commands_per_turn: 8,
+        iteration_interval: Duration::ZERO,
+        active_runtime_sessions: 0,
+        cache_wave_sessions: 0,
+        direct_wave_full: false,
+        telemetry: None,
+        last_served_direct: false,
+        last_served_cache_runtime: false,
+        last_emitted_lifecycle_counters: (0, 0, 0, 0),
+    };
+
+    // The idle wait finds nothing it may start and blocks for a command
+    // rather than advancing the capture or spinning. The drain command
+    // arrives on the scheduler channel while it waits.
+    let (operation, response) = runtime_operation("drain-request", |runtime| {
+        runtime
+            .end_session_timed("decoding-request")
+            .map(|_| ())
+            .map_err(openai_backend_error)
+    });
+    let worker_thread = thread::spawn(move || {
+        commands.send(SchedulerCommand::ExecuteRuntime(operation)).unwrap();
+        let served = worker.wait_idle();
+        // The command drained the session; the next post-turn hook advances
+        // the capture the idle wait left queued, and it commits.
+        worker.runtime.lock().unwrap().complete_parked_session_ends();
+        let advanced = worker.run_prefix_capture_after_work();
+        let requeued = worker.runtime.lock().unwrap().has_offered_prefix_capture();
+        (served, advanced, requeued)
+    });
+    response.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    let (served, advanced, requeued) = worker_thread.join().unwrap();
+    assert!(served, "the idle wait served the drain command");
+    assert!(advanced);
+    assert!(!requeued, "the deferred capture completed after the drain");
     assert_eq!(steps.load(Ordering::Relaxed), 1);
 }
 
