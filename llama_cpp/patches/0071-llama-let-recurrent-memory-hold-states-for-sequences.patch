@@ -1,8 +1,8 @@
-From 2dad295ad23e2145d96f174ba1bd05d4ab5edd37 Mon Sep 17 00:00:00 2001
+From 53533f637d38f14764f893708073b254e7bbaeb7 Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Sat, 28 Nov 2026 02:26:37 +1100
-Subject: [PATCH 71/72] llama: let recurrent memory hold states for sequences
- that do not run
+Subject: [PATCH] llama: let recurrent memory hold states for sequences that do
+ not run
 
 A recurrent memory has one cell per sequence and finds a sequence's cell
 at cells[seq_id], so every sequence id must be below the number of

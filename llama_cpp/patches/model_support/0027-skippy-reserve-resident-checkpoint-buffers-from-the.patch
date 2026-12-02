@@ -140,10 +140,10 @@ index be63a1a..cfb02bf 100644
      return 0;
  }
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index c415819cf..ccdd93024 100644
+index e38d8755b..0dfbe4e85 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
-@@ -754,6 +754,19 @@ void resident_prefix_ownership(skippy_model * model, bool typed = false) {
+@@ -758,6 +758,19 @@ void resident_prefix_ownership(skippy_model * model, bool typed = false) {
      const auto source_page = export_page(source, prefix.size());
      snapshot persistent(source, false);
      CHECK(model->checkpoint_pool.buffer_size() == persistent.recurrent.size());
