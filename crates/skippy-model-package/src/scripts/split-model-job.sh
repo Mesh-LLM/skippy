@@ -156,11 +156,21 @@ estimate_bucket_workspace_bytes() { "$LAYER_JOB" workspace-estimate --bytes "$1"
 
 # ─── Build tools ──────────────────────────────────────────────────────────
 echo "=== [1/9] Installing build dependencies ==="
-apt-get update -qq && apt-get install -y -qq \
-    cmake git curl build-essential pkg-config libssl-dev sudo \
-    > /dev/null 2>&1
+# Mirrors ci/Dockerfile: the Justfile and native runtime packaging need
+# python3, clang, lld and patchelf, which a bare Ubuntu image lacks. That CI
+# image is private, so the job installs the same toolchain itself.
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+    build-essential ca-certificates clang-22 cmake curl git libc++-22-dev \
+    libc++abi-22-dev libclang-22-dev libclang-cpp22-dev libclang-rt-22-dev \
+    libcurl4-openssl-dev libedit-dev libomp-22-dev libssl-dev libzstd-dev \
+    lld-22 llvm-22-dev mold ninja-build patchelf pkg-config jq python3 sudo \
+    xz-utils zlib1g-dev zstd > /dev/null
 apt-get clean
 rm -rf /var/lib/apt/lists/*
+export PATH="/usr/lib/llvm-22/bin:${PATH}"
+export CC=/usr/lib/llvm-22/bin/clang CXX=/usr/lib/llvm-22/bin/clang++
+export LIBCLANG_PATH=/usr/lib/llvm-22/lib SKIPPY_REWRITER_LLVM_PREFIX=/usr/lib/llvm-22
 
 echo "=== [2/9] Installing Rust ==="
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y > /dev/null 2>&1
