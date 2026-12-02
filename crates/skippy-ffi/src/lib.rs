@@ -5,7 +5,7 @@ mod dynamic_library;
 // without compiling the crate to determine native-runtime compatibility.
 pub const ABI_VERSION_MAJOR: u32 = 0;
 pub const ABI_VERSION_MINOR: u32 = 1;
-pub const ABI_VERSION_PATCH: u32 = 89;
+pub const ABI_VERSION_PATCH: u32 = 90;
 
 // The facade constants are parsed without compiling; tie them to the generated
 // bindings' view of the native ABI version at compile time so a common.h bump
@@ -202,15 +202,15 @@ pub use dynamic::{
     skippy_model_read_receipt_rows, skippy_model_receipt_kv_streams,
     skippy_model_release_receipt_scratch, skippy_model_replay_receipt,
     skippy_model_replay_receipt_anchored, skippy_model_replay_receipt_committed,
-    skippy_model_seed_receipt_replay, skippy_model_seed_receipt_state,
-    skippy_model_set_receipt_recorder, skippy_model_set_receipt_state_observer,
-    skippy_model_supports_causal_readout, skippy_model_workload_info_v1, skippy_ngram_cache_append,
-    skippy_ngram_cache_create, skippy_ngram_cache_draft, skippy_ngram_cache_free,
-    skippy_ngram_cache_reset, skippy_parse_chat_response_json, skippy_prefill_chunk,
-    skippy_prefill_chunk_frame, skippy_prefill_chunk_frame_sampled,
-    skippy_prefill_chunk_frame_sampled_with_positions, skippy_prefill_chunk_frame_with_positions,
-    skippy_receipt_runtime_source, skippy_receipt_stored_row_error,
-    skippy_retire_verify_checkpoint, skippy_session_batch_size,
+    skippy_model_reserve_resident_checkpoints, skippy_model_seed_receipt_replay,
+    skippy_model_seed_receipt_state, skippy_model_set_receipt_recorder,
+    skippy_model_set_receipt_state_observer, skippy_model_supports_causal_readout,
+    skippy_model_workload_info_v1, skippy_ngram_cache_append, skippy_ngram_cache_create,
+    skippy_ngram_cache_draft, skippy_ngram_cache_free, skippy_ngram_cache_reset,
+    skippy_parse_chat_response_json, skippy_prefill_chunk, skippy_prefill_chunk_frame,
+    skippy_prefill_chunk_frame_sampled, skippy_prefill_chunk_frame_sampled_with_positions,
+    skippy_prefill_chunk_frame_with_positions, skippy_receipt_runtime_source,
+    skippy_receipt_stored_row_error, skippy_retire_verify_checkpoint, skippy_session_batch_size,
     skippy_session_begin_external_decode, skippy_session_configure_chat_sampling,
     skippy_session_copy_output_activation_frame, skippy_session_create,
     skippy_session_create_from_resident_prefix, skippy_session_drop_sequence, skippy_session_embed,
@@ -282,15 +282,15 @@ pub use static_bindings::{
     skippy_model_read_receipt_rows, skippy_model_receipt_kv_streams,
     skippy_model_release_receipt_scratch, skippy_model_replay_receipt,
     skippy_model_replay_receipt_anchored, skippy_model_replay_receipt_committed,
-    skippy_model_seed_receipt_replay, skippy_model_seed_receipt_state,
-    skippy_model_set_receipt_recorder, skippy_model_set_receipt_state_observer,
-    skippy_model_supports_causal_readout, skippy_model_workload_info_v1, skippy_ngram_cache_append,
-    skippy_ngram_cache_create, skippy_ngram_cache_draft, skippy_ngram_cache_free,
-    skippy_ngram_cache_reset, skippy_parse_chat_response_json, skippy_prefill_chunk,
-    skippy_prefill_chunk_frame, skippy_prefill_chunk_frame_sampled,
-    skippy_prefill_chunk_frame_sampled_with_positions, skippy_prefill_chunk_frame_with_positions,
-    skippy_receipt_runtime_source, skippy_receipt_stored_row_error,
-    skippy_retire_verify_checkpoint, skippy_session_batch_size,
+    skippy_model_reserve_resident_checkpoints, skippy_model_seed_receipt_replay,
+    skippy_model_seed_receipt_state, skippy_model_set_receipt_recorder,
+    skippy_model_set_receipt_state_observer, skippy_model_supports_causal_readout,
+    skippy_model_workload_info_v1, skippy_ngram_cache_append, skippy_ngram_cache_create,
+    skippy_ngram_cache_draft, skippy_ngram_cache_free, skippy_ngram_cache_reset,
+    skippy_parse_chat_response_json, skippy_prefill_chunk, skippy_prefill_chunk_frame,
+    skippy_prefill_chunk_frame_sampled, skippy_prefill_chunk_frame_sampled_with_positions,
+    skippy_prefill_chunk_frame_with_positions, skippy_receipt_runtime_source,
+    skippy_receipt_stored_row_error, skippy_retire_verify_checkpoint, skippy_session_batch_size,
     skippy_session_begin_external_decode, skippy_session_configure_chat_sampling,
     skippy_session_copy_output_activation_frame, skippy_session_create,
     skippy_session_create_from_resident_prefix, skippy_session_drop_sequence, skippy_session_embed,

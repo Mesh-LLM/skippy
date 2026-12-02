@@ -6,7 +6,7 @@
 
 pub const SKIPPY_ABI_VERSION_MAJOR: u32 = 0;
 pub const SKIPPY_ABI_VERSION_MINOR: u32 = 1;
-pub const SKIPPY_ABI_VERSION_PATCH: u32 = 89;
+pub const SKIPPY_ABI_VERSION_PATCH: u32 = 90;
 pub const SKIPPY_ACTIVATION_FRAME_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_IDENTITY_BYTES: u32 = 32;
@@ -1414,6 +1414,15 @@ unsafe extern "C" {
 unsafe extern "C" {
     #[doc = " @brief Cells in the model's KV pool, the capacity admission shares among its lanes; 0 before a context exists."]
     pub fn skippy_model_kv_pool_cells(model: *const skippy_model) -> u32;
+}
+unsafe extern "C" {
+    #[doc = " @brief Keeps freed recurrent checkpoint buffers for later saves, up to `max_bytes`, and allocates up to two per lane now.\n\n Without recurrent memory there are no checkpoint buffers and this reserves nothing.\n `out_reserved_bytes` receives the bytes of the buffers then held for reuse."]
+    pub fn skippy_model_reserve_resident_checkpoints(
+        model: *mut skippy_model,
+        max_bytes: u64,
+        out_reserved_bytes: *mut u64,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
 }
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]

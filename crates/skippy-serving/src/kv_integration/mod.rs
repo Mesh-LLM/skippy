@@ -662,6 +662,13 @@ impl KvStageIntegration {
         self.payload == StagePrefixCachePayload::ResidentKv
     }
 
+    /// Checkpoint bytes the native pool may keep for later saves; none unless
+    /// this tier records resident prefixes.
+    pub(crate) fn resident_checkpoint_reservation(&self) -> Option<u64> {
+        self.records_resident_prefixes()
+            .then_some(self.resident_checkpoint_max_bytes)
+    }
+
     pub(crate) fn exact_state_payload(&self) -> Option<StagePrefixCachePayload> {
         self.payload
             .is_exact_state()
