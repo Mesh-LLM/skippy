@@ -193,6 +193,7 @@ mod tests {
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            stepped_aside: SteppedAside::default(),
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 64,

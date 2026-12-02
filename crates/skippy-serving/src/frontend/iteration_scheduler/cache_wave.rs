@@ -86,6 +86,7 @@ mod tests {
             )),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            stepped_aside: SteppedAside::default(),
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 8192,
