@@ -82,8 +82,12 @@ impl RuntimeState {
             Some(session) => session,
             None => {
                 if let Err(error) = self.ensure_session_active(IDLE_SESSION) {
+                    // Failing to acquire the idle lane is not a reason to drop
+                    // the work: keep the job queued so a later idle window can
+                    // still run it, exactly as it stays queued behind an
+                    // in-flight request.
                     tracing::debug!(%error, "durable prefix capture could not acquire idle lane");
-                    self.prefix_capture = self.next_prefix_capture.take();
+                    self.prefix_capture = Some(job);
                     return true;
                 }
                 IDLE_SESSION

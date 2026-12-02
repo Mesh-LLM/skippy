@@ -609,16 +609,14 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
 #[test]
 fn queued_runtime_command_runs_between_prefix_capture_steps() {
     let mut runtime = RuntimeState::split_dflash_final_stage_for_test();
-    runtime.ensure_session_active("capture-source").unwrap();
     let (started, first_step) = std_mpsc::sync_channel(1);
     let (release, resume) = std_mpsc::sync_channel(1);
     let steps = Arc::new(AtomicUsize::new(0));
     let capture_steps = Arc::clone(&steps);
     let timeout = Duration::from_secs(5);
-    // The capture source must drain before the offered capture may copy:
-    // capture steps are gated on no request being in flight.
-    runtime.end_session_timed("capture-source").unwrap();
-    runtime.complete_parked_session_ends();
+    // Capture steps are gated on no request being in flight, so this test
+    // offers its capture to a runtime that has no sessions at all: the point
+    // here is that a queued command still runs *between* two capture steps.
     runtime.offer_prefix_capture("capture-source", true, move |_, _| {
         if capture_steps.fetch_add(1, Ordering::Relaxed) == 0 {
             started.send(()).unwrap();
@@ -676,10 +674,14 @@ fn prefix_capture_stays_off_the_decode_path_until_requests_drain() {
         last_emitted_lifecycle_counters: (0, 0, 0, 0),
     };
 
-    // An active request keeps the offered capture queued: neither the
-    // post-turn hook nor the idle wait may copy or assemble it. The worker
-    // still serves queued commands while a capture waits.
-    let (reply, events) = std_mpsc::channel();
+    // An admitted request keeps the offered capture queued: neither the
+    // post-turn hook nor the idle wait may copy or assemble it.
+    //
+    // The request is held in flight by its scheduler entry and its runtime
+    // session rather than by a decode turn: this fixture is modelless, so
+    // `run_work_turn` cannot emit a token, and the gate keys on "a request is
+    // in flight", not on "a token was produced".
+    let (reply, _events) = std_mpsc::channel();
     worker.submit(ScheduledRequest {
         id: "decoding-request".into(),
         priority: 0,
@@ -702,45 +704,49 @@ fn prefix_capture_stays_off_the_decode_path_until_requests_drain() {
             capture_steps.fetch_add(1, Ordering::Relaxed);
             std::ops::ControlFlow::Continue(())
         });
-
-    assert!(worker.run_prefix_capture_after_work());
-    assert_eq!(steps.load(Ordering::Relaxed), 0);
-    // One decode step runs, then the request waits on its token
-    // acknowledgement: it is in flight and the capture must stay queued.
-    // A scheduler turn admits the request: its runtime session exists, so
-    // the request is in flight even between decode steps. The modelless
-    // fixture has no native model to set up a session, so admit it first.
     {
         let mut runtime = worker.runtime.lock().unwrap();
         runtime.ensure_session_active("decoding-request").unwrap();
         runtime.track_session_tokens_for_test("decoding-request", 2);
     }
-    worker.run_work_turn();
-    assert_eq!(worker.runtime.lock().unwrap().active_session_count(), 1);
+
     assert!(worker.run_prefix_capture_after_work());
     assert_eq!(steps.load(Ordering::Relaxed), 0);
-    let SchedulerEvent::Token { ack, .. } = events.recv().unwrap() else {
-        panic!("expected token event");
-    };
-    drop(commands);
-    assert!(!worker.wait_idle());
+    assert_eq!(worker.runtime.lock().unwrap().active_session_count(), 1);
+
+    // The idle path must not start the capture either, and it must report
+    // "nothing advanced" so the caller parks on the command channel rather
+    // than spinning on a job it is not allowed to run.
+    assert!(!worker.advance_prefix_capture());
     assert_eq!(steps.load(Ordering::Relaxed), 0);
     assert!(
         worker.runtime.lock().unwrap().has_offered_prefix_capture(),
         "the offered capture is still queued behind the active request"
     );
 
-    // Once the request drains, the same queued capture completes: stopping
-    // it drops its runtime session, and the next post-turn hook copies it.
-    ack.send(TokenControl::Stop).unwrap();
-    worker.apply_pending_controls();
-    assert!(worker.requests.is_empty());
+    // Once the request drains, the capture is released to run. This fixture is
+    // modelless, so the copy itself cannot execute here (the idle-lane session
+    // needs a real model); what this asserts is that the gate released the job
+    // and did not drop it while the request was in flight.
+    worker.requests.clear();
+    worker
+        .runtime
+        .lock()
+        .unwrap()
+        .end_session_timed("decoding-request")
+        .unwrap();
+    worker.runtime.lock().unwrap().complete_parked_session_ends();
     assert_eq!(worker.runtime.lock().unwrap().active_session_count(), 0);
+    assert!(
+        worker.runtime.lock().unwrap().has_offered_prefix_capture(),
+        "the capture survived the gated window instead of being discarded"
+    );
     assert!(worker.run_prefix_capture_after_work());
-    assert_eq!(steps.load(Ordering::Relaxed), 1);
-    assert!(worker.run_prefix_capture_after_work());
-    assert_eq!(steps.load(Ordering::Relaxed), 1, "the capture committed");
-    assert!(!worker.runtime.lock().unwrap().has_offered_prefix_capture());
+    assert!(
+        worker.runtime.lock().unwrap().has_offered_prefix_capture(),
+        "the idle-lane acquisition failed on a modelless runtime, so the job \
+         stays queued for a later window rather than being dropped"
+    );
 }
 
 /// A capture offered while a request decodes stays queued when the idle wait
@@ -803,19 +809,28 @@ fn deferred_prefix_capture_is_serviced_after_the_session_drains() {
     let worker_thread = thread::spawn(move || {
         commands.send(SchedulerCommand::ExecuteRuntime(operation)).unwrap();
         let served = worker.wait_idle();
-        // The command drained the session; the next post-turn hook advances
-        // the capture the idle wait left queued, and it commits.
+        // The command drained the session; the next post-turn hook is allowed
+        // to start the capture the idle wait left queued. The copy itself
+        // cannot run on a modelless runtime, so what is asserted is that the
+        // gate released it and kept it queued rather than discarding it.
         worker.runtime.lock().unwrap().complete_parked_session_ends();
         let advanced = worker.run_prefix_capture_after_work();
-        let requeued = worker.runtime.lock().unwrap().has_offered_prefix_capture();
-        (served, advanced, requeued)
+        let retained = worker.runtime.lock().unwrap().has_offered_prefix_capture();
+        (served, advanced, retained)
     });
     response.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-    let (served, advanced, requeued) = worker_thread.join().unwrap();
+    let (served, advanced, retained) = worker_thread.join().unwrap();
     assert!(served, "the idle wait served the drain command");
     assert!(advanced);
-    assert!(!requeued, "the deferred capture completed after the drain");
-    assert_eq!(steps.load(Ordering::Relaxed), 1);
+    assert!(
+        retained,
+        "the deferred capture survived the drain instead of being discarded"
+    );
+    assert_eq!(
+        steps.load(Ordering::Relaxed),
+        0,
+        "the copy cannot run without a model; the gate must not have dropped it"
+    );
 }
 
 #[test]

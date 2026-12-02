@@ -55,7 +55,7 @@ impl SchedulerWorker {
             })
     }
 
-    fn advance_prefix_capture(&mut self) -> bool {
+    pub(super) fn advance_prefix_capture(&mut self) -> bool {
         if self.request_in_flight() {
             return false;
         }
