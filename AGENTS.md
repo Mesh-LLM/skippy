@@ -48,6 +48,10 @@ hardware, model, baseline, quality evidence, and result before making a
 performance claim. InferenceKit experiments do not replace Skippy's model and
 hardware qualification.
 
+Read `.agents/skills/gpu-counters/SKILL.md` before explaining a CUDA kernel's
+time with Nsight Compute. The lab machines need root for the counters, and a
+default profile describes a cold-cache kernel.
+
 ## Pull requests
 
 Use `.github/PULL_REQUEST_TEMPLATE.md` for PR descriptions, including when
