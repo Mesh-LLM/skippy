@@ -106,13 +106,40 @@ The attention bias path still emits 6 nodes per layer visit (42 visits/step):
 `mm(pad(attn_rel_bias), Rcur)` -> `sub(table, sinks)` -> `cont(permute(table))` ->
 `get_rows(table, rel_pos)` -> `reshape_4d` -> `cont(permute(kq_b))`. The mm must stay;
 the other five are pure data movement and can collapse into one gather kernel that
-writes kq_b directly in the final [n_head, n_kv, tokens/stream, stream] layout.
+writes kq_b directly in the final [tokens/stream, n_head, n_kv, stream] layout (the
+`permute(kq_b, 2,0,1,3)` reorders axes to put tokens/stream first).
 Sizing: 4 removed dispatches per visit = 168 nodes/step at ~2.4us = ~0.4ms = ~+1.3% c1.
 Risk: medium - the gather index math must reproduce the two permutes exactly, and the
 sink subtraction must keep its order (`s - t` then exp, per the builder comment).
 Ladder would be: digest gate (pure movement -> bit-exact), same-binary toggle, 6 reps.
 Not prepared as a patch: the index derivation needs a careful pass, and a wrong mapping
 would produce plausible-looking garbage that only the digest gate would catch.
+
+### Index derivation (done, 2026-12-02)
+
+Shapes, read from `inkling2.cpp` attention block:
+- `table = mm(pad(attn_rel_bias), Rcur)` has ne `[n_kv, n_head, n_tokens]`
+- `sinks` is `[n_head]`, broadcast along ne0, so `sub` keeps `[n_kv, n_head, n_tokens]`
+- `permute(table, 1,0,2,3)` -> ne `[n_head, n_kv, n_tokens]`; element `[h, k, t] = table[k, h, t] - sinks[h]`
+- `rel_pos` is `[n_kv, n_tokens]` (I32); `ggml_get_rows` asserts `a->ne[2]==b->ne[1]`
+  (n_tokens == n_tokens) and `a->ne[3]==b->ne[2]` (1 == 1), result ne
+  `[a.ne0, b.ne0, b.ne1, b.ne2]` = `[n_head, n_kv, n_tokens, 1]`
+- `reshape_4d(n_head, n_kv, n_tokens/n_stream, n_stream)`
+- `cont(permute(kq_b, 2,0,1,3))` -> ne `[n_tokens/n_stream, n_head, n_kv, n_stream]`
+
+So the single kernel writes the final layout directly:
+
+```
+dst[i_tok, h, i_kv, s] = table[rel_pos[i_kv, i_tok], h, i_tok] - sinks[h]
+   where i_tok = i_tok_in_stream + s * (n_tokens / n_stream)
+```
+
+The subtraction order is preserved: `table - sinks` before exp, exactly as the builder
+comment states (`exp(s - t)/(1 + sum(exp(s - t)))`). Only `mm` and this gather remain;
+`sub`, both `permute`s, the `cont`s and `reshape_4d` all fold into the gather's index math.
+The kernel needs `n_stream`, `n_kv`, `n_head`, and `n_tokens/n_stream` as scalars, plus the
+`table` pointer, the `rel_pos` I32 buffer and the `sinks` F32 buffer. Still digest-gated
+(pure movement, so bit-exact) before any timing.
 
 ## P20 - Q8_0 expert reference (measurement only, never shipped)
 

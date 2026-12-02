@@ -1,6 +1,6 @@
 {
  "spec": {
-  "name": "skippy-inkling2-metal-ab-soa-f75d85f2944b-f75d85f2944b0d773d6fc04255c46245e59909cd",
+  "name": "skippy-inkling2-metal-ab-soa-c0ee373bbce6-c0ee373bbce65ae696c0a210a10468536f81c3fb",
   "priority": 50,
   "retries": 0,
   "target": {
@@ -21,7 +21,7 @@
     "repos": [
      {
       "url": "https://github.com/Mesh-LLM/skippy.git",
-      "rev": "f75d85f2944b0d773d6fc04255c46245e59909cd",
+      "rev": "c0ee373bbce65ae696c0a210a10468536f81c3fb",
       "submodules": false,
       "path": "skippy"
      }
@@ -37,12 +37,12 @@
     "quant": "IQ4_NL"
    },
    "env": {
-    "JIANYANG_COMMIT": "f75d85f2944b0d773d6fc04255c46245e59909cd",
+    "JIANYANG_COMMIT": "c0ee373bbce65ae696c0a210a10468536f81c3fb",
     "JIANYANG_REPO_DIR": "skippy",
     "INKLING2_REPS": "6",
     "INKLING2_CTX": "12288"
    },
-   "command": "# Same-binary A/B for candidate P18: the control disables only the IQ4_NL expert\n# repack (INKLING2_MOE_SOA_DISABLE), the candidate runs the repacked SoA GEMV.\n# The repack is value-identical, so the greedy sanity digest must match; the\n# script also proves both the repack and the SoA kernel selection fired.\nset +e\nset -uo pipefail\ncd \"${JIANYANG_REPO_DIR:-skippy}\" || exit 90\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH\"\nexport PYTHONUNBUFFERED=1\nbash evals/inkling2-metal-hillclimb/job/run_ab_soa.sh\nrc=$?\necho \"ab_soa rc=$rc\"\nexit $rc\n",
+   "command": "# Same-binary A/B for candidate P18: the control leaves the IQ4_NL expert rows\n# interleaved (no env), the candidate sets INKLING2_MOE_SOA=1 to repack them.\n# Both phases load with --mmap=false so the repack write has a writable buffer.\n# The repack is value-identical, so the greedy sanity digest must match; the\n# script also proves both the repack and the SoA kernel selection fired.\nset +e\nset -uo pipefail\ncd \"${JIANYANG_REPO_DIR:-skippy}\" || exit 90\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH\"\nexport PYTHONUNBUFFERED=1\nbash evals/inkling2-metal-hillclimb/job/run_ab_soa.sh\nrc=$?\necho \"ab_soa rc=$rc\"\nexit $rc\n",
    "volumes": []
   },
   "harness": {
