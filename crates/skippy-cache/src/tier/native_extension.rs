@@ -87,7 +87,7 @@ impl L3Tier {
             pages.append_run(block, &mut tail, geometry, reused)?;
         }
         ensure!(tail.is_empty(), "unused native extension KV bytes");
-        for chunk in extension.recurrent.chunks(self.segment_bytes) {
+        for chunk in extension.recurrent.chunks(self.slice_bytes.get_usize()) {
             pages.append(
                 chunk.len() as u64,
                 Some(chunk),

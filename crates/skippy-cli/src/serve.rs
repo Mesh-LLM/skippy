@@ -152,6 +152,7 @@ async fn serve_public(args: ServeCommandArgs) -> Result<()> {
 }
 
 async fn serve_binary_stage(mut args: ServeCommandArgs) -> Result<()> {
+    crate::disk_cache::apply_l3_slice_flag(args.public.kv_cache_l3_slice_bytes.as_deref())?;
     let disk_cache = crate::disk_cache::from_public_settings(
         args.public.kv_cache_disk.as_deref(),
         args.public.kv_cache_disk_dir.clone(),

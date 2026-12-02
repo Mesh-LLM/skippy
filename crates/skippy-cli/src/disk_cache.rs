@@ -67,6 +67,21 @@ pub(crate) fn from_public_settings(
     }))
 }
 
+/// The serving crate reads its L3 slice size from the environment, so a CLI
+/// override is validated here and exported rather than passed through.
+pub(crate) const L3_SLICE_BYTES_ENV: &str = "SKIPPY_L3_SLICE_BYTES";
+
+pub(crate) fn apply_l3_slice_flag(value: Option<&str>) -> Result<()> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    skippy_cache::L3SliceBytes::parse_override(Some(value)).context("--kv-cache-l3-slice-bytes")?;
+    // SAFETY: applied once at CLI startup, before any serving stage thread
+    // reads the environment.
+    unsafe { std::env::set_var(L3_SLICE_BYTES_ENV, value.trim()) }
+    Ok(())
+}
+
 fn env_utf8(name: &str) -> Result<Option<String>> {
     std::env::var_os(name)
         .map(|value| {

@@ -12,7 +12,6 @@ use crate::kv_integration::config::durable_spill::{
     DurableSpillPayload, DurableSpillReservation, PendingDurableSpill,
 };
 
-const CAPTURE_STEP_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CAPTURE_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub(super) struct NativePrefixCapture {
@@ -33,7 +32,13 @@ pub(in crate::kv_integration) struct NativeCapturePayload {
 }
 
 impl NativeCapturePayload {
-    fn step(&mut self, runtime: &mut RuntimeState, session: &str, sequence: i32) -> Result<bool> {
+    fn step(
+        &mut self,
+        runtime: &mut RuntimeState,
+        session: &str,
+        sequence: i32,
+        slice_bytes: L3SliceBytes,
+    ) -> Result<bool> {
         if let Some(attention) = self.attention.as_mut()
             && attention.step(runtime, session, sequence)?
         {
@@ -42,7 +47,7 @@ impl NativeCapturePayload {
         if self.recurrent_copied == self.recurrent_bytes {
             return Ok(false);
         }
-        let bytes = (self.recurrent_bytes - self.recurrent_copied).min(CAPTURE_STEP_BYTES);
+        let bytes = (self.recurrent_bytes - self.recurrent_copied).min(slice_bytes.get_usize());
         let mut chunk = vec![0; bytes];
         runtime.copy_resident_recurrent_range(
             session,
@@ -114,7 +119,10 @@ impl KvStageIntegration {
         if capture.entry.seq_id != entry.seq_id || capture.entry.page_id != entry.page_id {
             return Ok(ControlFlow::Break(false));
         }
-        if capture.payload.step(runtime, session, entry.seq_id)? {
+        if capture
+            .payload
+            .step(runtime, session, entry.seq_id, self.slice_bytes)?
+        {
             return Ok(ControlFlow::Continue(()));
         }
 
@@ -195,7 +203,8 @@ impl KvStageIntegration {
                 let tail = runtime
                     .resident_kv_page_desc(session, sequence, start..tokens)
                     .ok()?;
-                let geometry = config::kv_page_geometry(&tail, tail.payload_bytes)?;
+                let geometry =
+                    config::kv_page_geometry(&tail, tail.payload_bytes, self.slice_bytes)?;
                 (tail.token_start == start
                     && tail.token_count == tokens - start
                     && geometry.blocks == extension.geometry.blocks
@@ -215,8 +224,7 @@ impl KvStageIntegration {
         }
         let attention = match capture_desc {
             Some(desc) => {
-                let Some(attention) = AttentionCapture::new(desc, CAPTURE_STEP_BYTES as u64)?
-                else {
+                let Some(attention) = AttentionCapture::new(desc, self.slice_bytes.get())? else {
                     return Ok(None);
                 };
                 Some(attention)

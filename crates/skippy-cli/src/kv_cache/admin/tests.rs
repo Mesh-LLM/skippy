@@ -1,5 +1,5 @@
 use super::*;
-use skippy_cache::{ExactStatePayload, StoreLimits};
+use skippy_cache::{ExactStatePayload, L3SliceBytes, MIN_L3_SLICE_BYTES, StoreLimits};
 
 const LIMIT: u64 = 1024 * 1024;
 
@@ -12,7 +12,11 @@ async fn authorized_control_uses_live_counters_and_preserves_pinned_state() {
     let directory = tempfile::tempdir().unwrap();
     let manager = owner(&directory);
     let admin = start(Some(&manager)).await.unwrap().unwrap();
-    let tier = manager.tier_for_model("model-a".into(), "state".into(), 1024);
+    let tier = manager.tier_for_model(
+        "model-a".into(),
+        "state".into(),
+        L3SliceBytes::new(MIN_L3_SLICE_BYTES).unwrap(),
+    );
     let key = tier
         .spill(
             "namespace",
@@ -71,7 +75,10 @@ async fn unauthorized_control_cannot_clear_the_live_cache() {
     let directory = tempfile::tempdir().unwrap();
     let manager = owner(&directory);
     let _admin = start(Some(&manager)).await.unwrap().unwrap();
-    let tier = manager.tier("state".into(), 1024);
+    let tier = manager.tier(
+        "state".into(),
+        L3SliceBytes::new(MIN_L3_SLICE_BYTES).unwrap(),
+    );
     tier.spill(
         "namespace",
         &[1, 2, 3],
@@ -133,7 +140,10 @@ async fn degraded_owner_exposes_the_storage_error_and_uncapped_prune_requires_a_
     let directory = tempfile::tempdir().unwrap();
     let manager = L3CacheManager::acquire(directory.path(), StoreLimits::new(0, 0)).unwrap();
     let _admin = start(Some(&manager)).await.unwrap().unwrap();
-    let tier = manager.tier("state".into(), 1024);
+    let tier = manager.tier(
+        "state".into(),
+        L3SliceBytes::new(MIN_L3_SLICE_BYTES).unwrap(),
+    );
     let hashed = skippy_cache::l3_namespace_key("namespace");
     let blocker = manager
         .root()

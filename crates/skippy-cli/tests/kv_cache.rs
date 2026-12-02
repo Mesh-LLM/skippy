@@ -9,7 +9,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use skippy_cache::{ExactStatePayload, L3CacheManager, StoreLimits};
+use skippy_cache::{ExactStatePayload, L3CacheManager, L3SliceBytes, StoreLimits};
 
 const BUDGET: u64 = 32 * 1024 * 1024;
 const RESERVE: u64 = 1024 * 1024 * 1024;
@@ -39,7 +39,11 @@ fn report(output: Output) -> Value {
 }
 
 fn seed(manager: &L3CacheManager, model: &str, marker: u8) {
-    let tier = manager.tier_for_model(model.to_owned(), model.to_owned(), 64 * 1024);
+    let tier = manager.tier_for_model(
+        model.to_owned(),
+        model.to_owned(),
+        L3SliceBytes::new(64 * 1024).unwrap(),
+    );
     tier.spill(
         model,
         &[1, 2, 3],
@@ -343,7 +347,11 @@ fn replacement_reconciles_a_killed_owner_and_reloads_its_committed_state() {
     assert_eq!(recovered["usage"]["manifests"], 1);
     assert!(!root.join("segments/.tmp-abandoned").exists());
     let replacement = L3CacheManager::acquire(&root, StoreLimits::new(BUDGET, RESERVE)).unwrap();
-    let tier = replacement.tier_for_model("model-a".into(), "model-a".into(), 64 * 1024);
+    let tier = replacement.tier_for_model(
+        "model-a".into(),
+        "model-a".into(),
+        L3SliceBytes::new(64 * 1024).unwrap(),
+    );
     let fill = tier
         .fill_longest("model-a", &[1, 2, 3], 8)
         .unwrap()

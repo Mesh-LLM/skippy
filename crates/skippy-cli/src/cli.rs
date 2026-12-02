@@ -389,6 +389,11 @@ pub struct ServeOpenAiArgs {
     pub kv_cache_disk_dir: Option<PathBuf>,
     #[arg(long, help = "Minimum free disk space, such as 16GiB")]
     pub kv_cache_min_free: Option<String>,
+    #[arg(
+        long,
+        help = "L3 segment and capture slice size in bytes, such as 4194304; one setting drives both"
+    )]
+    pub kv_cache_l3_slice_bytes: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]

@@ -1,8 +1,8 @@
 use super::*;
 use crate::kv_integration::identity::durable_namespace;
 use skippy_cache::{
-    ExactStatePayload, L3CacheManager, StoreLimits, numerical_model_identity_for_stage,
-    prefix_namespace_hash,
+    ExactStatePayload, L3CacheManager, L3SliceBytes, MIN_L3_SLICE_BYTES, StoreLimits,
+    numerical_model_identity_for_stage, prefix_namespace_hash,
 };
 
 const ABI: [u32; 3] = [0, 1, 80];
@@ -68,18 +68,30 @@ fn stale_abi_backend_model_and_placement_miss_on_one_store() {
     {
         let publisher = L3CacheManager::acquire(directory.path(), limits).unwrap();
         let legacy_state = exact_state_identity_for_stage(&config, PAYLOAD);
-        let legacy = publisher.tier_for_model(original_model.clone(), legacy_state, 4096);
+        let legacy = publisher.tier_for_model(
+            original_model.clone(),
+            legacy_state,
+            L3SliceBytes::new(MIN_L3_SLICE_BYTES).unwrap(),
+        );
         let legacy_namespace = prefix_namespace_hash(&config, 0, None);
         let unrelated_tokens: Vec<i32> = (128..256).collect();
         legacy
             .spill(&legacy_namespace, &unrelated_tokens, &payload, None, None)
             .unwrap();
-        let tier = publisher.tier_for_model(original_model.clone(), original_state.clone(), 4096);
+        let tier = publisher.tier_for_model(
+            original_model.clone(),
+            original_state.clone(),
+            L3SliceBytes::new(MIN_L3_SLICE_BYTES).unwrap(),
+        );
         tier.spill(&original_namespace, &tokens, &payload, None, None)
             .unwrap();
     }
     let replacement = L3CacheManager::acquire(directory.path(), limits).unwrap();
-    let warm_tier = replacement.tier_for_model(original_model, original_state.clone(), 4096);
+    let warm_tier = replacement.tier_for_model(
+        original_model,
+        original_state.clone(),
+        L3SliceBytes::new(MIN_L3_SLICE_BYTES).unwrap(),
+    );
     let reads_before = replacement.activity().unwrap().bytes_read;
     assert!(
         warm_tier
@@ -96,8 +108,11 @@ fn stale_abi_backend_model_and_placement_miss_on_one_store() {
         let state = state_identity(variant, PAYLOAD, abi, devices).unwrap();
         assert_ne!(state, original_state);
         let prefix = namespace(variant, &state);
-        let tier =
-            replacement.tier_for_model(numerical_model_identity_for_stage(variant), state, 4096);
+        let tier = replacement.tier_for_model(
+            numerical_model_identity_for_stage(variant),
+            state,
+            L3SliceBytes::new(MIN_L3_SLICE_BYTES).unwrap(),
+        );
         assert!(tier.fill_longest(&prefix, &tokens, 4).unwrap().is_none());
     }
     assert_eq!(replacement.activity().unwrap().bytes_read, reads_before);

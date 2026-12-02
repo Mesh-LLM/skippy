@@ -12,7 +12,7 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use skippy_cache::{
-    CacheBlobStore, ExactStatePayload, ResidentActivationCache, ResidentCacheConfig,
+    CacheBlobStore, ExactStatePayload, L3SliceBytes, ResidentActivationCache, ResidentCacheConfig,
     SparseCheckpointPolicy, UnifiedRadixCache,
 };
 use skippy_metrics::attr as attr_key;
@@ -193,6 +193,8 @@ pub struct KvStageIntegration {
     pub(crate) exact_max_entries: usize,
     pub(crate) exact_byte_limits: ExactStateByteLimits,
     pub(crate) exact_state_record_worker: Arc<ExactStateRecordWorker>,
+    /// L3 segment size and capture slice size for this stage.
+    pub(crate) slice_bytes: L3SliceBytes,
     pub(crate) snapshot_export_failures: Arc<AtomicU64>,
     /// Records this stage skipped because the snapshot would not fit in host
     /// memory. The first one emits the stage's only warning for it.

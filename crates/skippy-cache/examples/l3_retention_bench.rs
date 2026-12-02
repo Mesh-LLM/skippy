@@ -9,10 +9,13 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
-use skippy_cache::{ExactStatePayload, L3CacheManager, L3Tier, StoreLimits};
+use skippy_cache::{
+    ExactStatePayload, L3CacheManager, L3SliceBytes, L3Tier, MIN_L3_SLICE_BYTES, StoreLimits,
+};
 
 const PAYLOAD_BYTES: usize = 64 * 1024;
-const SEGMENT_BYTES: usize = 1024;
+/// The smallest accepted slice; this bench only needs small segments.
+const SEGMENT_BYTES: u64 = MIN_L3_SLICE_BYTES;
 const NAMESPACE: &str = "l3-admission-synthetic-v1";
 
 #[derive(Serialize)]
@@ -66,8 +69,12 @@ fn spill(tier: &L3Tier, id: usize) -> Result<()> {
 }
 
 fn open(root: &Path, budget: u64) -> Result<L3Tier> {
-    Ok(L3CacheManager::acquire(root, StoreLimits::new(budget, 0))?
-        .tier("l3-admission-exact-state-v1".to_string(), SEGMENT_BYTES))
+    Ok(
+        L3CacheManager::acquire(root, StoreLimits::new(budget, 0))?.tier(
+            "l3-admission-exact-state-v1".to_string(),
+            L3SliceBytes::new(SEGMENT_BYTES)?,
+        ),
+    )
 }
 
 fn observe(
@@ -265,7 +272,7 @@ fn main() -> Result<()> {
         arm: args[3].clone(),
         repeat: args[4].parse()?,
         payload_bytes: PAYLOAD_BYTES,
-        segment_bytes: SEGMENT_BYTES,
+        segment_bytes: SEGMENT_BYTES as usize,
         observations,
     };
     fs::write(&output, serde_json::to_vec_pretty(&evidence)?)?;
