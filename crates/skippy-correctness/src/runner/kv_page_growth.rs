@@ -19,7 +19,8 @@
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use skippy_cache::{
-    ExactStatePayload, GeometryBlock, GeometryKind, L3Tier, PayloadGeometry, StoreLimits,
+    ExactStatePayload, GeometryBlock, GeometryKind, L3SliceBytes, L3Tier, PayloadGeometry,
+    StoreLimits,
 };
 use skippy_runtime::{
     GGML_TYPE_F16, MtpSource, RuntimeConfig, RuntimeKvPage, RuntimeKvPageDesc, StageModel,
@@ -195,7 +196,7 @@ pub fn kv_page_growth(args: KvPageGrowthArgs) -> Result<()> {
         &tier_root,
         StoreLimits::new(0, 0),
         "blake3:kv-page-growth".to_string(),
-        usize::try_from(args.segment_bytes).context("segment size exceeds usize")?,
+        L3SliceBytes::new(args.segment_bytes).context("segment size outside the L3 slice range")?,
     )
     .context("open L3 tier for the probe")?;
     let mut tier_written = 0u64;
