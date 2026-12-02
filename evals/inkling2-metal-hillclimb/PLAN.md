@@ -666,3 +666,43 @@ feeds convolve(), whose first node is ggml_reshape_3d with GGML_ASSERT(ggml_is_c
 a row view of a combined mm needs a cont each, so the "batch" would add a dispatch per
 visit. The one remaining stacking candidate with real value is the attention bias path
 (5 movable nodes per visit, ~+1.3% c1) - documented as P19b in PIPELINE.md.
+
+## SESSION 10 (2026-12-02): the SoA A/B failed on a missing proof, and the gate was inverted
+
+`job_ke1es7znt89k2nd` (pinned f75d85f2) failed with exit 1. The harness FATALed on both
+candidate phases: no `INKLING2_MOE_SOA tensors=` line at all, so the repack never ran.
+`DIGEST GATE: PASS` held (all four phases digest=52257a8a), but per protocol a missing
+proof rejects before timing - **no number recorded**.
+
+| phase | c1 | step |
+|---|---|---|
+| ctl1 | 35.70 | 28.01ms |
+| cand1 | 35.74 | 27.98ms |
+| ctl2 | 35.75 | 27.98ms |
+| cand2 | 35.76 | 27.96ms |
+
+The pinned rev predates the loop-ctor call: `llama_model_inkling2_loop::graph` delegates
+to the protected `no_build` ctor, whose body never runs `inkling2_ensure_moe_soa`. The
+function was defined and compiled but never invoked on the loop path, so the flat c1
+values are the same interleaved kernel measured four times.
+
+A second defect surfaced during the local smoke: model_support 0028's gate was inverted
+against its documented contract. The code repacked unless `INKLING2_MOE_SOA_DISABLE` was
+set, while the header and `run_ab_soa.sh` describe an opt-in. The control phase therefore
+repacked too, which would have contaminated the A/B even after the loop-ctor fix.
+
+Fix, verified locally on the M5 Max:
+- 0028 regenerated to a true opt-in: `if (!getenv("INKLING2_MOE_SOA")) return;`
+- the loop-ctor call stays (present at cc54d0bb8)
+- `run_ab_soa.sh` used an invalid `--no-mmap`; the CLI wants `--mmap=false`
+- patch hunk headers corrected after the edit (the added lines shifted the `+` offsets)
+
+prepare-llama pinned now reports upstream `5bacb7c868`, patched `cfb3d3649fbd`.
+
+Local firing proofs after rebuild:
+- control (no env): 0 SoA lines, no SoA kernel line - interleaved path
+- candidate (`INKLING2_MOE_SOA=1`): `INKLING2_MOE_SOA tensors=40 mb=10935.0` and
+  `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_soa nsg=2 nr0=2 smem=128`
+
+Next: re-submit the digest-gated ctl/cand/ctl/cand A/B at the corrected rev. Accept only
+at >= +1.5% c1 with spread <= +-0.3%. P19b stays blocked behind P18.

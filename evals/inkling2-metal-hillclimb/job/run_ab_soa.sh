@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # A/B job for the Inkling 2 Metal hill climb, candidate P18 (SoA expert repack).
-# One binary, one node, alternating order: control disables only the repack via
-# INKLING2_MOE_SOA_DISABLE, so both phases run the same compiled kernels for
-# everything else. The repack is value-identical, so the greedy sanity text must
-# match exactly; a mismatch rejects the candidate before any timing is recorded.
+# One binary, one node, alternating order: the candidate opts into the repack via
+# INKLING2_MOE_SOA, so both phases run the same compiled kernels for everything
+# else. The repack writes into the weights buffer, which needs a writable buffer
+# (--mmap=false), so both
+# phases load that way. The repack is value-identical, so the greedy sanity text
+# must match exactly; a mismatch rejects the candidate before any timing is recorded.
 #
 # Firing proofs, both required:
 #   candidate: INKLING2_MOE_SOA tensors=<n> mb=<m>   (n > 0)
@@ -64,7 +66,7 @@ start() {
   local tag="$1" disable_env="$2" i ready=0
   [[ -z "$disable_env" ]] || export "$disable_env"
   "$SKIPPY" --runtime-bundle "$BUNDLE" serve \
-    --model-path "$MODEL" --model-id "$MODEL_ID" --ctx-size "$CTX" --n-gpu-layers 999 \
+    --model-path "$MODEL" --model-id "$MODEL_ID" --ctx-size "$CTX" --n-gpu-layers 999 --mmap=false \
     --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 \
     --speculative-strategy disabled --startup-timeout-secs 1500 \
     --telemetry-level summary --telemetry-queue-capacity 1024 \
@@ -132,10 +134,10 @@ run_phase() {
 }
 
 # alternating order: ctl, cand, ctl, cand - drift shows up as ctl1 != ctl2
-run_phase ctl1 "INKLING2_MOE_SOA_DISABLE=1"
-run_phase cand1 ""
-run_phase ctl2 "INKLING2_MOE_SOA_DISABLE=1"
-run_phase cand2 ""
+run_phase ctl1 ""
+run_phase cand1 "INKLING2_MOE_SOA=1"
+run_phase ctl2 ""
+run_phase cand2 "INKLING2_MOE_SOA=1"
 
 # ---- digest gate: the repack is value-identical, so greedy text must match ---
 python3 - "$OUT" <<'PY'
