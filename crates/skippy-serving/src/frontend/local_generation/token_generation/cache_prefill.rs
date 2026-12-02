@@ -196,11 +196,12 @@ impl StageOpenAiBackend {
             max_tokens,
         );
         if deferred_suffix_prefill && capacity.admitted {
-            let prompt = PromptPrefill::begin(
+            let mut prompt = PromptPrefill::begin(
                 session_id,
                 cache_operation_deadline,
                 request.cancellation,
-                self.iteration_scheduler.prefilling(),
+                &self.config.batch,
+                &self.iteration_scheduler,
             );
             let exact_state = self
                 .kv
@@ -233,7 +234,7 @@ impl StageOpenAiBackend {
                     continue;
                 };
                 let checkpoint_prefill = self.prefill_suffix(
-                    &prompt,
+                    &mut prompt,
                     &request.prompt_token_ids[suffix_start..boundary],
                     None,
                     false,
@@ -262,7 +263,7 @@ impl StageOpenAiBackend {
             }
 
             let suffix_outcome = self.prefill_suffix(
-                &prompt,
+                &mut prompt,
                 &request.prompt_token_ids[suffix_start..],
                 request.sampling.enabled.then_some(request.sampling),
                 max_tokens > 0,

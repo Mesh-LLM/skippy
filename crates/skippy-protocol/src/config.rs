@@ -501,6 +501,10 @@ pub struct BatchConfig {
     /// unset, one microbatch.
     #[serde(default)]
     pub prefill_shared_tokens: Option<NonZeroU32>,
+    /// How long, in all, a prompt's prefill steps aside before its chunks for
+    /// requests generating tokens, in milliseconds; unset, it never does.
+    #[serde(default)]
+    pub prefill_yield_ms: Option<NonZeroU32>,
     /// Where the shared-prefix checkpoint lands.
     #[serde(default)]
     pub checkpoint_align: Option<CheckpointAlign>,

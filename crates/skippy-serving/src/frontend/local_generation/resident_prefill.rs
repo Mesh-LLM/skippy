@@ -1,11 +1,11 @@
 use crate::frontend::generation::StageOpenAiBackend;
-use crate::frontend::iteration_scheduler::DirectSession;
 use crate::frontend::iteration_scheduler::iteration_work::{IterationWork, PromptStart};
+use crate::frontend::iteration_scheduler::{DirectSession, IterationScheduler};
 use skippy_inference_api::{CancellationToken, InferenceError, InferenceResult};
 use skippy_protocol::{BatchConfig, PrefillChunk};
 use skippy_runtime::SamplingConfig;
 use std::num::NonZeroUsize;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const MAX_NATIVE_ITERATION_TOKENS: usize = 2_048;
 
@@ -21,6 +21,13 @@ enum PrefillChunking {
         alone: NonZeroUsize,
         shared: NonZeroUsize,
     },
+}
+
+/// How long, in all, a prompt may step aside for requests generating tokens.
+fn yield_budget(batch: &BatchConfig) -> Duration {
+    batch.prefill_yield_ms.map_or(Duration::ZERO, |ms| {
+        Duration::from_millis(u64::from(ms.get()))
+    })
 }
 
 impl PrefillChunking {
@@ -67,9 +74,12 @@ pub(super) struct PromptPrefill<'a> {
     start: PromptStart,
     deadline: Instant,
     cancellation: Option<&'a CancellationToken>,
+    /// How much longer the prompt may step aside for requests generating
+    /// tokens.
+    yield_left: Duration,
     /// Counts the prompt among the sessions the scheduler waits for, across
-    /// its checkpoint boundaries too.
-    _prefilling: DirectSession,
+    /// its checkpoint boundaries too; empty while it steps aside.
+    _prefilling: Option<DirectSession>,
 }
 
 impl<'a> PromptPrefill<'a> {
@@ -77,15 +87,35 @@ impl<'a> PromptPrefill<'a> {
         session_id: &'a str,
         deadline: Instant,
         cancellation: Option<&'a CancellationToken>,
-        prefilling: DirectSession,
+        batch: &BatchConfig,
+        scheduler: &IterationScheduler,
     ) -> Self {
         Self {
             session_id,
             start: PromptStart::next(),
             deadline,
             cancellation,
-            _prefilling: prefilling,
+            yield_left: yield_budget(batch),
+            _prefilling: Some(scheduler.prefilling()),
         }
+    }
+
+    /// Steps aside while other requests generate tokens, until they finish or
+    /// the prompt has stepped aside as long as it may in all. It leaves the
+    /// sessions a batch waits for meanwhile, so it holds none of their steps
+    /// up, and keeps its place among the prompts.
+    fn yield_to_generating(&mut self, scheduler: &IterationScheduler) {
+        let timeout = self
+            .yield_left
+            .min(self.deadline.saturating_duration_since(Instant::now()));
+        if timeout.is_zero() || scheduler.generating_sessions() == 0 {
+            return;
+        }
+        let stepped_aside = Instant::now();
+        self._prefilling = None;
+        scheduler.wait_until_none_generating(timeout);
+        self._prefilling = Some(scheduler.prefilling());
+        self.yield_left = self.yield_left.saturating_sub(stepped_aside.elapsed());
     }
 
     fn ensure_active(&self) -> InferenceResult<()> {
@@ -120,11 +150,12 @@ impl StageOpenAiBackend {
     /// cache-aware restore closure monopolizing the runtime through its whole
     /// suffix. Sampling is deliberately restricted to the final chunk. Every
     /// chunk carries the prompt's start, so the batch policy keeps the
-    /// prompt's place between chunks. Each chunk is sized when it is sent, from
-    /// the sessions generating tokens then.
+    /// prompt's place between chunks. Before each chunk the prompt may step
+    /// aside for requests generating tokens; the chunk is then sized from the
+    /// sessions generating tokens when it is sent.
     pub(super) fn prefill_suffix(
         &self,
-        prompt: &PromptPrefill<'_>,
+        prompt: &mut PromptPrefill<'_>,
         suffix: &[i32],
         sampling: Option<&SamplingConfig>,
         sample_last: bool,
@@ -147,6 +178,7 @@ impl StageOpenAiBackend {
         let mut runtime_lock_hold_ms = 0.0;
         let mut rest = suffix;
         while !rest.is_empty() {
+            prompt.yield_to_generating(&self.iteration_scheduler);
             prompt.ensure_active()?;
             let generating = self.iteration_scheduler.generating_sessions();
             let (chunk, tail) = rest.split_at(chunking.next(rest.len(), generating));
@@ -183,9 +215,10 @@ impl StageOpenAiBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::PrefillChunking;
+    use super::{PrefillChunking, yield_budget};
     use skippy_protocol::{BatchConfig, PrefillChunk};
     use std::num::NonZeroU32;
+    use std::time::Duration;
 
     fn adaptive(shared: Option<u32>) -> BatchConfig {
         BatchConfig {
@@ -220,5 +253,15 @@ mod tests {
         let chunking = PrefillChunking::resolve(&adaptive(Some(4096)), Some(512), 512);
         assert_eq!(chunking.next(4620, 0), 512);
         assert_eq!(chunking.next(4620, 1), 511);
+    }
+
+    #[test]
+    fn a_prompt_steps_aside_only_when_given_a_budget() {
+        assert_eq!(yield_budget(&BatchConfig::default()), Duration::ZERO);
+        let yielding = BatchConfig {
+            prefill_yield_ms: NonZeroU32::new(1500),
+            ..BatchConfig::default()
+        };
+        assert_eq!(yield_budget(&yielding), Duration::from_millis(1500));
     }
 }

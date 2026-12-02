@@ -365,6 +365,13 @@ pub const OPTIONS: &[OptionSpec] = &[
         "Tokens in an adaptive step shared with requests generating tokens, theirs included (default: one microbatch)",
     ),
     option(
+        "batch-prefill-yield-ms",
+        "scheduling",
+        "batch.prefill_yield_ms",
+        Kind::Unsigned,
+        "How long, in all, a prompt's prefill steps aside for requests generating tokens until they finish, in milliseconds (default: never)",
+    ),
+    option(
         "batch-checkpoint-align",
         "scheduling",
         "batch.checkpoint_align",
