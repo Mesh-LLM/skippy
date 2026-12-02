@@ -1,7 +1,8 @@
 use super::{
-    GgufCompactMeta, GgufHeader, GgufReader, GgufType, open_gguf_header, read_gguf_string,
-    read_gguf_value_as_bool_list, read_gguf_value_as_f32, read_gguf_value_as_string_opt,
-    read_gguf_value_as_u32, read_gguf_value_as_u32_list, read_u32, skip_gguf_value,
+    GgufCompactMeta, GgufHeader, GgufReader, GgufType, ShortConvState, open_gguf_header,
+    read_gguf_string, read_gguf_value_as_bool_list, read_gguf_value_as_f32,
+    read_gguf_value_as_string_opt, read_gguf_value_as_u32, read_gguf_value_as_u32_list, read_u32,
+    skip_gguf_value,
 };
 use std::io::{Seek, SeekFrom};
 use std::path::Path;
@@ -174,6 +175,18 @@ fn read_structural_field(
         "attention.recurrent_layers" => {
             if let Some(values) = read_gguf_value_as_bool_list(reader, value_type).ok()? {
                 meta.recurrent_layers = values;
+            }
+        }
+        "shortconv.l_cache" | "shortconv_kernel" => {
+            if let Some(width) = read_gguf_value_as_u32(reader, value_type)
+                .ok()?
+                .filter(|w| *w > 1)
+            {
+                meta.shortconv = if field == "shortconv.l_cache" {
+                    ShortConvState::HiddenOnRecurrentLayers { l_cache: width }
+                } else {
+                    ShortConvState::PackedOnEveryLayer { kernel: width }
+                };
             }
         }
         "rope.scale" | "rope.freq_base" => {

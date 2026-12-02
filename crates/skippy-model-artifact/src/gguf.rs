@@ -303,6 +303,21 @@ fn read_gguf_value_as_string_opt(
 /// state plus two rollback snapshots (`n_rs_seq = 2`).
 pub const DEFAULT_RECURRENT_STATE_PLANES: u64 = 3;
 
+/// Short-convolution state a model keeps beside its recurrent state, read from
+/// the GGUF's own keys rather than from the architecture name.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ShortConvState {
+    #[default]
+    Absent,
+    /// `<arch>.shortconv.l_cache`: the last `l_cache - 1` hidden-width inputs
+    /// on each layer that keeps no attention KV.
+    HiddenOnRecurrentLayers { l_cache: u32 },
+    /// `<arch>.shortconv_kernel`: four streams (K, V, attention output, MLP
+    /// output) of the last `kernel - 1` inputs on every layer, K and V sized
+    /// for the widest layer.
+    PackedOnEveryLayer { kernel: u32 },
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GgufCompactMeta {
     pub architecture: String,
@@ -349,6 +364,7 @@ pub struct GgufCompactMeta {
     pub ssm_group_count: u32,
     pub recurrent_layers: Vec<bool>,
     pub full_attention_interval: u32,
+    pub shortconv: ShortConvState,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -456,6 +472,64 @@ impl GgufCompactMeta {
             .into_iter()
             .map(|recurrent| if recurrent { bytes } else { 0 })
             .collect()
+    }
+
+    /// F32 bytes of short-convolution state for one native sequence, per
+    /// layer: what one exact-state snapshot copies beyond the recurrent plane.
+    /// Layers without it report zero.
+    pub fn shortconv_plane_bytes_by_layer(&self) -> Vec<u64> {
+        const F32_BYTES: u64 = 4;
+
+        let layers = self.layer_count as usize;
+        match self.shortconv {
+            ShortConvState::Absent => vec![0; layers],
+            ShortConvState::HiddenOnRecurrentLayers { l_cache } => {
+                let bytes = u64::from(l_cache.saturating_sub(1))
+                    .saturating_mul(u64::from(self.embedding_size))
+                    .saturating_mul(F32_BYTES);
+                self.attention_free_layers_by_head_counts()
+                    .into_iter()
+                    .map(|attention_free| if attention_free { bytes } else { 0 })
+                    .collect()
+            }
+            ShortConvState::PackedOnEveryLayer { kernel } => {
+                let heads = u64::from(self.effective_kv_head_count().unwrap_or_default());
+                let head_width = |explicit: u32| {
+                    if explicit > 0 {
+                        u64::from(explicit)
+                    } else {
+                        u64::from(self.embedding_size)
+                            .checked_div(u64::from(self.head_count))
+                            .unwrap_or_default()
+                    }
+                };
+                let key_width = head_width(self.key_length.max(self.key_length_swa));
+                let value_width = head_width(self.value_length.max(self.value_length_swa));
+                let columns = heads
+                    .saturating_mul(key_width.saturating_add(value_width))
+                    .saturating_add(u64::from(self.embedding_size).saturating_mul(2));
+                let bytes = u64::from(kernel.saturating_sub(1))
+                    .saturating_mul(columns)
+                    .saturating_mul(F32_BYTES);
+                vec![bytes; layers]
+            }
+        }
+    }
+
+    /// The layers the GGUF itself marks as keeping no attention KV: its
+    /// explicit mask, else the zeros of its per-layer KV head counts.
+    fn attention_free_layers_by_head_counts(&self) -> Vec<bool> {
+        let layers = self.layer_count as usize;
+        if self.recurrent_layers.len() == layers {
+            self.recurrent_layers.clone()
+        } else if self.kv_head_counts.len() == layers {
+            self.kv_head_counts
+                .iter()
+                .map(|heads| *heads == 0)
+                .collect()
+        } else {
+            vec![false; layers]
+        }
     }
 
     /// Recurrent bytes charged by topology planning for one configured lane.
@@ -1512,6 +1586,106 @@ mod tests {
         assert_eq!(meta.k_cache_bytes_per_token_f16(), Some(247_808));
         assert_eq!(meta.v_cache_bytes_per_token_f16(), Some(247_808));
         assert_eq!(meta.kv_cache_bytes_per_token_f16(), Some(495_616));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn scan_gguf_compact_meta_prices_inkling_packed_shortconv_state_on_every_layer() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&0i64.to_le_bytes());
+        bytes.extend_from_slice(&8i64.to_le_bytes());
+        push_gguf_string(&mut bytes, "general.architecture");
+        bytes.extend_from_slice(&(GgufType::String as u32).to_le_bytes());
+        push_gguf_string(&mut bytes, "inkling");
+        push_u32_kv(&mut bytes, "inkling.embedding_length", 6144);
+        push_u32_kv(&mut bytes, "inkling.attention.head_count", 64);
+        let kv_head_counts = (0..66)
+            .map(|layer| if layer % 6 == 5 { 8 } else { 16 })
+            .collect::<Vec<_>>();
+        push_u32_array_kv(
+            &mut bytes,
+            "inkling.attention.head_count_kv",
+            &kv_head_counts,
+        );
+        push_u32_kv(&mut bytes, "inkling.block_count", 66);
+        push_u32_kv(&mut bytes, "inkling.attention.key_length", 128);
+        push_u32_kv(&mut bytes, "inkling.attention.value_length", 128);
+        push_u32_kv(&mut bytes, "inkling.shortconv_kernel", 4);
+
+        let path = write_bytes("skippy-model-artifact-gguf-inkling-shortconv", &bytes);
+        let meta = scan_gguf_compact_meta(&path).expect("should parse GGUF");
+        assert_eq!(
+            meta.shortconv,
+            ShortConvState::PackedOnEveryLayer { kernel: 4 }
+        );
+        // Three columns of (2048 K + 2048 V + 2 * 6144 hidden) f32 per layer.
+        let per_layer = 3 * (2048 + 2048 + 2 * 6144) * 4;
+        assert_eq!(meta.shortconv_plane_bytes_by_layer(), vec![per_layer; 66]);
+        assert_eq!(per_layer * 66, 12_976_128);
+        assert_eq!(meta.recurrent_plane_bytes_per_native_sequence(), 0);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn scan_gguf_compact_meta_prices_hidden_width_shortconv_state_on_attention_free_layers() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&0i64.to_le_bytes());
+        bytes.extend_from_slice(&5i64.to_le_bytes());
+        push_gguf_string(&mut bytes, "general.architecture");
+        bytes.extend_from_slice(&(GgufType::String as u32).to_le_bytes());
+        push_gguf_string(&mut bytes, "lfm2");
+        push_u32_kv(&mut bytes, "lfm2.embedding_length", 1024);
+        push_u32_kv(&mut bytes, "lfm2.block_count", 16);
+        let attention_layers = [2usize, 5, 8, 10, 12, 14];
+        let kv_head_counts = (0..16)
+            .map(|layer| {
+                if attention_layers.contains(&layer) {
+                    8
+                } else {
+                    0
+                }
+            })
+            .collect::<Vec<_>>();
+        push_u32_array_kv(&mut bytes, "lfm2.attention.head_count_kv", &kv_head_counts);
+        push_u32_kv(&mut bytes, "lfm2.shortconv.l_cache", 3);
+
+        let path = write_bytes("skippy-model-artifact-gguf-lfm2-shortconv", &bytes);
+        let meta = scan_gguf_compact_meta(&path).expect("should parse GGUF");
+        assert_eq!(
+            meta.shortconv,
+            ShortConvState::HiddenOnRecurrentLayers { l_cache: 3 }
+        );
+        let expected = kv_head_counts
+            .iter()
+            .map(|heads| if *heads == 0 { 2 * 1024 * 4 } else { 0 })
+            .collect::<Vec<u64>>();
+        assert_eq!(meta.shortconv_plane_bytes_by_layer(), expected);
+        assert_eq!(expected.iter().sum::<u64>(), 10 * 8_192);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_shortconv_width_of_one_keeps_no_state() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GGUF");
+        bytes.extend_from_slice(&2u32.to_le_bytes());
+        bytes.extend_from_slice(&0i64.to_le_bytes());
+        bytes.extend_from_slice(&4i64.to_le_bytes());
+        push_gguf_string(&mut bytes, "general.architecture");
+        bytes.extend_from_slice(&(GgufType::String as u32).to_le_bytes());
+        push_gguf_string(&mut bytes, "lfm2");
+        push_u32_kv(&mut bytes, "lfm2.embedding_length", 64);
+        push_u32_kv(&mut bytes, "lfm2.block_count", 3);
+        push_u32_kv(&mut bytes, "lfm2.shortconv.l_cache", 1);
+
+        let path = write_bytes("skippy-model-artifact-gguf-shortconv-width-one", &bytes);
+        let meta = scan_gguf_compact_meta(&path).expect("should parse GGUF");
+        assert_eq!(meta.shortconv, ShortConvState::Absent);
+        assert_eq!(meta.shortconv_plane_bytes_by_layer(), vec![0; 3]);
         let _ = std::fs::remove_file(path);
     }
 

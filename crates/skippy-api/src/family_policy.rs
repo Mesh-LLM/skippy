@@ -145,9 +145,9 @@ fn scan_stage_cache_meta(path: &Path) -> Option<GgufCompactMeta> {
 }
 
 /// The exact-state catalog's soft budget for a stage: half of one context
-/// window of the attention KV the stage's layers keep, plus the recurrent
-/// state of one snapshot per lane. Layers that keep recurrent state instead of
-/// KV cost no KV.
+/// window of the attention KV the stage's layers keep, plus the recurrent and
+/// short-convolution state of one snapshot per lane. Layers that keep
+/// recurrent state instead of KV cost no KV.
 fn estimate_stage_cache_max_bytes(config: &StageConfig, meta: &GgufCompactMeta) -> Option<u64> {
     let stage_layers = config.layer_start..config.layer_end;
     if stage_layers.is_empty() {
@@ -201,10 +201,14 @@ fn estimate_stage_cache_max_bytes(config: &StageConfig, meta: &GgufCompactMeta) 
         .try_fold(0u64, |total, bytes| total.checked_add(bytes?))?;
     let attention_budget = kv_bytes_per_token.checked_mul(u64::from(config.ctx_size.max(1)))? / 2;
 
-    let plane_bytes = meta.recurrent_plane_bytes_by_layer();
-    let recurrent_bytes_per_snapshot = stage_layers
-        .filter_map(|layer| plane_bytes.get(layer as usize).copied())
-        .fold(0u64, u64::saturating_add);
+    let stage_state_bytes = |planes: &[u64]| {
+        stage_layers
+            .clone()
+            .filter_map(|layer| planes.get(layer as usize).copied())
+            .fold(0u64, u64::saturating_add)
+    };
+    let recurrent_bytes_per_snapshot = stage_state_bytes(&meta.recurrent_plane_bytes_by_layer())
+        .saturating_add(stage_state_bytes(&meta.shortconv_plane_bytes_by_layer()));
     let recurrent_allowance =
         recurrent_bytes_per_snapshot.saturating_mul(u64::from(config.lane_count.max(1)));
 
@@ -241,6 +245,7 @@ fn ggml_block_bytes(elements: u64, block_size: u64, type_size: u64) -> Option<u6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skippy_model_artifact::gguf::ShortConvState;
 
     fn stage_config() -> StageConfig {
         StageConfig {
@@ -318,6 +323,67 @@ mod tests {
         assert_eq!(
             estimate_stage_cache_max_bytes(&config, &meta),
             Some(attention + 3 * plane * 2)
+        );
+    }
+
+    #[test]
+    fn inkling_shortconv_state_adds_one_snapshot_per_lane_to_the_stage_budget() {
+        let mut config = stage_config();
+        config.layer_end = 66;
+        config.ctx_size = 4096;
+        config.lane_count = 4;
+        config.cache_type_k = "f16".to_string();
+        config.cache_type_v = "f16".to_string();
+        let kv_head_counts = (0..66)
+            .map(|layer| if layer % 6 == 5 { 8 } else { 16 })
+            .collect::<Vec<u32>>();
+        let meta = GgufCompactMeta {
+            layer_count: 66,
+            embedding_size: 6144,
+            head_count: 64,
+            kv_head_counts: kv_head_counts.clone(),
+            key_length: 128,
+            value_length: 128,
+            shortconv: ShortConvState::PackedOnEveryLayer { kernel: 4 },
+            ..Default::default()
+        };
+        let kv_bytes_per_token = kv_head_counts
+            .iter()
+            .map(|heads| u64::from(*heads) * 128 * 2 * 2)
+            .sum::<u64>();
+        let attention = kv_bytes_per_token * 4096 / 2;
+        let shortconv_snapshot = 66 * 3 * (2048 + 2048 + 2 * 6144) * 4;
+        assert_eq!(
+            estimate_stage_cache_max_bytes(&config, &meta),
+            Some(attention + 4 * shortconv_snapshot)
+        );
+    }
+
+    #[test]
+    fn lfm2_shortconv_state_is_priced_on_the_stage_layers_that_keep_it() {
+        let mut config = stage_config();
+        config.layer_end = 3;
+        config.lane_count = 2;
+        let without = GgufCompactMeta {
+            layer_count: 4,
+            embedding_size: 512,
+            head_count: 8,
+            kv_head_counts: vec![0, 0, 4, 0],
+            key_length: 64,
+            value_length: 64,
+            ..Default::default()
+        };
+        let with = GgufCompactMeta {
+            shortconv: ShortConvState::HiddenOnRecurrentLayers { l_cache: 3 },
+            ..without.clone()
+        };
+        // Two stage layers keep the state; the fourth layer is another stage's.
+        let shortconv_snapshot = 2 * 2 * 512 * 4;
+        assert_eq!(
+            estimate_stage_cache_max_bytes(&config, &with)
+                .zip(estimate_stage_cache_max_bytes(&config, &without))
+                .map(|(with, without)| with - without),
+            Some(2 * shortconv_snapshot)
         );
     }
 
