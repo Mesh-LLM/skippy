@@ -750,7 +750,7 @@ class RejectionTests(unittest.TestCase):
         (Path(directory) / "profile_export.jsonl").write_text(
             "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
 
-    def drive(self, directory, may_reject, sent=(), fails=False):
+    def drive(self, directory, may_reject, sent=(), fails=False, point=None):
         """run_point with AIPerf faked: the server logs sending `sent` while the point runs, and
         AIPerf exits non-zero, with no summary export, when every measured request failed."""
         from subprocess import CalledProcessError
@@ -766,7 +766,7 @@ class RejectionTests(unittest.TestCase):
                 raise CalledProcessError(1, ["aiperf"])
 
         with patch("lib.performance_load.command", side_effect=load):
-            return run_point("http://127.0.0.1:9337", self.point, "org/m@rev", "/t", 2, Path(directory),
+            return run_point("http://127.0.0.1:9337", point or self.point, "org/m@rev", "/t", 2, Path(directory),
                              may_reject=may_reject, server_log=log, context=8192)
 
     def test_rejection_counts_failed_and_cut_short_requests_among_the_measured_ones(self):
@@ -840,6 +840,24 @@ class RejectionTests(unittest.TestCase):
             self.assertEqual((metrics["output_tok_s"], rejected), (120.5, None))
             with self.assertRaises(CalledProcessError):
                 self.drive(directory, may_reject=True, fails=True)
+
+    def test_a_server_that_may_not_reject_fails_a_point_it_cut_short(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as directory:
+            self.write(directory, served=3, cut_short=1)
+            (Path(directory) / "profile_export_aiperf.json").write_text(json.dumps(self.summary))
+            # No refusal is logged for the stream: only a server that may reject is asked for one.
+            with self.assertRaisesRegex(ValueError, "cut 1 of 4 streams short"):
+                self.drive(directory, may_reject=False)
+            self.assertEqual(self.drive(directory, may_reject=True, sent=[self.full])[1]["cut_short"], 1)
+
+    def test_a_point_that_runs_for_a_time_is_measured_without_a_request_count(self):
+        from tempfile import TemporaryDirectory
+        # AgentX has no request count for its export to be held to, so its streams are not checked.
+        with TemporaryDirectory() as directory, patch("lib.performance_load.verify_corpus"):
+            (Path(directory) / "profile_export_aiperf.json").write_text(json.dumps(self.summary))
+            metrics, rejected = self.drive(directory, may_reject=False, point=CONVERSATIONS["points"][0])
+            self.assertEqual((metrics["output_tok_s"], rejected), (120.5, None))
 
     def test_a_rejected_point_is_a_sample_only_while_its_server_stays_up(self):
         from tempfile import TemporaryDirectory

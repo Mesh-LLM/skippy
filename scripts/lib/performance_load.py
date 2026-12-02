@@ -144,18 +144,15 @@ def sent_errors(log, offset):
         return [found.group(1).strip() for found in SENT.finditer(stream.read().decode("utf-8", "replace"))]
 
 
-def rejection(directory, requests, sent):
-    """What the server failed among the measured requests, from AIPerf's per-request export,
-    checked against `sent`, the errors the server logged sending while the point ran.
+def unserved(directory, requests):
+    """The measured requests the server did not serve in full, from AIPerf's per-request export:
+    its errors as JSON text with their counts and how many streams were cut short, then every
+    warmup request's record.
 
     AIPerf records an error for a request the server answers with one. A stream that ends on
     an error event it counts as served and leaves without an output length: that request is
-    cut short here. Neither always keeps the server's reason, so the server must have logged a
-    full pool once for each request failed or cut short. Its log has no phases, so that holds
-    only while every warmup request was served in full. None when nothing failed, and None unless
-    the export accounts for every measured request, so a load run that broke off is never taken
-    for the server's answer. Any other error, in the export or the server's log, is a fault, at
-    this point as at every other: it raises.
+    cut short here. None when nothing failed, and None unless the export accounts for every
+    measured request, so a load run that broke off is never taken for the server's answer.
     """
     exports = list(directory.rglob("profile_export.jsonl"))
     if len(exports) != 1:
@@ -170,6 +167,23 @@ def rejection(directory, requests, sent):
                     and "output_sequence_length" not in (record.get("metrics") or {}))
     if len(measured) != requests or not (failed or cut_short):
         return None
+    return failed, cut_short, warmup
+
+
+def rejection(directory, requests, sent):
+    """What the server failed among the measured requests, from AIPerf's per-request export,
+    checked against `sent`, the errors the server logged sending while the point ran.
+
+    AIPerf does not always keep the server's reason for a request failed or cut short, so the
+    server must have logged a full pool once for each. Its log has no phases, so that holds
+    only while every warmup request was served in full. None when `unserved` is None. Any other
+    error, in the export or the server's log, is a fault, at this point as at every other: it
+    raises.
+    """
+    found = unserved(directory, requests)
+    if found is None:
+        return None
+    failed, cut_short, warmup = found
     unexplained = [error for error in failed if not any(text in error for text in POOL_FULL)]
     if unexplained:
         raise ValueError(f"{sum(failed[error] for error in unexplained)} of {requests} requests failed "
@@ -194,7 +208,12 @@ def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Pa
               context, rate=None):
     """One point's metrics, or null metrics and what the server rejected where it may reject.
     `server_log` is the server's log, whose lines from this point give its reasons for a rejection.
-    `context` is a lane's, which every turn of a replayed AgentX trace must fit."""
+    `context` is a lane's, which every turn of a replayed AgentX trace must fit.
+
+    AIPerf counts a stream cut short as served and measures the point from the requests that
+    finished. Where the server may not reject, that would report a broken point as a fast one,
+    so a cut-short stream fails the point instead.
+    """
     failure, entry = None, dataset(point)
     if entry is None:
         args = profile_args(endpoint, point, coordinate, tokenizer_path, warmup, directory, rate)
@@ -224,6 +243,12 @@ def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Pa
         return dict.fromkeys(METRICS), rejected
     if failure is not None:
         raise failure
+    # A point that runs for a time has no request count to hold AIPerf's export to, so its
+    # streams go unchecked.
+    if not may_reject and "requests" in point:
+        _, cut_short, _ = unserved(directory, point["requests"]) or (None, 0, None)
+        if cut_short:
+            raise ValueError(f'{point["id"]}: the server cut {cut_short} of {point["requests"]} streams short')
     # AIPerf 0.13.0 writes the summary at the artifact root and each phase under
     # phases/, so a recursive search sees three exports; the summary is the file
     # this point's numbers come from.
