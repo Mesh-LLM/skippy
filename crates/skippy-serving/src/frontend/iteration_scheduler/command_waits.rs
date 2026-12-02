@@ -138,15 +138,13 @@ impl SchedulerWorker {
 
     /// The sessions a batch waits for, as the policy's tuning says to count
     /// them. A prompt whose chunk has stepped aside is handing no step in, so
-    /// the direct count leaves it out.
+    /// neither count waits for it.
     pub(super) fn awaited_sessions(&self) -> usize {
-        match self.batch_policy.tuning().wait_sessions {
+        let sessions = match self.batch_policy.tuning().wait_sessions {
             WaitSessions::Runtime => self.active_runtime_sessions,
-            WaitSessions::Direct => self
-                .direct_sessions
-                .expected()
-                .saturating_sub(self.stepped_aside.len()),
-        }
+            WaitSessions::Direct => self.direct_sessions.expected(),
+        };
+        sessions.saturating_sub(self.stepped_aside.len())
     }
 
     /// Run the cache operations that admit sessions into the wave being

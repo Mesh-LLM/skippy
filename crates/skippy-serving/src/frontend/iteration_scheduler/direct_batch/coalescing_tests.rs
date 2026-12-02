@@ -112,6 +112,91 @@ fn a_prompt_chunk_steps_aside_until_the_last_generating_session_leaves() {
     assert_eq!(worker.awaited_sessions(), 1);
 }
 
+fn wait_for(worker: &mut SchedulerWorker, sessions: skippy_protocol::WaitSessions) {
+    let config = skippy_protocol::BatchConfig {
+        wait_sessions: Some(sessions),
+        ..Default::default()
+    };
+    worker.batch_policy = batch_policy(
+        skippy_protocol::BatchPolicyKind::default(),
+        BatchTuning::resolve(BatchPlatform::Other, &config, None),
+    );
+}
+
+fn generated_token(session: &str) -> DirectIteration {
+    let mut step = tests::direct_iteration(session, 1);
+    step.work = IterationWork::Generation;
+    step
+}
+
+#[test]
+fn runtime_waits_leave_out_a_prompt_whose_chunk_stepped_aside() {
+    let (commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    wait_for(&mut worker, skippy_protocol::WaitSessions::Runtime);
+    let _generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+    worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(
+        chunk_that_may_step_aside(),
+    )));
+    assert_eq!(worker.stepped_aside.len(), 1);
+    assert_eq!(worker.awaited_sessions(), 3);
+
+    for session in ["first", "second", "third"] {
+        worker.direct_iterations.push_back(generated_token(session));
+    }
+    commands
+        .send(SchedulerCommand::ExecuteIteration(Box::new(
+            generated_token("late"),
+        )))
+        .unwrap();
+
+    // The three generating sessions are all in: the batch runs without
+    // waiting for the prompt aside, so the late step stays unread.
+    assert!(worker.coalesce_direct_iterations());
+    assert_eq!(worker.direct_iterations.len(), 3);
+    assert!(worker.commands.try_recv().is_ok());
+}
+
+#[test]
+fn runtime_waits_count_a_prompt_again_once_its_chunk_is_queued() {
+    let (_commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    wait_for(&mut worker, skippy_protocol::WaitSessions::Runtime);
+    let generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+    worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(
+        chunk_that_may_step_aside(),
+    )));
+    assert_eq!(worker.awaited_sessions(), 3);
+
+    drop(generating);
+    worker.release_stepped_aside();
+
+    assert!(worker.stepped_aside.is_empty());
+    assert_eq!(worker.direct_iterations.len(), 1);
+    assert_eq!(worker.awaited_sessions(), 4);
+}
+
+#[test]
+fn waits_count_no_fewer_than_zero_sessions_whatever_is_aside() {
+    for sessions in [
+        skippy_protocol::WaitSessions::Runtime,
+        skippy_protocol::WaitSessions::Direct,
+    ] {
+        let (_commands, receiver) = std_mpsc::channel();
+        let mut worker = worker(receiver);
+        wait_for(&mut worker, sessions);
+        worker.active_runtime_sessions = 1;
+        let _generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+        for _ in 0..2 {
+            worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(
+                chunk_that_may_step_aside(),
+            )));
+        }
+        assert_eq!(worker.stepped_aside.len(), 2);
+        assert_eq!(worker.awaited_sessions(), 0, "{sessions:?}");
+    }
+}
+
 #[test]
 fn a_chunk_that_may_step_aside_is_queued_at_once_when_no_session_generates() {
     let (_commands, receiver) = std_mpsc::channel();
