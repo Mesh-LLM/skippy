@@ -8,7 +8,16 @@ use crate::runtime_state::panic_recovery::try_lock_runtime;
 
 impl SchedulerWorker {
     /// Give already-queued requests priority over the next checkpoint copy.
+    ///
+    /// A resident prefix capture copies and assembles a large KV page on the
+    /// scheduler thread. While a request is decoding it must not run: each
+    /// bounded step is followed by another scheduler turn, so the copy would
+    /// interleave with decode and stall every token. Leave the job offered and
+    /// resume it once no request is in flight; nothing here blocks on it.
     pub(super) fn run_prefix_capture_after_work(&mut self) -> bool {
+        if self.request_in_flight() {
+            return true;
+        }
         let Some(mut runtime) = try_lock_runtime(&self.runtime) else {
             return true;
         };
@@ -33,7 +42,23 @@ impl SchedulerWorker {
         }
     }
 
+    /// Whether any admitted request still has scheduler work, a sampling
+    /// lane, a decode wave, or token state in the runtime.
+    fn request_in_flight(&self) -> bool {
+        !self.requests.is_empty()
+            || !self.direct_iterations.is_empty()
+            || !self.verifications.is_empty()
+            || !self.drafts.is_empty()
+            || self.active_runtime_sessions > 0
+            || try_lock_runtime(&self.runtime).is_some_and(|runtime| {
+                runtime.nonempty_active_session_count() > 0 || runtime.active_session_count() > 0
+            })
+    }
+
     fn advance_prefix_capture(&mut self) -> bool {
+        if self.request_in_flight() {
+            return false;
+        }
         try_lock_runtime(&self.runtime).is_some_and(|mut runtime| runtime.run_prefix_capture_step())
     }
 

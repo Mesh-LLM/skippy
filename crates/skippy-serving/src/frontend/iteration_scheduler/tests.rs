@@ -640,6 +640,74 @@ fn queued_runtime_command_runs_between_prefix_capture_steps() {
 }
 
 #[test]
+fn prefix_capture_stays_off_the_decode_path_until_requests_drain() {
+    let mut runtime = RuntimeState::split_dflash_final_stage_for_test();
+    runtime.ensure_session_active("decoding-request").unwrap();
+    eprintln!(
+        "DEBUG sessions={} capture_work={}",
+        runtime.active_session_count(),
+        runtime.has_prefix_capture_work()
+    );
+    let steps = Arc::new(AtomicUsize::new(0));
+    let capture_steps = Arc::clone(&steps);
+    runtime.offer_prefix_capture("decoding-request", true, move |_, _| {
+        capture_steps.fetch_add(1, Ordering::Relaxed);
+        std::ops::ControlFlow::Continue(())
+    });
+    let (commands, receiver) = std_mpsc::sync_channel(8);
+    let mut worker = SchedulerWorker {
+        compute_meter: std::sync::Arc::default(),
+        runtime: Arc::new(Mutex::new(runtime)),
+        scheduler: Scheduler::new(build_scheduler_config(3, 64, 0, Some(8), Some(8), 8, false)),
+        requests: BTreeMap::new(),
+        direct_iterations: VecDeque::new(),
+        verifications: VecDeque::new(),
+        drafts: VecDeque::new(),
+        max_verify_iteration_tokens: 512,
+        cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
+        commands: receiver,
+        kv_capacity_tokens: 64,
+        max_direct_batch_size: 3,
+        direct_group_batch_size: 3,
+        batch_policy: crate::frontend::iteration_scheduler::batch_policy::default_policy(),
+        max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
+        max_commands_per_turn: 8,
+        iteration_interval: Duration::ZERO,
+        active_runtime_sessions: 0,
+        cache_wave_sessions: 0,
+        direct_wave_full: false,
+        telemetry: None,
+        last_served_direct: false,
+        last_served_cache_runtime: false,
+        last_emitted_lifecycle_counters: (0, 0, 0, 0),
+    };
+
+    // An active request keeps the offered capture queued: neither the
+    // post-turn hook nor the idle wait may copy or assemble it. The worker
+    // still serves queued commands while a capture waits.
+    assert!(worker.run_prefix_capture_after_work());
+    assert_eq!(steps.load(Ordering::Relaxed), 0);
+    drop(commands);
+    assert!(!worker.wait_idle());
+    assert_eq!(steps.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        worker.runtime.lock().unwrap().active_session_count(),
+        1,
+        "the offered capture is still queued behind the active request"
+    );
+
+    // Once the request drains, the idle wait advances the same capture.
+    worker
+        .runtime
+        .lock()
+        .unwrap()
+        .drop_session_timed("decoding-request")
+        .unwrap();
+    assert!(!worker.wait_idle());
+    assert_eq!(steps.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn detached_runtime_operation_returns_before_work_completes() {
     let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(3)));
     let (commands, receiver) = std_mpsc::sync_channel(8);
