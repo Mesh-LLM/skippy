@@ -1,7 +1,8 @@
-//! How the scheduler worker waits for commands: idle until work arrives,
-//! briefly while a cache operation defers, while a direct batch coalesces,
-//! and between iterations. Each wait is a debug span under `stage.scheduler`,
-//! so time the runtime sits unused between native calls has a name.
+//! How the scheduler worker waits for commands: idle until work arrives or a
+//! chunk that stepped aside is due another look, briefly while a cache
+//! operation defers, while a direct batch coalesces, and between iterations.
+//! Each wait is a debug span under `stage.scheduler`, so time the runtime sits
+//! unused between native calls has a name.
 
 use super::*;
 use skippy_protocol::WaitSessions;
@@ -23,6 +24,16 @@ impl SchedulerWorker {
                 self.handle_command(command);
                 true
             }
+        }
+    }
+
+    /// Wait while no work is queued: for the next command, or, with a chunk
+    /// aside, only until it is time to look at it again; false once the worker
+    /// should stop.
+    pub(super) fn wait_while_idle(&mut self) -> bool {
+        match self.stepped_aside.look_again_in(Instant::now()) {
+            None => self.wait_idle(),
+            Some(wait) => self.wait_for_scheduler_command("stage.scheduler_step_aside", wait),
         }
     }
 
@@ -126,11 +137,15 @@ impl SchedulerWorker {
     }
 
     /// The sessions a batch waits for, as the policy's tuning says to count
-    /// them.
+    /// them. A prompt whose chunk has stepped aside is handing no step in, so
+    /// the direct count leaves it out.
     pub(super) fn awaited_sessions(&self) -> usize {
         match self.batch_policy.tuning().wait_sessions {
             WaitSessions::Runtime => self.active_runtime_sessions,
-            WaitSessions::Direct => self.direct_sessions.expected(),
+            WaitSessions::Direct => self
+                .direct_sessions
+                .expected()
+                .saturating_sub(self.stepped_aside.len()),
         }
     }
 

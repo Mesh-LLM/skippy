@@ -1,9 +1,11 @@
 //! What a direct iteration does. The chunks of one prompt carry the place the
 //! prompt took when it began, so a batch policy can still order two prompts
-//! while one of them is between chunks and has nothing queued.
+//! while one of them is between chunks and has nothing queued. A chunk also
+//! says how long it may step aside for requests generating tokens.
 
 use skippy_runtime::IterationBatchPhase;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 static NEXT_PROMPT: AtomicU64 = AtomicU64::new(0);
 
@@ -54,4 +56,15 @@ impl IterationWork {
             Self::Generation => None,
         }
     }
+}
+
+/// Whether the worker may keep a prompt's chunk out of its queue for requests
+/// generating tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StepAside {
+    /// The chunk is queued as it is handed in.
+    Never,
+    /// The chunk stays out of the queue while any request is generating
+    /// tokens, until this instant at the latest.
+    Until(Instant),
 }

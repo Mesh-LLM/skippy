@@ -656,8 +656,10 @@ output copy, `mtl.upload` and `mtl.download` are blocking copies to private
 buffers, and `mtl.graph_optimize` is the backend reordering a new graph.
 
 Between native calls, the scheduler names its own waits: `stage.scheduler_idle`
-(no work queued), `stage.scheduler_coalesce` (a direct batch held open for up
-to 2 ms for more sessions, with the target, the queue before and after, and
+(no work queued), `stage.scheduler_step_aside` (no work queued while a prompt
+chunk is kept aside for requests generating tokens; the scheduler looks again
+within a millisecond), `stage.scheduler_coalesce` (a direct batch held open for
+up to 2 ms for more sessions, with the target, the queue before and after, and
 whether it timed out), `stage.scheduler_cache_defer`, `stage.scheduler_interval`
 and `stage.runtime_lock_wait`. A planned step adds `stage.scheduler_plan`,
 `stage.scheduler_session_setup` and `stage.scheduler_complete`; a direct batch
