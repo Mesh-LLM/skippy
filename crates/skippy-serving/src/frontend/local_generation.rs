@@ -106,6 +106,9 @@ impl StageOpenAiBackend {
         ids: &crate::frontend::generation::InferenceGenerationIds,
     ) {
         let scheduler_session_id = session_id.to_string();
+        // A request that failed on a full command queue ends here while the
+        // queue may still be full. The drop waits for room rather than being
+        // shed, since a shed drop keeps the session's lane until restart.
         if let Ok(outcome) =
             self.iteration_scheduler
                 .execute_runtime_timed("local-session-drop", move |runtime| {
