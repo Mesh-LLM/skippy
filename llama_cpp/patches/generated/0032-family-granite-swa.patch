@@ -9,10 +9,10 @@ separately and remain outside the primary decoder stage interval.
 
 ---
 diff --git a/src/models/granite-swa.cpp b/src/models/granite-swa.cpp
-index 0934e056ab7eaf32805f5b48bc40844724b6cd60..a4690c42ad6bf366f241c1ae6e70e73792709a35 100644
+index cafc5957f6f9adef71cdb4e70245a39e987be4d2..189d6c07296d45e4d10175e29ed4f7e3b66c0578 100644
 --- a/src/models/granite-swa.cpp
 +++ b/src/models/granite-swa.cpp
-@@ -156,6 +156,8 @@ llama_model_granite_swa::graph::graph(const llm_graph_params & params) : llm_gra
+@@ -158,6 +158,8 @@ llama_model_granite_swa::graph::graph(const llm_graph_params & params) : llm_gra
      ggml_tensor * inp_out_ids = build_inp_out_ids();
  
      for (int il = 0; il < n_layer; ++il) {
@@ -21,7 +21,7 @@ index 0934e056ab7eaf32805f5b48bc40844724b6cd60..a4690c42ad6bf366f241c1ae6e70e737
  
          // Granite Vision 4.1 deepstack: inject the projector stream that
          // targets decoder layer `il` before the decoder runs.
-@@ -194,6 +196,7 @@ llama_model_granite_swa::graph::graph(const llm_graph_params & params) : llm_gra
+@@ -196,6 +198,7 @@ llama_model_granite_swa::graph::graph(const llm_graph_params & params) : llm_gra
  
          // input for next layer
          inpL = cur;

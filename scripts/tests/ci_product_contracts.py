@@ -22,6 +22,20 @@ RUNTIME = {"id": "linux-x86_64-cpu", "backend": "cpu", "gpu_architectures": ""}
 
 
 class DeviceSmokeContract(unittest.TestCase):
+    def test_smoke_unpack_rejects_low_disk_space_before_writing_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            producer = root / "producer"
+            producer.mkdir()
+            (producer / "skippy").write_bytes(b"CLI")
+            product = root / "product"
+            ci_artifacts.archive(producer, product / "runtime.tar.gz")
+            scratch = root / "scratch"
+            with patch.object(shutil, "disk_usage", return_value=SimpleNamespace(free=2)):
+                with self.assertRaisesRegex(ValueError, "needs 3 bytes, only 2 bytes free"):
+                    ci_artifacts.unpack(product, scratch, check_space=True)
+            self.assertEqual(list(scratch.iterdir()), [])
+
     def assert_device(self, backend, device, *, offload=True, passes=True):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "server.log"
@@ -39,7 +53,7 @@ class DeviceSmokeContract(unittest.TestCase):
 
     def test_each_gpu_backend_requires_its_own_device_and_positive_offload(self):
         for backend, device in (("rocm", "ROCm0: AMD Radeon 8060S"), ("rocm", "HIP0"),
-                                ("cuda", "CUDA0"), ("metal", "MTL0")):
+                                ("cuda", "CUDA0"), ("metal", "MTL0"), ("vulkan", "Vulkan0")):
             with self.subTest(backend=backend, device=device):
                 self.assert_device(backend, device)
                 self.assert_device(backend, device, offload=False, passes=False)
@@ -48,6 +62,11 @@ class DeviceSmokeContract(unittest.TestCase):
         for device in ("CPU", "CUDA0", "MTL0", "Vulkan0"):
             with self.subTest(device=device):
                 self.assert_device("rocm", device, passes=False)
+
+    def test_vulkan_rejects_cpu_fallback_and_other_gpu_backends(self):
+        for device in ("CPU", "CUDA0", "MTL0", "ROCm0", "HIP0"):
+            with self.subTest(device=device):
+                self.assert_device("vulkan", device, passes=False)
 
 
 class TargetPlannerContract(unittest.TestCase):

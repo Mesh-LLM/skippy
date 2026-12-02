@@ -15,8 +15,9 @@ use crate::{
     MtmdBitmap, MtmdContext, MtmdContextParams, MtmdDecoderPos, MtmdGenAudioInfo,
     MtmdHelperBitmapWrapper, MtmdHelperDecodeBudget, MtmdHelperGenAudio, MtmdHelperGenAudioInput,
     MtmdHelperInitOpt, MtmdHelperVideo, MtmdInputChunkType, MtmdInputChunks, MtmdInputText,
-    NativeMtpDraft, NativeRuntimeLoadError, NgramCache, Opaque, RuntimeConfig, SamplingConfig,
-    Session, SkippyDecodeStepSampledMtpFn, SkippyModelAttachMtpDraftModelFn,
+    NativeMtpDraft, NativeRuntimeLoadError, NgramCache, Opaque, ReceiptAnchor, ReceiptGlueRequest,
+    ReceiptMemoryFn, ReceiptReplayStep, ReceiptStateFn, ReceiptUbatchFn, RuntimeConfig,
+    SamplingConfig, Session, SkippyDecodeStepSampledMtpFn, SkippyModelAttachMtpDraftModelFn,
     SkippyRuntimeEventReporterV1, StagePlan, StagePlanDescV1, StagePlanProfileDescV1,
     StagePlanStateDescV1, StagePlanStringRefV1, StagePlanValueDescV1, StagePlanValueKind,
     StagePlanner, StagePlannerConfigV1, Status, SystemOneSlot, TensorInfo, TokenLogprobs,
@@ -252,6 +253,24 @@ dynamic_symbols! {
     skippy_session_copy_output_activation_frame(session: *mut Session, token_count: usize, output_desc: *mut ActivationDesc, output_payload: *mut c_void, output_payload_capacity: usize, out_output_payload_bytes: *mut usize, out_error: *mut *mut Error) -> Status;
     skippy_session_last_token_signal(session: *mut Session, out_signal: *mut TokenSignal, out_error: *mut *mut Error) -> Status;
     skippy_session_take_token_logprobs(session: *mut Session, out_entries: *mut TokenLogprobs, capacity: usize, out_count: *mut usize, out_error: *mut *mut Error) -> Status;
+    skippy_model_set_receipt_recorder(model: *mut Model, on_ubatch: ReceiptUbatchFn, on_memory: ReceiptMemoryFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
+    skippy_model_release_receipt_scratch(model: *mut Model, out_error: *mut *mut Error) -> Status;
+    skippy_model_flush_receipt_recorder(model: *mut Model, out_error: *mut *mut Error) -> Status;
+    skippy_model_eval_receipt_glue(model: *mut Model, request: *const ReceiptGlueRequest, on_result: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
+    skippy_model_eval_receipt_region(model: *mut Model, request: *const ReceiptGlueRequest, on_result: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
+    skippy_model_eval_receipt_entry(model: *mut Model, tokens: *const i32, pos: *const i32, n_cols: i32, on_result: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
+    skippy_receipt_runtime_source() -> *const c_char;
+    skippy_receipt_stored_row_error(ggml_type: i32, stored: *const c_void, stored_len: usize, computed: *const f32, n: i64, stored_error: *mut f64, rounding_error: *mut f64, norm: *mut f64, out_error: *mut *mut Error) -> Status;
+    skippy_model_replay_receipt(model: *mut Model, seq: i32, layers: *const i32, n_layers: usize, steps: *const ReceiptReplayStep, n_steps: usize, on_capture: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
+    skippy_model_replay_receipt_committed(model: *mut Model, seq: i32, layers: *const i32, n_layers: usize, steps: *const ReceiptReplayStep, n_steps: usize, on_capture: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
+    skippy_model_replay_receipt_anchored(model: *mut Model, seq: i32, layers: *const i32, n_layers: usize, steps: *const ReceiptReplayStep, n_steps: usize, anchors: *const ReceiptAnchor, n_anchors: usize, on_capture: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
+    skippy_model_seed_receipt_replay(model: *mut Model, seq: i32, cells: *const u32, pos: *const i32, n_seeded: usize, n_cells: u32, out_error: *mut *mut Error) -> Status;
+    skippy_model_read_receipt_rows(model: *mut Model, layer: i32, seq: i32, cells: *const u32, n_cells: usize, on_rows: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
+    skippy_model_pin_receipt_cells(model: *mut Model, streams: *const u32, cells: *const u32, n_cells: usize, out_error: *mut *mut Error) -> Status;
+    skippy_model_receipt_kv_streams(model: *mut Model, out_streams: *mut u32, out_error: *mut *mut Error) -> Status;
+    skippy_model_set_receipt_state_observer(model: *mut Model, on_state: ReceiptStateFn, user_data: *mut c_void, out_recurrent: *mut bool, out_error: *mut *mut Error) -> Status;
+    skippy_model_arm_receipt_state(model: *mut Model, seq: i32, out_error: *mut *mut Error) -> Status;
+    skippy_model_seed_receipt_state(model: *mut Model, seq: i32, bytes: *const c_void, n_bytes: usize, out_error: *mut *mut Error) -> Status;
     skippy_session_signal_window(session: *mut Session, window_tokens: u32, out_window: *mut GenerationSignalWindow, out_error: *mut *mut Error) -> Status;
     skippy_trim_session(session: *mut Session, token_count: u64, out_error: *mut *mut Error) -> Status;
     skippy_retire_verify_checkpoint(session: *mut Session, token_start: u64, token_count: u64, out_error: *mut *mut Error) -> Status;
@@ -509,8 +528,11 @@ pub(crate) fn llama_model_meta_val_str_fn() -> Option<LlamaModelMetaValStrFn> {
 
 /// A `src/llama-ext.h` entry point. These keep C++ linkage, so they resolve by
 /// their decorated name: Itanium for GCC, Clang and MinGW builds, MSVC for
-/// MSVC-ABI Windows builds. Both decorations encode the parameter types, so an
-/// upstream signature change fails lookup instead of miscalling.
+/// MSVC-ABI Windows builds. Both decorations encode the parameter types, so a
+/// parameter change fails lookup. Itanium names omit the return type, so check
+/// it against the upstream declaration separately. Entry points
+/// that upstream promotes into `include/llama.h` gain C linkage and resolve by
+/// their undecorated names, like the rest of the surface above.
 struct CppEntryPoint {
     itanium: &'static [u8],
     msvc: &'static [u8],
@@ -556,38 +578,22 @@ pub(crate) fn llama_draft_api() -> Option<&'static LlamaDraftApi> {
                 vocab_n_tokens: symbols.lookup_optional(b"llama_vocab_n_tokens\0")?,
                 vocab_mask: symbols.lookup_optional(b"llama_vocab_mask\0")?,
                 set_causal_attn: symbols.lookup_optional(b"llama_set_causal_attn\0")?,
-                set_embeddings_nextn: symbols.lookup_cpp(CppEntryPoint {
-                    itanium: b"_Z26llama_set_embeddings_nextnP13llama_contextbb\0",
-                    msvc: b"?llama_set_embeddings_nextn@@YAXPEAUllama_context@@_N1@Z\0",
-                })?,
-                get_embeddings_nextn: symbols.lookup_cpp(CppEntryPoint {
-                    itanium: b"_Z26llama_get_embeddings_nextnP13llama_context\0",
-                    msvc: b"?llama_get_embeddings_nextn@@YAPEAMPEAUllama_context@@@Z\0",
-                })?,
-                set_embeddings_layer_inp: symbols.lookup_cpp(CppEntryPoint {
-                    itanium: b"_Z30llama_set_embeddings_layer_inpP13llama_contextjb\0",
-                    msvc: b"?llama_set_embeddings_layer_inp@@YAXPEAUllama_context@@I_N@Z\0",
-                })?,
-                get_embeddings_layer_inp: symbols.lookup_cpp(CppEntryPoint {
-                    itanium: b"_Z30llama_get_embeddings_layer_inpP13llama_contextj\0",
-                    msvc: b"?llama_get_embeddings_layer_inp@@YAPEAMPEAUllama_context@@I@Z\0",
-                })?,
+                set_embeddings_nextn: symbols.lookup_optional(b"llama_set_embeddings_nextn\0")?,
+                get_embeddings_nextn: symbols.lookup_optional(b"llama_get_embeddings_nextn\0")?,
+                set_embeddings_layer_inp: symbols
+                    .lookup_optional(b"llama_set_embeddings_layer_inp\0")?,
+                get_embeddings_layer_inp: symbols
+                    .lookup_optional(b"llama_get_embeddings_layer_inp\0")?,
                 layer_inp_published: symbols.lookup_cpp(CppEntryPoint {
                     itanium: b"_Z25llama_layer_inp_publishedP13llama_contextj\0",
                     msvc: b"?llama_layer_inp_published@@YA_NPEAUllama_context@@I@Z\0",
                 })?,
-                model_target_layer_ids: symbols.lookup_cpp(CppEntryPoint {
-                    itanium: b"_Z28llama_model_target_layer_idsPK11llama_model\0",
-                    msvc: b"?llama_model_target_layer_ids@@YAPEBHPEBUllama_model@@@Z\0",
-                })?,
-                model_target_layer_ids_n: symbols.lookup_cpp(CppEntryPoint {
-                    itanium: b"_Z30llama_model_target_layer_ids_nPK11llama_model\0",
-                    msvc: b"?llama_model_target_layer_ids_n@@YAIPEBUllama_model@@@Z\0",
-                })?,
-                model_dflash_selector_top_k: symbols.lookup_cpp(CppEntryPoint {
-                    itanium: b"_Z33llama_model_dflash_selector_top_kPK11llama_model\0",
-                    msvc: b"?llama_model_dflash_selector_top_k@@YAHPEBUllama_model@@@Z\0",
-                })?,
+                model_target_layer_ids: symbols
+                    .lookup_optional(b"llama_model_target_layer_ids\0")?,
+                model_target_layer_ids_n: symbols
+                    .lookup_optional(b"llama_model_target_layer_ids_n\0")?,
+                model_dflash_selector_top_k: symbols
+                    .lookup_optional(b"llama_model_dflash_selector_top_k\0")?,
                 backend_dev_by_name: symbols.lookup_optional(b"ggml_backend_dev_by_name\0")?,
             })
         })

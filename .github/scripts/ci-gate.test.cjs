@@ -13,20 +13,21 @@ const targets = JSON.parse(readFileSync(join(__dirname, '../../ci/targets.json')
 const rows = targets.runtimes.filter(row => row.enabled !== false && targets.enabled_hosts.includes(row.host));
 const packageJobs = rows.map(row => `package_${row.id.replaceAll('-', '_')}`);
 const prPackages = ['package_darwin_aarch64_metal', 'package_linux_aarch64_cuda13'];
+const windowsSmokes = ['smoke_windows_cuda', 'smoke_windows_rocm'];
 const releaseSmokes = ['release_smoke_linux_x86_64_cuda12', 'release_smoke_linux_aarch64_cuda12', 'release_smoke_linux_x86_64_cuda13'];
 
-function results({ automation = true, code = true, packages = false, native = false, full = false, release = false, hostedRequiresNative = false } = {}) {
+function results({ automation = true, code = true, packages = false, native = false, full = false, release = false } = {}) {
   const selected = code || packages;
   const required = ['changes'];
   if (automation) required.push('automation');
   if (selected) required.push('plan');
   if (code) required.push('quality');
-  if (full) required.push('native_contracts', ...packageJobs);
+  if (full) required.push('native_contracts', 'smoke_linux_x86_64_vulkan_nvidia', 'smoke_linux_x86_64_vulkan_amd', ...packageJobs, ...windowsSmokes);
   else if (packages) required.push(...prPackages);
   if (native) required.push('native_contracts');
   if (release) required.push(...releaseSmokes);
   const needs = Object.fromEntries(declared.map(job => [job, { result: required.includes(job) ? 'success' : 'skipped' }]));
-  needs.changes.outputs = { automation: String(automation), code: String(code), packages: String(packages), native: String(native), hosted_requires_native: String(hostedRequiresNative) };
+  needs.changes.outputs = { automation: String(automation), code: String(code), packages: String(packages), native: String(native) };
   if (selected) needs.plan.outputs = {
     profile: full ? 'full' : 'pr',
     runtimes: JSON.stringify({ include: full ? rows : rows.filter(row => !row.full_only) }),
@@ -45,8 +46,8 @@ test('protected pull_request_target skips CI when trusted admission skips change
   assert.equal(shouldRun({ changes: { result: 'success' } }), true);
 });
 
-test('all thirteen runtime packages match the planned matrix and depend on the canary', () => {
-  assert.equal(packageJobs.length, 13);
+test('all sixteen runtime packages match the planned matrix and depend on the canary', () => {
+  assert.equal(packageJobs.length, 16);
   assert.deepEqual(declared.filter(job => job.startsWith('package_')).sort(), packageJobs.sort());
   for (const row of rows) {
     const job = `package_${row.id.replaceAll('-', '_')}`;
@@ -57,8 +58,9 @@ test('all thirteen runtime packages match the planned matrix and depend on the c
     if (row.backend !== 'cpu') assert.ok(body.includes(`package_${row.host.replaceAll('-', '_')}_cpu`));
     assert.equal(body.includes("needs.changes.outputs.packages == 'true'"), prPackages.includes(job));
     const needsSeparateSmoke = releaseSmokes.includes(job.replace('package_', 'release_smoke_'));
-    assert.equal(body.includes('smoke: artifact'), row.validation === 'artifact' || needsSeparateSmoke);
-    if (row.validation === 'artifact') assert.ok(body.includes(row.runner[0]));
+    assert.equal(body.includes('smoke: artifact'), row.host === 'windows-x86_64' || needsSeparateSmoke || row.id === 'linux-x86_64-vulkan');
+    assert.equal(body.includes("smoke: 'none'"), row.validation === 'package');
+    if (row.validation === 'artifact' || row.validation === 'package') assert.ok(body.includes(row.runner[0]));
     if (row.host === 'windows-x86_64' && row.backend === 'cuda') {
       assert.ok(body.includes(`windows-cuda: '${row.toolkit}'\n`));
     }
@@ -67,6 +69,52 @@ test('all thirteen runtime packages match the planned matrix and depend on the c
     }
   }
   assert.doesNotThrow(() => gate(results({ full: true })));
+});
+
+test('macOS packaging checks the pinned Rust toolchain before building', () => {
+  const action = readFileSync(join(__dirname, '../actions/ci-package/action.yml'), 'utf8');
+  assert.match(action, /if: runner\.os == 'macOS'\n +shell: bash\n +run: bash scripts\/ci-macos-rust\.sh/);
+  assert.ok(action.indexOf('uses: ./.github/actions/source') < action.indexOf('ci-macos-rust.sh'));
+  assert.ok(action.indexOf('ci-macos-rust.sh') < action.indexOf('just ci-host'));
+});
+
+test('separate device smoke consumes prebuilt artifacts without restoring build caches', () => {
+  const action = readFileSync(join(__dirname, '../actions/ci-smoke/action.yml'), 'utf8');
+  assert.doesNotMatch(action, /uses: \.\/.github\/actions\/cache/);
+  assert.match(action, /inputs\.download-package != 'true'.*env\.SKIPPY_CI_MODEL/);
+  assert.ok(action.indexOf('Check release device scratch storage') < action.indexOf('actions/download-artifact'));
+  assert.match(action, /export TMPDIR="\$RUNNER_TEMP"/);
+  assert.match(action, /device-evidence-\$\{\{ inputs\.runtime_id \}\}/);
+});
+
+test('full Vulkan smoke uses literal NVIDIA and AMD pool routes and requires both results', () => {
+  for (const [vendor, group, device] of [
+    ['nvidia', 'jy-rnr_p0zx3thw895vrka', null],
+    ['amd', 'jy-rnr_gsxt2m73mgpcbbh', '--device=/dev/dri'],
+  ]) {
+    const key = `smoke_linux_x86_64_vulkan_${vendor}`;
+    const smoke = workflow.split(`\n  ${key}:\n`)[1].split(/\n  \w+:\n/)[0];
+    assert.match(smoke, /needs: \[plan, package_linux_x86_64_vulkan\]/);
+    assert.ok(smoke.includes(`group: ${group}\n`));
+    if (vendor === 'nvidia') {
+      assert.doesNotMatch(smoke, /^    container:/m);
+      assert.doesNotMatch(smoke, /rocm-workspace/);
+      assert.match(smoke, /uses: \.\/.github\/actions\/setup/);
+    } else {
+      assert.ok(smoke.includes(device));
+      assert.match(smoke, /^    container:/m);
+      assert.match(smoke, /rocm-workspace/);
+    }
+    assert.ok(smoke.includes(`SKIPPY_CI_VULKAN_VENDOR: ${vendor}\n`));
+    assert.ok(smoke.includes(`evidence-suffix: -${vendor}\n`));
+    assert.doesNotMatch(smoke, /matrix\./);
+    assert.match(smoke, /download-package: 'true'/);
+    const needs = results({ full: true });
+    for (const result of ['skipped', 'failure', 'cancelled']) {
+      needs[key].result = result;
+      assert.throws(() => gate(needs), new RegExp(`${key} must be success`));
+    }
+  }
 });
 
 test('release publication consumes prepared assets and independently verifies their receipt', () => {
@@ -82,6 +130,7 @@ test('release publication consumes prepared assets and independently verifies th
   assert.match(publish, /cmp release-receipt\/release.json dist\/release\/release.json/);
   assert.doesNotMatch(publish, /release-prepare-candidate|release-product-/);
   assert.match(publish, /ARTIFACT_ONLY: \$\{\{ needs.verify.outputs.artifact_only \}\}/);
+  assert.match(publish, /PACKAGE_ONLY: \$\{\{ needs.verify.outputs.package_only \}\}/);
 });
 
 test('crates.io publishes from the verified stable tag when enabled', () => {
@@ -106,18 +155,19 @@ test('PR plans exclude full-only targets independently of their smoke evidence',
   const pr = plan('pr').runtimes.include;
   const full = plan('full').runtimes.include;
   assert.equal(pr.length, 8);
-  assert.equal(full.length, 13);
+  assert.equal(full.length, 16);
   assert.ok(pr.every(row => row.validation === 'inference'));
   assert.deepEqual(full.filter(row => !row.full_only), pr);
   const rocm = full.find(row => row.id === 'linux-x86_64-rocm');
   assert.equal(rocm.validation, 'inference');
   assert.equal(rocm.full_only, true);
-  assert.equal(full.filter(row => row.validation === 'artifact').length, 4);
+  assert.equal(full.filter(row => row.validation === 'artifact').length, 2);
+  assert.deepEqual(full.filter(row => row.validation === 'package').map(row => row.id), ['windows-aarch64-cpu']);
   assert.ok(!pr.some(row => row.id === rocm.id));
   const release = results({ full: true, release: true });
   release.plan.outputs.runtimes = JSON.stringify({ include: full });
   assert.doesNotThrow(() => gate(release, true));
-  // An eight-package controller must reject a thirteen-package candidate.
+  // An eight-package controller must reject a sixteen-package candidate.
   for (const row of full.filter(row => row.full_only)) {
     delete release['package_' + row.id.replaceAll('-', '_')];
   }
@@ -158,7 +208,7 @@ test('automation-only PRs require successful offline checks and skip all builds'
     else needs.automation.result = result;
     assert.throws(() => gate(needs), /automation/);
   }
-  for (const decision of ['automation', 'code', 'packages', 'native', 'hosted_requires_native']) {
+  for (const decision of ['automation', 'code', 'packages', 'native']) {
     const needs = results({ code: false });
     delete needs.changes.outputs[decision];
     assert.throws(() => gate(needs), /Path selection/);
@@ -249,8 +299,9 @@ test('release validation requires the three other GPU smokes', () => {
   assert.throws(() => gate(results(), true), /requires full CI/);
 });
 
-test('hosted CI cannot satisfy a native package requirement', () => {
-  assert.throws(() => gate(results({ hostedRequiresNative: true })), /require native hardware qualification on an isolated runner/);
+test('hosted CI no longer fails merely because native qualification is separate', () => {
+  assert.doesNotThrow(() => gate(results()));
+  assert.doesNotMatch(workflow, /hosted_requires_native/);
 });
 
 test('the repository switch routes Windows CUDA 13 and eligible Linux and macOS jobs to Depot', () => {
@@ -262,7 +313,7 @@ test('the repository switch routes Windows CUDA 13 and eligible Linux and macOS 
     assert.ok(labels.some(label => label.includes('SKIPPY_DEPOT_RUNNERS_ENABLED')), name);
     for (const label of labels) {
       if (name.startsWith('llama-upgrade') && label === '${{ matrix.runner }}') continue;
-      if (name === 'ci' && label === 'windows-2022') continue;
+      if (name === 'ci' && ['windows-2022', 'windows-11-arm'].includes(label)) continue;
       assert.match(label, /vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true'.*depot-/, name);
     }
   }
@@ -271,7 +322,7 @@ test('the repository switch routes Windows CUDA 13 and eligible Linux and macOS 
     const body = workflow.split(`\n  ${job}:\n`)[1].split(/\n  \w+:\n/)[0];
     const expected = job === 'package_windows_x86_64_cuda13'
       ? "${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-windows-2022-8' || 'windows-2022' }}"
-      : 'windows-2022';
+      : job === 'package_windows_aarch64_cpu' ? 'windows-11-arm' : 'windows-2022';
     assert.equal(body.match(/^    runs-on: (.+)$/m)?.[1], expected, job);
   }
 });
@@ -308,7 +359,7 @@ test('host CPU and Windows backend packages install Just on their own runners', 
   for (const row of rows) {
     const job = `package_${row.id.replaceAll('-', '_')}`;
     const body = workflow.split(`\n  ${job}:\n`)[1].split(/\n  \w+:\n/)[0];
-    assert.equal(body.includes("setup-host: 'true'"), row.backend === 'cpu' || row.host === 'windows-x86_64', job);
+    assert.equal(body.includes("setup-host: 'true'"), row.backend === 'cpu' || row.backend === 'vulkan' || row.host === 'windows-x86_64', job);
   }
   const action = readFileSync(join(__dirname, '../actions/ci-package/action.yml'), 'utf8');
   assert.match(action, /uses: \.\/\.github\/actions\/setup\n      if: inputs.setup-host == 'true'/);
@@ -430,7 +481,7 @@ test('native CI trusts only an immutable same-repository PR from a writer', asyn
 
 test('main can reuse only a receipt for the exact release dispatch and candidate', async () => {
   const changes = workflow.split('\n  changes:\n')[1].split('\n  plan:\n')[0];
-  const receiptScript = changes.split('          script: |\n')[1].split('\n      - uses:')[0];
+  const receiptScript = changes.split('      - name: Reuse qualification')[1].split('          script: |\n')[1].split('\n      - uses:')[0];
   const evaluateReceipt = new Function('github', 'context', 'core',
     'return (async () => {\n' + receiptScript + '\n})()');
   const sha = 'a'.repeat(40);
@@ -477,4 +528,30 @@ test('main can reuse only a receipt for the exact release dispatch and candidate
   assert.equal(await checked(commit, { ...run, head_branch: 'other' }, receipt), undefined);
   assert.equal(await checked(commit, run, { ...receipt, name: 'other-receipt' }), undefined);
   assert.equal(await checked(commit, run, { ...receipt, expired: true }), undefined);
+});
+
+test('every candidate checkout opts in to fork code only for the approved-fork controller (real #222 context)', () => {
+  const refs = workflow.match(/^ +ref: \$\{\{ env\.SKIPPY_CI_SOURCE_REF \}\}\n.*$/gm);
+  assert.equal(refs.length, 27);
+  for (const ref of refs) assert.match(ref, /\n +allow-unsafe-pr-checkout: \$\{\{ inputs\.approved_fork_pr != '' \}\}$/);
+  assert.equal(workflow.match(/allow-unsafe-pr-checkout:/g).length, refs.length);
+});
+
+
+test('full CI requires both Windows GPU results and PR checks skip them', () => {
+  for (const release of [false, true]) {
+    const full = results({ full: true, release });
+    assert.doesNotThrow(() => gate(full, release));
+    for (const job of windowsSmokes) {
+      for (const result of ['skipped', 'failure', 'cancelled', undefined]) {
+        const missing = structuredClone(full);
+        missing[job] = result ? { result } : undefined;
+        assert.throws(() => gate(missing, release), new RegExp(job));
+      }
+    }
+  }
+  const pr = results({ packages: true });
+  assert.doesNotThrow(() => gate(pr));
+  pr.smoke_windows_cuda.result = 'success';
+  assert.throws(() => gate(pr), /smoke_windows_cuda must be skipped/);
 });

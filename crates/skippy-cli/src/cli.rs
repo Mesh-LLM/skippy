@@ -86,6 +86,10 @@ pub enum Command {
     },
     /// Plan and admit a direct GGUF split for explicit worker endpoints.
     PlanSplit(PlanSplitArgs),
+    /// Send a chat request to a node serving with receipts, then audit the receipt.
+    AuditReceipt(crate::receipts::AuditReceiptArgs),
+    /// Check an audit's evidence again from the file and the claimed GGUF alone.
+    RecheckReceipt(crate::receipts::RecheckReceiptArgs),
     /// List, install, remove, or prune verified native runtime bundles.
     Runtime {
         #[command(subcommand)]
@@ -160,6 +164,8 @@ pub struct ServeBinaryArgs {
     pub worker_only: bool,
     #[arg(skip)]
     pub api_bind_addr: Option<SocketAddr>,
+    #[command(flatten)]
+    pub receipts: crate::receipts::ServeReceiptsArgs,
     #[arg(long, default_value_t = 4)]
     pub max_inflight: usize,
     #[arg(long)]
@@ -523,6 +529,20 @@ impl From<PlanSplitArgs> for skippy_commands::split::PlanSplitCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn cli_definition_is_internally_consistent() {
+        use clap::CommandFactory;
+
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn serve_settings_definition_is_internally_consistent() {
+        crate::serve_settings::command().debug_assert();
+    }
 
     #[test]
     fn split_planning_uses_native_admission_without_a_family_flag() {

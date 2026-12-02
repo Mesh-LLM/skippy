@@ -18,9 +18,23 @@ pub use cache_paths::{
     application_cache_dir, download_cache_diagnostic, download_cache_diagnostic_for,
     huggingface_hub_cache_dir, huggingface_xet_cache_dir, prepare_cli_download_directories,
     prepare_download_directories, prepare_download_directories_with_data_roots,
+    user_application_cache_dir,
 };
 pub use checkpoint::DownloadedCheckpointFile;
 pub use tls::{HfTlsProvider, configure_hf_tls_provider};
+
+/// Context attached where model files are downloaded, so a failure there can
+/// be told apart from a metadata lookup that failed on the same Hub error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelDownloadError;
+
+impl std::fmt::Display for ModelDownloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("could not download the model")
+    }
+}
+
+impl std::error::Error for ModelDownloadError {}
 
 use std::{
     ffi::OsStr,
