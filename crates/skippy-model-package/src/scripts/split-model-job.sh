@@ -286,13 +286,18 @@ receipt_root="$(mktemp -d "${JOB_TMP_DIR}/layer-upload.XXXXXXXX")"
 credential="${receipt_root}/credential"
 (umask 077; printf '%s' "${HF_TOKEN}" > "$credential")
 trap 'rm -f "$credential"' EXIT
-"${LAYER_JOB}" upload --confirm \
+# The receipt holds the only record of why an upload failed, and the work dir
+# is deleted on exit, so print it to the job log.
+if ! "${LAYER_JOB}" upload --confirm \
     --repo "${TARGET_REPO}" --revision "${TARGET_UPLOAD_REVISION}" \
     --artifact "${SKIPPY_PACKAGE_ARTIFACT_PATH}" \
     --relative-path "${SKIPPY_PACKAGE_ARTIFACT_RELATIVE_PATH}" \
     --credential-file "$credential" --output-directory "${receipt_root}/result" \
     --maximum-attempts "${ARTIFACT_UPLOAD_ATTEMPTS:-8}" \
-    --timeout-seconds "${ARTIFACT_UPLOAD_TIMEOUT_SECONDS:-3600}" --unlink-after-success
+    --timeout-seconds "${ARTIFACT_UPLOAD_TIMEOUT_SECONDS:-3600}" --unlink-after-success; then
+    cat "${receipt_root}"/result/*.json >&2 || true
+    exit 1
+fi
 BASH
 chmod +x "$ARTIFACT_UPLOAD_HOOK"
 
@@ -458,6 +463,7 @@ publish_layer_file() {
         --artifact "$file" --relative-path "$relative" --credential-file "$credential" \
         --output-directory "${receipt_root}/result" --maximum-attempts 8 --timeout-seconds 3600; then
         rm -f "$credential"
+        cat "${receipt_root}"/result/*.json >&2 || true
         return 1
     fi
     rm -f "$credential"
