@@ -113,14 +113,12 @@ fn run_session(
                 if let Some(question) = &question {
                     match question.evaluate(client, endpoint, &model, text) {
                         Ok(answer) => console::write_line(&format!("  {answer}"))?,
-                        Err(error) => {
-                            console::write_status(&format!("Decision request failed. {error:#}"))?
-                        }
+                        Err(error) => report_request(input, "Decision request", Err(error))?,
                     }
                 } else {
                     let messages = conversations.entry(model.clone()).or_default();
                     let result = complete(client, endpoint, &model, text, messages, args);
-                    report_completion(input, result)?;
+                    report_request(input, "Request", result)?;
                 }
             }
         }
@@ -154,10 +152,10 @@ fn complete(
     Ok(())
 }
 
-fn report_completion(input: &PromptInput<'_>, result: Result<()>) -> Result<()> {
+fn report_request(input: &PromptInput<'_>, label: &str, result: Result<()>) -> Result<()> {
     match result {
         Err(error) if matches!(input, PromptInput::Terminal(_)) => {
-            console::write_status(&format!("Request failed. {error:#}"))?;
+            console::write_status(&format!("{label} failed. {error:#}"))?;
             Ok(())
         }
         result => result,

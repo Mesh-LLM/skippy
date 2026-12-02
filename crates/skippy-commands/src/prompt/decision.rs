@@ -7,6 +7,9 @@ use serde_json::Value;
 
 use super::{PromptInput, PromptLine, console};
 
+// Match the choice limit of POST /v1/decisions.
+const MAX_DECISION_CHOICES: usize = 26;
+
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub(super) enum DecisionQuestion {
@@ -114,6 +117,9 @@ fn parse_question(instructions: &str, line: &str) -> Result<DecisionQuestion> {
     if choices.len() < 2 {
         bail!("Enter at least two choices, or leave choices blank for yes/no.");
     }
+    if choices.len() > MAX_DECISION_CHOICES {
+        bail!("Enter at most {MAX_DECISION_CHOICES} choices.");
+    }
     Ok(DecisionQuestion::Choice {
         instructions: instructions.to_owned(),
         choices,
@@ -201,5 +207,18 @@ mod tests {
                 "{choices:?}"
             );
         }
+    }
+
+    #[test]
+    fn guided_setup_accepts_26_choices_and_rejects_27() {
+        let choices = (1..=26)
+            .map(|number| format!("team {number}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(matches!(
+            parse_question("Which team?", &choices),
+            Ok(DecisionQuestion::Choice { choices, .. }) if choices.len() == 26
+        ));
+        assert!(parse_question("Which team?", &format!("{choices}, team 27")).is_err());
     }
 }
