@@ -706,3 +706,32 @@ Local firing proofs after rebuild:
 
 Next: re-submit the digest-gated ctl/cand/ctl/cand A/B at the corrected rev. Accept only
 at >= +1.5% c1 with spread <= +-0.3%. P19b stays blocked behind P18.
+
+## SESSION 11 (2026-12-02): the fixed SoA A/B fires both proofs but the candidate serves no text
+
+`job_ng7a8g1qf5c6atd` (pinned c0ee373b) failed with exit 1. This time the fix works:
+cand1 and cand2 both printed `INKLING2_MOE_SOA tensors=40 mb=10935.0` and
+`MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_soa nsg=2 nr0=2 smem=128`, and the
+control phases printed no SoA line. The opt-in gate and the loop-ctor call are confirmed
+on the fleet.
+
+But `DIGEST GATE: FAIL`: candidate digest `e3b0c442` (sha256 of the empty string) vs
+control `52257a8a`. Every candidate request returned HTTP 502 "sampling produced no
+allowed token" in ~1.5s. The server started (ready 14s) and answered, so it is not a load
+crash.
+
+| phase | digest | c1 | step |
+|---|---|---|---|
+| ctl1 | 52257a8a | 35.79 | 27.94ms |
+| cand1 | e3b0c442 | None | None |
+| ctl2 | 52257a8a | 35.82 | 27.92ms |
+| cand2 | e3b0c442 | None | None |
+
+The same binary at the same commit serves correctly on the M5 Max, at ctx 4096 and 12288,
+with `INKLING2_MOE_SOA=1 --mmap=false`. So the repack and kernel are not obviously broken;
+the fault is node- or workload-specific (the fleet run used the 967-token archive prefill).
+
+REJECTED, no number recorded. No NaN/assert/OOM line in the job log, and the harness does
+not dump the candidate server stderr on a proof pass. Next: reproduce on labC136FD0EAE3A
+with the archive prompt, or add a logits/NaN probe and stderr dump to run_ab_soa.sh. Do
+not re-submit the same spec blind.
