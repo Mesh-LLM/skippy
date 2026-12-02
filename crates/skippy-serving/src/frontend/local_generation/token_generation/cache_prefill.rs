@@ -288,7 +288,22 @@ impl StageOpenAiBackend {
                 // best-effort after the preferred shared checkpoint above.
                 // Keep off-checkpoint states resident so every stage reopens
                 // from the same durable boundary after a restart.
-                if self.enqueue_exact_state_record_at_tokens(
+                //
+                // A recurrent prompt records its states here rather than in
+                // `record_and_evict_kv`, so it also frees its decode batch
+                // here, in the same queued operation as its prompt-end state.
+                // Waiting for the eviction would hold back the token this
+                // prefill has already sampled. Queuing it as a command of its
+                // own fills the scheduler's command queue when several
+                // prompts finish prefill together, and their first decode
+                // steps are then rejected.
+                let headroom = self
+                    .kv
+                    .as_ref()
+                    .filter(|kv| kv.records_resident_prefixes())
+                    .map(|kv| self.decode_headroom_operation(Arc::clone(kv), session_id));
+                let frees_decode_batch = headroom.is_some();
+                let record_state = self.exact_state_record_operation(
                     session_id,
                     request.ids,
                     request.prompt_token_ids.to_vec(),
@@ -297,31 +312,28 @@ impl StageOpenAiBackend {
                         kv.full_exact_state_writes_through_l3(request.prompt_token_ids.len())
                     }),
                     ExactStateKvExport::Now,
-                ) {
+                );
+                let queued = self.enqueue_exact_state_operation(
+                    request.ids,
+                    "final_prefill_state",
+                    request.prompt_token_ids.len() as u64,
+                    move |runtime| {
+                        record_state(runtime);
+                        if let Some(free_decode_batch) = headroom {
+                            free_decode_batch(runtime);
+                        }
+                    },
+                );
+                if queued {
                     record.resident_enqueued_checkpoints =
                         record.resident_enqueued_checkpoints.saturating_add(1);
                 }
-                // A recurrent prompt records its states above rather than in
-                // `record_and_evict_kv`, so it frees its decode batch here.
-                if let Some(kv) = self.kv.as_ref().filter(|kv| kv.records_resident_prefixes()) {
-                    let headroom_kv = Arc::clone(kv);
-                    let headroom_session_id = session_id.to_string();
-                    let headroom = self.iteration_scheduler.execute_runtime_timed_bounded(
-                        "feature-kv-decode-headroom",
-                        request.ids.request_id_string(),
-                        cache_operation_deadline,
-                        request.cancellation,
-                        move |runtime| {
-                            Ok(headroom_kv.evict_resident_prefix_for_decode_batch(
-                                runtime,
-                                &headroom_session_id,
-                            ))
-                        },
-                    )?;
-                    runtime_lock_wait_ms += headroom.runtime_lock_wait_ms;
-                    runtime_lock_hold_ms += headroom.runtime_lock_hold_ms;
-                    runtime_lock_acquires = runtime_lock_acquires.saturating_add(1);
-                    record = record.with_decode_headroom(headroom.value);
+                if frees_decode_batch {
+                    record.proactive_eviction_status = if queued {
+                        "enqueued"
+                    } else {
+                        "scheduler_rejected"
+                    };
                 }
             } else {
                 let scheduler_backend = self.clone();
