@@ -451,6 +451,14 @@ impl IterationScheduler {
         self.shared.direct_sessions.generating()
     }
 
+    /// Waits up to `timeout` for every session generating tokens through
+    /// direct iterations to finish. Whether none is generating.
+    pub(crate) fn wait_until_none_generating(&self, timeout: Duration) -> bool {
+        self.shared
+            .direct_sessions
+            .wait_until_none_generating(timeout)
+    }
+
     /// The most tokens one direct iteration may carry.
     pub(crate) fn max_iteration_tokens(&self) -> usize {
         self.shared.max_direct_iteration_tokens
@@ -580,6 +588,10 @@ impl IterationScheduler {
                 (
                     "skippy.scheduler.batch_prefill_shared_tokens".to_string(),
                     json!(config.batch.prefill_shared_tokens),
+                ),
+                (
+                    "skippy.scheduler.batch_prefill_yield_ms".to_string(),
+                    json!(config.batch.prefill_yield_ms),
                 ),
                 (
                     "skippy.scheduler.batch_checkpoint_align".to_string(),
