@@ -1383,6 +1383,77 @@ longer with receipts on, and it varied as much inside one phase.
 
 **Not measured.** More than one lane. A single Metal stage through the
 CLI, because `skippy plan-split` needs two workers: the ignored test is
-the single-stage run. Any other Apple GPU. An Apple M4 Max passed the same
-kind of runs on a Mesh build in 2026-11, but nobody ran them on Skippy, so
-serving admits only `Apple M5 Max`. Any weight type except Q8_0.
+the single-stage run. Any other Apple GPU, except the Apple M4 in the
+next section. An Apple M4 Max passed the same kind of runs on a Mesh build
+in 2026-11, but nobody ran them on Skippy, so serving does not admit it.
+Any weight type except Q8_0.
+
+## Metal 2026-12-02: Apple M4 qualification on Skippy
+
+This measurement admits a second device, the base Apple M4, for the same
+weight type and the same profiles. No profile and no tolerance changes.
+
+**Setup.** Mac mini with an Apple M4 and 16 GB, macOS 26.5.2, device
+`MTL0` with the description `Apple M4`. The release CLI, the Metal runtime
+and the capture tool were built on the M5 Max from the source of the
+section above with `Apple M4` added to the admitted devices, and copied to
+this machine. The models, the
+two-stage split and the six turns are the same.
+
+**The arithmetic of the kernels.** llama.cpp turns the tensor API off on
+every device before the M5 (`tensor API disabled for pre-M5 and pre-A19
+devices`), so prefill runs `kernel_mul_mm_q8_0_f32` by default. The capture
+of `evals/receipts-metal` on this machine is the same bytes as the
+committed `legacy.f32le` of the M5 Max, so `F16Weights` fits it with the
+same error. Decode fits the raw profile.
+
+`GGML_METAL_TENSOR_ENABLE` forces `kernel_mul_mm_tensor_q8_0_f32` on this
+device. Its arithmetic is not that of the M5 Max: the capture fits f16
+weights with unrounded f32 activations at 2.4e-7, and the nearest
+profile, `MetalTensor`, at 5.3e-4. No profile models this kernel.
+
+**Served audits.**
+
+| Kernel | Turns | Live audits | Offline rechecks | Worst matrix column error |
+|---|---|---|---|---|
+| Default (`kernel_mul_mm_q8_0_f32`) | The six turns of the section above | 6 of 6 pass | 6 of 6 pass | 2.8e-6 |
+| Forced tensor API | The same six | 6 of 6 pass | 6 of 6 pass | 2.7e-4 |
+
+No audit had an unchecked operation or a repaired column. The worst error
+of a row of the output head was 1.1e-7. An opening took 0.36 s to 9.3 s:
+the longest was the prompt of 2396 tokens on a machine with 16 GB that
+held both stages. The default kernel leaves a margin of more than 300
+times under the tolerance of 1e-3. The forced tensor API leaves 3.7
+times, so it passes but is not a configuration this measurement
+recommends for receipts.
+
+**A lower quantization that claims Q8_0.** The ignored test
+`metal_q8_positive_and_q6_as_q8_numerical_rejection` ran with each kernel.
+The honest Q8_0 turn passed the audit and the recheck, with worst column
+errors of 2.0e-6 and 2.2e-4. The turn that ran the Q6_K file and claimed
+the Q8_0 file failed both: every checked column failed, with worst column
+errors of 2.7e-2 and 2.4e-2, and the output head failed with row errors of
+1.2e-2 and 1.0e-2. Through `skippy serve`, both stages of the Q6_K file
+print `Receipts stay off for this model stage`, and `skippy audit-receipt`
+exits with 2.
+
+**Cost of the recorder.** The workload of the section above on the
+default kernel, with one warm-up request and 5 measured ones for each
+phase.
+
+| Round | Receipts | Median decode, chunks/s | Median time to the first chunk, s |
+|---|---|---|---|
+| 1 | On | 20.37 | 7.040 |
+| 1 | Off | 20.54 | 6.715 |
+| 2 | On | 20.60 | 7.138 |
+| 2 | Off | 20.64 | 6.821 |
+| 3 | On | 20.22 | 7.132 |
+| 3 | Off | 20.65 | 6.811 |
+
+Decode was 0.8%, 0.2% and 2.1% slower with receipts on, inside the
+serving budget of 3%. The time to the first chunk was 4.8%, 4.7% and 4.7%
+longer, inside the budget of 10% for prefill.
+
+**Not measured.** More than one lane. Any other M4 variant: `Apple M4
+Pro` and `Apple M4 Max` are different descriptions and are not admitted.
+Any weight type except Q8_0.

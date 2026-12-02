@@ -9,7 +9,7 @@ use crate::activation_rounding::Profile;
 
 /// The backends with measured rounding profiles.
 ///
-/// Metal Q8_0 profiles are measured on Apple M5 Max through
+/// Metal Q8_0 profiles are measured on Apple M5 Max and Apple M4 through
 /// `skippy serve`: raw, nearest-f16 weights/activations, and nearest-f16 weights
 /// with toward-zero-f16 activations. Each column is checked against these
 /// profiles, not a claimed kernel label (RECEIPTS_MEASUREMENTS.md).

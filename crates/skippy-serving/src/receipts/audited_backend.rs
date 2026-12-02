@@ -9,9 +9,9 @@
 //! request as usual, and an embedder that asks whether the runtime issues
 //! receipts hears that it issues none.
 //!
-//! Metal's profile is measured through `skippy serve` on the Apple
-//! M5 Max GPU, and a receipt names only `MTL0`, not the GPU. Other devices
-//! have not been qualified with these profiles: this is a measurement
+//! Metal's profiles are measured through `skippy serve` on the Apple M5 Max
+//! and Apple M4 GPUs, and a receipt names only `MTL0`, not the GPU. Other
+//! devices have not been qualified with these profiles: this is a measurement
 //! boundary, not evidence of a chip-specific defect. A Metal stage records
 //! only on a GPU in [`QUALIFIED_METAL`].
 
@@ -121,7 +121,7 @@ fn offloads_every_layer(config: &StageConfig, block_count: Option<u32>) -> bool 
 }
 
 /// Exact device descriptions qualified by served audits, not chip families.
-const QUALIFIED_METAL: &[&str] = &["Apple M5 Max"];
+const QUALIFIED_METAL: &[&str] = &["Apple M4", "Apple M5 Max"];
 
 /// Why a stage on `backend`, the device `description`, issues no receipts,
 /// when it issues none.
@@ -341,13 +341,13 @@ mod tests {
     #[test]
     fn only_a_measured_metal_gpu_gets_receipts() {
         assert_eq!(unaudited("MTL0", Some("Apple M5 Max")), None);
+        assert_eq!(unaudited("MTL0", Some("Apple M4")), None);
         for gpu in [
             Some("Apple M5"),
             Some("Apple M5 Pro"),
             Some("Apple M5 Max extra"),
             Some("Apple M6"),
             Some("Apple M6 Max"),
-            Some("Apple M4"),
             Some("Apple M4 Pro"),
             Some("Apple M4 Max"),
             Some("Apple M4 Max extra"),

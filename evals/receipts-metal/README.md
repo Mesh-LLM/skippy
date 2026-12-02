@@ -3,8 +3,8 @@
 This tool captures the arithmetic of the Metal Q8_0 kernels, which the
 `Raw`, `F16Weights` and `MetalTensor` profiles model. It is a **kernel
 calibration**, not end-to-end receipt qualification. Receipts on Metal are
-admitted only for Q8_0 matrices on the exact device `Apple M5 Max`, after
-the served audits in
+admitted only for Q8_0 matrices on the exact devices `Apple M5 Max` and
+`Apple M4`, after the served audits in
 [`docs/design/RECEIPTS_MEASUREMENTS.md`](../../docs/design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-m5-max-qualification-on-skippy).
 A pass of this fixture alone does not qualify another device or weight
 type. Neither Metal profile is selected for CPU or CUDA.
@@ -97,9 +97,17 @@ in the measurement that the first section links.
 
 Still without receipts on Metal: Q4_K, which has a separate dequantization
 mismatch, every other K-quant, F32, F16 and BF16 matrices, partial offload,
-MoE host experts, and every Apple GPU except the M5 Max. To add a device,
-run the captures above, the ignored control
-`metal_q8_positive_and_q6_as_q8_numerical_rejection` with and without
-`GGML_METAL_TENSOR_DISABLE`, and served audits on that device, and then
+MoE host experts, and every Apple GPU except the M5 Max and the base M4.
+
+On an Apple M4, llama.cpp turns the tensor API off, and a capture there
+on 2026-12-02 was the same bytes as `legacy.f32le`. With
+`GGML_METAL_TENSOR_ENABLE` set, the tensor kernel of the M4 multiplies f16
+weights with unrounded f32 activations, which no profile models: audits
+pass there with a margin of 3.7 times, not 300.
+
+To add a device, run the captures above, the ignored control
+`metal_q8_positive_and_q6_as_q8_numerical_rejection` on each prefill
+kernel the device can select (`GGML_METAL_TENSOR_DISABLE`,
+`GGML_METAL_TENSOR_ENABLE`), and served audits on that device, and then
 add its exact description to `QUALIFIED_METAL` in
 `crates/skippy-serving/src/receipts/audited_backend.rs`.

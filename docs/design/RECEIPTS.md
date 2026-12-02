@@ -1070,7 +1070,8 @@ challenge. The correction needs authentication between stages.
 The weight types with rounding profiles are f32, q8_0, q4_0, q5_0,
 iq4_nl, iq4_xs and the K-quants q2_K to q6_K on the CPU and CUDA, and f16
 and bf16 on the CPU. Metal has profiles only for Q8_0 matrices. Metal
-serving admission is restricted to the exact `Apple M5 Max` device, full
+serving admission is restricted to the exact `Apple M5 Max` and `Apple M4`
+devices, full
 single-GPU offload, no host experts, and Q8_0 matrices in all explicitly
 loaded artifacts, including embeddings and the output head. Implicit
 multi-shard GGUF loading is not admitted. These are artifact/config checks,
@@ -1258,12 +1259,15 @@ This is the single list for all receipts documents.
 6. **Splits with remote stages.** A split that a node coordinates with a
    stage on another node does not satisfy the `receipts` tier.
 7. **Backends and models.** CPU, CUDA and qualified Metal Q8_0 stages
-   are audited. Metal is restricted to the exact Apple M5 Max device and
-   the artifact/placement requirements above. Other devices and matrix
+   are audited. Metal is restricted to the exact Apple M5 Max and Apple M4
+   devices and the artifact/placement requirements above. Other devices and matrix
    types remain unqualified. Historical Q4_K_M failures are not superseded
    by the Q8_0 measurements. See
    [the first measurement](RECEIPTS_MEASUREMENTS.md#metal-2026-11-11) and
-   [the qualification](RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-m5-max-qualification-on-skippy). The CPU
+   the qualifications of the
+   [M5 Max](RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-m5-max-qualification-on-skippy)
+   and the
+   [M4](RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-apple-m4-qualification-on-skippy). The CPU
    runtime for macOS uses Accelerate BLAS, which has no profile, so its
    CPU stages issue no receipts. ROCm has no profile. Vulkan is not audited either. On 2026-11-10, an honest
    Vulkan node with Q4_K_M weights on an integrated GPU passed 2 of 16
