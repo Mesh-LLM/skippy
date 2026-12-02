@@ -5443,6 +5443,7 @@ dependencies = [
  "chrono",
  "clap",
  "crossterm",
+ "fs2",
  "futures",
  "hex",
  "rand 0.10.4",
