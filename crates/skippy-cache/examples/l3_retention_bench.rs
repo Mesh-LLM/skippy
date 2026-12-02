@@ -69,11 +69,12 @@ fn spill(tier: &L3Tier, id: usize) -> Result<()> {
 }
 
 fn open(root: &Path, budget: u64) -> Result<L3Tier> {
-    Ok(L3CacheManager::acquire(root, StoreLimits::new(budget, 0))?
-        .tier(
+    Ok(
+        L3CacheManager::acquire(root, StoreLimits::new(budget, 0))?.tier(
             "l3-admission-exact-state-v1".to_string(),
             L3SliceBytes::new(SEGMENT_BYTES)?,
-        ))
+        ),
+    )
 }
 
 fn observe(

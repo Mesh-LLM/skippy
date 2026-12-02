@@ -110,11 +110,7 @@ pub(super) fn record_lifecycle(event: KvLifecycleEvent) {
                 entries: evicted_entries as u64,
                 tokens: evicted_tokens,
             });
-            record_transition(
-                KvTier::L1,
-                TierTransition::Demote,
-                Some(evicted_tokens),
-            );
+            record_transition(KvTier::L1, TierTransition::Demote, Some(evicted_tokens));
         }
         KvLifecycleEvent::CapacityApproachingLimit {
             admission_deficit_tokens,
@@ -143,24 +139,26 @@ pub(super) fn record_lookup(tier: KvTier, matched_tokens: Option<u64>) {
 pub(crate) enum TierMissReason {
     /// The tier had no entry for this prefix.
     Absent,
-    /// The matched prefix was shorter than the tier's minimum worth.
-    BelowMinTokens,
     /// A stored entry no longer matched its durable manifest and was removed.
     Stale,
     /// The lookup itself failed, so the tier could not answer.
     LookupError,
     /// Admission of the entry into the tier was refused by its budget.
     Refused,
+    /// The tier could not admit the entry because its stored form is not one
+    /// this runtime understands: an unknown payload kind or a manifest that
+    /// does not parse. Unlike `Stale`, no digest ever described usable bytes.
+    Incompatible,
 }
 
 impl TierMissReason {
     fn name(self) -> &'static str {
         match self {
             Self::Absent => "absent",
-            Self::BelowMinTokens => "below_min_tokens",
             Self::Stale => "stale",
             Self::LookupError => "lookup_error",
             Self::Refused => "refused",
+            Self::Incompatible => "incompatible",
         }
     }
 }
@@ -225,18 +223,17 @@ impl log_events::Event for KvTierTransition {
             );
         }
         if let Some(tokens) = self.tokens {
-            attributes.insert("skippy.kv.matched_tokens".to_string(), serde_json::json!(tokens));
+            attributes.insert(
+                "skippy.kv.matched_tokens".to_string(),
+                serde_json::json!(tokens),
+            );
         }
         attributes
     }
 }
 
 /// Record one tier transition as the `skippy.kv.tier` event.
-pub(super) fn record_transition(
-    tier: KvTier,
-    transition: TierTransition,
-    tokens: Option<u64>,
-) {
+pub(super) fn record_transition(tier: KvTier, transition: TierTransition, tokens: Option<u64>) {
     log_events::record(&KvTierTransition {
         tier,
         transition,
@@ -252,7 +249,11 @@ pub(crate) fn l2_refusal_reason(refusal: &L2InsertRefusal) -> TierMissReason {
         | L2InsertRefusal::ProtectedOvercommit { .. } => TierMissReason::Refused,
         L2InsertRefusal::MalformedDigest
         | L2InsertRefusal::DigestMismatch { .. }
-        | L2InsertRefusal::SegmentDigestMismatch { .. } => TierMissReason::Stale,
+        | L2InsertRefusal::SegmentDigestMismatch { .. }
+        | L2InsertRefusal::ConflictingSegment { .. } => TierMissReason::Stale,
+        L2InsertRefusal::UnknownPayloadKind(_) | L2InsertRefusal::MalformedManifest(_) => {
+            TierMissReason::Incompatible
+        }
     }
 }
 
@@ -367,7 +368,10 @@ mod tests {
         assert_eq!(KvTierTransition::NAME, "skippy.kv.tier");
         assert_eq!(attributes["skippy.kv.tier"], serde_json::json!("l2"));
         assert_eq!(attributes["skippy.kv.result"], serde_json::json!("hit"));
-        assert_eq!(attributes["skippy.kv.matched_tokens"], serde_json::json!(512));
+        assert_eq!(
+            attributes["skippy.kv.matched_tokens"],
+            serde_json::json!(512)
+        );
         assert!(!attributes.contains_key("skippy.kv.miss_reason"));
 
         let miss = KvTierTransition {
@@ -377,7 +381,10 @@ mod tests {
         };
         let attributes = miss.attributes();
         assert_eq!(attributes["skippy.kv.result"], serde_json::json!("miss"));
-        assert_eq!(attributes["skippy.kv.miss_reason"], serde_json::json!("stale"));
+        assert_eq!(
+            attributes["skippy.kv.miss_reason"],
+            serde_json::json!("stale")
+        );
         assert!(!attributes.contains_key("skippy.kv.matched_tokens"));
 
         for transition in [TierTransition::Promote, TierTransition::Demote] {
@@ -388,6 +395,114 @@ mod tests {
             }
             .attributes();
             assert!(!attributes.contains_key("skippy.kv.miss_reason"));
+        }
+    }
+
+    /// One row per transition a tier can emit, so a summary can be built by
+    /// counting `skippy.kv.result` and `skippy.kv.miss_reason` alone.
+    fn emitted_attributes(
+        transition: TierTransition,
+    ) -> std::collections::BTreeMap<String, serde_json::Value> {
+        use log_events::Event;
+        KvTierTransition {
+            tier: KvTier::L2,
+            transition,
+            tokens: None,
+        }
+        .attributes()
+    }
+
+    #[test]
+    fn every_tier_transition_emits_its_result_and_miss_reason() {
+        use TierMissReason::*;
+        let cases = [
+            (TierTransition::Hit, "hit", None),
+            (TierTransition::Promote, "promote", None),
+            (TierTransition::Demote, "demote", None),
+            (TierTransition::Write, "write", None),
+            (TierTransition::Miss(Absent), "miss", Some("absent")),
+            (TierTransition::Miss(Stale), "miss", Some("stale")),
+            (
+                TierTransition::Miss(LookupError),
+                "miss",
+                Some("lookup_error"),
+            ),
+            (TierTransition::Miss(Refused), "miss", Some("refused")),
+            (
+                TierTransition::Miss(Incompatible),
+                "miss",
+                Some("incompatible"),
+            ),
+        ];
+        for (transition, result, reason) in cases {
+            assert_eq!(transition.result(), result, "{transition:?}");
+            let attributes = emitted_attributes(transition);
+            assert_eq!(
+                attributes["skippy.kv.result"],
+                serde_json::json!(result),
+                "{transition:?}"
+            );
+            match reason {
+                Some(reason) => assert_eq!(
+                    attributes["skippy.kv.miss_reason"],
+                    serde_json::json!(reason),
+                    "{transition:?}"
+                ),
+                None => assert!(
+                    !attributes.contains_key("skippy.kv.miss_reason"),
+                    "{transition:?}"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn an_l2_admission_refusal_names_why_it_was_refused() {
+        use TierMissReason::*;
+        let cases = [
+            (L2InsertRefusal::EmptyPayload, Refused),
+            (L2InsertRefusal::OverBudget { payload_bytes: 10 }, Refused),
+            (
+                L2InsertRefusal::ProtectedOvercommit {
+                    pool_bytes: 10,
+                    budget_bytes: 5,
+                },
+                Refused,
+            ),
+            (L2InsertRefusal::MalformedDigest, Stale),
+            (
+                L2InsertRefusal::DigestMismatch {
+                    expected: "a".to_string(),
+                    actual: "b".to_string(),
+                },
+                Stale,
+            ),
+            (
+                L2InsertRefusal::SegmentDigestMismatch {
+                    digest: "a".to_string(),
+                    expected: "a".to_string(),
+                    actual: "b".to_string(),
+                },
+                Stale,
+            ),
+            (
+                L2InsertRefusal::ConflictingSegment {
+                    digest: "a".to_string(),
+                    detail: "two ranges".to_string(),
+                },
+                Stale,
+            ),
+            (
+                L2InsertRefusal::UnknownPayloadKind("future".to_string()),
+                Incompatible,
+            ),
+            (
+                L2InsertRefusal::MalformedManifest("truncated".to_string()),
+                Incompatible,
+            ),
+        ];
+        for (refusal, expected) in cases {
+            assert_eq!(l2_refusal_reason(&refusal), expected, "{refusal:?}");
         }
     }
 

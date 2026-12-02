@@ -64,12 +64,20 @@ impl StageL2 {
         let tokens = identity.token_ids.get(..token_count)?;
         let key = self.cache_key(&identity.namespace, tokens);
         let Some(hit) = self.tier.get(&key) else {
-            record_transition(KvTier::L2, TierTransition::Miss(TierMissReason::Absent), None);
+            record_transition(
+                KvTier::L2,
+                TierTransition::Miss(TierMissReason::Absent),
+                None,
+            );
             return None;
         };
         if hit.token_count != location.token_count || hit.payload_digest != location.manifest_key {
             self.remove(&key);
-            record_transition(KvTier::L2, TierTransition::Miss(TierMissReason::Stale), None);
+            record_transition(
+                KvTier::L2,
+                TierTransition::Miss(TierMissReason::Stale),
+                None,
+            );
             record_transition(KvTier::L2, TierTransition::Demote, Some(hit.token_count));
             return None;
         }
@@ -79,7 +87,11 @@ impl StageL2 {
 
     pub(crate) fn remove(&self, key: &str) {
         if let Some(evicted) = self.tier.remove(key) {
-            record_transition(KvTier::L2, TierTransition::Demote, Some(evicted.freed_bytes));
+            record_transition(
+                KvTier::L2,
+                TierTransition::Demote,
+                Some(evicted.freed_bytes),
+            );
         }
     }
 

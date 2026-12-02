@@ -35,12 +35,10 @@ pub use l3::{
     SegmentCodecIdentity, SegmentHold, SegmentPut, StoreLimits, StorePressure, StoreReconciliation,
     StoreUsage, StoredSegment, WriteRefusal, segment_digest,
 };
-pub use l3_slice::{
-    DEFAULT_L3_SLICE_BYTES, L3SliceBytes, MAX_L3_SLICE_BYTES, MIN_L3_SLICE_BYTES,
-};
 pub use l3_remote::{
     FetchStats, KvFetchClient, serve_connection, serve_store, serve_store_with_timeout,
 };
+pub use l3_slice::{DEFAULT_L3_SLICE_BYTES, L3SliceBytes, MAX_L3_SLICE_BYTES, MIN_L3_SLICE_BYTES};
 pub use manager::{
     L3ActivitySnapshot, L3CacheManager, L3EffectiveState, L3EffectiveStatus, L3InventoryEntry,
     L3StateReason, L3StateTransition,

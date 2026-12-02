@@ -423,11 +423,13 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
     emit_l3_state_transitions(l3);
     let written_tokens = u64::try_from(token_ids.len()).unwrap_or(u64::MAX);
     let transition = if spill.is_ok() {
-        super::tier_metrics::TierTransition::Write
+        super::super::tier_metrics::TierTransition::Write
     } else {
-        super::tier_metrics::TierTransition::Miss(super::tier_metrics::TierMissReason::Refused)
+        super::super::tier_metrics::TierTransition::Miss(
+            super::super::tier_metrics::TierMissReason::Refused,
+        )
     };
-    super::tier_metrics::record_transition(
+    super::super::tier_metrics::record_transition(
         crate::telemetry::log_events::KvTier::L3,
         transition,
         Some(written_tokens),

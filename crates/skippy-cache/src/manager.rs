@@ -938,8 +938,10 @@ mod tests {
     fn model_clear_matches_internal_identity_exactly() {
         let root = temp_root("model-clear");
         let manager = L3CacheManager::acquire(&root, StoreLimits::new(1_000_000, 0)).unwrap();
-        let model_a = manager.tier_for_model("model-a".to_string(), "state-a".to_string(), slice(4));
-        let model_b = manager.tier_for_model("model-b".to_string(), "state-b".to_string(), slice(4));
+        let model_a =
+            manager.tier_for_model("model-a".to_string(), "state-a".to_string(), slice(4));
+        let model_b =
+            manager.tier_for_model("model-b".to_string(), "state-b".to_string(), slice(4));
         let key_a = model_a
             .spill(
                 "namespace-a",

@@ -5,9 +5,9 @@ use std::{
 
 use anyhow::Result;
 use skippy_cache::{
-    CacheBlobStore, GeometryBlock, GeometryKind, L3CacheManager, L3Tier, PayloadGeometry,
-    ResidentActivationCache, ResidentCacheConfig, SparseCheckpointPolicy, StoreLimits,
-    L3SliceBytes, UnifiedRadixCache, numerical_model_identity_for_stage,
+    CacheBlobStore, GeometryBlock, GeometryKind, L3CacheManager, L3SliceBytes, L3Tier,
+    PayloadGeometry, ResidentActivationCache, ResidentCacheConfig, SparseCheckpointPolicy,
+    StoreLimits, UnifiedRadixCache, numerical_model_identity_for_stage,
 };
 use skippy_protocol::{StageConfig, StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode};
 use skippy_runtime::{ModelStateKind, RuntimeKvPageDesc};
@@ -141,9 +141,8 @@ impl KvStageIntegration {
         let durable_payload = l3_manager
             .as_ref()
             .and_then(|_| durable_cache_payload(admitted));
-        let slice_bytes = L3SliceBytes::parse_override(
-            std::env::var(L3_SLICE_BYTES_ENV).ok().as_deref(),
-        )?;
+        let slice_bytes =
+            L3SliceBytes::parse_override(std::env::var(L3_SLICE_BYTES_ENV).ok().as_deref())?;
         let l3 = l3_manager
             .zip(durable_payload)
             .and_then(|(manager, payload)| {
@@ -1090,7 +1089,13 @@ mod tests {
             .join("skippy-server-cachegen-tests")
             .join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let tier = L3Tier::open(&root, 0, "blake3:test-tier".to_string(), 4096).unwrap();
+        let tier = L3Tier::open(
+            &root,
+            0,
+            "blake3:test-tier".to_string(),
+            L3SliceBytes::DEFAULT,
+        )
+        .unwrap();
         (root, tier)
     }
 
@@ -1279,7 +1284,13 @@ mod tests {
             .join("skippy-server-l3-tests")
             .join(format!("write-through-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let tier = L3Tier::open(&root, 0, "blake3:test-tier".to_string(), 4096).unwrap();
+        let tier = L3Tier::open(
+            &root,
+            0,
+            "blake3:test-tier".to_string(),
+            L3SliceBytes::DEFAULT,
+        )
+        .unwrap();
         let budget = StorageBudget::new();
 
         // Two records with max_entries = 1: the first is evicted from RAM.
@@ -1361,8 +1372,8 @@ mod tests {
         // Every layer's K rows, then every layer's V rows: the order
         // `stage_export_kv_page` writes them in.
         let desc = kv_desc(4, 2048, 1024, 1024);
-        let geometry =
-            kv_page_geometry(&desc, desc.payload_bytes, L3SliceBytes::DEFAULT).expect("dense page must be describable");
+        let geometry = kv_page_geometry(&desc, desc.payload_bytes, L3SliceBytes::DEFAULT)
+            .expect("dense page must be describable");
 
         assert_eq!(geometry.blocks.len(), 8);
         assert_eq!(geometry.rows, 2048);
@@ -1387,8 +1398,10 @@ mod tests {
         // and nothing is reused.
         let short = kv_desc(4, 2048, 1024, 1024);
         let long = kv_desc(4, 4096, 1024, 1024);
-        let short_geometry = kv_page_geometry(&short, short.payload_bytes, L3SliceBytes::DEFAULT).expect("short");
-        let long_geometry = kv_page_geometry(&long, long.payload_bytes, L3SliceBytes::DEFAULT).expect("long");
+        let short_geometry =
+            kv_page_geometry(&short, short.payload_bytes, L3SliceBytes::DEFAULT).expect("short");
+        let long_geometry =
+            kv_page_geometry(&long, long.payload_bytes, L3SliceBytes::DEFAULT).expect("long");
         assert_eq!(short_geometry.window_rows, long_geometry.window_rows);
         assert_eq!(short_geometry.blocks, long_geometry.blocks);
     }
@@ -1397,7 +1410,8 @@ mod tests {
     fn kv_page_geometry_accounts_for_a_recurrent_tail() {
         let desc = kv_desc(2, 512, 512, 512);
         let tail = 4096;
-        let geometry = kv_page_geometry(&desc, desc.payload_bytes + tail).expect("hybrid page");
+        let geometry = kv_page_geometry(&desc, desc.payload_bytes + tail, L3SliceBytes::DEFAULT)
+            .expect("hybrid page");
         assert_eq!(geometry.tail_bytes, tail);
         assert!(geometry.matches(desc.payload_bytes + tail));
     }
@@ -1407,11 +1421,32 @@ mod tests {
         // A composite ISWA page is two differently-shaped components.
         let mut composite = kv_desc(4, 512, 1024, 1024);
         composite.component_count = 2;
-        assert!(kv_page_geometry(&composite, composite.payload_bytes, L3SliceBytes::DEFAULT).is_none());
+        assert!(
+            kv_page_geometry(&composite, composite.payload_bytes, L3SliceBytes::DEFAULT).is_none()
+        );
 
         // Bytes that the described runs cannot account for.
         let desc = kv_desc(4, 512, 1024, 1024);
-        assert!(kv_page_geometry(&desc, desc.payload_bytes - 1).is_none());
+        assert!(kv_page_geometry(&desc, desc.payload_bytes - 1, L3SliceBytes::DEFAULT).is_none());
+    }
+
+    #[test]
+    fn kv_page_geometry_honours_a_non_default_slice_size() {
+        // 2 KiB rows: the default 8 MiB slice clamps the window to the 64-row
+        // ceiling, while the minimum 64 KiB slice fits only 32 rows — so the
+        // small slice is what proves the knob is threaded through.
+        let desc = kv_desc(2, 2048, 2048, 2048);
+        let default =
+            kv_page_geometry(&desc, desc.payload_bytes, L3SliceBytes::DEFAULT).expect("default");
+        let small_slice =
+            L3SliceBytes::new(skippy_cache::MIN_L3_SLICE_BYTES).expect("minimum slice is valid");
+        let small = kv_page_geometry(&desc, desc.payload_bytes, small_slice).expect("small slice");
+        assert_eq!(default.window_rows, L3_MAX_WINDOW_ROWS);
+        assert_eq!(small.window_rows, 32);
+        assert_ne!(default.window_rows, small.window_rows);
+        // Only the cut granularity changes: the run layout must not.
+        assert_eq!(default.blocks, small.blocks);
+        assert_eq!(small.total_bytes(), default.total_bytes());
     }
 
     #[test]

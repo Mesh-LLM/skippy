@@ -25,10 +25,10 @@ use crate::l3::{
     CHECKPOINT_MANIFEST_VERSION, HandoffManifest, HandoffSegmentRef, HandoffSegmentStore,
     PayloadCodec, PayloadGeometry, StoreLimits, StoreUsage, segment_digest,
 };
+use crate::l3_slice::L3SliceBytes;
 use crate::manager::{
     BenefitRestoreObservation, L3ActivitySnapshot, L3CacheManager, L3EffectiveStatus,
 };
-use crate::l3_slice::L3SliceBytes;
 use crate::payload::{ExactStatePayload, ExactStatePayloadKind};
 use crate::policy::{CostSample, EntryKey, SegmentId};
 
@@ -835,9 +835,10 @@ mod tests {
     };
     use crate::l3_slice::L3SliceBytes;
 
-    /// A validated slice size for tests that need a tier to open.
-    fn slice(bytes: u64) -> L3SliceBytes {
-        L3SliceBytes::new(bytes).expect("valid slice")
+    /// The smallest slice a tier accepts: the finest segment granularity the
+    /// validated range allows, which is what these tests want to observe.
+    fn slice() -> L3SliceBytes {
+        L3SliceBytes::new(crate::l3_slice::MIN_L3_SLICE_BYTES).expect("minimum slice is valid")
     }
 
     #[test]
@@ -874,7 +875,7 @@ mod tests {
     }
 
     fn tier(name: &str, identity: &str) -> L3Tier {
-        L3Tier::open(temp_root(name), 0, identity.to_string(), slice(4096)).expect("open tier")
+        L3Tier::open(temp_root(name), 0, identity.to_string(), slice()).expect("open tier")
     }
 
     fn tokens(len: usize) -> Vec<i32> {
@@ -1174,9 +1175,18 @@ mod tests {
 
     #[test]
     fn fixed_native_and_recurrent_segments_do_not_cross_representation_boundary() {
-        let tier = tier("native-fixed-boundary", "blake3:native");
-        let kv = vec![1u8; 5_000];
-        let recurrent = vec![2u8; 5_000];
+        // The minimum slice is 64 KiB, so the payload must exceed it for the KV
+        // half to be cut into several segments and the recurrent half to start
+        // its own segment; that split is what this test is about.
+        let tier = L3Tier::open(
+            temp_root("native-fixed-boundary"),
+            0,
+            "blake3:native".to_string(),
+            L3SliceBytes::new(crate::l3_slice::MIN_L3_SLICE_BYTES).expect("minimum slice is valid"),
+        )
+        .expect("open tier");
+        let kv = vec![1u8; 150_000];
+        let recurrent = vec![2u8; 150_000];
         let digest = tier
             .spill(
                 "ns",
@@ -1187,11 +1197,11 @@ mod tests {
             )
             .expect("spill mixed exact state");
         let manifest = tier.store().load_manifest(&digest).expect("load manifest");
-        assert_eq!(manifest.kv_bytes, 5_000);
-        assert_eq!(manifest.recurrent_bytes, 5_000);
+        assert_eq!(manifest.kv_bytes, 150_000);
+        assert_eq!(manifest.recurrent_bytes, 150_000);
         assert_eq!(
-            manifest.segments[1].offset + manifest.segments[1].bytes,
-            5_000
+            manifest.segments.last().map(|s| s.offset + s.bytes),
+            Some(300_000)
         );
         for segment in &manifest.segments {
             let end = segment.offset + segment.bytes;
@@ -1418,11 +1428,15 @@ mod tests {
     #[test]
     fn status_counters_reconcile_with_what_the_tier_did() {
         let root = temp_root("status");
-        let tier = L3Tier::open(&root, 0, "blake3:status".to_string(), slice(4096)).unwrap();
-        // Every 4096-byte segment distinct, so within-spill dedup does not
+        let tier = L3Tier::open(&root, 0, "blake3:status".to_string(), slice()).unwrap();
+        // Every slice-sized segment distinct, so within-spill dedup does not
         // hide what the duplicate spill below is meant to show.
         let bytes: Vec<u8> = (0..10_000u32)
-            .map(|value| (value / 4096) as u8 ^ value as u8)
+            .map(|value| {
+                let slice_bytes =
+                    u32::try_from(crate::l3_slice::MIN_L3_SLICE_BYTES).unwrap_or(u32::MAX);
+                (value / slice_bytes) as u8 ^ value as u8
+            })
             .collect();
         let payload = ExactStatePayload::full_state(bytes);
 
@@ -1612,7 +1626,7 @@ mod tests {
     #[test]
     fn identity_mismatch_is_refused_not_served() {
         let root = temp_root("identity");
-        let writer = L3Tier::open(&root, 0, "blake3:identity-a".to_string(), slice(4096)).unwrap();
+        let writer = L3Tier::open(&root, 0, "blake3:identity-a".to_string(), slice()).unwrap();
         writer
             .spill(
                 "ns",
@@ -1622,7 +1636,7 @@ mod tests {
                 None,
             )
             .expect("spill");
-        let reader = L3Tier::open(&root, 0, "blake3:identity-b".to_string(), slice(4096)).unwrap();
+        let reader = L3Tier::open(&root, 0, "blake3:identity-b".to_string(), slice()).unwrap();
         assert!(reader.fill_longest("ns", &tokens(128), 64).is_err());
     }
 
@@ -1633,7 +1647,7 @@ mod tests {
         let writer = manager.tier_for_model(
             "blake3:model-a".to_string(),
             "blake3:state".to_string(),
-            slice(4096),
+            slice(),
         );
         writer
             .spill(
@@ -1647,7 +1661,7 @@ mod tests {
         let reader = manager.tier_for_model(
             "blake3:model-b".to_string(),
             "blake3:state".to_string(),
-            slice(4096),
+            slice(),
         );
 
         assert!(reader.fill_longest("ns", &tokens(128), 64).is_err());
@@ -1752,8 +1766,8 @@ mod tests {
     #[test]
     fn restorable_summary_counts_matching_identity_only() {
         let root = temp_root("summary");
-        let tier_a = L3Tier::open(&root, 0, "blake3:identity-a".to_string(), slice(4096)).unwrap();
-        let tier_b = L3Tier::open(&root, 0, "blake3:identity-b".to_string(), slice(4096)).unwrap();
+        let tier_a = L3Tier::open(&root, 0, "blake3:identity-a".to_string(), slice()).unwrap();
+        let tier_b = L3Tier::open(&root, 0, "blake3:identity-b".to_string(), slice()).unwrap();
         tier_a
             .spill(
                 "ns",

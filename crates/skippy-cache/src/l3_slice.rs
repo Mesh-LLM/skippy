@@ -53,10 +53,9 @@ impl L3SliceBytes {
         let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
             return Ok(Self::DEFAULT);
         };
-        let bytes = value
-            .trim()
-            .parse::<u64>()
-            .map_err(|error| anyhow::anyhow!("L3 slice size {value:?} is not a byte count: {error}"))?;
+        let bytes = value.trim().parse::<u64>().map_err(|error| {
+            anyhow::anyhow!("L3 slice size {value:?} is not a byte count: {error}")
+        })?;
         Self::new(bytes)
     }
 
@@ -77,7 +76,10 @@ mod tests {
 
     #[test]
     fn an_unset_override_keeps_the_default() {
-        assert_eq!(L3SliceBytes::parse_override(None).unwrap(), L3SliceBytes::DEFAULT);
+        assert_eq!(
+            L3SliceBytes::parse_override(None).unwrap(),
+            L3SliceBytes::DEFAULT
+        );
         assert_eq!(
             L3SliceBytes::parse_override(Some("  ")).unwrap(),
             L3SliceBytes::DEFAULT

@@ -47,8 +47,7 @@ impl NativeCapturePayload {
         if self.recurrent_copied == self.recurrent_bytes {
             return Ok(false);
         }
-        let bytes = (self.recurrent_bytes - self.recurrent_copied)
-            .min(slice_bytes.get_usize());
+        let bytes = (self.recurrent_bytes - self.recurrent_copied).min(slice_bytes.get_usize());
         let mut chunk = vec![0; bytes];
         runtime.copy_resident_recurrent_range(
             session,
@@ -225,8 +224,7 @@ impl KvStageIntegration {
         }
         let attention = match capture_desc {
             Some(desc) => {
-                let Some(attention) = AttentionCapture::new(desc, self.slice_bytes.get())?
-                else {
+                let Some(attention) = AttentionCapture::new(desc, self.slice_bytes.get())? else {
                     return Ok(None);
                 };
                 Some(attention)
