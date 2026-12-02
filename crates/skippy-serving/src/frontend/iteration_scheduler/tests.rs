@@ -155,6 +155,7 @@ fn direct_iteration_rechecks_deadline_after_worker_reply() {
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             owner_count: AtomicUsize::new(1),
+            generation_lanes: GenerationLanes::default(),
             worker: Mutex::new(None),
         }),
     };
@@ -433,6 +434,7 @@ fn tokens_queued_after_a_stop_are_not_delivered() {
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             owner_count: AtomicUsize::new(1),
+            generation_lanes: GenerationLanes::default(),
             worker: Mutex::new(None),
         }),
     };
@@ -571,6 +573,7 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             owner_count: AtomicUsize::new(1),
+            generation_lanes: GenerationLanes::default(),
             worker: Mutex::new(Some(worker)),
         }),
     };
@@ -619,6 +622,7 @@ fn detached_runtime_operation_returns_before_work_completes() {
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             owner_count: AtomicUsize::new(1),
+            generation_lanes: GenerationLanes::default(),
             worker: Mutex::new(Some(worker)),
         }),
     };
@@ -859,6 +863,7 @@ fn bounded_command_queue_fails_closed_with_overload() {
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             owner_count: AtomicUsize::new(1),
+            generation_lanes: GenerationLanes::default(),
             worker: Mutex::new(None),
         }),
     };

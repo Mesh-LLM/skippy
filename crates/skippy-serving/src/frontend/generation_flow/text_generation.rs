@@ -221,8 +221,10 @@ impl StageOpenAiBackend {
         // The gate's verdict, applied once for this request rather than looked
         // up per token: a request that straddles a flip is correct either way,
         // since speculation is a throughput choice and never a correctness one.
-        let speculating = self.gate_allows_speculation();
-        let gated_speculative = self.gated_speculative();
+        let lane = self.iteration_scheduler.claim_generation_lane();
+        let lanes_shared = self.native_mtp_lanes_shared(&lane);
+        let speculating = self.gate_allows_speculation() && !lanes_shared;
+        let gated_speculative = self.gated_speculative(&lane);
         // Depth after the on/off verdict, and in that order: searching a budget
         // for a request the gate has just stood down would attribute the gate's
         // effect to the budget.
@@ -233,6 +235,7 @@ impl StageOpenAiBackend {
         let speculation_summary = self.speculation_summary(
             &gated_speculative,
             speculating,
+            lanes_shared,
             sampling.top_logprobs.is_some(),
         );
         // Speculative windows, native MTP, and DFlash blocks sample or accept
@@ -496,12 +499,15 @@ impl StageOpenAiBackend {
         &self,
         after_search: &crate::frontend::SpeculativeDecodeConfig,
         speculating: bool,
+        lanes_shared: bool,
         logprobs: bool,
     ) -> SpeculationSummary {
         use crate::generation_stats::SpeculationStandDown;
 
         let stand_down = if !self.plan_speculates() {
             None
+        } else if lanes_shared {
+            Some(SpeculationStandDown::SharedLanes)
         } else if !speculating {
             let trialling = self
                 .speculation_governor

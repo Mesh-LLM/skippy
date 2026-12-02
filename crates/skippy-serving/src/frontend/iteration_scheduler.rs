@@ -6,6 +6,7 @@ mod detached_runtime;
 mod direct_batch;
 mod direct_execution;
 mod direct_reply;
+mod generation_lanes;
 pub(crate) mod readout;
 mod step_telemetry;
 
@@ -25,6 +26,8 @@ use self::direct_batch::{
 #[cfg(test)]
 use self::direct_batch::{direct_coalesce_target, take_direct_iteration_batch};
 use self::direct_reply::DirectReply;
+pub(crate) use self::generation_lanes::GenerationLaneClaim;
+pub(crate) use self::generation_lanes::GenerationLanes;
 use self::step_telemetry::{StepTiming, sample_kv_used_cells};
 use crate::frontend::admission::DECODE_BATCH_HEADROOM_TOKENS;
 use crate::frontend::generation::TokenControl;
@@ -131,6 +134,7 @@ struct IterationSchedulerShared {
     commands: std_mpsc::SyncSender<SchedulerCommand>,
     max_direct_iteration_tokens: usize,
     owner_count: AtomicUsize,
+    generation_lanes: GenerationLanes,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -420,6 +424,10 @@ struct SchedulerWorker {
 }
 
 impl IterationScheduler {
+    pub(crate) fn claim_generation_lane(&self) -> GenerationLaneClaim {
+        self.shared.generation_lanes.claim()
+    }
+
     pub(crate) fn direct_iteration_channel(&self) -> DirectIterationChannel {
         let (reply, result) = std_mpsc::sync_channel(1);
         DirectIterationChannel { reply, result }
@@ -582,6 +590,7 @@ impl IterationScheduler {
                 commands,
                 max_direct_iteration_tokens,
                 owner_count: AtomicUsize::new(1),
+                generation_lanes: GenerationLanes::default(),
                 worker: Mutex::new(Some(worker)),
             }),
         })
