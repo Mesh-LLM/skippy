@@ -572,6 +572,8 @@ struct BatchConfigWire {
     prefill_shared_tokens: Option<NonZeroU32>,
     #[serde(default)]
     checkpoint_align: Option<CheckpointAlign>,
+    #[serde(default)]
+    checkpoint_admission: Option<CheckpointAdmission>,
 }
 
 impl TryFrom<BatchConfigWire> for BatchConfig {
@@ -598,6 +600,7 @@ impl TryFrom<BatchConfigWire> for BatchConfig {
             wait_sessions: wire.wait_sessions,
             prefill_chunk,
             checkpoint_align: wire.checkpoint_align,
+            checkpoint_admission: wire.checkpoint_admission,
         })
     }
 }
@@ -618,6 +621,7 @@ impl From<BatchConfig> for BatchConfigWire {
             }),
             prefill_shared_tokens: config.prefill_shared_tokens(),
             checkpoint_align: config.checkpoint_align,
+            checkpoint_admission: config.checkpoint_admission,
         }
     }
 }
@@ -1102,7 +1106,7 @@ mod prefill_chunk_tests {
         );
         assert_eq!(
             serde_json::to_string(&config).unwrap(),
-            r#"{"policy":null,"decode_window_us":null,"prefill_window_per_token_us":null,"prefill_prompts":null,"prefill_wait":null,"mixing":null,"wait_sessions":null,"prefill_chunk":"adaptive","prefill_shared_tokens":1024,"checkpoint_align":null}"#
+            r#"{"policy":null,"decode_window_us":null,"prefill_window_per_token_us":null,"prefill_prompts":null,"prefill_wait":null,"mixing":null,"wait_sessions":null,"prefill_chunk":"adaptive","prefill_shared_tokens":1024,"checkpoint_align":null,"checkpoint_admission":null}"#
         );
         let unset: BatchConfig =
             serde_json::from_value(json!({ "prefill_chunk": "adaptive" })).unwrap();
