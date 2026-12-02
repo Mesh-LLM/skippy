@@ -227,6 +227,120 @@
       "points": [
         {"id": "c4-sharegpt-admission-branch", "dataset": "sharegpt", "concurrency": 4, "requests": 64}
       ]
+    },
+    {
+      "id": "lanes4-pool32k-yield250",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-prefill-yield-ms": 250},
+      "points": [
+        {"id": "c4-depth4096-pool32k-yield250", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 16}
+      ]
+    },
+    {
+      "id": "lanes4-pool32k-yield1000",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-prefill-yield-ms": 1000},
+      "points": [
+        {"id": "c4-depth4096-pool32k-yield1000", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 16}
+      ]
+    },
+    {
+      "id": "lanes4-pool32k-yield4000",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-prefill-yield-ms": 4000},
+      "points": [
+        {"id": "c4-depth4096-pool32k-yield4000", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 16}
+      ]
+    },
+    {
+      "id": "lanes16-pool32k-yield250",
+      "lanes": 16,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-prefill-yield-ms": 250},
+      "points": [
+        {"id": "c16-depth0-yield250", "concurrency": 16, "depth": 0, "input_tokens": 512, "output_tokens": 128, "requests": 32},
+        {"id": "c16-depth4096-yield250", "concurrency": 16, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 32}
+      ]
+    },
+    {
+      "id": "lanes16-pool32k-yield1000",
+      "lanes": 16,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-prefill-yield-ms": 1000},
+      "points": [
+        {"id": "c16-depth0-yield1000", "concurrency": 16, "depth": 0, "input_tokens": 512, "output_tokens": 128, "requests": 32},
+        {"id": "c16-depth4096-yield1000", "concurrency": 16, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 32}
+      ]
+    },
+    {
+      "id": "lanes16-pool32k-yield4000",
+      "lanes": 16,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-prefill-yield-ms": 4000},
+      "points": [
+        {"id": "c16-depth0-yield4000", "concurrency": 16, "depth": 0, "input_tokens": 512, "output_tokens": 128, "requests": 32},
+        {"id": "c16-depth4096-yield4000", "concurrency": 16, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 32}
+      ]
+    },
+    {
+      "id": "lanes4-yield250",
+      "lanes": 4,
+      "pool_tokens": null,
+      "skippy_flags": {"batch-prefill-yield-ms": 250},
+      "points": [
+        {"id": "c4-short-yield250", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 128, "requests": 16},
+        {"id": "c4-long-output-yield250", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 2048, "requests": 8}
+      ]
+    },
+    {
+      "id": "lanes4-yield1000",
+      "lanes": 4,
+      "pool_tokens": null,
+      "skippy_flags": {"batch-prefill-yield-ms": 1000},
+      "points": [
+        {"id": "c4-short-yield1000", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 128, "requests": 16},
+        {"id": "c4-long-output-yield1000", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 2048, "requests": 8}
+      ]
+    },
+    {
+      "id": "lanes4-yield4000",
+      "lanes": 4,
+      "pool_tokens": null,
+      "skippy_flags": {"batch-prefill-yield-ms": 4000},
+      "points": [
+        {"id": "c4-short-yield4000", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 128, "requests": 16},
+        {"id": "c4-long-output-yield4000", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 2048, "requests": 8}
+      ]
+    },
+    {
+      "id": "lanes4-pool32k-load-chunks-yield250-rate",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-policy": "prompt_order", "batch-prefill-wait": "active", "batch-wait-sessions": "direct", "batch-prefill-chunk": "adaptive", "batch-checkpoint-align": "microbatch", "batch-prefill-yield-ms": 250},
+      "points": [
+        {"id": "rate-depth4096-pool32k-load-chunks-yield250", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 24, "request_rate": {"metal": 0.22, "cuda": 0.34, "cuda-x86": 0.9}}
+      ]
+    },
+    {
+      "id": "lanes4-pool32k-load-chunks-yield1000-rate",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-policy": "prompt_order", "batch-prefill-wait": "active", "batch-wait-sessions": "direct", "batch-prefill-chunk": "adaptive", "batch-checkpoint-align": "microbatch", "batch-prefill-yield-ms": 1000},
+      "points": [
+        {"id": "rate-depth4096-pool32k-load-chunks-yield1000", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 24, "request_rate": {"metal": 0.22, "cuda": 0.34, "cuda-x86": 0.9}}
+      ]
+    },
+    {
+      "id": "lanes4-pool32k-load-chunks-yield4000-rate",
+      "lanes": 4,
+      "pool_tokens": 32768,
+      "skippy_flags": {"batch-policy": "prompt_order", "batch-prefill-wait": "active", "batch-wait-sessions": "direct", "batch-prefill-chunk": "adaptive", "batch-checkpoint-align": "microbatch", "batch-prefill-yield-ms": 4000},
+      "points": [
+        {"id": "rate-depth4096-pool32k-load-chunks-yield4000", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 24, "request_rate": {"metal": 0.22, "cuda": 0.34, "cuda-x86": 0.9}}
+      ]
     }
   ]
 }
