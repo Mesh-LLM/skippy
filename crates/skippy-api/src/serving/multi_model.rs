@@ -82,6 +82,16 @@ impl MultiModelServer {
         let mut entries = Vec::with_capacity(definitions.len());
         for LocalModelDefinition { id, mut request } in definitions {
             request.openai.model_id = Some(id.clone());
+            if let Some(backend) =
+                super::decision_model::open(&request).with_context(|| format!("load model {id}"))?
+            {
+                // The decision backend itself owns the native model.
+                entries.push((
+                    ModelObject::try_new(id)?,
+                    BackendLease::new(backend, Arc::new(())),
+                ));
+                continue;
+            }
             let loaded = Arc::new(request.load().with_context(|| format!("load model {id}"))?);
             ensure!(
                 loaded.backend.http_exchange_policy().is_none() || http_policy.is_some(),
