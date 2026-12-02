@@ -1,0 +1,271 @@
+From 455e307596bcbe033238c8212e0b22c32ee0ab9c Mon Sep 17 00:00:00 2001
+From: Skippy contributors <ci@skippy.local>
+Date: Wed, 2 Dec 2026 18:29:48 +1100
+Subject: [PATCH] llama: keep a sequence's SWA cells in chunks
+
+A sliding-window cache placed each token in the next usable cell from a
+shared head, where a cell is usable if it is empty or masked by the SWA.
+Sequences that decode together interleave cell by cell, so each window
+becomes one run per row, which the row-attention kernels read at 2 to 3.5
+times the cost of a dense read on Metal.
+
+find_slot now places SWA ubatches with place_together, as for the other
+unified pools. The cells the stock search would overwrite, those of one
+sequence that the SWA masks for that sequence's next token, count as free;
+apply_ubatch evicts them as before. empty_only still takes empty cells only.
+---
+ src/llama-kv-cache.cpp                  |  26 ++++--
+ src/llama-kv-cache.h                    |   6 +-
+ src/llama-kv-cells.h                    |  11 ++-
+ tests/test-skippy-kv-place-together.cpp | 113 ++++++++++++++++++++++++
+ 4 files changed, 148 insertions(+), 8 deletions(-)
+
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index b2ccf6e..d9a18f2 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -1313,7 +1313,7 @@ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_co
+ // row-attention kernels read at dense speed.
+ std::vector<uint32_t> llama_kv_cache::find_chunked_cells(
+         const llama_ubatch & ubatch, const llama_kv_cells & cells, uint32_t head_cur,
+-        const std::vector<bool> * pinned, size_t pinned_base) const {
++        const std::vector<bool> * pinned, size_t pinned_base, const std::vector<bool> * reusable) const {
+     std::vector<llama_seq_id> token_seqs(ubatch.n_tokens);
+     std::vector<uint32_t> tokens(ubatch.n_tokens);
+     std::iota(tokens.begin(), tokens.end(), 0u);
+@@ -1322,12 +1322,25 @@ std::vector<uint32_t> llama_kv_cache::find_chunked_cells(
+     });
+     if (pinned != nullptr) {
+         // skippy receipts: pinned cells are left alone while the ubatch fits elsewhere
+-        std::vector<uint32_t> idxs = cells.place_together(token_seqs, head_cur, kv_chunk_cells, pinned, pinned_base);
++        std::vector<uint32_t> idxs = cells.place_together(token_seqs, head_cur, kv_chunk_cells, pinned, pinned_base, reusable);
+         if (idxs.size() == ubatch.n_tokens) {
+             return idxs;
+         }
+     }
+-    return cells.place_together(token_seqs, head_cur, kv_chunk_cells);
++    return cells.place_together(token_seqs, head_cur, kv_chunk_cells, nullptr, 0, reusable);
++}
++
++// The cells the stock search may overwrite besides empty ones: a cell of one sequence that
++// the SWA masks for that sequence's next token. apply_ubatch() evicts what it overwrites.
++std::vector<bool> llama_kv_cache::swa_reusable_cells(const llama_kv_cells & cells) const {
++    std::vector<uint32_t> idxs(cells.size());
++    std::iota(idxs.begin(), idxs.end(), 0u);
++    std::vector<bool> reusable(cells.size());
++    std::transform(idxs.begin(), idxs.end(), reusable.begin(), [&](uint32_t i) {
++        return !cells.is_empty(i) && cells.seq_count(i) == 1 &&
++            llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(i), cells.seq_pos_max(cells.seq_get(i)) + 1);
++    });
++    return reusable;
+ }
+ 
+ void llama_kv_cache::receipt_pin(std::vector<bool> pinned) {
+@@ -1533,9 +1546,12 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(
+             head_cur = 0;
+         }
+ 
+-        if (n_stream == 1 && n_swa == 0) {
++        if (n_stream == 1) {
++            // an SWA cache reuses masked cells as the search below does; empty_only keeps to empty ones
++            const bool reuse_swa = n_swa > 0 && !empty_only;
++            const std::vector<bool> reusable = reuse_swa ? swa_reusable_cells(cells) : std::vector<bool>();
+             res.idxs[s] = find_chunked_cells(ubatch, cells, head_cur, pinned,
+-                    (size_t) seq_to_stream[seq_id] * cells.size());
++                    (size_t) seq_to_stream[seq_id] * cells.size(), reuse_swa ? &reusable : nullptr);
+             if (res.idxs[s].size() < n_tokens) {
+                 return { };
+             }
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index b2a0060..e54e1a5 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -292,10 +292,12 @@ public:
+     static constexpr uint32_t kv_rows_block = 32;
+ 
+     // skippy receipts: the empty cells of `pinned`, indexed from `pinned_base`, are left
+-    // alone while the ubatch fits in the others
++    // alone while the ubatch fits in the others. The occupied cells `reusable` marks count as free.
+     std::vector<uint32_t> find_chunked_cells(
+             const llama_ubatch & ubatch, const llama_kv_cells & cells, uint32_t head_cur,
+-            const std::vector<bool> * pinned, size_t pinned_base) const;
++            const std::vector<bool> * pinned, size_t pinned_base, const std::vector<bool> * reusable) const;
++
++    std::vector<bool> swa_reusable_cells(const llama_kv_cells & cells) const;
+ 
+     // Cells are zeroed as the pool's high-water mark advances, not all at creation: attention
+     // reads nothing above the cells get_n_kv() covers, and a page never written costs no memory.
+diff --git a/src/llama-kv-cells.h b/src/llama-kv-cells.h
+index 6f3463d..35b79f2 100644
+--- a/src/llama-kv-cells.h
++++ b/src/llama-kv-cells.h
+@@ -666,8 +666,11 @@ public:
+     // filled and what remains is placed the same way. Empty when the cells run out.
+     // skippy receipts: the empty cells of `pinned`, indexed from `pinned_base`, count as
+     // taken: their rows are what the opening of a recent turn reads.
++    // The occupied cells `reusable` marks (one flag per cell, e.g. SWA-masked cells) count
++    // as free; pins do not cover them.
+     std::vector<uint32_t> place_together(const std::vector<llama_seq_id> & token_seqs, uint32_t head, uint32_t chunk,
+-            const std::vector<bool> * pinned = nullptr, size_t pinned_base = 0) const {
++            const std::vector<bool> * pinned = nullptr, size_t pinned_base = 0,
++            const std::vector<bool> * reusable = nullptr) const {
+         const uint32_t n_cells = size();
+ 
+         std::vector<uint8_t> busy(n_cells);
+@@ -677,6 +680,12 @@ public:
+                 busy[i] = busy[i] || (*pinned)[pinned_base + i];
+             }
+         }
++        if (reusable != nullptr) {
++            assert(reusable->size() == n_cells);
++            std::transform(busy.begin(), busy.end(), reusable->begin(), busy.begin(), [](uint8_t b, bool r) {
++                return b && !r;
++            });
++        }
+ 
+         struct share {
+             llama_seq_id          seq;
+diff --git a/tests/test-skippy-kv-place-together.cpp b/tests/test-skippy-kv-place-together.cpp
+index e3eaf10..b3814ba 100644
+--- a/tests/test-skippy-kv-place-together.cpp
++++ b/tests/test-skippy-kv-place-together.cpp
+@@ -1,9 +1,14 @@
+ // Batch placement (llama_kv_cells::place_together): every token gets its own free cell, and
+ // a sequence's share of a batch lands in as few runs as the free space allows.
+ #include "../src/llama-kv-cells.h"
++#include "../src/llama-batch.h"
++#include "../src/llama-kv-cache.h"
++#include "../src/llama-model.h"
+ 
+ #include <algorithm>
+ #include <cstdio>
++#include <map>
++#include <memory>
+ #include <numeric>
+ #include <random>
+ #include <set>
+@@ -215,6 +220,113 @@ static void random_pools() {
+     }
+ }
+ 
++// Sequences decoding together through llama_kv_cache::find_slot on an SWA cache. The cache
++// reuses masked cells as the stock search does, but a chunk at a time: each window stays in
++// a few runs instead of one run per row, also once the windows have wrapped the cache.
++static void swa_windows_stay_together() {
++    const uint32_t n_swa   = 256;
++    const uint32_t kv_size = 1024;
++    const uint32_t n_seq   = 3;
++    const uint32_t prompt  = 192;
++    const uint32_t steps   = 1024;
++
++    std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
++    llama_hparams hparams = {};
++    hparams.n_layer_all        = 1;
++    hparams.n_embd_head_k_full = 8;
++    hparams.n_embd_head_v_full = 8;
++    hparams.n_embd_head_k_swa  = 8;
++    hparams.n_embd_head_v_swa  = 8;
++    hparams.n_head_arr[0]      = 1;
++    hparams.n_head_kv_arr[0]   = 1;
++    llama_kv_cache kv(*model, false, hparams, GGML_TYPE_F32, GGML_TYPE_F32, false, false, true,
++            kv_size, n_seq, n_swa, LLAMA_SWA_TYPE_STANDARD, nullptr, [](int32_t il) { return il == 0; }, {}, {});
++
++    std::vector<llama_seq_id> seqs(n_seq);
++    std::iota(seqs.begin(), seqs.end(), 0);
++    std::vector<llama_pos> next_pos(n_seq, 0);
++    // what find_slot handed out; the window's cells are never reused, so their entries stay true
++    std::vector<std::map<llama_pos, uint32_t>> cell_of(n_seq);
++    uint32_t placed = 0;
++
++    const auto decode = [&](const std::vector<llama_seq_id> & token_seqs) {
++        const size_t n = token_seqs.size();
++        std::vector<llama_token>    token(n, 1);
++        std::vector<llama_pos>      pos(n);
++        std::vector<int32_t>        n_seq_id(n, 1);
++        std::vector<llama_seq_id>   seq_ids(token_seqs);
++        std::vector<llama_seq_id *> seq_id(n);
++        std::vector<int32_t>        seq_idx(LLAMA_MAX_SEQ, -1);
++        std::transform(token_seqs.begin(), token_seqs.end(), pos.begin(), [&](llama_seq_id s) { return next_pos[s]++; });
++        std::transform(seq_ids.begin(), seq_ids.end(), seq_id.begin(), [](llama_seq_id & s) { return &s; });
++        std::for_each(seqs.begin(), seqs.end(), [&](llama_seq_id s) { seq_idx[s] = s; });
++
++        llama_ubatch ubatch = {};
++        ubatch.b_equal_seqs = false;
++        ubatch.n_tokens     = (uint32_t) n;
++        ubatch.n_seq_tokens = 1;
++        ubatch.n_seqs       = (uint32_t) n;
++        ubatch.n_seqs_unq   = n_seq;
++        ubatch.n_pos        = 1;
++        ubatch.token        = token.data();
++        ubatch.pos          = pos.data();
++        ubatch.n_seq_id     = n_seq_id.data();
++        ubatch.seq_id       = seq_id.data();
++        ubatch.seq_id_unq   = seqs.data();
++        ubatch.seq_idx      = seq_idx.data();
++
++        const auto sinfo = kv.find_slot(ubatch, false);
++        CHECK(!sinfo.empty() && sinfo.idxs[0].size() == n);
++        if (sinfo.empty()) {
++            return false;
++        }
++        kv.apply_ubatch(sinfo, ubatch);
++        std::vector<size_t> tokens(n);
++        std::iota(tokens.begin(), tokens.end(), size_t(0));
++        std::for_each(tokens.begin(), tokens.end(), [&](size_t i) { cell_of[token_seqs[i]][pos[i]] = sinfo.idxs[0][i]; });
++        placed += (uint32_t) n;
++        return true;
++    };
++
++    // runs of the cells the next token of `s` attends to, in cell order
++    const auto window_runs = [&](llama_seq_id s) {
++        const llama_pos pos_max = kv.seq_pos_max(s);
++        std::vector<uint32_t> cells;
++        std::for_each(cell_of[s].lower_bound(pos_max + 2 - (llama_pos) n_swa), cell_of[s].end(),
++                [&](const std::pair<const llama_pos, uint32_t> & pc) { cells.push_back(pc.second); });
++        std::sort(cells.begin(), cells.end());
++        std::vector<uint32_t> gaps(cells.size());
++        std::adjacent_difference(cells.begin(), cells.end(), gaps.begin());
++        return cells.empty() ? size_t(0) : 1 + (size_t) std::count_if(gaps.begin() + 1, gaps.end(), [](uint32_t gap) { return gap != 1; });
++    };
++
++    std::vector<llama_seq_id> prompts;
++    std::for_each(seqs.begin(), seqs.end(), [&](llama_seq_id s) { prompts.insert(prompts.end(), prompt, s); });
++    if (!decode(prompts)) {
++        return;
++    }
++
++    const size_t max_runs = n_swa/llama_kv_cache::kv_chunk_cells + 2;
++    size_t worst = 0;
++    std::vector<uint32_t> step(steps);
++    const bool decoded = std::all_of(step.begin(), step.end(), [&](uint32_t) {
++        if (!decode(seqs)) {
++            return false;
++        }
++        std::for_each(seqs.begin(), seqs.end(), [&](llama_seq_id s) {
++            CHECK(kv.seq_pos_max(s) == next_pos[s] - 1);
++            worst = std::max(worst, window_runs(s));
++        });
++        return true;
++    });
++    CHECK(decoded);
++    CHECK(placed > 2*kv_size);
++    CHECK(worst >= 1 && worst <= max_runs);
++    if (worst > max_runs) {
++        std::printf("swa: a window spans %zu runs, at most %zu expected\n", worst, max_runs);
++    }
++}
++
+ int main() {
+     concurrent_prompts();
+     resumed_from_higher_cells();
+@@ -222,6 +334,7 @@ int main() {
+     fragmented_pool();
+     pinned_cells();
+     random_pools();
++    swa_windows_stay_together();
+     if (failures == 0) {
+         std::printf("ok\n");
+     }
+-- 
+2.43.0
+
