@@ -1,4 +1,4 @@
-From e83d9b99c3c008da0d70edff254623b09694cc4c Mon Sep 17 00:00:00 2001
+From 31e14fa5caea133a894b91c5eec76c7d75139020 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Fri, 20 Nov 2026 07:55:59 +1100
 Subject: [PATCH] test-skippy: restore both hybrid checkpoint components

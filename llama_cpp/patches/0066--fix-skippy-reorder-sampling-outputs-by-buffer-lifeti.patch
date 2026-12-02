@@ -1,4 +1,4 @@
-From be1f96cdc640e96f113d145b6cda5c78c7b9491b Mon Sep 17 00:00:00 2001
+From 5a1fb24a7656b43945973b407ee3f86c51229a54 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 16:40:17 +1100
 Subject: [PATCH] fix(skippy): reorder sampling outputs by buffer lifetime

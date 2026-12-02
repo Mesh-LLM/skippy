@@ -1,4 +1,4 @@
-From aaa47adb2a937814011661011187b533cebaa069 Mon Sep 17 00:00:00 2001
+From ecac62a8211b63a34d08b892a57b8bb6832c70a4 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Mon, 2 Nov 2026 09:00:00 +1100
 Subject: [PATCH] skippy: report native trace spans and GPU command timing

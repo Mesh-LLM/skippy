@@ -1,4 +1,4 @@
-From 47cf2fe86c4fa6cf00b3f87cf58b60a07e526ac6 Mon Sep 17 00:00:00 2001
+From 3b2b87e26312847b1dc575cb0d97b890c5a1084c Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 07:49:52 +1100
 Subject: [PATCH] sampling: begin each logical batch transaction

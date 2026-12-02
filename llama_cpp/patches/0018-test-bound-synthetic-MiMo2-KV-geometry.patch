@@ -1,4 +1,4 @@
-From 35bc269d756620a97924bd67793fc4c767cf2fe5 Mon Sep 17 00:00:00 2001
+From b809fa70201d19319b49ed6b588383c4c9201c45 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Tue, 17 Nov 2026 22:14:38 +1100
 Subject: [PATCH] test: bound MiMo2 KV geometry and derive fused MTP shape from

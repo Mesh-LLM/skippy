@@ -1,4 +1,4 @@
-From 189fdd57775c79eafa75cb96f6924cc00e0fe3de Mon Sep 17 00:00:00 2001
+From c1c9494baac508927dd281085977c88b6433efe8 Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Mon, 23 Nov 2026 14:44:16 +1100
 Subject: [PATCH] skippy: import raw KV pages from borrowed chunks

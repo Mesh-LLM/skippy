@@ -1,4 +1,4 @@
-From e7cfa983de7ae5d19b1f8e352fb317e6625502bb Mon Sep 17 00:00:00 2001
+From 01ad5411aaabdb8a850c3e35fa19003f360584d9 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 20:05:07 +1100
 Subject: [PATCH] metal: prefer host greedy sampling on qualified shared-memory

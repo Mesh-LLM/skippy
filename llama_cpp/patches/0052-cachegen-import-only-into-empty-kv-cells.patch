@@ -1,4 +1,4 @@
-From 01541c09bcf3405728f23b628fc117293ee8905d Mon Sep 17 00:00:00 2001
+From 04e0fd1ba24530207f14434382aecac787ff767b Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 07:49:52 +1100
 Subject: [PATCH] cachegen: import only into empty KV cells

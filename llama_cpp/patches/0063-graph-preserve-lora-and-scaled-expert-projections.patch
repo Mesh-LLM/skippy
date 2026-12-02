@@ -1,4 +1,4 @@
-From bf0623b58e25aa57a3ae60dd161b97951ee25b16 Mon Sep 17 00:00:00 2001
+From 51a6dd0103b508bb468518807683fe2674d79b89 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 30 Nov 2026 10:05:49 +1100
 Subject: [PATCH] skippy: preserve LoRA and expert-scale layouts across b12843

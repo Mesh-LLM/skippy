@@ -1,4 +1,4 @@
-From 2e7d06b26689fe8ccdd3c37c0fec99059862a095 Mon Sep 17 00:00:00 2001
+From a214ffad9532491ff74e653e2a18c06f1c3c5ed0 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 07:49:52 +1100
 Subject: [PATCH] lora: retain the primal activation for adapter deltas

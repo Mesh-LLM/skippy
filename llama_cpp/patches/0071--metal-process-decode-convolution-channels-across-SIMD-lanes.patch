@@ -1,4 +1,4 @@
-From 1bb53e3ee05eab29dee35b5624fc6313849e815d Mon Sep 17 00:00:00 2001
+From fb54c0ce1b8fd379b598361e53c466e71b3410ca Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sun, 15 Nov 2026 21:45:46 +1100
 Subject: [PATCH] metal: process decode convolution channels across SIMD lanes

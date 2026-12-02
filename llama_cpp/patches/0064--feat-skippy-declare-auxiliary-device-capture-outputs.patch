@@ -1,4 +1,4 @@
-From f947961bc600d0400211b57218c5154fbe4221f8 Mon Sep 17 00:00:00 2001
+From ba71c43f756675d1e213eb09090d774274397590 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 15:16:21 +1100
 Subject: [PATCH] feat(skippy): declare auxiliary device capture outputs

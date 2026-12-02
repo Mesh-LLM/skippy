@@ -1,4 +1,4 @@
-From 4625421677286f58807caeb201b5339c1890763f Mon Sep 17 00:00:00 2001
+From bd80f99927bd5188841d40862012802b986ae3c4 Mon Sep 17 00:00:00 2001
 From: James Dumay <james@generalinference.xyz>
 Date: Tue, 13 Oct 2026 22:06:42 +1100
 Subject: [PATCH] feat(llama): integrate live stage planning and execution

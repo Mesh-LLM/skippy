@@ -1,4 +1,4 @@
-From 5bfe73549577f9f3168599ff0089bd5460e7ebad Mon Sep 17 00:00:00 2001
+From 978de67272afa6c08cd10cabdd369df3ef87ea1d Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sun, 8 Nov 2026 13:07:18 +1100
 Subject: [PATCH] ggml-metal: GGML_METAL_ROWS_DEBUG counts the row-attention

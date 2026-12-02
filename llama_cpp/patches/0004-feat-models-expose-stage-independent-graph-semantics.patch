@@ -1,4 +1,4 @@
-From be749ad21ab28f30e950e7ae9767459a79988921 Mon Sep 17 00:00:00 2001
+From a064de837e0faa5f530f9738a3253d26943fe147 Mon Sep 17 00:00:00 2001
 From: James Dumay <james@generalinference.xyz>
 Date: Tue, 13 Oct 2026 22:06:42 +1100
 Subject: [PATCH] feat(models): expose stage-independent graph semantics

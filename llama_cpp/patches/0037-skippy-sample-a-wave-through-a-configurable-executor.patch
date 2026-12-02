@@ -1,4 +1,4 @@
-From 1c2baf00202d7a2414e5a96b8ec0a66292efa512 Mon Sep 17 00:00:00 2001
+From dcec491f76dcdb6895265a5eac34d18f6039e902 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Thu, 12 Nov 2026 12:25:11 +1100
 Subject: [PATCH] skippy: sample a wave through a configurable executor

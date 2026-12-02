@@ -1,4 +1,4 @@
-From fb52b9b81c5fefdc6d587d084ac1c37a5cdb29a5 Mon Sep 17 00:00:00 2001
+From 026af733e301b0349993d9da55fd7b03dff4c6d1 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Fri, 20 Nov 2026 08:08:56 +1100
 Subject: [PATCH] ggml-metal: classify empty command buffers as other work

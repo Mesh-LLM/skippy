@@ -1,4 +1,4 @@
-From 09f1dbfa4e5d5f9d301eb553369b03b8c14c863b Mon Sep 17 00:00:00 2001
+From 45f45048c7a4908900e0123aca4a107c1cec8e50 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Tue, 10 Nov 2026 21:00:00 +1100
 Subject: [PATCH] skippy: restore resident prefixes as shared cells plus

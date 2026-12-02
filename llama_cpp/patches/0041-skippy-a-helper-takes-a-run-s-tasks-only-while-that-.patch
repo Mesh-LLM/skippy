@@ -1,4 +1,4 @@
-From fe6671fdbfea003eaf79dc00e5c8828d717ea3b1 Mon Sep 17 00:00:00 2001
+From ae74a1407e841fee5309a0c26a27e2bc97621872 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Wed, 18 Nov 2026 20:05:26 +1100
 Subject: [PATCH] skippy: a helper takes a run's tasks only while that run

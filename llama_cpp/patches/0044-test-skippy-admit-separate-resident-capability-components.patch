@@ -1,4 +1,4 @@
-From 97d10a69255624f9f65e58fbb2e57f3a3df72f4d Mon Sep 17 00:00:00 2001
+From 0d495dc85e12ff0295a3f982a0394e1b3f9e39ff Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Fri, 20 Nov 2026 08:08:55 +1100
 Subject: [PATCH] test-skippy: admit separate resident capability components

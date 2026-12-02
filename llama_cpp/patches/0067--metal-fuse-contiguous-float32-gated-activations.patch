@@ -1,4 +1,4 @@
-From 5c2f864d3864cc17440649da703b1e7074f2ef09 Mon Sep 17 00:00:00 2001
+From 5060b7192340899d513468142501b74b6bccfdae Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 19:12:07 +1100
 Subject: [PATCH] metal: fuse contiguous float32 gated activations

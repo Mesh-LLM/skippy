@@ -1,4 +1,4 @@
-From 72ec169df846d94fb143c9c26e6e6c0b07225e1c Mon Sep 17 00:00:00 2001
+From 9fc0328057839acdde2d9c84653c33d43bc1d274 Mon Sep 17 00:00:00 2001
 From: James Dumay <james@generalinference.xyz>
 Date: Tue, 13 Oct 2026 22:06:42 +1100
 Subject: [PATCH] build(skippy): wire native runtime and backend support

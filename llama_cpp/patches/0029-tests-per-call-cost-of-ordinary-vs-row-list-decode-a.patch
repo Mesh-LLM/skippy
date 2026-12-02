@@ -1,4 +1,4 @@
-From 217bec64254227dccbe34b1046ef3a1c63740617 Mon Sep 17 00:00:00 2001
+From fe997d4f5384bf9df562c457e4de98aaee973d69 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sun, 8 Nov 2026 11:52:39 +1100
 Subject: [PATCH] tests: per-call cost of ordinary vs row-list decode attention

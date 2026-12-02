@@ -1,4 +1,4 @@
-From a0a69bdd2da62a73035f73dd6c586f920de13163 Mon Sep 17 00:00:00 2001
+From 7d88fa033ea2130b9a85f89683f54e46e8ace3b6 Mon Sep 17 00:00:00 2001
 From: Daniel Winter <danielwinterw@gmail.com>
 Date: Thu, 29 Oct 2026 21:32:31 +1100
 Subject: [PATCH] skippy: roll back staged verify windows in place

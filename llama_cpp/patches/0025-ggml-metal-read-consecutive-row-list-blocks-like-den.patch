@@ -1,4 +1,4 @@
-From fb9178cc6b3c73f24001fa4e8b3fb8cf92f9c7af Mon Sep 17 00:00:00 2001
+From 696156e48825d87173be094e88ced9ffa47bbaa2 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sat, 7 Nov 2026 21:19:15 +1100
 Subject: [PATCH] ggml-metal: read consecutive row-list blocks like dense

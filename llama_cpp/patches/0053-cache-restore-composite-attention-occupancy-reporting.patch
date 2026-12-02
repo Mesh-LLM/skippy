@@ -1,4 +1,4 @@
-From 5c65f719fd29e029e546ea79aeb65d5de2997b35 Mon Sep 17 00:00:00 2001
+From 2d07791ed759dcd565a10cd7c1bd2818ef135ad1 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 07:49:52 +1100
 Subject: [PATCH] cache: restore composite attention occupancy reporting

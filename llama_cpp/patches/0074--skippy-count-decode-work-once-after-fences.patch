@@ -1,4 +1,4 @@
-From 794e49fa7afef94bbb4abbef441830e659cb0ad2 Mon Sep 17 00:00:00 2001
+From 3dfb5ecec0f4bf7fd425977e648e6895b8988dcf Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Sat, 28 Nov 2026 18:37:46 +1100
 Subject: [PATCH] skippy: count decode work once after synchronization fences

@@ -1,4 +1,4 @@
-From 5f60b97548f64d345850c5ea7ec4a578f6354429 Mon Sep 17 00:00:00 2001
+From 6e337c5ddccbf82f2b16a311df26077a4288ebbf Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 15:48:34 +1100
 Subject: [PATCH] feat(skippy): share target forwards across speculative lanes

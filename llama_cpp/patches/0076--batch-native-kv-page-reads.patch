@@ -1,4 +1,4 @@
-From 67b190e636e2f867f0955c5bb0817bfb57bf4e6c Mon Sep 17 00:00:00 2001
+From ce74b38138eb187ef3f5d31ab88387524042dcfd Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Tue, 1 Dec 2026 13:25:16 +1100
 Subject: [PATCH] skippy: batch native KV page reads

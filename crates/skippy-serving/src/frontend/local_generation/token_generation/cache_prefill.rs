@@ -300,6 +300,28 @@ impl StageOpenAiBackend {
                     record.resident_enqueued_checkpoints =
                         record.resident_enqueued_checkpoints.saturating_add(1);
                 }
+                // A recurrent prompt records its states above rather than in
+                // `record_and_evict_kv`, so it frees its decode batch here.
+                if let Some(kv) = self.kv.as_ref().filter(|kv| kv.records_resident_prefixes()) {
+                    let headroom_kv = Arc::clone(kv);
+                    let headroom_session_id = session_id.to_string();
+                    let headroom = self.iteration_scheduler.execute_runtime_timed_bounded(
+                        "feature-kv-decode-headroom",
+                        request.ids.request_id_string(),
+                        cache_operation_deadline,
+                        request.cancellation,
+                        move |runtime| {
+                            Ok(headroom_kv.evict_resident_prefix_for_decode_batch(
+                                runtime,
+                                &headroom_session_id,
+                            ))
+                        },
+                    )?;
+                    runtime_lock_wait_ms += headroom.runtime_lock_wait_ms;
+                    runtime_lock_hold_ms += headroom.runtime_lock_hold_ms;
+                    runtime_lock_acquires = runtime_lock_acquires.saturating_add(1);
+                    record = record.with_decode_headroom(headroom.value);
+                }
             } else {
                 let scheduler_backend = self.clone();
                 let scheduler_session_id = session_id.to_string();

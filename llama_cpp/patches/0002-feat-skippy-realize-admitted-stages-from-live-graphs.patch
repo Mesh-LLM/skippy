@@ -1,4 +1,4 @@
-From 15b4372009aa2a9729bfe96171982f339bff9356 Mon Sep 17 00:00:00 2001
+From 7bb00fe0b79985e0e536508819ca910bb53aef5f Mon Sep 17 00:00:00 2001
 From: James Dumay <james@generalinference.xyz>
 Date: Tue, 13 Oct 2026 22:06:42 +1100
 Subject: [PATCH] feat(skippy): realize admitted stages from live graphs

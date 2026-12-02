@@ -1,4 +1,4 @@
-From 2a3e248834ac4d6681496542eaddb239364f46d4 Mon Sep 17 00:00:00 2001
+From dfd34528dd4f5fed674c027f751f3a4f80a66d0e Mon Sep 17 00:00:00 2001
 From: benthecarman <benthecarman@live.com>
 Date: Wed, 7 Oct 2026 14:42:10 -0500
 Subject: [PATCH] server: use a secure RNG for generated IDs

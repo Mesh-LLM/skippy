@@ -1,4 +1,4 @@
-From abc388e18575fa4a332bc5f804cffa163685be2e Mon Sep 17 00:00:00 2001
+From c65c5e5af4914aef5f58d01f78d251ba0a075b1f Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sat, 7 Nov 2026 19:12:33 +1100
 Subject: [PATCH] skippy: trace K/V row-list runs

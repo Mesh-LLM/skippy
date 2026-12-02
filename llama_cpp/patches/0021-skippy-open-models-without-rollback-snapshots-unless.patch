@@ -1,4 +1,4 @@
-From 2f57a6738a260030326559421e181698942a89b9 Mon Sep 17 00:00:00 2001
+From e047a6d3c590cdc7fa229e29a5c46124d829f67e Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Tue, 10 Nov 2026 21:05:00 +1100
 Subject: [PATCH] skippy: open models without rollback snapshots unless a plan

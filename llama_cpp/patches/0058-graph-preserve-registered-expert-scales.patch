@@ -1,4 +1,4 @@
-From 1e472a9fc2d2d4cbb92488a80328df6a7659be9c Mon Sep 17 00:00:00 2001
+From 6b8e8adc2d385bc73c69df4f40ca3ce23983c77a Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Thu, 26 Nov 2026 14:39:36 +1100
 Subject: [PATCH] graph: preserve registered expert scales in explicit overload

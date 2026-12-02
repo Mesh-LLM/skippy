@@ -1,4 +1,4 @@
-From a10c7ac57956d9a6a12996eca354966c07277e72 Mon Sep 17 00:00:00 2001
+From ad84ce58401422b08086ba673d7c9233221f243e Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 11:11:17 +1100
 Subject: [PATCH] skippy: preserve loader, sampling and position contracts

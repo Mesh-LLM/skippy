@@ -26,7 +26,9 @@ pub(crate) mod lane_admission;
 mod lane_lifecycle;
 pub mod lifecycle;
 pub mod panic_recovery;
+mod receipt_turns;
 mod resident_prefix;
+pub use receipt_turns::SessionTurn;
 mod restore_transaction;
 mod session_end_exports;
 mod state_transfer;
@@ -100,6 +102,10 @@ pub struct RuntimeState {
     completing_parked_session_ends: bool,
     prefix_capture: Option<resident_prefix::PrefixCaptureJob>,
     next_prefix_capture: Option<resident_prefix::PrefixCaptureJob>,
+    /// The turn each session computes, for receipts; see `receipt_turns`.
+    receipt_turns: receipt_turns::ReceiptTurns,
+    /// Verifiable inference receipts, when the operator turned them on.
+    receipts: Option<Arc<crate::receipts::StageReceipts>>,
     #[cfg(test)]
     modelless_for_test: bool,
     /// Lets modelless tests exercise a split DFlash final stage.
@@ -302,6 +308,8 @@ impl RuntimeState {
             completing_parked_session_ends: false,
             prefix_capture: None,
             next_prefix_capture: None,
+            receipt_turns: receipt_turns::ReceiptTurns::default(),
+            receipts: None,
             session_resident_prefixes: BTreeMap::new(),
             session_lifecycle_observer: None,
             compute_meter: Arc::default(),
@@ -461,6 +469,8 @@ fn runtime_from_loaded_model(
         completing_parked_session_ends: false,
         prefix_capture: None,
         next_prefix_capture: None,
+        receipt_turns: receipt_turns::ReceiptTurns::default(),
+        receipts: None,
         session_resident_prefixes: BTreeMap::new(),
         session_lifecycle_observer,
         compute_meter: Arc::default(),

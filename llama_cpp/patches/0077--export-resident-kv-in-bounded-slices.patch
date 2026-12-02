@@ -1,4 +1,4 @@
-From 18dc36591d4bed54b24709537bf4c7c139884268 Mon Sep 17 00:00:00 2001
+From 41b55ffc9f0045e9c2b814eab22e7557b72d68d1 Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Tue, 1 Dec 2026 13:25:16 +1100
 Subject: [PATCH] skippy: export resident KV in bounded slices

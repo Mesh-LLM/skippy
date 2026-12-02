@@ -18,6 +18,7 @@ pub mod lifecycle;
 pub mod model_dispatch;
 pub mod models;
 pub mod realtime;
+pub mod receipts;
 mod request_lifecycle;
 mod request_tier;
 pub mod rerank;
@@ -82,6 +83,10 @@ pub use lifecycle::{
     request_id_response_header,
 };
 pub use models::{ModelId, ModelIdError, ModelObject, ModelsResponse};
+pub use receipts::{
+    RECEIPT_CLIENT_KEY_HEADER, RECEIPT_ID_HEADER, RECEIPT_PARENT_HEADER, RECEIPT_SEED_HEADER,
+    ReceiptRequest,
+};
 pub use request_tier::{
     CACHE_PARTITION_HEADER, InferenceRequestClass, InferenceRequestTier, PRIVATE_CACHE_PARTITION,
     REQUEST_TIER_HEADER,

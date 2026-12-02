@@ -1,4 +1,4 @@
-From e5cad9c47ecd27b4a78c87aafc8d8a141c870f7e Mon Sep 17 00:00:00 2001
+From 8d96564de55bc8123bce31f5c12d9c2ee6eef7e7 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 23 Nov 2026 09:41:37 +1100
 Subject: [PATCH] memory: avoid redundant recurrent staging and admit Metal
