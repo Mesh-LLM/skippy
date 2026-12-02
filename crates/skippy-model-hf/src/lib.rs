@@ -288,6 +288,36 @@ impl ModelRepository for HfModelRepository {
 }
 
 impl HfModelRepository {
+    /// Sizes of `paths` at `revision`. The repository listing (`list_files`)
+    /// leaves sizes out unless the Hub is asked for blobs, so a caller that
+    /// needs them asks for the few files it will download.
+    pub async fn file_sizes(
+        &self,
+        repo: &str,
+        revision: &str,
+        paths: Vec<String>,
+    ) -> Result<std::collections::HashMap<String, u64>> {
+        let (owner, name) = repo_parts(repo);
+        let entries = self
+            .api
+            .model(owner, name)
+            .get_paths_info()
+            .paths(paths)
+            .revision(revision.to_string())
+            .send()
+            .await
+            .with_context(|| {
+                format!("fetch file sizes of Hugging Face model repo {repo}@{revision}")
+            })?;
+        Ok(entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                hf_hub::repository::RepoTreeEntry::File { path, size, .. } => Some((path, size)),
+                hf_hub::repository::RepoTreeEntry::Directory { .. } => None,
+            })
+            .collect())
+    }
+
     async fn repo_info(&self, repo: &str, revision: &str) -> Result<ModelInfo> {
         let (owner, name) = repo_parts(repo);
         self.api

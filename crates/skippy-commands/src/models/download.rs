@@ -153,8 +153,31 @@ async fn download_primary_model(
     } else {
         model_ref.to_string()
     };
-    let artifact =
+    let mut artifact =
         skippy_model_artifact::resolve_model_artifact_ref(&resolved_ref, &repository).await?;
+    let without_size: Vec<String> = artifact
+        .files
+        .iter()
+        .filter(|file| file.size_bytes.is_none())
+        .map(|file| file.path.clone())
+        .collect();
+    // The listing has no sizes; without them the space check below sees
+    // nothing to fetch. A failed lookup leaves the download as it was.
+    if !without_size.is_empty()
+        && let Ok(sizes) = repository
+            .file_sizes(
+                &artifact.source_repo,
+                &artifact.source_revision,
+                without_size,
+            )
+            .await
+    {
+        for file in &mut artifact.files {
+            if file.size_bytes.is_none() {
+                file.size_bytes = sizes.get(&file.path).copied();
+            }
+        }
+    }
     let snapshot = cache
         .join(format!(
             "models--{}",
