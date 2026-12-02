@@ -16,6 +16,7 @@ use serde_json::json;
 use skippy_inference_api::{InferenceError, InferenceResult};
 
 use crate::frontend::generation::{LocalGeneration, StageOpenAiBackend, TokenControl};
+use crate::frontend::iteration_scheduler::NativeMtpVerifyRows;
 use crate::frontend::{
     NativeMtpDraftOrigin, classify_native_mtp_verify_window, openai_backend_error,
 };
@@ -69,11 +70,14 @@ pub(super) fn native_mtp_span_full_accept(
 
 /// A verified native-MTP span, before the session suffix is repaired.
 struct VerifiedSpan {
+    base_position: u64,
     committed_tokens: Vec<i32>,
     accepted_draft_tokens: usize,
     reached_stop: bool,
     full_accept: bool,
     verification_elapsed_us: u64,
+    verify_batch_size: usize,
+    verify_queue_wait_ms: f64,
 }
 
 impl StageOpenAiBackend {
@@ -115,20 +119,12 @@ impl StageOpenAiBackend {
             return Ok(NativeMtpSpanProgress::NotUsed);
         }
 
-        let base_position = self
-            .native_mtp_span_base_position(session_id)?
-            .ok_or_else(|| InferenceError::backend("native MTP span session is not active"))?;
-        let mut verify_inputs = Vec::with_capacity(draft_tokens.len().saturating_add(1));
-        verify_inputs.push(state.current);
-        verify_inputs.extend_from_slice(&draft_tokens);
-
+        let rows = NativeMtpVerifyRows::new(state.current, &draft_tokens)?;
         let verified = self.verify_native_mtp_span(
             request,
             session_id,
             state,
-            base_position,
-            &draft_tokens,
-            &verify_inputs,
+            &rows,
             draft_origin,
             emit_token,
         )?;
@@ -136,8 +132,8 @@ impl StageOpenAiBackend {
         self.repair_native_mtp_span(
             request,
             session_id,
-            base_position,
-            verify_inputs.len(),
+            verified.base_position,
+            rows.len(),
             verified.committed_tokens.len(),
             verified.full_accept,
         )?;
@@ -191,6 +187,14 @@ impl StageOpenAiBackend {
                 "llama_stage.native_mtp.span_verification_us".to_string(),
                 json!(verified.verification_elapsed_us),
             );
+            attrs.insert(
+                "llama_stage.native_mtp.span_verify_batch_size".to_string(),
+                json!(verified.verify_batch_size),
+            );
+            attrs.insert(
+                "llama_stage.native_mtp.span_verify_queue_wait_ms".to_string(),
+                json!(verified.verify_queue_wait_ms),
+            );
             self.telemetry
                 .emit_debug("stage.openai_native_mtp_span", attrs);
         }
@@ -202,80 +206,36 @@ impl StageOpenAiBackend {
         }
     }
 
-    fn native_mtp_span_base_position(&self, session_id: &str) -> InferenceResult<Option<u64>> {
-        let session_id = session_id.to_string();
-        self.iteration_scheduler
-            .execute_runtime("native-mtp-position", move |runtime| {
-                Ok(runtime.session_token_count(&session_id))
-            })
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn verify_native_mtp_span(
         &self,
         request: &LocalGeneration<'_>,
         session_id: &str,
         state: &mut DecodeState,
-        base_position: u64,
-        draft_tokens: &[i32],
-        verify_inputs: &[i32],
+        rows: &NativeMtpVerifyRows,
         draft_origin: NativeMtpDraftOrigin,
         emit_token: &mut impl FnMut(i32) -> InferenceResult<TokenControl>,
     ) -> InferenceResult<VerifiedSpan> {
         let verify_timer = Instant::now();
-        let owned_session_id = session_id.to_string();
-        let owned_verify_inputs = verify_inputs.to_vec();
-        let owned_draft_tokens = draft_tokens.to_vec();
-        let sampling = request.sampling.enabled.then_some(request.sampling.clone());
-        let max_draft_tokens = state.native_mtp_options.max_draft_tokens;
-        let decoded_tokens = state.decoded_tokens;
-        let max_tokens = request.max_tokens as usize;
-        let (predictions, next_draft, decision, position_after_verification) = self
-            .iteration_scheduler
-            .execute_runtime("native-mtp-verify", move |runtime| {
-                let (predictions, next_draft) = runtime
-                    .verify_tokens_sampled_mtp(
-                        &owned_session_id,
-                        &owned_verify_inputs,
-                        sampling.as_ref(),
-                        max_draft_tokens,
-                    )
-                    .map_err(openai_backend_error)?;
-                let decision = classify_native_mtp_verify_window(
-                    &owned_draft_tokens,
-                    &predictions,
-                    decoded_tokens,
-                    max_tokens,
-                    |token| {
-                        runtime
-                            .model
-                            .token_is_eog(token)
-                            .map_err(openai_backend_error)
-                    },
-                )?;
-                let position_after_verification = runtime
-                    .session_token_count(&owned_session_id)
-                    .ok_or_else(|| {
-                        InferenceError::backend("native MTP span session disappeared")
-                    })?;
-                Ok((
-                    predictions,
-                    next_draft,
-                    decision,
-                    position_after_verification,
-                ))
-            })?;
-        let expected_position = base_position
-            .checked_add(
-                u64::try_from(verify_inputs.len())
-                    .map_err(|_| InferenceError::backend("verification row count exceeds u64"))?,
-            )
-            .ok_or_else(|| InferenceError::backend("native MTP span position overflow"))?;
-        if position_after_verification != expected_position {
-            return Err(InferenceError::backend(format!(
-                "native MTP span verification position mismatch: observed {position_after_verification}, expected {expected_position}"
-            )));
-        }
+        let sampling = request.sampling.enabled.then_some(request.sampling);
+        let outcome = self.iteration_scheduler.verify_native_mtp(
+            session_id,
+            rows,
+            sampling,
+            state.native_mtp_options.max_draft_tokens,
+        )?;
+        let base_position = outcome.verified.base_position;
+        let predictions = outcome.verified.predictions;
+        let next_draft = outcome.verified.next_draft;
+        let (verify_batch_size, verify_queue_wait_ms) = (outcome.batch_size, outcome.queue_wait_ms);
+        let draft_tokens = rows.draft();
+        let model = self.model_reader();
+        let decision = classify_native_mtp_verify_window(
+            draft_tokens,
+            &predictions,
+            state.decoded_tokens,
+            request.max_tokens as usize,
+            |token| model.token_is_eog(token).map_err(openai_backend_error),
+        )?;
         let verification_elapsed_us =
             u64::try_from(verify_timer.elapsed().as_micros()).unwrap_or(u64::MAX);
 
@@ -318,7 +278,7 @@ impl StageOpenAiBackend {
                         request,
                         session_id,
                         base_position,
-                        verify_inputs.len(),
+                        rows.len(),
                         committed_tokens.len(),
                         false,
                     )?;
@@ -342,11 +302,14 @@ impl StageOpenAiBackend {
         }
 
         Ok(VerifiedSpan {
+            base_position,
             committed_tokens,
             accepted_draft_tokens: span.accepted_count,
             reached_stop,
             full_accept: full_accept && !reached_stop,
             verification_elapsed_us,
+            verify_batch_size,
+            verify_queue_wait_ms,
         })
     }
 

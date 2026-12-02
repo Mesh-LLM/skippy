@@ -7,6 +7,7 @@ mod direct_batch;
 mod direct_execution;
 mod direct_reply;
 mod generation_lanes;
+mod mtp_verify;
 pub(crate) mod readout;
 mod step_telemetry;
 
@@ -28,6 +29,8 @@ use self::direct_batch::{direct_coalesce_target, take_direct_iteration_batch};
 use self::direct_reply::DirectReply;
 pub(crate) use self::generation_lanes::GenerationLaneClaim;
 pub(crate) use self::generation_lanes::GenerationLanes;
+use self::mtp_verify::NativeMtpVerify;
+pub(crate) use self::mtp_verify::NativeMtpVerifyRows;
 use self::step_telemetry::{StepTiming, sample_kv_used_cells};
 use crate::frontend::admission::DECODE_BATCH_HEADROOM_TOKENS;
 use crate::frontend::generation::TokenControl;
@@ -366,6 +369,7 @@ enum SchedulerCommand {
     Submit(ScheduledRequest),
     ExecuteIteration(Box<DirectIteration>),
     ExecuteRuntime(RuntimeOperation),
+    VerifyNativeMtp(Box<NativeMtpVerify>),
     ExecuteCacheAwareRuntime(
         RuntimeOperation,
         Arc<[i32]>,
@@ -402,6 +406,7 @@ struct SchedulerWorker {
     scheduler: Scheduler,
     requests: BTreeMap<String, RequestState>,
     direct_iterations: VecDeque<DirectIteration>,
+    native_mtp_verifies: Vec<NativeMtpVerify>,
     cache_runtime_queue: CacheRuntimeQueue,
     commands: std_mpsc::Receiver<SchedulerCommand>,
     kv_capacity_tokens: usize,
@@ -559,6 +564,7 @@ impl IterationScheduler {
                     scheduler,
                     requests: BTreeMap::new(),
                     direct_iterations: VecDeque::new(),
+                    native_mtp_verifies: Vec::new(),
                     cache_runtime_queue,
                     commands: receiver,
                     kv_capacity_tokens,
@@ -983,6 +989,7 @@ impl SchedulerWorker {
                     Err(std_mpsc::TryRecvError::Disconnected) => return,
                 }
             }
+            self.run_native_mtp_verify_batch();
             if self.requests.is_empty()
                 && self.direct_iterations.is_empty()
                 && self.cache_runtime_queue.is_empty()
@@ -1027,6 +1034,9 @@ impl SchedulerWorker {
             }
             SchedulerCommand::ExecuteRuntime(operation) => {
                 self.run_runtime_operation(operation, None);
+            }
+            SchedulerCommand::VerifyNativeMtp(verify) => {
+                self.native_mtp_verifies.push(*verify);
             }
             SchedulerCommand::ExecuteCacheAwareRuntime(
                 operation,

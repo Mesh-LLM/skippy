@@ -720,6 +720,55 @@ impl RuntimeState {
         Ok((predicted, draft))
     }
 
+    /// Verifies several sessions' spans under one runtime lease. Each session
+    /// keeps its own result, so one lane's failure leaves the others verified.
+    /// The native runtime verifies one session per call, so the rows still
+    /// decode one session after another.
+    pub(crate) fn verify_tokens_sampled_mtp_batch(
+        &mut self,
+        requests: &[RuntimeMtpVerifyRequest<'_>],
+    ) -> Vec<Result<RuntimeMtpVerifyOutput>> {
+        requests
+            .iter()
+            .map(|request| self.verify_mtp_span(request))
+            .collect()
+    }
+
+    fn verify_mtp_span(
+        &mut self,
+        request: &RuntimeMtpVerifyRequest<'_>,
+    ) -> Result<RuntimeMtpVerifyOutput> {
+        let base_position = self
+            .session_token_count(request.session_id)
+            .with_context(|| {
+                format!(
+                    "native MTP span session {} is not active",
+                    request.session_id
+                )
+            })?;
+        let (predictions, next_draft) = self.verify_tokens_sampled_mtp(
+            request.session_id,
+            request.token_ids,
+            request.sampling,
+            request.max_draft_tokens,
+        )?;
+        let expected = base_position
+            .checked_add(u64::try_from(request.token_ids.len())?)
+            .context("native MTP span position overflow")?;
+        let observed = self
+            .session_token_count(request.session_id)
+            .context("native MTP span session disappeared")?;
+        anyhow::ensure!(
+            observed == expected,
+            "native MTP span verification position mismatch: observed {observed}, expected {expected}"
+        );
+        Ok(RuntimeMtpVerifyOutput {
+            base_position,
+            predictions,
+            next_draft,
+        })
+    }
+
     /// How this session's verify windows were held for rollback on this stage.
     pub(crate) fn verify_rollback_counts(
         &self,
