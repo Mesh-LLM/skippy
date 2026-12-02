@@ -646,7 +646,7 @@ fn prefix_capture_stays_off_the_decode_path_until_requests_drain() {
     let runtime = Arc::new(Mutex::new(RuntimeState::split_dflash_final_stage_for_test()));
     let steps = Arc::new(AtomicUsize::new(0));
     let capture_steps = Arc::clone(&steps);
-    let (commands, receiver) = std_mpsc::sync_channel(8);
+    let (_commands, receiver) = std_mpsc::sync_channel(8);
     let mut worker = SchedulerWorker {
         compute_meter: std::sync::Arc::default(),
         runtime: Arc::clone(&runtime),
@@ -735,7 +735,11 @@ fn prefix_capture_stays_off_the_decode_path_until_requests_drain() {
         .unwrap()
         .end_session_timed("decoding-request")
         .unwrap();
-    worker.runtime.lock().unwrap().complete_parked_session_ends();
+    worker
+        .runtime
+        .lock()
+        .unwrap()
+        .complete_parked_session_ends();
     assert_eq!(worker.runtime.lock().unwrap().active_session_count(), 0);
     assert!(
         worker.runtime.lock().unwrap().has_offered_prefix_capture(),
@@ -807,18 +811,27 @@ fn deferred_prefix_capture_is_serviced_after_the_session_drains() {
             .map_err(openai_backend_error)
     });
     let worker_thread = thread::spawn(move || {
-        commands.send(SchedulerCommand::ExecuteRuntime(operation)).unwrap();
+        commands
+            .send(SchedulerCommand::ExecuteRuntime(operation))
+            .unwrap();
         let served = worker.wait_idle();
         // The command drained the session; the next post-turn hook is allowed
         // to start the capture the idle wait left queued. The copy itself
         // cannot run on a modelless runtime, so what is asserted is that the
         // gate released it and kept it queued rather than discarding it.
-        worker.runtime.lock().unwrap().complete_parked_session_ends();
+        worker
+            .runtime
+            .lock()
+            .unwrap()
+            .complete_parked_session_ends();
         let advanced = worker.run_prefix_capture_after_work();
         let retained = worker.runtime.lock().unwrap().has_offered_prefix_capture();
         (served, advanced, retained)
     });
-    response.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    response
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
     let (served, advanced, retained) = worker_thread.join().unwrap();
     assert!(served, "the idle wait served the drain command");
     assert!(advanced);
