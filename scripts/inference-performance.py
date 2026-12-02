@@ -397,12 +397,35 @@ def measure_step(key, label, server_id, round_number=None):
         raise ValueError(f"{label} on {server_id} is not a step of the admitted plan")
     output = artifacts()
     record, prepared = read_json(output / RECORD), read_json(MODELS / f"{key}.json")
-    samples = measure(read_json(BUILT / f"{label}.json"), read_json(HELPS)[label], Path(prepared["model"]),
-                      prepared["inputs"], key, None if diagnostic else round_number - 1, server, shape,
-                      output, trace=TRACES / f"{key}-{server_id}" if diagnostic else None,
-                      prefixes=BACKENDS[plan["backend"]]["device_prefixes"], backend=plan["backend"])
+
+    def run(index, trace):
+        return measure(read_json(BUILT / f"{label}.json"), read_json(HELPS)[label], Path(prepared["model"]),
+                       prepared["inputs"], key, index, server, shape, output, trace=trace,
+                       prefixes=BACKENDS[plan["backend"]]["device_prefixes"], backend=plan["backend"])
+
+    if diagnostic:
+        samples = run(None, TRACES / f"{key}-{server_id}")
+    else:
+        try:
+            samples = run(round_number - 1, None)
+        except Exception:
+            # The job stops here, before its diagnostic passes, so trace the failing arm now.
+            if plan["trace"]:
+                trace_failure(run, TRACES / f"{key}-{server_id}-r{round_number}-{label}-failed")
+            raise
     (record["diagnostic"] if diagnostic else record)["samples"] += samples
     write_json(output / RECORD, record)
+
+
+def trace_failure(run, trace):
+    """Repeat a failed pass with debug telemetry so the archive holds its spans. Its samples are not
+    kept, and its own error is only reported: the pass that failed is the one the job stops on."""
+    try:
+        run(None, trace)
+    except Exception as error:
+        print(f"traced repeat of the failed pass also failed: {error}", file=sys.stderr)
+    else:
+        print("traced repeat of the failed pass succeeded", file=sys.stderr)
 
 
 def finish_measurement():

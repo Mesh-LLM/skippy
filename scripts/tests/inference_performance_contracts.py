@@ -584,6 +584,36 @@ class RejectionTests(unittest.TestCase):
                 measure(built, "", "/m.gguf", inputs, "m", 0, server, shape, Path(directory))
 
 
+class FailureTraceTests(unittest.TestCase):
+    def step(self, trace, measure):
+        script = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))
+        plan = {"arms": [{"label": "candidate"}, {"label": "baseline"}], "rounds": 1, "trace": trace,
+                "backend": "metal"}
+        files = {"performance.json": {"samples": []}, "m.json": {"model": "/m.gguf", "inputs": {}},
+                 "baseline.json": {"label": "baseline"}, "helps.json": {"baseline": ""}}
+        step = script["measure_step"]
+        with patch.dict(step.__globals__, native_plan=lambda: plan, measure=measure, write_json=Mock(),
+                        scenario=lambda servers: {"servers": [{"id": "lanes4", "points": []}]},
+                        artifacts=lambda: Path("out"), read_json=lambda path: files[path.name]), \
+                patch("sys.stderr"):
+            with self.assertRaisesRegex(RuntimeError, "streams came back empty"):
+                step("m", "baseline", "lanes4", 1)
+        return script["TRACES"]
+
+    def test_a_failed_pass_is_traced_again_before_the_job_stops(self):
+        measure = Mock(side_effect=[RuntimeError("streams came back empty"), RuntimeError("again")])
+        traces = self.step(True, measure)
+        self.assertEqual(measure.call_count, 2)
+        repeat = measure.call_args
+        self.assertIsNone(repeat.args[5])
+        self.assertEqual(repeat.kwargs["trace"], traces / "m-lanes4-r1-baseline-failed")
+
+    def test_an_untraced_plan_does_not_repeat_a_failed_pass(self):
+        measure = Mock(side_effect=RuntimeError("streams came back empty"))
+        self.step(False, measure)
+        self.assertEqual(measure.call_count, 1)
+
+
 class ReportTests(unittest.TestCase):
     record = {"started_at": "2026-11-21T10:00:00Z", "arms": [{"label": "candidate", "sha": "a" * 40}]}
 
