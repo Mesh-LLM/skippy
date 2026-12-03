@@ -9,7 +9,7 @@ description: Generated reference for the capability-oriented Skippy C ABI.
 
 This reference is generated from the patched llama.cpp public headers. It documents the native C ABI used by Skippy's Rust FFI layer and staged runtime. The ABI is experimental and versioned for lockstep native/Rust builds.
 
-Current generated surface: **22 headers** and **156 exported functions**.
+Current generated surface: **22 headers** and **159 exported functions**.
 
 ## Quick navigation
 
@@ -216,7 +216,7 @@ Current generated surface: **22 headers** and **156 exported functions**.
       </div>
     </section>
     <section class="skippy-api-index__group">
-      <a class="skippy-api-index__group-title" href="#skippy-header-state-h"><code>state.h</code><span>22 functions</span></a>
+      <a class="skippy-api-index__group-title" href="#skippy-header-state-h"><code>state.h</code><span>25 functions</span></a>
       <div class="skippy-api-index__functions">
         <a href="#skippy-fn-skippy-model-memory-cache-capabilities"><code>skippy_model_memory_cache_capabilities</code></a>
         <a href="#skippy-fn-skippy-model-kv-pool-cells"><code>skippy_model_kv_pool_cells</code></a>
@@ -234,6 +234,9 @@ Current generated surface: **22 headers** and **156 exported functions**.
         <a href="#skippy-fn-skippy-import-kv-page"><code>skippy_import_kv_page</code></a>
         <a href="#skippy-fn-skippy-import-cachegen-kv-page-v1"><code>skippy_import_cachegen_kv_page_v1</code></a>
         <a href="#skippy-fn-skippy-session-save-prefix"><code>skippy_session_save_prefix</code></a>
+        <a href="#skippy-fn-skippy-session-request-snapshot"><code>skippy_session_request_snapshot</code></a>
+        <a href="#skippy-fn-skippy-session-save-snapshot-prefix"><code>skippy_session_save_snapshot_prefix</code></a>
+        <a href="#skippy-fn-skippy-session-release-snapshot"><code>skippy_session_release_snapshot</code></a>
         <a href="#skippy-fn-skippy-session-restore-prefix"><code>skippy_session_restore_prefix</code></a>
         <a href="#skippy-fn-skippy-session-export-resident-kv-page"><code>skippy_session_export_resident_kv_page</code></a>
         <a href="#skippy-fn-skippy-session-export-resident-recurrent-state"><code>skippy_session_export_resident_recurrent_state</code></a>
@@ -2243,6 +2246,44 @@ LLAMA_API enum skippy_status skippy_session_save_prefix(
         struct skippy_error ** out_error);
 ```
 
+<a id="skippy-fn-skippy-session-request-snapshot"></a>
+#### `skippy_session_request_snapshot`
+
+Asks the session's next prefill pass to keep the recurrent state it has after token_count tokens. `out_granted` is false where the memory cannot copy a state out of a pass (an unsupported model, a kept rollback) or the boundary is not ahead of the session; the prefill then has to stop at the boundary. A granted request replaces one still pending and holds one cell beside the lane's until saved or released.
+
+```cpp
+LLAMA_API enum skippy_status skippy_session_request_snapshot(
+         struct skippy_session * session,
+        uint64_t token_count,
+        bool * out_granted,
+        struct skippy_error ** out_error);
+```
+
+<a id="skippy-fn-skippy-session-save-snapshot-prefix"></a>
+#### `skippy_session_save_snapshot_prefix`
+
+Saves the requested state as a resident prefix of token_count tokens, as skippy_session_save_prefix does at that boundary. `out_made` is false, and nothing is saved, where the pass could not make the copy. The request is released either way.
+
+```cpp
+LLAMA_API enum skippy_status skippy_session_save_snapshot_prefix(
+         struct skippy_session * session,
+        int32_t cache_seq_id,
+        uint64_t token_count,
+        bool * out_made,
+        struct skippy_error ** out_error);
+```
+
+<a id="skippy-fn-skippy-session-release-snapshot"></a>
+#### `skippy_session_release_snapshot`
+
+Drops a pending snapshot request and its cell; resetting, restoring or freeing the session does too.
+
+```cpp
+LLAMA_API enum skippy_status skippy_session_release_snapshot(
+         struct skippy_session * session,
+        struct skippy_error ** out_error);
+```
+
 <a id="skippy-fn-skippy-session-restore-prefix"></a>
 #### `skippy_session_restore_prefix`
 
@@ -2584,7 +2625,7 @@ The headers also define the following enums, structs, opaque handles, and ABI co
 - `activation.h`: `skippy_activation_part_desc`, `skippy_activation_boundary_desc`, `skippy_activation_desc`, `SKIPPY_ACTIVATION_FRAME_VERSION = 2`, `SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION = 2`, `SKIPPY_ACTIVATION_IDENTITY_BYTES = 32`, `SKIPPY_ACTIVATION_MAX_DIMS = 4`, `SKIPPY_ACTIVATION_MAX_PARTS = 16`, `SKIPPY_ACTIVATION_PART_OPTIONAL = (UINT32_C(1) << 0)`
 - `asr.h`: `skippy_asr_model`, `skippy_asr_result`, `skippy_asr_info_v1`, `skippy_asr_transcribe_params_v1`, `skippy_asr_segment_v1`, `SKIPPY_ASR_INFO_V1_ABI_VERSION = 1`, `SKIPPY_ASR_TRANSCRIBE_PARAMS_V1_ABI_VERSION = 1`, `SKIPPY_ASR_SEGMENT_V1_ABI_VERSION = 1`, `SKIPPY_ASR_SAMPLE_RATE = 16000`, `SKIPPY_ASR_MAX_SAMPLES = (SKIPPY_ASR_SAMPLE_RATE * 60 * 30)`
 - `clef.h`: `skippy_clef_model`, `skippy_clef_order`, `skippy_clef_info_v1`, `SKIPPY_CLEF_INFO_V1_ABI_VERSION = 1`
-- `common.h`: `skippy_feature`, `skippy_status`, `skippy_error`, `skippy_abi_version`, `SKIPPY_ABI_VERSION_MAJOR = 0`, `SKIPPY_ABI_VERSION_MINOR = 1`, `SKIPPY_ABI_VERSION_PATCH = 90`, `SKIPPY_FEATURE_RUNTIME_EVENT_REPORTER = ((uint64_t)1 << 31)`, `SKIPPY_FEATURE_MODEL_LOAD_EVENTS_V2 = ((uint64_t)1 << 32)`, `SKIPPY_FEATURE_KV_EVENTS = ((uint64_t)1 << 33)`, `SKIPPY_FEATURE_DEVICE_EVENTS = ((uint64_t)1 << 34)`, `SKIPPY_FEATURE_DIAGNOSTIC_EVENTS = ((uint64_t)1 << 35)`, `SKIPPY_FEATURE_NATIVE_TRACING = (UINT64_C(1) << 43)`, `SKIPPY_FEATURE_UNLOAD_EVENTS = ((uint64_t)1 << 36)`, `SKIPPY_FEATURE_NON_CHAT_WORKLOADS = ((uint64_t)1 << 37)`, `SKIPPY_FEATURE_SYSTEM_ONE = ((uint64_t)1 << 38)`, `SKIPPY_FEATURE_CACHEGEN_KV_PAGE = (UINT64_C(1) << 39)`, `SKIPPY_FEATURE_LAYA_DECISIONS = (UINT64_C(1) << 40)`, `SKIPPY_FEATURE_SPEECH_RECOGNITION = (UINT64_C(1) << 41)`, `SKIPPY_FEATURE_CLEF_DECISIONS = (UINT64_C(1) << 42)`
+- `common.h`: `skippy_feature`, `skippy_status`, `skippy_error`, `skippy_abi_version`, `SKIPPY_ABI_VERSION_MAJOR = 0`, `SKIPPY_ABI_VERSION_MINOR = 1`, `SKIPPY_ABI_VERSION_PATCH = 91`, `SKIPPY_FEATURE_RUNTIME_EVENT_REPORTER = ((uint64_t)1 << 31)`, `SKIPPY_FEATURE_MODEL_LOAD_EVENTS_V2 = ((uint64_t)1 << 32)`, `SKIPPY_FEATURE_KV_EVENTS = ((uint64_t)1 << 33)`, `SKIPPY_FEATURE_DEVICE_EVENTS = ((uint64_t)1 << 34)`, `SKIPPY_FEATURE_DIAGNOSTIC_EVENTS = ((uint64_t)1 << 35)`, `SKIPPY_FEATURE_NATIVE_TRACING = (UINT64_C(1) << 43)`, `SKIPPY_FEATURE_UNLOAD_EVENTS = ((uint64_t)1 << 36)`, `SKIPPY_FEATURE_NON_CHAT_WORKLOADS = ((uint64_t)1 << 37)`, `SKIPPY_FEATURE_SYSTEM_ONE = ((uint64_t)1 << 38)`, `SKIPPY_FEATURE_CACHEGEN_KV_PAGE = (UINT64_C(1) << 39)`, `SKIPPY_FEATURE_LAYA_DECISIONS = (UINT64_C(1) << 40)`, `SKIPPY_FEATURE_SPEECH_RECOGNITION = (UINT64_C(1) << 41)`, `SKIPPY_FEATURE_CLEF_DECISIONS = (UINT64_C(1) << 42)`
 - `devices.h`: `skippy_backend_device_type`, `skippy_backend_device_cap`, `skippy_backend_device`
 - `events.h`: `skippy_runtime_event_v1`, `skippy_runtime_event_reporter_v1`, `SKIPPY_RUNTIME_EVENT_V1_ABI_VERSION = 1`
 - `execution.h`: `skippy_token_score_request`, `skippy_iteration_request`

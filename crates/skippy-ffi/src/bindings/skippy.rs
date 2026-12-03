@@ -6,7 +6,7 @@
 
 pub const SKIPPY_ABI_VERSION_MAJOR: u32 = 0;
 pub const SKIPPY_ABI_VERSION_MINOR: u32 = 1;
-pub const SKIPPY_ABI_VERSION_PATCH: u32 = 90;
+pub const SKIPPY_ABI_VERSION_PATCH: u32 = 91;
 pub const SKIPPY_ACTIVATION_FRAME_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_IDENTITY_BYTES: u32 = 32;
@@ -1406,6 +1406,8 @@ pub enum skippy_memory_cache_capability {
     ResidentCheckpoint = 8,
     #[doc = " Complete resident prefixes contain attention cells in addition to any recurrent state."]
     ResidentAttention = 16,
+    #[doc = " A resident prefix can be saved from a state requested in the middle of a prefill."]
+    Snapshots = 32,
 }
 unsafe extern "C" {
     #[doc = " @brief Returns complete cache representations admitted by the built graph and loaded memory.\n Graph state effects restrict the loaded memory adapters' complete export capabilities.\n Full-state serialization is admitted explicitly too. Zero means no complete\n cache representation is available; callers cannot supply capability labels."]
@@ -1644,6 +1646,32 @@ unsafe extern "C" {
         session: *mut skippy_session,
         cache_seq_id: i32,
         token_count: u64,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
+    #[doc = " @brief Asks the session's next prefill pass to keep the recurrent state it has after token_count tokens.\n `out_granted` is false where the memory cannot copy a state out of a pass (an unsupported model, a kept\n rollback) or the boundary is not ahead of the session; the prefill then has to stop at the boundary.\n A granted request replaces one still pending and holds one cell beside the lane's until saved or released."]
+    pub fn skippy_session_request_snapshot(
+        session: *mut skippy_session,
+        token_count: u64,
+        out_granted: *mut bool,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
+    #[doc = " @brief Saves the requested state as a resident prefix of token_count tokens, as skippy_session_save_prefix\n does at that boundary. `out_made` is false, and nothing is saved, where the pass could not make the copy.\n The request is released either way."]
+    pub fn skippy_session_save_snapshot_prefix(
+        session: *mut skippy_session,
+        cache_seq_id: i32,
+        token_count: u64,
+        out_made: *mut bool,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
+    #[doc = " @brief Drops a pending snapshot request and its cell; resetting, restoring or freeing the session does too."]
+    pub fn skippy_session_release_snapshot(
+        session: *mut skippy_session,
         out_error: *mut *mut skippy_error,
     ) -> skippy_status;
 }

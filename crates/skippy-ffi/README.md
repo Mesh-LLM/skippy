@@ -105,10 +105,17 @@ same Rust crate.
 
 ## ABI Contract
 
-The staged ABI is versioned as `0.1.90`. The patch header in
+The staged ABI is versioned as `0.1.91`. The patch header in
 `llama_cpp/patches/` and the Rust constants in
 `crates/skippy-ffi/src/lib.rs` are the source of truth, so keep this README
 aligned with those files instead of treating it as canonical prose.
+
+ABI `0.1.91` adds `skippy_session_request_snapshot`,
+`skippy_session_save_snapshot_prefix` and `skippy_session_release_snapshot`, and
+the `SKIPPY_MEMORY_CACHE_SNAPSHOTS` capability: a prefill pass keeps the
+recurrent state at a checkpoint inside it, and the state is saved as the
+resident prefix a prefill split at that checkpoint would have saved. The
+exact-version loader gate rejects `0.1.90` runtimes, which lack them.
 
 ABI `0.1.90` adds `skippy_model_reserve_resident_checkpoints`, which caps the
 recurrent checkpoint buffers the runtime keeps for reuse at the cache's

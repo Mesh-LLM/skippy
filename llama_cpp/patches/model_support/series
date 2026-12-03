@@ -25,3 +25,4 @@
 0025-abi-distinguish-b12780-upstream-c-layouts.patch
 0026-skippy-add-receipt-recorder-and-replay.patch
 0027-skippy-reserve-resident-checkpoint-buffers-from-the.patch
+0028-skippy-save-a-resident-prefix-from-a-state-requested.patch
