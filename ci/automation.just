@@ -52,6 +52,7 @@ automation-contracts: inference-contracts ci-vulkan-contracts
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_rehearsal.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/graph_contracts.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/release_contracts.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/trace_compare.py
 
 [positional-arguments]
 inference-render-report format input *options:
