@@ -87,6 +87,12 @@ contract; no downstream product's workflow topology applies here.
   requires its actual admission/CI/inference jobs, not a fork-controlled job name.
   Its run title is the candidate SHA; GitHub records main in `workflow_run` run
   metadata. Keep aggregate wake routing and concurrency bound to that title.
+- `.github/workflows/deny.yml` runs `just deny` against the RustSec advisory
+  database (policy in `deny.toml`) for both the main and `skippy-api-rs`
+  workspaces on pushes to main, on PRs that touch a manifest, a lockfile or
+  `deny.toml`, and daily for newly published advisories. It builds cargo-deny on
+  a GitHub-hosted runner instead of using a third-party action, and it is not a
+  `PR checks` producer.
 - `.github/workflows/docs.yml` directly validates `docs-site/**` changes on PRs
   and deploys to beta on protected-main pushes. The protected PR aggregate
   expects this workflow when docs paths match. Tagged release validation calls
