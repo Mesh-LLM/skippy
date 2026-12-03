@@ -503,6 +503,22 @@ pub enum CheckpointCapture {
     Snapshot,
 }
 
+/// Which prompts record the shared-prefix checkpoint. Reaching it costs a
+/// prompt an extra forward pass, so recording it pays only when another
+/// prompt later shares that much of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointAdmission {
+    /// Every prompt long enough to have one.
+    Grid,
+    /// Only a prompt whose prefix up to the checkpoint a cached entry already
+    /// shares, as at a branch of the prefix tree. A prompt seen once takes no
+    /// extra pass; the second sharing it records the checkpoint for those
+    /// after it. The first stage of a split whose stages keep exact state
+    /// still records every one, the only state its other stages keep.
+    Branch,
+}
+
 /// Batch-forming settings. A value left unset is the one the policy chooses
 /// for the backend the stage runs on. The wire keeps an adaptive chunk's
 /// shared tokens in their own `prefill_shared_tokens` field, refused unless
@@ -534,6 +550,8 @@ pub struct BatchConfig {
     pub checkpoint_align: Option<CheckpointAlign>,
     /// How a checkpoint inside a prefill step is recorded.
     pub checkpoint_capture: Option<CheckpointCapture>,
+    /// Which prompts record the shared-prefix checkpoint.
+    pub checkpoint_admission: Option<CheckpointAdmission>,
 }
 
 impl BatchConfig {
@@ -574,6 +592,8 @@ struct BatchConfigWire {
     checkpoint_align: Option<CheckpointAlign>,
     #[serde(default)]
     checkpoint_capture: Option<CheckpointCapture>,
+    #[serde(default)]
+    checkpoint_admission: Option<CheckpointAdmission>,
 }
 
 impl TryFrom<BatchConfigWire> for BatchConfig {
@@ -602,6 +622,7 @@ impl TryFrom<BatchConfigWire> for BatchConfig {
             prefill_yield_ms: wire.prefill_yield_ms,
             checkpoint_align: wire.checkpoint_align,
             checkpoint_capture: wire.checkpoint_capture,
+            checkpoint_admission: wire.checkpoint_admission,
         })
     }
 }
@@ -624,6 +645,7 @@ impl From<BatchConfig> for BatchConfigWire {
             prefill_yield_ms: config.prefill_yield_ms,
             checkpoint_align: config.checkpoint_align,
             checkpoint_capture: config.checkpoint_capture,
+            checkpoint_admission: config.checkpoint_admission,
         }
     }
 }
@@ -1108,7 +1130,7 @@ mod prefill_chunk_tests {
         );
         assert_eq!(
             serde_json::to_string(&config).unwrap(),
-            r#"{"policy":null,"decode_window_us":null,"prefill_window_per_token_us":null,"prefill_prompts":null,"prefill_wait":null,"mixing":null,"wait_sessions":null,"prefill_chunk":"adaptive","prefill_shared_tokens":1024,"prefill_yield_ms":null,"checkpoint_align":null,"checkpoint_capture":null}"#
+            r#"{"policy":null,"decode_window_us":null,"prefill_window_per_token_us":null,"prefill_prompts":null,"prefill_wait":null,"mixing":null,"wait_sessions":null,"prefill_chunk":"adaptive","prefill_shared_tokens":1024,"prefill_yield_ms":null,"checkpoint_align":null,"checkpoint_capture":null,"checkpoint_admission":null}"#
         );
         let unset: BatchConfig =
             serde_json::from_value(json!({ "prefill_chunk": "adaptive" })).unwrap();

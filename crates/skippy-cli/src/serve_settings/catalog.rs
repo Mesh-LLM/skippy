@@ -386,6 +386,13 @@ pub const OPTIONS: &[OptionSpec] = &[
         "How a recurrent checkpoint inside a prefill step is recorded: split (default), the step stops at it and the prompt goes on in another, or snapshot, the step runs on and keeps the state the checkpoint needs where the model and its memory can (qwen35, qwen35moe, qwen3next with no speculative rollback), splitting elsewhere; single-stage servers with cooperative admission only",
     ),
     option(
+        "batch-checkpoint-admission",
+        "scheduling",
+        "batch.checkpoint_admission",
+        Kind::Text,
+        "Which prompts record the shared-prefix checkpoint: branch (default) for only a prompt whose tokens up to it a cached entry already shares, or grid for every prompt long enough",
+    ),
+    option(
         "batch-decode-window-us",
         "scheduling",
         "batch.decode_window_us",

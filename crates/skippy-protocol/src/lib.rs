@@ -25,7 +25,7 @@ pub use admission::{
 };
 pub use config::{
     ActivationDType, ActivationDescriptor, ActivationLayout, BatchConfig, BatchMixing,
-    BatchPolicyKind, CheckpointAlign, CheckpointCapture, FlashAttentionType, GlmDsaPolicy,
+    BatchPolicyKind, CheckpointAdmission, CheckpointAlign, CheckpointCapture, FlashAttentionType, GlmDsaPolicy,
     HostExpertLayers, HostExpertPolicy, LoadMode, PeerConfig, PrefillChunk, PrefillPrompts,
     PrefillWait, SampleThreads, SplitMode, StageActivationCodec, StageActivationCodecPolicy,
     StageConfig, StageDevice, StageIdentity, StageKvCacheCodec, StageKvCacheConfig,
