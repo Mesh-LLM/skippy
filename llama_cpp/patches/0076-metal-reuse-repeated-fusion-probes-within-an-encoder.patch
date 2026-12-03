@@ -1,0 +1,43 @@
+From 25f474bfdda0015e91483e13176b4b620da9677b Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 4 Dec 2026 02:13:15 +1100
+Subject: [PATCH] metal: reuse repeated fusion probes within an encoder
+
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 32e124d742c46efe4469697716bc315a14e325a4..1f714a8d63a75b5a9de802dce43a35036e326ba6 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -111,7 +111,16 @@ struct ggml_metal_op {
+         assert(use_fusion());
+         assert(i0 >= 0 && i0 < n_nodes());
+ 
+-        return ggml_metal_fusion_next(gf, idxs.data(), (int) idxs.size(), i0, mode, n_out);
++        // The hazard check and the op encoder probe the same node. Graph
++        // metadata and allocated tensor addresses stay fixed for this encoder.
++        // Keep only its most recent result; a new encoder starts with no cache.
++        if (fusion_probe_idx != i0 || fusion_probe_mode != mode) {
++            fusion_probe = ggml_metal_fusion_next(gf, idxs.data(), (int) idxs.size(), i0, mode, &fusion_probe_count);
++            fusion_probe_idx = i0;
++            fusion_probe_mode = mode;
++        }
++        *n_out = fusion_probe_count;
++        return fusion_probe;
+     }
+ 
+     // whether to attempt fusion; the toggle lives in the shared fusion debugging context owned
+@@ -163,6 +172,11 @@ private:
+     std::vector<int> idxs;
+ 
+     std::vector<std::pair<std::tuple<const void *, int64_t, int64_t>, int64_t>> rows_checked;
++
++    mutable int fusion_probe_idx = -1;
++    mutable ggml_metal_fusion_mode fusion_probe_mode = GGML_METAL_FUSION_FULL;
++    mutable const ggml_metal_fusion * fusion_probe = nullptr;
++    mutable int fusion_probe_count = 1;
+ };
+ 
+ ggml_metal_op_t ggml_metal_op_init(
