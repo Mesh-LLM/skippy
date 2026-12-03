@@ -12,9 +12,10 @@ use crate::frontend::iteration_scheduler::iteration_work::{
 use serde_json::{Value, json};
 use skippy_protocol::{BatchPolicyKind, PlanCost, PlanOutputBound, StepPlanConfig};
 use skippy_scheduler::step_plan::{
-    CaptureMode, ChunkGrid, ChunkOffer, DecodeRows, GeneratingRequest, HoldReason, MinChunk,
-    OutputBoundHint, PartitionParams, SetupAwarePartition, StallCap, StepClass, StepCostModel,
-    StepCostSource, StepLimits, StepPolicy, StepShape, StepTokens, StepView, Ubatch, WaitingPrompt,
+    CaptureMode, ChunkGrid, ChunkOffer, DecodeRows, EngineFacts, GeneratingRequest, HoldReason,
+    MinChunk, OutputBoundHint, PartitionParams, SetupAwarePartition, Share, StallCap, StepClass,
+    StepCostModel, StepCostSource, StepLimits, StepPolicy, StepShape, StepTokens, StepView, Ubatch,
+    WaitingPrompt,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 pub(in crate::frontend::iteration_scheduler) struct Planned {
     kind: BatchPolicyKind,
     tuning: BatchTuning,
-    policy: SetupAwarePartition,
+    policy: Box<dyn StepPolicy>,
     cost: Box<dyn StepCostModel>,
     cost_source: StepCostSource,
     min_chunk: MinChunk,
@@ -61,7 +62,7 @@ impl Planned {
         Self {
             kind,
             tuning,
-            policy: SetupAwarePartition::new(params),
+            policy: Box::new(SetupAwarePartition::new(params)),
             cost: cost_source.model(ubatch),
             cost_source,
             min_chunk,
@@ -142,6 +143,7 @@ fn waiting_prompt(
             capture: CaptureMode::Snapshot,
             output_bound: offer.output_bound,
             prefix: None,
+            next_checkpoint: offer.next_checkpoint,
         },
         RowFacts::None | RowFacts::Progress(_) => WaitingPrompt {
             order: start.place(),
@@ -152,6 +154,7 @@ fn waiting_prompt(
             capture: CaptureMode::Snapshot,
             output_bound: None,
             prefix: None,
+            next_checkpoint: None,
         },
     }
 }
@@ -172,7 +175,7 @@ impl BatchPolicy for Planned {
         .gather(view)
     }
 
-    fn select(&self, view: &BatchView<'_>) -> Selection {
+    fn select(&mut self, view: &BatchView<'_>) -> Selection {
         let started = Instant::now();
         let rows = QueueRows::of(view);
         let (Some(lanes), Some(step_tokens)) = (
@@ -191,6 +194,9 @@ impl BatchPolicy for Planned {
         let Ok(step) = StepView::new(&rows.generating, &rows.waiting, limits) else {
             return self.arrival(view);
         };
+        let step = step.with_engine(EngineFacts {
+            prefix_hit_ratio: self.hits.ratio.and_then(Share::new),
+        });
         let Ok(decision) = self.policy.plan(&step, self.cost.as_ref()) else {
             return self.arrival(view);
         };
@@ -255,6 +261,7 @@ impl BatchPolicy for Planned {
 
     fn record(&mut self, ran: &RanStep) -> StepReport {
         self.cost.observe(&ran.planned.shape, ran.took);
+        self.policy.observe(&ran.planned.shape, ran.took);
         ran.prompts
             .iter()
             .for_each(|&(start, offer)| self.hits.observe(start, offer));
@@ -264,6 +271,7 @@ impl BatchPolicy for Planned {
             gap_max: ran.gap_max,
             cost_source: Some(self.cost_source),
             prefix_hit_ratio: self.hits.ratio,
+            policy: self.policy.telemetry(),
         }
     }
 }
@@ -338,6 +346,8 @@ pub(in crate::frontend::iteration_scheduler) struct StepReport {
     gap_max: Duration,
     cost_source: Option<StepCostSource>,
     prefix_hit_ratio: Option<f64>,
+    /// The policy's parameters and learned values.
+    policy: Vec<(&'static str, f64)>,
 }
 
 impl StepReport {
@@ -349,6 +359,7 @@ impl StepReport {
             gap_max: ran.gap_max,
             cost_source: None,
             prefix_hit_ratio: None,
+            policy: Vec::new(),
         }
     }
 
@@ -363,7 +374,12 @@ impl StepReport {
                 .count()
         };
         let attribute = |key: &str, value: Value| (format!("skippy.scheduler.plan.{key}"), value);
-        BTreeMap::from([
+        let mut attributes: BTreeMap<String, Value> = self
+            .policy
+            .iter()
+            .map(|&(key, value)| attribute(&format!("policy.{key}"), json!(value)))
+            .collect();
+        attributes.extend([
             attribute("policy", json!(planned.policy)),
             attribute("class", json!(planned.class.as_str())),
             attribute("predicted_ms", json!(ms(planned.predicted))),
@@ -391,6 +407,7 @@ impl StepReport {
             ),
             attribute("cost", json!(self.cost_source.map(StepCostSource::as_str))),
             attribute("prefix_hit_ratio", json!(self.prefix_hit_ratio)),
-        ])
+        ]);
+        attributes
     }
 }

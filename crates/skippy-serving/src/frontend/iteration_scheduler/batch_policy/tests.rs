@@ -165,7 +165,7 @@ fn a_prompt_gathers_a_full_wave_and_generation_the_active_sessions() {
 
 #[test]
 fn arrival_order_keeps_every_rule() {
-    let policy = ArrivalOrder {
+    let mut policy = ArrivalOrder {
         tuning: wave_tuning(),
     };
     let view = view(
@@ -233,7 +233,7 @@ fn a_later_request_may_not_overtake_its_own_session() {
 
 #[test]
 fn prompt_order_runs_the_oldest_prompts_and_every_generated_token() {
-    let policy = PromptOrder {
+    let mut policy = PromptOrder {
         tuning: wave_tuning(),
     };
     let mut view = view(
@@ -268,7 +268,7 @@ fn a_batch_prefills_no_more_prompts_than_its_limit() {
         16,
     );
     view.limits.prefill_prompts = PrefillPrompts::ONE;
-    let arrival = ArrivalOrder {
+    let mut arrival = ArrivalOrder {
         tuning: wave_tuning(),
     };
     assert_eq!(arrival.select(&view), Selection::whole(vec![0, 2]));
@@ -319,7 +319,7 @@ fn the_head_waits_only_while_older_prompts_take_its_room() {
 
 #[test]
 fn separate_batches_take_the_kind_at_the_head() {
-    let arrival = ArrivalOrder {
+    let mut arrival = ArrivalOrder {
         tuning: wave_tuning(),
     };
     let mut prompt_first = view(
@@ -434,6 +434,7 @@ fn offered(
             began: Instant::now(),
             floor: std::num::NonZeroUsize::MIN,
             output_bound: None,
+            next_checkpoint: None,
         }),
         queued_for: Duration::ZERO,
     }
@@ -464,7 +465,7 @@ fn a_planned_step_cuts_a_long_chunk_under_the_stall_cap_and_keeps_the_rules() {
         4,
         2_048,
     );
-    let policy = planned(BatchPolicyKind::PlannedShortestFirst);
+    let mut policy = planned(BatchPolicyKind::PlannedShortestFirst);
     let selection = policy.select(&view);
     assert_eq!(check_selection(&view, &selection), Ok(()));
     let cut = selection
@@ -490,7 +491,7 @@ fn a_planned_step_may_leave_the_head_out_only_with_a_reason() {
         4,
         2_048,
     );
-    let policy = planned(BatchPolicyKind::PlannedShortestFirst);
+    let mut policy = planned(BatchPolicyKind::PlannedShortestFirst);
     let selection = policy.select(&view);
     assert_eq!(check_selection(&view, &selection), Ok(()));
     let mut stripped = selection.clone();

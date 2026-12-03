@@ -44,7 +44,7 @@ impl SchedulerWorker {
             planned,
         } = take_batch(
             &mut self.direct_iterations,
-            self.batch_policy.as_ref(),
+            self.batch_policy.as_mut(),
             self.active_runtime_sessions,
             limits,
         );

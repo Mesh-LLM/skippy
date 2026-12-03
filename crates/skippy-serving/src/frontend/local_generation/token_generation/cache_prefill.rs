@@ -274,6 +274,14 @@ impl StageOpenAiBackend {
             } else {
                 Vec::new()
             };
+            prompt.keep_checkpoints(
+                checkpoints
+                    .iter()
+                    .filter_map(|(checkpoint, _)| {
+                        usize::try_from(checkpoint.identity.token_count).ok()
+                    })
+                    .collect(),
+            );
             let (mut suffix_start, _) = deferred_suffix_split(
                 restored_prefill_tokens,
                 request.prompt_token_ids.len(),

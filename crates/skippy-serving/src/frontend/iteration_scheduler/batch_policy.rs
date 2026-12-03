@@ -266,7 +266,7 @@ pub(super) trait BatchPolicy: Send {
     fn kind(&self) -> BatchPolicyKind;
     fn tuning(&self) -> BatchTuning;
     fn gather(&self, view: &BatchView<'_>) -> Gather;
-    fn select(&self, view: &BatchView<'_>) -> Selection;
+    fn select(&mut self, view: &BatchView<'_>) -> Selection;
     /// A batch it planned ran; what it learns comes back for the trace.
     /// Called only for selections that carry a plan.
     fn record(&mut self, ran: &RanStep) -> StepReport;
@@ -354,7 +354,7 @@ impl BatchPolicy for ArrivalOrder {
         }
     }
 
-    fn select(&self, view: &BatchView<'_>) -> Selection {
+    fn select(&mut self, view: &BatchView<'_>) -> Selection {
         select_in_order(view, |_, _| true)
     }
 
@@ -389,7 +389,7 @@ impl BatchPolicy for PromptOrder {
         .gather(view)
     }
 
-    fn select(&self, view: &BatchView<'_>) -> Selection {
+    fn select(&mut self, view: &BatchView<'_>) -> Selection {
         let mut prompts: Vec<_> = view
             .queued
             .iter()
@@ -627,7 +627,7 @@ pub(super) struct TakenBatch {
 /// otherwise identical waves.
 pub(super) fn take_batch(
     queue: &mut VecDeque<DirectIteration>,
-    policy: &dyn BatchPolicy,
+    policy: &mut dyn BatchPolicy,
     active_sessions: usize,
     limits: BatchLimits,
 ) -> TakenBatch {

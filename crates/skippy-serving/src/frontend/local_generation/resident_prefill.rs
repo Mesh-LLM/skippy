@@ -143,6 +143,8 @@ pub(super) struct PromptPrefill<'a> {
     yield_left: Duration,
     /// What a planned batch policy is told; nothing under any other.
     facts: Option<PromptFacts>,
+    /// Where the prompt keeps checkpoints, in prompt order.
+    checkpoints: Vec<usize>,
     /// Counts the prompt among the sessions the scheduler waits for, across
     /// its checkpoint boundaries too.
     _prefilling: DirectSession,
@@ -176,8 +178,16 @@ impl<'a> PromptPrefill<'a> {
             cancellation,
             yield_left: yield_budget(batch),
             facts,
+            checkpoints: Vec::new(),
             _prefilling: scheduler.prefilling(),
         }
+    }
+
+    /// Where the prompt keeps its checkpoints, so its offers can say how far
+    /// the next one is.
+    pub(super) fn keep_checkpoints(&mut self, mut checkpoints: Vec<usize>) {
+        checkpoints.sort_unstable();
+        self.checkpoints = checkpoints;
     }
 
     /// The fewest tokens a planned policy cuts a chunk to; none, unplanned.
@@ -196,6 +206,11 @@ impl<'a> PromptPrefill<'a> {
             began: facts.began,
             floor,
             output_bound: facts.output_bound,
+            next_checkpoint: self
+                .checkpoints
+                .iter()
+                .find(|&&checkpoint| checkpoint > at)
+                .and_then(|&checkpoint| NonZeroUsize::new(checkpoint - at)),
         })
     }
 

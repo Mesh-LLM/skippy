@@ -90,6 +90,8 @@ pub(crate) struct PromptOffer {
     pub(crate) floor: NonZeroUsize,
     /// The most the request will generate, when the policy may read it.
     pub(crate) output_bound: Option<NonZeroU32>,
+    /// Tokens past `done` to the next checkpoint the lane keeps, if any.
+    pub(crate) next_checkpoint: Option<NonZeroUsize>,
 }
 
 /// What a planned batch policy knows of a request generating tokens.

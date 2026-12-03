@@ -135,7 +135,7 @@ pub(super) fn take_direct_iteration_batch(
     max_batch_size: usize,
     token_budget: usize,
 ) -> Vec<DirectIteration> {
-    let policy = wave_policy();
+    let mut policy = wave_policy();
     let tuning = policy.tuning();
     let limits = BatchLimits {
         lanes: max_batch_size,
@@ -143,7 +143,7 @@ pub(super) fn take_direct_iteration_batch(
         prefill_prompts: tuning.prefill_prompts,
         mixing: tuning.mixing,
     };
-    take_batch(queue, policy.as_ref(), 0, limits).batch
+    take_batch(queue, policy.as_mut(), 0, limits).batch
 }
 
 pub(super) fn validate_direct_iteration(
