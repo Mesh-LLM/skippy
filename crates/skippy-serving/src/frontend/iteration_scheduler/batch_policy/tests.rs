@@ -349,3 +349,182 @@ fn separate_batches_take_the_kind_at_the_head() {
     tokens_first.limits.mixing = BatchMixing::Separate;
     assert_eq!(arrival.select(&tokens_first), Selection::whole(vec![0, 2]));
 }
+
+/// Selections recorded from the queue-order policies before the step seam,
+/// on 400 random queues: what they choose must not move.
+#[test]
+fn queue_order_policies_choose_what_they_chose_before_the_step_seam() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("recorded_selections.json")).unwrap();
+    let tuning = wave_tuning();
+    let usize_of = |value: &serde_json::Value| usize::try_from(value.as_u64().unwrap()).unwrap();
+    let positions = |value: &serde_json::Value| -> Vec<usize> {
+        value.as_array().unwrap().iter().map(usize_of).collect()
+    };
+    let sessions: Vec<String> = cases
+        .iter()
+        .flat_map(|case| case["queued"].as_array().unwrap().iter())
+        .map(|row| row[0].as_str().unwrap().to_string())
+        .collect();
+    let mut sessions = sessions.iter();
+    cases.iter().for_each(|case| {
+        let queued = case["queued"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let session: &str = sessions.next().unwrap();
+                let place = row[2].as_i64().unwrap();
+                let work = u64::try_from(place).map_or(DECODE, prompt);
+                QueuedRequest {
+                    session,
+                    tokens: usize_of(&row[1]),
+                    work,
+                    facts: RowFacts::None,
+                    queued_for: Duration::ZERO,
+                }
+            })
+            .collect();
+        let prefill_prompts = match case["prefill_prompts"].as_u64().unwrap() {
+            0 => PrefillPrompts::All,
+            count => at_most(u32::try_from(count).unwrap()),
+        };
+        let view = BatchView {
+            now: Instant::now(),
+            queued,
+            active_sessions: 0,
+            limits: BatchLimits {
+                lanes: usize_of(&case["lanes"]),
+                token_budget: usize_of(&case["token_budget"]),
+                prefill_prompts,
+                mixing: if case["separate"].as_bool().unwrap() {
+                    BatchMixing::Separate
+                } else {
+                    BatchMixing::Mixed
+                },
+            },
+        };
+        assert_eq!(
+            ArrivalOrder { tuning }.select(&view),
+            Selection::whole(positions(&case["arrival_order"])),
+            "{case}"
+        );
+        assert_eq!(
+            PromptOrder { tuning }.select(&view),
+            Selection::whole(positions(&case["prompt_order"])),
+            "{case}"
+        );
+    });
+}
+
+fn offered(
+    session: &'static str,
+    place: u64,
+    tokens: usize,
+    remaining: usize,
+) -> QueuedRequest<'static> {
+    QueuedRequest {
+        session,
+        tokens,
+        work: prompt(place),
+        facts: RowFacts::Offer(super::super::iteration_work::PromptOffer {
+            remaining: std::num::NonZeroUsize::new(remaining).unwrap(),
+            done: 0,
+            restored: 0,
+            began: Instant::now(),
+            floor: std::num::NonZeroUsize::MIN,
+            output_bound: None,
+        }),
+        queued_for: Duration::ZERO,
+    }
+}
+
+fn planned(kind: BatchPolicyKind) -> Box<dyn BatchPolicy> {
+    batch_policy_with_plan(
+        kind,
+        BatchTuning::resolve(BatchPlatform::Other, &BatchConfig::default(), None),
+        skippy_protocol::StepPlanConfig::default(),
+        skippy_scheduler::step_plan::Ubatch::DEFAULT,
+    )
+}
+
+#[test]
+fn a_planned_step_cuts_a_long_chunk_under_the_stall_cap_and_keeps_the_rules() {
+    let generating = |session| QueuedRequest {
+        queued_for: Duration::from_millis(1),
+        ..queued(session, 1, DECODE)
+    };
+    let view = view(
+        vec![
+            offered("miss", 0, 2_048, 4_620),
+            generating("a"),
+            generating("b"),
+            generating("c"),
+        ],
+        4,
+        2_048,
+    );
+    let policy = planned(BatchPolicyKind::PlannedShortestFirst);
+    let selection = policy.select(&view);
+    assert_eq!(check_selection(&view, &selection), Ok(()));
+    let cut = selection
+        .cuts
+        .first()
+        .expect("a 2048-token chunk stalls three rows past 250 ms");
+    assert_eq!(cut.position, 0);
+    assert!(cut.tokens.get() < 2_048 && cut.tokens.get() % 64 == 0);
+    assert!(selection.planned.is_some());
+}
+
+#[test]
+fn a_planned_step_may_leave_the_head_out_only_with_a_reason() {
+    let view = view(
+        vec![
+            offered("miss", 0, 2_048, 4_620),
+            offered("hit", 1, 524, 524),
+            QueuedRequest {
+                queued_for: Duration::from_millis(1),
+                ..queued("a", 1, DECODE)
+            },
+        ],
+        4,
+        2_048,
+    );
+    let policy = planned(BatchPolicyKind::PlannedShortestFirst);
+    let selection = policy.select(&view);
+    assert_eq!(check_selection(&view, &selection), Ok(()));
+    let mut stripped = selection.clone();
+    stripped.planned = None;
+    if !selection.positions.contains(&0) {
+        assert_eq!(
+            check_selection(&view, &stripped),
+            Err(BatchRejection::SkipsQueueHead)
+        );
+    }
+}
+
+#[test]
+fn a_cut_must_shorten_a_selected_prompt_chunk() {
+    let view = view(
+        vec![offered("p", 0, 512, 512), queued("g", 1, DECODE)],
+        4,
+        2_048,
+    );
+    let cut = |position, tokens| Selection {
+        positions: vec![0, 1],
+        cuts: vec![Cut {
+            position,
+            tokens: std::num::NonZeroUsize::new(tokens).unwrap(),
+        }],
+        planned: None,
+    };
+    assert_eq!(check_selection(&view, &cut(0, 256)), Ok(()));
+    assert_eq!(
+        check_selection(&view, &cut(0, 512)),
+        Err(BatchRejection::CutsWholeOrUnselected)
+    );
+    assert_eq!(
+        check_selection(&view, &cut(1, 1)),
+        Err(BatchRejection::CutsWholeOrUnselected)
+    );
+}
