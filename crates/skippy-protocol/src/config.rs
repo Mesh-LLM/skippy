@@ -491,6 +491,18 @@ pub enum CheckpointAlign {
     Microbatch,
 }
 
+/// How a prefill records a checkpoint that falls inside one of its steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointCapture {
+    /// The step stops at the checkpoint and the rest of the prompt takes
+    /// another.
+    Split,
+    /// The step runs on and keeps the state the checkpoint needs, where the
+    /// model and its memory can copy it out of the step; elsewhere it splits.
+    Snapshot,
+}
+
 /// Batch-forming settings. A value left unset is the one the policy chooses
 /// for the backend the stage runs on. The wire keeps an adaptive chunk's
 /// shared tokens in their own `prefill_shared_tokens` field, refused unless
@@ -517,6 +529,8 @@ pub struct BatchConfig {
     pub prefill_chunk: Option<PrefillChunk>,
     /// Where the shared-prefix checkpoint lands.
     pub checkpoint_align: Option<CheckpointAlign>,
+    /// How a checkpoint inside a prefill step is recorded.
+    pub checkpoint_capture: Option<CheckpointCapture>,
 }
 
 impl BatchConfig {
@@ -553,6 +567,8 @@ struct BatchConfigWire {
     prefill_shared_tokens: Option<NonZeroU32>,
     #[serde(default)]
     checkpoint_align: Option<CheckpointAlign>,
+    #[serde(default)]
+    checkpoint_capture: Option<CheckpointCapture>,
 }
 
 impl TryFrom<BatchConfigWire> for BatchConfig {
@@ -579,6 +595,7 @@ impl TryFrom<BatchConfigWire> for BatchConfig {
             wait_sessions: wire.wait_sessions,
             prefill_chunk,
             checkpoint_align: wire.checkpoint_align,
+            checkpoint_capture: wire.checkpoint_capture,
         })
     }
 }
@@ -599,6 +616,7 @@ impl From<BatchConfig> for BatchConfigWire {
             }),
             prefill_shared_tokens: config.prefill_shared_tokens(),
             checkpoint_align: config.checkpoint_align,
+            checkpoint_capture: config.checkpoint_capture,
         }
     }
 }
@@ -1083,7 +1101,7 @@ mod prefill_chunk_tests {
         );
         assert_eq!(
             serde_json::to_string(&config).unwrap(),
-            r#"{"policy":null,"decode_window_us":null,"prefill_window_per_token_us":null,"prefill_prompts":null,"prefill_wait":null,"mixing":null,"wait_sessions":null,"prefill_chunk":"adaptive","prefill_shared_tokens":1024,"checkpoint_align":null}"#
+            r#"{"policy":null,"decode_window_us":null,"prefill_window_per_token_us":null,"prefill_prompts":null,"prefill_wait":null,"mixing":null,"wait_sessions":null,"prefill_chunk":"adaptive","prefill_shared_tokens":1024,"checkpoint_align":null,"checkpoint_capture":null}"#
         );
         let unset: BatchConfig =
             serde_json::from_value(json!({ "prefill_chunk": "adaptive" })).unwrap();

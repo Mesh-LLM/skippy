@@ -372,6 +372,13 @@ pub const OPTIONS: &[OptionSpec] = &[
         "Where a prompt's shared-prefix checkpoint lands: microbatch (default), the microbatch boundary at or below one cache stride before the prompt's tail, or stride, that point itself",
     ),
     option(
+        "batch-checkpoint-capture",
+        "scheduling",
+        "batch.checkpoint_capture",
+        Kind::Text,
+        "How a recurrent checkpoint inside a prefill step is recorded: split (default), the step stops at it and the prompt goes on in another, or snapshot, the step runs on and keeps the state the checkpoint needs where the model and its memory can (qwen35, qwen35moe, qwen3next with no speculative rollback), splitting elsewhere; single-stage servers with cooperative admission only",
+    ),
+    option(
         "batch-decode-window-us",
         "scheduling",
         "batch.decode_window_us",
