@@ -1,0 +1,117 @@
+From 5b6e150a6a86958c811f2af62de08568e90a3234 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 4 Dec 2026 04:43:46 +1100
+Subject: [PATCH] sampling: unroll exact ARM64 argmax reductions and stress FP
+ edges
+
+---
+ src/skippy/sampling_argmax.cpp     | 39 ++++++++++++++++++++++--------
+ src/skippy/tests/argmax_vector.cpp | 12 +++++++++
+ 2 files changed, 41 insertions(+), 10 deletions(-)
+
+diff --git a/src/skippy/sampling_argmax.cpp b/src/skippy/sampling_argmax.cpp
+index b38aad89d..8c1063324 100644
+--- a/src/skippy/sampling_argmax.cpp
++++ b/src/skippy/sampling_argmax.cpp
+@@ -114,20 +114,27 @@ static llama_token skippy_unique_argmax_neon(
+         else { for (const auto & range : plan.unbiased_ranges) { process(range.first, range.second); } }
+     };
+     const float32x4_t negative_inf = vdupq_n_f32(-std::numeric_limits<float>::infinity());
+-    float32x4_t maxima = negative_inf;
++    float32x4_t maxima[4] = {negative_inf, negative_inf, negative_inf, negative_inf};
+     // Suppressed tokens split the vocabulary into precomputed unbiased spans.
+     // FMAX propagates NaNs, while sparse bias masks add no per-vector work.
+     float tail_best = -std::numeric_limits<float>::infinity();
+     bool has_nan = false;
+     visit_unbiased([&](int32_t begin, int32_t end) {
+         int32_t token = begin;
+-        for (; token <= end - 4; token += 4) { maxima = vmaxq_f32(maxima, vld1q_f32(logits + token)); }
++        // Separate accumulators hide FMAX latency on older ARM cores.
++        for (; token <= end - 16; token += 16) {
++            maxima[0] = vmaxq_f32(maxima[0], vld1q_f32(logits + token));
++            maxima[1] = vmaxq_f32(maxima[1], vld1q_f32(logits + token + 4));
++            maxima[2] = vmaxq_f32(maxima[2], vld1q_f32(logits + token + 8));
++            maxima[3] = vmaxq_f32(maxima[3], vld1q_f32(logits + token + 12));
++        }
++        for (; token <= end - 4; token += 4) { maxima[0] = vmaxq_f32(maxima[0], vld1q_f32(logits + token)); }
+         for (; token < end; ++token) {
+             if (std::isnan(logits[token])) { has_nan = true; }
+             else { tail_best = std::max(tail_best, logits[token]); }
+         }
+     });
+-    float best = vmaxvq_f32(maxima);
++    float best = vmaxvq_f32(vmaxq_f32(vmaxq_f32(maxima[0], maxima[1]), vmaxq_f32(maxima[2], maxima[3])));
+     if (has_nan || std::isnan(best)) { return LLAMA_TOKEN_NULL; }
+     best = std::max(best, tail_best);
+     auto update = [&](float value) {
+@@ -146,8 +153,9 @@ static llama_token skippy_unique_argmax_neon(
+     if (!std::isfinite(best)) { return LLAMA_TOKEN_NULL; }
+     // A second vector pass counts exact winners. It preserves the full-chain
+     // fallback for ties without a maximum/index dependency on every element.
+-    uint32x4_t counts = vdupq_n_u32(0);
+-    uint32x4_t indices = vdupq_n_u32(0);
++    const auto zero = vdupq_n_u32(0);
++    uint32x4_t counts[4] = {zero, zero, zero, zero};
++    uint32x4_t indices[4] = {zero, zero, zero, zero};
+     const uint32_t first[] = {0, 1, 2, 3};
+     uint32_t count = 0;
+     llama_token winner = 0;
+@@ -157,16 +165,27 @@ static llama_token skippy_unique_argmax_neon(
+     visit_unbiased([&](int32_t begin, int32_t end) {
+         auto positions = vaddq_u32(vld1q_u32(first), vdupq_n_u32(uint32_t(begin)));
+         int32_t token = begin;
++        auto record = [&](int lane, int32_t offset) {
++            const auto equal = vceqq_f32(vld1q_f32(logits + token + offset), vdupq_n_f32(best));
++            counts[lane] = vaddq_u32(counts[lane], vandq_u32(equal, vdupq_n_u32(1)));
++            const auto ids = vaddq_u32(positions, vdupq_n_u32(uint32_t(offset)));
++            indices[lane] = vmaxq_u32(indices[lane], vandq_u32(equal, ids));
++        };
++        for (; token <= end - 16; token += 16) {
++            record(0, 0); record(1, 4); record(2, 8); record(3, 12);
++            positions = vaddq_u32(positions, vdupq_n_u32(16));
++        }
+         for (; token <= end - 4; token += 4) {
+-            const auto equal = vceqq_f32(vld1q_f32(logits + token), vdupq_n_f32(best));
+-            counts = vaddq_u32(counts, vandq_u32(equal, vdupq_n_u32(1)));
+-            indices = vmaxq_u32(indices, vandq_u32(equal, positions));
++            record(0, 0);
+             positions = vaddq_u32(positions, vdupq_n_u32(4));
+         }
+         for (; token < end; ++token) { count_winner(token, logits[token]); }
+     });
+-    count += vaddvq_u32(counts);
+-    if (vaddvq_u32(counts) != 0) { winner = llama_token(vmaxvq_u32(indices)); }
++    const auto all_counts = vaddq_u32(vaddq_u32(counts[0], counts[1]), vaddq_u32(counts[2], counts[3]));
++    const auto all_indices = vmaxq_u32(vmaxq_u32(indices[0], indices[1]), vmaxq_u32(indices[2], indices[3]));
++    const uint32_t vector_count = vaddvq_u32(all_counts);
++    count += vector_count;
++    if (vector_count != 0) { winner = llama_token(vmaxvq_u32(all_indices)); }
+     for (size_t i = 0; i < plan.biased_tokens.size(); ++i) { count_winner(plan.biased_tokens[i], biased_value(i)); }
+     return count == 1 ? winner : LLAMA_TOKEN_NULL;
+ }
+diff --git a/src/skippy/tests/argmax_vector.cpp b/src/skippy/tests/argmax_vector.cpp
+index d605c70df..49241b5f4 100644
+--- a/src/skippy/tests/argmax_vector.cpp
++++ b/src/skippy/tests/argmax_vector.cpp
+@@ -97,6 +97,18 @@ int skippy_test_argmax_vector(bool bench) {
+             if (n) { values[n-1] = 1.0f; }
+             check(values, prefix);
+         }
++        // Exercise finite extremes and subnormals across SIMD blocks/tails.
++        for (float value : {std::numeric_limits<float>::denorm_min(), -std::numeric_limits<float>::denorm_min(),
++                            std::numeric_limits<float>::min(), -std::numeric_limits<float>::min(),
++                            std::numeric_limits<float>::max(), -std::numeric_limits<float>::max(),
++                            std::numeric_limits<float>::signaling_NaN()}) {
++            for (int position : {0, n/2, n-1}) {
++                if (position < 0 || position >= n) { continue; }
++                std::vector<float> values(n, -INFINITY);
++                values[position] = value; check(values);
++                values[(position+1)%n] = value; check(values);
++            }
++        }
+         for (int position = 0; position < n; ++position) {
+             std::vector<float> values(n, -INFINITY);
+             values[position] = 1.0f; check(values);
+-- 
+2.54.0 (Apple Git-157)
+
