@@ -217,6 +217,11 @@ itself (context, lanes, pool, speculation, telemetry). An arm whose build lacks
 one of them fails before any round, since without it the variant would measure
 the server it varies.
 
+A server with `"speculation": "default"` keeps Skippy's default speculation: the
+harness leaves out the `--speculative-strategy disabled` it gives every other
+Skippy server, so a target with a default draft speculates. It runs only when a
+plan names it in `SERVERS`.
+
 A plan admitted without `BASELINE` compares servers instead of commits: the
 candidate alone, on two or more servers named in `SERVERS` that differ in their
 `skippy_flags` and nothing else, such as a server and its variant or two

@@ -140,7 +140,8 @@ def scenario(named=None):
     """The checked scenario; with `named`, only those servers and their points, to rerun one
     workload without the rest. A server with its own `skippy_flags` is a variant of another,
     and one that replays conversations takes minutes a point: both run only when named, so a
-    campaign keeps the same cells and about the same time."""
+    campaign keeps the same cells and about the same time. A server with `speculation` keeps
+    Skippy's default speculation and also runs only when named."""
     value = read_json(SCENARIO)
     if (set(value) != {"schema_version", "context_per_lane", "warmup_requests", "servers"}
             or value["schema_version"] != 1 or not value["servers"]):
@@ -149,12 +150,16 @@ def scenario(named=None):
     count(value["warmup_requests"], "warmup_requests", 0)
     servers, points, named_only = set(), set(), set()
     for server in value["servers"]:
-        if set(server) - {"skippy_flags", "context_per_lane"} != SERVER_FIELDS or not server["points"]:
+        if set(server) - {"skippy_flags", "context_per_lane", "speculation"} != SERVER_FIELDS or not server["points"]:
             raise ValueError("invalid performance server")
         if not isinstance(server["id"], str) or not COMPONENT.fullmatch(server["id"]):
             raise ValueError("server id must be one safe path component")
         if "skippy_flags" in server:
             skippy_flags(server)
+            named_only.add(server["id"])
+        if "speculation" in server:
+            if server["speculation"] != "default":
+                raise ValueError(f'{server["id"]}: speculation may only be "default"')
             named_only.add(server["id"])
         if server["id"].lower() in servers:
             raise ValueError(f'duplicate performance server: {server["id"]}')

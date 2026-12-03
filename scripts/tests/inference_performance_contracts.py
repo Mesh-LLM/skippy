@@ -558,6 +558,15 @@ class ServerTests(unittest.TestCase):
         self.assertIs(applied["debug"], True)
         self.assertEqual(missing, [])
 
+    def test_a_server_that_keeps_default_speculation_runs_without_the_flag_that_disables_it(self):
+        help_text = (" ".join(REQUIRED) + " --debug --generation-concurrency <N>"
+                     " --speculative-strategy <S> --kv-pool-tokens <N>\n")
+        server = {**self.server, "speculation": "default"}
+        args, applied, missing = server_args(self.skippy, help_text, "/m.gguf", "org/m@rev", 8192, server)
+        self.assertNotIn("--speculative-strategy", args)
+        self.assertNotIn("speculative_strategy", applied)
+        self.assertEqual(missing, [])
+
     def test_required_options_are_probed_before_any_measured_round(self):
         for missing in REQUIRED:
             help_text = " ".join(flag for flag in REQUIRED if flag != missing)

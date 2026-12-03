@@ -127,7 +127,10 @@ def server_args(built, help_text, model, coordinate, context, server):
             "--n-gpu-layers", "999", "--bind-addr", f"127.0.0.1:{PORT}", "--model-path", str(model),
             "--model-id", coordinate]
     applied, missing = {"ctx_size": context}, []
-    wanted = [("--generation-concurrency", lanes), ("--speculative-strategy", "disabled")]
+    wanted = [("--generation-concurrency", lanes)]
+    # A server that keeps Skippy's default speculation runs without the flag that turns it off.
+    if server.get("speculation") != "default":
+        wanted.append(("--speculative-strategy", "disabled"))
     if pool is not None:
         wanted.append(("--kv-pool-tokens", pool))
     # llama.cpp's offloaded-layers line is the only GPU evidence older skippy

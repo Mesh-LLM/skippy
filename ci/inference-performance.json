@@ -341,6 +341,26 @@
       "points": [
         {"id": "rate-depth4096-pool32k-load-chunks-yield4000", "concurrency": 4, "depth": 4096, "input_tokens": 512, "output_tokens": 128, "requests": 24, "request_rate": {"metal": 0.22, "cuda": 0.34, "cuda-x86": 0.9}}
       ]
+    },
+    {
+      "id": "lanes1-speculation",
+      "lanes": 1,
+      "pool_tokens": null,
+      "speculation": "default",
+      "points": [
+        {"id": "single-short-speculation", "concurrency": 1, "depth": 0, "input_tokens": 512, "output_tokens": 128, "requests": 8},
+        {"id": "single-long-output-speculation", "concurrency": 1, "depth": 0, "input_tokens": 512, "output_tokens": 2048, "requests": 4}
+      ]
+    },
+    {
+      "id": "lanes4-speculation",
+      "lanes": 4,
+      "pool_tokens": null,
+      "speculation": "default",
+      "points": [
+        {"id": "c4-short-speculation", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 128, "requests": 16},
+        {"id": "c4-long-output-speculation", "concurrency": 4, "depth": 0, "input_tokens": 512, "output_tokens": 2048, "requests": 8}
+      ]
     }
   ]
 }
