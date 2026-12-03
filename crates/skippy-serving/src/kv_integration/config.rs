@@ -377,6 +377,7 @@ impl KvStageIntegration {
             trust_local_writes: true,
             checkpoint_policy,
             shared_checkpoint_align: shared_checkpoint_align(config),
+            snapshot_capture: false,
             prefill_admission,
             inflight_records,
             resident_config,

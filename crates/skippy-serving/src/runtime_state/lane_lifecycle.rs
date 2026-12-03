@@ -504,6 +504,37 @@ impl RuntimeState {
             .save_prefix(cache_seq_id, token_count)
     }
 
+    /// Whether the loaded model saves resident prefixes from snapshots requested mid-prefill.
+    pub fn takes_snapshots(&self) -> bool {
+        self.model.takes_snapshots()
+    }
+
+    pub fn request_snapshot(
+        &mut self,
+        session_id: &str,
+        token_count: u64,
+    ) -> Result<skippy_runtime::SnapshotRequest> {
+        self.session(session_id)?.request_snapshot(token_count)
+    }
+
+    pub fn save_snapshot_prefix(
+        &mut self,
+        session_id: &str,
+        snapshot: skippy_runtime::PendingSnapshot,
+        cache_seq_id: i32,
+    ) -> Result<skippy_runtime::SnapshotSave> {
+        self.session(session_id)?
+            .save_snapshot_prefix(snapshot, cache_seq_id)
+    }
+
+    pub fn release_snapshot(
+        &mut self,
+        session_id: &str,
+        snapshot: skippy_runtime::PendingSnapshot,
+    ) -> Result<()> {
+        self.session(session_id)?.release_snapshot(snapshot)
+    }
+
     pub fn restore_resident_prefix(
         &mut self,
         session_id: &str,
