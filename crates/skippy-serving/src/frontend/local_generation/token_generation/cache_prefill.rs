@@ -1,6 +1,7 @@
 //! Checkpoint-aware prefill yields native iterations between exact boundaries.
 use super::*;
 use crate::frontend::local_generation::resident_prefill::{PromptPrefill, PromptStepAside};
+use std::num::NonZeroUsize;
 
 pub(super) fn deferred_suffix_prefill_enabled(
     scheduling: Option<CacheSchedulingPolicy>,
@@ -72,6 +73,20 @@ fn plan_step(start: usize, natural_end: usize, boundaries: &[usize]) -> StepPlan
     StepPlan {
         end: inside.next().unwrap_or(natural_end),
         snapshot,
+    }
+}
+
+/// A step offered to a planned batch policy, which may cut it short. A
+/// snapshot must lie inside what the step runs, so the policy's cut keeps it;
+/// one further in than `min_chunk` would bind the cut, so the offer ends at
+/// that checkpoint instead, which then records as the split path does.
+fn offer_step(plan: StepPlan, start: usize, min_chunk: Option<NonZeroUsize>) -> StepPlan {
+    match (plan.snapshot, min_chunk) {
+        (Some(boundary), Some(min_chunk)) if boundary - start >= min_chunk.get() => StepPlan {
+            end: boundary,
+            snapshot: None,
+        },
+        _ => plan,
     }
 }
 
@@ -242,6 +257,8 @@ impl StageOpenAiBackend {
                 request.cancellation,
                 &self.config.batch,
                 &self.iteration_scheduler,
+                request,
+                restored_prefill_tokens,
             );
             let exact_state = self
                 .kv
@@ -307,6 +324,7 @@ impl StageOpenAiBackend {
                 let checkpoint_prefill = self.prefill_suffix(
                     &mut prompt,
                     &request.prompt_token_ids[suffix_start..boundary],
+                    suffix_start,
                     None,
                     false,
                 )?;
@@ -337,6 +355,7 @@ impl StageOpenAiBackend {
                 let suffix_outcome = self.prefill_suffix(
                     &mut prompt,
                     &request.prompt_token_ids[suffix_start..],
+                    suffix_start,
                     request.sampling.enabled.then_some(request.sampling),
                     max_tokens > 0,
                 )?;
@@ -577,7 +596,11 @@ impl StageOpenAiBackend {
         let mut position = start;
         while position < tokens.len() {
             let natural_end = position + self.next_step_tokens(&steps, tokens.len() - position);
-            let plan = plan_step(position, natural_end, &positions);
+            let plan = offer_step(
+                plan_step(position, natural_end, &positions),
+                position,
+                prompt.min_chunk(),
+            );
             let (end, snapshot) = match plan.snapshot {
                 Some(boundary) => {
                     match self.request_snapshot(prompt, request, session_id, boundary)? {
@@ -600,14 +623,23 @@ impl StageOpenAiBackend {
             let sampling = (request.sampling.enabled
                 && positions.iter().all(|&boundary| boundary < end))
             .then_some(request.sampling);
+            let floor = snapshot
+                .as_ref()
+                .map_or(NonZeroUsize::MIN, |&(boundary, _)| {
+                    NonZeroUsize::new(boundary + 1 - position).unwrap_or(NonZeroUsize::MIN)
+                });
             let step = self.run_prefill_step(
                 prompt,
                 &steps,
                 &tokens[position..end],
+                position,
+                floor,
                 sampling,
                 should_sample,
                 PromptStepAside::Never,
             )?;
+            let end = position + step.outcome.taken.tokens(end - position);
+            let should_sample = should_sample && end == tokens.len();
             prefill.chunk_count += 1;
             prefill.runtime_lock_acquires += 1;
             prefill.max_batch_size = prefill.max_batch_size.max(step.outcome.batch_size);

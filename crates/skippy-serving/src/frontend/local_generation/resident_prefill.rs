@@ -1,12 +1,15 @@
+use crate::frontend::generation::LocalGeneration;
 use crate::frontend::generation::StageOpenAiBackend;
-use crate::frontend::iteration_scheduler::iteration_work::{PromptStart, StepAside};
+use crate::frontend::iteration_scheduler::iteration_work::{
+    GenerationProgress, PromptOffer, PromptStart, StepAside,
+};
 use crate::frontend::iteration_scheduler::{
     DirectIterationChannel, DirectSession, IterationScheduler, SchedulerIterationOutcome,
 };
 use skippy_inference_api::{CancellationToken, InferenceError, InferenceResult};
-use skippy_protocol::{BatchConfig, PrefillChunk};
+use skippy_protocol::{BatchConfig, BatchPolicyKind, PlanOutputBound, PrefillChunk};
 use skippy_runtime::SamplingConfig;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::{Duration, Instant};
 
 const MAX_NATIVE_ITERATION_TOKENS: usize = 2_048;
@@ -23,6 +26,8 @@ enum PrefillChunking {
         alone: NonZeroUsize,
         shared: NonZeroUsize,
     },
+    /// A whole step, offered to a planned batch policy, which cuts it.
+    Offer(NonZeroUsize),
 }
 
 /// How long, in all, a prompt may step aside for requests generating tokens.
@@ -68,6 +73,9 @@ impl PrefillChunking {
             .clamp(1, MAX_NATIVE_ITERATION_TOKENS);
         let step = step_tokens.clamp(1, MAX_NATIVE_ITERATION_TOKENS);
         let tokens = |count: usize| NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
+        if plans_steps(batch) {
+            return Self::Offer(tokens(step));
+        }
         match batch.prefill_chunk.unwrap_or(PrefillChunk::Adaptive {
             shared_tokens: None,
         }) {
@@ -88,13 +96,39 @@ impl PrefillChunking {
     /// remain.
     fn next(self, remaining: usize, generating: usize) -> usize {
         let tokens = match self {
-            Self::Fixed(tokens) => tokens.get(),
+            Self::Fixed(tokens) | Self::Offer(tokens) => tokens.get(),
             Self::Adaptive { alone, .. } if generating == 0 => alone.get(),
             Self::Adaptive { shared, .. } => shared.get().saturating_sub(generating).max(1),
         };
         tokens.min(remaining)
     }
 }
+
+fn plans_steps(batch: &BatchConfig) -> bool {
+    batch.policy.is_some_and(BatchPolicyKind::plans_steps)
+}
+
+/// The most a request will generate, when a planned policy may read it.
+fn plan_output_bound(batch: &BatchConfig, max_tokens: u32) -> Option<NonZeroU32> {
+    match batch.plan.output_bound.unwrap_or_default() {
+        PlanOutputBound::None => None,
+        PlanOutputBound::MaxTokens => NonZeroU32::new(max_tokens),
+    }
+}
+
+/// What a prompt tells a planned batch policy with each chunk it offers.
+#[derive(Clone, Copy, Debug)]
+struct PromptFacts {
+    prompt_tokens: usize,
+    restored: usize,
+    began: Instant,
+    output_bound: Option<NonZeroU32>,
+    /// The fewest tokens the policy cuts a chunk to.
+    min_chunk: NonZeroUsize,
+}
+
+/// The fewest tokens a planned policy cuts a chunk to, unset.
+const DEFAULT_MIN_CHUNK: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
 /// One prompt's cooperative prefill: what all of its segments and chunks
 /// share. Begun once per prompt, so a checkpoint boundary cannot send the rest
@@ -107,6 +141,8 @@ pub(super) struct PromptPrefill<'a> {
     /// How much longer the prompt's chunks may step aside for requests
     /// generating tokens.
     yield_left: Duration,
+    /// What a planned batch policy is told; nothing under any other.
+    facts: Option<PromptFacts>,
     /// Counts the prompt among the sessions the scheduler waits for, across
     /// its checkpoint boundaries too.
     _prefilling: DirectSession,
@@ -119,15 +155,48 @@ impl<'a> PromptPrefill<'a> {
         cancellation: Option<&'a CancellationToken>,
         batch: &BatchConfig,
         scheduler: &IterationScheduler,
+        request: &LocalGeneration<'_>,
+        restored: usize,
     ) -> Self {
+        let facts = plans_steps(batch).then(|| PromptFacts {
+            prompt_tokens: request.prompt_token_ids.len(),
+            restored,
+            began: Instant::now(),
+            output_bound: plan_output_bound(batch, request.max_tokens),
+            min_chunk: batch
+                .plan
+                .min_chunk_tokens
+                .and_then(|tokens| NonZeroUsize::try_from(tokens).ok())
+                .unwrap_or(DEFAULT_MIN_CHUNK),
+        });
         Self {
             session_id,
             start: PromptStart::next(),
             deadline,
             cancellation,
             yield_left: yield_budget(batch),
+            facts,
             _prefilling: scheduler.prefilling(),
         }
+    }
+
+    /// The fewest tokens a planned policy cuts a chunk to; none, unplanned.
+    pub(super) fn min_chunk(&self) -> Option<NonZeroUsize> {
+        self.facts.map(|facts| facts.min_chunk)
+    }
+
+    /// The offer a chunk beginning `at` tokens into the prompt makes, which
+    /// the policy cuts no shorter than `floor`.
+    fn offer(&self, at: usize, floor: NonZeroUsize) -> Option<PromptOffer> {
+        let facts = self.facts?;
+        Some(PromptOffer {
+            remaining: NonZeroUsize::new(facts.prompt_tokens.saturating_sub(at))?,
+            done: at,
+            restored: facts.restored,
+            began: facts.began,
+            floor,
+            output_bound: facts.output_bound,
+        })
     }
 
     pub(super) fn deadline(&self) -> Instant {
@@ -211,6 +280,8 @@ impl StageOpenAiBackend {
         prompt: &mut PromptPrefill<'_>,
         steps: &PrefillSteps,
         chunk: &[i32],
+        at: usize,
+        floor: NonZeroUsize,
         sampling: Option<&SamplingConfig>,
         should_sample: bool,
         aside: PromptStepAside,
@@ -224,6 +295,7 @@ impl StageOpenAiBackend {
             should_sample,
             prompt.start,
             prompt.step_aside_for(aside),
+            prompt.offer(at, floor),
             prompt.deadline,
             prompt.cancellation,
         )?;
@@ -247,6 +319,7 @@ impl StageOpenAiBackend {
         &self,
         prompt: &mut PromptPrefill<'_>,
         suffix: &[i32],
+        at: usize,
         sampling: Option<&SamplingConfig>,
         sample_last: bool,
     ) -> InferenceResult<SuffixPrefillOutcome> {
@@ -262,17 +335,21 @@ impl StageOpenAiBackend {
         let mut runtime_lock_wait_ms = 0.0;
         let mut runtime_lock_hold_ms = 0.0;
         let mut rest = suffix;
+        let mut at = at;
         while !rest.is_empty() {
             let (chunk, tail) = rest.split_at(self.next_step_tokens(&steps, rest.len()));
-            let should_sample = sample_last && tail.is_empty();
             let step = self.run_prefill_step(
                 prompt,
                 &steps,
                 chunk,
+                at,
+                NonZeroUsize::MIN,
                 sampling,
-                should_sample,
+                sample_last && tail.is_empty(),
                 PromptStepAside::FromBudget,
             )?;
+            let taken = step.outcome.taken.tokens(chunk.len());
+            let should_sample = sample_last && taken == rest.len();
             chunk_count = chunk_count.saturating_add(1);
             max_batch_size = max_batch_size.max(step.outcome.batch_size);
             runtime_lock_wait_ms += step.runtime_lock_wait_ms;
@@ -280,7 +357,8 @@ impl StageOpenAiBackend {
             if should_sample {
                 predicted = Some(step.outcome.predicted);
             }
-            rest = tail;
+            rest = &rest[taken..];
+            at += taken;
         }
         Ok(SuffixPrefillOutcome {
             predicted,
@@ -288,6 +366,22 @@ impl StageOpenAiBackend {
             max_batch_size,
             runtime_lock_wait_ms,
             runtime_lock_hold_ms,
+        })
+    }
+}
+
+impl StageOpenAiBackend {
+    /// What a planned batch policy may know of a request `produced` tokens
+    /// into its output; nothing under any other policy.
+    pub(super) fn generation_progress(
+        &self,
+        request: &LocalGeneration<'_>,
+        produced: usize,
+    ) -> Option<GenerationProgress> {
+        plans_steps(&self.config.batch).then(|| GenerationProgress {
+            produced: u32::try_from(produced).unwrap_or(u32::MAX),
+            context_tokens: request.prompt_token_ids.len().saturating_add(produced),
+            output_bound: plan_output_bound(&self.config.batch, request.max_tokens),
         })
     }
 }

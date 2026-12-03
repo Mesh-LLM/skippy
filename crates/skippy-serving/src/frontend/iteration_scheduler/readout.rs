@@ -59,6 +59,8 @@ impl IterationScheduler {
                     work: IterationWork::Prompt(request.prompt),
                     step_aside: StepAside::Never,
                     stepped_aside: Duration::ZERO,
+                    facts: RowFacts::None,
+                    taken: ChunkTaken::Whole,
                     deadline: None,
                     cancellation: request.cancellation,
                     enqueued_at: Instant::now(),

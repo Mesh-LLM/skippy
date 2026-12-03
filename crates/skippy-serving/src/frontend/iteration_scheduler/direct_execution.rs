@@ -38,7 +38,11 @@ impl SchedulerWorker {
             return;
         }
         let limits = self.batch_limits();
-        let (batch, rejection) = take_batch(
+        let TakenBatch {
+            batch,
+            rejection,
+            planned,
+        } = take_batch(
             &mut self.direct_iterations,
             self.batch_policy.as_ref(),
             self.active_runtime_sessions,
@@ -131,6 +135,9 @@ impl SchedulerWorker {
             kv_used_cells,
             max_context_tokens,
         };
+        if let Some(planned) = planned {
+            self.record_planned_step(planned, &runnable, &timing, hold);
+        }
         self.record_direct_batch(&runnable, &timing, span);
         let reply_span = ActiveSpan::start(
             self.telemetry.as_ref(),
@@ -142,6 +149,40 @@ impl SchedulerWorker {
             Err(error) => fail_requests(runnable, error),
         }
         reply_span.end();
+    }
+
+    /// Tell a planned policy how its step went, and trace what it planned
+    /// against what happened.
+    fn record_planned_step(
+        &mut self,
+        planned: PlannedStep,
+        requests: &[Runnable],
+        timing: &BatchTiming,
+        took: Duration,
+    ) {
+        let prompts = requests
+            .iter()
+            .filter_map(|(request, _)| match (request.work, request.facts) {
+                (IterationWork::Prompt(start), RowFacts::Offer(offer)) => Some((start, offer)),
+                _ => None,
+            })
+            .collect();
+        let gap_max = requests
+            .iter()
+            .zip(&timing.wait)
+            .filter(|((request, _), _)| request.work == IterationWork::Generation)
+            .map(|(_, &wait_ms)| Duration::from_secs_f64(wait_ms / 1_000.0) + took)
+            .max()
+            .unwrap_or_default();
+        let report = self.batch_policy.record(&RanStep {
+            planned,
+            took,
+            prompts,
+            gap_max,
+        });
+        if let Some(telemetry) = self.telemetry.as_ref() {
+            telemetry.emit("stage.scheduler_step_plan", report.attributes());
+        }
     }
 
     /// Record execution and timing evidence for one native direct batch, and
@@ -381,6 +422,7 @@ fn send_outputs(
             runtime_lock_wait_ms: timing.lock_wait_ms,
             runtime_lock_hold_ms: timing.lock_hold_ms,
             session_alignment,
+            taken: request.taken,
         }));
     }
 }

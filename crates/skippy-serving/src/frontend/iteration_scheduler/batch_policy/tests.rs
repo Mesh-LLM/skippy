@@ -1,5 +1,5 @@
 use super::*;
-use crate::frontend::iteration_scheduler::iteration_work::PromptStart;
+use crate::frontend::iteration_scheduler::iteration_work::{PromptStart, RowFacts};
 use std::num::NonZeroU32;
 
 fn queued(session: &'static str, tokens: usize, work: IterationWork) -> QueuedRequest<'static> {
@@ -7,6 +7,8 @@ fn queued(session: &'static str, tokens: usize, work: IterationWork) -> QueuedRe
         session,
         tokens,
         work,
+        facts: RowFacts::None,
+        queued_for: Duration::ZERO,
     }
 }
 
@@ -21,6 +23,7 @@ fn view(
     token_budget: usize,
 ) -> BatchView<'static> {
     BatchView {
+        now: Instant::now(),
         queued,
         active_sessions: 0,
         limits: BatchLimits {
@@ -178,7 +181,7 @@ fn arrival_order_keeps_every_rule() {
     );
     let selection = policy.select(&view);
     // b's prefill does not fit; its later decode must not overtake it
-    assert_eq!(selection, Selection(vec![0, 4]));
+    assert_eq!(selection, Selection::whole(vec![0, 4]));
     assert_eq!(check_selection(&view, &selection), Ok(()));
 }
 
@@ -194,7 +197,8 @@ fn a_selection_that_breaks_a_rule_is_named() {
         2,
         8,
     );
-    let rejected = |positions: &[usize]| check_selection(&view, &Selection(positions.to_vec()));
+    let rejected =
+        |positions: &[usize]| check_selection(&view, &Selection::whole(positions.to_vec()));
     assert_eq!(rejected(&[]), Err(BatchRejection::Empty));
     assert_eq!(rejected(&[1, 0]), Err(BatchRejection::NotInQueueOrder));
     assert_eq!(rejected(&[0, 0]), Err(BatchRejection::NotInQueueOrder));
@@ -218,10 +222,13 @@ fn a_later_request_may_not_overtake_its_own_session() {
         8,
     );
     assert_eq!(
-        check_selection(&view, &Selection(vec![0, 2])),
+        check_selection(&view, &Selection::whole(vec![0, 2])),
         Err(BatchRejection::OvertakesSession)
     );
-    assert_eq!(check_selection(&view, &Selection(vec![0, 1])), Ok(()));
+    assert_eq!(
+        check_selection(&view, &Selection::whole(vec![0, 1])),
+        Ok(())
+    );
 }
 
 #[test]
@@ -243,10 +250,10 @@ fn prompt_order_runs_the_oldest_prompts_and_every_generated_token() {
     view.limits.prefill_prompts = PrefillPrompts::ONE;
     let one = policy.select(&view);
     // a's next chunk was queued after b's, but a's prompt began first
-    assert_eq!(one, Selection(vec![1, 2, 4]));
+    assert_eq!(one, Selection::whole(vec![1, 2, 4]));
     assert_eq!(check_selection(&view, &one), Ok(()));
     view.limits.prefill_prompts = at_most(2);
-    assert_eq!(policy.select(&view), Selection(vec![0, 1, 2, 4]));
+    assert_eq!(policy.select(&view), Selection::whole(vec![0, 1, 2, 4]));
 }
 
 #[test]
@@ -264,9 +271,9 @@ fn a_batch_prefills_no_more_prompts_than_its_limit() {
     let arrival = ArrivalOrder {
         tuning: wave_tuning(),
     };
-    assert_eq!(arrival.select(&view), Selection(vec![0, 2]));
+    assert_eq!(arrival.select(&view), Selection::whole(vec![0, 2]));
     assert_eq!(
-        check_selection(&view, &Selection(vec![0, 1, 2])),
+        check_selection(&view, &Selection::whole(vec![0, 1, 2])),
         Err(BatchRejection::TooManyPrompts)
     );
 }
@@ -285,7 +292,7 @@ fn the_head_waits_only_while_older_prompts_take_its_room() {
     );
     prompts.limits.prefill_prompts = PrefillPrompts::ONE;
     let checked = |view: &BatchView<'_>, positions: &[usize]| {
-        check_selection(view, &Selection(positions.to_vec()))
+        check_selection(view, &Selection::whole(positions.to_vec()))
     };
     assert_eq!(checked(&prompts, &[1, 3]), Ok(()));
     assert_eq!(
@@ -305,7 +312,7 @@ fn the_head_waits_only_while_older_prompts_take_its_room() {
         16,
     );
     assert_eq!(
-        check_selection(&generating, &Selection(vec![1])),
+        check_selection(&generating, &Selection::whole(vec![1])),
         Err(BatchRejection::SkipsQueueHead)
     );
 }
@@ -325,9 +332,9 @@ fn separate_batches_take_the_kind_at_the_head() {
         16,
     );
     prompt_first.limits.mixing = BatchMixing::Separate;
-    assert_eq!(arrival.select(&prompt_first), Selection(vec![0]));
+    assert_eq!(arrival.select(&prompt_first), Selection::whole(vec![0]));
     assert_eq!(
-        check_selection(&prompt_first, &Selection(vec![0, 1])),
+        check_selection(&prompt_first, &Selection::whole(vec![0, 1])),
         Err(BatchRejection::MixesPromptsAndTokens)
     );
     let mut tokens_first = view(
@@ -340,5 +347,5 @@ fn separate_batches_take_the_kind_at_the_head() {
         16,
     );
     tokens_first.limits.mixing = BatchMixing::Separate;
-    assert_eq!(arrival.select(&tokens_first), Selection(vec![0, 2]));
+    assert_eq!(arrival.select(&tokens_first), Selection::whole(vec![0, 2]));
 }

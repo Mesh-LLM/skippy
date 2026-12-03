@@ -143,7 +143,7 @@ pub(super) fn take_direct_iteration_batch(
         prefill_prompts: tuning.prefill_prompts,
         mixing: tuning.mixing,
     };
-    take_batch(queue, policy.as_ref(), 0, limits).0
+    take_batch(queue, policy.as_ref(), 0, limits).batch
 }
 
 pub(super) fn validate_direct_iteration(

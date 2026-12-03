@@ -14,9 +14,11 @@ pub(crate) mod readout;
 mod step_telemetry;
 mod stepped_aside;
 
+#[cfg(test)]
+use self::batch_policy::batch_policy;
 use self::batch_policy::{
-    BatchLimits, BatchPlatform, BatchPolicy, BatchTuning, BatchView, Gather, batch_policy,
-    take_batch,
+    BatchLimits, BatchPlatform, BatchPolicy, BatchTuning, BatchView, Gather, PlannedStep, RanStep,
+    TakenBatch, batch_policy_with_plan, take_batch,
 };
 use self::cache_runtime::{
     CacheAffinityRefresh, CacheRuntimeQueue, CacheRuntimeTelemetry,
@@ -35,7 +37,7 @@ pub(crate) use self::direct_sessions::DirectSession;
 use self::direct_sessions::{DirectRole, DirectSessions};
 pub(crate) use self::generation_lanes::GenerationLaneClaim;
 pub(crate) use self::generation_lanes::GenerationLanes;
-use self::iteration_work::{IterationWork, StepAside};
+use self::iteration_work::{ChunkTaken, IterationWork, RowFacts, StepAside};
 use self::mtp_verify::NativeMtpVerify;
 pub(crate) use self::mtp_verify::NativeMtpVerifyRows;
 use self::step_telemetry::{StepTiming, sample_kv_used_cells};
@@ -129,6 +131,8 @@ pub(crate) struct SchedulerIterationOutcome {
     pub(crate) runtime_lock_wait_ms: f64,
     pub(crate) runtime_lock_hold_ms: f64,
     pub(crate) session_alignment: Option<RuntimeSessionAlignStats>,
+    /// How much of a prompt chunk the step ran.
+    pub(crate) taken: ChunkTaken,
 }
 
 #[derive(Debug)]
@@ -179,6 +183,10 @@ struct DirectIteration {
     step_aside: StepAside,
     /// How long it did.
     stepped_aside: Duration,
+    /// What a planned batch policy may know about the row.
+    facts: RowFacts,
+    /// How much of the chunk the batch runs; the policy may cut it.
+    taken: ChunkTaken,
     deadline: Option<Instant>,
     cancellation: Option<skippy_inference_api::CancellationToken>,
     enqueued_at: Instant,
@@ -188,6 +196,20 @@ struct DirectIteration {
 impl DirectIteration {
     fn ensure_active(&self) -> InferenceResult<()> {
         ensure_direct_iteration_active(self.deadline, self.cancellation.as_ref())
+    }
+
+    /// Runs only the chunk's first `tokens`; the lane is told, and offers the
+    /// rest again. A cut chunk is never the prompt's last, so it samples
+    /// nothing.
+    fn cut(&mut self, tokens: std::num::NonZeroUsize) {
+        let tokens = tokens.get().min(self.token_ids.len());
+        self.token_ids.truncate(tokens);
+        if !self.positions.is_empty() {
+            self.positions.truncate(tokens);
+        }
+        self.sample_last = false;
+        self.taken =
+            std::num::NonZeroUsize::new(tokens).map_or(ChunkTaken::Whole, ChunkTaken::Part);
     }
 }
 
@@ -503,7 +525,12 @@ impl IterationScheduler {
             &config.batch,
             config.prefill_coalesce_max_ms,
         );
-        let batch_policy = batch_policy(config.batch.policy.unwrap_or_default(), batch_tuning);
+        let batch_policy = batch_policy_with_plan(
+            config.batch.policy.unwrap_or_default(),
+            batch_tuning,
+            config.batch.plan,
+            native_ubatch(config.n_ubatch),
+        );
         let pipeline_decode_groups = resolve_pipeline_decode_groups(
             env::var(PIPELINE_DECODE_GROUPS_ENV).ok().as_deref(),
             planned_pipeline_decode_groups,
@@ -870,7 +897,37 @@ impl IterationScheduler {
             sample_last,
             work,
             StepAside::Never,
+            RowFacts::None,
             deadline,
+            cancellation,
+        )
+    }
+
+    /// Submit one generated token's row, with what a planned batch policy
+    /// may know of the request's progress.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn execute_generation_row(
+        &self,
+        channel: &DirectIterationChannel,
+        session_id: &str,
+        token: i32,
+        sampling: Option<&SamplingConfig>,
+        progress: Option<iteration_work::GenerationProgress>,
+        cancellation: Option<&skippy_inference_api::CancellationToken>,
+    ) -> InferenceResult<SchedulerIterationOutcome> {
+        self.execute_direct_iteration(
+            channel,
+            session_id,
+            None,
+            &[token],
+            &[],
+            sampling,
+            None,
+            true,
+            IterationWork::Generation,
+            StepAside::Never,
+            progress.map_or(RowFacts::None, RowFacts::Progress),
+            None,
             cancellation,
         )
     }
@@ -889,6 +946,7 @@ impl IterationScheduler {
         sample_last: bool,
         start: iteration_work::PromptStart,
         step_aside: StepAside,
+        offer: Option<iteration_work::PromptOffer>,
         deadline: Instant,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
@@ -903,6 +961,7 @@ impl IterationScheduler {
             sample_last,
             IterationWork::Prompt(start),
             step_aside,
+            offer.map_or(RowFacts::None, RowFacts::Offer),
             Some(deadline),
             cancellation,
         )
@@ -931,6 +990,7 @@ impl IterationScheduler {
             sample_last,
             IterationWork::Generation,
             StepAside::Never,
+            RowFacts::None,
             None,
             None,
         )
@@ -950,6 +1010,7 @@ impl IterationScheduler {
         sample_last: bool,
         work: IterationWork,
         step_aside: StepAside,
+        facts: RowFacts,
         deadline: Option<Instant>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
@@ -973,6 +1034,8 @@ impl IterationScheduler {
                 work,
                 step_aside,
                 stepped_aside: Duration::ZERO,
+                facts,
+                taken: ChunkTaken::Whole,
                 deadline,
                 cancellation: cancellation.cloned(),
                 enqueued_at: Instant::now(),
@@ -1760,6 +1823,17 @@ fn iteration_token_budget(
 
 /// An adaptive prefill shares at most one step with the sessions generating
 /// tokens; a larger count is refused rather than cut down.
+/// The microbatch the native runtime splits a step into.
+fn native_ubatch(n_ubatch: Option<u32>) -> skippy_scheduler::step_plan::Ubatch {
+    usize::try_from(n_ubatch.unwrap_or(skippy_runtime::LLAMA_SERVER_DEFAULT_N_UBATCH))
+        .ok()
+        .and_then(std::num::NonZeroUsize::new)
+        .map_or(
+            skippy_scheduler::step_plan::Ubatch::DEFAULT,
+            skippy_scheduler::step_plan::Ubatch::new,
+        )
+}
+
 fn validate_prefill_shared_tokens(batch: &BatchConfig, step_tokens: usize) -> InferenceResult<()> {
     let Some(shared) = batch.prefill_shared_tokens() else {
         return Ok(());

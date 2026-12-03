@@ -9,18 +9,24 @@
 //!
 //! A new algorithm is a new [`BatchPolicyKind`] and an implementation here;
 //! [`BatchTuning::resolve`] is the one place a backend gets different values.
+//! A policy that plans whole steps is a [`skippy_scheduler::step_plan::StepPolicy`]
+//! behind [`Planned`], which may also cut prompt chunks and hold rows back.
 
 use super::direct_batch::{
     PREFILL_COALESCE_PER_TOKEN, PREFILL_COALESCE_WINDOW_MAX, direct_coalesce_target,
 };
-use super::iteration_work::IterationWork;
+use super::iteration_work::{IterationWork, RowFacts};
 use super::{DIRECT_ITERATION_COALESCE_WINDOW, DirectIteration};
 use skippy_protocol::{
     BatchConfig, BatchMixing, BatchPolicyKind, PrefillPrompts, PrefillWait, WaitSessions,
 };
 use skippy_runtime::{BackendDeviceType, IterationBatchPhase};
 use std::collections::{BTreeSet, VecDeque};
-use std::time::Duration;
+use std::num::NonZeroUsize;
+use std::time::{Duration, Instant};
+
+mod planned;
+pub(super) use planned::{Planned, PlannedStep, RanStep, StepReport};
 
 /// The compute backend the stage's batches run on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +119,9 @@ impl BatchTuning {
                 prefill_window_per_token: PREFILL_COALESCE_PER_TOKEN,
                 prefill_window_max: PREFILL_COALESCE_WINDOW_MAX,
                 prefill_prompts: match config.policy.unwrap_or_default() {
-                    BatchPolicyKind::ArrivalOrder => PrefillPrompts::All,
+                    BatchPolicyKind::ArrivalOrder
+                    | BatchPolicyKind::PlannedShortestFirst
+                    | BatchPolicyKind::PlannedCoFinish => PrefillPrompts::All,
                     BatchPolicyKind::PromptOrder => PrefillPrompts::ONE,
                 },
                 prefill_wait: PrefillWait::Active,
@@ -155,6 +163,10 @@ pub(super) struct QueuedRequest<'a> {
     pub(super) session: &'a str,
     pub(super) tokens: usize,
     pub(super) work: IterationWork,
+    /// What its lane told a planned policy.
+    pub(super) facts: RowFacts,
+    /// How long it has been queued.
+    pub(super) queued_for: Duration,
 }
 
 /// What one batch may hold. Named fields, so the counts cannot be passed in
@@ -175,6 +187,7 @@ pub(super) struct BatchLimits {
 /// arrival order.
 #[derive(Clone, Debug)]
 pub(super) struct BatchView<'a> {
+    pub(super) now: Instant,
     pub(super) queued: Vec<QueuedRequest<'a>>,
     /// Sessions a batch waits for, queued or not, as
     /// [`BatchTuning::wait_sessions`] counts them.
@@ -188,13 +201,17 @@ impl<'a> BatchView<'a> {
         active_sessions: usize,
         limits: BatchLimits,
     ) -> Self {
+        let now = Instant::now();
         Self {
+            now,
             queued: queue
                 .iter()
                 .map(|request| QueuedRequest {
                     session: &request.session_id,
                     tokens: request.token_ids.len(),
                     work: request.work,
+                    facts: request.facts,
+                    queued_for: now.saturating_duration_since(request.enqueued_at),
                 })
                 .collect(),
             active_sessions,
@@ -210,15 +227,49 @@ pub(super) struct Gather {
     pub(super) window: Duration,
 }
 
-/// Positions in [`BatchView::queued`] of the requests to run now.
+/// A prompt chunk the batch runs only the first tokens of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Cut {
+    pub(super) position: usize,
+    pub(super) tokens: NonZeroUsize,
+}
+
+/// The requests to run now: positions in [`BatchView::queued`], the chunks
+/// cut short, and, from a planned policy, the plan that left the rest out.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Selection(pub(super) Vec<usize>);
+pub(super) struct Selection {
+    pub(super) positions: Vec<usize>,
+    pub(super) cuts: Vec<Cut>,
+    pub(super) planned: Option<PlannedStep>,
+}
+
+impl Selection {
+    /// Every chosen request whole, as the queue-order policies choose.
+    pub(super) fn whole(positions: Vec<usize>) -> Self {
+        Self {
+            positions,
+            cuts: Vec::new(),
+            planned: None,
+        }
+    }
+
+    /// Tokens the batch runs of the request at `position`.
+    fn tokens_at(&self, view: &BatchView<'_>, position: usize) -> usize {
+        self.cuts
+            .iter()
+            .find(|cut| cut.position == position)
+            .map_or(view.queued[position].tokens, |cut| cut.tokens.get())
+    }
+}
 
 pub(super) trait BatchPolicy: Send {
     fn kind(&self) -> BatchPolicyKind;
     fn tuning(&self) -> BatchTuning;
     fn gather(&self, view: &BatchView<'_>) -> Gather;
     fn select(&self, view: &BatchView<'_>) -> Selection;
+    /// A batch it planned ran; what it learns comes back for the trace.
+    /// Called only for selections that carry a plan.
+    fn record(&mut self, ran: &RanStep) -> StepReport;
 }
 
 /// The settings the scheduler's mechanics tests are written against: arrival
@@ -242,10 +293,28 @@ pub(in crate::frontend::iteration_scheduler) fn wave_policy() -> Box<dyn BatchPo
     )
 }
 
+#[cfg(test)]
 pub(super) fn batch_policy(kind: BatchPolicyKind, tuning: BatchTuning) -> Box<dyn BatchPolicy> {
+    batch_policy_with_plan(
+        kind,
+        tuning,
+        skippy_protocol::StepPlanConfig::default(),
+        skippy_scheduler::step_plan::Ubatch::DEFAULT,
+    )
+}
+
+pub(super) fn batch_policy_with_plan(
+    kind: BatchPolicyKind,
+    tuning: BatchTuning,
+    plan: skippy_protocol::StepPlanConfig,
+    ubatch: skippy_scheduler::step_plan::Ubatch,
+) -> Box<dyn BatchPolicy> {
     match kind {
         BatchPolicyKind::ArrivalOrder => Box::new(ArrivalOrder { tuning }),
         BatchPolicyKind::PromptOrder => Box::new(PromptOrder { tuning }),
+        BatchPolicyKind::PlannedShortestFirst | BatchPolicyKind::PlannedCoFinish => {
+            Box::new(Planned::new(kind, tuning, plan, ubatch))
+        }
     }
 }
 
@@ -287,6 +356,10 @@ impl BatchPolicy for ArrivalOrder {
 
     fn select(&self, view: &BatchView<'_>) -> Selection {
         select_in_order(view, |_, _| true)
+    }
+
+    fn record(&mut self, ran: &RanStep) -> StepReport {
+        StepReport::unplanned(ran)
     }
 }
 
@@ -336,6 +409,10 @@ impl BatchPolicy for PromptOrder {
             request.work == IterationWork::Generation || oldest.contains(&position)
         })
     }
+
+    fn record(&mut self, ran: &RanStep) -> StepReport {
+        StepReport::unplanned(ran)
+    }
 }
 
 /// The requests `admits` lets in, in queue order, up to the batch's limits.
@@ -376,7 +453,7 @@ fn select_in_order(
         prompts += usize::from(prompt);
         selected.push(position);
     }
-    Selection(selected)
+    Selection::whole(selected)
 }
 
 /// Why a policy's selection was not run as given.
@@ -392,6 +469,7 @@ pub(super) enum BatchRejection {
     SkipsQueueHead,
     TooManyPrompts,
     MixesPromptsAndTokens,
+    CutsWholeOrUnselected,
 }
 
 impl BatchRejection {
@@ -407,6 +485,7 @@ impl BatchRejection {
             Self::SessionTwice => "session_twice",
             Self::OvertakesSession => "overtakes_session",
             Self::SkipsQueueHead => "skips_queue_head",
+            Self::CutsWholeOrUnselected => "cuts_whole_or_unselected",
         }
     }
 }
@@ -416,12 +495,15 @@ impl BatchRejection {
 /// The head of the queue always fits a fresh budget (iterations are validated
 /// against it when queued), so requiring it keeps every request moving. A
 /// prompt at the head may instead wait while older prompts take the room it
-/// would need: prompts start in order and end, so its turn still comes.
+/// would need: prompts start in order and end, so its turn still comes. A
+/// planned step may leave the head out when its plan says why (a prompt held
+/// under the stall cap, behind the barrier or for a later group, or generated
+/// tokens left for the next step); the plan bounds how long that lasts.
 pub(super) fn check_selection(
     view: &BatchView<'_>,
     selection: &Selection,
 ) -> Result<(), BatchRejection> {
-    let positions = &selection.0;
+    let positions = &selection.positions;
     if positions.is_empty() {
         return Err(BatchRejection::Empty);
     }
@@ -434,10 +516,24 @@ pub(super) fn check_selection(
     {
         return Err(BatchRejection::OutOfRange);
     }
-    if positions[0] != 0 && !waits_for_older_prompts(view, positions) {
+    let head_left_by_plan = selection
+        .planned
+        .as_ref()
+        .is_some_and(|planned| planned.leaves_out(0));
+    if positions[0] != 0 && !head_left_by_plan && !waits_for_older_prompts(view, positions) {
         return Err(BatchRejection::SkipsQueueHead);
     }
-    if let Some(rejection) = over_limits(view, positions) {
+    let cut_well = selection.cuts.iter().all(|cut| {
+        positions.binary_search(&cut.position).is_ok()
+            && cut.tokens.get() < view.queued[cut.position].tokens
+            && view.queued[cut.position].work.prompt_start().is_some()
+    });
+    if !cut_well {
+        return Err(BatchRejection::CutsWholeOrUnselected);
+    }
+    if let Some(rejection) = over_limits(view, positions, |position| {
+        selection.tokens_at(view, position)
+    }) {
         return Err(rejection);
     }
     let mut sessions = BTreeSet::new();
@@ -462,14 +558,24 @@ pub(super) fn check_selection(
     Ok(())
 }
 
-/// The first of the batch's limits `positions` breaks, if any.
-fn over_limits(view: &BatchView<'_>, positions: &[usize]) -> Option<BatchRejection> {
+/// The first of the batch's limits `positions` breaks, if any, with
+/// `tokens` the tokens the batch runs of each.
+fn over_limits(
+    view: &BatchView<'_>,
+    positions: &[usize],
+    tokens: impl Fn(usize) -> usize,
+) -> Option<BatchRejection> {
     let limits = view.limits;
     let rows = || positions.iter().map(|&position| &view.queued[position]);
     if positions.len() > limits.lanes {
         return Some(BatchRejection::TooManyRequests);
     }
-    if rows().map(|request| request.tokens).sum::<usize>() > limits.token_budget {
+    if positions
+        .iter()
+        .map(|&position| tokens(position))
+        .sum::<usize>()
+        > limits.token_budget
+    {
         return Some(BatchRejection::OverTokenBudget);
     }
     let prompts = rows()
@@ -500,43 +606,66 @@ fn waits_for_older_prompts(view: &BatchView<'_>, positions: &[usize]) -> bool {
     let with_head: Vec<usize> = std::iter::once(0)
         .chain(positions.iter().copied())
         .collect();
-    over_limits(view, &with_head).is_some()
+    over_limits(view, &with_head, |position| view.queued[position].tokens).is_some()
+}
+
+/// A batch taken off the queue.
+pub(super) struct TakenBatch {
+    pub(super) batch: Vec<DirectIteration>,
+    /// Why the policy's selection was set aside for arrival order.
+    pub(super) rejection: Option<BatchRejection>,
+    /// The plan the batch runs, from a planned policy.
+    pub(super) planned: Option<PlannedStep>,
 }
 
 /// A batch off the queue: the policy's selection when it keeps the rules,
 /// otherwise arrival order, with the reason the policy's was set aside.
 ///
-/// Requests left behind keep their order. The batch is ordered by session so
-/// arrival timing cannot permute graph rows between otherwise identical waves.
+/// Requests left behind keep their order; a chunk cut short runs its first
+/// tokens and goes back to its lane, which offers the rest. The batch is
+/// ordered by session so arrival timing cannot permute graph rows between
+/// otherwise identical waves.
 pub(super) fn take_batch(
     queue: &mut VecDeque<DirectIteration>,
     policy: &dyn BatchPolicy,
     active_sessions: usize,
     limits: BatchLimits,
-) -> (Vec<DirectIteration>, Option<BatchRejection>) {
+) -> TakenBatch {
     if queue.is_empty() {
-        return (Vec::new(), None);
+        return TakenBatch {
+            batch: Vec::new(),
+            rejection: None,
+            planned: None,
+        };
     }
-    let (positions, rejection) = {
+    let (selection, rejection) = {
         let view = BatchView::of(queue, active_sessions, limits);
         let selection = policy.select(&view);
         match check_selection(&view, &selection) {
-            Ok(()) => (selection.0, None),
+            Ok(()) => (selection, None),
             Err(rejection) => {
                 let fallback = ArrivalOrder {
                     tuning: policy.tuning(),
                 }
                 .select(&view);
-                (fallback.0, Some(rejection))
+                (fallback, Some(rejection))
             }
         }
     };
+    let Selection {
+        positions,
+        cuts,
+        planned,
+    } = selection;
     let mut batch = Vec::with_capacity(positions.len());
     let mut left = VecDeque::with_capacity(queue.len());
     let mut wanted = positions.iter().copied().peekable();
-    for (position, request) in std::mem::take(queue).into_iter().enumerate() {
+    for (position, mut request) in std::mem::take(queue).into_iter().enumerate() {
         if wanted.peek() == Some(&position) {
             wanted.next();
+            if let Some(cut) = cuts.iter().find(|cut| cut.position == position) {
+                request.cut(cut.tokens);
+            }
             batch.push(request);
         } else {
             left.push_back(request);
@@ -544,7 +673,11 @@ pub(super) fn take_batch(
     }
     *queue = left;
     batch.sort_unstable_by(|left, right| left.session_id.cmp(&right.session_id));
-    (batch, rejection)
+    TakenBatch {
+        batch,
+        rejection,
+        planned,
+    }
 }
 
 #[cfg(test)]
