@@ -386,6 +386,8 @@ pub enum PlanCost {
     Fixed,
     /// The table's linear terms refitted on every step.
     Online,
+    /// The elastic wave scheduler's step-time estimator, refitted on every step.
+    ElasticWave,
 }
 
 /// Settings of a planned batch policy, refused under any other. Unset, the
@@ -1307,6 +1309,21 @@ mod step_plan_config_tests {
         }))
         .unwrap_err();
         assert!(error.to_string().contains("snapshot"), "{error}");
+    }
+
+    #[test]
+    fn the_elastic_wave_estimator_is_a_plan_cost() {
+        let config: BatchConfig = serde_json::from_value(json!({
+            "policy": "planned_shortest_first",
+            "checkpoint_capture": "snapshot",
+            "plan_cost": "elastic_wave"
+        }))
+        .unwrap();
+        assert_eq!(config.plan.cost, Some(PlanCost::ElasticWave));
+        assert_eq!(
+            serde_json::to_value(PlanCost::ElasticWave).unwrap(),
+            json!("elastic_wave")
+        );
     }
 
     #[test]

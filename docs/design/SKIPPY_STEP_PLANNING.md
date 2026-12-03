@@ -143,7 +143,7 @@ step reports its own as `skippy.scheduler.plan.planner_us`.
 `--batch-policy planned_shortest_first | planned_co_finish`, with
 `--batch-plan-stall-cap-ms`, `--batch-plan-min-chunk-tokens`,
 `--batch-plan-output-bound none|max_tokens`, `--batch-plan-cost
-fixed|online` and, for co-finish, `--batch-plan-max-hold-ms`. Planned
+fixed|online|elastic_wave` and, for co-finish, `--batch-plan-max-hold-ms`. Planned
 policies require `--batch-checkpoint-capture snapshot`; `plan_*` settings
 are refused under any other policy. See `docs/SERVING_SETTINGS.md`.
 

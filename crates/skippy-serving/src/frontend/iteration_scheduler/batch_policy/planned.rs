@@ -79,6 +79,7 @@ impl Planned {
         let cost_source = match plan.cost.unwrap_or_default() {
             PlanCost::Fixed => StepCostSource::Fixed,
             PlanCost::Online => StepCostSource::Online,
+            PlanCost::ElasticWave => StepCostSource::ElasticWave,
         };
         let min_chunk = plan
             .min_chunk_tokens

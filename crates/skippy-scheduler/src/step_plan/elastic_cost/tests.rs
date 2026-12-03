@@ -500,3 +500,99 @@ fn a_cached_profile_that_prices_them_badly_is_dropped_for_the_cold_start() {
         .unwrap();
     assert_eq!(rejected.1, 1.0);
 }
+
+#[test]
+fn his_coefficients_map_onto_the_seams_terms_and_back() {
+    let coefficients =
+        CostCoefficients::new([13.6, 0.88, 0.1, 0.17, 3.0, -1.0, 1.15, 0.5], 0.7).unwrap();
+    let terms = coefficients.terms();
+    assert_eq!(terms.fixed, 13.6);
+    assert_eq!(terms.mixed, -1.0);
+    assert!((terms.depth_per_decode_row - 0.1 * 4.096).abs() < 1e-12);
+    assert_eq!(terms.mixed_per_prompt_token, 0.0);
+    assert_eq!(terms.depth_per_prompt_token, 0.0);
+    assert_eq!(terms.per_ubatch, 0.5);
+    let back = CostCoefficients::from_terms(&terms, 0.7).unwrap();
+    back.theta()
+        .iter()
+        .zip(coefficients.theta())
+        .for_each(|(a, b)| assert!((a - b).abs() < 1e-12));
+}
+
+#[test]
+fn through_the_trait_it_prices_like_the_seams_linear_model_of_its_terms() {
+    let cost: Box<dyn StepCostModel> = Box::new(ElasticWaveCost::cold(Ubatch::DEFAULT));
+    let terms = cost.terms().unwrap();
+    let linear = FixedStepCost::linear(terms, Ubatch::DEFAULT);
+    [
+        shape(4, 0, 0, 4_096),
+        shape(0, 1_000, 2, 0),
+        shape(3, 400, 1, 2_500),
+        shape(16, 2_048, 3, 6_000),
+    ]
+    .iter()
+    .for_each(|step| {
+        let ours = cost.predict(step).as_secs_f64();
+        let theirs = linear.predict(step).as_secs_f64();
+        assert!((ours - theirs).abs() < 1e-9, "{step:?}: {ours} vs {theirs}");
+    });
+}
+
+#[test]
+fn terms_from_outside_become_a_prior_and_learning_goes_on() {
+    let mut cost: Box<dyn StepCostModel> = Box::new(ElasticWaveCost::cold(Ubatch::DEFAULT));
+    let provided = StepCostTerms::GB10_QWEN35_4B;
+    cost.set_terms(provided);
+    let decode = shape(4, 0, 0, 600);
+    let expected = 13.609 + 4.0 * 0.877 + 4.0 * 0.438 * 600.0 / 4_096.0;
+    let ms = |cost: &dyn StepCostModel| cost.predict(&decode).as_secs_f64() * 1_000.0;
+    assert!((ms(cost.as_ref()) - expected).abs() < 1e-6);
+    // The host now runs 6 ms slower; the provided terms are only a prior.
+    (0..400)
+        .for_each(|_| cost.observe(&decode, Duration::from_secs_f64((expected + 6.0) / 1_000.0)));
+    let learned = ms(cost.as_ref());
+    assert!((learned - (expected + 6.0)).abs() < 1.0, "{learned}");
+}
+
+#[test]
+fn terms_that_are_not_finite_are_ignored() {
+    let mut cost = ElasticWaveCost::cold(Ubatch::DEFAULT);
+    let before = cost.coefficients();
+    let mut terms = StepCostTerms::GB10_QWEN35_4B;
+    terms.fixed = f64::NAN;
+    cost.set_terms(terms);
+    assert_eq!(cost.coefficients(), before);
+    assert_eq!(cost.origin(), CostOrigin::Cold);
+}
+
+#[test]
+fn the_host_sample_is_kept_for_the_trace() {
+    let mut cost = ElasticWaveCost::cold(Ubatch::DEFAULT);
+    cost.note_host(&HostSample {
+        memory_pressure: Share::new(0.5),
+        device_temperature_c: Some(71.0),
+        device_clock_share: None,
+    });
+    let telemetry = cost.telemetry();
+    let find = |name: &str| {
+        telemetry
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, v)| *v)
+    };
+    assert_eq!(find("cost_host_memory_pressure"), Some(0.5));
+    assert_eq!(find("cost_host_device_temperature_c"), Some(71.0));
+    assert_eq!(find("cost_host_device_clock_share"), None);
+}
+
+#[test]
+fn a_setting_selects_it() {
+    assert_eq!(StepCostSource::ElasticWave.as_str(), "elastic_wave");
+    let model = StepCostSource::ElasticWave.model(Ubatch::DEFAULT);
+    assert!(model.terms().is_some());
+    let cold = ElasticWaveCost::cold(Ubatch::DEFAULT);
+    assert_eq!(
+        model.predict(&shape(4, 0, 0, 0)),
+        cold.predict(&shape(4, 0, 0, 0))
+    );
+}

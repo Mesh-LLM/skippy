@@ -6,11 +6,13 @@
 //! time and replaced from outside; the server is not assumed to be their only
 //! writer, so every telemetry report carries their [`CostOrigin`].
 
-use super::cost::{StepCostModel, StepShape, Ubatch};
+use super::cost::{StepCostModel, StepCostTerms, StepShape, Ubatch};
 use super::elastic_wave::{
     CalibrationProbe, CalibrationProfile, DeviceLane, StepFeatures, StepTimeEstimator,
     startup_calibration_probes,
 };
+use super::sources::HostSample;
+use super::view::Share;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write as _};
@@ -52,6 +54,9 @@ impl CostOrigin {
     }
 }
 
+/// Tokens per seam depth unit over tokens per unit of his context feature.
+const CONTEXT_UNIT_RATIO: f64 = 4_096.0 / 1_000.0;
+
 /// His eight coefficients and the checkpoint cost, in milliseconds, as data:
 /// `[c0, c_dec, c_kv, c_pf, c_prompt, c_mix0, c_mixD, c_ubatch]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +80,46 @@ impl CostCoefficients {
 
     pub const fn theta(&self) -> [f64; 8] {
         self.theta
+    }
+
+    /// His coefficients as the seam's terms. Its depth term is per row per
+    /// 1,000 tokens of context and the seam's per 4,096; the two terms of
+    /// the seam's that depend on prompt tokens and depth or mixing have no
+    /// counterpart in his model and are zero. His `c_ubatch` counts
+    /// microbatches beyond the first and the seam's counts all of them, so
+    /// the two differ by one `per_ubatch` on a step with prompt tokens.
+    pub fn terms(&self) -> StepCostTerms {
+        let [c0, c_dec, c_kv, c_pf, c_prompt, c_mix0, c_mix_d, c_ubatch] = self.theta;
+        StepCostTerms {
+            fixed: c0,
+            per_decode_row: c_dec,
+            per_prompt_token: c_pf,
+            per_prompt: c_prompt,
+            mixed: c_mix0,
+            mixed_per_decode_row: c_mix_d,
+            mixed_per_prompt_token: 0.0,
+            depth_per_decode_row: c_kv * CONTEXT_UNIT_RATIO,
+            depth_per_prompt_token: 0.0,
+            per_ubatch: c_ubatch,
+        }
+    }
+
+    /// The inverse of [`CostCoefficients::terms`]; the two terms he has no
+    /// counterpart for are dropped.
+    pub fn from_terms(terms: &StepCostTerms, ckpt_cost_ms: f64) -> Option<Self> {
+        Self::new(
+            [
+                terms.fixed,
+                terms.per_decode_row,
+                terms.depth_per_decode_row / CONTEXT_UNIT_RATIO,
+                terms.per_prompt_token,
+                terms.per_prompt,
+                terms.mixed,
+                terms.mixed_per_decode_row,
+                terms.per_ubatch,
+            ],
+            ckpt_cost_ms,
+        )
     }
 
     pub const fn ckpt_cost_ms(&self) -> f64 {
@@ -101,6 +146,7 @@ pub struct ElasticWaveCost {
     provided: u64,
     rejected: u64,
     check: Option<CacheCheck>,
+    host: HostSample,
 }
 
 /// A cached profile on trial: the first decode-only steps it prices, with
@@ -189,6 +235,7 @@ impl ElasticWaveCost {
             provided: 0,
             rejected: 0,
             check: None,
+            host: HostSample::default(),
         }
     }
 
@@ -203,9 +250,11 @@ impl ElasticWaveCost {
         }
     }
 
-    /// Replace the coefficients with ones from outside. Its learning state
-    /// restarts at the moderate confidence a cached profile gets, so live
-    /// steps still correct what was provided.
+    /// Replace the coefficients with ones from outside. They become a new
+    /// prior of moderate weight (variance 2.0 per coefficient, 10.0 for the
+    /// depth term, as for a cached profile) and what was learned before is
+    /// dropped; learning goes on from there, so live steps still correct
+    /// what was provided.
     pub fn provide(&mut self, coefficients: CostCoefficients) {
         self.estimator =
             StepTimeEstimator::from_calibration(DeviceLane::Gpu, &coefficients.profile());
@@ -239,7 +288,7 @@ impl ElasticWaveCost {
     pub fn telemetry(&self) -> Vec<(&'static str, f64)> {
         let [c0, c_dec, c_kv, c_pf, c_prompt, c_mix0, c_mix_d, c_ubatch] =
             self.estimator.coefficients();
-        vec![
+        let mut entries = vec![
             ("cost_origin", self.origin.code()),
             ("cost_observed", self.observed as f64),
             ("cost_provided", self.provided as f64),
@@ -257,7 +306,26 @@ impl ElasticWaveCost {
                 "cost_needs_mix_exploration",
                 f64::from(u8::from(self.estimator.needs_mix_exploration())),
             ),
-        ]
+        ];
+        let host = [
+            (
+                "cost_host_memory_pressure",
+                self.host.memory_pressure.map(Share::get),
+            ),
+            (
+                "cost_host_device_temperature_c",
+                self.host.device_temperature_c.map(f64::from),
+            ),
+            (
+                "cost_host_device_clock_share",
+                self.host.device_clock_share.map(Share::get),
+            ),
+        ];
+        entries.extend(
+            host.into_iter()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+        entries
     }
 }
 
@@ -285,6 +353,22 @@ impl StepCostModel for ElasticWaveCost {
         }
         self.estimator.observe(self.features(shape), actual_ms);
         self.observed += 1;
+    }
+
+    fn terms(&self) -> Option<StepCostTerms> {
+        Some(self.coefficients().terms())
+    }
+
+    fn set_terms(&mut self, terms: StepCostTerms) {
+        if let Some(coefficients) =
+            CostCoefficients::from_terms(&terms, self.estimator.ckpt_cost_ms)
+        {
+            self.provide(coefficients);
+        }
+    }
+
+    fn note_host(&mut self, host: &HostSample) {
+        self.host = *host;
     }
 }
 

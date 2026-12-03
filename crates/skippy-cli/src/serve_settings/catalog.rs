@@ -355,7 +355,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "scheduling",
         "batch.plan_cost",
         Kind::Text,
-        "Where a planned batch policy's step costs come from: fixed (default), the measured table, or online, that table refitted on every step; planned policies only",
+        "Where a planned batch policy's step costs come from: fixed (default), the measured table; online, that table refitted on every step; or elastic_wave, the elastic wave estimator refitted on every step; planned policies only",
     ),
     option(
         "batch-prefill-prompts",

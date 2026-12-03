@@ -515,6 +515,8 @@ pub enum StepCostSource {
     Fixed,
     /// Seeded from the table's linear terms and refitted on every step.
     Online,
+    /// His step-time estimator, from a cold start, refitted on every step.
+    ElasticWave,
 }
 
 impl StepCostSource {
@@ -522,6 +524,7 @@ impl StepCostSource {
         match self {
             Self::Fixed => "fixed",
             Self::Online => "online",
+            Self::ElasticWave => "elastic_wave",
         }
     }
 
@@ -535,6 +538,7 @@ impl StepCostSource {
                 StepCostTerms::GB10_QWEN35_4B,
                 ubatch,
             )),
+            Self::ElasticWave => Box::new(super::elastic_cost::ElasticWaveCost::cold(ubatch)),
         }
     }
 }
