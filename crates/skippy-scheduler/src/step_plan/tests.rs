@@ -313,3 +313,26 @@ fn published_terms_are_read_whole_and_set_into_a_model() {
     fixed.note_host(&NoHostMetrics.sample());
     assert_eq!(NoHostMetrics.sample(), HostSample::default());
 }
+
+#[test]
+fn the_online_estimator_follows_a_change_after_a_long_steady_run() {
+    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+    let truth = |rows: usize, per_row: f64| {
+        Duration::from_secs_f64((15.0 + per_row * rows as f64) / 1_000.0)
+    };
+    let shape = |i: usize| match i % 50 {
+        0 => StepShape::prompt_only(2_048, 4, 0),
+        k => StepShape::decode_only(1 + k % 4, 600),
+    };
+    let took = |i: usize, per_row: f64| match i % 50 {
+        0 => Duration::from_secs_f64((13.6 + 0.17 * 2_048.0 + 12.0) / 1_000.0),
+        k => truth(1 + k % 4, per_row),
+    };
+    (1..=50_000).for_each(|i| online.observe(&shape(i), took(i, 0.9)));
+    let four = StepShape::decode_only(4, 600);
+    let followed = (1..=2_000).find(|&i| {
+        online.observe(&shape(i), took(i, 1.5));
+        (online.predict(&four).as_secs_f64() * 1_000.0 - 21.0).abs() < 0.3
+    });
+    assert!(followed.is_some_and(|steps| steps < 1_000), "{followed:?}");
+}
