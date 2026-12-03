@@ -35,9 +35,12 @@ pub(super) use commit_admission::{admit_commit, admit_etag};
 pub struct BlobLfsInfo {
     /// Original file size in bytes, when reported by the Hub.
     pub size: Option<u64>,
-    /// SHA-256 object id of the LFS payload.
+    /// SHA-256 object id of the LFS payload. The Hub's tree and paths-info
+    /// replies call it `oid`.
+    #[serde(alias = "oid")]
     pub sha256: Option<String>,
     /// Size in bytes of the LFS pointer file stored in git.
+    #[serde(alias = "pointerSize")]
     pub pointer_size: Option<u64>,
 }
 
