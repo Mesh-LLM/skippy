@@ -8,6 +8,8 @@ mod direct_execution;
 mod direct_reply;
 mod direct_sessions;
 pub(crate) mod iteration_work;
+mod generation_lanes;
+mod mtp_verify;
 pub(crate) mod readout;
 mod step_telemetry;
 mod stepped_aside;
@@ -32,6 +34,10 @@ use self::direct_reply::DirectReply;
 pub(crate) use self::direct_sessions::DirectSession;
 use self::direct_sessions::{DirectRole, DirectSessions};
 use self::iteration_work::{IterationWork, StepAside};
+pub(crate) use self::generation_lanes::GenerationLaneClaim;
+pub(crate) use self::generation_lanes::GenerationLanes;
+use self::mtp_verify::NativeMtpVerify;
+pub(crate) use self::mtp_verify::NativeMtpVerifyRows;
 use self::step_telemetry::{StepTiming, sample_kv_used_cells};
 use self::stepped_aside::SteppedAside;
 use crate::frontend::admission::DECODE_BATCH_HEADROOM_TOKENS;
@@ -143,6 +149,7 @@ struct IterationSchedulerShared {
     max_direct_iteration_tokens: usize,
     direct_sessions: Arc<DirectSessions>,
     owner_count: AtomicUsize,
+    generation_lanes: GenerationLanes,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -378,6 +385,7 @@ enum SchedulerCommand {
     Submit(ScheduledRequest),
     ExecuteIteration(Box<DirectIteration>),
     ExecuteRuntime(RuntimeOperation),
+    VerifyNativeMtp(Box<NativeMtpVerify>),
     ExecuteCacheAwareRuntime(
         RuntimeOperation,
         Arc<[i32]>,
@@ -416,6 +424,7 @@ struct SchedulerWorker {
     direct_iterations: VecDeque<DirectIteration>,
     /// Prompt chunks kept out of the queue while requests generate tokens.
     stepped_aside: SteppedAside,
+    native_mtp_verifies: Vec<NativeMtpVerify>,
     cache_runtime_queue: CacheRuntimeQueue,
     commands: std_mpsc::Receiver<SchedulerCommand>,
     kv_capacity_tokens: usize,
@@ -440,6 +449,10 @@ struct SchedulerWorker {
 }
 
 impl IterationScheduler {
+    pub(crate) fn claim_generation_lane(&self) -> GenerationLaneClaim {
+        self.shared.generation_lanes.claim()
+    }
+
     pub(crate) fn direct_iteration_channel(&self) -> DirectIterationChannel {
         let (reply, result) = std_mpsc::sync_channel(1);
         DirectIterationChannel { reply, result }
@@ -637,6 +650,7 @@ impl IterationScheduler {
                     requests: BTreeMap::new(),
                     direct_iterations: VecDeque::new(),
                     stepped_aside: SteppedAside::default(),
+                    native_mtp_verifies: Vec::new(),
                     cache_runtime_queue,
                     commands: receiver,
                     kv_capacity_tokens,
@@ -670,6 +684,7 @@ impl IterationScheduler {
                 max_direct_iteration_tokens,
                 direct_sessions,
                 owner_count: AtomicUsize::new(1),
+                generation_lanes: GenerationLanes::default(),
                 worker: Mutex::new(Some(worker)),
             }),
         })
@@ -1103,6 +1118,7 @@ impl SchedulerWorker {
                     Err(std_mpsc::TryRecvError::Disconnected) => return,
                 }
             }
+            self.run_native_mtp_verify_batch();
             if self.requests.is_empty()
                 && self.direct_iterations.is_empty()
                 && self.cache_runtime_queue.is_empty()
@@ -1145,6 +1161,9 @@ impl SchedulerWorker {
             SchedulerCommand::ExecuteIteration(request) => self.accept_direct_iteration(*request),
             SchedulerCommand::ExecuteRuntime(operation) => {
                 self.run_runtime_operation(operation, None);
+            }
+            SchedulerCommand::VerifyNativeMtp(verify) => {
+                self.native_mtp_verifies.push(*verify);
             }
             SchedulerCommand::ExecuteCacheAwareRuntime(
                 operation,

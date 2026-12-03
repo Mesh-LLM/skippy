@@ -19,6 +19,7 @@ use crate::frontend::generation::emulation_generation_active;
 use crate::frontend::generation_commit_batcher::GenerationCommitBatcher;
 use crate::frontend::generation_receipt::GenerationLifecycleState;
 use crate::frontend::generation_receipt::complete_generation_before_cleanup;
+use crate::frontend::iteration_scheduler::GenerationLaneClaim;
 use crate::frontend::local_generation::LocalGenerationReceiptFinalization;
 use crate::frontend::request::wire_sampling_config;
 use crate::frontend::util::generation_stop_values;
@@ -162,17 +163,29 @@ impl StageOpenAiBackend {
             .is_none_or(|governor| governor.allows_speculation())
     }
 
-    /// The resolved speculation plan, with the gate's verdict applied.
+    /// Whether this generation stands native MTP down because it shares the
+    /// scheduler worker, where each lane's draft, verify and repair run one
+    /// lane at a time rather than in one batch.
+    fn native_mtp_lanes_shared(&self, lane: &GenerationLaneClaim) -> bool {
+        native_mtp_stands_down_for_shared_lanes(
+            matches!(self.mode, InferenceBackendMode::LocalRuntime),
+            self.config.native_mtp_enabled && self.speculative.native_mtp.enabled,
+            lane,
+        )
+    }
+
+    /// The resolved speculation plan, with the gate's verdict and the shared
+    /// lane guard applied.
     ///
     /// Disabling means clearing `ngram`, `extension`, `dflash`, and the
     /// native-MTP enable, the same shape `speculation_after_prefix_restore` uses for its
     /// own conditional bypass. Borrowed when nothing is gated off, so the
     /// common path allocates nothing.
-    fn gated_speculative(&self) -> std::borrow::Cow<'_, crate::frontend::SpeculativeDecodeConfig> {
-        let Some(governor) = self.speculation_governor.as_ref() else {
-            return std::borrow::Cow::Borrowed(&self.speculative);
-        };
-        if governor.allows_speculation() {
+    fn gated_speculative(
+        &self,
+        lane: &GenerationLaneClaim,
+    ) -> std::borrow::Cow<'_, crate::frontend::SpeculativeDecodeConfig> {
+        if self.gate_allows_speculation() && !self.native_mtp_lanes_shared(lane) {
             return std::borrow::Cow::Borrowed(&self.speculative);
         }
         let mut stood_down = self.speculative.clone();
@@ -1241,10 +1254,59 @@ impl StageOpenAiBackend {
     }
 }
 
+/// Native MTP stands down for a local generation that starts beside another,
+/// until verify batches lanes together; split stages verify through their
+/// own windows and are left alone.
+fn native_mtp_stands_down_for_shared_lanes(
+    local_runtime: bool,
+    native_mtp_planned: bool,
+    lane: &GenerationLaneClaim,
+) -> bool {
+    local_runtime && native_mtp_planned && lane.shared()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{LocalSessionCleanupGuard, text_generation::resident_capacity_target_tokens};
+    use super::{
+        LocalSessionCleanupGuard, native_mtp_stands_down_for_shared_lanes,
+        text_generation::resident_capacity_target_tokens,
+    };
+    use crate::frontend::iteration_scheduler::GenerationLanes;
     use std::cell::Cell;
+
+    #[test]
+    fn native_mtp_runs_for_a_lone_local_generation() {
+        let lanes = GenerationLanes::default();
+        assert!(!native_mtp_stands_down_for_shared_lanes(
+            true,
+            true,
+            &lanes.claim()
+        ));
+    }
+
+    #[test]
+    fn native_mtp_stands_down_for_a_local_generation_beside_another() {
+        let lanes = GenerationLanes::default();
+        let _first = lanes.claim();
+        assert!(native_mtp_stands_down_for_shared_lanes(
+            true,
+            true,
+            &lanes.claim()
+        ));
+    }
+
+    #[test]
+    fn shared_lanes_leave_plans_without_native_mtp_and_split_stages_alone() {
+        let lanes = GenerationLanes::default();
+        let _first = lanes.claim();
+        let second = lanes.claim();
+        assert!(!native_mtp_stands_down_for_shared_lanes(
+            true, false, &second
+        ));
+        assert!(!native_mtp_stands_down_for_shared_lanes(
+            false, true, &second
+        ));
+    }
 
     #[test]
     fn resident_capacity_target_excludes_outer_decode_headroom() {
