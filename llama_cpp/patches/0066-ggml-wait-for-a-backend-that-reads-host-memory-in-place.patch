@@ -1,0 +1,76 @@
+From a2c6eddf3e0d3564c691c5d083b48e5b579867a9 Mon Sep 17 00:00:00 2001
+From: Skippy contributors <ci@skippy.local>
+Date: Thu, 3 Dec 2026 16:30:00 +1100
+Subject: [PATCH] ggml: wait for a backend that reads host memory in place
+
+A backend that takes the CPU backend's buffer type reads graph inputs
+and the results of CPU splits where they lie. The scheduler's rules for
+when host memory may be written again assume a copy: it waits for the
+device before it takes one, it copies the next split's inputs to host
+memory before the device computes, and it lets the user overwrite an
+input as soon as the graph is submitted. With no copy, the device reads
+the memory while it computes, which is after any of those writes.
+
+For such a backend, wait after each of its splits, and do not copy the
+next split's inputs ahead of it: those copies can land on memory the
+split has yet to read. Only CUDA with GGML_CUDA_INTEGRATED=1 is
+affected: the accelerators that share the CPU's buffers compute before
+they return.
+
+tests/test-backend-sched.cpp is the check: run it on an integrated
+device with the flag set.
+---
+ ggml/src/ggml-backend.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index bf76ab6cce0c8da2daf3619bea0590d1b65bd27c..92af56210ca841960da840d39fa1a740c19e3836 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1336,6 +1336,8 @@ struct ggml_backend_sched {
+ 
+     // backends that take host inputs with set_tensor_async, see ggml_backend_dev_caps
+     bool fast_async_host_input[GGML_SCHED_MAX_BACKENDS];
++    // backends that read the CPU backend's buffer where it lies, instead of a copy
++    bool reads_host_in_place[GGML_SCHED_MAX_BACKENDS];
+     struct ggml_tensor * prefetched[GGML_SCHED_MAX_SPLIT_INPUTS];
+     int n_prefetched;
+     int prefetch_split;     // the split that reads the prefetched inputs
+@@ -2321,6 +2323,10 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
+     if (backend->iface.get_tensor_async == NULL) {
+         return;
+     }
++    // the copies are written before this split computes, to host memory that it may read in place
++    if (sched->reads_host_in_place[backend_id]) {
++        return;
++    }
+ 
+     for (int i = 0; i < next->n_inputs && sched->n_prefetched < GGML_SCHED_MAX_SPLIT_INPUTS; i++) {
+         struct ggml_tensor * input = next->inputs[i];
+@@ -2450,6 +2456,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
+             }
+         }
+ 
++        // the split may still be reading host memory that later splits write, or the user once this function returns
++        if (sched->reads_host_in_place[split_backend_id]) {
++            ggml_backend_synchronize(split_backend);
++        }
++
+         // record the event of this split
+         if (sched->events[split_backend_id][sched->cur_copy] != NULL) {
+             ggml_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
+@@ -2515,10 +2526,14 @@ ggml_backend_sched_t ggml_backend_sched_new(
+     sched->graph_inputs_capacity = GGML_SCHED_MAX_SPLIT_INPUTS;
+     sched->graph_inputs = (struct ggml_tensor **) calloc(sched->graph_inputs_capacity, sizeof(struct ggml_tensor *));
+ 
++    // the CPU backend is the last one
++    const ggml_backend_buffer_type_t cpu_buft = bufts ? bufts[n_backends - 1] : ggml_backend_get_default_buffer_type(backends[n_backends - 1]);
++
+     for (int b = 0; b < n_backends; b++) {
+         sched->backends[b] = backends[b];
+         sched->bufts[b] = bufts ? bufts[b] : ggml_backend_get_default_buffer_type(backends[b]);
+         GGML_ASSERT(ggml_backend_supports_buft(backends[b], sched->bufts[b]));
++        sched->reads_host_in_place[b] = b < n_backends - 1 && ggml_backend_supports_buft(backends[b], cpu_buft);
+ 
+         struct ggml_backend_dev_props props;
+         ggml_backend_dev_get_props(ggml_backend_get_device(backends[b]), &props);
