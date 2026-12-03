@@ -5,7 +5,7 @@ edition.workspace = true
 # stable since 1.89.
 rust-version = "1.89"
 license.workspace = true
-publish = false
+publish = ["crates-io"]
 version.workspace = true
 description = "Anonymous, opt-out product analytics for Skippy"
 repository = "https://github.com/Mesh-LLM/skippy"
