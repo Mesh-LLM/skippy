@@ -1556,7 +1556,7 @@ cost does not change what an audit accepts.
 three minutes after the first request, the decode rate fell from about 70
 chunks/s to as low as 7, and the time to the first chunk rose from 2.2 s
 to as much as 24 s, with receipts on and with receipts off. The decode
-rate stayed under 50 chunks/s to the end of each run, 11 to 14 minutes
+rate stayed under 57 chunks/s to the end of each run, 11 to 14 minutes
 later, although every phase starts new stage processes. The next job on
 the machine began at the full rate each time, 21 and 29 minutes after the
 run before it. The rounds after the fall are not in the table.
@@ -1565,9 +1565,9 @@ The third run sampled the machine every 5 s. During the fall the load
 average was 2.3 or less, no swap was in use, `pmset -g therm` reported no
 limit, no other process used more than 26% of one core, no stage process
 was left from an earlier phase, and no other lab job ran on the machine.
-The device utilization of the GPU fell from about 90% to about 33% for
-2.5 minutes. It then returned to between 43% and 100%, while the decode
-rate stayed between 12 and 29 chunks/s. The samples do not show a cause.
+The device utilization of the GPU fell from about 90% to between 31% and
+38% for 2 minutes. It then returned to between 43% and 100%, while the
+decode rate stayed between 12 and 29 chunks/s. The samples do not show a cause.
 The same script ran four rounds on the M3 Ultra without a fall.
 
 **Not measured.** More than one lane. Served audits on an Apple M2 Pro,
