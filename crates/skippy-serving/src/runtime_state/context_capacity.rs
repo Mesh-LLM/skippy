@@ -131,6 +131,8 @@ mod tests {
                 shared_prefix_record_limit: 1,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                exact_retention: Default::default(),
+                capture: Default::default(),
             }),
             ..Default::default()
         };

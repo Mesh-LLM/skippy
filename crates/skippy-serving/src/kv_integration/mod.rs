@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use skippy_cache::{
     CacheBlobStore, ExactStatePayload, ResidentActivationCache, ResidentCacheConfig,
-    SparseCheckpointPolicy, UnifiedRadixCache,
+    SparseCheckpointPolicy, SupersededBy, UnifiedRadixCache,
 };
 use skippy_metrics::attr as attr_key;
-use skippy_protocol::StageKvRetention;
+use skippy_protocol::{StageExactReclaim, StageKvCapture, StageKvRetention};
 use skippy_runtime::{ActivationFrame, MemoryCacheCapabilities, ModelStateKind, RuntimeKvPageDesc};
 
 use crate::kv_proto::{
@@ -154,7 +154,8 @@ pub enum StageKvMode {
 /// legitimately exceed it, so the soft budget only bounds the catalog once it
 /// already holds a working set. `hard_bytes` bounds that allowance except that
 /// the last indivisible snapshot is retained even when it exceeds the limit.
-/// Zero means unbounded for either field.
+/// Zero means unbounded for either byte field. `retention` is how large that
+/// working set is and what each budget may evict first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ExactStateByteLimits {
     pub(crate) soft_bytes: u64,
@@ -162,6 +163,19 @@ pub(crate) struct ExactStateByteLimits {
     /// The hard limit came from an operator budget rather than the
     /// attention-derived estimate, so it is a strict ceiling.
     pub(crate) hard_is_explicit: bool,
+    pub(crate) retention: ExactStateRetention,
+}
+
+/// The configured exact-state retention policy, resolved for one stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ExactStateRetention {
+    /// Conversations the soft budget never evicts below, counted by each
+    /// conversation's latest continuation.
+    pub(crate) working_set_entries: usize,
+    /// What the soft budget may evict ahead of recency.
+    pub(crate) soft_reclaim: StageExactReclaim,
+    /// Which checkpoints a budget that reclaims superseded ones may take.
+    pub(crate) superseded_by: SupersededBy,
 }
 
 #[derive(Clone)]
@@ -264,6 +278,8 @@ pub struct KvStageIntegration {
     /// recurrent family, where an empty snapshot is corruption.
     pub(crate) dense_without_recurrent: bool,
     pub(crate) resident_checkpoint_max_bytes: u64,
+    /// When a resident prefix offered for the durable tier takes its steps.
+    pub(crate) capture: StageKvCapture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1229,6 +1245,24 @@ impl KvStageIntegration {
                 json!(self.exact_byte_limits.hard_bytes),
             ),
             (
+                "skippy.exact_cache.working_set_entries",
+                json!(self.exact_byte_limits.retention.working_set_entries),
+            ),
+            (
+                "skippy.exact_cache.soft_reclaim",
+                json!(format!(
+                    "{:?}",
+                    self.exact_byte_limits.retention.soft_reclaim
+                )),
+            ),
+            (
+                "skippy.exact_cache.superseded_by",
+                json!(format!(
+                    "{:?}",
+                    self.exact_byte_limits.retention.superseded_by
+                )),
+            ),
+            (
                 "skippy.exact_cache.max_entries",
                 json!(self.exact_max_entries),
             ),
@@ -1247,6 +1281,7 @@ impl KvStageIntegration {
                 json!(l2.admission_rejects),
             ),
             ("skippy.kv.l2.refused_bytes", json!(l2.refused_bytes)),
+            ("skippy.kv.l3.capture", json!(format!("{:?}", self.capture))),
             (
                 "skippy.kv.l3.cachegen_enabled",
                 json!(self.cachegen_serving_enabled),

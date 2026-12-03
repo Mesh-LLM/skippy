@@ -1053,6 +1053,115 @@ fn batch_settings_reach_the_stage_config() {
 }
 
 #[test]
+fn cache_policy_settings_reach_the_stage_config() {
+    let Command::Serve(args) = parse_test(&[
+        "skippy",
+        "serve",
+        "--model",
+        "missing.gguf",
+        "--prefix-cache",
+        "on",
+        "--prefix-cache-exact-working-set",
+        "per-lane",
+        "--prefix-cache-exact-reclaim",
+        "superseded",
+        "--prefix-cache-exact-superseded",
+        "single-branch",
+        "--prefix-cache-capture",
+        "idle",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!()
+    };
+    let mut stage: StageConfig = serde_json::from_value(skippy_config::example_config()).unwrap();
+    args.public.settings.apply_stage(&mut stage).unwrap();
+    let cache = stage.kv_cache.as_ref().unwrap();
+    assert_eq!(
+        cache.exact_retention,
+        skippy_protocol::StageExactRetention {
+            working_set: skippy_protocol::StageExactWorkingSet::PerLane,
+            reclaim: skippy_protocol::StageExactReclaim::Superseded,
+            superseded: skippy_protocol::StageExactSuperseded::SingleBranch,
+        }
+    );
+    assert_eq!(cache.capture, skippy_protocol::StageKvCapture::Idle);
+}
+
+#[test]
+fn unset_cache_policy_settings_keep_the_built_in_policy() {
+    let Command::Serve(args) = parse_test(&[
+        "skippy",
+        "serve",
+        "--model",
+        "missing.gguf",
+        "--prefix-cache",
+        "on",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!()
+    };
+    let mut stage: StageConfig = serde_json::from_value(skippy_config::example_config()).unwrap();
+    args.public.settings.apply_stage(&mut stage).unwrap();
+    let cache = stage.kv_cache.as_ref().unwrap();
+    assert!(cache.exact_retention.is_default());
+    assert!(cache.capture.is_default());
+    let wire = serde_json::to_value(cache).unwrap();
+    assert!(wire.get("exact_retention").is_none());
+    assert!(wire.get("capture").is_none());
+}
+
+#[test]
+fn exact_working_set_is_a_positive_count_or_per_lane() {
+    use skippy_protocol::StageExactWorkingSet;
+
+    let working_set = |args: &[&str]| -> Result<StageExactWorkingSet> {
+        let Command::Serve(args) = parse_test(args)?.command else {
+            panic!()
+        };
+        let mut stage: StageConfig = serde_json::from_value(skippy_config::example_config())?;
+        args.public.settings.apply_stage(&mut stage)?;
+        let cache = stage.kv_cache.context("no cache config")?;
+        Ok(cache.exact_retention.working_set)
+    };
+    let six = StageExactWorkingSet::Entries(std::num::NonZeroU32::new(6).unwrap());
+
+    // A settings file carries the count as a TOML integer.
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("serve.toml");
+    std::fs::write(
+        &settings,
+        "version = 1\n[model]\nmodel_path = 'tiny.gguf'\n[cache]\nprefix_cache = 'on'\nprefix_cache_exact_working_set = 6\n",
+    )
+    .unwrap();
+    let from_file = ["skippy", "serve", "--settings", settings.to_str().unwrap()];
+    assert_eq!(working_set(&from_file).unwrap(), six);
+
+    let from_flag = |value| {
+        working_set(&[
+            "skippy",
+            "serve",
+            "--model",
+            "missing.gguf",
+            "--prefix-cache",
+            "on",
+            "--prefix-cache-exact-working-set",
+            value,
+        ])
+    };
+    assert_eq!(from_flag("6").unwrap(), six);
+    assert_eq!(
+        from_flag("per-lane").unwrap(),
+        StageExactWorkingSet::PerLane
+    );
+    assert!(from_flag("0").is_err());
+    assert!(from_flag("several").is_err());
+}
+
+#[test]
 fn documented_example_is_a_valid_complete_settings_file() {
     let package_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = package_root.join("../../docs/SERVING_SETTINGS.md");

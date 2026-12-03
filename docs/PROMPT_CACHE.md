@@ -120,6 +120,14 @@ runtime is idle and hand its owned payload to the disk writer. A prefix can
 be evicted before capture or skipped when the export or writer queue exceeds
 its byte limit. L3 verifies payload integrity on restore.
 
+`kv_cache.capture` decides whether a capture may also run beside requests:
+
+- `interleaved` (default): a capture at a request's prompt boundary takes its
+  bounded steps between scheduler work turns while requests run. A
+  grid-boundary fallback still waits for an idle runtime.
+- `idle`: every capture waits until no request holds a lane. Running requests
+  never wait on a copy, and a server that is never idle writes nothing.
+
 An L3 fill restores the complete state after a resident miss and can warm the
 native radix cache again. Completed durable records survive a process restart.
 Entries still held only in native memory, and writes interrupted before their

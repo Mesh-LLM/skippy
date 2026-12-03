@@ -112,7 +112,8 @@ impl KvStageIntegration {
     ) {
         let cache = Arc::downgrade(self);
         let mut capture = None;
-        runtime.offer_prefix_capture(session_id, preferred, move |runtime, session| {
+        let policy = self.capture;
+        runtime.offer_prefix_capture(session_id, preferred, policy, move |runtime, session| {
             let Some(cache) = cache.upgrade() else {
                 return std::ops::ControlFlow::Break(());
             };

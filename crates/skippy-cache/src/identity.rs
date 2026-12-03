@@ -1085,6 +1085,8 @@ mod identity_stability_tests {
                 shared_prefix_record_limit: 2,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                exact_retention: Default::default(),
+                capture: Default::default(),
             }),
             ..native.clone()
         };

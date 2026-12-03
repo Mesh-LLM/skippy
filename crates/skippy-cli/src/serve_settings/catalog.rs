@@ -43,6 +43,27 @@ pub const OPTIONS: &[OptionSpec] = &[
         "Exact-state retention ceiling: auto, unbounded, or IEC size; one snapshot may exceed it",
     ),
     option(
+        "prefix-cache-exact-working-set",
+        "cache",
+        "kv_cache.exact_retention.working_set",
+        Kind::Text,
+        "Conversations the exact-state soft budget never evicts below: a count (default 4) or per-lane",
+    ),
+    option(
+        "prefix-cache-exact-reclaim",
+        "cache",
+        "kv_cache.exact_retention.reclaim",
+        Kind::Text,
+        "What the exact-state soft budget evicts first: recency (default) or superseded",
+    ),
+    option(
+        "prefix-cache-exact-superseded",
+        "cache",
+        "kv_cache.exact_retention.superseded",
+        Kind::Text,
+        "Checkpoints a longer retained one supersedes: any-extension (default) or single-branch",
+    ),
+    option(
         "mmap",
         "model",
         "mmap",
@@ -293,6 +314,13 @@ pub const OPTIONS: &[OptionSpec] = &[
         "kv_cache.prefill_admission",
         Kind::Text,
         "How a prompt's uncached suffix is prefilled: cooperative or serialized",
+    ),
+    option(
+        "prefix-cache-capture",
+        "cache",
+        "kv_cache.capture",
+        Kind::Text,
+        "When a prompt-boundary prefix is copied out for the disk cache: interleaved (default) or idle",
     ),
     option(
         "continuous-batching",

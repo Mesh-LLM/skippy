@@ -678,6 +678,12 @@ pub struct StageKvCacheConfig {
     /// What finished requests may keep resident in the KV pool for reuse.
     #[serde(default)]
     pub retention: StageKvRetention,
+    /// What exact-state byte pressure keeps and what it evicts first.
+    #[serde(default, skip_serializing_if = "StageExactRetention::is_default")]
+    pub exact_retention: StageExactRetention,
+    /// When a resident prefix is copied out for the durable tier.
+    #[serde(default, skip_serializing_if = "StageKvCapture::is_default")]
+    pub capture: StageKvCapture,
 }
 
 /// How many KV pool cells finished requests may keep resident, beyond what
@@ -716,6 +722,104 @@ pub enum StagePrefillAdmission {
     /// and decode rows.
     #[default]
     Cooperative,
+}
+
+/// What exact-state byte pressure keeps and what it evicts first. A field left
+/// at its default keeps the built-in policy, and a stage that changes none of
+/// them serializes without this table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StageExactRetention {
+    /// Conversations the soft budget never evicts below.
+    #[serde(default)]
+    pub working_set: StageExactWorkingSet,
+    /// What the soft budget may evict ahead of recency.
+    #[serde(default)]
+    pub reclaim: StageExactReclaim,
+    /// Which retained checkpoints count as superseded.
+    #[serde(default)]
+    pub superseded: StageExactSuperseded,
+}
+
+impl StageExactRetention {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// How many conversations the exact-state catalog keeps past its soft budget,
+/// counted by each conversation's latest continuation. Snapshots are
+/// indivisible and one routinely exceeds the soft budget, so a working set of
+/// one makes concurrent sessions evict each other on every request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StageExactWorkingSet {
+    /// This many, whatever the lane count.
+    Entries(NonZeroU32),
+    /// One per lane and at least [`Self::DEFAULT_ENTRIES`], so every
+    /// concurrent session keeps its latest turn.
+    PerLane,
+}
+
+impl StageExactWorkingSet {
+    /// The built-in working set.
+    pub const DEFAULT_ENTRIES: NonZeroU32 = NonZeroU32::new(4).unwrap();
+}
+
+impl Default for StageExactWorkingSet {
+    fn default() -> Self {
+        Self::Entries(Self::DEFAULT_ENTRIES)
+    }
+}
+
+/// What the exact-state soft budget may evict ahead of recency. The hard
+/// ceiling always reclaims superseded checkpoints first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StageExactReclaim {
+    /// Nothing. Entries leave least recently used first while the catalog
+    /// holds more conversations than the working set, so a checkpoint that
+    /// sibling conversations still match can outlive its own conversation
+    /// extending past it.
+    #[default]
+    Recency,
+    /// Superseded checkpoints, below the working set too, so an earlier turn
+    /// leaves before any conversation's latest one.
+    Superseded,
+}
+
+/// Which retained checkpoints count as superseded by a longer one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StageExactSuperseded {
+    /// Every checkpoint that a longer retained checkpoint extends.
+    #[default]
+    AnyExtension,
+    /// Only a checkpoint that exactly one branch of longer checkpoints
+    /// extends. A prefix that two or more conversations share is kept, since
+    /// each of them would lose it.
+    SingleBranch,
+}
+
+/// When a resident prefix is copied out for the durable tier. Each step is a
+/// bounded copy made on the scheduler thread, so a step taken while requests
+/// run delays their next batch by that copy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StageKvCapture {
+    /// A capture at a request's prompt boundary takes its steps between
+    /// scheduler work turns while requests run. A grid-boundary fallback
+    /// waits for an idle runtime.
+    #[default]
+    Interleaved,
+    /// Every capture waits until no request holds a lane.
+    Idle,
+}
+
+impl StageKvCapture {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn default_kv_cache_mode() -> StageKvCacheMode {
@@ -876,5 +980,72 @@ mod operator_cache_config_tests {
             "mode": "lookup-record", "max_entries": 32, "max_bytes": 1024,
         });
         assert!(serde_json::from_value::<StageConfig>(resources).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod cache_policy_tests {
+    use super::*;
+
+    fn cache(value: serde_json::Value) -> StageKvCacheConfig {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn unset_cache_policies_leave_the_wire_unchanged() {
+        let built_in = cache(serde_json::json!({"mode": "lookup-record"}));
+        assert!(built_in.exact_retention.is_default());
+        assert_eq!(
+            built_in.exact_retention.working_set,
+            StageExactWorkingSet::Entries(StageExactWorkingSet::DEFAULT_ENTRIES)
+        );
+        assert_eq!(built_in.capture, StageKvCapture::Interleaved);
+        let wire = serde_json::to_value(built_in).unwrap();
+        assert!(wire.get("exact_retention").is_none());
+        assert!(wire.get("capture").is_none());
+    }
+
+    #[test]
+    fn cache_policies_round_trip_under_their_setting_values() {
+        let configured = cache(serde_json::json!({
+            "exact_retention": {
+                "working_set": "per-lane",
+                "reclaim": "superseded",
+                "superseded": "single-branch",
+            },
+            "capture": "idle",
+        }));
+        assert_eq!(
+            configured.exact_retention,
+            StageExactRetention {
+                working_set: StageExactWorkingSet::PerLane,
+                reclaim: StageExactReclaim::Superseded,
+                superseded: StageExactSuperseded::SingleBranch,
+            }
+        );
+        assert_eq!(configured.capture, StageKvCapture::Idle);
+        let wire = serde_json::to_value(configured.clone()).unwrap();
+        assert_eq!(cache(wire), configured);
+
+        let counted = cache(serde_json::json!({
+            "exact_retention": {"working_set": {"entries": 6}},
+        }));
+        assert_eq!(
+            counted.exact_retention.working_set,
+            StageExactWorkingSet::Entries(NonZeroU32::new(6).unwrap())
+        );
+        assert_eq!(counted.exact_retention.reclaim, StageExactReclaim::Recency);
+        assert_eq!(
+            counted.exact_retention.superseded,
+            StageExactSuperseded::AnyExtension
+        );
+    }
+
+    #[test]
+    fn a_working_set_of_zero_is_rejected() {
+        let zero = serde_json::json!({
+            "exact_retention": {"working_set": {"entries": 0}},
+        });
+        assert!(serde_json::from_value::<StageKvCacheConfig>(zero).is_err());
     }
 }

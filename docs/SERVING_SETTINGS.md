@@ -309,6 +309,28 @@ Exact-state snapshots are indivisible: one retained snapshot may exceed its
 ceiling. `prefix_cache_exact_budget` overrides the legacy
 `SKIPPY_KV_CACHE_EXACT_MAX_BYTES` setting.
 
+Three settings choose what exact-state byte pressure keeps. Each is optional,
+and leaving all three unset keeps the built-in policy.
+`prefix_cache_exact_working_set` is how many conversations the soft budget
+never evicts below: a count, which defaults to 4, or `per-lane` for one per
+lane and at least 4. A derived ceiling stretches to hold the working set, so
+set `prefix_cache_exact_budget` as well when memory must stay bounded.
+`prefix_cache_exact_reclaim` is what the soft budget evicts first: `recency`
+(default) evicts least recently used entries while the cache holds more
+conversations than the working set, and `superseded` evicts checkpoints that
+a longer retained checkpoint extends before that. The ceiling always evicts
+superseded checkpoints first.
+`prefix_cache_exact_superseded` says which checkpoints those are:
+`any-extension` (default) is every checkpoint a longer one extends, and
+`single-branch` leaves out a prefix that two or more conversations share.
+
+`prefix_cache_capture` sets when a resident prefix is copied out for the disk
+cache. With `interleaved` (default), a capture at a request's prompt boundary
+takes its bounded steps between scheduler turns while requests run. With
+`idle`, every capture waits until no request holds a lane, which keeps the
+copies out of running requests' way and can leave a busy server's prefixes
+unwritten.
+
 Legacy `SKIPPY_KV_CACHE=off` and `SKIPPY_PREFIX_CACHE=off` remain emergency kill
 switches. An explicit request to enable prefix caching while either is active
 fails with an explanation; unset the kill switch to enable the cache.
@@ -386,6 +408,10 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--prefix-cache-retention-tokens` | `prefix_cache_retention_tokens` | KV cells finished requests keep resident for reuse: a token count or unbounded |
 | `--prefill-admission` | `prefill_admission` | How a prompt's uncached suffix is prefilled: cooperative or serialized |
 | `--prefix-cache-exact-budget` | `prefix_cache_exact_budget` | Exact-state retention ceiling: auto, unbounded, or IEC size; one snapshot may exceed it |
+| `--prefix-cache-exact-working-set` | `prefix_cache_exact_working_set` | Conversations the exact-state soft budget never evicts below: a count (default 4) or per-lane |
+| `--prefix-cache-exact-reclaim` | `prefix_cache_exact_reclaim` | What the exact-state soft budget evicts first: recency (default) or superseded |
+| `--prefix-cache-exact-superseded` | `prefix_cache_exact_superseded` | Checkpoints a longer retained one supersedes: any-extension (default) or single-branch |
+| `--prefix-cache-capture` | `prefix_cache_capture` | When a prompt-boundary prefix is copied out for the disk cache: interleaved (default) or idle |
 | `--kv-cache-disk` | `kv_cache_disk` | Disk cache budget. Defaults to `auto` with a 64 GiB cap. Use `off` or an IEC size to override. |
 | `--kv-cache-disk-dir` | `kv_cache_disk_dir` | See `skippy serve --help` for values and defaults. |
 | `--kv-cache-min-free` | `kv_cache_min_free` | See `skippy serve --help` for values and defaults. |

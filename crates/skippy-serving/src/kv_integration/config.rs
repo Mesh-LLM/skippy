@@ -14,9 +14,9 @@ use skippy_runtime::{ModelStateKind, RuntimeKvPageDesc};
 
 use super::{
     EXACT_STATE_RECORD_CAPACITY, EXACT_STATE_RECORD_QUEUE_BYTES, ExactStateByteLimits,
-    KvLifecycleEvent, KvLifecycleObserver, KvStageIntegration, PendingExactStateRecord,
-    RadixExactEntry, ResidentSequencePool, StageKvMode, StagePrefixCachePayload,
-    output_tokens::OutputTokenCache,
+    ExactStateRetention, KvLifecycleEvent, KvLifecycleObserver, KvStageIntegration,
+    PendingExactStateRecord, RadixExactEntry, ResidentSequencePool, StageKvMode,
+    StagePrefixCachePayload, output_tokens::OutputTokenCache,
 };
 
 use super::{
@@ -206,6 +206,11 @@ impl KvStageIntegration {
             cache_config.max_bytes,
             cache_config.exact_max_bytes,
             std::env::var(EXACT_STATE_MAX_BYTES_ENV).ok().as_deref(),
+            ExactStateRetention::for_stage(
+                cache_config.exact_retention,
+                config.lane_count,
+                exact_max_entries,
+            ),
         );
         let radix = Arc::new(Mutex::new(UnifiedRadixCache::new()));
         let exact_blobs = Arc::new(Mutex::new(CacheBlobStore::default()));
@@ -420,6 +425,7 @@ impl KvStageIntegration {
             l3_staging: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             dense_without_recurrent,
             resident_checkpoint_max_bytes,
+            capture: cache_config.capture,
         };
         super::tier_metrics::register(&integration);
         Ok(Some(integration))
@@ -939,6 +945,8 @@ pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCach
         shared_prefix_record_limit,
         prefill_admission: Default::default(),
         retention: Default::default(),
+        exact_retention: Default::default(),
+        capture: Default::default(),
     })
 }
 
@@ -965,11 +973,13 @@ mod tests {
     mod reserved_admission;
     mod runtime_admission;
 
+    /// Limits under the retention policy of a stage that configures none.
     fn limits(soft_bytes: u64, hard_bytes: u64) -> ExactStateByteLimits {
         ExactStateByteLimits {
             soft_bytes,
             hard_bytes,
             hard_is_explicit: false,
+            retention: ExactStateRetention::for_stage(Default::default(), 4, 512),
         }
     }
 
@@ -1622,6 +1632,8 @@ mod tests {
             shared_prefix_record_limit: 1,
             prefill_admission: Default::default(),
             retention: Default::default(),
+            exact_retention: Default::default(),
+            capture: Default::default(),
         });
         config
     }

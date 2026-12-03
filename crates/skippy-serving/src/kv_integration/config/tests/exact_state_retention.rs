@@ -1,5 +1,7 @@
 use super::*;
 use crate::kv_integration::RadixResidentEntry;
+use skippy_cache::SupersededBy;
+use skippy_protocol::StageExactReclaim;
 
 #[test]
 fn exact_state_retention_floor_survives_a_hard_cap_blind_to_recurrent_state() {
@@ -82,9 +84,8 @@ fn explicit_exact_budget_stays_a_strict_ceiling_past_the_retention_floor() {
     let radix = Mutex::new(UnifiedRadixCache::new());
     let blobs = Mutex::new(CacheBlobStore::new(4));
     let explicit_ceiling = ExactStateByteLimits {
-        soft_bytes: 10,
-        hard_bytes: 40,
         hard_is_explicit: true,
+        ..limits(10, 40)
     };
     store_sessions(
         &radix,
@@ -107,9 +108,8 @@ fn explicit_exact_budget_evicts_a_continuation_when_its_parent_is_leased() {
     let radix = Mutex::new(UnifiedRadixCache::new());
     let blobs = Mutex::new(CacheBlobStore::new(4));
     let explicit_ceiling = ExactStateByteLimits {
-        soft_bytes: 10,
-        hard_bytes: 40,
         hard_is_explicit: true,
+        ..limits(10, 40)
     };
     let checkpoint = [1, 2];
     let continuation = [1, 2, 3];
@@ -131,6 +131,125 @@ fn explicit_exact_budget_evicts_a_continuation_when_its_parent_is_leased() {
     assert!(radix.recurrent_exact("model", &continuation).is_none());
     assert!(radix.release_recurrent("model", &checkpoint));
     assert_eq!(blobs.lock().unwrap().physical_bytes(), 32);
+}
+
+#[test]
+fn a_configured_working_set_keeps_that_many_conversations_past_the_soft_cap() {
+    let six_sessions: [(&str, &[i32], u8); 6] = [
+        ("a", &[1, 2], 0),
+        ("b", &[1, 3], 1),
+        ("c", &[1, 4], 2),
+        ("d", &[1, 5], 3),
+        ("e", &[1, 6], 4),
+        ("f", &[1, 7], 5),
+    ];
+    let built_in = limits(10, 1_024);
+    let six_lanes = ExactStateByteLimits {
+        retention: ExactStateRetention {
+            working_set_entries: 6,
+            ..built_in.retention
+        },
+        ..built_in
+    };
+    for (stage_limits, retained) in [(built_in, 4), (six_lanes, 6)] {
+        let radix = Mutex::new(UnifiedRadixCache::new());
+        let blobs = Mutex::new(CacheBlobStore::new(4));
+        store_sessions(&radix, &blobs, stage_limits, &six_sessions);
+        assert_eq!(radix.lock().unwrap().stats().recurrent_entries, retained);
+    }
+}
+
+#[test]
+fn a_superseded_first_soft_pass_keeps_a_shared_prefix_only_under_the_single_branch_rule() {
+    for (superseded_by, shared_prefix_survives) in [
+        (SupersededBy::AnyExtension, false),
+        (SupersededBy::SingleBranch, true),
+    ] {
+        let radix = Mutex::new(UnifiedRadixCache::new());
+        let blobs = Mutex::new(CacheBlobStore::new(4));
+        // Three 32-byte snapshots fit the soft cap and the fourth exceeds
+        // it; a zero hard cap disables the hard pass.
+        let over_soft_at_four = limits(100, 0);
+        let superseded_first = ExactStateByteLimits {
+            retention: ExactStateRetention {
+                soft_reclaim: StageExactReclaim::Superseded,
+                superseded_by,
+                ..over_soft_at_four.retention
+            },
+            ..over_soft_at_four
+        };
+        // Conversations b and c branch off the shared [1, 2] context before
+        // conversation a extends past it.
+        store_sessions(
+            &radix,
+            &blobs,
+            superseded_first,
+            &[
+                ("a-shared", &[1, 2], 0),
+                ("b-branch", &[1, 2, 7], 1),
+                ("c-branch", &[1, 2, 8], 2),
+                ("a-decode", &[1, 2, 3, 4], 3),
+            ],
+        );
+        let mut radix = radix.lock().unwrap();
+        assert_eq!(
+            radix.lookup_recurrent("model", &[1, 2, 6]).is_some(),
+            shared_prefix_survives,
+            "a sibling branch diverging at the shared prefix under {superseded_by:?}"
+        );
+        assert_eq!(
+            radix.stats().recurrent_entries,
+            if shared_prefix_survives { 4 } else { 3 }
+        );
+    }
+}
+
+#[test]
+fn the_hard_ceiling_takes_a_just_matched_shared_prefix_only_under_the_any_extension_rule() {
+    for (superseded_by, shared_prefix_survives) in [
+        (SupersededBy::AnyExtension, false),
+        (SupersededBy::SingleBranch, true),
+    ] {
+        let radix = Mutex::new(UnifiedRadixCache::new());
+        let blobs = Mutex::new(CacheBlobStore::new(4));
+        // Three 32-byte snapshots fit the explicit ceiling; a fourth does not.
+        let three_fit = limits(10, 100);
+        let explicit_ceiling = ExactStateByteLimits {
+            hard_is_explicit: true,
+            retention: ExactStateRetention {
+                superseded_by,
+                ..three_fit.retention
+            },
+            ..three_fit
+        };
+        store_sessions(
+            &radix,
+            &blobs,
+            explicit_ceiling,
+            &[
+                ("a-shared", &[1, 2], 0),
+                ("b-branch", &[1, 2, 7], 1),
+                ("c-branch", &[1, 2, 8], 2),
+            ],
+        );
+        // A sibling request matches the shared context, which makes it the
+        // most recently used entry before an unrelated conversation arrives.
+        radix
+            .lock()
+            .unwrap()
+            .lookup_recurrent("model", &[1, 2, 6])
+            .unwrap();
+        store_sessions(&radix, &blobs, explicit_ceiling, &[("d", &[5, 6], 3)]);
+
+        let mut radix = radix.lock().unwrap();
+        assert_eq!(
+            radix.recurrent_exact("model", &[1, 2]).is_some(),
+            shared_prefix_survives,
+            "the shared prefix under {superseded_by:?}"
+        );
+        assert_eq!(radix.stats().recurrent_entries, 3);
+        assert_eq!(blobs.lock().unwrap().physical_bytes(), 96);
+    }
 }
 
 #[test]

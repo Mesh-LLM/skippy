@@ -29,6 +29,8 @@ fn fixture(root: &Path) -> (KvStageIntegration, PrefillKvIdentity) {
             shared_prefix_record_limit: 0,
             prefill_admission: Default::default(),
             retention: Default::default(),
+            exact_retention: Default::default(),
+            capture: Default::default(),
         }),
         ..StageConfig::default()
     };

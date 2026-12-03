@@ -95,6 +95,31 @@ pub struct RadixEvictionCandidate<T> {
     pub value: T,
 }
 
+/// Which recurrent entries a longer entry in the same namespace supersedes,
+/// for [`UnifiedRadixCache::evict_lru_superseded_recurrent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupersededBy {
+    /// Every strict prefix of another entry. A longer entry already continues
+    /// that conversation, so the shorter one is the cheapest snapshot to lose.
+    AnyExtension,
+    /// Only an entry that exactly one branch of longer entries extends: an
+    /// earlier turn of a conversation whose later turn is cached. A prefix
+    /// that several branches extend is kept, since every conversation sharing
+    /// it would lose it.
+    SingleBranch,
+}
+
+impl SupersededBy {
+    /// Whether an entry is superseded when this many of its child branches
+    /// hold a longer entry.
+    const fn supersedes(self, extending_branches: usize) -> bool {
+        match self {
+            Self::AnyExtension => extending_branches > 0,
+            Self::SingleBranch => extending_branches == 1,
+        }
+    }
+}
+
 /// Aggregate metadata for the logical radix topology and its payloads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UnifiedRadixCacheStats {
@@ -405,14 +430,22 @@ impl<R, E> UnifiedRadixCache<R, E> {
         })
     }
 
-    /// Evict the least-recently-used unreferenced recurrent entry that is a
-    /// strict prefix of another recurrent entry in its namespace. A longer
-    /// entry already continues that conversation, so the shorter one is the
-    /// cheapest snapshot to lose.
-    pub fn evict_lru_superseded_recurrent(&mut self) -> Option<RadixEviction<E>> {
+    /// Evict the least-recently-used unreferenced recurrent entry that a
+    /// longer recurrent entry in its namespace supersedes under
+    /// `superseded_by`.
+    pub fn evict_lru_superseded_recurrent(
+        &mut self,
+        superseded_by: SupersededBy,
+    ) -> Option<RadixEviction<E>> {
         let mut victim = None;
         for (namespace, root) in &self.roots {
-            collect_lru_superseded_recurrent(namespace, root, &mut Vec::new(), &mut victim);
+            collect_lru_superseded_recurrent(
+                namespace,
+                root,
+                superseded_by,
+                &mut Vec::new(),
+                &mut victim,
+            );
         }
         let victim = victim?;
         let value = self.remove_recurrent(&victim.namespace, &victim.tokens)?;
@@ -978,21 +1011,29 @@ fn count_recurrent_leaves<R, E>(node: &RadixNode<R, E>) -> (usize, bool) {
     (leaves, here || below)
 }
 
-/// Returns whether the subtree holds any recurrent entry.
+/// Offers the node's recurrent entry when the child branches holding longer
+/// entries supersede it, and returns whether this subtree holds any entry.
 fn collect_lru_superseded_recurrent<R, E>(
     namespace: &str,
     node: &RadixNode<R, E>,
+    superseded_by: SupersededBy,
     path: &mut Vec<i32>,
     victim: &mut Option<Victim>,
 ) -> bool {
     let original_len = path.len();
     path.extend_from_slice(&node.edge);
-    let mut below = false;
-    for child in node.children.values() {
-        below |= collect_lru_superseded_recurrent(namespace, child, path, victim);
-    }
+    let extending_branches = node
+        .children
+        .values()
+        .map(|child| {
+            collect_lru_superseded_recurrent(namespace, child, superseded_by, path, victim)
+        })
+        .filter(|holds_entry| *holds_entry)
+        .count();
     let entry = node.components.recurrent.as_ref();
-    if below && let Some(entry) = entry.filter(|entry| entry.active_refs == 0) {
+    if superseded_by.supersedes(extending_branches)
+        && let Some(entry) = entry.filter(|entry| entry.active_refs == 0)
+    {
         let replace = victim.as_ref().is_none_or(|current| {
             (entry.last_used, namespace, path.as_slice())
                 < (
@@ -1012,7 +1053,7 @@ fn collect_lru_superseded_recurrent<R, E>(
         }
     }
     path.truncate(original_len);
-    below || entry.is_some()
+    extending_branches > 0 || entry.is_some()
 }
 
 fn collect_resident_eviction_candidates<R: Clone, E>(
@@ -1466,11 +1507,97 @@ mod tests {
             .unwrap();
         assert_eq!(cache.recurrent_leaf_entries(), 2);
         assert_eq!(
-            cache.evict_lru_superseded_recurrent().unwrap().value,
+            cache
+                .evict_lru_superseded_recurrent(SupersededBy::AnyExtension)
+                .unwrap()
+                .value,
             "a-prefill"
         );
-        assert!(cache.evict_lru_superseded_recurrent().is_none());
+        assert!(
+            cache
+                .evict_lru_superseded_recurrent(SupersededBy::AnyExtension)
+                .is_none()
+        );
         assert_eq!(cache.recurrent_leaf_entries(), 2);
+    }
+
+    /// A system prompt two conversations extend, each by one turn.
+    fn shared_prefix_cache() -> UnifiedRadixCache<(), &'static str> {
+        let mut cache = UnifiedRadixCache::new();
+        cache
+            .insert_recurrent("stage", &[1, 2], 2, "system prompt")
+            .unwrap();
+        cache.insert_recurrent("stage", &[1, 2, 3], 3, "a").unwrap();
+        cache.insert_recurrent("stage", &[1, 2, 4], 3, "b").unwrap();
+        cache
+    }
+
+    #[test]
+    fn any_extension_supersedes_a_prefix_two_conversations_share() {
+        let mut cache = shared_prefix_cache();
+        assert_eq!(
+            cache
+                .evict_lru_superseded_recurrent(SupersededBy::AnyExtension)
+                .unwrap()
+                .value,
+            "system prompt"
+        );
+    }
+
+    #[test]
+    fn single_branch_keeps_a_prefix_two_conversations_share() {
+        let mut cache = shared_prefix_cache();
+        assert!(
+            cache
+                .evict_lru_superseded_recurrent(SupersededBy::SingleBranch)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn single_branch_counts_a_deeper_fork_as_one_branch() {
+        let mut cache = UnifiedRadixCache::<(), &str>::new();
+        cache
+            .insert_recurrent("stage", &[1, 2], 2, "turn 1")
+            .unwrap();
+        cache
+            .insert_recurrent("stage", &[1, 2, 3, 4], 4, "regenerated a")
+            .unwrap();
+        cache
+            .insert_recurrent("stage", &[1, 2, 3, 5], 4, "regenerated b")
+            .unwrap();
+        assert_eq!(
+            cache
+                .evict_lru_superseded_recurrent(SupersededBy::SingleBranch)
+                .unwrap()
+                .value,
+            "turn 1"
+        );
+    }
+
+    #[test]
+    fn single_branch_supersedes_an_earlier_turn_like_any_extension() {
+        for superseded_by in [SupersededBy::AnyExtension, SupersededBy::SingleBranch] {
+            let mut cache = UnifiedRadixCache::<(), &str>::new();
+            cache
+                .insert_recurrent("stage", &[1, 2], 1, "a-prefill")
+                .unwrap();
+            cache
+                .insert_recurrent("stage", &[1, 2, 3, 4], 1, "a-decode")
+                .unwrap();
+            assert_eq!(
+                cache
+                    .evict_lru_superseded_recurrent(superseded_by)
+                    .unwrap()
+                    .value,
+                "a-prefill"
+            );
+            assert!(
+                cache
+                    .evict_lru_superseded_recurrent(superseded_by)
+                    .is_none()
+            );
+        }
     }
 
     #[test]

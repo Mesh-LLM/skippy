@@ -615,7 +615,8 @@ fn queued_runtime_command_runs_between_prefix_capture_steps() {
     let steps = Arc::new(AtomicUsize::new(0));
     let capture_steps = Arc::clone(&steps);
     let timeout = Duration::from_secs(5);
-    runtime.offer_prefix_capture("capture-source", true, move |_, _| {
+    let interleaved = skippy_protocol::StageKvCapture::Interleaved;
+    runtime.offer_prefix_capture("capture-source", true, interleaved, move |_, _| {
         if capture_steps.fetch_add(1, Ordering::Relaxed) == 0 {
             started.send(()).unwrap();
             resume.recv_timeout(timeout).unwrap();

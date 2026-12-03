@@ -126,6 +126,8 @@ impl ServeSettings {
                 budget
             } else if spec.name == "prefix-cache-retention-tokens" {
                 retention(value)?
+            } else if spec.name == "prefix-cache-exact-working-set" {
+                working_set(value)?
             } else if spec.name == "prefix-cache" {
                 Value::String(
                     match value.as_str().context("prefix-cache must be a string")? {
@@ -485,6 +487,20 @@ fn retention(value: &Value) -> Result<Value> {
         .or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
         .context("prefix-cache-retention-tokens must be a token count or unbounded")?;
     Ok(json!({ "tokens": tokens }))
+}
+
+/// A positive conversation count, or `per-lane` for one per lane, as
+/// `StageExactWorkingSet` serializes.
+fn working_set(value: &Value) -> Result<Value> {
+    if value.as_str() == Some("per-lane") {
+        return Ok(json!("per-lane"));
+    }
+    let entries = value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
+        .filter(|entries| *entries > 0)
+        .context("prefix-cache-exact-working-set must be a positive count or per-lane")?;
+    Ok(json!({ "entries": entries }))
 }
 
 pub(super) fn set(object: &mut Value, path: &str, value: Value) {
