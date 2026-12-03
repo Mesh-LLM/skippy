@@ -128,14 +128,16 @@ The full list, with the threat model, is in
   and, on the last stage, the output head. CUDA sums F16 products in
   half precision, which no profile models: an honest CUDA node with F16
   weights failed every audit. BF16 was never measured on CUDA.
-- The backend is CPU, CUDA, or qualified Metal on the exact device
-  `Apple M5 Max` or `Apple M4`. Metal requires every matrix in the actual loaded GGUF
+- The backend is CPU, CUDA, or qualified Metal on an Apple M-series GPU
+  (a device description that starts with `Apple M` and a digit). Metal requires every matrix in the actual loaded GGUF
   artifacts (including embeddings and the output head) to be Q8_0, full
   offload to one unambiguously selected GPU, no host experts, and enabled
   op offload. Implicit multi-shard GGUF loading is refused; explicitly
   supplied parts are all checked. This checks artifact metadata and
-  placement configuration, not resident-tensor attestation. Other Apple
-  GPUs and Metal matrix types remain unqualified.
+  placement configuration, not resident-tensor attestation. Other Metal
+  devices and Metal matrix types remain unqualified. The
+  [measurements](design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-03-apple-m-series-qualification-on-skippy)
+  list the chips that ran served audits and the ones that did not.
 - Unqualified stages, including Vulkan and ROCm, serve normally without
   receipts. `skippy serve` prints `Receipts stay off for this model stage`
   with the reason; Mesh derives its receipts flag from the attached recorder,
@@ -1190,7 +1192,7 @@ places:
 | `the V cache is stored transposed; receipts need flash attention` | Flash attention is off | Turn flash attention on |
 | `no audit covers a quantized KV cache` | A KV cache type of the stage is q8_0 or q4_0. Such a stage also logs `receipts stay off for this stage` when it starts, and then no response carries a receipt | Set both KV cache types of the stage to f16 |
 | `an audit covers CPU, CUDA and Metal alone` | The stage runs on Vulkan, ROCm or another backend without rounding profiles, or uses mixed CPU/GPU placement | Serve on a qualified backend with every layer offloaded, or CPU only with op offload disabled |
-| `Metal GPUs measured` | The selected Metal device is not exactly `Apple M5 Max` or `Apple M4`, or selection is ambiguous | Serve without receipts or use a qualified device |
+| `Metal on Apple M-series GPUs alone` | The selected Metal device is not an Apple M-series GPU (for example the AMD GPU of an Intel Mac), or selection is ambiguous | Serve without receipts or use an Apple M-series GPU |
 | `Metal placement is unqualified` | Partial offload, host experts, split GPU placement, or disabled op offload | Use full offload to one GPU with op offload enabled |
 | `Metal tensor coverage is unqualified` | A loaded matrix is not Q8_0, metadata cannot be read, or GGUF shards are implicit | Use qualified Q8_0 artifacts and explicitly enumerate loaded parts, or serve without receipts |
 | `which nothing commits` | A layer reads a value from another layer that is not the residual stream | Serve this model without receipts |
@@ -1353,6 +1355,10 @@ tables, and the numbers of earlier builds, are in
   [M5 Max](design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-m5-max-qualification-on-skippy)
   and the
   [M4](design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-apple-m4-qualification-on-skippy).
+  On 2026-12-03, decode was 1% to 2% slower on an Apple M6, 2% to 3% on
+  an Apple M3 Ultra, and 3% to 5% on an Apple M1 Ultra, which is over the
+  budget of 3%. See the
+  [measurement of 2026-12-03](design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-03-apple-m-series-qualification-on-skippy).
 - More than one lane was not measured on this build.
 
 **Openings.**

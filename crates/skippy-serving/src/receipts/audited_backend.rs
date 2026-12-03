@@ -9,11 +9,13 @@
 //! request as usual, and an embedder that asks whether the runtime issues
 //! receipts hears that it issues none.
 //!
-//! Metal's profiles are measured through `skippy serve` on the Apple M5 Max
-//! and Apple M4 GPUs, and a receipt names only `MTL0`, not the GPU. Other
-//! devices have not been qualified with these profiles: this is a measurement
-//! boundary, not evidence of a chip-specific defect. A Metal stage records
-//! only on a GPU in [`QUALIFIED_METAL`].
+//! Metal's profiles are measured through `skippy serve` on Apple M-series
+//! GPUs from the M1 to the M6, and a receipt names only `MTL0`, not the GPU.
+//! Each measured chip selects one of two prefill kernels, and the output of
+//! a kernel is the same bytes on every chip that selects it
+//! (RECEIPTS_MEASUREMENTS.md, "Metal 2026-12-03"). So a Metal stage records
+//! on any Apple M-series GPU, measured or not, and on no other Metal device,
+//! such as the AMD GPU of an Intel Mac.
 
 use skippy_protocol::StageConfig;
 use skippy_receipts::rounding_profiles::BackendFamily;
@@ -120,9 +122,6 @@ fn offloads_every_layer(config: &StageConfig, block_count: Option<u32>) -> bool 
         .is_some_and(|blocks| u64::from(count) + u64::from(config.layer_start) > u64::from(blocks))
 }
 
-/// Exact device descriptions qualified by served audits, not chip families.
-const QUALIFIED_METAL: &[&str] = &["Apple M4", "Apple M5 Max"];
-
 /// Why a stage on `backend`, the device `description`, issues no receipts,
 /// when it issues none.
 pub(super) fn unaudited(backend: &str, description: Option<&str>) -> Option<String> {
@@ -131,17 +130,20 @@ pub(super) fn unaudited(backend: &str, description: Option<&str>) -> Option<Stri
             "the stage runs on backend {backend}, and an audit covers CPU, CUDA and Metal alone"
         )),
         Some(BackendFamily::Metal) if !qualified_metal(description) => Some(format!(
-            "the stage runs on Metal GPU {}, and an audit covers only Metal GPUs measured \
-             to pass ({})",
-            description.unwrap_or("unknown"),
-            QUALIFIED_METAL.join(", ")
+            "the stage runs on Metal GPU {}, and an audit covers Metal on Apple M-series \
+             GPUs alone",
+            description.unwrap_or("unknown")
         )),
         Some(_) => None,
     }
 }
 
+/// Whether the description names an Apple M-series GPU, such as `Apple M1`
+/// or `Apple M3 Ultra`.
 fn qualified_metal(description: Option<&str>) -> bool {
-    description.is_some_and(|description| QUALIFIED_METAL.contains(&description))
+    description
+        .and_then(|description| description.strip_prefix("Apple M"))
+        .is_some_and(|chip| chip.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -339,24 +341,31 @@ mod tests {
     }
 
     #[test]
-    fn only_a_measured_metal_gpu_gets_receipts() {
-        assert_eq!(unaudited("MTL0", Some("Apple M5 Max")), None);
-        assert_eq!(unaudited("MTL0", Some("Apple M4")), None);
+    fn only_an_apple_m_series_metal_gpu_gets_receipts() {
         for gpu in [
-            Some("Apple M5"),
-            Some("Apple M5 Pro"),
-            Some("Apple M5 Max extra"),
-            Some("Apple M6"),
-            Some("Apple M6 Max"),
-            Some("Apple M4 Pro"),
-            Some("Apple M4 Max"),
-            Some("Apple M4 Max extra"),
-            Some("Apple M50"),
+            "Apple M1",
+            "Apple M1 Ultra",
+            "Apple M2",
+            "Apple M3 Ultra",
+            "Apple M4",
+            "Apple M4 Pro",
+            "Apple M5 Max",
+            "Apple M6",
+        ] {
+            assert_eq!(unaudited("MTL0", Some(gpu)), None, "{gpu}");
+        }
+        for gpu in [
+            Some("AMD Radeon Pro 5500M"),
+            Some("Intel(R) UHD Graphics 630"),
+            Some("Apple Paravirtual device"),
+            Some("Apple A18 Pro"),
+            Some("Apple M"),
+            Some("apple m4"),
             Some(""),
             None,
         ] {
             let reason = unaudited("MTL0", gpu).unwrap();
-            assert!(reason.contains("Metal GPUs measured"), "{gpu:?}: {reason}");
+            assert!(reason.contains("Apple M-series"), "{gpu:?}: {reason}");
         }
     }
 }
