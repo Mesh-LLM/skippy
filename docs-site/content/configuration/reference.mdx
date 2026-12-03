@@ -103,7 +103,11 @@ The environment overrides are `SKIPPY_SERVE_ON_DEMAND`,
 | --- | --- |
 | `generation_concurrency` | Set active generation lanes |
 | `continuous_batching` | Serve concurrent lanes in the iteration scheduler |
-| `batch_policy` | Select `prompt_order` (default) to prefill the oldest prompts first, or `arrival_order` |
+| `batch_policy` | Select `prompt_order` (default) to prefill the oldest prompts first, `arrival_order`, or a planned policy: `planned_shortest_first`, which plans each step's prompt chunks across the steps ahead, shortest prompt first, and cuts them so no generating request's gap grows by more than the stall cap, or `planned_co_finish`, which does the same but lets a group's prompts finish together and keeps a held prompt from being overtaken. Planned policies require `batch_checkpoint_capture = "snapshot"` |
+| `batch_plan_stall_cap_ms` | Set the most one step may add to a generating request's gap under a planned policy, in milliseconds. Defaults to 250. Planned policies only |
+| `batch_plan_min_chunk_tokens` | Set the fewest tokens a planned policy cuts a prompt chunk to, unless the chunk ends the lane's offer. Defaults to 256. Planned policies only |
+| `batch_plan_output_bound` | Select `none` (default), or `max_tokens`, where a planned policy reads a request's `max_tokens` as the most it will generate. Planned policies only |
+| `batch_plan_cost` | Select `fixed` (default), where a planned policy prices steps from a measured table, or `online`, where that table's terms are refitted on every finished step. Planned policies only |
 | `batch_prefill_prompts` | Cap the prompts one batch prefills: `all`, or a count. Unset, `arrival_order` takes all and `prompt_order` takes 1 |
 | `batch_prefill_wait` | Select `active` (default), where a batch holding a prompt waits only for the sessions already running, or `wave`, where it waits for a full set of lanes |
 | `batch_mixing` | Select `mixed` (default), where generated tokens join batches that hold prompt chunks, or `separate`, where each batch holds one kind |

@@ -1258,6 +1258,79 @@ fn shared_prefill_tokens_need_an_adaptive_chunk() {
 }
 
 #[test]
+fn planned_batch_policy_settings_parse_and_are_refused_elsewhere() {
+    let stage_with = |flags: &[&str]| {
+        let mut argv = vec!["skippy", "serve", "--model", "missing.gguf"];
+        argv.extend_from_slice(flags);
+        let Command::Serve(args) = parse_test(&argv).unwrap().command else {
+            panic!()
+        };
+        let mut stage: StageConfig =
+            serde_json::from_value(skippy_config::example_config()).unwrap();
+        args.public.settings.apply_stage(&mut stage).map(|()| stage)
+    };
+    let stage = stage_with(&[
+        "--batch-policy",
+        "planned_co_finish",
+        "--batch-checkpoint-capture",
+        "snapshot",
+        "--batch-plan-stall-cap-ms",
+        "120",
+        "--batch-plan-min-chunk-tokens",
+        "512",
+        "--batch-plan-output-bound",
+        "max_tokens",
+        "--batch-plan-cost",
+        "online",
+    ])
+    .unwrap();
+    assert_eq!(
+        stage.batch.policy,
+        Some(skippy_protocol::BatchPolicyKind::PlannedCoFinish)
+    );
+    assert_eq!(
+        stage.batch.plan,
+        skippy_protocol::StepPlanConfig {
+            stall_cap_ms: std::num::NonZeroU32::new(120),
+            min_chunk_tokens: std::num::NonZeroU32::new(512),
+            output_bound: Some(skippy_protocol::PlanOutputBound::MaxTokens),
+            cost: Some(skippy_protocol::PlanCost::Online),
+        }
+    );
+    for (flags, message) in [
+        (
+            &["--batch-policy", "planned_shortest_first"][..],
+            "snapshot",
+        ),
+        (
+            &[
+                "--batch-policy",
+                "planned_shortest_first",
+                "--batch-checkpoint-capture",
+                "split",
+            ][..],
+            "snapshot",
+        ),
+        (&["--batch-plan-stall-cap-ms", "250"][..], "planned"),
+        (
+            &[
+                "--batch-policy",
+                "prompt_order",
+                "--batch-plan-cost",
+                "online",
+            ][..],
+            "planned",
+        ),
+    ] {
+        let error = stage_with(flags).unwrap_err();
+        assert!(
+            format!("{error:#}").contains(message),
+            "{flags:?}: {error:#}"
+        );
+    }
+}
+
+#[test]
 fn documented_example_is_a_valid_complete_settings_file() {
     let package_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = package_root.join("../../docs/SERVING_SETTINGS.md");
