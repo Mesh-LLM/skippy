@@ -542,4 +542,15 @@ mod tests {
         );
         assert!(refusal(listed).contains("Clef requires the complete model"));
     }
+
+    #[test]
+    fn a_decision_gguf_refuses_an_oversized_context_before_its_weights_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let model = directory.path().join("clef.gguf");
+        std::fs::write(&model, gguf_declaring("clef")).unwrap();
+        let mut request = request();
+        request.runtime.config.model_path = Some(model.to_string_lossy().into_owned());
+        request.runtime.config.ctx_size = 32_768;
+        assert!(refusal(request.load_served(None)).contains("ctx_size 32768"));
+    }
 }
