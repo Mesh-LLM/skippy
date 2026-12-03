@@ -1,0 +1,46 @@
+name: Dependency advisories
+
+on:
+  pull_request:
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+      - 'ci/automation.just'
+      - '.github/workflows/cargo-deny.yml'
+  push:
+    branches: [main]
+    paths:
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - 'deny.toml'
+      - 'ci/automation.just'
+      - '.github/workflows/cargo-deny.yml'
+  # New advisories are published against unchanged lockfiles.
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo deny advisories
+    if: github.event_name != 'schedule' || github.repository == 'Mesh-LLM/skippy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cache: 'false'
+      # Outside the checkout so the repository's toolchain and linkers don't apply.
+      - name: Install cargo-deny
+        working-directory: ${{ runner.temp }}
+        run: cargo install --locked cargo-deny@0.22.2
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - run: just deny
