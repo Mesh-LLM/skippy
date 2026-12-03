@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::{CacheScanWarning, CachedFileInfo, CachedRepoInfo, CachedRevisionInfo, HFCacheInfo};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use sha2::{Digest, Sha256};
 
 pub(crate) struct CacheLock {
     _file: File,
@@ -75,6 +77,39 @@ pub(crate) async fn acquire_lock(
 }
 
 pub(crate) async fn write_ref(
+    cache_dir: &Path,
+    repo_folder: &str,
+    revision: &str,
+    commit_hash: &str,
+) -> crate::error::HFResult<()> {
+    let _lock = lock_ref(cache_dir, repo_folder, revision).await?;
+    write_ref_locked(cache_dir, repo_folder, revision, commit_hash)
+}
+
+pub(crate) async fn write_ref_if_current(
+    cache_dir: &Path,
+    repo_folder: &str,
+    revision: &str,
+    expected: &str,
+    commit_hash: &str,
+) -> crate::error::HFResult<()> {
+    let _lock = lock_ref(cache_dir, repo_folder, revision).await?;
+    if read_ref_sync(cache_dir, repo_folder, revision)?.as_deref() == Some(expected) {
+        write_ref_locked(cache_dir, repo_folder, revision, commit_hash)?;
+    }
+    Ok(())
+}
+
+async fn lock_ref(
+    cache_dir: &Path,
+    repo_folder: &str,
+    revision: &str,
+) -> crate::error::HFResult<CacheLock> {
+    let key = URL_SAFE_NO_PAD.encode(Sha256::digest(revision.as_bytes()));
+    acquire_lock(cache_dir, &format!("{repo_folder}/refs"), &key).await
+}
+
+fn write_ref_locked(
     cache_dir: &Path,
     repo_folder: &str,
     revision: &str,

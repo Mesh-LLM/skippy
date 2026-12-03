@@ -298,14 +298,11 @@ impl<T: RepoType> HFRepository<T> {
                 total_files: 1,
                 total_bytes,
             });
-            let wrapped = wrap_stream_with_progress(
-                Box::new(Box::pin(stream)),
-                params.progress,
-                params.filename,
-                total_bytes,
-            );
+            let stream: HFByteStream = Box::new(Box::pin(stream));
             #[cfg(target_family = "wasm")]
-            let wrapped = buffer_wasm_stream(wrapped);
+            let stream = buffer_wasm_stream(stream);
+            let wrapped =
+                wrap_stream_with_progress(stream, params.progress, params.filename, total_bytes);
             return Ok((content_length, wrapped));
         }
 
@@ -343,14 +340,11 @@ impl<T: RepoType> HFRepository<T> {
             total_files: 1,
             total_bytes,
         });
-        let wrapped = wrap_stream_with_progress(
-            Box::new(Box::pin(stream)),
-            params.progress,
-            params.filename,
-            total_bytes,
-        );
+        let stream: HFByteStream = Box::new(Box::pin(stream));
         #[cfg(target_family = "wasm")]
-        let wrapped = buffer_wasm_stream(wrapped);
+        let stream = buffer_wasm_stream(stream);
+        let wrapped =
+            wrap_stream_with_progress(stream, params.progress, params.filename, total_bytes);
         Ok((content_length, wrapped))
     }
 
@@ -432,17 +426,30 @@ impl<T: RepoType> HFRepository<T> {
             return Ok(existing);
         }
 
-        let etag = extract_etag(&head_response);
-        let content_id = file_hash.as_deref().or(etag.as_deref());
+        let commit = extract_commit_hash(&head_response)
+            .map(|commit| admit_commit(&commit, revision))
+            .transpose()?;
+        let pinned = commit
+            .as_deref()
+            .or_else(|| cache::is_commit_hash(revision).then_some(revision));
+        let validator = strong_file_etag(&head_response);
+        let content_id = file_hash
+            .as_deref()
+            .or_else(|| validator.and_then(|tag| tag.to_str().ok()));
         let local = LocalDownload::prepare(
             local_dir,
             &params.filename,
             &url,
-            content_id.unwrap_or_default(),
+            content_id.or(pinned).unwrap_or_default(),
         )
         .await?;
 
         if let Some(file_hash) = file_hash {
+            if local.has_completed_xet_file(file_size, params.force_download) {
+                let path = local.publish_staged().await?;
+                emit_local_file_complete(params, file_size);
+                return Ok(path);
+            }
             self.xet_download_to_path(
                 revision,
                 crate::xet::XetFileTarget {
@@ -455,22 +462,38 @@ impl<T: RepoType> HFRepository<T> {
                 &params.progress,
             )
             .await?;
-            return local.publish(&local.staged);
+            return local.publish_staged().await;
         }
 
+        let download_url = if let Some(commit) = pinned {
+            self.hf_client.download_url(
+                self.repo_type.url_prefix(),
+                &repo_path,
+                commit,
+                &params.filename,
+            )?
+        } else {
+            url
+        };
         let incomplete_path = cache::incomplete_path(&local.staged);
         let resume_offset = match cache::partial_download_state(
             &incomplete_path,
             file_size,
-            params.force_download || content_id.is_none(),
+            params.force_download || (pinned.is_none() && validator.is_none()),
         )? {
             cache::PartialDownloadState::Resume(offset) => offset,
             // A full-sized incomplete file can remain after a body read fails.
             cache::PartialDownloadState::Complete | cache::PartialDownloadState::Restart => 0,
         };
+        let mut headers = headers;
+        if resume_offset > 0
+            && let Some(tag) = validator.filter(|_| pinned.is_none())
+        {
+            headers.insert(reqwest::header::IF_RANGE, tag.clone());
+        }
         let (response, write_offset) = self
             .http_download_response(
-                &url,
+                &download_url,
                 &repo_path,
                 &params.filename,
                 headers,
@@ -478,16 +501,25 @@ impl<T: RepoType> HFRepository<T> {
                 file_size,
             )
             .await?;
+        // A full fallback can legitimately return a newer version. Keep it
+        // outside the resumable slot unless it matches the original validator.
+        let transfer_path = if pinned.is_some()
+            || validator.is_some_and(|tag| strong_file_etag(&response) == Some(tag))
+        {
+            incomplete_path
+        } else {
+            local.staged.clone()
+        };
         stream_response_to_file_with_progress(
             response,
-            &incomplete_path,
+            &transfer_path,
             &params.progress,
             Some(&params.filename),
             file_size,
             write_offset,
         )
         .await?;
-        let path = local.publish(&incomplete_path)?;
+        let path = local.publish(transfer_path).await?;
         emit_local_file_complete(params, file_size);
         Ok(path)
     }
@@ -660,12 +692,62 @@ impl<T: RepoType> HFRepository<T> {
         } else {
             None
         };
-        let (head_response, cached_version) = self
+        let (mut head_response, cached_version) = self
             .head_for_cached_download(&url, cache_dir, repo_folder, revision, cached_version)
             .await?;
 
-        let status = head_response.status();
+        if head_response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            let version = cached_version.ok_or_else(|| {
+                HFError::malformed_response_at("304 Not Modified without cached ETag", url.clone())
+            })?;
+            let response_commit = extract_commit_hash(&head_response);
+            let commit_hash = response_commit.as_deref().unwrap_or(&version.commit);
+            let etag = admit_etag(&version.etag)?;
+            let commit_hash = admit_commit(commit_hash, revision)?;
+            let lock = cache::acquire_lock(cache_dir, repo_folder, &etag).await?;
+            let blob = cache::blob_path(cache_dir, repo_folder, &etag);
+            if blob.is_file() && std::fs::File::open(&blob).is_ok() {
+                cache::create_pointer_symlink(
+                    &lock,
+                    cache_dir,
+                    repo_folder,
+                    &commit_hash,
+                    &params.filename,
+                    &etag,
+                    false,
+                )
+                .await?;
+                if response_commit.is_some() && !cache::is_commit_hash(revision) {
+                    cache::write_ref_if_current(
+                        cache_dir,
+                        repo_folder,
+                        revision,
+                        &version.commit,
+                        &commit_hash,
+                    )
+                    .await?;
+                }
+                return Ok(cache::snapshot_path(
+                    cache_dir,
+                    repo_folder,
+                    &commit_hash,
+                    &params.filename,
+                ));
+            }
+            drop(lock);
+            head_response = self
+                .hf_client
+                .head_with_relative_redirects(&url, &self.hf_client.auth_headers())
+                .await?;
+            if head_response.status() == reqwest::StatusCode::NOT_MODIFIED {
+                return Err(HFError::malformed_response_at(
+                    "304 Not Modified without a usable cached blob",
+                    url,
+                ));
+            }
+        }
 
+        let status = head_response.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(mark_no_exist_and_return_error(
                 cache_dir,
@@ -676,37 +758,6 @@ impl<T: RepoType> HFRepository<T> {
                 &params.filename,
             )
             .await);
-        }
-
-        if status == reqwest::StatusCode::NOT_MODIFIED {
-            let version = cached_version.ok_or_else(|| {
-                HFError::malformed_response_at("304 Not Modified without cached ETag", url.clone())
-            })?;
-            let response_commit = extract_commit_hash(&head_response);
-            let commit_hash = response_commit.as_deref().unwrap_or(&version.commit);
-            // A headerless 304 can reuse the cached snapshot without writing the
-            // ref. Another download may advance the ref after our HEAD finishes.
-            let ref_to_update = if response_commit.is_some() {
-                revision
-            } else {
-                &version.commit
-            };
-            let etag = admit_etag(&version.etag)?;
-            let commit_hash = admit_commit(commit_hash, revision)?;
-            let lock = cache::acquire_lock(cache_dir, repo_folder, &etag).await?;
-            return finalize_cached_file(
-                &lock,
-                CachedFileTarget {
-                    cache_dir,
-                    repo_folder,
-                    revision: ref_to_update,
-                    commit_hash: &commit_hash,
-                    filename: &params.filename,
-                    etag: &etag,
-                },
-                false,
-            )
-            .await;
         }
 
         let etag = extract_etag(&head_response)
@@ -877,13 +928,19 @@ impl<T: RepoType> HFRepository<T> {
 
         let partial = cache::partial_download_state(&incomplete_path, file_size, force_download)?;
         if partial != cache::PartialDownloadState::Complete {
+            let pinned_url = self.hf_client.download_url(
+                self.repo_type.url_prefix(),
+                &repo_path,
+                &commit_hash,
+                &params.filename,
+            )?;
             let resume_offset = match partial {
                 cache::PartialDownloadState::Resume(offset) => offset,
                 _ => 0,
             };
             let (response, write_offset) = self
                 .http_download_response(
-                    &url,
+                    &pinned_url,
                     &repo_path,
                     &params.filename,
                     self.hf_client.auth_headers(),
@@ -932,10 +989,11 @@ impl<T: RepoType> HFRepository<T> {
         url: &str,
         repo_path: &str,
         filename: &str,
-        headers: reqwest::header::HeaderMap,
+        mut headers: reqwest::header::HeaderMap,
         resume_offset: u64,
         file_size: u64,
     ) -> HFResult<(reqwest::Response, u64)> {
+        let validator = headers.get(reqwest::header::IF_RANGE);
         let response = self
             .http_download_response_once(url, repo_path, filename, headers.clone(), resume_offset)
             .await?;
@@ -944,6 +1002,7 @@ impl<T: RepoType> HFRepository<T> {
         }
         if response.status() == reqwest::StatusCode::PARTIAL_CONTENT
             && content_range_matches(response.headers(), resume_offset, file_size)
+            && validator.is_none_or(|tag| strong_file_etag(&response) == Some(tag))
         {
             return Ok((response, resume_offset));
         }
@@ -952,6 +1011,7 @@ impl<T: RepoType> HFRepository<T> {
             resume_offset,
             "server did not return a valid partial response; restarting download"
         );
+        headers.remove(reqwest::header::IF_RANGE);
         let response = self
             .http_download_response_once(url, repo_path, filename, headers, 0)
             .await?;
@@ -1220,7 +1280,7 @@ impl<T: RepoType> HFRepository<T> {
             let mut local_cached = Vec::new();
             for meta in file_metas {
                 let dest = local_dir.join(&meta.filename);
-                if dest.exists() && !force {
+                if dest.is_file() && !force {
                     local_cached.push(meta.filename);
                     continue;
                 }
@@ -1266,6 +1326,18 @@ impl<T: RepoType> HFRepository<T> {
                     )?;
                     let download =
                         LocalDownload::prepare(local_dir, &m.filename, &url, hash).await?;
+                    if download.has_completed_xet_file(m.file_size, params.force_download) {
+                        download.publish_staged().await?;
+                        params.progress.emit(DownloadEvent::Progress {
+                            files: vec![FileProgress {
+                                filename: m.filename.clone(),
+                                bytes_completed: m.file_size,
+                                total_bytes: m.file_size,
+                                status: FileStatus::Complete,
+                            }],
+                        });
+                        continue;
+                    }
                     batch_files.push(crate::xet::XetBatchFile {
                         hash: hash.clone(),
                         file_size: m.file_size,
@@ -1282,7 +1354,7 @@ impl<T: RepoType> HFRepository<T> {
                 )
                 .await?;
                 for download in downloads {
-                    download.publish(&download.staged)?;
+                    download.publish_staged().await?;
                 }
                 Ok(())
             };
@@ -1433,7 +1505,12 @@ impl<T: RepoType> HFRepository<T> {
                     path: blob,
                     filename: representative.filename.clone(),
                 });
-                pending_groups.push((etag, new_blob, missing_metas));
+                pending_groups.push((
+                    etag,
+                    new_blob,
+                    representative.filename.clone(),
+                    missing_metas,
+                ));
             }
 
             if !locked_cached_progress.is_empty() {
@@ -1449,7 +1526,7 @@ impl<T: RepoType> HFRepository<T> {
             )
             .await?;
 
-            for (etag, new_blob, metas) in pending_groups {
+            for (etag, new_blob, representative, metas) in pending_groups {
                 let lock = locks.get(&etag).ok_or_else(|| {
                     HFError::Other(format!("missing cache lock for Xet ETag {etag}"))
                 })?;
@@ -1469,6 +1546,16 @@ impl<T: RepoType> HFRepository<T> {
                     .await?;
                     if result.references_blob {
                         blob_must_be_preserved = true;
+                    }
+                    if meta.filename != representative {
+                        params.progress.emit(DownloadEvent::Progress {
+                            files: vec![FileProgress {
+                                filename: meta.filename,
+                                bytes_completed: meta.file_size,
+                                total_bytes: meta.file_size,
+                                status: FileStatus::Complete,
+                            }],
+                        });
                     }
                 }
             }
@@ -1500,6 +1587,23 @@ impl<T: RepoType> HFRepository<T> {
             .join("snapshots")
             .join(&commit_hash))
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn strong_file_etag(response: &reqwest::Response) -> Option<&reqwest::header::HeaderValue> {
+    response
+        .headers()
+        .get(constants::HEADER_X_LINKED_ETAG)
+        .or_else(|| response.headers().get(reqwest::header::ETAG))
+        .filter(|tag| {
+            let value = tag.as_bytes();
+            value.len() >= 2
+                && value[0] == b'"'
+                && value[value.len() - 1] == b'"'
+                && value[1..value.len() - 1]
+                    .iter()
+                    .all(|&byte| byte == 0x21 || (0x23..=0x7e).contains(&byte) || byte >= 0x80)
+        })
 }
 
 #[cfg(not(target_family = "wasm"))]

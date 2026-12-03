@@ -387,9 +387,9 @@ pub(crate) fn extract_file_size(response: &reqwest::Response) -> Option<u64> {
 
 /// File size for a file that will be downloaded through Xet.
 ///
-/// Xet downloads need the size up front, so a missing or invalid `X-Linked-Size` header on a
-/// Xet file is a malformed response rather than a `0` fallback: the Xet client bounds the
-/// reconstruction by the given size, so a fabricated `0` would silently produce an empty file.
+/// Xet downloads need the size up front. Redirects require a valid `X-Linked-Size`.
+/// A direct response can use `Content-Length` when `X-Linked-Size` is absent.
+/// A present but invalid linked size is malformed and blocks that fallback.
 pub(crate) fn extract_xet_file_size(response: &reqwest::Response, filename: &str) -> HFResult<u64> {
     extract_file_size(response)
         .ok_or_else(|| missing_xet_file_size_error(filename, response.url().to_string()))

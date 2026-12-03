@@ -58,6 +58,7 @@ pub(crate) async fn mock_hub(routes: &[(&str, &str)]) -> (HFClient, JoinHandle<(
     });
     let client = HFClient::builder()
         .endpoint(endpoint)
+        .client_builder(|| reqwest::Client::builder().no_proxy())
         .token("test-token")
         .retry_max_attempts(0)
         .build()

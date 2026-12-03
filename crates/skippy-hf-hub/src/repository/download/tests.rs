@@ -70,6 +70,101 @@ async fn not_modified_uses_response_commit_and_updates_ref() {
     assert!(saw_conditional_header.load(Ordering::Relaxed));
 }
 
+#[cfg(not(windows))]
+#[tokio::test]
+async fn conditional_hit_recovers_a_missing_blob_and_preserves_a_newer_ref() {
+    const NEWER: &str = "2222222222222222222222222222222222222222";
+    let repo_folder = "models--owner--repo";
+    for missing in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let blob = cache::blob_path(dir.path(), repo_folder, TEST_ETAG);
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, b"old").unwrap();
+        let lock = cache::acquire_lock(dir.path(), repo_folder, TEST_ETAG)
+            .await
+            .unwrap();
+        cache::create_pointer_symlink(
+            &lock,
+            dir.path(),
+            repo_folder,
+            OLD_COMMIT,
+            "model.bin",
+            TEST_ETAG,
+            false,
+        )
+        .await
+        .unwrap();
+        drop(lock);
+        cache::write_ref(dir.path(), repo_folder, "main", OLD_COMMIT)
+            .await
+            .unwrap();
+        if missing {
+            std::fs::remove_file(&blob).unwrap();
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let cache_dir = dir.path().to_path_buf();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request_head(&mut socket)
+                .await
+                .unwrap()
+                .to_ascii_lowercase();
+            assert!(request.contains("if-none-match:"));
+            if !missing {
+                cache::write_ref(&cache_dir, repo_folder, "main", NEWER)
+                    .await
+                    .unwrap();
+            }
+            let response = format!(
+                "HTTP/1.1 304 Not Modified\r\nX-Repo-Commit: {TEST_COMMIT}\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            drop(socket);
+            if missing {
+                for (method, body) in [("HEAD", ""), ("GET", "new")] {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_request_head(&mut socket).await.unwrap();
+                    assert!(request.starts_with(method));
+                    assert!(!request.to_ascii_lowercase().contains("if-none-match:"));
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nETag: \"new-etag\"\r\nX-Repo-Commit: {TEST_COMMIT}\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let client = HFClientBuilder::new()
+            .endpoint(endpoint)
+            .cache_dir(dir.path())
+            .client_builder(|| reqwest::Client::builder().no_proxy())
+            .retry_max_attempts(0)
+            .request_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let path = client
+            .model("owner", "repo")
+            .download_file()
+            .filename("model.bin")
+            .send()
+            .await
+            .unwrap();
+        finish_fixture(server).await;
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            if missing { b"new" } else { b"old" }
+        );
+        let current = cache::read_ref(dir.path(), repo_folder, "main")
+            .await
+            .unwrap();
+        assert_eq!(
+            current.as_deref(),
+            Some(if missing { TEST_COMMIT } else { NEWER })
+        );
+    }
+}
+
 #[tokio::test]
 async fn cache_download_reuses_regular_snapshot_and_updates_ref() {
     let get_count = Arc::new(AtomicUsize::new(0));
@@ -253,7 +348,7 @@ async fn cache_download_does_not_store_failed_get_body() {
     );
     let (hub, server) = mock_hub(&[
         ("HEAD /owner/repo/resolve/main/model.bin HTTP/1.1", &redirect),
-        ("GET /owner/repo/resolve/main/model.bin HTTP/1.1", &redirect),
+        (&format!("GET /owner/repo/resolve/{TEST_COMMIT}/model.bin HTTP/1.1"), &redirect),
         (
             "GET /cdn/model.bin HTTP/1.1",
             "HTTP/1.1 403 Forbidden\r\nContent-Length: 13\r\nConnection: close\r\n\r\nAccess Denied",
@@ -283,6 +378,84 @@ async fn cache_download_does_not_store_failed_get_body() {
     let repo_folder = "models--owner--repo";
     assert!(!cache::blob_path(dir.path(), repo_folder, TEST_ETAG).exists());
     assert!(!cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin").exists());
+}
+
+#[tokio::test]
+async fn cache_resume_uses_the_commit_returned_by_head() {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nETag: \"{TEST_ETAG}\"\r\nX-Repo-Commit: {TEST_COMMIT}\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"
+    );
+    let pinned_get = format!("GET /owner/repo/resolve/{TEST_COMMIT}/model.bin HTTP/1.1");
+    let (hub, server) = mock_hub(&[
+        ("HEAD /owner/repo/resolve/main/model.bin HTTP/1.1", &head),
+        (&pinned_get, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\nConnection: close\r\n\r\nefghij"),
+    ]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let blob = cache::blob_path(dir.path(), "models--owner--repo", TEST_ETAG);
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(cache::incomplete_path(&blob), b"abcd").unwrap();
+    let client = HFClientBuilder::new()
+        .endpoint(hub.endpoint())
+        .cache_dir(dir.path())
+        .client_builder(|| reqwest::Client::builder().no_proxy())
+        .retry_max_attempts(0)
+        .build()
+        .unwrap();
+    let path = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .send()
+        .await
+        .unwrap();
+    server.abort();
+    assert_eq!(std::fs::read(path).unwrap(), b"abcdefghij");
+}
+
+#[tokio::test]
+async fn local_resume_restarts_when_the_server_returns_a_different_validator() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for (index, (method, response)) in [
+            ("HEAD", "HTTP/1.1 200 OK\r\nETag: \"old\"\r\nContent-Length: 10\r\nConnection: close\r\n\r\n"),
+            ("GET", "HTTP/1.1 206 Partial Content\r\nETag: \"new\"\r\nContent-Range: bytes 4-9/10\r\nContent-Length: 6\r\nConnection: close\r\n\r\n456789"),
+            ("GET", "HTTP/1.1 200 OK\r\nETag: \"new\"\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789"),
+        ].into_iter().enumerate() {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request_head(&mut socket).await.unwrap().to_ascii_lowercase();
+            assert!(request.starts_with(&method.to_ascii_lowercase()));
+            assert_eq!(request.contains("range: bytes=4-"), index == 1);
+            assert_eq!(request.contains("if-range: \"old\""), index == 1);
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{endpoint}/owner/repo/resolve/main/model.bin");
+    let local = super::LocalDownload::prepare(dir.path(), "model.bin", &url, "\"old\"")
+        .await
+        .unwrap();
+    let partial = cache::incomplete_path(&local.staged);
+    std::fs::write(&partial, b"abcd").unwrap();
+    drop(local);
+    let client = HFClientBuilder::new()
+        .endpoint(endpoint)
+        .client_builder(|| reqwest::Client::builder().no_proxy())
+        .retry_max_attempts(0)
+        .request_timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let path = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .local_dir(dir.path())
+        .send()
+        .await
+        .unwrap();
+    finish_fixture(server).await;
+    assert_eq!(std::fs::read(path).unwrap(), b"0123456789");
+    assert_eq!(std::fs::read(partial).unwrap(), b"abcd");
 }
 
 #[cfg(not(windows))]
@@ -361,13 +534,23 @@ async fn headerless_304_revalidates_after_a_concurrent_ref_update() {
         .await
         .unwrap();
 
-    server.await.unwrap();
+    finish_fixture(server).await;
     assert_eq!(
         path,
         cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin")
     );
     assert_eq!(std::fs::read(path).unwrap(), b"new content");
     assert_eq!(std::fs::read(blob).unwrap(), b"old content");
+}
+
+async fn finish_fixture(mut server: tokio::task::JoinHandle<()>) {
+    match tokio::time::timeout(std::time::Duration::from_secs(5), &mut server).await {
+        Ok(result) => result.unwrap(),
+        Err(_) => {
+            server.abort();
+            panic!("fixture did not finish");
+        }
+    }
 }
 
 async fn start_metadata_server(get_count: Arc<AtomicUsize>) -> String {

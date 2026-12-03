@@ -48,6 +48,7 @@ rustls-tls = ["reqwest/rustls"]
 socks = ["reqwest/socks"]
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+tempfile = "3"
 # Reqwest needs this version to follow redirects for bracketed filenames.
 tower-http = { version = "0.6.9", default-features = false }
 
