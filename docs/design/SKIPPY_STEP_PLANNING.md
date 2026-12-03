@@ -28,7 +28,7 @@ depend on the runtime.
 | `StepPolicy` | `plan(&mut self, view, cost) -> Result<StepDecision, PlanError>`, `observe(shape, took)` after the step ran, `telemetry()` for its parameters and learned values. A policy may keep state that follows from its own past plans and the steps that ran. |
 | `StepCostModel` | `predict(shape)`, `observe(shape, took)`, `terms()` and `set_terms(terms)` as plain data, `note_host(sample)`. Object safe. |
 | `FixedStepCost` | the GB10 fit (sched-sim) with the measured mixing table and a per-microbatch term; never refits. |
-| `OnlineStepCost` | the same linear terms refitted on every step by recursive least squares with forgetting: features scaled to order one, covariance symmetrised and its trace capped, a fixed amount of arithmetic per step. |
+| `OnlineStepCost` | the same linear terms refitted on every step by recursive least squares with forgetting 0.995: features scaled to order one, covariance symmetrised, and each direction's variance bounded on its own, so terms the steps do not excite cannot wind up and the rest keep following change (a +0.6 ms per decode row change is followed in about 380-410 steps after 3k-190k steady ones). A fixed amount of arithmetic per step. |
 | `SharedCostTerms` | terms published from another thread (mesh-llm), read without a lock (sequence-numbered atomics). |
 | `HostMetrics` | the host's state (`HostSample`: memory pressure, device temperature, clock share); `NoHostMetrics` reports nothing. |
 | `SetupAwarePartition` | SSP-S and SSP-CF. |
@@ -110,11 +110,22 @@ snapshots. Policies do not choose what is cached.
 
 ### Cost per decision
 
-Measured with `benches/step_planner.rs` (sandbox x86; median microseconds):
-about 3-5 with 1 waiting prompt, 20-30 with 4, 700-1,100 with 16, and
-200-330 with 64 (bounded by `PLANNED_PROMPTS`). The decision runs on the
-scheduler thread before the step, so it is on the critical path; each step
-reports its own as `skippy.scheduler.plan.planner_us`.
+Measured with `benches/step_planner.rs` (sandbox x86, one run each; median
+microseconds per decision; 4 and 16 generating requests give about the same):
+
+| waiting prompts | shortest first | co-finish |
+|---|---|---|
+| 1 | 3-5 | 3 |
+| 4 | 19-31 | 19-20 |
+| 16 | 700-1,100 (p90 about 1,200) | 730 |
+| 64 | 190-330 | 200 |
+
+The DP prices every grouping of the waiting prompts and grows with about the
+cube of their number: unbounded, 64 waiting prompts took 41 ms a decision.
+`PLANNED_PROMPTS` (16) bounds it; prompts past it, in key order, wait for a
+later group, and aged prompts are always among the 16. The decision runs on
+the scheduler thread before the step, so it is on the critical path; each
+step reports its own as `skippy.scheduler.plan.planner_us`.
 
 ## Where the implementation differs from the design's pseudo-code
 
