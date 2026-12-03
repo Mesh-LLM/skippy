@@ -1,0 +1,38 @@
+//! Step planning: what one GPU step runs, chosen by a [`StepPolicy`] from a
+//! [`StepView`] and priced by a [`StepCostModel`].
+//!
+//! The policy is a pure function of the view and the cost model, so the
+//! direct scheduler, the planned path and the simulator call it the same
+//! way, and it assumes nothing about where the rows run. Its output is a
+//! [`StepPlan`], which cannot be built outside the view's limits.
+
+mod cost;
+mod plan;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+pub use cost::{
+    FixedStepCost, MixGainTable, MixOrSplit, OnlineStepCost, StepCostModel, StepCostSource,
+    StepCostTerms, StepShape,
+};
+pub use plan::{
+    DecodeRows, Held, HoldReason, PlanError, PlannedChunk, StepClass, StepDecision, StepPlan,
+};
+pub use view::{
+    CaptureMode, ChunkGrid, ChunkOffer, GeneratingRequest, MinChunk, OfferBelowFloor, StepLimits,
+    StepTokens, StepView, ViewError, WaitingPrompt,
+};
+
+/// Chooses each step's rows.
+pub trait StepPolicy: Send {
+    /// The name traces carry.
+    fn name(&self) -> &'static str;
+    /// The step to run now, or why no valid one exists for this view.
+    fn plan(
+        &self,
+        view: &StepView<'_>,
+        cost: &dyn StepCostModel,
+    ) -> Result<StepDecision, PlanError>;
+}
