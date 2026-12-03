@@ -928,6 +928,7 @@ struct TurnObserver {
     statuses: std::sync::Mutex<Vec<u16>>,
     bytes: std::sync::Mutex<Vec<u8>>,
     finished: std::sync::Mutex<Vec<crate::wire_bytes::WireBytesCommitment>>,
+    terminal: Notify,
 }
 
 impl crate::wire_bytes::WireBytesObserver for TurnObserver {
@@ -940,6 +941,7 @@ impl crate::wire_bytes::WireBytesObserver for TurnObserver {
     }
     fn finish(&self, commitment: crate::wire_bytes::WireBytesCommitment) {
         self.finished.lock().unwrap().push(commitment);
+        self.terminal.notify_one();
     }
 }
 
@@ -997,6 +999,14 @@ async fn every_websocket_turn_passes_the_host_exchange_policy() {
     let denied = terminal(&mut socket).await;
     assert_eq!(denied.last().unwrap()["status"], 403);
 
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while policy.observed.finished.lock().unwrap().len() < 2 {
+            policy.observed.terminal.notified().await;
+        }
+    })
+    .await
+    .expect("both turns finished observation");
+
     let received = policy.received.lock().unwrap();
     assert_eq!(received.len(), 2);
     for (method, path, _) in received.iter() {
@@ -1019,4 +1029,39 @@ async fn every_websocket_turn_passes_the_host_exchange_policy() {
             .iter()
             .all(|commitment| commitment.incomplete.is_none())
     );
+}
+
+#[tokio::test]
+async fn writer_failure_after_enqueue_commits_only_the_flushed_prefix() {
+    use super::{Message, WireBytesIncomplete, WireBytesTap, finish_turn_observation, send_value};
+    use crate::wire_bytes::commit_wire_bytes;
+
+    let observer = Arc::new(TurnObserver::default());
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+    let first = json!({"type": "response.created"});
+    let first_text = first.to_string();
+    let producer = async {
+        let mut tap = Some(Box::new(WireBytesTap::new(Some(observer.clone()))));
+        send_value(&sender, first, &mut tap).await.unwrap();
+        let terminal = json!({"type": "response.completed"});
+        assert!(send_value(&sender, terminal, &mut tap).await.is_err());
+        finish_turn_observation(tap);
+    };
+    let writer = async {
+        let mut sink = futures_util::sink::drain();
+        assert!(receiver.recv().await.unwrap().write_to(&mut sink).await);
+
+        let mut failed_sink = Box::pin(futures_util::sink::unfold((), |(), _: Message| async {
+            Err::<(), _>(std::io::Error::other("fixture writer failed"))
+        }));
+        let terminal = receiver.recv().await.unwrap();
+        assert!(observer.finished.lock().unwrap().is_empty());
+        assert!(!terminal.write_to(&mut failed_sink).await);
+    };
+    tokio::join!(producer, writer);
+
+    let mut expected = commit_wire_bytes(first_text.as_bytes());
+    expected.incomplete = Some(WireBytesIncomplete::TransportError);
+    assert_eq!(*observer.bytes.lock().unwrap(), first_text.as_bytes());
+    assert_eq!(*observer.finished.lock().unwrap(), vec![expected]);
 }

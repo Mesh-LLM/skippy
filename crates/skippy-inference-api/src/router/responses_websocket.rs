@@ -5,14 +5,17 @@ use std::{collections::VecDeque, net::SocketAddr, sync::Arc, time::Duration};
 use axum::{
     extract::{
         ConnectInfo, Extension, State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use serde_json::Value;
-use tokio::{sync::mpsc, task::JoinSet};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinSet,
+};
 
 use super::{FrontendState, agent_session_from_header};
 use crate::{
@@ -24,11 +27,48 @@ use crate::{
         ResponsesSession, ResponsesSessionExecutor, WebSocketErrorEvent,
         caller_scope_for_http_peer, websocket_idle_timeout_error as idle_timeout_error,
     },
-    wire_bytes::WireBytesTap,
+    wire_bytes::{WireBytesIncomplete, WireBytesTap},
 };
 
 const CONTROL_QUEUE: usize = 4;
 const WRITER_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+
+enum OutboundFrame {
+    Unobserved(Message),
+    Observed {
+        text: Utf8Bytes,
+        tap: Box<WireBytesTap>,
+        written: oneshot::Sender<Box<WireBytesTap>>,
+    },
+}
+
+impl OutboundFrame {
+    async fn write_to(self, sink: &mut (impl Sink<Message> + Unpin)) -> bool {
+        match self {
+            Self::Unobserved(message) => {
+                let close = matches!(message, Message::Close(_));
+                // Reading a peer Close queues the automatic reply in Tungstenite.
+                if close && sink.flush().await.is_err() {
+                    return false;
+                }
+                sink.send(message).await.is_ok() && !close
+            }
+            Self::Observed {
+                text,
+                mut tap,
+                written,
+            } => {
+                if sink.send(Message::Text(text.clone())).await.is_err() {
+                    tap.finish(Some(WireBytesIncomplete::TransportError));
+                    return false;
+                }
+                tap.update(text.as_bytes());
+                let _ = written.send(tap);
+                true
+            }
+        }
+    }
+}
 
 pub(super) async fn responses_websocket(
     State(state): State<FrontendState>,
@@ -124,8 +164,8 @@ impl Connection {
         let idle = tokio::time::sleep(idle_timeout);
         tokio::pin!(idle);
         let (mut sink, mut incoming) = socket.split();
-        let (events_tx, mut events_rx) = mpsc::channel::<Message>(outbound_capacity);
-        let (control_tx, mut control_rx) = mpsc::channel::<Message>(CONTROL_QUEUE);
+        let (events_tx, mut events_rx) = mpsc::channel::<OutboundFrame>(outbound_capacity);
+        let (control_tx, mut control_rx) = mpsc::channel::<OutboundFrame>(CONTROL_QUEUE);
         let mut writer = tokio::spawn(async move {
             let mut events_open = true;
             let mut control_open = true;
@@ -148,14 +188,7 @@ impl Connection {
                     },
                     else => break,
                 };
-                let close = matches!(message, Message::Close(_));
-                // Reading a peer Close queues its automatic reply and marks
-                // the protocol closing. Flush that reply before attempting an
-                // explicit server Close (which may then be rejected as closed).
-                if close && sink.flush().await.is_err() {
-                    break;
-                }
-                if sink.send(message).await.is_err() || close {
+                if !message.write_to(&mut sink).await {
                     break;
                 }
             }
@@ -221,15 +254,15 @@ impl Connection {
             )
             .with_code("websocket_connection_limit_reached");
             let _ = try_send_error(&control_tx, &error);
-            let _ = control_tx.try_send(Message::Close(None));
+            let _ = control_tx.try_send(OutboundFrame::Unobserved(Message::Close(None)));
         } else if matches!(exit, ConnectionExit::Idle) {
             let _ = try_send_error(&control_tx, &idle_timeout_error());
-            let _ = control_tx.try_send(Message::Close(None));
+            let _ = control_tx.try_send(OutboundFrame::Unobserved(Message::Close(None)));
         } else if matches!(
             exit,
             ConnectionExit::PeerClosed | ConnectionExit::OutboundBackpressure
         ) {
-            let _ = control_tx.try_send(Message::Close(None));
+            let _ = control_tx.try_send(OutboundFrame::Unobserved(Message::Close(None)));
         }
         drop(control_tx);
 
@@ -244,8 +277,8 @@ impl Connection {
         pending: &mut VecDeque<Value>,
         active: &mut JoinSet<()>,
         max_pending: usize,
-        events: &mpsc::Sender<Message>,
-        control: &mpsc::Sender<Message>,
+        events: &mpsc::Sender<OutboundFrame>,
+        control: &mpsc::Sender<OutboundFrame>,
     ) -> bool {
         match message {
             Message::Text(text) => self.handle_text(&text, pending, active, max_pending, events),
@@ -260,7 +293,7 @@ impl Connection {
                 try_send_error(events, &error).is_ok()
             }
             Message::Close(frame) => {
-                let _ = control.try_send(Message::Close(frame));
+                let _ = control.try_send(OutboundFrame::Unobserved(Message::Close(frame)));
                 false
             }
         }
@@ -272,7 +305,7 @@ impl Connection {
         pending: &mut VecDeque<Value>,
         active: &mut JoinSet<()>,
         max_pending: usize,
-        events: &mpsc::Sender<Message>,
+        events: &mpsc::Sender<OutboundFrame>,
     ) -> bool {
         let value = match serde_json::from_str::<Value>(text) {
             Ok(value) => value,
@@ -325,7 +358,7 @@ fn start_pending(
     pending: &mut VecDeque<Value>,
     active: &mut JoinSet<()>,
     connection: &Connection,
-    events: mpsc::Sender<Message>,
+    events: mpsc::Sender<OutboundFrame>,
 ) -> bool {
     while active.is_empty() {
         let Some(value) = pending.pop_front() else {
@@ -387,7 +420,7 @@ async fn run_turn(
     prepared: crate::responses::PreparedResponsesTurn,
     context: InferenceLifecycleContext,
     mut request_lifecycle: RequestLifecycle,
-    events: mpsc::Sender<Message>,
+    events: mpsc::Sender<OutboundFrame>,
     policy: Option<Arc<dyn HttpExchangePolicy>>,
     exchange: Option<(Arc<HeaderMap>, Vec<u8>)>,
 ) {
@@ -398,7 +431,10 @@ async fn run_turn(
         }
         None => WebSocketTurnAdmission::default(),
     };
-    let mut tap = WireBytesTap::new(admission.observer.clone());
+    let mut tap = admission
+        .observer
+        .clone()
+        .map(|observer| Box::new(WireBytesTap::new(Some(observer))));
     if let Some(error) = &admission.denial {
         if let Some(observer) = &admission.observer {
             observer.response_status(error.status().as_u16());
@@ -406,7 +442,7 @@ async fn run_turn(
         session.evict_referenced(previous_response_id.as_deref());
         request_lifecycle.finish_with_usage(error.status(), None, None);
         let _ = send_error(&events, error, &mut tap).await;
-        tap.finish(None);
+        finish_turn_observation(tap);
         return;
     }
     if let Some(observer) = &admission.observer {
@@ -420,7 +456,7 @@ async fn run_turn(
                     session.evict_referenced(previous_response_id.as_deref());
                     request_lifecycle.finish_with_usage(error.status(), None, None);
                     let _ = send_error(&events, &error, &mut tap).await;
-                    tap.finish(None);
+                    finish_turn_observation(tap);
                     return;
                 }
             };
@@ -436,7 +472,7 @@ async fn run_turn(
                     return;
                 }
             }
-            tap.finish(None);
+            finish_turn_observation(tap);
             if execution.is_failed() {
                 session.evict_referenced(previous_response_id.as_deref());
             }
@@ -445,9 +481,9 @@ async fn run_turn(
 }
 
 async fn send_events(
-    sender: &mpsc::Sender<Message>,
+    sender: &mpsc::Sender<OutboundFrame>,
     events: Vec<crate::responses::ResponsesStreamEvent>,
-    tap: &mut WireBytesTap,
+    tap: &mut Option<Box<WireBytesTap>>,
 ) -> Result<(), ()> {
     for event in events {
         send_value(sender, event.data, tap).await?;
@@ -456,9 +492,9 @@ async fn send_events(
 }
 
 async fn send_error(
-    sender: &mpsc::Sender<Message>,
+    sender: &mpsc::Sender<OutboundFrame>,
     error: &InferenceError,
-    tap: &mut WireBytesTap,
+    tap: &mut Option<Box<WireBytesTap>>,
 ) -> Result<(), ()> {
     send_value(
         sender,
@@ -468,29 +504,47 @@ async fn send_error(
     .await
 }
 
-fn try_send_error(sender: &mpsc::Sender<Message>, error: &InferenceError) -> Result<(), ()> {
+fn try_send_error(sender: &mpsc::Sender<OutboundFrame>, error: &InferenceError) -> Result<(), ()> {
     sender
-        .try_send(Message::Text(
+        .try_send(OutboundFrame::Unobserved(Message::Text(
             WebSocketErrorEvent::from_error(error)
                 .into_value()
                 .to_string()
                 .into(),
-        ))
+        )))
         .map_err(|_| ())
 }
 
-/// The host observes the exact text of every frame a turn sends, in order.
+/// Hold the tap in the writer until the socket has accepted and flushed the frame.
 async fn send_value(
-    sender: &mpsc::Sender<Message>,
+    sender: &mpsc::Sender<OutboundFrame>,
     value: Value,
-    tap: &mut WireBytesTap,
+    tap: &mut Option<Box<WireBytesTap>>,
 ) -> Result<(), ()> {
-    let text = value.to_string();
-    tap.update(text.as_bytes());
+    let text = value.to_string().into();
+    let Some(in_flight) = tap.take() else {
+        return sender
+            .send(OutboundFrame::Unobserved(Message::Text(text)))
+            .await
+            .map_err(|_| ());
+    };
+    let (written, returned) = oneshot::channel();
     sender
-        .send(Message::Text(text.into()))
+        .send(OutboundFrame::Observed {
+            text,
+            tap: in_flight,
+            written,
+        })
         .await
-        .map_err(|_| ())
+        .map_err(|_| ())?;
+    *tap = Some(returned.await.map_err(|_| ())?);
+    Ok(())
+}
+
+fn finish_turn_observation(tap: Option<Box<WireBytesTap>>) {
+    if let Some(mut tap) = tap {
+        tap.finish(None);
+    }
 }
 
 async fn finish_writer(writer: &mut tokio::task::JoinHandle<()>, flush: bool) {
