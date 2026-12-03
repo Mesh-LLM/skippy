@@ -473,7 +473,7 @@ fn a_planned_step_cuts_a_long_chunk_under_the_stall_cap_and_keeps_the_rules() {
         .first()
         .expect("a 2048-token chunk stalls three rows past 250 ms");
     assert_eq!(cut.position, 0);
-    assert!(cut.tokens.get() < 2_048 && cut.tokens.get() % 64 == 0);
+    assert!(cut.tokens.get() < 2_048 && cut.tokens.get().is_multiple_of(64));
     assert!(selection.planned.is_some());
 }
 
