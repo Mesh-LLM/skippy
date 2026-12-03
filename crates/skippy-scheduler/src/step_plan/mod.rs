@@ -9,6 +9,7 @@
 mod cost;
 mod partition;
 mod plan;
+mod sources;
 mod view;
 
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub use partition::{
 pub use plan::{
     DecodeRows, Held, HoldReason, PlanError, PlannedChunk, StepClass, StepDecision, StepPlan,
 };
+pub use sources::{HostMetrics, HostSample, NoHostMetrics, PublishedTerms, SharedCostTerms};
 pub use view::{
     CaptureMode, ChunkGrid, ChunkOffer, EngineFacts, GeneratingRequest, MinChunk, OfferBelowFloor,
     PrefixKey, PrefixReuse, Share, StepLimits, StepTokens, StepView, ViewError, WaitingPrompt,
