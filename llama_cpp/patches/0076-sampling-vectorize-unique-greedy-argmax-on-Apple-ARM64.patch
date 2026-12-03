@@ -1,0 +1,325 @@
+From 32f63354d147f857edc0fea297dbcf7432d47f89 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 4 Dec 2026 03:19:50 +1100
+Subject: [PATCH] sampling: vectorize unique greedy selection over unbiased
+ vocabulary spans
+
+---
+ src/CMakeLists.txt                    |   2 +
+ src/skippy/sampling_argmax.cpp        |  82 +++++++++++++++++
+ src/skippy/sampling_argmax.h          |   2 +
+ src/skippy/tests/argmax_vector.cpp    | 124 ++++++++++++++++++++++++++
+ src/skippy/tests/sampling_history.cpp |   4 +
+ 5 files changed, 214 insertions(+)
+ create mode 100644 src/skippy/tests/argmax_vector.cpp
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index cf2efb705..f796376e6 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -609,6 +609,7 @@ if (LLAMA_STAGE_BUILD_TESTS)
+ 
+     add_executable(skippy-sampling-history
+         skippy/tests/sampling_history.cpp
++        skippy/tests/argmax_vector.cpp
+         skippy/tests/resident_checkpoint_gpu.cpp
+         skippy/tests/resident_checkpoint_writer.cpp)
+     target_include_directories(skippy-sampling-history PRIVATE .)
+@@ -617,6 +618,7 @@ if (LLAMA_STAGE_BUILD_TESTS)
+     add_test(NAME skippy_resident_checkpoint_gpu_long COMMAND skippy-sampling-history resident-gpu-long)
+     set_tests_properties(skippy_resident_checkpoint_gpu_long PROPERTIES SKIP_RETURN_CODE 77)
+     target_compile_definitions(skippy-sampling-history PRIVATE LLAMA_STAGE_BUILD_TESTS)
++    add_test(NAME skippy_argmax_vector_parity COMMAND skippy-sampling-history argmax-vector)
+     target_sources(llama PRIVATE skippy/tests/output_reorder_fixture.cpp)
+     function(add_skippy_sampling_history_tests family fixture state)
+         foreach(mode grammar penalty resident argmax)
+diff --git a/src/skippy/sampling_argmax.cpp b/src/skippy/sampling_argmax.cpp
+index 42e777f89..b38aad89d 100644
+--- a/src/skippy/sampling_argmax.cpp
++++ b/src/skippy/sampling_argmax.cpp
+@@ -6,6 +6,10 @@
+ #include <limits>
+ #include <utility>
+ 
++#if defined(__aarch64__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++#include <arm_neon.h>
++#endif
++
+ static bool skippy_sampler_preserves_argmax(
+         uint32_t sampler_type,
+         const skippy_sampling_config * sampling,
+@@ -71,6 +75,7 @@ void skippy_prepare_argmax_plan(
+         int32_t n_vocab) {
+     plan->biases = std::move(biases);
+     plan->biased.clear();
++    plan->unbiased_ranges.clear();
+     plan->biased_tokens.clear();
+     plan->biased_values.clear();
+     if (plan->biases.empty() || n_vocab <= 0) {
+@@ -91,7 +96,81 @@ void skippy_prepare_argmax_plan(
+         }
+         plan->biased_values[static_cast<size_t>(slot[token])].push_back(bias.bias);
+     }
++    auto sorted = plan->biased_tokens;
++    std::sort(sorted.begin(), sorted.end());
++    int32_t begin = 0;
++    for (int32_t token : sorted) {
++        if (begin < token) { plan->unbiased_ranges.emplace_back(begin, token); }
++        begin = token + 1;
++    }
++    if (begin < n_vocab) { plan->unbiased_ranges.emplace_back(begin, n_vocab); }
++}
++
++#if defined(__aarch64__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++static llama_token skippy_unique_argmax_neon(
++        const float * logits, int32_t n_vocab, const skippy_argmax_plan & plan) {
++    auto visit_unbiased = [&](auto && process) {
++        if (plan.biased.empty()) { process(0, n_vocab); }
++        else { for (const auto & range : plan.unbiased_ranges) { process(range.first, range.second); } }
++    };
++    const float32x4_t negative_inf = vdupq_n_f32(-std::numeric_limits<float>::infinity());
++    float32x4_t maxima = negative_inf;
++    // Suppressed tokens split the vocabulary into precomputed unbiased spans.
++    // FMAX propagates NaNs, while sparse bias masks add no per-vector work.
++    float tail_best = -std::numeric_limits<float>::infinity();
++    bool has_nan = false;
++    visit_unbiased([&](int32_t begin, int32_t end) {
++        int32_t token = begin;
++        for (; token <= end - 4; token += 4) { maxima = vmaxq_f32(maxima, vld1q_f32(logits + token)); }
++        for (; token < end; ++token) {
++            if (std::isnan(logits[token])) { has_nan = true; }
++            else { tail_best = std::max(tail_best, logits[token]); }
++        }
++    });
++    float best = vmaxvq_f32(maxima);
++    if (has_nan || std::isnan(best)) { return LLAMA_TOKEN_NULL; }
++    best = std::max(best, tail_best);
++    auto update = [&](float value) {
++        if (std::isnan(value)) { return false; }
++        best = std::max(best, value);
++        return true;
++    };
++    auto biased_value = [&](size_t i) {
++        float value = logits[plan.biased_tokens[i]];
++        for (float bias : plan.biased_values[i]) { value += bias; }
++        return value;
++    };
++    for (size_t i = 0; i < plan.biased_tokens.size(); ++i) {
++        if (!update(biased_value(i))) { return LLAMA_TOKEN_NULL; }
++    }
++    if (!std::isfinite(best)) { return LLAMA_TOKEN_NULL; }
++    // A second vector pass counts exact winners. It preserves the full-chain
++    // fallback for ties without a maximum/index dependency on every element.
++    uint32x4_t counts = vdupq_n_u32(0);
++    uint32x4_t indices = vdupq_n_u32(0);
++    const uint32_t first[] = {0, 1, 2, 3};
++    uint32_t count = 0;
++    llama_token winner = 0;
++    auto count_winner = [&](llama_token token, float value) {
++        if (value == best) { ++count; winner = token; }
++    };
++    visit_unbiased([&](int32_t begin, int32_t end) {
++        auto positions = vaddq_u32(vld1q_u32(first), vdupq_n_u32(uint32_t(begin)));
++        int32_t token = begin;
++        for (; token <= end - 4; token += 4) {
++            const auto equal = vceqq_f32(vld1q_f32(logits + token), vdupq_n_f32(best));
++            counts = vaddq_u32(counts, vandq_u32(equal, vdupq_n_u32(1)));
++            indices = vmaxq_u32(indices, vandq_u32(equal, positions));
++            positions = vaddq_u32(positions, vdupq_n_u32(4));
++        }
++        for (; token < end; ++token) { count_winner(token, logits[token]); }
++    });
++    count += vaddvq_u32(counts);
++    if (vaddvq_u32(counts) != 0) { winner = llama_token(vmaxvq_u32(indices)); }
++    for (size_t i = 0; i < plan.biased_tokens.size(); ++i) { count_winner(plan.biased_tokens[i], biased_value(i)); }
++    return count == 1 ? winner : LLAMA_TOKEN_NULL;
+ }
++#endif
+ 
+ llama_token skippy_select_unique_argmax(
+         const float * logits,
+@@ -100,6 +179,9 @@ llama_token skippy_select_unique_argmax(
+     if (logits == nullptr || n_vocab <= 0) {
+         return LLAMA_TOKEN_NULL;
+     }
++#if defined(__aarch64__) && defined(__ARM_NEON) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++    if (n_vocab >= 16) { return skippy_unique_argmax_neon(logits, n_vocab, plan); }
++#endif
+     llama_token best_token = LLAMA_TOKEN_NULL;
+     float best = -std::numeric_limits<float>::infinity();
+     bool tied = false;
+diff --git a/src/skippy/sampling_argmax.h b/src/skippy/sampling_argmax.h
+index d06000f11..e651aec95 100644
+--- a/src/skippy/sampling_argmax.h
++++ b/src/skippy/sampling_argmax.h
+@@ -6,6 +6,7 @@
+ 
+ #include <cstdint>
+ #include <vector>
++#include <utility>
+ 
+ inline constexpr uint32_t skippy_default_sampler_order[] = {
+     SKIPPY_SAMPLER_PENALTIES,
+@@ -24,6 +25,7 @@ struct skippy_argmax_plan {
+     bool eligible = false;
+     std::vector<llama_logit_bias> biases;
+     std::vector<uint8_t> biased;
++    std::vector<std::pair<int32_t, int32_t>> unbiased_ranges;
+     std::vector<llama_token> biased_tokens;
+     std::vector<std::vector<float>> biased_values;
+ };
+diff --git a/src/skippy/tests/argmax_vector.cpp b/src/skippy/tests/argmax_vector.cpp
+new file mode 100644
+index 000000000..d605c70df
+--- /dev/null
++++ b/src/skippy/tests/argmax_vector.cpp
+@@ -0,0 +1,124 @@
++#include "../sampling_argmax.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <limits>
++#include <random>
++#include <vector>
++
++namespace {
++llama_token reference(const float * logits, int32_t n, const skippy_argmax_plan & plan) {
++    if (logits == nullptr || n <= 0) { return LLAMA_TOKEN_NULL; }
++    llama_token token = LLAMA_TOKEN_NULL;
++    float best = -std::numeric_limits<float>::infinity();
++    bool tied = false, nan = false;
++    auto consider = [&](llama_token id, float value) {
++        if (std::isnan(value)) { nan = true; }
++        else if (token == LLAMA_TOKEN_NULL || value > best) { best = value; token = id; tied = false; }
++        else if (value == best) { tied = true; }
++    };
++    for (llama_token id = 0; id < n; ++id) {
++        if (plan.biased.empty() || plan.biased[id] == 0) { consider(id, logits[id]); }
++    }
++    for (size_t i = 0; i < plan.biased_tokens.size(); ++i) {
++        float value = logits[plan.biased_tokens[i]];
++        for (float bias : plan.biased_values[i]) { value += bias; }
++        consider(plan.biased_tokens[i], value);
++    }
++    return nan || tied || !std::isfinite(best) ? LLAMA_TOKEN_NULL : token;
++}
++size_t cases = 0;
++void check(const std::vector<float> & values, const std::vector<llama_logit_bias> & biases = {}) {
++    skippy_argmax_plan plan;
++    skippy_prepare_argmax_plan(&plan, biases, int32_t(values.size()));
++    const auto expected = reference(values.data(), int32_t(values.size()), plan);
++    const auto actual = skippy_select_unique_argmax(values.data(), int32_t(values.size()), plan);
++    ++cases;
++    if (actual != expected) {
++        std::fprintf(stderr, "argmax case %zu size %zu expected %d actual %d\n", cases, values.size(), expected, actual);
++        std::abort();
++    }
++}
++volatile int64_t sink = 0;
++void benchmark() {
++    for (int n : {32000, 151936, 248320}) {
++        std::vector<float> values(n, -3.0f);
++        for (int i = 0; i < n; ++i) { values[i] = float((i * 37) % 1009) * 0.01f; }
++        values[n / 2] = 20.0f;
++        for (bool biased : {false, true}) {
++            skippy_argmax_plan plan;
++            skippy_prepare_argmax_plan(&plan, biased ? std::vector<llama_logit_bias>{{1, -INFINITY}, {n-1, -INFINITY}} : std::vector<llama_logit_bias>{}, n);
++            for (int pair = 0; pair < 8; ++pair) {
++                for (int arm = 0; arm < 2; ++arm) {
++                    const bool vector = (pair + arm) % 2 == 1;
++                    auto start = std::chrono::steady_clock::now();
++                    for (int repeat = 0; repeat < 100; ++repeat) {
++                        sink = sink + (vector ? skippy_select_unique_argmax(values.data(), n, plan) : reference(values.data(), n, plan));
++                    }
++                    double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 100;
++                    std::printf("{\"vocab\":%d,\"biased\":%s,\"pair\":%d,\"variant\":\"%s\",\"us\":%.6f}\n", n, biased ? "true" : "false", pair, vector ? "vector" : "scalar", us);
++                }
++            }
++        }
++    }
++}
++} // namespace
++
++int skippy_test_argmax_vector(bool bench) {
++    const float nan = std::numeric_limits<float>::quiet_NaN();
++    std::mt19937 random(20261203);
++    for (int n = 0; n <= 65; ++n) {
++        for (int mode = 0; mode < 128; ++mode) {
++            std::vector<float> values(n);
++            for (float & value : values) {
++                uint32_t bits = random();
++                std::memcpy(&value, &bits, sizeof(value));
++                if (mode % 4 == 0) { value = float(int(random() % 5) - 2); }
++            }
++            check(values);
++            if (n) {
++                int id = int(random() % n);
++                check(values, {{id, -1e20f}, {id, 1.0f}, {id, 1e20f}, {-1, nan}, {n, INFINITY}});
++                check(values, {{id, -INFINITY}, {(id+1)%n, nan}});
++            }
++        }
++        for (float fill : {-INFINITY, INFINITY, nan, -0.0f, 0.0f}) { check(std::vector<float>(n, fill)); }
++        std::vector<llama_logit_bias> dense;
++        for (int id = n - 1; id >= 0; --id) { dense.push_back({id, id == n/2 ? 1.0f : -INFINITY}); }
++        check(std::vector<float>(n, 0.0f), dense);
++        for (int cut = 0; cut < std::min(n, 8); ++cut) {
++            std::vector<llama_logit_bias> prefix;
++            for (int id = 0; id < cut; ++id) { prefix.push_back({id, -INFINITY}); }
++            std::vector<float> values(n, -1.0f);
++            if (n) { values[n-1] = 1.0f; }
++            check(values, prefix);
++        }
++        for (int position = 0; position < n; ++position) {
++            std::vector<float> values(n, -INFINITY);
++            values[position] = 1.0f; check(values);
++            values[position] = nan; check(values);
++            values[position] = INFINITY; check(values);
++            check(values, {{position, -INFINITY}});
++        }
++    }
++    for (int n : {32000, 151936, 248320, 248321, 248322, 248323}) {
++        for (int position : {0, 1, 2, 3, n/2, n-4, n-3, n-2, n-1}) {
++            std::vector<float> values(n, -1.0f);
++            values[position] = 3.0f; check(values);
++            values[(position+1)%n] = 3.0f; check(values);
++            check(values, {{position, -INFINITY}});
++            values[position] = nan; check(values);
++            check(values, {{position, -INFINITY}});
++        }
++    }
++    skippy_argmax_plan empty;
++    if (skippy_select_unique_argmax(nullptr, 3, empty) != LLAMA_TOKEN_NULL ||
++        skippy_select_unique_argmax(nullptr, -1, empty) != LLAMA_TOKEN_NULL) { std::abort(); }
++    std::printf("argmax vector parity: %zu cases passed\n", cases);
++    if (bench) { benchmark(); }
++    return 0;
++}
+diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
+index fea240bea..3d727e4bf 100644
+--- a/src/skippy/tests/sampling_history.cpp
++++ b/src/skippy/tests/sampling_history.cpp
+@@ -28,6 +28,7 @@ static const skippy::log_gate::installer skippy_log_gate_installer{};
+ 
+ int skippy_test_resident_checkpoint_gpu(const char * model_path, skippy_runtime_config config);
+ int skippy_test_resident_checkpoint_writer();
++int skippy_test_argmax_vector(bool bench);
+ 
+ namespace {
+ 
+@@ -1046,6 +1047,9 @@ void shared_verify_preserves_independent_grammars(const char * path) {
+ } // namespace
+ 
+ int main(int argc, char ** argv) {
++    if (argc == 2 && (std::strcmp(argv[1], "argmax-vector") == 0 || std::strcmp(argv[1], "argmax-vector-bench") == 0)) {
++        return skippy_test_argmax_vector(std::strcmp(argv[1], "argmax-vector-bench") == 0);
++    }
+     // Keep this CPU-only serialization regression in the existing canonical
+     // sampling/resident fixture roster as well as its focused invocation.
+     skippy_test_resident_checkpoint_writer();
+-- 
+2.54.0 (Apple Git-157)
+
