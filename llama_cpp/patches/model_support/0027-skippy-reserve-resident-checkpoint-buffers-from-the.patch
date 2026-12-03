@@ -11,10 +11,10 @@ cache is on and how many checkpoint bytes it may hold, so the runtime now
 takes that budget from it.
 
 skippy_model_reserve_resident_checkpoints caps the buffers the pool keeps
-free at the ones max_bytes holds and allocates up to two per lane of them
-now, writing their pages so the first saves skip the faults. Without
-recurrent memory it reserves nothing. It reports the bytes of the buffers
-then held for reuse.
+free at the ones max_bytes holds and allocates all of them now, writing
+their pages, so no save allocates or faults while the cache stays within
+its budget. Without recurrent memory it reserves nothing. It reports the
+bytes of the buffers then held for reuse.
 
 ABI inventory (exact-version gate; the Rust mirror changes in lockstep):
 - added: skippy_model_reserve_resident_checkpoints (include/skippy/state.h,
@@ -26,8 +26,8 @@ ABI inventory (exact-version gate; the Rust mirror changes in lockstep):
  src/skippy/checkpoint_pool.h          |  9 +++++++++
  src/skippy/resident_prefix.cpp        | 13 +++++++++++++
  src/skippy/tests/checkpoint_pool.cpp  | 10 ++++++++++
- src/skippy/tests/sampling_history.cpp | 13 +++++++++++++
- 6 files changed, 58 insertions(+), 1 deletion(-)
+ src/skippy/tests/sampling_history.cpp | 11 +++++++++++
+ 6 files changed, 56 insertions(+), 1 deletion(-)
 
 diff --git a/include/skippy/common.h b/include/skippy/common.h
 index 5a2a5cbc03a0faba3f738b1024830d0c4f49e030..c0ccad53c5bb64f07b983e1ff1562a7a2071e93f 100644
@@ -43,7 +43,7 @@ index 5a2a5cbc03a0faba3f738b1024830d0c4f49e030..c0ccad53c5bb64f07b983e1ff1562a7a
  #if defined(_MSC_VER)
  #define SKIPPY_DEPRECATED(message) __declspec(deprecated(message))
 diff --git a/include/skippy/state.h b/include/skippy/state.h
-index 6f8a934844112295a656a7bd33f7326d2ae1cc2e..9574a34bc2757b0b2e93f23adfae1ae48f81f178 100644
+index 6f8a934844112295a656a7bd33f7326d2ae1cc2e..1ac258682aa5b730721d9f90865bb5270eab3d2d 100644
 --- a/include/skippy/state.h
 +++ b/include/skippy/state.h
 @@ -33,6 +33,18 @@ LLAMA_API uint32_t skippy_model_memory_cache_capabilities(const struct skippy_mo
@@ -51,7 +51,7 @@ index 6f8a934844112295a656a7bd33f7326d2ae1cc2e..9574a34bc2757b0b2e93f23adfae1ae4
  LLAMA_API uint32_t skippy_model_kv_pool_cells(const struct skippy_model * model);
  
 +/**
-+ * @brief Keeps freed recurrent checkpoint buffers for later saves, up to `max_bytes`, and allocates up to two per lane now.
++ * @brief Keeps freed recurrent checkpoint buffers for later saves, up to `max_bytes`, and allocates all of them now.
 + *
 + * Without recurrent memory there are no checkpoint buffers and this reserves nothing.
 + * `out_reserved_bytes` receives the bytes of the buffers then held for reuse.
@@ -66,27 +66,27 @@ index 6f8a934844112295a656a7bd33f7326d2ae1cc2e..9574a34bc2757b0b2e93f23adfae1ae4
      SKIPPY_KV_PAGE_FLAG_V_TRANSPOSED      = 1 << 0,
      SKIPPY_KV_PAGE_FLAG_HAS_K_IDX         = 1 << 1,
 diff --git a/src/skippy/checkpoint_pool.h b/src/skippy/checkpoint_pool.h
-index 088f8e11f910bb578bed75a865fc14b05b0217b4..21188323f26a6b61f450db3ac918e1c5c26d71c6 100644
+index 088f8e11f910bb578bed75a865fc14b05b0217b4..0b315bef54be37c33f0df479e31da525ae40f854 100644
 --- a/src/skippy/checkpoint_pool.h
 +++ b/src/skippy/checkpoint_pool.h
 @@ -68,6 +68,15 @@ public:
              slots->filled.publish(std::move(*claim));
          }
      }
-+    // Keeps free at most the buffers `max_bytes` holds, and maps two per lane
-+    // of them now. Returns the bytes of the buffers then free.
-+    uint64_t reserve_budget(uint64_t max_bytes, uint32_t lanes) {
++    // Keeps free, and maps now, every buffer `max_bytes` holds, so saves take
++    // from the pool instead of allocating. Returns the bytes of the buffers then free.
++    uint64_t reserve_budget(uint64_t max_bytes) {
 +        if (buffer_bytes == 0) { return 0; }
 +        const auto fits = static_cast<size_t>(std::min<uint64_t>(max_bytes / buffer_bytes,
 +                std::numeric_limits<size_t>::max()));
-+        reserve(fits, std::min(fits, size_t{2} * lanes));
++        reserve(fits, fits);
 +        return static_cast<uint64_t>(free_count()) * buffer_bytes;
 +    }
      // Keeps at most `capacity` buffers free and maps `warm` of them now.
      void reserve(size_t limit, size_t warm) {
          std::vector<skippy_checkpoint_buffer> buffers;
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index f1978cc0ae6e55ef1cacf4c6dfb0f98b437cf74b..9c6104a01922ca6c9eb1cb16e64a6753078b5994 100644
+index f1978cc0ae6e55ef1cacf4c6dfb0f98b437cf74b..f5472ff8948d1ad6e07dc42fbf8a912d4c77eec0 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
 @@ -359,6 +359,19 @@ enum skippy_status skippy_session_resident_prefix_bytes(skippy_session * session
@@ -101,7 +101,7 @@ index f1978cc0ae6e55ef1cacf4c6dfb0f98b437cf74b..9c6104a01922ca6c9eb1cb16e64a6753
 +            return SKIPPY_STATUS_INVALID_ARGUMENT;
 +        }
 +        std::lock_guard<std::mutex> lock(model->resident_prefix_mutex);
-+        *output = model->checkpoint_pool.reserve_budget(max_bytes, model->lane_count);
++        *output = model->checkpoint_pool.reserve_budget(max_bytes);
 +        return skippy_success(error);
 +    } catch (const std::exception & exception) { return native_error(error, exception); }
 +}
@@ -110,7 +110,7 @@ index f1978cc0ae6e55ef1cacf4c6dfb0f98b437cf74b..9c6104a01922ca6c9eb1cb16e64a6753
          skippy_error ** error) {
      if (!session || !session->ctx || !output) {
 diff --git a/src/skippy/tests/checkpoint_pool.cpp b/src/skippy/tests/checkpoint_pool.cpp
-index b5e37717cc63be1df0a1eb8bef19fec7f7fe361e..9bbeae81723dbf0555eb420babea4c81161aad66 100644
+index b5e37717cc63be1df0a1eb8bef19fec7f7fe361e..86c82c8b9614c2a51617b3cc6cecdb5aae39dad5 100644
 --- a/src/skippy/tests/checkpoint_pool.cpp
 +++ b/src/skippy/tests/checkpoint_pool.cpp
 @@ -125,6 +125,16 @@ int skippy_test_checkpoint_pool() {
@@ -119,38 +119,36 @@ index b5e37717cc63be1df0a1eb8bef19fec7f7fe361e..9bbeae81723dbf0555eb420babea4c81
      REQUIRE(pool.free_count() == 0);
 +
 +    skippy_checkpoint_pool budgeted(size);
-+    REQUIRE(budgeted.reserve_budget(3 * size + size / 2, 1) == 2 * size && budgeted.free_count() == 2);
-+    REQUIRE(budgeted.reserve_budget(3 * size + size / 2, 4) == 3 * size && budgeted.free_count() == 3);
++    REQUIRE(budgeted.reserve_budget(3 * size + size / 2) == 3 * size && budgeted.free_count() == 3);
 +    budgeted.give_back(skippy_checkpoint_buffer(size));
 +    REQUIRE(budgeted.free_count() == 3);
-+    REQUIRE(budgeted.reserve_budget(size - 1, 4) == 0 && budgeted.free_count() == 0);
++    REQUIRE(budgeted.reserve_budget(2 * size) == 2 * size && budgeted.free_count() == 2);
++    REQUIRE(budgeted.reserve_budget(size - 1) == 0 && budgeted.free_count() == 0);
 +    skippy_checkpoint_pool without_recurrent_state;
-+    REQUIRE(without_recurrent_state.reserve_budget(uint64_t{1} << 40, 8) == 0);
++    REQUIRE(without_recurrent_state.reserve_budget(uint64_t{1} << 40) == 0);
 +    REQUIRE(without_recurrent_state.free_count() == 0);
      std::printf("checkpoint pool: ok\n");
      return 0;
  }
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index b600f90d743994503d4ebfbed1d423949a05d047..e1aa76077e5aaec1225abe45d6110f309e11b69a 100644
+index b600f90d743994503d4ebfbed1d423949a05d047..9648afedba4012e56212ad18beec61f71f3b2085 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
-@@ -752,6 +752,19 @@ void resident_prefix_ownership(skippy_model * model, bool typed = false) {
+@@ -752,6 +752,17 @@ void resident_prefix_ownership(skippy_model * model, bool typed = false) {
      const auto source_page = export_page(source, prefix.size());
      snapshot persistent(source, false);
      CHECK(model->checkpoint_pool.buffer_size() == persistent.recurrent.size());
 +    const uint64_t checkpoint_size = model->checkpoint_pool.buffer_size();
-+    const uint64_t two_per_lane = uint64_t{2} * model->lane_count;
 +    uint64_t reserved = 1;
 +    error = nullptr;
 +    ok(skippy_model_reserve_resident_checkpoints(model, 0, &reserved, &error), error);
 +    CHECK(reserved == 0);
 +    error = nullptr;
 +    ok(skippy_model_reserve_resident_checkpoints(model, 3 * checkpoint_size + 1, &reserved, &error), error);
-+    CHECK(reserved == std::min<uint64_t>(3, two_per_lane) * checkpoint_size);
++    CHECK(reserved == 3 * checkpoint_size);
 +    error = nullptr;
-+    ok(skippy_model_reserve_resident_checkpoints(model, std::numeric_limits<uint64_t>::max(), &reserved, &error),
-+            error);
-+    CHECK(reserved == two_per_lane * checkpoint_size);
++    ok(skippy_model_reserve_resident_checkpoints(model, checkpoint_size, &reserved, &error), error);
++    CHECK(reserved == checkpoint_size);
      if (typed) { verify_typed_attention(model, persistent.page); }
      if (require_recurrent) {
          CHECK(checkpoint_bytes > prefix.size() * sizeof(llama_token));

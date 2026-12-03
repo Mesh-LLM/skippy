@@ -112,7 +112,7 @@ aligned with those files instead of treating it as canonical prose.
 
 ABI `0.1.90` adds `skippy_model_reserve_resident_checkpoints`, which caps the
 recurrent checkpoint buffers the runtime keeps for reuse at the cache's
-checkpoint budget and allocates up to two per lane before the first save. The
+checkpoint budget and allocates all of them before the first save. The
 exact-version loader gate rejects `0.1.89` runtimes, which lack it.
 
 ABI `0.1.89` adds the inference receipt functions: the recorder, the replay
