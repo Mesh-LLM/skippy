@@ -1577,6 +1577,21 @@ The device utilization of the GPU fell from about 90% to between 31% and
 decode rate stayed between 12 and 29 chunks/s. The samples do not show a cause.
 The same script ran four rounds on the M3 Ultra without a fall.
 
+A fourth run kept receipts off and one pair of stage processes, and sent
+requests without a pause. The fall came again: 35 requests ran at 70 to
+75 chunks/s, the rate began to fall 2 minutes 40 seconds after the first
+request, and it was 7 chunks/s a minute later. After 4 minutes without
+requests, the same processes served 33 requests in 2.5 minutes at 71 to
+74 chunks/s. After one more minute of rest they served 14 at that rate,
+and new stage processes then served 14 more. So rest restores the rate,
+and new processes are not needed for it. `powermetrics` reported the
+thermal pressure of the machine as Moderate before the first request, as
+Heavy after the fall, and as Moderate after the rest and after the
+2.5 minutes of requests, while `pmset -g therm` reported no limit at any
+of the four. That points to the machine limiting its GPU for heat. It is
+one reading of Heavy, and no run had requests for longer than 2 minutes
+40 seconds after a rest, so a second fall was not observed.
+
 **What serving admits.** A GPU, a prefill kernel and a release of macOS
 only together, and only where the capture and the served audits and
 rechecks passed on that kernel, and the control on that GPU (`QUALIFIED`
