@@ -56,6 +56,10 @@ automation-contracts: inference-contracts ci-vulkan-contracts
 inference-render-report format input *options:
     @"{{ automation_python }}" scripts/inference-render-report.py "$@"
 
+[positional-arguments]
+inference-compare evidence:
+    @"{{ automation_python }}" scripts/inference-compare.py "$@"
+
 ci-automation: automation-contracts inference-publication-test
     @bash scripts/ci-automation.sh
 
