@@ -210,6 +210,7 @@ impl LocalOpenAiOptions {
                     telemetry_queue_capacity: self.telemetry_queue_capacity,
                     telemetry_level: self.telemetry_level,
                     session_lifecycle_observer: None,
+                    receipts: None,
                 },
                 openai,
                 open_events,
@@ -249,6 +250,11 @@ pub async fn serve_local_openai_with_default_draft(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let (bind_addr, request) = options.into_request()?;
+    if let Some(backend) = super::decision_model::open(&request)? {
+        let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+        skippy_inference_api::model_dispatch::serve_models(listener, backend, shutdown).await?;
+        return Ok(());
+    }
     let loaded = match draft {
         Some(draft) => request.load_with_default_draft(draft),
         None => request.load(),
