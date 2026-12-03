@@ -88,6 +88,7 @@ off by `max_tokens` can therefore contain reasoning with no final answer.
 | `POST /v1/responses/compact` | Supported subset | Produces process-local, model-bound encrypted compaction items for a later Responses request. |
 | `POST /v1/messages` | Supported | Translates Anthropic Messages requests through the shared generation backend and returns Anthropic JSON or SSE. |
 | `POST /v1/messages/count_tokens` | Supported | Uses the shared backend token counting operation. |
+| `POST /v1/decisions` | Backend-gated | Scores text against predicate, choice, and score questions through the selected model's `system_one` operation. |
 | `POST /v1/systemone` (canonical; legacy alias `POST /systemone`) | Backend-gated | Dispatches to the backend's `system_one` operation; the default implementation reports unsupported. |
 | `POST /v1/embeddings` | Supported | String and token inputs, float or base64 vectors, usage accounting. Runtime support is model-gated. |
 | `POST /v1/rerank` | Supported | Cross-encoder query/document scoring with optional document return. Runtime support is model-gated. |
