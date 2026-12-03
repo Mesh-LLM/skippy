@@ -1,0 +1,65 @@
+From 5a32cd069b60565b11decf387b636cefa36dff83 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 4 Dec 2026 02:27:29 +1100
+Subject: [PATCH] metal: index fusion candidates by their starting operation
+
+---
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp | 31 ++++++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index 1339041d089af8494cccdef7cbe25c7c4c6f7ae5..953e04c909525f659df01c3fdbd233fa285b9ae1 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -7,6 +7,7 @@
+ #include "ggml-impl.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <cstddef>
+ #include <cstdlib>
+ #include <cstring>
+@@ -979,6 +980,23 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+     { GGML_METAL_FUSION_UNARY_MUL, ops_unary_mul, {}, true, ggml_metal_fusion_check_unary_mul },
+ };
+ 
++// Preserve registry order within each starting opcode so equal-length matches
++// retain the same priority. Shape, liveness and alias checks still run per probe.
++using ggml_metal_fusion_index = std::array<std::vector<const ggml_metal_fusion *>, GGML_OP_COUNT>;
++
++static const ggml_metal_fusion_index & ggml_metal_fusions_by_op() {
++    static const ggml_metal_fusion_index by_op = [] {
++        ggml_metal_fusion_index result;
++        for (const auto & fusion : ggml_metal_fusions) {
++            if (!fusion.ops.empty()) {
++                result.at(size_t(fusion.ops.front())).push_back(&fusion);
++            }
++        }
++        return result;
++    }();
++    return by_op;
++}
++
+ // ---- alloc deps -----------------------------------------------------------
+ 
+ static bool ggml_metal_fusion_match_raw_pattern(
+@@ -1274,7 +1292,18 @@ const ggml_metal_fusion * ggml_metal_fusion_next(
+     const ggml_metal_fusion * res = nullptr;
+     int best = 1;
+ 
+-    for (const ggml_metal_fusion & fusion : ggml_metal_fusions) {
++    if (idx < 0 || idx >= n_idxs) {
++        *n_out = best;
++        return nullptr;
++    }
++    const size_t first_op = size_t(gf->nodes[node_idxs[idx]]->op);
++    const auto & by_op = ggml_metal_fusions_by_op();
++    if (first_op >= by_op.size()) {
++        *n_out = best;
++        return nullptr;
++    }
++    for (const auto * candidate : by_op[first_op]) {
++        const auto & fusion = *candidate;
+         const int n_ops = (int) fusion.ops.size();
+ 
+         // only look for a longer match than the current best
