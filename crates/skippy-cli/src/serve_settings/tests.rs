@@ -1161,6 +1161,8 @@ fn batch_settings_reach_the_stage_config() {
         "adaptive",
         "--batch-prefill-shared-tokens",
         "1024",
+        "--batch-prefill-yield-ms",
+        "750",
         "--batch-checkpoint-align",
         "microbatch",
         "--batch-checkpoint-capture",
@@ -1206,6 +1208,7 @@ fn batch_settings_reach_the_stage_config() {
             shared_tokens: std::num::NonZeroU32::new(1024)
         })
     );
+    assert_eq!(stage.batch.prefill_yield_ms, std::num::NonZeroU32::new(750));
     assert_eq!(
         stage.batch.checkpoint_align,
         Some(skippy_protocol::CheckpointAlign::Microbatch)

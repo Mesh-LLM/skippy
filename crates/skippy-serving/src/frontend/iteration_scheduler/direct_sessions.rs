@@ -1,8 +1,9 @@
 //! The sessions that hand the worker direct iterations one step at a time:
 //! prompts in their chunked prefill and requests generating tokens. Each
 //! counts itself in with a guard, so the worker waits for these rather than
-//! for every session the runtime holds, and a prompt can size its chunk by
-//! the generated tokens that will share its step.
+//! for every session the runtime holds, a prompt can size its chunk by the
+//! generated tokens that will share its step, and the worker can keep a
+//! prompt's chunk aside while any request is generating tokens.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

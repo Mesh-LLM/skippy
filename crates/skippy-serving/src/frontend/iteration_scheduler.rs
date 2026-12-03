@@ -10,6 +10,7 @@ mod direct_sessions;
 pub(crate) mod iteration_work;
 pub(crate) mod readout;
 mod step_telemetry;
+mod stepped_aside;
 
 use self::batch_policy::{
     BatchLimits, BatchPlatform, BatchPolicy, BatchTuning, BatchView, Gather, batch_policy,
@@ -30,8 +31,9 @@ use self::direct_batch::{direct_coalesce_target, take_direct_iteration_batch};
 use self::direct_reply::DirectReply;
 pub(crate) use self::direct_sessions::DirectSession;
 use self::direct_sessions::{DirectRole, DirectSessions};
-use self::iteration_work::IterationWork;
+use self::iteration_work::{IterationWork, StepAside};
 use self::step_telemetry::{StepTiming, sample_kv_used_cells};
+use self::stepped_aside::SteppedAside;
 use crate::frontend::admission::DECODE_BATCH_HEADROOM_TOKENS;
 use crate::frontend::generation::TokenControl;
 use crate::frontend::generation::generation_queue_full_error;
@@ -115,6 +117,9 @@ pub(crate) struct SchedulerIterationOutcome {
     pub(crate) output: ActivationFrame,
     pub(crate) batch_size: usize,
     pub(crate) batch_wait_ms: f64,
+    /// How long the worker kept the iteration out of its queue for requests
+    /// generating tokens.
+    pub(crate) stepped_aside: Duration,
     pub(crate) runtime_lock_wait_ms: f64,
     pub(crate) runtime_lock_hold_ms: f64,
     pub(crate) session_alignment: Option<RuntimeSessionAlignStats>,
@@ -163,6 +168,10 @@ struct DirectIteration {
     sample_last: bool,
     selected_tokens: Option<Vec<i32>>,
     work: IterationWork,
+    /// How long the worker may keep the iteration out of its queue.
+    step_aside: StepAside,
+    /// How long it did.
+    stepped_aside: Duration,
     deadline: Option<Instant>,
     cancellation: Option<skippy_inference_api::CancellationToken>,
     enqueued_at: Instant,
@@ -405,6 +414,8 @@ struct SchedulerWorker {
     scheduler: Scheduler,
     requests: BTreeMap<String, RequestState>,
     direct_iterations: VecDeque<DirectIteration>,
+    /// Prompt chunks kept out of the queue while requests generate tokens.
+    stepped_aside: SteppedAside,
     cache_runtime_queue: CacheRuntimeQueue,
     commands: std_mpsc::Receiver<SchedulerCommand>,
     kv_capacity_tokens: usize,
@@ -583,6 +594,10 @@ impl IterationScheduler {
                     json!(config.batch.prefill_shared_tokens()),
                 ),
                 (
+                    "skippy.scheduler.batch_prefill_yield_ms".to_string(),
+                    json!(config.batch.prefill_yield_ms),
+                ),
+                (
                     "skippy.scheduler.batch_checkpoint_align".to_string(),
                     json!(config.batch.checkpoint_align),
                 ),
@@ -617,6 +632,7 @@ impl IterationScheduler {
                     scheduler,
                     requests: BTreeMap::new(),
                     direct_iterations: VecDeque::new(),
+                    stepped_aside: SteppedAside::default(),
                     cache_runtime_queue,
                     commands: receiver,
                     kv_capacity_tokens,
@@ -834,7 +850,41 @@ impl IterationScheduler {
             None,
             sample_last,
             work,
+            StepAside::Never,
             deadline,
+            cancellation,
+        )
+    }
+
+    /// Submit one chunk of a prompt. Every chunk passes the prompt's start,
+    /// so the batch policy can order prompts. The worker may keep the chunk
+    /// out of its queue as `step_aside` says, and the outcome reports how
+    /// long it did.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn execute_prompt_chunk(
+        &self,
+        channel: &DirectIterationChannel,
+        session_id: &str,
+        token_ids: &[i32],
+        sampling: Option<&SamplingConfig>,
+        sample_last: bool,
+        start: iteration_work::PromptStart,
+        step_aside: StepAside,
+        deadline: Instant,
+        cancellation: Option<&skippy_inference_api::CancellationToken>,
+    ) -> InferenceResult<SchedulerIterationOutcome> {
+        self.execute_direct_iteration(
+            channel,
+            session_id,
+            None,
+            token_ids,
+            &[],
+            sampling,
+            None,
+            sample_last,
+            IterationWork::Prompt(start),
+            step_aside,
+            Some(deadline),
             cancellation,
         )
     }
@@ -861,6 +911,7 @@ impl IterationScheduler {
             input,
             sample_last,
             IterationWork::Generation,
+            StepAside::Never,
             None,
             None,
         )
@@ -879,6 +930,7 @@ impl IterationScheduler {
         input: Option<ActivationFrame>,
         sample_last: bool,
         work: IterationWork,
+        step_aside: StepAside,
         deadline: Option<Instant>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
@@ -900,6 +952,8 @@ impl IterationScheduler {
                 sample_last,
                 selected_tokens: None,
                 work,
+                step_aside,
+                stepped_aside: Duration::ZERO,
                 deadline,
                 cancellation: cancellation.cloned(),
                 enqueued_at: Instant::now(),
@@ -1026,10 +1080,11 @@ impl SchedulerWorker {
 
     fn run_loop(&mut self) {
         loop {
+            self.release_stepped_aside();
             if self.requests.is_empty()
                 && self.direct_iterations.is_empty()
                 && self.cache_runtime_queue.is_empty()
-                && !self.wait_idle()
+                && !self.wait_while_idle()
             {
                 break;
             }
@@ -1083,9 +1138,7 @@ impl SchedulerWorker {
     fn handle_command(&mut self, command: SchedulerCommand) {
         match command {
             SchedulerCommand::Submit(request) => self.submit(request),
-            SchedulerCommand::ExecuteIteration(request) => {
-                self.direct_iterations.push_back(*request);
-            }
+            SchedulerCommand::ExecuteIteration(request) => self.accept_direct_iteration(*request),
             SchedulerCommand::ExecuteRuntime(operation) => {
                 self.run_runtime_operation(operation, None);
             }
@@ -1637,6 +1690,9 @@ impl SchedulerWorker {
             }
         }
         for request in self.direct_iterations.drain(..) {
+            request.reply.send(Err(error.clone()));
+        }
+        for request in self.stepped_aside.take_all() {
             request.reply.send(Err(error.clone()));
         }
     }

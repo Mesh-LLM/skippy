@@ -207,6 +207,15 @@ impl SchedulerWorker {
                     json!(timing.wait.iter().copied().fold(0.0_f64, f64::max)),
                 ),
                 (
+                    "skippy.scheduler.stepped_aside_max_ms".to_string(),
+                    json!(
+                        requests
+                            .iter()
+                            .map(|(request, _)| request.stepped_aside.as_secs_f64() * 1_000.0)
+                            .fold(0.0_f64, f64::max)
+                    ),
+                ),
+                (
                     "skippy.scheduler.runtime_lock_wait_ms".to_string(),
                     json!(timing.lock_wait_ms),
                 ),
@@ -368,6 +377,7 @@ fn send_outputs(
             output,
             batch_size,
             batch_wait_ms,
+            stepped_aside: request.stepped_aside,
             runtime_lock_wait_ms: timing.lock_wait_ms,
             runtime_lock_hold_ms: timing.lock_hold_ms,
             session_alignment,

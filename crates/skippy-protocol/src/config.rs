@@ -527,6 +527,9 @@ pub struct BatchConfig {
     pub wait_sessions: Option<WaitSessions>,
     /// How many of a prompt's tokens one step takes.
     pub prefill_chunk: Option<PrefillChunk>,
+    /// How long, in all, a prompt's prefill steps aside before its chunks for
+    /// requests generating tokens, in milliseconds; unset, it never does.
+    pub prefill_yield_ms: Option<NonZeroU32>,
     /// Where the shared-prefix checkpoint lands.
     pub checkpoint_align: Option<CheckpointAlign>,
     /// How a checkpoint inside a prefill step is recorded.
@@ -566,6 +569,8 @@ struct BatchConfigWire {
     #[serde(default)]
     prefill_shared_tokens: Option<NonZeroU32>,
     #[serde(default)]
+    prefill_yield_ms: Option<NonZeroU32>,
+    #[serde(default)]
     checkpoint_align: Option<CheckpointAlign>,
     #[serde(default)]
     checkpoint_capture: Option<CheckpointCapture>,
@@ -594,6 +599,7 @@ impl TryFrom<BatchConfigWire> for BatchConfig {
             mixing: wire.mixing,
             wait_sessions: wire.wait_sessions,
             prefill_chunk,
+            prefill_yield_ms: wire.prefill_yield_ms,
             checkpoint_align: wire.checkpoint_align,
             checkpoint_capture: wire.checkpoint_capture,
         })
@@ -615,6 +621,7 @@ impl From<BatchConfig> for BatchConfigWire {
                 PrefillChunk::Adaptive { .. } => PrefillChunkWire::Adaptive,
             }),
             prefill_shared_tokens: config.prefill_shared_tokens(),
+            prefill_yield_ms: config.prefill_yield_ms,
             checkpoint_align: config.checkpoint_align,
             checkpoint_capture: config.checkpoint_capture,
         }
@@ -1101,7 +1108,7 @@ mod prefill_chunk_tests {
         );
         assert_eq!(
             serde_json::to_string(&config).unwrap(),
-            r#"{"policy":null,"decode_window_us":null,"prefill_window_per_token_us":null,"prefill_prompts":null,"prefill_wait":null,"mixing":null,"wait_sessions":null,"prefill_chunk":"adaptive","prefill_shared_tokens":1024,"checkpoint_align":null,"checkpoint_capture":null}"#
+            r#"{"policy":null,"decode_window_us":null,"prefill_window_per_token_us":null,"prefill_prompts":null,"prefill_wait":null,"mixing":null,"wait_sessions":null,"prefill_chunk":"adaptive","prefill_shared_tokens":1024,"prefill_yield_ms":null,"checkpoint_align":null,"checkpoint_capture":null}"#
         );
         let unset: BatchConfig =
             serde_json::from_value(json!({ "prefill_chunk": "adaptive" })).unwrap();

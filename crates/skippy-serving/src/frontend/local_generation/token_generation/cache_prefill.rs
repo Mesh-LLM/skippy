@@ -1,6 +1,6 @@
 //! Checkpoint-aware prefill yields native iterations between exact boundaries.
 use super::*;
-use crate::frontend::local_generation::resident_prefill::PromptPrefill;
+use crate::frontend::local_generation::resident_prefill::{PromptPrefill, PromptStepAside};
 
 pub(super) fn deferred_suffix_prefill_enabled(
     scheduling: Option<CacheSchedulingPolicy>,
@@ -236,11 +236,12 @@ impl StageOpenAiBackend {
             max_tokens,
         );
         if deferred_suffix_prefill && capacity.admitted {
-            let prompt = PromptPrefill::begin(
+            let mut prompt = PromptPrefill::begin(
                 session_id,
                 cache_operation_deadline,
                 request.cancellation,
-                self.iteration_scheduler.prefilling(),
+                &self.config.batch,
+                &self.iteration_scheduler,
             );
             let exact_state = self
                 .kv
@@ -266,7 +267,7 @@ impl StageOpenAiBackend {
             let mut checkpoint_chunks = 0usize;
             let checkpoints = if capture_snapshots {
                 let snapshot_prefill = self.prefill_capturing_snapshots(
-                    &prompt,
+                    &mut prompt,
                     request,
                     session_id,
                     suffix_start,
@@ -304,7 +305,7 @@ impl StageOpenAiBackend {
                     continue;
                 };
                 let checkpoint_prefill = self.prefill_suffix(
-                    &prompt,
+                    &mut prompt,
                     &request.prompt_token_ids[suffix_start..boundary],
                     None,
                     false,
@@ -334,7 +335,7 @@ impl StageOpenAiBackend {
 
             if !capture_snapshots {
                 let suffix_outcome = self.prefill_suffix(
-                    &prompt,
+                    &mut prompt,
                     &request.prompt_token_ids[suffix_start..],
                     request.sampling.enabled.then_some(request.sampling),
                     max_tokens > 0,
@@ -547,7 +548,7 @@ impl StageOpenAiBackend {
     /// on a step's end records the session standing there.
     fn prefill_capturing_snapshots(
         &self,
-        prompt: &PromptPrefill<'_>,
+        prompt: &mut PromptPrefill<'_>,
         request: &LocalGeneration<'_>,
         session_id: &str,
         start: usize,
@@ -605,6 +606,7 @@ impl StageOpenAiBackend {
                 &tokens[position..end],
                 sampling,
                 should_sample,
+                PromptStepAside::Never,
             )?;
             prefill.chunk_count += 1;
             prefill.runtime_lock_acquires += 1;

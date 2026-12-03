@@ -57,6 +57,8 @@ impl IterationScheduler {
                     sample_last: false,
                     selected_tokens: Some(request.selected_tokens.to_vec()),
                     work: IterationWork::Prompt(request.prompt),
+                    step_aside: StepAside::Never,
+                    stepped_aside: Duration::ZERO,
                     deadline: None,
                     cancellation: request.cancellation,
                     enqueued_at: Instant::now(),

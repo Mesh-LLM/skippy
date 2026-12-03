@@ -403,6 +403,7 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--batch-wait-sessions` | `batch_wait_sessions` | Which sessions a batch waits for: direct (default) for only the prompts in their chunked prefill and the requests generating tokens, or runtime for every session the runtime holds |
 | `--batch-prefill-chunk` | `batch_prefill_chunk` | How many prompt tokens one step takes: adaptive (default) for up to a whole batch while no other request is generating tokens and batch-prefill-shared-tokens while some are, or microbatch for one microbatch; single-stage servers with cooperative admission only |
 | `--batch-prefill-shared-tokens` | `batch_prefill_shared_tokens` | Tokens in an adaptive step shared with requests generating tokens, theirs included (default: one microbatch); requires batch-prefill-chunk adaptive and at most one batch, capped at 2048; single-stage servers with cooperative admission only |
+| `--batch-prefill-yield-ms` | `batch_prefill_yield_ms` | How long, in all, a prompt's prefill steps aside for requests generating tokens until they finish, in milliseconds (default: never) |
 | `--batch-checkpoint-align` | `batch_checkpoint_align` | Where a prompt's shared-prefix checkpoint lands: microbatch (default), the microbatch boundary at or below one cache stride before the prompt's tail, or stride, that point itself |
 | `--batch-checkpoint-capture` | `batch_checkpoint_capture` | How a recurrent checkpoint inside a prefill step is recorded: split (default), the step stops at it and the prompt goes on in another, or snapshot, the step runs on and keeps the state the checkpoint needs where the model and its memory can (qwen35, qwen35moe, qwen3next with no speculative rollback), splitting elsewhere; single-stage servers with cooperative admission only |
 | `--batch-decode-window-us` | `batch_decode_window_us` | How long generated tokens wait for the other active requests to join their batch, in microseconds |
@@ -662,8 +663,10 @@ output copy, `mtl.upload` and `mtl.download` are blocking copies to private
 buffers, and `mtl.graph_optimize` is the backend reordering a new graph.
 
 Between native calls, the scheduler names its own waits: `stage.scheduler_idle`
-(no work queued), `stage.scheduler_coalesce` (a direct batch held open for up
-to 2 ms for more sessions, with the target, the queue before and after, and
+(no work queued), `stage.scheduler_step_aside` (no work queued while a prompt
+chunk is kept aside for requests generating tokens; the scheduler looks again
+within a millisecond), `stage.scheduler_coalesce` (a direct batch held open for
+up to 2 ms for more sessions, with the target, the queue before and after, and
 whether it timed out), `stage.scheduler_cache_defer`, `stage.scheduler_interval`
 and `stage.runtime_lock_wait`. A planned step adds `stage.scheduler_plan`,
 `stage.scheduler_session_setup` and `stage.scheduler_complete`; a direct batch
