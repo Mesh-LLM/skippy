@@ -1,0 +1,286 @@
+use super::super::*;
+use super::probe::Probe;
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::time::Duration;
+
+fn n(value: usize) -> NonZeroUsize {
+    NonZeroUsize::new(value).unwrap()
+}
+
+fn limits() -> StepLimits {
+    StepLimits {
+        lanes: n(16),
+        step_tokens: StepTokens::new(n(2_048)),
+        grid: ChunkGrid::DEFAULT,
+        min_chunk: MinChunk::DEFAULT,
+        pool_room_tokens: None,
+    }
+}
+
+fn generating(count: usize, context: usize) -> Vec<GeneratingRequest> {
+    (0..count)
+        .map(|_| GeneratingRequest {
+            produced: 10,
+            since_last_token: Duration::from_millis(1),
+            output_bound: NonZeroU32::new(128),
+            context_tokens: context,
+        })
+        .collect()
+}
+
+fn prompt(order: u64, remaining: usize, step: usize) -> WaitingPrompt {
+    WaitingPrompt {
+        order,
+        remaining: n(remaining),
+        done: 0,
+        waited: Duration::from_millis(order),
+        offer: Some(ChunkOffer::whole_or_part(n(remaining.min(step)))),
+        capture: CaptureMode::Snapshot,
+        output_bound: NonZeroU32::new(128),
+    }
+}
+
+/// Deterministic xorshift, so property cases replay.
+struct Cases(u64);
+
+impl Cases {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound as u64) as usize
+    }
+}
+
+fn random_view(cases: &mut Cases) -> (Vec<GeneratingRequest>, Vec<WaitingPrompt>) {
+    let lanes = [4usize, 16][cases.below(2)];
+    let g = cases.below(lanes);
+    let context = [0usize, 600, 4_700][cases.below(3)];
+    let gens: Vec<GeneratingRequest> = (0..g)
+        .map(|_| GeneratingRequest {
+            produced: cases.below(128) as u32,
+            since_last_token: Duration::from_millis(cases.below(60) as u64),
+            output_bound: NonZeroU32::new(128),
+            context_tokens: context + cases.below(128),
+        })
+        .collect();
+    let waiting = (0..cases.below(lanes - g + 1))
+        .map(|order| {
+            let remaining = [7usize, 133, 524, 4_620, 1 + cases.below(5_000)][cases.below(5)];
+            let done = [0usize, 4_096, cases.below(300)][cases.below(3)];
+            WaitingPrompt {
+                order: order as u64,
+                remaining: n(remaining),
+                done,
+                waited: Duration::from_millis(cases.below(6_000) as u64),
+                offer: (cases.below(5) > 0)
+                    .then(|| ChunkOffer::whole_or_part(n(remaining.min(2_048)))),
+                capture: CaptureMode::Snapshot,
+                output_bound: NonZeroU32::new(128),
+            }
+        })
+        .collect();
+    (gens, waiting)
+}
+
+fn decide(
+    params: PartitionParams,
+    gens: &[GeneratingRequest],
+    waiting: &[WaitingPrompt],
+) -> StepDecision {
+    let view = StepView::new(gens, waiting, limits()).unwrap();
+    SetupAwarePartition::new(params)
+        .plan(&view, &FixedStepCost::GB10_QWEN35_4B)
+        .unwrap()
+}
+
+#[test]
+fn a_burst_with_nothing_generating_prefills_in_groups() {
+    let waiting: Vec<_> = (0..4).map(|order| prompt(order, 524, 2_048)).collect();
+    let decision = decide(PartitionParams::shortest_first(), &[], &waiting);
+    let taken = decision.plan.chunks().len();
+    assert!((2..4).contains(&taken), "took {taken}");
+    assert_eq!(decision.class, StepClass::PromptOnly);
+    assert!(
+        decision
+            .plan
+            .chunks()
+            .iter()
+            .all(|chunk| chunk.tokens.get() == 524)
+    );
+}
+
+#[test]
+fn shortest_first_starts_the_hit_and_co_finish_holds_it_for_the_miss() {
+    let gens = generating(3, 4_700);
+    let waiting = [prompt(0, 4_620, 2_048), prompt(1, 524, 2_048)];
+    let ssp = decide(PartitionParams::shortest_first(), &gens, &waiting);
+    assert!(
+        ssp.plan
+            .chunks()
+            .iter()
+            .any(|chunk| chunk.prompt == 1 && chunk.tokens.get() == 524)
+    );
+    let cf = decide(PartitionParams::co_finish(), &gens, &waiting);
+    assert!(
+        cf.plan
+            .chunks()
+            .iter()
+            .all(|chunk| !waiting[chunk.prompt].finishes_with(chunk.tokens.get())),
+        "{cf:?}"
+    );
+}
+
+#[test]
+fn a_held_prompt_keeps_younger_ones_from_finishing_ahead_of_it() {
+    // The oldest prompt's floor cannot fit under the cap; the younger ones'
+    // finishing chunks wait for it.
+    let gens = generating(15, 4_700);
+    let waiting = [
+        WaitingPrompt {
+            offer: Some(ChunkOffer::whole(n(2_048))),
+            ..prompt(0, 4_620, 2_048)
+        },
+        prompt(1, 133, 2_048),
+    ];
+    let cf = decide(PartitionParams::co_finish(), &gens, &waiting);
+    assert_eq!(cf.class, StepClass::DecodeOnly, "{cf:?}");
+    assert!(cf.plan.held().contains(&Held {
+        prompt: 1,
+        reason: HoldReason::Barrier
+    }));
+}
+
+#[test]
+fn every_plan_is_valid_and_keeps_under_the_stall_cap() {
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let mut cases = Cases(0x1234_5678);
+    let policies = [
+        PartitionParams::shortest_first(),
+        PartitionParams::co_finish(),
+        PartitionParams {
+            stall_cap: StallCap::from_millis(NonZeroU32::new(60).unwrap()),
+            output_bound: OutputBoundHint::MaxTokens,
+            ..PartitionParams::co_finish()
+        },
+    ];
+    let mut checked = 0;
+    (0..3_000).for_each(|_| {
+        let (gens, waiting) = random_view(&mut cases);
+        let Ok(view) = StepView::new(&gens, &waiting, limits()) else {
+            return;
+        };
+        policies.iter().for_each(|&params| {
+            let decision = SetupAwarePartition::new(params).plan(&view, &cost).unwrap();
+            let plan = &decision.plan;
+            let rebuilt = StepPlan::new(
+                &view,
+                plan.decode(),
+                plan.chunks().to_vec(),
+                plan.held().to_vec(),
+            );
+            assert_eq!(rebuilt.as_ref(), Ok(plan));
+            if !gens.is_empty() && !plan.chunks().is_empty() {
+                assert!(
+                    decision.predicted_stall <= params.stall_cap.get(),
+                    "{decision:?}"
+                );
+                let price = MixOrSplit::price(
+                    &cost,
+                    gens.len(),
+                    plan.prompt_tokens(),
+                    plan.chunks().len(),
+                    view.deepest_context(),
+                );
+                let stall = match plan.decode() {
+                    DecodeRows::All => price.mixed.saturating_sub(price.decode_step),
+                    DecodeRows::None => price.prompt_step,
+                };
+                assert!(stall <= params.stall_cap.get());
+            }
+            let offered = waiting
+                .iter()
+                .filter(|prompt| prompt.offer.is_some())
+                .count();
+            assert_eq!(plan.chunks().len() + plan.held().len(), offered);
+            checked += 1;
+        });
+    });
+    assert!(checked > 6_000);
+}
+
+#[test]
+fn a_generating_request_that_waited_a_step_is_never_left_out() {
+    let mut gens = generating(4, 0);
+    gens[2].since_last_token = Duration::from_millis(200);
+    let waiting = [prompt(0, 524, 2_048)];
+    let decision = decide(PartitionParams::shortest_first(), &gens, &waiting);
+    assert_eq!(decision.plan.decode(), DecodeRows::All);
+}
+
+/// The cost the planner minimises, written out again: every way to cut the
+/// ordered prompts into consecutive groups, priced by the same group model.
+fn brute_force_first_group(planner: &Probe<'_>, order: &[usize], aged: usize) -> (usize, f64) {
+    let count = order.len();
+    let compositions = 1usize << (count - 1);
+    (0..compositions)
+        .map(|mask| {
+            let mut cost = 0.0;
+            let mut start = 0;
+            let mut first = None;
+            (0..count).for_each(|end| {
+                let cut_here = end == count - 1 || mask & (1 << end) != 0;
+                if cut_here {
+                    cost += planner.group_cost(&order[start..=end], start, count - start);
+                    first.get_or_insert(end + 1);
+                    start = end + 1;
+                }
+            });
+            (first.unwrap(), cost)
+        })
+        .filter(|&(first, _)| first >= aged)
+        .fold((0, f64::INFINITY), |best, candidate| {
+            if candidate.1 < best.1 - 1e-9 {
+                candidate
+            } else {
+                best
+            }
+        })
+}
+
+#[test]
+fn the_partition_is_the_cheapest_over_every_grouping_of_small_cases() {
+    let mut cases = Cases(0xabcdef);
+    let mut compared = 0;
+    (0..400).for_each(|_| {
+        let (gens, waiting) = random_view(&mut cases);
+        let Ok(view) = StepView::new(&gens, &waiting, limits()) else {
+            return;
+        };
+        [
+            PartitionParams::shortest_first(),
+            PartitionParams::co_finish(),
+        ]
+        .iter()
+        .for_each(|&params| {
+            let probe = Probe::new(params, &view, &FixedStepCost::GB10_QWEN35_4B);
+            let (order, aged) = probe.candidates();
+            if order.is_empty() || order.len() > 6 {
+                return;
+            }
+            let (first, cost) = brute_force_first_group(&probe, &order, aged);
+            let (dp_first, dp_cost) = probe.first_group(&order, aged);
+            assert!(
+                (dp_cost - cost).abs() <= 1e-9 * cost.abs().max(1.0),
+                "{dp_cost} vs {cost}"
+            );
+            assert_eq!(dp_first, first);
+            compared += 1;
+        });
+    });
+    assert!(compared > 100, "{compared}");
+}
