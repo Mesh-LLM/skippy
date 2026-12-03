@@ -10,20 +10,21 @@ impl KvStageIntegration {
         manager: Option<L3CacheManager>,
         observer: Option<Arc<dyn KvLifecycleObserver>>,
     ) -> Result<Option<Self>> {
-        let (kind, memory, content) = {
+        let (kind, memory, content, takes_snapshots) = {
             let runtime = crate::runtime_state::panic_recovery::lock_runtime(runtime);
             let capability = runtime.model.capability();
             (
                 capability.as_ref().map(|value| value.state_kind),
                 capability.as_ref().map(|value| value.cache_capabilities),
                 runtime.verified_model_content.clone(),
+                runtime.takes_snapshots(),
             )
         };
         // Verification stays outside the runtime lock. Unix can reuse the
         // load-time digest through a strong file fingerprint; other platforms
         // recheck bytes when equivalent identity/change-time evidence is absent.
         let content = content.filter(|proof| proof.still_matches(config));
-        let integration = Self::from_loaded_model_with_l3(
+        let mut integration = Self::from_loaded_model_with_l3(
             config,
             kind,
             memory,
@@ -31,6 +32,12 @@ impl KvStageIntegration {
             || Ok(manager),
             observer,
         )?;
+        if let Some(integration) = integration.as_mut() {
+            integration.snapshot_capture = takes_snapshots
+                && integration.records_resident_prefixes()
+                && config.batch.checkpoint_capture
+                    == Some(skippy_protocol::CheckpointCapture::Snapshot);
+        }
         if let Some(max_bytes) = integration
             .as_ref()
             .and_then(Self::resident_checkpoint_reservation)

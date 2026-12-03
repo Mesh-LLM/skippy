@@ -293,6 +293,9 @@ dynamic_symbols! {
     skippy_session_export_resident_recurrent_state(session: *mut Session, cache_seq_id: i32, output: *mut c_void, output_capacity: usize, out_bytes: *mut usize, out_error: *mut *mut Error) -> Status;
     skippy_session_resident_prefix_bytes(session: *mut Session, cache_seq_id: i32, out_bytes: *mut u64, out_error: *mut *mut Error) -> Status;
     skippy_session_save_prefix(session: *mut Session, cache_seq_id: i32, token_count: u64, out_error: *mut *mut Error) -> Status;
+    skippy_session_request_snapshot(session: *mut Session, token_count: u64, out_granted: *mut bool, out_error: *mut *mut Error) -> Status;
+    skippy_session_save_snapshot_prefix(session: *mut Session, cache_seq_id: i32, token_count: u64, out_made: *mut bool, out_error: *mut *mut Error) -> Status;
+    skippy_session_release_snapshot(session: *mut Session, out_error: *mut *mut Error) -> Status;
     skippy_session_restore_prefix(session: *mut Session, cache_seq_id: i32, token_ids: *const i32, token_count: usize, out_error: *mut *mut Error) -> Status;
     skippy_session_memory_used_cells(session: *mut Session, out_used_cells: *mut u64, out_error: *mut *mut Error) -> Status;
     skippy_session_drop_sequence(session: *mut Session, seq_id: i32, out_error: *mut *mut Error) -> Status;

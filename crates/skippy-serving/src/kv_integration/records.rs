@@ -71,6 +71,8 @@ pub enum ResidentRecordSkip {
     NoRoom {
         bytes: u64,
     },
+    /// The pass that ran past the boundary had no free cell for the snapshot.
+    SnapshotMissed,
 }
 
 impl ResidentRecordSkip {
@@ -81,6 +83,7 @@ impl ResidentRecordSkip {
             Self::BelowMinTokens { .. } => "below_min_tokens",
             Self::OverCheckpointBudget { .. } => "over_checkpoint_budget",
             Self::NoRoom { .. } => "no_room",
+            Self::SnapshotMissed => "snapshot_missed",
         }
     }
 }

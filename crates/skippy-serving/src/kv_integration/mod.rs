@@ -184,6 +184,10 @@ pub struct KvStageIntegration {
     /// The grid the shared-prefix checkpoint moves down to; one token leaves it
     /// on the stride grid.
     pub(crate) shared_checkpoint_align: NonZeroU64,
+    /// A prefill keeps a checkpoint inside a step as a snapshot rather than
+    /// stopping the step there: asked for by the stage, and the loaded model
+    /// takes snapshots.
+    pub(crate) snapshot_capture: bool,
     pub(crate) prefill_admission: scheduling::CacheSchedulingPolicy,
     pub(crate) inflight_records: Arc<Mutex<BTreeSet<String>>>,
     pub(crate) resident_config: ResidentCacheConfig,
@@ -665,6 +669,11 @@ impl KvStageIntegration {
     /// of any serialized exact-state payload used by durable tiers.
     pub(crate) fn records_resident_prefixes(&self) -> bool {
         self.payload == StagePrefixCachePayload::ResidentKv
+    }
+
+    /// Whether a prefill keeps checkpoints inside its steps as snapshots.
+    pub(crate) fn captures_snapshots(&self) -> bool {
+        self.snapshot_capture
     }
 
     /// Checkpoint bytes the native pool may keep for later saves; none unless

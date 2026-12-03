@@ -5,7 +5,7 @@ mod dynamic_library;
 // without compiling the crate to determine native-runtime compatibility.
 pub const ABI_VERSION_MAJOR: u32 = 0;
 pub const ABI_VERSION_MINOR: u32 = 1;
-pub const ABI_VERSION_PATCH: u32 = 90;
+pub const ABI_VERSION_PATCH: u32 = 91;
 
 // The facade constants are parsed without compiling; tie them to the generated
 // bindings' view of the native ABI version at compile time so a common.h bump
@@ -220,11 +220,12 @@ pub use dynamic::{
     skippy_session_encode_prompt, skippy_session_end_external_decode,
     skippy_session_export_resident_kv_page, skippy_session_export_resident_recurrent_state,
     skippy_session_free, skippy_session_last_token_signal, skippy_session_llama_context,
-    skippy_session_memory_used_cells, skippy_session_position, skippy_session_rerank,
-    skippy_session_reset, skippy_session_resident_prefix_bytes, skippy_session_restore_prefix,
+    skippy_session_memory_used_cells, skippy_session_position, skippy_session_release_snapshot,
+    skippy_session_request_snapshot, skippy_session_rerank, skippy_session_reset,
+    skippy_session_resident_prefix_bytes, skippy_session_restore_prefix,
     skippy_session_restore_token_history, skippy_session_sample_current,
-    skippy_session_save_prefix, skippy_session_sequence_id, skippy_session_set_position,
-    skippy_session_signal_window, skippy_session_take_token_logprobs,
+    skippy_session_save_prefix, skippy_session_save_snapshot_prefix, skippy_session_sequence_id,
+    skippy_session_set_position, skippy_session_signal_window, skippy_session_take_token_logprobs,
     skippy_session_verify_rollback_counts, skippy_stage_plan_describe_v1, skippy_stage_plan_free,
     skippy_stage_plan_profile_at_v1, skippy_stage_plan_resident_tensor_at_v1,
     skippy_stage_plan_state_at_v1, skippy_stage_plan_string_v1,
@@ -300,11 +301,12 @@ pub use static_bindings::{
     skippy_session_encode_prompt, skippy_session_end_external_decode,
     skippy_session_export_resident_kv_page, skippy_session_export_resident_recurrent_state,
     skippy_session_free, skippy_session_last_token_signal, skippy_session_llama_context,
-    skippy_session_memory_used_cells, skippy_session_position, skippy_session_rerank,
-    skippy_session_reset, skippy_session_resident_prefix_bytes, skippy_session_restore_prefix,
+    skippy_session_memory_used_cells, skippy_session_position, skippy_session_release_snapshot,
+    skippy_session_request_snapshot, skippy_session_rerank, skippy_session_reset,
+    skippy_session_resident_prefix_bytes, skippy_session_restore_prefix,
     skippy_session_restore_token_history, skippy_session_sample_current,
-    skippy_session_save_prefix, skippy_session_sequence_id, skippy_session_set_position,
-    skippy_session_signal_window, skippy_session_take_token_logprobs,
+    skippy_session_save_prefix, skippy_session_save_snapshot_prefix, skippy_session_sequence_id,
+    skippy_session_set_position, skippy_session_signal_window, skippy_session_take_token_logprobs,
     skippy_session_verify_rollback_counts, skippy_stage_plan_describe_v1, skippy_stage_plan_free,
     skippy_stage_plan_profile_at_v1, skippy_stage_plan_resident_tensor_at_v1,
     skippy_stage_plan_state_at_v1, skippy_stage_plan_string_v1,

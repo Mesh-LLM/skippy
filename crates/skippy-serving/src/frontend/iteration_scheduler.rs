@@ -587,6 +587,10 @@ impl IterationScheduler {
                     json!(config.batch.checkpoint_align),
                 ),
                 (
+                    "skippy.scheduler.batch_checkpoint_capture".to_string(),
+                    json!(config.batch.checkpoint_capture),
+                ),
+                (
                     "skippy.scheduler.cache_policy".to_string(),
                     json!("weighted_lpm_aging_dfs_waiting_prefix"),
                 ),
