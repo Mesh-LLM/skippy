@@ -2,6 +2,7 @@
 //! [`StepCostModel::predict`]; the scheduler reports each finished step
 //! through [`StepCostModel::observe`] on its own thread.
 
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 /// A step's composition, as far as its cost depends on it.
@@ -45,6 +46,28 @@ impl StepShape {
 }
 
 const DEPTH_UNIT_TOKENS: f64 = 4_096.0;
+
+/// The tokens one native microbatch takes. A step's prompt tokens run in
+/// ceil(tokens / ubatch) of them, and part of the fixed cost recurs with each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ubatch(NonZeroUsize);
+
+impl Ubatch {
+    pub const DEFAULT: Self = Self(NonZeroUsize::new(512).unwrap());
+
+    pub const fn new(tokens: NonZeroUsize) -> Self {
+        Self(tokens)
+    }
+
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+
+    /// Microbatches a step of `prompt_tokens` runs.
+    pub const fn count(self, prompt_tokens: usize) -> usize {
+        prompt_tokens.div_ceil(self.0.get())
+    }
+}
 
 pub trait StepCostModel: Send {
     /// The step's wall time.
@@ -111,6 +134,8 @@ pub struct StepCostTerms {
     pub depth_per_decode_row: f64,
     /// Per prompt token, per 4,096 tokens of the deepest context.
     pub depth_per_prompt_token: f64,
+    /// Per microbatch of prompt tokens beyond what `fixed` covers.
+    pub per_ubatch: f64,
 }
 
 impl StepCostTerms {
@@ -125,11 +150,12 @@ impl StepCostTerms {
         mixed_per_prompt_token: -0.003,
         depth_per_decode_row: 0.438,
         depth_per_prompt_token: 0.0037,
+        per_ubatch: 0.0,
     };
 
-    const COUNT: usize = 9;
+    const COUNT: usize = 10;
 
-    fn features(shape: &StepShape) -> [f64; Self::COUNT] {
+    fn features(shape: &StepShape, ubatch: Ubatch) -> [f64; Self::COUNT] {
         let rows = shape.decode_rows as f64;
         let tokens = shape.prompt_tokens as f64;
         let mixed = f64::from(u8::from(shape.is_mixed()));
@@ -144,6 +170,7 @@ impl StepCostTerms {
             mixed * tokens,
             depth * rows,
             depth * tokens,
+            ubatch.count(shape.prompt_tokens) as f64,
         ]
     }
 
@@ -158,6 +185,7 @@ impl StepCostTerms {
             self.mixed_per_prompt_token,
             self.depth_per_decode_row,
             self.depth_per_prompt_token,
+            self.per_ubatch,
         ]
     }
 
@@ -172,6 +200,7 @@ impl StepCostTerms {
             mixed_per_prompt_token,
             depth_per_decode_row,
             depth_per_prompt_token,
+            per_ubatch,
         ] = terms;
         Self {
             fixed,
@@ -183,11 +212,12 @@ impl StepCostTerms {
             mixed_per_prompt_token,
             depth_per_decode_row,
             depth_per_prompt_token,
+            per_ubatch,
         }
     }
 
-    fn millis(&self, shape: &StepShape) -> f64 {
-        Self::features(shape)
+    fn millis(&self, shape: &StepShape, ubatch: Ubatch) -> f64 {
+        Self::features(shape, ubatch)
             .iter()
             .zip(self.as_array())
             .map(|(feature, term)| feature * term)
@@ -254,20 +284,25 @@ pub struct FixedStepCost {
     pub mix_gains: Option<MixGainTable>,
     /// Added to a step of one decode row alone.
     pub one_row: f64,
+    pub ubatch: Ubatch,
 }
 
 impl FixedStepCost {
+    /// The fit has no microbatch term: it was taken before that term was
+    /// measured, so `per_ubatch` is zero and its cost sits in the others.
     pub const GB10_QWEN35_4B: Self = Self {
         terms: StepCostTerms::GB10_QWEN35_4B,
         mix_gains: Some(MixGainTable::GB10_QWEN35_4B),
         one_row: 0.947,
+        ubatch: Ubatch::DEFAULT,
     };
 
-    pub const fn linear(terms: StepCostTerms) -> Self {
+    pub const fn linear(terms: StepCostTerms, ubatch: Ubatch) -> Self {
         Self {
             terms,
             mix_gains: None,
             one_row: 0.0,
+            ubatch,
         }
     }
 
@@ -289,7 +324,7 @@ impl FixedStepCost {
             }
             _ => {
                 let alone = shape.decode_rows == 1 && shape.prompts == 0;
-                self.terms.millis(shape) + if alone { self.one_row } else { 0.0 }
+                self.terms.millis(shape, self.ubatch) + if alone { self.one_row } else { 0.0 }
             }
         }
     }
@@ -313,17 +348,19 @@ pub struct OnlineStepCost {
     covariance: [[f64; StepCostTerms::COUNT]; StepCostTerms::COUNT],
     forgetting: f64,
     observed: u64,
+    ubatch: Ubatch,
 }
 
 impl OnlineStepCost {
     /// Feature scales, so every scaled feature is of order one.
-    const SCALE: [f64; StepCostTerms::COUNT] =
-        [1.0, 16.0, 2_048.0, 16.0, 1.0, 16.0, 2_048.0, 16.0, 2_048.0];
+    const SCALE: [f64; StepCostTerms::COUNT] = [
+        1.0, 16.0, 2_048.0, 16.0, 1.0, 16.0, 2_048.0, 16.0, 2_048.0, 4.0,
+    ];
     const SEED_VARIANCE: f64 = 100.0;
     const MAX_TRACE: f64 = 1.0e6;
     const FORGETTING: f64 = 0.998;
 
-    pub fn seeded(seed: StepCostTerms) -> Self {
+    pub fn seeded(seed: StepCostTerms, ubatch: Ubatch) -> Self {
         let mut terms = seed.as_array();
         terms
             .iter_mut()
@@ -336,11 +373,12 @@ impl OnlineStepCost {
             covariance,
             forgetting: Self::FORGETTING,
             observed: 0,
+            ubatch,
         }
     }
 
-    fn scaled_features(shape: &StepShape) -> [f64; StepCostTerms::COUNT] {
-        let mut features = StepCostTerms::features(shape);
+    fn scaled_features(&self, shape: &StepShape) -> [f64; StepCostTerms::COUNT] {
+        let mut features = StepCostTerms::features(shape, self.ubatch);
         features
             .iter_mut()
             .zip(Self::SCALE)
@@ -365,7 +403,8 @@ impl OnlineStepCost {
 
 impl StepCostModel for OnlineStepCost {
     fn predict(&self, shape: &StepShape) -> Duration {
-        let millis: f64 = Self::scaled_features(shape)
+        let millis: f64 = self
+            .scaled_features(shape)
             .iter()
             .zip(self.terms)
             .map(|(feature, term)| feature * term)
@@ -375,7 +414,7 @@ impl StepCostModel for OnlineStepCost {
 
     fn observe(&mut self, shape: &StepShape, actual: Duration) {
         const N: usize = StepCostTerms::COUNT;
-        let x = Self::scaled_features(shape);
+        let x = self.scaled_features(shape);
         let px: [f64; N] =
             std::array::from_fn(|i| (0..N).map(|j| self.covariance[i][j] * x[j]).sum());
         let denominator = self.forgetting + x.iter().zip(px).map(|(a, b)| a * b).sum::<f64>();
@@ -422,10 +461,16 @@ impl StepCostSource {
         }
     }
 
-    pub fn model(self) -> Box<dyn StepCostModel> {
+    pub fn model(self, ubatch: Ubatch) -> Box<dyn StepCostModel> {
         match self {
-            Self::Fixed => Box::new(FixedStepCost::GB10_QWEN35_4B),
-            Self::Online => Box::new(OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B)),
+            Self::Fixed => Box::new(FixedStepCost {
+                ubatch,
+                ..FixedStepCost::GB10_QWEN35_4B
+            }),
+            Self::Online => Box::new(OnlineStepCost::seeded(
+                StepCostTerms::GB10_QWEN35_4B,
+                ubatch,
+            )),
         }
     }
 }

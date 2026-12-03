@@ -37,6 +37,7 @@ fn prompt(order: u64, remaining: usize, step: usize) -> WaitingPrompt {
         offer: Some(ChunkOffer::whole_or_part(n(remaining.min(step)))),
         capture: CaptureMode::Snapshot,
         output_bound: NonZeroU32::new(128),
+        prefix: None,
     }
 }
 
@@ -81,6 +82,7 @@ fn random_view(cases: &mut Cases) -> (Vec<GeneratingRequest>, Vec<WaitingPrompt>
                     .then(|| ChunkOffer::whole_or_part(n(remaining.min(2_048)))),
                 capture: CaptureMode::Snapshot,
                 output_bound: NonZeroU32::new(128),
+                prefix: None,
             }
         })
         .collect();

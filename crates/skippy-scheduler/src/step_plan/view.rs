@@ -133,6 +133,22 @@ impl GeneratingRequest {
     }
 }
 
+/// Prompts with equal keys share a prefix whose checkpoint one of them
+/// stores and the others can restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PrefixKey(pub u64);
+
+/// What a waiting prompt gains, or could gain, from the prefix cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrefixReuse {
+    pub key: PrefixKey,
+    /// Tokens a checkpoint already stored saves it, restored or restorable now.
+    pub restorable_now: usize,
+    /// Tokens a checkpoint another prompt in flight will store would save
+    /// it, if it waited for that prompt; unknown when absent.
+    pub awaitable: Option<NonZeroUsize>,
+}
+
 /// A prompt that is still prefilling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WaitingPrompt {
@@ -149,6 +165,8 @@ pub struct WaitingPrompt {
     pub capture: CaptureMode,
     /// The most it will generate once prefilled, when the policy may use it.
     pub output_bound: Option<NonZeroU32>,
+    /// What it shares with other prompts through the prefix cache, when known.
+    pub prefix: Option<PrefixReuse>,
 }
 
 impl WaitingPrompt {
