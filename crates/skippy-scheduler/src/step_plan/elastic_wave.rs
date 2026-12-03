@@ -277,6 +277,12 @@ impl CalibrationProfile {
             }
         }
 
+        if theta.is_some_and(|t: [f64; 8]| t.iter().any(|v| !v.is_finite()) || t[0] <= 0.0)
+            || ckpt_cost_ms.is_some_and(|c: f64| !c.is_finite() || c < 0.0)
+        {
+            return Err("non-finite calibration value".to_string());
+        }
+
         let ver = version.ok_or("missing version")?;
         if ver != Self::FORMAT_VERSION {
             return Err(format!("unsupported calibration version {ver}"));
@@ -296,7 +302,13 @@ impl CalibrationProfile {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, self.to_cache_string())
+        let tmp = path.with_extension(format!("calib.tmp{}", std::process::id()));
+        let mut file = fs::File::create(&tmp)?;
+        io::Write::write_all(&mut file, self.to_cache_string().as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, path).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
     }
 
     pub fn load_from_file(path: &Path) -> io::Result<Self> {
@@ -305,7 +317,19 @@ impl CalibrationProfile {
     }
 }
 
-/// Online Recursive Least Squares (RLS) step-time predictor with exponential forgetting.
+/// Feature scales that bring every scaled feature to order one for the 8x8 solve.
+const FEATURE_SCALE: [f64; 8] = [1.0, 16.0, 64.0, 2048.0, 4.0, 1.0, 16.0, 4.0];
+
+/// Smallest pivot the Cholesky factorisation accepts.
+const PIVOT_FLOOR: f64 = 1e-14;
+
+/// GB10 / Qwen3.5-4B terms: least squares over the 13,582 traced steps of
+/// job_334myyvstdzcpjn (wall time < 500 ms). `c_kv` is ms per decode row per 1,000 context tokens.
+pub const GB10_QWEN35_4B_THETA: [f64; 8] = [13.56, 0.811, 0.100, 0.190, 4.29, -2.43, 1.166, 0.0];
+
+/// Online step-time predictor: exponentially decayed normal equations, solved by
+/// Cholesky on every observation with a ridge that pulls toward the current estimate.
+/// A direction that no recent step excited keeps its coefficient; nothing can wind up.
 /// Hardware-agnostic: initializes either from startup micro-calibration, a disk cache,
 /// or a neutral cold start that self-calibrates online.
 #[derive(Debug, Clone)]
@@ -313,7 +337,13 @@ pub struct StepTimeEstimator {
     pub lane: DeviceLane,
     /// `[c0, c_dec, c_kv, c_pf, c_prompt, c_mix0, c_mixD, c_ubatch]`
     theta: [f64; 8],
-    p_mat: [[f64; 8]; 8],
+    /// Decayed `sum x x^T` and `sum x y` over scaled features.
+    gram: [[f64; 8]; 8],
+    moment: [f64; 8],
+    /// Prior variance per coefficient (coefficient units); the ridge is its inverse.
+    prior_var: [f64; 8],
+    /// Cholesky factor of `gram + ridge` from the last solve.
+    chol: [[f64; 8]; 8],
     lambda: f64,
     pub ckpt_cost_ms: f64,
     hybrid_samples: usize,
@@ -321,43 +351,51 @@ pub struct StepTimeEstimator {
 }
 
 impl StepTimeEstimator {
-    /// Hardware-agnostic cold start (zero machine-specific assumptions).
-    /// Starts slightly conservative on mixing (`c_mix0 = +5.0`) with high covariance
-    /// so the first ~15-20 live observations overwrite the prior.
-    pub fn new_uncalibrated(lane: DeviceLane) -> Self {
-        let theta = [10.0, 1.0, 0.2, 0.2, 2.0, 5.0, 1.0, 0.0];
-        let mut p_mat = [[0.0; 8]; 8];
-        for (i, row) in p_mat.iter_mut().enumerate() {
-            row[i] = 100.0;
+    fn from_parts(
+        lane: DeviceLane,
+        theta: [f64; 8],
+        prior_var: [f64; 8],
+        ckpt_cost_ms: f64,
+        samples: (usize, usize),
+    ) -> Self {
+        let mut chol = [[0.0; 8]; 8];
+        for (i, row) in chol.iter_mut().enumerate() {
+            row[i] = (prior_var[i] * FEATURE_SCALE[i] * FEATURE_SCALE[i]).recip().sqrt();
         }
         Self {
             lane,
             theta,
-            p_mat,
+            gram: [[0.0; 8]; 8],
+            moment: [0.0; 8],
+            prior_var,
+            chol,
             lambda: 0.995,
-            ckpt_cost_ms: 1.0,
-            hybrid_samples: 0,
-            total_samples: 0,
+            ckpt_cost_ms,
+            hybrid_samples: samples.0,
+            total_samples: samples.1,
         }
     }
 
+    /// Hardware-agnostic cold start (zero machine-specific assumptions).
+    /// Mixing is priced at `c_mix0 = c0`, so the gate never mixes on the prior alone;
+    /// variance-gated exploration then measures it.
+    pub fn new_uncalibrated(lane: DeviceLane) -> Self {
+        let theta = [10.0, 1.0, 0.2, 0.2, 2.0, 10.0, 1.0, 0.0];
+        Self::from_parts(lane, theta, [100.0; 8], 1.0, (0, 0))
+    }
+
     /// Initialize from a cached on-disk calibration profile.
-    /// Uses moderate covariance (`2.0`) so live RLS still tracks thermal throttling
+    /// Moderate prior variance (`2.0`) so live fitting still tracks thermal throttling
     /// and long-context `c_kv` drift without discarding startup calibration.
     pub fn from_calibration(lane: DeviceLane, profile: &CalibrationProfile) -> Self {
-        let mut p_mat = [[0.0; 8]; 8];
-        for (i, row) in p_mat.iter_mut().enumerate() {
-            row[i] = if i == 2 { 10.0 } else { 2.0 }; // keep c_kv slightly looser for depth adaptation
-        }
-        Self {
+        let prior_var = std::array::from_fn(|i| if i == 2 { 10.0 } else { 2.0 });
+        Self::from_parts(
             lane,
-            theta: profile.theta,
-            p_mat,
-            lambda: 0.995,
-            ckpt_cost_ms: profile.ckpt_cost_ms.max(0.05),
-            hybrid_samples: 8, // already calibrated
-            total_samples: 7,
-        }
+            profile.theta,
+            prior_var,
+            profile.ckpt_cost_ms.max(0.05),
+            (8, 7),
+        )
     }
 
     /// Fit initial coefficients directly from the 7 startup micro-calibration probes.
@@ -390,22 +428,30 @@ impl StepTimeEstimator {
         let c_mix_d = (res_h4 - res_h1) / 3.0;
         let c_mix0 = res_h1 - c_mix_d;
 
-        let theta = [c0, c_dec, 0.25, c_pf, c_prompt, c_mix0, c_mix_d, 0.0];
-        let mut p_mat = [[0.0; 8]; 8];
-        for (i, row) in p_mat.iter_mut().enumerate() {
-            // c_kv (index 2) and c_ubatch (index 7) are not varied by the 7 short probes
-            row[i] = if i == 2 || i == 7 { 25.0 } else { 2.0 };
-        }
-
-        Self {
+        // c_kv (index 2) and c_ubatch (index 7) are not varied by the 7 short probes
+        let theta = [
+            c0,
+            c_dec,
+            GB10_QWEN35_4B_THETA[2],
+            c_pf,
+            c_prompt,
+            c_mix0,
+            c_mix_d,
+            0.0,
+        ];
+        // c_mix0 from one probe pass has sd ~5-8 ms on the traced steps: variance 25
+        let prior_var = std::array::from_fn(|i| match i {
+            2 | 7 => 25.0,
+            5 => 25.0,
+            _ => 2.0,
+        });
+        Self::from_parts(
             lane,
             theta,
-            p_mat,
-            lambda: 0.995,
-            ckpt_cost_ms: measured_ckpt_ms.unwrap_or(1.0).max(0.05),
-            hybrid_samples: 8,
-            total_samples: 7,
-        }
+            prior_var,
+            measured_ckpt_ms.unwrap_or(1.0).max(0.05),
+            (8, 7),
+        )
     }
 
     /// Snapshot current coefficients into a cacheable `CalibrationProfile`.
@@ -451,46 +497,86 @@ impl StepTimeEstimator {
         self.theta
     }
 
+    /// Posterior variance of coefficient `i` (coefficient units, unit noise variance).
+    fn coefficient_variance(&self, i: usize) -> f64 {
+        let mut w = [0.0; 8];
+        for r in i..8 {
+            let rhs = if r == i { 1.0 } else { 0.0 };
+            let back: f64 = (i..r).map(|k| self.chol[r][k] * w[k]).sum();
+            w[r] = (rhs - back) / self.chol[r][r];
+        }
+        w.iter().map(|v| v * v).sum::<f64>() / (FEATURE_SCALE[i] * FEATURE_SCALE[i])
+    }
+
     /// True while hybrid interference uncertainty is still high (cold uncalibrated start).
     #[inline]
     pub fn needs_mix_exploration(&self) -> bool {
-        self.hybrid_samples < 8 || self.p_mat[5][5] > 2.0 || self.p_mat[6][6] > 0.5
+        self.hybrid_samples < 8
+            || self.coefficient_variance(5) > 2.0
+            || self.coefficient_variance(6) > 0.5
     }
 
-    /// `O(1)` Sherman-Morrison RLS update on completed step wall time.
+    /// Solve `(gram + ridge) theta = moment + ridge * theta_now`; false if the factorisation fails.
+    fn solve(&mut self) -> bool {
+        let mut a = self.gram;
+        let mut rhs = self.moment;
+        for i in 0..8 {
+            let s = FEATURE_SCALE[i];
+            let ridge = (self.prior_var[i] * s * s).recip();
+            a[i][i] += ridge;
+            rhs[i] += ridge * self.theta[i] * s;
+        }
+        let mut l = [[0.0; 8]; 8];
+        for i in 0..8 {
+            for j in 0..=i {
+                let s = a[i][j] - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>();
+                if i == j {
+                    if s.is_nan() || s <= PIVOT_FLOOR {
+                        return false;
+                    }
+                    l[i][i] = s.sqrt();
+                } else {
+                    l[i][j] = s / l[j][j];
+                }
+            }
+        }
+        let mut z = [0.0; 8];
+        for i in 0..8 {
+            z[i] = (rhs[i] - (0..i).map(|k| l[i][k] * z[k]).sum::<f64>()) / l[i][i];
+        }
+        let mut t = [0.0; 8];
+        for i in (0..8).rev() {
+            t[i] = (z[i] - (i + 1..8).map(|k| l[k][i] * t[k]).sum::<f64>()) / l[i][i];
+        }
+        if t.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        self.theta = std::array::from_fn(|i| t[i] / FEATURE_SCALE[i]);
+        self.chol = l;
+        true
+    }
+
+    /// Decayed normal-equation update on completed step wall time (fixed cost, no wind-up).
     pub fn observe(&mut self, f: StepFeatures, actual_ms: f64) {
         if !actual_ms.is_finite() || actual_ms <= 0.0 {
             return;
         }
-        let x = f.as_vec();
-        let mut px = [0.0; 8];
-        for (i, row) in self.p_mat.iter().enumerate() {
-            px[i] = row.iter().zip(x.iter()).map(|(pij, xj)| pij * xj).sum();
-        }
-
-        let xpx: f64 = x.iter().zip(px.iter()).map(|(xi, pxi)| xi * pxi).sum();
-        let denom = self.lambda + xpx;
-        if denom <= f64::EPSILON {
-            return;
-        }
-
-        let err = actual_ms - self.predict_ms(f);
-        let mut k = [0.0; 8];
-        for i in 0..8 {
-            k[i] = px[i] / denom;
-            self.theta[i] += k[i] * err;
-        }
-
-        let inv_lambda = 1.0 / self.lambda;
-        for (i, row) in self.p_mat.iter_mut().enumerate() {
-            for (j, cell) in row.iter_mut().enumerate() {
-                *cell = (*cell - k[i] * px[j]) * inv_lambda;
+        let x: [f64; 8] = std::array::from_fn(|i| f.as_vec()[i] / FEATURE_SCALE[i]);
+        let lambda = self.lambda;
+        for (row, xi) in self.gram.iter_mut().zip(x) {
+            for (cell, xj) in row.iter_mut().zip(x) {
+                *cell = lambda * *cell + xi * xj;
             }
         }
+        for (m, xi) in self.moment.iter_mut().zip(x) {
+            *m = lambda * *m + xi * actual_ms;
+        }
 
-        self.total_samples += 1;
-        if f.n_decode > 0 && f.n_prefill_prompts > 0 {
-            self.hybrid_samples += 1;
+        if self.solve() {
+            self.total_samples += 1;
+            if f.n_decode > 0 && f.n_prefill_prompts > 0 {
+                self.hybrid_samples += 1;
+            }
         }
     }
 
@@ -827,7 +913,9 @@ mod tests {
             assert!((c[4] - truth[4]).abs() < 1e-6, "c_prompt mismatch");
             assert!((c[5] - truth[5]).abs() < 1e-6, "c_mix0 mismatch");
             assert!((c[6] - truth[6]).abs() < 1e-6, "c_mixD mismatch");
-            assert!(!est.needs_mix_exploration());
+            // One measurement per probe cannot pin c_mixD (spread about 2 ms per row on the traced steps),
+            // so exploration stays on until mixed steps have been observed.
+            assert!(est.needs_mix_exploration());
         }
     }
 
@@ -930,5 +1018,430 @@ mod tests {
             check_fluid_admission(&full_rec_snap, &req, 500.0, &cfg),
             AdmissionDecision::DeferRecurrentCap
         );
+    }
+    // (d_lo, d_hi, prompts, tok_lo, tok_hi, ctx_lo, ctx_hi, count, wall_p50 ms, wall_p95 ms): step groups of job_334myyvstdzcpjn
+    const GROUPS_4_LANE: &[(usize, usize, usize, usize, usize, usize, usize, u32, f64, f64)] = &[
+        (1, 1, 0, 0, 0, 1000, 4000, 5, 16.31, 16.5),
+        (1, 1, 0, 0, 0, 300, 900, 13, 16.06, 16.29),
+        (2, 4, 0, 0, 0, 1000, 4000, 4713, 17.09, 17.74),
+        (2, 4, 0, 0, 0, 300, 900, 2157, 16.59, 16.94),
+        (0, 0, 1, 7, 7, 300, 900, 6, 17.65, 22.96),
+        (0, 0, 1, 1024, 2048, 1000, 4000, 15, 403.94, 444.24),
+        (0, 0, 1, 256, 511, 1000, 4000, 1, 100.68, 100.68),
+        (0, 0, 1, 256, 511, 300, 900, 5, 75.33, 100.82),
+        (0, 0, 1, 64, 255, 300, 900, 5, 40.43, 40.99),
+        (1, 1, 1, 7, 7, 300, 900, 6, 20.39, 27.68),
+        (1, 1, 1, 256, 511, 300, 900, 5, 92.09, 94.97),
+        (1, 1, 1, 64, 255, 300, 900, 5, 46.14, 47.96),
+        (2, 4, 1, 7, 7, 1000, 4000, 2, 25.49, 26.81),
+        (2, 4, 1, 7, 7, 300, 900, 21, 28.46, 34.79),
+        (2, 4, 1, 256, 511, 1000, 4000, 3, 105.99, 107.92),
+        (2, 4, 1, 256, 511, 300, 900, 20, 105.17, 109.76),
+        (2, 4, 1, 64, 255, 1000, 4000, 2, 51.27, 52.49),
+        (2, 4, 1, 64, 255, 300, 900, 21, 49.76, 62.48),
+        (1, 1, 0, 0, 0, 300, 900, 2, 16.37, 16.6),
+        (2, 4, 0, 0, 0, 300, 900, 761, 16.68, 18.89),
+        (0, 0, 1, 1024, 2048, 1000, 4000, 44, 401.84, 417.93),
+        (0, 0, 1, 256, 511, 1000, 4000, 2, 100.3, 100.56),
+        (0, 0, 1, 256, 511, 300, 900, 2, 87.55, 99.43),
+        (0, 0, 2, 7, 7, 300, 900, 1, 23.81, 23.81),
+        (0, 0, 2, 256, 511, 300, 900, 3, 61.17, 61.52),
+        (0, 0, 2, 512, 1023, 300, 900, 8, 165.17, 196.79),
+        (0, 0, 2, 64, 255, 300, 900, 1, 46.15, 46.15),
+        (0, 0, 3, 1024, 2048, 300, 900, 1, 235.55, 235.55),
+        (0, 0, 3, 256, 511, 300, 900, 1, 71.95, 71.95),
+        (0, 0, 3, 512, 1023, 300, 900, 4, 188.27, 208.65),
+        (0, 0, 5, 1024, 2048, 300, 900, 4, 391.56, 402.81),
+        (0, 0, 5, 512, 1023, 300, 900, 1, 191.31, 191.31),
+        (1, 1, 1, 7, 7, 300, 900, 1, 19.85, 19.85),
+        (1, 1, 2, 512, 1023, 300, 900, 1, 140.16, 140.16),
+        (1, 1, 3, 256, 511, 300, 900, 1, 67.38, 67.38),
+        (1, 1, 5, 1024, 2048, 300, 900, 1, 377.7, 377.7),
+        (2, 4, 2, 7, 7, 300, 900, 4, 31.78, 37.95),
+        (2, 4, 2, 256, 511, 300, 900, 2, 80.04, 86.44),
+        (2, 4, 5, 1024, 2048, 300, 900, 2, 432.91, 442.15),
+        (2, 4, 5, 64, 255, 300, 900, 1, 64.38, 64.38),
+    ];
+
+    const GROUPS_16_LANE: &[(usize, usize, usize, usize, usize, usize, usize, u32, f64, f64)] = &[
+        (1, 1, 0, 0, 0, 1000, 4000, 5, 16.31, 16.5),
+        (1, 1, 0, 0, 0, 300, 900, 13, 16.06, 16.29),
+        (1, 1, 0, 0, 0, 4200, 5000, 158, 15.64, 16.78),
+        (2, 4, 0, 0, 0, 1000, 4000, 4713, 17.09, 17.74),
+        (2, 4, 0, 0, 0, 300, 900, 2157, 16.59, 16.94),
+        (2, 4, 0, 0, 0, 4200, 5000, 1497, 17.51, 19.01),
+        (5, 8, 0, 0, 0, 300, 900, 10, 18.81, 20.54),
+        (5, 8, 0, 0, 0, 4200, 5000, 475, 21.05, 23.3),
+        (9, 16, 0, 0, 0, 300, 900, 189, 26.83, 28.05),
+        (0, 0, 1, 7, 7, 300, 900, 6, 17.65, 22.96),
+        (0, 0, 1, 7, 7, 4200, 5000, 7, 18.45, 18.83),
+        (0, 0, 1, 1024, 2048, 1000, 4000, 15, 403.94, 444.24),
+        (0, 0, 1, 1024, 2048, 4200, 5000, 4, 409.99, 415.93),
+        (0, 0, 1, 256, 511, 1000, 4000, 1, 100.68, 100.68),
+        (0, 0, 1, 256, 511, 300, 900, 5, 75.33, 100.82),
+        (0, 0, 1, 256, 511, 4200, 5000, 2, 106.5, 106.98),
+        (0, 0, 1, 512, 1023, 4200, 5000, 8, 119.68, 124.8),
+        (0, 0, 1, 64, 255, 300, 900, 5, 40.43, 40.99),
+        (1, 1, 1, 7, 7, 300, 900, 6, 20.39, 27.68),
+        (1, 1, 1, 7, 7, 4200, 5000, 35, 20.84, 23.24),
+        (1, 1, 1, 256, 511, 300, 900, 5, 92.09, 94.97),
+        (1, 1, 1, 256, 511, 4200, 5000, 59, 111.3, 119.48),
+        (1, 1, 1, 512, 1023, 4200, 5000, 3, 126.92, 128.62),
+        (1, 1, 1, 64, 255, 300, 900, 5, 46.14, 47.96),
+        (2, 4, 1, 7, 7, 1000, 4000, 2, 25.49, 26.81),
+        (2, 4, 1, 7, 7, 300, 900, 21, 28.46, 34.79),
+        (2, 4, 1, 7, 7, 4200, 5000, 82, 25.34, 36.02),
+        (2, 4, 1, 256, 511, 1000, 4000, 3, 105.99, 107.92),
+        (2, 4, 1, 256, 511, 300, 900, 20, 105.17, 109.76),
+        (2, 4, 1, 256, 511, 4200, 5000, 170, 112.41, 124.42),
+        (2, 4, 1, 512, 1023, 4200, 5000, 2, 132.9, 134.75),
+        (2, 4, 1, 64, 255, 1000, 4000, 2, 51.27, 52.49),
+        (2, 4, 1, 64, 255, 300, 900, 21, 49.76, 62.48),
+        (5, 8, 1, 7, 7, 300, 900, 4, 33.45, 36.56),
+        (5, 8, 1, 7, 7, 4200, 5000, 42, 31.71, 39.25),
+        (5, 8, 1, 256, 511, 300, 900, 4, 112.4, 115.36),
+        (5, 8, 1, 256, 511, 4200, 5000, 93, 116.55, 133.11),
+        (5, 8, 1, 64, 255, 300, 900, 4, 61.04, 64.76),
+        (9, 16, 1, 7, 7, 300, 900, 23, 42.84, 48.35),
+        (9, 16, 1, 256, 511, 300, 900, 23, 121.71, 125.87),
+        (9, 16, 1, 64, 255, 300, 900, 23, 66.37, 77.2),
+        (1, 1, 0, 0, 0, 300, 900, 2, 16.37, 16.6),
+        (1, 1, 0, 0, 0, 4200, 5000, 150, 15.59, 16.68),
+        (2, 4, 0, 0, 0, 300, 900, 761, 16.68, 18.89),
+        (2, 4, 0, 0, 0, 4200, 5000, 1623, 17.46, 18.91),
+        (5, 8, 0, 0, 0, 300, 900, 1, 25.61, 25.61),
+        (5, 8, 0, 0, 0, 4200, 5000, 610, 21.52, 22.4),
+        (9, 16, 0, 0, 0, 300, 900, 252, 26.99, 30.76),
+        (0, 0, 1, 7, 7, 4200, 5000, 6, 18.25, 19.45),
+        (0, 0, 1, 1024, 2048, 1000, 4000, 44, 401.84, 417.93),
+        (0, 0, 1, 1024, 2048, 4200, 5000, 40, 409.84, 422.44),
+        (0, 0, 1, 256, 511, 1000, 4000, 2, 100.3, 100.56),
+        (0, 0, 1, 256, 511, 300, 900, 2, 87.55, 99.43),
+        (0, 0, 1, 256, 511, 4200, 5000, 1, 105.59, 105.59),
+        (0, 0, 1, 512, 1023, 4200, 5000, 10, 119.25, 133.23),
+        (0, 0, 2, 7, 7, 300, 900, 1, 23.81, 23.81),
+        (0, 0, 2, 1024, 2048, 4200, 5000, 1, 219.89, 219.89),
+        (0, 0, 2, 256, 511, 300, 900, 3, 61.17, 61.52),
+        (0, 0, 2, 512, 1023, 300, 900, 8, 165.17, 196.79),
+        (0, 0, 2, 512, 1023, 4200, 5000, 1, 136.68, 136.68),
+        (0, 0, 2, 64, 255, 300, 900, 1, 46.15, 46.15),
+        (0, 0, 3, 7, 7, 4200, 5000, 2, 26.69, 29.27),
+        (0, 0, 3, 1024, 2048, 300, 900, 1, 235.55, 235.55),
+        (0, 0, 3, 1024, 2048, 4200, 5000, 9, 324.5, 344.31),
+        (0, 0, 3, 256, 511, 300, 900, 1, 71.95, 71.95),
+        (0, 0, 3, 512, 1023, 300, 900, 4, 188.27, 208.65),
+        (0, 0, 3, 512, 1023, 4200, 5000, 2, 135.78, 139.43),
+        (0, 0, 5, 1024, 2048, 300, 900, 4, 391.56, 402.81),
+        (0, 0, 5, 1024, 2048, 4200, 5000, 1, 342.61, 342.61),
+        (0, 0, 5, 512, 1023, 300, 900, 1, 191.31, 191.31),
+        (1, 1, 1, 7, 7, 300, 900, 1, 19.85, 19.85),
+        (1, 1, 1, 7, 7, 4200, 5000, 8, 20.62, 30.22),
+        (1, 1, 1, 256, 511, 4200, 5000, 4, 116.37, 136.66),
+        (1, 1, 2, 7, 7, 4200, 5000, 4, 23.23, 25.32),
+        (1, 1, 2, 512, 1023, 300, 900, 1, 140.16, 140.16),
+        (1, 1, 2, 512, 1023, 4200, 5000, 3, 215.68, 220.24),
+        (1, 1, 3, 7, 7, 4200, 5000, 2, 31.27, 32.42),
+        (1, 1, 3, 1024, 2048, 4200, 5000, 3, 343.26, 415.2),
+        (1, 1, 3, 256, 511, 300, 900, 1, 67.38, 67.38),
+        (1, 1, 3, 512, 1023, 4200, 5000, 2, 138.72, 143.42),
+        (1, 1, 5, 1024, 2048, 300, 900, 1, 377.7, 377.7),
+        (1, 1, 5, 1024, 2048, 4200, 5000, 1, 340.17, 340.17),
+        (2, 4, 1, 7, 7, 4200, 5000, 13, 24.14, 33.52),
+        (2, 4, 1, 256, 511, 4200, 5000, 16, 114.74, 134.07),
+        (2, 4, 2, 7, 7, 300, 900, 4, 31.78, 37.95),
+        (2, 4, 2, 7, 7, 4200, 5000, 2, 28.18, 30.57),
+        (2, 4, 2, 256, 511, 300, 900, 2, 80.04, 86.44),
+        (2, 4, 2, 512, 1023, 4200, 5000, 21, 210.32, 220.14),
+        (2, 4, 2, 64, 255, 4200, 5000, 1, 37.02, 37.02),
+        (2, 4, 3, 7, 7, 4200, 5000, 3, 42.63, 44.6),
+        (2, 4, 3, 1024, 2048, 4200, 5000, 11, 325.34, 386.17),
+        (2, 4, 3, 512, 1023, 4200, 5000, 3, 147.23, 231.39),
+        (2, 4, 5, 1024, 2048, 300, 900, 2, 432.91, 442.15),
+        (2, 4, 5, 64, 255, 300, 900, 1, 64.38, 64.38),
+        (5, 8, 1, 7, 7, 4200, 5000, 2, 39.11, 39.28),
+        (5, 8, 1, 256, 511, 4200, 5000, 2, 130.58, 133.22),
+        (9, 16, 1, 256, 511, 300, 900, 1, 117.78, 117.78),
+        (9, 16, 5, 7, 7, 300, 900, 1, 60.86, 60.86),
+    ];
+
+    fn xorshift(state: &mut u64) -> f64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        (*state >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn gaussian(state: &mut u64) -> f64 {
+        (0..12).map(|_| xorshift(state)).sum::<f64>() - 6.0
+    }
+
+    fn decode_step(rows: usize, ctx_k: f64) -> StepFeatures {
+        StepFeatures {
+            n_decode: rows,
+            n_prefill_prompts: 0,
+            prefill_tokens: 0,
+            avg_ctx_k: ctx_k,
+            extra_ubatches: 0,
+        }
+    }
+
+    fn gb10_estimator() -> StepTimeEstimator {
+        let profile = CalibrationProfile {
+            version: CalibrationProfile::FORMAT_VERSION,
+            device_id: "gb10".into(),
+            model_sha256: "00fe7986abcdef123456".into(),
+            kv_type: "q8_0".into(),
+            theta: GB10_QWEN35_4B_THETA,
+            ckpt_cost_ms: 0.65,
+        };
+        StepTimeEstimator::from_calibration(DeviceLane::Gpu, &profile)
+    }
+
+    /// The step stream of the original break: 1-4 decode rows, one 2048-token prefill step and
+    /// one 7-token hybrid step in every 50; truth 15 + 0.9 D ms, noise +-0.3 ms.
+    fn coordinator_stream_step(i: usize, state: &mut u64) -> (StepFeatures, f64) {
+        let noise = (xorshift(state) - 0.5) * 0.6;
+        match i % 50 {
+            0 => (
+                StepFeatures {
+                    n_decode: 0,
+                    n_prefill_prompts: 4,
+                    prefill_tokens: 2048,
+                    avg_ctx_k: 0.0,
+                    extra_ubatches: 0,
+                },
+                13.6 + 0.17 * 2048.0 + 12.0 + noise,
+            ),
+            1 => (
+                StepFeatures {
+                    n_decode: 3,
+                    n_prefill_prompts: 1,
+                    prefill_tokens: 7,
+                    avg_ctx_k: 0.6,
+                    extra_ubatches: 0,
+                },
+                25.0 + noise,
+            ),
+            k => (
+                decode_step(1 + k % 4, 0.6 + (k % 3) as f64),
+                15.0 + 0.9 * (1 + k % 4) as f64 + noise,
+            ),
+        }
+    }
+
+    /// Steps drawn from measured groups: group by count, rows and tokens uniform in the bucket,
+    /// wall time p50 + N(0, (p95 - p50) / 1.645).
+    fn measured_stream_step(
+        groups: &[(usize, usize, usize, usize, usize, usize, usize, u32, f64, f64)],
+        state: &mut u64,
+    ) -> (StepFeatures, f64) {
+        let total: f64 = groups.iter().map(|g| f64::from(g.7)).sum();
+        let mut pick = xorshift(state) * total;
+        let g = groups
+            .iter()
+            .find(|g| {
+                pick -= f64::from(g.7);
+                pick < 0.0
+            })
+            .unwrap_or(&groups[groups.len() - 1]);
+        let span = |lo: usize, hi: usize, state: &mut u64| lo + (xorshift(state) * (hi - lo + 1) as f64) as usize;
+        let rows = if g.1 == 0 { 0 } else { span(g.0, g.1, state) };
+        let tokens = if g.3 == g.4 { g.3 } else { span(g.3, g.4, state) };
+        let ctx_k = (g.5 as f64 + xorshift(state) * (g.6 - g.5) as f64) / 1000.0;
+        let wall = (g.8 + gaussian(state) * (g.9 - g.8) / 1.645).max(0.5 * g.8);
+        (
+            StepFeatures {
+                n_decode: rows,
+                n_prefill_prompts: g.2,
+                prefill_tokens: tokens,
+                avg_ctx_k: ctx_k,
+                extra_ubatches: 0,
+            },
+            wall,
+        )
+    }
+
+    fn one_step_rmse(
+        est: &mut StepTimeEstimator,
+        steps: usize,
+        mut next: impl FnMut(usize) -> (StepFeatures, f64),
+    ) -> f64 {
+        let tail = steps - 5_000;
+        let mut squares = 0.0;
+        for i in 0..steps {
+            let (f, ms) = next(i);
+            if i >= tail {
+                squares += (ms - est.predict_ms(f)).powi(2);
+            }
+            est.observe(f, ms);
+        }
+        (squares / 5_000.0).sqrt()
+    }
+
+    #[test]
+    fn needs_mix_exploration_clears_on_mixed_data_and_returns_when_it_goes_stale() {
+        let truth = GB10_QWEN35_4B_THETA;
+        let eval = |f: StepFeatures| synthetic_eval(truth, f);
+        let probes = startup_calibration_probes();
+        let mut measured = [0.0; 7];
+        for (i, p) in probes.iter().enumerate() {
+            measured[i] = eval(p.features);
+        }
+        let mut est = StepTimeEstimator::from_probes(DeviceLane::Gpu, measured, Some(0.65));
+        // one measurement per probe leaves c_mixD uncertain (measured spread: sd 2 ms per row)
+        assert!(est.needs_mix_exploration());
+        for i in 1..=100usize {
+            let f = match i % 10 {
+                9 => StepFeatures {
+                    n_decode: 0,
+                    n_prefill_prompts: 1 + i % 2,
+                    prefill_tokens: 64 + 40 * (i % 4),
+                    avg_ctx_k: 0.0,
+                    extra_ubatches: 0,
+                },
+                0 | 5 => StepFeatures {
+                    n_decode: 1 + i % 4,
+                    n_prefill_prompts: 1,
+                    prefill_tokens: 16 + 8 * (i % 5),
+                    avg_ctx_k: 0.6,
+                    extra_ubatches: 0,
+                },
+                _ => decode_step(1 + i % 4, 0.6),
+            };
+            est.observe(f, eval(f));
+        }
+        assert!(!est.needs_mix_exploration());
+        for _ in 0..3_000 {
+            est.observe(decode_step(3, 0.6), eval(decode_step(3, 0.6)));
+        }
+        assert!(est.needs_mix_exploration());
+    }
+
+    #[test]
+    fn coordinator_stream_stays_stable_past_the_old_break_at_5064_steps() {
+        let mut est = gb10_estimator();
+        let mut state = 88172645463325252u64;
+        let rmse = one_step_rmse(&mut est, 40_000, |i| coordinator_stream_step(i + 1, &mut state));
+        assert!(est.coefficients().iter().all(|c| c.is_finite()));
+        assert!(rmse < 0.5, "one-step rmse {rmse} ms");
+        let pred = est.predict_ms(decode_step(4, 0.6));
+        assert!((pred - 18.6).abs() < 0.5, "4 rows predicted {pred} ms, truth 18.6");
+    }
+
+    #[test]
+    fn measured_four_lane_mix_stays_stable_job_334myyvstdzcpjn() {
+        let mut est = gb10_estimator();
+        let mut state = 0x9E3779B97F4A7C15u64;
+        let rmse = one_step_rmse(&mut est, 40_000, |_| {
+            measured_stream_step(GROUPS_4_LANE, &mut state)
+        });
+        assert!(est.coefficients().iter().all(|c| c.is_finite()));
+        assert!(rmse < 12.0, "one-step rmse {rmse} ms");
+        let pred = est.predict_ms(decode_step(4, 0.6));
+        assert!((pred - 16.59).abs() < 1.5, "dec 2-4 <1k: predicted {pred} ms, measured 16.59");
+    }
+
+    #[test]
+    fn measured_sixteen_lane_mix_stays_stable_job_334myyvstdzcpjn() {
+        let mut est = StepTimeEstimator::new_uncalibrated(DeviceLane::Gpu);
+        let mut state = 0xD1B54A32D192ED03u64;
+        let rmse = one_step_rmse(&mut est, 40_000, |_| {
+            measured_stream_step(GROUPS_16_LANE, &mut state)
+        });
+        assert!(est.coefficients().iter().all(|c| c.is_finite()));
+        assert!(rmse < 14.0, "one-step rmse {rmse} ms");
+        let pred = est.predict_ms(decode_step(16, 0.6));
+        assert!((pred - 26.83).abs() < 3.0, "dec 9-16 <1k: predicted {pred} ms, measured 26.83");
+    }
+
+    #[test]
+    fn constant_row_count_keeps_other_directions_for_any_noise() {
+        // 4 rows only, 6,000 steps: the old estimator ended with c_dec between -2.4 and +4.3
+        // and a 16-row step predicted between 1 and 83 ms (measured 26.83 ms).
+        for seed in 1..=8u64 {
+            let mut est = gb10_estimator();
+            let mut state = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
+            for _ in 0..6_000 {
+                est.observe(decode_step(4, 0.6), 16.6 + (xorshift(&mut state) - 0.5) * 0.6);
+            }
+            let c = est.coefficients();
+            assert!((c[1] - 0.81).abs() < 0.25, "seed {seed}: c_dec {}", c[1]);
+            let pred = est.predict_ms(decode_step(16, 0.6));
+            assert!((pred - 26.83).abs() < 3.0, "seed {seed}: 16 rows predicted {pred} ms");
+        }
+    }
+
+    #[test]
+    fn estimator_keeps_learning_after_a_long_run() {
+        let mut est = gb10_estimator();
+        let mut state = 5u64;
+        for i in 0..100_000 {
+            let (f, ms) = coordinator_stream_step(i + 1, &mut state);
+            est.observe(f, ms);
+        }
+        // decode rows become 0.6 ms dearer (thermal throttling): 4 rows 18.6 -> 21.0 ms
+        let mut steps_to_track = None;
+        for i in 0..2_000 {
+            let (f, ms) = coordinator_stream_step(i + 100_001, &mut state);
+            est.observe(f, ms + 0.6 * f.n_decode as f64);
+            if steps_to_track.is_none() && (est.predict_ms(decode_step(4, 0.6)) - 21.0).abs() < 0.3 {
+                steps_to_track = Some(i);
+            }
+        }
+        assert!(steps_to_track.is_some_and(|n| n < 1_000), "tracked after {steps_to_track:?} steps");
+    }
+
+    #[test]
+    fn gb10_priors_match_measured_decode_groups_job_334myyvstdzcpjn() {
+        let est = gb10_estimator();
+        // (rows, context in thousands of tokens, measured wall p50 ms); tolerance 1.5 ms
+        let cells = [
+            (3, 0.6, 16.59),  // dec 2-4 <1k
+            (3, 2.0, 17.09),  // dec 2-4 1k-4k
+            (3, 4.7, 17.51),  // dec 2-4 >4k
+            (6, 4.7, 21.05),  // dec 5-8 >4k
+            (16, 0.6, 26.83), // dec 9-16 <1k (the group is 16 rows in 413 of 419 steps)
+            (1, 4.7, 15.64),  // dec 1 >4k
+        ];
+        for (rows, ctx_k, measured) in cells {
+            let pred = est.predict_ms(decode_step(rows, ctx_k));
+            assert!((pred - measured).abs() < 1.5, "{rows} rows at {ctx_k}k: {pred} vs {measured} ms");
+        }
+    }
+
+    #[test]
+    fn cold_prior_never_mixes_before_exploring() {
+        let est = StepTimeEstimator::new_uncalibrated(DeviceLane::Gpu);
+        let f = |rows: usize| StepFeatures {
+            n_decode: rows,
+            n_prefill_prompts: 1,
+            prefill_tokens: 16,
+            avg_ctx_k: 0.5,
+            extra_ubatches: 0,
+        };
+        for rows in 1..=16 {
+            let hybrid = est.predict_ms(f(rows));
+            let split = est.predict_ms(decode_step(rows, 0.5))
+                + est.predict_ms(StepFeatures { n_decode: 0, ..f(rows) });
+            assert!(hybrid >= split, "{rows} rows: cold prior says mixing saves {} ms", split - hybrid);
+        }
+    }
+
+    #[test]
+    fn cache_file_is_written_whole_and_rejects_non_finite_values() {
+        let est = StepTimeEstimator::new_uncalibrated(DeviceLane::Gpu);
+        let prof = est.to_calibration("gpu-0", "00fe7986abcdef123456", "q8_0");
+        let dir = std::env::temp_dir().join(format!("elastic_wave_calib_{}", std::process::id()));
+        let path = CalibrationProfile::cache_path(&dir, "gpu-0", "00fe7986abcdef123456", "q8_0");
+        prof.save_to_file(&path).expect("save");
+        assert_eq!(CalibrationProfile::load_from_file(&path).expect("load"), prof);
+        let leftovers = fs::read_dir(&dir).expect("dir").count();
+        assert_eq!(leftovers, 1, "a temporary file was left behind");
+        let _ = fs::remove_dir_all(&dir);
+
+        let poisoned = prof.to_cache_string().replace("theta=10.000000", "theta=NaN");
+        assert!(CalibrationProfile::from_cache_string(&poisoned).is_err());
+        let infinite = prof.to_cache_string().replace("ckpt_cost_ms=1.000000", "ckpt_cost_ms=inf");
+        assert!(CalibrationProfile::from_cache_string(&infinite).is_err());
     }
 }

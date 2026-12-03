@@ -24,10 +24,21 @@ fn truth_ms(probe: &CalibrationProbe) -> f64 {
 fn key(build: &str) -> CostKey {
     CostKey {
         device_id: "gpu-0".into(),
+        device_state: Label::new("driver 580.1 maxn"),
         model_sha256: "00fe7986abcdef123456".into(),
         kv_type: "q8_0".into(),
         build: BuildId::new(build).unwrap(),
+        runtime_source: Label::new("llama.cpp 918fe468 + 41 patches"),
+        lanes: n(4),
+        n_ubatch: Ubatch::DEFAULT,
+        n_batch: Some(n(2_048)),
+        pool_tokens: Some(n(32_768)),
+        flash_attention: Label::new("auto"),
     }
+}
+
+fn now() -> SystemTime {
+    SystemTime::now()
 }
 
 fn scratch_dir() -> PathBuf {
@@ -150,15 +161,16 @@ fn it_prices_steps_for_a_policy_through_the_trait_object() {
 #[test]
 fn probes_recover_the_backend_and_the_runs_are_counted() {
     let plan = ProbePlan {
+        untimed_passes: 1,
         warmup: 2,
         repeats: n(3),
     };
     let mut runs = 0;
-    let calibrated = CostCalibration::Probes(plan).calibrate(Ubatch::DEFAULT, |probe| {
+    let calibrated = CostCalibration::Probes(plan).calibrate(Ubatch::DEFAULT, now(), |probe| {
         runs += 1;
         Some(Duration::from_secs_f64(truth_ms(probe) / 1_000.0))
     });
-    assert_eq!(runs, 7 * (2 + 3));
+    assert_eq!(runs, 7 + 7 * (2 + 3));
     assert_eq!(calibrated.cost.origin(), CostOrigin::Probes);
     assert!((calibrated.cost.coefficients().theta()[0] - 13.6).abs() < 1e-6);
     assert_eq!(calibrated.cache, CacheOutcome::NotUsed);
@@ -167,11 +179,12 @@ fn probes_recover_the_backend_and_the_runs_are_counted() {
 #[test]
 fn the_median_of_the_repeats_ignores_one_slow_run() {
     let plan = ProbePlan {
+        untimed_passes: 0,
         warmup: 0,
         repeats: n(5),
     };
     let mut calls = 0;
-    let calibrated = CostCalibration::Probes(plan).calibrate(Ubatch::DEFAULT, |probe| {
+    let calibrated = CostCalibration::Probes(plan).calibrate(Ubatch::DEFAULT, now(), |probe| {
         calls += 1;
         let spike = if calls % 5 == 0 { 50.0 } else { 0.0 };
         Some(Duration::from_secs_f64((truth_ms(probe) + spike) / 1_000.0))
@@ -183,7 +196,7 @@ fn the_median_of_the_repeats_ignores_one_slow_run() {
 fn calibration_is_off_unless_switched_on() {
     assert_eq!(CostCalibration::default(), CostCalibration::Off);
     let mut runs = 0;
-    let calibrated = CostCalibration::Off.calibrate(Ubatch::DEFAULT, |_| {
+    let calibrated = CostCalibration::Off.calibrate(Ubatch::DEFAULT, now(), |_| {
         runs += 1;
         None
     });
@@ -194,13 +207,14 @@ fn calibration_is_off_unless_switched_on() {
 #[test]
 fn a_probe_that_cannot_run_leaves_the_cost_cold() {
     let calibrated =
-        CostCalibration::Probes(ProbePlan::default()).calibrate(Ubatch::DEFAULT, |_| None);
+        CostCalibration::Probes(ProbePlan::default()).calibrate(Ubatch::DEFAULT, now(), |_| None);
     assert_eq!(calibrated.cost.origin(), CostOrigin::Cold);
 }
 
 fn cached(dir: &Path, build: &str) -> CostCalibration {
     CostCalibration::ProbesCached {
         plan: ProbePlan {
+            untimed_passes: 0,
             warmup: 0,
             repeats: n(1),
         },
@@ -216,10 +230,10 @@ fn truthful(probe: &CalibrationProbe) -> Option<Duration> {
 #[test]
 fn the_cache_is_written_once_and_read_back_without_running_a_probe() {
     let dir = scratch_dir();
-    let first = cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, truthful);
+    let first = cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, now(), truthful);
     assert_eq!(first.cache, CacheOutcome::Stored);
     let mut runs = 0;
-    let second = cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, |probe| {
+    let second = cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, now(), |probe| {
         runs += 1;
         truthful(probe)
     });
@@ -239,15 +253,21 @@ fn the_cache_is_written_once_and_read_back_without_running_a_probe() {
 #[test]
 fn another_build_does_not_read_the_file_of_this_one() {
     let dir = scratch_dir();
-    cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, truthful);
+    cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, now(), truthful);
     let cache = CostCache::new(dir.clone());
     let mut other = key("build-b");
-    assert_eq!(cache.load(&other), CacheLoad::Miss(MissReason::Absent));
+    assert_eq!(
+        cache.load(&other, now()),
+        CacheLoad::Miss(MissReason::Absent)
+    );
     // Same file name, different build line: a mismatch, not a hit.
     fs::copy(cache.path(&key("build-a")), cache.path(&other)).unwrap();
-    assert_eq!(cache.load(&other), CacheLoad::Miss(MissReason::KeyMismatch));
+    assert_eq!(
+        cache.load(&other, now()),
+        CacheLoad::Miss(MissReason::KeyMismatch)
+    );
     other.build = BuildId::new("build-a").unwrap();
-    assert!(matches!(cache.load(&other), CacheLoad::Hit(_)));
+    assert!(matches!(cache.load(&other, now()), CacheLoad::Hit(_)));
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -266,13 +286,16 @@ fn a_corrupt_file_falls_back_to_the_probes_and_is_replaced() {
     garbage.iter().for_each(|text| {
         fs::write(&path, text).unwrap();
         assert_eq!(
-            cache.load(&key("build-a")),
+            cache.load(&key("build-a"), now()),
             CacheLoad::Miss(MissReason::Corrupt)
         );
-        let calibrated = cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, truthful);
+        let calibrated = cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, now(), truthful);
         assert_eq!(calibrated.cost.origin(), CostOrigin::Probes);
         assert_eq!(calibrated.cache, CacheOutcome::Stored);
-        assert!(matches!(cache.load(&key("build-a")), CacheLoad::Hit(_)));
+        assert!(matches!(
+            cache.load(&key("build-a"), now()),
+            CacheLoad::Hit(_)
+        ));
     });
     let _ = fs::remove_dir_all(&dir);
 }
@@ -288,7 +311,7 @@ fn a_cache_that_cannot_be_written_is_not_an_error() {
         cache: CostCache::new(blocker.join("below")),
         key: key("build-a"),
     };
-    let calibrated = under_a_file.calibrate(Ubatch::DEFAULT, truthful);
+    let calibrated = under_a_file.calibrate(Ubatch::DEFAULT, now(), truthful);
     assert_eq!(calibrated.cache, CacheOutcome::NotStored);
     assert_eq!(calibrated.cost.origin(), CostOrigin::Probes);
     let _ = fs::remove_dir_all(&dir);
@@ -331,4 +354,149 @@ fn a_build_id_is_one_non_empty_line() {
 #[test]
 fn the_probe_suite_is_his_seven() {
     assert_eq!(startup_calibration_probes().len(), 7);
+}
+
+#[test]
+fn every_field_of_the_key_decides_which_file_is_read() {
+    let dir = scratch_dir();
+    let cache = CostCache::new(dir.clone());
+    let base = key("build-a");
+    cache
+        .store(
+            &base,
+            &ElasticWaveCost::cold(Ubatch::DEFAULT).profile(&base),
+        )
+        .unwrap();
+    assert!(matches!(cache.load(&base, now()), CacheLoad::Hit(_)));
+    let changed = [
+        CostKey {
+            device_state: Label::new("driver 581.0 maxn"),
+            ..base.clone()
+        },
+        CostKey {
+            device_state: None,
+            ..base.clone()
+        },
+        CostKey {
+            model_sha256: "00fe7986abcdef1234ff".into(),
+            ..base.clone()
+        },
+        CostKey {
+            runtime_source: Label::new("llama.cpp 918fe468 + 42 patches"),
+            ..base.clone()
+        },
+        CostKey {
+            lanes: n(16),
+            ..base.clone()
+        },
+        CostKey {
+            n_ubatch: Ubatch::new(n(256)),
+            ..base.clone()
+        },
+        CostKey {
+            n_batch: Some(n(4_096)),
+            ..base.clone()
+        },
+        CostKey {
+            pool_tokens: None,
+            ..base.clone()
+        },
+        CostKey {
+            flash_attention: Label::new("off"),
+            ..base.clone()
+        },
+        CostKey {
+            kv_type: "f16".into(),
+            ..base.clone()
+        },
+    ];
+    changed.iter().for_each(|other| {
+        assert_ne!(cache.path(other), cache.path(&base));
+        assert_eq!(
+            cache.load(other, now()),
+            CacheLoad::Miss(MissReason::Absent)
+        );
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_profile_older_than_the_cache_keeps_is_a_miss() {
+    let dir = scratch_dir();
+    let cache = CostCache::new(dir.clone());
+    let base = key("build-a");
+    cache
+        .store(
+            &base,
+            &ElasticWaveCost::cold(Ubatch::DEFAULT).profile(&base),
+        )
+        .unwrap();
+    let later = now() + CostCache::MAX_AGE + Duration::from_secs(60);
+    assert_eq!(cache.load(&base, later), CacheLoad::Miss(MissReason::Stale));
+    assert!(matches!(
+        cache.load(&base, now() + CostCache::MAX_AGE - Duration::from_secs(60)),
+        CacheLoad::Hit(_)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_probes_fix_four_terms_and_the_mixing_terms_start_from_the_cold_prior() {
+    let calibrated =
+        CostCalibration::Probes(ProbePlan::default()).calibrate(Ubatch::DEFAULT, now(), truthful);
+    let theta = calibrated.cost.coefficients().theta();
+    let cold = ElasticWaveCost::cold(Ubatch::DEFAULT)
+        .coefficients()
+        .theta();
+    assert!((theta[0] - 13.6).abs() < 1e-6);
+    assert!((theta[1] - 0.88).abs() < 1e-6);
+    assert!((theta[3] - 0.17).abs() < 1e-6);
+    assert!((theta[4] - 3.0).abs() < 1e-6);
+    assert!((theta[5] - theta[0]).abs() < 1e-6, "{theta:?}");
+    assert!((theta[6] - cold[6]).abs() < 1e-6);
+    assert!(
+        calibrated
+            .cost
+            .telemetry()
+            .iter()
+            .any(|&(name, value)| { name == "cost_needs_mix_exploration" && value == 1.0 })
+    );
+}
+
+fn decode_steps(cost: &mut ElasticWaveCost, count: usize, actual_ms: f64) {
+    (0..count).for_each(|_| {
+        cost.observe(
+            &shape(4, 0, 0, 600),
+            Duration::from_secs_f64(actual_ms / 1_000.0),
+        );
+    });
+}
+
+fn cached_cost() -> ElasticWaveCost {
+    let base = key("build-a");
+    let mut source = ElasticWaveCost::cold(Ubatch::DEFAULT);
+    source.provide(CostCoefficients::new(TRUTH, 0.5).unwrap());
+    ElasticWaveCost::from_cache(Ubatch::DEFAULT, &source.profile(&base))
+}
+
+#[test]
+fn a_cached_profile_that_prices_its_first_decode_steps_well_is_kept() {
+    let mut cost = cached_cost();
+    let predicted = cost.predict(&shape(4, 0, 0, 600)).as_secs_f64() * 1_000.0;
+    decode_steps(&mut cost, 40, predicted);
+    assert_eq!(cost.origin(), CostOrigin::Cache);
+}
+
+#[test]
+fn a_cached_profile_that_prices_them_badly_is_dropped_for_the_cold_start() {
+    let mut cost = cached_cost();
+    let predicted = cost.predict(&shape(4, 0, 0, 600)).as_secs_f64() * 1_000.0;
+    decode_steps(&mut cost, 32, predicted + 10.0);
+    assert_eq!(cost.origin(), CostOrigin::Cold);
+    let rejected = cost
+        .telemetry()
+        .into_iter()
+        .find(|(name, _)| *name == "cost_cache_rejected")
+        .unwrap();
+    assert_eq!(rejected.1, 1.0);
 }

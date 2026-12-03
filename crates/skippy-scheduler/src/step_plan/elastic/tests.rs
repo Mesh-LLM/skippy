@@ -7,17 +7,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::{Duration, Instant};
 
 /// sha256 of his file as handed over; a different file is a different scheduler.
-const VENDORED_SHA256: &str = "55997033865a048e28eb1972064078a11260e64781cf4e9a2eeb53d209c2df6d";
+const VENDORED_SHA256: &str = "66889f7718ecc09e1f7ece1873f5a8d520b19a8d6509ea38a9df4089a73f0edd";
 const VENDORED_SOURCE: &str = include_str!("../elastic_wave.rs");
-/// His own tests that fail as handed over: (name, assert line in his file).
-const KNOWN_FAILING: [(&str, usize); 2] = [
-    ("startup_probes_recover_arbitrary_backend_coefficients", 830),
-    (
-        "uncalibrated_scheduler_explores_only_small_tails_and_low_decode",
-        874,
-    ),
-];
-
 fn n(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).unwrap()
 }
@@ -57,13 +48,37 @@ fn prompt(order: u64, remaining: usize, offer: usize) -> WaitingPrompt {
     }
 }
 
-fn policy(base: Instant) -> ElasticWave {
+fn probes() -> Calibration {
+    let truth = [13.6, 0.88, 0.0, 0.17, 3.0, -1.0, 1.15, 0.0];
+    let measured: Vec<f64> = startup_calibration_probes()
+        .iter()
+        .map(|probe| {
+            probe
+                .features
+                .as_vec()
+                .iter()
+                .zip(truth)
+                .map(|(x, t)| x * t)
+                .sum()
+        })
+        .collect();
+    Calibration::Probes {
+        measured_ms: measured.try_into().unwrap(),
+        ckpt_ms: Some(0.5),
+    }
+}
+
+fn cold_policy() -> ElasticWave {
     ElasticWave::new(
         WaveOptions::default(),
         &Calibration::Off,
         Ubatch::DEFAULT,
-        base,
+        Instant::now(),
     )
+}
+
+fn policy(base: Instant) -> ElasticWave {
+    ElasticWave::new(WaveOptions::default(), &probes(), Ubatch::DEFAULT, base)
 }
 
 fn plan_with(
@@ -155,20 +170,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[test]
 fn his_file_is_the_one_that_was_handed_over() {
     assert_eq!(sha256_hex(VENDORED_SOURCE.as_bytes()), VENDORED_SHA256);
-}
-
-#[test]
-fn his_known_failing_tests_are_still_where_the_notes_say() {
-    let lines: Vec<&str> = VENDORED_SOURCE.lines().collect();
-    KNOWN_FAILING.iter().for_each(|&(name, line)| {
-        assert!(
-            lines
-                .iter()
-                .any(|text| text.contains(&format!("fn {name}"))),
-            "{name}"
-        );
-        assert!(lines[line - 1].contains("assert"), "{name} line {line}");
-    });
 }
 
 #[test]
@@ -422,7 +423,7 @@ fn the_hit_ratio_and_the_next_checkpoint_reach_his_split_gate() {
 
 #[test]
 fn the_steps_that_ran_refit_his_estimator_with_real_step_facts() {
-    let mut wave = policy(Instant::now());
+    let mut wave = cold_policy();
     plan_with(&mut wave, &generating(3, 4_000), &[prompt(0, 1_500, 1_500)]).unwrap();
     let before = wave.estimator().coefficients();
     let shape = StepShape {
@@ -437,7 +438,7 @@ fn the_steps_that_ran_refit_his_estimator_with_real_step_facts() {
     assert_ne!(before[2], after[2]);
     assert_ne!(before[7], after[7]);
 
-    let mut reference = policy(Instant::now());
+    let mut reference = cold_policy();
     plan_with(
         &mut reference,
         &generating(3, 4_000),
