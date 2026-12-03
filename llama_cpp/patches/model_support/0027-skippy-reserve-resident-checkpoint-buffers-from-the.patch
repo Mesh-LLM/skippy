@@ -23,14 +23,14 @@ ABI inventory (exact-version gate; the Rust mirror changes in lockstep):
 ---
  include/skippy/common.h               |  2 +-
  include/skippy/state.h                | 12 ++++++++++++
- src/skippy/checkpoint_pool.h          |  3 +++
- src/skippy/resident_prefix.cpp        | 21 +++++++++++++++++++++
+ src/skippy/checkpoint_pool.h          |  9 +++++++++
+ src/skippy/resident_prefix.cpp        | 13 +++++++++++++
  src/skippy/tests/checkpoint_pool.cpp  | 10 ++++++++++
  src/skippy/tests/sampling_history.cpp | 13 +++++++++++++
- 6 files changed, 60 insertions(+), 1 deletion(-)
+ 6 files changed, 58 insertions(+), 1 deletion(-)
 
 diff --git a/include/skippy/common.h b/include/skippy/common.h
-index 5a2a5cb..c0ccad5 100644
+index 5a2a5cbc03a0faba3f738b1024830d0c4f49e030..c0ccad53c5bb64f07b983e1ff1562a7a2071e93f 100644
 --- a/include/skippy/common.h
 +++ b/include/skippy/common.h
 @@ -46,7 +46,7 @@ extern "C" {
@@ -43,7 +43,7 @@ index 5a2a5cb..c0ccad5 100644
  #if defined(_MSC_VER)
  #define SKIPPY_DEPRECATED(message) __declspec(deprecated(message))
 diff --git a/include/skippy/state.h b/include/skippy/state.h
-index 6f8a934..9574a34 100644
+index 6f8a934844112295a656a7bd33f7326d2ae1cc2e..9574a34bc2757b0b2e93f23adfae1ae48f81f178 100644
 --- a/include/skippy/state.h
 +++ b/include/skippy/state.h
 @@ -33,6 +33,18 @@ LLAMA_API uint32_t skippy_model_memory_cache_capabilities(const struct skippy_mo
@@ -66,39 +66,30 @@ index 6f8a934..9574a34 100644
      SKIPPY_KV_PAGE_FLAG_V_TRANSPOSED      = 1 << 0,
      SKIPPY_KV_PAGE_FLAG_HAS_K_IDX         = 1 << 1,
 diff --git a/src/skippy/checkpoint_pool.h b/src/skippy/checkpoint_pool.h
-index a792a3c..be5b5f3 100644
+index 088f8e11f910bb578bed75a865fc14b05b0217b4..21188323f26a6b61f450db3ac918e1c5c26d71c6 100644
 --- a/src/skippy/checkpoint_pool.h
 +++ b/src/skippy/checkpoint_pool.h
-@@ -38,6 +38,9 @@ public:
-     void give_back(skippy_checkpoint_buffer buffer);
-     // Keeps at most `capacity` buffers free and maps `warm` of them now.
-     void reserve(size_t capacity, size_t warm);
+@@ -68,6 +68,15 @@ public:
+             slots->filled.publish(std::move(*claim));
+         }
+     }
 +    // Keeps free at most the buffers `max_bytes` holds, and maps two per lane
 +    // of them now. Returns the bytes of the buffers then free.
-+    uint64_t reserve_budget(uint64_t max_bytes, uint32_t lanes);
- private:
-     size_t buffer_bytes = 0;
-     size_t capacity = std::numeric_limits<size_t>::max();
++    uint64_t reserve_budget(uint64_t max_bytes, uint32_t lanes) {
++        if (buffer_bytes == 0) { return 0; }
++        const auto fits = static_cast<size_t>(std::min<uint64_t>(max_bytes / buffer_bytes,
++                std::numeric_limits<size_t>::max()));
++        reserve(fits, std::min(fits, size_t{2} * lanes));
++        return static_cast<uint64_t>(free_count()) * buffer_bytes;
++    }
+     // Keeps at most `capacity` buffers free and maps `warm` of them now.
+     void reserve(size_t limit, size_t warm) {
+         std::vector<skippy_checkpoint_buffer> buffers;
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index 8b5d926..164f48b 100644
+index f1978cc0ae6e55ef1cacf4c6dfb0f98b437cf74b..9c6104a01922ca6c9eb1cb16e64a6753078b5994 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
-@@ -54,6 +54,14 @@ void skippy_checkpoint_pool::reserve(size_t limit, size_t warm) {
-     });
- }
- 
-+uint64_t skippy_checkpoint_pool::reserve_budget(uint64_t max_bytes, uint32_t lanes) {
-+    if (buffer_bytes == 0) { return 0; }
-+    const auto fits = static_cast<size_t>(std::min<uint64_t>(max_bytes / buffer_bytes,
-+            std::numeric_limits<size_t>::max()));
-+    reserve(fits, std::min(fits, size_t{2} * lanes));
-+    return static_cast<uint64_t>(free.size()) * buffer_bytes;
-+}
-+
- namespace {
- 
- // These adapters cover complete memory objects, not model-family names. Never
-@@ -384,6 +392,19 @@ enum skippy_status skippy_session_resident_prefix_bytes(skippy_session * session
+@@ -359,6 +359,19 @@ enum skippy_status skippy_session_resident_prefix_bytes(skippy_session * session
      } catch (const std::exception & exception) { return native_error(error, exception); }
  }
  
@@ -119,10 +110,10 @@ index 8b5d926..164f48b 100644
          skippy_error ** error) {
      if (!session || !session->ctx || !output) {
 diff --git a/src/skippy/tests/checkpoint_pool.cpp b/src/skippy/tests/checkpoint_pool.cpp
-index be63a1a..cfb02bf 100644
+index b5e37717cc63be1df0a1eb8bef19fec7f7fe361e..9bbeae81723dbf0555eb420babea4c81161aad66 100644
 --- a/src/skippy/tests/checkpoint_pool.cpp
 +++ b/src/skippy/tests/checkpoint_pool.cpp
-@@ -51,6 +51,16 @@ int skippy_test_checkpoint_pool() {
+@@ -125,6 +125,16 @@ int skippy_test_checkpoint_pool() {
      REQUIRE(pool.free_count() == 0);
      pool.give_back(skippy_checkpoint_buffer(size));
      REQUIRE(pool.free_count() == 0);
@@ -140,7 +131,7 @@ index be63a1a..cfb02bf 100644
      return 0;
  }
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index b600f90..e1aa760 100644
+index b600f90d743994503d4ebfbed1d423949a05d047..e1aa76077e5aaec1225abe45d6110f309e11b69a 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
 @@ -752,6 +752,19 @@ void resident_prefix_ownership(skippy_model * model, bool typed = false) {
@@ -163,6 +154,3 @@ index b600f90..e1aa760 100644
      if (typed) { verify_typed_attention(model, persistent.page); }
      if (require_recurrent) {
          CHECK(checkpoint_bytes > prefix.size() * sizeof(llama_token));
--- 
-2.43.0
-
