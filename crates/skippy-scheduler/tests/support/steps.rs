@@ -108,7 +108,7 @@ impl StepSimReport {
     pub fn digest(&self) -> u64 {
         self.steps
             .iter()
-            .flat_map(|step| step.compact().into_bytes().into_iter().chain([b'\n']))
+            .flat_map(|step| step.compact().into_bytes().into_iter().chain(*b"\n"))
             .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
                 (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
             })
@@ -165,91 +165,22 @@ pub fn simulate_steps(
     let mut now = Duration::ZERO;
     let mut next_order = 0u64;
     while report.steps.len() < max_steps {
-        for (index, lane) in lanes.iter_mut().enumerate() {
-            if lane.active.is_none() && lane.next_send <= now {
-                if let Some(request) = lane.queue.pop_front() {
-                    report.requests.insert(
-                        request.id.clone(),
-                        StepRequestMetrics {
-                            lane: index,
-                            sent: lane.next_send,
-                            ..StepRequestMetrics::default()
-                        },
-                    );
-                    lane.active = Some(Active {
-                        phase: Phase::Prefill {
-                            done: request.restored,
-                            remaining: request.prompt_tokens,
-                        },
-                        began: lane.next_send,
-                        order: next_order,
-                        request,
-                    });
-                    next_order += 1;
-                }
-            }
-        }
+        send_due(&mut lanes, now, &mut next_order, &mut report);
         if lanes.iter().all(|lane| lane.active.is_none()) {
-            match lanes
-                .iter()
-                .filter(|lane| !lane.queue.is_empty())
-                .map(|lane| lane.next_send)
-                .min()
-            {
-                Some(next) => {
-                    now = now.max(next);
-                    continue;
-                }
-                None => return Ok(report),
-            }
+            let Some(next) = next_send(&lanes) else {
+                return Ok(report);
+            };
+            now = now.max(next);
+            continue;
         }
-        let bound = |request: &StepRequest| {
-            config
-                .output_bounds
-                .then(|| NonZeroU32::new(request.output_tokens))
-                .flatten()
-        };
-        let mut generating = Vec::new();
-        let mut generating_at = Vec::new();
-        let mut waiting = Vec::new();
-        let mut waiting_at = Vec::new();
-        for (index, lane) in lanes.iter().enumerate() {
-            let Some(active) = &lane.active else { continue };
-            match active.phase {
-                Phase::Generating {
-                    produced,
-                    last_token,
-                } => {
-                    generating.push(GeneratingRequest {
-                        produced,
-                        since_last_token: now.saturating_sub(last_token),
-                        output_bound: bound(&active.request),
-                        context_tokens: active.request.restored
-                            + active.request.prompt_tokens
-                            + produced as usize,
-                    });
-                    generating_at.push(index);
-                }
-                Phase::Prefill { done, remaining } => {
-                    let remaining = NonZeroUsize::new(remaining).ok_or("empty prompt")?;
-                    waiting.push(WaitingPrompt {
-                        order: active.order,
-                        remaining,
-                        done,
-                        waited: now.saturating_sub(active.began),
-                        offer: Some(ChunkOffer::whole_or_part(
-                            remaining.min(limits.step_tokens.get().try_into().unwrap()),
-                        )),
-                        capture: CaptureMode::Snapshot,
-                        output_bound: bound(&active.request),
-                        prefix: None,
-                        next_checkpoint: None,
-                    });
-                    waiting_at.push(index);
-                }
-            }
-        }
-        let view = StepView::new(&generating, &waiting, limits).map_err(|e| format!("{e:?}"))?;
+        let rows = Rows::of(&lanes, now, config, limits)?;
+        let Rows {
+            generating,
+            generating_at,
+            waiting,
+            waiting_at,
+        } = &rows;
+        let view = StepView::new(generating, waiting, limits).map_err(|e| format!("{e:?}"))?;
         let decision = policy.plan(&view, cost).map_err(|e| format!("{e:?}"))?;
         let plan = &decision.plan;
         let decode_rows = match plan.decode() {
@@ -303,66 +234,198 @@ pub fn simulate_steps(
         cost.observe(&shape, took);
         policy.observe(&shape, took);
         if decode_rows > 0 {
-            for &lane_index in &generating_at {
-                let lane = &mut lanes[lane_index];
-                let Some(active) = lane.active.as_mut() else {
-                    continue;
-                };
-                let Phase::Generating { produced, .. } = active.phase else {
-                    continue;
-                };
-                let produced = produced + 1;
-                let metrics = report
-                    .requests
-                    .get_mut(&active.request.id)
-                    .ok_or("metrics")?;
-                metrics.tokens = produced;
-                metrics.last_token = Some(end);
-                if produced >= active.request.output_tokens {
-                    lane.active = None;
-                    lane.next_send = end + config.think;
-                } else {
-                    active.phase = Phase::Generating {
-                        produced,
-                        last_token: end,
-                    };
-                }
-            }
+            emit_tokens(&mut lanes, generating_at, end, config, &mut report)?;
         }
-        for (lane_index, _, tokens) in chunks {
-            let lane = &mut lanes[lane_index];
-            let Some(active) = lane.active.as_mut() else {
-                continue;
-            };
-            let Phase::Prefill { done, remaining } = active.phase else {
-                continue;
-            };
-            let remaining = remaining - tokens;
-            if remaining > 0 {
-                active.phase = Phase::Prefill {
-                    done: done + tokens,
-                    remaining,
-                };
-                continue;
-            }
-            let metrics = report
-                .requests
-                .get_mut(&active.request.id)
-                .ok_or("metrics")?;
-            metrics.first_token = Some(end);
-            metrics.last_token = Some(end);
-            metrics.tokens = 1;
-            if active.request.output_tokens <= 1 {
-                lane.active = None;
-                lane.next_send = end + config.think;
-            } else {
-                active.phase = Phase::Generating {
-                    produced: 1,
-                    last_token: end,
-                };
-            }
-        }
+        advance_prompts(&mut lanes, chunks, end, config, &mut report)?;
         now = end;
     }
     Err(format!("did not finish in {max_steps} steps"))
+}
+
+/// Each idle lane whose time has come sends its next request.
+fn send_due(lanes: &mut [Lane], now: Duration, next_order: &mut u64, report: &mut StepSimReport) {
+    lanes
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, lane)| lane.active.is_none() && lane.next_send <= now)
+        .for_each(|(index, lane)| {
+            let Some(request) = lane.queue.pop_front() else {
+                return;
+            };
+            report.requests.insert(
+                request.id.clone(),
+                StepRequestMetrics {
+                    lane: index,
+                    sent: lane.next_send,
+                    ..StepRequestMetrics::default()
+                },
+            );
+            lane.active = Some(Active {
+                phase: Phase::Prefill {
+                    done: request.restored,
+                    remaining: request.prompt_tokens,
+                },
+                began: lane.next_send,
+                order: *next_order,
+                request,
+            });
+            *next_order += 1;
+        });
+}
+
+/// The view's rows, and the lane each came from.
+struct Rows {
+    generating: Vec<GeneratingRequest>,
+    generating_at: Vec<usize>,
+    waiting: Vec<WaitingPrompt>,
+    waiting_at: Vec<usize>,
+}
+
+impl Rows {
+    fn of(
+        lanes: &[Lane],
+        now: Duration,
+        config: StepSimConfig,
+        limits: StepLimits,
+    ) -> Result<Self, String> {
+        let bound = |request: &StepRequest| {
+            config
+                .output_bounds
+                .then(|| NonZeroU32::new(request.output_tokens))
+                .flatten()
+        };
+        let mut rows = Self {
+            generating: Vec::new(),
+            generating_at: Vec::new(),
+            waiting: Vec::new(),
+            waiting_at: Vec::new(),
+        };
+        for (index, lane) in lanes.iter().enumerate() {
+            let Some(active) = &lane.active else { continue };
+            match active.phase {
+                Phase::Generating {
+                    produced,
+                    last_token,
+                } => {
+                    rows.generating.push(GeneratingRequest {
+                        produced,
+                        since_last_token: now.saturating_sub(last_token),
+                        output_bound: bound(&active.request),
+                        context_tokens: active.request.restored
+                            + active.request.prompt_tokens
+                            + produced as usize,
+                    });
+                    rows.generating_at.push(index);
+                }
+                Phase::Prefill { done, remaining } => {
+                    let remaining = NonZeroUsize::new(remaining).ok_or("empty prompt")?;
+                    rows.waiting.push(WaitingPrompt {
+                        order: active.order,
+                        remaining,
+                        done,
+                        waited: now.saturating_sub(active.began),
+                        offer: Some(ChunkOffer::whole_or_part(
+                            remaining.min(limits.step_tokens.get().try_into().unwrap()),
+                        )),
+                        capture: CaptureMode::Snapshot,
+                        output_bound: bound(&active.request),
+                        prefix: None,
+                        next_checkpoint: None,
+                    });
+                    rows.waiting_at.push(index);
+                }
+            }
+        }
+        Ok(rows)
+    }
+}
+
+/// Every generating request in the step gets a token at `end`.
+fn emit_tokens(
+    lanes: &mut [Lane],
+    generating_at: &[usize],
+    end: Duration,
+    config: StepSimConfig,
+    report: &mut StepSimReport,
+) -> Result<(), String> {
+    for &lane_index in generating_at {
+        let lane = &mut lanes[lane_index];
+        let Some(active) = lane.active.as_mut() else {
+            continue;
+        };
+        let Phase::Generating { produced, .. } = active.phase else {
+            continue;
+        };
+        let produced = produced + 1;
+        let metrics = report
+            .requests
+            .get_mut(&active.request.id)
+            .ok_or("metrics")?;
+        metrics.tokens = produced;
+        metrics.last_token = Some(end);
+        if produced >= active.request.output_tokens {
+            lane.active = None;
+            lane.next_send = end + config.think;
+        } else {
+            active.phase = Phase::Generating {
+                produced,
+                last_token: end,
+            };
+        }
+    }
+    Ok(())
+}
+
+/// Each prompt chunk in the step moves its prompt on; a prompt it finishes
+/// gives its first token at `end`.
+fn advance_prompts(
+    lanes: &mut [Lane],
+    chunks: Vec<(usize, String, usize)>,
+    end: Duration,
+    config: StepSimConfig,
+    report: &mut StepSimReport,
+) -> Result<(), String> {
+    for (lane_index, _, tokens) in chunks {
+        let lane = &mut lanes[lane_index];
+        let Some(active) = lane.active.as_mut() else {
+            continue;
+        };
+        let Phase::Prefill { done, remaining } = active.phase else {
+            continue;
+        };
+        let remaining = remaining - tokens;
+        if remaining > 0 {
+            active.phase = Phase::Prefill {
+                done: done + tokens,
+                remaining,
+            };
+            continue;
+        }
+        let metrics = report
+            .requests
+            .get_mut(&active.request.id)
+            .ok_or("metrics")?;
+        metrics.first_token = Some(end);
+        metrics.last_token = Some(end);
+        metrics.tokens = 1;
+        if active.request.output_tokens <= 1 {
+            lane.active = None;
+            lane.next_send = end + config.think;
+        } else {
+            active.phase = Phase::Generating {
+                produced: 1,
+                last_token: end,
+            };
+        }
+    }
+    Ok(())
+}
+
+/// When the next idle lane sends, if any has a request left.
+fn next_send(lanes: &[Lane]) -> Option<Duration> {
+    lanes
+        .iter()
+        .filter(|lane| !lane.queue.is_empty())
+        .map(|lane| lane.next_send)
+        .min()
 }

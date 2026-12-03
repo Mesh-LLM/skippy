@@ -116,6 +116,10 @@ const GAP_WEIGHT: f64 = 1.0 / 21.0;
 const OUTPUT_REFERENCE: f64 = 128.0;
 /// A group's steps are priced this far ahead at most.
 const PRICED_STEPS: usize = 64;
+/// The most waiting prompts the partition considers in one step, from the
+/// front of the key order; the rest wait for a later group. The search grows
+/// with the cube of this, and runs before every step.
+pub const PLANNED_PROMPTS: usize = 16;
 
 pub struct SetupAwarePartition {
     params: PartitionParams,
@@ -502,7 +506,8 @@ impl<'v, 'c> Planner<'v, 'c> {
         if order.is_empty() {
             return self.decode_only(Vec::new(), false);
         }
-        let (group_len, _) = self.first_group(&order, aged);
+        let considered = order.len().min(PLANNED_PROMPTS.max(aged));
+        let (group_len, _) = self.first_group(&order[..considered], aged);
         let group = self.fill_order(&order[..group_len]);
         let waited_a_step = self.waited_a_step();
         let pricing = if waited_a_step {
