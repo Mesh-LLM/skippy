@@ -202,49 +202,105 @@ async fn cache_download_reuses_regular_snapshot_and_updates_ref() {
 }
 
 #[tokio::test]
-async fn snapshot_hit_preserves_ref_updated_during_head() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo_folder = "models--owner--repo";
-    let snapshot = cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin");
-    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
-    std::fs::write(&snapshot, b"cached").unwrap();
-    cache::write_ref(dir.path(), repo_folder, "main", TEST_COMMIT)
-        .await
-        .unwrap();
+async fn file_download_preserves_ref_updated_during_head() {
+    #[derive(Clone, Copy)]
+    enum Outcome {
+        Snapshot,
+        HttpBlob,
+        XetBlob,
+        Transfer,
+        NotFound,
+    }
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let cache_dir = dir.path().to_path_buf();
-    let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let request = read_request_head(&mut socket).await.unwrap();
-        assert!(request.starts_with("HEAD /owner/repo/resolve/main/model.bin "));
-        cache::write_ref(&cache_dir, repo_folder, "main", OLD_COMMIT)
+    const NEWER_COMMIT: &str = "2222222222222222222222222222222222222222";
+    for outcome in [
+        Outcome::Snapshot,
+        Outcome::HttpBlob,
+        Outcome::XetBlob,
+        Outcome::Transfer,
+        Outcome::NotFound,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_folder = "models--owner--repo";
+        let snapshot = cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin");
+        let blob = cache::blob_path(dir.path(), repo_folder, TEST_ETAG);
+        let content = b"cached";
+        let existing = match outcome {
+            Outcome::Snapshot => Some(&snapshot),
+            Outcome::HttpBlob | Outcome::XetBlob => Some(&blob),
+            Outcome::Transfer | Outcome::NotFound => None,
+        };
+        if let Some(path) = existing {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        cache::write_ref(dir.path(), repo_folder, "main", OLD_COMMIT)
             .await
             .unwrap();
-        socket.write_all(&response_bytes(b"")).await.unwrap();
-    });
 
-    let client = fixture_client_builder(endpoint)
-        .cache_dir(dir.path())
-        .build()
-        .unwrap();
-    let path = client
-        .model("owner", "repo")
-        .download_file()
-        .filename("model.bin")
-        .send()
-        .await
-        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let cache_dir = dir.path().to_path_buf();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request_head(&mut socket).await.unwrap();
+            assert!(request.starts_with("HEAD /owner/repo/resolve/main/model.bin "));
+            cache::write_ref(&cache_dir, repo_folder, "main", NEWER_COMMIT)
+                .await
+                .unwrap();
+            let head = match outcome {
+                Outcome::NotFound => format!(
+                    "HTTP/1.1 404 Not Found\r\nX-Repo-Commit: {TEST_COMMIT}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+                Outcome::XetBlob => format!(
+                    "HTTP/1.1 200 OK\r\nETag: \"{TEST_ETAG}\"\r\nX-Repo-Commit: {TEST_COMMIT}\r\nX-Xet-Hash: abc123\r\nX-Linked-Size: 6\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+                _ => {
+                    let response = response_bytes(content);
+                    String::from_utf8(response[..response.len() - content.len()].to_vec()).unwrap()
+                }
+            };
+            socket.write_all(head.as_bytes()).await.unwrap();
+            drop(socket);
+            if matches!(outcome, Outcome::Transfer) {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_request_head(&mut socket).await.unwrap();
+                assert!(
+                    request
+                        .starts_with(&format!("GET /owner/repo/resolve/{TEST_COMMIT}/model.bin "))
+                );
+                socket.write_all(&response_bytes(content)).await.unwrap();
+            }
+        });
 
-    finish_fixture(server).await;
-    assert_eq!(path, snapshot);
-    assert_eq!(
-        cache::read_ref_sync(dir.path(), repo_folder, "main")
-            .unwrap()
-            .as_deref(),
-        Some(OLD_COMMIT)
-    );
+        let client = fixture_client_builder(endpoint)
+            .cache_dir(dir.path())
+            .build()
+            .unwrap();
+        let result = client
+            .model("owner", "repo")
+            .download_file()
+            .filename("model.bin")
+            .send()
+            .await;
+        finish_fixture(server).await;
+
+        if matches!(outcome, Outcome::NotFound) {
+            assert!(matches!(result, Err(HFError::EntryNotFound { .. })));
+            assert!(
+                cache::no_exist_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin").is_file()
+            );
+        } else {
+            assert_eq!(result.unwrap(), snapshot);
+            assert_eq!(std::fs::read(snapshot).unwrap(), content);
+        }
+        assert_eq!(
+            cache::read_ref_sync(dir.path(), repo_folder, "main")
+                .unwrap()
+                .as_deref(),
+            Some(NEWER_COMMIT)
+        );
+    }
 }
 
 #[tokio::test]

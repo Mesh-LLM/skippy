@@ -81,6 +81,7 @@ struct CachedFileTarget<'a> {
     cache_dir: &'a Path,
     repo_folder: &'a str,
     revision: &'a str,
+    cached_ref: Option<&'a [u8]>,
     commit_hash: &'a str,
     filename: &'a str,
     etag: &'a str,
@@ -682,14 +683,16 @@ impl<T: RepoType> HFRepository<T> {
         let cached_ref = if pinned_revision {
             None
         } else {
-            cache::read_ref_sync(cache_dir, repo_folder, revision)
+            cache::read_ref_bytes(cache_dir, repo_folder, revision)
                 .ok()
                 .flatten()
         };
         let cached_commit = if pinned_revision {
             Some(revision)
         } else {
-            cached_ref.as_deref()
+            cached_ref
+                .as_deref()
+                .and_then(|bytes| cache::parse_ref_commit(bytes).ok())
         };
         let cached_version = if !force_download {
             cached_commit.and_then(|commit| {
@@ -728,7 +731,7 @@ impl<T: RepoType> HFRepository<T> {
                         cache_dir,
                         repo_folder,
                         revision,
-                        Some(&version.commit),
+                        cached_ref.as_deref(),
                         &commit_hash,
                     )
                     .await?;
@@ -759,6 +762,7 @@ impl<T: RepoType> HFRepository<T> {
                 cache_dir,
                 repo_folder,
                 revision,
+                cached_ref.as_deref(),
                 &head_response,
                 &repo_path,
                 &params.filename,
@@ -804,6 +808,15 @@ impl<T: RepoType> HFRepository<T> {
             total_bytes: file_size,
         });
 
+        let target = CachedFileTarget {
+            cache_dir,
+            repo_folder,
+            revision,
+            cached_ref: cached_ref.as_deref(),
+            commit_hash: &commit_hash,
+            filename: &params.filename,
+            etag: &etag,
+        };
         let snapshot_path =
             cache::snapshot_path(cache_dir, repo_folder, &commit_hash, &params.filename);
         if snapshot_path.exists() && !force_download {
@@ -860,19 +873,7 @@ impl<T: RepoType> HFRepository<T> {
                 .await?;
             }
 
-            return finalize_cached_file(
-                &lock,
-                CachedFileTarget {
-                    cache_dir,
-                    repo_folder,
-                    revision,
-                    commit_hash: &commit_hash,
-                    filename: &params.filename,
-                    etag: &etag,
-                },
-                new_blob,
-            )
-            .await;
+            return finalize_cached_file(&lock, target, new_blob).await;
         }
 
         let blob = cache::blob_path(cache_dir, repo_folder, &etag);
@@ -902,19 +903,7 @@ impl<T: RepoType> HFRepository<T> {
                     status: FileStatus::Complete,
                 }],
             });
-            return finalize_cached_file(
-                &lock,
-                CachedFileTarget {
-                    cache_dir,
-                    repo_folder,
-                    revision,
-                    commit_hash: &commit_hash,
-                    filename: &params.filename,
-                    etag: &etag,
-                },
-                false,
-            )
-            .await;
+            return finalize_cached_file(&lock, target, false).await;
         }
 
         let new_blob = !blob.exists();
@@ -965,19 +954,7 @@ impl<T: RepoType> HFRepository<T> {
         });
         std::fs::rename(&incomplete_path, &blob)?;
 
-        finalize_cached_file(
-            &lock,
-            CachedFileTarget {
-                cache_dir,
-                repo_folder,
-                revision,
-                commit_hash: &commit_hash,
-                filename: &params.filename,
-                etag: &etag,
-            },
-            new_blob,
-        )
-        .await
+        finalize_cached_file(&lock, target, new_blob).await
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1651,7 +1628,7 @@ async fn update_snapshot_ref(
     cache_dir: &Path,
     repo_folder: &str,
     revision: &str,
-    expected: Option<&str>,
+    expected: Option<&[u8]>,
     commit_hash: &str,
 ) {
     if let Err(error) =
@@ -1678,6 +1655,7 @@ async fn mark_no_exist_and_return_error(
     cache_dir: &Path,
     repo_folder: &str,
     revision: &str,
+    cached_ref: Option<&[u8]>,
     response: &reqwest::Response,
     repo_id: &str,
     filename: &str,
@@ -1693,7 +1671,14 @@ async fn mark_no_exist_and_return_error(
         }
         let _ = std::fs::write(&no_exist, b"");
         if !cache::is_commit_hash(revision) {
-            let _ = cache::write_ref(cache_dir, repo_folder, revision, &commit_hash).await;
+            let _ = cache::write_ref_if_current(
+                cache_dir,
+                repo_folder,
+                revision,
+                cached_ref,
+                &commit_hash,
+            )
+            .await;
         }
     }
     HFError::EntryNotFound {
@@ -1720,10 +1705,11 @@ async fn finalize_cached_file(
     )
     .await?;
     if !cache::is_commit_hash(target.revision) {
-        cache::write_ref(
+        cache::write_ref_if_current(
             target.cache_dir,
             target.repo_folder,
             target.revision,
+            target.cached_ref,
             target.commit_hash,
         )
         .await?;

@@ -90,11 +90,11 @@ pub(crate) async fn write_ref_if_current(
     cache_dir: &Path,
     repo_folder: &str,
     revision: &str,
-    expected: Option<&str>,
+    expected: Option<&[u8]>,
     commit_hash: &str,
 ) -> crate::error::HFResult<()> {
     let _lock = lock_refs(cache_dir, repo_folder).await?;
-    if read_ref_sync(cache_dir, repo_folder, revision)?.as_deref() == expected {
+    if read_ref_bytes(cache_dir, repo_folder, revision)?.as_deref() == expected {
         write_ref_locked(cache_dir, repo_folder, revision, commit_hash)?;
     }
     Ok(())
@@ -133,6 +133,19 @@ pub(crate) fn read_ref_sync(
     repo_folder: &str,
     revision: &str,
 ) -> crate::error::HFResult<Option<String>> {
+    read_ref_bytes(cache_dir, repo_folder, revision)?
+        .as_deref()
+        .map(|bytes| parse_ref_commit(bytes).map(str::to_owned))
+        .transpose()
+}
+
+// Keep the observed bytes for conditional writes, even when the commit is
+// malformed. An unchanged legacy ref can then be repaired safely.
+pub(crate) fn read_ref_bytes(
+    cache_dir: &Path,
+    repo_folder: &str,
+    revision: &str,
+) -> crate::error::HFResult<Option<Vec<u8>>> {
     use std::io::Read as _;
     let safe = |value: &str| {
         !value.is_empty()
@@ -165,15 +178,26 @@ pub(crate) fn read_ref_sync(
             "cached reference must be a bounded regular file".into(),
         ));
     }
-    let mut content = String::new();
-    file.take(129).read_to_string(&mut content)?;
-    let commit = content.trim();
-    if content.len() > 128 || !is_commit_hash(commit) {
+    let mut content = Vec::new();
+    file.take(129).read_to_end(&mut content)?;
+    if content.len() > 128 {
+        return Err(crate::error::HFError::InvalidParameter(
+            "cached reference must be a bounded regular file".into(),
+        ));
+    }
+    Ok(Some(content))
+}
+
+pub(crate) fn parse_ref_commit(bytes: &[u8]) -> crate::error::HFResult<&str> {
+    let commit = std::str::from_utf8(bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?
+        .trim();
+    if !is_commit_hash(commit) {
         return Err(crate::error::HFError::InvalidParameter(
             "cached reference is not an immutable commit".into(),
         ));
     }
-    Ok(Some(commit.to_owned()))
+    Ok(commit)
 }
 
 pub(crate) async fn create_pointer_symlink(
@@ -718,6 +742,24 @@ mod tests {
                 .await
                 .unwrap(),
             Some("a".repeat(40))
+        );
+    }
+
+    #[tokio::test]
+    async fn conditional_ref_write_repairs_unchanged_invalid_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = "models--owner--repo";
+        let path = ref_path(dir.path(), repo, "main");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"invalid-\xff").unwrap();
+        let observed = super::read_ref_bytes(dir.path(), repo, "main").unwrap();
+        let commit = "1".repeat(40);
+        super::write_ref_if_current(dir.path(), repo, "main", observed.as_deref(), &commit)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_ref(dir.path(), repo, "main").await.unwrap(),
+            Some(commit)
         );
     }
 
