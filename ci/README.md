@@ -52,6 +52,8 @@ the protected `fork-native.yml` controller described below. A pinned
 `dorny/paths-filter` action reads `.github/path-filters.yml` from the PR base
 commit using `some-with-excludes`: each changed file must match an inclusion
 and no exclusion. The routes are independent; mixed PRs run all applicable work.
+The protected path loads its author admission helper from `main` so stacked
+PRs can qualify against base commits that predate the helper.
 
 | Route | Selected work |
 | --- | --- |
