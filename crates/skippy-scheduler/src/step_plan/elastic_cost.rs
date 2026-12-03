@@ -611,11 +611,21 @@ pub enum CostCalibration {
     #[default]
     Off,
     Probes(ProbePlan),
-    ProbesCached {
-        plan: ProbePlan,
-        cache: CostCache,
-        key: CostKey,
-    },
+    ProbesCached(Box<CachedProbes>),
+}
+
+/// The probes, and where their result is kept and under which key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedProbes {
+    pub plan: ProbePlan,
+    pub cache: CostCache,
+    pub key: CostKey,
+}
+
+impl CostCalibration {
+    pub fn probes_cached(plan: ProbePlan, cache: CostCache, key: CostKey) -> Self {
+        Self::ProbesCached(Box::new(CachedProbes { plan, cache, key }))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -656,25 +666,38 @@ impl CostCalibration {
                 },
                 None => cold(CacheOutcome::NotUsed),
             },
-            Self::ProbesCached { plan, cache, key } => match cache.load(key, now) {
-                CacheLoad::Hit(profile) => Calibrated {
-                    cost: ElasticWaveCost::from_cache(ubatch, &profile),
-                    cache: CacheOutcome::Hit,
-                },
-                CacheLoad::Miss(reason) => match measure(*plan, &mut run) {
-                    Some(measured) => {
-                        let cost = ElasticWaveCost::from_probes(ubatch, measured, None);
-                        let stored = cache.store(key, &cost.profile(key)).is_ok();
-                        Calibrated {
-                            cost,
-                            cache: if stored {
-                                CacheOutcome::Stored
-                            } else {
-                                CacheOutcome::NotStored
-                            },
-                        }
+            Self::ProbesCached(cached) => cached.calibrate(ubatch, now, &mut run),
+        }
+    }
+}
+
+impl CachedProbes {
+    fn calibrate<F>(&self, ubatch: Ubatch, now: SystemTime, run: &mut F) -> Calibrated
+    where
+        F: FnMut(&CalibrationProbe) -> Option<Duration>,
+    {
+        let Self { plan, cache, key } = self;
+        match cache.load(key, now) {
+            CacheLoad::Hit(profile) => Calibrated {
+                cost: ElasticWaveCost::from_cache(ubatch, &profile),
+                cache: CacheOutcome::Hit,
+            },
+            CacheLoad::Miss(reason) => match measure(*plan, run) {
+                Some(measured) => {
+                    let cost = ElasticWaveCost::from_probes(ubatch, measured, None);
+                    let stored = cache.store(key, &cost.profile(key)).is_ok();
+                    Calibrated {
+                        cost,
+                        cache: if stored {
+                            CacheOutcome::Stored
+                        } else {
+                            CacheOutcome::NotStored
+                        },
                     }
-                    None => cold(CacheOutcome::Miss(reason)),
+                }
+                None => Calibrated {
+                    cost: ElasticWaveCost::cold(ubatch),
+                    cache: CacheOutcome::Miss(reason),
                 },
             },
         }

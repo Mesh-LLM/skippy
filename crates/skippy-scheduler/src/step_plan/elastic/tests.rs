@@ -7,7 +7,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::{Duration, Instant};
 
 /// sha256 of his file as handed over; a different file is a different scheduler.
-const VENDORED_SHA256: &str = "66889f7718ecc09e1f7ece1873f5a8d520b19a8d6509ea38a9df4089a73f0edd";
+const VENDORED_SHA256: &str = "2a4a77f7b977d2cc5d6410524690987b5961e8b4735ce6f880a3f4a2f999f832";
 const VENDORED_SOURCE: &str = include_str!("../elastic_wave.rs");
 fn n(value: usize) -> NonZeroUsize {
     NonZeroUsize::new(value).unwrap()

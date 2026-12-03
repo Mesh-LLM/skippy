@@ -212,15 +212,15 @@ fn a_probe_that_cannot_run_leaves_the_cost_cold() {
 }
 
 fn cached(dir: &Path, build: &str) -> CostCalibration {
-    CostCalibration::ProbesCached {
-        plan: ProbePlan {
+    CostCalibration::probes_cached(
+        ProbePlan {
             untimed_passes: 0,
             warmup: 0,
             repeats: n(1),
         },
-        cache: CostCache::new(dir.to_path_buf()),
-        key: key(build),
-    }
+        CostCache::new(dir.to_path_buf()),
+        key(build),
+    )
 }
 
 fn truthful(probe: &CalibrationProbe) -> Option<Duration> {
@@ -306,11 +306,11 @@ fn a_cache_that_cannot_be_written_is_not_an_error() {
     fs::create_dir_all(&dir).unwrap();
     let blocker = dir.join("file");
     fs::write(&blocker, "x").unwrap();
-    let under_a_file = CostCalibration::ProbesCached {
-        plan: ProbePlan::default(),
-        cache: CostCache::new(blocker.join("below")),
-        key: key("build-a"),
-    };
+    let under_a_file = CostCalibration::probes_cached(
+        ProbePlan::default(),
+        CostCache::new(blocker.join("below")),
+        key("build-a"),
+    );
     let calibrated = under_a_file.calibrate(Ubatch::DEFAULT, now(), truthful);
     assert_eq!(calibrated.cache, CacheOutcome::NotStored);
     assert_eq!(calibrated.cost.origin(), CostOrigin::Probes);

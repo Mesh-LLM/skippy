@@ -1020,7 +1020,8 @@ mod tests {
         );
     }
     // (d_lo, d_hi, prompts, tok_lo, tok_hi, ctx_lo, ctx_hi, count, wall_p50 ms, wall_p95 ms): step groups of job_334myyvstdzcpjn
-    const GROUPS_4_LANE: &[(usize, usize, usize, usize, usize, usize, usize, u32, f64, f64)] = &[
+    type StepGroup = (usize, usize, usize, usize, usize, usize, usize, u32, f64, f64);
+    const GROUPS_4_LANE: &[StepGroup] = &[
         (1, 1, 0, 0, 0, 1000, 4000, 5, 16.31, 16.5),
         (1, 1, 0, 0, 0, 300, 900, 13, 16.06, 16.29),
         (2, 4, 0, 0, 0, 1000, 4000, 4713, 17.09, 17.74),
@@ -1063,7 +1064,7 @@ mod tests {
         (2, 4, 5, 64, 255, 300, 900, 1, 64.38, 64.38),
     ];
 
-    const GROUPS_16_LANE: &[(usize, usize, usize, usize, usize, usize, usize, u32, f64, f64)] = &[
+    const GROUPS_16_LANE: &[StepGroup] = &[
         (1, 1, 0, 0, 0, 1000, 4000, 5, 16.31, 16.5),
         (1, 1, 0, 0, 0, 300, 900, 13, 16.06, 16.29),
         (1, 1, 0, 0, 0, 4200, 5000, 158, 15.64, 16.78),
@@ -1232,7 +1233,7 @@ mod tests {
     /// Steps drawn from measured groups: group by count, rows and tokens uniform in the bucket,
     /// wall time p50 + N(0, (p95 - p50) / 1.645).
     fn measured_stream_step(
-        groups: &[(usize, usize, usize, usize, usize, usize, usize, u32, f64, f64)],
+        groups: &[StepGroup],
         state: &mut u64,
     ) -> (StepFeatures, f64) {
         let total: f64 = groups.iter().map(|g| f64::from(g.7)).sum();

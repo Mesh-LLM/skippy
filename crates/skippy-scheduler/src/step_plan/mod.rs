@@ -26,7 +26,7 @@ pub use cost::{
 };
 pub use elastic::{Calibration, Conformed, ElasticWave, WaveDecision, WaveOptions, WaveVariant};
 pub use elastic_cost::{
-    BuildId, CacheLoad, CacheOutcome, Calibrated, CostCache, CostCalibration, CostCoefficients,
+    BuildId, CacheLoad, CacheOutcome, Calibrated, CostCache, CachedProbes, CostCalibration, CostCoefficients,
     CostKey, CostOrigin, ElasticWaveCost, Label, MissReason, ProbePlan,
 };
 pub use partition::{
