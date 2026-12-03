@@ -67,6 +67,11 @@ pub(super) fn chat_completion_output(
             "completed"
         };
         let (call_id, name, arguments) = terminal_call_fields(call)?;
+        let arguments = if status == ResponseStatus::Completed && arguments.is_empty() {
+            "{}"
+        } else {
+            arguments
+        };
         output.push(function_call_item(
             &new_item_id("fc"),
             call_status,
@@ -179,10 +184,28 @@ mod tests {
     }
 
     #[test]
+    fn buffered_tool_calls_repair_empty_completed_arguments_only() {
+        for (reason, arguments, expected) in [
+            ("tool_calls", "", "{}"),
+            ("length", "", ""),
+            ("length", "{\"x", "{\"x"),
+        ] {
+            let (output, _) = chat_completion_output(&json!({
+                "choices":[{"message":{"tool_calls":[{
+                    "id":"c","type":"function","function":{"name":"safe","arguments":arguments}
+                }]},"finish_reason":reason}]
+            }))
+            .unwrap();
+            assert_eq!(output[0]["arguments"], expected);
+        }
+    }
+
+    #[test]
     fn malformed_tool_calls_fail_closed() {
         for call in [
             json!({"type":"function","function":{"name":"safe","arguments":"{}"}}),
             json!({"id":"c","type":"function","function":{"arguments":"{}"}}),
+            json!({"id":"c","type":"function","function":{"name":"safe"}}),
             json!({"id":"c","type":"function","function":{"name":"safe","arguments":{}}}),
             json!({"id":"c","type":"function","name":"safe","arguments":"{}","function":{"name":"safe","arguments":"{}"}}),
         ] {

@@ -341,7 +341,8 @@ impl ResponseStore {
     }
 
     pub(super) fn accepts(&self, response: &StoredResponse) -> bool {
-        self.limits.max_responses_per_caller != 0
+        !self.limits.ttl.is_zero()
+            && self.limits.max_responses_per_caller != 0
             && self.limits.max_callers != 0
             && self.limits.max_bytes_per_caller != 0
             && self.limits.max_bytes != 0
@@ -579,6 +580,17 @@ mod tests {
             );
         }
         assert!(store.get(&remote("a"), "resp_a").is_ok());
+    }
+
+    #[test]
+    fn zero_ttl_rejects_shared_storage() {
+        let store = ResponseStore::new(ResponseStoreLimits {
+            ttl: Duration::ZERO,
+            ..Default::default()
+        });
+        let entry = response("resp_a", None, "x");
+        assert!(!store.accepts(&entry));
+        assert!(!store.insert(CallerScope::LocalHost, entry));
     }
 
     #[test]

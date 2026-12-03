@@ -638,7 +638,7 @@ fn long_tool_call_arguments_fit_the_quarantine_event_limit() {
         ResponseContinuation::disabled(),
     );
     let mut events = stream.start();
-    let call = |arguments: &str| json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"arguments":arguments}}]}}]});
+    let call = |arguments: &str| json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","type":"function","function":{"arguments":arguments}}]}}]});
     events.extend(
         stream.push_chunk(&json!({"choices":[{"delta":{"tool_calls":[{
             "index":0,"id":"c","type":"function","function":{"name":"write","arguments":"{\"t\":\""}

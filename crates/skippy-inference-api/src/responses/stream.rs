@@ -831,8 +831,11 @@ fn append_argument_fragment(last: &mut Value, next: &Value) -> bool {
     let Some(fragment) = single_call(next).and_then(|call| {
         (only_keys(next, &["index", "delta"])
             && only_keys(&next["delta"], &["tool_calls"])
-            && only_keys(call, &["index", "function", "id"])
+            && only_keys(call, &["index", "function", "id", "type"])
             && call.get("id").is_none_or(|id| id.as_str() == Some(""))
+            && call
+                .get("type")
+                .is_none_or(|kind| kind.as_str() == Some("function"))
             && only_keys(&call["function"], &["arguments"]))
         .then(|| call.pointer("/function/arguments")?.as_str())
         .flatten()

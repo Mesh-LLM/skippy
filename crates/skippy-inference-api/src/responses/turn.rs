@@ -144,7 +144,18 @@ impl ResponsesTurn {
             if object.get("model").is_none_or(Value::is_null) {
                 object.insert("model".into(), Value::String(parent.model.clone()));
             }
+            // Both spellings select the same backend format. An explicit
+            // child control must not gain a second spelling from its parent.
+            let child_text = object.contains_key("text");
+            let child_response_format = object
+                .get("response_format")
+                .is_some_and(|value| !value.is_null());
             for (key, value) in &parent.configuration {
+                if (key == "text" && child_response_format)
+                    || (key == "response_format" && child_text)
+                {
+                    continue;
+                }
                 object.entry(key.clone()).or_insert_with(|| value.clone());
             }
         }
@@ -536,6 +547,7 @@ const INHERITABLE_CONFIGURATION_FIELDS: &[&str] = &[
     "tool_choice",
     "parallel_tool_calls",
     "text",
+    "response_format",
     "reasoning",
     "temperature",
     "top_p",
@@ -772,6 +784,55 @@ mod tests {
         assert_eq!(child["text"]["format"]["type"], "json_object");
         assert_eq!(child["temperature"], 0.7);
         assert!(child.get("instructions").is_none());
+    }
+
+    #[test]
+    fn continuation_format_override_takes_precedence_across_spellings() {
+        let store = store();
+        let mut parent = json!({
+            "model": "m", "input": "one",
+            "text": {"format": {"type": "json_object"}},
+        });
+        let parent = ResponsesTurn::prepare(&mut parent, local(&store)).unwrap();
+        let first = parent.finish_chat_completion(&chat("first"));
+        let mut child = json!({
+            "previous_response_id": first["id"], "input": "two",
+            "response_format": {"type": "text"},
+        });
+        let turn = ResponsesTurn::prepare(&mut child, local(&store)).unwrap();
+        assert!(child.get("text").is_none());
+        turn.normalize_backend_request("/v1/responses", &mut child)
+            .unwrap();
+        assert_eq!(child["response_format"]["type"], "text");
+        let second = turn.finish_chat_completion(&chat("second"));
+
+        for (control, expected) in [
+            (json!({}), "text"),
+            (
+                json!({"text": {"format": {"type": "json_object"}}}),
+                "json_object",
+            ),
+        ] {
+            let mut next = json!({"previous_response_id": second["id"], "input": "three"});
+            next.as_object_mut()
+                .unwrap()
+                .extend(control.as_object().unwrap().clone());
+            let turn = ResponsesTurn::prepare(&mut next, local(&store)).unwrap();
+            turn.normalize_backend_request("/v1/responses", &mut next)
+                .unwrap();
+            assert_eq!(next["response_format"]["type"], expected);
+        }
+
+        let mut conflicting = json!({
+            "previous_response_id": first["id"], "input": "two",
+            "response_format": {"type": "text"},
+            "text": {"format": {"type": "json_object"}},
+        });
+        let turn = ResponsesTurn::prepare(&mut conflicting, local(&store)).unwrap();
+        assert!(
+            turn.normalize_backend_request("/v1/responses", &mut conflicting)
+                .is_err()
+        );
     }
 
     #[test]
