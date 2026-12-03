@@ -16,7 +16,7 @@ mod tests;
 
 pub use cost::{
     FixedStepCost, MixGainTable, MixOrSplit, OnlineStepCost, StepCostModel, StepCostSource,
-    StepCostTerms, StepShape,
+    StepCostTerms, StepShape, Ubatch,
 };
 pub use partition::{
     Exchange, FinishOrder, OutputBoundHint, PartitionParams, SetupAwarePartition, StallCap,
@@ -25,8 +25,8 @@ pub use plan::{
     DecodeRows, Held, HoldReason, PlanError, PlannedChunk, StepClass, StepDecision, StepPlan,
 };
 pub use view::{
-    CaptureMode, ChunkGrid, ChunkOffer, GeneratingRequest, MinChunk, OfferBelowFloor, StepLimits,
-    StepTokens, StepView, ViewError, WaitingPrompt,
+    CaptureMode, ChunkGrid, ChunkOffer, GeneratingRequest, MinChunk, OfferBelowFloor, PrefixKey,
+    PrefixReuse, StepLimits, StepTokens, StepView, ViewError, WaitingPrompt,
 };
 
 /// Chooses each step's rows.
