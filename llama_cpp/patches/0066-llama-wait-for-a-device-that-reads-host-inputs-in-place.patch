@@ -1,0 +1,65 @@
+From 6374fa115fa7be67771d2ef37544ba7313ec7899 Mon Sep 17 00:00:00 2001
+From: Skippy contributors <ci@skippy.local>
+Date: Thu, 3 Dec 2026 15:30:00 +1100
+Subject: [PATCH] llama: wait for a device that reads host inputs in place
+
+With GGML_CUDA_INTEGRATED=1 a CUDA device reads graph inputs from the
+CPU backend's compute buffer where they lie. A decode of several
+microbatches submits one graph and at once fills the next graph's
+inputs in that same memory, while the device may still be running the
+first. A device that works from a copy is safe, because the scheduler
+waits for the device before it takes the copy.
+
+Wait for the device before preparing a graph whenever a GPU reads the
+host compute buffer in place. No backend does unless the flag is set,
+so nothing changes with it off.
+---
+ src/llama-context.cpp | 13 +++++++++++++
+ src/llama-context.h   |  3 +++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 5d106837bf2cd451fa5f2339ebb7dcf128577a8d..18f9dc5339855cf634505370cfef607c6313c6ae 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -625,6 +625,13 @@ llama_context::llama_context(
+             backend_buf_exp_size.push_back(0);
+         }
+ 
++        // the CPU backend is the last one; an accelerator beside it computes before it returns
++        host_inputs_in_place = std::any_of(backend_ptrs.begin(), backend_ptrs.end(), [&](ggml_backend_t backend) {
++            const auto type = ggml_backend_dev_type(ggml_backend_get_device(backend));
++            return (type == GGML_BACKEND_DEVICE_TYPE_GPU || type == GGML_BACKEND_DEVICE_TYPE_IGPU) &&
++                ggml_backend_supports_buft(backend, backend_buft.back());
++        });
++
+         LLAMA_LOG_DEBUG("%s: backend_ptrs.size() = %zu\n", __func__, backend_ptrs.size());
+ 
+         // TODO: move these checks to ggml_backend_sched
+@@ -1955,6 +1962,12 @@ llm_graph_result * llama_context::process_ubatch(
+     skippy_trace::scope trace("llama.process_ubatch", "tokens", ubatch.n_tokens);
+     trace.set_detail("build");
+ 
++    if (host_inputs_in_place) {
++        // the device may still be reading the last graph's inputs from the host memory this graph is about to fill
++        skippy_trace::scope sync_trace("llama.inputs_sync");
++        ggml_backend_sched_synchronize(sched.get());
++    }
++
+     skippy_trace::scope apply_trace("llama.memory_apply");
+     const bool applied = mctx == nullptr || mctx->apply();
+     apply_trace.end();
+diff --git a/src/llama-context.h b/src/llama-context.h
+index e09428d41be74052aadb0b914977b376c7b3e6be..20db2890ca26208db9fe95fbe41604deef698e86 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -555,6 +555,9 @@ private:
+     std::vector<ggml_backend_buffer_type_t> backend_buft;
+     std::vector<size_t>                     backend_buf_exp_size; // expected buffer sizes
+ 
++    // a device reads the CPU backend's compute buffer where it lies, instead of a copy
++    bool host_inputs_in_place = false;
++
+     // Separate arenas give batches with and without outputs distinct CUDA graph cache keys.
+     std::array<llm_graph_result_ptr, 2> gf_res_prev;
+     llm_graph_result_ptr gf_res_reserve;
