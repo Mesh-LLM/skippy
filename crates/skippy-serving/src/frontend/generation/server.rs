@@ -281,7 +281,7 @@ fn embedded_openai_backend_with_state_kind(
     {
         bail!("embedded OpenAI serving is only supported on stage 0");
     }
-    if args.speculative.dflash.is_some()
+    if args.speculative.attached_drafter().is_some()
         && (args.native_mtp_enabled || args.draft_model_path.is_some())
     {
         bail!("a DFlash draft cannot be combined with native MTP or a separate draft model");

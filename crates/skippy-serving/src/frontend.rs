@@ -82,6 +82,7 @@ pub use self::speculative::{
     NgramExtensionConfig, NgramProposalConfig, NgramProposerKind, SpeculativeDecodeConfig,
     VerifyWindowConfig,
 };
+pub use self::speculative::{PlanProposer, PlannedDrafter};
 pub use self::speech_recognition::{SpeechRecognitionBackend, SpeechTranscriber};
 pub use self::system_one::{DecisionModelBackend, LayaSystemOneBackend};
 

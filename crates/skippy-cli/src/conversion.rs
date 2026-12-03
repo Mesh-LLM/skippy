@@ -73,8 +73,9 @@ pub fn binary_stage_options(args: ServeBinaryArgs) -> Result<BinaryStageOptions>
             .as_deref()
             .or(defaults.draft_model_path.as_deref()),
     )?;
-    // A DFlash plan carries its own draft; the separate draft runner stays off.
-    let draft_runner_enabled = openai_speculative.dflash.is_none();
+    // A plan that attaches a drafter carries its own draft; the separate draft
+    // runner stays off.
+    let draft_runner_enabled = openai_speculative.attached_drafter().is_none();
     openai_speculative.validate()?;
     let speculation_disabled = args.settings.has_speculative_overrides()
         && openai_speculative.effective_strategy == "disabled";
@@ -264,8 +265,9 @@ pub fn local_openai_options(
             tuning.draft_model_path = None;
             tuning.native_mtp_draft_model_path = None;
         }
-        // A DFlash plan carries its own draft; the separate draft runner stays off.
-        if plan.dflash.is_some() {
+        // A plan that attaches a drafter carries its own draft; the separate draft
+        // runner stays off.
+        if plan.attached_drafter().is_some() {
             tuning.draft_model_path = None;
         }
     }

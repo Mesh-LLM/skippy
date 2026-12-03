@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use skippy_inference_api::{InferenceError, InferenceResult};
+use skippy_runtime::DraftWindow;
 
 use crate::frontend::generation::{LocalGeneration, StageOpenAiBackend, TokenControl};
 use crate::frontend::linear_proposal::{LinearProposalExecution, LinearProposalExecutionParams};
@@ -227,12 +228,12 @@ impl DFlashDecodeState {
         speculation_admitted: bool,
         generation_hooks_active: bool,
     ) -> Option<Self> {
-        let dflash = request.speculative.dflash.as_ref()?;
+        let drafter = request.speculative.attached_drafter()?;
         (speculation_admitted && !generation_hooks_active).then(|| Self {
-            max_draft_tokens: dflash.max_draft_tokens.unwrap_or(usize::MAX),
+            max_draft_tokens: drafter.max_draft_tokens.unwrap_or(usize::MAX),
             backoff: DFlashBackoff::default(),
             adaptive: adaptive_enabled()
-                .then(|| AdaptiveBlocks::new(dflash.draft_model_path.clone())),
+                .then(|| AdaptiveBlocks::new(drafter.model_path.to_path_buf())),
             stats: InferenceSpeculativeStats::default(),
         })
     }
@@ -334,9 +335,9 @@ impl StageOpenAiBackend {
         if let Some(adaptive) = dflash.adaptive.as_mut() {
             limit = adaptive.next_drafts(limit);
         }
-        if limit == 0 {
+        let Ok(window) = DraftWindow::new(limit) else {
             return Ok(DFlashSpanProgress::NotUsed);
-        }
+        };
         let propose_started = Instant::now();
         let owned_session_id = session_id.to_string();
         let anchor = state.current;
@@ -344,7 +345,7 @@ impl StageOpenAiBackend {
             self.iteration_scheduler
                 .execute_runtime("dflash-propose", move |runtime| {
                     runtime
-                        .dflash_propose(&owned_session_id, anchor, limit)
+                        .draft_propose(&owned_session_id, anchor, window)
                         .map_err(openai_backend_error)
                 })?;
         let draft_micros = propose_started.elapsed().as_secs_f64() * 1_000_000.0;

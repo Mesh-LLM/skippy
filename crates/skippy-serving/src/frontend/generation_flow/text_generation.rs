@@ -238,12 +238,7 @@ impl StageOpenAiBackend {
         // Speculative windows, native MTP, and DFlash blocks sample or accept
         // tokens outside the one-token-per-sample path that records logprobs.
         let gated_speculative = if sampling.top_logprobs.is_some() {
-            let mut stood_down = gated_speculative.into_owned();
-            stood_down.ngram = None;
-            stood_down.extension = None;
-            stood_down.native_mtp.enabled = false;
-            stood_down.dflash = None;
-            std::borrow::Cow::Owned(stood_down)
+            std::borrow::Cow::Owned(gated_speculative.without_proposers())
         } else {
             gated_speculative
         };
@@ -464,27 +459,17 @@ fn draft_token_cap(
     plan: &crate::frontend::SpeculativeDecodeConfig,
     draft_model_window: Option<usize>,
 ) -> Option<usize> {
-    if let Some(dflash) = plan.dflash.as_ref() {
-        return dflash.max_draft_tokens;
+    match plan.proposers().next() {
+        Some(proposer) => proposer.max_draft_tokens(),
+        None => draft_model_window,
     }
-    if plan.native_mtp.enabled {
-        return Some(plan.native_mtp.max_draft_tokens);
-    }
-    if let Some(ngram) = plan.ngram.as_ref() {
-        return Some(ngram.max_proposal_tokens);
-    }
-    draft_model_window
 }
 
 impl StageOpenAiBackend {
     /// Whether the resolved plan, before any gating, speculates at all.
     fn plan_speculates(&self) -> bool {
         let plan = &self.speculative;
-        plan.dflash.is_some()
-            || plan.native_mtp.enabled
-            || plan.ngram.is_some()
-            || plan.extension.is_some()
-            || self.draft.is_some()
+        plan.proposes() || plan.extension.is_some() || self.draft.is_some()
     }
 
     /// The speculation plan for one request, and why it stood down if it did.

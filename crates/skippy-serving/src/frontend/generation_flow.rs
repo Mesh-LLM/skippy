@@ -164,10 +164,9 @@ impl StageOpenAiBackend {
 
     /// The resolved speculation plan, with the gate's verdict applied.
     ///
-    /// Disabling means clearing `ngram`, `extension`, `dflash`, and the
-    /// native-MTP enable, the same shape `speculation_after_prefix_restore` uses for its
-    /// own conditional bypass. Borrowed when nothing is gated off, so the
-    /// common path allocates nothing.
+    /// A closed gate stands every proposer down, as
+    /// `SpeculativeDecodeConfig::without_proposers` does. Borrowed when
+    /// nothing is gated off, so the common path allocates nothing.
     fn gated_speculative(&self) -> std::borrow::Cow<'_, crate::frontend::SpeculativeDecodeConfig> {
         let Some(governor) = self.speculation_governor.as_ref() else {
             return std::borrow::Cow::Borrowed(&self.speculative);
@@ -175,12 +174,7 @@ impl StageOpenAiBackend {
         if governor.allows_speculation() {
             return std::borrow::Cow::Borrowed(&self.speculative);
         }
-        let mut stood_down = self.speculative.clone();
-        stood_down.ngram = None;
-        stood_down.extension = None;
-        stood_down.native_mtp.enabled = false;
-        stood_down.dflash = None;
-        std::borrow::Cow::Owned(stood_down)
+        std::borrow::Cow::Owned(self.speculative.without_proposers())
     }
 
     #[allow(clippy::too_many_arguments)]

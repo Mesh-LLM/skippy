@@ -513,7 +513,7 @@ pub(crate) fn speculation_gate_enabled(settings: SpeculationGateSettings) -> boo
 pub(crate) fn speculation_plan_is_active(
     config: &crate::frontend::SpeculativeDecodeConfig,
 ) -> bool {
-    config.ngram.is_some() || config.native_mtp.enabled || config.dflash.is_some()
+    config.proposes()
 }
 
 /// Owns the gate and the switch it throws.

@@ -10,6 +10,7 @@ mod config;
 pub mod decision;
 mod devices;
 mod dflash;
+mod drafter;
 mod error;
 mod gguf_writer;
 mod kv_pages;
@@ -58,6 +59,11 @@ pub use dflash::{
     DFlashFeatureEncoding, DFlashFeatureRows, DFlashHealth, DFlashProposal, DFlashVariant,
     dflash_feature_identity, dflash_feature_layer, dflash_feature_payload_bytes,
     frame_has_dflash_features,
+};
+pub use drafter::{
+    DraftAfterRestore, DraftFault, DraftProposal, DraftStateAccess, DraftViewError, DraftWindow,
+    DraftWindowError, DrafterInfo, DrafterShape, InPlaceDrafter, InPlaceRejected, TargetView,
+    check_in_place_stage, draft_in_place,
 };
 pub use error::NativeError;
 pub(crate) use error::ensure_ok;

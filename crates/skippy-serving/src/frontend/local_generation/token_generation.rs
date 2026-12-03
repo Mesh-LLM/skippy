@@ -909,7 +909,7 @@ impl StageOpenAiBackend {
             logprobs_free && sampled_linear_proposal_admitted(request.chat_sampling_metadata);
         let linear_proposal_enabled = self.linear_proposal_ingress.is_some()
             && !request.native_mtp_enabled
-            && request.speculative.dflash.is_none()
+            && request.speculative.attached_drafter().is_none()
             && !generation_hooks_active
             && speculation_admitted;
         let linear_proposal_max_tokens = if linear_proposal_enabled {
