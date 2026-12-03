@@ -61,6 +61,15 @@ use skippy_model_ref::{
 const HF_RETRY_MAX_ATTEMPTS_ENV: &str = "SKIPPY_HF_RETRY_MAX_ATTEMPTS";
 const HF_RETRY_BASE_DELAY_MS_ENV: &str = "SKIPPY_HF_RETRY_BASE_DELAY_MS";
 
+/// What [`HfModelRepository::files_to_fetch`] reports for one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileToFetch {
+    /// Size of the file at the revision.
+    pub size: u64,
+    /// Bytes a download would still write to the cache.
+    pub to_fetch: u64,
+}
+
 #[derive(Clone)]
 pub struct HfModelRepository {
     api: HFClient,
@@ -288,19 +297,21 @@ impl ModelRepository for HfModelRepository {
 }
 
 impl HfModelRepository {
-    /// Sizes of `paths` at `revision`. The repository listing (`list_files`)
-    /// leaves sizes out unless the Hub is asked for blobs, so a caller that
-    /// needs them asks for the few files it will download.
-    pub async fn file_sizes(
+    /// For each of `paths` at `revision` (a commit), its size and the bytes a
+    /// download would still write to the cache: nothing for a file whose
+    /// snapshot pointer or blob is already cached, the rest of the file for a
+    /// resumable partial. The repository listing (`list_files`) leaves sizes
+    /// and blob ids out unless the Hub is asked for blobs, so a caller asks
+    /// for the few files it will download.
+    pub async fn files_to_fetch(
         &self,
         repo: &str,
         revision: &str,
         paths: Vec<String>,
-    ) -> Result<std::collections::HashMap<String, u64>> {
+    ) -> Result<std::collections::HashMap<String, FileToFetch>> {
         let (owner, name) = repo_parts(repo);
-        let entries = self
-            .api
-            .model(owner, name)
+        let model = self.api.model(owner, name);
+        let entries = model
             .get_paths_info()
             .paths(paths)
             .revision(revision.to_string())
@@ -309,13 +320,27 @@ impl HfModelRepository {
             .with_context(|| {
                 format!("fetch file sizes of Hugging Face model repo {repo}@{revision}")
             })?;
-        Ok(entries
-            .into_iter()
-            .filter_map(|entry| match entry {
-                hf_hub::repository::RepoTreeEntry::File { path, size, .. } => Some((path, size)),
-                hf_hub::repository::RepoTreeEntry::Directory { .. } => None,
-            })
-            .collect())
+        let mut files = std::collections::HashMap::new();
+        for entry in entries {
+            let hf_hub::repository::RepoTreeEntry::File {
+                path,
+                size,
+                oid,
+                lfs,
+                ..
+            } = entry
+            else {
+                continue;
+            };
+            // The download stores an LFS file under its SHA-256, any other
+            // file under its git object id.
+            let blob_id = lfs.and_then(|lfs| lfs.sha256).unwrap_or(oid);
+            let to_fetch = model
+                .cached_bytes_to_fetch(revision, &path, &blob_id, size)
+                .with_context(|| format!("check the cache for {repo}@{revision}/{path}"))?;
+            files.insert(path, FileToFetch { size, to_fetch });
+        }
+        Ok(files)
     }
 
     async fn repo_info(&self, repo: &str, revision: &str) -> Result<ModelInfo> {

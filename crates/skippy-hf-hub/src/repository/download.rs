@@ -394,6 +394,40 @@ impl<T: RepoType> HFRepository<T> {
         target.file_name()?.to_str().map(|s| s.to_string())
     }
 
+    /// Bytes that downloading `filename` at `commit` would still write to the
+    /// cache, before any request. `blob_id` and `size` are what the Hub
+    /// reports for the file: the LFS SHA-256 for an LFS file, otherwise its
+    /// git object id, which is the ETag a download stores the blob under.
+    ///
+    /// Zero when the snapshot pointer exists, or when the blob is already
+    /// cached (an unchanged file on a new revision only gets a pointer). When
+    /// a valid `.incomplete` blob would be resumed, only the rest of the file.
+    pub fn cached_bytes_to_fetch(
+        &self,
+        commit: &str,
+        filename: &str,
+        blob_id: &str,
+        size: u64,
+    ) -> HFResult<u64> {
+        let cache_dir = self.hf_client.cache_dir();
+        let repo_folder = cache::repo_folder_name(&self.repo_path(), self.repo_type.plural());
+        if cache::snapshot_path(cache_dir, &repo_folder, commit, filename).exists() {
+            return Ok(0);
+        }
+        let blob = cache::blob_path(cache_dir, &repo_folder, &admit_etag(blob_id)?);
+        if blob.exists() {
+            return Ok(0);
+        }
+        let incomplete = cache::incomplete_path(&blob);
+        Ok(
+            match cache::partial_download_state(&incomplete, size, false)? {
+                cache::PartialDownloadState::Complete => 0,
+                cache::PartialDownloadState::Resume(offset) => size - offset,
+                cache::PartialDownloadState::Restart => size,
+            },
+        )
+    }
+
     async fn download_file_to_cache(&self, params: &DownloadFileParams) -> HFResult<PathBuf> {
         let revision = params
             .revision
@@ -1844,6 +1878,57 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|range| range.as_deref() == Some("bytes=4-"))
+        );
+    }
+
+    #[test]
+    fn bytes_to_fetch_counts_only_the_rest_of_a_resumable_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = HFClientBuilder::new()
+            .cache_dir(dir.path())
+            .build()
+            .unwrap()
+            .model("owner", "repo");
+        assert_eq!(
+            repo.cached_bytes_to_fetch(TEST_COMMIT, "model.bin", TEST_ETAG, 10)
+                .unwrap(),
+            10
+        );
+        write_incomplete_blob(dir.path(), b"abcdefg");
+        assert_eq!(
+            repo.cached_bytes_to_fetch(TEST_COMMIT, "model.bin", TEST_ETAG, 10)
+                .unwrap(),
+            3
+        );
+        // A partial longer than the file is restarted, so it is all to fetch.
+        assert_eq!(
+            repo.cached_bytes_to_fetch(TEST_COMMIT, "model.bin", TEST_ETAG, 5)
+                .unwrap(),
+            5
+        );
+    }
+
+    #[test]
+    fn bytes_to_fetch_is_zero_for_a_blob_cached_by_another_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let blob = cache::blob_path(dir.path(), "models--owner--repo", TEST_ETAG);
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, b"abcdefghij").unwrap();
+        let repo = HFClientBuilder::new()
+            .cache_dir(dir.path())
+            .build()
+            .unwrap()
+            .model("owner", "repo");
+        // No snapshot pointer for this commit, but the blob is there: only
+        // the pointer is left to create.
+        assert_eq!(
+            repo.cached_bytes_to_fetch(TEST_COMMIT, "model.bin", TEST_ETAG, 10)
+                .unwrap(),
+            0
+        );
+        assert!(
+            repo.cached_bytes_to_fetch(TEST_COMMIT, "model.bin", "../escape", 10)
+                .is_err()
         );
     }
 
