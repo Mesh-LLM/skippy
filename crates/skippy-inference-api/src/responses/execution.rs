@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 
-use super::{PreparedResponsesTurn, ResponsesStream, ResponsesStreamEvent};
+use super::{PendingResponseStorage, PreparedResponsesTurn, ResponsesStream, ResponsesStreamEvent};
 use crate::{
     InferenceBackend, InferenceBackendOperation, InferenceError, InferenceLifecycleContext,
     InferenceLifecycleObserver,
@@ -169,6 +169,21 @@ impl ResponsesTurnEventStream {
 
     /// Return the next non-empty group of semantic Responses events.
     pub async fn next_events(&mut self) -> Option<Vec<ResponsesStreamEvent>> {
+        self.next_events_with_storage(None).await
+    }
+
+    pub(crate) async fn next_websocket_events(
+        &mut self,
+    ) -> Option<(Vec<ResponsesStreamEvent>, Option<PendingResponseStorage>)> {
+        let mut storage = None;
+        let events = self.next_events_with_storage(Some(&mut storage)).await?;
+        Some((events, storage))
+    }
+
+    async fn next_events_with_storage(
+        &mut self,
+        deferred: Option<&mut Option<PendingResponseStorage>>,
+    ) -> Option<Vec<ResponsesStreamEvent>> {
         if self.settled {
             self.finish_delivery();
             return None;
@@ -189,7 +204,7 @@ impl ResponsesTurnEventStream {
                 }
                 None => {
                     let already_terminated = self.machine.is_terminated();
-                    let events = self.machine.finish();
+                    let events = self.machine.finish_with_storage(deferred);
                     if self.machine.is_failed() {
                         self.lifecycle
                             .mark_protocol_failed("Responses stream ended unsuccessfully");

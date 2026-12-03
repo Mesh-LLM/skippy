@@ -114,7 +114,7 @@ impl Default for ResponseStoreLimits {
 }
 
 /// One completed response, as continuation needs it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredResponse {
     pub id: String,
     /// The model the client asked for, inherited when a continuation omits it.
@@ -340,17 +340,20 @@ impl ResponseStore {
         self.insert_at(scope, response, Instant::now())
     }
 
+    pub(super) fn accepts(&self, response: &StoredResponse) -> bool {
+        self.limits.max_responses_per_caller != 0
+            && self.limits.max_callers != 0
+            && self.limits.max_bytes_per_caller != 0
+            && self.limits.max_bytes != 0
+            && response.transcript_bytes <= self.limits.max_bytes_per_caller
+            && response.transcript_bytes <= self.limits.max_bytes
+    }
+
     fn insert_at(&self, scope: CallerScope, response: StoredResponse, now: Instant) -> bool {
-        let size = response.transcript_bytes;
-        if self.limits.max_responses_per_caller == 0
-            || self.limits.max_callers == 0
-            || self.limits.max_bytes_per_caller == 0
-            || self.limits.max_bytes == 0
-            || size > self.limits.max_bytes_per_caller
-            || size > self.limits.max_bytes
-        {
+        if !self.accepts(&response) {
             return false;
         }
+        let size = response.transcript_bytes;
         let mut state = self.lock();
         state.prune_expired(now, self.limits.ttl);
         state.tick += 1;

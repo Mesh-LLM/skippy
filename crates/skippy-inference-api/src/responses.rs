@@ -41,6 +41,7 @@ pub use stream::{
     responses_stream_events_for_response, responses_stream_events_for_response_after_progress,
     stream_events_for_response,
 };
+pub(crate) use turn::PendingResponseStorage;
 pub use turn::ResponsesTurn;
 
 use crate::{
@@ -187,13 +188,13 @@ pub fn normalize_openai_compat_request(
     path: &str,
     body: &mut Value,
 ) -> Result<NormalizationOutcome, InferenceError> {
-    normalize_openai_compat_request_with_policy(path, body, false)
+    normalize_openai_compat_request_with_policy(path, body, None)
 }
 
 fn normalize_openai_compat_request_with_policy(
     path: &str,
     body: &mut Value,
-    responses_policy_enforced: bool,
+    responses_policy: Option<&tools::ToolPolicy>,
 ) -> Result<NormalizationOutcome, InferenceError> {
     if path_only(path) == "/v1/messages" {
         crate::anthropic::normalize_messages_request(body)?;
@@ -249,10 +250,7 @@ fn normalize_openai_compat_request_with_policy(
             .get("stream")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        changed |= request_translation::translate_openai_responses_input(
-            object,
-            responses_policy_enforced,
-        )?;
+        changed |= request_translation::translate_openai_responses_input(object, responses_policy)?;
         rewritten_path = Some(rewrite_path_preserving_query(path, "/v1/chat/completions"));
         response_adapter = if is_stream {
             ResponseAdapterMode::OpenAiResponsesStream

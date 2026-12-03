@@ -1042,9 +1042,9 @@ async fn writer_failure_after_enqueue_commits_only_the_flushed_prefix() {
     let first_text = first.to_string();
     let producer = async {
         let mut tap = Some(Box::new(WireBytesTap::new(Some(observer.clone()))));
-        send_value(&sender, first, &mut tap).await.unwrap();
+        send_value(&sender, first, &mut tap, None).await.unwrap();
         let terminal = json!({"type": "response.completed"});
-        assert!(send_value(&sender, terminal, &mut tap).await.is_err());
+        assert!(send_value(&sender, terminal, &mut tap, None).await.is_err());
         finish_turn_observation(tap);
     };
     let writer = async {

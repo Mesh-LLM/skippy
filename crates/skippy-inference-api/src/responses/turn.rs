@@ -61,6 +61,34 @@ pub(super) struct StagedTurnFinish<'a> {
     response: Value,
 }
 
+/// Storage prepared for the successful write of a WebSocket terminal event.
+pub(crate) struct PendingResponseStorage {
+    continuation: ResponseContinuation,
+    snapshot: StoredResponse,
+    shared: bool,
+}
+
+impl PendingResponseStorage {
+    pub(super) fn stored(&self) -> bool {
+        self.shared
+    }
+
+    pub(crate) fn commit(self) {
+        let shared = self.continuation.available().filter(|_| self.shared);
+        match (&self.continuation.session, shared) {
+            (Some(session), Some((store, scope))) => {
+                session.replace(self.snapshot.clone());
+                store.insert(scope.clone(), self.snapshot);
+            }
+            (Some(session), None) => session.replace(self.snapshot),
+            (None, Some((store, scope))) => {
+                store.insert(scope.clone(), self.snapshot);
+            }
+            (None, None) => {}
+        }
+    }
+}
+
 impl StagedTurnFinish<'_> {
     pub(super) fn response(&self) -> &Value {
         &self.response
@@ -70,6 +98,12 @@ impl StagedTurnFinish<'_> {
     /// `store` field must expose. Incomplete and failed responses never commit.
     pub(super) fn commit_storage(&self) -> bool {
         self.status == ResponseStatus::Completed && self.turn.commit(&self.output)
+    }
+
+    pub(super) fn defer_storage(&self) -> Option<PendingResponseStorage> {
+        (self.status == ResponseStatus::Completed)
+            .then(|| self.turn.prepare_storage(&self.output))
+            .flatten()
     }
 
     fn finalize(mut self) -> Value {
@@ -222,11 +256,7 @@ impl ResponsesTurn {
         path: &str,
         body: &mut Value,
     ) -> Result<super::NormalizationOutcome, InferenceError> {
-        super::normalize_openai_compat_request_with_policy(
-            path,
-            body,
-            self.tool_policy.enforces_serial_calls(),
-        )
+        super::normalize_openai_compat_request_with_policy(path, body, Some(&self.tool_policy))
     }
 
     /// The `ResponseResource` for this turn in the given state.
@@ -412,27 +442,37 @@ impl ResponsesTurn {
     }
 
     fn commit(&self, output: &[Value]) -> bool {
-        let snapshot = || {
-            StoredResponse::new(
-                self.id.clone(),
-                self.model.clone(),
-                self.parent.clone(),
-                self.instructions.clone(),
-                self.configuration.clone(),
-                self.input.clone(),
-                output.to_vec(),
-            )
-        };
-        if let Some(session) = &self.continuation.session {
-            session.replace(snapshot());
-        }
-        if !self.envelope.store() {
-            return false;
-        }
-        let Some((store, scope)) = self.continuation.available() else {
+        let Some(pending) = self.prepare_storage(output) else {
             return false;
         };
-        store.insert(scope.clone(), snapshot())
+        let stored = pending.stored();
+        pending.commit();
+        stored
+    }
+
+    fn prepare_storage(&self, output: &[Value]) -> Option<PendingResponseStorage> {
+        let store = self
+            .continuation
+            .available()
+            .filter(|_| self.envelope.store());
+        if self.continuation.session.is_none() && store.is_none() {
+            return None;
+        }
+        let snapshot = StoredResponse::new(
+            self.id.clone(),
+            self.model.clone(),
+            self.parent.clone(),
+            self.instructions.clone(),
+            self.configuration.clone(),
+            self.input.clone(),
+            output.to_vec(),
+        );
+        let shared = store.is_some_and(|(store, _)| store.accepts(&snapshot));
+        Some(PendingResponseStorage {
+            continuation: self.continuation.clone(),
+            snapshot,
+            shared,
+        })
     }
 
     fn validate_output(
@@ -993,7 +1033,8 @@ mod tests {
         });
         let turn = ResponsesTurn::prepare(&mut body, local(&store)).unwrap();
         let id = turn.id().to_string();
-        crate::responses::normalize_openai_compat_request("/v1/responses", &mut body).unwrap();
+        turn.normalize_backend_request("/v1/responses", &mut body)
+            .unwrap();
         assert_eq!(body["tool_choice"], "auto");
         assert_eq!(body["tools"].as_array().unwrap().len(), 2);
         assert_eq!(

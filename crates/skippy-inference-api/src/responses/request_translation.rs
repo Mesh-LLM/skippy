@@ -150,14 +150,14 @@ pub(super) fn translate_responses_input_to_messages(
 
 pub(super) fn translate_openai_responses_input(
     object: &mut Map<String, Value>,
-    policy_enforced: bool,
+    policy: Option<&tools::ToolPolicy>,
 ) -> Result<bool, InferenceError> {
     let stripped_obfuscation = object
         .get("stream_options")
         .and_then(Value::as_object)
         .is_some_and(|options| options.contains_key("include_obfuscation"));
     stream::obfuscation::ObfuscationPolicy::capture_and_strip(object)?;
-    let normalized_tools = tools::normalize(object, policy_enforced)?;
+    let normalized_tools = tools::normalize(object, policy)?;
     let mut changed = stripped_obfuscation || normalized_tools;
     let mut messages = Vec::new();
     let mut state_cache_key = None;

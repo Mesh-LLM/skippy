@@ -17,7 +17,7 @@ use super::resource::{
     reasoning_item, responses_logprobs,
 };
 use super::tools::{MAX_TOOL_CALLS, MAX_TOOL_NAME_BYTES, ToolOutputViolation};
-use super::turn::ResponsesTurn;
+use super::turn::{PendingResponseStorage, ResponsesTurn};
 use replay::{EventBuffer, ReplayError, ReplayLimits};
 
 pub(super) mod obfuscation;
@@ -249,6 +249,13 @@ impl ResponsesStream {
     /// normally. A completed response is saved for continuation here, from
     /// the same shared path for every route.
     pub fn finish(&mut self) -> Vec<ResponsesStreamEvent> {
+        self.finish_with_storage(None)
+    }
+
+    pub(super) fn finish_with_storage(
+        &mut self,
+        deferred: Option<&mut Option<PendingResponseStorage>>,
+    ) -> Vec<ResponsesStreamEvent> {
         let mut events =
             EventBuffer::unbounded(self.sequence_number, self.turn.obfuscation_policy());
         if self.terminated {
@@ -333,7 +340,14 @@ impl ResponsesStream {
             accepted.extend(self.fail(error.code(), error.message()));
             return accepted;
         }
-        let stored = staged.commit_storage();
+        let stored = if let Some(deferred) = deferred {
+            *deferred = staged.defer_storage();
+            deferred
+                .as_ref()
+                .is_some_and(PendingResponseStorage::stored)
+        } else {
+            staged.commit_storage()
+        };
         patch_response_store(suffix.events_mut(), stored);
         self.terminated = true;
         accepted.extend(self.accept(suffix));
@@ -817,7 +831,8 @@ fn append_argument_fragment(last: &mut Value, next: &Value) -> bool {
     let Some(fragment) = single_call(next).and_then(|call| {
         (only_keys(next, &["index", "delta"])
             && only_keys(&next["delta"], &["tool_calls"])
-            && only_keys(call, &["index", "function"])
+            && only_keys(call, &["index", "function", "id"])
+            && call.get("id").is_none_or(|id| id.as_str() == Some(""))
             && only_keys(&call["function"], &["arguments"]))
         .then(|| call.pointer("/function/arguments")?.as_str())
         .flatten()

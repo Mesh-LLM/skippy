@@ -74,10 +74,6 @@ impl ToolPolicy {
         })
     }
 
-    pub(super) fn enforces_serial_calls(&self) -> bool {
-        !self.parallel_calls
-    }
-
     pub(super) fn validate_calls<'a>(
         &self,
         status: ResponseStatus,
@@ -148,7 +144,7 @@ impl ToolOutputViolation {
 
 pub(super) fn normalize(
     request: &mut Map<String, Value>,
-    policy_enforced: bool,
+    prepared: Option<&ToolPolicy>,
 ) -> Result<bool, InferenceError> {
     // Revalidate at this public normalization boundary as well as when a turn
     // captures its policy. Some compatibility callers normalize without a turn.
@@ -162,11 +158,29 @@ pub(super) fn normalize(
         )
         .with_param("max_tool_calls"));
     }
-    if !policy_enforced && !policy.parallel_calls {
+    if !policy.parallel_calls && prepared.is_none_or(|policy| policy.parallel_calls) {
         return Err(InferenceError::unsupported(
             "parallel_tool_calls=false requires a prepared Responses turn",
         )
         .with_param("parallel_tool_calls"));
+    }
+    let allowed_tools = request
+        .get("tool_choice")
+        .and_then(Value::as_object)
+        .and_then(|choice| choice.get("type"))
+        .and_then(Value::as_str)
+        == Some("allowed_tools");
+    if allowed_tools
+        && prepared.is_none_or(|original| {
+            original.defined != policy.defined
+                || original.allowed != policy.allowed
+                || original.mode != policy.mode
+        })
+    {
+        return Err(InferenceError::unsupported(
+            "allowed_tools requires a prepared Responses turn",
+        )
+        .with_param("tool_choice"));
     }
     let mut changed = false;
     if let Some(tools) = request.get_mut("tools")
@@ -176,13 +190,7 @@ pub(super) fn normalize(
             changed |= normalize_function(tool, "tools")?;
         }
     }
-    if request
-        .get("tool_choice")
-        .and_then(Value::as_object)
-        .and_then(|choice| choice.get("type"))
-        .and_then(Value::as_str)
-        == Some("allowed_tools")
-    {
+    if allowed_tools {
         request.insert(
             "tool_choice".into(),
             Value::String(policy.mode.as_str().into()),
@@ -444,7 +452,7 @@ mod tests {
             "type": "function", "name": "weather", "description": null,
             "parameters": null, "strict": null
         }]});
-        normalize(request.as_object_mut().unwrap(), false).unwrap();
+        normalize(request.as_object_mut().unwrap(), None).unwrap();
         assert_eq!(
             request["tools"][0],
             json!({
@@ -465,7 +473,10 @@ mod tests {
             ]}
         });
         let policy = ToolPolicy::capture(request.as_object().unwrap()).unwrap();
-        normalize(request.as_object_mut().unwrap(), false).unwrap();
+        let original = request.clone();
+        assert!(normalize(request.as_object_mut().unwrap(), None).is_err());
+        assert_eq!(request, original);
+        normalize(request.as_object_mut().unwrap(), Some(&policy)).unwrap();
         assert_eq!(request["tool_choice"], "auto");
         assert_eq!(request["tools"].as_array().unwrap().len(), 2);
         assert_eq!(request["tools"][1]["function"]["description"], "retained");
@@ -489,7 +500,7 @@ mod tests {
             json!({"tools":[{"type":"function","name":"same"},{"type":"function","name":"same"}]}),
             json!({"tools":[{"type":"function","name":"safe"}],"tool_choice":{"type":"allowed_tools","tools":[{"type":"function","name":"missing"}]}}),
         ] {
-            assert!(normalize(request.as_object_mut().unwrap(), false).is_err());
+            assert!(normalize(request.as_object_mut().unwrap(), None).is_err());
         }
     }
 

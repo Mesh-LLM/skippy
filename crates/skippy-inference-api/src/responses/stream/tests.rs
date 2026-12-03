@@ -638,7 +638,7 @@ fn long_tool_call_arguments_fit_the_quarantine_event_limit() {
         ResponseContinuation::disabled(),
     );
     let mut events = stream.start();
-    let call = |arguments: &str| json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":arguments}}]}}]});
+    let call = |arguments: &str| json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"arguments":arguments}}]}}]});
     events.extend(
         stream.push_chunk(&json!({"choices":[{"delta":{"tool_calls":[{
             "index":0,"id":"c","type":"function","function":{"name":"write","arguments":"{\"t\":\""}
@@ -699,6 +699,44 @@ fn quarantine_terminal_event_is_inside_the_byte_budget_and_precedes_commit() {
     assert!(!names(&events).contains(&"response.output_item.added"));
     assert!(store.get(&CallerScope::LocalHost, &id).is_err());
     assert!(session.get(&id).is_none());
+}
+
+#[test]
+fn dropping_an_unwritten_terminal_preserves_the_previous_continuation() {
+    let store = Arc::new(ResponseStore::default());
+    let session = Arc::new(ResponseSessionCache::new(1024 * 1024));
+    let continuation = ResponseContinuation::for_session(
+        Some(store.clone()),
+        Some(CallerScope::LocalHost),
+        session.clone(),
+        true,
+    );
+    let mut first = stream_with(continuation.clone());
+    let first_id = first.turn().id().to_string();
+    first.push_chunk(&text("first"));
+    first.push_chunk(&finish("stop"));
+    first.finish();
+
+    let mut second = stream_for(
+        json!({"model":"m", "input":"next", "previous_response_id":first_id}),
+        continuation,
+    );
+    let second_id = second.turn().id().to_string();
+    second.push_chunk(&text("second"));
+    second.push_chunk(&finish("stop"));
+    let mut pending = None;
+    let terminal = second
+        .finish_with_storage(Some(&mut pending))
+        .pop()
+        .unwrap();
+    assert_eq!(terminal.event, "response.completed");
+    assert_eq!(terminal.data["response"]["store"], true);
+    drop(pending.take().unwrap());
+
+    assert!(session.get(&first_id).is_some());
+    assert!(session.get(&second_id).is_none());
+    assert!(store.get(&CallerScope::LocalHost, &first_id).is_ok());
+    assert!(store.get(&CallerScope::LocalHost, &second_id).is_err());
 }
 
 #[test]

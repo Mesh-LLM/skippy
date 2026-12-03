@@ -24,7 +24,7 @@ use crate::{
     http_exchange::{HttpExchangePolicy, WebSocketTurnAdmission},
     request_lifecycle::RequestLifecycle,
     responses::{
-        ResponsesSession, ResponsesSessionExecutor, WebSocketErrorEvent,
+        PendingResponseStorage, ResponsesSession, ResponsesSessionExecutor, WebSocketErrorEvent,
         caller_scope_for_http_peer, websocket_idle_timeout_error as idle_timeout_error,
     },
     wire_bytes::{WireBytesIncomplete, WireBytesTap},
@@ -35,10 +35,11 @@ const WRITER_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
 enum OutboundFrame {
     Unobserved(Message),
-    Observed {
+    Tracked {
         text: Utf8Bytes,
-        tap: Box<WireBytesTap>,
-        written: oneshot::Sender<Box<WireBytesTap>>,
+        tap: Option<Box<WireBytesTap>>,
+        storage: Option<Box<PendingResponseStorage>>,
+        written: oneshot::Sender<Option<Box<WireBytesTap>>>,
     },
 }
 
@@ -53,16 +54,24 @@ impl OutboundFrame {
                 }
                 sink.send(message).await.is_ok() && !close
             }
-            Self::Observed {
+            Self::Tracked {
                 text,
                 mut tap,
+                storage,
                 written,
             } => {
                 if sink.send(Message::Text(text.clone())).await.is_err() {
-                    tap.finish(Some(WireBytesIncomplete::TransportError));
+                    if let Some(tap) = &mut tap {
+                        tap.finish(Some(WireBytesIncomplete::TransportError));
+                    }
                     return false;
                 }
-                tap.update(text.as_bytes());
+                if let Some(storage) = storage {
+                    storage.commit();
+                }
+                if let Some(tap) = &mut tap {
+                    tap.update(text.as_bytes());
+                }
                 let _ = written.send(tap);
                 true
             }
@@ -461,14 +470,17 @@ async fn run_turn(
                 }
             };
             request_lifecycle.transfer_to_stream();
-            if send_events(&events, execution.start_events(), &mut tap)
+            if send_events(&events, execution.start_events(), &mut tap, None)
                 .await
                 .is_err()
             {
                 return;
             }
-            while let Some(batch) = execution.next_events().await {
-                if send_events(&events, batch, &mut tap).await.is_err() {
+            while let Some((batch, storage)) = execution.next_websocket_events().await {
+                if send_events(&events, batch, &mut tap, storage)
+                    .await
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -484,9 +496,15 @@ async fn send_events(
     sender: &mpsc::Sender<OutboundFrame>,
     events: Vec<crate::responses::ResponsesStreamEvent>,
     tap: &mut Option<Box<WireBytesTap>>,
+    mut storage: Option<PendingResponseStorage>,
 ) -> Result<(), ()> {
     for event in events {
-        send_value(sender, event.data, tap).await?;
+        let storage = if event.event == "response.completed" {
+            storage.take()
+        } else {
+            None
+        };
+        send_value(sender, event.data, tap, storage).await?;
     }
     Ok(())
 }
@@ -500,6 +518,7 @@ async fn send_error(
         sender,
         WebSocketErrorEvent::from_error(error).into_value(),
         tap,
+        None,
     )
     .await
 }
@@ -520,24 +539,26 @@ async fn send_value(
     sender: &mpsc::Sender<OutboundFrame>,
     value: Value,
     tap: &mut Option<Box<WireBytesTap>>,
+    storage: Option<PendingResponseStorage>,
 ) -> Result<(), ()> {
     let text = value.to_string().into();
-    let Some(in_flight) = tap.take() else {
+    if tap.is_none() && storage.is_none() {
         return sender
             .send(OutboundFrame::Unobserved(Message::Text(text)))
             .await
             .map_err(|_| ());
-    };
+    }
     let (written, returned) = oneshot::channel();
     sender
-        .send(OutboundFrame::Observed {
+        .send(OutboundFrame::Tracked {
             text,
-            tap: in_flight,
+            tap: tap.take(),
+            storage: storage.map(Box::new),
             written,
         })
         .await
         .map_err(|_| ())?;
-    *tap = Some(returned.await.map_err(|_| ())?);
+    *tap = returned.await.map_err(|_| ())?;
     Ok(())
 }
 
