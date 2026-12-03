@@ -9,13 +9,8 @@
 //! request as usual, and an embedder that asks whether the runtime issues
 //! receipts hears that it issues none.
 //!
-//! Metal's profiles are measured through `skippy serve` on Apple M-series
-//! GPUs from the M1 to the M6, and a receipt names only `MTL0`, not the GPU.
-//! Each measured chip selects one of two prefill kernels, and the output of
-//! a kernel is the same bytes on every chip that selects it
-//! (RECEIPTS_MEASUREMENTS.md, "Metal 2026-12-03"). So a Metal stage records
-//! on any Apple M-series GPU, measured or not, and on no other Metal device,
-//! such as the AMD GPU of an Intel Mac.
+//! Metal has a further condition, the prefill kernel the GPU runs, which
+//! [`super::metal_kernel`] owns.
 
 use skippy_protocol::StageConfig;
 use skippy_receipts::rounding_profiles::BackendFamily;
@@ -122,28 +117,13 @@ fn offloads_every_layer(config: &StageConfig, block_count: Option<u32>) -> bool 
         .is_some_and(|blocks| u64::from(count) + u64::from(config.layer_start) > u64::from(blocks))
 }
 
-/// Why a stage on `backend`, the device `description`, issues no receipts,
-/// when it issues none.
-pub(super) fn unaudited(backend: &str, description: Option<&str>) -> Option<String> {
-    match BackendFamily::of(backend) {
-        None => Some(format!(
+/// Why a stage on `backend` issues no receipts, when it issues none.
+pub(super) fn unaudited(backend: &str) -> Option<String> {
+    BackendFamily::of(backend).is_none().then(|| {
+        format!(
             "the stage runs on backend {backend}, and an audit covers CPU, CUDA and Metal alone"
-        )),
-        Some(BackendFamily::Metal) if !qualified_metal(description) => Some(format!(
-            "the stage runs on Metal GPU {}, and an audit covers Metal on Apple M-series \
-             GPUs alone",
-            description.unwrap_or("unknown")
-        )),
-        Some(_) => None,
-    }
-}
-
-/// Whether the description names an Apple M-series GPU, such as `Apple M1`
-/// or `Apple M3 Ultra`.
-fn qualified_metal(description: Option<&str>) -> bool {
-    description
-        .and_then(|description| description.strip_prefix("Apple M"))
-        .is_some_and(|chip| chip.starts_with(|c: char| c.is_ascii_digit()))
+        )
+    })
 }
 
 #[cfg(test)]
@@ -215,7 +195,6 @@ mod tests {
         assert_eq!(stage_backend(&placed(0, Some("CPU")), &cpu_only), "CPU");
         let metal = [device("MTL0", IntegratedGpu), device("CPU", Cpu)];
         assert_eq!(stage_backend(&placed(-1, None), &metal), "MTL0");
-        assert!(unaudited(&stage_backend(&placed(-1, None), &metal), None).is_some());
     }
 
     #[test]
@@ -223,7 +202,7 @@ mod tests {
         use BackendDeviceType::{Cpu, Gpu};
         let cuda = [device("CPU", Cpu), device("CUDA0", Gpu)];
         let partial = stage_backend(&placed(12, None), &cuda);
-        assert!(unaudited(&partial, None).is_some(), "{partial}");
+        assert!(unaudited(&partial).is_some(), "{partial}");
         let mixed = [
             device("CUDA0", Gpu),
             device("Vulkan0", Gpu),
@@ -231,7 +210,7 @@ mod tests {
         ];
         let both = stage_backend(&placed(-1, None), &mixed);
         assert_eq!(both, "mixed CUDA0+Vulkan0");
-        assert!(unaudited(&both, None).is_some());
+        assert!(unaudited(&both).is_some());
     }
 
     /// Selecting a GPU does not offload a layer to it: the stage runs there
@@ -243,7 +222,7 @@ mod tests {
         assert_eq!(stage_backend(&placed(-1, Some("CUDA0")), &cuda), "CUDA0");
         for layers in [0, 1, 12, 36] {
             let backend = stage_backend(&placed(layers, Some("CUDA0")), &cuda);
-            assert!(unaudited(&backend, None).is_some(), "{layers}: {backend}");
+            assert!(unaudited(&backend).is_some(), "{layers}: {backend}");
         }
         // a count that covers every layer is an offload of every layer
         assert_eq!(stage_backend(&placed(999, Some("CUDA0")), &cuda), "CUDA0");
@@ -253,10 +232,7 @@ mod tests {
         };
         for selected in [Some("CUDA0"), None] {
             let backend = stage_backend(&experts(selected), &cuda);
-            assert!(
-                unaudited(&backend, None).is_some(),
-                "{selected:?}: {backend}"
-            );
+            assert!(unaudited(&backend).is_some(), "{selected:?}: {backend}");
         }
     }
 
@@ -269,7 +245,7 @@ mod tests {
         let blas = [device("BLAS", Accelerator), device("CPU", Cpu)];
         for config in [placed(0, None), placed(-1, None), kept(0, Some("CPU"))] {
             let backend = stage_backend(&config, &blas);
-            assert!(unaudited(&backend, None).is_some(), "{backend}");
+            assert!(unaudited(&backend).is_some(), "{backend}");
             assert!(backend.contains("BLAS"), "{backend}");
         }
         let cuda = [device("CPU", Cpu), device("CUDA0", Gpu)];
@@ -282,7 +258,7 @@ mod tests {
             },
         ] {
             let backend = stage_backend(&config, &cuda);
-            assert!(unaudited(&backend, None).is_some(), "{backend}");
+            assert!(unaudited(&backend).is_some(), "{backend}");
         }
         assert_eq!(stage_backend(&kept(0, Some("CPU0")), &cuda), "CPU");
         assert_eq!(
@@ -311,61 +287,28 @@ mod tests {
         assert_eq!(backend(37, 0), "CUDA0");
         let below = backend(36, 0);
         assert_eq!(below, "CPU+CUDA0 (partial offload of 36 layers)");
-        assert!(unaudited(&below, None).is_some());
+        assert!(unaudited(&below).is_some());
         // the second stage, layers 18 to 35, needs 19: its 18 and the output
         assert_eq!(backend(19, 18), "CUDA0");
-        assert!(unaudited(&backend(18, 18), None).is_some());
-        assert!(unaudited(&backend(10, 18), None).is_some());
+        assert!(unaudited(&backend(18, 18)).is_some());
+        assert!(unaudited(&backend(10, 18)).is_some());
         // a model whose layer count is unknown is not judged offloaded
         let unknown = super::stage_backend(&placed(99, None), &cuda, None);
-        assert!(unaudited(&unknown, None).is_some(), "{unknown}");
+        assert!(unaudited(&unknown).is_some(), "{unknown}");
     }
 
     #[test]
     fn only_a_backend_with_rounding_profiles_gets_receipts() {
-        for backend in ["CPU", "CUDA0", "CUDA1"] {
-            assert_eq!(unaudited(backend, None), None, "{backend}");
+        for backend in ["CPU", "CUDA0", "CUDA1", "MTL0"] {
+            assert_eq!(unaudited(backend), None, "{backend}");
         }
         for backend in ["Vulkan0", "Vulkan1", "Metal", "ROCm0", "unknown", ""] {
-            let reason = unaudited(backend, None).unwrap();
+            let reason = unaudited(backend).unwrap();
             assert!(
                 reason.contains("CPU, CUDA and Metal alone"),
                 "{backend}: {reason}"
             );
         }
-        assert!(
-            unaudited("Vulkan0", None)
-                .unwrap()
-                .contains("backend Vulkan0")
-        );
-    }
-
-    #[test]
-    fn only_an_apple_m_series_metal_gpu_gets_receipts() {
-        for gpu in [
-            "Apple M1",
-            "Apple M1 Ultra",
-            "Apple M2",
-            "Apple M3 Ultra",
-            "Apple M4",
-            "Apple M4 Pro",
-            "Apple M5 Max",
-            "Apple M6",
-        ] {
-            assert_eq!(unaudited("MTL0", Some(gpu)), None, "{gpu}");
-        }
-        for gpu in [
-            Some("AMD Radeon Pro 5500M"),
-            Some("Intel(R) UHD Graphics 630"),
-            Some("Apple Paravirtual device"),
-            Some("Apple A18 Pro"),
-            Some("Apple M"),
-            Some("apple m4"),
-            Some(""),
-            None,
-        ] {
-            let reason = unaudited("MTL0", gpu).unwrap();
-            assert!(reason.contains("Apple M-series"), "{gpu:?}: {reason}");
-        }
+        assert!(unaudited("Vulkan0").unwrap().contains("backend Vulkan0"));
     }
 }

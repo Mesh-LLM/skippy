@@ -128,8 +128,25 @@ The full list, with the threat model, is in
   and, on the last stage, the output head. CUDA sums F16 products in
   half precision, which no profile models: an honest CUDA node with F16
   weights failed every audit. BF16 was never measured on CUDA.
-- The backend is CPU, CUDA, or qualified Metal on an Apple M-series GPU
-  (a device description that starts with `Apple M` and a digit). Metal requires every matrix in the actual loaded GGUF
+- The backend is CPU, CUDA, or qualified Metal. A Metal stage issues
+  receipts only on a GPU, prefill kernel and release of macOS that passed
+  the qualification together:
+
+  | GPU | Prefill kernel | macOS |
+  |---|---|---|
+  | Apple M1, M1 Ultra, M2, M3 Ultra | Older (their default) | 27.2.1 |
+  | Apple M4 | Older (its default) | 26.5.2 |
+  | Apple M5 Pro, M5 Max, M6 | Tensor API (their default) | 27.2.1 |
+  | Apple M5 Pro, M5 Max, M6 | Older (`GGML_METAL_TENSOR_DISABLE=1`) | 27.2.1 |
+
+  The GPU is matched by its exact description, so an Apple M4 Pro or an
+  Apple M3 is not covered by the Apple M4 or the Apple M3 Ultra, and a
+  release of macOS that is not in the table is not covered either. Such
+  a stage serves without receipts until that combination has run the
+  qualification. `GGML_METAL_TENSOR_ENABLE` on a GPU before the M5 turns
+  on a kernel that no profile models, so that stage issues none.
+
+  Metal also requires every matrix in the actual loaded GGUF
   artifacts (including embeddings and the output head) to be Q8_0, full
   offload to one unambiguously selected GPU, no host experts, and enabled
   op offload. Implicit multi-shard GGUF loading is refused; explicitly
@@ -1192,7 +1209,7 @@ places:
 | `the V cache is stored transposed; receipts need flash attention` | Flash attention is off | Turn flash attention on |
 | `no audit covers a quantized KV cache` | A KV cache type of the stage is q8_0 or q4_0. Such a stage also logs `receipts stay off for this stage` when it starts, and then no response carries a receipt | Set both KV cache types of the stage to f16 |
 | `an audit covers CPU, CUDA and Metal alone` | The stage runs on Vulkan, ROCm or another backend without rounding profiles, or uses mixed CPU/GPU placement | Serve on a qualified backend with every layer offloaded, or CPU only with op offload disabled |
-| `Metal on Apple M-series GPUs alone` | The selected Metal device is not an Apple M-series GPU (for example the AMD GPU of an Intel Mac), or selection is ambiguous | Serve without receipts or use an Apple M-series GPU |
+| `an audit covers Metal only on a GPU, kernel and macOS that passed the qualification` | The Metal GPU, the prefill kernel it runs or the release of macOS is not a combination that passed the qualification (the reason names all three), or selection is ambiguous | Serve without receipts, or run the qualification on that combination and add it. With `unset GGML_METAL_TENSOR_ENABLE` in the reason, unset that variable |
 | `Metal placement is unqualified` | Partial offload, host experts, split GPU placement, or disabled op offload | Use full offload to one GPU with op offload enabled |
 | `Metal tensor coverage is unqualified` | A loaded matrix is not Q8_0, metadata cannot be read, or GGUF shards are implicit | Use qualified Q8_0 artifacts and explicitly enumerate loaded parts, or serve without receipts |
 | `which nothing commits` | A layer reads a value from another layer that is not the residual stream | Serve this model without receipts |

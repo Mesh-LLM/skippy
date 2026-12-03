@@ -3,7 +3,8 @@
 This tool captures the arithmetic of the Metal Q8_0 kernels, which the
 `Raw`, `F16Weights` and `MetalTensor` profiles model. It is a **kernel
 calibration**, not end-to-end receipt qualification. Receipts on Metal are
-admitted only for Q8_0 matrices on Apple M-series GPUs, after the served
+admitted only for Q8_0 matrices on the GPU, prefill kernel and macOS
+combinations that passed the served
 audits in
 [`docs/design/RECEIPTS_MEASUREMENTS.md`](../../docs/design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-m5-max-qualification-on-skippy)
 and the
@@ -98,8 +99,8 @@ in the measurement that the first section links.
 
 Still without receipts on Metal: Q4_K, which has a separate dequantization
 mismatch, every other K-quant, F32, F16 and BF16 matrices, partial offload,
-MoE host experts, and every Metal device that is not an Apple M-series
-GPU.
+MoE host experts, and every combination of Metal GPU, prefill kernel and
+release of macOS that has not passed the qualification.
 
 On an Apple M4, llama.cpp turns the tensor API off, and a capture there
 on 2026-12-02 was the same bytes as `legacy.f32le`. With
@@ -110,12 +111,15 @@ pass there with a margin of 3.7 times, not 300.
 On 2026-12-03 the captures ran on an Apple M1, M1 Ultra, M2, M3 Ultra and
 M6. The default kernel of the M6 gave the bytes of `tensor.f32le`, and
 the default kernel of each of the others the bytes of `legacy.f32le`.
-Serving has admitted every Apple M-series GPU since.
+An Apple M5 Pro gave the bytes of `tensor.f32le` by default and of
+`legacy.f32le` with the tensor API off.
 
-To measure a new chip, run the captures above, the ignored control
-`metal_q8_positive_and_q6_as_q8_numerical_rejection` on each prefill
-kernel the device can select (`GGML_METAL_TENSOR_DISABLE`,
-`GGML_METAL_TENSOR_ENABLE`), and served audits on that device, and add
-the result to the measurements. A chip that fails is excluded in
-`qualified_metal` in
-`crates/skippy-serving/src/receipts/audited_backend.rs`.
+Serving admits a GPU, a prefill kernel and a release of macOS only
+together, and only after they passed. To qualify a new GPU or a new
+release of macOS, run on that machine the captures above, the ignored
+control `metal_q8_positive_and_q6_as_q8_numerical_rejection` and the
+served audits, once for each prefill kernel to admit
+(`GGML_METAL_TENSOR_DISABLE` selects the older one). Add the result to
+the measurements, and then one entry for each kernel that passed to
+`QUALIFIED` in `crates/skippy-serving/src/receipts/metal_kernel.rs`. A
+capture that differs from both fixtures needs a profile first.

@@ -1070,13 +1070,58 @@ challenge. The correction needs authentication between stages.
 The weight types with rounding profiles are f32, q8_0, q4_0, q5_0,
 iq4_nl, iq4_xs and the K-quants q2_K to q6_K on the CPU and CUDA, and f16
 and bf16 on the CPU. Metal has profiles only for Q8_0 matrices. Metal
-serving admission is restricted to Apple M-series GPUs, full
+serving admission is restricted to the qualified combinations of GPU,
+prefill kernel and macOS (below), full
 single-GPU offload, no host experts, and Q8_0 matrices in all explicitly
 loaded artifacts, including embeddings and the output head. Implicit
 multi-shard GGUF loading is not admitted. These are artifact/config checks,
 not resident-placement attestation. Vulkan and ROCm have no profiles. A
 stage without qualified coverage issues no receipts; a receipt with a
 missing backend/type profile is not audited.
+
+**Which Metal stages issue receipts.** A Metal receipt names only `MTL0`,
+so the stage decides whether an audit covers the GPU it runs on. It
+issues receipts only on a GPU, prefill kernel and release of macOS that
+passed the qualification together (the kernel capture and the served
+audits and rechecks on that kernel, and on that GPU the control that
+rejects a lower quantization):
+
+| GPU | Prefill kernel | macOS |
+|---|---|---|
+| Apple M1, M1 Ultra, M2, M3 Ultra | Older (their default) | 27.2.1 |
+| Apple M4 | Older (its default) | 26.5.2 |
+| Apple M5 Pro, M5 Max, M6 | Tensor API (their default) | 27.2.1 |
+| Apple M5 Pro, M5 Max, M6 | Older (`GGML_METAL_TENSOR_DISABLE=1`) | 27.2.1 |
+
+The list is `QUALIFIED` in
+`crates/skippy-serving/src/receipts/metal_kernel.rs`, and the GPU is
+matched by its exact description. Nothing is admitted by resemblance: an
+Apple M4 Pro, an Apple M3, an Apple M4 on macOS 27.2.1 and an Apple M6 on
+the next release of macOS all serve without receipts until they have run
+the qualification.
+
+The rounding does not come from one place, which is why the list has
+three columns. llama.cpp has two prefill kernels for Metal and picks one
+from the name of the GPU: the tensor API kernel when the name contains
+`M5` or `M6`, unless `GGML_METAL_TENSOR_DISABLE` is set, and for any GPU
+with `GGML_METAL_TENSOR_ENABLE`; the older kernel otherwise
+(`metal_kernel.rs` follows the same rule, and must follow a llama.cpp
+upgrade that changes it).
+
+- The older kernel and the decode kernel are llama.cpp's own shaders.
+  Their precision is the types in that source: weights and activations
+  in half precision, summed in f32. The capture of the older kernel is
+  the same bytes on all eight GPUs of the table, on macOS 26.5.2 and
+  27.2.1.
+- The tensor API kernel is Apple's library, which ships with macOS, and
+  its rounding is not in llama.cpp's source. It differs between GPUs:
+  the capture of an M5 Pro, M5 Max and M6 is one set of bytes, and that
+  of an M1, M1 Ultra, M2, M3 Ultra and M4 another, which no profile
+  models.
+
+The equal captures of the older kernel suggest that it rounds the same on
+every Apple GPU and release. That is not established, since no GPU ran on
+two releases, and admission does not rely on it.
 
 A stage names the backend its own matrix products run on, and issues no
 receipts when they can run on two. That is the case for a partial
@@ -1258,9 +1303,10 @@ This is the single list for all receipts documents.
 6. **Splits with remote stages.** A split that a node coordinates with a
    stage on another node does not satisfy the `receipts` tier.
 7. **Backends and models.** CPU, CUDA and qualified Metal Q8_0 stages
-   are audited. Metal is restricted to Apple M-series GPUs and the
-   artifact/placement requirements above. Other Metal devices and matrix
-   types remain unqualified. Not every M-series chip ran served audits. Historical Q4_K_M failures are not superseded
+   are audited. Metal is restricted to the qualified combinations of
+   GPU, prefill kernel and macOS and the artifact/placement requirements
+   above. Other Metal devices, other releases of macOS and other matrix
+   types remain unqualified. Historical Q4_K_M failures are not superseded
    by the Q8_0 measurements. See
    [the first measurement](RECEIPTS_MEASUREMENTS.md#metal-2026-11-11) and
    the qualifications of the

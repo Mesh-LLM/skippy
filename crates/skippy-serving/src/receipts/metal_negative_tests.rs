@@ -40,7 +40,7 @@ use skippy_receipts::wire::{Challenge, RECEIPT_VERSION, Receipt};
 use skippy_runtime::{BackendDevice, SamplingConfig};
 
 use super::{
-    ReplyLimits, StageReceipts, TurnTokens, audited_backend, kv_cache, lock_runtime,
+    ReplyLimits, StageReceipts, TurnTokens, audited_backend, kv_cache, lock_runtime, metal_kernel,
     metal_placement, metal_weights, native,
 };
 use crate::runtime_state::{RuntimeState, load_runtime};
@@ -110,7 +110,11 @@ fn qualified_device(config: &StageConfig) -> Result<BackendDevice> {
         device.name
     );
     for reason in [
-        audited_backend::unaudited(&device.name, device.description.as_deref()),
+        audited_backend::unaudited(&device.name),
+        metal_kernel::unaudited(
+            device.description.as_deref(),
+            &metal_kernel::Host::current(),
+        ),
         metal_placement::unaudited(config, &devices, &device.name),
         kv_cache::unaudited(config),
     ] {

@@ -379,7 +379,7 @@ ended as no audit.
   Metal dequantizes K-quant weights, or K-quant weights on Metal must
   stay without an audit.
 - Since 2026-12-02 the client has profiles for both Q8_0 prefill kernels,
-  and Q8_0 on an Apple M-series GPU issues receipts. K-quant weights on Metal
+  and Q8_0 on a qualified Apple GPU issues receipts. K-quant weights on Metal
   stay without an audit. See
   [Metal 2026-12-02](#metal-2026-12-02-m5-max-qualification-on-skippy).
 
@@ -1455,21 +1455,22 @@ serving budget of 3%. The time to the first chunk was 4.8%, 4.7% and 4.7%
 longer, inside the budget of 10% for prefill.
 
 **Not measured.** More than one lane. Any other M4 variant: `Apple M4
-Pro` and `Apple M4 Max` are different descriptions. This measurement did
-not admit them; the next section does. Any weight type except Q8_0.
+Pro` and `Apple M4 Max` are different descriptions, and serving does not
+admit them. Any weight type except Q8_0.
 
 ## Metal 2026-12-03: Apple M-series qualification on Skippy
 
-This measurement runs the qualification of the two sections above on five
-more chips, and with it serving admits every Apple M-series GPU for
-Q8_0 instead of two exact devices. No profile and no tolerance changes.
+This measurement runs the qualification of the two sections above on six
+more chips, and with it serving admits eight GPUs for Q8_0 instead of
+two, each on the prefill kernels and the release of macOS it ran. No
+profile and no tolerance changes.
 
 **Setup.** Lab machines with macOS 27.2.1, one job per chip: Apple M6
-(24 GB), Apple M3 Ultra (256 GB), Apple M1 Ultra (128 GB), Apple M1
-(16 GB) and Apple M2 (16 GB). Each job built the release CLI, the Metal
+(24 GB), Apple M5 Pro (48 GB), Apple M3 Ultra (256 GB), Apple M1 Ultra
+(128 GB), Apple M1 (16 GB) and Apple M2 (16 GB). Each job built the release CLI, the Metal
 runtime and the capture tool on its machine from `fc1dc90`, with the
-description of its GPU added to the admitted devices. The M6 and the two
-Ultras ran Qwen3-4B Q8_0, the two-stage split and the six turns of the
+description of its GPU added to the admitted devices. The M6, the M5 Pro
+and the two Ultras ran Qwen3-4B Q8_0, the two-stage split and the six turns of the
 sections above. The lab limits a job on the M1 and the M2 to 4 GB of
 memory, so those two ran Qwen3-0.6B Q8_0 from `unsloth/Qwen3-0.6B-GGUF`,
 SHA-256 `e150ed544dfe6016930c026a93913a5e3184181ebfe6ab2223ae01dd0491784c`,
@@ -1482,14 +1483,15 @@ ran on each chip with the default kernel, with
 | Chip | Default prefill kernel | Default capture | Forced legacy capture | Forced tensor capture |
 |---|---|---|---|---|
 | Apple M6 | Tensor API | Same bytes as `tensor.f32le` | Same bytes as `legacy.f32le` | Same bytes as `tensor.f32le` |
+| Apple M5 Pro | Tensor API | Same bytes as `tensor.f32le` | Same bytes as `legacy.f32le` | Same bytes as `tensor.f32le` |
 | Apple M3 Ultra | Legacy | Same bytes as `legacy.f32le` | Same bytes as `legacy.f32le` | Same bytes as the forced tensor capture of the M4 |
 | Apple M1 Ultra | Legacy | Same bytes as `legacy.f32le` | Same bytes as `legacy.f32le` | Same bytes as the forced tensor capture of the M4 |
 | Apple M1 | Legacy | Same bytes as `legacy.f32le` | Same bytes as `legacy.f32le` | Same bytes as the forced tensor capture of the M4 |
 | Apple M2 | Legacy | Same bytes as `legacy.f32le` | Same bytes as `legacy.f32le` | Same bytes as the forced tensor capture of the M4 |
 
 So every chip before the M5 that was measured (M1, M1 Ultra, M2, M3
-Ultra, M4) gives one output for the kernel it selects, and the M5 Max and
-the M6 give one output for theirs. The forced tensor API on a chip
+Ultra, M4) gives one output for the kernel it selects, and the M5 Pro,
+the M5 Max and the M6 give one output for theirs. The forced tensor API on a chip
 before the M5 is the kernel that no profile models
 ([Apple M4](#metal-2026-12-02-apple-m4-qualification-on-skippy)).
 
@@ -1499,6 +1501,8 @@ before the M5 is the kernel that no profile models
 |---|---|---|---|---|---|
 | Apple M6 | Default (tensor API) | 6 of 6 pass | 6 of 6 pass | 2.1e-6 | 0 |
 | Apple M6 | Forced legacy | 6 of 6 pass | 6 of 6 pass | 3.7e-6 | 0 |
+| Apple M5 Pro | Default (tensor API) | 6 of 6 pass | 6 of 6 pass | 1.5e-6 | 0 |
+| Apple M5 Pro | Forced legacy | 6 of 6 pass | 6 of 6 pass | 2.9e-6 | 0 |
 | Apple M3 Ultra | Default (legacy) | 6 of 6 pass | 6 of 6 pass | 3.0e-6 | 0 |
 | Apple M1 Ultra | Default (legacy) | 6 of 6 pass | 6 of 6 pass | 4.0e-6 | 0 |
 | Apple M1 | Default (legacy) | 6 of 6 pass | 6 of 6 pass | 2.7e-6 | 0 |
@@ -1525,18 +1529,20 @@ to its end on these two chips, and the cost of the recorder did not run.
 
 **A lower quantization that claims Q8_0.** The ignored test
 `metal_q8_positive_and_q6_as_q8_numerical_rejection` ran with the default
-kernel on all five chips, with the Qwen3-0.6B files on the M1 and the
+kernel on all six chips, with the Qwen3-0.6B files on the M1 and the
 M2. On each, the honest Q8_0 turn passed the audit and the recheck, and
 the turn that ran the Q6_K file and claimed the Q8_0 file failed both.
 
 **Cost of the recorder.** The workload of the M5 Max section on the
 default kernel. Each phase has one warm-up request and 5 measured ones on
-the M6, and 8 measured ones on the Ultras.
+the M6 and the M5 Pro, and 8 measured ones on the Ultras.
 
 | Chip | Round | Median decode, chunks/s, on / off | Decode slower | Median time to the first chunk, s, on / off | First chunk later |
 |---|---|---|---|---|---|
 | Apple M6 | 1 | 30.05 / 30.48 | 1.4% | 2.287 / 2.188 | 4.5% |
 | Apple M6 | 2 | 29.86 / 30.39 | 1.7% | 2.295 / 2.218 | 3.5% |
+| Apple M5 Pro | 1 | 51.80 / 52.50 | 1.3% | 1.684 / 1.624 | 3.7% |
+| Apple M5 Pro | 2 | 51.66 / 52.60 | 1.8% | 1.639 / 1.498 | 9.4% |
 | Apple M3 Ultra | 1 | 90.25 / 92.13 | 2.0% | 1.381 / 1.378 | 0.2% |
 | Apple M3 Ultra | 2 | 89.66 / 92.21 | 2.8% | 1.386 / 1.347 | 2.9% |
 | Apple M3 Ultra | 3 | 89.05 / 91.27 | 2.4% | 1.395 / 1.299 | 7.4% |
@@ -1545,8 +1551,9 @@ the M6, and 8 measured ones on the Ultras.
 | Apple M1 Ultra, second run | 1 | 68.92 / 72.27 | 4.6% | 2.343 / 2.160 | 8.5% |
 | Apple M1 Ultra, third run | 1 | 68.61 / 72.24 | 5.0% | 2.296 / 2.187 | 5.0% |
 
-The M6 and the M3 Ultra are inside the serving budget of 3% for decode
-and 10% for prefill, the M3 Ultra at its edge. A shorter run on the M3
+The M6, the M5 Pro and the M3 Ultra are inside the serving budget of 3%
+for decode and 10% for prefill, the M3 Ultra at its edge for decode and
+the M5 Pro near it for the first chunk in one round. A shorter run on the M3
 Ultra, with 5 measured requests, gave 5.0% and 2.7%. The M1 Ultra is over
 the decode budget in every round that completed: 3.7%, 4.6% and 5.0%
 above, and 5.3% and 4.0% in a shorter run. The chip stays admitted: the
@@ -1570,12 +1577,30 @@ The device utilization of the GPU fell from about 90% to between 31% and
 decode rate stayed between 12 and 29 chunks/s. The samples do not show a cause.
 The same script ran four rounds on the M3 Ultra without a fall.
 
-**Not measured.** More than one lane. Served audits on an Apple M2 Pro,
-M2 Max, M2 Ultra, M3, M3 Pro, M3 Max, M4 Pro, M5, M5 Pro, M6 Pro and M6
-Max, and on an Apple M1 Pro and M1 Max: serving admits them on the
-evidence of the chips above. An Apple M4 Max passed on a Mesh build in
-2026-11 and has not run on Skippy. A prompt longer than 324 tokens and
-the cost of the recorder on the M1 and the M2. An opening time on any of
-these chips. A chip whose description does not start with `Apple M`, such
-as an A-series chip, which serving does not admit. Any weight type except
-Q8_0.
+**What serving admits.** A GPU, a prefill kernel and a release of macOS
+only together, and only where the capture and the served audits and
+rechecks passed on that kernel, and the control on that GPU (`QUALIFIED`
+in `crates/skippy-serving/src/receipts/metal_kernel.rs`):
+
+| GPU | Prefill kernel | macOS | Record |
+|---|---|---|---|
+| Apple M1, M1 Ultra, M2, M3 Ultra | Older | 27.2.1 | This section |
+| Apple M4 | Older | 26.5.2 | [Apple M4](#metal-2026-12-02-apple-m4-qualification-on-skippy) |
+| Apple M5 Max | Tensor API and older | 27.2.1 | [M5 Max](#metal-2026-12-02-m5-max-qualification-on-skippy) |
+| Apple M5 Pro, M6 | Tensor API and older | 27.2.1 | This section |
+
+A stage on any other combination serves without receipts. The GPU is
+matched by its exact description, and the release by its full number.
+The control ran on the default kernel of each chip of this section, and
+on both kernels of the M5 Max.
+
+**Not measured, and not admitted.** An Apple M1 Pro, M1 Max, M2 Pro, M2
+Max, M2 Ultra, M3, M3 Pro, M3 Max, M4 Pro, M5, M6 Pro and M6 Max. An
+Apple M4 Max passed on a Mesh build in 2026-11 and has not run on Skippy.
+Any GPU on a second release of macOS: the M4 ran on 26.5.2 alone, and
+every other chip on 27.2.1 alone. Any chip that is not an Apple M1 to M6,
+such as an A-series chip. Any weight type except Q8_0.
+
+**Not measured on an admitted combination.** More than one lane. A prompt
+longer than 324 tokens and the cost of the recorder on the M1 and the M2.
+An opening time on any of these chips.

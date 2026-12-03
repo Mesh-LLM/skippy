@@ -60,6 +60,7 @@ mod downstream;
 mod http_api;
 mod kept_turns;
 mod kv_cache;
+mod metal_kernel;
 #[cfg(test)]
 mod metal_negative_tests;
 mod metal_placement;
@@ -286,7 +287,12 @@ pub fn start(
         Some(skippy_receipts::rounding_profiles::BackendFamily::Metal)
     );
     let unaudited = kv_cache::unaudited(config)
-        .or_else(|| audited_backend::unaudited(&backend, description))
+        .or_else(|| audited_backend::unaudited(&backend))
+        .or_else(|| {
+            metal
+                .then(|| metal_kernel::unaudited(description, &metal_kernel::Host::current()))
+                .flatten()
+        })
         .or_else(|| audited_weights::unaudited(config, &backend))
         .or_else(|| {
             metal
