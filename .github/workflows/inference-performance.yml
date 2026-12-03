@@ -3,23 +3,32 @@ on:
   workflow_dispatch:
     inputs:
       candidate:
-        description: Ref or SHA on main to measure, or pr:N for the head of an open pull request from this repository.
+        description: Ref or SHA on main to measure, pr:N for the head of an open pull request from this repository, or branch:NAME for a branch's head.
         type: string
         default: main
       baseline:
-        description: Ref or SHA on main, or pr:N, to compare against. The candidate again gives an A/A noise run.
+        description: Ref or SHA on main, pr:N or branch:NAME, to compare against. The candidate again gives an A/A noise run.
         type: string
         required: true
       reference:
         description: Add llama.cpp's own server at the candidate's llama_cpp/upstream.txt pin.
         type: boolean
         default: true
+      backend:
+        description: The backend every job runs on, from the table in scripts/lib/performance_backends.py.
+        type: choice
+        options: [metal, cuda, cuda-x86, rocm]
+        default: metal
       models:
-        description: Comma-separated ci/inference-ladder.json ids.
+        description: Comma-separated ci/inference-artifacts.json model ids.
         type: string
         default: qwen35-4b
       nodes:
-        description: Comma-separated Metal nodes, one job each. Empty runs one job on any Metal Mac that fits.
+        description: Comma-separated nodes of that backend, one job each. Empty runs one job on any host that fits, where the backend allows it.
+        type: string
+        default: ''
+      servers:
+        description: Comma-separated ci/inference-performance.json server ids. Empty runs the scenario's default servers.
         type: string
         default: ''
       rounds:
@@ -41,10 +50,16 @@ on:
       reference:
         type: boolean
         default: true
+      backend:
+        type: string
+        default: metal
       models:
         type: string
         default: qwen35-4b
       nodes:
+        type: string
+        default: ''
+      servers:
         type: string
         default: ''
       rounds:
@@ -53,6 +68,10 @@ on:
       trace:
         type: boolean
         default: false
+      label:
+        description: Names this call's evidence artifact, so several calls in one run keep theirs apart.
+        type: string
+        default: ''
     secrets:
       JIANYANG_INFERENCE_SSH_KEY:
         required: true
@@ -83,12 +102,14 @@ jobs:
           CANDIDATE: ${{ inputs.candidate }}
           BASELINE: ${{ inputs.baseline }}
           REFERENCE: ${{ inputs.reference }}
+          BACKEND: ${{ inputs.backend }}
           MODELS: ${{ inputs.models }}
           NODES: ${{ inputs.nodes }}
+          SERVERS: ${{ inputs.servers }}
           ROUNDS: ${{ inputs.rounds }}
           TRACE: ${{ inputs.trace }}
         run: just inference-performance-admit "$EVIDENCE"
-      - name: Measure every arm on each Metal host
+      - name: Measure every arm on each host
         env:
           JIANYANG_INFERENCE_SSH_KEY: ${{ secrets.JIANYANG_INFERENCE_SSH_KEY }}
         run: just inference-performance-dispatch "$EVIDENCE"
@@ -103,7 +124,7 @@ jobs:
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: inference-performance-${{ github.run_id }}-${{ github.run_attempt }}
+          name: inference-performance-${{ inputs.label && format('{0}-', inputs.label) || '' }}${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.EVIDENCE }}
           if-no-files-found: error
           retention-days: 30

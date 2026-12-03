@@ -22,6 +22,9 @@ METAL_WORKLOADS = {"pr": "Apple M3 Ultra warm probe v2", "nightly": "Apple M3 Ul
 SMOKE_METRICS = ("prefill_tok_s", "decode_tok_s")
 AGENTX_METRICS = ("output_tok_s", "ttft_p95_ms", "itl_p95_ms", "requests", "request_error_pct")
 METRIC_NAMES = {"pr": SMOKE_METRICS, "nightly": AGENTX_METRICS, "release": AGENTX_METRICS}
+# What the manifest says about a model beside its pinned files. A plan reads these and admission checks them
+# against the files, so a benchmark measures nothing different: pinning one must not start every series again.
+MODEL_FACTS = ("trained_context",)
 
 
 def metric_value(value, *, positive=False):
@@ -95,10 +98,11 @@ def benchmark_definition(profile, mode, backend="cuda"):
 
 def contract(profile, row, key):
     functions, files = benchmark_definition(profile, row["mode"], row.get("backend", "cuda"))
+    model = {field: value for field, value in fixture(key).items() if field not in MODEL_FACTS}
     inputs = {
         "recipe_version": 2,
         "profile": profile, "mode": row["mode"], "device": METAL_DEVICE if row.get("backend") == "metal" else "NVIDIA GB10",
-        "admission": "native-stage-plan-v2", "model": fixture(key),
+        "admission": "native-stage-plan-v2", "model": model,
         "harness": {name: digest(Path(name)) for name in files},
         "benchmark_functions": {path: benchmark_functions(path, names)
                                 for path, names in functions.items()},

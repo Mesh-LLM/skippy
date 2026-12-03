@@ -1,6 +1,5 @@
 """Failure-path contracts for controlled comparison submission and evidence."""
 
-import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -123,57 +122,56 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("first evidence retained", (self.root / "summary.md").read_text())
         self.assertIn("poll lost", (self.root / "summary.md").read_text())
 
-    def test_failed_job_collects_build_logs_without_comparison(self):
+    def test_failed_job_keeps_its_logs_without_comparison(self):
         dispatch = self.functions["dispatch"]
         write_json(self.root / "plan.json", {"pull_requests": {}, "arms": [{"label": "candidate"}],
                                              "jobs": [{"spec": {}, "label": "host"}]})
-        pilot = Mock(); pilot.api.return_value = {"id": "job_a"}
+        listing = {"artifacts": [{"key": "p/j/run_a/log/build-candidate.log"}]}
+        pilot = Mock()
+        pilot.api.side_effect = lambda method, route, *_: listing if route == "/v1/artifacts/run_a" else {"id": "job_a"}
         collect, download = Mock(), Mock()
         with patch.dict(dispatch.__globals__, Pilot=lambda: pilot, collect=collect, download=download,
                         wait=Mock(return_value={"status": "failed", "runs": [{"id": "run_a"}]})):
             with self.assertRaisesRegex(RuntimeError, "host: failed"):
                 dispatch(self.root)
         collect.assert_not_called()
-        download.assert_called_once_with(pilot, "run_a", "build-candidate.log", self.root / "host-build-candidate.log")
+        download.assert_called_once_with(pilot, "run_a", "build-candidate.log",
+                                          self.root / "host-logs" / "build-candidate.log")
 
     def test_successful_collection_downloads_raw_aiperf_evidence(self):
         collect = self.functions["collect"]
-        result = {"harness": "h", "arms": [], "samples": [], "host": {"chip": "Mac"}}
-        pilot = Mock(); pilot.api.return_value = result
+        arms = [{"label": "baseline", "sha": "b"}]
+        result = {"harness": "h", "arms": arms, "samples": [], "host": {"chip": "Mac"}}
+        listing = {"artifacts": [{"key": "p/j/run_a/raw/aiperf.tar.gz"}, {"key": "p/j/run_a/raw/performance.json"}]}
+        pilot = Mock()
+        pilot.api.side_effect = lambda method, route, *_: listing if route == "/v1/artifacts/run_a" else result
         download = Mock()
-        plan = {"harness": "h", "arms": [], "trace": False, "committed_at": {}, "pull_requests": {}}
-        with patch.dict(collect.__globals__, download=download, rows=lambda *_: [], markdown=Mock(return_value="report")):
+        plan = {"harness": "h", "arms": arms, "trace": False, "committed_at": {}, "pull_requests": {}}
+        with patch.dict(collect.__globals__, download=download, rows=lambda *_: [],
+                        markdown=Mock(return_value="report")):
             collect(pilot, {"id": "job_a", "runs": [{"id": "run_a"}]}, plan, "host", self.root)
         download.assert_called_once_with(pilot, "run_a", "aiperf.tar.gz", self.root / "host-aiperf.tar.gz")
 
-    def test_optional_trace_failure_does_not_prevent_later_models_being_measured(self):
-        execute = self.functions["execute"]
-        built = [{"label": label, "sha": label, "binary": label, "binary_sha256": "digest"}
-                 for label in ("candidate", "baseline")]
-        plan = {"harness": "h", "arms": built, "models": ["m1", "m2"], "rounds": 1, "trace": True}
-        shape = {"servers": [{"id": "s"}]}
-        fixture = {"repo": "org/model", "revision": "r", "files": [{"size": 1}]}
-        calls = []
-        def measure(_entry, _help, _model, _inputs, key, index, *_args, **_kwargs):
-            calls.append((key, index))
-            if index is None:
-                raise RuntimeError("trace failed")
-            return [{"model": key, "round": index + 1}]
-        overrides = dict(native_plan=lambda: plan, read_json=lambda _: built, digest=lambda _: "digest",
-                         capture=lambda _: "mock", capabilities=lambda _: "help", scenario=lambda: shape,
-                         fixture=lambda _: fixture, admit_model=lambda *_: "model", tokenizer=lambda _: "tokenizer",
-                         measure=measure, WORK=self.root / "work", TRACES=self.root / "traces")
-        with patch.dict(execute.__globals__, **overrides), patch("os.geteuid", return_value=1000), \
-                patch.dict("os.environ", JIANYANG_ARTIFACT_DIR=str(self.root)), \
-                patch("lib.inference_metal.chip", return_value="Mac"), \
-                patch("lib.inference_metal.working_set", return_value=100 * 1024**3), \
-                patch("lib.inference_metal.available_memory", return_value=100 * 1024**3):
-            execute()
-        self.assertEqual(calls, [("m1", 0), ("m1", 0), ("m2", 0), ("m2", 0), ("m1", None), ("m2", None)])
-        result = read_json(self.root / "performance.json")
-        self.assertEqual(len(result["samples"]), 4)
-        self.assertEqual(len(result["diagnostic"]["failures"]), 2)
-        self.assertTrue((self.root / "traces.tar.gz").is_file())
+    def test_a_failed_trace_pass_is_reported_while_a_failed_round_fails_the_job(self):
+        step = self.functions["measure_step"]
+        work = self.root / "work"
+        (work / "built").mkdir(parents=True)
+        (work / "models").mkdir()
+        write_json(work / "built" / "candidate.json", {"label": "candidate"})
+        write_json(work / "helps.json", {"candidate": "help"})
+        write_json(work / "models" / "m.json", {"model": "m.gguf", "inputs": {}})
+        write_json(self.root / "performance.json", {"samples": [], "diagnostic": {"samples": [], "failures": []}})
+        plan = {"arms": [{"label": "candidate"}], "rounds": 1, "trace": True, "backend": "metal"}
+        overrides = dict(native_plan=lambda: plan, scenario=lambda _: {"servers": [{"id": "s"}]},
+                         measure=Mock(side_effect=RuntimeError("trace failed")), BUILT=work / "built",
+                         HELPS=work / "helps.json", MODELS=work / "models", TRACES=work / "traces")
+        with patch.dict(step.__globals__, **overrides), \
+                patch.dict("os.environ", JIANYANG_ARTIFACT_DIR=str(self.root)):
+            step("m", "candidate", "s")
+            with self.assertRaisesRegex(RuntimeError, "trace failed"):
+                step("m", "candidate", "s", 1)
+        record = read_json(self.root / "performance.json")
+        self.assertEqual((record["diagnostic"]["failures"], record["samples"]), (["m/s: trace failed"], []))
 
 
 if __name__ == "__main__":

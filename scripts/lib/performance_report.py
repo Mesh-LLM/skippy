@@ -8,18 +8,29 @@ from .inference_health import health_view
 from .inference_charts import health_charts
 from .inference_markdown import HEALTH_LABELS, health_sections, plain, table
 from .inference_nightly_metrics import metric_value
+from .performance_load import request_rate
+from .performance_plan import model_context
 
 # Higher is better for rates; lower is better for latencies.
 HEADLINE = {"output_tok_s": "higher", "ttft_ms_p50": "lower", "itl_ms_p50": "lower"}
+ARM_TITLES = {"baseline": "Baseline", "candidate": "Candidate", "reference": "Reference",
+              "baseline-reference": "Baseline reference"}
 
 
 def summarize(samples):
-    """Group by (model, server, point, metric), then by arm: median, min, max and n over rounds."""
-    groups, settings = {}, {}
+    """Group by (model, server, point, metric), then by arm: median, min, max and n over rounds.
+
+    `rejected` counts, by arm, the rounds in which the arm's server rejected the point, and
+    `settings_match` says whether the candidate and baseline ran it with the same settings.
+    """
+    groups, rejected, settings = {}, {}, {}
     for sample in samples:
         key = sample["model"], sample["server"], sample["point"]
         settings.setdefault(key, {}).setdefault(sample["arm"], set()).add(json.dumps({
             "applied": sample.get("applied", {}), "unsupported": sorted(sample.get("unsupported", []))}, sort_keys=True))
+        if sample.get("rejected") is not None:
+            rounds = rejected.setdefault(key, {})
+            rounds[sample["arm"]] = rounds.get(sample["arm"], 0) + 1
         for metric, value in sample["metrics"].items():
             if value is None:
                 continue
@@ -32,8 +43,11 @@ def summarize(samples):
         by_settings = settings[(model, server, point)]
         candidate, baseline = (by_settings.get(arm, set()) for arm in ("candidate", "baseline"))
         matched = not candidate or not baseline or (len(candidate) == len(baseline) == 1 and candidate == baseline)
-        rows.append({"settings_match": matched, "model": model, "server": server, "point": point, "metric": metric, "arms": arms,
-                     "candidate_vs_baseline": change(arms.get("candidate"), arms.get("baseline")) if matched else None})
+        rows.append({"settings_match": matched, "model": model, "server": server, "point": point, "metric": metric,
+                     "arms": arms, "rejected": rejected.get((model, server, point), {}),
+                     "candidate_vs_baseline": change(arms.get("candidate"), arms.get("baseline")) if matched else None,
+                     "reference_vs_baseline_reference": change(arms.get("reference"),
+                                                               arms.get("baseline-reference"))})
     return rows
 
 
@@ -45,22 +59,54 @@ def change(candidate, baseline):
             "ranges_overlap": overlap}
 
 
-def cell(stats):
+def cell(stats, rejected):
+    """An arm's rounds at one point: what they measured, and how many of them its server rejected."""
     if not stats:
-        return "—"
-    return f'{stats["median"]:.1f} ({stats["min"]:.1f}–{stats["max"]:.1f}, n={stats["n"]})'
+        return f"rejected (n={rejected})" if rejected else "—"
+    measured = f'{stats["median"]:.1f} ({stats["min"]:.1f}–{stats["max"]:.1f}, n={stats["n"]})'
+    return f"{measured}; rejected n={rejected}" if rejected else measured
+
+
+def against_control(rows, shape, servers):
+    """In a comparison of servers, each server's candidate against the first server named, at the point
+    in the same place: the servers differ only in their flags, so a change between them is the flags'."""
+    places = {server["id"]: [point["id"] for point in server["points"]] for server in shape["servers"]}
+    control = servers[0]
+    candidate = {(row["model"], row["server"], row["point"], row["metric"]): row["arms"].get("candidate")
+                 for row in rows}
+    for row in rows:
+        twin = places[control][places[row["server"]].index(row["point"])]
+        row["control"] = {"server": control,
+                          "stats": candidate.get((row["model"], control, twin, row["metric"]))}
+        row["candidate_vs_control"] = (None if row["server"] == control
+                                       else change(row["arms"].get("candidate"), row["control"]["stats"]))
+    return rows
+
+
+def described(metric, delta, measured, previous):
+    result = classify(metric, measured["median"], previous["median"])
+    overlap = "; round ranges overlap" if delta["ranges_overlap"] else "; round ranges do not overlap"
+    return f'{delta["percent"]:+.2f}% · {HEALTH_LABELS[result]}{overlap}'
 
 
 def verdict(row):
     if not row.get("settings_match", True):
         return "Different settings — no matched-settings verdict"
-    delta = row["candidate_vs_baseline"]
-    if delta is None:
-        return "New series"
     arms = row["arms"]
-    result = classify(row["metric"], arms["candidate"]["median"], arms["baseline"]["median"])
-    overlap = "; round ranges overlap" if delta["ranges_overlap"] else "; round ranges do not overlap"
-    return f'{delta["percent"]:+.2f}% · {HEALTH_LABELS[result]}{overlap}'
+    if "control" in row:
+        if row["server"] == row["control"]["server"]:
+            return "Control"
+        delta = row["candidate_vs_control"]
+        return "New series" if delta is None else described(row["metric"], delta, arms["candidate"],
+                                                            row["control"]["stats"])
+    delta = row["candidate_vs_baseline"]
+    return "New series" if delta is None else described(row["metric"], delta, arms["candidate"], arms["baseline"])
+
+
+def llama_change(row):
+    """llama.cpp at the candidate's pin against the baseline's: moving with Skippy means llama.cpp moved."""
+    delta, arms = row["reference_vs_baseline_reference"], row["arms"]
+    return "—" if delta is None else described(row["metric"], delta, arms["reference"], arms["baseline-reference"])
 
 
 def report_view(host, rows, record):
@@ -74,16 +120,20 @@ def report_view(host, rows, record):
         key = row["model"], row["server"], row["point"]
         configuration = configurations.setdefault(key, {
             "id": "/".join(key), "label": " · ".join(key), "group": host,
-            "workload": f'Controlled Metal · {host} · {row["server"]} · {row["point"]}',
+            "workload": f'Controlled {((record.get("host") or {}).get("backend") or "metal")} · {host}'
+                        f' · {row["server"]} · {row["point"]}',
             "outcome": "passed", "metrics": [],
         })
         arms = row["arms"]
+        compared = [(title, arms[label]["median"]) for label, title in ARM_TITLES.items() if label in arms]
         metric = {"metric": row["metric"], "workload": configuration["workload"],
-                  "measured": arms["candidate"]["median"],
-                  "comparison_arms": [(label.title(), arms[label]["median"])
-                                      for label in ("baseline", "candidate", "reference") if label in arms]}
+                  "measured": arms["candidate"]["median"], "comparison_arms": compared}
         if "baseline" in arms:
             metric["reference"] = {"value": arms["baseline"]["median"]}
+        elif row.get("candidate_vs_control"):
+            metric["reference"] = {"value": row["control"]["stats"]["median"]}
+            # A chart draws these arms in place of its reference, so the server measured against is one.
+            compared.insert(0, (f'{row["control"]["server"]} (control)', row["control"]["stats"]["median"]))
         configuration["metrics"].append(metric)
     run = {"id": "controlled", "source_sha": candidate["sha"], "started_at": record["started_at"],
            "profile": "controlled performance", "measurement_kind": "controlled", "outcome": "passed",
@@ -96,29 +146,44 @@ def markdown(title, host, rows, record):
     lines = ["# " + plain(title), "", "Host: " + plain(host), "",
              *health_sections(view, health_charts(view), chart_format="mermaid"), "",
              "## Round ranges", "", "Median (min–max, n). Reference is the optional llama.cpp arm. "
-             "Its measurements are shown separately from the candidate/baseline verdict.", ""]
+             "Its measurements are shown separately from the candidate/baseline verdict. "
+             "Rejected is the number of rounds in which its server failed requests at a point "
+             "that needs more KV than its pool holds.", ""]
     if any(not row.get("settings_match", True) for row in rows):
-        lines.extend(["Candidate and baseline applied different settings in some cells. "
-                      "Both measurements are retained below; those cells are excluded from matched-settings verdict counts.", ""])
+        lines.extend(["Candidate and baseline applied different settings in some cells. Both measurements are "
+                      "retained below; those cells are excluded from matched-settings verdict counts.", ""])
+    pinned = any("baseline-reference" in row["arms"] for row in rows)
+    control = next((row["control"]["server"] for row in rows if "control" in row), None)
+    if control is not None:
+        lines += [f"Servers are compared with {plain(control)}, the first named: each differs from it only "
+                  "in its Skippy flags, so Change is the flags' effect on the candidate.", ""]
+    if pinned:
+        lines += ["The candidate moves the llama.cpp pin, so Baseline reference is llama.cpp at the "
+                  "baseline's pin, and llama.cpp change compares the two references: a change in both "
+                  "columns is llama.cpp's, a change in Change alone is Skippy's.", ""]
+    shown = [label for label in ARM_TITLES if pinned or label != "baseline-reference"]
     detail = []
     for row in rows:
         if row["metric"] in HEADLINE:
             arms = row["arms"]
             detail.append([plain(row[field]) for field in ("model", "server", "point", "metric")] +
-                          [cell(arms.get(arm)) for arm in ("baseline", "candidate", "reference")] + [verdict(row)])
-    lines.extend(table(["Model", "Server", "Point", "Metric", "Baseline", "Candidate", "Reference", "Change"], detail))
+                          [cell(arms.get(arm), row["rejected"].get(arm, 0)) for arm in shown] + [verdict(row)] +
+                          ([llama_change(row)] if pinned else []))
+    lines.extend(table(["Model", "Server", "Point", "Metric", *(ARM_TITLES[arm] for arm in shown), "Change",
+                        *(["llama.cpp change"] if pinned else [])], detail))
     return "\n".join(lines) + "\n"
 
 
-def rows(record, shape, committed_at, job, pull_requests):
+def rows(record, shape, committed_at, job, pull_requests, branches=None):
     """One flat row per measured sample, for a table that graphs runs over time.
 
     The diagnostic pass is left out. Every row carries what it was measured on and with,
     so rows from many runs can share one table: `committed_at` orders arms by commit,
     `started_at` orders runs by when they ran. An arm that `pull_requests` maps to a pull
-    request has `on_main` false, so a graph of main's history can leave it out; llama.cpp's
-    server has it null. What an arm applied or lacked differs by arm, so it is kept as JSON
-    text and every row has the same columns.
+    request, or `branches` to a branch, has `on_main` false, so a graph of main's history can
+    leave it out; llama.cpp's server has it null. What an arm applied or lacked differs by arm,
+    so it is kept as JSON text and every row has the same columns. A point the server rejected
+    keeps its row: its metrics are null and `rejected` holds what was rejected, as JSON text.
     """
     arms = {arm["label"]: arm for arm in record["arms"]}
     points = {(server["id"], point["id"]): (server, point)
@@ -127,21 +192,30 @@ def rows(record, shape, committed_at, job, pull_requests):
     for sample in record["samples"]:
         arm = arms[sample["arm"]]
         pull_request = pull_requests.get(sample["arm"])
+        branch = (branches or {}).get(sample["arm"])
         server, point = points[(sample["server"], sample["point"])]
         yield {
-            "schema_version": 1, "job": job, "started_at": record.get("started_at"),
+            "schema_version": 3, "job": job, "started_at": record.get("started_at"),
             "harness": record["harness"], "scenario_sha256": record["scenario_sha256"],
-            "chip": host["chip"], "macos": host.get("macos"), "node": host.get("node"),
+            "backend": host.get("backend"), "gpu": host.get("gpu"), "chip": host.get("chip"),
+            "macos": host.get("macos"), "os": host.get("os"), "os_version": host.get("os_version"),
+            "kernel": host.get("kernel"), "driver_version": host.get("driver_version"),
+            "toolkit_version": host.get("toolkit_version"), "node": host.get("node"),
             "metal_working_set_bytes": host.get("metal_working_set_bytes"),
             "arm": sample["arm"], "kind": arm["kind"], "sha": arm["sha"],
             "committed_at": committed_at.get(arm["sha"]), "binary_sha256": arm["binary_sha256"],
-            "on_main": None if arm["kind"] != "skippy" else pull_request is None,
-            "pull_request": pull_request,
+            "on_main": None if arm["kind"] != "skippy" else pull_request is None and branch is None,
+            "pull_request": pull_request, "branch": branch,
             "model": sample["model"], "model_revision": record["models"][sample["model"]]["revision"],
             "server": sample["server"], "lanes": server["lanes"], "pool_tokens": server["pool_tokens"],
-            "point": sample["point"], "concurrency": point["concurrency"], "depth": point["depth"],
-            "input_tokens": point["input_tokens"], "output_tokens": point["output_tokens"],
-            "requests": point["requests"], "round": sample["round"],
+            "context_per_lane": model_context(shape, server, record["models"][sample["model"]]["trained_context"]),
+            "point": sample["point"], "concurrency": point["concurrency"], "dataset": point.get("dataset"),
+            "depth": point.get("depth"), "input_tokens": point.get("input_tokens"),
+            "output_tokens": point.get("output_tokens"), "requests": point.get("requests"),
+            "duration_s": point.get("duration_s"), "request_rate": request_rate(point, host.get("backend")),
+            "round": sample["round"],
             "applied": json.dumps(sample["applied"], sort_keys=True),
-            "unsupported": json.dumps(sample["unsupported"]), **sample["metrics"],
+            "unsupported": json.dumps(sample["unsupported"]),
+            "rejected": None if sample["rejected"] is None else json.dumps(sample["rejected"], sort_keys=True),
+            **sample["metrics"],
         }

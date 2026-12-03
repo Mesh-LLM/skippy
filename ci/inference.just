@@ -48,9 +48,14 @@ inference-performance-dispatch evidence="target/ci-evidence/inference-performanc
 inference-performance-cancel ledger="target/ci-evidence/inference-performance/jobs.json":
     @"{{ automation_python }}" scripts/inference-performance.py cancel "$@"
 
-inference-performance-build:
-    @command -v hf uv cmake ninja cargo && xcrun --find swift
-    @"{{ automation_python }}" scripts/inference-performance.py build
+# The steps of a performance job, in the order its command runs them.
+inference-performance-toolcheck:
+    @command -v hf uv cmake ninja cargo && {{ automation_python }} scripts/inference-performance.py toolcheck
 
-inference-performance-execute:
-    @"{{ automation_python }}" scripts/inference-performance.py execute
+[positional-arguments]
+inference-performance-build-arm arm:
+    @"{{ automation_python }}" scripts/inference-performance.py build "$@"
+
+[positional-arguments]
+inference-performance-step +args:
+    @"{{ automation_python }}" scripts/inference-performance.py step "$@"
