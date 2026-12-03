@@ -27,3 +27,4 @@
 0027-skippy-reserve-resident-checkpoint-buffers-from-the.patch
 0028-skippy-save-a-resident-prefix-from-a-state-requested.patch
 0029-test-lanes-keep-a-cell-to-move-to-while-every-lane-h.patch
+0030-skippy-name-the-sequence-ids-a-stage-context-reserve.patch
