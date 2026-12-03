@@ -171,16 +171,21 @@ class Admission(unittest.TestCase):
                 self.admit({"login": "visitor", "is_bot": False}, {"permission": permission})
 
     def test_publisher_app_identity_is_checked_for_graphql_and_rest_logins(self):
-        with patch.dict(os.environ, SKIPPY_UPGRADE_APP_ID="123"):
+        def pull(slug="skippy-publisher", bot=123, head=NEW):
+            return {"state": "open", "head": {"sha": head},
+                    "user": {"login": slug + "[bot]", "type": "Bot", "id": bot}}
+        with patch.dict(os.environ, SKIPPY_UPGRADE_APP_BOT_ID="123"):
             for login in ("app/skippy-publisher", "skippy-publisher[bot]"):
-                result, api = self.admit({"login": login, "is_bot": True}, {"id": 123})
+                result, api = self.admit({"login": login, "is_bot": True}, pull())
                 self.assertEqual(result, PREVIOUS)
-                self.assertEqual(api.call_args.args[-1], "/apps/skippy-publisher")
+                self.assertEqual(api.call_args.args[-1], "/repos/Mesh-LLM/skippy/pulls/123")
             with self.assertRaisesRegex(ValueError, "configured publisher App"):
-                self.admit({"login": "app/other", "is_bot": True}, {"id": 999})
-        with patch.dict(os.environ, SKIPPY_UPGRADE_APP_ID=""):
+                self.admit({"login": "app/other", "is_bot": True}, pull("other", 999))
+            with self.assertRaisesRegex(ValueError, "changed during author admission"):
+                self.admit({"login": "app/skippy-publisher", "is_bot": True}, pull(head=CURRENT))
+        with patch.dict(os.environ, SKIPPY_UPGRADE_APP_BOT_ID=""):
             with self.assertRaisesRegex(ValueError, "configured publisher App"):
-                self.admit({"login": "app/skippy-publisher", "is_bot": True}, {"id": 123})
+                self.admit({"login": "app/skippy-publisher", "is_bot": True}, pull())
 
 
 if __name__ == "__main__":

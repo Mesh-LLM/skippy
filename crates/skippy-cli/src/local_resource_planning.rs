@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use skippy_api::serving::default_decision_context_tokens;
 use skippy_coordinator::resource_planning::{
     RuntimeResourcePlan, RuntimeResourcePlanInput, RuntimeResourcePlanningProfile,
     plan_runtime_resources,
@@ -28,7 +29,11 @@ pub(crate) fn plan_local_resources(input: LocalResourcePlanningInput<'_>) -> Run
     let metadata = scan_gguf_compact_meta(input.model_path);
     let kv_cache_quant = GgufKvCacheQuant::from_llama_args(input.cache_type_k, input.cache_type_v)
         .unwrap_or(GgufKvCacheQuant::F16);
-    let devices = backend_devices().unwrap_or_default();
+    let devices = if skippy_runtime::native_runtime_loaded() {
+        backend_devices().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let vram_bytes = metadata
         .as_ref()
         .and_then(|meta| kv_cache_quant.kv_cache_bytes_per_token(meta))
@@ -60,9 +65,12 @@ pub(crate) fn plan_local_resources(input: LocalResourcePlanningInput<'_>) -> Run
         .and_then(|path| path.metadata().ok())
         .map(|metadata| metadata.len())
         .unwrap_or(0);
+    let ctx_size_override = input
+        .ctx_size_override
+        .or_else(|| metadata.as_ref().and_then(default_decision_context_tokens));
 
     plan_runtime_resources(RuntimeResourcePlanInput {
-        ctx_size_override: input.ctx_size_override,
+        ctx_size_override,
         parallel_override: input.parallel_override,
         model_bytes: input.model_bytes.saturating_add(host_embedding_bytes),
         projector_bytes,

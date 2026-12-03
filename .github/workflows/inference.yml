@@ -99,6 +99,7 @@ jobs:
       - id: admission
         env:
           GH_TOKEN: ${{ github.token }}
+          SKIPPY_UPGRADE_APP_BOT_ID: ${{ vars.SKIPPY_UPGRADE_APP_BOT_ID }}
           QUALIFICATION_PROFILE: ${{ inputs.profile || 'release' }}
           RELEASE_CANDIDATE: ${{ inputs.release_candidate }}
           APPROVED_FORK_PR: ${{ inputs.approved_fork_pr }}
