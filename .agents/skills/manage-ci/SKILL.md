@@ -271,6 +271,15 @@ contract; no downstream product's workflow topology applies here.
   Only release controller jobs may write the candidate refs. Release promotion
   and upgrade publication each use a scoped App credential. Do not expose
   publisher secrets to builds.
+- Each qualification leg records `outcome.json` as `passed`, `failed` (the
+  candidate's verdict) or `infrastructure` (the lab stopped it unjudged: JY
+  5xx/overload, sign-in, placement, blocked or unclaimed jobs, interruption).
+  Retry sign-in and idempotent POSTs (keyed launches resent unchanged, cancels),
+  honour `Retry-After`, and keep polling running jobs through outages. Only
+  `failed` reports a regression. `inference-retry.yml` re-runs runs whose every
+  non-passing leg is `infrastructure` (three attempts, 5/15 minute backoff,
+  skipped when superseded); the status stays `pending` meanwhile. Outages never
+  pass qualification.
 - Native inference logs must stream into the Actions qualification step for every
   standalone/split attempt and be retained with its evidence, including failures.
   Treat candidate log text as data, never Actions commands. Report capture gaps

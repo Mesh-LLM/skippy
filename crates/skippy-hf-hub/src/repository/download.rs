@@ -580,6 +580,44 @@ impl<T: RepoType> HFRepository<T> {
         })
     }
 
+    /// Bytes that downloading `filename` at `commit` would still write to the
+    /// cache, before any request. `blob_id` and `size` are what the Hub
+    /// reports for the file: the LFS SHA-256 for an LFS file, otherwise its
+    /// git object id, which is the ETag a download stores the blob under.
+    ///
+    /// Zero when the snapshot pointer exists, or when the blob is already
+    /// cached (an unchanged file on a new revision only gets a pointer). When
+    /// a valid `.incomplete` blob would be resumed, only the rest of the file.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn cached_bytes_to_fetch(
+        &self,
+        commit: &str,
+        filename: &str,
+        blob_id: &str,
+        size: u64,
+    ) -> HFResult<u64> {
+        let commit = admit_commit(commit, commit)?;
+        ensure_relative_repo_path(filename).map_err(HFError::InvalidParameter)?;
+        let etag = admit_etag(blob_id)?;
+        let cache_dir = self.hf_client.cache_dir();
+        let repo_folder = cache::repo_folder_name(&self.repo_path(), self.repo_type.plural());
+        if cache::snapshot_path(cache_dir, &repo_folder, &commit, filename).exists() {
+            return Ok(0);
+        }
+        let blob = cache::blob_path(cache_dir, &repo_folder, &etag);
+        if blob.exists() {
+            return Ok(0);
+        }
+        let incomplete = cache::incomplete_path(&blob);
+        Ok(
+            match cache::partial_download_state(&incomplete, size, false)? {
+                cache::PartialDownloadState::Complete => 0,
+                cache::PartialDownloadState::Resume(offset) => size - offset,
+                cache::PartialDownloadState::Restart => size,
+            },
+        )
+    }
+
     #[cfg(not(target_family = "wasm"))]
     async fn download_file_to_cache(&self, params: &DownloadFileParams) -> HFResult<PathBuf> {
         let revision = params

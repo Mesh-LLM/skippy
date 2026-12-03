@@ -17,7 +17,7 @@ from contextlib import nullcontext
 from lib.ci_artifacts import read_json, write_json
 from lib.ci_process import cancel_on_signal, capture, command, start, stop
 from lib.ci_smoke import curl
-from lib.inference_checks import ENDPOINT, numerical, offload, performance, score, streaming
+from lib.inference_checks import ENDPOINT, numerical, offload, performance, responses, score, streaming
 from lib.inference_inputs import admit, fixture, input_hashes, record
 from lib.inference_ladder import plan
 from lib.inference_admission import split_admissions_digest
@@ -146,13 +146,16 @@ def execute(profile, key, mode):
                 wait_for(server, ENDPOINT + "/v1/models", 900, 2, lambda _body: True)
                 offload(log)
                 score(coordinate, output, profile)
+                responses(coordinate, output)
                 if profile == "pr":
                     streaming(coordinate, output)
                     measure(coordinate, output)
-                    scope = "GPU startup, deterministic endpoint repeats and bounded streaming smoke"
+                    scope = ("GPU startup, deterministic endpoint repeats, bounded streaming smoke, "
+                             "strict-schema Responses and continuation")
                 else:
                     performance(profile, coordinate, context, output, inputs)
-                    scope = ("native chain parity, state handoff, deterministic endpoint repeat; "
+                    scope = ("native chain parity, state handoff, deterministic endpoint repeat, "
+                             "strict-schema Responses and continuation; "
                              "not an independent implementation reference")
                 if peer is not None:
                     peer.complete(server)

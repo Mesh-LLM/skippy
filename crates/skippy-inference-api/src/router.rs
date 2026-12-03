@@ -1,8 +1,4 @@
-use std::{
-    convert::Infallible,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{convert::Infallible, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -45,15 +41,7 @@ use crate::{
     models::ModelsResponse,
     request_lifecycle::RequestLifecycle,
     rerank::{RerankRequest, RerankResponse},
-    responses::{
-        ResponseAdapterMode, ResponseSseState, chunk_delta_text, normalize_openai_compat_request,
-        responses_stream_completed_event_with_sequence, responses_stream_content_part_added_event,
-        responses_stream_content_part_done_event, responses_stream_created_event_with_sequence,
-        responses_stream_delta_event_with_logprobs_and_sequence,
-        responses_stream_output_item_added_event, responses_stream_output_item_done_event,
-        responses_stream_text_done_event_with_sequence,
-        translate_chat_completion_response_to_responses, usage_to_responses_usage,
-    },
+    responses::{ResponseAdapterMode, ResponseStore, normalize_openai_compat_request},
     sse::{done_event, json_event},
     stream_lifecycle::{
         StreamLifecycle, is_streaming_response, observe_backend_stream, sse_response,
@@ -64,8 +52,12 @@ use crate::{
 const AGENT_SESSION_HEADER_ENV: &str = "SKIPPY_AGENT_SESSION_HEADER";
 mod audio_upload;
 mod generation;
+mod responses;
+mod responses_websocket;
 use audio_upload::parse_audio_multipart;
-use generation::{chat_completions, responses};
+use generation::chat_completions;
+use responses::{responses, responses_compact};
+use responses_websocket::responses_websocket;
 const BACKEND_TIMEOUT_SECS_ENV: &str = "SKIPPY_OPENAI_BACKEND_TIMEOUT_SECS";
 const MAX_AUDIO_MULTIPART_BODY_BYTES: usize = 64 * 1024 * 1024 + 1024 * 1024;
 
@@ -187,6 +179,13 @@ pub struct InferenceFrontendConfig {
     pub agent_session_header: Option<HeaderName>,
     pub(crate) lifecycle_observer: Option<Arc<dyn InferenceLifecycleObserver>>,
     pub http_exchange_policy: Option<Arc<dyn crate::http_exchange::HttpExchangePolicy>>,
+    /// Completed responses kept for `previous_response_id`. `None`, the
+    /// default, keeps the frontend stateless: nothing is saved and every
+    /// continuation is not found. Only the front door a client connects to
+    /// should hold a store.
+    pub response_store: Option<Arc<ResponseStore>>,
+    /// Bounds and absolute lifetime for direct Responses WebSockets.
+    pub responses_websocket: crate::responses::ResponsesSessionConfig,
 }
 
 impl std::fmt::Debug for InferenceFrontendConfig {
@@ -201,6 +200,8 @@ impl std::fmt::Debug for InferenceFrontendConfig {
                 "has_http_exchange_policy",
                 &self.http_exchange_policy.is_some(),
             )
+            .field("response_storage", &self.response_store.is_some())
+            .field("responses_websocket", &self.responses_websocket)
             .finish()
     }
 }
@@ -245,6 +246,39 @@ impl InferenceFrontendConfig {
         self
     }
 
+    /// Keep completed responses in `store` for `previous_response_id`.
+    pub fn with_response_store(mut self, store: Arc<ResponseStore>) -> Self {
+        self.response_store = Some(store);
+        self
+    }
+
+    /// Keep completed responses when this frontend is the front door a client
+    /// connects to, unless [`crate::responses::RESPONSE_STORAGE_ENV`] turns it
+    /// off. Backends that only serve turns another front door prepared must
+    /// stay stateless and not call this.
+    pub fn with_configured_response_storage(self) -> Self {
+        if crate::responses::configured_response_storage() {
+            self.with_response_store(Arc::new(ResponseStore::default()))
+        } else {
+            self
+        }
+    }
+
+    /// Turn response storage and continuation off: nothing is saved and
+    /// every `previous_response_id` is not found.
+    pub fn without_response_storage(mut self) -> Self {
+        self.response_store = None;
+        self
+    }
+
+    pub fn with_responses_websocket_config(
+        mut self,
+        responses_websocket: crate::responses::ResponsesSessionConfig,
+    ) -> Self {
+        self.responses_websocket = responses_websocket;
+        self
+    }
+
     pub fn with_http_exchange_policy(
         mut self,
         policy: Arc<dyn crate::http_exchange::HttpExchangePolicy>,
@@ -263,6 +297,8 @@ impl Default for InferenceFrontendConfig {
             agent_session_header: configured_agent_session_header(),
             lifecycle_observer: None,
             http_exchange_policy: None,
+            response_store: None,
+            responses_websocket: crate::responses::ResponsesSessionConfig::default(),
         }
     }
 }
@@ -312,7 +348,8 @@ pub fn router_for_with_config(
         )
         .route("/v1/chat/completions", post(chat_completions))
         .route("/v1/completions", post(completions))
-        .route("/v1/responses", post(responses))
+        .route("/v1/responses", post(responses).get(responses_websocket))
+        .route("/v1/responses/compact", post(responses_compact))
         .route("/v1/decisions", post(decisions))
         .route("/v1/messages", post(crate::anthropic::messages))
         .route(
@@ -772,21 +809,6 @@ pub(crate) fn agent_session_from_header(
     .map(Some)
 }
 
-fn resolve_agent_session(
-    header: Option<AgentSessionIdentity>,
-    protocol: Option<AgentSessionIdentity>,
-) -> InferenceResult<Option<AgentSessionIdentity>> {
-    match (header, protocol) {
-        (Some(header), Some(protocol)) if header.id() != protocol.id() => {
-            Err(InferenceError::invalid_request(
-                "trusted agent-session header conflicts with Responses conversation identity",
-            ))
-        }
-        (Some(header), _) => Ok(Some(header)),
-        (None, protocol) => Ok(protocol),
-    }
-}
-
 pub(crate) fn request_context(
     lifecycle: &InferenceLifecycleContext,
     trusted_agent_session: bool,
@@ -960,6 +982,7 @@ fn lifecycle_route(uri: &Uri) -> InferenceFrontendRoute {
         "/v1/chat/completions" => InferenceFrontendRoute::ChatCompletions,
         "/v1/completions" => InferenceFrontendRoute::Completions,
         "/v1/responses" => InferenceFrontendRoute::Responses,
+        "/v1/responses/compact" => InferenceFrontendRoute::Responses,
         "/v1/decisions" => InferenceFrontendRoute::Decisions,
         "/v1/messages/count_tokens" => InferenceFrontendRoute::MessagesCountTokens,
         "/v1/messages" => InferenceFrontendRoute::Messages,
@@ -969,6 +992,9 @@ fn lifecycle_route(uri: &Uri) -> InferenceFrontendRoute {
     }
 }
 
+#[cfg(test)]
+#[path = "router/max_tool_calls_tests.rs"]
+mod max_tool_calls_tests;
 #[cfg(test)]
 #[path = "router_tests.rs"]
 mod tests;

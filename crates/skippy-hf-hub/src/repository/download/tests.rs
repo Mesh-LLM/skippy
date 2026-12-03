@@ -12,6 +12,65 @@ const OLD_COMMIT: &str = "1111111111111111111111111111111111111111";
 const TEST_ETAG: &str = "etag-http";
 
 #[cfg(not(windows))]
+#[test]
+fn bytes_to_fetch_counts_only_the_rest_of_a_resumable_blob() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = fixture_client_builder("http://127.0.0.1")
+        .cache_dir(dir.path())
+        .build()
+        .unwrap()
+        .model("owner", "repo");
+    assert_eq!(
+        repo.cached_bytes_to_fetch(TEST_COMMIT, "model.bin", TEST_ETAG, 10)
+            .unwrap(),
+        10
+    );
+    let blob = cache::blob_path(dir.path(), "models--owner--repo", TEST_ETAG);
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(cache::incomplete_path(&blob), b"abcdefg").unwrap();
+    assert_eq!(
+        repo.cached_bytes_to_fetch(TEST_COMMIT, "model.bin", TEST_ETAG, 10)
+            .unwrap(),
+        3
+    );
+    // A partial longer than the file is restarted, so it is all to fetch.
+    assert_eq!(
+        repo.cached_bytes_to_fetch(TEST_COMMIT, "model.bin", TEST_ETAG, 5)
+            .unwrap(),
+        5
+    );
+}
+
+#[test]
+fn bytes_to_fetch_is_zero_for_a_blob_cached_by_another_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let blob = cache::blob_path(dir.path(), "models--owner--repo", TEST_ETAG);
+    std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+    std::fs::write(&blob, b"abcdefghij").unwrap();
+    let repo = fixture_client_builder("http://127.0.0.1")
+        .cache_dir(dir.path())
+        .build()
+        .unwrap()
+        .model("owner", "repo");
+    // No snapshot pointer for this commit, but the blob is there: only
+    // the pointer is left to create.
+    assert_eq!(
+        repo.cached_bytes_to_fetch(TEST_COMMIT, "model.bin", TEST_ETAG, 10)
+            .unwrap(),
+        0
+    );
+    for (commit, filename, etag) in [
+        ("../escape", "model.bin", TEST_ETAG),
+        (TEST_COMMIT, "../escape", TEST_ETAG),
+        (TEST_COMMIT, "model.bin", "../escape"),
+    ] {
+        assert!(
+            repo.cached_bytes_to_fetch(commit, filename, etag, 10)
+                .is_err()
+        );
+    }
+}
+
 #[tokio::test]
 async fn not_modified_uses_response_commit_and_updates_ref() {
     let saw_conditional_header = Arc::new(AtomicBool::new(false));
