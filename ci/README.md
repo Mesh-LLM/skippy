@@ -204,7 +204,12 @@ non-passing leg is `infrastructure` sets the `Inference qualification` status to
 `pending`, and `inference-retry.yml` re-runs its failed jobs after 5, then 15
 minutes, up to three attempts, unless a newer run or PR head superseded it. A
 retried leg still has to pass; an outage never satisfies `PR checks`. Admission
-or route failures are not retried. Approved-fork and Release callers keep manual
+or route failures are not retried. Before loading a model, native
+execution waits up to five minutes for enough free unified memory and an idle
+GPU, since the previous job on a Spark may still be releasing memory. A Spark
+that never becomes ready, or CUDA failing to initialise for lack of memory
+before any model allocation, exits with code 75; the controller records that
+leg, or a split whose member reported it, as `infrastructure`. Approved-fork and Release callers keep manual
 re-runs.
 Split readiness uses a control listener on each reserved machine, bound to the
 JY formation, source SHA, model, profile, role and native attempt ID. The leader
