@@ -218,7 +218,7 @@ impl StageModel {
     }
 
     /// Keeps freed recurrent checkpoint buffers for later saves, up to
-    /// `max_bytes`, and allocates up to two per lane now. Returns the bytes
+    /// `max_bytes`, and allocates all of them now. Returns the bytes
     /// then held for reuse: none for the dummy model or without recurrent memory.
     pub fn reserve_resident_checkpoints(&self, max_bytes: u64) -> Result<u64> {
         if !self.has_native_model() {

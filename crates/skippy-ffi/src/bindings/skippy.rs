@@ -1416,7 +1416,7 @@ unsafe extern "C" {
     pub fn skippy_model_kv_pool_cells(model: *const skippy_model) -> u32;
 }
 unsafe extern "C" {
-    #[doc = " @brief Keeps freed recurrent checkpoint buffers for later saves, up to `max_bytes`, and allocates up to two per lane now.\n\n Without recurrent memory there are no checkpoint buffers and this reserves nothing.\n `out_reserved_bytes` receives the bytes of the buffers then held for reuse."]
+    #[doc = " @brief Keeps freed recurrent checkpoint buffers for later saves, up to `max_bytes`, and allocates all of them now.\n\n Without recurrent memory there are no checkpoint buffers and this reserves nothing.\n `out_reserved_bytes` receives the bytes of the buffers then held for reuse."]
     pub fn skippy_model_reserve_resident_checkpoints(
         model: *mut skippy_model,
         max_bytes: u64,
