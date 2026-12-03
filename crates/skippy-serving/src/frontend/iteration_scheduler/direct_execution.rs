@@ -248,6 +248,14 @@ impl SchedulerWorker {
                     json!(timing.wait.iter().copied().fold(0.0_f64, f64::max)),
                 ),
                 (
+                    "skippy.scheduler.admitted_waits".to_string(),
+                    json!(self.direct_sessions.admitted_waits().0),
+                ),
+                (
+                    "skippy.scheduler.admitted_wait_max_ms".to_string(),
+                    json!(self.direct_sessions.admitted_waits().1),
+                ),
+                (
                     "skippy.scheduler.stepped_aside_max_ms".to_string(),
                     json!(
                         requests

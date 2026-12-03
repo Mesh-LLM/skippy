@@ -930,6 +930,93 @@ fn bounded_command_queue_fails_closed_with_overload() {
 }
 
 #[test]
+fn admitted_work_waits_for_room_while_best_effort_work_fills_the_queue() {
+    // lanes4 runs an 8-slot queue; one slot is enough to show the rule.
+    let (commands, receiver) = std_mpsc::sync_channel(1);
+    let scheduler = IterationScheduler {
+        shared: Arc::new(IterationSchedulerShared {
+            commands,
+            max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
+            direct_sessions: Arc::default(),
+            owner_count: AtomicUsize::new(1),
+            generation_lanes: GenerationLanes::default(),
+            worker: Mutex::new(None),
+        }),
+    };
+    scheduler
+        .execute_runtime_detached("best-effort", |_| {})
+        .unwrap();
+    let refused = scheduler
+        .execute_runtime_detached("refused", |_| {})
+        .unwrap_err();
+    assert!(refused.to_string().contains("generation queue is full"));
+
+    thread::scope(|scope| {
+        let admitted = scope.spawn(|| {
+            scheduler
+                .execute_runtime_timed("local-session-drop", |_| Ok(()))
+                .map(|_| ())
+        });
+        thread::sleep(Duration::from_millis(50));
+        let waited = !admitted.is_finished();
+        let mut labels = Vec::new();
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
+        // Take everything queued, so a failing run fails here rather than
+        // blocking the scheduler's shutdown on a full queue.
+        while let Ok(command) = receiver.recv_timeout(Duration::from_millis(200)) {
+            if let SchedulerCommand::ExecuteRuntime(operation) = command {
+                labels.push(operation.label);
+                if operation.label == "local-session-drop" {
+                    (operation.run)(&runtime);
+                }
+            }
+        }
+        let result = admitted.join().unwrap();
+        assert!(
+            waited,
+            "a running request's work and its session drop wait for room, not: {result:?}"
+        );
+        assert_eq!(labels, ["best-effort", "local-session-drop"]);
+        result.unwrap();
+    });
+    let (waits, longest_ms) = scheduler.shared.direct_sessions.admitted_waits();
+    assert_eq!(waits, 1);
+    assert!(longest_ms >= 40.0, "the wait is measured: {longest_ms} ms");
+}
+
+#[test]
+fn admitted_work_waiting_for_room_ends_when_the_worker_stops() {
+    let (commands, receiver) = std_mpsc::sync_channel(1);
+    let scheduler = IterationScheduler {
+        shared: Arc::new(IterationSchedulerShared {
+            commands,
+            max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
+            direct_sessions: Arc::default(),
+            owner_count: AtomicUsize::new(1),
+            generation_lanes: GenerationLanes::default(),
+            worker: Mutex::new(None),
+        }),
+    };
+    scheduler
+        .execute_runtime_detached("best-effort", |_| {})
+        .unwrap();
+    thread::scope(|scope| {
+        let admitted = scope.spawn(|| {
+            scheduler
+                .execute_runtime_timed("local-session-drop", |_| Ok(()))
+                .map(|_| ())
+        });
+        thread::sleep(Duration::from_millis(50));
+        let waited = !admitted.is_finished();
+        // The worker's end drops its receiver; a waiting sender is let go.
+        drop(receiver);
+        let error = admitted.join().unwrap().unwrap_err();
+        assert!(waited, "the session drop waits for room, not: {error}");
+        assert!(error.to_string().contains("iteration scheduler stopped"));
+    });
+}
+
+#[test]
 fn worker_panic_is_contained_and_fails_active_requests() {
     let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
     let (commands, receiver) = std_mpsc::sync_channel(8);

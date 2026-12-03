@@ -43,7 +43,7 @@ impl IterationScheduler {
             cancellation,
             |runtime, _control| operation(runtime),
         );
-        self.enqueue_command(SchedulerCommand::ExecuteRuntime(runtime_operation))?;
+        self.enqueue_admitted(SchedulerCommand::ExecuteRuntime(runtime_operation))?;
         wait_for_cache_runtime(result, &control)
     }
 }

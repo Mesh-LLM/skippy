@@ -6,12 +6,17 @@
 //! prompt's chunk aside while any request is generating tokens.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 #[derive(Debug, Default)]
 pub(crate) struct DirectSessions {
     prefilling: AtomicUsize,
     generating: AtomicUsize,
+    /// Commands of admitted requests that found the queue full and waited,
+    /// and the longest wait, for the worker's iteration telemetry.
+    admitted_waits: AtomicU64,
+    admitted_wait_max_us: AtomicU64,
 }
 
 impl DirectSessions {
@@ -25,6 +30,21 @@ impl DirectSessions {
     /// Sessions generating tokens.
     pub(super) fn generating(&self) -> usize {
         self.generating.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn record_admitted_wait(&self, waited: Duration) {
+        self.admitted_waits.fetch_add(1, Ordering::Relaxed);
+        let micros = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+        self.admitted_wait_max_us
+            .fetch_max(micros, Ordering::Relaxed);
+    }
+
+    /// How many admitted commands waited for room so far, and the longest wait in ms.
+    pub(super) fn admitted_waits(&self) -> (u64, f64) {
+        (
+            self.admitted_waits.load(Ordering::Relaxed),
+            self.admitted_wait_max_us.load(Ordering::Relaxed) as f64 / 1_000.0,
+        )
     }
 
     fn counter(&self, role: DirectRole) -> &AtomicUsize {

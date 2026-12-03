@@ -46,7 +46,7 @@ impl IterationScheduler {
         let mut enqueue_error = None;
         for request in wave {
             let (sender, receiver) = std_mpsc::sync_channel(1);
-            let result = self.enqueue_command(SchedulerCommand::ExecuteIteration(Box::new(
+            let result = self.enqueue_admitted(SchedulerCommand::ExecuteIteration(Box::new(
                 DirectIteration {
                     session_id: request.session_id.to_owned(),
                     target_token_count: Some(request.position),

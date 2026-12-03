@@ -33,6 +33,13 @@ impl KvStageIntegration {
         token_ids: &[i32],
         snapshot: skippy_runtime::PendingSnapshot,
     ) -> Result<ResidentRecordOutcome> {
+        // The record runs after its pass, detached; the session may have
+        // ended since, and with it the snapshot. Nothing below may take a
+        // lane for it.
+        if let Err(gone) = runtime.held_session(session_id) {
+            drop(snapshot);
+            return Err(gone.into());
+        }
         let mut snapshot = Some(snapshot);
         let outcome = self.record_resident(runtime, session_id, identity, token_ids, &mut snapshot);
         let released = snapshot.map_or(Ok(()), |unsaved| {

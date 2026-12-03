@@ -346,7 +346,7 @@ impl IterationScheduler {
             request.cancellation,
             operation,
         );
-        self.enqueue_command(SchedulerCommand::ExecuteCacheAwareRuntime(
+        self.enqueue_admitted(SchedulerCommand::ExecuteCacheAwareRuntime(
             runtime_operation,
             request.prompt_tokens,
             request.priority,

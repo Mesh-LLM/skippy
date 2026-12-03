@@ -41,6 +41,18 @@ fn admitted_runtime_preserves_session_lifecycle_observer() -> Result<()> {
 }
 
 #[test]
+fn work_for_an_ended_session_finds_it_gone_without_taking_a_lane() {
+    let mut runtime = RuntimeState::new_modelless_for_test(1);
+    let Err(gone) = runtime.held_session("ended") else {
+        panic!("no session was ever held under this id");
+    };
+    assert_eq!(gone, SessionGone("ended".to_string()));
+    assert_eq!(gone.to_string(), "session ended is no longer held");
+    assert_eq!(runtime.active_session_count(), 0);
+    assert_eq!(runtime.next_lane_index, 0);
+}
+
+#[test]
 fn dropping_an_absent_session_notifies_nothing() {
     let observer = Arc::new(RecordingSessionObserver::default());
     let runtime =

@@ -517,22 +517,40 @@ impl RuntimeState {
         self.session(session_id)?.request_snapshot(token_count)
     }
 
+    /// Saves a granted snapshot. A snapshot belongs to the session its request
+    /// ran in, so this never takes a lane: once that session is dropped (its
+    /// reset already dropped the snapshot) the save ends with [`SessionGone`].
     pub fn save_snapshot_prefix(
         &mut self,
         session_id: &str,
         snapshot: skippy_runtime::PendingSnapshot,
         cache_seq_id: i32,
     ) -> Result<skippy_runtime::SnapshotSave> {
-        self.session(session_id)?
+        self.held_session(session_id)?
             .save_snapshot_prefix(snapshot, cache_seq_id)
     }
 
+    /// Drops a granted snapshot that will not be saved; as for the save, a
+    /// dropped session ends this with [`SessionGone`] rather than a new lane.
     pub fn release_snapshot(
         &mut self,
         session_id: &str,
         snapshot: skippy_runtime::PendingSnapshot,
     ) -> Result<()> {
-        self.session(session_id)?.release_snapshot(snapshot)
+        self.held_session(session_id)?.release_snapshot(snapshot)
+    }
+
+    /// A session this runtime holds now. Unlike `session`, it never creates
+    /// one, so work that can outlive its request cannot revive the request's
+    /// lane.
+    pub(crate) fn held_session(
+        &mut self,
+        session_id: &str,
+    ) -> std::result::Result<&mut StageSession, SessionGone> {
+        self.sessions
+            .get_mut(session_id)
+            .map(|lane| &mut lane.session)
+            .ok_or_else(|| SessionGone(session_id.to_string()))
     }
 
     pub fn restore_resident_prefix(
@@ -671,6 +689,19 @@ pub(super) fn capped_target_idle_sessions(
         None => target_idle_sessions,
     }
 }
+
+/// The session a request ran in is no longer held: its request ended and its
+/// lane went back to the pool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionGone(pub String);
+
+impl std::fmt::Display for SessionGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "session {} is no longer held", self.0)
+    }
+}
+
+impl std::error::Error for SessionGone {}
 
 /// Allocate the next lane slot.
 ///

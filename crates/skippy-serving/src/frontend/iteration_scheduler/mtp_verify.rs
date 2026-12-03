@@ -70,7 +70,7 @@ impl IterationScheduler {
         max_draft_tokens: usize,
     ) -> InferenceResult<NativeMtpVerifyOutcome> {
         let (reply, result) = std_mpsc::sync_channel(1);
-        self.enqueue_command(SchedulerCommand::VerifyNativeMtp(Box::new(
+        self.enqueue_admitted(SchedulerCommand::VerifyNativeMtp(Box::new(
             NativeMtpVerify {
                 session_id: session_id.to_string(),
                 rows: rows.clone(),

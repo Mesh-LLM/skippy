@@ -1021,7 +1021,7 @@ impl IterationScheduler {
         )?;
         ensure_direct_iteration_active(deadline, cancellation)?;
         let _sequence = trace_context::bind_sequence(session_id);
-        self.enqueue_command(SchedulerCommand::ExecuteIteration(Box::new(
+        self.enqueue_admitted(SchedulerCommand::ExecuteIteration(Box::new(
             DirectIteration {
                 session_id: session_id.to_string(),
                 target_token_count,
@@ -1073,12 +1073,14 @@ impl IterationScheduler {
         T: Send + 'static,
     {
         let (operation, result) = runtime_operation(label, operation);
-        self.enqueue_command(SchedulerCommand::ExecuteRuntime(operation))?;
+        self.enqueue_admitted(SchedulerCommand::ExecuteRuntime(operation))?;
         result.recv().map_err(|error| {
             InferenceError::backend(format!("iteration scheduler stopped: {error}"))
         })?
     }
 
+    /// Queue new or best-effort work: refused while the queue is full, which
+    /// is the admission backpressure.
     fn enqueue_command(&self, command: SchedulerCommand) -> InferenceResult<()> {
         self.shared
             .commands
@@ -1089,6 +1091,26 @@ impl IterationScheduler {
                     InferenceError::backend("iteration scheduler stopped")
                 }
             })
+    }
+
+    /// Queue work of a request that was already admitted, or its cleanup:
+    /// waits for room instead of being refused, so a burst of best-effort
+    /// work cannot fail a running request or leave its lane held. Called from
+    /// request threads only; the worker never queues to itself this way.
+    fn enqueue_admitted(&self, command: SchedulerCommand) -> InferenceResult<()> {
+        let stopped = || InferenceError::backend("iteration scheduler stopped");
+        match self.shared.commands.try_send(command) {
+            Ok(()) => Ok(()),
+            Err(std_mpsc::TrySendError::Disconnected(_)) => Err(stopped()),
+            Err(std_mpsc::TrySendError::Full(command)) => {
+                let started = Instant::now();
+                let sent = self.shared.commands.send(command).map_err(|_| stopped());
+                self.shared
+                    .direct_sessions
+                    .record_admitted_wait(started.elapsed());
+                sent
+            }
+        }
     }
 }
 
