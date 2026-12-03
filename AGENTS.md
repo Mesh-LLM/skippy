@@ -41,6 +41,11 @@ Keep all third-party licenses and preserve wire/hash compatibility deliberately.
 Never commit credentials. The extraction plan and progress ledger are under
 `docs/design/`.
 
+Read `.agents/skills/trace-history/SKILL.md` before proposing or building an
+inference performance fix. It says how to find earlier runs' traces, turn them
+into a step cost model with `scripts/trace-compare.py`, and write down a
+predicted gain before the comparison job measures it.
+
 For opt-in inference performance investigations, use the pinned InferenceKit
 wrapper in `scripts/inferencekit.sh` and follow the public contributing guide
 at `docs-site/content/contributing/index.mdx`. Record the exact workload,
