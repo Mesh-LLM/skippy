@@ -1,0 +1,137 @@
+From 6b6fd9f78cc348c5364b9a1439616580404e74ce Mon Sep 17 00:00:00 2001
+From: Skippy contributors <ci@skippy.local>
+Date: Thu, 3 Dec 2026 12:03:46 +1100
+Subject: [PATCH] ggml-cuda: few-row MMQ for one column of K-quants on DGX
+ Spark
+
+On DGX Spark (GB10) the few-row MMQ took 2 to 24 src1 columns and
+MMVQ took one, so a one-sequence decode read its Q4_K, Q5_K and Q6_K
+weights through MMVQ while every decode of two or more sequences
+already used the few-row MMQ.
+
+The few-row MMQ now also takes one column for those three types on
+GB10. Q8_0 keeps MMVQ (its small gates were slower in the few-row
+kernel at two columns) and so do the other types, MUL_MAT_ID and every
+other GPU. The matmuls that MMVQ fuses with their GLU or add stay in
+MMVQ: that check runs before the dispatch and does not ask the
+few-row MMQ. GGML_CUDA_MMQ_FEW_ONE_COLUMN=0 keeps MMVQ.
+
+Both paths quantise the activations to the same q8_1 blocks (32
+values, fp16 scale and sum; Q6_K's scale is fp32 in the few-row
+path); they differ in rounding and summation order.
+
+Measured on a DGX Spark, Qwen3.5-4B Q4_K_M: every matmul weight once
+at one column 13.53 -> 12.23 ms; one-sequence llama_decode 14.35 ->
+13.70 ms; four and 16 sequences unchanged. Teacher-forced over four
+prompts x 256 positions, KL against one-column MMVQ is 4.1e-4 mean
+(top-1 1016/1024) for this path and 3.9e-4 (1022/1024) for today's
+two-sequence decode; against the CPU backend 3.17e-3 for this path,
+3.08e-3 for two sequences and 3.28e-3 for one-column MMVQ.
+
+test-backend-ops gains one-column cases for every few-row type and,
+for the K-quants, the src1 and src0 layouts and the fused add and GLU
+at one column; ctest runs them on CUDA with both settings.
+---
+ docs/build.md                 |  5 +++++
+ ggml/src/ggml-cuda/mmq-few.cu | 14 +++++++++++++-
+ tests/CMakeLists.txt          |  6 ++++++
+ tests/test-backend-ops.cpp    | 21 +++++++++++++++++++++
+ 4 files changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/docs/build.md b/docs/build.md
+index 759985544cb84fa1d68d2a73c1dceb195ecef4c5..d1ee491bf71d19e4ab3f6250a13effabdbddec12 100644
+--- a/docs/build.md
++++ b/docs/build.md
+@@ -316,6 +316,11 @@ Currently supported values: `auto`, `q8`, `q4`.
+ 
+ NVFP4 and MXFP4 layers marked as W4A16 request 8-bit activations, so on Blackwell those layers run through the W4A8 path instead of the native W4A4 path. Set `q4` to keep the native W4A4 path for faster prompt processing at the cost of accuracy, or `q8` to use the W4A8 path for every layer, `auto` uses per-tensor prec metadata (this is the same behavior as when the environment variable is not set).
+ 
++#### GGML_CUDA_MMQ_FEW_ONE_COLUMN
++
++On DGX Spark (GB10), matrix multiplications of Q4_K, Q5_K and Q6_K weights with a single src1 column (a one-sequence decode) use the few-row MMQ kernel, as two or more columns already do, instead of MMVQ, except those MMVQ fuses with a GLU or an add.
++Set `0` to use MMVQ for them again. Other GPUs and types are not affected.
++
+ ### Unified Memory
+ 
+ The environment variable `GGML_CUDA_ENABLE_UNIFIED_MEMORY=1` can be used to enable unified memory in Linux. This allows swapping to system RAM instead of crashing when the GPU VRAM is exhausted. In Windows this setting is available in the NVIDIA control panel as `System Memory Fallback`.
+diff --git a/ggml/src/ggml-cuda/mmq-few.cu b/ggml/src/ggml-cuda/mmq-few.cu
+index e4a85297b9c015b44bb675e488c617e5c33ee046..3ea38770453d5175eb1e9a76077dd4df63546c34 100644
+--- a/ggml/src/ggml-cuda/mmq-few.cu
++++ b/ggml/src/ggml-cuda/mmq-few.cu
+@@ -1314,6 +1314,15 @@ void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor
+     }
+ }
+ 
++// DGX Spark GB10, one src1 column: K-quants only; the matmuls MMVQ fuses with a GLU or add stay in MMVQ. GGML_CUDA_MMQ_FEW_ONE_COLUMN=0 turns it off.
++static bool mmq_few_one_column(const ggml_type type) {
++    static const bool enabled = [] {
++        const char * env = getenv("GGML_CUDA_MMQ_FEW_ONE_COLUMN");
++        return env == nullptr || std::atoi(env) != 0;
++    }();
++    return enabled && (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K);
++}
++
+ // Min. number of src1 columns (MUL_MAT_ID: tokens) for the few-row MMQ, 0 if it is not used for this type, GPU and row length.
+ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const int64_t ne00, const bool has_ids) {
+ #ifdef GGML_CUDA_FORCE_CUBLAS
+@@ -1337,7 +1346,10 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const
+         return 0;
+     }
+     if (cc == GGML_CUDA_CC_GB10) { // tuned on DGX Spark GB10, also for MUL_MAT_ID
+-        return type == GGML_TYPE_IQ4_XS || type == GGML_TYPE_IQ4_NL ? 8 : 2;
++        if (type == GGML_TYPE_IQ4_XS || type == GGML_TYPE_IQ4_NL) {
++            return 8;
++        }
++        return !has_ids && mmq_few_one_column(type) ? 1 : 2;
+     }
+     if (has_ids) { // after MMVQ, which is faster up to its max. batch size
+         return get_mmvq_mmid_max_batch(type, cc) + 1;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index b2fb29f8d8d5126778e8b24b81e84f910afde94b..74005eac84e06befa31ed9c5bdb2405c8372ae19 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -428,6 +428,12 @@ if (GGML_METAL)
+     # pool produces; selected by the row-list cases' own parameter
+     llama_test(test-backend-ops NAME skippy_backend_ops_kv_rows LABEL "main" ARGS test -o FLASH_ATTN_EXT -p n_cells=)
+ endif()
++if (GGML_CUDA)
++    # one-column matmuls against the CPU with both settings of GGML_CUDA_MMQ_FEW_ONE_COLUMN (few-row MMQ on DGX Spark, MMVQ)
++    llama_test(test-backend-ops NAME skippy_backend_ops_one_column LABEL "main" ARGS test -o MUL_MAT,MUL_MAT_ADD,MUL_MAT_FUSION -p "(,n=1,|,m=1,)")
++    llama_test(test-backend-ops NAME skippy_backend_ops_one_column_mmvq LABEL "main" ARGS test -o MUL_MAT,MUL_MAT_ADD,MUL_MAT_FUSION -p "(,n=1,|,m=1,)")
++    set_property(TEST skippy_backend_ops_one_column_mmvq PROPERTY ENVIRONMENT GGML_CUDA_MMQ_FEW_ONE_COLUMN=0)
++endif()
+ 
+ llama_build_and_test(test-backend-tensor.cpp LINK ggml)
+ llama_build_and_test(test-sleep.cpp LINK ggml)
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 64b9283102a365aa37d2ecface62cee97ba4e4a9..f7693a0cfe38189f206b5c3cd35dc46b7e4bdc7f 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -13992,6 +13992,27 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     // CUDA few-row MMQ for MUL_MAT_ID: strided experts, more than 32 experts
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32,  16, 4, true,  72, 13, 2048, 80));
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 128, 8, false, 72, 16, 2048));
++    // one column: few-row MMQ for the K-quants on DGX Spark (MMVQ with GGML_CUDA_MMQ_FEW_ONE_COLUMN=0), MMVQ for the rest; K = 18, 9 and 10 units
++    for (ggml_type type_a : {GGML_TYPE_Q8_0, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K,
++                             GGML_TYPE_IQ3_S, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS}) {
++        for (int64_t k : {4608, 2304, 2560}) {
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 1000, 1, k, {1, 1}, {1, 1}));
++            test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 6170, 1, k, {1, 1}, {1, 1}));
++        }
++    }
++    // one column, K-quants: src1 with a nonzero mean, padded src1 row, src0 in a weights buffer, BF16 src1, broadcast,
++    // and the matmuls MMVQ fuses with an add or a GLU, which stay there
++    for (ggml_type type_a : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K}) {
++        test_cases.emplace_back(new test_mul_mat_pos(type_a, GGML_TYPE_F32, 1000, 1, 4608, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 1000, 1, 4608, {1, 1}, {1, 1}, {0, 1, 2, 3}, 5120));
++        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32, 1000, 1, 4608, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 0, 0, 0, true));
++        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_BF16, 256, 1, 4608, {1, 1}, {1, 1}));
++        test_cases.emplace_back(new test_mul_mat(type_a, GGML_TYPE_F32,   64, 1, 4608, {3, 2}, {2, 2}));
++        for (mul_mat_add_mode mode : {MUL_MAT_ADD_MM_RES, MUL_MAT_ADD_RES_INPLACE}) {
++            test_cases.emplace_back(new test_mul_mat_add(type_a, 1000, 1, 4608, mode));
++        }
++        test_cases.emplace_back(new test_mul_mat_fusion(type_a, GGML_GLU_OP_SWIGLU, 1, 1000, 4608, false, 1, 1, false, false, true, false, { 1, 1 }));
++    }
+ 
+ #if 0
+     {
