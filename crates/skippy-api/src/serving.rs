@@ -233,6 +233,8 @@ impl ServingTelemetryOptions {
     }
 }
 
+mod decision_model;
+pub use decision_model::default_decision_context_tokens;
 mod local;
 pub use local::{
     LocalDiskCacheOptions, LocalOpenAiOptions, serve_local_openai_with_default_draft,

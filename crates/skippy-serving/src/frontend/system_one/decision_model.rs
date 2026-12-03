@@ -1,4 +1,4 @@
-//! A System One backend for a model that serves nothing else, such as Laya.
+//! Serve native decision models through the common inference API.
 
 use std::sync::Arc;
 
@@ -13,15 +13,14 @@ use tokio::task;
 
 use super::run_on_model;
 
-/// Serves `POST /systemone` from a loaded decision-only model such as Laya.
-/// Every other OpenAI surface is refused: the model generates no text.
+/// Serves `POST /v1/decisions` and `POST /v1/systemone` from a native decision model.
 #[derive(Clone)]
-pub struct LayaSystemOneBackend {
+pub struct DecisionModelBackend {
     model_id: String,
     model: Arc<dyn DecisionModel + Send + Sync>,
 }
 
-impl LayaSystemOneBackend {
+impl DecisionModelBackend {
     pub fn new(model_id: impl Into<String>, model: Arc<dyn DecisionModel + Send + Sync>) -> Self {
         Self {
             model_id: model_id.into(),
@@ -31,7 +30,7 @@ impl LayaSystemOneBackend {
 }
 
 #[async_trait]
-impl InferenceBackend for LayaSystemOneBackend {
+impl InferenceBackend for DecisionModelBackend {
     async fn models(&self) -> InferenceResult<Vec<ModelObject>> {
         Ok(vec![ModelObject::new(self.model_id.clone())])
     }
@@ -64,7 +63,9 @@ impl InferenceBackend for LayaSystemOneBackend {
 }
 
 fn decision_only() -> InferenceError {
-    InferenceError::unsupported("this Laya decision model only serves POST /systemone")
+    InferenceError::unsupported(
+        "this model serves decisions; use POST /v1/decisions or POST /v1/systemone",
+    )
 }
 
 #[cfg(test)]
@@ -124,7 +125,7 @@ mod tests {
     /// Sends the body text as given. `json!` goes through serde_json's sorted
     /// map, so tests about request order must spell the JSON out.
     async fn post_raw(model: Arc<FakeModel>, path: &str, body: String) -> (StatusCode, Value) {
-        let router = skippy_inference_api::router_for(Arc::new(LayaSystemOneBackend::new(
+        let router = skippy_inference_api::router_for(Arc::new(DecisionModelBackend::new(
             "laya-test",
             model,
         )));
@@ -221,6 +222,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn decisions_route_serves_the_native_model_backend() {
+        let model = Arc::new(FakeModel::default());
+        let (status, answer) = post(
+            model.clone(),
+            "/v1/decisions",
+            json!({
+                "model": "laya-test",
+                "input": "I was charged twice",
+                "questions": [{
+                    "type": "choice",
+                    "instructions": "Which team?",
+                    "choices": [{"value": "technical"}, {"value": "billing"}]
+                }]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["answers"][0]["choice"], "billing");
+        assert_eq!(model.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn chat_is_refused_and_models_lists_the_id() {
         let (status, _) = post(
             Arc::new(FakeModel::default()),
@@ -230,7 +253,7 @@ mod tests {
         .await;
         assert!(!status.is_success(), "{status}");
 
-        let router = skippy_inference_api::router_for(Arc::new(LayaSystemOneBackend::new(
+        let router = skippy_inference_api::router_for(Arc::new(DecisionModelBackend::new(
             "laya-test",
             Arc::new(FakeModel::default()),
         )));
