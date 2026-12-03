@@ -1,4 +1,4 @@
-From bd23f9f96f49ef2c5d7f9ec341a3bda8ddeb5311 Mon Sep 17 00:00:00 2001
+From 070b9fc89dcd1cc0f99838fa1996d65b30029636 Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Sat, 28 Nov 2026 02:26:37 +1100
 Subject: [PATCH] llama: let recurrent memory hold states for sequences that do
@@ -26,15 +26,19 @@ On main's pin a cell also carries the rs_replay fields (rs_pend, rs_rep),
 and find_slot copies rs_pend with the state when it moves a sequence to
 an empty cell; the resident cells follow the same rules. The pending-input
 rows are sized from the memory size, so they cover the resident cells.
+
+The rollback test of the KV-qualification queue's patch 0069 reads a
+sequence's cell from the tails table too.
 ---
- src/llama-context.cpp          |  2 +
- src/llama-cparams.h            |  1 +
- src/llama-graph.h              |  2 +
- src/llama-memory-recurrent.cpp | 96 +++++++++++++++++-----------------
- src/llama-memory-recurrent.h   |  6 ++-
- src/llama-model.cpp            | 10 ++--
- src/skippy/verify_window.cpp   |  4 +-
- 7 files changed, 66 insertions(+), 55 deletions(-)
+ src/llama-context.cpp                |  2 +
+ src/llama-cparams.h                  |  1 +
+ src/llama-graph.h                    |  2 +
+ src/llama-memory-recurrent.cpp       | 96 ++++++++++++++--------------
+ src/llama-memory-recurrent.h         |  6 +-
+ src/llama-model.cpp                  | 10 +--
+ src/skippy/tests/verify_rollback.cpp |  8 +--
+ src/skippy/verify_window.cpp         |  4 +-
+ 8 files changed, 70 insertions(+), 59 deletions(-)
 
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
 index b6bd6ff99307bd8081800706c4a5dd5aa6cd5d42..b02d9c7832d635811625bed3c3f1ce7233bf086b 100644
@@ -437,6 +441,44 @@ index f522436951c2f5d15b97d2d0d268e461c85418a4..bf2f4d9669232bff4c8ae6f59b6d1b4c
                              /* n_seq_max         */ cparams.n_seq_max,
                              /* n_rs_seq          */ cparams.n_rs_seq,
                              /* rs_replay         */ cparams.rs_replay,
+diff --git a/src/skippy/tests/verify_rollback.cpp b/src/skippy/tests/verify_rollback.cpp
+index 1ec03f8b95a2ffcebb18123f97db6f97273acf38..5911b593cc746cde5246d2a14405adabc9dcc3fb 100644
+--- a/src/skippy/tests/verify_rollback.cpp
++++ b/src/skippy/tests/verify_rollback.cpp
+@@ -428,7 +428,7 @@ void speculate_shared(const char * path, uint32_t depth) {
+ std::vector<uint8_t> recurrent_row(skippy_session * session, uint32_t plane) {
+     auto * memory = skippy_memory_recurrent_adapter(session->ctx->get_memory());
+     CHECK(memory != nullptr);
+-    const int32_t tail = memory->cells[session->seq_id].tail;
++    const int32_t tail = memory->tails[session->seq_id];
+     CHECK(tail >= 0);
+     const int32_t source = memory->cells[tail].src;
+     const size_t row = plane * memory->size + static_cast<size_t>(source >= 0 ? source : tail);
+@@ -510,13 +510,13 @@ void delayed_peer_repair(const char * path, unsigned mode) {
+     std::vector<std::vector<uint8_t>> history;
+     uint32_t replay_pending = 0;
+     if (in_place && replay) {
+-        const auto & cell = memory->cells[memory->cells[sessions[1]->seq_id].tail];
++        const auto & cell = memory->cells[memory->tails[sessions[1]->seq_id]];
+         replay_pending = cell.rs_pend;
+         CHECK(replay_pending > 0);
+         history.push_back(recurrent_row(sessions[1], 0));
+     } else if (in_place) {
+         const auto pending = memory->rs_idx[sessions[1]->seq_id];
+-        const auto depth = memory->cells[memory->cells[sessions[1]->seq_id].tail].rs_max;
++        const auto depth = memory->cells[memory->tails[sessions[1]->seq_id]].rs_max;
+         for (uint32_t plane = pending; plane <= depth; ++plane) {
+             history.push_back(recurrent_row(sessions[1], plane));
+         }
+@@ -537,7 +537,7 @@ void delayed_peer_repair(const char * path, unsigned mode) {
+             indexes, predictions, 2, &count, &error), error);
+     CHECK(count == 2 && predictions[0] == expected[0].tokens[counts[0]] && predictions[1] == expected[2].tokens[0]);
+     if (in_place && replay) {
+-        const auto & cell = memory->cells[memory->cells[sessions[1]->seq_id].tail];
++        const auto & cell = memory->cells[memory->tails[sessions[1]->seq_id]];
+         CHECK(cell.rs_pend == replay_pending);
+         CHECK(recurrent_row(sessions[1], 0) == history.front());
+     } else if (in_place) {
 diff --git a/src/skippy/verify_window.cpp b/src/skippy/verify_window.cpp
 index c578edf61ba776fd452d795c21b66239eace38c5..1082344aa9d202ce96fbea156e89cc15a18658c9 100644
 --- a/src/skippy/verify_window.cpp

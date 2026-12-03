@@ -200,7 +200,7 @@ index 443daf116..2010594bc 100644
          // end of the pass: one more memory read, the depth head, and an entry recording where the pass left the token
          ggml_tensor * retrieved = mem_read(model, &x);
 diff --git a/src/models/models.h b/src/models/models.h
-index 18db9c762..f8ba43b9f 100644
+index 0c5d7a676..04acdd08c 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
 @@ -2085,6 +2085,9 @@ struct llama_model_metis16 : public llama_model_base {

@@ -80,7 +80,7 @@ index cf70268f9..5800c7b87 100644
      size_t buffer_bytes = 0;
      size_t capacity = std::numeric_limits<size_t>::max();
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index 030060fd7..fb67414fa 100644
+index 46b1b886e..8398cf475 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
 @@ -83,6 +83,14 @@ void skippy_checkpoint_pool::reserve(size_t limit, size_t warm) {
@@ -98,7 +98,7 @@ index 030060fd7..fb67414fa 100644
  namespace {
  
  // These adapters cover complete memory objects, not model-family names. Never
-@@ -456,6 +464,19 @@ enum skippy_status skippy_session_resident_prefix_bytes(skippy_session * session
+@@ -489,6 +497,19 @@ enum skippy_status skippy_session_resident_prefix_bytes(skippy_session * session
      } catch (const std::exception & exception) { return native_error(error, exception); }
  }
  

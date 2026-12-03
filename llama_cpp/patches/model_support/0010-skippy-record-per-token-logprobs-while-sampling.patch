@@ -256,10 +256,10 @@ index 000000000..43260dfc2
 +    return skippy_success(out_error);
 +}
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index 8b63e0339..030060fd7 100644
+index 1d7476749..46b1b886e 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
-@@ -239,6 +239,7 @@ skippy_status restore_checkpoint(skippy_session * session, int32_t cache_seq_id,
+@@ -272,6 +272,7 @@ skippy_status restore_checkpoint(skippy_session * session, int32_t cache_seq_id,
      session->n_past = static_cast<int32_t>(count);
      session->token_history = std::move(history);
      session->signal_history.clear();

@@ -31,7 +31,7 @@ index ae889bbbd..6998d717d 100644
          // tokens needs N, or verify falls back to a host copy. Each snapshot
          // is another copy of the recurrent state per sequence, so the caller
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index d29fc1c1b..349c655dc 100644
+index 489a78ada..2d501542b 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
 @@ -111,7 +111,7 @@ skippy_status validate_session(skippy_session * session, int32_t cache_seq_id,
@@ -43,7 +43,7 @@ index d29fc1c1b..349c655dc 100644
              || cache_seq_id >= LLAMA_MAX_SEQ) {
          skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "cache sequence id is outside the resident cache range");
          return SKIPPY_STATUS_INVALID_ARGUMENT;
-@@ -341,10 +341,8 @@ size_t recurrent_size(const skippy_resident_recurrent & recurrent) {
+@@ -374,10 +374,8 @@ size_t recurrent_size(const skippy_resident_recurrent & recurrent) {
      return 0;
  }
  
@@ -55,7 +55,7 @@ index d29fc1c1b..349c655dc 100644
  }
  
  // The snapshot's cell holds the state outright: the cache sequence takes it while a resident cell is
-@@ -460,7 +458,8 @@ enum skippy_status skippy_session_request_snapshot(skippy_session * session, uin
+@@ -493,7 +491,8 @@ enum skippy_status skippy_session_request_snapshot(skippy_session * session, uin
          auto * recurrent = skippy_memory_recurrent_adapter(session->ctx->get_memory());
          const bool lane = !session->borrowed_sequence && session->seq_id >= 0
                  && static_cast<uint32_t>(session->seq_id) < session->stage_model->lane_count;

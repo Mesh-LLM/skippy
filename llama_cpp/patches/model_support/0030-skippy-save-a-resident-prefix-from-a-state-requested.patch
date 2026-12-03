@@ -168,10 +168,10 @@ index 7660107e9..f07b8521a 100644
      // gives the snapshot requests of the ubatch find_slot placed their cells
      void take_snapshots(const llama_ubatch & ubatch);
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index fb67414fa..d29fc1c1b 100644
+index 8398cf475..489a78ada 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
-@@ -216,6 +216,7 @@ skippy_status restore_checkpoint(skippy_session * session, int32_t cache_seq_id,
+@@ -249,6 +249,7 @@ skippy_status restore_checkpoint(skippy_session * session, int32_t cache_seq_id,
      std::vector<llama_token> history;
      if (count) { history.assign(tokens, tokens + count); }
      skippy_synchronize_context_if_pending(session->stage_model);
@@ -179,7 +179,7 @@ index fb67414fa..d29fc1c1b 100644
      auto * memory = session->ctx->get_memory();
      if (!memory->seq_rm(session->seq_id, -1, -1)) {
          throw std::runtime_error("failed to clear execution lane for resident prefix");
-@@ -340,8 +341,92 @@ size_t recurrent_size(const skippy_resident_recurrent & recurrent) {
+@@ -373,8 +374,92 @@ size_t recurrent_size(const skippy_resident_recurrent & recurrent) {
      return 0;
  }
  
@@ -272,7 +272,7 @@ index fb67414fa..d29fc1c1b 100644
  extern "C" {
  
  enum skippy_status skippy_session_save_prefix(skippy_session * session, int32_t cache_seq_id,
-@@ -356,42 +441,80 @@ enum skippy_status skippy_session_save_prefix(skippy_session * session, int32_t
+@@ -389,42 +474,80 @@ enum skippy_status skippy_session_save_prefix(skippy_session * session, int32_t
          return SKIPPY_STATUS_INVALID_ARGUMENT;
      }
      try {
