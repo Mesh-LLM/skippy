@@ -17,9 +17,12 @@ latest run must contain successful plan, summary and every PR matrix job selecte
 by the protected inference ladder. Each job's latest execution governs, including
 successful jobs inherited by partial reruns; a green workflow with skipped jobs
 does not count. Results bind to the current PR head; older runs
-and attempts cannot override newer results. It includes additional automatic PR
-workflows and independent checks/statuses, rather than requiring their names
-in branch protection. The aggregate reads native PR trigger paths for CI,
+and attempts cannot override newer results. GitHub Actions job checks from
+superseded producer runs are ignored even if no replacement job used the same
+name. Inference retries leave the gate pending while the retry is in progress
+or the protected qualification status records an infrastructure retry. It
+includes additional automatic PR workflows and independent checks/statuses,
+rather than requiring their names in branch protection. The aggregate reads native PR trigger paths for CI,
 documentation and images
 from protected workflows, and the inference route from protected
 `.github/path-filters.yml`. Missing matching producers keep it pending even
