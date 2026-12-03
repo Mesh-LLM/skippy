@@ -395,8 +395,8 @@ impl OnlineStepCost {
         1.0, 16.0, 2_048.0, 16.0, 1.0, 16.0, 2_048.0, 16.0, 2_048.0, 4.0,
     ];
     const SEED_VARIANCE: f64 = 100.0;
-    const MAX_TRACE: f64 = 1.0e6;
-    const FORGETTING: f64 = 0.998;
+    const MAX_VARIANCE: f64 = 1.0e4;
+    const FORGETTING: f64 = 0.995;
 
     pub fn seeded(seed: StepCostTerms, ubatch: Ubatch) -> Self {
         let mut terms = seed.as_array();
@@ -476,14 +476,19 @@ impl StepCostModel for OnlineStepCost {
                 self.covariance[j][i] = mean;
             });
         });
-        let trace: f64 = (0..N).map(|i| self.covariance[i][i]).sum();
-        if trace > Self::MAX_TRACE {
-            let shrink = Self::MAX_TRACE / trace;
-            self.covariance
-                .iter_mut()
-                .flat_map(|row| row.iter_mut())
-                .for_each(|cell| *cell *= shrink);
-        }
+        // Directions the steps do not excite grow by 1/forgetting each step;
+        // bound each one alone, so the excited ones keep following change.
+        let shrink: [f64; N] = std::array::from_fn(|i| {
+            let diagonal = self.covariance[i][i];
+            if diagonal > Self::MAX_VARIANCE {
+                (Self::MAX_VARIANCE / diagonal).sqrt()
+            } else {
+                1.0
+            }
+        });
+        (0..N).for_each(|i| {
+            (0..N).for_each(|j| self.covariance[i][j] *= shrink[i] * shrink[j]);
+        });
         self.observed += 1;
     }
 
