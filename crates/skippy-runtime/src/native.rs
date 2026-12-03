@@ -123,6 +123,7 @@ struct StageModelInner {
     raw: *mut RawModel,
     source_gguf: Option<PathBuf>,
     terminal_stage: bool,
+    complete_terminal_stage: bool,
     capability: Option<LoadedModelCapability>,
     /// External DFlash draft that borrows this model's context. Freed before
     /// the native model.
@@ -193,6 +194,7 @@ impl StageModel {
                 raw: std::ptr::null_mut(),
                 source_gguf: None,
                 terminal_stage: true,
+                complete_terminal_stage: true,
                 capability: None,
                 dflash: None,
                 dflash_capture: None,
@@ -269,6 +271,11 @@ impl StageModel {
         unsafe { skippy_ffi::skippy_model_supports_causal_readout(self.inner.raw) }
     }
 
+    /// Independent speculative windows can share a complete causal target.
+    pub fn supports_shared_verification(&self) -> bool {
+        self.inner.complete_terminal_stage && self.supports_causal_readout()
+    }
+
     fn from_opened_raw(
         raw: *mut RawModel,
         source_gguf: Option<PathBuf>,
@@ -286,6 +293,7 @@ impl StageModel {
                 raw,
                 source_gguf,
                 terminal_stage: config.is_terminal_stage(),
+                complete_terminal_stage: config.layer_start == 0 && config.is_terminal_stage(),
                 capability,
                 dflash: None,
                 dflash_capture: None,

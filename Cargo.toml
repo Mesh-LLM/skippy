@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "tools/process-supervision"]
+members = ["crates/*", "tools/process-supervision", "tools/xtask"]
 default-members = ["crates/skippy-cli"]
 resolver = "2"
 
@@ -23,6 +23,11 @@ tokio-tungstenite = "0.29"
 [workspace.lints.clippy]
 cognitive_complexity = "warn"
 too_many_lines = "warn"
+
+# Hardware cache qualification uses the cold-prefill budget when staging a
+# disk restore. Keep the pack digest on the same optimized path as release.
+[profile.dev.package.blake3]
+opt-level = 3
 
 [profile.dev.package.sha2]
 opt-level = 3

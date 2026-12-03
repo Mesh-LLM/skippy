@@ -1,0 +1,25 @@
+From b05741f050f72b32e441e2a1e745f8f451ae6df5 Mon Sep 17 00:00:00 2001
+From: Skippy contributors <ci@skippy.local>
+Date: Wed, 2 Dec 2026 12:42:08 +1100
+Subject: [PATCH] skippy: distinguish merged runtime ABI
+
+---
+ include/skippy/common.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/include/skippy/common.h b/include/skippy/common.h
+index 5a2a5cbc0..4e555ff97 100644
+--- a/include/skippy/common.h
++++ b/include/skippy/common.h
+@@ -46,7 +46,7 @@ extern "C" {
+ 
+ #define SKIPPY_ABI_VERSION_MAJOR 0
+ #define SKIPPY_ABI_VERSION_MINOR 1
+-#define SKIPPY_ABI_VERSION_PATCH 89
++#define SKIPPY_ABI_VERSION_PATCH 94
+ 
+ #if defined(_MSC_VER)
+ #define SKIPPY_DEPRECATED(message) __declspec(deprecated(message))
+-- 
+2.56.0
+

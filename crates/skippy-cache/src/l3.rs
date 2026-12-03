@@ -61,6 +61,9 @@ const EVICTION_LOW_WATER_PERCENT: u64 = 85;
 /// version whose segment lacks it is rejected rather than reinterpreted.
 pub const MANIFEST_VERSION: u32 = 4;
 
+/// Serving checkpoints address ordered page metadata instead of concatenated bytes.
+pub const CHECKPOINT_MANIFEST_VERSION: u32 = 5;
+
 /// The pre-codec-identity manifest format. These entries predate codec
 /// identity, are always raw by construction, and are decoded as raw through
 /// the explicit legacy path in [`decode_manifest`]. New manifests are never
@@ -313,8 +316,12 @@ pub struct HandoffManifest {
     #[serde(default)]
     pub codec: Option<PayloadCodec>,
     pub total_bytes: u64,
-    /// BLAKE3 of the assembled payload; also the manifest's key.
+    /// Manifest key. Older handoff manifests use the digest of the assembled bytes.
+    /// Serving checkpoints use the digest of the manifest with this field cleared.
     pub payload_digest: String,
+    /// The serving prefix coordinate includes the cache namespace and token IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_key: Option<String>,
     pub segments: Vec<HandoffSegmentRef>,
     pub kv_bytes: u64,
     /// Decoded native KV length. Equal to `kv_bytes` for native pages; for a
@@ -335,6 +342,32 @@ pub struct HandoffManifest {
 }
 
 impl HandoffManifest {
+    pub(crate) fn checkpoint_digest(&self) -> Result<String> {
+        let mut manifest = self.clone();
+        manifest.payload_digest.clear();
+        let mut hasher = blake3::Hasher::new_derive_key("Skippy L3 checkpoint manifest v5");
+        hasher.update(&serde_json::to_vec(&manifest)?);
+        Ok(hasher.finalize().to_hex().to_string())
+    }
+
+    pub(crate) fn verify_checkpoint(&self) -> Result<()> {
+        if self.version == CHECKPOINT_MANIFEST_VERSION {
+            if !self
+                .prefix_key
+                .as_deref()
+                .is_some_and(|key| key.strip_prefix("blake3:").is_some_and(packed::is_digest))
+            {
+                bail!("checkpoint manifest has no valid prefix key");
+            }
+            if self.checkpoint_digest()? != self.payload_digest {
+                bail!("checkpoint manifest does not match its digest");
+            }
+        } else if self.prefix_key.is_some() {
+            bail!("handoff manifest carries a serving checkpoint prefix key");
+        }
+        Ok(())
+    }
+
     pub fn new(state_identity: String, payload_kind: String) -> Self {
         Self::new_for_model(state_identity.clone(), state_identity, payload_kind)
     }
@@ -352,6 +385,7 @@ impl HandoffManifest {
             codec: Some(PayloadCodec::raw()),
             total_bytes: 0,
             payload_digest: String::new(),
+            prefix_key: None,
             segments: Vec::new(),
             kv_bytes: 0,
             kv_decoded_bytes: 0,
@@ -525,6 +559,11 @@ impl StoreLimits {
             minimum_free_bytes,
         }
     }
+
+    pub fn low_water_bytes(self) -> Option<u64> {
+        (self.budget_bytes > 0)
+            .then(|| self.budget_bytes.saturating_mul(EVICTION_LOW_WATER_PERCENT) / 100)
+    }
 }
 
 /// Why a write was not admitted. Every refusal is a miss with a stable reason,
@@ -632,7 +671,7 @@ impl Drop for ManifestPin<'_> {
 }
 
 /// What the store currently holds, for the status contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreUsage {
     pub budget_bytes: u64,
     pub used_bytes: u64,
@@ -646,7 +685,7 @@ pub struct StoreUsage {
 }
 
 /// Repairs performed before a node starts serving a cache root.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreReconciliation {
     pub removed_temporary_files: u64,
     pub quarantined_manifests: u64,
@@ -702,8 +741,25 @@ pub fn segment_digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// Another process has the exclusive lock for this cache directory.
+#[derive(Debug)]
+pub struct CacheRootInUse(PathBuf);
+
+impl std::fmt::Display for CacheRootInUse {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            output,
+            "cache root {} is already owned by another manager",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for CacheRootInUse {}
+
 fn acquire_root_lock(root: &Path) -> Result<fs::File> {
     let path = root.join(ROOT_LOCK_FILE);
+    fsinfo::refuse_symlink(&path)?;
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -711,18 +767,14 @@ fn acquire_root_lock(root: &Path) -> Result<fs::File> {
         .write(true)
         .open(&path)
         .with_context(|| format!("failed to open cache root lock {}", path.display()))?;
-    fsinfo::restrict_to_owner(&path, 0o600)?;
-
     if let Err(error) = fs2::FileExt::try_lock_exclusive(&file) {
         if fsinfo::is_lock_contended(&error) {
-            bail!(
-                "cache root {} is already owned by another manager",
-                root.display()
-            );
+            return Err(CacheRootInUse(root.to_path_buf()).into());
         }
         return Err(error).with_context(|| format!("failed to lock cache root {}", root.display()));
     }
 
+    fsinfo::restrict_to_owner(&path, 0o600)?;
     Ok(file)
 }
 
@@ -750,6 +802,14 @@ impl HandoffSegmentStore {
         root: impl Into<PathBuf>,
         limits: StoreLimits,
     ) -> Result<Self> {
+        Ok(Self::open_unreconciled(root, |_| Ok(Some(limits)))?
+            .expect("a fixed limit always opens the cache or returns an error"))
+    }
+
+    pub(crate) fn open_unreconciled(
+        root: impl Into<PathBuf>,
+        select_limits: impl FnOnce(&Path) -> Result<Option<StoreLimits>>,
+    ) -> Result<Option<Self>> {
         let root = root.into();
         if !root.is_absolute() {
             bail!("cache root must be absolute: {}", root.display());
@@ -767,6 +827,11 @@ impl HandoffSegmentStore {
                 root.display()
             );
         }
+        let root_lock = acquire_root_lock(&root)?;
+        fsinfo::restrict_to_owner(&root, 0o700)?;
+        let Some(limits) = select_limits(&root)? else {
+            return Ok(None);
+        };
         for directory in [
             SEGMENT_DIR,
             MANIFEST_DIR,
@@ -781,10 +846,8 @@ impl HandoffSegmentStore {
             })?;
             fsinfo::restrict_to_owner(&path, 0o700)?;
         }
-        fsinfo::restrict_to_owner(&root, 0o700)?;
-        let root_lock = acquire_root_lock(&root)?;
         let packed = PackedSegmentStore::open(&root)?;
-        Ok(Self {
+        Ok(Some(Self {
             root,
             limits: RwLock::new(limits),
             _root_lock: root_lock,
@@ -799,7 +862,7 @@ impl HandoffSegmentStore {
             quarantined_objects: AtomicU64::new(0),
             inflight_segments: Mutex::new(std::collections::BTreeMap::new()),
             packed,
-        })
+        }))
     }
 
     pub fn root(&self) -> &Path {
@@ -1144,29 +1207,36 @@ impl HandoffSegmentStore {
     }
 
     /// Store one spill's logical segments in one immutable physical pack.
-    pub fn try_put_segments<'store>(
-        &'store self,
+    pub fn try_put_segments(
+        &self,
         segments: &[&[u8]],
-    ) -> Result<Result<Vec<StoredSegment<'store>>, WriteRefusal>> {
-        let digests = segments
+    ) -> Result<Result<Vec<StoredSegment<'_>>, WriteRefusal>> {
+        let inputs = segments
             .iter()
-            .map(|bytes| segment_digest(bytes))
+            .map(|bytes| (segment_digest(bytes), *bytes))
             .collect::<Vec<_>>();
-        let holds = digests
+        let inputs = inputs
             .iter()
-            .map(|digest| self.hold_segment(digest))
-            .collect::<Vec<_>>();
-        let inputs = digests
-            .iter()
-            .zip(segments)
             .map(|(digest, bytes)| (digest.as_str(), *bytes))
             .collect::<Vec<_>>();
-        let estimated = self.packed.estimated_new_bytes(&inputs);
+        self.try_put_hashed_segments(&inputs)
+    }
+
+    /// Callers must compute each digest from the supplied immutable slice.
+    pub(crate) fn try_put_hashed_segments(
+        &self,
+        inputs: &[(&str, &[u8])],
+    ) -> Result<Result<Vec<StoredSegment<'_>>, WriteRefusal>> {
+        let holds = inputs
+            .iter()
+            .map(|(digest, _)| self.hold_segment(digest))
+            .collect::<Vec<_>>();
+        let estimated = self.packed.estimated_new_bytes(inputs);
         let reservation = match self.reserve(estimated)? {
             Ok(reservation) => reservation,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let (packed, new_bytes) = match self.packed.write_batch(&inputs) {
+        let (packed, new_bytes) = match self.packed.write_batch(inputs) {
             Ok(result) => result,
             Err(error) => {
                 self.invalidate_usage();
@@ -1175,13 +1245,12 @@ impl HandoffSegmentStore {
         };
         self.add_usage_bytes(new_bytes);
         drop(reservation);
-        Ok(Ok(digests
-            .into_iter()
+        Ok(Ok(inputs
+            .iter()
             .zip(holds)
             .zip(packed)
-            .zip(segments)
-            .map(|(((digest, hold), packed), bytes)| StoredSegment {
-                digest,
+            .map(|(((digest, bytes), hold), packed)| StoredSegment {
+                digest: (*digest).to_owned(),
                 put: SegmentPut {
                     new: packed.new,
                     bytes: bytes.len() as u64,
@@ -1410,13 +1479,14 @@ impl HandoffSegmentStore {
         Ok(entries.into_iter().map(|(_, stem)| stem).collect())
     }
 
-    /// Assemble the full payload for a manifest, verifying every segment
-    /// digest, the tiling, and the whole-payload digest.
+    /// Assemble a checkpoint from verified pages. Legacy handoff manifests
+    /// additionally verify the digest of the assembled bytes.
     pub fn assemble(&self, manifest: &HandoffManifest) -> Result<Vec<u8>> {
         validate_manifest_compatibility(manifest)?;
         let total = usize::try_from(manifest.total_bytes).context("payload exceeds usize")?;
         let mut payload = Vec::with_capacity(total);
-        let mut payload_hasher = blake3::Hasher::new();
+        let mut payload_hasher =
+            (manifest.version != CHECKPOINT_MANIFEST_VERSION).then(blake3::Hasher::new);
         let locations = self
             .packed
             .load_manifest_index(&manifest.payload_digest, manifest.segments.len())?;
@@ -1449,21 +1519,25 @@ impl HandoffSegmentStore {
                     output_offset: segment.offset,
                 });
             } else {
-                self.append_packed(&packed_requests, &mut payload, &mut payload_hasher)?;
+                self.append_packed(&packed_requests, &mut payload, payload_hasher.as_mut())?;
                 packed_requests.clear();
                 let bytes = self.read_segment(&segment.digest)?;
-                payload_hasher.update(&bytes);
+                if let Some(hasher) = &mut payload_hasher {
+                    hasher.update(&bytes);
+                }
                 payload.extend_from_slice(&bytes);
             }
         }
-        self.append_packed(&packed_requests, &mut payload, &mut payload_hasher)?;
+        self.append_packed(&packed_requests, &mut payload, payload_hasher.as_mut())?;
         if payload.len() != total {
             bail!(
                 "assembled {} bytes but manifest records {total}",
                 payload.len()
             );
         }
-        if payload_hasher.finalize().to_hex().as_str() != manifest.payload_digest {
+        if payload_hasher
+            .is_some_and(|hasher| hasher.finalize().to_hex().as_str() != manifest.payload_digest)
+        {
             bail!("assembled payload failed manifest digest verification");
         }
         Ok(payload)
@@ -1473,12 +1547,9 @@ impl HandoffSegmentStore {
         &self,
         requests: &[PackedReadRequest<'_>],
         payload: &mut Vec<u8>,
-        payload_hasher: &mut blake3::Hasher,
+        payload_hasher: Option<&mut blake3::Hasher>,
     ) -> Result<()> {
-        match self
-            .packed
-            .append_many(requests, payload, Some(payload_hasher))
-        {
+        match self.packed.append_many(requests, payload, payload_hasher) {
             Ok(()) => Ok(()),
             Err(failure) => {
                 let path = self.packed.pack_path(&failure.pack_digest);
@@ -1721,10 +1792,7 @@ impl HandoffSegmentStore {
 
     /// The level eviction drops to once it runs.
     fn low_water_bytes(&self) -> u64 {
-        self.limits()
-            .budget_bytes
-            .saturating_mul(EVICTION_LOW_WATER_PERCENT)
-            / 100
+        self.limits().low_water_bytes().unwrap_or_default()
     }
 
     /// Evict until managed usage is at or below `target_bytes`.
@@ -1973,8 +2041,13 @@ fn reject_unsupported_codec(manifest: &HandoffManifest) -> Result<()> {
 /// and the two legacy formats (pre-codec and payload-level-codec).
 fn manifest_version_is_supported(version: u32) -> bool {
     version == MANIFEST_VERSION
+        || version == CHECKPOINT_MANIFEST_VERSION
         || version == LEGACY_MANIFEST_VERSION
         || version == LEGACY_PAYLOAD_CODEC_MANIFEST_VERSION
+}
+
+fn manifest_has_segment_codecs(version: u32) -> bool {
+    matches!(version, MANIFEST_VERSION | CHECKPOINT_MANIFEST_VERSION)
 }
 
 /// Reject a manifest whose segment codec identities this build cannot decode,
@@ -2010,7 +2083,7 @@ fn reject_unsupported_segment_codecs(manifest: &HandoffManifest) -> Result<()> {
         .as_deref()
         .is_some_and(|descriptor| serde_json::from_str::<serde_json::Value>(descriptor).is_ok());
     if has_native_kv
-        && (manifest.version != MANIFEST_VERSION
+        && (!manifest_has_segment_codecs(manifest.version)
             || manifest.payload_kind != "kv-recurrent"
             || manifest.kv_bytes == 0
             || !has_runtime_descriptor
@@ -2023,7 +2096,7 @@ fn reject_unsupported_segment_codecs(manifest: &HandoffManifest) -> Result<()> {
         );
     }
     if has_cachegen_kv
-        && (manifest.version != MANIFEST_VERSION
+        && (!manifest_has_segment_codecs(manifest.version)
             || manifest.payload_kind != "kv-recurrent"
             || manifest.kv_bytes == 0
             || manifest.kv_decoded_bytes == 0
@@ -2157,7 +2230,8 @@ fn validate_manifest_compatibility(manifest: &HandoffManifest) -> Result<()> {
             manifest.version
         );
     }
-    if manifest.version == MANIFEST_VERSION {
+    manifest.verify_checkpoint()?;
+    if manifest_has_segment_codecs(manifest.version) {
         require_v4_segment_identities(manifest)?;
     }
     reject_unsupported_codec(manifest)?;
@@ -2168,7 +2242,7 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
     let mut manifest: HandoffManifest =
         serde_json::from_slice(bytes).context("malformed manifest")?;
     match manifest.version {
-        MANIFEST_VERSION => {
+        MANIFEST_VERSION | CHECKPOINT_MANIFEST_VERSION => {
             // The current format must stamp both the payload codec and every
             // per-segment codec identity explicitly. A missing field means it
             // was stripped to force a reinterpretation of bytes this build
@@ -2217,6 +2291,7 @@ fn decode_manifest(payload_digest: &str, bytes: &[u8]) -> Result<HandoffManifest
     // and a direct load fails.
     reject_unsupported_codec(&manifest)?;
     reject_unsupported_segment_codecs(&manifest)?;
+    manifest.verify_checkpoint()?;
     if manifest.payload_digest != payload_digest {
         bail!(
             "manifest key {payload_digest} disagrees with payload digest {}",

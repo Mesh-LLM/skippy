@@ -1,4 +1,4 @@
-From 78878c7d68e1f334f8d798bf17c0be70a2498091 Mon Sep 17 00:00:00 2001
+From 446609ff2f676b33172a7a343c56c39f0560cf03 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Thu, 29 Oct 2026 19:55:52 -0400
 Subject: [PATCH] skippy: report published layer inputs including head input
@@ -10,7 +10,7 @@ Subject: [PATCH] skippy: report published layer inputs including head input
  3 files changed, 104 insertions(+), 1 deletion(-)
 
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 2657085306eae301b88dde6fa09f57c6e0cbf571..2bdbaed596961785e4915919ff33d969ec3a0b98 100644
+index 28601c0e2..b6e03da05 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -25,6 +25,7 @@
@@ -33,7 +33,7 @@ index 2657085306eae301b88dde6fa09f57c6e0cbf571..2bdbaed596961785e4915919ff33d969
  
      if (cparams.embeddings_layer_inp[lid] == enable) return;
      ++computation_generation;
-@@ -2278,6 +2280,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -2281,6 +2283,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
  int llama_context::decode(
          const llama_batch_ext & batch_inp,
          const skippy_graph_build_inputs & graph_build_inputs) {
@@ -41,7 +41,7 @@ index 2657085306eae301b88dde6fa09f57c6e0cbf571..2bdbaed596961785e4915919ff33d969
      if (!memory) {
          LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
          return encode(batch_inp, graph_build_inputs);
-@@ -3190,6 +3193,43 @@ bool llama_context::get_input_activation_frontier(std::vector<skippy_activation_
+@@ -3198,6 +3201,43 @@ bool llama_context::get_input_activation_frontier(std::vector<skippy_activation_
      return true;
  }
  
@@ -85,7 +85,7 @@ index 2657085306eae301b88dde6fa09f57c6e0cbf571..2bdbaed596961785e4915919ff33d969
  ggml_cgraph * llama_context::graph_reserve(uint32_t                          n_tokens,
                                             uint32_t                          n_seqs,
                                             uint32_t                          n_outputs,
-@@ -5133,6 +5173,10 @@ void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool valu
+@@ -5141,6 +5181,10 @@ void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool valu
      ctx->set_embeddings_layer_inp(lid, value);
  }
  
@@ -97,7 +97,7 @@ index 2657085306eae301b88dde6fa09f57c6e0cbf571..2bdbaed596961785e4915919ff33d969
      ctx->set_nextn_layer_offset(offset);
  }
 diff --git a/src/llama-context.h b/src/llama-context.h
-index c26fdd61584b9ae677f530871d7b0a401bf25da7..75cea4e84b48484ab40020c4508219d9ee97acb3 100644
+index c26fdd615..75cea4e84 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -14,6 +14,7 @@
@@ -129,7 +129,7 @@ index c26fdd61584b9ae677f530871d7b0a401bf25da7..75cea4e84b48484ab40020c4508219d9
      const skippy_graph_build_inputs graph_build_inputs;
      uint64_t computation_generation = 0;
 diff --git a/src/llama-ext.h b/src/llama-ext.h
-index e5f2e6c919019ad07667c8cd6b54b993a5ea2d54..f9c4b0c65f5a937fc555318978103c7818199e44 100644
+index e5f2e6c91..f9c4b0c65 100644
 --- a/src/llama-ext.h
 +++ b/src/llama-ext.h
 @@ -152,6 +152,58 @@ LLAMA_API bool llama_batch_ext_set_decision_group(struct llama_batch_ext * batch
@@ -191,3 +191,6 @@ index e5f2e6c919019ad07667c8cd6b54b993a5ea2d54..f9c4b0c65f5a937fc555318978103c78
  //
  // model/context data extraction
  //
+-- 
+2.56.0
+

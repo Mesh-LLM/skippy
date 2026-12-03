@@ -1,4 +1,4 @@
-From f6cd476f77ac6a540e6f66bda6118e07e2765906 Mon Sep 17 00:00:00 2001
+From 9bc0ef8b8a4f12dcc6a42231ef0a2430dfe66938 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Mon, 9 Nov 2026 09:20:42 +1100
 Subject: [PATCH] test(skippy): cover head-input publication and stage capture
@@ -15,10 +15,10 @@ case runs in native-rollback mode.
  3 files changed, 134 insertions(+), 17 deletions(-)
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 4f568de0fac3147fea085e7132fba962463a8a61..6d41c77f9a7ac91e1794f0d08d5b5a150400a1a3 100644
+index 54da7a04c..206014c4d 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -532,6 +532,9 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -548,6 +548,9 @@ if (LLAMA_STAGE_BUILD_TESTS)
      # lfm2's fixture slides its attention window, so it checkpoints every window.
      add_skippy_verify_rollback_test(lfm2 lfm2-dense.gguf sliding-window)
      add_skippy_verify_rollback_test(glm5-next glm5-next-moe.gguf)
@@ -28,7 +28,7 @@ index 4f568de0fac3147fea085e7132fba962463a8a61..6d41c77f9a7ac91e1794f0d08d5b5a15
      add_executable(skippy-backend-sample-capacity skippy/tests/backend_sample_capacity.cpp)
      target_include_directories(skippy-backend-sample-capacity PRIVATE .)
      target_compile_features(skippy-backend-sample-capacity PRIVATE cxx_std_17)
-@@ -851,6 +854,19 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -869,6 +872,19 @@ if (LLAMA_STAGE_BUILD_TESTS)
      set_tests_properties(skippy_noalloc_graph_planning_recurrent_rollback PROPERTIES
          FIXTURES_REQUIRED skippy-noalloc-nemotron-h-fixture)
  
@@ -49,7 +49,7 @@ index 4f568de0fac3147fea085e7132fba962463a8a61..6d41c77f9a7ac91e1794f0d08d5b5a15
          NAME skippy_generate_mamba2_fixture
          COMMAND skippy-model-fixture-generator
 diff --git a/src/skippy/tests/graph_build_inputs.cpp b/src/skippy/tests/graph_build_inputs.cpp
-index 5fbf171f8352adf1e41e18087c7fa1a1da4f35bd..628ef1174150248e01de311bbae58bc18dce1233 100644
+index 5fbf171f8..628ef1174 100644
 --- a/src/skippy/tests/graph_build_inputs.cpp
 +++ b/src/skippy/tests/graph_build_inputs.cpp
 @@ -13,7 +13,9 @@ static const skippy::log_gate::installer skippy_log_gate_installer{};
@@ -236,7 +236,7 @@ index 5fbf171f8352adf1e41e18087c7fa1a1da4f35bd..628ef1174150248e01de311bbae58bc1
          return rc;
      }
 diff --git a/src/skippy/tests/graph_contract_cases.cmake b/src/skippy/tests/graph_contract_cases.cmake
-index 0d1bbf6e729562f1ea075700522c740cb50f8a69..fdcdc631fa672bdd052fa77e3e3b9bbd74a749e9 100644
+index 0d1bbf6e7..fdcdc631f 100644
 --- a/src/skippy/tests/graph_contract_cases.cmake
 +++ b/src/skippy/tests/graph_contract_cases.cmake
 @@ -135,3 +135,26 @@ add_test(NAME skippy_glm5_next_stage_layer_inputs COMMAND skippy-graph-build-inp
@@ -266,3 +266,6 @@ index 0d1bbf6e729562f1ea075700522c740cb50f8a69..fdcdc631fa672bdd052fa77e3e3b9bbd
 +    "${SKIPPY_MODEL_FIXTURE_DIR}/contract-qwen3-dense/graph-contract.gguf" 0)
 +set_tests_properties(skippy_qwen3_head_input_not_published PROPERTIES
 +    FIXTURES_REQUIRED contract-qwen3-dense TIMEOUT 900)
+-- 
+2.56.0
+

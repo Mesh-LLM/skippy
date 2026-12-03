@@ -1,9 +1,12 @@
-From 62df298ca530d31b8772ace3f538ec549317d451 Mon Sep 17 00:00:00 2001
+From 86068b7e95e653440da2a8eb85645591c2aacf96 Mon Sep 17 00:00:00 2001
 From: James Dumay <james@generalinference.xyz>
 Date: Tue, 13 Oct 2026 22:06:43 +1100
 Subject: [PATCH] test(skippy): cover live graph and state contracts
 
+Co-authored-by: Melkor <b36010fa5b9ec1747270cff036f6b47ff5dce56f179564e169fcb6cdc64c836b@buzz.gdk.so>
 ---
+ src/CMakeLists.txt                            |    9 +
+ src/skippy/tests/async_state.cpp              |  245 +++
  .../tests/cast_destination_regression.h       |   27 +
  src/skippy/tests/embedding_input_regression.h |   91 +
  src/skippy/tests/graph_build_inputs.cpp       |  948 ++++++++++
@@ -42,7 +45,8 @@ Subject: [PATCH] test(skippy): cover live graph and state contracts
  tests/test-skippy-rerank-template.cpp         |   34 +
  tests/test-skippy-sampling-suppress.cpp       |   90 +
  ...st-skippy-verify-checkpoint-retirement.cpp |   26 +
- 38 files changed, 10270 insertions(+), 30 deletions(-)
+ 40 files changed, 10524 insertions(+), 30 deletions(-)
+ create mode 100644 src/skippy/tests/async_state.cpp
  create mode 100644 src/skippy/tests/cast_destination_regression.h
  create mode 100644 src/skippy/tests/embedding_input_regression.h
  create mode 100644 src/skippy/tests/graph_build_inputs.cpp
@@ -76,9 +80,280 @@ Subject: [PATCH] test(skippy): cover live graph and state contracts
  create mode 100644 tests/test-skippy-sampling-suppress.cpp
  create mode 100644 tests/test-skippy-verify-checkpoint-retirement.cpp
 
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 2bc7d6f6e..dc8465589 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -270,6 +270,15 @@ if (LLAMA_STAGE_BUILD_TESTS)
+     set_tests_properties(skippy_runtime_event_native_model_load_production PROPERTIES
+         FIXTURES_REQUIRED skippy-model-loader-fixtures)
+ 
++    add_executable(skippy-async-state-test skippy/tests/async_state.cpp)
++    target_include_directories(skippy-async-state-test PRIVATE .)
++    target_compile_features(skippy-async-state-test PRIVATE cxx_std_17)
++    target_link_libraries(skippy-async-state-test PRIVATE llama)
++    add_test(NAME skippy_async_state_contracts COMMAND skippy-async-state-test
++        "${SKIPPY_MODEL_FIXTURE_DIR}/gemma-dense.gguf")
++    set_tests_properties(skippy_async_state_contracts PROPERTIES
++        FIXTURES_REQUIRED skippy-model-loader-fixtures)
++
+     add_executable(skippy-noalloc-graph-planning
+         skippy/tests/noalloc_graph_planning.cpp)
+     target_include_directories(skippy-noalloc-graph-planning PRIVATE .)
+diff --git a/src/skippy/tests/async_state.cpp b/src/skippy/tests/async_state.cpp
+new file mode 100644
+index 000000000..efe8d28ba
+--- /dev/null
++++ b/src/skippy/tests/async_state.cpp
+@@ -0,0 +1,245 @@
++#include "../runtime_support.h"
++#include "../runtime_types.h"
++#include "../selected_logits.h"
++#include "skippy.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++#define CHECK(condition)                                                                        \
++    do {                                                                                        \
++        if (!(condition)) {                                                                     \
++            std::fprintf(stderr, "CHECK failed: %s (%s:%d)\n", #condition, __FILE__, __LINE__); \
++            std::exit(1);                                                                       \
++        }                                                                                       \
++    } while (0)
++
++namespace {
++
++void queue_prefill(skippy_session * session) {
++    const llama_token        tokens[] = { 0, 1 };
++    skippy_iteration_request request{};
++    request.session        = session;
++    request.token_ids      = tokens;
++    request.token_count    = 2;
++    size_t         sampled = 0;
++    skippy_error * error   = nullptr;
++    CHECK(skippy_iteration_batch_sampled(&request, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0, &sampled,
++                                         &error) == SKIPPY_STATUS_OK);
++    CHECK(sampled == 0);
++    CHECK(session->stage_model->context_work_pending.load());
++}
++
++void test_import_error_fences(skippy_session * source, skippy_session * fresh) {
++    skippy_kv_page_desc page{};
++    page.codec             = UINT32_MAX;
++    const uint8_t  payload = 0;
++    skippy_error * error   = nullptr;
++    queue_prefill(source);
++    CHECK(skippy_import_kv_page(source, &page, &payload, 1, &error) == SKIPPY_STATUS_INVALID_ARGUMENT);
++    CHECK(!source->stage_model->context_work_pending.load());
++    skippy_error_free(error);
++    error = nullptr;
++
++    // A failed import has no trailing fence; it must drain the shared context
++    // before entering the mutation/rollback path, even on another lane.
++    queue_prefill(source);
++    skippy_cachegen_record_v1 record{};
++    CHECK(skippy_import_cachegen_kv_page_v1(fresh, &page, &record, 1, &error) == SKIPPY_STATUS_INVALID_ARGUMENT);
++    CHECK(!source->stage_model->context_work_pending.load());
++    skippy_error_free(error);
++}
++
++void test_plain_restore_parity(skippy_session * source, skippy_session * target) {
++    skippy_error * error = nullptr;
++    CHECK(skippy_session_reset(source, &error) == SKIPPY_STATUS_OK);
++    queue_prefill(source);
++    skippy_kv_page_desc page{};
++    size_t              bytes  = 0;
++    const int           layers = source->stage_model->model->hparams.n_layer();
++    CHECK(skippy_export_kv_page(source, 0, layers, 0, 2, &page, nullptr, 0, &bytes, &error) ==
++          SKIPPY_STATUS_BUFFER_TOO_SMALL);
++    skippy_error_free(error);
++    error = nullptr;
++    CHECK(bytes > 0);
++    std::vector<uint8_t> payload(bytes);
++    CHECK(skippy_export_kv_page(source, 0, layers, 0, 2, &page, payload.data(), payload.size(), &bytes, &error) ==
++          SKIPPY_STATUS_OK);
++
++    const int                vocab    = llama_vocab_n_tokens(llama_model_get_vocab(source->stage_model->model));
++    const int                selected = std::min(vocab, static_cast<int>(SKIPPY_MAX_SELECTED_TOKENS));
++    std::vector<llama_token> ids(selected);
++    for (int i = 0; i < selected; ++i) {
++        ids[i] = selected == 1 ? 0 : static_cast<int64_t>(i) * (vocab - 1) / (selected - 1);
++    }
++    std::vector<float> reference(selected);
++    for (int attempt = 0; attempt < 9; ++attempt) {
++        CHECK(skippy_session_reset(source, &error) == SKIPPY_STATUS_OK);
++        CHECK(skippy_session_reset(target, &error) == SKIPPY_STATUS_OK);
++        queue_prefill(source);
++        if (attempt == 0) {
++            source->ctx->synchronize();
++            skippy_mark_context_synchronized(source->stage_model);
++        }
++        CHECK(skippy_import_kv_page(target, &page, payload.data(), payload.size(), &error) == SKIPPY_STATUS_OK);
++        CHECK(!source->stage_model->context_work_pending.load());
++        std::vector<float>         scores(selected);
++        skippy_token_score_request readout{ ids.data(), ids.size(), scores.data() };
++        const llama_token          token = 2;
++        skippy_iteration_request   request{};
++        request.session     = target;
++        request.token_ids   = &token;
++        request.token_count = 1;
++        request.readout     = &readout;
++        size_t sampled      = 0;
++        CHECK(skippy_iteration_batch_sampled(&request, 1, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0,
++                                             &sampled, &error) == SKIPPY_STATUS_OK);
++        CHECK(sampled == 0);
++        if (attempt == 0) {
++            reference = scores;
++        }
++        for (int i = 0; i < selected; ++i) {
++            CHECK(std::isfinite(scores[i]));
++            CHECK(std::fabs(scores[i] - reference[i]) <= 1e-5f);
++        }
++    }
++    CHECK(skippy_session_reset(source, &error) == SKIPPY_STATUS_OK);
++    CHECK(skippy_session_reset(target, &error) == SKIPPY_STATUS_OK);
++}
++
++void decode_attached_samplers(skippy_session * first, skippy_session * second, llama_pos position) {
++    llama_batch batch = llama_batch_init(2, 0, 1);
++    batch.n_tokens    = 2;
++    for (int i = 0; i < 2; ++i) {
++        batch.token[i]     = 1;
++        batch.pos[i]       = position;
++        batch.n_seq_id[i]  = 1;
++        batch.seq_id[i][0] = i == 0 ? first->seq_id : second->seq_id;
++        batch.logits[i]    = 1;
++    }
++    CHECK(llama_decode(first->ctx, batch) == 0);
++    first->ctx->synchronize();
++    CHECK(llama_get_sampled_token_ith(first->ctx, 0) != LLAMA_TOKEN_NULL);
++    CHECK(llama_get_sampled_token_ith(first->ctx, 1) != LLAMA_TOKEN_NULL);
++    llama_batch_free(batch);
++}
++
++void test_pooled_embedding_accounting(const skippy_model * model) {
++    auto params            = llama_context_default_params();
++    params.n_ctx           = 64;
++    params.n_batch         = 64;
++    params.n_ubatch        = 64;
++    params.n_threads       = 1;
++    params.n_threads_batch = 1;
++    params.embeddings      = true;
++    params.pooling_type    = LLAMA_POOLING_TYPE_MEAN;
++    params.no_perf         = false;
++    llama_context * ctx    = llama_init_from_model(model->model, params);
++    CHECK(ctx != nullptr);
++
++    llama_token tokens[] = { 0, 1, 2 };
++    const auto first     = llama_batch_get_one(tokens, 2);
++    const auto second    = llama_batch_get_one(tokens, 3);
++
++    // Size the output buffer before measuring the embedding cleanup fence.
++    CHECK(llama_decode(ctx, second) == 0);
++    CHECK(llama_get_embeddings_seq(ctx, 0) != nullptr);
++    llama_perf_context_reset(ctx);
++
++    CHECK(llama_decode(ctx, first) == 0);
++    // Starting the second batch fences the first batch's pooled outputs.
++    CHECK(llama_decode(ctx, second) == 0);
++    CHECK(llama_perf_context(ctx).n_p_eval == first.n_tokens);
++    llama_synchronize(ctx);
++    CHECK(llama_get_embeddings_seq(ctx, 0) != nullptr);
++    CHECK(llama_perf_context(ctx).n_p_eval == first.n_tokens + second.n_tokens);
++    llama_free(ctx);
++}
++
++void test_sampler_reservations(skippy_session * first, skippy_session * second) {
++    skippy_sampling_config sampling{};
++    sampling.version                 = 1;
++    sampling.flags                   = SKIPPY_SAMPLING_FLAG_ENABLED;
++    sampling.repeat_penalty          = 1.0f;
++    sampling.reasoning_budget_tokens = -1;
++    skippy_error * error             = nullptr;
++    CHECK(skippy_session_configure_chat_sampling(first, &sampling, "{}", 0, &error) == SKIPPY_STATUS_OK);
++    CHECK(first->sampling_backend_enabled);
++    first->ctx->sched_reserve();
++    uint64_t reserved = first->ctx->get_sched_reserve_count();
++
++    first->ctx->set_embeddings(true);
++    llama_sampler * shape_chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
++    llama_sampler_chain_add(shape_chain, llama_sampler_init_dist(42));
++    CHECK(llama_set_sampler(first->ctx, first->seq_id, shape_chain));
++    first->ctx->sched_reserve();
++    CHECK(first->ctx->get_sched_reserve_count() > reserved);
++    first->ctx->set_embeddings(false);
++    first->ctx->sched_reserve();
++    reserved = first->ctx->get_sched_reserve_count();
++
++    CHECK(skippy_session_configure_chat_sampling(second, &sampling, "{}", 0, &error) == SKIPPY_STATUS_OK);
++    CHECK(second->sampling_backend_enabled);
++    first->ctx->sched_reserve();
++    CHECK(first->ctx->get_sched_reserve_count() > reserved);
++    reserved = first->ctx->get_sched_reserve_count();
++
++    decode_attached_samplers(first, second, 0);
++    llama_sampler * replacement = llama_sampler_chain_init(llama_sampler_chain_default_params());
++    llama_sampler_chain_add(replacement, llama_sampler_init_top_k(20));
++    llama_sampler_chain_add(replacement, llama_sampler_init_dist(88));
++    CHECK(llama_set_sampler(first->ctx, first->seq_id, replacement));
++    first->ctx->sched_reserve();
++    CHECK(first->ctx->get_sched_reserve_count() > reserved);
++    decode_attached_samplers(first, second, 1);
++    const uint64_t reserved_before_detach = first->ctx->get_sched_reserve_count();
++    CHECK(llama_set_sampler(first->ctx, first->seq_id, nullptr));
++    first->ctx->sched_reserve();
++    CHECK(first->ctx->get_sched_reserve_count() == reserved_before_detach);
++    llama_sampler_free(replacement);
++    llama_sampler_free(shape_chain);
++}
++
++}  // namespace
++
++int main(int argc, char ** argv) {
++    CHECK(argc >= 2 && argc <= 4);
++    const char * mode = argc == 4 ? argv[3] : "all";
++    CHECK(std::strcmp(mode, "all") == 0 || std::strcmp(mode, "imports") == 0 || std::strcmp(mode, "restore") == 0 ||
++          std::strcmp(mode, "samplers") == 0);
++    skippy_runtime_config config   = skippy_runtime_config_default();
++    config.lane_count              = 2;
++    config.n_batch                 = 64;
++    config.n_ubatch                = 64;
++    config.selected_backend_device = argc >= 3 ? argv[2] : "CPU";
++    config.n_gpu_layers            = std::strcmp(config.selected_backend_device, "CPU") == 0 ? 0 : 99;
++    skippy_model * model           = nullptr;
++    skippy_error * error           = nullptr;
++    CHECK(skippy_model_open(argv[1], &config, &model, &error) == SKIPPY_STATUS_OK);
++    skippy_session * first  = nullptr;
++    skippy_session * second = nullptr;
++    CHECK(skippy_session_create(model, &first, &error) == SKIPPY_STATUS_OK);
++    CHECK(skippy_session_create(model, &second, &error) == SKIPPY_STATUS_OK);
++    if (std::strcmp(mode, "all") == 0 || std::strcmp(mode, "imports") == 0) {
++        test_import_error_fences(first, second);
++    }
++    if (std::strcmp(mode, "all") == 0 || std::strcmp(mode, "restore") == 0) {
++        test_plain_restore_parity(first, second);
++    }
++    CHECK(skippy_session_reset(first, &error) == SKIPPY_STATUS_OK);
++    if (std::strcmp(mode, "all") == 0 || std::strcmp(mode, "samplers") == 0) {
++        test_sampler_reservations(first, second);
++    }
++    CHECK(skippy_session_free(first, &error) == SKIPPY_STATUS_OK);
++    CHECK(skippy_session_free(second, &error) == SKIPPY_STATUS_OK);
++    if (std::strcmp(mode, "all") == 0) {
++        test_pooled_embedding_accounting(model);
++    }
++    CHECK(skippy_model_free(model, &error) == SKIPPY_STATUS_OK);
++    return 0;
++}
 diff --git a/src/skippy/tests/cast_destination_regression.h b/src/skippy/tests/cast_destination_regression.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..84da82c91140944ce7c2b4e6cb9aaa7f4d1b555c
+index 000000000..84da82c91
 --- /dev/null
 +++ b/src/skippy/tests/cast_destination_regression.h
 @@ -0,0 +1,27 @@
@@ -111,7 +386,7 @@ index 0000000000000000000000000000000000000000..84da82c91140944ce7c2b4e6cb9aaa7f
 +}
 diff --git a/src/skippy/tests/embedding_input_regression.h b/src/skippy/tests/embedding_input_regression.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..803489be0755fc4e731a9efe9afcf3bf4ebaa889
+index 000000000..803489be0
 --- /dev/null
 +++ b/src/skippy/tests/embedding_input_regression.h
 @@ -0,0 +1,91 @@
@@ -208,7 +483,7 @@ index 0000000000000000000000000000000000000000..803489be0755fc4e731a9efe9afcf3bf
 +}
 diff --git a/src/skippy/tests/graph_build_inputs.cpp b/src/skippy/tests/graph_build_inputs.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1a028195e12723dc09efd6b2dcdddaebd4251a4
+index 000000000..f1a028195
 --- /dev/null
 +++ b/src/skippy/tests/graph_build_inputs.cpp
 @@ -0,0 +1,948 @@
@@ -1162,7 +1437,7 @@ index 0000000000000000000000000000000000000000..f1a028195e12723dc09efd6b2dcdddae
 +}
 diff --git a/src/skippy/tests/graph_contract_cases.cmake b/src/skippy/tests/graph_contract_cases.cmake
 new file mode 100644
-index 0000000000000000000000000000000000000000..4ee862411340737eaf63fe9bbd3e3268b444d413
+index 000000000..4ee862411
 --- /dev/null
 +++ b/src/skippy/tests/graph_contract_cases.cmake
 @@ -0,0 +1,120 @@
@@ -1288,7 +1563,7 @@ index 0000000000000000000000000000000000000000..4ee862411340737eaf63fe9bbd3e3268
 +    FIXTURES_REQUIRED contract-glm53-synthetic TIMEOUT 900)
 diff --git a/src/skippy/tests/graph_contract_checks.h b/src/skippy/tests/graph_contract_checks.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..69844b1f896bf4b4b40cc5202246f195b5668220
+index 000000000..69844b1f8
 --- /dev/null
 +++ b/src/skippy/tests/graph_contract_checks.h
 @@ -0,0 +1,138 @@
@@ -1432,7 +1707,7 @@ index 0000000000000000000000000000000000000000..69844b1f896bf4b4b40cc5202246f195
 +}
 diff --git a/src/skippy/tests/graph_contract_models.cpp b/src/skippy/tests/graph_contract_models.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5dd31d608d3b35896992a24eabb984893505ddd9
+index 000000000..5dd31d608
 --- /dev/null
 +++ b/src/skippy/tests/graph_contract_models.cpp
 @@ -0,0 +1,223 @@
@@ -1661,7 +1936,7 @@ index 0000000000000000000000000000000000000000..5dd31d608d3b35896992a24eabb98489
 +}
 diff --git a/src/skippy/tests/hardware_application_probe.cpp b/src/skippy/tests/hardware_application_probe.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..cfc17776b8f58f26654a160d4ee75deb88f4ee67
+index 000000000..cfc17776b
 --- /dev/null
 +++ b/src/skippy/tests/hardware_application_probe.cpp
 @@ -0,0 +1,78 @@
@@ -1745,7 +2020,7 @@ index 0000000000000000000000000000000000000000..cfc17776b8f58f26654a160d4ee75deb
 +}
 diff --git a/src/skippy/tests/input_capabilities.cpp b/src/skippy/tests/input_capabilities.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..e4902c3d26ef99e1618630726bfc4132470ec7fa
+index 000000000..e4902c3d2
 --- /dev/null
 +++ b/src/skippy/tests/input_capabilities.cpp
 @@ -0,0 +1,80 @@
@@ -1831,7 +2106,7 @@ index 0000000000000000000000000000000000000000..e4902c3d26ef99e1618630726bfc4132
 +}
 diff --git a/src/skippy/tests/input_leaf_state_regression.h b/src/skippy/tests/input_leaf_state_regression.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..33d3faca9f56b6926fcd7bb05e4470b2cd53b592
+index 000000000..33d3faca9
 --- /dev/null
 +++ b/src/skippy/tests/input_leaf_state_regression.h
 @@ -0,0 +1,49 @@
@@ -1886,7 +2161,7 @@ index 0000000000000000000000000000000000000000..33d3faca9f56b6926fcd7bb05e4470b2
 +}
 diff --git a/src/skippy/tests/live_graph_reference.h b/src/skippy/tests/live_graph_reference.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..73129bf076f48002e9f7010fbfef16c9a438f654
+index 000000000..73129bf07
 --- /dev/null
 +++ b/src/skippy/tests/live_graph_reference.h
 @@ -0,0 +1,194 @@
@@ -2086,7 +2361,7 @@ index 0000000000000000000000000000000000000000..73129bf076f48002e9f7010fbfef16c9
 +};
 diff --git a/src/skippy/tests/log_gate.h b/src/skippy/tests/log_gate.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..afafe0565442231095fd877319f2304bf6799ea9
+index 000000000..afafe0565
 --- /dev/null
 +++ b/src/skippy/tests/log_gate.h
 @@ -0,0 +1,138 @@
@@ -2230,7 +2505,7 @@ index 0000000000000000000000000000000000000000..afafe0565442231095fd877319f2304b
 +} // namespace skippy::log_gate
 diff --git a/src/skippy/tests/noalloc_graph_planning.cpp b/src/skippy/tests/noalloc_graph_planning.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7470f33093c372d6ba12826d1f45500d0a527ea0
+index 000000000..7470f3309
 --- /dev/null
 +++ b/src/skippy/tests/noalloc_graph_planning.cpp
 @@ -0,0 +1,1139 @@
@@ -3375,7 +3650,7 @@ index 0000000000000000000000000000000000000000..7470f33093c372d6ba12826d1f45500d
 +}
 diff --git a/src/skippy/tests/profile_residency.cpp b/src/skippy/tests/profile_residency.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..c63f518c6628b7258babf9b077ec36da71367e3a
+index 000000000..c63f518c6
 --- /dev/null
 +++ b/src/skippy/tests/profile_residency.cpp
 @@ -0,0 +1,232 @@
@@ -3613,7 +3888,7 @@ index 0000000000000000000000000000000000000000..c63f518c6628b7258babf9b077ec36da
 +}
 diff --git a/src/skippy/tests/renamed_multishard_planning.cpp b/src/skippy/tests/renamed_multishard_planning.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..720ba457a714f33af14b6a234f6b563da5e5846d
+index 000000000..720ba457a
 --- /dev/null
 +++ b/src/skippy/tests/renamed_multishard_planning.cpp
 @@ -0,0 +1,1667 @@
@@ -5286,7 +5561,7 @@ index 0000000000000000000000000000000000000000..720ba457a714f33af14b6a234f6b563d
 +}
 diff --git a/src/skippy/tests/residual_checkpoint_regression.h b/src/skippy/tests/residual_checkpoint_regression.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..31734bf5660b7b3c6db41785425e6eb2b2da3e44
+index 000000000..31734bf56
 --- /dev/null
 +++ b/src/skippy/tests/residual_checkpoint_regression.h
 @@ -0,0 +1,52 @@
@@ -5344,7 +5619,7 @@ index 0000000000000000000000000000000000000000..31734bf5660b7b3c6db41785425e6eb2
 +}
 diff --git a/src/skippy/tests/runtime_events.cpp b/src/skippy/tests/runtime_events.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..d764514ed16b47c3177cb3641d7686a9de7e05ba
+index 000000000..d764514ed
 --- /dev/null
 +++ b/src/skippy/tests/runtime_events.cpp
 @@ -0,0 +1,697 @@
@@ -6047,7 +6322,7 @@ index 0000000000000000000000000000000000000000..d764514ed16b47c3177cb3641d7686a9
 +}
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b191ecf34eb520294c09efe517676db6d9ab16bb
+index 000000000..b191ecf34
 --- /dev/null
 +++ b/src/skippy/tests/sampling_history.cpp
 @@ -0,0 +1,520 @@
@@ -6573,7 +6848,7 @@ index 0000000000000000000000000000000000000000..b191ecf34eb520294c09efe517676db6
 +}
 diff --git a/src/skippy/tests/stage_plan_header.c b/src/skippy/tests/stage_plan_header.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..2e5a5e1a6926cab5c1d6469ed319d58cc50112b6
+index 000000000..2e5a5e1a6
 --- /dev/null
 +++ b/src/skippy/tests/stage_plan_header.c
 @@ -0,0 +1,10 @@
@@ -6589,7 +6864,7 @@ index 0000000000000000000000000000000000000000..2e5a5e1a6926cab5c1d6469ed319d58c
 +}
 diff --git a/src/skippy/tests/stage_plan_header.cpp b/src/skippy/tests/stage_plan_header.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..beb86aaae57619dba877196b08ddd78b33167e79
+index 000000000..beb86aaae
 --- /dev/null
 +++ b/src/skippy/tests/stage_plan_header.cpp
 @@ -0,0 +1,13 @@
@@ -6608,7 +6883,7 @@ index 0000000000000000000000000000000000000000..beb86aaae57619dba877196b08ddd78b
 +}
 diff --git a/src/skippy/tests/stage_slice_plan.cpp b/src/skippy/tests/stage_slice_plan.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..21f659cbd3ba2c14ae0cbf24417334da3d32a791
+index 000000000..21f659cbd
 --- /dev/null
 +++ b/src/skippy/tests/stage_slice_plan.cpp
 @@ -0,0 +1,1200 @@
@@ -7813,7 +8088,7 @@ index 0000000000000000000000000000000000000000..21f659cbd3ba2c14ae0cbf24417334da
 +    return result;
 +}
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 46fd38d5f585170bceae9e6a648850dfdfa90fc5..3f6218e13f75152185292df3dfb6b5bb662ddd24 100644
+index 46fd38d5f..3f6218e13 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -181,7 +181,16 @@ set(LLAMA_CONTEXT_TEST_SRC
@@ -7881,7 +8156,7 @@ index 46fd38d5f585170bceae9e6a648850dfdfa90fc5..3f6218e13f75152185292df3dfb6b5bb
  llama_build(test-chat-analysis.cpp)
  llama_build_and_test(test-log.cpp  LABEL behavior)
 diff --git a/tests/test-chat-auto-parser.cpp b/tests/test-chat-auto-parser.cpp
-index b9a40718276b3c7aafd7b890f07ffaaef7486f12..7cc5c57f686508d742da92a12380a98c80cd557e 100644
+index b9a407182..7cc5c57f6 100644
 --- a/tests/test-chat-auto-parser.cpp
 +++ b/tests/test-chat-auto-parser.cpp
 @@ -74,9 +74,11 @@ static void test_laguna_s_preserve_reasoning(testing & t);
@@ -7962,7 +8237,7 @@ index b9a40718276b3c7aafd7b890f07ffaaef7486f12..7cc5c57f686508d742da92a12380a98c
  
  static void test_cohere_reasoning_detection(testing & t) {
 diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
-index cb075a75e86f114825d8379b247a8a5200650376..49d9417d4c88bed9351ce53beeea46bae6088f58 100644
+index cb075a75e..49d9417d4 100644
 --- a/tests/test-chat.cpp
 +++ b/tests/test-chat.cpp
 @@ -518,6 +518,21 @@ static common_chat_tool special_function_tool{
@@ -8233,7 +8508,7 @@ index cb075a75e86f114825d8379b247a8a5200650376..49d9417d4c88bed9351ce53beeea46ba
          return 0;
 diff --git a/tests/test-deepseek4-mtp.h b/tests/test-deepseek4-mtp.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..87a499031677d9714425c58c06d984017497757f
+index 000000000..87a499031
 --- /dev/null
 +++ b/tests/test-deepseek4-mtp.h
 @@ -0,0 +1,88 @@
@@ -8327,7 +8602,7 @@ index 0000000000000000000000000000000000000000..87a499031677d9714425c58c06d98401
 +}
 diff --git a/tests/test-graph-contract-fixture.h b/tests/test-graph-contract-fixture.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c45915888339575d44e94e5b62514dd7906cc3d8
+index 000000000..c45915888
 --- /dev/null
 +++ b/tests/test-graph-contract-fixture.h
 @@ -0,0 +1,155 @@
@@ -8487,7 +8762,7 @@ index 0000000000000000000000000000000000000000..c45915888339575d44e94e5b62514dd7
 +    return 0;
 +}
 diff --git a/tests/test-jinja.cpp b/tests/test-jinja.cpp
-index 624542838540c8aa47c6446cabc07b3a65983dab..fe4869cc1998f001712009ae9f4a7f6f0ec235b3 100644
+index 624542838..fe4869cc1 100644
 --- a/tests/test-jinja.cpp
 +++ b/tests/test-jinja.cpp
 @@ -3363,6 +3363,11 @@ sys.stdout.buffer.write(result.encode())
@@ -8503,7 +8778,7 @@ index 624542838540c8aa47c6446cabc07b3a65983dab..fe4869cc1998f001712009ae9f4a7f6f
      const size_t pos = path.find_last_of("/\\");
      return (pos == std::string::npos ? std::string(".") : path.substr(0, pos)) + "/../scripts/chat_tts_norm.py";
 diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
-index d7ecf29bf519f8d69419a42ee37d533b138349e5..f4c09dc492b8a092b4e5f2f2a38d7a7bf9257bf1 100644
+index d7ecf29bf..f4c09dc49 100644
 --- a/tests/test-llama-archs.cpp
 +++ b/tests/test-llama-archs.cpp
 @@ -7,12 +7,14 @@
@@ -9043,7 +9318,7 @@ index d7ecf29bf519f8d69419a42ee37d533b138349e5..f4c09dc492b8a092b4e5f2f2a38d7a7b
          if (kv_shift) {
              return test_kv_shift(arch_filter, seed, stdev, verbosity);
 diff --git a/tests/test-reasoning-budget.cpp b/tests/test-reasoning-budget.cpp
-index a50a10824db72654ee93c61cec753551e290cf72..e87e0b064b88b88e5e29f93b8c26ba6f1c508648 100644
+index a50a10824..e87e0b064 100644
 --- a/tests/test-reasoning-budget.cpp
 +++ b/tests/test-reasoning-budget.cpp
 @@ -1,5 +1,6 @@
@@ -9085,7 +9360,7 @@ index a50a10824db72654ee93c61cec753551e290cf72..e87e0b064b88b88e5e29f93b8c26ba6f
          auto * sampler = common_reasoning_budget_init(nullptr, start, end, {102}, 0, REASONING_BUDGET_FORCING);
 diff --git a/tests/test-skippy-activation-validation.cpp b/tests/test-skippy-activation-validation.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7466f03c119202b9501d3042adc95c2ec48cb84a
+index 000000000..7466f03c1
 --- /dev/null
 +++ b/tests/test-skippy-activation-validation.cpp
 @@ -0,0 +1,18 @@
@@ -9109,7 +9384,7 @@ index 0000000000000000000000000000000000000000..7466f03c119202b9501d3042adc95c2e
 +}
 diff --git a/tests/test-skippy-cachegen-import.cpp b/tests/test-skippy-cachegen-import.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..43cc3f7d6b6c06ffda668a68544d7585db66b32c
+index 000000000..43cc3f7d6
 --- /dev/null
 +++ b/tests/test-skippy-cachegen-import.cpp
 @@ -0,0 +1,347 @@
@@ -9462,7 +9737,7 @@ index 0000000000000000000000000000000000000000..43cc3f7d6b6c06ffda668a68544d7585
 +}
 diff --git a/tests/test-skippy-cachegen-metal.cpp b/tests/test-skippy-cachegen-metal.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..b15b5e53a6918b43d72d4ad7aedf531282214bdd
+index 000000000..b15b5e53a
 --- /dev/null
 +++ b/tests/test-skippy-cachegen-metal.cpp
 @@ -0,0 +1,399 @@
@@ -9867,7 +10142,7 @@ index 0000000000000000000000000000000000000000..b15b5e53a6918b43d72d4ad7aedf5312
 +}
 diff --git a/tests/test-skippy-kv-cells-contiguous.cpp b/tests/test-skippy-kv-cells-contiguous.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..0e95c35b29ff81c65f0a4fef6de24ae2e4b2a597
+index 000000000..0e95c35b2
 --- /dev/null
 +++ b/tests/test-skippy-kv-cells-contiguous.cpp
 @@ -0,0 +1,20 @@
@@ -9893,7 +10168,7 @@ index 0000000000000000000000000000000000000000..0e95c35b29ff81c65f0a4fef6de24ae2
 +}
 diff --git a/tests/test-skippy-kv-page-export.cpp b/tests/test-skippy-kv-page-export.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..30c88b49028395dea438ab6697a578463457d1b8
+index 000000000..30c88b490
 --- /dev/null
 +++ b/tests/test-skippy-kv-page-export.cpp
 @@ -0,0 +1,367 @@
@@ -10266,7 +10541,7 @@ index 0000000000000000000000000000000000000000..30c88b49028395dea438ab6697a57846
 +}
 diff --git a/tests/test-skippy-model-loader-accounting.cpp b/tests/test-skippy-model-loader-accounting.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..22b92c0a8513c9ea5c1983d942aba98dcd0acee0
+index 000000000..22b92c0a8
 --- /dev/null
 +++ b/tests/test-skippy-model-loader-accounting.cpp
 @@ -0,0 +1,320 @@
@@ -10592,7 +10867,7 @@ index 0000000000000000000000000000000000000000..22b92c0a8513c9ea5c1983d942aba98d
 +}
 diff --git a/tests/test-skippy-recurrent-state-roundtrip.cpp b/tests/test-skippy-recurrent-state-roundtrip.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..0fae7bbd4efbd65e862972e7bbed24e41a378753
+index 000000000..0fae7bbd4
 --- /dev/null
 +++ b/tests/test-skippy-recurrent-state-roundtrip.cpp
 @@ -0,0 +1,160 @@
@@ -10758,7 +11033,7 @@ index 0000000000000000000000000000000000000000..0fae7bbd4efbd65e862972e7bbed24e4
 +}
 diff --git a/tests/test-skippy-rerank-template.cpp b/tests/test-skippy-rerank-template.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..d6f9570ba4631f77a672fe080ff1d5709764602d
+index 000000000..d6f9570ba
 --- /dev/null
 +++ b/tests/test-skippy-rerank-template.cpp
 @@ -0,0 +1,34 @@
@@ -10798,7 +11073,7 @@ index 0000000000000000000000000000000000000000..d6f9570ba4631f77a672fe080ff1d570
 +}
 diff --git a/tests/test-skippy-sampling-suppress.cpp b/tests/test-skippy-sampling-suppress.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f797cbe8a9a07892f15172786c654352786f750
+index 000000000..3f797cbe8
 --- /dev/null
 +++ b/tests/test-skippy-sampling-suppress.cpp
 @@ -0,0 +1,90 @@
@@ -10894,7 +11169,7 @@ index 0000000000000000000000000000000000000000..3f797cbe8a9a07892f15172786c65435
 +}
 diff --git a/tests/test-skippy-verify-checkpoint-retirement.cpp b/tests/test-skippy-verify-checkpoint-retirement.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..d09acccb4434eb7fbc05f3bf09a88763f4532450
+index 000000000..d09acccb4
 --- /dev/null
 +++ b/tests/test-skippy-verify-checkpoint-retirement.cpp
 @@ -0,0 +1,26 @@
@@ -10924,3 +11199,6 @@ index 0000000000000000000000000000000000000000..d09acccb4434eb7fbc05f3bf09a88763
 +    if (skippy_retire_verify_checkpoint_exact(checkpoints, 10, 3)) return 6;
 +    return 0;
 +}
+-- 
+2.56.0
+

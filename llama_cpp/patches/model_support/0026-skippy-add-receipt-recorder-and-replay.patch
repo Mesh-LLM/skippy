@@ -1,81 +1,8 @@
-From ff2b955e87ab0860bc821bfce006fd10d8547909 Mon Sep 17 00:00:00 2001
-From: Skippy <build@skippy.local>
-Date: Sat, 28 Nov 2026 08:27:27 +1100
+From dba0d005051d5f889234d94a6aeaaf6f825401a0 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 2 Dec 2026 12:38:21 +1100
 Subject: [PATCH] skippy: add receipt recorder and replay
 
-Receipt tensors are found from graph structure, with no architecture,
-weight or node names: a classifier reads each layer of a built graph
-between Skippy's block boundaries, using a per-ggml-op table of how
-each op treats the token axis. It finds the layer's weight matmuls,
-its token-mixing regions (attention, SSM and recurrent ops), the KV
-or state rows they store, and the routers whose outputs feed a top-k
-or argsort. A graph it cannot classify (an op missing from the table,
-a layer reading an uncommitted value from another layer, more than 1%
-of a layer's weights inside token mixing, a transposed V cache) gets
-no receipt, with a reason. Stage realization moves the block
-boundaries to the detached stage imports, so the classifier reads a
-stage's first layer from the tensor the stage computes from.
-
-skippy_model_set_receipt_recorder reports, after each computed ubatch,
-the residual stream entering every stage layer, each layer's
-token-mixing inputs, stored KV rows (read back from the cache in its
-type) and token-mixing outputs, and the stage output, with the ubatch
-geometry replay needs: tokens, sequences, positions, output rows, KV
-cells, n_kv and the stage input rows. It also reports KV-cache
-changes, so the caller can refuse sequences a replay cannot
-reproduce. The receipt tensors are flagged as graph outputs in the
-build and reserve graphs, so the planned allocation keeps them. On a
-device that copies asynchronously, they are copied on the device into
-a staging buffer right after the graph, and a copy thread brings them
-to pinned host memory in small pieces while later ubatches compute,
-so the decoding thread does not wait for the copy. Such a ubatch is
-reported two ubatches later, before the next KV-cache change, or when
-the caller calls skippy_model_flush_receipt_recorder; other devices
-report it at once. Reports keep their order either way. Values the
-host can read in place are read directly after one synchronization,
-without the staging copy: a backend says which of its buffers those
-are through ggml_backend_buffer_is_host_readable, which Metal exports
-for its shared buffers.
-A device whose backend exports ggml_backend_receipt_digest, as CUDA
-does through ggml_backend_reg_get_proc_address, hashes the values
-where they are instead: the recorder reports a 32-byte BLAKE3 digest
-per column, and only the digests, the values in host memory and the
-stage input reach the host.
-
-skippy_model_replay_receipt replays recorded steps in a scratch
-context created with the stage context's parameters, forcing the
-recorded KV cells and n_kv, and reports the challenged layers in one
-pass: for each, its committed tensors, every weight matmul's input and
-output (with the experts of a mul_mat_id), its selections, and the
-residual leaving it. Each step stops computing once those are done, so
-a replay skips the later layers and the output head.
-skippy_model_release_receipt_scratch frees the scratch context, which
-holds a second KV cache, between replays.
-skippy_model_seed_receipt_replay copies the K and V rows of given cells
-from the stage context into the same cells of the scratch context, so
-the next replay of a turn that continued a sequence, or started from a
-cached prefix, runs only the turn's own steps on top of the cells it
-attended to.
-skippy_receipt_runtime_source names the llama.cpp commit and patch queue
-the library was built from, as the prepared checkout records them, so
-a receipt can name the runtime that computed it.
-
-skippy_model_eval_receipt_glue lets an auditor compute one layer on
-opened values: every weight matmul output, token-mixing output and
-selection becomes an input holding the opened value, so the layer's
-large weights are never read, and it reports what the layer computes
-from them. skippy_model_eval_receipt_entry computes the residual
-entering layer 0 from tokens, so an auditor can check that a committed
-input of layer 0 is the token the receipt names.
-skippy_receipt_stored_row_error compares a stored cache
-row with a computed one against the computed row's own rounding into
-the cache type.
-
-Verifiable inference receipts commit to the residual stream and the
-token-mixing values, and open a challenged layer by replay instead of
-storing every matmul column. Replaces skippy_model_set_receipt_tap and
-the serving context's eval-callback hooks it needed.
-ABI 0.1.78 -> 0.1.91.
 ---
  ggml/src/ggml-cuda/ggml-cuda.cu         |    4 +
  ggml/src/ggml-cuda/receipt-digest.cu    |  377 +++++++++
@@ -96,23 +23,23 @@ ABI 0.1.78 -> 0.1.91.
  src/skippy/chat_sampling.cpp            |    4 +
  src/skippy/model_lifecycle.cpp          |    2 +
  src/skippy/model_loading.cpp            |    4 +
- src/skippy/receipts.cpp                 |  863 +++++++++++++++++++
+ src/skippy/receipts.cpp                 |  884 +++++++++++++++++++
  src/skippy/receipts_attention.cpp       |  215 +++++
  src/skippy/receipts_attention.h         |   72 ++
  src/skippy/receipts_digest.cpp          |  150 ++++
  src/skippy/receipts_draw.cpp            |  179 ++++
  src/skippy/receipts_draw.h              |   33 +
- src/skippy/receipts_glue.cpp            |  425 ++++++++++
+ src/skippy/receipts_glue.cpp            |  428 ++++++++++
  src/skippy/receipts_graph.cpp           |  816 ++++++++++++++++++
- src/skippy/receipts_internal.h          |  407 +++++++++
- src/skippy/receipts_layers.cpp          |  610 ++++++++++++++
+ src/skippy/receipts_internal.h          |  409 +++++++++
+ src/skippy/receipts_layers.cpp          |  610 +++++++++++++
  src/skippy/receipts_layers.h            |  162 ++++
  src/skippy/receipts_mixing_state.cpp    |  162 ++++
  src/skippy/receipts_mixing_state.h      |   34 +
- src/skippy/receipts_readback.cpp        | 1013 +++++++++++++++++++++++
+ src/skippy/receipts_readback.cpp        | 1036 +++++++++++++++++++++++
  src/skippy/receipts_scratch.h           |   48 ++
  src/skippy/receipts_source.cpp          |   10 +
- src/skippy/receipts_state.cpp           |  280 +++++++
+ src/skippy/receipts_state.cpp           |  280 ++++++
  src/skippy/receipts_storage.h           |   23 +
  src/skippy/receipts_token_axis.cpp      |  429 ++++++++++
  src/skippy/receipts_token_axis.h        |  116 +++
@@ -126,7 +53,7 @@ ABI 0.1.78 -> 0.1.91.
  tests/test-skippy-kv-place-together.cpp |   29 +
  tests/test-skippy-receipt-classify.cpp  |  532 ++++++++++++
  tests/test-skippy-receipt-draw.cpp      |  137 +++
- 49 files changed, 8556 insertions(+), 9 deletions(-)
+ 49 files changed, 8605 insertions(+), 9 deletions(-)
  create mode 100644 ggml/src/ggml-cuda/receipt-digest.cu
  create mode 100644 ggml/src/ggml-cuda/receipt-digest.cuh
  create mode 100644 include/skippy/receipts.h
@@ -613,11 +540,11 @@ index 000000000..c4100f38c
 +        uint64_t       * bases,
 +        void           * out);
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index c54e571c8..449980b74 100644
+index d6238a1ed..830964fcb 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
-@@ -1018,7 +1018,15 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
-     ggml_metal_fusion_info_set_enabled((struct ggml_metal_fusion_info *) finfo, enabled);
+@@ -1023,7 +1023,15 @@ static bool ggml_backend_metal_prefers_host_greedy(ggml_backend_dev_t dev) {
+     return ggml_metal_tuning::prefer_host_greedy(props->device_id, props->use_shared_buffers, std::getenv("GGML_METAL_HOST_GREEDY"));
  }
  
 +// CPU-readable storage is separate from CPU backend compatibility (is_host).
@@ -629,8 +556,8 @@ index c54e571c8..449980b74 100644
 +    if (strcmp(name, "ggml_backend_buffer_is_host_readable") == 0) {
 +        return (void *)ggml_backend_metal_buffer_is_host_readable;
 +    }
-     if (strcmp(name, "ggml_backend_get_features") == 0) {
-         return (void *)ggml_backend_metal_get_features;
+     if (strcmp(name, "ggml_backend_dev_prefers_host_greedy") == 0) {
+         return (void *) ggml_backend_metal_prefers_host_greedy;
      }
 diff --git a/include/skippy.h b/include/skippy.h
 index 27f96181e..abe4423e7 100644
@@ -1400,10 +1327,10 @@ index c1a755c4c..2ff44e01e 100644
  enum skippy_sampler_type {
      SKIPPY_SAMPLER_PENALTIES = 1,
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 74622f4ea..87eaa0d7e 100644
+index 3dc969ff9..ea5ae9e4a 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -89,6 +89,18 @@ add_library(llama
+@@ -90,6 +90,18 @@ add_library(llama
              skippy/chat_sampling.cpp
              skippy/sampling_vocab.cpp
              skippy/logprobs.cpp
@@ -1422,7 +1349,7 @@ index 74622f4ea..87eaa0d7e 100644
              skippy/stage_slice_plan.cpp
              skippy/stage_plan.cpp
              skippy/stage_realization.cpp
-@@ -136,6 +148,33 @@ set_source_files_properties(${LLAMA_MODELS_SOURCES}
+@@ -137,6 +149,33 @@ set_source_files_properties(${LLAMA_MODELS_SOURCES}
  # composites so those definitions stay in their own translation unit.
  set_source_files_properties(skippy/asr.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
  
@@ -1457,7 +1384,7 @@ index 74622f4ea..87eaa0d7e 100644
  
  # The Clef decision read renders the model's `systemone` chat template with
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8f6cb7345..e8987b7f9 100644
+index 5f48c827b..0f585be45 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -17,6 +17,7 @@
@@ -1539,7 +1466,7 @@ index 8f6cb7345..e8987b7f9 100644
      ret = GGML_STATUS_SUCCESS;
  
      return res;
-@@ -2455,6 +2499,10 @@ int llama_context::decode(
+@@ -2457,6 +2501,10 @@ int llama_context::decode(
      // handle any pending shifts/copies
      memory_update(false, graph_build_inputs);
  
@@ -1550,7 +1477,7 @@ index 8f6cb7345..e8987b7f9 100644
      llama_memory_context_ptr mctx;
  
      // finds cells for the batch and splits it into ubatches
-@@ -3372,6 +3420,10 @@ ggml_cgraph * llama_context::graph_reserve(uint32_t                          n_t
+@@ -3376,6 +3424,10 @@ ggml_cgraph * llama_context::graph_reserve(uint32_t                          n_t
      res->reset();
  
      auto * gf = model.build_graph(gparams);
@@ -1562,7 +1489,7 @@ index 8f6cb7345..e8987b7f9 100644
      if ((cache_capabilities & skippy_cache_admitted_capabilities) != skippy_cache_admitted_capabilities) {
          LLAMA_LOG_ERROR("%s: reserved graph state exceeds loaded cache admission\n", __func__);
 diff --git a/src/llama-context.h b/src/llama-context.h
-index e09428d41..4b9e2b2a3 100644
+index 3f7b1a0fa..8ac7c58f5 100644
 --- a/src/llama-context.h
 +++ b/src/llama-context.h
 @@ -50,6 +50,7 @@ llama_context * llama_init_from_model_with_graph_inputs(
@@ -1573,7 +1500,7 @@ index e09428d41..4b9e2b2a3 100644
  
  // stores copy of the memory in device buffer. used for fast state save/load
  struct llama_memory_buffer {
-@@ -183,6 +184,9 @@ struct llama_context {
+@@ -186,6 +187,9 @@ struct llama_context {
  
      void set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data);
  
@@ -1583,7 +1510,7 @@ index e09428d41..4b9e2b2a3 100644
      void set_embeddings (bool value);
      void set_embeddings_nextn(bool value, bool masked);
      void set_embeddings_layer_inp(uint32_t lid, bool enable);
-@@ -548,6 +552,8 @@ private:
+@@ -551,6 +555,8 @@ private:
      ggml_abort_callback abort_callback      = nullptr;
      void *              abort_callback_data = nullptr;
  
@@ -1593,7 +1520,7 @@ index e09428d41..4b9e2b2a3 100644
  
      // pointers and buffer types used for the compute buffer of each backend
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 562424754..709dd28ee 100644
+index 36476af81..57c9bf321 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -1738,6 +1738,7 @@ void llm_graph_result::reset() {
@@ -1669,7 +1596,7 @@ index 8f2faf06c..42132a74d 100644
      std::vector<skippy_input_choice> input_choices;
  
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index a994c48e7..b2ccf6efd 100644
+index fc044e73a..cc8d6ced3 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -551,6 +551,8 @@ void llama_kv_cache::init_rotation(const char * name_tag) {
@@ -2036,8 +1963,8 @@ index a994c48e7..b2ccf6efd 100644
  uint32_t llama_kv_cache::get_stream(llama_seq_id seq_id) const {
      GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
  
-@@ -2291,6 +2494,11 @@ bool llama_kv_cache::stage_import_kv_page(
-         return true;
+@@ -2370,6 +2573,11 @@ bool llama_kv_cache::stage_import_kv_page_chunks(
+         return false;
      }
  
 +    // skippy receipts: the page's rows go to cells no ubatch writes, which may be freed
@@ -2048,7 +1975,7 @@ index a994c48e7..b2ccf6efd 100644
      llama_ubatch ubatch = {};
      auto udata = std::make_shared<llama_ubatch::data_t>();
      const uint32_t n_tokens = static_cast<uint32_t>(desc.token_count);
-@@ -2793,6 +3001,9 @@ bool llama_kv_cache::stage_import_cachegen_kv_page(llama_seq_id
+@@ -2867,6 +3075,9 @@ bool llama_kv_cache::stage_import_cachegen_kv_page(llama_seq_id
      ubatch.output       = udata->output.data();
      ubatch.data         = std::move(udata);
  
@@ -2058,7 +1985,7 @@ index a994c48e7..b2ccf6efd 100644
      const uint32_t  head_before = v_heads[strm];
      // Import rollback removes only this session's new cells. Never displace
      // another owner's SWA cells or overwrite their payload during decode.
-@@ -2840,6 +3051,10 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
+@@ -2914,6 +3125,10 @@ uint32_t llama_kv_cache::get_n_kv(const slot_info & sinfo) const {
      // note: this also helps some backends with performance (f.ex https://github.com/ggml-org/llama.cpp/pull/16812#issuecomment-3455112220)
      const uint32_t n_pad = 256;
  
@@ -2069,7 +1996,7 @@ index a994c48e7..b2ccf6efd 100644
      for (uint32_t s = 0; s < sinfo.n_stream(); ++s) {
          const auto & cells = v_cells[sinfo.strm[s]];
  
-@@ -4134,6 +4349,10 @@ const slot_info_vec_t *   sinfos_in) {
+@@ -4208,6 +4423,10 @@ const slot_info_vec_t *   sinfos_in) {
          return;
      }
  
@@ -2080,7 +2007,7 @@ index a994c48e7..b2ccf6efd 100644
      if ((flags & LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) && swa_type == LLAMA_SWA_TYPE_NONE) {
          return;
      }
-@@ -4967,6 +5186,24 @@ uint32_t llama_kv_cache_context::get_n_kv_rows() const {
+@@ -5041,6 +5260,24 @@ uint32_t llama_kv_cache_context::get_n_kv_rows() const {
      return n_kv_rows;
  }
  
@@ -2106,7 +2033,7 @@ index a994c48e7..b2ccf6efd 100644
      // Full-cache and update contexts do not carry a concrete ubatch/slot pair.
      if (ubatches.empty() || sinfos.empty() || i_cur >= ubatches.size() || i_cur >= sinfos.size()) {
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 0519c8afd..b2a006051 100644
+index a3e13ecbe..ea5dd18f4 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -5,7 +5,10 @@
@@ -2120,7 +2047,7 @@ index 0519c8afd..b2a006051 100644
  #include <unordered_map>
  #include <string>
  #include <vector>
-@@ -276,6 +279,11 @@ public:
+@@ -287,6 +290,11 @@ public:
      // return empty slot_info on failure
      slot_info find_slot(const llama_ubatch & ubatch, bool cont, bool empty_only = false) const;
  
@@ -2132,7 +2059,7 @@ index 0519c8afd..b2a006051 100644
      // cells a sequence claims at a time in the unified pool; a multiple of the
      // row-attention kernels' 32-row block
      static constexpr uint32_t kv_chunk_cells = 64;
-@@ -283,8 +291,11 @@ public:
+@@ -294,8 +302,11 @@ public:
      // (OP_FLASH_ATTN_EXT_VEC_NCPSG); the runs of a list start on a block boundary
      static constexpr uint32_t kv_rows_block = 32;
  
@@ -2145,7 +2072,7 @@ index 0519c8afd..b2a006051 100644
  
      // Cells are zeroed as the pool's high-water mark advances, not all at creation: attention
      // reads nothing above the cells get_n_kv() covers, and a page never written costs no memory.
-@@ -368,7 +379,42 @@ public:
+@@ -379,7 +390,42 @@ public:
      // note: used by n-gram input embeddings
      void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
  
@@ -2188,7 +2115,7 @@ index 0519c8afd..b2a006051 100644
      const llama_model & model;
      const llama_hparams & hparams;
  
-@@ -540,6 +586,11 @@ public:
+@@ -551,6 +597,11 @@ public:
  
      uint32_t get_n_kv() const;
      uint32_t get_n_kv_rows() const;
@@ -2284,7 +2211,7 @@ index 2cf87e158..d2ea1439e 100644
          if (event_scope != nullptr) {
 diff --git a/src/skippy/receipts.cpp b/src/skippy/receipts.cpp
 new file mode 100644
-index 000000000..e2974e09d
+index 000000000..c0c13d90c
 --- /dev/null
 +++ b/src/skippy/receipts.cpp
 @@ -0,0 +1,884 @@
@@ -3853,7 +3780,7 @@ index 000000000..ce84702f7
 +void skippy_receipt_draw_set_index(llama_sampler * chain, uint64_t index);
 diff --git a/src/skippy/receipts_glue.cpp b/src/skippy/receipts_glue.cpp
 new file mode 100644
-index 000000000..4740dd542
+index 000000000..93fe3133a
 --- /dev/null
 +++ b/src/skippy/receipts_glue.cpp
 @@ -0,0 +1,428 @@
@@ -5109,7 +5036,7 @@ index 000000000..928c24c59
 +}
 diff --git a/src/skippy/receipts_internal.h b/src/skippy/receipts_internal.h
 new file mode 100644
-index 000000000..f52ce9f0e
+index 000000000..3b659e27f
 --- /dev/null
 +++ b/src/skippy/receipts_internal.h
 @@ -0,0 +1,409 @@
@@ -6516,7 +6443,7 @@ index 000000000..01d8a995f
 +        std::vector<skippy_receipt_state> & states);
 diff --git a/src/skippy/receipts_readback.cpp b/src/skippy/receipts_readback.cpp
 new file mode 100644
-index 000000000..c6e584621
+index 000000000..4361f6463
 --- /dev/null
 +++ b/src/skippy/receipts_readback.cpp
 @@ -0,0 +1,1036 @@
@@ -8644,7 +8571,7 @@ index 481528345..9791cd17d 100644
      ggml_cgraph * graph = ggml_new_graph_custom(
              result.get_ctx(), result.get_max_nodes(), false);
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 64e6f1cca..e878a157b 100644
+index 8f18b70a6..4bd56051b 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -198,6 +198,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
@@ -8706,10 +8633,10 @@ index 000000000..0ba005299
 +
 +} // namespace receipt_storage_tests
 diff --git a/tests/test-skippy-kv-page-export.cpp b/tests/test-skippy-kv-page-export.cpp
-index 8c109c1e9..fd33f881d 100644
+index 71059b8f9..ba658a0ac 100644
 --- a/tests/test-skippy-kv-page-export.cpp
 +++ b/tests/test-skippy-kv-page-export.cpp
-@@ -274,7 +274,29 @@ int main() {
+@@ -288,7 +288,29 @@ int main() {
              {});
      restore_kv.apply_ubatch(slot, ubatch);
  
@@ -8739,7 +8666,7 @@ index 8c109c1e9..fd33f881d 100644
      if (!restore_kv.stage_import_kv_page(
                  0,
                  desc,
-@@ -284,6 +306,10 @@ int main() {
+@@ -298,6 +320,10 @@ int main() {
          fprintf(stderr, "K-only KV page import failed: %s\n", error.c_str());
          return 1;
      }
@@ -8750,7 +8677,7 @@ index 8c109c1e9..fd33f881d 100644
  
      uint8_t empty_payload = 0;
      skippy_kv_page_desc invalid_range_desc = desc;
-@@ -300,6 +326,10 @@ int main() {
+@@ -314,6 +340,10 @@ int main() {
          fprintf(stderr, "out-of-bounds KV page layer range was accepted\n");
          return 1;
      }
@@ -8761,7 +8688,7 @@ index 8c109c1e9..fd33f881d 100644
      if (restore_kv.seq_pos_min(0) != 0) {
          fprintf(stderr, "out-of-bounds KV page import mutated the existing page\n");
          return 1;
-@@ -425,5 +455,42 @@ int main() {
+@@ -439,5 +469,42 @@ int main() {
          return 1;
      }
  
@@ -9533,5 +9460,5 @@ index 000000000..3c3d6f245
 +    return 0;
 +}
 -- 
-2.54.0
+2.56.0
 

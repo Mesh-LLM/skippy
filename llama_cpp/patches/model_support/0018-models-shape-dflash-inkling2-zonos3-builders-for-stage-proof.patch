@@ -1,4 +1,4 @@
-From f26ad9bfb75d0c07e50a20ca42a44477a392bc78 Mon Sep 17 00:00:00 2001
+From c8517334ff495ef6bcbb9df5fc1c809fccb6ca32 Mon Sep 17 00:00:00 2001
 From: Skippy <build@skippy.local>
 Date: Tue, 24 Nov 2026 12:35:20 +0000
 Subject: [PATCH] models: shape dflash inkling2 zonos3 builders for stage
@@ -33,7 +33,7 @@ No graph changes: the same nodes are built in the same order.
  8 files changed, 174 insertions(+), 92 deletions(-)
 
 diff --git a/src/models/dflash.cpp b/src/models/dflash.cpp
-index 4bbe706da6c24271e49b03fcd7d034b551c21dd7..15f1d5f129a61417e01562864d75bc2ceb72890b 100644
+index 4bbe706da..15f1d5f12 100644
 --- a/src/models/dflash.cpp
 +++ b/src/models/dflash.cpp
 @@ -337,28 +337,16 @@ ggml_tensor * llama_model_dflash::build_inject_inp(llm_graph_context & g, const
@@ -138,7 +138,7 @@ index 4bbe706da6c24271e49b03fcd7d034b551c21dd7..15f1d5f129a61417e01562864d75bc2c
      build_logits(cur);
  
 diff --git a/src/models/dflash2.cpp b/src/models/dflash2.cpp
-index c37e962b98ee1b19a5ee159f08edea75e471ec49..9c1d78523350de1acc35ab5abbddce47356df16a 100644
+index c37e962b9..9c1d78523 100644
 --- a/src/models/dflash2.cpp
 +++ b/src/models/dflash2.cpp
 @@ -213,14 +213,26 @@ static void build_dflash2_selector(llm_graph_context & g, const llama_model & mo
@@ -170,7 +170,7 @@ index c37e962b98ee1b19a5ee159f08edea75e471ec49..9c1d78523350de1acc35ab5abbddce47
      build_logits(cur);
  
 diff --git a/src/models/dspark.cpp b/src/models/dspark.cpp
-index 012d42bf3cee793ad24c0df144d9d57f9d130f3d..f0aab152c6385a5194f8620fb31ba2ad1c36d1b6 100644
+index 012d42bf3..f0aab152c 100644
 --- a/src/models/dspark.cpp
 +++ b/src/models/dspark.cpp
 @@ -190,14 +190,12 @@ void llama_model_dflash::load_tensors_layers_mistral_large4() {
@@ -317,7 +317,7 @@ index 012d42bf3cee793ad24c0df144d9d57f9d130f3d..f0aab152c6385a5194f8620fb31ba2ad
      // softcap does not apply to the markov bias
      if (hparams.f_final_logit_softcapping) {
 diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
-index 6d6732f8dd1723ff039cd7cbf59c32a519322fd9..c12a41820fb43d0c1cf0cac31a9ac7fc9dcb6570 100644
+index 6d6732f8d..c12a41820 100644
 --- a/src/models/inkling2-loop.cpp
 +++ b/src/models/inkling2-loop.cpp
 @@ -78,7 +78,15 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
@@ -379,7 +379,7 @@ index 6d6732f8dd1723ff039cd7cbf59c32a519322fd9..c12a41820fb43d0c1cf0cac31a9ac7fc
 +    return cur;
 +}
 diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 4ccc8469406f568bf8f3596d15c751c7508402d7..5560c182021a9ba1e7beb22112ef9acb7e5b5671 100644
+index 4ccc84694..5560c1820 100644
 --- a/src/models/inkling2.cpp
 +++ b/src/models/inkling2.cpp
 @@ -272,27 +272,17 @@ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tenso
@@ -428,7 +428,7 @@ index 4ccc8469406f568bf8f3596d15c751c7508402d7..5560c182021a9ba1e7beb22112ef9acb
      std::vector<ggml_tensor *> blocks;
      for (int il = 0; il < n_layer; ++il) {
 diff --git a/src/models/lilicorr.cpp b/src/models/lilicorr.cpp
-index a60780d6a2de86326e04cc182424727cb3a26468..180b080a599056bd68e964d7a392722b9ce9ec77 100644
+index a60780d6a..180b080a5 100644
 --- a/src/models/lilicorr.cpp
 +++ b/src/models/lilicorr.cpp
 @@ -243,6 +243,16 @@ llama_model_dflash::graph_lilicorr::graph_lilicorr(const llm_graph_params & para
@@ -463,7 +463,7 @@ index a60780d6a2de86326e04cc182424727cb3a26468..180b080a599056bd68e964d7a392722b
      }
  }
 diff --git a/src/models/models.h b/src/models/models.h
-index 0dfab747277346622d59de18f99dbfc6dab110bc..ea5fce2317336b1b6be91b94fd13f2e93e0006ac 100644
+index 0dfab7472..ea5fce231 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
 @@ -1767,13 +1767,16 @@ struct llama_model_dflash : public llama_model_base {
@@ -525,7 +525,7 @@ index 0dfab747277346622d59de18f99dbfc6dab110bc..ea5fce2317336b1b6be91b94fd13f2e9
  
      std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 diff --git a/src/models/zonos3.cpp b/src/models/zonos3.cpp
-index dd0a88f321c1f08280fc7e6c77b006ed3e007b93..4cc0f19ccb704156e199c34d33c2e34d047cf2ed 100644
+index dd0a88f32..4cc0f19cc 100644
 --- a/src/models/zonos3.cpp
 +++ b/src/models/zonos3.cpp
 @@ -105,8 +105,6 @@ llama_model_zonos3::graph::graph(const llm_graph_params & params) :
@@ -600,3 +600,6 @@ index dd0a88f321c1f08280fc7e6c77b006ed3e007b93..4cc0f19ccb704156e199c34d33c2e34d
  }
  
  void llama_model_zonos3::graph::attn_res_push(ggml_tensor * cur) {
+-- 
+2.56.0
+

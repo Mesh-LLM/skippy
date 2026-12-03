@@ -1,4 +1,4 @@
-From 50b85fcd4fdb39b4ad84bdc20ec683361e6956d4 Mon Sep 17 00:00:00 2001
+From 7134c890e3a398c47a2d50f9b3be4a3692609012 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Sat, 28 Nov 2026 03:43:53 +1100
 Subject: [PATCH] metal: trace command buffers in chunked graph submission
@@ -11,7 +11,7 @@ Subject: [PATCH] metal: trace command buffers in chunked graph submission
  4 files changed, 60 insertions(+), 21 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index fdaf0fc14d977c1e657720ad3d042dea2e643462..423606e34ea44139753f4503e6ad4773e5945899 100644
+index fdaf0fc14..423606e34 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -579,6 +579,15 @@ static enum ggml_status ggml_metal_graph_compute_by_class(ggml_metal_t ctx, stru
@@ -74,7 +74,7 @@ index fdaf0fc14d977c1e657720ad3d042dea2e643462..423606e34ea44139753f4503e6ad4773
  
                  // checked and released by ggml_metal_synchronize
 diff --git a/ggml/src/ggml-metal/ggml-metal-timing.cpp b/ggml/src/ggml-metal/ggml-metal-timing.cpp
-index 477058b20450bb922f72d502181a5bfecfd2d373..89e7db442c1e97f7fd82aaa1c017b24a005732fa 100644
+index 477058b20..89e7db442 100644
 --- a/ggml/src/ggml-metal/ggml-metal-timing.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-timing.cpp
 @@ -280,14 +280,18 @@ uint32_t ggml_metal_timing_next_context_id(void) {
@@ -99,7 +99,7 @@ index 477058b20450bb922f72d502181a5bfecfd2d373..89e7db442c1e97f7fd82aaa1c017b24a
      }
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-timing.h b/ggml/src/ggml-metal/ggml-metal-timing.h
-index 3cbe29099d2d332bdaf4fdac4d0192b8eb64eeae..d370b42dc7eeae066930c25fc211f9b95c49de71 100644
+index 3cbe29099..d370b42dc 100644
 --- a/ggml/src/ggml-metal/ggml-metal-timing.h
 +++ b/ggml/src/ggml-metal/ggml-metal-timing.h
 @@ -20,6 +20,8 @@ typedef struct ggml_metal_timing_record * ggml_metal_timing_record_t;
@@ -112,7 +112,7 @@ index 3cbe29099d2d332bdaf4fdac4d0192b8eb64eeae..d370b42dc7eeae066930c25fc211f9b9
  // captures the calling thread's tag
  ggml_metal_timing_record_t ggml_metal_timing_begin(
 diff --git a/tests/test-skippy-tracing-metal.cpp b/tests/test-skippy-tracing-metal.cpp
-index dc9cacbcc2a022c6005a6cb1dbb15c207da96d9c..9806a373d267cb0258a59432bae6e6a832bd9e2a 100644
+index dc9cacbcc..9806a373d 100644
 --- a/tests/test-skippy-tracing-metal.cpp
 +++ b/tests/test-skippy-tracing-metal.cpp
 @@ -13,6 +13,7 @@
@@ -214,3 +214,6 @@ index dc9cacbcc2a022c6005a6cb1dbb15c207da96d9c..9806a373d267cb0258a59432bae6e6a8
      for (const auto & t : received) {
          CHECK(t.tag == TAG);
          CHECK(std::strcmp(t.backend_name, backend_name) == 0);
+-- 
+2.56.0
+

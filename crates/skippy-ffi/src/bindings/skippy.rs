@@ -6,7 +6,7 @@
 
 pub const SKIPPY_ABI_VERSION_MAJOR: u32 = 0;
 pub const SKIPPY_ABI_VERSION_MINOR: u32 = 1;
-pub const SKIPPY_ABI_VERSION_PATCH: u32 = 89;
+pub const SKIPPY_ABI_VERSION_PATCH: u32 = 95;
 pub const SKIPPY_ACTIVATION_FRAME_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_IDENTITY_BYTES: u32 = 32;
@@ -1214,6 +1214,26 @@ pub struct skippy_iteration_request {
     #[doc = " Optional final-row readout; mutually exclusive with sample_last."]
     pub readout: *const skippy_token_score_request,
 }
+#[doc = " @brief One independently sampled speculative window in a shared forward."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct skippy_verify_request {
+    pub session: *mut skippy_session,
+    pub token_ids: *const llama_token,
+    pub token_count: usize,
+    pub sampling: *const skippy_sampling_config,
+    pub output_tokens: *mut llama_token,
+    pub output_capacity: usize,
+    pub out_token_count: *mut usize,
+}
+unsafe extern "C" {
+    #[doc = " @brief Verify equal-length windows on independent lanes of one terminal model.\n\n Every window retains its own rollback checkpoint and sampler history. Sampling\n stops at the first rejected proposal in each lane. The caller must trim or\n retire every window before reusing that lane. The combined windows must fit\n one native microbatch. Activation-frontier stages are not supported here."]
+    pub fn skippy_verify_batch_sampled(
+        requests: *const skippy_verify_request,
+        request_count: usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
 unsafe extern "C" {
     #[doc = " @brief Executes mixed prefill chunks and decode tokens in one model iteration.\n\n Requests may have different token counts. Activation outputs are request-major.\n Sampled outputs are compact and explicitly map back to the request indexes\n whose final rows requested logits. GLM-DSA inputs in one iteration must use\n the same sideband width and stream count."]
     pub fn skippy_iteration_batch_sampled(
@@ -1619,6 +1639,23 @@ unsafe extern "C" {
         out_error: *mut *mut skippy_error,
     ) -> skippy_status;
 }
+#[doc = " @brief A borrowed range of raw KV page bytes."]
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct skippy_kv_page_chunk {
+    pub data: *const ::std::os::raw::c_void,
+    pub bytes: usize,
+}
+unsafe extern "C" {
+    #[doc = " @brief Imports a single raw KV page from non-empty chunks in wire order.\n The ranges must remain readable until return and together cover exactly\n desc->payload_bytes. Unsupported layouts or backends leave the session\n untouched, so the caller can retry with a contiguous payload."]
+    pub fn skippy_import_kv_page_chunks(
+        session: *mut skippy_session,
+        desc: *const skippy_kv_page_desc,
+        chunks: *const skippy_kv_page_chunk,
+        chunk_count: usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
 unsafe extern "C" {
     #[doc = " @brief Imports validated CacheGen records directly into resident KV storage."]
     pub fn skippy_import_cachegen_kv_page_v1(
@@ -1665,6 +1702,23 @@ unsafe extern "C" {
     ) -> skippy_status;
 }
 unsafe extern "C" {
+    #[doc = " @brief Exports an absolute token range from one resident sliding-window page component.\n The selected range must still be resident in that component.\n The returned descriptor is a single page, with no component offset."]
+    pub fn skippy_session_export_resident_kv_component(
+        session: *mut skippy_session,
+        cache_seq_id: i32,
+        role: skippy_kv_page_component_role,
+        layer_start: i32,
+        layer_end: i32,
+        token_start: u64,
+        token_count: u64,
+        out_desc: *mut skippy_kv_page_desc,
+        output: *mut ::std::os::raw::c_void,
+        output_capacity: usize,
+        out_bytes: *mut usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
     #[doc = " @brief Copies a cache-owned recurrent-only checkpoint for cold offload; a size query does not read tensors."]
     pub fn skippy_session_export_resident_recurrent_state(
         session: *mut skippy_session,
@@ -1672,6 +1726,17 @@ unsafe extern "C" {
         output: *mut ::std::os::raw::c_void,
         output_capacity: usize,
         out_bytes: *mut usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
+    #[doc = " @brief Copies exactly `bytes` starting at `offset` in a cache-owned recurrent checkpoint."]
+    pub fn skippy_session_copy_resident_recurrent_range(
+        session: *mut skippy_session,
+        cache_seq_id: i32,
+        offset: usize,
+        output: *mut ::std::os::raw::c_void,
+        bytes: usize,
         out_error: *mut *mut skippy_error,
     ) -> skippy_status;
 }

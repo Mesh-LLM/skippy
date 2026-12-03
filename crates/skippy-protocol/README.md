@@ -62,8 +62,7 @@ DFlash status lists the encodings it reads (`bf16`, `q8`, `q4`), and the
 DFlash plan sent to every earlier stage names the one they send. A final
 stage that lists none attaches no split DFlash.
 
-Generation 17 removes the obsolete family-certification fields from load and
-status messages. It uses a 64 MiB stage frame budget, so a
+Generation 16 raised the stage frame budget from 8 MiB to 64 MiB, so a
 prefill chunk of a wide boundary crosses as one frame; a chunk whose output
 still exceeds the budget is sent as consecutive prefill frames.
 
@@ -72,9 +71,16 @@ topology, and neighbour descriptors. Status and inventory carry source
 identities without local paths. The receiver resolves its own files and
 selects its own listening address.
 
-Generation 19 adds `issue_receipts` to the stage load: a later stage of a
+Generation 19 added `issue_receipts` to the stage load: a later stage of a
 binary split records its part of the inference receipts that stage 0 issues.
-All participants must advertise `stage-generation-19`; older peers fail closed.
+
+Generation 20 combines that receipts work with request-tier and private-cache
+claims on the same stage messages. Wire header version 18 carries the request
+tier in bits 17–18 and private-cache isolation in bit 19; a stage lowers the
+tier to its host-assigned `StageConfig.max_request_tier` before partitioning
+the cache. Both parents of this generation claimed generation 19 with different
+wire layouts, so all participants must advertise `stage-generation-20` and
+older or single-parent peers fail closed at negotiation.
 
 Admission requires mesh-subprotocol control, list-valued status responses,
 strict local-content identity, canonical stage-admission descriptors, and stale

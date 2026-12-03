@@ -1,4 +1,4 @@
-From 09c7a9f3078ac4770bf68506f1a6e7ecbf908dbe Mon Sep 17 00:00:00 2001
+From 978de67272afa6c08cd10cabdd369df3ef87ea1d Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sun, 8 Nov 2026 13:07:18 +1100
 Subject: [PATCH] ggml-metal: GGML_METAL_ROWS_DEBUG counts the row-attention
@@ -15,7 +15,7 @@ Claude-Session: https://claude.ai/code/session_01QA3dWey3RBtBgDz1Tery9Y
  1 file changed, 26 insertions(+), 2 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index f1886e9722541e33363a38a810ac7d56d1fd9f39..1ddc52ed6303a7c9ac46b9ced8d38762f1f7a704 100644
+index f1886e972..1ddc52ed6 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -12,6 +12,8 @@
@@ -72,3 +72,6 @@ index f1886e9722541e33363a38a810ac7d56d1fd9f39..1ddc52ed6303a7c9ac46b9ced8d38762
  
      float scale;
      float max_bias;
+-- 
+2.56.0
+

@@ -1,4 +1,4 @@
-From 082c5d62dad41bfe4baf7e9788ec91fc9c3c79c4 Mon Sep 17 00:00:00 2001
+From a94c44b552e12686cdf24d4b4e2c4e30d8acd1e6 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 07:18:03 +1100
 Subject: [PATCH] cuda: retain device initialization without optional NVML
@@ -9,7 +9,7 @@ Subject: [PATCH] cuda: retain device initialization without optional NVML
  1 file changed, 15 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index c35b4a1db70556643cdc607d049ac6be78ecc5fc..c7f2e5dd79037ff9b809ed6e868ae20c839b619f 100644
+index c35b4a1db..c7f2e5dd7 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -97,8 +97,11 @@
@@ -69,3 +69,6 @@ index c35b4a1db70556643cdc607d049ac6be78ecc5fc..c7f2e5dd79037ff9b809ed6e868ae20c
      if (nvml_initialized) {
          (void) shutdown();
      }
+-- 
+2.56.0
+

@@ -89,6 +89,9 @@ fn expired_direct_iteration_behind_blocked_worker_never_reaches_native_runtime()
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            verifications: VecDeque::new(),
+            drafts: VecDeque::new(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 64,
@@ -112,6 +115,7 @@ fn expired_direct_iteration_behind_blocked_worker_never_reaches_native_runtime()
     let (release_worker, release_worker_rx) = std_mpsc::sync_channel(0);
     commands
         .send(SchedulerCommand::ExecuteRuntime(RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
             label: "deadline-test-gate",
             control: None,
             run: Box::new(move |_| {
@@ -265,6 +269,9 @@ fn server_scheduler_worker_batches_and_completes_default_generations() {
         scheduler: Scheduler::new(build_scheduler_config(2, 64, 0, Some(8), Some(8), 8, false)),
         requests: BTreeMap::new(),
         direct_iterations: VecDeque::new(),
+        verifications: VecDeque::new(),
+        drafts: VecDeque::new(),
+        max_verify_iteration_tokens: 512,
         cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
         commands: receiver,
         kv_capacity_tokens: 64,
@@ -286,6 +293,7 @@ fn server_scheduler_worker_batches_and_completes_default_generations() {
     let (reply_b, events_b) = std_mpsc::channel();
     worker.submit(ScheduledRequest {
         id: "a".into(),
+        priority: 0,
         prompt_tokens: vec![1, 2],
         max_tokens: 1,
         sampling: None,
@@ -297,6 +305,7 @@ fn server_scheduler_worker_batches_and_completes_default_generations() {
     });
     worker.submit(ScheduledRequest {
         id: "b".into(),
+        priority: 0,
         prompt_tokens: vec![3, 4],
         max_tokens: 1,
         sampling: None,
@@ -375,6 +384,9 @@ fn token_control_is_applied_without_blocking_the_scheduler_iteration() {
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
         requests: BTreeMap::new(),
         direct_iterations: VecDeque::new(),
+        verifications: VecDeque::new(),
+        drafts: VecDeque::new(),
+        max_verify_iteration_tokens: 512,
         cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
         commands: receiver,
         kv_capacity_tokens: 64,
@@ -395,6 +407,7 @@ fn token_control_is_applied_without_blocking_the_scheduler_iteration() {
     let (reply, events) = std_mpsc::channel();
     worker.submit(ScheduledRequest {
         id: "slow-consumer".into(),
+        priority: 0,
         prompt_tokens: vec![1],
         max_tokens: 2,
         sampling: None,
@@ -488,6 +501,9 @@ fn resumed_request_cancellation_leaves_runtime_for_caller_cleanup() {
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
         requests: BTreeMap::new(),
         direct_iterations: VecDeque::new(),
+        verifications: VecDeque::new(),
+        drafts: VecDeque::new(),
+        max_verify_iteration_tokens: 512,
         cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
         commands: receiver,
         kv_capacity_tokens: 64,
@@ -536,9 +552,8 @@ fn resumed_request_cancellation_leaves_runtime_for_caller_cleanup() {
     assert!(worker.scheduler.sequence("resumed").is_none());
 }
 
-#[test]
-fn feature_runtime_operations_execute_on_the_scheduler_worker() {
-    let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(3)));
+fn feature_test_scheduler(runtime: RuntimeState) -> IterationScheduler {
+    let runtime = Arc::new(Mutex::new(runtime));
     let (commands, receiver) = std_mpsc::sync_channel(8);
     let worker = thread::spawn(move || {
         SchedulerWorker {
@@ -547,6 +562,9 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
             scheduler: Scheduler::new(build_scheduler_config(3, 64, 0, Some(8), Some(8), 8, false)),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            verifications: VecDeque::new(),
+            drafts: VecDeque::new(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 64,
@@ -566,15 +584,19 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
         }
         .run();
     });
-    let scheduler = IterationScheduler {
+    IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             owner_count: AtomicUsize::new(1),
             worker: Mutex::new(Some(worker)),
         }),
-    };
+    }
+}
 
+#[test]
+fn feature_runtime_operations_execute_on_the_scheduler_worker() {
+    let scheduler = feature_test_scheduler(RuntimeState::new_modelless_for_test(3));
     let outcome = scheduler
         .execute_runtime_timed("test-feature-runtime", |runtime| Ok(runtime.lane_count()))
         .unwrap();
@@ -582,6 +604,39 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
     assert!(outcome.queue_wait_ms >= 0.0);
     assert!(outcome.runtime_lock_wait_ms >= 0.0);
     assert!(outcome.runtime_lock_hold_ms >= 0.0);
+}
+
+#[test]
+fn queued_runtime_command_runs_between_prefix_capture_steps() {
+    let mut runtime = RuntimeState::split_dflash_final_stage_for_test();
+    runtime.ensure_session_active("capture-source").unwrap();
+    let (started, first_step) = std_mpsc::sync_channel(1);
+    let (release, resume) = std_mpsc::sync_channel(1);
+    let steps = Arc::new(AtomicUsize::new(0));
+    let capture_steps = Arc::clone(&steps);
+    let timeout = Duration::from_secs(5);
+    runtime.offer_prefix_capture("capture-source", true, move |_, _| {
+        if capture_steps.fetch_add(1, Ordering::Relaxed) == 0 {
+            started.send(()).unwrap();
+            resume.recv_timeout(timeout).unwrap();
+            std::ops::ControlFlow::Continue(())
+        } else {
+            std::ops::ControlFlow::Break(())
+        }
+    });
+    let scheduler = feature_test_scheduler(runtime);
+    first_step.recv_timeout(timeout).unwrap();
+
+    let (operation, response) = runtime_operation("queued-during-prefix-capture", move |_| {
+        Ok(steps.load(Ordering::Relaxed))
+    });
+    scheduler
+        .enqueue_command(SchedulerCommand::ExecuteRuntime(operation))
+        .unwrap();
+    release.send(()).unwrap();
+
+    let outcome = response.recv_timeout(timeout).unwrap().unwrap();
+    assert_eq!(outcome.value, 1);
 }
 
 #[test]
@@ -595,6 +650,9 @@ fn detached_runtime_operation_returns_before_work_completes() {
             scheduler: Scheduler::new(build_scheduler_config(3, 64, 0, Some(8), Some(8), 8, false)),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            verifications: VecDeque::new(),
+            drafts: VecDeque::new(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 64,
@@ -740,6 +798,9 @@ fn full_direct_wave_suppresses_cache_runtime_while_direct_queue_is_temporarily_e
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
         requests: BTreeMap::new(),
         direct_iterations: VecDeque::new(),
+        verifications: VecDeque::new(),
+        drafts: VecDeque::new(),
+        max_verify_iteration_tokens: 512,
         cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
         commands: receiver,
         kv_capacity_tokens: 64,
@@ -759,6 +820,7 @@ fn full_direct_wave_suppresses_cache_runtime_while_direct_queue_is_temporarily_e
     };
     worker.cache_runtime_queue.enqueue_with_policy(
         RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
             label: "full-wave-cache",
             control: None,
             run: Box::new(move |_| {
@@ -790,6 +852,9 @@ fn resident_kv_does_not_engage_direct_wave_gate() {
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
         requests: BTreeMap::new(),
         direct_iterations: VecDeque::new(),
+        verifications: VecDeque::new(),
+        drafts: VecDeque::new(),
+        max_verify_iteration_tokens: 512,
         cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
         commands: receiver,
         kv_capacity_tokens: 64,
@@ -809,6 +874,7 @@ fn resident_kv_does_not_engage_direct_wave_gate() {
     };
     worker.cache_runtime_queue.enqueue(
         RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
             label: "resident-cache",
             control: None,
             run: Box::new(move |_| {
@@ -887,6 +953,9 @@ fn worker_panic_is_contained_and_fails_active_requests() {
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            verifications: VecDeque::new(),
+            drafts: VecDeque::new(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 64,
@@ -910,6 +979,7 @@ fn worker_panic_is_contained_and_fails_active_requests() {
     let (release_worker, release_worker_rx) = std_mpsc::sync_channel(0);
     commands
         .send(SchedulerCommand::ExecuteRuntime(RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
             label: "panic-test-gate",
             control: None,
             run: Box::new(move |_| {
@@ -925,6 +995,7 @@ fn worker_panic_is_contained_and_fails_active_requests() {
     commands
         .send(SchedulerCommand::Submit(ScheduledRequest {
             id: "panic-contained".into(),
+            priority: 0,
             prompt_tokens: vec![1],
             max_tokens: 1,
             sampling: None,
@@ -937,6 +1008,7 @@ fn worker_panic_is_contained_and_fails_active_requests() {
         .unwrap();
     commands
         .send(SchedulerCommand::ExecuteRuntime(RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
             label: "panic-test",
             control: None,
             run: Box::new(|_| -> Duration { panic!("injected scheduler worker panic") }),
@@ -1009,6 +1081,9 @@ fn detached_capture_unit_releases_on_completion_rejection_and_shutdown_drop() {
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            verifications: VecDeque::new(),
+            drafts: VecDeque::new(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 64,
@@ -1033,6 +1108,7 @@ fn detached_capture_unit_releases_on_completion_rejection_and_shutdown_drop() {
     let run_guard = CaptureTaskOutstandingGuard::new(run_counter);
     commands
         .send(SchedulerCommand::ExecuteRuntime(RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
             label: "capture-unit-run",
             control: None,
             run: Box::new(move |_| {
@@ -1055,6 +1131,7 @@ fn detached_capture_unit_releases_on_completion_rejection_and_shutdown_drop() {
 fn capture_operation(counter: &Arc<AtomicUsize>, label: &'static str) -> RuntimeOperation {
     let guard = CaptureTaskOutstandingGuard::new(counter.clone());
     RuntimeOperation {
+        kind: RuntimeOperationKind::Mutation,
         label,
         control: None,
         run: Box::new(move |_| {
@@ -1105,6 +1182,9 @@ fn scheduler_worker_keeps_serving_after_an_operation_panics() {
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            verifications: VecDeque::new(),
+            drafts: VecDeque::new(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 64,
@@ -1169,6 +1249,9 @@ fn direct_iterations_in_a_panicking_batch_get_an_error() {
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
             requests: BTreeMap::new(),
             direct_iterations: VecDeque::new(),
+            verifications: VecDeque::new(),
+            drafts: VecDeque::new(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 64,

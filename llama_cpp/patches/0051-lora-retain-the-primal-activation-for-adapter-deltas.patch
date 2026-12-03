@@ -1,4 +1,4 @@
-From c0930d2cd7dda529a6637551ee13f4f67b44e0e6 Mon Sep 17 00:00:00 2001
+From a214ffad9532491ff74e653e2a18c06f1c3c5ed0 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 07:49:52 +1100
 Subject: [PATCH] lora: retain the primal activation for adapter deltas
@@ -8,7 +8,7 @@ Subject: [PATCH] lora: retain the primal activation for adapter deltas
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 4b4f73e2f9c6962a98f3e52aa6a5556a468efb03..4d55697185aae35ea4cb0183deb23b913b94f43f 100644
+index 4b4f73e2f..4d5569718 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -2357,8 +2357,8 @@ ggml_tensor * llm_graph_context::build_lora_mm(
@@ -22,3 +22,6 @@ index 4b4f73e2f9c6962a98f3e52aa6a5556a468efb03..4d55697185aae35ea4cb0183deb23b91
  
      if (w->type == GGML_TYPE_NVFP4) {
          ggml_prec_set_acc(res, GGML_PREC_BF16);
+-- 
+2.56.0
+

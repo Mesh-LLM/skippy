@@ -1,4 +1,4 @@
-From 19b9e086a5ba804892a5611206c327ebe2f30622 Mon Sep 17 00:00:00 2001
+From 51a6dd0103b508bb468518807683fe2674d79b89 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 30 Nov 2026 10:05:49 +1100
 Subject: [PATCH] skippy: preserve LoRA and expert-scale layouts across b12843
@@ -12,10 +12,10 @@ Subject: [PATCH] skippy: preserve LoRA and expert-scale layouts across b12843
  4 files changed, 257 insertions(+), 15 deletions(-)
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 1985b193a40d2ab166dd58cf983c70a7ded75fe8..3ef703016283a8a3d0806019c4e9584a590ec380 100644
+index 592c690a9..5e6dcdfc1 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -390,6 +390,9 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -399,6 +399,9 @@ if (LLAMA_STAGE_BUILD_TESTS)
      target_link_libraries(skippy-expert-scales PRIVATE llama)
      add_test(NAME skippy_expert_scales COMMAND skippy-expert-scales)
      add_test(NAME skippy_moe_scale_routing COMMAND skippy-expert-scales --routing)
@@ -26,7 +26,7 @@ index 1985b193a40d2ab166dd58cf983c70a7ded75fe8..3ef703016283a8a3d0806019c4e9584a
      add_executable(skippy-graph-build-inputs
          skippy/tests/graph_build_inputs.cpp)
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 4bb2489eb84cfddc7f78bba201fee272f31a3b74..49229263a58c6fe971a451e4fca257a3fa77ebd4 100644
+index 4bb2489eb..49229263a 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -2483,31 +2483,51 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
@@ -95,7 +95,7 @@ index 4bb2489eb84cfddc7f78bba201fee272f31a3b74..49229263a58c6fe971a451e4fca257a3
      for (const auto & lora : *loras) {
          llama_adapter_lora_weight * lw = lora.first->get_weight(w);
 diff --git a/src/models/bailingmoe3.cpp b/src/models/bailingmoe3.cpp
-index 06295e71b6fad4e07c6599e1205a3dedbcc4004a..e1c9c3c146e9332652e82e2310a4b08c7f9b9121 100644
+index 06295e71b..e1c9c3c14 100644
 --- a/src/models/bailingmoe3.cpp
 +++ b/src/models/bailingmoe3.cpp
 @@ -324,7 +324,7 @@ llama_model_bailingmoe3::graph::graph(const llm_graph_params & params) :
@@ -117,7 +117,7 @@ index 06295e71b6fad4e07c6599e1205a3dedbcc4004a..e1c9c3c146e9332652e82e2310a4b08c
      ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);
      cur = build_norm(ffn_inp, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
 diff --git a/src/skippy/tests/expert_scales.cpp b/src/skippy/tests/expert_scales.cpp
-index c268725c802f8940a755c4036b041cc763db96cf..71d2f11748b6e1cdb51315f1950c95c861fb5553 100644
+index c268725c8..71d2f1174 100644
 --- a/src/skippy/tests/expert_scales.cpp
 +++ b/src/skippy/tests/expert_scales.cpp
 @@ -10,6 +10,8 @@
@@ -354,3 +354,6 @@ index c268725c802f8940a755c4036b041cc763db96cf..71d2f11748b6e1cdb51315f1950c95c8
      if (argc == 2 && std::strcmp(argv[1], "--routing") == 0) {
          bool passed = true;
          for (bool random : {false, true}) {
+-- 
+2.56.0
+

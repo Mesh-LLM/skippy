@@ -40,7 +40,7 @@ Subject: [PATCH] feat(skippy): define graph-derived native ABI
 
 diff --git a/include/skippy.h b/include/skippy.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..dc8cbb431d31b21358507ce9136debd0fbe1fbbf
+index 000000000..dc8cbb431
 --- /dev/null
 +++ b/include/skippy.h
 @@ -0,0 +1,29 @@
@@ -75,7 +75,7 @@ index 0000000000000000000000000000000000000000..dc8cbb431d31b21358507ce9136debd0
 +#endif // SKIPPY_H
 diff --git a/include/skippy/activation.h b/include/skippy/activation.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..673c1d81cafffd797ac6a63b34e0f48e4ed8d927
+index 000000000..673c1d81c
 --- /dev/null
 +++ b/include/skippy/activation.h
 @@ -0,0 +1,66 @@
@@ -147,7 +147,7 @@ index 0000000000000000000000000000000000000000..673c1d81cafffd797ac6a63b34e0f48e
 +#endif // SKIPPY_ACTIVATION_H
 diff --git a/include/skippy/common.h b/include/skippy/common.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..b9b5259afe44fe588e485a3abeccb8bc58bf0ed8
+index 000000000..b9b5259af
 --- /dev/null
 +++ b/include/skippy/common.h
 @@ -0,0 +1,146 @@
@@ -299,7 +299,7 @@ index 0000000000000000000000000000000000000000..b9b5259afe44fe588e485a3abeccb8bc
 +#endif // SKIPPY_COMMON_H
 diff --git a/include/skippy/devices.h b/include/skippy/devices.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..36c6eb641b3f850ade443f6522a81b10eadfe635
+index 000000000..36c6eb641
 --- /dev/null
 +++ b/include/skippy/devices.h
 @@ -0,0 +1,56 @@
@@ -361,7 +361,7 @@ index 0000000000000000000000000000000000000000..36c6eb641b3f850ade443f6522a81b10
 +#endif
 diff --git a/include/skippy/events.h b/include/skippy/events.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..2e0aa446f6df19d28dd6af958f71e983ed01f4ac
+index 000000000..2e0aa446f
 --- /dev/null
 +++ b/include/skippy/events.h
 @@ -0,0 +1,229 @@
@@ -596,7 +596,7 @@ index 0000000000000000000000000000000000000000..2e0aa446f6df19d28dd6af958f71e983
 +#endif // SKIPPY_EVENTS_H
 diff --git a/include/skippy/execution.h b/include/skippy/execution.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..7098677d8bf27a333c7438dc4895d1859fc8eab4
+index 000000000..7098677d8
 --- /dev/null
 +++ b/include/skippy/execution.h
 @@ -0,0 +1,264 @@
@@ -866,7 +866,7 @@ index 0000000000000000000000000000000000000000..7098677d8bf27a333c7438dc4895d185
 +#endif // SKIPPY_EXECUTION_H
 diff --git a/include/skippy/model_package.h b/include/skippy/model_package.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..944f57fdfc258b0608688272ed906f79152766e4
+index 000000000..944f57fdf
 --- /dev/null
 +++ b/include/skippy/model_package.h
 @@ -0,0 +1,93 @@
@@ -965,7 +965,7 @@ index 0000000000000000000000000000000000000000..944f57fdfc258b0608688272ed906f79
 +#endif // SKIPPY_MODEL_PACKAGE_H
 diff --git a/include/skippy/model_source.h b/include/skippy/model_source.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..5d77f4804b3a34f9ccb7057d82846060c587ef37
+index 000000000..5d77f4804
 --- /dev/null
 +++ b/include/skippy/model_source.h
 @@ -0,0 +1,84 @@
@@ -1055,7 +1055,7 @@ index 0000000000000000000000000000000000000000..5d77f4804b3a34f9ccb7057d82846060
 +#endif // SKIPPY_MODEL_SOURCE_H
 diff --git a/include/skippy/runtime.h b/include/skippy/runtime.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..799bdca2dadf1ef102ea5b207827ffda1ef8abf0
+index 000000000..799bdca2d
 --- /dev/null
 +++ b/include/skippy/runtime.h
 @@ -0,0 +1,277 @@
@@ -1338,7 +1338,7 @@ index 0000000000000000000000000000000000000000..799bdca2dadf1ef102ea5b207827ffda
 +#endif // SKIPPY_RUNTIME_H
 diff --git a/include/skippy/sampling.h b/include/skippy/sampling.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..1b42f32c0c68b206273cdb4d992bad2419b6e6be
+index 000000000..1b42f32c0
 --- /dev/null
 +++ b/include/skippy/sampling.h
 @@ -0,0 +1,76 @@
@@ -1420,7 +1420,7 @@ index 0000000000000000000000000000000000000000..1b42f32c0c68b206273cdb4d992bad24
 +#endif // SKIPPY_SAMPLING_H
 diff --git a/include/skippy/signals.h b/include/skippy/signals.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c4d3d24d92ab40ccb0f62d1479076bc5fd619183
+index 000000000..c4d3d24d9
 --- /dev/null
 +++ b/include/skippy/signals.h
 @@ -0,0 +1,53 @@
@@ -1479,7 +1479,7 @@ index 0000000000000000000000000000000000000000..c4d3d24d92ab40ccb0f62d1479076bc5
 +#endif // SKIPPY_SIGNALS_H
 diff --git a/include/skippy/speculative_decoding.h b/include/skippy/speculative_decoding.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..0b5994482975cac5744acc595db38710d2224c37
+index 000000000..0b5994482
 --- /dev/null
 +++ b/include/skippy/speculative_decoding.h
 @@ -0,0 +1,71 @@
@@ -1556,7 +1556,7 @@ index 0000000000000000000000000000000000000000..0b5994482975cac5744acc595db38710
 +#endif // SKIPPY_SPECULATIVE_DECODING_H
 diff --git a/include/skippy/stage_plan.h b/include/skippy/stage_plan.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..7ffe652772e8c3a4ca737b12b8b4877a9b1d01a9
+index 000000000..7ffe65277
 --- /dev/null
 +++ b/include/skippy/stage_plan.h
 @@ -0,0 +1,256 @@
@@ -1818,7 +1818,7 @@ index 0000000000000000000000000000000000000000..7ffe652772e8c3a4ca737b12b8b4877a
 +#endif // SKIPPY_STAGE_PLAN_H
 diff --git a/include/skippy/state.h b/include/skippy/state.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..1cfaaa5c69329eb0d21307c72cb7629267002be3
+index 000000000..1cfaaa5c6
 --- /dev/null
 +++ b/include/skippy/state.h
 @@ -0,0 +1,236 @@
@@ -2060,7 +2060,7 @@ index 0000000000000000000000000000000000000000..1cfaaa5c69329eb0d21307c72cb76292
 +#endif // SKIPPY_STATE_H
 diff --git a/include/skippy/tokenization.h b/include/skippy/tokenization.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..c9697cf6c5c6da8147b849d79c85062edf8e56ba
+index 000000000..c9697cf6c
 --- /dev/null
 +++ b/include/skippy/tokenization.h
 @@ -0,0 +1,85 @@
@@ -2151,7 +2151,7 @@ index 0000000000000000000000000000000000000000..c9697cf6c5c6da8147b849d79c85062e
 +#endif // SKIPPY_TOKENIZATION_H
 diff --git a/include/skippy/workloads.h b/include/skippy/workloads.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..6aff324149748c35da2b7e62451e758b288d69f5
+index 000000000..6aff32414
 --- /dev/null
 +++ b/include/skippy/workloads.h
 @@ -0,0 +1,93 @@
@@ -2248,3 +2248,6 @@ index 0000000000000000000000000000000000000000..6aff324149748c35da2b7e62451e758b
 +#endif
 +
 +#endif  // SKIPPY_WORKLOADS_H
+-- 
+2.56.0
+

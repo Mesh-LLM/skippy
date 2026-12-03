@@ -1,4 +1,4 @@
-From 58e22ee815648a150ed21dfa8bb3bf7c23a8eda7 Mon Sep 17 00:00:00 2001
+From 42193f093606275c35fc28f8ebcc45fa0322ce5b Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 11:11:17 +1100
 Subject: [PATCH] models: preserve checkpoint layouts and head scales
@@ -10,7 +10,7 @@ Subject: [PATCH] models: preserve checkpoint layouts and head scales
  3 files changed, 18 insertions(+), 10 deletions(-)
 
 diff --git a/src/models/granite-swa.cpp b/src/models/granite-swa.cpp
-index 0246e11365d7ee2adfb64768651b823c259fca73..cafc5957f6f9adef71cdb4e70245a39e987be4d2 100644
+index 0246e1136..cafc5957f 100644
 --- a/src/models/granite-swa.cpp
 +++ b/src/models/granite-swa.cpp
 @@ -107,9 +107,11 @@ void llama_model_granite_swa::load_arch_tensors(llama_model_loader & ml) {
@@ -29,7 +29,7 @@ index 0246e11365d7ee2adfb64768651b823c259fca73..cafc5957f6f9adef71cdb4e70245a39e
                      layer.ffn_down_shexp = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP, "weight", i), {hparams.n_ff_shexp, n_embd}, 0);
                  } else {
 diff --git a/src/models/granite-switch.cpp b/src/models/granite-switch.cpp
-index cb9a2eaacbfe98fa612a51ef1f62631c7f6a01a0..ee47217101beaf14aa9a2e73b3c76d392887e7bb 100644
+index cb9a2eaac..ee4721710 100644
 --- a/src/models/granite-switch.cpp
 +++ b/src/models/granite-switch.cpp
 @@ -122,12 +122,18 @@ void llama_model_granite_switch::load_arch_tensors(llama_model_loader &) {
@@ -58,7 +58,7 @@ index cb9a2eaacbfe98fa612a51ef1f62631c7f6a01a0..ee47217101beaf14aa9a2e73b3c76d39
          sl.a_o = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "lora_a", i), {n_embd_q, n_rank, n_slots}, 0);
          sl.b_o = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "lora_b", i), {n_rank,   n_embd, n_slots}, 0);
 diff --git a/src/models/minimax-m3.cpp b/src/models/minimax-m3.cpp
-index 94abd8ba63576884dc6cc3a294f77132247de491..18bdd1cc5fc5db39687a49bad7b70689ba28e41e 100644
+index 94abd8ba6..18bdd1cc5 100644
 --- a/src/models/minimax-m3.cpp
 +++ b/src/models/minimax-m3.cpp
 @@ -39,7 +39,7 @@ void llama_model_minimax_m3::load_arch_hparams(llama_model_loader & ml) {
@@ -70,3 +70,6 @@ index 94abd8ba63576884dc6cc3a294f77132247de491..18bdd1cc5fc5db39687a49bad7b70689
      if (!indexer_present) {
          hparams.indexer_n_head = 0;
          hparams.indexer_head_size = 0;
+-- 
+2.56.0
+

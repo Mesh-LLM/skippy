@@ -1,4 +1,4 @@
-From 57b4757ec79dd1abe6baf8b1a838388df4701dd6 Mon Sep 17 00:00:00 2001
+From 968bff9d7b7b5800c6478fb0160d6f0458a071e0 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Wed, 18 Nov 2026 20:04:35 +1100
 Subject: [PATCH] ggml-metal: check every row-list entry before reading a block
@@ -29,7 +29,7 @@ well as on the gather-free variant.
  3 files changed, 74 insertions(+), 33 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 1ddc52ed6303a7c9ac46b9ced8d38762f1f7a704..e853e57d65fe396c155b3f8089521e223e59334c 100644
+index 1ddc52ed6..e853e57d6 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -16,6 +16,7 @@
@@ -151,7 +151,7 @@ index 1ddc52ed6303a7c9ac46b9ced8d38762f1f7a704..e853e57d65fe396c155b3f8089521e22
      if (rows_shared) {
          (rows_dense ? rows_dense_hits : rows_dense_misses)++;
 diff --git a/ggml/src/ggml-metal/kernels/fa_vec_common.metal b/ggml/src/ggml-metal/kernels/fa_vec_common.metal
-index f61b0b919a879b5f1a49d6e77fef3e742e65f131..4535bc4d6731ffaeb0cf233e0050c3e413c8b20c 100644
+index f61b0b919..4535bc4d6 100644
 --- a/ggml/src/ggml-metal/kernels/fa_vec_common.metal
 +++ b/ggml/src/ggml-metal/kernels/fa_vec_common.metal
 @@ -240,9 +240,9 @@ kernel void kernel_flash_attn_ext_vec(
@@ -186,7 +186,7 @@ index f61b0b919a879b5f1a49d6e77fef3e742e65f131..4535bc4d6731ffaeb0cf233e0050c3e4
              }
  
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index 4830797213db7a017712d882ab9cf5487250c90f..3b73bb057d2914439459bc034f1b4ac2e29dcea5 100644
+index 483079721..3b73bb057 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
 @@ -10699,6 +10699,10 @@ struct test_flash_attn_ext_kv_rows_runs : public test_flash_attn_ext_kv_rows {
@@ -234,3 +234,6 @@ index 4830797213db7a017712d882ab9cf5487250c90f..3b73bb057d2914439459bc034f1b4ac2
          for (int64_t nb : {1, 4, 64}) {
              for (int64_t n_slices : {1, 4}) {
                  test_cases.emplace_back(new test_flash_attn_ext_kv_rows_runs(layout, 128, 8, 4, 4096,  512, nb, n_slices));
+-- 
+2.56.0
+

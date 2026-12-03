@@ -1,4 +1,4 @@
-From 1cdcf1d2baeac5bc0f90ecc96663ed5ee655beb7 Mon Sep 17 00:00:00 2001
+From d463ca35f9b9b32488deef1e8215ac674a8508a8 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Wed, 18 Nov 2026 20:05:54 +1100
 Subject: [PATCH] skippy: apply the KV memory options to every attention cache
@@ -17,7 +17,7 @@ CSA, HCA and indexer caches.
  1 file changed, 16 insertions(+), 1 deletion(-)
 
 diff --git a/src/skippy/state_memory.cpp b/src/skippy/state_memory.cpp
-index c62b1e62991bbaf60386786c4538a49e8b1e28e6..a8a3757cadb42e1afdca0e996961b15b00dbec71 100644
+index c62b1e629..a8a3757ca 100644
 --- a/src/skippy/state_memory.cpp
 +++ b/src/skippy/state_memory.cpp
 @@ -5,6 +5,9 @@
@@ -55,3 +55,6 @@ index c62b1e62991bbaf60386786c4538a49e8b1e28e6..a8a3757cadb42e1afdca0e996961b15b
      if (auto * iswa = skippy_memory_iswa_adapter(memory)) {
          return { iswa->get_base(), iswa->get_swa() };
      }
+-- 
+2.56.0
+

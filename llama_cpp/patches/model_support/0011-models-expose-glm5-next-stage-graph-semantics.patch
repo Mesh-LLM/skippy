@@ -1,4 +1,4 @@
-From 723e9278c3c33c2e2eb901b0fd16691a1b3b313a Mon Sep 17 00:00:00 2001
+From 3de74d3ee67c3922519c9cdaf07ce7c0760c1b38 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Fri, 6 Nov 2026 10:37:22 -0800
 Subject: [PATCH] models: expose glm5-next stage graph semantics
@@ -12,10 +12,10 @@ Subject: [PATCH] models: expose glm5-next stage graph semantics
  5 files changed, 217 insertions(+), 8 deletions(-)
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 2746e6bf87969a515b8f2bfb3994a3570073375c..41fc936e93d78accb11bc0dc1a9447e3892d2852 100644
+index 0d003f64c..becec9891 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -308,6 +308,17 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -309,6 +309,17 @@ if (LLAMA_STAGE_BUILD_TESTS)
      add_test(NAME skippy_qwen3moe_mtp COMMAND skippy-profile-residency
          "${QWEN3MOE_MTP_FIXTURE_DIR}/dense-mtp.gguf")
      set_tests_properties(skippy_qwen3moe_mtp PROPERTIES FIXTURES_REQUIRED qwen3moe-mtp-model)
@@ -33,7 +33,7 @@ index 2746e6bf87969a515b8f2bfb3994a3570073375c..41fc936e93d78accb11bc0dc1a9447e3
      set(MULTIDEPTH_MTP_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/multidepth-mtp-models")
      file(MAKE_DIRECTORY "${MULTIDEPTH_MTP_FIXTURE_DIR}")
      add_test(NAME skippy_generate_multidepth_mtp COMMAND skippy-model-fixture-generator
-@@ -500,6 +511,7 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -516,6 +527,7 @@ if (LLAMA_STAGE_BUILD_TESTS)
      add_skippy_verify_rollback_test(qwen4exp qwen4exp-moe.gguf)
      # lfm2's fixture slides its attention window, so it checkpoints every window.
      add_skippy_verify_rollback_test(lfm2 lfm2-dense.gguf sliding-window)
@@ -42,7 +42,7 @@ index 2746e6bf87969a515b8f2bfb3994a3570073375c..41fc936e93d78accb11bc0dc1a9447e3
      target_include_directories(skippy-backend-sample-capacity PRIVATE .)
      target_compile_features(skippy-backend-sample-capacity PRIVATE cxx_std_17)
 diff --git a/src/models/glm5-next.cpp b/src/models/glm5-next.cpp
-index a2d67b164f9a7a95873563e8f7c70803eb83fc82..c2b4081518fe8102223e04afff80ae82d6c5adeb 100644
+index a2d67b164..c2b408151 100644
 --- a/src/models/glm5-next.cpp
 +++ b/src/models/glm5-next.cpp
 @@ -215,7 +215,7 @@ ggml_tensor * llama_model_glm5_next::graph::build_kda_conv1d(
@@ -174,7 +174,7 @@ index a2d67b164f9a7a95873563e8f7c70803eb83fc82..c2b4081518fe8102223e04afff80ae82
      cb(sel, "kq_mask_dsa", il);
  
 diff --git a/src/skippy/tests/graph_build_inputs.cpp b/src/skippy/tests/graph_build_inputs.cpp
-index 5aab920cd04436d65dbfa384c325f04ed8ea0806..5fbf171f8352adf1e41e18087c7fa1a1da4f35bd 100644
+index 5aab920cd..5fbf171f8 100644
 --- a/src/skippy/tests/graph_build_inputs.cpp
 +++ b/src/skippy/tests/graph_build_inputs.cpp
 @@ -1,4 +1,5 @@
@@ -340,7 +340,7 @@ index 5aab920cd04436d65dbfa384c325f04ed8ea0806..5fbf171f8352adf1e41e18087c7fa1a1
          llama_backend_init();
          const int rc = check_stage_fused_ops_auto(argv[2]);
 diff --git a/src/skippy/tests/graph_contract_cases.cmake b/src/skippy/tests/graph_contract_cases.cmake
-index 4ee862411340737eaf63fe9bbd3e3268b444d413..0d1bbf6e729562f1ea075700522c740cb50f8a69 100644
+index 4ee862411..0d1bbf6e7 100644
 --- a/src/skippy/tests/graph_contract_cases.cmake
 +++ b/src/skippy/tests/graph_contract_cases.cmake
 @@ -118,3 +118,20 @@ add_test(NAME skippy_graph_contract_glm53_synthetic COMMAND skippy-graph-contrac
@@ -365,7 +365,7 @@ index 4ee862411340737eaf63fe9bbd3e3268b444d413..0d1bbf6e729562f1ea075700522c740c
 +set_tests_properties(skippy_glm5_next_stage_layer_inputs PROPERTIES
 +    FIXTURES_REQUIRED contract-glm5-next-synthetic TIMEOUT 900)
 diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
-index 0e8c34acfc4439f3a0df0793922b7e19297d2188..a66d76a91a2061b35c6747e1b3c383d15efba168 100644
+index 0e8c34acf..a66d76a91 100644
 --- a/tests/test-llama-archs.cpp
 +++ b/tests/test-llama-archs.cpp
 @@ -2405,7 +2405,7 @@ int main(int argc, char ** argv) {
@@ -391,3 +391,6 @@ index 0e8c34acfc4439f3a0df0793922b7e19297d2188..a66d76a91a2061b35c6747e1b3c383d1
              saver.add_tensors_from_model();
              saver.save(path);
              require_fixture_written(path);
+-- 
+2.56.0
+

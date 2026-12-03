@@ -73,6 +73,7 @@ mod tests {
                 max_entries: 8,
                 max_bytes: 0,
                 l2_max_bytes: 1024,
+                l1_checkpoint_max_bytes: None,
                 exact_max_bytes: None,
                 codec: Default::default(),
                 shared_prefix_stride_tokens: 1,
@@ -82,7 +83,7 @@ mod tests {
             }),
             ..StageConfig::default()
         };
-        KvStageIntegration::from_test_model_with_l3_manager(
+        KvStageIntegration::from_loaded_model_with_l3_manager(
             &config,
             Some(ModelStateKind::Dense),
             Some(MemoryCacheCapabilities {

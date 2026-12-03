@@ -15,8 +15,8 @@ use super::{
 const MAX_PREFIX_PROBES: usize = 64;
 
 mod resident_preference;
-use resident_preference::DurableRestoreLookup;
 pub(crate) use resident_preference::PreparedExactStateRestore;
+use resident_preference::{DurableFill, DurableRestoreLookup};
 mod restore;
 mod snapshot_headroom;
 
@@ -83,14 +83,23 @@ pub(crate) enum SessionEndCapture {
     Deferred,
 }
 
-/// Total in-flight exact-state payloads per stage — exporting, queued in the
-/// recorder channel, or held by the recorder worker. Sized as channel
-/// capacity (1) plus one worker-held record.
+/// Minimum in-flight exact-state payload slots per stage, including exports,
+/// queued records, and the record held by the worker.
 pub const EXACT_STATE_ADMISSION_TOTAL: usize = 2;
 /// Slots reserved for [`CaptureAdmission::Continuation`]: BestEffort captures
 /// can never occupy more than `TOTAL - RESERVED` slots, so a continuation
 /// boundary always finds a slot unless the whole budget is exhausted.
 pub const EXACT_STATE_ADMISSION_RESERVED: usize = 1;
+
+/// Per-stage admission slots, with one in-flight payload per lane plus one
+/// slot reserved for continuations. The recorder channel can hold the entire
+/// admitted set even when the worker holds no record.
+/// Concurrent multi-turn sessions measured on the fleet starved at the floor:
+/// whichever session completed first held the only best-effort slot and every
+/// other lane's record was declined for the whole wave.
+pub(crate) fn exact_state_admission_total_for_lanes(lane_count: u32) -> usize {
+    EXACT_STATE_ADMISSION_TOTAL.max(lane_count as usize + 1)
+}
 
 /// Move-only credit for one in-flight exact-state payload. Construction
 /// reserves a slot atomically (CAS, so competing producers cannot
@@ -110,14 +119,16 @@ impl ExactStateAdmissionCredit {
     pub(crate) fn acquire(
         total: &Arc<std::sync::atomic::AtomicUsize>,
         best_effort: &Arc<std::sync::atomic::AtomicUsize>,
+        total_cap: usize,
         class: CaptureAdmission,
     ) -> Option<Self> {
+        let total_cap = total_cap.max(EXACT_STATE_ADMISSION_TOTAL);
         use std::sync::atomic::Ordering::{AcqRel, Acquire};
         match class {
             CaptureAdmission::Continuation => {
                 let mut observed = total.load(Acquire);
                 loop {
-                    if observed >= EXACT_STATE_ADMISSION_TOTAL {
+                    if observed >= total_cap {
                         return None;
                     }
                     match total.compare_exchange_weak(observed, observed + 1, AcqRel, Acquire) {
@@ -134,7 +145,7 @@ impl ExactStateAdmissionCredit {
                 }
             }
             CaptureAdmission::BestEffort => {
-                let reserved_cap = EXACT_STATE_ADMISSION_TOTAL - EXACT_STATE_ADMISSION_RESERVED;
+                let reserved_cap = total_cap - EXACT_STATE_ADMISSION_RESERVED;
                 let mut observed_best_effort = best_effort.load(Acquire);
                 loop {
                     if observed_best_effort >= reserved_cap {
@@ -154,7 +165,7 @@ impl ExactStateAdmissionCredit {
                 // if the total budget was exhausted concurrently.
                 let mut observed_total = total.load(Acquire);
                 loop {
-                    if observed_total >= EXACT_STATE_ADMISSION_TOTAL {
+                    if observed_total >= total_cap {
                         best_effort.fetch_sub(1, AcqRel);
                         return None;
                     }
@@ -244,6 +255,7 @@ impl KvStageIntegration {
                     DurableRestoreLookup {
                         started: lookup_started,
                         location,
+                        fill: candidate.fill,
                     },
                     cold_prefill_cost,
                 )? {
@@ -318,6 +330,14 @@ impl KvStageIntegration {
                                     return Err(anyhow::anyhow!(
                                         "cached KV page token range mismatch for exact-state checkpoint"
                                     ));
+                                }
+                                if !self.admit_native_prefix_import(
+                                    runtime,
+                                    session_id,
+                                    identity,
+                                    token_count,
+                                )? {
+                                    return Ok(false);
                                 }
                                 let import_started = Instant::now();
                                 runtime.import_kv_page(session_id, desc, kv.as_ref())?;
@@ -414,6 +434,7 @@ impl KvStageIntegration {
                 && let Some(admission_credit) = ExactStateAdmissionCredit::acquire(
                     &self.admission_outstanding,
                     &self.admission_best_effort_outstanding,
+                    self.admission_total_cap,
                     CaptureAdmission::BestEffort,
                 )
                 && self.try_begin_record(&page_id)
@@ -424,10 +445,11 @@ impl KvStageIntegration {
                         payload,
                         extra,
                         namespace: identity.namespace.clone(),
+                        retention_priority: identity.retention_priority(),
                         token_ids: stored_tokens,
                         l3_fill_claim: None,
                         write_through_l3: true,
-                        l2_promotion_digest: None,
+                        l2_promotion_manifest: None,
                         l3_cost: None,
                         admission_credit,
                     }),
@@ -753,6 +775,7 @@ impl KvStageIntegration {
         let Some(mut admission_credit) = ExactStateAdmissionCredit::acquire(
             &self.admission_outstanding,
             &self.admission_best_effort_outstanding,
+            self.admission_total_cap,
             admission,
         ) else {
             #[cfg(test)]
@@ -791,6 +814,18 @@ impl KvStageIntegration {
             #[cfg(test)]
             crate::frontend::capture_trace::POST_DECODE_NONE_ALREADY_RECORDED
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.finish_record(&identity.page_id);
+            return Ok(None);
+        }
+        // Without L3 there is nowhere for a crowded-out snapshot to spill.
+        if !already_recorded
+            && (!write_through_l3 || self.l3.is_none())
+            && exact_state_crowded_out(
+                &self.radix,
+                self.exact_max_entries,
+                identity.retention_priority(),
+            )
+        {
             self.finish_record(&identity.page_id);
             return Ok(None);
         }
@@ -851,10 +886,11 @@ impl KvStageIntegration {
             payload,
             extra,
             namespace: identity.namespace.clone(),
+            retention_priority: identity.retention_priority(),
             token_ids: identity.token_ids.clone(),
             l3_fill_claim: None,
             write_through_l3,
-            l2_promotion_digest: None,
+            l2_promotion_manifest: None,
             l3_cost,
             admission_credit,
         }) {
@@ -924,6 +960,9 @@ impl KvStageIntegration {
         {
             return Ok(Some(restored));
         }
+        if matches!(lookup.fill, DurableFill::Skip) {
+            return Ok(None);
+        }
         // Segment and manifest digests intentionally deduplicate bytes across
         // numerical states. A fill claim must not: one state's fill cannot
         // warm another state's radix namespace, even when their payload bytes
@@ -938,15 +977,8 @@ impl KvStageIntegration {
                 return Ok(None);
             }
         }
-        let outcome = self.fill_and_import(
-            runtime,
-            session_id,
-            identity,
-            lookup.started,
-            l3,
-            location,
-            cold_prefill_cost,
-        );
+        let outcome =
+            self.fill_and_import(runtime, session_id, identity, l3, lookup, cold_prefill_cost);
         // On success the claim travels with the re-warm record and the worker
         // releases it once the entry is radix-resident. On any other outcome
         // release it here.
@@ -966,11 +998,12 @@ impl KvStageIntegration {
         runtime: &mut RuntimeState,
         session_id: &str,
         identity: &PrefillKvIdentity,
-        lookup_started: Instant,
         l3: &std::sync::Arc<skippy_cache::L3Tier>,
-        location: &skippy_cache::L3Location,
+        lookup: DurableRestoreLookup<'_>,
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ExactStateRestore>> {
+        let location = lookup.location;
+        let lookup_started = lookup.started;
         // Native page capability is checked from manifest metadata before the
         // tier reads any segment bytes. Runtime ABI, platform and numerical
         // mode are already bound by the tier's exact-state identity; the page
@@ -978,18 +1011,24 @@ impl KvStageIntegration {
         let Ok(native_kv_desc) = preflight_l3_kv_location(location) else {
             return Ok(None);
         };
-        let fill_started = Instant::now();
         // A load failure (corrupt segment, now quarantined) is a miss, not a
         // request failure. Import failures below do propagate: the transaction
         // rolls the lane back and the caller falls back to cold prefill.
-        let fill = match l3.load(location) {
-            Ok(fill) => fill,
-            Err(_) => {
-                if let Some(l2) = &self.l2 {
-                    l2.invalidate_digest(&location.manifest_key);
+        let (fill, fill_elapsed, prior_fill_elapsed) = match lookup.fill {
+            DurableFill::Staged(staged) => (staged.fill.clone(), staged.elapsed, staged.elapsed),
+            DurableFill::Inline => {
+                let started = Instant::now();
+                match l3.load(location) {
+                    Ok(fill) => (fill, started.elapsed(), std::time::Duration::ZERO),
+                    Err(_) => {
+                        if let Some(l2) = &self.l2 {
+                            l2.invalidate_digest(&location.manifest_key);
+                        }
+                        return Ok(None);
+                    }
                 }
-                return Ok(None);
             }
+            DurableFill::Skip => return Ok(None),
         };
         if fill.payload.byte_len() == 0 {
             return Ok(None);
@@ -1005,7 +1044,7 @@ impl KvStageIntegration {
         if !self.native_payload_is_complete(fill.payload.kind()) {
             return Ok(None);
         }
-        let fill_ms = fill_started.elapsed().as_secs_f64() * 1000.0;
+        let fill_ms = fill_elapsed.as_secs_f64() * 1000.0;
         let token_count = fill.token_count;
         let kv_desc: Option<skippy_runtime::RuntimeKvPageDesc> = native_kv_desc.or_else(|| {
             fill.kv_desc_json
@@ -1090,6 +1129,14 @@ impl KvStageIntegration {
                     return Ok(None);
                 }
                 if let Some((kv, desc)) = kv_page {
+                    if !self.admit_native_prefix_import(
+                        runtime,
+                        session_id,
+                        identity,
+                        token_count,
+                    )? {
+                        return Ok(None);
+                    }
                     let import_started = Instant::now();
                     if fill.cachegen_kv {
                         runtime.import_cachegen_kv_page(session_id, desc, kv.as_ref())?;
@@ -1123,26 +1170,28 @@ impl KvStageIntegration {
             fill.payload.byte_len()
         };
         let payload_kind = fill.payload.kind();
-        let restore_cost = lookup_started.elapsed().as_secs_f64() * 1_000.0;
+        let restore_cost = (prior_fill_elapsed + lookup_started.elapsed()).as_secs_f64() * 1_000.0;
         l3.benefit_observe_l3_restore(
             &identity.namespace,
             &identity.token_ids[..token_count as usize],
-            location,
+            &fill.manifest,
             cold_prefill_cost,
             restore_cost,
         );
-        // Re-warm the RAM tier off the request path. A drop is fine: the
-        // disk copy stays authoritative. The fill claim rides along so the
-        // worker releases it only once the entry is radix-resident.
-        if self.records_resident_prefixes() {
-            let tokens = &identity.token_ids[..token_count as usize];
-            runtime.restore_token_history(session_id, tokens)?;
-            let mut prefix = identity.clone();
-            prefix.token_ids = tokens.to_vec();
-            prefix.identity.token_count = token_count;
-            let _ = self.record_resident_prefix(runtime, session_id, &prefix, tokens);
+        let resident = self.records_resident_prefixes();
+        let tokens = &identity.token_ids[..token_count as usize];
+        if resident {
+            self.rewarm_resident_prefix(runtime, session_id, identity, tokens)?;
         }
-        if fill.cachegen_kv || self.records_resident_prefixes() {
+        let l2_promotion_manifest = if fill.cachegen_kv {
+            None
+        } else {
+            self.l2.as_ref().and_then(|l2| {
+                l2.consider_l3_fill(&location.manifest_key, token_count, fill.payload.byte_len())
+                    .then(|| Box::new(fill.manifest))
+            })
+        };
+        if fill.cachegen_kv || (resident && l2_promotion_manifest.is_none()) {
             return Ok(Some(ExactStateRestore {
                 page_id: identity.page_id.clone(),
                 token_count: token_count as usize,
@@ -1164,13 +1213,10 @@ impl KvStageIntegration {
                 rewarm_enqueued: false,
             }));
         }
-        let l2_promotion_digest = self.l2.as_ref().and_then(|l2| {
-            l2.consider_l3_fill(&location.manifest_key, token_count, fill.payload.byte_len())
-                .then(|| location.manifest_key.clone())
-        });
         let rewarm_enqueued = ExactStateAdmissionCredit::acquire(
             &self.admission_outstanding,
             &self.admission_best_effort_outstanding,
+            self.admission_total_cap,
             CaptureAdmission::BestEffort,
         )
         .is_some_and(|admission_credit| {
@@ -1180,10 +1226,11 @@ impl KvStageIntegration {
                     payload: fill.payload,
                     extra: ExactStateExtra { kv_desc },
                     namespace: identity.namespace.clone(),
+                    retention_priority: identity.retention_priority(),
                     token_ids: identity.token_ids[..token_count as usize].to_vec(),
                     l3_fill_claim: Some(l3_fill_claim_key(l3, location)),
                     write_through_l3: false,
-                    l2_promotion_digest,
+                    l2_promotion_manifest,
                     l3_cost: None,
                     admission_credit,
                 }),
@@ -1255,6 +1302,25 @@ fn try_touch_exact_state(
     }
 }
 
+/// Whether a new entry kept at `retention` would be evicted again as soon as
+/// it is stored: the cache is full and every entry it could evict outranks
+/// it (a higher request tier's). Exporting it would only cost the copy.
+fn exact_state_crowded_out(
+    radix: &std::sync::Mutex<
+        skippy_cache::UnifiedRadixCache<super::RadixResidentEntry, super::RadixExactEntry>,
+    >,
+    max_entries: usize,
+    retention: u64,
+) -> bool {
+    let Ok(radix) = radix.try_lock() else {
+        return false;
+    };
+    radix.stats().recurrent_entries >= max_entries
+        && radix
+            .recurrent_victim_retention(super::RadixExactEntry::retention_priority)
+            .is_none_or(|victim| victim > retention)
+}
+
 fn is_native_kv_unavailable(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         let message = cause.to_string();
@@ -1309,7 +1375,10 @@ mod tests {
 
     use skippy_cache::{L3Location, UnifiedRadixCache};
 
-    use super::{is_native_kv_unavailable, preflight_l3_kv_location, try_touch_exact_state};
+    use super::{
+        exact_state_crowded_out, is_native_kv_unavailable, preflight_l3_kv_location,
+        try_touch_exact_state,
+    };
 
     type TestRadix = UnifiedRadixCache<
         crate::kv_integration::RadixResidentEntry,
@@ -1320,6 +1389,35 @@ mod tests {
     fn empty_kv_layer_range_is_an_unavailable_optional_kv_component() {
         let error = anyhow::anyhow!("RuntimeError: no KV cache layers selected by layer range");
         assert!(is_native_kv_unavailable(&error));
+    }
+
+    #[test]
+    fn a_snapshot_every_stored_entry_outranks_is_not_exported_into_a_full_cache() {
+        let cache = Mutex::new(TestRadix::new());
+        for (index, retention) in [(1, 2), (2, 2)] {
+            cache
+                .lock()
+                .unwrap()
+                .insert_recurrent(
+                    "namespace",
+                    &[index],
+                    32,
+                    crate::kv_integration::RadixExactEntry::new(
+                        format!("page-{index}"),
+                        crate::kv_integration::ExactStatePayload::full_state(vec![1]),
+                        crate::kv_integration::ExactStateExtra::default(),
+                        false,
+                    )
+                    .with_retention_priority(retention),
+                )
+                .unwrap();
+        }
+        // Full of entries kept at 2: a 0 would evict itself; a 2 evicts the
+        // older of its peers.
+        assert!(exact_state_crowded_out(&cache, 2, 0));
+        assert!(!exact_state_crowded_out(&cache, 2, 2));
+        // With room to spare, any snapshot is kept.
+        assert!(!exact_state_crowded_out(&cache, 3, 0));
     }
 
     #[test]
@@ -1442,6 +1540,7 @@ mod admission_credit_tests {
         let guard = ExactStateAdmissionCredit::acquire(
             &total,
             &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
             CaptureAdmission::Continuation,
         );
         assert!(guard.is_some(), "fresh budget admits Continuation");
@@ -1456,17 +1555,20 @@ mod admission_credit_tests {
         let first = ExactStateAdmissionCredit::acquire(
             &total,
             &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
             CaptureAdmission::Continuation,
         );
         let second = ExactStateAdmissionCredit::acquire(
             &total,
             &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
             CaptureAdmission::Continuation,
         );
         assert!(first.is_some() && second.is_some(), "two slots for TOTAL=2");
         let third = ExactStateAdmissionCredit::acquire(
             &total,
             &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
             CaptureAdmission::Continuation,
         );
         assert!(
@@ -1479,11 +1581,19 @@ mod admission_credit_tests {
     #[test]
     fn best_effort_declines_at_reserved_cap_even_with_budget_headroom() {
         let (total, best_effort) = counters();
-        let first =
-            ExactStateAdmissionCredit::acquire(&total, &best_effort, CaptureAdmission::BestEffort);
+        let first = ExactStateAdmissionCredit::acquire(
+            &total,
+            &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
+            CaptureAdmission::BestEffort,
+        );
         assert!(first.is_some());
-        let second =
-            ExactStateAdmissionCredit::acquire(&total, &best_effort, CaptureAdmission::BestEffort);
+        let second = ExactStateAdmissionCredit::acquire(
+            &total,
+            &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
+            CaptureAdmission::BestEffort,
+        );
         assert!(
             second.is_none(),
             "BestEffort cap is TOTAL - RESERVED = 1; second must decline"
@@ -1492,14 +1602,67 @@ mod admission_credit_tests {
     }
 
     #[test]
+    fn multi_lane_stages_admit_one_capture_per_lane() {
+        // Fleet regression: concurrent multi-turn sessions starved at the
+        // single-stream floor — whichever session completed first held the
+        // only best-effort slot and every other lane's capture was declined,
+        // so its exchange was lost and its next turn re-prefilled it. A stage
+        // serving four lanes must admit four concurrent captures.
+        let (total, best_effort) = counters();
+        let cap = super::exact_state_admission_total_for_lanes(4);
+        assert_eq!(cap, 5, "four lanes plus recorder headroom");
+        let held: Vec<_> = (0..4)
+            .map(|_| {
+                ExactStateAdmissionCredit::acquire(
+                    &total,
+                    &best_effort,
+                    cap,
+                    CaptureAdmission::BestEffort,
+                )
+            })
+            .collect();
+        assert!(
+            held.iter().all(|credit| credit.is_some()),
+            "every lane's capture must be admitted"
+        );
+        assert_eq!(total.load(Ordering::Acquire), 4);
+        let continuation = ExactStateAdmissionCredit::acquire(
+            &total,
+            &best_effort,
+            cap,
+            CaptureAdmission::Continuation,
+        );
+        assert!(
+            continuation.is_some(),
+            "the reserved continuation share still admits"
+        );
+        assert_eq!(total.load(Ordering::Acquire), 5);
+        assert!(
+            ExactStateAdmissionCredit::acquire(
+                &total,
+                &best_effort,
+                cap,
+                CaptureAdmission::BestEffort
+            )
+            .is_none(),
+            "budget exhausted at the lane-scaled cap"
+        );
+    }
+
+    #[test]
     fn continuation_admits_after_best_effort_under_reserved_share() {
         let (total, best_effort) = counters();
-        let best =
-            ExactStateAdmissionCredit::acquire(&total, &best_effort, CaptureAdmission::BestEffort);
+        let best = ExactStateAdmissionCredit::acquire(
+            &total,
+            &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
+            CaptureAdmission::BestEffort,
+        );
         assert!(best.is_some(), "BestEffort takes its single slot");
         let cont = ExactStateAdmissionCredit::acquire(
             &total,
             &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
             CaptureAdmission::Continuation,
         );
         assert!(
@@ -1533,9 +1696,12 @@ mod admission_credit_tests {
                         } else {
                             CaptureAdmission::BestEffort
                         };
-                        if let Some(credit) =
-                            ExactStateAdmissionCredit::acquire(&total, &best_effort, class)
-                        {
+                        if let Some(credit) = ExactStateAdmissionCredit::acquire(
+                            &total,
+                            &best_effort,
+                            EXACT_STATE_ADMISSION_TOTAL,
+                            class,
+                        ) {
                             held.push((class, credit));
                         }
                     }
@@ -1576,6 +1742,7 @@ mod admission_credit_tests {
             let credit = ExactStateAdmissionCredit::acquire(
                 &total,
                 &best_effort,
+                EXACT_STATE_ADMISSION_TOTAL,
                 CaptureAdmission::Continuation,
             )
             .expect("topping up an under-subscribed budget must succeed");
@@ -1599,7 +1766,8 @@ mod admission_credit_tests {
                             ExactStateAdmissionCredit::acquire(
                                 &total,
                                 &best_effort,
-                                CaptureAdmission::BestEffort
+                                EXACT_STATE_ADMISSION_TOTAL,
+                                CaptureAdmission::BestEffort,
                             )
                             .is_none(),
                             "an exhausted budget must decline every BestEffort attempt"
@@ -1630,10 +1798,15 @@ mod admission_credit_tests {
         let recovery_continuation = ExactStateAdmissionCredit::acquire(
             &total,
             &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
             CaptureAdmission::Continuation,
         );
-        let recovery_best_effort =
-            ExactStateAdmissionCredit::acquire(&total, &best_effort, CaptureAdmission::BestEffort);
+        let recovery_best_effort = ExactStateAdmissionCredit::acquire(
+            &total,
+            &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
+            CaptureAdmission::BestEffort,
+        );
         assert!(
             recovery_continuation.is_some() && recovery_best_effort.is_some(),
             "budget must recover after the drain"
@@ -1657,12 +1830,14 @@ mod admission_credit_tests {
         let first = ExactStateAdmissionCredit::acquire(
             &total,
             &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
             CaptureAdmission::Continuation,
         )
         .expect("first Continuation admitted");
         let second = ExactStateAdmissionCredit::acquire(
             &total,
             &best_effort,
+            EXACT_STATE_ADMISSION_TOTAL,
             CaptureAdmission::Continuation,
         )
         .expect("second Continuation admitted");
@@ -1682,7 +1857,8 @@ mod admission_credit_tests {
                             ExactStateAdmissionCredit::acquire(
                                 &total,
                                 &best_effort,
-                                CaptureAdmission::BestEffort
+                                EXACT_STATE_ADMISSION_TOTAL,
+                                CaptureAdmission::BestEffort,
                             )
                             .is_none(),
                             "a continuation-exhausted budget must decline every BestEffort via rollback"
@@ -1710,8 +1886,13 @@ mod admission_credit_tests {
         assert_eq!(total.load(Ordering::Acquire), 0);
         assert_eq!(best_effort.load(Ordering::Acquire), 0);
         assert!(
-            ExactStateAdmissionCredit::acquire(&total, &best_effort, CaptureAdmission::BestEffort)
-                .is_some(),
+            ExactStateAdmissionCredit::acquire(
+                &total,
+                &best_effort,
+                EXACT_STATE_ADMISSION_TOTAL,
+                CaptureAdmission::BestEffort
+            )
+            .is_some(),
             "budget recovers after the drain"
         );
     }
