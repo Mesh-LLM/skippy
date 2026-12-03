@@ -25,18 +25,24 @@ pub use plan::{
     DecodeRows, Held, HoldReason, PlanError, PlannedChunk, StepClass, StepDecision, StepPlan,
 };
 pub use view::{
-    CaptureMode, ChunkGrid, ChunkOffer, GeneratingRequest, MinChunk, OfferBelowFloor, PrefixKey,
-    PrefixReuse, StepLimits, StepTokens, StepView, ViewError, WaitingPrompt,
+    CaptureMode, ChunkGrid, ChunkOffer, EngineFacts, GeneratingRequest, MinChunk, OfferBelowFloor,
+    PrefixKey, PrefixReuse, Share, StepLimits, StepTokens, StepView, ViewError, WaitingPrompt,
 };
 
-/// Chooses each step's rows.
+/// Chooses each step's rows. A policy may keep state, but only state that
+/// follows from its own past plans and the steps that ran, so replaying the
+/// same views and step times replays the same plans.
 pub trait StepPolicy: Send {
     /// The name traces carry.
     fn name(&self) -> &'static str;
     /// The step to run now, or why no valid one exists for this view.
     fn plan(
-        &self,
+        &mut self,
         view: &StepView<'_>,
         cost: &dyn StepCostModel,
     ) -> Result<StepDecision, PlanError>;
+    /// The step it last planned ran, with this shape, in `took`.
+    fn observe(&mut self, shape: &StepShape, took: std::time::Duration);
+    /// Its parameters and learned values, for the trace.
+    fn telemetry(&self) -> Vec<(&'static str, f64)>;
 }

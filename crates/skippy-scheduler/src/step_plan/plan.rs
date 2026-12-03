@@ -31,6 +31,8 @@ pub enum HoldReason {
     LaterGroup,
     /// The step's tokens or rows are spent.
     StepFull,
+    /// The policy left it out and says no more.
+    NotChosen,
 }
 
 impl HoldReason {
@@ -40,6 +42,7 @@ impl HoldReason {
             Self::Barrier => "barrier",
             Self::LaterGroup => "later_group",
             Self::StepFull => "step_full",
+            Self::NotChosen => "not_chosen",
         }
     }
 }
@@ -160,7 +163,7 @@ impl StepPlan {
 }
 
 /// What a policy decided and expects, for the trace.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepDecision {
     pub plan: StepPlan,
     pub class: StepClass,

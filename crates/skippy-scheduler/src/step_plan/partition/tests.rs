@@ -38,6 +38,7 @@ fn prompt(order: u64, remaining: usize, step: usize) -> WaitingPrompt {
         capture: CaptureMode::Snapshot,
         output_bound: NonZeroU32::new(128),
         prefix: None,
+        next_checkpoint: None,
     }
 }
 
@@ -83,6 +84,7 @@ fn random_view(cases: &mut Cases) -> (Vec<GeneratingRequest>, Vec<WaitingPrompt>
                 capture: CaptureMode::Snapshot,
                 output_bound: NonZeroU32::new(128),
                 prefix: None,
+                next_checkpoint: None,
             }
         })
         .collect();

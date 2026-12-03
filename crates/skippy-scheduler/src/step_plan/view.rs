@@ -167,6 +167,29 @@ pub struct WaitingPrompt {
     pub output_bound: Option<NonZeroU32>,
     /// What it shares with other prompts through the prefix cache, when known.
     pub prefix: Option<PrefixReuse>,
+    /// Tokens past `done` to the next checkpoint its lane would keep, if any.
+    pub next_checkpoint: Option<NonZeroUsize>,
+}
+
+/// A share in [0, 1].
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct Share(f64);
+
+impl Share {
+    pub fn new(share: f64) -> Option<Self> {
+        (0.0..=1.0).contains(&share).then_some(Self(share))
+    }
+
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// What the engine knows beyond the rows of this step.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EngineFacts {
+    /// Rolling share of prompt tokens restored from the prefix cache.
+    pub prefix_hit_ratio: Option<Share>,
 }
 
 impl WaitingPrompt {
@@ -194,6 +217,7 @@ pub struct StepView<'a> {
     generating: &'a [GeneratingRequest],
     waiting: &'a [WaitingPrompt],
     limits: StepLimits,
+    engine: EngineFacts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,7 +255,16 @@ impl<'a> StepView<'a> {
             generating,
             waiting,
             limits,
+            engine: EngineFacts::default(),
         })
+    }
+
+    pub fn with_engine(self, engine: EngineFacts) -> Self {
+        Self { engine, ..self }
+    }
+
+    pub fn engine(&self) -> EngineFacts {
+        self.engine
     }
 
     pub fn generating(&self) -> &'a [GeneratingRequest] {
