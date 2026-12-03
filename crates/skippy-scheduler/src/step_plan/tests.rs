@@ -36,6 +36,7 @@ fn prompt(order: u64, remaining: usize, step: usize) -> WaitingPrompt {
         offer: Some(ChunkOffer::whole_or_part(n(remaining.min(step)))),
         capture: CaptureMode::Snapshot,
         output_bound: NonZeroU32::new(128),
+        prefix: None,
     }
 }
 
@@ -219,9 +220,10 @@ fn the_online_estimator_learns_a_backend_it_was_not_seeded_with() {
         mixed_per_prompt_token: 0.01,
         depth_per_decode_row: 1.0,
         depth_per_prompt_token: 0.01,
+        per_ubatch: 13.5,
     };
-    let truth_cost = FixedStepCost::linear(truth);
-    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B);
+    let truth_cost = FixedStepCost::linear(truth, Ubatch::DEFAULT);
+    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
     let mut cases = Cases(0x5eed);
     let shape = |cases: &mut Cases| {
         let prompts = cases.below(4);
@@ -256,11 +258,33 @@ fn the_online_estimator_learns_a_backend_it_was_not_seeded_with() {
 
 #[test]
 fn the_online_estimator_stays_finite_on_one_repeated_shape() {
-    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B);
+    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
     let shape = StepShape::decode_only(4, 4_096);
     (0..100_000).for_each(|_| online.observe(&shape, Duration::from_millis(19)));
     let ms = online.predict(&shape).as_secs_f64() * 1_000.0;
     assert!((ms - 19.0).abs() < 0.01);
     let other = online.predict(&StepShape::prompt_only(2_048, 2, 0));
     assert!(other.as_secs_f64().is_finite());
+}
+
+#[test]
+fn a_microbatch_more_costs_its_fixed_part_again() {
+    let terms = StepCostTerms {
+        per_ubatch: 13.5,
+        ..StepCostTerms::GB10_QWEN35_4B
+    };
+    let cost = FixedStepCost::linear(terms, Ubatch::DEFAULT);
+    let ms = |tokens| {
+        cost.predict(&StepShape::prompt_only(tokens, 1, 4_620))
+            .as_secs_f64()
+            * 1_000.0
+    };
+    let jump = ms(517) - ms(509);
+    assert!(
+        (jump - (13.5 + 8.0 * (0.187 + 0.0037 * 4_620.0 / 4_096.0))).abs() < 0.01,
+        "{jump}"
+    );
+    assert_eq!(Ubatch::DEFAULT.count(0), 0);
+    assert_eq!(Ubatch::DEFAULT.count(512), 1);
+    assert_eq!(Ubatch::DEFAULT.count(513), 2);
 }
