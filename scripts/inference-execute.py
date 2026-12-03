@@ -22,6 +22,7 @@ from lib.inference_inputs import admit, fixture, input_hashes, record
 from lib.inference_ladder import plan
 from lib.inference_admission import split_admissions_digest
 from lib.inference_probe import measure
+from lib.inference_failure import failure_diagnostics, record_failure
 from lib.inference_peer import PeerControl, port_available
 
 
@@ -121,7 +122,7 @@ def execute(profile, key, mode):
                 "--model-path", str(model), "--model-id", coordinate,
             ]
         log = output / "server.log"
-        with log.open("wb") as stream:
+        with failure_diagnostics(output, sha, f"{key}-{mode}", profile), log.open("wb") as stream:
             # Keep formation identity observable while the leader runs longer
             # nightly/release numerical checks, before starting its serving child.
             if not worker and profile != "pr":
@@ -165,6 +166,9 @@ def execute(profile, key, mode):
                     "split_admissions_sha256": (split_admissions_digest(read_json(output / "split-admissions.json"))
                                                  if mode == "split" else None),
                 })
+            except (Exception, KeyboardInterrupt) as error:
+                record_failure(output, sha, f"{key}-{mode}", profile, error, server.pid)
+                raise
             finally:
                 stop(server)
 

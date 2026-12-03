@@ -1,4 +1,4 @@
-From c8bf63a8a73e1de07b097280f8134a9dbfe4de61 Mon Sep 17 00:00:00 2001
+From 0878d7b339f79126240145a6e17099b5f7460ae0 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Sat, 28 Nov 2026 09:44:05 +1100
 Subject: [PATCH] build: shorten Vulkan shader-generator build paths
@@ -8,7 +8,7 @@ Subject: [PATCH] build: shorten Vulkan shader-generator build paths
  1 file changed, 3 insertions(+)
 
 diff --git a/ggml/src/ggml-vulkan/CMakeLists.txt b/ggml/src/ggml-vulkan/CMakeLists.txt
-index d8fa6ef40..84b236a5c 100644
+index d8fa6ef409bbd5b4eef71ad599d1ec128d434d74..84b236a5ca065610330ef0a778a2148949db1c60 100644
 --- a/ggml/src/ggml-vulkan/CMakeLists.txt
 +++ b/ggml/src/ggml-vulkan/CMakeLists.txt
 @@ -199,6 +199,9 @@ if (Vulkan_FOUND)
