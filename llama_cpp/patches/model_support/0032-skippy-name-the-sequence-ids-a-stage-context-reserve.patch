@@ -1,0 +1,88 @@
+From 91e306d21a05158cb57f59e4c05523e493e3cb1e Mon Sep 17 00:00:00 2001
+From: Jared Wyles <jared.wyles@gmail.com>
+Date: Thu, 3 Dec 2026 11:39:22 +1100
+Subject: [PATCH 30/30] skippy: name the sequence ids a stage context reserves
+
+A lane's requested snapshot lives in sequence lane_count + lane, so that
+n_seq_max, 2 * lane_count, holds at most two cells per lane and a lane
+that moves off a shared cell always finds one. That rested on nothing
+else using those ids, which only followed from where lanes and resident
+caches start. skippy_reserved_sequences and skippy_snapshot_sequence now
+say it once, n_seq_max and the resident cache range are sized from them,
+and a request is refused if the lane's snapshot sequence holds any state
+it did not leave there.
+---
+ src/skippy/model_loading.cpp   | 2 +-
+ src/skippy/resident_prefix.cpp | 9 ++++-----
+ src/skippy/runtime_types.h     | 7 +++++++
+ 3 files changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/src/skippy/model_loading.cpp b/src/skippy/model_loading.cpp
+index ae889bbbd..6998d717d 100644
+--- a/src/skippy/model_loading.cpp
++++ b/src/skippy/model_loading.cpp
+@@ -767,7 +767,7 @@ enum skippy_status skippy_finish_model_open(
+     }
+     uint32_t n_rs_resident = 0;
+     if (llm_arch_is_recurrent(model->arch) || llm_arch_is_hybrid(model->arch)) {
+-        params.n_seq_max = std::max<uint32_t>(params.n_seq_max, std::max<uint32_t>(2, stage_model->lane_count * 2));
++        params.n_seq_max = std::max<uint32_t>(params.n_seq_max, std::max<uint32_t>(2, skippy_reserved_sequences(*stage_model)));
+         // Rollback snapshots for in-place speculative verify: a window of N
+         // tokens needs N, or verify falls back to a host copy. Each snapshot
+         // is another copy of the recurrent state per sequence, so the caller
+diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
+index d29fc1c1b..349c655dc 100644
+--- a/src/skippy/resident_prefix.cpp
++++ b/src/skippy/resident_prefix.cpp
+@@ -111,7 +111,7 @@ skippy_status validate_session(skippy_session * session, int32_t cache_seq_id,
+         skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "model-backed session is required");
+         return SKIPPY_STATUS_INVALID_ARGUMENT;
+     }
+-    if (cache_seq_id < static_cast<int32_t>(session->stage_model->lane_count * 2)
++    if (cache_seq_id < static_cast<int32_t>(skippy_reserved_sequences(*session->stage_model))
+             || cache_seq_id >= LLAMA_MAX_SEQ) {
+         skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "cache sequence id is outside the resident cache range");
+         return SKIPPY_STATUS_INVALID_ARGUMENT;
+@@ -341,10 +341,8 @@ size_t recurrent_size(const skippy_resident_recurrent & recurrent) {
+     return 0;
+ }
+ 
+-// n_seq_max reserves [lanes, 2 * lanes) beside the lanes; a lane's requested snapshot lives in its own one,
+-// so at most one cell per lane beyond the lanes' own, inside the cells that reservation sizes.
+ int32_t snapshot_seq(const skippy_session & session) {
+-    return session.seq_id + static_cast<int32_t>(session.stage_model->lane_count);
++    return skippy_snapshot_sequence(*session.stage_model, session.seq_id);
+ }
+ 
+ // The snapshot's cell holds the state outright: the cache sequence takes it while a resident cell is
+@@ -460,7 +458,8 @@ enum skippy_status skippy_session_request_snapshot(skippy_session * session, uin
+         auto * recurrent = skippy_memory_recurrent_adapter(session->ctx->get_memory());
+         const bool lane = !session->borrowed_sequence && session->seq_id >= 0
+                 && static_cast<uint32_t>(session->seq_id) < session->stage_model->lane_count;
+-        if (!recurrent || !recurrent->takes_snapshots() || !lane
++        // the snapshot sequence is the lane's alone: anything else holding it would break the cell count
++        if (!recurrent || !recurrent->takes_snapshots() || !lane || recurrent->seq_pos_max(snapshot_seq(*session)) >= 0
+                 || token_count <= static_cast<uint64_t>(std::max(session->n_past, 0))
+                 || token_count > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
+             return skippy_success(error);
+diff --git a/src/skippy/runtime_types.h b/src/skippy/runtime_types.h
+index 2e3869f17..1c5e59bff 100644
+--- a/src/skippy/runtime_types.h
++++ b/src/skippy/runtime_types.h
+@@ -170,6 +170,13 @@ struct skippy_model {
+     void (*chat_templates_free)(void *) = nullptr;
+ };
+ 
++// A stage context's sequence ids: lane i runs as i and keeps its requested snapshot as lane_count + i, so
++// n_seq_max holds at most two cells per lane; resident caches take the ids from 2 * lane_count up.
++inline uint32_t skippy_reserved_sequences(const skippy_model & model) { return 2 * model.lane_count; }
++inline llama_seq_id skippy_snapshot_sequence(const skippy_model & model, llama_seq_id lane) {
++    return static_cast<llama_seq_id>(model.lane_count) + lane;
++}
++
+ struct skippy_verify_checkpoint {
+     bool valid = false;
+     int32_t token_start = 0;
+-- 
+2.54.0 (Apple Git-157)
+

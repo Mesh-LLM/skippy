@@ -198,6 +198,7 @@ pub(in crate::frontend) struct LocalGeneration<'a> {
     pub(in crate::frontend) hook_runtime: Option<tokio::runtime::Handle>,
     pub(in crate::frontend) cancellation: Option<&'a skippy_inference_api::CancellationToken>,
     pub(in crate::frontend) ids: &'a InferenceGenerationIds,
+    pub(in crate::frontend) session_release: crate::frontend::local_generation::SessionRelease,
 }
 
 pub(in crate::frontend) struct EmbeddedStageZeroGeneration<'a> {
@@ -464,6 +465,9 @@ pub(in crate::frontend) struct GeneratedText {
     /// observer after admission has been timed. `None` when no observer is
     /// installed.
     pub(in crate::frontend) generation_stats: Option<crate::generation_stats::GenerationStats>,
+    /// The local session, when it is released after the response has ended.
+    pub(in crate::frontend) held_session:
+        Option<crate::frontend::local_generation::HeldLocalSession>,
 }
 
 /// Encoded activation bytes stage 0 wrote to the next stage for one response:

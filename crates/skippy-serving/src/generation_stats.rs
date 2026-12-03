@@ -81,6 +81,9 @@ pub enum SpeculationStandDown {
     GateTrial,
     /// The gate measured speculation losing on this deployment and kept it off.
     GateMeasuredLoss,
+    /// Native MTP started beside another generation, whose lanes it would
+    /// serialize on the scheduler worker.
+    SharedLanes,
 }
 
 impl SpeculationStandDown {
@@ -90,6 +93,7 @@ impl SpeculationStandDown {
             Self::Logprobs => "logprobs",
             Self::GateTrial => "gate_trial",
             Self::GateMeasuredLoss => "gate_measured_loss",
+            Self::SharedLanes => "shared_lanes",
         }
     }
 }

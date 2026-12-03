@@ -1132,3 +1132,98 @@ fn lane_checkout_connect_failure_emits_connect_event() {
     );
     assert!(rx.try_recv().is_err(), "no additional events on failure");
 }
+
+/// Records the order in which `end_stream_then_release` lets go of its parts.
+struct ReleaseStep {
+    step: usize,
+    steps: Arc<AtomicUsize>,
+    stream: Option<mpsc::WeakSender<InferenceResult<GenerationStreamEvent>>>,
+}
+
+impl Drop for ReleaseStep {
+    fn drop(&mut self) {
+        if let Some(stream) = self.stream.as_ref() {
+            assert!(
+                stream.upgrade().is_none(),
+                "the client's stream must have ended before step {}",
+                self.step
+            );
+        }
+        let previous = self.steps.fetch_add(1, Ordering::AcqRel);
+        assert_eq!(previous, self.step, "released out of order");
+    }
+}
+
+#[test]
+fn a_held_session_is_released_after_the_stream_ends_and_before_admission() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let stream = tx.downgrade();
+    let rt = Runtime::new().expect("tokio runtime for release-order test");
+    let sender = StreamEventSender::new(
+        tx,
+        rt.handle().clone(),
+        STREAM_SEND_STALL_TIMEOUT,
+        "test-request".to_owned(),
+        test_telemetry(),
+    );
+    sender
+        .send_terminal(Ok(GenerationStreamEvent::Done(FinishReason::Stop, None)))
+        .expect("the receiver is live");
+    let steps = Arc::new(AtomicUsize::new(0));
+    let held = ReleaseStep {
+        step: 0,
+        steps: steps.clone(),
+        stream: Some(stream.clone()),
+    };
+    let admission = ReleaseStep {
+        step: 1,
+        steps: steps.clone(),
+        stream: Some(stream),
+    };
+
+    end_stream_then_release(sender, held, admission);
+
+    assert_eq!(steps.load(Ordering::Acquire), 2);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Ok(GenerationStreamEvent::Done(FinishReason::Stop, None)))
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+    ));
+}
+
+#[test]
+fn releasing_a_held_session_waits_for_the_checkpoint_queued_before_it() {
+    let backend = hooks_test_backend(None);
+    let context = InferenceRequestContext::new();
+    let ids = generation_ids(InferenceCacheHints::default(), None, &context);
+    let checkpoints = Arc::new(AtomicUsize::new(0));
+    let queued = checkpoints.clone();
+    backend
+        .iteration_scheduler
+        .execute_runtime_detached("test-checkpoint", move |_runtime| {
+            std::thread::sleep(Duration::from_millis(50));
+            queued.fetch_add(1, Ordering::AcqRel);
+        })
+        .expect("the scheduler accepts the checkpoint");
+    let held = crate::frontend::local_generation::HeldLocalSession::new(
+        backend.clone(),
+        "held-session".to_string(),
+        ids,
+    );
+    assert_eq!(
+        checkpoints.load(Ordering::Acquire),
+        0,
+        "holding the session must not wait for the checkpoint"
+    );
+
+    drop(held);
+
+    assert_eq!(
+        checkpoints.load(Ordering::Acquire),
+        1,
+        "the session drop runs once, behind the checkpoint queued before it"
+    );
+}

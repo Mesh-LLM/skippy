@@ -15,7 +15,7 @@ case runs in native-rollback mode.
  3 files changed, 134 insertions(+), 17 deletions(-)
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 54da7a04c..206014c4d 100644
+index a3d19d80d..0a073d32f 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -548,6 +548,9 @@ if (LLAMA_STAGE_BUILD_TESTS)
@@ -28,7 +28,7 @@ index 54da7a04c..206014c4d 100644
      add_executable(skippy-backend-sample-capacity skippy/tests/backend_sample_capacity.cpp)
      target_include_directories(skippy-backend-sample-capacity PRIVATE .)
      target_compile_features(skippy-backend-sample-capacity PRIVATE cxx_std_17)
-@@ -869,6 +872,19 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -913,6 +916,19 @@ if (LLAMA_STAGE_BUILD_TESTS)
      set_tests_properties(skippy_noalloc_graph_planning_recurrent_rollback PROPERTIES
          FIXTURES_REQUIRED skippy-noalloc-nemotron-h-fixture)
  

@@ -313,6 +313,7 @@ fn recurrent_post_decode_checkpoint_reuses_a_growing_prompt() -> Result<()> {
     capture_trace::reset();
     let first_stats = backend.generate_local_tokens(
         LocalGeneration {
+            session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
             prompt_token_ids: &first_prompt,
             recurrent_cache_prefix_token_ids: None,
             shared_system_prefix_tokens: None,
@@ -375,6 +376,7 @@ fn recurrent_post_decode_checkpoint_reuses_a_growing_prompt() -> Result<()> {
     );
     let second_stats = backend.generate_local_tokens(
         LocalGeneration {
+            session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
             prompt_token_ids: &second_prompt,
             recurrent_cache_prefix_token_ids: None,
             shared_system_prefix_tokens: None,
@@ -754,6 +756,7 @@ fn local_generation_eventually_delivers_receipts_and_cleanup_survives_sink_error
     let mut emitted = Vec::new();
     backend.generate_local_tokens(
         LocalGeneration {
+            session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
             prompt_token_ids: &prompt_token_ids,
             recurrent_cache_prefix_token_ids: None,
             shared_system_prefix_tokens: None,
@@ -810,6 +813,7 @@ fn local_generation_eventually_delivers_receipts_and_cleanup_survives_sink_error
         InferenceGenerationIds::new_with_trust(InferenceCacheHints::default(), None, false, None);
     backend.generate_local_tokens(
         LocalGeneration {
+            session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
             prompt_token_ids: &prompt_token_ids,
             recurrent_cache_prefix_token_ids: None,
             shared_system_prefix_tokens: None,

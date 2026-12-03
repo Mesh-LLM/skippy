@@ -185,6 +185,7 @@ fn chat_response_from_parsed_message_separates_reasoning_content() {
         activation_wire: None,
         generation_stats: None,
         receipt: None,
+        held_session: None,
     };
     let parsed = ParsedChatMessage {
         content: Some("Final answer.".to_string()),
@@ -245,6 +246,7 @@ fn generated_text_timings_are_present_without_native_mtp() {
         activation_wire: None,
         generation_stats: None,
         receipt: None,
+        held_session: None,
     };
 
     let timings = output.timings().expect("standard timings");
@@ -288,6 +290,7 @@ fn generated_text_timings_report_standalone_speculative_totals() {
         activation_wire: None,
         generation_stats: None,
         receipt: None,
+        held_session: None,
     };
 
     let timings = output.timings().expect("standalone speculative timings");
@@ -347,6 +350,7 @@ fn generated_text_timings_prefer_composite_proposal_totals() {
         activation_wire: None,
         generation_stats: None,
         receipt: None,
+        held_session: None,
     };
 
     let timings = output.timings().expect("timings");
@@ -386,6 +390,7 @@ fn split_prefix_cache_hit_is_reported_in_timings() {
         receipt: None,
         activation_wire: None,
         generation_stats: None,
+        held_session: None,
     };
 
     let timings = output.timings().expect("timings");
@@ -829,6 +834,7 @@ fn generated_text_with_logprobs() -> GeneratedText {
         activation_wire: None,
         generation_stats: None,
         receipt: None,
+        held_session: None,
     }
 }
 

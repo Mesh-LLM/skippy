@@ -1,10 +1,12 @@
-//! How the scheduler worker waits for commands: idle until work arrives,
-//! briefly while a cache operation defers, while a direct batch coalesces,
-//! and between iterations. Each wait is a debug span under `stage.scheduler`,
-//! so time the runtime sits unused between native calls has a name.
+//! How the scheduler worker waits for commands: idle until work arrives or a
+//! chunk that stepped aside is due another look, briefly while a cache
+//! operation defers, while a direct batch coalesces, and between iterations.
+//! Each wait is a debug span under `stage.scheduler`, so time the runtime sits
+//! unused between native calls has a name.
 
 use super::*;
 use crate::runtime_state::panic_recovery::try_lock_runtime;
+use skippy_protocol::WaitSessions;
 
 impl SchedulerWorker {
     /// Give already-queued requests priority over the next checkpoint copy.
@@ -69,6 +71,16 @@ impl SchedulerWorker {
         }
     }
 
+    /// Wait while no work is queued: for the next command, or, with a chunk
+    /// aside, only until it is time to look at it again; false once the worker
+    /// should stop.
+    pub(super) fn wait_while_idle(&mut self) -> bool {
+        match self.stepped_aside.look_again_in(Instant::now()) {
+            None => self.wait_idle(),
+            Some(wait) => self.wait_for_scheduler_command("stage.scheduler_step_aside", wait),
+        }
+    }
+
     /// Wait up to `timeout` for one command, as the span `name`; false once
     /// the worker should stop.
     pub(super) fn wait_for_scheduler_command(
@@ -105,9 +117,8 @@ impl SchedulerWorker {
     pub(super) fn coalesce_direct_iterations(&mut self) -> bool {
         let Gather { target, window } = self.batch_policy.gather(&BatchView::of(
             &self.direct_iterations,
-            self.active_runtime_sessions,
-            self.direct_group_batch_size,
-            self.max_direct_iteration_tokens,
+            self.awaited_sessions(),
+            self.batch_limits(),
         ));
         let queued_before = self.direct_iterations.len();
         if target <= queued_before {
@@ -172,6 +183,17 @@ impl SchedulerWorker {
         ]);
         span.end();
         running
+    }
+
+    /// The sessions a batch waits for, as the policy's tuning says to count
+    /// them. A prompt whose chunk has stepped aside is handing no step in, so
+    /// neither count waits for it.
+    pub(super) fn awaited_sessions(&self) -> usize {
+        let sessions = match self.batch_policy.tuning().wait_sessions {
+            WaitSessions::Runtime => self.active_runtime_sessions,
+            WaitSessions::Direct => self.direct_sessions.expected(),
+        };
+        sessions.saturating_sub(self.stepped_aside.len())
     }
 
     /// Run the cache operations that admit sessions into the wave being

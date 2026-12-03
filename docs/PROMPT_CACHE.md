@@ -29,9 +29,19 @@ For an admitted resident representation:
   where the first user's text begins, which every conversation with those
   system messages shares, however long its first message; and the stride-grid
   boundary one to two strides below the prompt's end, for prompts that share
-  an earlier part without a system message. A boundary shorter than the
-  cache's minimum prefix is neither split at nor recorded. Identical system
-  messages map to one cached checkpoint.
+  an earlier part without a system message. With
+  `--batch-checkpoint-align microbatch` that stride-grid boundary moves down to
+  the microbatch boundary at or below it, so the prefill reaches it in whole
+  microbatches rather than an extra short step, at the cost of up to one
+  microbatch less to share. Reaching that boundary costs the prompt an extra
+  forward pass, so by default (`--batch-checkpoint-admission branch`) a prompt
+  records it only when a cached entry already shares its tokens up to it: the
+  first prompt with a prefix takes no extra pass, and the second records the
+  checkpoint for those after it. `grid` records it for every prompt long
+  enough. The first stage of a split whose stages keep exact state records
+  every one, because it is the only state the other stages keep. A boundary
+  shorter than the cache's minimum prefix is neither split at nor recorded.
+  Identical system messages map to one cached checkpoint.
 
 This follows SGLang's radix ownership model: token paths identify shared KV
 blocks, while recurrent state has separate checkpoint ownership. It is an
@@ -97,17 +107,25 @@ Prefix lookup and restore run as one cache operation under the runtime lock.
 `kv_cache.prefill_admission` decides who prefills the rest of the prompt:
 
 - `cooperative` (default): the operation restores the prefix only. The suffix
-  is submitted as iteration batches, chunked at `n_ubatch`, which coalesce
-  with other requests' prompt chunks and with decode rows in the same native
-  step. Four prompts arriving together prefill as one wave, and running
-  requests keep decoding between chunks.
+  is submitted as iteration batches, which coalesce with other requests'
+  prompt chunks and with decode rows in the same native step. Under the
+  default `prompt_order` batch policy the oldest prompt prefills first, a
+  whole batch a step while nothing else generates and a microbatch shared
+  with the generated tokens while something does; under `arrival_order`, four
+  prompts arriving together prefill as one wave. Running requests keep
+  decoding between chunks.
 - `serialized`: the operation prefills the whole prompt itself. One prompt
   enters at a time and every other request's decode waits for it. This was
   the implicit behaviour for attention models before the policy existed; keep
   it for a runtime whose cache operation must capture state mid-prompt.
 
 `SKIPPY_PREFILL_ADMISSION=serialized|cooperative` overrides the configured
-policy for a benchmark or an incident without a replan. Whether a step mixed
+policy for a benchmark or an incident without a replan. `skippy serve`
+refuses `batch_prefill_chunk` and `batch_prefill_shared_tokens` under a
+configured serialized policy, but the override stays an escape hatch:
+`cooperative` lets them through a serialized plan, and `serialized` over a
+cooperative plan starts the stage with a warning that the chunk setting goes
+unread and prompts prefill one microbatch at a time. Whether a step mixed
 prompt chunks with decode rows is visible per native batch on the
 `stage.scheduler_feature_iteration` span (`skippy.scheduler.batch_size`,
 `skippy.scheduler.token_count`).
@@ -172,7 +190,9 @@ At debug level, a `checkpoint_boundary` decision shows the deferred prefill's
 candidate boundaries (`skippy.kv.chat_checkpoint_tokens`,
 `skippy.kv.system_checkpoint_tokens`, `skippy.kv.shared_checkpoint_tokens`) and
 those it exports, in prompt order
-(`skippy.kv.checkpoint_kinds`).
+(`skippy.kv.checkpoint_kinds`). `skippy.kv.grid_checkpoint_tokens` is the
+stride-grid boundary before admission; when it is set and
+`skippy.kv.shared_checkpoint_tokens` is not, admission skipped it.
 
 Validate cold, repeated, changed-tail, and lane-pressure requests separately.
 Use uninterrupted continuations as the correctness reference for restored and

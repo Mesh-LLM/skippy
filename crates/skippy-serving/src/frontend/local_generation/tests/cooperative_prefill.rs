@@ -54,6 +54,7 @@ fn prefill_only_resident_recurrent_request_retains_shared_grid_checkpoint() -> R
     let mut emitted = 0;
     backend.generate_local_tokens(
         LocalGeneration {
+            session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
             prompt_token_ids: &tokens,
             recurrent_cache_prefix_token_ids: None,
             shared_system_prefix_tokens: None,
@@ -118,6 +119,8 @@ fn recurrent_decode_evicts_idle_prefixes_rather_than_run_the_pool_dry() -> Resul
         backend
             .generate_local_tokens(
                 LocalGeneration {
+                    session_release:
+                        crate::frontend::local_generation::SessionRelease::BeforeResponse,
                     prompt_token_ids: prompt,
                     recurrent_cache_prefix_token_ids: None,
                     shared_system_prefix_tokens: None,
@@ -199,6 +202,7 @@ fn resident_checkpoint_prefill_yields_to_decode_and_cancels_without_losing_check
         };
         let result = worker_backend.generate_local_tokens(
             LocalGeneration {
+                session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
                 prompt_token_ids: &worker_prompt,
                 recurrent_cache_prefix_token_ids: Some(&worker_prompt[..64]),
                 shared_system_prefix_tokens: None,

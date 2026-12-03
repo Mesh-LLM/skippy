@@ -200,6 +200,22 @@ pub struct RuntimeIterationBatchRequest<'a> {
     pub phase: IterationBatchPhase,
 }
 
+pub struct RuntimeMtpVerifyRequest<'a> {
+    pub session_id: &'a str,
+    pub token_ids: &'a [i32],
+    pub sampling: Option<&'a SamplingConfig>,
+    pub max_draft_tokens: usize,
+}
+
+/// One session's verified span: where it started, the target's prediction
+/// for each row, and the draft that continues the last row whose input held.
+#[derive(Debug)]
+pub struct RuntimeMtpVerifyOutput {
+    pub base_position: u64,
+    pub predictions: Vec<i32>,
+    pub next_draft: Option<NativeMtpDraft>,
+}
+
 #[derive(Debug, Clone)]
 struct ResidentLanePrefix {
     page_id: String,

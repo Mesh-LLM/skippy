@@ -210,10 +210,10 @@ index c772a3766..8ac906c9e 100644
             SKIPPY_FEATURE_MODEL_LOAD_EVENTS_V2 |
             SKIPPY_FEATURE_KV_EVENTS |
 diff --git a/src/skippy/model_loading.cpp b/src/skippy/model_loading.cpp
-index 364ae850e..2cf87e158 100644
+index fe612d759..6c9c35525 100644
 --- a/src/skippy/model_loading.cpp
 +++ b/src/skippy/model_loading.cpp
-@@ -35,12 +35,14 @@
+@@ -36,12 +36,14 @@
  #include <cstdlib>
  #include <cstring>
  #include <exception>
@@ -228,7 +228,7 @@ index 364ae850e..2cf87e158 100644
  #include <thread>
  #include <unordered_set>
  #include <utility>
-@@ -961,6 +963,23 @@ enum skippy_status skippy_finish_model_open(
+@@ -999,6 +1001,23 @@ enum skippy_status skippy_finish_model_open(
      return skippy_success(out_error);
  }
  
@@ -252,7 +252,7 @@ index 364ae850e..2cf87e158 100644
  enum skippy_status skippy_model_open_impl(
          const char * path,
          const struct skippy_runtime_config * config,
-@@ -983,6 +1002,11 @@ enum skippy_status skippy_model_open_impl(
+@@ -1021,6 +1040,11 @@ enum skippy_status skippy_model_open_impl(
      }
  
      *out_model = nullptr;
@@ -264,7 +264,7 @@ index 364ae850e..2cf87e158 100644
      if (const char * message = skippy_validate_stage_plan_config(config)) {
          event_scope.emit_failure(SKIPPY_STATUS_INVALID_ARGUMENT, message);
          skippy_set_error(out_error, SKIPPY_STATUS_INVALID_ARGUMENT, message);
-@@ -1069,6 +1093,7 @@ enum skippy_status skippy_model_open_from_parts_impl(
+@@ -1107,6 +1131,7 @@ enum skippy_status skippy_model_open_from_parts_impl(
          skippy_set_error(out_error, SKIPPY_STATUS_INVALID_ARGUMENT, message);
          return SKIPPY_STATUS_INVALID_ARGUMENT;
      }
@@ -272,7 +272,7 @@ index 364ae850e..2cf87e158 100644
      for (size_t i = 0; i < path_count; ++i) {
          if (paths[i] == nullptr) {
              const char * message = "package part path is null";
-@@ -1076,9 +1101,12 @@ enum skippy_status skippy_model_open_from_parts_impl(
+@@ -1114,9 +1139,12 @@ enum skippy_status skippy_model_open_from_parts_impl(
              skippy_set_error(out_error, SKIPPY_STATUS_INVALID_ARGUMENT, message);
              return SKIPPY_STATUS_INVALID_ARGUMENT;
          }

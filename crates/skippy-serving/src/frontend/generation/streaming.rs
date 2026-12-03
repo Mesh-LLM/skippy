@@ -561,6 +561,7 @@ where
             activation_wire: cache_stats.activation_wire,
             generation_stats: None,
             receipt: cache_stats.receipt,
+            held_session: cache_stats.held_session,
         })
     }
 

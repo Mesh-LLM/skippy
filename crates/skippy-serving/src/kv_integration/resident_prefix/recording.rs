@@ -51,11 +51,52 @@ impl KvStageIntegration {
         identity: &PrefillKvIdentity,
         token_ids: &[i32],
     ) -> Result<ResidentRecordOutcome> {
-        let (token_count, layers) =
-            match self.resident_capture_boundary(runtime, session_id, identity, token_ids)? {
-                Ok(boundary) => boundary,
-                Err(skip) => return Ok(ResidentRecordOutcome::Skipped(skip)),
-            };
+        self.record_resident(runtime, session_id, identity, token_ids, &mut None)
+    }
+
+    /// Record a resident prefix from a snapshot its prefill pass was asked to
+    /// keep, which settles the snapshot: saved, or released when nothing is kept.
+    pub fn record_resident_snapshot(
+        &self,
+        runtime: &mut RuntimeState,
+        session_id: &str,
+        identity: &PrefillKvIdentity,
+        token_ids: &[i32],
+        snapshot: skippy_runtime::PendingSnapshot,
+    ) -> Result<ResidentRecordOutcome> {
+        let mut snapshot = Some(snapshot);
+        let outcome = self.record_resident(runtime, session_id, identity, token_ids, &mut snapshot);
+        let released = snapshot.map_or(Ok(()), |unsaved| {
+            runtime.release_snapshot(session_id, unsaved)
+        });
+        let outcome = outcome?;
+        released?;
+        Ok(outcome)
+    }
+
+    /// `snapshot` is where the recurrent state comes from: the session standing
+    /// at the boundary when `None`, else the snapshot, taken by the save.
+    fn record_resident(
+        &self,
+        runtime: &mut RuntimeState,
+        session_id: &str,
+        identity: &PrefillKvIdentity,
+        token_ids: &[i32],
+        snapshot: &mut Option<skippy_runtime::PendingSnapshot>,
+    ) -> Result<ResidentRecordOutcome> {
+        let boundary = self.resident_capture_boundary(
+            runtime,
+            session_id,
+            identity,
+            token_ids,
+            snapshot
+                .as_ref()
+                .map(skippy_runtime::PendingSnapshot::token_count),
+        )?;
+        let (token_count, layers) = match boundary {
+            Ok(boundary) => boundary,
+            Err(skip) => return Ok(ResidentRecordOutcome::Skipped(skip)),
+        };
         let tokens = &identity.token_ids[..token_count];
         let mut radix = self
             .radix
@@ -142,14 +183,29 @@ impl KvStageIntegration {
                 sequences.allocate()?
             }
         };
-        if let Err(error) = runtime.save_resident_prefix(session_id, seq_id, token_count as u64) {
-            if let Err(release_error) = sequences.release(seq_id) {
-                sequences.force_quarantine(seq_id);
-                return Err(error).context(format!(
-                    "quarantined resident sequence {seq_id} after release failed: {release_error:#}"
+        let saved = match snapshot.take() {
+            None => runtime
+                .save_resident_prefix(session_id, seq_id, token_count as u64)
+                .map(|()| skippy_runtime::SnapshotSave::Saved),
+            Some(snapshot) => runtime.save_snapshot_prefix(session_id, snapshot, seq_id),
+        };
+        match saved {
+            Ok(skippy_runtime::SnapshotSave::Saved) => {}
+            Ok(skippy_runtime::SnapshotSave::Missed) => {
+                sequences.release(seq_id)?;
+                return Ok(ResidentRecordOutcome::Skipped(
+                    ResidentRecordSkip::SnapshotMissed,
                 ));
             }
-            return Err(error);
+            Err(error) => {
+                if let Err(release_error) = sequences.release(seq_id) {
+                    sequences.force_quarantine(seq_id);
+                    return Err(error).context(format!(
+                        "quarantined resident sequence {seq_id} after release failed: {release_error:#}"
+                    ));
+                }
+                return Err(error);
+            }
         }
         let entry = RadixResidentEntry {
             page_id: identity.page_id.clone(),
@@ -223,12 +279,15 @@ impl KvStageIntegration {
         )))
     }
 
+    /// `snapshot_tokens`: the tokens a snapshot holds, which stand in for the
+    /// session's own position.
     fn resident_capture_boundary(
         &self,
         runtime: &mut RuntimeState,
         session_id: &str,
         identity: &PrefillKvIdentity,
         token_ids: &[i32],
+        snapshot_tokens: Option<u64>,
     ) -> Result<std::result::Result<(usize, u32), ResidentRecordSkip>> {
         if !self.should_record() || self.payload != StagePrefixCachePayload::ResidentKv {
             return Ok(Err(ResidentRecordSkip::RecordingOff));
@@ -243,7 +302,10 @@ impl KvStageIntegration {
             .max(1);
         let checkpoint = self.resident_requires_checkpoint();
         let count = if checkpoint {
-            let session_tokens = runtime.canonical_session_position(session_id)?;
+            let session_tokens = match snapshot_tokens {
+                Some(tokens) => tokens,
+                None => runtime.canonical_session_position(session_id)?,
+            };
             if session_tokens != requested as u64 {
                 return Ok(Err(ResidentRecordSkip::PositionMismatch { session_tokens }));
             }

@@ -1194,7 +1194,7 @@ fn job_spec_with_token(
     secrets.insert("HF_TOKEN".into(), hf_token.to_string());
 
     Ok(JobSpec {
-        docker_image: "ubuntu:22.04".into(),
+        docker_image: skippy_model_package::jobs::LAYER_JOB_IMAGE.into(),
         command: vec!["bash".into(), "/bucket/split-model-job.sh".into()],
         arguments: vec![],
         environment,

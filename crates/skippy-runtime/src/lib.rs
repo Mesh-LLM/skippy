@@ -88,6 +88,7 @@ pub use native::{
 pub use native_mtp::NativeMtpDraft;
 pub use native_test_evidence::write_evidence_marker;
 pub use ngram::{Cache as NgramCache, NGRAM_CACHE_MAX_NGRAM};
+pub use resident_prefix::{PendingSnapshot, SnapshotRequest, SnapshotSave};
 pub use runtime_event_reporter::{
     RECORD_RING_CAPACITY, buffered_runtime_events, clear_runtime_event_reporter,
     deliver_runtime_event_for_test, drain_runtime_events, dropped_runtime_events,

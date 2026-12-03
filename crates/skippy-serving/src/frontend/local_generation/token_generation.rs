@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 
 use super::LocalGenerationReceiptFinalization;
 use super::receipt_lifecycle::begin_generation_receipt;
+use super::session_release::{HeldLocalSession, SessionRelease};
 use crate::frontend::generation_commit_batcher::GenerationCommitBatcher;
 
 mod exact_state_recording;
@@ -524,6 +525,12 @@ impl StageOpenAiBackend {
         if receipt_cancelled {
             lifecycle.mark_cancelled();
         }
+        let release = if generation_succeeded {
+            request.session_release
+        } else {
+            SessionRelease::BeforeResponse
+        };
+        let mut held_session = None;
         complete_generation_before_cleanup(
             result,
             || {
@@ -544,8 +551,20 @@ impl StageOpenAiBackend {
                 lifecycle.finish(generation_succeeded);
                 receipt_result
             },
-            || self.cleanup_local_generation_session(&session_id, request.ids),
+            || match release {
+                SessionRelease::BeforeResponse => {
+                    self.cleanup_local_generation_session(&session_id, request.ids);
+                }
+                SessionRelease::AfterResponse => {
+                    held_session = Some(HeldLocalSession::new(
+                        self.clone(),
+                        session_id.clone(),
+                        request.ids.clone(),
+                    ));
+                }
+            },
         )?;
+        cache_stats.held_session = held_session;
         Ok(cache_stats)
     }
 
@@ -899,6 +918,10 @@ impl StageOpenAiBackend {
         emit_token: &mut impl FnMut(i32) -> InferenceResult<TokenControl>,
     ) -> InferenceResult<Duration> {
         let decode_timer = PhaseTimer::start();
+        // Counted while it hands in one token a step; native MTP decodes
+        // through runtime operations instead.
+        let _generating =
+            (!request.native_mtp_enabled).then(|| self.iteration_scheduler.generating());
         let decoding = self.enter_openai_summary(&decode_timer);
         let mut state =
             self.prepare_decode_state(request, session_id, prompt_prefill_sample, emit_token)?;

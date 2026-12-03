@@ -1,5 +1,6 @@
 //! Checkpoint-aware prefill yields native iterations between exact boundaries.
 use super::*;
+use crate::frontend::local_generation::resident_prefill::{PromptPrefill, PromptStepAside};
 
 pub(super) fn deferred_suffix_prefill_enabled(
     scheduling: Option<CacheSchedulingPolicy>,
@@ -47,6 +48,45 @@ fn deferred_checkpoint_boundaries(
     boundaries.sort_by_key(|&(boundary, _)| boundary);
     boundaries.dedup_by_key(|&mut (boundary, _)| boundary);
     boundaries
+}
+
+/// What one prefill step does about the checkpoints inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StepPlan {
+    /// Where the step ends: where it would, or at a second checkpoint inside
+    /// it, which then records as the split path does.
+    end: usize,
+    /// The checkpoint the step is asked to keep a snapshot of.
+    snapshot: Option<usize>,
+}
+
+/// A step from `start` that would end at `natural_end`, with `boundaries` in
+/// prompt order. The native memory serves one snapshot per sequence per
+/// microbatch, so a step asks for at most one.
+fn plan_step(start: usize, natural_end: usize, boundaries: &[usize]) -> StepPlan {
+    let mut inside = boundaries
+        .iter()
+        .copied()
+        .filter(|&boundary| boundary > start && boundary < natural_end);
+    let snapshot = inside.next();
+    StepPlan {
+        end: inside.next().unwrap_or(natural_end),
+        snapshot,
+    }
+}
+
+/// A deferred prefill that keeps checkpoints inside its steps as snapshots.
+#[derive(Debug, Default)]
+struct SnapshotPrefill {
+    predicted: Option<i32>,
+    chunk_count: usize,
+    max_batch_size: usize,
+    runtime_lock_wait_ms: f64,
+    runtime_lock_hold_ms: f64,
+    runtime_lock_acquires: usize,
+    enqueued_checkpoints: usize,
+    snapshots_granted: usize,
+    snapshots_refused: usize,
 }
 
 /// The boundary a deferred prefill exports its recurrent state at.
@@ -192,11 +232,19 @@ impl StageOpenAiBackend {
         } = outcome;
         let mut prefill_chunk_count = 1usize;
         let mut scheduler_batch_size_max = 1usize;
+        let mut snapshot_counts: Option<(usize, usize)> = None;
         let deferred_suffix_prefill = deferred_suffix_prefill_enabled(
             self.kv.as_ref().map(|kv| kv.scheduling_policy()),
             max_tokens,
         );
         if deferred_suffix_prefill && capacity.admitted {
+            let mut prompt = PromptPrefill::begin(
+                session_id,
+                cache_operation_deadline,
+                request.cancellation,
+                &self.config.batch,
+                &self.iteration_scheduler,
+            );
             let exact_state = self
                 .kv
                 .as_ref()
@@ -216,7 +264,38 @@ impl StageOpenAiBackend {
                 request.prompt_token_ids.len(),
                 None,
             );
+            let capture_snapshots = !checkpoints.is_empty()
+                && self.kv.as_ref().is_some_and(|kv| kv.captures_snapshots());
             let mut checkpoint_chunks = 0usize;
+            let checkpoints = if capture_snapshots {
+                let snapshot_prefill = self.prefill_capturing_snapshots(
+                    &mut prompt,
+                    request,
+                    session_id,
+                    suffix_start,
+                    &checkpoints,
+                    max_tokens,
+                )?;
+                prompt_prefill_sample = snapshot_prefill.predicted;
+                prefill_chunk_count = snapshot_prefill.chunk_count;
+                scheduler_batch_size_max =
+                    scheduler_batch_size_max.max(snapshot_prefill.max_batch_size);
+                runtime_lock_wait_ms += snapshot_prefill.runtime_lock_wait_ms;
+                runtime_lock_hold_ms += snapshot_prefill.runtime_lock_hold_ms;
+                runtime_lock_acquires =
+                    runtime_lock_acquires.saturating_add(snapshot_prefill.runtime_lock_acquires);
+                record.resident_enqueued_checkpoints = record
+                    .resident_enqueued_checkpoints
+                    .saturating_add(snapshot_prefill.enqueued_checkpoints);
+                snapshot_counts = Some((
+                    snapshot_prefill.snapshots_granted,
+                    snapshot_prefill.snapshots_refused,
+                ));
+                suffix_start = request.prompt_token_ids.len();
+                Vec::new()
+            } else {
+                checkpoints
+            };
             for (checkpoint, kind) in checkpoints {
                 let Some(boundary) = deferred_suffix_split(
                     suffix_start,
@@ -228,12 +307,10 @@ impl StageOpenAiBackend {
                     continue;
                 };
                 let checkpoint_prefill = self.prefill_suffix(
-                    session_id,
+                    &mut prompt,
                     &request.prompt_token_ids[suffix_start..boundary],
                     None,
                     false,
-                    cache_operation_deadline,
-                    request.cancellation,
                 )?;
                 checkpoint_chunks =
                     checkpoint_chunks.saturating_add(checkpoint_prefill.chunk_count);
@@ -258,27 +335,30 @@ impl StageOpenAiBackend {
                 suffix_start = boundary;
             }
 
-            let suffix_outcome = self.prefill_suffix(
-                session_id,
-                &request.prompt_token_ids[suffix_start..],
-                request.sampling.enabled.then_some(request.sampling),
-                max_tokens > 0,
-                cache_operation_deadline,
-                request.cancellation,
-            )?;
-            prompt_prefill_sample = if max_tokens > 0 {
-                Some(suffix_outcome.predicted.ok_or_else(|| {
-                    InferenceError::backend("deferred suffix prefill was not sampled")
-                })?)
-            } else {
-                None
-            };
-            prefill_chunk_count = checkpoint_chunks.saturating_add(suffix_outcome.chunk_count);
-            scheduler_batch_size_max = scheduler_batch_size_max.max(suffix_outcome.max_batch_size);
-            runtime_lock_wait_ms += suffix_outcome.runtime_lock_wait_ms;
-            runtime_lock_hold_ms += suffix_outcome.runtime_lock_hold_ms;
-            runtime_lock_acquires =
-                runtime_lock_acquires.saturating_add(suffix_outcome.chunk_count);
+            if !capture_snapshots {
+                let suffix_outcome = self.prefill_suffix(
+                    &mut prompt,
+                    &request.prompt_token_ids[suffix_start..],
+                    request.sampling.enabled.then_some(request.sampling),
+                    max_tokens > 0,
+                )?;
+                prompt_prefill_sample = suffix_outcome.predicted;
+                prefill_chunk_count = checkpoint_chunks.saturating_add(suffix_outcome.chunk_count);
+                scheduler_batch_size_max =
+                    scheduler_batch_size_max.max(suffix_outcome.max_batch_size);
+                runtime_lock_wait_ms += suffix_outcome.runtime_lock_wait_ms;
+                runtime_lock_hold_ms += suffix_outcome.runtime_lock_hold_ms;
+                runtime_lock_acquires =
+                    runtime_lock_acquires.saturating_add(suffix_outcome.chunk_count);
+            }
+            if max_tokens > 0 && prompt_prefill_sample.is_none() {
+                return Err(InferenceError::backend(
+                    "deferred suffix prefill was not sampled",
+                ));
+            }
+            if max_tokens == 0 {
+                prompt_prefill_sample = None;
+            }
 
             if exact_state {
                 // The final chunk samples the prompt's next token but leaves
@@ -407,6 +487,10 @@ impl StageOpenAiBackend {
                 "skippy.kv.enqueued_checkpoint_pages".to_string(),
                 json!(record.resident_enqueued_checkpoints),
             );
+            if let Some((granted, refused)) = snapshot_counts {
+                attrs.insert("skippy.kv.snapshots_granted".to_string(), json!(granted));
+                attrs.insert("skippy.kv.snapshots_refused".to_string(), json!(refused));
+            }
             insert_resident_capacity_attrs(&mut attrs, &capacity);
             attrs.insert(
                 "llama_stage.runtime_lock_wait_ms".to_string(),
@@ -460,6 +544,132 @@ impl StageOpenAiBackend {
         Ok(prompt_prefill_sample)
     }
 
+    /// Prefills `prompt_token_ids[start..]` step by step. A checkpoint inside
+    /// a step is asked for as a snapshot the step keeps; a refused request
+    /// stops the step at the checkpoint, as the split path does. A checkpoint
+    /// on a step's end records the session standing there.
+    fn prefill_capturing_snapshots(
+        &self,
+        prompt: &mut PromptPrefill<'_>,
+        request: &LocalGeneration<'_>,
+        session_id: &str,
+        start: usize,
+        checkpoints: &[(PrefillKvIdentity, DeferredCheckpointKind)],
+        max_tokens: u32,
+    ) -> InferenceResult<SnapshotPrefill> {
+        let tokens = request.prompt_token_ids;
+        let boundaries: Vec<(usize, DeferredCheckpointKind)> = checkpoints
+            .iter()
+            .filter_map(|(checkpoint, kind)| {
+                usize::try_from(checkpoint.identity.token_count)
+                    .ok()
+                    .filter(|&boundary| boundary > start && boundary < tokens.len())
+                    .map(|boundary| (boundary, *kind))
+            })
+            .collect();
+        let positions: Vec<usize> = boundaries.iter().map(|&(boundary, _)| boundary).collect();
+        let kind_at = |position: usize| {
+            boundaries
+                .iter()
+                .find(|&&(boundary, _)| boundary == position)
+                .map(|&(_, kind)| kind)
+        };
+        let steps = self.prefill_steps();
+        let mut prefill = SnapshotPrefill::default();
+        let mut position = start;
+        while position < tokens.len() {
+            let natural_end = position + self.next_step_tokens(&steps, tokens.len() - position);
+            let plan = plan_step(position, natural_end, &positions);
+            let (end, snapshot) = match plan.snapshot {
+                Some(boundary) => {
+                    match self.request_snapshot(prompt, request, session_id, boundary)? {
+                        skippy_runtime::SnapshotRequest::Granted(snapshot) => {
+                            prefill.snapshots_granted += 1;
+                            prefill.runtime_lock_acquires += 1;
+                            (plan.end, Some((boundary, snapshot)))
+                        }
+                        skippy_runtime::SnapshotRequest::Refused => {
+                            prefill.snapshots_refused += 1;
+                            prefill.runtime_lock_acquires += 1;
+                            (boundary, None)
+                        }
+                    }
+                }
+                None => (plan.end, None),
+            };
+            let should_sample = max_tokens > 0 && end == tokens.len();
+            // As in the split path, only the prompt's last segment carries sampling.
+            let sampling = (request.sampling.enabled
+                && positions.iter().all(|&boundary| boundary < end))
+            .then_some(request.sampling);
+            let step = self.run_prefill_step(
+                prompt,
+                &steps,
+                &tokens[position..end],
+                sampling,
+                should_sample,
+                PromptStepAside::Never,
+            )?;
+            prefill.chunk_count += 1;
+            prefill.runtime_lock_acquires += 1;
+            prefill.max_batch_size = prefill.max_batch_size.max(step.outcome.batch_size);
+            prefill.runtime_lock_wait_ms += step.runtime_lock_wait_ms;
+            prefill.runtime_lock_hold_ms += step.runtime_lock_hold_ms;
+            if should_sample {
+                prefill.predicted = Some(step.outcome.predicted);
+            }
+            if let Some((boundary, snapshot)) = snapshot {
+                let kind = kind_at(boundary).expect("a requested snapshot is at a checkpoint");
+                if self.enqueue_snapshot_record(
+                    session_id,
+                    request.ids,
+                    tokens[..boundary].to_vec(),
+                    kind.decision_prefix(),
+                    snapshot,
+                ) {
+                    prefill.enqueued_checkpoints += 1;
+                }
+            }
+            if let Some(kind) = kind_at(end)
+                && self.enqueue_exact_state_record_at_tokens(
+                    session_id,
+                    request.ids,
+                    tokens[..end].to_vec(),
+                    kind.decision_prefix(),
+                    true,
+                    ExactStateKvExport::Now,
+                )
+            {
+                prefill.enqueued_checkpoints += 1;
+            }
+            position = end;
+        }
+        Ok(prefill)
+    }
+
+    /// Asks the session's next step to keep the state after `boundary` tokens.
+    fn request_snapshot(
+        &self,
+        prompt: &PromptPrefill<'_>,
+        request: &LocalGeneration<'_>,
+        session_id: &str,
+        boundary: usize,
+    ) -> InferenceResult<skippy_runtime::SnapshotRequest> {
+        let scheduler_session_id = session_id.to_string();
+        let outcome = self.iteration_scheduler.execute_runtime_timed_bounded(
+            "feature-snapshot-request",
+            request.ids.request_id_string(),
+            prompt.deadline(),
+            request.cancellation,
+            move |runtime| {
+                runtime
+                    .request_snapshot(&scheduler_session_id, boundary as u64)
+                    .map_err(openai_backend_error)
+            },
+        )?;
+        Ok(outcome.value)
+    }
+
     /// The recurrent checkpoints a deferred prefill exports, in prompt order.
     fn deferred_exact_checkpoints(
         &self,
@@ -476,8 +686,16 @@ impl StageOpenAiBackend {
             return Vec::new();
         };
         let base = self.local_kv_message_base(session_id, request.ids);
-        let mut shared_checkpoint =
+        let boundary_of = |checkpoint: &Option<PrefillKvIdentity>| {
+            checkpoint
+                .as_ref()
+                .and_then(|identity| usize::try_from(identity.identity.token_count).ok())
+        };
+        let grid_checkpoint =
             kv.exact_shared_checkpoint_identity(&self.config, &base, 0, prefill_tokens);
+        let grid_boundary = boundary_of(&grid_checkpoint);
+        let mut shared_checkpoint =
+            grid_checkpoint.filter(|identity| kv.admits_shared_checkpoint(identity));
         let mut chat_checkpoint = request
             .recurrent_cache_prefix_token_ids
             .filter(|checkpoint_tokens| {
@@ -494,11 +712,6 @@ impl StageOpenAiBackend {
             .map(|checkpoint_tokens| {
                 kv.prefill_identity(&self.config, &base, 0, checkpoint_tokens)
             });
-        let boundary_of = |checkpoint: &Option<PrefillKvIdentity>| {
-            checkpoint
-                .as_ref()
-                .and_then(|identity| usize::try_from(identity.identity.token_count).ok())
-        };
         let shared_boundary = boundary_of(&shared_checkpoint);
         let chat_boundary = boundary_of(&chat_checkpoint);
         let system_boundary = boundary_of(&system_checkpoint);
@@ -531,6 +744,10 @@ impl StageOpenAiBackend {
             attrs.insert(
                 "skippy.kv.shared_checkpoint_tokens".to_string(),
                 json!(shared_boundary),
+            );
+            attrs.insert(
+                "skippy.kv.grid_checkpoint_tokens".to_string(),
+                json!(grid_boundary),
             );
             attrs.insert(
                 "skippy.kv.system_checkpoint_tokens".to_string(),
@@ -708,6 +925,7 @@ impl StageOpenAiBackend {
                     kv.exact_shared_checkpoint_identity(&self.config, &base, 0, prefill_tokens);
                 if let Some(identity) = checkpoint.filter(|identity| {
                     identity.identity.token_count as usize > restored_prefill_tokens
+                        && kv.admits_shared_checkpoint(identity)
                 }) {
                     let boundary = identity.identity.token_count as usize;
                     prefill_cache_chunks(
@@ -870,6 +1088,17 @@ fn deferred_checkpoints_keep_every_distinct_boundary_in_prompt_order() {
             "chat {chat:?} system {system:?} shared {shared:?} restored {restored}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_step_asks_for_the_first_checkpoint_inside_it_and_stops_at_a_second() {
+    let plan = |end, snapshot| StepPlan { end, snapshot };
+    assert_eq!(plan_step(0, 2048, &[4096]), plan(2048, None));
+    assert_eq!(plan_step(4096, 4620, &[4096, 4613]), plan(4620, Some(4613)));
+    assert_eq!(plan_step(0, 524, &[384, 517]), plan(517, Some(384)));
+    // a checkpoint on the step's end records the session standing there
+    assert_eq!(plan_step(2048, 4096, &[4096, 4613]), plan(4096, None));
 }
 
 #[cfg(test)]

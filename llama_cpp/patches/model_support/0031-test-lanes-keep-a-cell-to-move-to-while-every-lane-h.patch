@@ -1,0 +1,209 @@
+From a29754d8c93060d1abde258623c3c694b9f79961 Mon Sep 17 00:00:00 2001
+From: Jared Wyles <jared.wyles@gmail.com>
+Date: Thu, 3 Dec 2026 11:39:22 +1100
+Subject: [PATCH 29/30] test: lanes keep a cell to move to while every lane has
+ a snapshot pending
+
+---
+ src/CMakeLists.txt                  |  16 +++
+ src/skippy/tests/snapshot_cells.cpp | 161 ++++++++++++++++++++++++++++
+ 2 files changed, 177 insertions(+)
+ create mode 100644 src/skippy/tests/snapshot_cells.cpp
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 91d2d2ee5..cd9f92fb2 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -662,6 +662,22 @@ if (LLAMA_STAGE_BUILD_TESTS)
+             FIXTURES_REQUIRED snapshot-${arch} ENVIRONMENT "SKIPPY_RESIDENT_CELLS=2;SKIPPY_RS_SEQ=")
+     endforeach()
+ 
++    add_executable(skippy-snapshot-cells skippy/tests/snapshot_cells.cpp)
++    target_include_directories(skippy-snapshot-cells PRIVATE .)
++    target_compile_features(skippy-snapshot-cells PRIVATE cxx_std_17)
++    target_link_libraries(skippy-snapshot-cells PRIVATE llama)
++    add_dependencies(skippy-noalloc-graph-planning skippy-snapshot-cells)
++    # Lanes restore and move while every lane has a snapshot pending and the resident cells are held:
++    # none (Metal, discrete GPUs) or four per lane (integrated). Each case is its own process, so an abort fails it.
++    foreach(cells 0 8)
++        foreach(mode made pending)
++            add_test(NAME skippy_snapshot_cells_qwen35_cells${cells}_${mode}
++                COMMAND skippy-snapshot-cells "${SKIPPY_MODEL_FIXTURE_DIR}/qwen35-dense.gguf" ${mode})
++            set_tests_properties(skippy_snapshot_cells_qwen35_cells${cells}_${mode} PROPERTIES
++                FIXTURES_REQUIRED skippy-noalloc-qwen35-fixture ENVIRONMENT "SKIPPY_RESIDENT_CELLS=${cells};SKIPPY_RS_SEQ=")
++        endforeach()
++    endforeach()
++
+     add_executable(skippy-rs-in-place skippy/tests/rs_in_place.cpp)
+     target_include_directories(skippy-rs-in-place PRIVATE .)
+     target_compile_features(skippy-rs-in-place PRIVATE cxx_std_17)
+diff --git a/src/skippy/tests/snapshot_cells.cpp b/src/skippy/tests/snapshot_cells.cpp
+new file mode 100644
+index 000000000..f16766fd2
+--- /dev/null
++++ b/src/skippy/tests/snapshot_cells.cpp
+@@ -0,0 +1,161 @@
++// Every lane busy, the resident cells held by checkpoints, a snapshot pending on every lane: each lane can
++// still restore a checkpoint and move on to a cell of its own. A lane that finds no cell aborts in find_slot,
++// so each case runs as its own process and an abort fails that case.
++#include "skippy.h"
++#include "log_gate.h"
++static const skippy::log_gate::installer skippy_log_gate_installer{};
++#include "../runtime_types.h"
++#include "../state_memory.h"
++#include "llama-context.h"
++#include "llama-memory-recurrent.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <numeric>
++#include <string>
++#include <variant>
++#include <vector>
++
++#define CHECK(condition) do { if (!(condition)) { \
++    std::fprintf(stderr, "CHECK failed: %s at %s:%d\n", #condition, __FILE__, __LINE__); \
++    std::exit(1); } } while (0)
++
++namespace {
++
++constexpr uint32_t LANES  = 2;
++constexpr size_t   PROMPT = 16;
++constexpr size_t   AHEAD  = 8;
++
++template<class Call> void ok(Call call) {
++    skippy_error * error = nullptr;
++    const auto status = call(&error);
++    if (status != SKIPPY_STATUS_OK) {
++        std::fprintf(stderr, "native status=%d: %s\n", status, error ? error->message : "no detail");
++        std::exit(1);
++    }
++    skippy_error_free(error);
++}
++
++struct Model {
++    skippy_model * value = nullptr;
++    explicit Model(const char * path) {
++        auto config = skippy_runtime_config_default();
++        config.selected_backend_device = "CPU";
++        config.n_gpu_layers = 0;
++        config.ctx_size = 256;
++        config.n_batch = 64;
++        config.n_ubatch = 64;
++        config.lane_count = LANES;
++        config.kv_unified = SKIPPY_TRISTATE_TRUE;
++        config.recurrent_rollback_tokens = 0;
++        ok([&](auto error) { return skippy_model_open(path, &config, &value, error); });
++    }
++    Model(const Model &) = delete;
++    ~Model() { ok([&](auto error) { return skippy_model_free(value, error); }); }
++};
++
++struct Session {
++    skippy_session * value = nullptr;
++    explicit Session(skippy_model * model) {
++        ok([&](auto error) { return skippy_session_create(model, &value, error); });
++    }
++    Session(const Session &) = delete;
++    ~Session() { ok([&](auto error) { return skippy_session_free(value, error); }); }
++};
++
++std::vector<llama_token> tokens(size_t count, int salt) {
++    std::vector<llama_token> result(count);
++    std::iota(result.begin(), result.end(), salt);
++    std::transform(result.begin(), result.end(), result.begin(), [](llama_token t) { return (t * 7 + 3) % 50 + 1; });
++    return result;
++}
++
++void prefill(skippy_session * session, const std::vector<llama_token> & input) {
++    size_t bytes = 0;
++    ok([&](auto error) {
++        return skippy_prefill_chunk(session, input.data(), input.size(), nullptr, 0, nullptr, 0, &bytes, error);
++    });
++}
++
++int64_t empty_cells(const llama_memory_recurrent & memory) {
++    return std::count_if(memory.cells.begin(), memory.cells.end(), [](const auto & cell) { return cell.is_empty(); });
++}
++
++} // namespace
++
++int main(int argc, char ** argv) {
++    CHECK(argc == 3);
++    const std::string mode = argv[2];
++    CHECK(mode == "made" || mode == "pending");
++    const bool made = mode == "made";
++
++    Model model(argv[1]);
++    auto * memory = skippy_memory_recurrent_adapter(model.value->ctx->get_memory());
++    CHECK(memory != nullptr && memory->takes_snapshots());
++    const char * cells_env = std::getenv("SKIPPY_RESIDENT_CELLS");
++    const uint32_t resident = cells_env ? static_cast<uint32_t>(std::atoi(cells_env)) : 0;
++    CHECK(memory->size == 2 * LANES + resident);
++
++    std::vector<std::unique_ptr<Session>> lanes;
++    std::generate_n(std::back_inserter(lanes), LANES, [&] { return std::make_unique<Session>(model.value); });
++
++    // hold every resident cell: each checkpoint shares its lane's cell, which the lane's next token leaves to it
++    const size_t checkpoints = std::max<size_t>(resident, LANES);
++    std::vector<std::vector<llama_token>> saved(checkpoints);
++    std::vector<int32_t> ids(checkpoints);
++    std::iota(ids.begin(), ids.end(), static_cast<int32_t>(2 * LANES));
++    std::for_each(ids.begin(), ids.end(), [&](int32_t id) {
++        const size_t k = static_cast<size_t>(id) - 2 * LANES;
++        skippy_session * lane = lanes[k % LANES]->value;
++        ok([&](auto error) { return skippy_session_reset(lane, error); });
++        saved[k] = tokens(PROMPT, static_cast<int>(k));
++        prefill(lane, saved[k]);
++        ok([&](auto error) { return skippy_session_save_prefix(lane, id, PROMPT, error); });
++        prefill(lane, tokens(1, 99));
++    });
++    const auto held = std::count_if(model.value->resident_prefixes.begin(), model.value->resident_prefixes.end(),
++            [](const auto & entry) { return std::holds_alternative<skippy_resident_cell>(entry.second.recurrent); });
++    CHECK(static_cast<uint32_t>(held) == resident);
++
++    // a snapshot pending on every lane, copied out already or still to be
++    std::for_each(lanes.begin(), lanes.end(), [&](const auto & session) {
++        skippy_session * lane = session->value;
++        ok([&](auto error) { return skippy_session_reset(lane, error); });
++        prefill(lane, tokens(PROMPT, 40 + lane->seq_id));
++        bool granted = false;
++        ok([&](auto error) { return skippy_session_request_snapshot(lane, PROMPT + AHEAD / 2, &granted, error); });
++        CHECK(granted);
++        if (made) {
++            prefill(lane, tokens(AHEAD, 60 + lane->seq_id));
++            CHECK(memory->seq_pos_max(lane->seq_id + LANES) == static_cast<llama_pos>(PROMPT + AHEAD / 2 - 1));
++        }
++    });
++    int64_t fewest = empty_cells(*memory);
++    const int64_t at_start = fewest;
++
++    // on every lane: the pending pass if any, then a restore that shares a checkpoint, then a token that moves it
++    size_t copies = 0;
++    std::for_each(lanes.begin(), lanes.end(), [&](const auto & session) {
++        skippy_session * lane = session->value;
++        if (!made) {
++            prefill(lane, tokens(AHEAD, 60 + lane->seq_id));
++            copies += memory->seq_pos_max(lane->seq_id + LANES) == static_cast<llama_pos>(PROMPT + AHEAD / 2 - 1);
++            fewest = std::min(fewest, empty_cells(*memory));
++        }
++        const size_t k = static_cast<size_t>(lane->seq_id) % checkpoints;
++        ok([&](auto error) {
++            return skippy_session_restore_prefix(lane, ids[k], saved[k].data(), saved[k].size(), error);
++        });
++        fewest = std::min(fewest, empty_cells(*memory));
++        prefill(lane, tokens(1, 77));
++        CHECK(lane->n_past == static_cast<int32_t>(PROMPT + 1));
++        fewest = std::min(fewest, empty_cells(*memory));
++    });
++    std::fprintf(stderr, "SNAPSHOT_CELLS mode=%s lanes=%u resident=%u cells=%u held=%ld empty_at_start=%ld fewest_empty=%ld copies=%zu\n",
++            mode.c_str(), LANES, resident, memory->size, static_cast<long>(held), static_cast<long>(at_start),
++            static_cast<long>(fewest), made ? LANES : copies);
++    return 0;
++}
+-- 
+2.54.0 (Apple Git-157)
+

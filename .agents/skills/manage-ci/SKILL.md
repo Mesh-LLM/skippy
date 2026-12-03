@@ -240,6 +240,10 @@ contract; no downstream product's workflow topology applies here.
   JY jobs on persistent dedicated lab hardware, including DGX Sparks. Admission
   must verify the source repository and contributor's collaborator status using
   GitHub; a branch name or same-repository check alone is not a trust decision.
+  The configured upgrade publisher App is also admitted on same-repository
+  upgrade branches targeting main by its immutable bot account ID. Protected
+  publisher preflight binds that configured ID to the authenticated App; native
+  jobs receive no App credential. Other bots are not admitted by branch name.
   Dispatch and admission policy run from protected code, never from PR source.
   Fork PRs enter native execution only through `fork-native.yml`, after the
   expected fork `pull_request` CI run succeeds under the repository's required

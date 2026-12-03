@@ -1,0 +1,659 @@
+From 5fc22755a6d52c75672f6544ffea107e2a12c3d0 Mon Sep 17 00:00:00 2001
+From: Jared Wyles <jared.wyles@gmail.com>
+Date: Thu, 3 Dec 2026 11:12:22 +1100
+Subject: [PATCH] skippy: save a resident prefix from a state requested
+ mid-prefill
+
+A prefill that records a recurrent checkpoint inside one of its steps has
+to stop the step there, because the graph leaves recurrent state only at
+the end of a pass: one more pass per checkpoint, about one decode step
+each. The memory can now copy a requested state out of the pass that
+reaches it (llama: copy requested recurrent states out of the pass), so
+the session asks for that state and the step runs on.
+
+skippy_session_request_snapshot asks the next pass to keep the state
+after token_count tokens under the lane's own spare sequence: n_seq_max
+already reserves one id and one cell per lane beside the lanes', so a
+request never takes a cell a moving lane needs. It is refused where the
+graph cannot make the copy (not qwen35, qwen35moe or qwen3next), where
+the memory keeps a rollback, or where the boundary is not ahead of the
+session. skippy_session_save_snapshot_prefix saves that state as the
+resident prefix skippy_session_save_prefix would save at the boundary:
+the same attention cells and tokens, and the snapshot's cell while a
+resident cell is free, counted like a shared save's, or a pooled host
+copy. It reports whether the pass made the copy, and releases the
+request either way. skippy_session_release_snapshot drops a request that
+will not be saved; resetting, restoring or freeing the session does too.
+SKIPPY_MEMORY_CACHE_SNAPSHOTS says the loaded model takes requests.
+
+skippy-snapshot-prefix saves a prefix both ways, split at the boundary
+and from one pass, and compares the restored states and the next
+logits, with the state kept in a cell and on the host, for qwen35,
+qwen35moe and qwen3next; with a rollback, and for granitehybrid, the
+request is refused and the prefill splits as before.
+
+ABI inventory (exact-version gate; the Rust mirror changes in lockstep):
+- added: skippy_session_request_snapshot, skippy_session_save_snapshot_prefix,
+  skippy_session_release_snapshot, SKIPPY_MEMORY_CACHE_SNAPSHOTS
+  (include/skippy/state.h, src/skippy/resident_prefix.cpp)
+- version: 0.1.96 -> 0.1.97
+---
+ include/skippy/common.h              |   2 +-
+ include/skippy/state.h               |  29 ++++
+ src/CMakeLists.txt                   |  33 +++++
+ src/llama-memory-recurrent.h         |   1 +
+ src/skippy/resident_prefix.cpp       | 189 +++++++++++++++++++-----
+ src/skippy/runtime_support.h         |   1 +
+ src/skippy/runtime_types.h           |   2 +
+ src/skippy/session.cpp               |   1 +
+ src/skippy/state_memory.cpp          |   4 +
+ src/skippy/tests/snapshot_prefix.cpp | 211 +++++++++++++++++++++++++++
+ 10 files changed, 439 insertions(+), 34 deletions(-)
+ create mode 100644 src/skippy/tests/snapshot_prefix.cpp
+
+diff --git a/include/skippy/common.h b/include/skippy/common.h
+index 2b5fb5543..dcdbd7f33 100644
+--- a/include/skippy/common.h
++++ b/include/skippy/common.h
+@@ -46,7 +46,7 @@ extern "C" {
+ 
+ #define SKIPPY_ABI_VERSION_MAJOR 0
+ #define SKIPPY_ABI_VERSION_MINOR 1
+-#define SKIPPY_ABI_VERSION_PATCH 96
++#define SKIPPY_ABI_VERSION_PATCH 97
+ 
+ #if defined(_MSC_VER)
+ #define SKIPPY_DEPRECATED(message) __declspec(deprecated(message))
+diff --git a/include/skippy/state.h b/include/skippy/state.h
+index a54e8d911..907a14a47 100644
+--- a/include/skippy/state.h
++++ b/include/skippy/state.h
+@@ -21,6 +21,8 @@ enum skippy_memory_cache_capability {
+     SKIPPY_MEMORY_CACHE_RESIDENT_CHECKPOINT = 1 << 3,
+     /** Complete resident prefixes contain attention cells in addition to any recurrent state. */
+     SKIPPY_MEMORY_CACHE_RESIDENT_ATTENTION = 1 << 4,
++    /** A resident prefix can be saved from a state requested in the middle of a prefill. */
++    SKIPPY_MEMORY_CACHE_SNAPSHOTS = 1 << 5,
+ };
+ 
+ /** @brief Returns complete cache representations admitted by the built graph and loaded memory.
+@@ -265,6 +267,33 @@ LLAMA_API enum skippy_status skippy_session_save_prefix(
+         uint64_t token_count,
+         struct skippy_error ** out_error);
+ 
++/** @brief Asks the session's next prefill pass to keep the recurrent state it has after token_count tokens.
++ * `out_granted` is false where the memory cannot copy a state out of a pass (an unsupported model, a kept
++ * rollback) or the boundary is not ahead of the session; the prefill then has to stop at the boundary.
++ * A granted request replaces one still pending and holds one cell beside the lane's until saved or released.
++ */
++LLAMA_API enum skippy_status skippy_session_request_snapshot(
++        struct skippy_session * session,
++        uint64_t token_count,
++        bool * out_granted,
++        struct skippy_error ** out_error);
++
++/** @brief Saves the requested state as a resident prefix of token_count tokens, as skippy_session_save_prefix
++ * does at that boundary. `out_made` is false, and nothing is saved, where the pass could not make the copy.
++ * The request is released either way.
++ */
++LLAMA_API enum skippy_status skippy_session_save_snapshot_prefix(
++        struct skippy_session * session,
++        int32_t cache_seq_id,
++        uint64_t token_count,
++        bool * out_made,
++        struct skippy_error ** out_error);
++
++/** @brief Drops a pending snapshot request and its cell; resetting, restoring or freeing the session does too. */
++LLAMA_API enum skippy_status skippy_session_release_snapshot(
++        struct skippy_session * session,
++        struct skippy_error ** out_error);
++
+ /** @brief Shares retained attention cells and restores a private mutable recurrent row.
+  * Token identity must match; recurrent prefixes require the exact saved boundary.
+  */
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index d765044fa..91d2d2ee5 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -629,6 +629,39 @@ if (LLAMA_STAGE_BUILD_TESTS)
+             FIXTURES_REQUIRED skippy-noalloc-qwen35-fixture ENVIRONMENT "SKIPPY_RESIDENT_CELLS=2;SKIPPY_RS_SEQ=")
+     endforeach()
+ 
++    add_executable(skippy-snapshot-prefix skippy/tests/snapshot_prefix.cpp)
++    target_include_directories(skippy-snapshot-prefix PRIVATE .)
++    target_compile_features(skippy-snapshot-prefix PRIVATE cxx_std_17)
++    target_link_libraries(skippy-snapshot-prefix PRIVATE llama)
++    add_dependencies(skippy-noalloc-graph-planning skippy-snapshot-prefix)
++    # A prefix saved from a state requested mid-prefill is the one a prefill split at its boundary saves,
++    # kept in a resident cell or copied to the host; a refused request splits as before.
++    foreach(cells 2 0)
++        add_test(NAME skippy_snapshot_prefix_qwen35_cells${cells}
++            COMMAND skippy-snapshot-prefix "${SKIPPY_MODEL_FIXTURE_DIR}/qwen35-dense.gguf" granted)
++        set_tests_properties(skippy_snapshot_prefix_qwen35_cells${cells} PROPERTIES
++            FIXTURES_REQUIRED skippy-noalloc-qwen35-fixture ENVIRONMENT "SKIPPY_RESIDENT_CELLS=${cells};SKIPPY_RS_SEQ=")
++    endforeach()
++    add_test(NAME skippy_snapshot_prefix_qwen35_rollback
++        COMMAND skippy-snapshot-prefix "${SKIPPY_MODEL_FIXTURE_DIR}/qwen35-dense.gguf" rollback)
++    set_tests_properties(skippy_snapshot_prefix_qwen35_rollback PROPERTIES
++        FIXTURES_REQUIRED skippy-noalloc-qwen35-fixture ENVIRONMENT "SKIPPY_RESIDENT_CELLS=2;SKIPPY_RS_SEQ=")
++    add_test(NAME skippy_snapshot_prefix_granitehybrid_unsupported
++        COMMAND skippy-snapshot-prefix "${SKIPPY_MODEL_FIXTURE_DIR}/granitehybrid-dense.gguf" unsupported)
++    set_tests_properties(skippy_snapshot_prefix_granitehybrid_unsupported PROPERTIES
++        FIXTURES_REQUIRED skippy-noalloc-granite-hybrid-fixture ENVIRONMENT "SKIPPY_RESIDENT_CELLS=2;SKIPPY_RS_SEQ=")
++    set(SNAPSHOT_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/snapshot-models")
++    file(MAKE_DIRECTORY "${SNAPSHOT_FIXTURE_DIR}")
++    foreach(arch qwen35moe qwen3next)
++        add_test(NAME skippy_generate_snapshot_${arch} COMMAND skippy-model-fixture-generator
++            --arch ${arch} --seed 1 --out "${SNAPSHOT_FIXTURE_DIR}")
++        set_tests_properties(skippy_generate_snapshot_${arch} PROPERTIES FIXTURES_SETUP snapshot-${arch})
++        add_test(NAME skippy_snapshot_prefix_${arch}
++            COMMAND skippy-snapshot-prefix "${SNAPSHOT_FIXTURE_DIR}/${arch}-moe.gguf" granted)
++        set_tests_properties(skippy_snapshot_prefix_${arch} PROPERTIES
++            FIXTURES_REQUIRED snapshot-${arch} ENVIRONMENT "SKIPPY_RESIDENT_CELLS=2;SKIPPY_RS_SEQ=")
++    endforeach()
++
+     add_executable(skippy-rs-in-place skippy/tests/rs_in_place.cpp)
+     target_include_directories(skippy-rs-in-place PRIVATE .)
+     target_compile_features(skippy-rs-in-place PRIVATE cxx_std_17)
+diff --git a/src/llama-memory-recurrent.h b/src/llama-memory-recurrent.h
+index 7660107e9..f07b8521a 100644
+--- a/src/llama-memory-recurrent.h
++++ b/src/llama-memory-recurrent.h
+@@ -67,6 +67,7 @@ public:
+     // false where the model's graph cannot make the copy, or where the memory keeps a rollback (n_rs_seq > 0).
+     bool request_snapshot(llama_seq_id seq_src, llama_pos pos, llama_seq_id seq_dst);
+     void clear_snapshot_requests();
++    bool takes_snapshots() const { return snapshot_capable && n_rs_seq == 0; }
+ 
+     // gives the snapshot requests of the ubatch find_slot placed their cells
+     void take_snapshots(const llama_ubatch & ubatch);
+diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
+index fb67414fa..d29fc1c1b 100644
+--- a/src/skippy/resident_prefix.cpp
++++ b/src/skippy/resident_prefix.cpp
+@@ -216,6 +216,7 @@ skippy_status restore_checkpoint(skippy_session * session, int32_t cache_seq_id,
+     std::vector<llama_token> history;
+     if (count) { history.assign(tokens, tokens + count); }
+     skippy_synchronize_context_if_pending(session->stage_model);
++    skippy_release_snapshot(session);
+     auto * memory = session->ctx->get_memory();
+     if (!memory->seq_rm(session->seq_id, -1, -1)) {
+         throw std::runtime_error("failed to clear execution lane for resident prefix");
+@@ -340,8 +341,92 @@ size_t recurrent_size(const skippy_resident_recurrent & recurrent) {
+     return 0;
+ }
+ 
++// n_seq_max reserves [lanes, 2 * lanes) beside the lanes; a lane's requested snapshot lives in its own one,
++// so at most one cell per lane beyond the lanes' own, inside the cells that reservation sizes.
++int32_t snapshot_seq(const skippy_session & session) {
++    return session.seq_id + static_cast<int32_t>(session.stage_model->lane_count);
++}
++
++// The snapshot's cell holds the state outright: the cache sequence takes it while a resident cell is
++// free; otherwise the state is copied to a pooled host buffer, as a lane's would be.
++void capture_snapshot(skippy_session * session, llama_memory_recurrent & recurrent, int32_t cache_seq_id,
++        skippy_resident_checkpoint & checkpoint) {
++    auto & model = *session->stage_model;
++    const int32_t snapshot = snapshot_seq(*session);
++    if (static_cast<size_t>(cache_seq_id) < recurrent.tails.size() && model.resident_cells.take()) {
++        checkpoint.recurrent = skippy_resident_cell{model.checkpoint_pool.buffer_size()};
++        recurrent.seq_cp(snapshot, cache_seq_id, -1, -1);
++        recurrent.seq_rm(snapshot, -1, -1);
++        return;
++    }
++    auto & bytes = checkpoint.recurrent.emplace<skippy_checkpoint_buffer>(model.checkpoint_pool.take());
++    auto writer = llama_io_write_host_create(bytes.data(), bytes.size());
++    recurrent.state_write(*writer, snapshot, LLAMA_STATE_SEQ_FLAGS_NONE);
++    if (writer->n_bytes() != bytes.size()) {
++        throw std::runtime_error("resident recurrent checkpoint is smaller than the size measured at load");
++    }
++    writer.reset();
++}
++
++// Publishes the session's first token_count tokens under cache_seq_id; capture fills the recurrent part.
++template<class Capture>
++skippy_status publish_prefix(skippy_session * session, int32_t cache_seq_id, uint64_t token_count,
++        Capture && capture, skippy_error ** error) {
++    std::lock_guard<std::mutex> lock(session->stage_model->resident_prefix_mutex);
++    auto & checkpoints = session->stage_model->resident_prefixes;
++    const auto previous = checkpoints.find(cache_seq_id);
++    if (previous != checkpoints.end()) {
++        if (previous->second.tokens.size() == token_count
++                && std::equal(previous->second.tokens.begin(), previous->second.tokens.end(), session->token_history.begin())) {
++            return skippy_success(error);
++        }
++        skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "resident cache sequence already owns a different prefix");
++        return SKIPPY_STATUS_INVALID_ARGUMENT;
++    }
++    skippy_resident_checkpoint checkpoint;
++    checkpoint.tokens.assign(session->token_history.begin(), session->token_history.begin() + token_count);
++    skippy_synchronize_context_if_pending(session->stage_model);
++    auto * memory = session->ctx->get_memory();
++    auto * recurrent = skippy_memory_recurrent_adapter(memory);
++    // Allocate metadata first. On allocation failure during seq_cp, remove
++    // every partially attached attention reference, the recurrent cell and
++    // the unpublished map node.
++    auto [entry, inserted] = checkpoints.try_emplace(cache_seq_id);
++    GGML_ASSERT(inserted);
++    auto * attention = attention_memory(memory);
++    try {
++        if (recurrent) {
++            capture(*recurrent, checkpoint);
++        }
++        if (attention) {
++            attention->seq_cp(session->seq_id, cache_seq_id, 0, static_cast<llama_pos>(token_count));
++        }
++        entry->second = std::move(checkpoint);
++    } catch (...) {
++        if (attention) { attention->seq_rm(cache_seq_id, -1, -1); }
++        release_recurrent(*session->stage_model, recurrent, cache_seq_id, checkpoint.recurrent);
++        checkpoints.erase(entry);
++        throw;
++    }
++    return skippy_success(error);
++}
++
+ } // namespace
+ 
++// a pending request is dropped with its cell; the lane's own state is untouched
++void skippy_release_snapshot(skippy_session * session) {
++    if (!session || session->snapshot_tokens == 0) { return; }
++    session->snapshot_tokens = 0;
++    auto * recurrent = skippy_memory_recurrent_adapter(session->ctx->get_memory());
++    if (!recurrent) { return; }
++    const int32_t snapshot = snapshot_seq(*session);
++    auto & requests = recurrent->snapshot_requests;
++    requests.erase(std::remove_if(requests.begin(), requests.end(),
++            [&](const auto & request) { return request.seq_dst == snapshot; }), requests.end());
++    skippy_synchronize_context_if_pending(session->stage_model);
++    recurrent->seq_rm(snapshot, -1, -1);
++}
++
+ extern "C" {
+ 
+ enum skippy_status skippy_session_save_prefix(skippy_session * session, int32_t cache_seq_id,
+@@ -356,42 +441,80 @@ enum skippy_status skippy_session_save_prefix(skippy_session * session, int32_t
+         return SKIPPY_STATUS_INVALID_ARGUMENT;
+     }
+     try {
+-        std::lock_guard<std::mutex> lock(session->stage_model->resident_prefix_mutex);
+-        auto & checkpoints = session->stage_model->resident_prefixes;
+-        const auto previous = checkpoints.find(cache_seq_id);
+-        if (previous != checkpoints.end()) {
+-            if (previous->second.tokens.size() == token_count
+-                    && std::equal(previous->second.tokens.begin(), previous->second.tokens.end(), session->token_history.begin())) {
+-                return skippy_success(error);
+-            }
+-            skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "resident cache sequence already owns a different prefix");
+-            return SKIPPY_STATUS_INVALID_ARGUMENT;
++        return publish_prefix(session, cache_seq_id, token_count,
++                [&](llama_memory_recurrent & recurrent, skippy_resident_checkpoint & checkpoint) {
++                    capture_recurrent(session, recurrent, cache_seq_id, checkpoint);
++                }, error);
++    } catch (const std::exception & exception) { return native_error(error, exception); }
++}
++
++enum skippy_status skippy_session_request_snapshot(skippy_session * session, uint64_t token_count,
++        bool * out_granted, skippy_error ** error) {
++    if (!session || !session->ctx || !session->stage_model || !out_granted) {
++        skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "session and out_granted are required");
++        return SKIPPY_STATUS_INVALID_ARGUMENT;
++    }
++    *out_granted = false;
++    try {
++        skippy_release_snapshot(session);
++        auto * recurrent = skippy_memory_recurrent_adapter(session->ctx->get_memory());
++        const bool lane = !session->borrowed_sequence && session->seq_id >= 0
++                && static_cast<uint32_t>(session->seq_id) < session->stage_model->lane_count;
++        if (!recurrent || !recurrent->takes_snapshots() || !lane
++                || token_count <= static_cast<uint64_t>(std::max(session->n_past, 0))
++                || token_count > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
++            return skippy_success(error);
++        }
++        if (recurrent->request_snapshot(session->seq_id, static_cast<llama_pos>(token_count - 1), snapshot_seq(*session))) {
++            session->snapshot_tokens = token_count;
++            *out_granted = true;
+         }
+-        skippy_resident_checkpoint checkpoint;
+-        checkpoint.tokens.assign(session->token_history.begin(), session->token_history.begin() + token_count);
++        return skippy_success(error);
++    } catch (const std::exception & exception) { return native_error(error, exception); }
++}
++
++enum skippy_status skippy_session_save_snapshot_prefix(skippy_session * session, int32_t cache_seq_id,
++        uint64_t token_count, bool * out_made, skippy_error ** error) {
++    const auto status = validate_session(session, cache_seq_id, error);
++    if (status != SKIPPY_STATUS_OK) { return status; }
++    if (!out_made) {
++        skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "out_made is required");
++        return SKIPPY_STATUS_INVALID_ARGUMENT;
++    }
++    *out_made = false;
++    if (session->snapshot_tokens == 0 || token_count != session->snapshot_tokens
++            || token_count > static_cast<uint64_t>(std::max(session->n_past, 0))
++            || token_count > session->token_history.size()) {
++        skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "no snapshot of this boundary has been passed");
++        return SKIPPY_STATUS_INVALID_ARGUMENT;
++    }
++    try {
+         skippy_synchronize_context_if_pending(session->stage_model);
+-        auto * memory = session->ctx->get_memory();
+-        auto * recurrent = skippy_memory_recurrent_adapter(memory);
+-        // Allocate metadata first. On allocation failure during seq_cp, remove
+-        // every partially attached attention reference, the recurrent cell and
+-        // the unpublished map node.
+-        auto [entry, inserted] = checkpoints.try_emplace(cache_seq_id);
+-        GGML_ASSERT(inserted);
+-        auto * attention = attention_memory(memory);
+-        try {
+-            if (recurrent) {
+-                capture_recurrent(session, *recurrent, cache_seq_id, checkpoint);
+-            }
+-            if (attention) {
+-                attention->seq_cp(session->seq_id, cache_seq_id, 0, static_cast<llama_pos>(token_count));
+-            }
+-            entry->second = std::move(checkpoint);
+-        } catch (...) {
+-            if (attention) { attention->seq_rm(cache_seq_id, -1, -1); }
+-            release_recurrent(*session->stage_model, recurrent, cache_seq_id, checkpoint.recurrent);
+-            checkpoints.erase(entry);
+-            throw;
++        auto * recurrent = skippy_memory_recurrent_adapter(session->ctx->get_memory());
++        if (!recurrent || recurrent->seq_pos_max(snapshot_seq(*session)) != static_cast<llama_pos>(token_count - 1)) {
++            skippy_release_snapshot(session);
++            return skippy_success(error);
+         }
++        const auto saved = publish_prefix(session, cache_seq_id, token_count,
++                [&](llama_memory_recurrent & memory, skippy_resident_checkpoint & checkpoint) {
++                    capture_snapshot(session, memory, cache_seq_id, checkpoint);
++                }, error);
++        skippy_release_snapshot(session);
++        *out_made = saved == SKIPPY_STATUS_OK;
++        return saved;
++    } catch (const std::exception & exception) {
++        skippy_release_snapshot(session);
++        return native_error(error, exception);
++    }
++}
++
++enum skippy_status skippy_session_release_snapshot(skippy_session * session, skippy_error ** error) {
++    if (!session || !session->ctx) {
++        skippy_set_error(error, SKIPPY_STATUS_INVALID_ARGUMENT, "session is required");
++        return SKIPPY_STATUS_INVALID_ARGUMENT;
++    }
++    try {
++        skippy_release_snapshot(session);
+         return skippy_success(error);
+     } catch (const std::exception & exception) { return native_error(error, exception); }
+ }
+diff --git a/src/skippy/runtime_support.h b/src/skippy/runtime_support.h
+index bbba808a3..04ce4ce2e 100644
+--- a/src/skippy/runtime_support.h
++++ b/src/skippy/runtime_support.h
+@@ -36,6 +36,7 @@ void skippy_mark_context_synchronized(skippy_model * model);
+ void skippy_synchronize_context_if_pending(skippy_model * model);
+ bool skippy_memory_needs_verify_checkpoint(llama_memory_t memory);
+ void skippy_mtp_clear_session_state(skippy_session * session);
++void skippy_release_snapshot(skippy_session * session);
+ void skippy_mtp_trim_session_state(skippy_session * session, llama_pos token_count);
+ void skippy_clear_chat_sampling(skippy_session * session);
+ bool skippy_verify_window_can_roll_back_in_place(
+diff --git a/src/skippy/runtime_types.h b/src/skippy/runtime_types.h
+index a0ac1630e..2e3869f17 100644
+--- a/src/skippy/runtime_types.h
++++ b/src/skippy/runtime_types.h
+@@ -196,6 +196,8 @@ struct skippy_session {
+     bool borrowed_sequence = false;
+     int32_t borrowed_prefix_tokens = 0;
+     std::vector<llama_token> token_history;
++    // tokens a requested snapshot holds once its pass runs, or 0 with none pending
++    uint64_t snapshot_tokens = 0;
+     std::vector<skippy_token_signal> signal_history;
+     // Recorded by sampling with SKIPPY_SAMPLING_FLAG_LOGPROBS until the caller takes them.
+     std::vector<skippy_token_logprobs> token_logprobs;
+diff --git a/src/skippy/session.cpp b/src/skippy/session.cpp
+index a08cd599f..806bb4c4c 100644
+--- a/src/skippy/session.cpp
++++ b/src/skippy/session.cpp
+@@ -365,6 +365,7 @@ enum skippy_status skippy_session_reset(
+         return SKIPPY_STATUS_RUNTIME_ERROR;
+     }
+ 
++    skippy_release_snapshot(session);
+     const llama_pos reset_from = session->borrowed_sequence
+         ? static_cast<llama_pos>(session->borrowed_prefix_tokens)
+         : -1;
+diff --git a/src/skippy/state_memory.cpp b/src/skippy/state_memory.cpp
+index 3e80de96f..f2abb9ed1 100644
+--- a/src/skippy/state_memory.cpp
++++ b/src/skippy/state_memory.cpp
+@@ -177,5 +177,9 @@ extern "C" uint32_t skippy_model_memory_cache_capabilities(const skippy_model *
+                 | SKIPPY_MEMORY_CACHE_RESIDENT_ATTENTION
+                 | SKIPPY_MEMORY_CACHE_RESIDENT_CHECKPOINT);
+     }
++    const auto * recurrent = model && model->ctx ? skippy_memory_recurrent_adapter(model->ctx->get_memory()) : nullptr;
++    if ((capabilities & SKIPPY_MEMORY_CACHE_RESIDENT_CHECKPOINT) && recurrent && recurrent->takes_snapshots()) {
++        capabilities |= SKIPPY_MEMORY_CACHE_SNAPSHOTS;
++    }
+     return capabilities;
+ }
+diff --git a/src/skippy/tests/snapshot_prefix.cpp b/src/skippy/tests/snapshot_prefix.cpp
+new file mode 100644
+index 000000000..43761c852
+--- /dev/null
++++ b/src/skippy/tests/snapshot_prefix.cpp
+@@ -0,0 +1,211 @@
++// A resident prefix saved from a state requested mid-prefill is the prefix the split prefill saves at that
++// boundary: same recurrent state, same continuation, and the prompt's own final state is unchanged. A refused
++// request (a kept rollback, a model that cannot copy) leaves the prefill to stop at the boundary as before.
++#include "skippy.h"
++#include "log_gate.h"
++static const skippy::log_gate::installer skippy_log_gate_installer{};
++#include "../runtime_types.h"
++#include "../state_memory.h"
++#include "llama-context.h"
++#include "llama-memory-recurrent.h"
++#include "ggml-backend.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <iterator>
++#include <numeric>
++#include <string>
++#include <variant>
++#include <vector>
++
++#define CHECK(condition) do { if (!(condition)) { \
++    std::fprintf(stderr, "CHECK failed: %s at %s:%d\n", #condition, __FILE__, __LINE__); \
++    std::exit(1); } } while (0)
++
++namespace {
++
++constexpr size_t  PROMPT    = 100;
++constexpr size_t  BOUNDARY  = 70;
++constexpr int32_t SPLIT_SEQ = 9;
++constexpr int32_t ONE_SEQ   = 10;
++constexpr float   TOLERANCE = 1e-5f;
++
++template<class Call> void ok(Call call) {
++    skippy_error * error = nullptr;
++    const auto status = call(&error);
++    if (status != SKIPPY_STATUS_OK) {
++        std::fprintf(stderr, "native status=%d: %s\n", status, error ? error->message : "no detail");
++        std::exit(1);
++    }
++    skippy_error_free(error);
++}
++
++struct Model {
++    skippy_model * value = nullptr;
++    Model(const char * path, uint32_t rollback_tokens) {
++        auto config = skippy_runtime_config_default();
++        config.selected_backend_device = "CPU";
++        config.n_gpu_layers = 0;
++        config.ctx_size = 256;
++        config.n_batch = 128;
++        config.n_ubatch = 32;
++        config.lane_count = 4;
++        config.kv_unified = SKIPPY_TRISTATE_TRUE;
++        config.recurrent_rollback_tokens = rollback_tokens;
++        ok([&](auto error) { return skippy_model_open(path, &config, &value, error); });
++    }
++    Model(const Model &) = delete;
++    ~Model() { ok([&](auto error) { return skippy_model_free(value, error); }); }
++};
++
++struct Session {
++    skippy_session * value = nullptr;
++    explicit Session(skippy_model * model) {
++        ok([&](auto error) { return skippy_session_create(model, &value, error); });
++    }
++    Session(const Session &) = delete;
++    ~Session() { ok([&](auto error) { return skippy_session_free(value, error); }); }
++};
++
++void prefill(skippy_session * session, const llama_token * tokens, size_t count) {
++    size_t bytes = 0;
++    ok([&](auto error) {
++        return skippy_prefill_chunk(session, tokens, count, nullptr, 0, nullptr, 0, &bytes, error);
++    });
++}
++
++std::vector<float> decode_logits(skippy_session * session, llama_token token) {
++    skippy_sampling_config sampling{};
++    sampling.version = 1;
++    sampling.flags = SKIPPY_SAMPLING_FLAG_ENABLED;
++    sampling.temperature = 0;
++    sampling.repeat_penalty = 1;
++    sampling.reasoning_budget_tokens = -1;
++    llama_token predicted = -1;
++    size_t bytes = 0;
++    ok([&](auto error) {
++        return skippy_decode_step_sampled(session, token, &sampling, nullptr, 0, nullptr, 0, &bytes, &predicted, error);
++    });
++    const int32_t vocabulary = llama_vocab_n_tokens(llama_model_get_vocab(session->stage_model->model));
++    CHECK(predicted >= 0 && predicted < vocabulary);
++    const float * logits = llama_get_logits_ith(session->ctx, -1);
++    CHECK(logits != nullptr);
++    return std::vector<float>(logits, logits + vocabulary);
++}
++
++std::vector<float> row(const ggml_tensor * tensor, int32_t cell) {
++    CHECK(tensor->type == GGML_TYPE_F32);
++    std::vector<float> values(tensor->ne[0]);
++    ggml_backend_tensor_get(tensor, values.data(), (size_t) cell * tensor->nb[1], values.size() * sizeof(float));
++    return values;
++}
++
++float relative(const std::vector<float> & values, const std::vector<float> & expected, float worst) {
++    const float scale = std::accumulate(expected.begin(), expected.end(), 1.0f,
++            [](float m, float v) { return std::max(m, std::fabs(v)); });
++    return std::inner_product(values.begin(), values.end(), expected.begin(), worst,
++            [](float a, float b) { return std::max(a, b); },
++            [&](float a, float b) { return std::fabs(a - b) / scale; });
++}
++
++// the largest difference of the two cells' rows over every recurrent tensor, relative to the reference
++float difference(const llama_memory_recurrent & memory, int32_t cell, int32_t reference) {
++    std::vector<const ggml_tensor *> tensors;
++    std::copy_if(memory.r_l.begin(), memory.r_l.end(), std::back_inserter(tensors), [](const ggml_tensor * t) { return t != nullptr; });
++    std::copy_if(memory.s_l.begin(), memory.s_l.end(), std::back_inserter(tensors), [](const ggml_tensor * t) { return t != nullptr; });
++    CHECK(!tensors.empty());
++    return std::accumulate(tensors.begin(), tensors.end(), 0.0f, [&](float worst, const ggml_tensor * tensor) {
++        return relative(row(tensor, cell), row(tensor, reference), worst);
++    });
++}
++
++int32_t cell_of(const llama_memory_recurrent & memory, llama_seq_id seq) {
++    const int32_t cell = memory.tails[seq];
++    CHECK(cell >= 0);
++    return cell;
++}
++
++bool request(skippy_session * session, uint64_t token_count) {
++    bool granted = false;
++    ok([&](auto error) { return skippy_session_request_snapshot(session, token_count, &granted, error); });
++    return granted;
++}
++
++} // namespace
++
++int main(int argc, char ** argv) {
++    CHECK(argc == 3);
++    const std::string mode = argv[2];
++    CHECK(mode == "granted" || mode == "rollback" || mode == "unsupported");
++    const bool granted = mode == "granted";
++
++    Model model(argv[1], mode == "rollback" ? 2 : 0);
++    auto * memory = skippy_memory_recurrent_adapter(model.value->ctx->get_memory());
++    CHECK(memory != nullptr);
++    const bool capable = (skippy_model_memory_cache_capabilities(model.value) & SKIPPY_MEMORY_CACHE_SNAPSHOTS) != 0;
++    CHECK(capable == granted);
++
++    std::vector<llama_token> prompt(PROMPT);
++    std::iota(prompt.begin(), prompt.end(), 1);
++    std::transform(prompt.begin(), prompt.end(), prompt.begin(), [](llama_token t) { return (t * 7 + 3) % 50 + 1; });
++
++    Session split(model.value);
++    Session one(model.value);
++    const int32_t snapshot = one.value->seq_id + static_cast<int32_t>(model.value->lane_count);
++
++    prefill(split.value, prompt.data(), BOUNDARY);
++    ok([&](auto error) { return skippy_session_save_prefix(split.value, SPLIT_SEQ, BOUNDARY, error); });
++    prefill(split.value, prompt.data() + BOUNDARY, PROMPT - BOUNDARY);
++
++    // a released request leaves nothing behind
++    CHECK(request(one.value, BOUNDARY) == granted);
++    ok([&](auto error) { return skippy_session_release_snapshot(one.value, error); });
++    CHECK(memory->snapshot_requests.empty());
++    CHECK(memory->seq_pos_max(snapshot) == -1);
++
++    if (request(one.value, BOUNDARY)) {
++        prefill(one.value, prompt.data(), PROMPT);
++        CHECK(memory->snapshot_requests.empty());
++        bool made = false;
++        ok([&](auto error) { return skippy_session_save_snapshot_prefix(one.value, ONE_SEQ, BOUNDARY, &made, error); });
++        CHECK(made);
++        CHECK(one.value->snapshot_tokens == 0);
++        CHECK(memory->seq_pos_max(snapshot) == -1);
++    } else {
++        CHECK(!granted);
++        CHECK(memory->snapshot_requests.empty());
++        prefill(one.value, prompt.data(), BOUNDARY);
++        ok([&](auto error) { return skippy_session_save_prefix(one.value, ONE_SEQ, BOUNDARY, error); });
++        prefill(one.value, prompt.data() + BOUNDARY, PROMPT - BOUNDARY);
++    }
++    CHECK(one.value->n_past == static_cast<int32_t>(PROMPT));
++    const float final_diff = difference(*memory, cell_of(*memory, one.value->seq_id), cell_of(*memory, split.value->seq_id));
++
++    Session from_split(model.value);
++    Session from_one(model.value);
++    ok([&](auto error) { return skippy_session_restore_prefix(from_split.value, SPLIT_SEQ, prompt.data(), BOUNDARY, error); });
++    ok([&](auto error) { return skippy_session_restore_prefix(from_one.value, ONE_SEQ, prompt.data(), BOUNDARY, error); });
++    const float restored_diff = difference(*memory, cell_of(*memory, from_one.value->seq_id), cell_of(*memory, from_split.value->seq_id));
++
++    float logits_diff = 0.0f;
++    bool same_tokens = true;
++    std::for_each(prompt.begin() + BOUNDARY, prompt.begin() + BOUNDARY + 3, [&](llama_token token) {
++        const auto expected = decode_logits(from_split.value, token);
++        const auto values = decode_logits(from_one.value, token);
++        logits_diff = relative(values, expected, logits_diff);
++        same_tokens = same_tokens && std::max_element(values.begin(), values.end()) - values.begin()
++                == std::max_element(expected.begin(), expected.end()) - expected.begin();
++    });
++    const auto & held = model.value->resident_prefixes.at(ONE_SEQ).recurrent;
++    std::fprintf(stderr, "SNAPSHOT_PREFIX mode=%s capable=%d kept=%s restored_diff=%g logits_diff=%g final_diff=%g same_tokens=%d\n",
++            mode.c_str(), capable ? 1 : 0, std::holds_alternative<skippy_resident_cell>(held) ? "cell" : "host",
++            restored_diff, logits_diff, final_diff, same_tokens ? 1 : 0);
++    CHECK(restored_diff <= TOLERANCE);
++    CHECK(logits_diff <= TOLERANCE);
++    CHECK(final_diff <= TOLERANCE);
++    CHECK(same_tokens);
++    return 0;
++}
+-- 
+2.54.0 (Apple Git-157)
+

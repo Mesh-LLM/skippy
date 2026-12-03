@@ -506,6 +506,8 @@ pub(in crate::frontend) struct GenerationCacheStats {
     pub(in crate::frontend) split_prefix_cache: Option<super::SplitPrefixCacheStats>,
     /// The turn's receipt, when the request asked for a bound one.
     pub(in crate::frontend) receipt: Option<serde_json::Value>,
+    pub(in crate::frontend) held_session:
+        Option<crate::frontend::local_generation::HeldLocalSession>,
 }
 
 impl Default for GenerationCacheStats {
@@ -528,6 +530,7 @@ impl Default for GenerationCacheStats {
             activation_wire: None,
             split_prefix_cache: None,
             receipt: None,
+            held_session: None,
         }
     }
 }

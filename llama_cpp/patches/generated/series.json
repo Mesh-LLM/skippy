@@ -1,5 +1,5 @@
 {
-  "full_patch_sha256": "c198eae0c4308d3f12b3d0390e7e27169585d98dfb8da4264a36015879ba8c03",
+  "full_patch_sha256": "8f5d4f3f1ced7892c747e30ab0dec05324d6e9a8ee552e2db565a1ddc6ab591c",
   "generator_version": "0.5.0",
   "schema_version": 1,
   "shards": [
@@ -692,7 +692,7 @@
         "qwen3-next"
       ],
       "file": "0068-family-qwen3-next.patch",
-      "sha256": "8bb9c704ecaf32ba11c20a2d083458b71299712dc305ebef25a4c2ef304c895c",
+      "sha256": "9f5453a2f761281e70a24c36edad5a5b7290f5d66a71b9cff2349d9bbad750ca",
       "sources": [
         "src/models/qwen3next.cpp"
       ]
@@ -712,7 +712,7 @@
         "qwen35"
       ],
       "file": "0070-family-qwen35.patch",
-      "sha256": "108441c610661f3c9c383179c6cbe7c68e708e673af2c2a6a2e84d16303da5f5",
+      "sha256": "67ba8b7f7d435b819e1ba3e491df4e1b9ecfc309113e655b2eaf46e15556734a",
       "sources": [
         "src/models/qwen35.cpp"
       ]
@@ -722,7 +722,7 @@
         "qwen35moe"
       ],
       "file": "0071-family-qwen35moe.patch",
-      "sha256": "e99c5b6877778838ec7bbfac7f7f988021be6104eb4e87c94ffba62794d9a70a",
+      "sha256": "f05ccd541dd4f899be0ac1b2d9768fb2652b8fb8e4cdb8912c512ffabf41068b",
       "sources": [
         "src/models/qwen35moe.cpp"
       ]
@@ -821,7 +821,7 @@
     {
       "families": [],
       "file": "0081-family-unmapped.patch",
-      "sha256": "6b8d3bd66b1fd5ede7d8863c90667192c5d35f15e32d793db3e0dfe69db93fb2",
+      "sha256": "5bef349e8a96cd01ccc917e5f1b7905f0d42c4805e99bc68c5e6965a4d4145ae",
       "sources": [
         "src/models/arctic.cpp",
         "src/models/baichuan.cpp",

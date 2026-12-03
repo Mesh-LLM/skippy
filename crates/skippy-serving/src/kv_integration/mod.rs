@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize},
@@ -16,7 +17,7 @@ use skippy_cache::{
     SparseCheckpointPolicy, SupersededBy, UnifiedRadixCache,
 };
 use skippy_metrics::attr as attr_key;
-use skippy_protocol::{StageExactReclaim, StageKvCapture, StageKvRetention};
+use skippy_protocol::{CheckpointAdmission, StageExactReclaim, StageKvCapture, StageKvRetention};
 use skippy_runtime::{ActivationFrame, MemoryCacheCapabilities, ModelStateKind, RuntimeKvPageDesc};
 
 use crate::kv_proto::{
@@ -29,6 +30,7 @@ mod cache_payload;
 mod config;
 mod exact_state;
 pub(crate) mod scheduling;
+pub use scheduling::{PREFILL_ADMISSION_ENV, prefill_admission_override};
 mod snapshot_validation;
 pub(crate) use exact_state::PreparedExactStateRestore;
 pub(crate) use exact_state::{CaptureAdmission, ExactStateKvExport, SessionEndCapture};
@@ -194,6 +196,15 @@ pub struct KvStageIntegration {
     pub(crate) correctness_mode: bool,
     pub(crate) trust_local_writes: bool,
     pub(crate) checkpoint_policy: SparseCheckpointPolicy,
+    /// The grid the shared-prefix checkpoint moves down to; one token leaves it
+    /// on the stride grid.
+    pub(crate) shared_checkpoint_align: NonZeroU64,
+    /// A prefill keeps a checkpoint inside a step as a snapshot rather than
+    /// stopping the step there: asked for by the stage, and the loaded model
+    /// takes snapshots.
+    pub(crate) snapshot_capture: bool,
+    /// Which prompts record the shared-prefix checkpoint.
+    pub(crate) shared_checkpoint_admission: CheckpointAdmission,
     pub(crate) prefill_admission: scheduling::CacheSchedulingPolicy,
     pub(crate) inflight_records: Arc<Mutex<BTreeSet<String>>>,
     pub(crate) resident_config: ResidentCacheConfig,
@@ -690,6 +701,18 @@ impl KvStageIntegration {
     /// of any serialized exact-state payload used by durable tiers.
     pub(crate) fn records_resident_prefixes(&self) -> bool {
         self.payload == StagePrefixCachePayload::ResidentKv
+    }
+
+    /// Whether a prefill keeps checkpoints inside its steps as snapshots.
+    pub(crate) fn captures_snapshots(&self) -> bool {
+        self.snapshot_capture
+    }
+
+    /// Checkpoint bytes the native pool may keep for later saves; none unless
+    /// this tier records resident prefixes.
+    pub(crate) fn resident_checkpoint_reservation(&self) -> Option<u64> {
+        self.records_resident_prefixes()
+            .then_some(self.resident_checkpoint_max_bytes)
     }
 
     pub(crate) fn exact_state_payload(&self) -> Option<StagePrefixCachePayload> {

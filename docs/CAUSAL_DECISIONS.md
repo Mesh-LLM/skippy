@@ -112,7 +112,7 @@ fallback.
 In split execution, the terminal worker computes scores and returns only a
 bounded selected-token vector. Full vocabulary logits remain inside the native
 runtime. All workers must support stage protocol generation 20, wire header
-version 18 and Skippy ABI 0.1.95. Upgrade the whole chain together so they can
+version 18 and Skippy ABI 0.1.97. Upgrade the whole chain together so they can
 negotiate; older stage peers fail negotiation. Additive `system_one` discovery
 does not grant this ability to an older runtime. No persisted-data migration is required.
 

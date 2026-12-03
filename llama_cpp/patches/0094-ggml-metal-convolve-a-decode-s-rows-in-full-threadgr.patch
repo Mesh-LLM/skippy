@@ -1,0 +1,136 @@
+From 2d7316d14749b7d12e563b774514d14ce2be25f0 Mon Sep 17 00:00:00 2001
+From: Skippy contributors <ci@skippy.local>
+Date: Mon, 30 Nov 2026 21:54:40 +1100
+Subject: [PATCH] ggml-metal: convolve a decode's rows in full threadgroups
+
+A decode's ssm_conv dispatched a threadgroup of one thread for every
+row, token and sequence: 131072 threadgroups per layer for qwen35 at 16
+sequences, each doing one four-tap dot product. Leaving the conv path
+(gather, concat, store and conv) out of qwen35's decode graph took 5.1
+ms off a 22.8 ms step at 16 sequences on an M3 Ultra, where the same
+experiment on a GB10, whose kernel already runs 128 rows to a block,
+gained 0.8 ms.
+
+Rows can now go 256 to a threadgroup, one to a thread, so neighbouring
+threads also read neighbouring rows.
+
+The KV-qualification queue's patch 0071 already runs the decode's rows
+32 to a threadgroup, so that stays the default, and
+GGML_METAL_SSM_CONV_ROWS=256 selects the 256-row threadgroups, so the two
+widths can be measured on the same machine.
+
+test-backend-ops covers a decode whose rows do not fill the last
+threadgroup, and times qwen35's 16-sequence decode; ctest runs the
+SSM_CONV cases with both settings.
+---
+ docs/build.md                          |  4 ++++
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 29 ++++++++++++++++++++++----
+ tests/CMakeLists.txt                   |  4 ++++
+ tests/test-backend-ops.cpp             |  3 +++
+ 4 files changed, 36 insertions(+), 4 deletions(-)
+
+diff --git a/docs/build.md b/docs/build.md
+index 759985544cb84fa1d68d2a73c1dceb195ecef4c5..84c46740931439b18e671e95b40e9d78503984b3 100644
+--- a/docs/build.md
++++ b/docs/build.md
+@@ -161,6 +161,10 @@ To disable the Metal build at compile time use the `-DGGML_METAL=OFF` cmake opti
+ 
+ When built with Metal support, you can explicitly disable GPU inference with the `--n-gpu-layers 0` command-line argument.
+ 
++#### GGML_METAL_SSM_CONV_ROWS
++
++A decode's `ssm_conv` runs one row per thread, 32 rows to a threadgroup. Set `256` to put up to 256 rows in a threadgroup instead. Other values keep 32.
++
+ ## SYCL
+ 
+ SYCL is a higher-level programming model to improve programming productivity on various hardware accelerators.
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 2f8502b4e5649fbda9fba789cb2c00cdcfedaded..cf57fc0dd6d9b09388c764e139ebc4c4a2e9e58f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -14,6 +14,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdlib>
++#include <cstring>
+ #include <limits>
+ #include <cmath>
+ #include <tuple>
+@@ -22,6 +23,25 @@
+ // TODO: dedup
+ static constexpr int64_t GGML_METAL_MIN_THREADGROUPS = 128;
+ 
++// how many of a decode's rows one ssm_conv threadgroup convolves, one to a thread:
++// a SIMD group (default) or up to 256 (GGML_METAL_SSM_CONV_ROWS=256)
++enum class ggml_metal_ssm_conv_rows { simd_group, wide };
++
++static ggml_metal_ssm_conv_rows ggml_metal_ssm_conv_rows_setting() {
++    static const ggml_metal_ssm_conv_rows rows = [] {
++        const char * value = getenv("GGML_METAL_SSM_CONV_ROWS");
++        if (value == nullptr || strcmp(value, "32") == 0) {
++            return ggml_metal_ssm_conv_rows::simd_group;
++        }
++        if (strcmp(value, "256") == 0) {
++            return ggml_metal_ssm_conv_rows::wide;
++        }
++        GGML_LOG_WARN("%s: GGML_METAL_SSM_CONV_ROWS=%s is neither 32 nor 256, using 32\n", __func__, value);
++        return ggml_metal_ssm_conv_rows::simd_group;
++    }();
++    return rows;
++}
++
+ static ggml_metal_buffer_id ggml_metal_get_buffer_id(const ggml_tensor * t) {
+     if (!t) {
+         return { nullptr, 0 };
+@@ -1947,10 +1967,11 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+         ggml_metal_encoder_set_buffer(enc, bid_dst, 3);
+ 
+-        // Each SIMD lane computes an independent channel.
+-        constexpr int channels_per_group = 32;
+-        ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + channels_per_group - 1)/channels_per_group,
+-                ne1, ne02, channels_per_group, 1, 1);
++        const int rows_per_group = ggml_metal_ssm_conv_rows_setting() == ggml_metal_ssm_conv_rows::wide
++                ? std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline), std::min(256, ne01))
++                : 32;
++        ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + rows_per_group - 1)/rows_per_group,
++                ne1, ne02, rows_per_group, 1, 1);
+     }
+ 
+     if (n_fuse > 1 && ggml_metal_fusion_info_debug(ctx->finfo) > 1) {
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index f460b2e72c76e6b8f5546a6e506bf97f7c4c0de7..af8608361751785278c0b18b58fe392f1bec2444 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -431,6 +431,10 @@ if (GGML_METAL)
+     # row-list attention on the GPU against the CPU, for every list layout the unified KV
+     # pool produces; selected by the row-list cases' own parameter
+     llama_test(test-backend-ops NAME skippy_backend_ops_kv_rows LABEL "main" ARGS test -o FLASH_ATTN_EXT -p n_cells=)
++    # decode convolutions against the CPU with both settings of GGML_METAL_SSM_CONV_ROWS
++    llama_test(test-backend-ops NAME skippy_backend_ops_ssm_conv LABEL "main" ARGS test -o SSM_CONV)
++    llama_test(test-backend-ops NAME skippy_backend_ops_ssm_conv_wide LABEL "main" ARGS test -o SSM_CONV)
++    set_property(TEST skippy_backend_ops_ssm_conv_wide PROPERTY ENVIRONMENT GGML_METAL_SSM_CONV_ROWS=256)
+ endif()
+ 
+ llama_build_and_test(test-backend-tensor.cpp LINK ggml)
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index b61e36a20a94e8f1035aee3ff19bab5c01bd1312..c00ad0b2e6c3408ab675628e695e5e52de889891 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -13511,6 +13511,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+             test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {d_conv - 1 + 64, d_inner, 4, 1}, {d_conv, d_inner, 1, 1}));
+         }
+     }
++    // a decode whose rows do not fill the last threadgroup
++    test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {4, 1000, 3, 1}, {4, 1000, 1, 1}));
+ 
+     // fused ssm_conv + (optional) bias_add + silu. The bias-only graph (no silu) is intentionally
+     // not tested since there's no fusion for that pattern in ggml_cuda_can_fuse.
+@@ -16281,6 +16283,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+     test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {515, 3328, 1, 1}, {4, 3328, 1, 1})); // prefill
+     test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {937, 8192, 1, 1}, {4, 8192, 1, 1})); // prefill
+     test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {4,   3328, 1, 1}, {4, 3328, 1, 1})); // generate
++    test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {4,   8192, 16, 1}, {4, 8192, 1, 1})); // generate, 16 sequences
+     test_cases.emplace_back(new test_ssm_conv_bias_silu(GGML_TYPE_F32, {515, 3328, 1, 1}, {4, 3328, 1, 1}, true));  // prefill
+     test_cases.emplace_back(new test_ssm_conv_bias_silu(GGML_TYPE_F32, {4,   3328, 1, 1}, {4, 3328, 1, 1}, true));  // generate
+     test_cases.emplace_back(new test_ssm_scan(GGML_TYPE_F32, 96, 64, 128, 8, 512, 1)); // Nemotron-3-Puzzle prefill

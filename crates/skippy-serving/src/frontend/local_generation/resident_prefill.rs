@@ -1,19 +1,163 @@
 use crate::frontend::generation::StageOpenAiBackend;
-use skippy_inference_api::{InferenceError, InferenceResult};
-use skippy_runtime::{IterationBatchPhase, SamplingConfig};
-use std::time::Instant;
+use crate::frontend::iteration_scheduler::iteration_work::{PromptStart, StepAside};
+use crate::frontend::iteration_scheduler::{
+    DirectIterationChannel, DirectSession, IterationScheduler, SchedulerIterationOutcome,
+};
+use skippy_inference_api::{CancellationToken, InferenceError, InferenceResult};
+use skippy_protocol::{BatchConfig, PrefillChunk};
+use skippy_runtime::SamplingConfig;
+use std::num::NonZeroUsize;
+use std::time::{Duration, Instant};
 
 const MAX_NATIVE_ITERATION_TOKENS: usize = 2_048;
 
-fn suffix_chunk_sample_flags(
-    suffix_len: usize,
-    chunk_tokens: usize,
-    sample_last: bool,
-) -> Vec<bool> {
-    let chunk_count = suffix_len.div_ceil(chunk_tokens);
-    (0..chunk_count)
-        .map(|index| sample_last && index == chunk_count.saturating_sub(1))
-        .collect()
+/// How many of a prompt's tokens each step of its prefill takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrefillChunking {
+    /// The same count every step.
+    Fixed(NonZeroUsize),
+    /// A whole step while no other request is generating tokens. While some
+    /// are, `shared` tokens less one for each of them, whose next tokens join
+    /// the step: the prompt then holds them up by one shared step at a time.
+    Adaptive {
+        alone: NonZeroUsize,
+        shared: NonZeroUsize,
+    },
+}
+
+/// How long, in all, a prompt may step aside for requests generating tokens.
+fn yield_budget(batch: &BatchConfig) -> Duration {
+    batch.prefill_yield_ms.map_or(Duration::ZERO, |ms| {
+        Duration::from_millis(u64::from(ms.get()))
+    })
+}
+
+/// How a chunk handed in at `now` may step aside, with `yield_left` of the
+/// prompt's budget unspent.
+fn step_aside(yield_left: Duration, deadline: Instant, now: Instant) -> StepAside {
+    if yield_left.is_zero() {
+        return StepAside::Never;
+    }
+    StepAside::Until((now + yield_left).min(deadline))
+}
+
+/// Whether a prompt step may spend the prompt's step-aside budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PromptStepAside {
+    /// For as much of the budget as is left.
+    FromBudget,
+    /// Never: the step holds a granted snapshot's reserved sequence ids.
+    Never,
+}
+
+impl PromptStepAside {
+    fn step_aside(self, yield_left: Duration, deadline: Instant, now: Instant) -> StepAside {
+        match self {
+            Self::FromBudget => step_aside(yield_left, deadline, now),
+            Self::Never => StepAside::Never,
+        }
+    }
+}
+
+impl PrefillChunking {
+    /// `step_tokens` is the most one direct iteration may carry. The
+    /// scheduler refused an explicit shared count above it when it started.
+    fn resolve(batch: &BatchConfig, n_ubatch: Option<u32>, step_tokens: usize) -> Self {
+        let microbatch = usize::try_from(n_ubatch.unwrap_or(256))
+            .unwrap_or(MAX_NATIVE_ITERATION_TOKENS)
+            .clamp(1, MAX_NATIVE_ITERATION_TOKENS);
+        let step = step_tokens.clamp(1, MAX_NATIVE_ITERATION_TOKENS);
+        let tokens = |count: usize| NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
+        match batch.prefill_chunk.unwrap_or(PrefillChunk::Adaptive {
+            shared_tokens: None,
+        }) {
+            PrefillChunk::Microbatch => Self::Fixed(tokens(microbatch)),
+            PrefillChunk::Adaptive { shared_tokens } => Self::Adaptive {
+                alone: tokens(step),
+                shared: tokens(
+                    shared_tokens
+                        .and_then(|shared| usize::try_from(shared.get()).ok())
+                        .unwrap_or_else(|| microbatch.min(step)),
+                ),
+            },
+        }
+    }
+
+    /// The tokens the next step takes of the `remaining` ones while
+    /// `generating` other sessions generate tokens. At least one while any
+    /// remain.
+    fn next(self, remaining: usize, generating: usize) -> usize {
+        let tokens = match self {
+            Self::Fixed(tokens) => tokens.get(),
+            Self::Adaptive { alone, .. } if generating == 0 => alone.get(),
+            Self::Adaptive { shared, .. } => shared.get().saturating_sub(generating).max(1),
+        };
+        tokens.min(remaining)
+    }
+}
+
+/// One prompt's cooperative prefill: what all of its segments and chunks
+/// share. Begun once per prompt, so a checkpoint boundary cannot send the rest
+/// of the prompt behind prompts that began later.
+pub(super) struct PromptPrefill<'a> {
+    session_id: &'a str,
+    start: PromptStart,
+    deadline: Instant,
+    cancellation: Option<&'a CancellationToken>,
+    /// How much longer the prompt's chunks may step aside for requests
+    /// generating tokens.
+    yield_left: Duration,
+    /// Counts the prompt among the sessions the scheduler waits for, across
+    /// its checkpoint boundaries too.
+    _prefilling: DirectSession,
+}
+
+impl<'a> PromptPrefill<'a> {
+    pub(super) fn begin(
+        session_id: &'a str,
+        deadline: Instant,
+        cancellation: Option<&'a CancellationToken>,
+        batch: &BatchConfig,
+        scheduler: &IterationScheduler,
+    ) -> Self {
+        Self {
+            session_id,
+            start: PromptStart::next(),
+            deadline,
+            cancellation,
+            yield_left: yield_budget(batch),
+            _prefilling: scheduler.prefilling(),
+        }
+    }
+
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// How the next chunk may step aside for requests generating tokens: for
+    /// as long as the prompt still may in all, and never past its deadline.
+    /// The worker keeps the chunk out of its queue meanwhile, so no batch
+    /// waits for the prompt, and the prompt keeps its place among the prompts.
+    fn step_aside_for(&self, aside: PromptStepAside) -> StepAside {
+        aside.step_aside(self.yield_left, self.deadline, Instant::now())
+    }
+
+    fn ensure_active(&self) -> InferenceResult<()> {
+        if self
+            .cancellation
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(InferenceError::cancelled(
+                "request cancelled during deferred suffix prefill",
+            ));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(InferenceError::timeout(
+                "generation deadline exceeded during prompt prefill",
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(in crate::frontend) struct SuffixPrefillOutcome {
@@ -24,26 +168,94 @@ pub(in crate::frontend) struct SuffixPrefillOutcome {
     pub(in crate::frontend) runtime_lock_hold_ms: f64,
 }
 
+/// One prompt's prefill steps: how many tokens each takes, and where their
+/// results come back.
+pub(super) struct PrefillSteps {
+    chunking: PrefillChunking,
+    channel: DirectIterationChannel,
+}
+
+/// One step's share of a prompt's prefill.
+pub(super) struct PrefillStep {
+    pub(super) outcome: SchedulerIterationOutcome,
+    pub(super) runtime_lock_wait_ms: f64,
+    pub(super) runtime_lock_hold_ms: f64,
+}
+
 impl StageOpenAiBackend {
+    pub(super) fn prefill_steps(&self) -> PrefillSteps {
+        PrefillSteps {
+            chunking: PrefillChunking::resolve(
+                &self.config.batch,
+                self.config.n_ubatch,
+                self.iteration_scheduler.max_iteration_tokens(),
+            ),
+            channel: self.iteration_scheduler.direct_iteration_channel(),
+        }
+    }
+
+    /// The tokens the next step takes of the `remaining` ones, sized now from
+    /// the sessions generating tokens.
+    pub(super) fn next_step_tokens(&self, steps: &PrefillSteps, remaining: usize) -> usize {
+        steps
+            .chunking
+            .next(remaining, self.iteration_scheduler.generating_sessions())
+    }
+
+    /// Runs one step of `prompt`'s prefill. The step carries the prompt's
+    /// start, so the batch policy keeps the prompt's place between steps, and
+    /// what it stepped aside comes off the prompt's budget.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_prefill_step(
+        &self,
+        prompt: &mut PromptPrefill<'_>,
+        steps: &PrefillSteps,
+        chunk: &[i32],
+        sampling: Option<&SamplingConfig>,
+        should_sample: bool,
+        aside: PromptStepAside,
+    ) -> InferenceResult<PrefillStep> {
+        prompt.ensure_active()?;
+        let outcome = self.iteration_scheduler.execute_prompt_chunk(
+            &steps.channel,
+            prompt.session_id,
+            chunk,
+            sampling,
+            should_sample,
+            prompt.start,
+            prompt.step_aside_for(aside),
+            prompt.deadline,
+            prompt.cancellation,
+        )?;
+        prompt.yield_left = prompt.yield_left.saturating_sub(outcome.stepped_aside);
+        Ok(PrefillStep {
+            runtime_lock_wait_ms: outcome.runtime_lock_wait_ms,
+            runtime_lock_hold_ms: outcome.runtime_lock_hold_ms,
+            outcome,
+        })
+    }
+
     /// Submit deferred suffix chunks as first-class native iterations.
     /// Concurrent requests can therefore share a mixed batch instead of each
     /// cache-aware restore closure monopolizing the runtime through its whole
-    /// suffix. Sampling is deliberately restricted to the final chunk.
+    /// suffix. Sampling is deliberately restricted to the final chunk. Every
+    /// chunk carries the prompt's start, so the batch policy keeps the
+    /// prompt's place between chunks. Each chunk is sized when it is sent, from
+    /// the sessions generating tokens then, and may step aside for them: the
+    /// worker keeps it back, and what it reports comes off the prompt's budget.
     pub(super) fn prefill_suffix(
         &self,
-        session_id: &str,
+        prompt: &mut PromptPrefill<'_>,
         suffix: &[i32],
         sampling: Option<&SamplingConfig>,
         sample_last: bool,
-        deadline: Instant,
-        cancellation: Option<&skippy_inference_api::CancellationToken>,
     ) -> InferenceResult<SuffixPrefillOutcome> {
         if suffix.is_empty() {
             return Err(InferenceError::backend(
                 "deferred suffix prefill requires at least one token",
             ));
         }
-        let admitted_session = session_id.to_string();
+        let admitted_session = prompt.session_id.to_string();
         let batch_limit = self.iteration_scheduler.execute_runtime(
             "prefill-batch-admission",
             move |runtime| {
@@ -52,37 +264,35 @@ impl StageOpenAiBackend {
                     .map_err(crate::frontend::util::openai_backend_error)
             },
         )?;
-        let chunk_tokens = usize::try_from(self.config.n_ubatch.unwrap_or(256))
-            .unwrap_or(MAX_NATIVE_ITERATION_TOKENS)
-            .clamp(1, MAX_NATIVE_ITERATION_TOKENS)
-            .min(batch_limit.max(1));
-        let sample_flags = suffix_chunk_sample_flags(suffix.len(), chunk_tokens, sample_last);
-        let channel = self.iteration_scheduler.direct_iteration_channel();
+        let steps = self.prefill_steps();
         let mut predicted = None;
         let mut chunk_count = 0usize;
         let mut max_batch_size = 0usize;
         let mut runtime_lock_wait_ms = 0.0;
         let mut runtime_lock_hold_ms = 0.0;
-        for (chunk, should_sample) in suffix.chunks(chunk_tokens).zip(sample_flags) {
-            ensure_suffix_prefill_active(deadline, cancellation)?;
-            let outcome = self.iteration_scheduler.execute_iteration_on(
-                &channel,
-                session_id,
+        let mut rest = suffix;
+        while !rest.is_empty() {
+            let step_tokens = self
+                .next_step_tokens(&steps, rest.len())
+                .min(batch_limit.max(1));
+            let (chunk, tail) = rest.split_at(step_tokens);
+            let should_sample = sample_last && tail.is_empty();
+            let step = self.run_prefill_step(
+                prompt,
+                &steps,
                 chunk,
-                &[],
                 sampling,
                 should_sample,
-                IterationBatchPhase::Prefill,
-                Some(deadline),
-                cancellation,
+                PromptStepAside::FromBudget,
             )?;
             chunk_count = chunk_count.saturating_add(1);
-            max_batch_size = max_batch_size.max(outcome.batch_size);
-            runtime_lock_wait_ms += outcome.runtime_lock_wait_ms;
-            runtime_lock_hold_ms += outcome.runtime_lock_hold_ms;
+            max_batch_size = max_batch_size.max(step.outcome.batch_size);
+            runtime_lock_wait_ms += step.runtime_lock_wait_ms;
+            runtime_lock_hold_ms += step.runtime_lock_hold_ms;
             if should_sample {
-                predicted = Some(outcome.predicted);
+                predicted = Some(step.outcome.predicted);
             }
+            rest = tail;
         }
         Ok(SuffixPrefillOutcome {
             predicted,
@@ -94,42 +304,102 @@ impl StageOpenAiBackend {
     }
 }
 
-fn ensure_suffix_prefill_active(
-    deadline: Instant,
-    cancellation: Option<&skippy_inference_api::CancellationToken>,
-) -> InferenceResult<()> {
-    if cancellation.is_some_and(skippy_inference_api::CancellationToken::is_cancelled) {
-        return Err(InferenceError::cancelled(
-            "request cancelled during deferred suffix prefill",
-        ));
-    }
-    if Instant::now() >= deadline {
-        return Err(InferenceError::timeout(
-            "generation deadline exceeded during prompt prefill",
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::suffix_chunk_sample_flags;
+    use super::{PrefillChunking, PromptStepAside, StepAside, step_aside, yield_budget};
+    use skippy_protocol::{BatchConfig, PrefillChunk};
+    use std::num::NonZeroU32;
+    use std::time::{Duration, Instant};
+
+    fn adaptive(shared: Option<u32>) -> BatchConfig {
+        BatchConfig {
+            prefill_chunk: Some(PrefillChunk::Adaptive {
+                shared_tokens: shared.and_then(NonZeroU32::new),
+            }),
+            ..BatchConfig::default()
+        }
+    }
 
     #[test]
-    fn deferred_suffix_samples_only_the_final_chunk() {
+    fn unset_chunking_is_adaptive() {
         assert_eq!(
-            suffix_chunk_sample_flags(7, 3, true),
-            vec![false, false, true]
-        );
-        assert_eq!(
-            suffix_chunk_sample_flags(7, 3, false),
-            vec![false, false, false]
+            PrefillChunking::resolve(&BatchConfig::default(), Some(512), 2048),
+            PrefillChunking::resolve(&adaptive(None), Some(512), 2048)
         );
     }
 
     #[test]
-    fn resident_suffix_keeps_final_chunk_sampling() {
-        assert_eq!(suffix_chunk_sample_flags(3, 3, true), vec![true]);
-        assert_eq!(suffix_chunk_sample_flags(4, 3, true), vec![false, true]);
+    fn microbatch_chunks_do_not_follow_load() {
+        let microbatch = BatchConfig {
+            prefill_chunk: Some(PrefillChunk::Microbatch),
+            ..BatchConfig::default()
+        };
+        let chunking = PrefillChunking::resolve(&microbatch, Some(512), 2048);
+        assert_eq!(chunking.next(4620, 0), 512);
+        assert_eq!(chunking.next(4620, 3), 512);
+        assert_eq!(chunking.next(7, 0), 7);
+    }
+
+    #[test]
+    fn an_adaptive_prompt_takes_a_whole_step_alone_and_leaves_room_for_generated_tokens() {
+        let chunking = PrefillChunking::resolve(&adaptive(None), Some(512), 2048);
+        assert_eq!(chunking.next(4620, 0), 2048);
+        assert_eq!(chunking.next(4620, 3), 509);
+        assert_eq!(chunking.next(100, 3), 100);
+        assert_eq!(chunking.next(4620, 600), 1);
+    }
+
+    #[test]
+    fn an_explicit_shared_budget_is_taken_as_given() {
+        let chunking = PrefillChunking::resolve(&adaptive(Some(1024)), Some(512), 2048);
+        assert_eq!(chunking.next(4620, 0), 2048);
+        assert_eq!(chunking.next(4620, 1), 1023);
+    }
+
+    #[test]
+    fn the_default_shared_budget_never_exceeds_one_step() {
+        let chunking = PrefillChunking::resolve(&adaptive(None), Some(1024), 512);
+        assert_eq!(chunking.next(4620, 0), 512);
+        assert_eq!(chunking.next(4620, 1), 511);
+    }
+
+    #[test]
+    fn a_prompt_steps_aside_only_when_given_a_budget() {
+        assert_eq!(yield_budget(&BatchConfig::default()), Duration::ZERO);
+        let yielding = BatchConfig {
+            prefill_yield_ms: NonZeroU32::new(1500),
+            ..BatchConfig::default()
+        };
+        assert_eq!(yield_budget(&yielding), Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn a_chunk_may_step_aside_for_what_is_left_of_the_budget_and_never_past_the_deadline() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(10);
+        assert_eq!(step_aside(Duration::ZERO, deadline, now), StepAside::Never);
+        assert_eq!(
+            step_aside(Duration::from_secs(2), deadline, now),
+            StepAside::Until(now + Duration::from_secs(2))
+        );
+        assert_eq!(
+            step_aside(Duration::from_secs(30), deadline, now),
+            StepAside::Until(deadline)
+        );
+    }
+
+    #[test]
+    fn only_a_step_from_the_budget_may_step_aside() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(10);
+        let budget = Duration::from_secs(2);
+        assert_eq!(
+            PromptStepAside::FromBudget.step_aside(budget, deadline, now),
+            StepAside::Until(now + budget)
+        );
+        assert_eq!(
+            PromptStepAside::Never.step_aside(budget, deadline, now),
+            StepAside::Never
+        );
     }
 }

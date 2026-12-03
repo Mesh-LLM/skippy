@@ -12,17 +12,20 @@ fn worker(commands: std_mpsc::Receiver<SchedulerCommand>) -> SchedulerWorker {
         verifications: VecDeque::new(),
         drafts: VecDeque::new(),
         max_verify_iteration_tokens: 512,
+        stepped_aside: SteppedAside::default(),
+        native_mtp_verifies: Vec::new(),
         cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
         commands,
         kv_capacity_tokens: 64,
         max_direct_batch_size: 4,
         direct_group_batch_size: 4,
-        batch_policy: crate::frontend::iteration_scheduler::batch_policy::default_policy(),
+        batch_policy: crate::frontend::iteration_scheduler::batch_policy::wave_policy(),
         max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
         // Leave the sentinel command for coalescing or the next idle turn.
         max_commands_per_turn: 0,
         iteration_interval: Duration::ZERO,
         active_runtime_sessions: 4,
+        direct_sessions: Arc::default(),
         cache_wave_sessions: 0,
         direct_wave_full: false,
         telemetry: None,
@@ -52,6 +55,209 @@ fn nonempty_coalescing_still_tracks_sessions_queue_and_group_limit() {
     ] {
         assert_eq!(direct_coalesce_target(active, queued, limit), expected);
     }
+}
+
+#[test]
+fn direct_waits_count_only_the_sessions_handing_in_steps() {
+    let (_commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    assert_eq!(worker.awaited_sessions(), 4);
+    let config = skippy_protocol::BatchConfig {
+        wait_sessions: Some(skippy_protocol::WaitSessions::Direct),
+        ..Default::default()
+    };
+    worker.batch_policy = batch_policy(
+        skippy_protocol::BatchPolicyKind::default(),
+        BatchTuning::resolve(BatchPlatform::Other, &config, None),
+    );
+    let _generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+    assert_eq!(worker.awaited_sessions(), 1);
+}
+
+/// A chunk for session `prompt` that may step aside for a minute.
+fn chunk_that_may_step_aside() -> DirectIteration {
+    let mut chunk = tests::direct_iteration("prompt", 4);
+    chunk.step_aside = StepAside::Until(Instant::now() + Duration::from_secs(60));
+    chunk
+}
+
+#[test]
+fn a_prompt_chunk_steps_aside_until_the_last_generating_session_leaves() {
+    let (_commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    let config = skippy_protocol::BatchConfig {
+        wait_sessions: Some(skippy_protocol::WaitSessions::Direct),
+        ..Default::default()
+    };
+    worker.batch_policy = batch_policy(
+        skippy_protocol::BatchPolicyKind::default(),
+        BatchTuning::resolve(BatchPlatform::Other, &config, None),
+    );
+    let _prefilling = DirectSession::enter(&worker.direct_sessions, DirectRole::Prefilling);
+    let generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+
+    worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(
+        chunk_that_may_step_aside(),
+    )));
+
+    // Aside: no batch takes the chunk, and none waits for its prompt.
+    assert!(worker.direct_iterations.is_empty());
+    assert_eq!(worker.stepped_aside.len(), 1);
+    assert_eq!(worker.awaited_sessions(), 1);
+    worker.release_stepped_aside();
+    assert!(worker.direct_iterations.is_empty());
+
+    drop(generating);
+    worker.release_stepped_aside();
+
+    assert_eq!(worker.direct_iterations.len(), 1);
+    assert_eq!(worker.direct_iterations[0].session_id, "prompt");
+    assert!(worker.stepped_aside.is_empty());
+    assert_eq!(worker.awaited_sessions(), 1);
+}
+
+fn wait_for(worker: &mut SchedulerWorker, sessions: skippy_protocol::WaitSessions) {
+    let config = skippy_protocol::BatchConfig {
+        wait_sessions: Some(sessions),
+        ..Default::default()
+    };
+    worker.batch_policy = batch_policy(
+        skippy_protocol::BatchPolicyKind::default(),
+        BatchTuning::resolve(BatchPlatform::Other, &config, None),
+    );
+}
+
+fn generated_token(session: &str) -> DirectIteration {
+    let mut step = tests::direct_iteration(session, 1);
+    step.work = IterationWork::Generation;
+    step
+}
+
+#[test]
+fn runtime_waits_leave_out_a_prompt_whose_chunk_stepped_aside() {
+    let (commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    wait_for(&mut worker, skippy_protocol::WaitSessions::Runtime);
+    let _generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+    worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(
+        chunk_that_may_step_aside(),
+    )));
+    assert_eq!(worker.stepped_aside.len(), 1);
+    assert_eq!(worker.awaited_sessions(), 3);
+
+    for session in ["first", "second", "third"] {
+        worker.direct_iterations.push_back(generated_token(session));
+    }
+    commands
+        .send(SchedulerCommand::ExecuteIteration(Box::new(
+            generated_token("late"),
+        )))
+        .unwrap();
+
+    // The three generating sessions are all in: the batch runs without
+    // waiting for the prompt aside, so the late step stays unread.
+    assert!(worker.coalesce_direct_iterations());
+    assert_eq!(worker.direct_iterations.len(), 3);
+    assert!(worker.commands.try_recv().is_ok());
+}
+
+#[test]
+fn runtime_waits_count_a_prompt_again_once_its_chunk_is_queued() {
+    let (_commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    wait_for(&mut worker, skippy_protocol::WaitSessions::Runtime);
+    let generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+    worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(
+        chunk_that_may_step_aside(),
+    )));
+    assert_eq!(worker.awaited_sessions(), 3);
+
+    drop(generating);
+    worker.release_stepped_aside();
+
+    assert!(worker.stepped_aside.is_empty());
+    assert_eq!(worker.direct_iterations.len(), 1);
+    assert_eq!(worker.awaited_sessions(), 4);
+}
+
+#[test]
+fn waits_count_no_fewer_than_zero_sessions_whatever_is_aside() {
+    for sessions in [
+        skippy_protocol::WaitSessions::Runtime,
+        skippy_protocol::WaitSessions::Direct,
+    ] {
+        let (_commands, receiver) = std_mpsc::channel();
+        let mut worker = worker(receiver);
+        wait_for(&mut worker, sessions);
+        worker.active_runtime_sessions = 1;
+        let _generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+        for _ in 0..2 {
+            worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(
+                chunk_that_may_step_aside(),
+            )));
+        }
+        assert_eq!(worker.stepped_aside.len(), 2);
+        assert_eq!(worker.awaited_sessions(), 0, "{sessions:?}");
+    }
+}
+
+#[test]
+fn a_chunk_that_may_step_aside_is_queued_at_once_when_no_session_generates() {
+    let (_commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+
+    worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(
+        chunk_that_may_step_aside(),
+    )));
+
+    assert_eq!(worker.direct_iterations.len(), 1);
+    assert!(worker.stepped_aside.is_empty());
+}
+
+#[test]
+fn a_chunk_whose_time_aside_is_already_up_is_queued_though_a_session_generates() {
+    let (_commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    let _generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+    let mut chunk = tests::direct_iteration("prompt", 4);
+    chunk.step_aside = StepAside::Until(Instant::now());
+
+    worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(chunk)));
+
+    assert_eq!(worker.direct_iterations.len(), 1);
+    assert!(worker.stepped_aside.is_empty());
+}
+
+#[test]
+fn an_idle_worker_looks_again_while_a_chunk_is_aside() {
+    let (_commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    let _generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+    worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(
+        chunk_that_may_step_aside(),
+    )));
+
+    // No command is coming: a wait that did not end by itself would never
+    // return, and the chunk would stay aside past its time.
+    assert!(worker.wait_while_idle());
+    assert_eq!(worker.stepped_aside.len(), 1);
+}
+
+#[test]
+fn a_stopping_worker_answers_a_chunk_that_stepped_aside() {
+    let (_commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    let _generating = DirectSession::enter(&worker.direct_sessions, DirectRole::Generating);
+    let (reply, result) = std_mpsc::sync_channel(1);
+    let mut chunk = chunk_that_may_step_aside();
+    chunk.reply = reply.into();
+    worker.handle_command(SchedulerCommand::ExecuteIteration(Box::new(chunk)));
+    assert_eq!(worker.stepped_aside.len(), 1);
+
+    worker.fail_all(InferenceError::backend("iteration scheduler stopped"));
+
+    assert!(worker.stepped_aside.is_empty());
+    assert!(result.try_recv().unwrap().is_err());
 }
 
 #[test]
