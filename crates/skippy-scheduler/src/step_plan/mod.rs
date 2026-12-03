@@ -7,6 +7,10 @@
 //! [`StepPlan`], which cannot be built outside the view's limits.
 
 mod cost;
+mod elastic;
+#[allow(clippy::needless_range_loop, clippy::field_reassign_with_default)]
+#[rustfmt::skip]
+pub mod elastic_wave;
 mod partition;
 mod plan;
 mod sources;
@@ -19,6 +23,7 @@ pub use cost::{
     FixedStepCost, MixGainTable, MixOrSplit, OnlineStepCost, StepCostModel, StepCostSource,
     StepCostTerms, StepShape, Ubatch,
 };
+pub use elastic::{Calibration, Conformed, ElasticWave, WaveDecision, WaveOptions, WaveVariant};
 pub use partition::{
     Exchange, FinishOrder, MaxHold, OutputBoundHint, PLANNED_PROMPTS, PartitionParams,
     SetupAwarePartition, StallCap,
