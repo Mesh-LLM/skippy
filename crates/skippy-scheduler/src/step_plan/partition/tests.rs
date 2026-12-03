@@ -347,3 +347,40 @@ fn shortest_first_has_no_hold_cap() {
         Some(MaxHold::DEFAULT)
     );
 }
+
+#[test]
+fn past_sixteen_waiting_prompts_an_aged_one_still_goes_first() {
+    let gens = generating(2, 600);
+    let mut waiting: Vec<WaitingPrompt> = (0..20).map(|order| prompt(order, 133, 2_048)).collect();
+    waiting.push(WaitingPrompt {
+        waited: PartitionParams::AGE + Duration::from_millis(1),
+        ..prompt(20, 4_620, 2_048)
+    });
+    let limits = StepLimits {
+        lanes: n(32),
+        ..limits()
+    };
+    let view = StepView::new(&gens, &waiting, limits).unwrap();
+    [
+        PartitionParams::shortest_first(),
+        PartitionParams::co_finish(),
+    ]
+    .into_iter()
+    .for_each(|params| {
+        let decision = SetupAwarePartition::new(params)
+            .plan(&view, &FixedStepCost::GB10_QWEN35_4B)
+            .unwrap();
+        assert_eq!(
+            decision.plan.chunks().first().map(|chunk| chunk.prompt),
+            Some(20),
+            "{decision:?}"
+        );
+        assert!(
+            decision
+                .plan
+                .held()
+                .iter()
+                .any(|held| held.reason == HoldReason::LaterGroup)
+        );
+    });
+}
