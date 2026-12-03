@@ -288,3 +288,62 @@ fn the_partition_is_the_cheapest_over_every_grouping_of_small_cases() {
     });
     assert!(compared > 100, "{compared}");
 }
+
+#[test]
+fn a_held_prompt_goes_through_the_barrier_once_held_past_the_cap() {
+    let gens = generating(15, 4_700);
+    let view_at = |hit_waited: Duration| {
+        vec![
+            WaitingPrompt {
+                offer: Some(ChunkOffer::whole(n(2_048))),
+                ..prompt(0, 4_620, 2_048)
+            },
+            WaitingPrompt {
+                waited: hit_waited,
+                ..prompt(1, 133, 2_048)
+            },
+        ]
+    };
+    let mut policy = SetupAwarePartition::new(PartitionParams::co_finish());
+    let cost = FixedStepCost::GB10_QWEN35_4B;
+    let telemetry = |policy: &SetupAwarePartition, key: &str| {
+        policy
+            .telemetry()
+            .into_iter()
+            .find(|(name, _)| *name == key)
+            .unwrap()
+            .1
+    };
+    let first = view_at(Duration::from_millis(10));
+    let view = StepView::new(&gens, &first, limits()).unwrap();
+    let held = policy.plan(&view, &cost).unwrap();
+    assert!(held.plan.chunks().is_empty(), "{held:?}");
+    assert_eq!(telemetry(&policy, "holds_started"), 1.0);
+    let later = view_at(Duration::from_millis(900));
+    let view = StepView::new(&gens, &later, limits()).unwrap();
+    assert!(policy.plan(&view, &cost).unwrap().plan.chunks().is_empty());
+    assert_eq!(telemetry(&policy, "holds_started"), 1.0);
+    assert!((telemetry(&policy, "hold_ms") - 890.0).abs() < 1.0);
+    let overdue = view_at(Duration::from_millis(1_011));
+    let view = StepView::new(&gens, &overdue, limits()).unwrap();
+    let released = policy.plan(&view, &cost).unwrap();
+    assert!(
+        released
+            .plan
+            .chunks()
+            .iter()
+            .any(|chunk| chunk.prompt == 1 && chunk.tokens.get() == 133),
+        "{released:?}"
+    );
+    assert_eq!(telemetry(&policy, "holds_capped"), 1.0);
+    assert!(released.predicted_stall <= StallCap::DEFAULT.get());
+}
+
+#[test]
+fn shortest_first_has_no_hold_cap() {
+    assert_eq!(PartitionParams::shortest_first().max_hold, None);
+    assert_eq!(
+        PartitionParams::co_finish().max_hold,
+        Some(MaxHold::DEFAULT)
+    );
+}

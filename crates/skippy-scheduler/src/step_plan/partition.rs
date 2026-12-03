@@ -83,6 +83,28 @@ pub struct PartitionParams {
     /// Prompts waiting longer than this go in the first group.
     pub age: Duration,
     pub output_bound: OutputBoundHint,
+    /// Under co-finish, the longest a prompt that could finish may be held
+    /// for others to finish with it; then it goes first and the barrier lets
+    /// it through. None: no cap.
+    pub max_hold: Option<MaxHold>,
+}
+
+/// The longest co-finish holds a prompt it could finish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MaxHold(Duration);
+
+impl MaxHold {
+    /// About one miss's prefill on the GB10 (0.9 s), so a hit can still
+    /// finish with the miss it arrived with, and no longer.
+    pub const DEFAULT: Self = Self(Duration::from_millis(1_000));
+
+    pub const fn from_millis(millis: NonZeroU32) -> Self {
+        Self(Duration::from_millis(millis.get() as u64))
+    }
+
+    pub const fn get(self) -> Duration {
+        self.0
+    }
 }
 
 impl PartitionParams {
@@ -95,6 +117,7 @@ impl PartitionParams {
             stall_cap: StallCap::DEFAULT,
             age: Self::AGE,
             output_bound: OutputBoundHint::None,
+            max_hold: None,
         }
     }
 
@@ -102,6 +125,7 @@ impl PartitionParams {
         Self {
             finish: FinishOrder::CoFinish,
             exchange: Exchange::CO_FINISH,
+            max_hold: Some(MaxHold::DEFAULT),
             ..Self::shortest_first()
         }
     }
@@ -123,11 +147,64 @@ pub const PLANNED_PROMPTS: usize = 16;
 
 pub struct SetupAwarePartition {
     params: PartitionParams,
+    holds: Holds,
+}
+
+/// Prompts held while they could have finished, by their order, with how
+/// long they had waited when the hold began.
+#[derive(Clone, Debug, Default)]
+struct Holds {
+    since: std::collections::BTreeMap<u64, Duration>,
+    started: u64,
+    capped: u64,
+    longest: Duration,
+}
+
+impl Holds {
+    fn age(&self, prompt: &WaitingPrompt) -> Option<Duration> {
+        self.since
+            .get(&prompt.order)
+            .map(|&began| prompt.waited.saturating_sub(began))
+    }
+
+    /// After a plan: a prompt whose offer would finish it and that the plan
+    /// did not finish is held; one it finished is released.
+    fn update(&mut self, view: &StepView<'_>, plan: &StepPlan, max_hold: MaxHold) {
+        let waiting = view.waiting();
+        let finished = |index: usize| {
+            plan.chunks().iter().any(|chunk| {
+                chunk.prompt == index && waiting[index].finishes_with(chunk.tokens.get())
+            })
+        };
+        self.since
+            .retain(|order, _| waiting.iter().any(|prompt| prompt.order == *order));
+        self.longest = Duration::ZERO;
+        waiting.iter().enumerate().for_each(|(index, prompt)| {
+            let could_finish = prompt
+                .offer
+                .is_some_and(|offer| prompt.finishes_with(offer.tokens()));
+            if finished(index) {
+                if self.age(prompt).is_some_and(|age| age >= max_hold.get()) {
+                    self.capped += 1;
+                }
+                self.since.remove(&prompt.order);
+            } else if could_finish {
+                if !self.since.contains_key(&prompt.order) {
+                    self.started += 1;
+                    self.since.insert(prompt.order, prompt.waited);
+                }
+                self.longest = self.longest.max(self.age(prompt).unwrap_or_default());
+            }
+        });
+    }
 }
 
 impl SetupAwarePartition {
-    pub const fn new(params: PartitionParams) -> Self {
-        Self { params }
+    pub fn new(params: PartitionParams) -> Self {
+        Self {
+            params,
+            holds: Holds::default(),
+        }
     }
 
     pub const fn params(&self) -> PartitionParams {
@@ -148,7 +225,25 @@ impl StepPolicy for SetupAwarePartition {
         view: &StepView<'_>,
         cost: &dyn StepCostModel,
     ) -> Result<StepDecision, PlanError> {
-        Planner::new(self.params, view, cost).decide()
+        let overdue: Vec<usize> = match self.params.max_hold {
+            Some(max_hold) if self.params.finish == FinishOrder::CoFinish => view
+                .waiting()
+                .iter()
+                .enumerate()
+                .filter(|(_, prompt)| {
+                    self.holds
+                        .age(prompt)
+                        .is_some_and(|age| age >= max_hold.get())
+                })
+                .map(|(index, _)| index)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let decision = Planner::new(self.params, view, cost, overdue).decide()?;
+        if let Some(max_hold) = self.params.max_hold {
+            self.holds.update(view, &decision.plan, max_hold);
+        }
+        Ok(decision)
     }
 
     fn observe(&mut self, _shape: &StepShape, _took: Duration) {}
@@ -164,6 +259,15 @@ impl StepPolicy for SetupAwarePartition {
                 "output_bound_max_tokens",
                 f64::from(u8::from(params.output_bound == OutputBoundHint::MaxTokens)),
             ),
+            (
+                "max_hold_ms",
+                params
+                    .max_hold
+                    .map_or(0.0, |max_hold| millis(max_hold.get())),
+            ),
+            ("holds_started", self.holds.started as f64),
+            ("holds_capped", self.holds.capped as f64),
+            ("hold_ms", millis(self.holds.longest)),
         ]
     }
 }
@@ -175,6 +279,8 @@ struct Planner<'v, 'c> {
     cost: &'c dyn StepCostModel,
     deepest: usize,
     output_reference: f64,
+    /// Prompts held past the max-hold cap: they go first and pass the barrier.
+    overdue: Vec<usize>,
 }
 
 /// How a step with generating requests prices what it adds to their gap.
@@ -187,7 +293,12 @@ enum StallPricing {
 }
 
 impl<'v, 'c> Planner<'v, 'c> {
-    fn new(params: PartitionParams, view: &'v StepView<'v>, cost: &'c dyn StepCostModel) -> Self {
+    fn new(
+        params: PartitionParams,
+        view: &'v StepView<'v>,
+        cost: &'c dyn StepCostModel,
+        overdue: Vec<usize>,
+    ) -> Self {
         let output_reference = match params.output_bound {
             OutputBoundHint::None => OUTPUT_REFERENCE,
             OutputBoundHint::MaxTokens => {
@@ -210,6 +321,7 @@ impl<'v, 'c> Planner<'v, 'c> {
             cost,
             deepest: view.deepest_context(),
             output_reference,
+            overdue,
         }
     }
 
@@ -508,7 +620,16 @@ impl<'v, 'c> Planner<'v, 'c> {
         }
         let considered = order.len().min(PLANNED_PROMPTS.max(aged));
         let (group_len, _) = self.first_group(&order[..considered], aged);
-        let group = self.fill_order(&order[..group_len]);
+        let group: Vec<usize> = self
+            .overdue
+            .iter()
+            .copied()
+            .chain(
+                self.fill_order(&order[..group_len])
+                    .into_iter()
+                    .filter(|index| !self.overdue.contains(index)),
+            )
+            .collect();
         let waited_a_step = self.waited_a_step();
         let pricing = if waited_a_step {
             StallPricing::Mixed
@@ -601,9 +722,11 @@ impl<'v, 'c> Planner<'v, 'c> {
         if chunks.iter().any(|chunk| chunk.prompt == oldest) {
             return chunks;
         }
-        let (kept, finishing): (Vec<PlannedChunk>, Vec<PlannedChunk>) = chunks
-            .into_iter()
-            .partition(|chunk| !self.prompt(chunk.prompt).finishes_with(chunk.tokens.get()));
+        let (kept, finishing): (Vec<PlannedChunk>, Vec<PlannedChunk>) =
+            chunks.into_iter().partition(|chunk| {
+                self.overdue.contains(&chunk.prompt)
+                    || !self.prompt(chunk.prompt).finishes_with(chunk.tokens.get())
+            });
         held.extend(finishing.iter().map(|chunk| Held {
             prompt: chunk.prompt,
             reason: HoldReason::Barrier,
@@ -643,7 +766,7 @@ mod probe {
             cost: &'v dyn StepCostModel,
         ) -> Self {
             Self {
-                planner: Planner::new(params, view, cost),
+                planner: Planner::new(params, view, cost, Vec::new()),
             }
         }
 
