@@ -291,11 +291,24 @@ compares verified measurements directly with its saved baselines, and uploads
 aggregate Parquet results, the baseline manifest, and the generated card in
 one revision-checked commit to
 [the public qualification dataset](https://huggingface.co/datasets/meshllm/skippy-inference-qualification).
-The initial tolerance and promotion threshold are 5% per performance metric.
-A changed benchmark recipe seeds its own reference. Passing measurements are
-recorded while the saved reference remains in force until a new source exceeds
-the improvement threshold. Regressions and incomplete evidence fail nightly
-after publication and preserve the affected baseline.
+The tolerance is 5% per performance metric. Nightly comparisons also apply a
+per-series noise band from `scripts/lib/inference_noise_band.py`: the larger of
+the tolerance and three robust standard deviations (1.4826 × median absolute
+change) of the configuration, workload and metric's night-to-night changes
+across the last 14 published runs. Only consecutive measurements with the same
+workload fingerprint form a change. Changes beyond 5% but inside the band are
+published as `noise` ("Within noise"). A regression beyond the band is
+`unconfirmed` until the previous published run also exceeded the band against
+the current baseline; only then does it fail. Series with fewer than four changes
+report regressions as `inconclusive` without failing. The band appears in the
+Actions summary and the dataset card; Parquet keeps the verdict, and the band
+can be recomputed from the published history. PR comparisons without history
+keep the flat tolerance.
+A changed benchmark recipe seeds its own reference. Passing and within-noise
+measurements are recorded while the saved reference remains in force until a
+new source improves beyond the band. Confirmed regressions, failed or
+incomplete configurations and incomplete evidence fail nightly after
+publication and preserve the affected baseline.
 
 The scheduled publisher uses the existing `HF_TOKEN` Actions secret. It needs
 write access to this Hugging Face dataset. Only the publisher step receives

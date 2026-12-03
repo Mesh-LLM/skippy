@@ -5,6 +5,7 @@ from decimal import Decimal
 import re
 
 from .inference_nightly_metrics import metric_value
+from . import inference_noise_band as noise
 
 TOLERANCE = Decimal("0.05")
 DIRECTION = {
@@ -32,20 +33,27 @@ def baseline_index(baselines):
     return result
 
 
-def classify(metric, measured, saved):
+def classify(metric, measured, saved, band=TOLERANCE):
+    """Judge a change against the band; a None band means too little history."""
     current, baseline = Decimal(str(measured)), Decimal(str(saved))
     signed = DIRECTION[metric] * (current - baseline)
-    budget = baseline * TOLERANCE
-    if signed < -budget:
-        return "regressed"
-    if signed > budget:
-        return "improved"
-    return "passed"
+    if abs(signed) <= baseline * TOLERANCE:
+        return "passed"
+    if band is None:
+        return "improved" if signed > 0 else "inconclusive"
+    if abs(signed) <= baseline * Decimal(str(band)):
+        return "noise"
+    return "improved" if signed > 0 else "regressed"
 
 
-def apply_baselines(run, baselines):
+def apply_baselines(run, baselines, history=None):
+    """Compare with saved baselines; newest-first history enables noise bands."""
     result = deepcopy(run)
     active = baseline_index(deepcopy(baselines))
+    changes = previous = None
+    if history is not None:
+        changes = noise.nightly_changes(history, DIRECTION)
+        previous = noise.latest_measurements(history, DIRECTION)
     regression = False
     for config in result["configurations"]:
         if config["outcome"] != "passed":
@@ -65,12 +73,23 @@ def apply_baselines(run, baselines):
                 row["baseline_update"] = "seeded"
             else:
                 row["reference"] = {"value": saved["value"], "source_sha": saved["source_sha"]}
-                verdict = classify(metric, current, saved["value"])
+                band = TOLERANCE
+                if changes is not None:
+                    row["noise_band"] = noise.noise_band(changes.get(key, []), TOLERANCE)
+                    band = row["noise_band"]["band"]
+                verdict = classify(metric, current, saved["value"], band)
+                if verdict == "regressed" and previous is not None and noise.CONFIRM:
+                    prior_contract, prior = previous.get(key, (None, None))
+                    if (prior_contract != contract
+                            or classify(metric, prior, saved["value"], band) != "regressed"):
+                        verdict = "unconfirmed"
                 row["verdict"] = verdict
                 if verdict == "regressed":
                     regression = True
                     continue
-                if verdict == "passed" or saved["source_sha"] == result["source_sha"]:
+                if verdict in ("inconclusive", "unconfirmed"):
+                    continue
+                if verdict in ("passed", "noise") or saved["source_sha"] == result["source_sha"]:
                     saved["latest_passing"] = latest
                     continue
                 row["baseline_update"] = "promoted"
