@@ -24,7 +24,14 @@ pub use admission::{
     StageAdmissionSidecar, StageAdmissionSidecarKind,
 };
 pub use config::{
-    ActivationDType, ActivationDescriptor, ActivationLayout, BatchConfig, BatchPolicyKind, FlashAttentionType, GlmDsaPolicy, HostExpertLayers, HostExpertPolicy, LoadMode, PeerConfig, SampleThreads, SplitMode, StageActivationCodec, StageActivationCodecPolicy, StageConfig, StageDevice, StageExactReclaim, StageExactRetention, StageExactSuperseded, StageExactWorkingSet, StageIdentity, StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode, StageKvCapture, StageKvRetention, StagePrefillAdmission, StageTopology, StageTopologyEntry, BatchMixing, CheckpointAdmission, CheckpointAlign, CheckpointCapture, PrefillChunk, PrefillPrompts, PrefillWait, WaitSessions,
+    ActivationDType, ActivationDescriptor, ActivationLayout, BatchConfig, BatchMixing,
+    BatchPolicyKind, CheckpointAdmission, CheckpointAlign, CheckpointCapture, FlashAttentionType,
+    GlmDsaPolicy, HostExpertLayers, HostExpertPolicy, LoadMode, PeerConfig, PrefillChunk,
+    PrefillPrompts, PrefillWait, SampleThreads, SplitMode, StageActivationCodec,
+    StageActivationCodecPolicy, StageConfig, StageDevice, StageExactReclaim, StageExactRetention,
+    StageExactSuperseded, StageExactWorkingSet, StageIdentity, StageKvCacheCodec,
+    StageKvCacheConfig, StageKvCacheMode, StageKvCapture, StageKvRetention, StagePrefillAdmission,
+    StageTopology, StageTopologyEntry, WaitSessions,
 };
 pub use messages::{
     AckMessage, DecodeTokenMessage, ErrorMessage, FinalPrefillChunkMessage, MessageBase,
