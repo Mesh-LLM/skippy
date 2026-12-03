@@ -32,6 +32,7 @@ fn an_agent_turn_is_tools_offered_with_tool_results() {
             tool_results: true,
             system_prompt: true,
             user_turns: 2,
+            ..RequestShape::default()
         }
     );
 }
