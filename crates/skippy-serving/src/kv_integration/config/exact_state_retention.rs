@@ -2,20 +2,11 @@
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::Result;
-use skippy_cache::{CacheBlobStore, UnifiedRadixCache};
+use skippy_cache::{CacheBlobStore, SupersededBy, UnifiedRadixCache};
+use skippy_protocol::StageExactReclaim;
 
 use super::{ExactStateByteLimits, RadixExactEntry};
 use crate::kv_integration::RadixResidentEntry;
-
-// Exact-state snapshots are indivisible and carry architecture-specific state
-// (recurrent and convolution buffers) that `estimate_stage_cache_max_bytes`
-// cannot see, because that estimate is derived from attention KV metadata
-// alone. A single snapshot therefore routinely exceeds the soft cap. Keep this
-// many snapshots (subject to the configured entry limit) before the soft cap
-// evicts anything: falling to one entry
-// turns the catalog into a single-entry cache, where two concurrent sessions
-// on the same stage evict each other on every request.
-const EXACT_STATE_MIN_RETAINED_ENTRIES: usize = 4;
 
 pub(super) fn enforce_exact_state_limits(
     radix: &Mutex<UnifiedRadixCache<RadixResidentEntry, RadixExactEntry>>,
@@ -33,16 +24,16 @@ pub(super) fn enforce_exact_state_limits(
     // The soft pass also stops at that floor: a checkpoint that a longer
     // retained checkpoint extends is often the branch point sibling
     // conversations still match, so only the hard ceiling below may evict
-    // it ahead of recency.
-    let retention_floor = EXACT_STATE_MIN_RETAINED_ENTRIES.min(max_entries);
+    // it ahead of recency, unless the stage configures the soft pass to
+    // reclaim superseded checkpoints first.
+    let retention = limits.retention;
+    let retention_floor = retention.working_set_entries.min(max_entries);
     let conversations = RetentionFloor::Conversations(retention_floor.max(1));
-    evict_exact_entries_over(
-        radix,
-        blobs,
-        limits.soft_bytes,
-        conversations,
-        InteriorReclaim::FloorBounded,
-    )?;
+    let soft_reclaim = match retention.soft_reclaim {
+        StageExactReclaim::Recency => InteriorReclaim::FloorBounded,
+        StageExactReclaim::Superseded => InteriorReclaim::SupersededFirst(retention.superseded_by),
+    };
+    evict_exact_entries_over(radix, blobs, limits.soft_bytes, conversations, soft_reclaim)?;
     // Zero means unbounded: no hard pass at all.
     if limits.hard_bytes > 0 {
         // An explicit operator budget is a strict ceiling: only one
@@ -62,7 +53,7 @@ pub(super) fn enforce_exact_state_limits(
             blobs,
             hard_limit,
             hard_floor,
-            InteriorReclaim::SupersededFirst,
+            InteriorReclaim::SupersededFirst(retention.superseded_by),
         )?;
         let retained = blobs
             .lock()
@@ -122,8 +113,8 @@ enum InteriorReclaim {
     FloorBounded,
     /// Superseded checkpoints may be reclaimed ahead of the floor: a hard
     /// byte ceiling outranks hit rate, and every conversation keeps its
-    /// latest continuation.
-    SupersededFirst,
+    /// latest continuation. The rule says which checkpoints are superseded.
+    SupersededFirst(SupersededBy),
 }
 
 /// Evict by recency above the floor; superseded checkpoints first only when
@@ -150,7 +141,9 @@ fn evict_exact_entries_over(
         let evicted = {
             let mut radix = radix.lock().unwrap_or_else(PoisonError::into_inner);
             let superseded = match interior_reclaim {
-                InteriorReclaim::SupersededFirst => radix.evict_lru_superseded_recurrent(),
+                InteriorReclaim::SupersededFirst(superseded_by) => {
+                    radix.evict_lru_superseded_recurrent(superseded_by)
+                }
                 InteriorReclaim::FloorBounded => None,
             };
             superseded.or_else(|| {

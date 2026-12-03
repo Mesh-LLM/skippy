@@ -1,6 +1,7 @@
 //! Cold exports read immutable cache owners, never a borrowed execution lane.
 use super::*;
 
+use skippy_protocol::StageKvCapture;
 use std::ops::ControlFlow;
 
 type CaptureStep = Box<dyn FnMut(&mut RuntimeState, &str) -> ControlFlow<()> + Send>;
@@ -8,6 +9,8 @@ type CaptureStep = Box<dyn FnMut(&mut RuntimeState, &str) -> ControlFlow<()> + S
 pub(super) struct PrefixCaptureJob {
     session_id: String,
     preferred: bool,
+    /// The stage's policy for when this capture may take a step.
+    capture: StageKvCapture,
     started: bool,
     advance: CaptureStep,
 }
@@ -17,11 +20,13 @@ impl RuntimeState {
         &mut self,
         session_id: &str,
         preferred: bool,
+        capture: StageKvCapture,
         advance: impl FnMut(&mut Self, &str) -> ControlFlow<()> + Send + 'static,
     ) {
         let job = PrefixCaptureJob {
             session_id: session_id.to_owned(),
             preferred,
+            capture,
             started: false,
             advance: Box::new(advance),
         };
@@ -55,7 +60,10 @@ impl RuntimeState {
             && self.prefix_capture.as_ref().is_some_and(|job| {
                 // A grid boundary is a fallback. Wait for its canonical
                 // prompt boundary while requests are still using the runtime.
-                job.preferred || self.sessions.is_empty()
+                // A stage that captures only while idle holds the canonical
+                // boundary back the same way.
+                (job.preferred && job.capture == StageKvCapture::Interleaved)
+                    || self.sessions.is_empty()
             })
     }
 
@@ -172,7 +180,7 @@ mod tests {
         let steps = Arc::new(Mutex::new(Vec::new()));
         let seed = steps.clone();
         let mut advanced = false;
-        runtime.offer_prefix_capture("seed", true, move |_, _| {
+        runtime.offer_prefix_capture("seed", true, StageKvCapture::Interleaved, move |_, _| {
             seed.lock().unwrap().push("seed");
             if std::mem::replace(&mut advanced, true) {
                 ControlFlow::Break(())
@@ -181,13 +189,18 @@ mod tests {
             }
         });
         let extension = steps.clone();
-        runtime.offer_prefix_capture("extension", true, move |_, _| {
-            extension.lock().unwrap().push("extension");
-            ControlFlow::Break(())
-        });
+        runtime.offer_prefix_capture(
+            "extension",
+            true,
+            StageKvCapture::Interleaved,
+            move |_, _| {
+                extension.lock().unwrap().push("extension");
+                ControlFlow::Break(())
+            },
+        );
 
         assert!(runtime.run_prefix_capture_step());
-        runtime.offer_prefix_capture("pressure", false, |_, _| {
+        runtime.offer_prefix_capture("pressure", false, StageKvCapture::Interleaved, |_, _| {
             panic!("unrelated pressure replaced a reusable capture")
         });
         assert!(runtime.run_prefix_capture_step());
@@ -200,10 +213,12 @@ mod tests {
     fn preferred_boundary_can_replace_an_unstarted_grid_capture_in_the_same_request() {
         let mut runtime = runtime_with_active_lane();
         let advanced = Arc::new(Mutex::new(false));
-        runtime.offer_prefix_capture("seed", false, |_, _| panic!("obsolete checkpoint"));
+        runtime.offer_prefix_capture("seed", false, StageKvCapture::Interleaved, |_, _| {
+            panic!("obsolete checkpoint")
+        });
         assert!(!runtime.run_prefix_capture_step());
         let completed = advanced.clone();
-        runtime.offer_prefix_capture("seed", true, move |_, _| {
+        runtime.offer_prefix_capture("seed", true, StageKvCapture::Interleaved, move |_, _| {
             *completed.lock().unwrap() = true;
             ControlFlow::Break(())
         });
@@ -211,5 +226,18 @@ mod tests {
         assert!(runtime.run_prefix_capture_step());
         assert!(*advanced.lock().unwrap());
         assert!(!runtime.run_prefix_capture_step());
+    }
+
+    #[test]
+    fn an_idle_capture_policy_holds_a_prompt_boundary_capture_while_a_request_holds_a_lane() {
+        let mut runtime = runtime_with_active_lane();
+        runtime.offer_prefix_capture("seed", true, StageKvCapture::Idle, |_, _| {
+            panic!("an idle-only capture ran beside an active request")
+        });
+        assert!(!runtime.has_prefix_capture_work());
+        assert!(!runtime.run_prefix_capture_step());
+
+        runtime.sessions.clear();
+        assert!(runtime.has_prefix_capture_work());
     }
 }

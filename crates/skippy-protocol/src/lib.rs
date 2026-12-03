@@ -27,8 +27,9 @@ pub use config::{
     ActivationDType, ActivationDescriptor, ActivationLayout, BatchConfig, BatchPolicyKind,
     FlashAttentionType, GlmDsaPolicy, HostExpertLayers, HostExpertPolicy, LoadMode, PeerConfig,
     SampleThreads, SplitMode, StageActivationCodec, StageActivationCodecPolicy, StageConfig,
-    StageDevice, StageIdentity, StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode,
-    StageKvRetention, StagePrefillAdmission, StageTopology, StageTopologyEntry,
+    StageDevice, StageExactReclaim, StageExactRetention, StageExactSuperseded,
+    StageExactWorkingSet, StageIdentity, StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode,
+    StageKvCapture, StageKvRetention, StagePrefillAdmission, StageTopology, StageTopologyEntry,
 };
 pub use messages::{
     AckMessage, DecodeTokenMessage, ErrorMessage, FinalPrefillChunkMessage, MessageBase,
