@@ -140,11 +140,27 @@ impl StepPolicy for SetupAwarePartition {
     }
 
     fn plan(
-        &self,
+        &mut self,
         view: &StepView<'_>,
         cost: &dyn StepCostModel,
     ) -> Result<StepDecision, PlanError> {
         Planner::new(self.params, view, cost).decide()
+    }
+
+    fn observe(&mut self, _shape: &StepShape, _took: Duration) {}
+
+    fn telemetry(&self) -> Vec<(&'static str, f64)> {
+        let params = self.params;
+        let millis = |duration: Duration| duration.as_secs_f64() * 1_000.0;
+        vec![
+            ("exchange", params.exchange.get()),
+            ("stall_cap_ms", millis(params.stall_cap.get())),
+            ("age_ms", millis(params.age)),
+            (
+                "output_bound_max_tokens",
+                f64::from(u8::from(params.output_bound == OutputBoundHint::MaxTokens)),
+            ),
+        ]
     }
 }
 

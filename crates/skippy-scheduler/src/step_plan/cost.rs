@@ -431,6 +431,13 @@ impl StepCostModel for OnlineStepCost {
                 self.covariance[i][j] = (covariance[i][j] - gain[i] * px[j]) / self.forgetting;
             });
         });
+        (0..N).for_each(|i| {
+            (i + 1..N).for_each(|j| {
+                let mean = (self.covariance[i][j] + self.covariance[j][i]) / 2.0;
+                self.covariance[i][j] = mean;
+                self.covariance[j][i] = mean;
+            });
+        });
         let trace: f64 = (0..N).map(|i| self.covariance[i][i]).sum();
         if trace > Self::MAX_TRACE {
             let shrink = Self::MAX_TRACE / trace;
