@@ -2046,7 +2046,7 @@ LLAMA_API uint32_t skippy_model_kv_pool_cells(
 <a id="skippy-fn-skippy-model-reserve-resident-checkpoints"></a>
 #### `skippy_model_reserve_resident_checkpoints`
 
-Keeps freed recurrent checkpoint buffers for later saves, up to `max_bytes`, and allocates up to two per lane now. Without recurrent memory there are no checkpoint buffers and this reserves nothing. `out_reserved_bytes` receives the bytes of the buffers then held for reuse.
+Keeps freed recurrent checkpoint buffers for later saves, up to `max_bytes`, and allocates all of them now. Without recurrent memory there are no checkpoint buffers and this reserves nothing. `out_reserved_bytes` receives the bytes of the buffers then held for reuse.
 
 ```cpp
 LLAMA_API enum skippy_status skippy_model_reserve_resident_checkpoints(
