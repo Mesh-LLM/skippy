@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, create_autospec, patch
 
 from lib.inference_peer import PeerControl, port_available
 
@@ -146,7 +146,7 @@ class ExecuteTests(unittest.TestCase):
                         "plan": lambda *_: {"rows": [{"id": "fixture-split"}]},
                         "record": Mock(), "available_memory": lambda: 10**15,
                         "fixture": lambda _: {"files": [{"size": 1}], "repo": "Fixture/Model", "revision": "b" * 40},
-                        "admit": Mock(return_value=Path("fixture.gguf")),
+                        "admit": create_autospec(execute.__globals__["admit"], return_value=Path("fixture.gguf")),
                         "prepare_split": Mock(return_value=[]), "start": start,
                         "PeerControl": Mock(from_environment=Mock(return_value=local)),
                     }

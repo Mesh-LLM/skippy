@@ -107,7 +107,7 @@ def execute(profile, key, mode):
     with peer_context as peer:
         if peer is not None:
             peer.phase = "preparing"
-        model = admit(key, inputs)
+        model = admit(inputs)
         coordinate = f'{inputs["repo"]}@{inputs["revision"]}'
         context = 4096 if profile == "pr" else 65536
         args = ["target/debug/skippy", "--debug", "serve", "--startup-timeout-secs", "300"]
