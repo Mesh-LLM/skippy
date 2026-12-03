@@ -26,11 +26,11 @@ pub use admission::{
 pub use config::{
     ActivationDType, ActivationDescriptor, ActivationLayout, BatchConfig, BatchMixing,
     BatchPolicyKind, CheckpointAdmission, CheckpointAlign, CheckpointCapture, FlashAttentionType,
-    GlmDsaPolicy, HostExpertLayers, HostExpertPolicy, LoadMode, PeerConfig, PrefillChunk,
-    PrefillPrompts, PrefillWait, SampleThreads, SplitMode, StageActivationCodec,
-    StageActivationCodecPolicy, StageConfig, StageDevice, StageIdentity, StageKvCacheCodec,
-    StageKvCacheConfig, StageKvCacheMode, StageKvRetention, StagePrefillAdmission, StageTopology,
-    StageTopologyEntry, WaitSessions,
+    GlmDsaPolicy, HostExpertLayers, HostExpertPolicy, LoadMode, PeerConfig, PlanCost,
+    PlanOutputBound, PrefillChunk, PrefillPrompts, PrefillWait, SampleThreads, SplitMode,
+    StageActivationCodec, StageActivationCodecPolicy, StageConfig, StageDevice, StageIdentity,
+    StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode, StageKvRetention,
+    StagePrefillAdmission, StageTopology, StageTopologyEntry, StepPlanConfig, WaitSessions,
 };
 pub use messages::{
     AckMessage, DecodeTokenMessage, ErrorMessage, FinalPrefillChunkMessage, MessageBase,

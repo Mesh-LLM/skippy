@@ -337,6 +337,14 @@ pub enum BatchPolicyKind {
     /// `prefill_prompts` allows more.
     #[default]
     PromptOrder,
+    /// Each step plans how the waiting prompts split into groups across the
+    /// steps ahead, shortest remaining first, and cuts the step's prompt
+    /// chunks so no generating request's gap grows past the stall cap.
+    PlannedShortestFirst,
+    /// As `planned_shortest_first`, but a group's longest prompt goes first so
+    /// its prompts finish together, and no prompt finishes ahead of an older
+    /// one the stall cap holds back.
+    PlannedCoFinish,
 }
 
 impl BatchPolicyKind {
@@ -344,7 +352,58 @@ impl BatchPolicyKind {
         match self {
             Self::ArrivalOrder => "arrival_order",
             Self::PromptOrder => "prompt_order",
+            Self::PlannedShortestFirst => "planned_shortest_first",
+            Self::PlannedCoFinish => "planned_co_finish",
         }
+    }
+
+    /// Whether the policy plans each step's chunks, so prompts offer their
+    /// chunks for it to cut.
+    pub const fn plans_steps(self) -> bool {
+        match self {
+            Self::ArrivalOrder | Self::PromptOrder => false,
+            Self::PlannedShortestFirst | Self::PlannedCoFinish => true,
+        }
+    }
+}
+
+/// Whether a planned policy may read a request's `max_tokens` as the most it
+/// will generate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanOutputBound {
+    #[default]
+    None,
+    MaxTokens,
+}
+
+/// Where a planned policy's step costs come from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanCost {
+    /// The measured table, never refitted.
+    #[default]
+    Fixed,
+    /// The table's linear terms refitted on every step.
+    Online,
+}
+
+/// Settings of a planned batch policy, refused under any other. Unset, the
+/// policy's defaults.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StepPlanConfig {
+    /// The most one step may add to a generating request's gap, in
+    /// milliseconds.
+    pub stall_cap_ms: Option<NonZeroU32>,
+    /// The fewest tokens a prompt chunk that stops short of its offer takes.
+    pub min_chunk_tokens: Option<NonZeroU32>,
+    pub output_bound: Option<PlanOutputBound>,
+    pub cost: Option<PlanCost>,
+}
+
+impl StepPlanConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -552,6 +611,8 @@ pub struct BatchConfig {
     pub checkpoint_capture: Option<CheckpointCapture>,
     /// Which prompts record the shared-prefix checkpoint.
     pub checkpoint_admission: Option<CheckpointAdmission>,
+    /// A planned policy's settings.
+    pub plan: StepPlanConfig,
 }
 
 impl BatchConfig {
@@ -594,6 +655,14 @@ struct BatchConfigWire {
     checkpoint_capture: Option<CheckpointCapture>,
     #[serde(default)]
     checkpoint_admission: Option<CheckpointAdmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan_stall_cap_ms: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan_min_chunk_tokens: Option<NonZeroU32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan_output_bound: Option<PlanOutputBound>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan_cost: Option<PlanCost>,
 }
 
 impl TryFrom<BatchConfigWire> for BatchConfig {
@@ -610,6 +679,19 @@ impl TryFrom<BatchConfigWire> for BatchConfig {
             (Some(PrefillChunkWire::Microbatch), None) => Some(PrefillChunk::Microbatch),
             (None, None) => None,
         };
+        let plan = StepPlanConfig {
+            stall_cap_ms: wire.plan_stall_cap_ms,
+            min_chunk_tokens: wire.plan_min_chunk_tokens,
+            output_bound: wire.plan_output_bound,
+            cost: wire.plan_cost,
+        };
+        let planned = wire.policy.is_some_and(BatchPolicyKind::plans_steps);
+        if !planned && !plan.is_default() {
+            return Err("plan_* settings apply only to a planned batch policy");
+        }
+        if planned && wire.checkpoint_capture != Some(CheckpointCapture::Snapshot) {
+            return Err("a planned batch policy requires checkpoint_capture snapshot");
+        }
         Ok(Self {
             policy: wire.policy,
             decode_window_us: wire.decode_window_us,
@@ -623,6 +705,7 @@ impl TryFrom<BatchConfigWire> for BatchConfig {
             checkpoint_align: wire.checkpoint_align,
             checkpoint_capture: wire.checkpoint_capture,
             checkpoint_admission: wire.checkpoint_admission,
+            plan,
         })
     }
 }
@@ -646,6 +729,10 @@ impl From<BatchConfig> for BatchConfigWire {
             checkpoint_align: config.checkpoint_align,
             checkpoint_capture: config.checkpoint_capture,
             checkpoint_admission: config.checkpoint_admission,
+            plan_stall_cap_ms: config.plan.stall_cap_ms,
+            plan_min_chunk_tokens: config.plan.min_chunk_tokens,
+            plan_output_bound: config.plan.output_bound,
+            plan_cost: config.plan.cost,
         }
     }
 }
@@ -1165,6 +1252,70 @@ mod prefill_chunk_tests {
             .is_err()
         );
         assert!(serde_json::from_value::<BatchConfig>(json!({ "unknown": 1 })).is_err());
+    }
+}
+
+#[cfg(test)]
+mod step_plan_config_tests {
+    use super::{BatchConfig, BatchPolicyKind, PlanCost, PlanOutputBound, StepPlanConfig};
+    use serde_json::json;
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn a_planned_policy_takes_its_settings_and_requires_snapshot_capture() {
+        let config: BatchConfig = serde_json::from_value(json!({
+            "policy": "planned_co_finish",
+            "checkpoint_capture": "snapshot",
+            "plan_stall_cap_ms": 120,
+            "plan_min_chunk_tokens": 512,
+            "plan_output_bound": "max_tokens",
+            "plan_cost": "online"
+        }))
+        .unwrap();
+        assert_eq!(config.policy, Some(BatchPolicyKind::PlannedCoFinish));
+        assert_eq!(
+            config.plan,
+            StepPlanConfig {
+                stall_cap_ms: NonZeroU32::new(120),
+                min_chunk_tokens: NonZeroU32::new(512),
+                output_bound: Some(PlanOutputBound::MaxTokens),
+                cost: Some(PlanCost::Online),
+            }
+        );
+        let round_trip: BatchConfig =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(round_trip, config);
+        let error =
+            serde_json::from_value::<BatchConfig>(json!({ "policy": "planned_shortest_first" }))
+                .unwrap_err();
+        assert!(error.to_string().contains("snapshot"), "{error}");
+        let error = serde_json::from_value::<BatchConfig>(json!({
+            "policy": "planned_shortest_first",
+            "checkpoint_capture": "split"
+        }))
+        .unwrap_err();
+        assert!(error.to_string().contains("snapshot"), "{error}");
+    }
+
+    #[test]
+    fn plan_settings_without_a_planned_policy_are_refused() {
+        for value in [
+            json!({ "plan_stall_cap_ms": 250 }),
+            json!({ "policy": "prompt_order", "plan_cost": "online" }),
+            json!({ "policy": "arrival_order", "plan_min_chunk_tokens": 256 }),
+            json!({ "plan_output_bound": "max_tokens" }),
+        ] {
+            let error = serde_json::from_value::<BatchConfig>(value).unwrap_err();
+            assert!(error.to_string().contains("planned"), "{error}");
+        }
+        for value in [
+            json!({ "policy": "planned_co_finish", "checkpoint_capture": "snapshot", "plan_stall_cap_ms": 0 }),
+            json!({ "policy": "planned_co_finish", "checkpoint_capture": "snapshot", "plan_min_chunk_tokens": 0 }),
+            json!({ "policy": "planned_co_finish", "checkpoint_capture": "snapshot", "plan_cost": "linear" }),
+            json!({ "policy": "planned_co_finish", "checkpoint_capture": "snapshot", "plan_output_bound": "always" }),
+        ] {
+            assert!(serde_json::from_value::<BatchConfig>(value).is_err());
+        }
     }
 }
 
