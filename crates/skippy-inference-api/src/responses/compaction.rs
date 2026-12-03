@@ -1,8 +1,11 @@
-//! Authenticated, process-local compacted conversation summaries.
+//! Authenticated compacted conversation summaries.
 //!
-//! Compaction items are opaque provider state. The key is generated from the
-//! operating system CSPRNG once per process and is deliberately not persisted:
-//! a process restart invalidates every item issued by the old process.
+//! Compaction items are opaque provider state. By default the key is
+//! generated from the operating system CSPRNG once per process, so a restart
+//! invalidates every item the old process issued. A front door that keeps a
+//! secret across restarts installs a key from it with
+//! [`install_compaction_key`] before serving, and its items then survive
+//! restarts.
 
 use std::sync::{Arc, OnceLock};
 
@@ -386,6 +389,12 @@ impl CompactionCodec {
         }
     }
 
+    fn from_key(key: [u8; 32]) -> Self {
+        Self {
+            cipher: ChaCha20Poly1305::new(&Key::from(key)),
+        }
+    }
+
     fn encrypt(
         &self,
         model: &str,
@@ -502,8 +511,16 @@ fn compaction_error(message: &str) -> InferenceError {
     InferenceError::invalid_request(message).with_param("input")
 }
 
+static CODEC: OnceLock<CompactionCodec> = OnceLock::new();
+
+/// Seal and open compaction items with `key` instead of a per-process key.
+/// Returns false when a key is already in use: call this once, before the
+/// first compaction.
+pub fn install_compaction_key(key: [u8; 32]) -> bool {
+    CODEC.set(CompactionCodec::from_key(key)).is_ok()
+}
+
 fn process_codec() -> &'static CompactionCodec {
-    static CODEC: OnceLock<CompactionCodec> = OnceLock::new();
     CODEC.get_or_init(CompactionCodec::generate)
 }
 
@@ -591,6 +608,23 @@ mod tests {
         assert_eq!(
             codec.decrypt("model-a", &second).unwrap().summary,
             "summary"
+        );
+    }
+
+    #[test]
+    fn an_installed_key_opens_items_across_restarts() {
+        let sealed = CompactionCodec::from_key([7; 32])
+            .encrypt("model-a", "summary", &[])
+            .unwrap();
+        let restarted = CompactionCodec::from_key([7; 32]);
+        assert_eq!(
+            restarted.decrypt("model-a", &sealed).unwrap().summary,
+            "summary"
+        );
+        assert!(
+            CompactionCodec::from_key([8; 32])
+                .decrypt("model-a", &sealed)
+                .is_err()
         );
     }
 

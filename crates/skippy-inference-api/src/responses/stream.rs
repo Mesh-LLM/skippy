@@ -345,9 +345,7 @@ impl ResponsesStream {
         choice: &Value,
         retained_bytes: usize,
     ) -> Result<(), ToolOutputViolation> {
-        if self.quarantined_choices.len() >= self.max_quarantined_events
-            || self.quarantined_bytes.saturating_add(retained_bytes)
-                > self.max_quarantined_event_bytes
+        if self.quarantined_bytes.saturating_add(retained_bytes) > self.max_quarantined_event_bytes
         {
             return Err(quarantine_limit());
         }
@@ -369,6 +367,18 @@ impl ResponsesStream {
             }
         }
         self.quarantined_bytes += retained_bytes;
+        // A long tool call streams one argument fragment per token. Joining
+        // each fragment onto the call's previous chunk keeps the count of
+        // held chunks independent of argument length; the byte limit above
+        // still bounds the total.
+        if let Some(last) = self.quarantined_choices.last_mut()
+            && append_argument_fragment(last, choice)
+        {
+            return Ok(());
+        }
+        if self.quarantined_choices.len() >= self.max_quarantined_events {
+            return Err(quarantine_limit());
+        }
         self.quarantined_choices.push(choice.clone());
         Ok(())
     }
@@ -786,6 +796,65 @@ fn has_tool_call_fragment(choice: &Value) -> bool {
         .is_some_and(|calls| {
             !calls.is_null() && calls.as_array().is_none_or(|calls| !calls.is_empty())
         })
+}
+
+/// Appends `next`'s argument text to `last` when `next` carries nothing but
+/// an argument fragment for the one call `last` is already streaming.
+fn append_argument_fragment(last: &mut Value, next: &Value) -> bool {
+    fn only_keys(value: &Value, allowed: &[&str]) -> bool {
+        value.as_object().is_some_and(|object| {
+            object
+                .iter()
+                .all(|(key, value)| value.is_null() || allowed.contains(&key.as_str()))
+        })
+    }
+    fn single_call(choice: &Value) -> Option<&Value> {
+        match choice.pointer("/delta/tool_calls")?.as_array()?.as_slice() {
+            [call] => Some(call),
+            _ => None,
+        }
+    }
+    let Some(fragment) = single_call(next).and_then(|call| {
+        (only_keys(next, &["index", "delta"])
+            && only_keys(&next["delta"], &["tool_calls"])
+            && only_keys(call, &["index", "function"])
+            && only_keys(&call["function"], &["arguments"]))
+        .then(|| call.pointer("/function/arguments")?.as_str())
+        .flatten()
+    }) else {
+        return false;
+    };
+    let index = single_call(next)
+        .and_then(|call| call.get("index"))
+        .cloned();
+    if !(only_keys(last, &["index", "delta"])
+        && only_keys(&last["delta"], &["tool_calls", "role"])
+        && last.get("index") == next.get("index"))
+    {
+        return false;
+    }
+    let Some(call) = last
+        .pointer_mut("/delta/tool_calls")
+        .and_then(Value::as_array_mut)
+        .filter(|calls| calls.len() == 1)
+        .and_then(|calls| calls.first_mut())
+    else {
+        return false;
+    };
+    if call.get("index").cloned() != index {
+        return false;
+    }
+    let Some(function) = call.get_mut("function").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    match function.get_mut("arguments") {
+        Some(Value::String(arguments)) => arguments.push_str(fragment),
+        None | Some(Value::Null) => {
+            function.insert("arguments".into(), Value::String(fragment.to_string()));
+        }
+        Some(_) => return false,
+    }
+    true
 }
 
 fn malformed_stream_call() -> ToolOutputViolation {

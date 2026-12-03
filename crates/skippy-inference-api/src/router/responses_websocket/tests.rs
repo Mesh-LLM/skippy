@@ -887,3 +887,136 @@ async fn cross_origin_upgrade_is_refused_before_the_socket_opens() {
         .insert("origin", "http://localhost:3000".parse().unwrap());
     connect_async(request).await.unwrap();
 }
+
+#[tokio::test]
+async fn an_idle_socket_is_closed_after_the_idle_timeout() {
+    let server = serve(
+        Arc::new(SocketBackend::default()),
+        config(ResponsesSessionConfig::default().with_idle_timeout(Duration::from_millis(300))),
+    )
+    .await;
+    let mut socket = connect(server.address).await;
+    send(
+        &mut socket,
+        json!({"type":"response.create","model":"echo","input":"one"}),
+    )
+    .await;
+    // A finished turn restarts the idle clock rather than ending the socket.
+    completed(&terminal(&mut socket).await);
+    let event = next_event(&mut socket).await;
+    assert_eq!(event["error"]["code"], "websocket_idle_timeout");
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(ClientMessage::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "idle socket was not closed");
+}
+
+#[derive(Default)]
+struct TurnPolicy {
+    received: std::sync::Mutex<Vec<(String, String, Value)>>,
+    observed: Arc<TurnObserver>,
+}
+
+#[derive(Default)]
+struct TurnObserver {
+    statuses: std::sync::Mutex<Vec<u16>>,
+    bytes: std::sync::Mutex<Vec<u8>>,
+    finished: std::sync::Mutex<Vec<crate::wire_bytes::WireBytesCommitment>>,
+}
+
+impl crate::wire_bytes::WireBytesObserver for TurnObserver {
+    fn response_status(&self, status_code: u16) {
+        self.statuses.lock().unwrap().push(status_code);
+    }
+    fn try_chunk(&self, _offset: u64, bytes: &[u8]) -> bool {
+        self.bytes.lock().unwrap().extend_from_slice(bytes);
+        true
+    }
+    fn finish(&self, commitment: crate::wire_bytes::WireBytesCommitment) {
+        self.finished.lock().unwrap().push(commitment);
+    }
+}
+
+#[async_trait]
+impl crate::http_exchange::HttpExchangePolicy for TurnPolicy {
+    async fn received(
+        &self,
+        method: &str,
+        path: &str,
+        _headers: &axum::http::HeaderMap,
+        body: &[u8],
+        _request_id: crate::RequestId,
+    ) -> crate::http_exchange::HttpExchangeAdmission {
+        let body: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let deny = body["input"] == "deny";
+        self.received
+            .lock()
+            .unwrap()
+            .push((method.to_string(), path.to_string(), body));
+        crate::http_exchange::HttpExchangeAdmission {
+            observer: Some(self.observed.clone()),
+            denial: deny.then(|| {
+                crate::InferenceError::from_kind(
+                    axum::http::StatusCode::FORBIDDEN,
+                    crate::InferenceErrorKind::Permission,
+                    "denied by policy",
+                )
+            }),
+            ..Default::default()
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_websocket_turn_passes_the_host_exchange_policy() {
+    let policy = Arc::new(TurnPolicy::default());
+    let server = serve(
+        Arc::new(SocketBackend::default()),
+        config(ResponsesSessionConfig::default()).with_http_exchange_policy(policy.clone()),
+    )
+    .await;
+    let mut socket = connect(server.address).await;
+    send(
+        &mut socket,
+        json!({"type":"response.create","model":"echo","input":"allowed"}),
+    )
+    .await;
+    let allowed = terminal(&mut socket).await;
+    completed(&allowed);
+    send(
+        &mut socket,
+        json!({"type":"response.create","model":"echo","input":"deny"}),
+    )
+    .await;
+    let denied = terminal(&mut socket).await;
+    assert_eq!(denied.last().unwrap()["status"], 403);
+
+    let received = policy.received.lock().unwrap();
+    assert_eq!(received.len(), 2);
+    for (method, path, _) in received.iter() {
+        assert_eq!((method.as_str(), path.as_str()), ("POST", "/v1/responses"));
+    }
+    assert_eq!(received[0].2["input"], "allowed");
+    assert_eq!(received[1].2["input"], "deny");
+    assert_eq!(*policy.observed.statuses.lock().unwrap(), vec![200, 403]);
+    // The observer saw exactly the frames each turn sent, in order.
+    let sent: Vec<u8> = allowed
+        .iter()
+        .chain(denied.iter())
+        .flat_map(|event| event.to_string().into_bytes())
+        .collect();
+    assert_eq!(*policy.observed.bytes.lock().unwrap(), sent);
+    let finished = policy.observed.finished.lock().unwrap();
+    assert_eq!(finished.len(), 2);
+    assert!(
+        finished
+            .iter()
+            .all(|commitment| commitment.incomplete.is_none())
+    );
+}

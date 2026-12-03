@@ -22,13 +22,14 @@ mod tools;
 mod truncation_tests;
 mod turn;
 
+pub use compaction::install_compaction_key;
 pub use continuation::ResponseContinuation;
 pub use execution::{ResponsesSessionExecutor, ResponsesTurnEventStream};
 pub use resource::{ResponseStatus, ResponsesUsage};
 pub(crate) use session::prepare_request;
 pub use session::{
     PreparedResponsesTurn, ResponsesSession, ResponsesSessionConfig, WebSocketErrorEvent,
-    websocket_origin_allowed,
+    websocket_idle_timeout_error, websocket_origin_allowed,
 };
 pub use store::{
     CallerScope, FORWARDING_HEADERS, RESPONSE_STORAGE_ENV, ResponseStore, ResponseStoreLimits,

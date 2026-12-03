@@ -632,6 +632,38 @@ fn malformed_calls_and_quarantine_bounds_fail_without_sequence_gaps() {
 }
 
 #[test]
+fn long_tool_call_arguments_fit_the_quarantine_event_limit() {
+    let mut stream = stream_for(
+        json!({"model":"m", "input":"hi", "tools":[{"type":"function","name":"write"}]}),
+        ResponseContinuation::disabled(),
+    );
+    let mut events = stream.start();
+    let call = |arguments: &str| json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":arguments}}]}}]});
+    events.extend(
+        stream.push_chunk(&json!({"choices":[{"delta":{"tool_calls":[{
+            "index":0,"id":"c","type":"function","function":{"name":"write","arguments":"{\"t\":\""}
+        }]}}]})),
+    );
+    let fragments = super::replay::MAX_REPLAY_EVENTS * 2;
+    for _ in 0..fragments {
+        events.extend(stream.push_chunk(&call("a")));
+    }
+    events.extend(stream.push_chunk(&call("\"}")));
+    events.extend(stream.push_chunk(&finish("tool_calls")));
+    events.extend(stream.finish());
+    assert_well_formed(&events);
+    let last = events.last().unwrap();
+    assert_eq!(last.event, "response.completed", "{}", last.data);
+    let arguments: Value = serde_json::from_str(
+        last.data["response"]["output"][0]["arguments"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(arguments["t"].as_str().map(str::len), Some(fragments));
+}
+
+#[test]
 fn quarantine_terminal_event_is_inside_the_byte_budget_and_precedes_commit() {
     let chunk = json!({"choices":[{
         "delta":{"tool_calls":[{

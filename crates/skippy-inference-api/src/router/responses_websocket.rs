@@ -1,6 +1,6 @@
 //! Direct Axum adapter for Responses over WebSocket.
 
-use std::{collections::VecDeque, net::SocketAddr, time::Duration};
+use std::{collections::VecDeque, net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
     extract::{
@@ -18,10 +18,13 @@ use super::{FrontendState, agent_session_from_header};
 use crate::{
     AgentSessionIdentity, InferenceError, InferenceErrorKind, InferenceFrontendRoute,
     InferenceLifecycleContext, InferenceRequestMethod,
+    http_exchange::{HttpExchangePolicy, WebSocketTurnAdmission},
     request_lifecycle::RequestLifecycle,
     responses::{
-        ResponsesSession, ResponsesSessionExecutor, WebSocketErrorEvent, caller_scope_for_http_peer,
+        ResponsesSession, ResponsesSessionExecutor, WebSocketErrorEvent,
+        caller_scope_for_http_peer, websocket_idle_timeout_error as idle_timeout_error,
     },
+    wire_bytes::WireBytesTap,
 };
 
 const CONTROL_QUEUE: usize = 4;
@@ -56,7 +59,7 @@ pub(super) async fn responses_websocket(
                 state.config.backend_timeout,
                 state.config.lifecycle_observer.clone(),
             );
-            Connection::new(state, session, executor, header_session)
+            Connection::new(state, session, executor, header_session, headers)
                 .run(socket)
                 .await;
         }))
@@ -91,6 +94,7 @@ struct Connection {
     session: ResponsesSession,
     executor: ResponsesSessionExecutor,
     header_session: Option<AgentSessionIdentity>,
+    headers: Arc<HeaderMap>,
 }
 
 impl Connection {
@@ -99,12 +103,14 @@ impl Connection {
         session: ResponsesSession,
         executor: ResponsesSessionExecutor,
         header_session: Option<AgentSessionIdentity>,
+        headers: HeaderMap,
     ) -> Self {
         Self {
             state,
             session,
             executor,
             header_session,
+            headers: Arc::new(headers),
         }
     }
 
@@ -112,8 +118,11 @@ impl Connection {
         let max_pending = self.session.config().max_pending_turns();
         let connection_lifetime = self.session.config().connection_lifetime();
         let outbound_capacity = self.session.config().max_outbound_events();
+        let idle_timeout = self.session.config().idle_timeout();
         let deadline = tokio::time::sleep(connection_lifetime);
         tokio::pin!(deadline);
+        let idle = tokio::time::sleep(idle_timeout);
+        tokio::pin!(idle);
         let (mut sink, mut incoming) = socket.split();
         let (events_tx, mut events_rx) = mpsc::channel::<Message>(outbound_capacity);
         let (control_tx, mut control_rx) = mpsc::channel::<Message>(CONTROL_QUEUE);
@@ -165,8 +174,12 @@ impl Connection {
                 _ = &mut writer => {
                     break ConnectionExit::WriterStopped;
                 }
+                () = &mut idle, if active.is_empty() => {
+                    break ConnectionExit::Idle;
+                }
                 result = active.join_next(), if !active.is_empty() => {
                     let _ = result;
+                    idle.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
                     if !start_pending(
                         &mut pending,
                         &mut active,
@@ -177,6 +190,7 @@ impl Connection {
                     }
                 }
                 message = incoming.next() => {
+                    idle.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
                     match message {
                         Some(Ok(message)) => {
                             if !self.handle_message(
@@ -207,6 +221,9 @@ impl Connection {
             )
             .with_code("websocket_connection_limit_reached");
             let _ = try_send_error(&control_tx, &error);
+            let _ = control_tx.try_send(Message::Close(None));
+        } else if matches!(exit, ConnectionExit::Idle) {
+            let _ = try_send_error(&control_tx, &idle_timeout_error());
             let _ = control_tx.try_send(Message::Close(None));
         } else if matches!(
             exit,
@@ -288,6 +305,7 @@ impl Connection {
 #[derive(Clone, Copy)]
 enum ConnectionExit {
     Deadline,
+    Idle,
     WriterStopped,
     PeerClosed,
     PeerDisconnected,
@@ -298,7 +316,7 @@ impl ConnectionExit {
     fn flushes_writer(self) -> bool {
         matches!(
             self,
-            Self::Deadline | Self::PeerClosed | Self::OutboundBackpressure
+            Self::Deadline | Self::Idle | Self::PeerClosed | Self::OutboundBackpressure
         )
     }
 }
@@ -322,6 +340,13 @@ fn start_pending(
             connection.state.config.lifecycle_observer.clone(),
             context.clone(),
         );
+        let policy = connection.state.config.http_exchange_policy.clone();
+        let exchange = policy.as_ref().map(|_| {
+            (
+                Arc::clone(&connection.headers),
+                serde_json::to_vec(&value).unwrap_or_default(),
+            )
+        });
         let prepared = match connection
             .session
             .prepare_create(value, connection.header_session.clone())
@@ -346,6 +371,8 @@ fn start_pending(
                 context,
                 request_lifecycle,
                 events,
+                policy,
+                exchange,
             )
             .await;
         });
@@ -353,6 +380,7 @@ fn start_pending(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_turn(
     executor: ResponsesSessionExecutor,
     session: ResponsesSession,
@@ -360,46 +388,84 @@ async fn run_turn(
     context: InferenceLifecycleContext,
     mut request_lifecycle: RequestLifecycle,
     events: mpsc::Sender<Message>,
+    policy: Option<Arc<dyn HttpExchangePolicy>>,
+    exchange: Option<(Arc<HeaderMap>, Vec<u8>)>,
 ) {
     let previous_response_id = prepared.previous_response_id().map(ToString::to_string);
-    let mut execution = match executor.start(prepared, context).await {
-        Ok(execution) => execution,
-        Err(error) => {
-            session.evict_referenced(previous_response_id.as_deref());
-            request_lifecycle.finish_with_usage(error.status(), None, None);
-            let _ = send_error(&events, &error).await;
-            return;
+    let admission = match &exchange {
+        Some((headers, body)) => {
+            WebSocketTurnAdmission::admit(policy.as_ref(), headers, body, context.request_id).await
         }
+        None => WebSocketTurnAdmission::default(),
     };
-    request_lifecycle.transfer_to_stream();
-    if send_events(&events, execution.start_events())
-        .await
-        .is_err()
-    {
+    let mut tap = WireBytesTap::new(admission.observer.clone());
+    if let Some(error) = &admission.denial {
+        if let Some(observer) = &admission.observer {
+            observer.response_status(error.status().as_u16());
+        }
+        session.evict_referenced(previous_response_id.as_deref());
+        request_lifecycle.finish_with_usage(error.status(), None, None);
+        let _ = send_error(&events, error, &mut tap).await;
+        tap.finish(None);
         return;
     }
-    while let Some(batch) = execution.next_events().await {
-        if send_events(&events, batch).await.is_err() {
-            return;
-        }
+    if let Some(observer) = &admission.observer {
+        observer.response_status(StatusCode::OK.as_u16());
     }
-    if execution.is_failed() {
-        session.evict_referenced(previous_response_id.as_deref());
-    }
+    admission
+        .scope(async move {
+            let mut execution = match executor.start(prepared, context).await {
+                Ok(execution) => execution,
+                Err(error) => {
+                    session.evict_referenced(previous_response_id.as_deref());
+                    request_lifecycle.finish_with_usage(error.status(), None, None);
+                    let _ = send_error(&events, &error, &mut tap).await;
+                    tap.finish(None);
+                    return;
+                }
+            };
+            request_lifecycle.transfer_to_stream();
+            if send_events(&events, execution.start_events(), &mut tap)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            while let Some(batch) = execution.next_events().await {
+                if send_events(&events, batch, &mut tap).await.is_err() {
+                    return;
+                }
+            }
+            tap.finish(None);
+            if execution.is_failed() {
+                session.evict_referenced(previous_response_id.as_deref());
+            }
+        })
+        .await;
 }
 
 async fn send_events(
     sender: &mpsc::Sender<Message>,
     events: Vec<crate::responses::ResponsesStreamEvent>,
+    tap: &mut WireBytesTap,
 ) -> Result<(), ()> {
     for event in events {
-        send_value(sender, event.data).await?;
+        send_value(sender, event.data, tap).await?;
     }
     Ok(())
 }
 
-async fn send_error(sender: &mpsc::Sender<Message>, error: &InferenceError) -> Result<(), ()> {
-    send_value(sender, WebSocketErrorEvent::from_error(error).into_value()).await
+async fn send_error(
+    sender: &mpsc::Sender<Message>,
+    error: &InferenceError,
+    tap: &mut WireBytesTap,
+) -> Result<(), ()> {
+    send_value(
+        sender,
+        WebSocketErrorEvent::from_error(error).into_value(),
+        tap,
+    )
+    .await
 }
 
 fn try_send_error(sender: &mpsc::Sender<Message>, error: &InferenceError) -> Result<(), ()> {
@@ -413,9 +479,16 @@ fn try_send_error(sender: &mpsc::Sender<Message>, error: &InferenceError) -> Res
         .map_err(|_| ())
 }
 
-async fn send_value(sender: &mpsc::Sender<Message>, value: Value) -> Result<(), ()> {
+/// The host observes the exact text of every frame a turn sends, in order.
+async fn send_value(
+    sender: &mpsc::Sender<Message>,
+    value: Value,
+    tap: &mut WireBytesTap,
+) -> Result<(), ()> {
+    let text = value.to_string();
+    tap.update(text.as_bytes());
     sender
-        .send(Message::Text(value.to_string().into()))
+        .send(Message::Text(text.into()))
         .await
         .map_err(|_| ())
 }

@@ -19,6 +19,12 @@ use crate::{
     generation::GenerationRequest,
 };
 
+/// The error a Responses WebSocket sends before it closes an idle connection.
+pub fn websocket_idle_timeout_error() -> InferenceError {
+    InferenceError::invalid_request("Responses WebSocket connection was idle for too long")
+        .with_code("websocket_idle_timeout")
+}
+
 /// The protocol and memory bounds for one persistent Responses connection.
 #[derive(Debug, Clone)]
 pub struct ResponsesSessionConfig {
@@ -26,6 +32,7 @@ pub struct ResponsesSessionConfig {
     max_outbound_events: usize,
     max_transcript_bytes: usize,
     connection_lifetime: Duration,
+    idle_timeout: Duration,
 }
 
 impl ResponsesSessionConfig {
@@ -34,6 +41,10 @@ impl ResponsesSessionConfig {
     pub const DEFAULT_MAX_PENDING_TURNS: usize = 8;
     pub const DEFAULT_MAX_OUTBOUND_EVENTS: usize = 64;
     pub const DEFAULT_MAX_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
+    /// How long a socket with no turn running may go without a message
+    /// before it is closed, so an idle client cannot hold a connection slot
+    /// for the full lifetime.
+    pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
     pub fn with_max_pending_turns(mut self, max_pending_turns: usize) -> Self {
         self.max_pending_turns = max_pending_turns.max(1);
@@ -57,6 +68,11 @@ impl ResponsesSessionConfig {
         self
     }
 
+    pub fn with_idle_timeout(mut self, idle_timeout: Duration) -> Self {
+        self.idle_timeout = idle_timeout;
+        self
+    }
+
     pub fn max_pending_turns(&self) -> usize {
         self.max_pending_turns
     }
@@ -72,6 +88,10 @@ impl ResponsesSessionConfig {
     pub fn connection_lifetime(&self) -> Duration {
         self.connection_lifetime
     }
+
+    pub fn idle_timeout(&self) -> Duration {
+        self.idle_timeout
+    }
 }
 
 impl Default for ResponsesSessionConfig {
@@ -81,6 +101,7 @@ impl Default for ResponsesSessionConfig {
             max_outbound_events: Self::DEFAULT_MAX_OUTBOUND_EVENTS,
             max_transcript_bytes: Self::DEFAULT_MAX_TRANSCRIPT_BYTES,
             connection_lifetime: Self::MAX_CONNECTION_LIFETIME,
+            idle_timeout: Self::DEFAULT_IDLE_TIMEOUT,
         }
     }
 }
