@@ -7,6 +7,7 @@
 //! [`StepPlan`], which cannot be built outside the view's limits.
 
 mod cost;
+mod partition;
 mod plan;
 mod view;
 
@@ -16,6 +17,9 @@ mod tests;
 pub use cost::{
     FixedStepCost, MixGainTable, MixOrSplit, OnlineStepCost, StepCostModel, StepCostSource,
     StepCostTerms, StepShape,
+};
+pub use partition::{
+    Exchange, FinishOrder, OutputBoundHint, PartitionParams, SetupAwarePartition, StallCap,
 };
 pub use plan::{
     DecodeRows, Held, HoldReason, PlanError, PlannedChunk, StepClass, StepDecision, StepPlan,
