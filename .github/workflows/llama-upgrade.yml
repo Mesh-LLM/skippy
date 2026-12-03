@@ -73,7 +73,7 @@ jobs:
         run: bash scripts/check-upgrade-publisher.sh
       - name: Verify repository-scoped publisher access
         id: publisher_app
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
           app-id: ${{ vars.SKIPPY_UPGRADE_APP_ID }}
           private-key: ${{ secrets.SKIPPY_UPGRADE_APP_PRIVATE_KEY }}
@@ -291,7 +291,7 @@ jobs:
         with:
           name: ${{ env.CANDIDATE_ARTIFACT }}
           path: candidate
-      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         id: app
         with:
           app-id: ${{ vars.SKIPPY_UPGRADE_APP_ID }}
