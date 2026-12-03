@@ -52,9 +52,17 @@ def admit_continuation(pr):
         match = re.fullmatch(r"(?:app/([A-Za-z0-9-]+)|([A-Za-z0-9-]+)\[bot\])", login)
         if not match:
             raise ValueError("invalid upgrade App author")
-        app = json.loads(gh("api", f"/apps/{match[1] or match[2]}"))
-        expected = os.environ.get("SKIPPY_UPGRADE_APP_ID", "")
-        if not expected or str(app["id"]) != expected:
+        expected = os.environ.get("SKIPPY_UPGRADE_APP_BOT_ID", "")
+        if not re.fullmatch(r"[1-9][0-9]*", expected):
+            raise ValueError("open upgrade PR was not authored by the configured publisher App")
+        # Repository tokens cannot read private /apps/{slug} metadata. The
+        # publisher preflight binds this protected bot ID to its authenticated App.
+        current = json.loads(gh("api", f"/repos/{REPO}/pulls/{pr['number']}"))
+        if current.get("state") != "open" or current["head"]["sha"] != pr["head"]:
+            raise ValueError("open upgrade PR changed during author admission")
+        user = current["user"]
+        if (user.get("type") != "Bot" or str(user.get("id")) != expected
+                or user["login"] != f"{match[1] or match[2]}[bot]"):
             raise ValueError("open upgrade PR was not authored by the configured publisher App")
     else:
         if not re.fullmatch(r"[A-Za-z0-9-]+", login):
