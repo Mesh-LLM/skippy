@@ -112,7 +112,7 @@ impl StepPlan {
                 return Err(PlanError::BelowOfferFloor);
             }
             let whole = tokens == offer.tokens();
-            if !whole && (prompt.done + tokens) % limits.grid.get() != 0 {
+            if !whole && !(prompt.done + tokens).is_multiple_of(limits.grid.get()) {
                 return Err(PlanError::OffGrid);
             }
             if !whole && tokens < limits.min_chunk.get() {
