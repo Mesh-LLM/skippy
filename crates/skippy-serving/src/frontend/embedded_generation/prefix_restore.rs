@@ -210,18 +210,25 @@ mod tests {
     use std::sync::Arc;
 
     fn recurrent_kv() -> Arc<crate::kv_integration::KvStageIntegration> {
+        recurrent_kv_aligned(None)
+    }
+
+    fn recurrent_kv_aligned(
+        align: Option<skippy_protocol::CheckpointAlign>,
+    ) -> Arc<crate::kv_integration::KvStageIntegration> {
         let cache: StageKvCacheConfig = serde_json::from_str(
             r#"{"mode": "lookup-record", "max_entries": 8, "min_tokens": 64,
                 "shared_prefix_stride_tokens": 128}"#,
         )
         .expect("kv cache config");
-        let config = StageConfig {
+        let mut config = StageConfig {
             model_id: "tiiuae/Falcon-H1-0.5B-Instruct-GGUF:Q4_K_M".to_string(),
             ctx_size: 8192,
             load_mode: skippy_protocol::LoadMode::RuntimeSlice,
             kv_cache: Some(cache),
             ..StageConfig::default()
         };
+        config.batch.checkpoint_align = align;
         Arc::new(
             crate::kv_integration::KvStageIntegration::from_test_state(
                 &config,
@@ -234,12 +241,18 @@ mod tests {
 
     #[test]
     fn a_split_chain_restore_stops_at_the_shared_checkpoint() {
-        let kv = recurrent_kv();
         let tokens = (0..47_503).collect::<Vec<_>>();
-        assert_eq!(chain_restore_tokens(Some(&kv), true, &tokens).len(), 47_360);
+        // On the stride grid, one stride before the tail.
+        let kv = recurrent_kv_aligned(Some(skippy_protocol::CheckpointAlign::Stride));
         assert_eq!(
             chain_restore_tokens(Some(&kv), true, &tokens),
             &tokens[..47_360]
+        );
+        // The default moves it down to the microbatch boundary.
+        let kv = recurrent_kv();
+        assert_eq!(
+            chain_restore_tokens(Some(&kv), true, &tokens),
+            &tokens[..47_104]
         );
     }
 
