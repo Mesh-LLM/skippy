@@ -43,6 +43,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::receipt_lifecycle::begin_generation_receipt;
+use super::session_release::{HeldLocalSession, SessionRelease};
 use super::{LocalGenerationReceiptFinalization, prompt_fits_single_prefill_sample};
 use crate::frontend::generation_commit_batcher::GenerationCommitBatcher;
 
@@ -524,6 +525,12 @@ impl StageOpenAiBackend {
         if receipt_cancelled {
             lifecycle.mark_cancelled();
         }
+        let release = if generation_succeeded {
+            request.session_release
+        } else {
+            SessionRelease::BeforeResponse
+        };
+        let mut held_session = None;
         complete_generation_before_cleanup(
             result,
             || {
@@ -544,8 +551,20 @@ impl StageOpenAiBackend {
                 lifecycle.finish(generation_succeeded);
                 receipt_result
             },
-            || self.cleanup_local_generation_session(&session_id, request.ids),
+            || match release {
+                SessionRelease::BeforeResponse => {
+                    self.cleanup_local_generation_session(&session_id, request.ids);
+                }
+                SessionRelease::AfterResponse => {
+                    held_session = Some(HeldLocalSession::new(
+                        self.clone(),
+                        session_id.clone(),
+                        request.ids.clone(),
+                    ));
+                }
+            },
         )?;
+        cache_stats.held_session = held_session;
         Ok(cache_stats)
     }
 

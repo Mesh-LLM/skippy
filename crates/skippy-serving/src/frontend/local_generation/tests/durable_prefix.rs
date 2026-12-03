@@ -157,6 +157,7 @@ fn failed_long_l3_import_rolls_back_then_reuses_the_short_native_owner() -> Resu
     };
     let stats = backend.generate_local_tokens(
         LocalGeneration {
+            session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
             prompt_token_ids: &prompt,
             recurrent_cache_prefix_token_ids: None,
             shared_system_prefix_tokens: None,

@@ -43,6 +43,7 @@ use crate::frontend::generation::generation_queue_timeout_error;
 use crate::frontend::generation::generation_response_from_generated_text;
 use crate::frontend::generation::template_exposes_reasoning;
 use crate::frontend::generation::{generation_ids, run_blocking_generation_worker};
+use crate::frontend::local_generation::SessionRelease;
 use crate::frontend::request::{
     apply_chat_request_defaults, apply_completion_request_defaults, chat_sampling_config,
     chat_template_options, completion_sampling_config, ensure_chat_runtime_features_supported,
@@ -1109,6 +1110,7 @@ impl StageOpenAiBackend {
                     hook_runtime,
                     Some(&token),
                     ids,
+                    SessionRelease::BeforeResponse,
                     |_| Ok(()),
                 );
                 if worker_context.is_cancelled() {
@@ -1225,9 +1227,9 @@ impl StageOpenAiBackend {
             } else {
                 None
             };
+        let session_release = SessionRelease::configured();
         task::spawn_blocking(crate::telemetry::trace_context::propagate(move || {
-            let _session_permit = session_permit;
-            let _permit = permit;
+            let admission = (session_permit, permit);
             let result = backend.generate_text(
                 prompt,
                 max_tokens,
@@ -1239,6 +1241,7 @@ impl StageOpenAiBackend {
                 hook_runtime,
                 Some(&context.cancellation_token()),
                 ids,
+                session_release,
                 |chunk| {
                     if context.is_cancelled() {
                         return Err(InferenceError::backend("stream receiver cancelled"));
@@ -1254,57 +1257,80 @@ impl StageOpenAiBackend {
                     Ok(())
                 },
             );
-            if context.is_cancelled() {
-                let _ = sender.send_terminal(Err(request_cancelled_error()));
-                return;
-            }
-            match result {
+            let (result, held_session) = match result {
                 Ok(mut output) => {
-                    output.queue_wait_ms = admission_wait_ms;
-                    backend.observe_generation_completed(&output, demand);
-                    let finish_reason = if let Some(parser) = chat_stream_parser.as_mut() {
-                        match parser.finish(&output.text, output.finish_reason) {
-                            Ok((events, reason)) => {
-                                for event in events {
-                                    if sender.send_terminal(Ok(event)).is_err() {
-                                        return;
-                                    }
-                                }
-                                reason
-                            }
-                            Err(error) => {
-                                let _ = sender.send_terminal(Err(error));
-                                return;
-                            }
-                        }
-                    } else {
-                        output.finish_reason
-                    };
-                    if should_emit_stream_usage(include_usage, &context)
-                        && sender
-                            .send_terminal(Ok(GenerationStreamEvent::Usage(
-                                output.usage(),
-                                output.timings(),
-                            )))
-                            .is_err()
-                    {
-                        return;
-                    }
-                    let _ = sender.send_terminal(Ok(GenerationStreamEvent::Done(
-                        finish_reason,
-                        output.receipt.take(),
-                    )));
+                    let held_session = output.held_session.take();
+                    (Ok(output), held_session)
                 }
-                Err(error) => {
-                    backend.observe_generation_failed();
-                    let _ = sender.send_terminal(Err(error));
+                Err(error) => (Err(error), None),
+            };
+            'terminals: {
+                if context.is_cancelled() {
+                    let _ = sender.send_terminal(Err(request_cancelled_error()));
+                    break 'terminals;
+                }
+                match result {
+                    Ok(mut output) => {
+                        output.queue_wait_ms = admission_wait_ms;
+                        backend.observe_generation_completed(&output, demand);
+                        let finish_reason = if let Some(parser) = chat_stream_parser.as_mut() {
+                            match parser.finish(&output.text, output.finish_reason) {
+                                Ok((events, reason)) => {
+                                    for event in events {
+                                        if sender.send_terminal(Ok(event)).is_err() {
+                                            break 'terminals;
+                                        }
+                                    }
+                                    reason
+                                }
+                                Err(error) => {
+                                    let _ = sender.send_terminal(Err(error));
+                                    break 'terminals;
+                                }
+                            }
+                        } else {
+                            output.finish_reason
+                        };
+                        if should_emit_stream_usage(include_usage, &context)
+                            && sender
+                                .send_terminal(Ok(GenerationStreamEvent::Usage(
+                                    output.usage(),
+                                    output.timings(),
+                                )))
+                                .is_err()
+                        {
+                            break 'terminals;
+                        }
+                        let _ = sender.send_terminal(Ok(GenerationStreamEvent::Done(
+                            finish_reason,
+                            output.receipt.take(),
+                        )));
+                    }
+                    Err(error) => {
+                        backend.observe_generation_failed();
+                        let _ = sender.send_terminal(Err(error));
+                    }
                 }
             }
+            end_stream_then_release(sender, held_session, admission);
         }));
         Ok(Box::pin(stream::unfold(rx, |mut rx| async {
             rx.recv().await.map(|item| (item, rx))
         })))
     }
+}
+
+/// Ends the client's stream, then releases what the generation still holds,
+/// then its admission: a lane still dropping its session cannot be admitted
+/// to another request.
+fn end_stream_then_release<Held, Admission>(
+    sender: StreamEventSender,
+    held_session: Held,
+    admission: Admission,
+) {
+    drop(sender);
+    drop(held_session);
+    drop(admission);
 }
 
 #[cfg(test)]

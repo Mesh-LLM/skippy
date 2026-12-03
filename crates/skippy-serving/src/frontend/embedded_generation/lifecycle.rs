@@ -422,6 +422,7 @@ impl StageOpenAiBackend {
     ) -> InferenceResult<GenerationCacheStats> {
         self.generate_local_tokens(
             LocalGeneration {
+                session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
                 prompt_token_ids: request.prompt_token_ids,
                 recurrent_cache_prefix_token_ids: None,
                 shared_system_prefix_tokens: None,

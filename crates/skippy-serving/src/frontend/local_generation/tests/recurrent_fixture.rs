@@ -244,6 +244,7 @@ fn recurrent_prefill_can_use_its_context_without_a_decode_batch_reserve() -> Res
     let mut output = Vec::new();
     backend.generate_local_tokens(
         LocalGeneration {
+            session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
             prompt_token_ids: &prompt,
             recurrent_cache_prefix_token_ids: None,
             shared_system_prefix_tokens: None,

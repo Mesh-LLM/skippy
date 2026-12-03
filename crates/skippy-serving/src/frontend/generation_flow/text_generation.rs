@@ -59,6 +59,7 @@ impl StageOpenAiBackend {
         hook_runtime: Option<tokio::runtime::Handle>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
         ids: InferenceGenerationIds,
+        session_release: crate::frontend::local_generation::SessionRelease,
         on_text_chunk: impl FnMut(&str) -> InferenceResult<()>,
     ) -> InferenceResult<GeneratedText> {
         let generation_timer = PhaseTimer::start();
@@ -284,6 +285,7 @@ impl StageOpenAiBackend {
                     hook_runtime: hook_runtime.clone(),
                     cancellation,
                     ids: &ids,
+                    session_release,
                 },
                 &mut push_token,
             )?,

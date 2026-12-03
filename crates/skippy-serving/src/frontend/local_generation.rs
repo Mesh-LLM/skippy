@@ -6,12 +6,14 @@ mod linear_decode;
 mod native_mtp_decode;
 mod receipt_lifecycle;
 mod resident_prefill;
+mod session_release;
 #[cfg(test)]
 mod tests;
 mod token_generation;
 // Test-only: re-export of the outstanding-capture guard used by
 // iteration_scheduler tests (see token_generation::exact_state_recording).
 pub(in crate::frontend) use dflash_decode::AdaptiveBlocks;
+pub(in crate::frontend) use session_release::{HeldLocalSession, SessionRelease};
 #[cfg(test)]
 pub(crate) use token_generation::CaptureTaskOutstandingGuard;
 #[cfg(test)]

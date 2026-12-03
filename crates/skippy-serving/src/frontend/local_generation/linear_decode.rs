@@ -467,6 +467,7 @@ mod tests {
         );
         let prompt_token_ids = [1, 2];
         let request = LocalGeneration {
+            session_release: crate::frontend::local_generation::SessionRelease::BeforeResponse,
             prompt_token_ids: &prompt_token_ids,
             recurrent_cache_prefix_token_ids: None,
             shared_system_prefix_tokens: None,

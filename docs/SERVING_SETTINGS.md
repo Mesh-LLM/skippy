@@ -312,6 +312,12 @@ Legacy `SKIPPY_KV_CACHE=off` and `SKIPPY_PREFIX_CACHE=off` remain emergency kill
 switches. An explicit request to enable prefix caching while either is active
 fails with an explanation; unset the kill switch to enable the cache.
 
+A streamed request normally drops its session, after the checkpoint it saves at
+the end of the request, before its final chunk is sent.
+`SKIPPY_RELEASE_SESSION_AFTER_RESPONSE=1` ends the response first, then saves and
+drops while the request still holds its lane, so the next request waits for
+them before it starts. Non-streamed responses keep today's order.
+
 ## Option reference
 
 Each setting below has a named CLI flag and a TOML key. New controls are listed
