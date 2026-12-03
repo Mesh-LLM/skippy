@@ -19,8 +19,8 @@ pub use cost::{
     StepCostTerms, StepShape, Ubatch,
 };
 pub use partition::{
-    Exchange, FinishOrder, OutputBoundHint, PLANNED_PROMPTS, PartitionParams, SetupAwarePartition,
-    StallCap,
+    Exchange, FinishOrder, MaxHold, OutputBoundHint, PLANNED_PROMPTS, PartitionParams,
+    SetupAwarePartition, StallCap,
 };
 pub use plan::{
     DecodeRows, Held, HoldReason, PlanError, PlannedChunk, StepClass, StepDecision, StepPlan,
