@@ -1,6 +1,8 @@
 use crate::frontend::generation::StageOpenAiBackend;
-use crate::frontend::iteration_scheduler::DirectSession;
 use crate::frontend::iteration_scheduler::iteration_work::{IterationWork, PromptStart};
+use crate::frontend::iteration_scheduler::{
+    DirectIterationChannel, DirectSession, SchedulerIterationOutcome,
+};
 use skippy_inference_api::{CancellationToken, InferenceError, InferenceResult};
 use skippy_protocol::{BatchConfig, PrefillChunk};
 use skippy_runtime::SamplingConfig;
@@ -89,6 +91,10 @@ impl<'a> PromptPrefill<'a> {
         }
     }
 
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     fn ensure_active(&self) -> InferenceResult<()> {
         if self
             .cancellation
@@ -115,7 +121,69 @@ pub(in crate::frontend) struct SuffixPrefillOutcome {
     pub(in crate::frontend) runtime_lock_hold_ms: f64,
 }
 
+/// One prompt's prefill steps: how many tokens each takes, and where their
+/// results come back.
+pub(super) struct PrefillSteps {
+    chunking: PrefillChunking,
+    channel: DirectIterationChannel,
+}
+
+/// One step's share of a prompt's prefill.
+pub(super) struct PrefillStep {
+    pub(super) outcome: SchedulerIterationOutcome,
+    pub(super) runtime_lock_wait_ms: f64,
+    pub(super) runtime_lock_hold_ms: f64,
+}
+
 impl StageOpenAiBackend {
+    pub(super) fn prefill_steps(&self) -> PrefillSteps {
+        PrefillSteps {
+            chunking: PrefillChunking::resolve(
+                &self.config.batch,
+                self.config.n_ubatch,
+                self.iteration_scheduler.max_iteration_tokens(),
+            ),
+            channel: self.iteration_scheduler.direct_iteration_channel(),
+        }
+    }
+
+    /// The tokens the next step takes of the `remaining` ones, sized now from
+    /// the sessions generating tokens.
+    pub(super) fn next_step_tokens(&self, steps: &PrefillSteps, remaining: usize) -> usize {
+        steps
+            .chunking
+            .next(remaining, self.iteration_scheduler.generating_sessions())
+    }
+
+    /// Runs one step of `prompt`'s prefill. The step carries the prompt's
+    /// start, so the batch policy keeps the prompt's place between steps.
+    pub(super) fn run_prefill_step(
+        &self,
+        prompt: &PromptPrefill<'_>,
+        steps: &PrefillSteps,
+        chunk: &[i32],
+        sampling: Option<&SamplingConfig>,
+        should_sample: bool,
+    ) -> InferenceResult<PrefillStep> {
+        prompt.ensure_active()?;
+        let outcome = self.iteration_scheduler.execute_iteration_on(
+            &steps.channel,
+            prompt.session_id,
+            chunk,
+            &[],
+            sampling,
+            should_sample,
+            IterationWork::Prompt(prompt.start),
+            Some(prompt.deadline),
+            prompt.cancellation,
+        )?;
+        Ok(PrefillStep {
+            runtime_lock_wait_ms: outcome.runtime_lock_wait_ms,
+            runtime_lock_hold_ms: outcome.runtime_lock_hold_ms,
+            outcome,
+        })
+    }
+
     /// Submit deferred suffix chunks as first-class native iterations.
     /// Concurrent requests can therefore share a mixed batch instead of each
     /// cache-aware restore closure monopolizing the runtime through its whole
@@ -135,12 +203,7 @@ impl StageOpenAiBackend {
                 "deferred suffix prefill requires at least one token",
             ));
         }
-        let chunking = PrefillChunking::resolve(
-            &self.config.batch,
-            self.config.n_ubatch,
-            self.iteration_scheduler.max_iteration_tokens(),
-        );
-        let channel = self.iteration_scheduler.direct_iteration_channel();
+        let steps = self.prefill_steps();
         let mut predicted = None;
         let mut chunk_count = 0usize;
         let mut max_batch_size = 0usize;
@@ -148,27 +211,15 @@ impl StageOpenAiBackend {
         let mut runtime_lock_hold_ms = 0.0;
         let mut rest = suffix;
         while !rest.is_empty() {
-            prompt.ensure_active()?;
-            let generating = self.iteration_scheduler.generating_sessions();
-            let (chunk, tail) = rest.split_at(chunking.next(rest.len(), generating));
+            let (chunk, tail) = rest.split_at(self.next_step_tokens(&steps, rest.len()));
             let should_sample = sample_last && tail.is_empty();
-            let outcome = self.iteration_scheduler.execute_iteration_on(
-                &channel,
-                prompt.session_id,
-                chunk,
-                &[],
-                sampling,
-                should_sample,
-                IterationWork::Prompt(prompt.start),
-                Some(prompt.deadline),
-                prompt.cancellation,
-            )?;
+            let step = self.run_prefill_step(prompt, &steps, chunk, sampling, should_sample)?;
             chunk_count = chunk_count.saturating_add(1);
-            max_batch_size = max_batch_size.max(outcome.batch_size);
-            runtime_lock_wait_ms += outcome.runtime_lock_wait_ms;
-            runtime_lock_hold_ms += outcome.runtime_lock_hold_ms;
+            max_batch_size = max_batch_size.max(step.outcome.batch_size);
+            runtime_lock_wait_ms += step.runtime_lock_wait_ms;
+            runtime_lock_hold_ms += step.runtime_lock_hold_ms;
             if should_sample {
-                predicted = Some(outcome.predicted);
+                predicted = Some(step.outcome.predicted);
             }
             rest = tail;
         }

@@ -140,6 +140,64 @@ impl StageOpenAiBackend {
         true
     }
 
+    /// Record the checkpoint at `checkpoint_tokens` from the snapshot its
+    /// pass kept, after that pass, FIFO with the session's iterations. The
+    /// snapshot is saved, or released when nothing is kept.
+    pub(in crate::frontend) fn enqueue_snapshot_record(
+        &self,
+        session_id: &str,
+        ids: &InferenceGenerationIds,
+        checkpoint_tokens: Vec<i32>,
+        decision_prefix: &'static str,
+        snapshot: skippy_runtime::PendingSnapshot,
+    ) -> bool {
+        let scheduler_backend = self.clone();
+        let scheduler_session_id = session_id.to_string();
+        let scheduler_ids = ids.clone();
+        #[cfg(test)]
+        let capture_outstanding_guard = self.kv.as_ref().map(|kv| {
+            CaptureTaskOutstandingGuard::new(std::sync::Arc::clone(
+                &kv.exact_state_captures_outstanding,
+            ))
+        });
+        let enqueue = self.iteration_scheduler.execute_runtime_detached(
+            "feature-snapshot-checkpoint",
+            move |runtime| {
+                #[cfg(test)]
+                let _capture_outstanding_guard = capture_outstanding_guard;
+                let Some(kv) = scheduler_backend.kv.as_ref() else {
+                    let _ = runtime.release_snapshot(&scheduler_session_id, snapshot);
+                    return;
+                };
+                let base =
+                    scheduler_backend.local_kv_message_base(&scheduler_session_id, &scheduler_ids);
+                let identity =
+                    kv.prefill_identity(&scheduler_backend.config, &base, 0, &checkpoint_tokens);
+                scheduler_backend.record_resident_checkpoint(
+                    runtime,
+                    &scheduler_session_id,
+                    &scheduler_ids,
+                    &identity,
+                    &checkpoint_tokens,
+                    decision_prefix,
+                    Some(snapshot),
+                );
+            },
+        );
+        if let Err(error) = enqueue {
+            let mut attrs = self.openai_attrs(ids);
+            attrs.insert(
+                "skippy.kv.decision".to_string(),
+                json!(format!("{decision_prefix}_scheduler_error")),
+            );
+            attrs.insert("skippy.kv.error".to_string(), json!(error.to_string()));
+            self.telemetry
+                .emit("stage.openai_kv_record_decision", attrs);
+            return false;
+        }
+        true
+    }
+
     /// Record a recurrent state only when the native session is at the exact
     /// token boundary named by `checkpoint_tokens`.
     ///
@@ -245,6 +303,7 @@ impl StageOpenAiBackend {
                 &identity,
                 checkpoint_tokens,
                 decision_prefix,
+                None,
             );
             #[cfg(test)]
             {
@@ -409,6 +468,9 @@ impl StageOpenAiBackend {
     }
 
     /// Keep a resident checkpoint and report whether it was kept, and why not.
+    /// `snapshot`: the state a pass kept for this boundary; `None` records the
+    /// session standing at it.
+    #[allow(clippy::too_many_arguments)]
     fn record_resident_checkpoint(
         &self,
         runtime: &mut RuntimeState,
@@ -417,12 +479,26 @@ impl StageOpenAiBackend {
         identity: &PrefillKvIdentity,
         checkpoint_tokens: &[i32],
         decision_prefix: &str,
+        snapshot: Option<skippy_runtime::PendingSnapshot>,
     ) -> bool {
         let Some(kv) = self.kv.as_ref() else {
+            if let Some(unsaved) = snapshot {
+                let _ = runtime.release_snapshot(session_id, unsaved);
+            }
             return false;
         };
-        let outcome =
-            kv.record_resident_prefix_outcome(runtime, session_id, identity, checkpoint_tokens);
+        let outcome = match snapshot {
+            None => {
+                kv.record_resident_prefix_outcome(runtime, session_id, identity, checkpoint_tokens)
+            }
+            Some(snapshot) => kv.record_resident_snapshot(
+                runtime,
+                session_id,
+                identity,
+                checkpoint_tokens,
+                snapshot,
+            ),
+        };
         let mut attrs = self.openai_attrs(ids);
         attrs.insert(
             "skippy.kv.checkpoint_token_count".to_string(),
@@ -487,7 +563,7 @@ fn insert_resident_skip_attrs(
 ) {
     attrs.insert("skippy.kv.skip_reason".to_string(), json!(skip.reason()));
     match skip {
-        ResidentRecordSkip::RecordingOff => {}
+        ResidentRecordSkip::RecordingOff | ResidentRecordSkip::SnapshotMissed => {}
         ResidentRecordSkip::PositionMismatch { session_tokens } => {
             attrs.insert(
                 "skippy.kv.runtime_token_count".to_string(),
