@@ -408,3 +408,22 @@ fn a_piped_session_stops_when_a_decision_is_refused() {
         )]
     );
 }
+
+#[test]
+fn a_piped_session_stops_at_an_unknown_model() {
+    let endpoint = Endpoint::answering(serving);
+    let error = failure(session(&endpoint, "qwen", &[":model llama", "hello"]));
+    assert!(error.contains("no served model named \"llama\""), "{error}");
+    assert_eq!(endpoint.finish(), [Request::models()]);
+}
+
+#[test]
+fn a_piped_session_stops_when_the_models_cannot_be_listed() {
+    let endpoint = Endpoint::answering(|request| match request.route.as_str() {
+        "GET /v1/models" => Reply::error("503 Service Unavailable", "still loading"),
+        _ => serving(request),
+    });
+    let error = failure(session(&endpoint, "qwen", &[":model gemma", "hello"]));
+    assert!(error.contains("list models"), "{error}");
+    assert_eq!(endpoint.finish(), [Request::models()]);
+}

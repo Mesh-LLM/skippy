@@ -78,7 +78,8 @@ fn run_session(
         };
         let text = line.trim();
         if let Some(target) = models::selection(text) {
-            models::select(client, endpoint, &mut model, target)?;
+            let selected = models::select(client, endpoint, &mut model, target);
+            report_request(input, ":model", selected)?;
             continue;
         }
         match text {
