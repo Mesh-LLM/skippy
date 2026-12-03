@@ -287,19 +287,20 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         with:
           script: |
-            const { SOURCE_SHA: sha, PROFILE: profile, PLAN: plan, ROUTE: route, REQUIRED: required,
-              RESULT: cuda, METAL: metal, PUBLICATION: publication, COMPARISON: comparison,
-              RELEASE_CANDIDATE: candidate, RUN_URL: url } = process.env;
+            const { SOURCE_SHA: sha, PROFILE: profile, PLAN: plan, ROUTE: route, REQUIRED: required, RESULT: cuda,
+              METAL: metal, PUBLICATION: publication, COMPARISON: comparison, RELEASE_CANDIDATE: candidate,
+              RUN_URL: url } = process.env;
             if (!/^[a-f0-9]{40}$/i.test(sha)) throw new Error('Invalid qualification source SHA');
             const pullRequest = context.eventName === 'pull_request_target';
             const nightly = process.env.PUBLICATION_REQUIRED === 'true';
+            const compare = !nightly && (pullRequest || context.eventName === 'workflow_dispatch' || Boolean(candidate));
+            // A complete PR diff that touches nothing the route selects runs no native job on either backend.
             const unrelated = pullRequest && route === 'success' && required === 'false' &&
               plan === 'skipped' && cuda === 'skipped' && metal === 'skipped';
-            const compare = !nightly && (pullRequest || context.eventName === 'workflow_dispatch' || Boolean(candidate));
             const qualified = cuda === 'success' && metal === 'success';
             const passed = unrelated || ((!pullRequest || (route === 'success' && required === 'true')) &&
-              plan === 'success' && qualified &&
-              (!nightly || publication === 'success') && (!compare || comparison === 'success'));
+              plan === 'success' && qualified && (!nightly || publication === 'success') &&
+              (!compare || comparison === 'success'));
             const description = unrelated
               ? 'Not required for changed paths'
               : passed

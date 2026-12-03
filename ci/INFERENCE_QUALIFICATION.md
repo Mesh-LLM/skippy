@@ -16,9 +16,10 @@ The protected same-repository PR controller starts without a native path filter.
 It paginates the complete current PR file list and applies the `inference` rules
 in protected-main `.github/path-filters.yml`, including removed/renamed paths.
 An implementation change after the first 300 files still requires all eleven PR
-configurations, seven on Spark and four on Metal. Incomplete file lists, API errors and changed source/base identity
-fail routing; they never produce a passing skip. A complete unrelated diff reports
-`Not required for changed paths` without admission or native dispatch.
+configurations, seven on the Spark and four on Metal. Incomplete file lists, API
+errors and changed source/base identity fail routing; they never produce a
+passing skip. A complete unrelated diff reports `Not required for changed paths`
+without admission or native dispatch.
 
 Fork target events remain skipped. Approved forks use their existing protected
 controller's full-file route and unchanged admission boundary. Required runs
@@ -60,6 +61,9 @@ Memory budgets must include actual quantized weights, native allocations,
 context/cache capacity, concurrency and an operating-system reserve. Nominal
 parameter counts are not memory budgets. Admit the measured footprint before
 executing; insufficient capacity must queue or fail. There is no passing skip.
+
+Comparisons between commits are a separate workflow with its own rules: see
+[`INFERENCE_PERFORMANCE.md`](INFERENCE_PERFORMANCE.md).
 
 ## Evidence and checks
 

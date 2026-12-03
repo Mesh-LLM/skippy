@@ -38,11 +38,12 @@ const script = summary.split('          script: |\n')[1].replace(/^ {12}/gm, '')
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const evaluate = new AsyncFunction('process', 'context', 'github', 'core', script);
 
-async function status(profile, publication, result = 'success', plan = 'success', eventName = 'schedule', route = 'success', required = 'true', metal = result) {
+async function status(profile, publication, result = 'success', plan = 'success', eventName = 'schedule', route = 'success',
+  required = 'true', metal = result) {
   const statuses = [], failures = [];
   await evaluate({ env: {
-    SOURCE_SHA: 'a'.repeat(40), PROFILE: profile, PLAN: plan, RESULT: result, ROUTE: route, REQUIRED: required, METAL: metal,
-    COMPARISON: 'success', PUBLICATION_REQUIRED: String(profile === 'nightly'), PUBLICATION: publication, RUN_URL: 'https://example.invalid/run',
+    SOURCE_SHA: 'a'.repeat(40), PROFILE: profile, PLAN: plan, RESULT: result, METAL: metal, ROUTE: route, REQUIRED: required,
+    PUBLICATION_REQUIRED: String(profile === 'nightly'), COMPARISON: 'success', PUBLICATION: publication, RUN_URL: 'https://example.invalid/run',
   } }, { eventName, repo: { owner: 'Mesh-LLM', repo: 'skippy' } }, {
     rest: { repos: { createCommitStatus: async value => statuses.push(value) } },
   }, { setFailed: message => failures.push(message),
