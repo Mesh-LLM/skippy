@@ -64,9 +64,9 @@ class FailureDiagnosticsTests(unittest.TestCase):
             def stop(_server):
                 self.assertTrue((output / "failure-diagnostics.json").exists())
             with patch.dict(execute.__globals__, {
-                "authority": lambda: ("a" * 40, "GB10"),
+                "authority": lambda _: ("a" * 40, "GB10", None),
                 "plan": lambda *_: {"rows": [{"id": "fixture-standalone"}]},
-                "record": Mock(), "available_memory": lambda: 10**15,
+                "record": Mock(), "available_memory": lambda _: 10**15,
                 "fixture": lambda _: {"files": [{"size": 1}], "repo": "Fixture/Model", "revision": "b" * 40},
                 "admit": Mock(), "port_available": Mock(), "start": lambda *_args, **_kw: server,
                 "stop": stop, "wait_for": Mock(side_effect=RuntimeError("CUDA startup exited")),
