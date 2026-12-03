@@ -8,6 +8,7 @@
 
 mod cost;
 mod elastic;
+mod elastic_cost;
 #[allow(clippy::needless_range_loop, clippy::field_reassign_with_default)]
 #[rustfmt::skip]
 pub mod elastic_wave;
@@ -24,6 +25,10 @@ pub use cost::{
     StepCostTerms, StepShape, Ubatch,
 };
 pub use elastic::{Calibration, Conformed, ElasticWave, WaveDecision, WaveOptions, WaveVariant};
+pub use elastic_cost::{
+    BuildId, CacheLoad, CacheOutcome, Calibrated, CostCache, CostCalibration, CostCoefficients,
+    CostKey, CostOrigin, ElasticWaveCost, MissReason, ProbePlan,
+};
 pub use partition::{
     Exchange, FinishOrder, MaxHold, OutputBoundHint, PLANNED_PROMPTS, PartitionParams,
     SetupAwarePartition, StallCap,

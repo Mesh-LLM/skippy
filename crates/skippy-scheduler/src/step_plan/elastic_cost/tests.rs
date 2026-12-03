@@ -1,0 +1,334 @@
+use super::super::elastic_wave::{
+    CalibrationProbe, DeviceLane, StepFeatures, StepTimeEstimator, startup_calibration_probes,
+};
+use super::super::*;
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn n(value: usize) -> NonZeroUsize {
+    NonZeroUsize::new(value).unwrap()
+}
+
+const TRUTH: [f64; 8] = [13.6, 0.88, 0.0, 0.17, 3.0, -1.0, 1.15, 0.0];
+
+fn truth_ms(probe: &CalibrationProbe) -> f64 {
+    probe
+        .features
+        .as_vec()
+        .iter()
+        .zip(TRUTH)
+        .map(|(x, t)| x * t)
+        .sum()
+}
+
+fn key(build: &str) -> CostKey {
+    CostKey {
+        device_id: "gpu-0".into(),
+        model_sha256: "00fe7986abcdef123456".into(),
+        kv_type: "q8_0".into(),
+        build: BuildId::new(build).unwrap(),
+    }
+}
+
+fn scratch_dir() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "elastic-cost-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    dir
+}
+
+fn shape(rows: usize, tokens: usize, prompts: usize, deepest: usize) -> StepShape {
+    StepShape {
+        decode_rows: rows,
+        prompt_tokens: tokens,
+        prompts,
+        deepest_context: deepest,
+    }
+}
+
+#[test]
+fn the_step_shape_maps_to_his_features() {
+    let cost = ElasticWaveCost::cold(Ubatch::DEFAULT);
+    let twin = StepTimeEstimator::new_uncalibrated(DeviceLane::Gpu);
+    let step = shape(3, 1_500, 2, 4_200);
+    let features = StepFeatures {
+        n_decode: 3,
+        n_prefill_prompts: 2,
+        prefill_tokens: 1_500,
+        avg_ctx_k: 4.2,
+        extra_ubatches: 2,
+    };
+    assert_eq!(
+        cost.predict(&step),
+        Duration::from_secs_f64(twin.predict_ms(features) / 1_000.0)
+    );
+    assert_eq!(cost.origin(), CostOrigin::Cold);
+}
+
+#[test]
+fn completed_steps_refit_it_like_his_estimator() {
+    let mut cost = ElasticWaveCost::cold(Ubatch::DEFAULT);
+    let mut twin = StepTimeEstimator::new_uncalibrated(DeviceLane::Gpu);
+    let step = shape(3, 1_500, 1, 4_000);
+    cost.observe(&step, Duration::from_millis(400));
+    twin.observe(
+        StepFeatures {
+            n_decode: 3,
+            n_prefill_prompts: 1,
+            prefill_tokens: 1_500,
+            avg_ctx_k: 4.0,
+            extra_ubatches: 2,
+        },
+        400.0,
+    );
+    assert_eq!(cost.coefficients().theta(), twin.coefficients());
+    assert_eq!(cost.origin(), CostOrigin::Cold);
+    let observed = cost
+        .telemetry()
+        .into_iter()
+        .find(|(name, _)| *name == "cost_observed")
+        .unwrap();
+    assert_eq!(observed.1, 1.0);
+}
+
+#[test]
+fn coefficients_are_plain_data_that_can_be_replaced_at_run_time() {
+    assert!(CostCoefficients::new([f64::NAN; 8], 1.0).is_none());
+    assert!(CostCoefficients::new(TRUTH, -1.0).is_none());
+    let provided = CostCoefficients::new(TRUTH, 0.65).unwrap();
+    let mut cost = ElasticWaveCost::cold(Ubatch::DEFAULT);
+    cost.provide(provided);
+    assert_eq!(cost.origin(), CostOrigin::Provided);
+    assert_eq!(cost.coefficients(), provided);
+    let ms = cost.predict(&shape(4, 0, 0, 0)).as_secs_f64() * 1_000.0;
+    assert!((ms - (13.6 + 4.0 * 0.88)).abs() < 1e-6);
+    let origin = cost
+        .telemetry()
+        .into_iter()
+        .find(|(name, _)| *name == "cost_origin")
+        .unwrap();
+    assert_eq!(origin.1, 3.0);
+}
+
+#[test]
+fn it_prices_steps_for_a_policy_through_the_trait_object() {
+    let cost: Box<dyn StepCostModel> = Box::new(ElasticWaveCost::cold(Ubatch::DEFAULT));
+    let gens = [GeneratingRequest {
+        produced: 1,
+        since_last_token: Duration::from_millis(1),
+        output_bound: None,
+        context_tokens: 600,
+    }];
+    let waiting = [WaitingPrompt {
+        order: 0,
+        remaining: n(524),
+        done: 0,
+        waited: Duration::from_millis(1),
+        offer: Some(ChunkOffer::whole_or_part(n(524))),
+        capture: CaptureMode::Snapshot,
+        output_bound: None,
+        prefix: None,
+        next_checkpoint: None,
+    }];
+    let limits = StepLimits {
+        lanes: n(4),
+        step_tokens: StepTokens::new(n(2_048)),
+        grid: ChunkGrid::DEFAULT,
+        min_chunk: MinChunk::DEFAULT,
+        pool_room_tokens: None,
+    };
+    let view = StepView::new(&gens, &waiting, limits).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    let decision = policy.plan(&view, cost.as_ref()).unwrap();
+    assert!(decision.predicted > Duration::ZERO);
+}
+
+#[test]
+fn probes_recover_the_backend_and_the_runs_are_counted() {
+    let plan = ProbePlan {
+        warmup: 2,
+        repeats: n(3),
+    };
+    let mut runs = 0;
+    let calibrated = CostCalibration::Probes(plan).calibrate(Ubatch::DEFAULT, |probe| {
+        runs += 1;
+        Some(Duration::from_secs_f64(truth_ms(probe) / 1_000.0))
+    });
+    assert_eq!(runs, 7 * (2 + 3));
+    assert_eq!(calibrated.cost.origin(), CostOrigin::Probes);
+    assert!((calibrated.cost.coefficients().theta()[0] - 13.6).abs() < 1e-6);
+    assert_eq!(calibrated.cache, CacheOutcome::NotUsed);
+}
+
+#[test]
+fn the_median_of_the_repeats_ignores_one_slow_run() {
+    let plan = ProbePlan {
+        warmup: 0,
+        repeats: n(5),
+    };
+    let mut calls = 0;
+    let calibrated = CostCalibration::Probes(plan).calibrate(Ubatch::DEFAULT, |probe| {
+        calls += 1;
+        let spike = if calls % 5 == 0 { 50.0 } else { 0.0 };
+        Some(Duration::from_secs_f64((truth_ms(probe) + spike) / 1_000.0))
+    });
+    assert!((calibrated.cost.coefficients().theta()[0] - 13.6).abs() < 1e-6);
+}
+
+#[test]
+fn calibration_is_off_unless_switched_on() {
+    assert_eq!(CostCalibration::default(), CostCalibration::Off);
+    let mut runs = 0;
+    let calibrated = CostCalibration::Off.calibrate(Ubatch::DEFAULT, |_| {
+        runs += 1;
+        None
+    });
+    assert_eq!(runs, 0);
+    assert_eq!(calibrated.cost.origin(), CostOrigin::Cold);
+}
+
+#[test]
+fn a_probe_that_cannot_run_leaves_the_cost_cold() {
+    let calibrated =
+        CostCalibration::Probes(ProbePlan::default()).calibrate(Ubatch::DEFAULT, |_| None);
+    assert_eq!(calibrated.cost.origin(), CostOrigin::Cold);
+}
+
+fn cached(dir: &Path, build: &str) -> CostCalibration {
+    CostCalibration::ProbesCached {
+        plan: ProbePlan {
+            warmup: 0,
+            repeats: n(1),
+        },
+        cache: CostCache::new(dir.to_path_buf()),
+        key: key(build),
+    }
+}
+
+fn truthful(probe: &CalibrationProbe) -> Option<Duration> {
+    Some(Duration::from_secs_f64(truth_ms(probe) / 1_000.0))
+}
+
+#[test]
+fn the_cache_is_written_once_and_read_back_without_running_a_probe() {
+    let dir = scratch_dir();
+    let first = cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, truthful);
+    assert_eq!(first.cache, CacheOutcome::Stored);
+    let mut runs = 0;
+    let second = cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, |probe| {
+        runs += 1;
+        truthful(probe)
+    });
+    assert_eq!(runs, 0);
+    assert_eq!(second.cache, CacheOutcome::Hit);
+    assert_eq!(second.cost.origin(), CostOrigin::Cache);
+    assert!((second.cost.coefficients().theta()[3] - 0.17).abs() < 1e-5);
+    let leftovers: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn another_build_does_not_read_the_file_of_this_one() {
+    let dir = scratch_dir();
+    cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, truthful);
+    let cache = CostCache::new(dir.clone());
+    let mut other = key("build-b");
+    assert_eq!(cache.load(&other), CacheLoad::Miss(MissReason::Absent));
+    // Same file name, different build line: a mismatch, not a hit.
+    fs::copy(cache.path(&key("build-a")), cache.path(&other)).unwrap();
+    assert_eq!(cache.load(&other), CacheLoad::Miss(MissReason::KeyMismatch));
+    other.build = BuildId::new("build-a").unwrap();
+    assert!(matches!(cache.load(&other), CacheLoad::Hit(_)));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_corrupt_file_falls_back_to_the_probes_and_is_replaced() {
+    let dir = scratch_dir();
+    let cache = CostCache::new(dir.clone());
+    fs::create_dir_all(&dir).unwrap();
+    let path = cache.path(&key("build-a"));
+    let garbage: [&str; 4] = [
+        "not a profile",
+        "version=1\ndevice_id=gpu-0\nmodel_sha256=00fe7986abcdef123456\nkv_type=q8_0\nckpt_cost_ms=1\ntheta=NaN,1,1,1,1,1,1,1\nbuild=build-a\n",
+        "version=1\n",
+        "",
+    ];
+    garbage.iter().for_each(|text| {
+        fs::write(&path, text).unwrap();
+        assert_eq!(
+            cache.load(&key("build-a")),
+            CacheLoad::Miss(MissReason::Corrupt)
+        );
+        let calibrated = cached(&dir, "build-a").calibrate(Ubatch::DEFAULT, truthful);
+        assert_eq!(calibrated.cost.origin(), CostOrigin::Probes);
+        assert_eq!(calibrated.cache, CacheOutcome::Stored);
+        assert!(matches!(cache.load(&key("build-a")), CacheLoad::Hit(_)));
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_cache_that_cannot_be_written_is_not_an_error() {
+    let dir = scratch_dir();
+    fs::create_dir_all(&dir).unwrap();
+    let blocker = dir.join("file");
+    fs::write(&blocker, "x").unwrap();
+    let under_a_file = CostCalibration::ProbesCached {
+        plan: ProbePlan::default(),
+        cache: CostCache::new(blocker.join("below")),
+        key: key("build-a"),
+    };
+    let calibrated = under_a_file.calibrate(Ubatch::DEFAULT, truthful);
+    assert_eq!(calibrated.cache, CacheOutcome::NotStored);
+    assert_eq!(calibrated.cost.origin(), CostOrigin::Probes);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_cache_directory_follows_the_data_directory_convention() {
+    let dir = |env: Option<&str>, local: Option<&str>, home: Option<&str>| {
+        CostCache::default_dir(
+            env.map(OsString::from),
+            local.map(PathBuf::from),
+            home.map(PathBuf::from),
+        )
+    };
+    assert_eq!(
+        dir(Some("/data"), Some("/local"), Some("/home/u")),
+        Some(PathBuf::from("/data/step-cost"))
+    );
+    assert_eq!(
+        dir(Some(""), Some("/local"), Some("/home/u")),
+        Some(PathBuf::from("/local/skippy/step-cost"))
+    );
+    assert_eq!(
+        dir(None, None, Some("/home/u")),
+        Some(PathBuf::from("/home/u/.skippy/step-cost"))
+    );
+    assert_eq!(dir(None, None, None), None);
+}
+
+#[test]
+fn a_build_id_is_one_non_empty_line() {
+    assert!(BuildId::new("").is_none());
+    assert!(BuildId::new("a\nb").is_none());
+    assert_eq!(
+        BuildId::new("0.80.0+927e296c").unwrap().as_str(),
+        "0.80.0+927e296c"
+    );
+}
+
+#[test]
+fn the_probe_suite_is_his_seven() {
+    assert_eq!(startup_calibration_probes().len(), 7);
+}
