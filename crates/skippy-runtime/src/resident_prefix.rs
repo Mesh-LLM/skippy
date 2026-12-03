@@ -133,3 +133,95 @@ fn check_export_size(status: Status, error: *mut skippy_ffi::Error) -> Result<()
         ensure_ok(status, error)
     }
 }
+
+/// A state the session's next prefill pass was asked to keep. It is settled
+/// once: saved as a resident prefix or released. Not `Clone`, so one request
+/// cannot be saved twice.
+#[must_use = "a granted snapshot holds a recurrent cell until it is saved or released"]
+#[derive(Debug, PartialEq, Eq)]
+pub struct PendingSnapshot {
+    token_count: u64,
+}
+
+impl PendingSnapshot {
+    /// The tokens the snapshot holds once its pass has run.
+    pub fn token_count(&self) -> u64 {
+        self.token_count
+    }
+}
+
+/// What the native memory answered a snapshot request.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SnapshotRequest {
+    Granted(PendingSnapshot),
+    Refused,
+}
+
+/// Whether a granted snapshot's pass made the copy it was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotSave {
+    Saved,
+    Missed,
+}
+
+impl StageSession {
+    /// Asks the next prefill pass to keep the recurrent state after `token_count`
+    /// tokens. Refused where the native memory cannot copy a state out of a pass
+    /// or the boundary is not ahead of the session: the prefill must then stop
+    /// at the boundary.
+    pub fn request_snapshot(&mut self, token_count: u64) -> Result<SnapshotRequest> {
+        let mut granted = false;
+        let mut error = ptr::null_mut();
+        // SAFETY: The session is live and both output pointers are valid for this call.
+        let status = unsafe {
+            native_call!(skippy_session_request_snapshot(
+                self.raw,
+                token_count,
+                &mut granted,
+                &mut error,
+            ))
+        };
+        ensure_ok(status, error)?;
+        Ok(if granted {
+            SnapshotRequest::Granted(PendingSnapshot { token_count })
+        } else {
+            SnapshotRequest::Refused
+        })
+    }
+
+    /// Saves a granted snapshot as the resident prefix `cache_seq_id`, once its
+    /// pass has run. `Missed` saves nothing: the pass had no cell for the copy.
+    pub fn save_snapshot_prefix(
+        &mut self,
+        snapshot: PendingSnapshot,
+        cache_seq_id: i32,
+    ) -> Result<SnapshotSave> {
+        let mut made = false;
+        let mut error = ptr::null_mut();
+        // SAFETY: The session is live and both output pointers are valid for this call.
+        let status = unsafe {
+            native_call!(skippy_session_save_snapshot_prefix(
+                self.raw,
+                cache_seq_id,
+                snapshot.token_count,
+                &mut made,
+                &mut error,
+            ))
+        };
+        ensure_ok(status, error)?;
+        Ok(if made {
+            SnapshotSave::Saved
+        } else {
+            SnapshotSave::Missed
+        })
+    }
+
+    /// Drops a granted snapshot that will not be saved, with its cell.
+    pub fn release_snapshot(&mut self, snapshot: PendingSnapshot) -> Result<()> {
+        let PendingSnapshot { .. } = snapshot;
+        let mut error = ptr::null_mut();
+        // SAFETY: The session is live and the error pointer is valid for this call.
+        let status = unsafe { native_call!(skippy_session_release_snapshot(self.raw, &mut error)) };
+        ensure_ok(status, error)
+    }
+}

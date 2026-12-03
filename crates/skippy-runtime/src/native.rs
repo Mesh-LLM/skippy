@@ -217,6 +217,16 @@ impl StageModel {
             .then(|| unsafe { skippy_ffi::skippy_model_kv_pool_cells(self.inner.raw) })
     }
 
+    /// Whether a resident prefix can be saved from a state requested in the
+    /// middle of a prefill: a model whose graph copies it out of the pass, and
+    /// memory that keeps no rollback. False for the dummy model.
+    pub fn takes_snapshots(&self) -> bool {
+        self.has_native_model()
+            && unsafe { skippy_ffi::skippy_model_memory_cache_capabilities(self.inner.raw) }
+                & skippy_ffi::bindings::skippy::skippy_memory_cache_capability::Snapshots as u32
+                != 0
+    }
+
     /// Keeps freed recurrent checkpoint buffers for later saves, up to
     /// `max_bytes`, and allocates up to two per lane now. Returns the bytes
     /// then held for reuse: none for the dummy model or without recurrent memory.
