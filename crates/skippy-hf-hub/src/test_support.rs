@@ -1,10 +1,26 @@
 //! Test-only helpers shared across unit test modules.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
-use crate::HFClient;
+use crate::{HFClient, HFClientBuilder};
+
+pub(crate) fn fixture_client_builder(endpoint: impl Into<String>) -> HFClientBuilder {
+    HFClient::builder()
+        .endpoint(endpoint)
+        .client_builder(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+        })
+        .token("test-token")
+        .retry_max_attempts(0)
+}
 
 /// Read a complete HTTP request head. An early hangup is an incomplete request.
 pub(crate) async fn read_request_head(socket: &mut TcpStream) -> Option<String> {
@@ -26,6 +42,13 @@ pub(crate) async fn read_request_head(socket: &mut TcpStream) -> Option<String> 
 /// `{endpoint}` in a response expands to the server's base URL, so routes can redirect to
 /// each other. Abort the returned handle when the test is done.
 pub(crate) async fn mock_hub(routes: &[(&str, &str)]) -> (HFClient, JoinHandle<()>) {
+    let (client, server, _) = counted_mock_hub(routes).await;
+    (client, server)
+}
+
+pub(crate) async fn counted_mock_hub(
+    routes: &[(&str, &str)],
+) -> (HFClient, JoinHandle<()>, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let routes: Vec<_> = routes
@@ -37,12 +60,15 @@ pub(crate) async fn mock_hub(routes: &[(&str, &str)]) -> (HFClient, JoinHandle<(
             )
         })
         .collect();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let server_requests = Arc::clone(&requests);
     let server = tokio::spawn(async move {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
             let Some(request) = read_request_head(&mut socket).await else {
                 continue;
             };
+            server_requests.fetch_add(1, Ordering::Relaxed);
             let Some(request_line) = request.lines().next() else {
                 continue;
             };
@@ -56,12 +82,6 @@ pub(crate) async fn mock_hub(routes: &[(&str, &str)]) -> (HFClient, JoinHandle<(
             let _ = socket.write_all(response.as_bytes()).await;
         }
     });
-    let client = HFClient::builder()
-        .endpoint(endpoint)
-        .client_builder(|| reqwest::Client::builder().no_proxy())
-        .token("test-token")
-        .retry_max_attempts(0)
-        .build()
-        .unwrap();
-    (client, server)
+    let client = fixture_client_builder(endpoint).build().unwrap();
+    (client, server, requests)
 }

@@ -422,7 +422,7 @@ impl<T: RepoType> HFRepository<T> {
                 .metadata()
                 .is_ok_and(|meta| meta.is_file() && meta.len() == file_size)
         {
-            emit_local_file_complete(params, file_size);
+            emit_file_complete(params, file_size);
             return Ok(existing);
         }
 
@@ -447,7 +447,7 @@ impl<T: RepoType> HFRepository<T> {
         if let Some(file_hash) = file_hash {
             if local.has_completed_xet_file(file_size, params.force_download) {
                 let path = local.publish_staged().await?;
-                emit_local_file_complete(params, file_size);
+                emit_file_complete(params, file_size);
                 return Ok(path);
             }
             self.xet_download_to_path(
@@ -520,7 +520,7 @@ impl<T: RepoType> HFRepository<T> {
         )
         .await?;
         let path = local.publish(transfer_path).await?;
-        emit_local_file_complete(params, file_size);
+        emit_file_complete(params, file_size);
         Ok(path)
     }
 
@@ -561,31 +561,22 @@ impl<T: RepoType> HFRepository<T> {
         })
     }
 
-    /// Resolve the cached commit and ETag together from the same snapshot.
-    /// If the snapshot is a regular file because symlinks are unavailable,
-    /// `read_link` returns `None` and conditional requests are skipped.
+    /// Read the ETag from the same snapshot as the commit used for the request.
+    /// Regular-file snapshots do not have a symlink target to supply an ETag.
     #[cfg(not(target_family = "wasm"))]
     fn find_cached_file_version(
         &self,
         repo_folder: &str,
-        revision: &str,
+        commit: &str,
         filename: &str,
     ) -> Option<CachedFileVersion> {
-        let cache_dir = self.hf_client.cache_dir();
-
-        let commit_hash = if cache::is_commit_hash(revision) {
-            Some(revision.to_string())
-        } else {
-            cache::read_ref_sync(cache_dir, repo_folder, revision)
-                .ok()
-                .flatten()
-        };
-
-        let hash = commit_hash?;
-        let snap = cache::snapshot_path(cache_dir, repo_folder, &hash, filename);
+        let snap = cache::snapshot_path(self.hf_client.cache_dir(), repo_folder, commit, filename);
         let target = std::fs::read_link(&snap).ok()?;
         let etag = target.file_name()?.to_str()?.to_string();
-        Some(CachedFileVersion { commit: hash, etag })
+        Some(CachedFileVersion {
+            commit: commit.to_owned(),
+            etag,
+        })
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -687,8 +678,23 @@ impl<T: RepoType> HFRepository<T> {
             &params.filename,
         )?;
 
+        let pinned_revision = cache::is_commit_hash(revision);
+        let cached_ref = if pinned_revision {
+            None
+        } else {
+            cache::read_ref_sync(cache_dir, repo_folder, revision)
+                .ok()
+                .flatten()
+        };
+        let cached_commit = if pinned_revision {
+            Some(revision)
+        } else {
+            cached_ref.as_deref()
+        };
         let cached_version = if !force_download {
-            self.find_cached_file_version(repo_folder, revision, &params.filename)
+            cached_commit.and_then(|commit| {
+                self.find_cached_file_version(repo_folder, commit, &params.filename)
+            })
         } else {
             None
         };
@@ -717,12 +723,12 @@ impl<T: RepoType> HFRepository<T> {
                     false,
                 )
                 .await?;
-                if response_commit.is_some() && !cache::is_commit_hash(revision) {
+                if response_commit.is_some() && !pinned_revision {
                     cache::write_ref_if_current(
                         cache_dir,
                         repo_folder,
                         revision,
-                        &version.commit,
+                        Some(&version.commit),
                         &commit_hash,
                     )
                     .await?;
@@ -801,20 +807,17 @@ impl<T: RepoType> HFRepository<T> {
         let snapshot_path =
             cache::snapshot_path(cache_dir, repo_folder, &commit_hash, &params.filename);
         if snapshot_path.exists() && !force_download {
-            if !cache::is_commit_hash(revision)
-                && let Err(error) =
-                    cache::write_ref(cache_dir, repo_folder, revision, &commit_hash).await
-            {
-                tracing::debug!(%error, revision, %commit_hash, "failed to update cache ref for existing snapshot");
+            if !pinned_revision {
+                update_snapshot_ref(
+                    cache_dir,
+                    repo_folder,
+                    revision,
+                    cached_ref.as_deref(),
+                    &commit_hash,
+                )
+                .await;
             }
-            params.progress.emit(DownloadEvent::Progress {
-                files: vec![FileProgress {
-                    filename: params.filename.clone(),
-                    bytes_completed: file_size,
-                    total_bytes: file_size,
-                    status: FileStatus::Complete,
-                }],
-            });
+            emit_file_complete(params, file_size);
             return Ok(snapshot_path);
         }
 
@@ -825,20 +828,17 @@ impl<T: RepoType> HFRepository<T> {
             let blob = cache::blob_path(cache_dir, repo_folder, &etag);
             let lock = cache::acquire_lock(cache_dir, repo_folder, &etag).await?;
             if snapshot_path.exists() && !force_download {
-                if !cache::is_commit_hash(revision)
-                    && let Err(error) =
-                        cache::write_ref(cache_dir, repo_folder, revision, &commit_hash).await
-                {
-                    tracing::debug!(%error, revision, %commit_hash, "failed to update cache ref for existing snapshot");
+                if !pinned_revision {
+                    update_snapshot_ref(
+                        cache_dir,
+                        repo_folder,
+                        revision,
+                        cached_ref.as_deref(),
+                        &commit_hash,
+                    )
+                    .await;
                 }
-                params.progress.emit(DownloadEvent::Progress {
-                    files: vec![FileProgress {
-                        filename: params.filename.clone(),
-                        bytes_completed: file_size,
-                        total_bytes: file_size,
-                        status: FileStatus::Complete,
-                    }],
-                });
+                emit_file_complete(params, file_size);
                 return Ok(snapshot_path);
             }
             let new_blob = !blob.exists();
@@ -879,20 +879,17 @@ impl<T: RepoType> HFRepository<T> {
         let lock = cache::acquire_lock(cache_dir, repo_folder, &etag).await?;
 
         if snapshot_path.exists() && !force_download {
-            if !cache::is_commit_hash(revision)
-                && let Err(error) =
-                    cache::write_ref(cache_dir, repo_folder, revision, &commit_hash).await
-            {
-                tracing::debug!(%error, revision, %commit_hash, "failed to update cache ref for existing snapshot");
+            if !pinned_revision {
+                update_snapshot_ref(
+                    cache_dir,
+                    repo_folder,
+                    revision,
+                    cached_ref.as_deref(),
+                    &commit_hash,
+                )
+                .await;
             }
-            params.progress.emit(DownloadEvent::Progress {
-                files: vec![FileProgress {
-                    filename: params.filename.clone(),
-                    bytes_completed: file_size,
-                    total_bytes: file_size,
-                    status: FileStatus::Complete,
-                }],
-            });
+            emit_file_complete(params, file_size);
             return Ok(snapshot_path);
         }
 
@@ -1456,14 +1453,23 @@ impl<T: RepoType> HFRepository<T> {
                 let missing_metas: Vec<FileMetadataInfo> = metas
                     .iter()
                     .filter(|meta| {
-                        force
-                            || !cache::snapshot_path(
+                        let cached = !force
+                            && cache::snapshot_path(
                                 cache_dir,
                                 &repo_folder,
                                 &meta.commit_hash,
                                 &meta.filename,
                             )
-                            .exists()
+                            .exists();
+                        if cached {
+                            locked_cached_progress.push(FileProgress {
+                                filename: meta.filename.clone(),
+                                bytes_completed: meta.file_size,
+                                total_bytes: meta.file_size,
+                                status: FileStatus::Complete,
+                            });
+                        }
+                        !cached
                     })
                     .cloned()
                     .collect();
@@ -1641,7 +1647,22 @@ fn select_xet_group_metadata<'a>(
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn emit_local_file_complete(params: &DownloadFileParams, file_size: u64) {
+async fn update_snapshot_ref(
+    cache_dir: &Path,
+    repo_folder: &str,
+    revision: &str,
+    expected: Option<&str>,
+    commit_hash: &str,
+) {
+    if let Err(error) =
+        cache::write_ref_if_current(cache_dir, repo_folder, revision, expected, commit_hash).await
+    {
+        tracing::debug!(%error, revision, %commit_hash, "failed to update cache ref for existing snapshot");
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn emit_file_complete(params: &DownloadFileParams, file_size: u64) {
     params.progress.emit(DownloadEvent::Progress {
         files: vec![FileProgress {
             filename: params.filename.clone(),

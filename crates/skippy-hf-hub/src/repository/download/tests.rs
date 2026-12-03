@@ -3,9 +3,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use tokio::io::AsyncWriteExt;
 
+use crate::HFError;
 use crate::cache::storage as cache;
-use crate::test_support::{mock_hub, read_request_head};
-use crate::{HFClientBuilder, HFError};
+use crate::test_support::{counted_mock_hub, fixture_client_builder, mock_hub, read_request_head};
 
 const TEST_COMMIT: &str = "0123456789012345678901234567890123456789";
 const OLD_COMMIT: &str = "1111111111111111111111111111111111111111";
@@ -41,8 +41,7 @@ async fn not_modified_uses_response_commit_and_updates_ref() {
         .await
         .unwrap();
 
-    let client = HFClientBuilder::new()
-        .endpoint(endpoint)
+    let client = fixture_client_builder(endpoint)
         .cache_dir(dir.path())
         .build()
         .unwrap();
@@ -135,12 +134,8 @@ async fn conditional_hit_recovers_a_missing_blob_and_preserves_a_newer_ref() {
                 }
             }
         });
-        let client = HFClientBuilder::new()
-            .endpoint(endpoint)
+        let client = fixture_client_builder(endpoint)
             .cache_dir(dir.path())
-            .client_builder(|| reqwest::Client::builder().no_proxy())
-            .retry_max_attempts(0)
-            .request_timeout(std::time::Duration::from_secs(5))
             .build()
             .unwrap();
         let path = client
@@ -176,8 +171,7 @@ async fn cache_download_reuses_regular_snapshot_and_updates_ref() {
     std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
     std::fs::write(&snapshot, b"cached without symlink").unwrap();
 
-    let client = HFClientBuilder::new()
-        .endpoint(endpoint)
+    let client = fixture_client_builder(endpoint)
         .cache_dir(dir.path())
         .build()
         .unwrap();
@@ -208,12 +202,57 @@ async fn cache_download_reuses_regular_snapshot_and_updates_ref() {
 }
 
 #[tokio::test]
+async fn snapshot_hit_preserves_ref_updated_during_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo_folder = "models--owner--repo";
+    let snapshot = cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin");
+    std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
+    std::fs::write(&snapshot, b"cached").unwrap();
+    cache::write_ref(dir.path(), repo_folder, "main", TEST_COMMIT)
+        .await
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let cache_dir = dir.path().to_path_buf();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_request_head(&mut socket).await.unwrap();
+        assert!(request.starts_with("HEAD /owner/repo/resolve/main/model.bin "));
+        cache::write_ref(&cache_dir, repo_folder, "main", OLD_COMMIT)
+            .await
+            .unwrap();
+        socket.write_all(&response_bytes(b"")).await.unwrap();
+    });
+
+    let client = fixture_client_builder(endpoint)
+        .cache_dir(dir.path())
+        .build()
+        .unwrap();
+    let path = client
+        .model("owner", "repo")
+        .download_file()
+        .filename("model.bin")
+        .send()
+        .await
+        .unwrap();
+
+    finish_fixture(server).await;
+    assert_eq!(path, snapshot);
+    assert_eq!(
+        cache::read_ref_sync(dir.path(), repo_folder, "main")
+            .unwrap()
+            .as_deref(),
+        Some(OLD_COMMIT)
+    );
+}
+
+#[tokio::test]
 async fn concurrent_cache_downloads_recheck_after_lock() {
     let get_count = Arc::new(AtomicUsize::new(0));
     let endpoint = start_metadata_server(Arc::clone(&get_count)).await;
     let dir = tempfile::tempdir().unwrap();
-    let client = HFClientBuilder::new()
-        .endpoint(endpoint)
+    let client = fixture_client_builder(endpoint)
         .cache_dir(dir.path())
         .build()
         .unwrap();
@@ -293,8 +332,7 @@ fn windows_style_paths_are_rejected_on_every_platform() {
 
 #[tokio::test]
 async fn download_file_rejects_traversal_before_any_request() {
-    // No routes: a request would get a 404, so an InvalidParameter proves nothing was fetched.
-    let (client, server) = mock_hub(&[]).await;
+    let (client, server, requests) = counted_mock_hub(&[]).await;
     let sandbox = tempfile::tempdir().unwrap();
     let local_dir = sandbox.path().join("local_dir");
     let result = client
@@ -310,6 +348,7 @@ async fn download_file_rejects_traversal_before_any_request() {
         matches!(&result, Err(HFError::InvalidParameter(msg)) if msg.contains("../escape.txt")),
         "{result:?}"
     );
+    assert_eq!(requests.load(Ordering::Relaxed), 0);
     assert!(!sandbox.path().join("escape.txt").exists());
     assert!(!local_dir.exists());
 }
@@ -356,10 +395,8 @@ async fn cache_download_does_not_store_failed_get_body() {
     ])
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let client = HFClientBuilder::new()
-        .endpoint(hub.endpoint())
+    let client = fixture_client_builder(hub.endpoint())
         .cache_dir(dir.path())
-        .retry_max_attempts(0)
         .build()
         .unwrap();
 
@@ -394,11 +431,8 @@ async fn cache_resume_uses_the_commit_returned_by_head() {
     let blob = cache::blob_path(dir.path(), "models--owner--repo", TEST_ETAG);
     std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
     std::fs::write(cache::incomplete_path(&blob), b"abcd").unwrap();
-    let client = HFClientBuilder::new()
-        .endpoint(hub.endpoint())
+    let client = fixture_client_builder(hub.endpoint())
         .cache_dir(dir.path())
-        .client_builder(|| reqwest::Client::builder().no_proxy())
-        .retry_max_attempts(0)
         .build()
         .unwrap();
     let path = client
@@ -438,13 +472,7 @@ async fn local_resume_restarts_when_the_server_returns_a_different_validator() {
     let partial = cache::incomplete_path(&local.staged);
     std::fs::write(&partial, b"abcd").unwrap();
     drop(local);
-    let client = HFClientBuilder::new()
-        .endpoint(endpoint)
-        .client_builder(|| reqwest::Client::builder().no_proxy())
-        .retry_max_attempts(0)
-        .request_timeout(std::time::Duration::from_secs(5))
-        .build()
-        .unwrap();
+    let client = fixture_client_builder(endpoint).build().unwrap();
     let path = client
         .model("owner", "repo")
         .download_file()
@@ -519,11 +547,8 @@ async fn headerless_304_revalidates_after_a_concurrent_ref_update() {
             socket.write_all(response.as_bytes()).await.unwrap();
         }
     });
-    let client = HFClientBuilder::new()
-        .endpoint(endpoint)
+    let client = fixture_client_builder(endpoint)
         .cache_dir(dir.path())
-        .retry_max_attempts(0)
-        .request_timeout(std::time::Duration::from_secs(5))
         .build()
         .unwrap();
     let path = client
@@ -787,10 +812,8 @@ async fn cache_download_reports_http_error_before_missing_xet_size() {
     )])
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let client = HFClientBuilder::new()
-        .endpoint(client.endpoint())
+    let client = fixture_client_builder(client.endpoint())
         .cache_dir(dir.path())
-        .retry_max_attempts(0)
         .build()
         .unwrap();
     let result = client
@@ -821,10 +844,8 @@ async fn cache_download_returns_cached_xet_file_without_linked_size() {
         cache::snapshot_path(dir.path(), "models--owner--repo", TEST_COMMIT, "model.bin");
     std::fs::create_dir_all(snapshot.parent().unwrap()).unwrap();
     std::fs::write(&snapshot, b"cached xet content").unwrap();
-    let client = HFClientBuilder::new()
-        .endpoint(client.endpoint())
+    let client = fixture_client_builder(client.endpoint())
         .cache_dir(dir.path())
-        .retry_max_attempts(0)
         .build()
         .unwrap();
     let result = client
@@ -971,10 +992,8 @@ async fn snapshot_download_rejects_uncached_xet_file_without_linked_size() {
     ])
     .await;
     let dir = tempfile::tempdir().unwrap();
-    let client = HFClientBuilder::new()
-        .endpoint(hub.endpoint())
+    let client = fixture_client_builder(hub.endpoint())
         .cache_dir(dir.path())
-        .retry_max_attempts(0)
         .build()
         .unwrap();
     let result = client
@@ -1005,10 +1024,8 @@ async fn snapshot_download_reuses_cached_xet_blob_without_linked_size() {
     let blob = cache::blob_path(dir.path(), repo_folder, TEST_ETAG);
     std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
     std::fs::write(&blob, b"cached xet content").unwrap();
-    let client = HFClientBuilder::new()
-        .endpoint(hub.endpoint())
+    let client = fixture_client_builder(hub.endpoint())
         .cache_dir(dir.path())
-        .retry_max_attempts(0)
         .build()
         .unwrap();
     let result = client
@@ -1031,6 +1048,70 @@ async fn snapshot_download_reuses_cached_xet_blob_without_linked_size() {
         std::fs::read(snapshot_dir.join("model.bin")).unwrap(),
         b"cached xet content"
     );
+}
+
+#[tokio::test]
+async fn snapshot_download_reports_xet_pointer_created_before_lock() {
+    use crate::progress::{DownloadEvent, FileStatus, ProgressEvent, ProgressHandler};
+
+    struct PublishCachedModel {
+        pointer: std::path::PathBuf,
+        completed: AtomicBool,
+    }
+
+    impl ProgressHandler for PublishCachedModel {
+        fn on_progress(&self, event: &ProgressEvent) {
+            if let ProgressEvent::Download(DownloadEvent::Progress { files }) = event {
+                for file in files {
+                    if file.filename == "config.json" {
+                        // Cache planning just finished. Simulate a peer publishing the model
+                        // before the Xet batch rechecks the pointer under its ETag lock.
+                        std::fs::write(&self.pointer, b"model").unwrap();
+                    } else if file.filename == "model.bin" && file.status == FileStatus::Complete {
+                        assert_eq!(file.bytes_completed, 5);
+                        self.completed.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+    }
+
+    let (listing_request, listing_response) = snapshot_listing_route(&["config.json", "model.bin"]);
+    let config_head = format!("HEAD /owner/repo/resolve/{TEST_COMMIT}/config.json HTTP/1.1");
+    let config_response = "HTTP/1.1 200 OK\r\nETag: \"config-etag\"\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
+    let model_head = format!("HEAD /owner/repo/resolve/{TEST_COMMIT}/model.bin HTTP/1.1");
+    let xet_redirect =
+        sizeless_xet_redirect().replace("X-Xet-Hash:", "X-Linked-Size: 5\r\nX-Xet-Hash:");
+    let (hub, server) = mock_hub(&[
+        (&listing_request, &listing_response),
+        (&config_head, config_response),
+        (&model_head, &xet_redirect),
+    ])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let repo_folder = "models--owner--repo";
+    let config_blob = cache::blob_path(dir.path(), repo_folder, "config-etag");
+    std::fs::create_dir_all(config_blob.parent().unwrap()).unwrap();
+    std::fs::write(&config_blob, b"{}").unwrap();
+    let progress = Arc::new(PublishCachedModel {
+        pointer: cache::snapshot_path(dir.path(), repo_folder, TEST_COMMIT, "model.bin"),
+        completed: AtomicBool::new(false),
+    });
+
+    let client = fixture_client_builder(hub.endpoint())
+        .cache_dir(dir.path())
+        .build()
+        .unwrap();
+    client
+        .model("owner", "repo")
+        .snapshot_download()
+        .revision(TEST_COMMIT)
+        .progress(Arc::clone(&progress))
+        .send()
+        .await
+        .unwrap();
+    server.abort();
+    assert!(progress.completed.load(Ordering::Relaxed));
 }
 
 #[tokio::test]

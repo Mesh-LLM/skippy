@@ -5,8 +5,6 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::{CacheScanWarning, CachedFileInfo, CachedRepoInfo, CachedRevisionInfo, HFCacheInfo};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use sha2::{Digest, Sha256};
 
 pub(crate) struct CacheLock {
     _file: File,
@@ -24,7 +22,9 @@ pub(crate) enum PartialDownloadState {
 }
 
 pub(crate) fn incomplete_path(path: &Path) -> PathBuf {
-    PathBuf::from(format!("{}.incomplete", path.display()))
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".incomplete");
+    PathBuf::from(name)
 }
 
 pub(crate) fn partial_download_state(
@@ -82,7 +82,7 @@ pub(crate) async fn write_ref(
     revision: &str,
     commit_hash: &str,
 ) -> crate::error::HFResult<()> {
-    let _lock = lock_ref(cache_dir, repo_folder, revision).await?;
+    let _lock = lock_refs(cache_dir, repo_folder).await?;
     write_ref_locked(cache_dir, repo_folder, revision, commit_hash)
 }
 
@@ -90,23 +90,20 @@ pub(crate) async fn write_ref_if_current(
     cache_dir: &Path,
     repo_folder: &str,
     revision: &str,
-    expected: &str,
+    expected: Option<&str>,
     commit_hash: &str,
 ) -> crate::error::HFResult<()> {
-    let _lock = lock_ref(cache_dir, repo_folder, revision).await?;
-    if read_ref_sync(cache_dir, repo_folder, revision)?.as_deref() == Some(expected) {
+    let _lock = lock_refs(cache_dir, repo_folder).await?;
+    if read_ref_sync(cache_dir, repo_folder, revision)?.as_deref() == expected {
         write_ref_locked(cache_dir, repo_folder, revision, commit_hash)?;
     }
     Ok(())
 }
 
-async fn lock_ref(
-    cache_dir: &Path,
-    repo_folder: &str,
-    revision: &str,
-) -> crate::error::HFResult<CacheLock> {
-    let key = URL_SAFE_NO_PAD.encode(Sha256::digest(revision.as_bytes()));
-    acquire_lock(cache_dir, &format!("{repo_folder}/refs"), &key).await
+async fn lock_refs(cache_dir: &Path, repo_folder: &str) -> crate::error::HFResult<CacheLock> {
+    // Distinct revision spellings can address the same file on case-insensitive
+    // filesystems. Serialize ref writes across this repository.
+    acquire_lock(cache_dir, &format!("{repo_folder}/refs"), "write").await
 }
 
 fn write_ref_locked(
@@ -555,6 +552,19 @@ mod tests {
     // Only the symlink and nested-ref tests use these, and they skip Windows.
     #[cfg(not(windows))]
     use super::{create_pointer_symlink, read_commit_refs};
+
+    #[cfg(unix)]
+    #[test]
+    fn incomplete_path_preserves_non_utf8_parent() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let parent = Path::new(OsStr::from_bytes(b"cache-\xff"));
+        assert_eq!(
+            super::incomplete_path(&parent.join("model.bin")),
+            parent.join("model.bin.incomplete")
+        );
+    }
 
     #[test]
     fn test_repo_folder_name_model_with_org() {
