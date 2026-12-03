@@ -230,7 +230,7 @@ fn speculative_gather_uses_the_configured_decode_wait_with_a_short_cap() {
         let policy = ArrivalOrder {
             tuning: BatchTuning {
                 decode_window: Duration::from_micros(configured),
-                ..default_tuning()
+                ..wave_tuning()
             },
         };
         assert_eq!(

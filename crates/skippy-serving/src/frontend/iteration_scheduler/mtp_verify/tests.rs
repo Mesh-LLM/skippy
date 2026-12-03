@@ -63,6 +63,9 @@ fn verifies_queued_behind_busy_work_are_all_answered_in_the_next_turn() {
             direct_iterations: VecDeque::new(),
             stepped_aside: SteppedAside::default(),
             native_mtp_verifies: Vec::new(),
+            verifications: VecDeque::new(),
+            drafts: VecDeque::new(),
+            max_verify_iteration_tokens: 512,
             cache_runtime_queue: CacheRuntimeQueue::new(CACHE_AGING_COST_PER_TURN, true),
             commands: receiver,
             kv_capacity_tokens: 64,
@@ -87,6 +90,7 @@ fn verifies_queued_behind_busy_work_are_all_answered_in_the_next_turn() {
     let (release_worker, release_worker_rx) = std_mpsc::sync_channel(0);
     commands
         .send(SchedulerCommand::ExecuteRuntime(RuntimeOperation {
+            kind: RuntimeOperationKind::Mutation,
             label: "mtp-verify-test-gate",
             control: None,
             run: Box::new(move |_| {

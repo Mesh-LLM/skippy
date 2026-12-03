@@ -480,6 +480,7 @@ mod tests {
                     seq_id: 1,
                     token_count: tokens.len() as u64,
                     recompute_cost: 1,
+                    retention_priority: 0,
                 },
             )
             .unwrap();

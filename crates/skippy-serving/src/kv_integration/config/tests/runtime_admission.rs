@@ -337,7 +337,7 @@ fn only_a_resident_prefix_tier_reserves_checkpoint_buffers() {
     let reservation = |resident| {
         let root = tempfile::tempdir().unwrap();
         let manager = L3CacheManager::acquire(root.path(), StoreLimits::new(1 << 30, 0)).unwrap();
-        KvStageIntegration::from_test_model_with_l3_manager(
+        KvStageIntegration::from_loaded_model_with_l3_manager(
             &config,
             Some(ModelStateKind::Hybrid),
             Some(skippy_runtime::MemoryCacheCapabilities {

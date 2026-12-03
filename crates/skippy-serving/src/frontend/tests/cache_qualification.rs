@@ -384,6 +384,7 @@ fn generate(
         None,
         None,
         ids,
+        crate::frontend::local_generation::SessionRelease::BeforeResponse,
         |_| Ok(()),
     )?;
     let receipt = receipts
