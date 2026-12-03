@@ -289,3 +289,27 @@ fn a_microbatch_more_costs_its_fixed_part_again() {
     assert_eq!(Ubatch::DEFAULT.count(512), 1);
     assert_eq!(Ubatch::DEFAULT.count(513), 2);
 }
+
+#[test]
+fn published_terms_are_read_whole_and_set_into_a_model() {
+    let shared = SharedCostTerms::new();
+    assert_eq!(shared.read(), None);
+    let terms = StepCostTerms {
+        fixed: 20.0,
+        ..StepCostTerms::GB10_QWEN35_4B
+    };
+    shared.publish(&terms);
+    let published = shared.read().unwrap();
+    assert_eq!((published.terms, published.version), (terms, 1));
+    shared.publish(&StepCostTerms::GB10_QWEN35_4B);
+    assert_eq!(shared.read().unwrap().version, 2);
+    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+    online.set_terms(published.terms);
+    let got = StepCostModel::terms(&online).unwrap();
+    assert!((got.fixed - 20.0).abs() < 1e-9);
+    let mut fixed = FixedStepCost::GB10_QWEN35_4B;
+    fixed.set_terms(published.terms);
+    assert_eq!(fixed.terms().unwrap().fixed, 20.0);
+    fixed.note_host(&NoHostMetrics.sample());
+    assert_eq!(NoHostMetrics.sample(), HostSample::default());
+}
