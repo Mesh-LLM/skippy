@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use skippy_protocol::{BatchPolicyKind, PlanCost, PlanOutputBound, StepPlanConfig};
 use skippy_scheduler::step_plan::{
     CaptureMode, ChunkGrid, ChunkOffer, DecodeRows, EngineFacts, GeneratingRequest, HoldReason,
-    MaxHold, MinChunk, OutputBoundHint, PartitionParams, SetupAwarePartition, Share, StallCap,
-    StepClass, StepCostModel, StepCostSource, StepLimits, StepPolicy, StepShape, StepTokens,
-    StepView, Ubatch, WaitingPrompt,
+    HostMetrics, MaxHold, MinChunk, NoHostMetrics, OutputBoundHint, PartitionParams,
+    SetupAwarePartition, Share, SharedCostTerms, StallCap, StepClass, StepCostModel,
+    StepCostSource, StepCostTerms, StepLimits, StepPolicy, StepShape, StepTokens, StepView, Ubatch,
+    WaitingPrompt,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -29,6 +30,26 @@ pub(in crate::frontend::iteration_scheduler) struct Planned {
     cost_source: StepCostSource,
     min_chunk: MinChunk,
     hits: PrefixHits,
+    sources: CostSources,
+    /// The version of the outside terms last set into the cost model.
+    peer_version: Option<u64>,
+}
+
+/// What the cost model reads besides the steps it observes.
+pub(in crate::frontend::iteration_scheduler) struct CostSources {
+    /// Terms published from outside (mesh-llm), if anything publishes them.
+    pub(in crate::frontend::iteration_scheduler) peer: Option<SharedCostTerms>,
+    pub(in crate::frontend::iteration_scheduler) host: Box<dyn HostMetrics>,
+}
+
+impl CostSources {
+    /// Nothing from outside, and a host that reports nothing.
+    pub(in crate::frontend::iteration_scheduler) fn local() -> Self {
+        Self {
+            peer: None,
+            host: Box::new(NoHostMetrics),
+        }
+    }
 }
 
 impl Planned {
@@ -37,6 +58,7 @@ impl Planned {
         tuning: BatchTuning,
         plan: StepPlanConfig,
         ubatch: Ubatch,
+        sources: CostSources,
     ) -> Self {
         let mut params = match kind {
             BatchPolicyKind::PlannedCoFinish => PartitionParams::co_finish(),
@@ -70,6 +92,8 @@ impl Planned {
             cost_source,
             min_chunk,
             hits: PrefixHits::default(),
+            sources,
+            peer_version: None,
         }
     }
 
@@ -263,6 +287,13 @@ impl BatchPolicy for Planned {
     }
 
     fn record(&mut self, ran: &RanStep) -> StepReport {
+        if let Some(published) = self.sources.peer.as_ref().and_then(SharedCostTerms::read)
+            && self.peer_version != Some(published.version)
+        {
+            self.cost.set_terms(published.terms);
+            self.peer_version = Some(published.version);
+        }
+        self.cost.note_host(&self.sources.host.sample());
         self.cost.observe(&ran.planned.shape, ran.took);
         self.policy.observe(&ran.planned.shape, ran.took);
         ran.prompts
@@ -275,6 +306,7 @@ impl BatchPolicy for Planned {
             cost_source: Some(self.cost_source),
             prefix_hit_ratio: self.hits.ratio,
             policy: self.policy.telemetry(),
+            terms: self.cost.terms(),
         }
     }
 }
@@ -351,6 +383,8 @@ pub(in crate::frontend::iteration_scheduler) struct StepReport {
     prefix_hit_ratio: Option<f64>,
     /// The policy's parameters and learned values.
     policy: Vec<(&'static str, f64)>,
+    /// The cost model's terms after this step.
+    terms: Option<StepCostTerms>,
 }
 
 impl StepReport {
@@ -363,6 +397,7 @@ impl StepReport {
             cost_source: None,
             prefix_hit_ratio: None,
             policy: Vec::new(),
+            terms: None,
         }
     }
 
@@ -394,6 +429,7 @@ impl StepReport {
             attribute("decode_rows", json!(planned.shape.decode_rows)),
             attribute("prompt_tokens", json!(planned.shape.prompt_tokens)),
             attribute("prompts", json!(planned.shape.prompts)),
+            attribute("deepest_context", json!(planned.shape.deepest_context)),
             attribute("held_stall_cap", json!(held(HoldReason::StallCap))),
             attribute("held_barrier", json!(held(HoldReason::Barrier))),
             attribute("held_later_group", json!(held(HoldReason::LaterGroup))),
@@ -411,6 +447,14 @@ impl StepReport {
             attribute("cost", json!(self.cost_source.map(StepCostSource::as_str))),
             attribute("prefix_hit_ratio", json!(self.prefix_hit_ratio)),
         ]);
+        if let Some(terms) = self.terms {
+            attributes.extend(
+                terms
+                    .named()
+                    .into_iter()
+                    .map(|(key, value)| attribute(&format!("cost.{key}"), json!(value))),
+            );
+        }
         attributes
     }
 }

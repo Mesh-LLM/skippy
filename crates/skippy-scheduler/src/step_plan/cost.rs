@@ -2,6 +2,7 @@
 //! [`StepCostModel::predict`]; the scheduler reports each finished step
 //! through [`StepCostModel::observe`] on its own thread.
 
+use super::sources::HostSample;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
@@ -69,11 +70,20 @@ impl Ubatch {
     }
 }
 
+/// A step cost model. It learns in-process from the steps it observes; it
+/// may also take terms from outside ([`super::SharedCostTerms`], as mesh-llm
+/// will publish them) and read the host's state each step.
 pub trait StepCostModel: Send {
     /// The step's wall time.
     fn predict(&self, shape: &StepShape) -> Duration;
     /// A step of `shape` took `actual`.
     fn observe(&mut self, shape: &StepShape, actual: Duration);
+    /// Its linear terms as plain data, when it has them.
+    fn terms(&self) -> Option<StepCostTerms>;
+    /// Terms from outside replace its own; what it then learns builds on them.
+    fn set_terms(&mut self, terms: StepCostTerms);
+    /// The host's state as this step starts.
+    fn note_host(&mut self, host: &HostSample);
 }
 
 /// The cost of a step whose generating rows share it with prompt chunks,
@@ -174,7 +184,25 @@ impl StepCostTerms {
         ]
     }
 
-    fn as_array(&self) -> [f64; Self::COUNT] {
+    /// Each term with its name, for traces and outside fitters.
+    pub fn named(&self) -> [(&'static str, f64); Self::COUNT] {
+        const NAMES: [&str; StepCostTerms::COUNT] = [
+            "fixed",
+            "per_decode_row",
+            "per_prompt_token",
+            "per_prompt",
+            "mixed",
+            "mixed_per_decode_row",
+            "mixed_per_prompt_token",
+            "depth_per_decode_row",
+            "depth_per_prompt_token",
+            "per_ubatch",
+        ];
+        let values = self.as_array();
+        std::array::from_fn(|i| (NAMES[i], values[i]))
+    }
+
+    pub(super) fn as_array(&self) -> [f64; Self::COUNT] {
         [
             self.fixed,
             self.per_decode_row,
@@ -189,7 +217,7 @@ impl StepCostTerms {
         ]
     }
 
-    fn from_array(terms: [f64; Self::COUNT]) -> Self {
+    pub(super) fn from_array(terms: [f64; Self::COUNT]) -> Self {
         let [
             fixed,
             per_decode_row,
@@ -336,6 +364,16 @@ impl StepCostModel for FixedStepCost {
     }
 
     fn observe(&mut self, _shape: &StepShape, _actual: Duration) {}
+
+    fn terms(&self) -> Option<StepCostTerms> {
+        Some(self.terms)
+    }
+
+    fn set_terms(&mut self, terms: StepCostTerms) {
+        self.terms = terms;
+    }
+
+    fn note_host(&mut self, _host: &HostSample) {}
 }
 
 /// The linear terms refitted on every finished step by recursive least
@@ -448,6 +486,20 @@ impl StepCostModel for OnlineStepCost {
         }
         self.observed += 1;
     }
+
+    fn terms(&self) -> Option<StepCostTerms> {
+        Some(OnlineStepCost::terms(self))
+    }
+
+    fn set_terms(&mut self, terms: StepCostTerms) {
+        self.terms = terms.as_array();
+        self.terms
+            .iter_mut()
+            .zip(Self::SCALE)
+            .for_each(|(term, scale)| *term *= scale);
+    }
+
+    fn note_host(&mut self, _host: &HostSample) {}
 }
 
 /// Where a policy's step costs come from.

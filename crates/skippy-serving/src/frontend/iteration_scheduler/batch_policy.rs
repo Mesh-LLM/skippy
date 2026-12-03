@@ -26,7 +26,7 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 mod planned;
-pub(super) use planned::{Planned, PlannedStep, RanStep, StepReport};
+pub(super) use planned::{CostSources, Planned, PlannedStep, RanStep, StepReport};
 
 /// The compute backend the stage's batches run on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,9 +312,9 @@ pub(super) fn batch_policy_with_plan(
     match kind {
         BatchPolicyKind::ArrivalOrder => Box::new(ArrivalOrder { tuning }),
         BatchPolicyKind::PromptOrder => Box::new(PromptOrder { tuning }),
-        BatchPolicyKind::PlannedShortestFirst | BatchPolicyKind::PlannedCoFinish => {
-            Box::new(Planned::new(kind, tuning, plan, ubatch))
-        }
+        BatchPolicyKind::PlannedShortestFirst | BatchPolicyKind::PlannedCoFinish => Box::new(
+            Planned::new(kind, tuning, plan, ubatch, CostSources::local()),
+        ),
     }
 }
 
