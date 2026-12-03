@@ -1282,6 +1282,8 @@ fn planned_batch_policy_settings_parse_and_are_refused_elsewhere() {
         "max_tokens",
         "--batch-plan-cost",
         "online",
+        "--batch-plan-max-hold-ms",
+        "3000",
     ])
     .unwrap();
     assert_eq!(
@@ -1295,6 +1297,7 @@ fn planned_batch_policy_settings_parse_and_are_refused_elsewhere() {
             min_chunk_tokens: std::num::NonZeroU32::new(512),
             output_bound: Some(skippy_protocol::PlanOutputBound::MaxTokens),
             cost: Some(skippy_protocol::PlanCost::Online),
+            max_hold_ms: std::num::NonZeroU32::new(3000),
         }
     );
     for (flags, message) in [

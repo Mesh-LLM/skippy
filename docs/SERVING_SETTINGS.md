@@ -406,6 +406,7 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--batch-plan-stall-cap-ms` | `batch_plan_stall_cap_ms` | Most one step may add to a generating request's gap under a planned batch policy, in milliseconds (default: 250); planned policies only |
 | `--batch-plan-min-chunk-tokens` | `batch_plan_min_chunk_tokens` | Fewest tokens a planned batch policy cuts a prompt chunk to, unless the chunk ends its offer (default: 256); planned policies only |
 | `--batch-plan-output-bound` | `batch_plan_output_bound` | Whether a planned batch policy may read a request's max_tokens as the most it will generate: none (default) or max_tokens; planned policies only |
+| `--batch-plan-max-hold-ms` | `batch_plan_max_hold_ms` | Longest planned_co_finish holds a prompt that could finish so others finish with it, in milliseconds (default: 1000); planned_co_finish only |
 | `--batch-plan-cost` | `batch_plan_cost` | Where a planned batch policy's step costs come from: fixed (default), the measured table, or online, that table refitted on every step; planned policies only |
 | `--batch-prefill-prompts` | `batch_prefill_prompts` | How many prompts one batch prefills: all, or at most N; unset, all under arrival_order and 1 under prompt_order |
 | `--batch-prefill-wait` | `batch_prefill_wait` | How long a batch that holds a prompt waits for more requests: active (default) for the sessions already running, or wave for a full set of lanes |

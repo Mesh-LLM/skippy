@@ -107,6 +107,7 @@ The environment overrides are `SKIPPY_SERVE_ON_DEMAND`,
 | `batch_plan_stall_cap_ms` | Set the most one step may add to a generating request's gap under a planned policy, in milliseconds. Defaults to 250. Planned policies only |
 | `batch_plan_min_chunk_tokens` | Set the fewest tokens a planned policy cuts a prompt chunk to, unless the chunk ends the lane's offer. Defaults to 256. Planned policies only |
 | `batch_plan_output_bound` | Select `none` (default), or `max_tokens`, where a planned policy reads a request's `max_tokens` as the most it will generate. Planned policies only |
+| `batch_plan_max_hold_ms` | Set the longest `planned_co_finish` holds a prompt that could finish so that others finish with it, in milliseconds; after that the prompt goes first and is no longer held. Defaults to 1000. Raise it for strict between-token profiles. `planned_co_finish` only |
 | `batch_plan_cost` | Select `fixed` (default), where a planned policy prices steps from a measured table, or `online`, where that table's terms are refitted on every finished step. Planned policies only |
 | `batch_prefill_prompts` | Cap the prompts one batch prefills: `all`, or a count. Unset, `arrival_order` takes all and `prompt_order` takes 1 |
 | `batch_prefill_wait` | Select `active` (default), where a batch holding a prompt waits only for the sessions already running, or `wave`, where it waits for a full set of lanes |

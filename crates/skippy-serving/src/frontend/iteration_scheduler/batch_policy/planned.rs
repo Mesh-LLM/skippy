@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 use skippy_protocol::{BatchPolicyKind, PlanCost, PlanOutputBound, StepPlanConfig};
 use skippy_scheduler::step_plan::{
     CaptureMode, ChunkGrid, ChunkOffer, DecodeRows, EngineFacts, GeneratingRequest, HoldReason,
-    MinChunk, OutputBoundHint, PartitionParams, SetupAwarePartition, Share, StallCap, StepClass,
-    StepCostModel, StepCostSource, StepLimits, StepPolicy, StepShape, StepTokens, StepView, Ubatch,
-    WaitingPrompt,
+    MaxHold, MinChunk, OutputBoundHint, PartitionParams, SetupAwarePartition, Share, StallCap,
+    StepClass, StepCostModel, StepCostSource, StepLimits, StepPolicy, StepShape, StepTokens,
+    StepView, Ubatch, WaitingPrompt,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -46,6 +46,9 @@ impl Planned {
         };
         if let Some(ms) = plan.stall_cap_ms {
             params.stall_cap = StallCap::from_millis(ms);
+        }
+        if let Some(ms) = plan.max_hold_ms {
+            params.max_hold = Some(MaxHold::from_millis(ms));
         }
         params.output_bound = match plan.output_bound.unwrap_or_default() {
             PlanOutputBound::None => OutputBoundHint::None,

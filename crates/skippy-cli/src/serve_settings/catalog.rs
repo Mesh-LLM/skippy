@@ -344,6 +344,13 @@ pub const OPTIONS: &[OptionSpec] = &[
         "Whether a planned batch policy may read a request's max_tokens as the most it will generate: none (default) or max_tokens; planned policies only",
     ),
     option(
+        "batch-plan-max-hold-ms",
+        "scheduling",
+        "batch.plan_max_hold_ms",
+        Kind::Unsigned,
+        "Longest planned_co_finish holds a prompt that could finish so others finish with it, in milliseconds (default: 1000); planned_co_finish only",
+    ),
+    option(
         "batch-plan-cost",
         "scheduling",
         "batch.plan_cost",

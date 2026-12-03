@@ -399,6 +399,9 @@ pub struct StepPlanConfig {
     pub min_chunk_tokens: Option<NonZeroU32>,
     pub output_bound: Option<PlanOutputBound>,
     pub cost: Option<PlanCost>,
+    /// The longest `planned_co_finish` holds a prompt that could finish so
+    /// that others finish with it, in milliseconds.
+    pub max_hold_ms: Option<NonZeroU32>,
 }
 
 impl StepPlanConfig {
@@ -663,6 +666,8 @@ struct BatchConfigWire {
     plan_output_bound: Option<PlanOutputBound>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan_cost: Option<PlanCost>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan_max_hold_ms: Option<NonZeroU32>,
 }
 
 impl TryFrom<BatchConfigWire> for BatchConfig {
@@ -684,10 +689,14 @@ impl TryFrom<BatchConfigWire> for BatchConfig {
             min_chunk_tokens: wire.plan_min_chunk_tokens,
             output_bound: wire.plan_output_bound,
             cost: wire.plan_cost,
+            max_hold_ms: wire.plan_max_hold_ms,
         };
         let planned = wire.policy.is_some_and(BatchPolicyKind::plans_steps);
         if !planned && !plan.is_default() {
             return Err("plan_* settings apply only to a planned batch policy");
+        }
+        if plan.max_hold_ms.is_some() && wire.policy != Some(BatchPolicyKind::PlannedCoFinish) {
+            return Err("plan_max_hold_ms applies only to the planned_co_finish batch policy");
         }
         if planned && wire.checkpoint_capture != Some(CheckpointCapture::Snapshot) {
             return Err("a planned batch policy requires checkpoint_capture snapshot");
@@ -733,6 +742,7 @@ impl From<BatchConfig> for BatchConfigWire {
             plan_min_chunk_tokens: config.plan.min_chunk_tokens,
             plan_output_bound: config.plan.output_bound,
             plan_cost: config.plan.cost,
+            plan_max_hold_ms: config.plan.max_hold_ms,
         }
     }
 }
@@ -1269,7 +1279,8 @@ mod step_plan_config_tests {
             "plan_stall_cap_ms": 120,
             "plan_min_chunk_tokens": 512,
             "plan_output_bound": "max_tokens",
-            "plan_cost": "online"
+            "plan_cost": "online",
+            "plan_max_hold_ms": 3000
         }))
         .unwrap();
         assert_eq!(config.policy, Some(BatchPolicyKind::PlannedCoFinish));
@@ -1280,6 +1291,7 @@ mod step_plan_config_tests {
                 min_chunk_tokens: NonZeroU32::new(512),
                 output_bound: Some(PlanOutputBound::MaxTokens),
                 cost: Some(PlanCost::Online),
+                max_hold_ms: NonZeroU32::new(3000),
             }
         );
         let round_trip: BatchConfig =
@@ -1316,6 +1328,13 @@ mod step_plan_config_tests {
         ] {
             assert!(serde_json::from_value::<BatchConfig>(value).is_err());
         }
+        let error = serde_json::from_value::<BatchConfig>(json!({
+            "policy": "planned_shortest_first",
+            "checkpoint_capture": "snapshot",
+            "plan_max_hold_ms": 1000
+        }))
+        .unwrap_err();
+        assert!(error.to_string().contains("planned_co_finish"), "{error}");
     }
 }
 
