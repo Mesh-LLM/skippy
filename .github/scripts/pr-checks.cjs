@@ -54,15 +54,18 @@ module.exports = async function aggregate({ github, context, core, depot = false
         runs.push(...forks.filter(run => forkRuns.source(run) === source));
       }
       const latest = new Map();
+      const supersededRunIds = new Set();
       for (const run of runs) {
         if ((forkRuns.source(run) || run.head_sha) !== source || (!automaticPR(run) && !forkRuns.source(run)) ||
             workflowPath(run) === '.github/workflows/pr-checks.yml' ||
             (run.pull_requests?.length && !run.pull_requests.some(p => p.number === pr.number))) continue;
         const key = `${run.workflow_id}:${run.event}`;
+        supersededRunIds.add(String(run.id));
         if (!latest.has(key) || latest.get(key).id < run.id) latest.set(key, run);
       }
       let pending = false, awaitingApproval = false;
       for (const run of latest.values()) {
+        supersededRunIds.delete(String(run.id));
         const path = workflowPath(run);
         const requiredFork = path === '.github/workflows/fork-native.yml' && expected.get(path) === run.event;
         const requiredInference = path === '.github/workflows/inference.yml' && expected.get(path) === run.event;
@@ -79,7 +82,12 @@ module.exports = async function aggregate({ github, context, core, depot = false
       const checks = await github.paginate(github.rest.checks.listForRef,
         { ...repo, ref: source, filter: 'latest', per_page: 100 });
       const latestChecks = new Map();
+      const repoPath = `${repo.owner}/${repo.repo}`.toLowerCase();
       for (const check of checks) {
+        if (check.app?.slug === 'github-actions') {
+          const job = check.details_url?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)\/job\/\d+\/?$/i);
+          if (job?.[1].toLowerCase() === repoPath && supersededRunIds.has(job[2])) continue;
+        }
         const key = `${check.app?.id || check.app?.slug || ''}:${check.name}`;
         if (!latestChecks.has(key) || latestChecks.get(key).id < check.id) latestChecks.set(key, check);
       }
