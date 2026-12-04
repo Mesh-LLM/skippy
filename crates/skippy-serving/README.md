@@ -196,9 +196,10 @@ deadline handling.
   session-pool counts before/after execution so concurrent-depth runs can
   separate useful compute, model-lock wait, and non-runtime overhead.
 - Stage configs accept `cache_type_k` and `cache_type_v`, defaulting to `f16`.
-  Skippy carries runtime-supported cache types such as `f16` and `q8_0`; the
-  experimental TCQ/TurboQuant cache lane is documented as benchmark evidence
-  but is not built into this tree.
+  Metal runtimes with Turbo4 support accept `q8_0` keys and `turbo4` values for
+  compatible models with 128-wide attention heads. This opt-in combination
+  requires GPU layer placement, KV offload, and dense Flash Attention. It
+  excludes KV row lists and tensor splitting.
 - Embedded stage-0 OpenAI serving preconnects a persistent downstream lane pool
   sized to `--generation-concurrency`. Each request leases one live
   stage0-to-stage1 stream for its full prefill/decode/stop sequence, then

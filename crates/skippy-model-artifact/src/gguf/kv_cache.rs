@@ -39,6 +39,7 @@ pub enum GgufKvCacheType {
     F16,
     Q8_0,
     Q4_0,
+    Turbo4,
 }
 
 impl GgufKvCacheType {
@@ -47,6 +48,7 @@ impl GgufKvCacheType {
             "f16" => Some(Self::F16),
             "q8_0" => Some(Self::Q8_0),
             "q4_0" => Some(Self::Q4_0),
+            "turbo4" => Some(Self::Turbo4),
             _ => None,
         }
     }
@@ -56,6 +58,7 @@ impl GgufKvCacheType {
             Self::F16 => "f16",
             Self::Q8_0 => "q8_0",
             Self::Q4_0 => "q4_0",
+            Self::Turbo4 => "turbo4",
         }
     }
 
@@ -64,17 +67,17 @@ impl GgufKvCacheType {
             Self::F16 => (1, 2),
             Self::Q8_0 => (32, 34),
             Self::Q4_0 => (32, 18),
+            Self::Turbo4 => (128, 66),
         }
     }
 
-    /// Number of elements per quantisation block. `1` for f16 (no blocking),
-    /// `32` for the q8_0/q4_0 formats. llama.cpp requires the cached per-head
-    /// width to be an exact multiple of this when the type is quantised
-    /// (`llama-context.cpp:3595` for K, `:3606` for V).
+    /// llama.cpp requires the cached per-head width to be an exact multiple
+    /// of the format's quantisation block width.
     pub const fn block_elements(self) -> u32 {
         match self {
             Self::F16 => 1,
             Self::Q8_0 | Self::Q4_0 => 32,
+            Self::Turbo4 => 128,
         }
     }
 
@@ -83,7 +86,8 @@ impl GgufKvCacheType {
         self.block_elements() > 1
     }
 
-    fn bytes_for_elements(self, elements: u64) -> Option<u64> {
+    /// Storage for a contiguous span padded to this format's block width.
+    pub fn bytes_for_elements(self, elements: u64) -> Option<u64> {
         let (block_elements, block_bytes) = self.block_shape();
         let blocks = elements
             .checked_add(block_elements.checked_sub(1)?)?
@@ -139,7 +143,7 @@ impl GgufKvCacheQuant {
         match t {
             GgufKvCacheType::F16 => 0,
             GgufKvCacheType::Q8_0 => 1,
-            GgufKvCacheType::Q4_0 => 2,
+            GgufKvCacheType::Q4_0 | GgufKvCacheType::Turbo4 => 2,
         }
     }
 
@@ -313,6 +317,25 @@ mod tests {
         assert_eq!(quant.k_cache_bytes_per_token(&meta), Some(26_112));
         assert_eq!(quant.v_cache_bytes_per_token(&meta), Some(13_824));
         assert_eq!(quant.kv_cache_bytes_per_token(&meta), Some(39_936));
+    }
+
+    #[test]
+    fn prices_turbo4_values_with_the_native_block_geometry() {
+        let meta = GgufCompactMeta {
+            head_count: 32,
+            kv_head_count: 8,
+            layer_count: 36,
+            key_length: 128,
+            value_length: 128,
+            ..Default::default()
+        };
+        let quant = GgufKvCacheQuant::new(GgufKvCacheType::Q8_0, GgufKvCacheType::Turbo4);
+
+        assert_eq!(quant.kv_cache_bytes_per_token(&meta), Some(58_176));
+        assert_eq!(
+            GgufKvCacheQuant::F16.kv_cache_bytes_per_token(&meta),
+            Some(147_456)
+        );
     }
 
     #[test]

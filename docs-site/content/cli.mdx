@@ -81,11 +81,13 @@ run its full path, such as `skippy models download --help`.
 | `skippy serve --config FILE` | Serve a prepared JSON stage configuration. For a pipeline, add `--stage-transport binary`, and add `--worker-only` on downstream stages. |
 | `--settings FILE` | Load TOML for one model or a list of models. Each `[[models]]` entry can use a `model` reference or an explicit `model_path`. |
 | `--print-effective-config` | Report resolved settings and where they came from, then exit. |
+| `--native-startup-receipt` | Emit the native KV allocation and layer placement before the ready event. Requires one eagerly loaded local model and `--output jsonl`. |
 | `--bind-addr ADDRESS` | Set the public API address, which defaults to `127.0.0.1:9337`. In worker-only mode this overrides the binary stage listener. |
 | `--model-id ID` | Set the model ID the public API advertises and accepts for single-model serving. For a model list, set `id` on the entry. |
 | `--prompt` | Open an interactive prompt after the public API is ready. Off by default. |
 | `--default-max-tokens N` | Set the default API completion ceiling. Defaults to 8192, bounded by the remaining context. |
 | `--ctx-size N` | Set the context size for a local model. By default, Skippy plans it from available memory and model metadata. |
+| `--kv-cache-type-k TYPE`, `--kv-cache-type-v TYPE` | Set live KV precision. For Turbo4 on Metal, use `q8_0` keys and `turbo4` values with Flash Attention and KV offload enabled. |
 | `--n-gpu-layers N` | Set the number of local model layers to offload. Use `-1` to offload all supported layers. |
 | `--gpu-id ID` | Pin an offloaded local model to a stable GPU ID. Use `doctor --device-inventory` to inspect IDs and visibility. |
 | `--generation-concurrency N` | Set the maximum active generation requests. Automatic local planning defaults to four lanes sharing a KV pool. |

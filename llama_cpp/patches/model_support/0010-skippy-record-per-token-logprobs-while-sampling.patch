@@ -50,8 +50,8 @@ index cc08d38990445089e9fc86d30fbb2bb980ce8ef0..d014c10da1e5fe6fd0cbd957a4ee61bb
  
  #define SKIPPY_ABI_VERSION_MAJOR 0
  #define SKIPPY_ABI_VERSION_MINOR 1
--#define SKIPPY_ABI_VERSION_PATCH 78
-+#define SKIPPY_ABI_VERSION_PATCH 81
+-#define SKIPPY_ABI_VERSION_PATCH 96
++#define SKIPPY_ABI_VERSION_PATCH 99
  
  #if defined(_MSC_VER)
  #define SKIPPY_DEPRECATED(message) __declspec(deprecated(message))
