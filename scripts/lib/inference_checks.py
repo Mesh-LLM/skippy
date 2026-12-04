@@ -222,7 +222,7 @@ def performance(profile, coordinate, context, output, fixture):
     duration = {"pr": "120", "nightly": "900", "release": "1800"}[profile]
     args = [
         "uv", "tool", "run", "--python", "3.12", "--constraints", "ci/aiperf-requirements.lock",
-        "--from", "aiperf==0.13.0", "aiperf", "profile", "--ui", "simple", "--scenario",
+        "--from", "aiperf==0.14.0", "aiperf", "profile", "--ui", "simple", "--scenario",
         "inferencex-agentx-mvp", "--url", ENDPOINT, "--model", coordinate, "--tokenizer",
         str(tokenizer), "--max-context-length", str(context), "--endpoint-type", "chat", "--streaming",
         "--cache-bust", "first-turn-prefix", "--public-dataset", corpus["alias"], "--concurrency", "1",

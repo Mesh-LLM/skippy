@@ -668,7 +668,7 @@ Jobs that initialize the shared compiler cache send Cargo and CMake C/C++
 compilation through sccache. Pushes, scheduled runs, and manual runs on protected
 `main` warm the GitHub compiler cache when they build the triggering commit. PRs
 and other builds can read compatible entries. The job log shows the access mode.
-sccache 0.19.0 counts writes skipped in read-only mode as write errors. Quality
+sccache can count writes skipped in read-only mode as write errors. Quality
 canary records cumulative statistics after lint and again after tests, including
 JSON counters in its evidence artifact.
 
@@ -686,8 +686,8 @@ still requires absent `target/llama-upgrade/native`,
 `target/llama-upgrade/cargo` and evidence directories, builds independently and
 executes the full qualification battery; those directories are never cached.
 
-The hosted setup action installs full-SHA-pinned Just 1.58.0. The documentation
-job additionally selects Node.js 22.23.0. Both hosted and native runners restore
+The hosted setup action installs full-SHA-pinned Just 1.59.0. The documentation
+job additionally selects Node.js 22.23.5. Both hosted and native runners restore
 Cargo dependencies, debug artifacts and bounded
 sccache compiler results using the shared cache action. Rust follows
 `rust-toolchain.toml`. Build agents must already provide Git, CMake, Ninja, a
