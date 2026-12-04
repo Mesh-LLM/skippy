@@ -42,7 +42,7 @@ def check_executables(directory, identity, sha):
 def record(output, sha):
     identity = read_json(BUILD_IDENTITY)
     check_executables(DEBUG_DIR, identity, sha)
-    identity.update(input_hashes(), harness="aiperf-0.13.0-python-3.12")
+    identity.update(input_hashes(), harness="aiperf-0.14.0-python-3.12")
     write_json(output / "provenance.json", identity)
 
 
@@ -64,7 +64,7 @@ def identity(sha):
     return {
         "stack_commit": sha, "native_upstream": Path("llama_cpp/upstream.txt").read_text().strip(),
         "native_tree": capture(["git", "-C", ".deps/llama.cpp", "rev-parse", "HEAD^{tree}"]).strip(),
-        "native_abi": abi, "harness": "aiperf-0.13.0-python-3.12",
+        "native_abi": abi, "harness": "aiperf-0.14.0-python-3.12",
         "cuda_compiler": capture([compiler, "--version"]), **input_hashes(),
         **{field: digest(DEBUG_DIR / name) for name, field in BINARIES.items()},
     }
