@@ -156,7 +156,7 @@ pub(crate) fn normalize_reasoning_compat_fields(
             enable_thinking = Some(enabled);
         }
     }
-    if optional_u32_field(object, "thinking_budget")? == Some(0) {
+    if object.get("thinking_budget").and_then(Value::as_i64) == Some(0) {
         enable_thinking = Some(false);
     }
 
@@ -173,35 +173,19 @@ pub(crate) fn normalize_reasoning_compat_fields(
 }
 
 fn reasoning_object_override(value: Option<&Value>) -> Result<Option<bool>, InferenceError> {
-    let Some(value) = value else {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let object = value
-        .as_object()
-        .ok_or_else(|| InferenceError::invalid_request("reasoning must be an object"))?;
-    let enabled = optional_bool_field(object, "enabled")?;
-    let effort = optional_string_field(object, "effort")?;
-    let effort_is_valid = match effort {
-        Some("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") | None => true,
-        Some(_) => false,
-    };
-    if !effort_is_valid {
+    if !value.is_object() {
         return Err(InferenceError::invalid_request(
-            "reasoning.effort must be one of none, minimal, low, medium, high, xhigh, max",
+            "reasoning must be an object",
         ));
     }
-    let max_tokens = optional_u32_field(object, "max_tokens")?;
-
-    if enabled == Some(false) || effort == Some("none") || max_tokens == Some(0) {
-        Ok(Some(false))
-    } else if enabled == Some(true) || effort.is_some() || max_tokens.is_some() {
-        Ok(Some(true))
-    } else {
-        Ok(None)
-    }
+    let reasoning = ReasoningConfig::deserialize(value).map_err(|error| {
+        InferenceError::invalid_request(format!("invalid reasoning object: {error}"))
+            .with_param("reasoning")
+    })?;
+    Ok(reasoning.template_mode())
 }
 
 fn chat_template_kwargs_override(object: &Map<String, Value>) -> Result<bool, InferenceError> {
@@ -267,20 +251,6 @@ fn optional_string_field<'a>(
         .transpose()
 }
 
-fn optional_u32_field(
-    object: &Map<String, Value>,
-    field: &str,
-) -> Result<Option<u32>, InferenceError> {
-    object
-        .get(field)
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            serde_json::from_value::<u32>(value.clone())
-                .map_err(|_| InferenceError::invalid_request(format!("{field} must be an integer")))
-        })
-        .transpose()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct StreamOptions {
     pub include_usage: Option<bool>,
@@ -296,12 +266,84 @@ impl StreamOptions {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ReasoningConfig {
+    /// Explicit thinking mode. Omission preserves compatibility with older requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ReasoningMode>,
     pub enabled: Option<bool>,
-    pub effort: Option<ReasoningEffort>,
+    pub effort: Option<ReasoningPreset>,
     pub max_tokens: Option<u32>,
     pub exclude: Option<bool>,
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, Value>,
+}
+
+impl ReasoningConfig {
+    fn template_mode(&self) -> Option<bool> {
+        if let Some(mode) = self.mode {
+            return mode.enable_thinking();
+        }
+        if self.enabled == Some(false)
+            || self
+                .effort
+                .as_ref()
+                .is_some_and(|effort| effort.as_str() == "none")
+            || self.max_tokens == Some(0)
+        {
+            Some(false)
+        } else if self.enabled == Some(true) || self.effort.is_some() || self.max_tokens.is_some() {
+            Some(true)
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether the chat template should enable thinking.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningMode {
+    /// Use the deployment's thinking mode.
+    Auto,
+    On,
+    Off,
+}
+
+impl ReasoningMode {
+    fn enable_thinking(self) -> Option<bool> {
+        match self {
+            Self::Auto => None,
+            Self::On => Some(true),
+            Self::Off => Some(false),
+        }
+    }
+}
+
+/// A named setting interpreted by the selected model's chat template.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "String")]
+pub struct ReasoningPreset(String);
+
+impl ReasoningPreset {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ReasoningPreset {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.trim().is_empty() {
+            return Err("reasoning effort must be a non-empty string");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl From<ReasoningEffort> for ReasoningPreset {
+    fn from(effort: ReasoningEffort) -> Self {
+        Self(effort.as_str().to_owned())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -342,22 +384,12 @@ pub fn normalize_reasoning_template_options(
     let mut options = ReasoningTemplateOptions::default();
 
     if let Some(reasoning) = reasoning {
-        if let Some(effort) = reasoning.effort {
+        if let Some(effort) = &reasoning.effort {
             options
                 .chat_template_kwargs
                 .insert("reasoning_effort".to_string(), Value::from(effort.as_str()));
         }
-        if reasoning.enabled == Some(false)
-            || matches!(reasoning.effort, Some(ReasoningEffort::None))
-            || reasoning.max_tokens == Some(0)
-        {
-            options.enable_thinking = Some(false);
-        } else if reasoning.enabled == Some(true)
-            || reasoning.effort.is_some()
-            || reasoning.max_tokens.is_some()
-        {
-            options.enable_thinking = Some(true);
-        }
+        options.enable_thinking = reasoning.template_mode();
     }
 
     if let Some(effort) = reasoning_effort {
@@ -372,7 +404,7 @@ pub fn normalize_reasoning_template_options(
             options.enable_thinking = Some(enable_thinking);
         }
     }
-    if optional_u32_extra(extra, "thinking_budget")? == Some(0) {
+    if extra.get("thinking_budget").and_then(Value::as_i64) == Some(0) {
         options.enable_thinking = Some(false);
     }
 
@@ -397,6 +429,26 @@ pub fn normalize_reasoning_template_options(
         }
     }
 
+    if let Some(mode) = reasoning.and_then(|reasoning| reasoning.mode) {
+        options.enable_thinking = mode.enable_thinking();
+        for field in THINKING_BOOLEAN_ALIASES {
+            options.chat_template_kwargs.remove(*field);
+        }
+        if let Some(effort) = options.chat_template_kwargs.get("reasoning_effort") {
+            let incompatible = match mode {
+                ReasoningMode::Off => effort.as_str() != Some("none"),
+                ReasoningMode::On => effort.as_str() == Some("none"),
+                ReasoningMode::Auto => false,
+            };
+            if incompatible {
+                return Err(InferenceError::invalid_request(
+                    "reasoning.effort conflicts with reasoning.mode",
+                )
+                .with_param("reasoning.effort"));
+            }
+        }
+    }
+
     Ok(options)
 }
 
@@ -412,20 +464,6 @@ impl ReasoningEffort {
             Self::Max => "max",
         }
     }
-}
-
-fn optional_u32_extra(
-    extra: &BTreeMap<String, Value>,
-    field: &str,
-) -> Result<Option<u32>, InferenceError> {
-    extra
-        .get(field)
-        .filter(|value| !value.is_null())
-        .map(|value| {
-            serde_json::from_value::<u32>(value.clone())
-                .map_err(|_| InferenceError::invalid_request(format!("{field} must be an integer")))
-        })
-        .transpose()
 }
 
 fn optional_bool_extra(
@@ -535,6 +573,41 @@ mod tests {
             normalize_reasoning_template_options(Some(&reasoning), None, &BTreeMap::new()).unwrap();
 
         assert_eq!(options.enable_thinking, Some(false));
+    }
+
+    #[test]
+    fn explicit_reasoning_mode_preserves_model_defined_effort() {
+        let wire = json!({"mode": "on", "effort": "deep", "max_tokens": 512});
+        let reasoning: ReasoningConfig = serde_json::from_value(wire).unwrap();
+        let options = normalize_reasoning_template_options(
+            Some(&reasoning),
+            None,
+            &BTreeMap::from([(
+                "chat_template_kwargs".into(),
+                json!({"enable_thinking": false}),
+            )]),
+        )
+        .unwrap();
+        assert_eq!(options.enable_thinking, Some(true));
+        assert_eq!(
+            options.chat_template_kwargs,
+            BTreeMap::from([("reasoning_effort".into(), json!("deep"))])
+        );
+        assert_eq!(serde_json::to_value(reasoning).unwrap()["effort"], "deep");
+    }
+
+    #[test]
+    fn explicit_auto_uses_deployment_mode_even_with_effort_and_budget() {
+        let reasoning: ReasoningConfig = serde_json::from_value(json!({
+            "mode": "auto",
+            "effort": "low",
+            "max_tokens": 512
+        }))
+        .unwrap();
+        let options =
+            normalize_reasoning_template_options(Some(&reasoning), None, &BTreeMap::new()).unwrap();
+        assert_eq!(options.enable_thinking, None);
+        assert_eq!(options.chat_template_kwargs["reasoning_effort"], "low");
     }
 
     #[test]

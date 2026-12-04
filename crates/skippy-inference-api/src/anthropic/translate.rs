@@ -196,7 +196,7 @@ fn reasoning_from_thinking(value: &Value) -> Result<ReasoningConfig, InferenceEr
         },
         "disabled" => ReasoningConfig {
             enabled: Some(false),
-            effort: Some(ReasoningEffort::None),
+            effort: Some(ReasoningEffort::None.into()),
             ..Default::default()
         },
         _ => return Err(InferenceError::invalid_request("unsupported thinking.type")),

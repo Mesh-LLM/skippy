@@ -218,7 +218,7 @@ fn package_profile_fills_fields_without_overriding_request_or_operator_values() 
         Some("thinking")
     );
     assert_eq!(diagnostics.max_tokens_source, "package");
-    assert_eq!(diagnostics.reasoning_budget_source, "request");
+    assert_eq!(diagnostics.reasoning_budget_source, "package");
     assert_eq!(diagnostics.field_sources["top_k"], "request");
     assert_eq!(diagnostics.field_sources["temperature"], "deployment");
     assert_eq!(diagnostics.field_sources["presence_penalty"], "package");
@@ -1049,6 +1049,55 @@ fn reasoning_budget_overrides_chat_template_thinking() {
             .enable_thinking,
         Some(false)
     );
+}
+
+#[test]
+fn request_effort_uses_the_default_budget_unless_the_client_supplies_a_cap() {
+    let mut request: GenerationRequest = serde_json::from_value::<ChatCompletionRequest>(json!({
+        "model": "test",
+        "messages": [{"role": "user", "content": "hello"}],
+        "reasoning_effort": "low"
+    }))
+    .unwrap()
+    .into();
+    let defaults = EmbeddedOpenAiRequestDefaults::default();
+    let mut sampling = chat_sampling_config(&request, &defaults).unwrap();
+    sampling.resolve_reasoning_budget(8_192);
+    assert_eq!(
+        sampling.reasoning_budget,
+        skippy_runtime::ReasoningBudget::Resolved(4_096)
+    );
+
+    request.reasoning =
+        Some(serde_json::from_value(json!({"mode": "on", "max_tokens": 1024})).unwrap());
+    let mut sampling = chat_sampling_config(&request, &defaults).unwrap();
+    sampling.resolve_reasoning_budget(8_192);
+    assert_eq!(
+        sampling.reasoning_budget,
+        skippy_runtime::ReasoningBudget::Resolved(1_024)
+    );
+}
+
+#[test]
+fn an_explicit_cap_requires_reasoning_boundaries_for_the_actual_render() {
+    let request: GenerationRequest = serde_json::from_value::<ChatCompletionRequest>(json!({
+        "model": "test",
+        "messages": [{"role": "user", "content": "hello"}],
+        "reasoning": {"mode": "on", "max_tokens": 512}
+    }))
+    .unwrap()
+    .into();
+    assert!(validate_reasoning_budget_support(&request, Some(true), None).is_err());
+    assert!(
+        validate_reasoning_budget_support(
+            &request,
+            Some(true),
+            Some(r#"{"supports_thinking": true}"#)
+        )
+        .is_err()
+    );
+    let supported = r#"{"thinking_start_tag": "<think>", "thinking_end_tags": ["</think>"]}"#;
+    validate_reasoning_budget_support(&request, Some(true), Some(supported)).unwrap();
 }
 
 #[test]

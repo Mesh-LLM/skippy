@@ -12,6 +12,7 @@ use skippy_inference_api::InferenceError;
 use skippy_inference_api::InferenceResult;
 use skippy_inference_api::MessageContent;
 use skippy_inference_api::MessageContentPart;
+use skippy_inference_api::ReasoningMode;
 use skippy_inference_api::chat_skippy_hooks_enabled;
 use skippy_inference_api::generation::GenerationMessage;
 use skippy_inference_api::generation::GenerationRequest;
@@ -75,9 +76,18 @@ pub(super) fn resolve_chat_request_defaults(
     )?
     .enable_thinking;
     let explicit_budget = request_reasoning_budget(request)?;
-    let resolved_reasoning = explicit_budget
-        .map(reasoning_budget_enables_thinking)
-        .or(template_reasoning)
+    let request_mode = if request
+        .reasoning
+        .as_ref()
+        .is_some_and(|reasoning| reasoning.mode.is_some())
+    {
+        template_reasoning
+    } else {
+        explicit_budget
+            .map(reasoning_budget_enables_thinking)
+            .or(template_reasoning)
+    };
+    let resolved_reasoning = request_mode
         .or_else(|| operator_reasoning_mode(configured))
         .or(Some(DEFAULT_REASONING_ENABLED));
     let selected = configured
@@ -1056,6 +1066,18 @@ pub(super) fn chat_sampling_config(
     )?;
     sampling.reasoning_budget =
         request_reasoning_budget(request)?.unwrap_or_else(|| embedded_reasoning_budget(defaults));
+    if !sampling.enabled && sampling.reasoning_budget != ReasoningBudget::Unrestricted {
+        let normalized = skippy_inference_api::normalize_reasoning_template_options(
+            request.reasoning.as_ref(),
+            request.reasoning_effort,
+            &request.extra,
+        )?;
+        if resolved_enable_thinking(normalized.enable_thinking, defaults) == Some(true) {
+            // Native sampler setup needs a config to enforce a budget.
+            sampling.enabled = true;
+            sampling.temperature = 0.0;
+        }
+    }
     let top_logprobs = request
         .logprobs
         .unwrap_or(false)
@@ -1247,9 +1269,28 @@ fn request_reasoning_budget(
         request.reasoning_effort,
         &request.extra,
     )?;
+    let budget = explicit_reasoning_budget(request)?;
     if normalized.enable_thinking == Some(false) {
+        if request
+            .reasoning
+            .as_ref()
+            .and_then(|reasoning| reasoning.mode)
+            == Some(ReasoningMode::Off)
+            && budget.is_some_and(reasoning_budget_enables_thinking)
+        {
+            return Err(InferenceError::invalid_request(
+                "reasoning.mode off conflicts with the requested reasoning budget",
+            )
+            .with_param("reasoning.mode"));
+        }
         return Ok(Some(ReasoningBudget::Explicit(0)));
     }
+    Ok(budget)
+}
+
+fn explicit_reasoning_budget(
+    request: &GenerationRequest,
+) -> InferenceResult<Option<ReasoningBudget>> {
     for field in [
         "reasoning_budget_tokens",
         "thinking_budget_tokens",
@@ -1273,13 +1314,27 @@ fn request_reasoning_budget(
     {
         return Ok(Some(ReasoningBudget::Explicit(max_tokens)));
     }
-    let effort = request.reasoning_effort.or_else(|| {
-        request
-            .reasoning
-            .as_ref()
-            .and_then(|reasoning| reasoning.effort)
-    });
-    Ok(effort.map(reasoning_effort_budget))
+    Ok(None)
+}
+
+pub(super) fn validate_reasoning_budget_support(
+    request: &GenerationRequest,
+    enable_thinking: Option<bool>,
+    chat_metadata: Option<&str>,
+) -> InferenceResult<()> {
+    if enable_thinking == Some(true)
+        && matches!(
+            explicit_reasoning_budget(request)?,
+            Some(ReasoningBudget::Explicit(_))
+        )
+        && !chat_metadata.is_some_and(skippy_runtime::chat_reasoning_budget_supported)
+    {
+        return Err(InferenceError::unsupported(
+            "the rendered chat template does not provide enforceable reasoning boundaries",
+        )
+        .with_param("reasoning.max_tokens"));
+    }
+    Ok(())
 }
 
 fn reasoning_effort_budget(effort: skippy_inference_api::ReasoningEffort) -> ReasoningBudget {

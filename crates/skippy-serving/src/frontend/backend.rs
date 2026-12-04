@@ -47,7 +47,7 @@ use crate::frontend::request::{
     apply_chat_request_defaults, apply_completion_request_defaults, chat_sampling_config,
     chat_template_options, completion_sampling_config, ensure_chat_runtime_features_supported,
     ensure_completion_runtime_features_supported, resolve_chat_request_defaults,
-    resolve_completion_request_defaults, sampling_config,
+    resolve_completion_request_defaults, sampling_config, validate_reasoning_budget_support,
 };
 use crate::runtime_state::RuntimeSessionStats;
 use crate::runtime_state::panic_recovery::lock_runtime;

@@ -36,6 +36,10 @@ pub struct ThinkingControls {
     /// This does not imply that reasoning can be disabled, or that it will occur.
     /// `None` means the renderer did not supply this evidence.
     pub reasoning_parser: Option<bool>,
+    /// Whether the sample thinking-on render supplied enforceable reasoning boundaries.
+    /// Actual requests are checked again using their rendered template.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_supported: Option<bool>,
     /// Effort values that visibly changed the rendered prompt relative to a
     /// plain thinking-on render, in probe order.
     ///
@@ -54,12 +58,13 @@ mod tests {
         let controls = ThinkingControls {
             toggle: ThinkingToggle::Observed,
             reasoning_parser: Some(true),
+            budget_supported: Some(true),
             efforts: vec!["low".to_string(), "medium".to_string(), "high".to_string()],
         };
         let serialized = serde_json::to_value(&controls).expect("serialize thinking controls");
         assert_eq!(
             serialized,
-            serde_json::json!({ "toggle": "observed", "reasoning_parser": true, "efforts": ["low", "medium", "high"] })
+            serde_json::json!({ "toggle": "observed", "reasoning_parser": true, "budget_supported": true, "efforts": ["low", "medium", "high"] })
         );
         let restored: ThinkingControls =
             serde_json::from_value(serialized).expect("deserialize thinking controls");

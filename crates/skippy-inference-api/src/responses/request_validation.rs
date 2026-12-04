@@ -298,7 +298,8 @@ fn optional_reasoning_effort(reasoning: &Map<String, Value>) -> Result<(), Infer
             if matches!(
                 effort.as_str(),
                 "none" | "low" | "medium" | "high" | "xhigh"
-            ) =>
+            ) || (reasoning.get("mode").is_some_and(|mode| !mode.is_null())
+                && !effort.trim().is_empty()) =>
         {
             Ok(())
         }
