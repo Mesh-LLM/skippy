@@ -271,6 +271,7 @@ pub struct ReasoningConfig {
     pub mode: Option<ReasoningMode>,
     pub enabled: Option<bool>,
     pub effort: Option<ReasoningPreset>,
+    /// Numeric sampler budget for each reasoning block.
     pub max_tokens: Option<u32>,
     pub exclude: Option<bool>,
     #[serde(flatten)]
@@ -434,6 +435,13 @@ pub fn normalize_reasoning_template_options(
         for field in THINKING_BOOLEAN_ALIASES {
             options.chat_template_kwargs.remove(*field);
         }
+        if let Some(enabled) = options.enable_thinking {
+            // The native renderer applies template kwargs after its standard
+            // context, including any deployment kwargs.
+            options
+                .chat_template_kwargs
+                .insert("enable_thinking".into(), Value::Bool(enabled));
+        }
         if let Some(effort) = options.chat_template_kwargs.get("reasoning_effort") {
             let incompatible = match mode {
                 ReasoningMode::Off => effort.as_str() != Some("none"),
@@ -591,7 +599,10 @@ mod tests {
         assert_eq!(options.enable_thinking, Some(true));
         assert_eq!(
             options.chat_template_kwargs,
-            BTreeMap::from([("reasoning_effort".into(), json!("deep"))])
+            BTreeMap::from([
+                ("enable_thinking".into(), json!(true)),
+                ("reasoning_effort".into(), json!("deep")),
+            ])
         );
         assert_eq!(serde_json::to_value(reasoning).unwrap()["effort"], "deep");
     }

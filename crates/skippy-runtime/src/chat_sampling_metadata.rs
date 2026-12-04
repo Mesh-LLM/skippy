@@ -69,7 +69,7 @@ impl ReasoningFields {
 }
 
 /// Whether this render gives native sampling the reasoning boundaries it
-/// needs for a hard cap while thinking is enabled.
+/// needs to apply a per-block budget while thinking is enabled.
 pub fn chat_reasoning_budget_supported(metadata_json: &str) -> bool {
     serde_json::from_str::<ReasoningFields>(metadata_json)
         .is_ok_and(|fields| fields.names_a_block() && !fields.block_is_closed())

@@ -36,7 +36,7 @@ pub struct ThinkingControls {
     /// This does not imply that reasoning can be disabled, or that it will occur.
     /// `None` means the renderer did not supply this evidence.
     pub reasoning_parser: Option<bool>,
-    /// Whether the sample thinking-on render supplied enforceable reasoning boundaries.
+    /// Whether the sample thinking-on render supplied boundaries for the sampler's budget.
     /// Actual requests are checked again using their rendered template.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_supported: Option<bool>,
