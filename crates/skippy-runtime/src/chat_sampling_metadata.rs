@@ -68,6 +68,13 @@ impl ReasoningFields {
     }
 }
 
+/// Whether this render gives native sampling the reasoning boundaries it
+/// needs to apply a per-block budget while thinking is enabled.
+pub fn chat_reasoning_budget_supported(metadata_json: &str) -> bool {
+    serde_json::from_str::<ReasoningFields>(metadata_json)
+        .is_ok_and(|fields| fields.names_a_block() && !fields.block_is_closed())
+}
+
 /// The metadata to give native sampling for a chat whose template metadata
 /// is `metadata_json` and whose reasoning budget is `budget_tokens`:
 /// negative for no limit, `None` when the chat passes no sampling

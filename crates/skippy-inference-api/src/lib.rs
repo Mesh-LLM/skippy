@@ -44,9 +44,9 @@ pub use chat::{
 };
 pub use common::{
     AgentSessionIdentity, AgentSessionSource, FinishReason, PromptCacheRetention, ReasoningConfig,
-    ReasoningEffort, ReasoningTemplateOptions, StopSequence, StreamOptions,
-    THINKING_BOOLEAN_ALIASES, Usage, completion_id, normalize_reasoning_template_options,
-    now_unix_secs,
+    ReasoningEffort, ReasoningMode, ReasoningPreset, ReasoningTemplateOptions, StopSequence,
+    StreamOptions, THINKING_BOOLEAN_ALIASES, Usage, completion_id,
+    normalize_reasoning_template_options, now_unix_secs,
 };
 pub use completions::{
     CompletionChoice, CompletionChunk, CompletionChunkChoice, CompletionPrompt, CompletionRequest,
