@@ -16,8 +16,10 @@
 //! ends with a `client.sync()` *inside* the timer, so the number covers
 //! real completion — not unsynchronized enqueue. "Cold JIT" is the first
 //! launch of a kernel specialization in this process (compile + pipeline
-//! creation + execution on a cache miss). Use a fresh CubeCL cache to
-//! measure cold compilation. Warm numbers average synchronized steady-state
+//! creation + execution); in cubecl 0.10.0 the only on-disk kernel cache
+//! is the Vulkan-only SPIR-V cache, which this build does not enable, so
+//! per-process first launch is the true cold path for CPU and Metal
+//! alike. Warm numbers are the average over synchronized steady-state
 //! launches. Equality is exact `==` on symbols and f32 values: dequantized
 //! values are exact products of small integers and dyadic floats, so any
 //! non-bit-equal output is a real divergence, not rounding noise.
@@ -38,7 +40,7 @@
 //! `--iterations` only widens the warm-dispatch sample; the cold-JIT
 //! number is a single first launch by definition.
 
-use cubecl::{Device, prelude::*};
+use cubecl::prelude::*;
 use skippy_cache::cachegen::reference;
 use skippy_protocol::binary::{f16_bits_to_f32, f32_to_f16_bits};
 
@@ -46,9 +48,9 @@ use skippy_protocol::binary::{f16_bits_to_f32, f32_to_f16_bits};
 /// matches the CPU reference exactly.
 #[cube(launch)]
 fn quantize_delta_columns(
-    values: &[f32],
-    symbols: &mut [u32],
-    calib: &[f32],
+    values: &Array<f32>,
+    symbols: &mut Array<u32>,
+    calib: &Array<f32>,
     #[comptime] rows: usize,
     #[comptime] dims: usize,
 ) {
@@ -56,7 +58,7 @@ fn quantize_delta_columns(
     if column < dims {
         let min = calib[0];
         let scale = calib[1];
-        let mut prev = 0u32;
+        let mut prev: u32 = 0;
         for row in 0..rows {
             let index = row * dims + column;
             let scaled = ((values[index] - min) / scale).round();
@@ -71,9 +73,9 @@ fn quantize_delta_columns(
 /// symbol sequence, then dequantizes. Bit-exact against the CPU reference.
 #[cube(launch)]
 fn undelta_dequantize_columns(
-    symbols: &[u32],
-    values: &mut [f32],
-    calib: &[f32],
+    symbols: &Array<u32>,
+    values: &mut Array<f32>,
+    calib: &Array<f32>,
     #[comptime] rows: usize,
     #[comptime] dims: usize,
 ) {
@@ -81,7 +83,7 @@ fn undelta_dequantize_columns(
     if column < dims {
         let min = calib[0];
         let scale = calib[1];
-        let mut prev = 0u32;
+        let mut prev: u32 = 0;
         for row in 0..rows {
             let index = row * dims + column;
             let plain = (symbols[index] + prev) % 16;
@@ -103,16 +105,20 @@ struct StageTiming {
 /// Blocks until the client's stream drains. Called inside every timed
 /// region: without it the timer measures launch enqueue only and the
 /// actual work lands after the clock stops.
-fn synchronize(client: &Client) {
+fn synchronize<R: Runtime>(client: &ComputeClient<R>) {
     cubecl::future::block_on(client.sync())
         .unwrap_or_else(|error| panic!("device sync failed: {error}"));
 }
 
-fn timed_stage(client: &Client, iterations: u32, mut launch: impl FnMut()) -> StageTiming {
-    synchronize(client);
+fn timed_stage<R: Runtime>(
+    client: &ComputeClient<R>,
+    iterations: u32,
+    mut launch: impl FnMut(),
+) -> StageTiming {
+    synchronize::<R>(client);
     let cold = std::time::Instant::now();
     launch();
-    synchronize(client);
+    synchronize::<R>(client);
     let cold_compile_ms = cold.elapsed().as_millis();
     // Steady state: the first launch populated the pipeline cache, so
     // every launch here is the warm path. Each launch is individually
@@ -122,7 +128,7 @@ fn timed_stage(client: &Client, iterations: u32, mut launch: impl FnMut()) -> St
     let warm_start = std::time::Instant::now();
     for _ in 0..iterations {
         launch();
-        synchronize(client);
+        synchronize::<R>(client);
     }
     StageTiming {
         cold_compile_ms,
@@ -130,8 +136,8 @@ fn timed_stage(client: &Client, iterations: u32, mut launch: impl FnMut()) -> St
     }
 }
 
-fn run_backend(
-    (backend, device): (&'static str, Device),
+fn run_backend<R: Runtime>(
+    backend: &'static str,
     tile: &[u8],
     rows: usize,
     dims: usize,
@@ -145,7 +151,7 @@ fn run_backend(
         ));
     }
 
-    let client = device.client();
+    let client = R::client(&R::Device::default());
     let count = rows * dims;
     let values: Vec<f32> = tile
         .as_chunks::<2>()
@@ -164,7 +170,7 @@ fn run_backend(
         f32::from_bits(calibration.min_bits),
         f32::from_bits(calibration.scale_bits),
     ]));
-    synchronize(&client);
+    synchronize::<R>(&client);
     let h2d_us = h2d_start.elapsed().as_micros();
     let h2d_bytes = values.len() * core::mem::size_of::<f32>() + 2 * core::mem::size_of::<f32>();
     // Working-set allocations (outputs) are not timed; they are part of
@@ -183,35 +189,33 @@ fn run_backend(
         );
     }
 
-    // SAFETY: the buffers contain count tile elements and two calibration elements.
     let encode = || unsafe {
-        quantize_delta_columns::launch(
+        quantize_delta_columns::launch::<R>(
             &client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(dims as u32),
-            BufferArg::from_raw_parts(values_handle.clone(), count),
-            BufferArg::from_raw_parts(symbols_handle.clone(), count),
-            BufferArg::from_raw_parts(calib_handle.clone(), 2),
+            ArrayArg::from_raw_parts(values_handle.clone(), count),
+            ArrayArg::from_raw_parts(symbols_handle.clone(), count),
+            ArrayArg::from_raw_parts(calib_handle.clone(), 2),
             rows,
             dims,
         )
     };
-    let encode_timing = timed_stage(&client, iterations, encode);
+    let encode_timing = timed_stage::<R>(&client, iterations, encode);
 
-    // SAFETY: both tile buffers have count elements and the calibration has two.
     let decode = || unsafe {
-        undelta_dequantize_columns::launch(
+        undelta_dequantize_columns::launch::<R>(
             &client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(dims as u32),
-            BufferArg::from_raw_parts(symbols_handle.clone(), count),
-            BufferArg::from_raw_parts(rebuilt_handle.clone(), count),
-            BufferArg::from_raw_parts(calib_handle.clone(), 2),
+            ArrayArg::from_raw_parts(symbols_handle.clone(), count),
+            ArrayArg::from_raw_parts(rebuilt_handle.clone(), count),
+            ArrayArg::from_raw_parts(calib_handle.clone(), 2),
             rows,
             dims,
         )
     };
-    let decode_timing = timed_stage(&client, iterations, decode);
+    let decode_timing = timed_stage::<R>(&client, iterations, decode);
 
     // Timed D2H: both returns measured to completion, like the uploads.
     let d2h_start = std::time::Instant::now();
@@ -221,7 +225,7 @@ fn run_backend(
     let rebuilt_bytes = client
         .read_one(rebuilt_handle.clone())
         .map_err(|error| error.to_string())?;
-    synchronize(&client);
+    synchronize::<R>(&client);
     let d2h_us = d2h_start.elapsed().as_micros();
     let d2h_bytes = symbols_bytes.len() + rebuilt_bytes.len();
     let device_symbols_u32 = u32::from_bytes(&symbols_bytes);
@@ -349,8 +353,8 @@ fn main() {
     );
 
     let mut failures = Vec::new();
-    if let Err(error) = run_backend(
-        ("cubecl-cpu", Device::Cpu(Default::default())),
+    if let Err(error) = run_backend::<cubecl::cpu::CpuRuntime>(
+        "cubecl-cpu",
         &tile,
         rows,
         dims,
@@ -360,8 +364,8 @@ fn main() {
     ) {
         failures.push(error);
     }
-    if let Err(error) = run_backend(
-        ("wgpu(Metal)", Device::Wgpu(Default::default())),
+    if let Err(error) = run_backend::<cubecl::wgpu::WgpuRuntime>(
+        "wgpu(Metal)",
         &tile,
         rows,
         dims,
