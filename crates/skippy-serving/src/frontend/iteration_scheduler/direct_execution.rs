@@ -14,6 +14,7 @@ struct BatchTiming {
     lock_wait_ms: f64,
     lock_hold_ms: f64,
     kv_used_cells: Option<u64>,
+    max_context_tokens: u64,
 }
 
 impl SchedulerWorker {
@@ -106,6 +107,7 @@ impl SchedulerWorker {
         let kv_used_cells = runnable.first().and_then(|(request, _)| {
             sample_kv_used_cells(self.telemetry.as_ref(), &mut runtime, &request.session_id)
         });
+        let max_context_tokens = deepest_context(&runtime, &runnable);
         drop(runtime);
         drop(entered);
         self.record_compute(hold);
@@ -114,6 +116,7 @@ impl SchedulerWorker {
             lock_wait_ms,
             lock_hold_ms: hold.as_secs_f64() * 1_000.0,
             kv_used_cells,
+            max_context_tokens,
         };
         self.record_direct_batch(&runnable, &timing, span);
         let reply_span = ActiveSpan::start(
@@ -162,6 +165,30 @@ impl SchedulerWorker {
                             .sum::<usize>()
                     ),
                 ),
+                // A prefill chunk and a decode step cost very different amounts, and attention
+                // grows with the deepest context, so an iteration's time needs its mix.
+                (
+                    "skippy.scheduler.prefill_requests".to_string(),
+                    json!(requests.len() - decode_steps),
+                ),
+                (
+                    "skippy.scheduler.prefill_tokens".to_string(),
+                    json!(
+                        requests
+                            .iter()
+                            .filter(|(r, _)| r.phase == IterationBatchPhase::Prefill)
+                            .map(|(r, _)| r.token_ids.len())
+                            .sum::<usize>()
+                    ),
+                ),
+                (
+                    "skippy.scheduler.decode_requests".to_string(),
+                    json!(decode_steps),
+                ),
+                (
+                    "skippy.scheduler.max_context_tokens".to_string(),
+                    json!(timing.max_context_tokens),
+                ),
                 (
                     "skippy.scheduler.batch_wait_max_ms".to_string(),
                     json!(timing.wait.iter().copied().fold(0.0_f64, f64::max)),
@@ -201,6 +228,17 @@ fn retain_active(batch: Vec<DirectIteration>) -> Vec<DirectIteration> {
 }
 
 /// Align every retained request with its session's current token position.
+/// The longest session once the batch has run, which is what its deepest
+/// attention addressed. Positions cannot say: a prefill chunk leaves them
+/// empty and continues its session.
+fn deepest_context(runtime: &RuntimeState, requests: &[Runnable]) -> u64 {
+    requests
+        .iter()
+        .filter_map(|(request, _)| runtime.session_token_count(&request.session_id))
+        .max()
+        .unwrap_or(0)
+}
+
 fn align_requests(runtime: &mut RuntimeState, batch: Vec<DirectIteration>) -> Vec<Runnable> {
     batch
         .into_iter()
