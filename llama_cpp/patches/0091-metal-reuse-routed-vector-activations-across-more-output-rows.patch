@@ -1,4 +1,4 @@
-From 4a5950d8db0ec498ace69e1538c35b88d9bb9707 Mon Sep 17 00:00:00 2001
+From 79d4499359968bd92d3091dd235133acbc58a579 Mon Sep 17 00:00:00 2001
 From: Codex <codex@localhost>
 Date: Mon, 16 Nov 2026 05:06:29 +1100
 Subject: [PATCH] metal: tune routed vector reuse and bounded offsets

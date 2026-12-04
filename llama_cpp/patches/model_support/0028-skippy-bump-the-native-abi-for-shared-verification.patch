@@ -1,4 +1,4 @@
-From 28ed37e6a30cc272f8521dc62380c4e3189be5ac Mon Sep 17 00:00:00 2001
+From 749fb058fc95c2b4dea9c469533ce865b1b8cbea Mon Sep 17 00:00:00 2001
 From: James Dumay <jameswdumay@gmail.com>
 Date: Sat, 21 Nov 2026 10:36:21 +1100
 Subject: [PATCH] skippy: bump the native ABI for shared verification

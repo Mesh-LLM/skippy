@@ -1,4 +1,4 @@
-From 9ca249261dfd9c0f38e606447e39631801b8cd8b Mon Sep 17 00:00:00 2001
+From 618d5929e6fda79b3bc0fb70cdfb153fa9f50e73 Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sun, 15 Nov 2026 07:46:13 +1100
 Subject: [PATCH] quant: preserve affine codes in Q4_K to Q4_1 conversion

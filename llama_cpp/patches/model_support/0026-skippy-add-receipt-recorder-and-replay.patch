@@ -1,4 +1,4 @@
-From 27460c97e91b6f7c401dca30a10a230ccd2f061c Mon Sep 17 00:00:00 2001
+From dcf82b316263e4f9238a8ea7e7bb6354623d1084 Mon Sep 17 00:00:00 2001
 From: Skippy <build@skippy.local>
 Date: Sat, 28 Nov 2026 08:27:27 +1100
 Subject: [PATCH] skippy: add receipt recorder and replay

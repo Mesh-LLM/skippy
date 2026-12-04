@@ -1,4 +1,4 @@
-From 0cb29a7f4fc99e102c39ceeafcc8d3e35c040f95 Mon Sep 17 00:00:00 2001
+From ca415da13ade1c649e43858893c9be328ff3cede Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Sat, 14 Nov 2026 22:15:39 +1100
 Subject: [PATCH] memory: preserve peer recurrent rollback history
@@ -232,7 +232,7 @@ index 7660107e9ba9db6418a0669e33bd20c5cf0236fd..7d75a5267c9de38b58770b40c375d895
      const llama_hparams & hparams;
  
 diff --git a/src/skippy/tests/verify_rollback.cpp b/src/skippy/tests/verify_rollback.cpp
-index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce672d172c7 100644
+index 08439cd223c19f517412cb52500ca96c7cd0ce29..0bd92184ffe99a97ab543e5367252e29c4ff2887 100644
 --- a/src/skippy/tests/verify_rollback.cpp
 +++ b/src/skippy/tests/verify_rollback.cpp
 @@ -7,6 +7,9 @@
@@ -278,7 +278,7 @@ index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce6
 +std::vector<uint8_t> recurrent_row(skippy_session * session, uint32_t plane) {
 +    auto * memory = skippy_memory_recurrent_adapter(session->ctx->get_memory());
 +    CHECK(memory != nullptr);
-+    const int32_t tail = memory->cells[session->seq_id].tail;
++    const int32_t tail = memory->tails[session->seq_id];
 +    CHECK(tail >= 0);
 +    const size_t row = plane * memory->size + static_cast<size_t>(tail);
 +    std::vector<uint8_t> bytes;
@@ -349,7 +349,7 @@ index 08439cd223c19f517412cb52500ca96c7cd0ce29..d49e445f7fcd23302efb8440598cdce6
 +    std::vector<std::vector<uint8_t>> history;
 +    if (in_place) {
 +        const auto pending = memory->rs_idx[sessions[1]->seq_id];
-+        const auto depth = memory->cells[memory->cells[sessions[1]->seq_id].tail].rs_max;
++        const auto depth = memory->cells[memory->tails[sessions[1]->seq_id]].rs_max;
 +        for (uint32_t plane = pending; plane <= depth; ++plane) {
 +            history.push_back(recurrent_row(sessions[1], plane));
 +        }

@@ -1,4 +1,4 @@
-From e0f5709a7ddd105c5913790dbb3f38b7ed1d1e9a Mon Sep 17 00:00:00 2001
+From a4235a28320feda2c789a264a736718931ec66cd Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Thu, 3 Dec 2026 21:18:35 +1100
 Subject: [PATCH] test: cover peer rollback in snapshot and replay layouts
@@ -8,7 +8,7 @@ Subject: [PATCH] test: cover peer rollback in snapshot and replay layouts
  1 file changed, 41 insertions(+), 12 deletions(-)
 
 diff --git a/src/skippy/tests/verify_rollback.cpp b/src/skippy/tests/verify_rollback.cpp
-index d49e445f7fcd23302efb8440598cdce672d172c7..f249e49c2536d5f260b0fea2c71b92e4bc00fc49 100644
+index 0bd92184ffe99a97ab543e5367252e29c4ff2887..5a6c75d53ada142cc191f4e62acbd9a6b16adcd2 100644
 --- a/src/skippy/tests/verify_rollback.cpp
 +++ b/src/skippy/tests/verify_rollback.cpp
 @@ -425,9 +425,20 @@ void speculate_shared(const char * path, uint32_t depth) {
@@ -30,7 +30,7 @@ index d49e445f7fcd23302efb8440598cdce672d172c7..f249e49c2536d5f260b0fea2c71b92e4
      auto * memory = skippy_memory_recurrent_adapter(session->ctx->get_memory());
 -    CHECK(memory != nullptr);
 +    CHECK(memory != nullptr && !memory->rs_replay);
-     const int32_t tail = memory->cells[session->seq_id].tail;
+     const int32_t tail = memory->tails[session->seq_id];
      CHECK(tail >= 0);
      const size_t row = plane * memory->size + static_cast<size_t>(tail);
 @@ -484,7 +495,9 @@ void delayed_peer_repair(const char * path, unsigned mode) {
@@ -54,7 +54,7 @@ index d49e445f7fcd23302efb8440598cdce672d172c7..f249e49c2536d5f260b0fea2c71b92e4
 -    if (in_place) {
 +    if (snapshots) {
          const auto pending = memory->rs_idx[sessions[1]->seq_id];
-         const auto depth = memory->cells[memory->cells[sessions[1]->seq_id].tail].rs_max;
+         const auto depth = memory->cells[memory->tails[sessions[1]->seq_id]].rs_max;
          for (uint32_t plane = pending; plane <= depth; ++plane) {
 @@ -519,21 +532,37 @@ void delayed_peer_repair(const char * path, unsigned mode) {
      ok(skippy_iteration_batch_sampled(peers, 2, nullptr, nullptr, nullptr, nullptr,

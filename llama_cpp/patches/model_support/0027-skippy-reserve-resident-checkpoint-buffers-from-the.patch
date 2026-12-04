@@ -1,4 +1,4 @@
-From 0e0240d4bbdda9fceed5fa718db75af0a3447cfc Mon Sep 17 00:00:00 2001
+From 099f01fb4226378b578ccacf96b966d8db83bac1 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Wed, 2 Dec 2026 19:23:26 +1100
 Subject: [PATCH] skippy: reserve resident checkpoint buffers from the cache
