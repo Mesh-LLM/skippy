@@ -26,3 +26,4 @@
 0026-skippy-add-receipt-recorder-and-replay.patch
 0027-skippy-reserve-resident-checkpoint-buffers-from-the.patch
 0028-skippy-import-stage-checkpoints-whole-and-check-recurrent-imports.patch
+0029-models-backport-qwen4-and-ergo-from-upstream.patch
