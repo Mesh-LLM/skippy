@@ -24,11 +24,12 @@ pub use admission::{
     StageAdmissionSidecar, StageAdmissionSidecarKind,
 };
 pub use config::{
-    ActivationDType, ActivationDescriptor, ActivationLayout, BatchConfig, BatchPolicyKind,
-    FlashAttentionType, GlmDsaPolicy, HostExpertLayers, HostExpertPolicy, LoadMode, PeerConfig,
+    ActivationDType, ActivationDescriptor, ActivationLayout, BatchConfig, BatchMixing,
+    BatchPolicyKind, CheckpointAlign, FlashAttentionType, GlmDsaPolicy, HostExpertLayers,
+    HostExpertPolicy, LoadMode, PeerConfig, PrefillChunk, PrefillPrompts, PrefillWait,
     SampleThreads, SplitMode, StageActivationCodec, StageActivationCodecPolicy, StageConfig,
     StageDevice, StageIdentity, StageKvCacheCodec, StageKvCacheConfig, StageKvCacheMode,
-    StageKvRetention, StagePrefillAdmission, StageTopology, StageTopologyEntry,
+    StageKvRetention, StagePrefillAdmission, StageTopology, StageTopologyEntry, WaitSessions,
 };
 pub use messages::{
     AckMessage, DecodeTokenMessage, ErrorMessage, FinalPrefillChunkMessage, MessageBase,
