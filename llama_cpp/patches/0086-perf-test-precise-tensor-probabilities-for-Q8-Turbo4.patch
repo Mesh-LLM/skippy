@@ -6,7 +6,7 @@ Subject: [PATCH 64/66] perf: test precise tensor probabilities for Q8 Turbo4
 
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 0442760256..cb77e1d207 100644
+index 9968d9a8ea2a2e4e6d86874f7fab086111fcaad7..cb77e1d207 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
 @@ -1949,10 +1949,20 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
@@ -45,7 +45,7 @@ index 0442760256..cb77e1d207 100644
  
          ggml_metal_cv_free(cv);
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 37ba324e0f..b0380c4a40 100644
+index 2f33e34f770998f59685cc669ccb0fc1ccd6e0db..b0380c4a40 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -3321,7 +3321,7 @@ bool ggml_metal_op_flash_attn_ext_use_vec(const ggml_tensor * op) {
@@ -260,7 +260,7 @@ index 7447411013..3b03a4e3a7 100644
      add_skippy_turbo4_attention_tests(cases, GGML_TYPE_F16);
      for (int64_t gqa : {2, 4}) {
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index 4e42a6f5aa..2de823931e 100644
+index 5c3bc958deb5e5d482ca24abbaaf5bf93740964a..2de823931e 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
 @@ -11751,6 +11751,7 @@ static const ggml_type other_types[] = {

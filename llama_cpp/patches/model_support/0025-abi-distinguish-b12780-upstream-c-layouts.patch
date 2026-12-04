@@ -6,7 +6,7 @@ Subject: [PATCH] abi: distinguish b12780 upstream C layouts and Turbo4 cache
 
 
 diff --git a/include/skippy/common.h b/include/skippy/common.h
-index e06e491d546c2d8497d49092cdee347f1d9cbd39..ee9bb3f1f928885d3256ebcb2a6fe4b46fdbb386 100644
+index 77979fb1a7daf1de712805a0435c02d6a5383591..ee9bb3f1f928885d3256ebcb2a6fe4b46fdbb386 100644
 --- a/include/skippy/common.h
 +++ b/include/skippy/common.h
 @@ -46,7 +46,7 @@ extern "C" {

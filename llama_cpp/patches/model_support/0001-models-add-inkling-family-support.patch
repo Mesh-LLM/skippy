@@ -723,7 +723,7 @@ index 0000000000..95874d23d7
 +{%- endif -%}
 +{#- Unsloth translation to jinja from TML's parser #}
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
-index 4e213021a6..41f92e0c4d 100644
+index d3b46066600fe1df2f4d003ec2ba1d5814692616..41f92e0c4d 100644
 --- a/src/llama-arch.cpp
 +++ b/src/llama-arch.cpp
 @@ -189,6 +189,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
@@ -770,7 +770,7 @@ index 4e213021a6..41f92e0c4d 100644
              return false;
          default:
 diff --git a/src/llama-arch.h b/src/llama-arch.h
-index 93cd543d9e..66594e68ba 100644
+index b36f0fb7f402c117213a18912bc50e1ce18aa45f..66594e68ba 100644
 --- a/src/llama-arch.h
 +++ b/src/llama-arch.h
 @@ -193,6 +193,7 @@ enum llm_arch {
@@ -826,7 +826,7 @@ index 93cd543d9e..66594e68ba 100644
      LLM_TENSOR_VISEXP_ATTN_OUT,
      LLM_TENSOR_VISEXP_FFN_GATE,
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 6434aacee4..e8069d6f81 100644
+index 9e42b3568b7ff803398331705b2dd669b18c0915..e8069d6f81 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -283,6 +283,12 @@ llama_context::llama_context(
@@ -843,10 +843,10 @@ index 6434aacee4..e8069d6f81 100644
      // the trunk tensors through ctx_other (see graph_mtp in nemotron-h-moe.cpp).
      // Without this clause the constructor silently drops params.ctx_other and
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 88cca7cc5f..72d08e96dc 100644
+index 289b22e7858a1665ef46cfadb8b98d8d7b3f42b5..a1f477dcc76454d83d0e5b8ce1396334df2bda14 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -3876,13 +3876,30 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3956,13 +3956,30 @@ ggml_tensor * llm_graph_context::build_attn_mha(
  
      ggml_tensor * cur;
  
@@ -877,9 +877,9 @@ index 88cca7cc5f..72d08e96dc 100644
 +            cb(fa_mask, "kq_mask_biased", il);
 +        }
  
-         if (v_trans) {
-             v = ggml_transpose(ctx0, v);
-@@ -3898,10 +3915,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+         if (k_scale) {
+             q = ggml_mul(ctx0, q, k_scale);
+@@ -4022,10 +4022,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          }
  
          if (kv_rows) {
@@ -906,7 +906,7 @@ index ec7a529c91..d7b9201061 100644
      }
  
 diff --git a/src/llama-hparams.h b/src/llama-hparams.h
-index 5c5980e85e..c721eb9bca 100644
+index 0e74e3e33cc058e9cfc9f616ebc7e97736abd348..c721eb9bca 100644
 --- a/src/llama-hparams.h
 +++ b/src/llama-hparams.h
 @@ -107,9 +107,17 @@ struct llama_hparams {
@@ -929,7 +929,7 @@ index 5c5980e85e..c721eb9bca 100644
      std::array<uint32_t, LLAMA_MAX_LAYERS> n_head_kv_arr;
      std::array<uint32_t, LLAMA_MAX_LAYERS> n_ff_arr;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index dceab5be06..b7b1ae639a 100644
+index 10499971da54fb67a6985999cb22223ec1a78709..b7b1ae639a 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -3803,7 +3803,7 @@ void llama_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool
@@ -985,7 +985,7 @@ index dceab5be06..b7b1ae639a 100644
  
  void llama_kv_cache_context::get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const {
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 52c06ffa44..0519c8afd1 100644
+index 1be118c4d8d8c599685f6be7ddc180782088546e..0519c8afd1 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -355,7 +355,7 @@ public:
@@ -1007,7 +1007,7 @@ index 52c06ffa44..0519c8afd1 100644
      // see llama_kv_cache::get_prev_tokens()
      void get_prev_tokens(const llama_ubatch & ubatch, uint32_t n, std::vector<llama_token> & res) const;
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 0042d5defb..63a35ad786 100644
+index bf2f4d9669232bff4c8ae6f59b6d1b4cf6a0e69e..63a35ad786 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
 @@ -407,6 +407,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
@@ -1048,7 +1048,7 @@ index 0042d5defb..63a35ad786 100644
  
          // use what we call a normal RoPE, operating on pairs of consecutive head values
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 7c0de58519..5ebbf33820 100644
+index 1c36f2835ca2dd7c0b8e17344d0da15aae10ed57..5ebbf33820 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
 @@ -736,6 +736,15 @@ struct llama_layer {
@@ -1068,7 +1068,7 @@ index 7c0de58519..5ebbf33820 100644
  };
  
 diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
-index 73b5247ebd..f1f185cf9e 100644
+index 7dc9cf36a28af65765cf6af1d95804132c2181e6..f1f185cf9e 100644
 --- a/src/llama-quant.cpp
 +++ b/src/llama-quant.cpp
 @@ -362,6 +362,16 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
@@ -1586,7 +1586,7 @@ index 0000000000..b8cc55734d
 +            }
 +
 +            cur = build_attn(inp_attn,
-+                    layer.wo, NULL, NULL,
++                    layer.wo, layer.wo_b,
 +                    q, k, v, kq_b, nullptr, nullptr, 1.0f, il);
 +        cb(cur, "inkling_attn_o", il);
 +
@@ -1595,9 +1595,9 @@ index 0000000000..b8cc55734d
 +
 +    auto build_dense_ffn = [&](ggml_tensor * cur, int il) -> ggml_tensor * {
 +        cur = build_ffn(cur,
-+                model.layers[il].ffn_up,   NULL, NULL,
-+                model.layers[il].ffn_gate, NULL, NULL,
-+                model.layers[il].ffn_down, NULL, NULL,
++                model.layers[il].ffn_up,   NULL,
++                model.layers[il].ffn_gate, NULL,
++                model.layers[il].ffn_down, NULL,
 +                NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
 +        cur = ggml_mul(ctx0, cur, model.layers[il].ffn_gscale);
 +        cb(cur, "inkling_dense_ffn_out", il);
@@ -1826,7 +1826,7 @@ index 0000000000..b8cc55734d
 +    ggml_build_forward_expand(gf, cur);
 +}
 diff --git a/src/models/models.h b/src/models/models.h
-index f1ac8e402a..65960f3c3f 100644
+index 79894ed8bcf95ff37bca871e92111a1ab66bd512..65960f3c3f 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
 @@ -2789,6 +2789,22 @@ struct llama_model_zaya1 : public llama_model_base {
@@ -1853,7 +1853,7 @@ index f1ac8e402a..65960f3c3f 100644
      llama_model_smallthinker(const struct llama_model_params & params) : llama_model_base(params) {}
      void load_arch_hparams(llama_model_loader & ml) override;
 diff --git a/src/models/nemotron-h-moe.cpp b/src/models/nemotron-h-moe.cpp
-index 055b95deec..684aeed663 100644
+index 90d07963c1d5ee19aeff6f22f60d3cf7f978d639..684aeed663 100644
 --- a/src/models/nemotron-h-moe.cpp
 +++ b/src/models/nemotron-h-moe.cpp
 @@ -23,7 +23,7 @@ llama_model_nemotron_h_moe::graph_mtp::graph_mtp(const llm_graph_params & params
@@ -2013,7 +2013,7 @@ index 3fb86667d6..8a53ceb512 100644
          draft_limit = std::min<size_t>(draft_limit, mtp_depth_scope.depth_count);
      }
 diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
-index 291b7a753d..5c48dba96b 100644
+index 49d9417d4c88bed9351ce53beeea46bae6088f58..5c48dba96b 100644
 --- a/tests/test-chat.cpp
 +++ b/tests/test-chat.cpp
 @@ -3273,6 +3273,97 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
@@ -2153,7 +2153,7 @@ index 291b7a753d..5c48dba96b 100644
  }
  
 diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
-index 24f3e36f81..5c1508d105 100644
+index 37115641bb4cd65b42d531f6939621c5061a2bef..5c1508d105 100644
 --- a/tests/test-llama-archs.cpp
 +++ b/tests/test-llama-archs.cpp
 @@ -1471,6 +1471,10 @@ static bool arch_supported(const llm_arch arch) {

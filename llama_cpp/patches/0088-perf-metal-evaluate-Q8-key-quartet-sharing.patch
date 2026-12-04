@@ -6,7 +6,7 @@ Subject: [PATCH 66/66] perf(metal): evaluate Q8-key quartet sharing
 Diagnostic environment gate; all final gates remain required.
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index b0380c4a40..513d8bee92 100644
+index 5ba27cd82bab32d740d066b2cc57920f55ddb0b1..513d8bee92 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -10,6 +10,7 @@

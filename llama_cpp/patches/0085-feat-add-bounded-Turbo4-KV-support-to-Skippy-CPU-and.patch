@@ -2398,10 +2398,13 @@ index 0ecd610293..df7c6b17e9 100644
  
  static_assert(GGML_OP_POOL_COUNT == 2, "GGML_OP_POOL_COUNT != 2");
  
-@@ -6640,6 +6650,32 @@ struct ggml_tensor * ggml_gated_delta_net_at(
- 
+@@ -6641,7 +6651,37 @@ struct ggml_tensor * ggml_gated_delta_net_at(
      result->op     = GGML_OP_GATED_DELTA_NET_AT;
      result->src[6] = at;
+ 
+     return result;
+ }
++
 +struct ggml_tensor * ggml_turbo_wht(
 +        struct ggml_context * ctx,
 +        struct ggml_tensor  * a,
@@ -2428,9 +2431,11 @@ index 0ecd610293..df7c6b17e9 100644
 +    // Store direction and group_size in op_params
 +    const int32_t params[2] = { direction, group_size };
 +    ggml_set_op_params(result, params, sizeof(params));
++
++    return result;
++}
  
-     return result;
- }
+ // ggml_lightning_indexer
 @@ -8345,6 +8381,7 @@ size_t ggml_quantize_chunk(
  
      switch (type) {

@@ -8,7 +8,7 @@ Subject: [PATCH] perf(skippy): store Q8 keys directly in the Turbo4 profile
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index b7b1ae6..2e07775 100644
+index 0ba471471e64d29832f11e63031a512fb6389dd6..2e07775 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -466,8 +466,10 @@ llama_kv_cache::llama_kv_cache(

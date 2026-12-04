@@ -6,7 +6,7 @@ Subject: [PATCH] feat(skippy): select Turbo4 quality and decode profile in the
 
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index cb77e1d..0cd3663 100644
+index c487b09b135ae728fd65428be627946715a955fd..0cd3663 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
 @@ -172,7 +172,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_set_rows(ggml_me
@@ -28,7 +28,7 @@ index cb77e1d..0cd3663 100644
      const bool float_sum = turbo4_q8 && getenv("GGML_METAL_TURBO4_Q8_TENSOR_FLOAT_SUM") != nullptr;
      const bool split_p = turbo4_q8 && getenv("GGML_METAL_TURBO4_Q8_TENSOR_SPLIT_P") != nullptr;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 513d8be..6cd1b9a 100644
+index f9485ea978443fbb5c95c470d3e62ce078ef3369..6cd1b9a 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -10,7 +10,7 @@
