@@ -253,6 +253,23 @@ test('latest run and attempt govern reruns; old cancellations do not poison new 
   assert.equal((await evaluate({ runs })).state, 'failure');
 });
 
+test('only GitHub Actions jobs from a superseded run are ignored', async () => {
+  const runs = [run('ci.yml'), run('inference.yml', 2, { conclusion: 'cancelled' }), run('inference.yml', 3)];
+  const job = {
+    id: 50, name: 'qualification (${{ matrix.id }})', status: 'completed', conclusion: 'cancelled',
+    app: { slug: 'github-actions' }, details_url: 'https://github.com/Mesh-LLM/skippy/actions/runs/2/job/50'
+  };
+  assert.equal((await evaluate({ runs, checks: [job] })).state, 'success');
+  for (const check of [
+    { ...job, details_url: 'https://github.com/Mesh-LLM/skippy/actions/runs/3/job/50' },
+    { ...job, details_url: 'https://github.com/Mesh-LLM/skippy/actions/runs/4/job/50' },
+    { ...job, details_url: 'https://github.com/other/skippy/actions/runs/2/job/50' },
+    { ...job, app: { slug: 'external' } },
+  ]) {
+    assert.equal((await evaluate({ runs, checks: [check] })).state, 'failure');
+  }
+});
+
 test('other sources, other PRs, different triggers and the controller do not satisfy missing work', async () => {
   for (const extra of [{ head_sha: '2'.repeat(40) }, { pull_requests: [{ number: 53 }] }, { event: 'push' }, { event: 'pull_request' }]) {
     assert.equal((await evaluate({ runs: [run('ci.yml'), run('inference.yml', 2, extra)] })).state, 'pending');
