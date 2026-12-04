@@ -156,7 +156,7 @@ ABI 0.1.78 -> 0.1.91.
  create mode 100644 tests/test-skippy-receipt-draw.cpp
 
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9a58c5af8..28ff6993c 100644
+index 6fdda991f..59aa24813 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
 @@ -28,6 +28,7 @@
@@ -167,7 +167,7 @@ index 9a58c5af8..28ff6993c 100644
  #include "ggml-cuda/fattn.cuh"
  #include "ggml-cuda/fp8.cuh"
  #include "ggml-cuda/fusion.cuh"
-@@ -5209,6 +5210,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
+@@ -5297,6 +5298,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
      if (strcmp(name, "ggml_backend_cuda_diffusion_sample") == 0) {
          return (void *)ggml_cuda_diffusion_sample;
      }
@@ -7943,10 +7943,10 @@ index 000000000..1f4adbb1c
 +}
 diff --git a/src/skippy/receipts_token_axis.cpp b/src/skippy/receipts_token_axis.cpp
 new file mode 100644
-index 000000000..37519bddd
+index 000000000..a687268d0
 --- /dev/null
 +++ b/src/skippy/receipts_token_axis.cpp
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,430 @@
 +// Token-axis rules of the layer classifier; see receipts_token_axis.h.
 +
 +#include "receipts_token_axis.h"
@@ -8259,8 +8259,9 @@ index 000000000..37519bddd
 +// - CPY: src[1] is the destination, written and not read
 +//   (receipts_layers.cpp, receipts_mixing_state.cpp).
 +// Upstream removed ADD1 and both DIAG_MASK ops, and added SLEEP and SIGMOID_BACK.
-+// The new scheduling/training ops remain refused below.
-+static_assert(GGML_OP_COUNT == 101, "ggml ops changed: review the receipt op table (see the comment above)");
++// The new scheduling/training ops remain refused below. Skippy's core patch
++// 0073 adds GATED_DELTA_NET_AT, which mixes tokens like GATED_DELTA_NET.
++static_assert(GGML_OP_COUNT == 102, "ggml ops changed: review the receipt op table (see the comment above)");
 +
 +axis_rule token_axis_rules::clean_rule(const ggml_tensor * node) const {
 +    const ggml_tensor * x = node->src[0];
@@ -8378,10 +8379,10 @@ index 000000000..37519bddd
 +}  // namespace skippy_receipt_token_axis
 diff --git a/src/skippy/receipts_token_axis.h b/src/skippy/receipts_token_axis.h
 new file mode 100644
-index 000000000..812d2d1c8
+index 000000000..1291974f6
 --- /dev/null
 +++ b/src/skippy/receipts_token_axis.h
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,117 @@
 +#pragma once
 +
 +// How each ggml op treats the token axis of its per-token and constant
@@ -8418,6 +8419,7 @@ index 000000000..812d2d1c8
 +        case GGML_OP_RWKV_WKV7:
 +        case GGML_OP_GATED_LINEAR_ATTN:
 +        case GGML_OP_GATED_DELTA_NET:
++        case GGML_OP_GATED_DELTA_NET_AT:
 +        case GGML_OP_LIGHTNING_INDEXER:
 +            return true;
 +        default:
@@ -8644,10 +8646,10 @@ index 481528345..9791cd17d 100644
      ggml_cgraph * graph = ggml_new_graph_custom(
              result.get_ctx(), result.get_max_nodes(), false);
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index 64e6f1cca..e878a157b 100644
+index f07c0fc21..e65d53e4d 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -198,6 +198,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
+@@ -199,6 +199,8 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)
      llama_build_and_test(test-skippy-kv-release-compact.cpp)
      llama_build_and_test(test-skippy-task-pool.cpp)
      target_include_directories(test-skippy-task-pool PRIVATE ${PROJECT_SOURCE_DIR}/src)
