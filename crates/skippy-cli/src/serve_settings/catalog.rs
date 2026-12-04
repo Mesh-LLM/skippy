@@ -355,14 +355,14 @@ pub const OPTIONS: &[OptionSpec] = &[
         "scheduling",
         "batch.prefill_chunk",
         Kind::Text,
-        "How many prompt tokens one step takes: microbatch (default) for one microbatch, or adaptive for up to a whole batch while no other request is generating tokens and batch-prefill-shared-tokens while some are",
+        "How many prompt tokens one step takes: microbatch (default) for one microbatch, or adaptive for up to a whole batch while no other request is generating tokens and batch-prefill-shared-tokens while some are; single-stage servers with cooperative admission only",
     ),
     option(
         "batch-prefill-shared-tokens",
         "scheduling",
         "batch.prefill_shared_tokens",
         Kind::Unsigned,
-        "Tokens in an adaptive step shared with requests generating tokens, theirs included (default: one microbatch)",
+        "Tokens in an adaptive step shared with requests generating tokens, theirs included (default: one microbatch); requires batch-prefill-chunk adaptive and at most one batch, capped at 2048; single-stage servers with cooperative admission only",
     ),
     option(
         "batch-checkpoint-align",

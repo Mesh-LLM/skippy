@@ -177,6 +177,9 @@ async fn serve_binary_stage(mut args: ServeCommandArgs) -> Result<()> {
     args.public
         .settings
         .validate_cache_dependencies(&options.config)?;
+    args.public
+        .settings
+        .validate_prefill_chunking(&options.config)?;
     if args.print_effective_config {
         let frontend = options.openai.as_ref().map(|stage| {
             let mut frontend = skippy_api::serving::InferenceOptions::embedded_stage_defaults(

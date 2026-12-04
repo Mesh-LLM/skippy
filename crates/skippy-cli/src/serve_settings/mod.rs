@@ -554,7 +554,9 @@ fn description(name: &str) -> Option<&'static str> {
         "default-max-tokens" => Some(
             "Default completion ceiling when a request omits its output limit; clamped to remaining context",
         ),
-        "prefill-chunk-size" => Some("Tokens per fixed prefill chunk"),
+        "prefill-chunk-size" => {
+            Some("Tokens per fixed prefill chunk on stage 0 of a split model; split stage 0 only")
+        }
         "prefill-adaptive-start" => Some("Initial adaptive prefill chunk size in tokens"),
         "prefill-adaptive-step" => Some("Token increment when adaptive prefill grows a chunk"),
         "prefill-adaptive-max" => Some("Maximum adaptive prefill chunk size in tokens"),

@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use skippy_protocol::{StageConfig, StageKvCacheMode};
+use skippy_protocol::{StageConfig, StageKvCacheMode, StagePrefillAdmission};
 use std::path::Path;
 
 use skippy_serving::{
@@ -13,6 +13,21 @@ use super::{
     ServeSettings,
     catalog::{Kind, OPTIONS},
 };
+
+/// Read only on stage 0 of a split model.
+const SPLIT_PREFILL_CHUNKING: [&str; 7] = [
+    "prefill-chunk-size",
+    "prefill-chunk-policy",
+    "prefill-chunk-schedule",
+    "prefill-adaptive-start",
+    "prefill-adaptive-step",
+    "prefill-adaptive-max",
+    "prefill-adaptive-target-ms",
+];
+
+/// Read only by a single-stage server's cooperative prefill.
+const COOPERATIVE_PREFILL_CHUNKING: [&str; 2] =
+    ["batch-prefill-chunk", "batch-prefill-shared-tokens"];
 
 impl ServeSettings {
     pub fn validate_mode(&self, args: &crate::cli::ServeCommandArgs) -> Result<()> {
@@ -83,6 +98,57 @@ impl ServeSettings {
                 anyhow::ensure!(
                     !disabled,
                     "{name} is an active legacy cache kill switch; unset it before enabling --prefix-cache"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Reject explicit chunk sizing that the prefill path `config` selects
+    /// never reads. Stage 0 of a split model sizes chunks by `prefill-chunk-*`,
+    /// a single-stage server by `batch-prefill-*` under cooperative admission,
+    /// and serialized admission by the microbatch alone.
+    pub fn validate_prefill_chunking(&self, config: &StageConfig) -> Result<()> {
+        let admission_override = skippy_serving::kv_integration::prefill_admission_override(
+            std::env::var(skippy_serving::kv_integration::PREFILL_ADMISSION_ENV)
+                .ok()
+                .as_deref(),
+        );
+        self.validate_prefill_chunking_with(config, admission_override)
+    }
+
+    /// `admission_override` is the escape hatch: forcing cooperative admission
+    /// lets `batch-prefill-*` through a serialized plan, and forcing serialized
+    /// admission over a cooperative one is warned about when the stage starts
+    /// rather than refused here.
+    pub(super) fn validate_prefill_chunking_with(
+        &self,
+        config: &StageConfig,
+        admission_override: Option<StagePrefillAdmission>,
+    ) -> Result<()> {
+        let split = config.downstream.is_some();
+        let serialized = config.kv_cache.as_ref().is_some_and(|cache| {
+            cache.mode == StageKvCacheMode::Disabled
+                || (cache.prefill_admission == StagePrefillAdmission::Serialized
+                    && admission_override != Some(StagePrefillAdmission::Cooperative))
+        });
+        for name in self.values.keys().map(String::as_str) {
+            if !split && SPLIT_PREFILL_CHUNKING.contains(&name) {
+                bail!(
+                    "--{name} sizes prefill chunks only on stage 0 of a split model; a single-stage server sizes them with --batch-prefill-chunk"
+                );
+            }
+            if !COOPERATIVE_PREFILL_CHUNKING.contains(&name) {
+                continue;
+            }
+            if split {
+                bail!(
+                    "--{name} applies only to a single-stage server; stage 0 of a split model sizes prefill chunks with --prefill-chunk-size or --prefill-chunk-policy"
+                );
+            }
+            if serialized {
+                bail!(
+                    "--{name} requires cooperative prefill admission with prefix caching on; serialized admission prefills one --microbatch-size at a time"
                 );
             }
         }
