@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 04 Dec 2026 21:00:00 +1100
+Subject: [PATCH] perf(metal): use 16 Turbo4 attention partitions at long depth
+
+Above 2048 KV rows the per-partition partial output and its merge dominate
+decode. Halve the partition count so each partition writes fewer partials,
+and teach both the generic and fused inverse reducers to mask the lanes
+that hold no partition.
+---
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 6cd1b9ad050fa55e6dc5949eaddc62c52436100a..fef485bbf49bf82883cc126db2cce3680985e906 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4424,6 +4424,15 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             while (2*nwg*nsg*ncpsg < ne11_attn && nsg < 4) {
+                 nsg *= 2;
+             }
++
++            // At long depth the partial-output merge dominates: every partition
++            // writes a full DV partial plus its softmax state, and the reduction
++            // then walks all of them. Trade partition parallelism for fewer
++            // partials once the context is deep enough that each partition still
++            // has work to hide the dequantization latency.
++            if (op->src[2]->type == GGML_TYPE_TURBO4_0 && nsg == 4 && ne11_attn > 2048) {
++                nwg = 16;
++            }
+         }
+ 
+         if (paired_heads && op->src[1]->type == GGML_TYPE_F16 && ne02 == 4*ne12 &&
+@@ -4530,14 +4539,14 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             {
+                 const int32_t nrows = ne1*ne2*ne3;
+ 
+-                if (!use_sparse && nwg == 32 && ctx->use_fusion()) {
++                if (!use_sparse && (nwg == 32 || nwg == 16) && ctx->use_fusion()) {
+                     int n_fuse = 1;
+                     const auto * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n_fuse);
+                     if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_TURBO4_DECODE_INVERSE) {
+                         const auto * inverse = ctx->node(idx + n_fuse - 1);
+                         if (ggml_metal_turbo4_reduce_inverse(lib, enc, bid_tmp,
+                                 ggml_metal_op_flash_attn_ext_extra_tmp(op),
+-                                ggml_metal_get_buffer_id(inverse), ggml_nbytes(inverse), nrows)) {
++                                ggml_metal_get_buffer_id(inverse), ggml_nbytes(inverse), nrows, nwg)) {
+                             ctx->count_fusions(fusion);
+                             return n_fuse;
+                         }
+diff --git a/ggml/src/ggml-metal/ggml-metal-turbo4-reduce.h b/ggml/src/ggml-metal/ggml-metal-turbo4-reduce.h
+index 39f03a1d79eaad71905748a4b29ed28bfb4eaa43..70d9c106dcee53486ad6bcf8153303addda7c95f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-turbo4-reduce.h
++++ b/ggml/src/ggml-metal/ggml-metal-turbo4-reduce.h
+@@ -3,10 +3,17 @@
+ #include "ggml-metal-common.h"
+ #include "ggml-metal-device.h"
+ 
++// Reduce the per-workgroup partial outputs of the Turbo4 vec attention kernel
++// and apply the inverse Walsh-Hadamard transform in the same dispatch.
++// nwg must match the partition count the vec kernel was dispatched with.
+ static inline bool ggml_metal_turbo4_reduce_inverse(
+         ggml_metal_library_t lib, ggml_metal_encoder_t enc,
+         ggml_metal_buffer_id temporary, size_t temporary_size,
+-        ggml_metal_buffer_id destination, size_t destination_size, int32_t rows) {
++        ggml_metal_buffer_id destination, size_t destination_size,
++        int32_t rows, int32_t nwg) {
++    if (nwg != 16 && nwg != 32) {
++        return false;
++    }
+     if (temporary.metal == destination.metal) {
+         const bool overlaps = temporary.offs <= destination.offs
+             ? destination.offs - temporary.offs < temporary_size
+@@ -16,7 +23,9 @@ static inline bool ggml_metal_turbo4_reduce_inverse(
+         }
+     }
+ 
+-    const char * name = "kernel_flash_attn_ext_vec_reduce_turbo4_wht";
++    const char * name = nwg == 16
++        ? "kernel_flash_attn_ext_vec_reduce_turbo4_wht_nwg16"
++        : "kernel_flash_attn_ext_vec_reduce_turbo4_wht_nwg32";
+     auto pipeline = ggml_metal_library_get_pipeline(lib, name);
+     if (!pipeline.pipeline) {
+         pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+diff --git a/ggml/src/ggml-metal/kernels/fa_aux.metal b/ggml/src/ggml-metal/kernels/fa_aux.metal
+index 7edfb9e3461b87479e52c5f51b0987678a97917f..6bb26e931f3cd553a10e111a67051ad821691fb4 100644
+--- a/ggml/src/ggml-metal/kernels/fa_aux.metal
++++ b/ggml/src/ggml-metal/kernels/fa_aux.metal
+@@ -379,11 +379,16 @@ kernel void kernel_flash_attn_ext_vec_reduce(
+ 
+     device const float  * ss    = (device const float  *) htmp + (uint64_t)args.nrows*DV*NWG;
+ 
+-    float S = ss[rid*(2*NWG) + 2*iwg + 0];
+-    float M = ss[rid*(2*NWG) + 2*iwg + 1];
++    // NWG may be smaller than the 32-lane SIMD group (the long-context Turbo4
++    // path uses 16 partitions). Lanes past NWG hold no partition and must not
++    // read the neighbouring row's scratch.
++    const bool active = iwg < NWG;
++
++    float S = active ? ss[rid*(2*NWG) + 2*iwg + 0] : 0.0f;
++    const float M = active ? ss[rid*(2*NWG) + 2*iwg + 1] : -FLT_MAX;
+ 
+     const float m  = simd_max(M);
+-    const float ms = exp(M - m);
++    const float ms = active ? exp(M - m) : 0.0f;
+ 
+     S = simd_sum(S*ms);
+     S = S == 0.0f ? 0.0f : 1.0f/S;
+@@ -394,7 +399,8 @@ kernel void kernel_flash_attn_ext_vec_reduce(
+     device       float4 * dst4  = (device       float4 *) dst  + rid*DV4;
+ 
+     for (short i = sgitg; i < DV4; i += NWG) {
+-        const float4 v = simd_sum(htmp4[i*NWG + iwg]*ms);
++        const float4 partial = active ? htmp4[i*NWG + iwg] : float4(0.0f);
++        const float4 v = simd_sum(partial*ms);
+ 
+         if (iwg == 0) {
+             dst4[i] = v*S;
+diff --git a/ggml/src/ggml-metal/kernels/turbo4.metal b/ggml/src/ggml-metal/kernels/turbo4.metal
+index e331716ee2880de5dfd081b30e129dd8a03c5785..58aaf6b59cb335946c15612e5fb12dd388a1caad 100644
+--- a/ggml/src/ggml-metal/kernels/turbo4.metal
++++ b/ggml/src/ggml-metal/kernels/turbo4.metal
+@@ -164,6 +164,7 @@ kernel void kernel_turbo_wht_inverse_simd_f32(
+     dst[offset + 3] = out.w;
+ }
+ 
++template<int NWG>
+ kernel void kernel_flash_attn_ext_vec_reduce_turbo4_wht(
+         constant ggml_metal_kargs_flash_attn_ext_vec_reduce & args,
+         device const char * temporary [[buffer(1)]],
+@@ -171,18 +172,23 @@ kernel void kernel_flash_attn_ext_vec_reduce_turbo4_wht(
+         uint row [[threadgroup_position_in_grid]],
+         ushort lane [[thread_index_in_simdgroup]],
+         ushort simdgroup [[simdgroup_index_in_threadgroup]]) {
+-    // Same 32-workgroup reduction as fa_aux; eight SIMD groups cover 32 float4s.
+-    device const float * sums = (device const float *) temporary + uint64_t(args.nrows)*128*32;
+-    float sum = sums[uint64_t(row)*64 + 2*lane];
+-    const float maximum = sums[uint64_t(row)*64 + 2*lane + 1];
+-    const float scale = exp(maximum - simd_max(maximum));
++    // Partial layout matches the vec kernel's NWG: nrows*DV*NWG float4 outputs
++    // followed by nrows*2*NWG softmax states. Lanes past NWG hold no partition
++    // and must not read scratch.
++    const bool active = lane < NWG;
++
++    device const float * sums = (device const float *) temporary + uint64_t(args.nrows)*128*NWG;
++    float sum = active ? sums[uint64_t(row)*(2*NWG) + 2*lane] : 0.0f;
++    const float maximum = active ? sums[uint64_t(row)*(2*NWG) + 2*lane + 1] : -FLT_MAX;
++    const float scale = active ? exp(maximum - simd_max(maximum)) : 0.0f;
+     sum = simd_sum(sum*scale);
+     sum = sum == 0.0f ? 0.0f : 1.0f/sum;
+ 
+-    device const float4 * partials = (device const float4 *) temporary + uint64_t(row)*32*32;
++    device const float4 * partials = (device const float4 *) temporary + uint64_t(row)*32*NWG;
+     threadgroup float4 reduced[32];
+     for (ushort component = simdgroup; component < 32; component += 8) {
+-        const float4 value = simd_sum(partials[component*32 + lane]*scale);
++        const float4 partial = active ? partials[component*NWG + lane] : float4(0.0f);
++        const float4 value = simd_sum(partial*scale);
+         if (lane == 0) {
+             reduced[component] = value*sum;
+         }
+@@ -194,6 +200,10 @@ kernel void kernel_flash_attn_ext_vec_reduce_turbo4_wht(
+     }
+ }
+ 
++typedef decltype(kernel_flash_attn_ext_vec_reduce_turbo4_wht<32>) flash_attn_turbo4_reduce_t;
++template [[host_name("kernel_flash_attn_ext_vec_reduce_turbo4_wht_nwg32")]] kernel flash_attn_turbo4_reduce_t kernel_flash_attn_ext_vec_reduce_turbo4_wht<32>;
++template [[host_name("kernel_flash_attn_ext_vec_reduce_turbo4_wht_nwg16")]] kernel flash_attn_turbo4_reduce_t kernel_flash_attn_ext_vec_reduce_turbo4_wht<16>;
++
+ template<typename TI>
+ kernel void kernel_set_rows_turbo4(
+         constant ggml_metal_kargs_set_rows & args,
