@@ -195,6 +195,11 @@ ci-plan:
 process-supervision-test:
     @cargo test --locked -p skippy-subprocess
 
+# Memory-tier and prefill-compute benchmark (tools/tierbench) for one backend.
+[unix]
+tierbench backend="" cuda_arch="" rocm_arch="":
+    @scripts/build-tierbench.sh --backend "{{ backend }}" --cuda-arch "{{ cuda_arch }}" --rocm-arch "{{ rocm_arch }}"
+
 # Linux diagnostic: retain all MiMo2 graph assertions and report peak memory.
 native-contract-build: llama-prepare
     @LLAMA_STAGE_BACKEND=cpu LLAMA_STAGE_LINK_MODE=static LLAMA_STAGE_BUILD_TESTS=ON scripts/build-llama.sh --build-only
