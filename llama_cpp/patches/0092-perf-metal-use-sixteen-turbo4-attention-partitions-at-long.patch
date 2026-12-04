@@ -10,7 +10,7 @@ that hold no partition.
 ---
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 6cd1b9ad050fa55e6dc5949eaddc62c52436100a..fef485bbf49bf82883cc126db2cce3680985e906 100644
+index f2b2757bf720733cc2d4c90010d4c846a028f29d..fef485bbf49bf82883cc126db2cce3680985e906 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 @@ -4424,6 +4424,15 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
