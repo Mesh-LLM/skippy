@@ -219,6 +219,28 @@ impl StageModel {
             .then(|| unsafe { skippy_ffi::skippy_model_kv_pool_cells(self.inner.raw) })
     }
 
+    /// Keeps freed recurrent checkpoint buffers for later saves, up to
+    /// `max_bytes`, and allocates all of them now. Returns the bytes
+    /// then held for reuse: none for the dummy model or without recurrent memory.
+    pub fn reserve_resident_checkpoints(&self, max_bytes: u64) -> Result<u64> {
+        if !self.has_native_model() {
+            return Ok(0);
+        }
+        let mut reserved = 0;
+        let mut error = ptr::null_mut();
+        // SAFETY: The model is live and both output pointers are valid for this call.
+        let status = unsafe {
+            native_call!(skippy_model_reserve_resident_checkpoints(
+                self.inner.raw,
+                max_bytes,
+                &mut reserved,
+                &mut error,
+            ))
+        };
+        ensure_ok(status, error)?;
+        Ok(reserved)
+    }
+
     pub fn output_activation_boundary(&self) -> Option<ActivationBoundaryDesc> {
         let mut raw = skippy_ffi::ActivationBoundaryDesc::default();
         let present = unsafe {

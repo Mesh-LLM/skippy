@@ -458,9 +458,16 @@ test('both image recipe files expose the compiler image build and smoke commands
 });
 
 test('native CI trusts only an immutable same-repository PR from a writer', async () => {
+  const checkout = workflow.split('      - name: Check out the protected native admission helper\n')[1]
+    .split('      - name: Verify the same-repository PR author\n')[0];
+  assert.match(checkout, /if: github\.event_name == 'pull_request_target'/);
+  assert.match(checkout, /ref: refs\/heads\/main/);
+  assert.match(checkout, /path: \.skippy-ci-controller/);
+  assert.match(checkout, /sparse-checkout: \.github\/scripts\/native-pr-author\.cjs/);
+  assert.match(checkout, /persist-credentials: false/);
   const admission = workflow.split('      - name: Verify the same-repository PR author\n')[1].split('\n  automation:\n')[0];
   assert.match(admission, /SKIPPY_UPGRADE_APP_BOT_ID: \$\{\{ vars.SKIPPY_UPGRADE_APP_BOT_ID \}\}/);
-  assert.match(admission, /require\('\.\/\.github\/scripts\/native-pr-author.cjs'\)/);
+  assert.match(admission, /require\('\.\/\.skippy-ci-controller\/\.github\/scripts\/native-pr-author\.cjs'\)/);
   const evaluate = require('./native-pr-author.cjs');
   const candidate = {
     head: { sha: 'a'.repeat(40), repo: { id: 42 } },

@@ -5,7 +5,10 @@ use std::{
 };
 
 use crate::llama_draft::LlamaDraftApi;
-use crate::runtime::{SkippyModelOpenFromPartsWithEventsFn, SkippyModelOpenWithEventsFn};
+use crate::runtime::{
+    SkippyClearRuntimeEventReporterFn, SkippyModelOpenFromPartsWithEventsFn,
+    SkippyModelOpenWithEventsFn, SkippySetRuntimeEventReporterFn,
+};
 use crate::{
     ABI_VERSION_MAJOR, ABI_VERSION_MINOR, ABI_VERSION_PATCH, AbiVersion, ActivationBoundaryDesc,
     ActivationDesc, AsrAbortCallback, AsrInfoV1, AsrModel, AsrResult, AsrSegmentV1,
@@ -18,10 +21,9 @@ use crate::{
     NativeMtpDraft, NativeRuntimeLoadError, NgramCache, Opaque, ReceiptAnchor, ReceiptGlueRequest,
     ReceiptMemoryFn, ReceiptReplayStep, ReceiptStateFn, ReceiptUbatchFn, RuntimeConfig,
     SamplingConfig, Session, SkippyDecodeStepSampledMtpFn, SkippyModelAttachMtpDraftModelFn,
-    SkippyRuntimeEventReporterV1, StagePlan, StagePlanDescV1, StagePlanProfileDescV1,
-    StagePlanStateDescV1, StagePlanStringRefV1, StagePlanValueDescV1, StagePlanValueKind,
-    StagePlanner, StagePlannerConfigV1, Status, SystemOneSlot, TensorInfo, TokenLogprobs,
-    TokenSignal, WorkloadInfoV1, runtime_abi_supported,
+    StagePlan, StagePlanDescV1, StagePlanProfileDescV1, StagePlanStateDescV1, StagePlanStringRefV1,
+    StagePlanValueDescV1, StagePlanValueKind, StagePlanner, StagePlannerConfigV1, Status,
+    SystemOneSlot, TensorInfo, TokenLogprobs, TokenSignal, WorkloadInfoV1, runtime_abi_supported,
 };
 
 static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
@@ -285,6 +287,7 @@ dynamic_symbols! {
     skippy_import_cachegen_kv_page_v1(session: *mut Session, desc: *const KvPageDesc, records: *const CacheGenRecordV1, record_count: usize, out_error: *mut *mut Error) -> Status;
     skippy_model_memory_cache_capabilities(model: *const Model) -> u32;
     skippy_model_kv_pool_cells(model: *const Model) -> u32;
+    skippy_model_reserve_resident_checkpoints(model: *mut Model, max_bytes: u64, out_reserved_bytes: *mut u64, out_error: *mut *mut Error) -> Status;
     skippy_export_recurrent_state(session: *mut Session, output: *mut c_void, output_capacity: usize, out_bytes: *mut usize, out_error: *mut *mut Error) -> Status;
     skippy_import_recurrent_state(session: *mut Session, input: *const c_void, input_bytes: usize, out_error: *mut *mut Error) -> Status;
     skippy_session_export_resident_kv_page(session: *mut Session, cache_seq_id: i32, layer_start: i32, layer_end: i32, token_start: u64, token_count: u64, out_desc: *mut KvPageDesc, output: *mut c_void, output_capacity: usize, out_bytes: *mut usize, out_error: *mut *mut Error) -> Status;
@@ -431,10 +434,6 @@ impl Symbols {
 pub fn symbol_present(name: &[u8]) -> bool {
     symbols().symbol_exists(name)
 }
-
-type SkippySetRuntimeEventReporterFn =
-    unsafe extern "C" fn(reporter: *const SkippyRuntimeEventReporterV1) -> Status;
-type SkippyClearRuntimeEventReporterFn = unsafe extern "C" fn();
 
 pub fn skippy_set_runtime_event_reporter_fn() -> Option<SkippySetRuntimeEventReporterFn> {
     static CACHE: OnceLock<Option<SkippySetRuntimeEventReporterFn>> = OnceLock::new();

@@ -52,6 +52,8 @@ the protected `fork-native.yml` controller described below. A pinned
 `dorny/paths-filter` action reads `.github/path-filters.yml` from the PR base
 commit using `some-with-excludes`: each changed file must match an inclusion
 and no exclusion. The routes are independent; mixed PRs run all applicable work.
+The protected path loads its author admission helper from `main` so stacked
+PRs can qualify against base commits that predate the helper.
 
 | Route | Selected work |
 | --- | --- |
@@ -186,6 +188,29 @@ its 60-second grace. This execution clock starts once and never resets on
 later status polls or when the other split member starts. The Actions job
 allows 130 minutes in total, leaving nine minutes for setup, evidence and
 cleanup. Nightly/release total deadlines and native lease budgets are unchanged.
+Each leg records `outcome.json` with one of three outcomes. `passed`: the job
+succeeded and its evidence verified. `failed`: the candidate ran and failed, or
+its evidence did not verify (a native lease overrun counts here, since a hang
+causes it too). `infrastructure`: the lab stopped the leg before judging it —
+JY 5xx/overload, sign-in, placement or queue timeouts, a job JY keeps `blocked`
+for ten minutes (for example an unlinked Hugging Face token), an unclaimed
+expiry, an outside cancellation, or an interrupted controller. Only `failed`
+reports a regression. Sign-in retries with a fresh challenge for up to ten
+minutes; launches and cancels resend the identical body (the idempotency key
+returns the original job, so a split placement never moves on resend); 503
+`Retry-After` is honoured; status reads keep polling a running job through a
+control-plane outage until the leg's deadline. A failed run whose every
+non-passing leg is `infrastructure` sets the `Inference qualification` status to
+`pending`, and `inference-retry.yml` re-runs its failed jobs after 5, then 15
+minutes, up to three attempts, unless a newer run or PR head superseded it. A
+retried leg still has to pass; an outage never satisfies `PR checks`. Admission
+or route failures are not retried. Before loading a model, native
+execution waits up to five minutes for enough free unified memory and an idle
+GPU, since the previous job on a Spark may still be releasing memory. A Spark
+that never becomes ready, or CUDA failing to initialise for lack of memory
+before any model allocation, exits with code 75; the controller records that
+leg, or a split whose member reported it, as `infrastructure`. Approved-fork and Release callers keep manual
+re-runs.
 Split readiness uses a control listener on each reserved machine, bound to the
 JY formation, source SHA, model, profile, role and native attempt ID. The leader
 waits for its own worker's ready response; an unrelated stage listener cannot

@@ -131,7 +131,9 @@ Each example calls `POST /v1/decisions` on the selected server and model.
 Switching models in decision mode keeps the question so you can try it again.
 If the server reports that decisions are unsupported, select a model served by
 a backend that supports this route. You can keep using the prompt after a
-failed request.
+failed request or `:model` command. When the input is piped, either one ends
+the prompt with an error status, so a script does not continue against the
+wrong model.
 
 | Option | Meaning and default |
 | --- | --- |

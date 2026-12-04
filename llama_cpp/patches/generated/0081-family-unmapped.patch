@@ -156,7 +156,7 @@ index 0add0655b8d1aeb12e4273c33185c7d43860a6e1..9d2ac0f1733deddb7a9e6e4ea0d1c20e
  
      cur = build_norm(inpL, model.output_norm, nullptr, LLM_NORM_RMS, -1);
 diff --git a/src/models/clover-moe.cpp b/src/models/clover-moe.cpp
-index bc1519d652970c17ab83dfc876ad14325e485ab3..1bd8304db660c254a95a0ca87dab429112e6c51f 100644
+index 318f9c24569cf8845d83f5fbb3375852458b1d80..cfebf1c1f8d5dc8c1114d9d4bfd827c222e86ab3 100644
 --- a/src/models/clover-moe.cpp
 +++ b/src/models/clover-moe.cpp
 @@ -135,6 +135,8 @@ llama_model_clover_moe::graph::graph(const llm_graph_params & params) :
