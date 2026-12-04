@@ -88,6 +88,40 @@ class OutcomeTests(unittest.TestCase):
                     self.run_dispatch()
                 self.assertEqual(self.outcome["outcome"], FAILED)
 
+    def test_a_spark_that_was_not_ready_is_unjudged(self):
+        self.jobs = [{"status": "failed", "attempts": 1,
+                      "runs": [{"exit_code": None, "error": "job exited with code 75"}]}]
+        with self.assertRaises(InfrastructureError):
+            self.run_dispatch()
+        self.assertEqual(self.outcome["outcome"], INFRASTRUCTURE)
+
+    def test_a_split_whose_worker_spark_was_not_ready_is_unjudged(self):
+        self.row = {"id": "fixture-split", "model": "Fixture/Model", "mode": "split"}
+        members = [{"role": "leader", "job_id": "job_fixture", "status": "failed"},
+                   {"role": "worker", "job_id": "job_worker", "status": "failed"}]
+
+        def read(method, path, body=None, **_):
+            if method == "POST":
+                return {"job_id": "job_fixture"}
+            if path.startswith("/v1/formations/"):
+                return {"status": "failed", "members": members}
+            if path.endswith("job_worker"):
+                return {"id": "job_worker", "status": "failed", "runs": [{"exit_code": 75}]}
+            return {"id": "job_fixture", "repo_rev": SHA, "status": "failed", "attempts": 1,
+                    "formation_id": "frm_fixture", "runs": [{"error": "job exited with code 1"}]}
+
+        self.pilot.api.side_effect = read
+        with patch.dict(self.dispatch.__globals__, {"launch": lambda *_: {"job_id": "job_fixture"}}):
+            with self.assertRaisesRegex(InfrastructureError, "worker's Spark was not ready"):
+                self.run_dispatch()
+        self.assertEqual(self.outcome["outcome"], INFRASTRUCTURE)
+
+    def test_an_ordinary_native_failure_is_still_the_candidate(self):
+        self.jobs = [{"status": "failed", "attempts": 1, "runs": [{"error": "job exited with code 1"}]}]
+        with self.assertRaisesRegex(RuntimeError, "failed: failed"):
+            self.run_dispatch()
+        self.assertEqual(self.outcome["outcome"], FAILED)
+
     def test_status_outage_keeps_waiting_for_the_running_job(self):
         outage = PilotHTTPError("/v1/jobs/job_fixture", 500, "unexpected error")
         replies = iter([{"status": "running"}, outage, outage, TimeoutError("read"),

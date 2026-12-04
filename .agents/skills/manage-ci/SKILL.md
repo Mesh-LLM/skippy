@@ -280,6 +280,9 @@ contract; no downstream product's workflow topology applies here.
   non-passing leg is `infrastructure` (three attempts, 5/15 minute backoff,
   skipped when superseded); the status stays `pending` meanwhile. Outages never
   pass qualification.
+- Native execution waits (five minutes) for free unified memory and an idle
+  GPU before loading. A host that never becomes ready, or CUDA init running
+  out of memory before any model allocation, exits 75 and is `infrastructure`.
 - Native inference logs must stream into the Actions qualification step for every
   standalone/split attempt and be retained with its evidence, including failures.
   Treat candidate log text as data, never Actions commands. Report capture gaps

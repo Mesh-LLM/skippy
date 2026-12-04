@@ -147,7 +147,7 @@ class ExecuteTests(unittest.TestCase):
                     overrides = {
                         "authority": lambda: (SHA, "GB10"),
                         "plan": lambda *_: {"rows": [{"id": "fixture-split"}]},
-                        "record": Mock(), "available_memory": lambda: 10**15,
+                        "record": Mock(), "wait_until_ready": Mock(), "reset_memory": Mock(),
                         "fixture": lambda _: {"files": [{"size": 1}], "repo": "Fixture/Model", "revision": "b" * 40},
                         "admit": Mock(return_value=Path("fixture.gguf")),
                         "prepare_split": Mock(return_value=[]), "start": start,
@@ -177,7 +177,7 @@ class ExecuteTests(unittest.TestCase):
                      patch.dict(execute.__globals__, {
                          "authority": lambda: (SHA, "GB10"),
                          "plan": lambda *_: {"rows": [{"id": "fixture-split"}]},
-                         "record": Mock(), "available_memory": lambda: 10**15,
+                         "record": Mock(), "wait_until_ready": Mock(), "reset_memory": Mock(),
                          "fixture": lambda _: {"files": [{"size": 1}], "repo": "Fixture/Model", "revision": "b" * 40},
                          "admit": Mock(), "prepare_split": Mock(return_value=[]), "numerical": numerical,
                          "PeerControl": Mock(from_environment=Mock(return_value=leader)),
@@ -198,7 +198,7 @@ class ExecuteTests(unittest.TestCase):
              patch.dict(execute.__globals__, {
                  "authority": lambda: (SHA, "GB10"),
                  "plan": lambda *_: {"rows": [{"id": "fixture-split"}], "performance_claim": "smoke-only"},
-                 "record": Mock(), "available_memory": lambda: 10**15,
+                 "record": Mock(), "wait_until_ready": Mock(), "reset_memory": Mock(),
                  "fixture": lambda _: {"files": [{"size": 1}], "repo": "Fixture/Model", "revision": "b" * 40, "layers": 2},
                  "admit": Mock(), "prepare_split": Mock(return_value=[]), "port_available": Mock(),
                  "PeerControl": Mock(from_environment=Mock(return_value=peer)),
