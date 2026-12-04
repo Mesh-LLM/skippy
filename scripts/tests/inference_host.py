@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from lib import inference_host
-from lib.inference_host import HostUnavailable, cuda_init_failed, wait_until_ready
+from lib.inference_host import HostUnavailable, cuda_init_failed, reset_memory, wait_until_ready
 
 GIB = 1024**3
 # Server output from spark-000945, 2026-12-03 17:11Z: CUDA context creation
@@ -61,6 +61,28 @@ class ReadinessTests(unittest.TestCase):
         with patch.object(inference_host, "available_memory", return_value=100 * GIB), \
                 patch.object(inference_host, "gpu_processes", return_value=None):
             wait_until_ready(40 * GIB)
+
+
+class ResetTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(inference_host.sys, "stderr", io.StringIO()))
+        self.enterContext(patch.object(inference_host.time, "sleep"))
+        self.enterContext(patch.object(inference_host, "memory_state", return_value="fixture"))
+
+    def test_drops_the_page_cache_then_compacts(self):
+        with patch.object(inference_host.subprocess, "run") as run:
+            self.assertTrue(reset_memory())
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands[0], ["sync"])
+        self.assertIn("echo 3 > /proc/sys/vm/drop_caches", commands[1][-1])
+        self.assertIn("echo 1 > /proc/sys/vm/compact_memory", commands[2][-1])
+        self.assertTrue(all(command[:2] == ["sudo", "-n"] for command in commands[1:]))
+
+    def test_without_sudo_qualification_continues_on_memory_as_found(self):
+        failure = inference_host.subprocess.CalledProcessError(1, "sudo")
+        with patch.object(inference_host.subprocess, "run", side_effect=[None, failure]) as run:
+            self.assertFalse(reset_memory())
+        self.assertEqual(run.call_count, 2)
 
 
 class CudaInitTests(unittest.TestCase):

@@ -5,6 +5,11 @@ that starts while the previous job's processes are still exiting, or while
 another tenant holds the GPU, can fail CUDA initialisation before the
 candidate has run at all. That failure belongs to the lab, not the candidate.
 
+Leftover page cache and fragmented memory also slow a large model by 7-12%
+on an otherwise identical Spark (measured 2026-12-04 with Qwen3.8-Flash-Next:
+29.5-33.2 tok/s as found, 32.6-33.3 after a reset). So qualification resets
+memory first: drop the page cache and compact, which takes a few seconds.
+
 Native execution exits with HOST_UNAVAILABLE_EXIT when the host never becomes
 ready, so the controller records the leg as an infrastructure outcome and
 retries it instead of reporting a regression.
@@ -45,6 +50,44 @@ def gpu_processes():
     except (OSError, subprocess.SubprocessError):
         return None
     return [line.strip() for line in output.splitlines() if line.strip().isdigit()]
+
+
+def memory_state():
+    """Free memory, page cache and free high-order blocks, for the job log."""
+    fields = {}
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        name, _, value = line.partition(":")
+        if name in ("MemFree", "MemAvailable", "Cached"):
+            fields[name] = int(value.split()[0]) // (1024 * 1024)
+    blocks = ""
+    try:
+        for line in Path("/proc/buddyinfo").read_text().splitlines():
+            if "Normal" in line:
+                blocks = " ".join(line.split()[4:])
+    except OSError:
+        pass
+    return (f"free {fields.get('MemFree', '?')} GiB, available {fields.get('MemAvailable', '?')} GiB, "
+            f"page cache {fields.get('Cached', '?')} GiB, free blocks by order [{blocks}]")
+
+
+def reset_memory():
+    """Drop the page cache and compact memory; report whether it ran.
+
+    The job account has passwordless sudo on the lab Sparks. Without it, the
+    reset is skipped and qualification continues on memory as found.
+    """
+    print(f"Memory before reset: {memory_state()}", file=sys.stderr, flush=True)
+    steps = (["sync"], ["sudo", "-n", "sh", "-c", "echo 3 > /proc/sys/vm/drop_caches"],
+             ["sudo", "-n", "sh", "-c", "echo 1 > /proc/sys/vm/compact_memory"])
+    for step in steps:
+        try:
+            subprocess.run(step, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"Memory reset skipped at {step[-1]!r}: {type(error).__name__}", file=sys.stderr, flush=True)
+            return False
+    time.sleep(2)
+    print(f"Memory after reset: {memory_state()}", file=sys.stderr, flush=True)
+    return True
 
 
 def wait_until_ready(required, budget=READY_BUDGET):

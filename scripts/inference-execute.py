@@ -23,7 +23,8 @@ from lib.inference_ladder import plan
 from lib.inference_admission import split_admissions_digest
 from lib.inference_probe import measure
 from lib.inference_failure import failure_diagnostics, record_failure
-from lib.inference_host import HOST_UNAVAILABLE_EXIT, HostUnavailable, cuda_init_failed, wait_until_ready
+from lib.inference_host import (HOST_UNAVAILABLE_EXIT, HostUnavailable, cuda_init_failed, reset_memory,
+                                wait_until_ready)
 from lib.inference_peer import PeerControl, port_available
 
 
@@ -97,6 +98,9 @@ def execute(profile, key, mode):
     if os.geteuid() == 0:
         raise ValueError("native inference must not execute as root")
     # The previous job's processes may still be releasing unified memory.
+    # Start every leg from the same memory state: leftover page cache and
+    # fragmentation slow a large model by up to 12% on an identical Spark.
+    reset_memory()
     wait_until_ready(sum(file["size"] for file in inputs["files"]) + 16 * 1024**3)
     peer_context = PeerControl.from_environment(sha, key, profile) if mode == "split" else nullcontext()
     with peer_context as peer:
