@@ -252,7 +252,7 @@ fn next_stage(
 ///
 /// A stage no audit covers gets none of that: one with a quantized KV
 /// cache ([`kv_cache`]), on a backend without rounding profiles, such as
-/// Vulkan or Metal ([`audited_backend`]), or with weights of a type that
+/// Vulkan or ROCm ([`audited_backend`]), or with weights of a type that
 /// has no rounding profile on its backend, such as f16 on CUDA
 /// ([`audited_weights`]). It issues no receipts and serves as if they were
 /// off. The reason is logged here, once.
