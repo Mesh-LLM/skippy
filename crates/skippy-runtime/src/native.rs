@@ -194,7 +194,8 @@ impl StageModel {
                 raw: std::ptr::null_mut(),
                 source_gguf: None,
                 terminal_stage: true,
-                complete_terminal_stage: true,
+                // A dummy has no native model, so it can never share a forward.
+                complete_terminal_stage: false,
                 capability: None,
                 dflash: None,
                 dflash_capture: None,
@@ -294,8 +295,12 @@ impl StageModel {
     }
 
     /// Independent speculative windows can share a complete causal target.
+    /// Checked before the native probe: a dummy has no model to probe, and
+    /// a dynamic runtime may not be loaded yet.
     pub fn supports_shared_verification(&self) -> bool {
-        self.inner.complete_terminal_stage && self.supports_causal_readout()
+        !self.inner.raw.is_null()
+            && self.inner.complete_terminal_stage
+            && self.supports_causal_readout()
     }
 
     fn from_opened_raw(
@@ -1348,6 +1353,21 @@ fn optional_c_string_ptr(value: &Option<CString>) -> *const std::ffi::c_char {
 impl Drop for StageModel {
     fn drop(&mut self) {
         self.media.take();
+    }
+}
+
+#[cfg(test)]
+mod dummy_model_tests {
+    use super::StageModel;
+
+    #[test]
+    fn a_dummy_model_never_shares_verification_and_never_probes_native_code() {
+        // Without the null-model check this calls the native probe, which
+        // panics in the dynamic dispatcher before a runtime is loaded.
+        let dummy = StageModel::new_dummy();
+        assert!(!dummy.inner.complete_terminal_stage);
+        assert!(dummy.inner.terminal_stage);
+        assert!(!dummy.supports_shared_verification());
     }
 }
 
