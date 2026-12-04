@@ -3505,10 +3505,10 @@ index 0000000000000000000000000000000000000000..4a1b1c87123a1df5a64a201246d1c7b1
 +    return cur;
 +}
 diff --git a/src/models/models.h b/src/models/models.h
-index ae3afc5cfc1b67d25555eeb1f805acb59d7420c0..d9250e272ad2739ba3dabbf46b16856ec65ac38e 100644
+index 34781a5793df40a5f6c6a3820cbc30a33cce4464..8b2d6dbac6f39c1f799860ece1d481e4065d39f4 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
-@@ -1071,6 +1071,66 @@ struct llama_model_gemma4 : public llama_model_base {
+@@ -1088,6 +1088,66 @@ struct llama_model_gemma4 : public llama_model_base {
      std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
  };
  

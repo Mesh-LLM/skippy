@@ -887,10 +887,10 @@ index 6f820599c94c7dd0944bb762221bef7606bfae9e..ff653874873ae6ff96922e1bb008ce37
      // the trunk tensors through ctx_other (see graph_mtp in nemotron-h-moe.cpp).
      // Without this clause the constructor silently drops params.ctx_other and
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 79b788ee16e7261b662cc65c87f1f74065df0613..0d1753249c16fde841c466a622545d3b8d6502e3 100644
+index 2e62d075c42f900ac7317360251c45f3aef7d9e8..c32fcdde2176b24da4e2504aa2f92f2a6d44abe0 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -3930,10 +3930,27 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3956,10 +3956,27 @@ ggml_tensor * llm_graph_context::build_attn_mha(
  
      ggml_tensor * cur;
  
@@ -920,7 +920,7 @@ index 79b788ee16e7261b662cc65c87f1f74065df0613..0d1753249c16fde841c466a622545d3b
  
          if (k_scale) {
              q = ggml_mul(ctx0, q, k_scale);
-@@ -3953,10 +3970,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
+@@ -3979,10 +3996,10 @@ ggml_tensor * llm_graph_context::build_attn_mha(
          }
  
          if (kv_rows) {
@@ -1867,10 +1867,10 @@ index 0000000000000000000000000000000000000000..3fdbfa1c466c2cd0481376b8ef1e2cc0
 +    ggml_build_forward_expand(gf, cur);
 +}
 diff --git a/src/models/models.h b/src/models/models.h
-index d3bd36997e72c6b96ad2b3dc446aedfbc8f7dc99..ae3afc5cfc1b67d25555eeb1f805acb59d7420c0 100644
+index d34c58c72c49b2abc7b97dbcb515d1bc1b3eedd6..34781a5793df40a5f6c6a3820cbc30a33cce4464 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
-@@ -2855,6 +2855,22 @@ struct llama_model_zaya1 : public llama_model_base {
+@@ -2872,6 +2872,22 @@ struct llama_model_zaya1 : public llama_model_base {
      std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
  };
  
