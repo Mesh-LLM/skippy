@@ -1,0 +1,153 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index e09f4b3..0fbc68c 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -12,6 +12,7 @@
+ #include "atomic-budget.h"
+ #include "atomic-dflash-depth.h"
+ #include "../src/llama-atomic.h"
++#include "../src/llama-model.h"
+ #ifdef GGML_USE_METAL
+ #include "../src/llama-ext.h"
+ #endif
+@@ -1377,6 +1378,31 @@ public:
+     }
+ };
+ 
++// DSPARK diagnostic: top-8 logits of one draft block row
++static void dump_draft_logits(llama_context * ctx, int32_t idx, int pos0, int slot) {
++    const float * lg = llama_get_logits_ith(ctx, idx);
++    if (lg == nullptr) {
++        LOG_WRN("DSPARK_CAND pos0=%d slot=%d top=[no-logits]\n", pos0, slot);
++        return;
++    }
++    const int32_t n = (int32_t) llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(ctx)));
++    int32_t bi[8] = {-1,-1,-1,-1,-1,-1,-1,-1};
++    float   bv[8] = {-INFINITY,-INFINITY,-INFINITY,-INFINITY,-INFINITY,-INFINITY,-INFINITY,-INFINITY};
++    for (int32_t v = 0; v < n; ++v) {
++        const float x = lg[v];
++        if (x <= bv[7]) { continue; }
++        int j = 7;
++        while (j > 0 && bv[j-1] < x) { bv[j] = bv[j-1]; bi[j] = bi[j-1]; --j; }
++        bv[j] = x; bi[j] = v;
++    }
++    std::string out;
++    for (int k = 0; k < 8; ++k) {
++        if (bi[k] < 0) { break; }
++        out += std::to_string(bi[k]) + ":" + std::to_string(bv[k]) + " ";
++    }
++    LOG_WRN("DSPARK_CAND pos0=%d slot=%d top=[%s]\n", pos0, slot, out.c_str());
++}
++
+ // DSpark: a semi-autoregressive Markov head (+ Confidence head) on the block, anchor-first block layout
+ struct common_speculative_impl_draft_dspark final : public common_speculative_impl_draft_dflash {
+     // bonus anchor (SpecForge exports) when false: slot 0 is a bonus token, not a prediction slot
+@@ -1569,6 +1595,11 @@ public:
+                 }
+                 context = context_embd.data() + slot * (size_t) n_embd_dec;
+             }
++            if (context) {
++                double n2 = 0; for (int64_t k = 0; k < n_embd_dec; ++k) { n2 += (double) context[k]*context[k]; }
++                LOG_WRN("DSPARK_CTX pos0=%d norm=%.4f head=[%.5f %.5f %.5f] anchorid=%d\n",
++                        (int) dp.pos0, std::sqrt(n2), context[0], context[1], context[2], (int) dp.id_last);
++            }
+             i_block_beg[seq_id] = batch.size();
+             for (int32_t i = 0; i < n_block_tokens; ++i) {
+                 // All mask tokens participate in attention. Only the prefix is read by the single-sequence RNN drafter.
+@@ -1627,6 +1658,8 @@ public:
+ 
+                 const llama_token sampled = common_sampler_sample(smpl, ctx_dft, idx, true);
+                 if (has_rnn_context) {
++                    dump_draft_logits(ctx_dft, idx, (int) dp.pos0, i);
++                    if (getenv("DSPARK_HEAD")) llama_dspark_debug_dump((int) dp.pos0);
+                     // Use the first maximum, as in the RNN conditioning graph.
+                     common_sampler_accept(smpl, sampled, true);
+                     result.push_back(sampled);
+@@ -1651,6 +1684,11 @@ public:
+             if (result.size() < (size_t) params.n_min) {
+                 result.clear();
+             }
++            {
++                std::string ids;
++                for (const auto id : result) { ids += std::to_string(id); ids += " "; }
++                LOG_WRN("DSPARK_DRAFT pos0=%d anchor=%d n=%zu ids=[%s]\n", (int) dp.pos0, (int) dp.id_last, result.size(), ids.c_str());
++            }
+         }
+     }
+ };
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 209c6ab..02a269a 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -1188,3 +1188,4 @@ const char * llm_type_name(llm_type type);
+ // For internal test use
+ // TODO: remove
+ const std::vector<std::pair<std::string, ggml_tensor *>> & llama_internal_get_tensor_map(const llama_model * model);
++void llama_dspark_debug_dump(int pos0);
+diff --git a/src/models/inkling2-dspark.cpp b/src/models/inkling2-dspark.cpp
+index aa1f615..0f8b4f8 100644
+--- a/src/models/inkling2-dspark.cpp
++++ b/src/models/inkling2-dspark.cpp
+@@ -5,6 +5,7 @@
+ #include "llama-impl.h"
+ #include "llama-kv-cache.h"
+ #include "llama-kv-cache-iswa.h"
++#include "ggml-backend.h"
+ 
+ #include <cstdlib>
+ #include <cstring>
+@@ -120,6 +121,11 @@ void llama_model_dflash::load_tensors_inkling2() {
+ 
+ using inkling_mark_add = void (*)(ggml_tensor *);
+ 
++static ggml_tensor * g_dbg_base[8]  = {};
++static ggml_tensor * g_dbg_bias[8]  = {};
++static ggml_tensor * g_dbg_state[8] = {};
++static ggml_tensor * g_dbg_hn[8]    = {};
++
+ static ggml_tensor * build_inkling2_head(llm_graph_context & g, const llama_model & model, const llama_model & target,
+         ggml_tensor * prev, ggml_tensor * & state, ggml_tensor * hidden, ggml_tensor * base, ggml_tensor * context, inkling_mark_add mark_add) {
+     auto * ctx0 = g.ctx0;
+@@ -156,6 +162,12 @@ static ggml_tensor * build_inkling2_head(llm_graph_context & g, const llama_mode
+     if (bias->ne[0] != base->ne[0]) {
+         bias = ggml_cont(ctx0, ggml_view_2d(ctx0, bias, base->ne[0], bias->ne[1], bias->nb[1], 0));
+     }
++    {
++        static thread_local int slot = 0;
++        if (slot < 8) { g_dbg_base[slot] = base; g_dbg_bias[slot] = bias; g_dbg_state[slot] = state; }
++        ++slot;
++        LLAMA_LOG_WARN("DSPARK_HDEF slot=%d base=%p bias=%p state=%p\n", slot-1, (void*)base, (void*)bias, (void*)state);
++    }
+     auto * logits = ggml_add(ctx0, base, bias);
+     if (mark_add) { mark_add(logits); }
+     const float cap = model.hparams.f_final_logit_softcapping;
+@@ -341,3 +353,29 @@ llama_model_dflash::graph_inkling2::graph_inkling2(const llm_graph_params & para
+     logits = ggml_reshape_2d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, logits, 0, 2, 1, 3)), logits->ne[0], nb*head_rows);
+     res->t_logits = ggml_cont(ctx0, ggml_view_2d(ctx0, logits, hparams.n_vocab_unpadded, nb*head_rows, logits->nb[1], 0));
+ }
++
++// DSPARK diagnostic: dump the head's base and bias for every slot of the last block
++void llama_dspark_debug_dump(int pos0) {
++    static int call = 0;
++    for (int i = 0; i < 8; ++i) {
++        ggml_tensor * b = g_dbg_base[i];
++        ggml_tensor * q = g_dbg_bias[i];
++        if (b == nullptr || q == nullptr) { break; }
++        ggml_tensor * bs = b->view_src ? b->view_src : b;
++        ggml_tensor * qs = q->view_src ? q->view_src : q;
++        if (bs->buffer == nullptr || qs->buffer == nullptr) { continue; }
++        LLAMA_LOG_WARN("DSPARK_SRC slot=%d b=%p bbuf=%p bvs=%p q=%p qbuf=%p qvs=%p\n", i, (void*)b, (void*)b->buffer, (void*)b->view_src, (void*)q, (void*)q->buffer, (void*)q->view_src);
++        std::vector<float> vb(ggml_nelements(b));
++        std::vector<float> vq(ggml_nelements(q));
++        ggml_backend_tensor_get(b, vb.data(), 0, vb.size()*sizeof(float));
++        ggml_backend_tensor_get(q, vq.data(), 0, vq.size()*sizeof(float));
++        float mb = -INFINITY, mq = -INFINITY, sb = 0, sq = 0, sbb = 0, sqq = 0;
++        for (auto v : vb) { mb = std::max(mb, v); sb += v*v; }
++        for (auto v : vq) { mq = std::max(mq, v); sq += v*v; }
++        std::vector<float> vc(vb.size());
++        for (size_t k = 0; k < vb.size(); ++k) { vc[k] = vb[k] + vq[k]; sbb += vc[k]*vc[k]; }
++        LLAMA_LOG_WARN("DSPARK_HEAD call=%d slot=%d base_max=%.3f base_rms=%.3f bias_max=%.3f bias_rms=%.3f sum_rms=%.3f n=%lld\n",
++                call, i, mb, std::sqrt(sb/vb.size()), mq, std::sqrt(sq/vq.size()), std::sqrt(sbb/vc.size()), (long long) vb.size());
++    }
++    ++call;
++}

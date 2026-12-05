@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# In-job driver: three-way fixture reproduction + the post-fix Skippy measurement.
+# In-job driver: the post-fix Skippy measurement, and the three-way fixture
+# reproduction when the Atomic reference tree is present.
 #
-# Builds the patched Skippy tree and the Atomic engine at the fixture pin
-# (cf192cbf165d715eea845eb572a2510b07bba85d), verifies both GGUFs, then runs
-# interleaved reps on one node:
-#   host  = Skippy, host-copy injection (the new default, reference parity)
+# Builds the patched Skippy tree (and stock llama.cpp at the Skippy upstream
+# pin, and the Atomic engine at the fixture pin when its tree is available),
+# verifies both GGUFs, then runs interleaved reps on one node:
+#   host   = Skippy, host-copy injection (the new default, reference parity)
+#   dev    = Skippy with INKLING2_DEV_FEATURES=1 (device-buffer injection A/B)
+#   t0     = Skippy depth 0 (target-only anchor for the rep)
+#   stock  = stock llama.cpp at the Skippy upstream pin, target-only
 #   atomic = Atomic engine at the published 14436 MiB budget flags
-#   dev   = Skippy with INKLING2_DEV_FEATURES=1 (device-buffer injection A/B)
-#   t0    = Skippy depth 0 (target-only anchor for the rep)
-#   stock = stock llama.cpp at the Skippy upstream pin, target-only
 #
-# The Atomic fixture commit is orphaned upstream: its only branch was deleted,
-# so no ref resolves it any more. The tree is therefore carried in the job
-# bundle ($WORK/atomic-src) and stamped with the commit it came from.
+# The Atomic fixture commit cf192cbf is orphaned upstream: the only branch that
+# carried it was deleted, so no ref resolves it and a fresh clone cannot check
+# it out. Its tree is 10.8 MB packed, far above the spawn environment cap, so
+# it is looked for in $WORK/atomic-pin.tgz or on the campaign branch and the
+# Atomic reps are skipped when neither is present.
 # Written for the system bash 3.2.
 set -uo pipefail
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH"
@@ -42,12 +45,6 @@ ATOMIC_SHA="cf192cbf165d715eea845eb572a2510b07bba85d"
 ATOMIC_SRC="${ATOMIC_SRC:-$WORK/atomic-src}"
 STOCK_PIN="$(tr -d '[:space:]' < llama_cpp/upstream.txt)"
 
-# the fixture tree is pruned for the job; expand it before anything reads it
-if [[ -f "$WORK/atomic-pin.tgz" ]]; then
-  mkdir -p "$ATOMIC_SRC"
-  tar -xzf "$WORK/atomic-pin.tgz" -C "$ATOMIC_SRC" || { log "FATAL: atomic tree extract failed"; exit 1; }
-fi
-
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
 # ---- skippy build ----------------------------------------------------------
@@ -58,7 +55,7 @@ if [[ ! -x "$OUT/bin/llama-server" ]]; then
   fi
   log "applying the DSpark drafter patch series"
   if ! git -C .deps/llama.cpp apply --check "$WORK/dspark-series.patch"; then
-    log "FATAL: patch does not apply to the prepared tree"; exit 1
+    log "FATAL: patch does not apply to the prepared tree"; tail -n 5 "$OUT/prepare.log"; exit 1
   fi
   git -C .deps/llama.cpp apply "$WORK/dspark-series.patch" || exit 1
   rm -rf "$OUT/llama-build"
@@ -78,35 +75,51 @@ fi
 SKIPPY="$OUT/bin/llama-server"
 log "skippy server: $SKIPPY"
 
-# ---- atomic build ----------------------------------------------------------
+# ---- atomic build (optional) -------------------------------------------------
 ATOMIC="$OUT/atomic-engine/build-metal/bin/llama-server"
-if [[ ! -x "$ATOMIC" ]]; then
-  [[ -f "$ATOMIC_SRC/src/models/inkling2-dspark.cpp" ]] || {
-    log "FATAL: bundled atomic tree missing at $ATOMIC_SRC"; exit 1; }
-  log "bundled atomic tree: $(find "$ATOMIC_SRC" -name '*.cpp' | wc -l | tr -d ' ') cpp files, pin $ATOMIC_SHA"
-  # the local diagnostics in the bundled tree are additive LOG_WRN lines; drop
-  # them so the reference engine runs exactly as published
-  if [[ -f "$WORK/atomic-diag.patch" ]]; then
-    git -C "$ATOMIC_SRC" apply -R "$WORK/atomic-diag.patch" \
-      > "$OUT/atomic-diag-revert.log" 2>&1 || {
-      log "FATAL: could not revert the atomic diagnostics"; tail -n 20 "$OUT/atomic-diag-revert.log"; exit 1; }
+HAVE_ATOMIC=0
+if [[ -x "$ATOMIC" ]]; then
+  HAVE_ATOMIC=1
+else
+  ATOMIC_PIN_TGZ="${ATOMIC_PIN_TGZ:-}"
+  if [[ -z "$ATOMIC_PIN_TGZ" && -f "$WORK/atomic-pin.tgz" ]]; then
+    ATOMIC_PIN_TGZ="$WORK/atomic-pin.tgz"
+  elif [[ -z "$ATOMIC_PIN_TGZ" ]]; then
+    ATOMIC_PIN_TGZ="$PWD/evals/inkling2-metal-hillclimb/job/atomic-pin.tgz"
   fi
-  grep -q 'DSPARK_DRAFT' "$ATOMIC_SRC/common/speculative.cpp" && {
-    log "FATAL: the diagnostic patch is still applied"; exit 1; }
-  # the bundled tree has no git history, so stamp the pin for the build log
-  printf '%s\n' "$ATOMIC_SHA" > "$ATOMIC_SRC/.atomic-pin"
-  log "building the Atomic engine (this takes a while)"
-  cmake -S "$ATOMIC_SRC" -B "$OUT/atomic-engine/build-metal" \
-    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_COMMIT="$ATOMIC_SHA" \
-    -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=ON \
-    -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_APP=OFF \
-    -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF \
-    -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_BLAS=OFF -DGGML_CCACHE=OFF \
-    > "$OUT/atomic-cmake.log" 2>&1 || { log "FATAL: atomic cmake failed"; tail -n 30 "$OUT/atomic-cmake.log"; exit 1; }
-  cmake --build "$OUT/atomic-engine/build-metal" --target llama-server -j 8 \
-    > "$OUT/atomic-build.log" 2>&1 || { log "FATAL: atomic build failed"; tail -n 30 "$OUT/atomic-build.log"; exit 1; }
+  if [[ -f "$ATOMIC_PIN_TGZ" ]]; then
+    log "extracting the Atomic pin from $ATOMIC_PIN_TGZ"
+    mkdir -p "$ATOMIC_SRC"
+    tar -xzf "$ATOMIC_PIN_TGZ" -C "$ATOMIC_SRC" || { log "FATAL: atomic tree extract failed"; exit 1; }
+  fi
+  if [[ -f "$ATOMIC_SRC/src/models/inkling2-dspark.cpp" ]]; then
+    log "bundled atomic tree: $(find "$ATOMIC_SRC" -name '*.cpp' | wc -l | tr -d ' ') cpp files, pin $ATOMIC_SHA"
+    # the local diagnostics in the bundled tree are additive LOG_WRN lines; drop
+    # them so the reference engine runs exactly as published
+    if [[ -f "$WORK/atomic-diag.patch" ]]; then
+      git -C "$ATOMIC_SRC" apply -R "$WORK/atomic-diag.patch" \
+        > "$OUT/atomic-diag-revert.log" 2>&1 || {
+        log "FATAL: could not revert the atomic diagnostics"; tail -n 20 "$OUT/atomic-diag-revert.log"; exit 1; }
+    fi
+    if grep -q 'DSPARK_DRAFT' "$ATOMIC_SRC/common/speculative.cpp"; then
+      log "FATAL: the diagnostic patch is still applied"; exit 1
+    fi
+    log "building the Atomic engine (this takes a while)"
+    cmake -S "$ATOMIC_SRC" -B "$OUT/atomic-engine/build-metal" \
+      -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_COMMIT="$ATOMIC_SHA" \
+      -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=ON \
+      -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_APP=OFF \
+      -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF \
+      -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_BLAS=OFF -DGGML_CCACHE=OFF \
+      > "$OUT/atomic-cmake.log" 2>&1 || { log "FATAL: atomic cmake failed"; tail -n 30 "$OUT/atomic-cmake.log"; exit 1; }
+    cmake --build "$OUT/atomic-engine/build-metal" --target llama-server -j 8 \
+      > "$OUT/atomic-build.log" 2>&1 || { log "FATAL: atomic build failed"; tail -n 30 "$OUT/atomic-build.log"; exit 1; }
+    HAVE_ATOMIC=1
+  else
+    log "no Atomic reference tree at $ATOMIC_SRC; the atomic reps will be skipped"
+  fi
 fi
-log "atomic server: $ATOMIC"
+[[ $HAVE_ATOMIC == 1 ]] && log "atomic server: $ATOMIC"
 
 # ---- stock build (the published baseline row) -------------------------------
 STOCK="$OUT/stock-build/bin/llama-server"
@@ -188,8 +201,10 @@ for ((r=1; r<=REPS; r++)); do
   log "=== rep $r/$REPS ==="
   run_bench "host-r$r" "$SKIPPY" 7 "-np 1 -fa on $KV" \
     DSPARK_CTX=1 DSPARK_DRAFT=1 || FAIL=1
-  run_bench "atomic-r$r" "$ATOMIC" 7 \
-    "-np 1 --engine-budget-mib 14436 -fa on $KV -t 8 -tb 8 --temp 0 --cache-ram 0 --ctx-checkpoints 0 --no-warmup --metrics" || FAIL=1
+  if [[ $HAVE_ATOMIC == 1 ]]; then
+    run_bench "atomic-r$r" "$ATOMIC" 7 \
+      "-np 1 --engine-budget-mib 14436 -fa on $KV -t 8 -tb 8 --temp 0 --cache-ram 0 --ctx-checkpoints 0 --no-warmup --metrics" || FAIL=1
+  fi
   run_bench "dev-r$r" "$SKIPPY" 7 "-np 1 -fa on $KV" \
     INKLING2_DEV_FEATURES=1 DSPARK_CTX=1 DSPARK_DRAFT=1 || FAIL=1
   run_bench "t0-r$r" "$SKIPPY" 0 "-np 1 -fa on $KV" || FAIL=1
@@ -202,9 +217,9 @@ run_bench "host-d3" "$SKIPPY" 3 "-np 1 -fa on $KV" \
 
 # ---- collect ------------------------------------------------------------------
 log "collecting results"
-python3 - "$OUT" <<'PY' || FAIL=1
+python3 - "$OUT" "$HAVE_ATOMIC" <<'PY' || FAIL=1
 import json, os, sys
-out = sys.argv[1]
+out, have_atomic = sys.argv[1], sys.argv[2]
 rows = []
 for name in sorted(os.listdir(out)):
     if not name.startswith("result-") or not name.endswith(".json"):
@@ -221,7 +236,7 @@ for name in sorted(os.listdir(out)):
     rows.append(d)
 print(json.dumps(rows, indent=1))
 with open(os.path.join(out, "parity-summary.json"), "w") as f:
-    json.dump(rows, f, indent=1)
+    json.dump({"have_atomic": have_atomic == "1", "rows": rows}, f, indent=1)
 PY
 
 # acceptance and path evidence from the server logs
