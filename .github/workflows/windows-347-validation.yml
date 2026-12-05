@@ -1,0 +1,67 @@
+name: Skippy 347 Windows package validation
+
+on:
+  push:
+    branches: [sunny/skippy-347-windows-validation]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  CARGO_PROFILE_BENCH_DEBUG: '0'
+  SCCACHE_GHA_ENABLED: 'true'
+  SKIPPY_REQUIRE_SCCACHE: '1'
+  SKIPPY_CUDA_ARCHITECTURE_MODE: release
+  SKIPPY_CI_SOURCE_REF: f1f114a2ab534b2c4d2824b0d047411017a48055
+  SKIPPY_ARTIFACT_SCOPE: windows-validation
+  SKIPPY_CI_PROFILE: full
+
+jobs:
+  package_windows_aarch64_cpu:
+    name: Build and package · Windows ARM64 CPU
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
+          persist-credentials: false
+      - name: Check the PR source commit
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SKIPPY_CI_SOURCE_REF) {
+            throw 'Checkout does not match the expected PR source.'
+          }
+      - uses: ./.github/actions/ci-package
+        with:
+          runtime-id: windows-aarch64-cpu
+          host-id: windows-aarch64
+          build-cli: 'true'
+          setup-host: 'true'
+          smoke: 'none'
+  package_windows_x86_64_cpu:
+    name: Build and verify archive · Windows x64 CPU
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
+          persist-credentials: false
+      - name: Check the PR source commit
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne $env:SKIPPY_CI_SOURCE_REF) {
+            throw 'Checkout does not match the expected PR source.'
+          }
+      - uses: ./.github/actions/ci-package
+        with:
+          runtime-id: windows-x86_64-cpu
+          host-id: windows-x86_64
+          build-cli: 'true'
+          setup-host: 'true'
+          smoke: artifact
