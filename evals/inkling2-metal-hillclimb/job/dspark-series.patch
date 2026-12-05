@@ -1,12 +1,3 @@
-diff --git a/AGENTS.md b/AGENTS.md
-index 36390a6b4..198235b0d 100644
---- a/AGENTS.md
-+++ b/AGENTS.md
-@@ -84,3 +84,3 @@ These points are extremely important - failing to follow them won't necessarily
- - Do NOT split a line into multiple lines mid-sentence, do NOT try to force the line to fit a fixed number of characters
--- Before writing any code, read all relevant files and understand the existing patterns - your changes must blend in with the surrounding codebase. If the change is large or introduces a new pattern, **PAUSE and ask the user for confirmation** before proceeding; remind them that large changes submitted without prior discussion are likely to be rejected by maintainers
-+- Before writing any code, read all relevant files and understand the existing patterns - your changes must blend in with the surrounding codebase.
- 
 diff --git a/common/speculative.cpp b/common/speculative.cpp
 index b40eb5535..2f1b34c21 100644
 --- a/common/speculative.cpp
