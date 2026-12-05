@@ -6,20 +6,24 @@ description: Reference for Skippy model discovery, inference, streaming, and HTT
 # HTTP API
 
 The examples use Skippy's default local listener at `http://127.0.0.1:9337`.
-See the [ONNX model guide](/running-models/onnx/) for commands that start the
-models used below.
+Use the [LLM serving guide](/running-models/#choose-a-model-source) for text
+generation, the [native Whisper example](/embedding/#embed-native-whisper) to
+mount a speech backend, and the [ONNX model guide](/running-models/onnx/) for
+task model serving.
 
 ## Discover served models
 
-`GET /skippy/v1/models` returns models available on the listener, including
-ONNX and Whisper. In managed serving, a model appears when ready and drops out
-when draining starts. Use a returned `id` as the `model` in an inference request.
+`GET /skippy/v1/models` returns the LLMs, native Whisper models, and
+ONNX models available on the listener. In managed serving, a model appears
+when ready and drops out when draining starts. Use a returned `id` as the
+`model` in an inference request.
 
 ```console
 curl -fsS http://127.0.0.1:9337/skippy/v1/models
 ```
 
-Example `200 OK` response from a listener serving a chat model and two task models.
+Example `200 OK` response from an embedded listener serving an LLM, native
+Whisper, and an ONNX embedding model.
 
 ```json
 {
@@ -30,6 +34,13 @@ Example `200 OK` response from a listener serving a chat model and two task mode
       "object": "model",
       "created": 1796446800,
       "owned_by": "skippy-runtime"
+    },
+    {
+      "id": "whisper-native",
+      "object": "model",
+      "created": 1796446800,
+      "owned_by": "skippy-runtime",
+      "task": "transcription"
     },
     {
       "id": "minilm",
@@ -43,20 +54,6 @@ Example `200 OK` response from a listener serving a chat model and two task mode
         "operations": ["embedding"],
         "input_modalities": ["text"],
         "output_modalities": ["embedding"]
-      }
-    },
-    {
-      "id": "whisper",
-      "object": "model",
-      "created": 1796446800,
-      "owned_by": "skippy-onnx",
-      "task": "transcription",
-      "metadata": {
-        "workload_class": "transcription",
-        "artifact_format": "onnx",
-        "operations": ["transcription"],
-        "input_modalities": ["audio"],
-        "output_modalities": ["text"]
       }
     }
   ]
@@ -78,8 +75,8 @@ ONNX models report `artifact_format: "onnx"` and these task facts:
 | `text_embedding` | `embedding` | `embedding` | text → embedding |
 | `image_classification` | `image_classification` | `image_classification` | image → labels |
 
-For `text_embedding` and `transcription`, see [Embed text](#embed-text) and
-[Transcribe audio](#transcribe-audio). The [document and image table](#documents-and-images)
+For `transcription` and `text_embedding`, see [Transcribe audio](#transcribe-audio)
+and [Embed text](#embed-text). The [document and image table](#documents-and-images)
 maps the other task names to their endpoints.
 
 ## Health and readiness
@@ -185,6 +182,70 @@ curl -fsS http://127.0.0.1:9337/v1/rerank \
 The response has `id`, `results`, and `usage`. Each result has the original
 zero-based `index` and a `relevance_score`, with highest-scoring results first.
 
+## Audio
+
+### Transcribe audio
+
+`POST /v1/audio/transcriptions` accepts a multipart `model` and `file` for a
+`transcription` model. Optional fields include `language`, `prompt`,
+`temperature`, and `response_format`, depending on the backend. Native Whisper
+supports timed formats. ONNX Whisper accepts WAV and returns `json` (default)
+or `text`. Use the ID of the speech model on your listener.
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/audio/transcriptions \
+  -F model=whisper-native -F language=en -F file=@recording.wav
+```
+
+Example `200 OK` response.
+
+```json
+{
+  "text": "The quick brown fox jumps over the lazy dog."
+}
+```
+
+### Audio translation, speech, and live transcription
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `POST /v1/audio/translations` | Multipart `model` and `file` for a speech backend that supports translating to English. | English transcript in the requested format. |
+| `POST /v1/audio/speech` | JSON `model`, `input`, and `voice`. Optional `response_format` and `speed` select audio encoding and playback rate. | Audio bytes with the selected media type. |
+| `GET /v1/realtime` | Upgrade to WebSocket for live transcription with a compatible speech backend. | JSON session, audio buffer, and transcript events. |
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/audio/translations \
+  -F model=whisper-native -F file=@recording.wav
+
+curl -fsS http://127.0.0.1:9337/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"speech","voice":"alloy","input":"Hello.","response_format":"wav"}' \
+  -o reply.wav
+```
+
+Use a voice name supported by the served speech model. For live transcription,
+connect to `ws://127.0.0.1:9337/v1/realtime?intent=transcription&model=whisper-native`
+and send a session update. This example uses manual commits and 16 kHz PCM.
+
+```json
+{
+  "type":"session.update",
+  "session":{
+    "type":"transcription",
+    "audio":{"input":{
+      "format":{"type":"audio/pcm","rate":16000},
+      "transcription":{"language":"en"},
+      "turn_detection":null
+    }}
+  }
+}
+```
+
+After `session.updated`, send `input_audio_buffer.append` frames with base64
+little-endian mono PCM16 in `audio`. End the turn with
+`{"type":"input_audio_buffer.commit"}`. Read incremental `delta` events and the
+final `transcript` from `conversation.item.input_audio_transcription.completed`.
+
 ## Embed text
 
 `POST /v1/embeddings` takes a string or an array of strings for a
@@ -238,70 +299,6 @@ A refusal reads `Invalid 'input[1]': ...` and sets `param` to `input[1]`, so an
 SDK can point at the member. A request over the summed token cap carries
 `code: "max_tokens_per_request"`. `encoding_format` accepts `float` (default)
 and `base64`.
-
-## Audio
-
-### Transcribe audio
-
-`POST /v1/audio/transcriptions` accepts a multipart `model` and `file` for a
-`transcription` model. Optional fields include `language`, `prompt`,
-`temperature`, and `response_format`, depending on the backend. ONNX Whisper
-accepts WAV and returns `json` (default) or `text`. Native speech recognition
-can also return timed formats.
-
-```console
-curl -fsS http://127.0.0.1:9337/v1/audio/transcriptions \
-  -F model=whisper -F language=en -F file=@recording.wav
-```
-
-Example `200 OK` response.
-
-```json
-{
-  "text": "The quick brown fox jumps over the lazy dog."
-}
-```
-
-### Audio translation, speech, and live transcription
-
-| Method and path | Request | Response |
-| --- | --- | --- |
-| `POST /v1/audio/translations` | Multipart `model` and `file` for a speech backend that supports translating to English. | English transcript in the requested format. |
-| `POST /v1/audio/speech` | JSON `model`, `input`, and `voice`. Optional `response_format` and `speed` select audio encoding and playback rate. | Audio bytes with the selected media type. |
-| `GET /v1/realtime` | Upgrade to WebSocket for live transcription with a compatible speech backend. | JSON session, audio buffer, and transcript events. |
-
-```console
-curl -fsS http://127.0.0.1:9337/v1/audio/translations \
-  -F model=whisper-native -F file=@recording.wav
-
-curl -fsS http://127.0.0.1:9337/v1/audio/speech \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"speech","voice":"alloy","input":"Hello.","response_format":"wav"}' \
-  -o reply.wav
-```
-
-Use a voice name supported by the served speech model. For live transcription,
-connect to `ws://127.0.0.1:9337/v1/realtime?intent=transcription&model=whisper-native`
-and send a session update. This example uses manual commits and 16 kHz PCM.
-
-```json
-{
-  "type":"session.update",
-  "session":{
-    "type":"transcription",
-    "audio":{"input":{
-      "format":{"type":"audio/pcm","rate":16000},
-      "transcription":{"language":"en"},
-      "turn_detection":null
-    }}
-  }
-}
-```
-
-After `session.updated`, send `input_audio_buffer.append` frames with base64
-little-endian mono PCM16 in `audio`. End the turn with
-`{"type":"input_audio_buffer.commit"}`. Read incremental `delta` events and the
-final `transcript` from `conversation.item.input_audio_transcription.completed`.
 
 ## Documents and images
 

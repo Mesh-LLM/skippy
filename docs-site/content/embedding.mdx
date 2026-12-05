@@ -10,16 +10,119 @@ model loading, request admission, inference, and model shutdown. The host
 chooses model sources and IDs, exposes results to its users, and decides when
 to load or drain a model.
 
-Use `skippy-api::serving::onnx` for ONNX tasks such as text embeddings and
-Whisper transcription. Use `skippy-api::execution` to embed native GGUF
-text generation. Applications that connect to a separate Skippy process can
-use the [HTTP API](/http-api/).
+Choose the runtime for the model you want to embed.
 
-## Run MiniLM and Whisper inside a Rust app
+- [LLMs](#embed-an-llm) use the native GGUF execution API.
+- [Whisper](#embed-native-whisper) uses the native speech recognition backend.
+- [ONNX models](#embed-onnx-models) use the task API for embeddings,
+  transcription, OCR, and image inference.
 
-This example runs a text embedding and transcribes a WAV file in the same
-process. Use a Skippy CLI and source checkout that include ONNX support. Pin
-the checkout to a full commit and keep both Skippy crates on that revision.
+Applications that connect to a separate Skippy process can use the [HTTP API](/http-api/).
+
+## Embed an LLM
+
+Enable `skippy-api`'s `dynamic-native-runtime` feature and supply a verified
+native runtime from the same pinned source. Pass the producer's trusted
+manifest SHA-256, runtime directory, and local model path.
+`ModelOptions::load` is synchronous.
+Use a blocking worker to open it from an async host. This example uses
+[Qwen3-0.6B GGUF](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/tree/23749fefcc72300e3a2ad315e1317431b06b590a).
+Read `.path` from the download output and pass it as `model_path`.
+
+```console
+skippy models download Qwen/Qwen3-0.6B-GGUF@23749fefcc72300e3a2ad315e1317431b06b590a:Q8_0 --json
+```
+
+```rust
+use skippy_api::execution::{
+    ExecutionCapabilities, ExecutionError, ModelHandle, ModelOptions, RuntimeBundle,
+};
+
+fn open_native_model(
+    model_path: &str,
+    runtime_dir: &str,
+    manifest_sha256: String,
+) -> Result<ModelHandle, ExecutionError> {
+    let runtime = RuntimeBundle::new(runtime_dir, manifest_sha256)?;
+    let model = ModelOptions::new("chat", model_path, runtime)?
+        .with_limits(2048, 1, 128)
+        .load()?;
+    model
+        .capabilities()
+        .require(ExecutionCapabilities::STREAMED_GENERATION)?;
+    Ok(model)
+}
+```
+
+Skippy validates the manifest, runtime libraries, and ABI. The native libraries
+remain loaded for the process lifetime. Each model handle owns its own weights
+and inference resources. Use `generate` with a typed generation request, consume
+its events, and call `stop().await` when the model is no longer needed.
+[Production embedding contract and split-stage options](https://github.com/Mesh-LLM/skippy/blob/main/docs/PRODUCTION_EMBEDDING.md).
+
+## Embed native Whisper
+
+Use native Whisper for speech recognition, translation, or live transcription.
+Add `skippy-runtime` and `skippy-inference-api` from the same pinned checkout.
+Load a Skippy runtime built with whisper.cpp support before opening the model.
+A host embedding both an LLM and Whisper can open the LLM first and reuse its
+runtime libraries. A Whisper-only host can initialize a verified local bundle
+with `skippy-api::native_runtime::load_local_native_runtime` using the
+`dynamic-native-runtime` feature.
+
+Use the pinned [Whisper Tiny model](https://huggingface.co/ggerganov/whisper.cpp/blob/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin).
+
+```console
+curl -fL https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin -o ggml-tiny.bin
+```
+
+```rust
+use std::{path::PathBuf, sync::Arc};
+
+use skippy_api::serving::SpeechRecognitionBackend;
+use skippy_inference_api::{AudioTranscriptionRequest, InferenceBackend, InferenceRequestContext};
+use skippy_runtime::SpeechRecognitionModel;
+
+async fn open_whisper(model_path: PathBuf) -> anyhow::Result<SpeechRecognitionBackend> {
+    let model = tokio::task::spawn_blocking(move || SpeechRecognitionModel::open(model_path, None))
+        .await??;
+    Ok(SpeechRecognitionBackend::new("whisper-native", Arc::new(model), 1))
+}
+
+async fn transcribe_whisper(
+    backend: &SpeechRecognitionBackend,
+    file: Vec<u8>,
+) -> anyhow::Result<String> {
+    let response = backend
+        .audio_transcription(
+            AudioTranscriptionRequest {
+                model: "whisper-native".into(),
+                file,
+                filename: None,
+                language: Some("en".into()),
+                prompt: None,
+                response_format: "json".into(),
+                temperature: None,
+            },
+            InferenceRequestContext::new(),
+        )
+        .await?;
+    Ok(response.text)
+}
+```
+
+Create the backend once and reuse it across requests. `None` selects CPU
+when opening the model. Mount `skippy_inference_api::router_for(Arc::new(backend))`
+to expose the speech backend on a host listener. [Audio HTTP routes](/http-api/#audio).
+
+## Embed ONNX models
+
+### Run MiniLM and Whisper inside a Rust app
+
+This example runs a MiniLM text embedding and transcribes a WAV file with a
+Whisper ONNX bundle in the same process. Use a Skippy CLI and source checkout
+that include ONNX support. Pin the checkout to a full commit and keep both
+Skippy crates on that revision.
 
 ```console
 SKIPPY_SRC=/absolute/path/to/skippy
@@ -135,12 +238,12 @@ Whisper. On Apple silicon, add `--features skippy-api/onnx-coreml` to
 when supported. Use the same embedding model and output dimensions for
 documents and queries that you compare in a search index.
 
-## Model lifecycle and HTTP serving
+### Model lifecycle and HTTP serving
 
 `ModelBundle::from_path` accepts a complete local bundle directory or its
 primary graph. It resolves companion graphs, tokenizers, and external weights
 relative to the bundle. `ManagedModels::load` runs the blocking loader on a
-worker and publishes the ID when loading succeeds. `models.backend().models()`
+worker and publishes the ID when loading succeeds. `models.backend().models().await`
 returns the ready IDs and their task metadata to the host.
 
 A host can mount the same registry on its HTTP listener. Build the router
@@ -159,56 +262,27 @@ release it. At the deadline Skippy signals cancellation. Release can complete
 after the deadline when running work unwinds. Use `ManagedModels::status` to
 observe the instance and phase. [Managed serving commands](/cli/#serve-managed-and-manage).
 
-## Embed native GGUF generation
-
-Enable `skippy-api`'s `dynamic-native-runtime` feature and supply a verified
-native runtime from the same pinned source. Pass the producer's trusted
-manifest SHA-256 and a local model path. `ModelOptions::load` is synchronous.
-Use a blocking worker to open it from an async host.
-
-```rust
-use skippy_api::execution::{
-    ExecutionCapabilities, ExecutionError, ModelHandle, ModelOptions, RuntimeBundle,
-};
-
-fn open_native_model(manifest_sha256: String) -> Result<ModelHandle, ExecutionError> {
-    let runtime = RuntimeBundle::new("/srv/skippy/runtime", manifest_sha256)?;
-    let model = ModelOptions::new("chat", "/srv/models/chat.gguf", runtime)?
-        .with_limits(2048, 1, 128)
-        .load()?;
-    model
-        .capabilities()
-        .require(ExecutionCapabilities::STREAMED_GENERATION)?;
-    Ok(model)
-}
-```
-
-Skippy validates the manifest, runtime libraries, and ABI. The native libraries
-remain loaded for the process lifetime. Each model handle owns its own weights
-and inference resources. Use `generate` with a typed generation request, consume
-its events, and call `stop().await` when the model is no longer needed.
-[Production embedding contract and split-stage options](https://github.com/Mesh-LLM/skippy/blob/main/docs/PRODUCTION_EMBEDDING.md).
-
 ## Troubleshoot
 
 | Symptom | What to check |
 | --- | --- |
+| Native runtime load fails | Check the trusted manifest digest, platform, runtime release, and ABI. Start a fresh process when switching native bundles. |
+| A Whisper ONNX request fails during input validation | Send a supported WAV file and the ID of a transcription model. ONNX Whisper supports JSON or text output. |
 | The ONNX loader reports an incomplete bundle | Use the directory or primary graph from a complete Skippy download and keep the publisher's file layout. |
 | An ONNX model is unavailable during discovery | Check the load result and the exact served ID. A draining model drops out of discovery. |
-| A Whisper request fails during input validation | Send a supported WAV file and the ID of a transcription model. ONNX Whisper supports JSON or text output. |
 | `Auto` selects CPU for ONNX | Enable `onnx-coreml` on an Apple silicon host with a Core ML-capable ONNX Runtime build. |
-| Native runtime load fails | Check the trusted manifest digest, platform, runtime release, and ABI. Start a fresh process when switching native bundles. |
 
 ## Reference
 
 | Feature or option | Behavior |
 | --- | --- |
+| `skippy-api` feature `dynamic-native-runtime` | Enables the native `execution` API and verified bundle loading. |
+| `SpeechRecognitionBackend` | Wraps a loaded Whisper model and applies a concurrency limit to transcription requests. |
 | `skippy-api` feature `onnx` | Enables task loaders and the ONNX router. |
 | `skippy-api` feature `onnx-coreml` | Enables `onnx` and Core ML support. |
 | `DeviceSelection::Auto` | Selects the ANE path on supported Apple silicon. Uses CPU when the provider is unavailable. Individual graphs can also fall back to CPU. |
 | `SessionOptions::cpu(4)` | Builds CPU session options with four graph-execution threads. The example explicitly resolves the device policy from `Auto`. |
 | `onnx::managed_router` | Takes a shared registry, optional Pdfium library path, and upload limit. `DEFAULT_MAX_BYTES` supplies Skippy's default limit. |
-| `skippy-api` feature `dynamic-native-runtime` | Enables the native `execution` API and verified bundle loading. |
 
 For model examples and serving flags, see the [ONNX guide](/running-models/onnx/).
 For hosted inference, see the [HTTP API](/http-api/).
