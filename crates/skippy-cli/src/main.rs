@@ -15,6 +15,7 @@ mod residency;
 mod runtime;
 mod serve;
 mod serve_settings;
+mod speech;
 mod tuning;
 
 use anyhow::Context;

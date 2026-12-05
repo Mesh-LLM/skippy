@@ -19,7 +19,6 @@ controls supported by a measurement or deployment requirement.
 | --- | --- |
 | `model` | Select a catalog ID, Hugging Face GGUF or layer package, or a local GGUF path |
 | `model_path` | Select a local GGUF path explicitly |
-| `mmproj` | Select a multimodal projector |
 | `mmap`, `mlock` | Control model weight mapping and page locking |
 
 ## `[[models]]`
@@ -142,7 +141,11 @@ explicit draft or speculative plan takes precedence.
 ## `[media]`
 
 `mmproj` selects the optional multimodal projector GGUF. This section also
-controls request-side media limits.
+controls request-side media limits and Whisper speech recognition:
+`speech_device` picks the ggml backend device for a Whisper model (`auto` by
+default, `cpu`, or a backend name such as `MTL0`), and `speech_lanes` bounds
+concurrent transcriptions (default 2). Both apply only when the served model is
+a whisper.cpp `ggml-*.bin` file.
 
 ## `[api]`
 
