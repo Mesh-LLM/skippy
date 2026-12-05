@@ -1,16 +1,17 @@
 """Build the JY spec for the three-way fixture parity + timing job.
 
-Bundles the llama.cpp patch series, the bench harness, the interleaved driver,
-the archive prompt and the Atomic reference tree, base64-wrapped inside the job
-command. The job builds all three engines on the node (Skippy from the pinned
-tree + patch, Atomic from the bundled tree at the fixture pin, stock llama.cpp
-from the Skippy upstream pin), verifies the GGUFs, then runs interleaved reps:
-host-injection Skippy, Atomic at the published budget, device-injection Skippy,
-a target-only anchor and a stock anchor.
+Bundles the llama.cpp patch series, the bench harness and the interleaved
+driver, base64-wrapped inside the job command. The job builds all three engines
+on the node (Skippy from the pinned tree + patch, Atomic from the bundled tree
+at the fixture pin, stock llama.cpp from the Skippy upstream pin), verifies the
+GGUFs, then runs interleaved reps: host-injection Skippy, Atomic at the
+published budget, device-injection Skippy, a target-only anchor and a stock
+anchor.
 
-The Atomic fixture commit cf192cbf is orphaned upstream (its only branch was
-deleted), so it cannot be cloned; the tree ships inside the bundle and the job
-reverts the local diagnostic patch on top of it before building.
+The Atomic fixture commit cf192cbf is orphaned upstream: the only branch that
+carried it was deleted, so no ref resolves it and a fresh clone cannot check it
+out. The reference tree therefore ships inside the bundle ($WORK/atomic-src)
+and the job reverts the local diagnostic patch on top of it before building.
 
     python3 evals/inkling2-metal-hillclimb/job/make_parity_spec.py --out job/spec-parity.json
 """
@@ -26,10 +27,8 @@ import tarfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 PROMPT = "/tmp/atomic-engine-read.i4OG2w/source/docs/atomic-engine-qwen38-context.txt"
-ATOMIC_TGZ = os.environ.get(
-    "ATOMIC_TGZ", "/tmp/atomic-engine-read.i4OG2w/atomic-pin8.tgz")
-ATOMIC_DIAG = os.environ.get(
-    "ATOMIC_DIAG", "/tmp/atomic-engine-read.i4OG2w/atomic-diag.patch")
+ATOMIC_TGZ = os.environ.get("ATOMIC_TGZ", "/tmp/atomic-pin/pin.tgz")
+ATOMIC_DIAG = os.environ.get("ATOMIC_DIAG", "/tmp/atomic-pin/atomic-diag.patch")
 
 
 def git(*args):
@@ -79,8 +78,10 @@ def main():
     digest = hashlib.sha256(payload.encode()).hexdigest()[:12]
     parts = chunks(payload)
     env_parts = {f"BUNDLE_{i + 1}": part for i, part in enumerate(parts)}
-    reassemble = " ".join(f'"${k}"' for k in env_parts)
 
+    # the control plane caps one string at 16384 characters, so the bundle is
+    # reassembled by a small reader instead of one export per chunk
+    reader = os.path.join(HERE, "read_bundle.sh")
     command = f"""set +e
 set -uo pipefail
 cd "${{JIANYANG_REPO_DIR:-skippy}}" || exit 90
@@ -89,7 +90,8 @@ export INKLING2_CTX="{a.ctx}"
 export INKLING2_REPS="{a.reps}"
 WORK="${{JIANYANG_WORK_DIR:-$PWD/work}}"
 mkdir -p "$WORK"
-printf '%s' {reassemble} | base64 -d | xz -d | tar -xf - -C "$WORK"
+bash "$WORK/read_bundle.sh" > "$WORK/bundle.b64" || exit 92
+base64 -d < "$WORK/bundle.b64" | xz -d | tar -xf - -C "$WORK" || exit 93
 bash evals/inkling2-metal-hillclimb/scripts/bootstrap_tools.sh || exit 91
 bash "$WORK/run_parity_timing.sh"
 rc=$?
@@ -117,7 +119,7 @@ exit $rc
                     "retain": "never",
                 },
                 "flags": {
-                    "ref": "branch:inkling2-metal-hillclimb",
+                    "ref": "branch:inkling2-dspark-parity",
                     "repo": "skippy",
                     "experiment": "inkling2-iq2m-dspark",
                     "candidate": "parity-timing",
@@ -149,7 +151,7 @@ exit $rc
     with open(a.out, "w") as f:
         json.dump(spec, f, indent=1)
     longest = max(len(v) for v in env_parts.values())
-    print(f"{a.out}: rev={rev} bundle={digest} chunks={len(parts)} longest={longest}B command={len(command)}B")
+    print(f"{a.out}: rev={rev} bundle={digest} chunks={len(parts)} longest={longest}B command={len(command)}B reader={os.path.getsize(reader)}B")
 
 
 if __name__ == "__main__":
