@@ -143,7 +143,8 @@ jobs:
         id: prepare
         if: needs.resolve.outputs.validate == 'true'
         env:
-          GOOSE_MODEL: glm-5.3
+          GOOSE_PROVIDER: custom_llama-upgrade
+          GOOSE_MODEL: z-ai/glm-5.3
           GOOSE_THINKING_EFFORT: high
           UPSTREAM_SHA: ${{ needs.resolve.outputs.upstream_sha }}
           UPGRADE_CONTINUATION: ${{ needs.resolve.outputs.continuation }}

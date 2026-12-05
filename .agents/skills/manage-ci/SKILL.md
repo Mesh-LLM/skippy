@@ -136,6 +136,9 @@ contract; no downstream product's workflow topology applies here.
   Linux container labels; Fleet containers do not inherit custom pool labels.
   Both Linux x64 and ARM64 can prepare CPU candidates. Use the supplied GitHub
   CLI rather than installing a replacement in the workflow.
+  Preparation and both repair rounds select JY provider `llama-upgrade`
+  (`GOOSE_PROVIDER=custom_llama-upgrade`) and model `z-ai/glm-5.3` with high
+  reasoning effort through its job-scoped OpenAI-compatible profile.
   The workflow defaults to noninteractive Goose and preflights its
   native tools. Build, generation and repair subprocesses inherit the job
   environment, including JY model configuration and compiler-cache access.
