@@ -1282,7 +1282,7 @@ that key. A Mesh node signs with the key of its mesh identity.
 - **Receipt version.** This build writes and checks receipt version 7. An
   auditor gives `NO AUDIT` for another version.
 - **Runtime.** A bound receipt names the runtime: the `skippy-abi` version
-  (0.1.90 in this build), the llama.cpp commit and a hash of the patch
+  (0.1.91 in this build), the llama.cpp commit and a hash of the patch
   queue. The auditor must run the same runtime, because its glue check
   must build the layer as the node does. If the runtimes differ, the
   result is `NO AUDIT`. Upgrade the node and the auditor to the same
