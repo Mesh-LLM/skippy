@@ -953,11 +953,14 @@ compatibility. There is no family certification or experimental bypass.
 On the JY workflow jobs, the default repair command is
 `goose run --with-builtin developer --text`, with the diagnostic
 prompt appended as one argument. The preparation step and both CI repair rounds
-set `GOOSE_MODEL=glm-5.3` and `GOOSE_THINKING_EFFORT=high` in the step environment
-so they take precedence over runner defaults. The JY runner provides Goose and
-provider authentication. Its gateway grant must include `glm-5.3`. The repair
-controller sets `output_config.effort` in the job-scoped Z.AI gateway profile so
-Goose passes the selected effort to the Anthropic-compatible endpoint.
+set `GOOSE_PROVIDER=custom_llama-upgrade`, `GOOSE_MODEL=z-ai/glm-5.3` and
+`GOOSE_THINKING_EFFORT=high` in the step environment so they take precedence
+over runner defaults. JY supplies Goose and the job-scoped profile for its
+`llama-upgrade` model provider, configured with an OpenAI-compatible OpenRouter
+endpoint. The repair controller sets model-specific `reasoning.effort=high`
+in `config/custom_providers/custom_llama-upgrade.json`. Dynamic JY profiles
+receive an entry for the selected model; a static profile missing it fails
+before launching Goose. Provider credentials remain in JY.
 `GOOSE_MODE=auto` keeps repair noninteractive and session naming is disabled.
 The repository variable `SKIPPY_UPGRADE_REPAIR_COMMAND` may override the command
 with a JSON argv array.

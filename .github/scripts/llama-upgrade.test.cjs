@@ -83,7 +83,7 @@ test('preparation and the shared repair implementation keep Goose on native JY',
     assert.match(definition, /run: gh --version/);
     assert.match(definition, /GOOSE_MODE: auto/);
     assert.match(definition, /run: just automation-run upgrade runner-check/);
-    assert.match(definition, /id: prepare\n        if: .+\n        env:\n          GOOSE_MODEL: glm-5\.3\n          GOOSE_THINKING_EFFORT: high\n/);
+    assert.match(definition, /id: prepare\n        if: .+\n        env:\n          GOOSE_PROVIDER: custom_llama-upgrade\n          GOOSE_MODEL: z-ai\/glm-5\.3\n          GOOSE_THINKING_EFFORT: high\n/);
     const fallback = definition.match(/SKIPPY_UPGRADE_REPAIR_COMMAND: .*\|\| '([^']+)'/);
     assert.deepEqual(JSON.parse(fallback[1]), ['goose', 'run', '--with-builtin', 'developer', '--text']);
   }
