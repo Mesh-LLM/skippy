@@ -221,6 +221,13 @@ def last_stats(path):
     if not m:
         return {"unparsed": found.strip()[:400]}
     b, g, a, gd, ad, gt, at, mean, tb, td, ta = m.groups()
+    # dur(b,g,a) does NOT mean begin/draft/verify. Reading the three call sites:
+    #   t_begin_us  wraps impl->begin()          - once per completion
+    #   t_draft_us  wraps impl->draft()          - the drafter's real work
+    #   t_accept_us wraps counter bookkeeping    - n_acc_tokens_per_pos[i]++
+    # The target's verify forward pass is outside all three, so the third field
+    # is not verification time and must never be reported as such. Verification
+    # is recovered as the residual below, from this rep's own tok/s.
     row = {
         "calls_begin": int(b), "calls_draft": int(g), "calls_accept": int(a),
         "gen_drafts": int(gd), "acc_drafts": int(ad),
@@ -228,7 +235,7 @@ def last_stats(path):
         "mean_acc_len": float(mean) if mean else None,
         "begin_ms": float(tb) if tb else None,
         "draft_ms": float(td) if td else None,
-        "verify_ms": float(ta) if ta else None,
+        "accept_bookkeep_ms": float(ta) if ta else None,
     }
     # committed tokens per target call: the target commits one token of its own
     # plus every draft token it accepted
@@ -237,10 +244,10 @@ def last_stats(path):
         row["committed_per_target_call"] = round(1.0 + row["acc_tokens"] / n, 4)
         row["accepted_per_target_call"] = round(row["acc_tokens"] / n, 4)
         row["proposed_per_target_call"] = round(row["gen_tokens"] / n, 4)
-    split = (row["draft_ms"] or 0) + (row["verify_ms"] or 0)
-    if split > 0:
-        row["draft_share"] = round((row["draft_ms"] or 0) / split, 4)
-        row["verify_share"] = round((row["verify_ms"] or 0) / split, 4)
+    # The split is filled in by the caller from this rep's own tok/s: whatever
+    # decode wall time is not inside impl->draft() is the target verify pass
+    # plus sampling, streaming and bookkeeping.
+    row["draft_ms_is_the_only_absolute"] = True
     # batch-level acceptance: whole draft batches that survived verification
     if row["gen_drafts"]:
         row["batch_acceptance"] = round(row["acc_drafts"] / row["gen_drafts"], 4)
@@ -294,6 +301,21 @@ for prompt in ("archive", "prose"):
         tps = [c["median_tps"] for c in clean]
         ttft = [c.get("median_ttft") for c in clean if c.get("median_ttft")]
         trace = last_stats(os.path.join(out, f"server-{prompt}-d{d}-trace.log"))
+        # The split has to come from the trace rep itself, never from the clean
+        # reps: averaging a trace-run draft time onto a clean-run tok/s would
+        # mix two different server processes.
+        tr = bench(f"{prompt}-d{d}-trace")
+        if trace and tr and tr.get("median_tps"):
+            wall = 64.0 / tr["median_tps"] * 1000.0
+            trace["decode_wall_ms"] = round(wall, 1)
+            trace["draft_ms"] = round(trace["draft_ms"], 1) if trace.get("draft_ms") else 0.0
+            residual = wall - trace["draft_ms"]
+            trace["verify_plus_overhead_ms"] = round(residual, 1)
+            trace["draft_share"] = round(trace["draft_ms"] / wall, 4)
+            trace["verify_plus_overhead_share"] = round(residual / wall, 4)
+            trace["split_note"] = ("verify_plus_overhead is the residual: decode wall "
+                                   "time minus impl->draft(); it includes the target "
+                                   "verify pass plus sampling and streaming")
         entry = {
             "prompt": prompt,
             "depth": int(d),
