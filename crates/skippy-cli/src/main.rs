@@ -16,6 +16,7 @@ mod residency;
 mod runtime;
 mod serve;
 mod serve_settings;
+mod startup_receipt;
 mod tuning;
 
 use anyhow::Context;
@@ -57,7 +58,9 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run_application(cli: Cli, startup_warnings: Vec<String>) -> std::process::ExitCode {
-    let native_logs = Arc::new(native_logging::NativeDiagnostics::new(cli.debug));
+    let capture = matches!(&cli.command, Command::Serve(args) if args.native_startup_receipt)
+        .then(|| Arc::new(startup_receipt::StartupCapture::new()));
+    let native_logs = Arc::new(native_logging::NativeDiagnostics::new(cli.debug, capture));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -153,6 +156,7 @@ async fn run_command(cli: Cli, native_logs: Arc<native_logging::NativeDiagnostic
     {
         runtime::prepare_native_runtime(&native_options, automatic_runtime).await?;
     }
+    let startup_receipt = native_logs.startup_receipt();
     skippy_runtime::logging::set_native_log_sink(native_logs);
     match cli.command {
         Command::Doctor { device_inventory } => runtime::doctor(&native_options, device_inventory),
@@ -174,7 +178,7 @@ async fn run_command(cli: Cli, native_logs: Arc<native_logging::NativeDiagnostic
         }
         Command::Serve(args) => {
             let session = analytics::ServeSession::start(args.stage_transport.is_some());
-            let served = serve::run(*args).await;
+            let served = serve::run(*args, startup_receipt).await;
             session.finish(served.is_ok());
             skippy_serving::telemetry::finish_process_telemetry();
             served

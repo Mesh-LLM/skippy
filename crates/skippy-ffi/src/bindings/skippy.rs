@@ -6,7 +6,7 @@
 
 pub const SKIPPY_ABI_VERSION_MAJOR: u32 = 0;
 pub const SKIPPY_ABI_VERSION_MINOR: u32 = 1;
-pub const SKIPPY_ABI_VERSION_PATCH: u32 = 90;
+pub const SKIPPY_ABI_VERSION_PATCH: u32 = 110;
 pub const SKIPPY_ACTIVATION_FRAME_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_IDENTITY_BYTES: u32 = 32;
@@ -2865,4 +2865,5 @@ pub const skippy_ffi_bridge_feature_laya_decisions: u64 = 1099511627776;
 pub const skippy_ffi_bridge_feature_speech_recognition: u64 = 2199023255552;
 pub const skippy_ffi_bridge_feature_clef_decisions: u64 = 4398046511104;
 pub const skippy_ffi_bridge_feature_native_tracing: u64 = 8796093022208;
+pub const skippy_ffi_bridge_feature_turbo4_kv: u64 = 17592186044416;
 pub const skippy_ffi_bridge_activation_part_optional: u32 = 1;
