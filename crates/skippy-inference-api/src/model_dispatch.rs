@@ -26,7 +26,14 @@ use crate::{
 #[derive(Clone)]
 pub struct BackendLease {
     backend: Arc<dyn InferenceBackend>,
+    extensions: axum::http::Extensions,
     _owner: Arc<dyn Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for BackendLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackendLease").finish_non_exhaustive()
+    }
 }
 
 impl BackendLease {
@@ -34,11 +41,31 @@ impl BackendLease {
         Self {
             backend,
             _owner: owner,
+            extensions: axum::http::Extensions::new(),
         }
     }
 
     pub fn backend(&self) -> &Arc<dyn InferenceBackend> {
         &self.backend
+    }
+
+    /// Attach task data to the same lifetime as the loaded backend.
+    pub fn with_extension<T: Clone + Send + Sync + 'static>(mut self, value: T) -> Self {
+        self.extensions.insert(value);
+        self
+    }
+
+    pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.extensions.get::<T>()
+    }
+
+    /// Wrap an existing backend in an admission lease while preserving its task data.
+    pub fn with_owner(&self, owner: Arc<dyn Any + Send + Sync>) -> Self {
+        Self {
+            backend: self.backend.clone(),
+            _owner: owner,
+            extensions: self.extensions.clone(),
+        }
     }
 }
 
@@ -156,7 +183,10 @@ impl<L: ModelLookup> InferenceBackend for ModelDispatcher<L> {
         context: InferenceRequestContext,
     ) -> InferenceResult<EmbeddingResponse> {
         let lease = self.0.acquire(&request.model, Some(&context)).await?;
-        lease.backend.embeddings(request, context).await
+        lease
+            .backend
+            .embeddings(request, context.with_backend_lease(lease.clone()))
+            .await
     }
 
     async fn rerank(
@@ -183,7 +213,10 @@ impl<L: ModelLookup> InferenceBackend for ModelDispatcher<L> {
         context: InferenceRequestContext,
     ) -> InferenceResult<AudioTranscriptionResponse> {
         let lease = self.0.acquire(&request.model, Some(&context)).await?;
-        lease.backend.audio_transcription(request, context).await
+        lease
+            .backend
+            .audio_transcription(request, context.with_backend_lease(lease.clone()))
+            .await
     }
 
     async fn audio_translation(

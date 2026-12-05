@@ -4,7 +4,7 @@ use std::{error::Error, fmt, path::Path, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 
-pub const SAFETENSORS_SERVING_GUIDANCE: &str = "Skippy serves GGUF models only. Convert the SafeTensors checkpoint to GGUF or select a published GGUF.";
+pub const SAFETENSORS_SERVING_GUIDANCE: &str = "Convert the SafeTensors checkpoint to GGUF or select a supported published GGUF or ONNX model bundle.";
 
 pub fn is_safetensors_model_ref(reference: &str) -> bool {
     let reference = reference

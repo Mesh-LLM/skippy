@@ -75,6 +75,7 @@ pub struct InferenceRequestContext {
     trusted_agent_session: bool,
     execution_scope: Option<crate::InferenceExecutionScope>,
     execution_lease: Option<Arc<dyn crate::InferenceExecutionLease>>,
+    backend_lease: Option<crate::model_dispatch::BackendLease>,
     receipt: Option<crate::receipts::ReceiptRequest>,
 }
 
@@ -165,6 +166,11 @@ impl InferenceRequestContext {
         self.cancellation.clone()
     }
 
+    pub(crate) fn with_backend_lease(mut self, lease: crate::model_dispatch::BackendLease) -> Self {
+        self.backend_lease = Some(lease);
+        self
+    }
+
     pub fn cancel(&self) {
         self.cancellation.cancel();
     }
@@ -185,6 +191,7 @@ impl Default for InferenceRequestContext {
             trusted_agent_session: false,
             execution_scope: None,
             execution_lease: None,
+            backend_lease: None,
             receipt: None,
         }
     }
