@@ -3,6 +3,10 @@ use super::*;
 
 #[async_trait]
 impl InferenceBackend for StageOpenAiBackend {
+    fn served_model_id(&self) -> Option<&str> {
+        Some(&self.model_id)
+    }
+
     fn http_exchange_policy(
         &self,
     ) -> Option<Arc<dyn skippy_inference_api::http_exchange::HttpExchangePolicy>> {
