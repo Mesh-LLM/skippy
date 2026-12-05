@@ -76,6 +76,10 @@ fn collect_model_files(dir: &Path, paths: &mut Vec<PathBuf>) {
 
 fn model_format_for_primary(path: &Path) -> Option<ModelFormat> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if skippy_model_ref::is_speech_ggml_reference(&name) {
+        return skippy_model_ref::normalize_speech_distribution_id(&name)
+            .map(|_| ModelFormat::SpeechGgml);
+    }
     (name.ends_with(".gguf")
         && !name.starts_with("mmproj")
         && skippy_model_ref::split_gguf_shard_info(&name).is_none_or(|shard| shard.part == "00001"))
@@ -96,11 +100,19 @@ mod tests {
             "model-00002-of-00002.safetensors",
             "model-Q4_K_M.gguf",
             "mmproj.gguf",
+            "ggml-base.en.bin",
         ] {
             std::fs::write(snapshot.join(file), b"weight").unwrap();
         }
         let found = scan_installed_artifacts_in(temp.path());
-        assert_eq!(found.len(), 1);
+        assert_eq!(found.len(), 2);
         assert!(found.iter().any(|entry| entry.format == ModelFormat::Gguf));
+        assert!(found.iter().any(|entry| {
+            entry.format == ModelFormat::SpeechGgml
+                && entry
+                    .load_path
+                    .file_name()
+                    .is_some_and(|name| name == "ggml-base.en.bin")
+        }));
     }
 }

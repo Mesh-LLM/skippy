@@ -82,8 +82,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use skippy_model_ref::{
     ModelRef, SAFETENSORS_SERVING_GUIDANCE, format_canonical_ref, gguf_matches_quant_selector,
-    is_safetensors_model_ref, normalize_gguf_distribution_id, parse_model_ref,
-    split_gguf_shard_info,
+    is_safetensors_model_ref, is_speech_ggml_reference, normalize_gguf_distribution_id,
+    normalize_speech_distribution_id, parse_model_ref, split_gguf_shard_info,
 };
 
 /// Resolves revisions and lists artifacts for model repositories.
@@ -164,6 +164,8 @@ impl From<&ResolvedModelArtifact> for ModelIdentity {
 #[serde(rename_all = "snake_case")]
 pub enum ModelFormat {
     Gguf,
+    /// A whisper.cpp speech model file (a `ggml-*.bin` weight file).
+    SpeechGgml,
 }
 
 /// A single file in a model artifact: its path plus optional size and SHA-256.
@@ -222,7 +224,7 @@ fn parse_artifact_ref(input: &str) -> Result<ModelRef> {
         (components.next(), components.next(), components.next())
         && !owner.contains(':')
         && !repo.contains(':')
-        && file.ends_with(".gguf")
+        && (file.ends_with(".gguf") || is_speech_ggml_reference(file))
     {
         let mut model_ref = parse_model_ref(&format!("{owner}/{repo}"))?;
         model_ref.selector = Some(file.to_owned());
@@ -260,29 +262,67 @@ pub async fn resolve_model_artifact_with_budget(
         .await?;
     repo_files.sort_by(|left, right| left.path.cmp(&right.path));
 
-    let primary_file = match model_ref.selector.as_deref() {
-        Some(selector) => select_primary_file(selector, &repo_files)?,
-        None => selection::select_default_gguf_file(&repo_files, available_bytes)
-            .ok_or_else(|| anyhow::anyhow!(
-                "no runnable GGUF model files found in {}@{source_revision}. {SAFETENSORS_SERVING_GUIDANCE}",
+    let speech_selector = model_ref
+        .selector
+        .as_deref()
+        .filter(|value| is_speech_ggml_reference(value));
+    let primary_file = match speech_selector {
+        Some(selector) => select_speech_file(selector, &repo_files).ok_or_else(|| {
+            anyhow::anyhow!(
+                "no speech model file '{selector}' found in {}@{source_revision}; whisper.cpp repositories publish files such as ggml-base.en.bin",
                 model_ref.repo
-            ))?,
+            )
+        })?,
+        None => match model_ref.selector.as_deref() {
+            Some(selector) => select_primary_file(selector, &repo_files)?,
+            None => selection::select_default_gguf_file(&repo_files, available_bytes)
+                .ok_or_else(|| anyhow::anyhow!(
+                    "no runnable GGUF model files found in {}@{source_revision}. {SAFETENSORS_SERVING_GUIDANCE}",
+                    model_ref.repo
+                ))?,
+        },
+    };
+    let (format, distribution_id) = match speech_selector {
+        Some(_) => (
+            ModelFormat::SpeechGgml,
+            normalize_speech_distribution_id(&primary_file.path).ok_or_else(|| {
+                anyhow::anyhow!("invalid speech artifact file name: {}", primary_file.path)
+            })?,
+        ),
+        None => (
+            ModelFormat::Gguf,
+            normalize_gguf_distribution_id(&primary_file.path).ok_or_else(|| {
+                anyhow::anyhow!("invalid GGUF artifact file name: {}", primary_file.path)
+            })?,
+        ),
     };
     let files = artifact_file_set(&primary_file.path, &repo_files);
-    let distribution_id = normalize_gguf_distribution_id(&primary_file.path)
-        .ok_or_else(|| anyhow::anyhow!("invalid GGUF artifact file name: {}", primary_file.path))?;
 
     Ok(ResolvedModelArtifact {
         model_id: model_ref.display_id(),
         source_repo: model_ref.repo.clone(),
         source_revision: source_revision.clone(),
         selector: model_ref.selector.clone(),
-        format: ModelFormat::Gguf,
+        format,
         files,
         primary_file: primary_file.path.clone(),
         canonical_ref: format_canonical_ref(&model_ref.repo, &source_revision, &primary_file.path),
         distribution_id,
     })
+}
+
+/// Picks the exact whisper.cpp speech file named by `selector`: a repository
+/// path or file name that matches the selector case-insensitively. No GGUF
+/// quantization ranking applies; a speech reference always names one file.
+fn select_speech_file(selector: &str, files: &[ModelArtifactFile]) -> Option<ModelArtifactFile> {
+    let selector_lower = selector.to_ascii_lowercase();
+    files
+        .iter()
+        .find(|file| {
+            let lower = file.path.to_ascii_lowercase();
+            lower == selector_lower || basename_lower(&file.path) == selector_lower
+        })
+        .cloned()
 }
 
 /// Picks the primary artifact file for `selector` (or the repository default
@@ -717,6 +757,92 @@ mod tests {
             error
                 .to_string()
                 .contains("no runnable GGUF model file matching selector 'Q5_K_M'")
+        );
+    }
+
+    #[tokio::test]
+    async fn resolves_exact_speech_bin_refs_across_ref_forms() {
+        let repository = repo(vec![
+            "models/ggml-base.en.bin",
+            "Model-Q4_K_M.gguf",
+            "README.md",
+        ]);
+
+        for (reference, expected_revision) in [
+            ("org/repo:models/ggml-base.en.bin", "abc123"),
+            ("org/repo/models/ggml-base.en.bin", "abc123"),
+            ("org/repo@rev-1:models/ggml-base.en.bin", "rev-1"),
+            ("org/repo@rev-1/models/ggml-base.en.bin", "rev-1"),
+            (
+                "https://huggingface.co/org/repo/resolve/rev-1/models/ggml-base.en.bin",
+                "rev-1",
+            ),
+        ] {
+            let resolved = resolve_model_artifact_ref(reference, &repository)
+                .await
+                .unwrap_or_else(|error| panic!("{reference}: {error:#}"));
+
+            assert_eq!(resolved.source_revision, expected_revision, "{reference}");
+            assert_eq!(resolved.primary_file, "models/ggml-base.en.bin");
+            assert_eq!(resolved.files.len(), 1, "{reference}");
+            assert_eq!(resolved.files[0].path, "models/ggml-base.en.bin");
+            assert_eq!(resolved.format, ModelFormat::SpeechGgml);
+            assert_eq!(resolved.distribution_id, "ggml-base.en");
+            assert_eq!(
+                resolved.canonical_ref,
+                format!("org/repo@{expected_revision}/models/ggml-base.en.bin")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn speech_bin_selector_matches_a_bare_file_name() {
+        let resolved = resolve_model_artifact_ref(
+            "ggerganov/whisper.cpp:ggml-large-v3-turbo-q5_0.bin",
+            &MemoryRepository {
+                revision: "abc123".to_string(),
+                files: HashMap::from([(
+                    "ggerganov/whisper.cpp".to_string(),
+                    files(&["ggml-large-v3-turbo-q5_0.bin", "Model-Q4_K_M.gguf"]),
+                )]),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(resolved.primary_file, "ggml-large-v3-turbo-q5_0.bin");
+        assert_eq!(
+            resolved.model_id,
+            "ggerganov/whisper.cpp:ggml-large-v3-turbo-q5_0.bin"
+        );
+        assert_eq!(resolved.format, ModelFormat::SpeechGgml);
+        assert_eq!(resolved.files.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn missing_speech_bin_selector_reports_a_clear_error() {
+        let repository = repo(vec!["Model-Q4_K_M.gguf"]);
+
+        let error = resolve_model_artifact_ref("org/repo:ggml-base.en.bin", &repository)
+            .await
+            .unwrap_err();
+
+        let message = error.to_string();
+        assert!(
+            message.contains("no speech model file 'ggml-base.en.bin'"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn speech_format_serializes_as_stable_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&ModelFormat::SpeechGgml).unwrap(),
+            "\"speech_ggml\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ModelFormat>("\"speech_ggml\"").unwrap(),
+            ModelFormat::SpeechGgml
         );
     }
 }

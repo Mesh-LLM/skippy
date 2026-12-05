@@ -132,13 +132,22 @@ impl HfModelRepository {
         progress: Option<hf_hub::progress::Progress>,
     ) -> Result<Vec<PathBuf>> {
         for file in &artifact.files {
+            let expected_extension = match artifact.format {
+                skippy_model_artifact::ModelFormat::Gguf => "gguf",
+                skippy_model_artifact::ModelFormat::SpeechGgml => "bin",
+            };
             anyhow::ensure!(
                 Path::new(&file.path)
                     .extension()
-                    .is_some_and(|ext| ext == "gguf"),
-                "expected a GGUF artifact file: {}. {}",
+                    .is_some_and(|ext| ext == expected_extension),
+                "expected a {} artifact file: {}. {}",
+                expected_extension,
                 file.path,
-                skippy_model_ref::SAFETENSORS_SERVING_GUIDANCE
+                if artifact.format == skippy_model_artifact::ModelFormat::SpeechGgml {
+                    "whisper.cpp speech model files use the .bin extension"
+                } else {
+                    skippy_model_ref::SAFETENSORS_SERVING_GUIDANCE
+                }
             );
         }
         let mut paths = Vec::with_capacity(artifact.files.len());
