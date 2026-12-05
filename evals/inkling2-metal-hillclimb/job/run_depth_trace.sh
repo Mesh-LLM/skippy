@@ -168,6 +168,25 @@ else
   FAIL=1
 fi
 
+# ---- raw dump -------------------------------------------------------------------
+# Print the raw evidence into the job log BEFORE collecting. A collector bug must
+# never be able to destroy a measurement run that already succeeded: the previous
+# attempt ran all 24 benches and then lost everything to a TypeError in the
+# summary, because the harness keeps ids_sha as a list and the collector put it
+# in a set. With the dump first, the numbers survive any later parsing mistake.
+log "dumping raw bench results into the job log"
+for f in "$OUT"/result-*.json; do
+  [[ -f "$f" ]] || continue
+  printf 'RAWRESULT %s ' "$(basename "$f" .json)"
+  grep -h '^INKLING2_RESULT ' "$f" | tail -1 || echo '(no result line)'
+done
+log "dumping trace stats lines into the job log"
+for f in "$OUT"/server-*-trace.log; do
+  [[ -f "$f" ]] || continue
+  printf 'TRACESTATS %s ' "$(basename "$f" .log)"
+  grep -h '#calls(b,g,a)' "$f" | tail -1 || echo '(no stats line)'
+done
+
 # ---- collect ------------------------------------------------------------------
 log "collecting results"
 python3 - "$OUT" "$DEPTHS" <<'PY' || FAIL=1
@@ -246,6 +265,17 @@ def bench(tag):
     return d
 
 
+def idset(vals):
+    """ids_sha is a list of distinct per-rep hashes; tolerate a bare string too."""
+    got = set()
+    for v in vals:
+        if isinstance(v, str):
+            got.add(v)
+        elif v:
+            got.update(v)
+    return sorted(got)
+
+
 def group(prefix):
     got = []
     for name in sorted(os.listdir(out)):
@@ -271,7 +301,7 @@ for prompt in ("archive", "prose"):
             "tps": tps,
             "median_tps": statistics.median(tps) if tps else None,
             "ttft_s": statistics.median(ttft) if ttft else None,
-            "ids": sorted({c.get("ids_sha") for c in clean if c.get("ids_sha")}),
+            "ids": idset([c.get("ids_sha") for c in clean if c.get("ids_sha")]),
             "draft_n": clean[0].get("draft_n") if clean else None,
             "draft_n_accepted": clean[0].get("draft_n_accepted") if clean else None,
             "trace": trace,
