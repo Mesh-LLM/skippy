@@ -5,8 +5,8 @@
 # Builds the patched Skippy tree (and stock llama.cpp at the Skippy upstream
 # pin, and the Atomic engine at the fixture pin when its tree is available),
 # verifies both GGUFs, then runs interleaved reps on one node:
-#   host   = Skippy, host-copy injection (the new default, reference parity)
-#   dev    = Skippy with INKLING2_DEV_FEATURES=1 (device-buffer injection A/B)
+#   host   = Skippy with LLAMA_DFLASH_DEV=0 (host-copy injection, the A/B arm)
+#   dev    = Skippy default (device-buffer injection, the measured winner)
 #   t0     = Skippy depth 0 (target-only anchor for the rep)
 #   stock  = stock llama.cpp at the Skippy upstream pin, target-only
 #   atomic = Atomic engine at the published 14436 MiB budget flags
@@ -195,13 +195,13 @@ log "node load before reps: $(uptime)"
 for ((r=1; r<=REPS; r++)); do
   log "=== rep $r/$REPS ==="
   run_bench "host-r$r" "$SKIPPY" 7 "-np 1 -fa on $KV" \
-    DSPARK_CTX=1 DSPARK_DRAFT=1 || FAIL=1
+    LLAMA_DFLASH_DEV=0 DSPARK_CTX=1 DSPARK_DRAFT=1 || FAIL=1
   if [[ $HAVE_ATOMIC == 1 ]]; then
     run_bench "atomic-r$r" "$ATOMIC" 7 \
       "-np 1 --engine-budget-mib 14436 -fa on $KV -t 8 -tb 8 --temp 0 --cache-ram 0 --ctx-checkpoints 0 --no-warmup --metrics" || FAIL=1
   fi
   run_bench "dev-r$r" "$SKIPPY" 7 "-np 1 -fa on $KV" \
-    INKLING2_DEV_FEATURES=1 DSPARK_CTX=1 DSPARK_DRAFT=1 || FAIL=1
+    DSPARK_CTX=1 DSPARK_DRAFT=1 || FAIL=1
   run_bench "t0-r$r" "$SKIPPY" 0 "-np 1 -fa on $KV" || FAIL=1
   run_bench "stock-r$r" "$STOCK" 0 "-np 1 -fa on $KV" || FAIL=1
 done

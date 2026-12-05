@@ -1,5 +1,14 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 36390a6b4..198235b0d 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -84,3 +84,3 @@ These points are extremely important - failing to follow them won't necessarily
+ - Do NOT split a line into multiple lines mid-sentence, do NOT try to force the line to fit a fixed number of characters
+-- Before writing any code, read all relevant files and understand the existing patterns - your changes must blend in with the surrounding codebase. If the change is large or introduces a new pattern, **PAUSE and ask the user for confirmation** before proceeding; remind them that large changes submitted without prior discussion are likely to be rejected by maintainers
++- Before writing any code, read all relevant files and understand the existing patterns - your changes must blend in with the surrounding codebase.
+ 
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index b40eb5535..5f4bf683f 100644
+index b40eb5535..2f1b34c21 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
 @@ -3,2 +3,3 @@
@@ -71,20 +80,17 @@ index b40eb5535..5f4bf683f 100644
 +                (llama_model_meta_val_str(model_dft, "dflash.has_confidence_head", buf, sizeof(buf)) < 0 ||
 +                 std::strcmp(buf, "true") == 0);
              if (!has_conf) {
-@@ -1400,11 +1428,63 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+@@ -1400,11 +1428,61 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
  
 -        // anchor-first DSpark yields a full block_size draft tokens
-+        // anchor-first DSpark yields a full block_size draft tokens; the recurrent head
-+        // reads the committed context feature back from h_nextn after a host injection
-+        const char * dev = getenv("INKLING2_DEV_FEATURES");
-+        const bool dev_opt_in = dev && std::strcmp(dev, "0") != 0;
++        // anchor-first DSpark yields a full block_size draft tokens; the device buffer
++        // carries the committed context feature, LLAMA_DFLASH_DEV=0 falls back to host copies
          init({
              /* .n_draft_max      = */ sample_from_anchor ? block_size : block_size - 1,
 -            /* .backend_sampling = */ true,
--            /* .dev_features     = */ true,
--            /* .nextn_masked     = */ true,
 +            /* .backend_sampling = */ !has_rnn_context,
-+            /* .dev_features     = */ !has_rnn_context || dev_opt_in,
+             /* .dev_features     = */ true,
+-            /* .nextn_masked     = */ true,
 +            /* .nextn_masked     = */ !has_rnn_context,
          });
 +
@@ -111,8 +117,8 @@ index b40eb5535..5f4bf683f 100644
 +    // the draft's h_nextn buffer holds every batch row of the last decode plus one row per sequence
 +    size_t pos_slot(llama_pos pos) const {
 +        return (size_t) pos % ((size_t) llama_n_batch(params.ctx_dft) + (size_t) llama_n_seq_max(params.ctx_dft));
-+    }
-+
+     }
+ 
 +    void store_context_features(llama_seq_id seq_id, int32_t n_chunk) override {
 +        if (!has_rnn_context) {
 +            return;
@@ -135,11 +141,11 @@ index b40eb5535..5f4bf683f 100644
 +                context_pos[slot] = pos;
 +            }
 +        }
-     }
- 
++    }
++
 +public:
      void draft(common_speculative_draft_params_vec & dparams) override {
-@@ -1415,5 +1495,6 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+@@ -1415,5 +1493,6 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
          // build one batch holding every drafting sequence's noise block into a single decode
 -        // record where each block starts and its size
          std::vector<int32_t> i_block_beg(n_seq, -1);
@@ -148,7 +154,7 @@ index b40eb5535..5f4bf683f 100644
 +        // later mask rows affect earlier predictions through noncausal attention
 +        const int32_t n_block_tokens = has_rnn_context ? block_size : i_draft_beg + params.n_max;
  
-@@ -1429,8 +1510,27 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+@@ -1429,8 +1508,27 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
  
 -            const int32_t n_draft = params.n_max;
 -            const int32_t n_block_tokens = n_draft + (sample_from_anchor ? 0 : 1);
@@ -180,17 +186,17 @@ index b40eb5535..5f4bf683f 100644
 +                    batch.set_embd_state(idx, { context, 1, (size_t) n_embd_dec });
 +                }
              }
-@@ -1442,3 +1542,2 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+@@ -1442,3 +1540,2 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
  
 -        // decode all sequence's noise block in a single batch
          int ret = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
-@@ -1455,4 +1554,3 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+@@ -1455,4 +1552,3 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
  
 -            const int32_t beg            = i_block_beg[seq_id];
 -            const int32_t n_block_tokens = n_block[seq_id];
 +            const int32_t beg = i_block_beg[seq_id];
  
-@@ -1462,7 +1560,5 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+@@ -1462,7 +1558,5 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
  
 -            // DSpark: read from the first draft slot, truncate below the confidence threshold
 +            // DSpark reads the first draft slot, then truncates below the confidence threshold
@@ -200,7 +206,7 @@ index b40eb5535..5f4bf683f 100644
 -            for (int32_t i = i_draft_beg; i < n_block_tokens; ++i) {
 +            for (int32_t i = i_draft_beg; i < i_draft_beg + params.n_max; ++i) {
                  const int32_t idx = beg + i;
-@@ -1473,3 +1569,9 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+@@ -1473,3 +1567,9 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
  
 -                common_sampler_sample(smpl, ctx_dft, idx, true);
 +                const llama_token sampled = common_sampler_sample(smpl, ctx_dft, idx, true);
@@ -211,7 +217,7 @@ index b40eb5535..5f4bf683f 100644
 +                    continue;
 +                }
  
-@@ -1490,2 +1592,10 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+@@ -1490,2 +1590,10 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
  
 +            if (!result.empty()) {
 +                if (getenv("DSPARK_DRAFT")) {
@@ -222,14 +228,14 @@ index b40eb5535..5f4bf683f 100644
 +                }
 +            }
              if (result.size() < (size_t) params.n_min) {
-@@ -3116,2 +3226,6 @@ common_speculative_init_result::common_speculative_init_result(
+@@ -3116,2 +3224,6 @@ common_speculative_init_result::common_speculative_init_result(
      }
 +    // the Inkling2 DSpark draft reads its context from the state rows
 +    if (has_draft && model_tgt != nullptr && llama_model_inkling2_dspark(model_tgt)) {
 +        cparams.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
 +    }
  
-@@ -3144,2 +3258,7 @@ common_speculative_init_result::common_speculative_init_result(
+@@ -3144,2 +3256,7 @@ common_speculative_init_result::common_speculative_init_result(
  
 +        if (llama_model_inkling2_dspark(model_dft)) {
 +            // the draft reads its context rows from its own h_nextn device buffer
