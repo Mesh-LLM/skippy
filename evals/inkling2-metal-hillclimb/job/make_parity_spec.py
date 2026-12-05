@@ -79,9 +79,9 @@ def main():
     parts = chunks(payload)
     env_parts = {f"BUNDLE_{i + 1}": part for i, part in enumerate(parts)}
 
-    # the control plane caps one string at 16384 characters, so the bundle is
-    # reassembled by a small reader instead of one export per chunk
-    reader = os.path.join(HERE, "read_bundle.sh")
+    # the control plane caps one string at 16384 characters and the spawn env
+    # at roughly 256 KiB, so the bundle travels as numbered env chunks that a
+    # committed reader concatenates; only the small scripts ride in $WORK
     command = f"""set +e
 set -uo pipefail
 cd "${{JIANYANG_REPO_DIR:-skippy}}" || exit 90
@@ -90,7 +90,7 @@ export INKLING2_CTX="{a.ctx}"
 export INKLING2_REPS="{a.reps}"
 WORK="${{JIANYANG_WORK_DIR:-$PWD/work}}"
 mkdir -p "$WORK"
-bash "$WORK/read_bundle.sh" > "$WORK/bundle.b64" || exit 92
+bash evals/inkling2-metal-hillclimb/job/read_bundle.sh > "$WORK/bundle.b64" || exit 92
 base64 -d < "$WORK/bundle.b64" | xz -d | tar -xf - -C "$WORK" || exit 93
 bash evals/inkling2-metal-hillclimb/scripts/bootstrap_tools.sh || exit 91
 bash "$WORK/run_parity_timing.sh"
@@ -151,7 +151,7 @@ exit $rc
     with open(a.out, "w") as f:
         json.dump(spec, f, indent=1)
     longest = max(len(v) for v in env_parts.values())
-    print(f"{a.out}: rev={rev} bundle={digest} chunks={len(parts)} longest={longest}B command={len(command)}B reader={os.path.getsize(reader)}B")
+    print(f"{a.out}: rev={rev} bundle={digest} chunks={len(parts)} longest={longest}B command={len(command)}B")
 
 
 if __name__ == "__main__":
