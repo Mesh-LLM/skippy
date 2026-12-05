@@ -388,7 +388,7 @@ impl StageOpenAiBackend {
                     speculative_strategy: &gated_speculative.effective_strategy,
                     speculation_allowed: speculating && sampling.top_logprobs.is_none(),
                     speculation: speculation_summary,
-                    request_shape: prompt.shape,
+                    request_shape: prompt.shape.with_sampling(&sampling),
                     total_ms,
                 },
             ));
