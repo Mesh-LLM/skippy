@@ -12,6 +12,14 @@
 pub enum Profile {
     Raw,
     F16,
+    /// Metal's `mul_mm` prefill kernel without the tensor API: the
+    /// activation and the dequantized weights both round to f16, and the
+    /// products are summed in f32.
+    F16Weights,
+    /// Metal's `mul_mm` prefill kernel with the tensor API: f16 weights, and
+    /// f32 activations with the low 13 fraction bits discarded (toward zero,
+    /// not to nearest; the f32 exponent is kept).
+    MetalTensor,
     /// Rounded to bf16, as CPU bf16 dot products and cuBLAS bf16 do.
     Bf16,
     /// CUDA `quantize_q8_1` (MMVQ): d = amax/127, q = round(x/d), d stored as f16.
@@ -43,6 +51,8 @@ impl Profile {
         match self {
             Self::Raw => "raw",
             Self::F16 => "f16",
+            Self::F16Weights => "f16_weights",
+            Self::MetalTensor => "metal_tensor",
             Self::Bf16 => "bf16",
             Self::Q8DivHalf => "q8_32_div_dh",
             Self::Q8MulHalf => "q8_32_mul_dh",
@@ -65,10 +75,38 @@ impl Profile {
         }
     }
 
+    /// Whether the weights meet the activation rounded to f16 too.
+    pub(crate) fn rounds_weights(self) -> bool {
+        matches!(self, Self::F16Weights | Self::MetalTensor)
+    }
+
+    /// The same profile must round weights in both the reference and a
+    /// near-tie repair; changing only the activation models neither Metal path.
+    pub(crate) fn weight(self, w: f64) -> f64 {
+        if self.rounds_weights() {
+            f64::from(half::f16::from_f64(w).to_f32())
+        } else {
+            w
+        }
+    }
+
     pub fn apply(self, x: &[f32]) -> Vec<f64> {
         match self {
             Self::Raw => x.iter().map(|&v| f64::from(v)).collect(),
-            Self::F16 => x
+            Self::MetalTensor => x
+                .iter()
+                .map(|&v| {
+                    // Preserve non-finite inputs: truncating a NaN payload
+                    // must not turn it into infinity.
+                    let truncated = if v.is_finite() {
+                        f32::from_bits(v.to_bits() & !0x1fff)
+                    } else {
+                        v
+                    };
+                    f64::from(truncated)
+                })
+                .collect(),
+            Self::F16 | Self::F16Weights => x
                 .iter()
                 .map(|&v| f64::from(half::f16::from_f32(v).to_f32()))
                 .collect(),
@@ -85,6 +123,13 @@ impl Profile {
             Self::CpuQ8K => quantize_q8_k(x),
         }
     }
+}
+
+/// Dequantized weights as an f16 kernel holds them.
+pub(crate) fn round_to_f16(w: &[f64]) -> Vec<f64> {
+    w.iter()
+        .map(|&v| f64::from(half::f16::from_f64(v).to_f32()))
+        .collect()
 }
 
 fn quantize_q8_blocks(profile: Profile, x: &[f32]) -> Vec<f64> {

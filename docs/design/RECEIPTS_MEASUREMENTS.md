@@ -378,6 +378,10 @@ ended as no audit.
   older kernel at the prefill cost above. It also needs a profile for how
   Metal dequantizes K-quant weights, or K-quant weights on Metal must
   stay without an audit.
+- Since 2026-12-02 the client has profiles for both Q8_0 prefill kernels,
+  and Q8_0 on a qualified Apple GPU issues receipts. K-quant weights on Metal
+  stay without an audit. See
+  [Metal 2026-12-02](#metal-2026-12-02-m5-max-qualification-on-skippy).
 
 ### Sampling draws, 2026-11-10
 
@@ -887,6 +891,9 @@ the values fails honest nodes at the 1e-3 rule, so Metal has no backend
 family. Replay on Metal needed one correction: Metal has no pinned host
 buffers, and its asynchronous read accepts only memory that it mapped. So
 the recorder reads values into pageable memory with blocking copies.
+A later measurement on an Apple M5 Max found the rounding models that fit
+the two prefill kernels. See
+[Metal 2026-12-02](#metal-2026-12-02-m5-max-qualification-on-skippy).
 
 **ARM CPU (DGX Spark, Neon with i8mm and SVE), lab harness.** The CPU
 profile matches as on x86: `e` ≤ 4e-7 for q4_K, q4_0 (repacked) and q8_0,
@@ -1289,3 +1296,326 @@ than this arithmetic. The current audit time is in
 | Mesh | Two nodes on one machine, Qwen3-4B, debug build | Honest turns | Pass in about 8 s each |
 | Mesh | Same | Peer serves Q6_K, receipts name the Q8_0 file | Fail on every weight role, the input of layer 0 and the output head. The peer was blocked before the next request |
 | Mesh | Two-node split, empty cache | `skippy recheck-receipt --evidence FILE` | 12.7 s |
+
+## Metal 2026-12-02: M5 Max qualification on Skippy
+
+This measurement admits Metal for receipts on one device and one weight
+type. It does not replace [Metal, 2026-11-11](#metal-2026-11-11): Q4_K_M
+on Metal still has no profile.
+
+**Setup.** Apple M5 Max, 128 GB, device `MTL0` with the description
+`Apple M5 Max`. The machine was a desktop in use, not a quiet host. Skippy
+main `87bee44` with this change, release CLI from Rust 1.99.1, local Metal runtime with
+Skippy ABI 0.1.89, llama.cpp `918fe468dbaae80bcdaf975c1b368023f2578ead`
+and patch digest
+`c4f55cfd1cd452b4d190258c432d4f4d7d3c9d27a1caa41599090b9abcf1346a`.
+Qwen3-4B Q8_0 from `unsloth/Qwen3-4B-GGUF`, SHA-256
+`eed555233267a33c7e8ee31682762cc7751b3f6d224039086e0e846f05fffa5d`. Two
+stages on the same GPU, layers 0 to 18 and 18 to 36, from
+`skippy plan-split --ctx-size 4096 --n-gpu-layers -1`: one lane, f16 KV
+cache, ubatches of 512 tokens.
+
+**The arithmetic of the kernels.** Decode (`kernel_mul_mv_q8_0_f32`) fits
+the raw profile. Prefill fits two more profiles, by kernel:
+
+| Kernel | Selected by | Weights | Activations |
+|---|---|---|---|
+| `kernel_mul_mm_q8_0_f32` | `GGML_METAL_TENSOR_DISABLE` is set | Rounded to f16 | Rounded to f16, to nearest |
+| `kernel_mul_mm_tensor_q8_0_f32` | The variable is not set | Rounded to f16 | f32 with the low 13 bits of the fraction cut off |
+
+The variable counts when it is set to any value: `0` also turns the tensor
+API off. The fixtures in `crates/skippy-receipts/tests/fixtures/metal` hold
+the outputs of both kernels for K=256, M=16 and N=17. New captures on this
+machine were the same bytes. See `evals/receipts-metal`.
+
+**Served audits.** `skippy audit-receipt` against `skippy serve
+--stage-transport binary`, then `skippy recheck-receipt` on the evidence.
+
+| Kernel | Turns | Live audits | Offline rechecks | Worst matrix column error | The same evidence with the raw profile alone |
+|---|---|---|---|---|---|
+| Tensor API | Short, long prompt, cached prefix, sampled, long response, reasoning budget | 6 of 6 pass | 6 of 6 pass | 1.5e-6 | 5.0e-4 to 6.1e-4 |
+| Without the tensor API | The same six | 6 of 6 pass | 6 of 6 pass | 3.0e-6 | 3.5e-4 to 4.7e-4 |
+
+No audit had an unchecked operation or a repaired column. The long prompt
+had 2396 tokens in ubatches of at most 512 tokens. The turn on the cached prefix had
+challenges at two positions of the prefix. The sampled turn ran at
+temperature 0.8, top-p 0.95, top-k 40 with a fixed seed. The worst error of
+a row of the output head was 1.2e-7. An opening took 0.14 s to 1.5 s. The
+tolerance of a column is 1e-3, so the raw profile alone leaves a margin of
+1.6 times, and the Metal profiles leave more than 300 times.
+
+**A lower quantization that claims Q8_0.** The ignored test
+`metal_q8_positive_and_q6_as_q8_numerical_rejection` in `skippy-serving`
+ran with each kernel. It attaches a recorder below the admission of
+serving, so it is a control of the arithmetic and not a served turn. The
+honest Q8_0 turn passed the audit and the recheck. The turn that ran
+Qwen3-4B Q6_K (SHA-256
+`002b8b61c298976afc2c9c3ca65f9dbb28deba22c4b6381853dfaa92b5690022`) and
+claimed the Q8_0 file failed both: every checked column of every weight
+role failed, with worst column errors of 3.6e-2 and 2.7e-2 on the two
+kernels, and the output head failed with row errors of 8.6e-3 and
+1.2e-2. Through `skippy serve`, the Q6_K file gets no receipts: each
+stage prints `Receipts stay off for this model stage` with a reason such
+as `no rounding profile for q6_K weights (blk.0.attn_k.weight) on Metal`.
+
+**Cost of the recorder.** A prompt of 2416 tokens, 200 response tokens,
+greedy, streamed, with `--prefix-cache off --cache-idle-slots 0` on stage
+0. Each phase is a new pair of processes, one warm-up request and 8
+measured ones. Decode is the rate of streamed chunks after the first.
+
+| Round | Receipts | Median decode, chunks/s | Median time to the first chunk, s |
+|---|---|---|---|
+| 1 | On | 83.86 | 1.013 |
+| 1 | Off | 87.22 | 0.938 |
+| 2 | On | 83.90 | 1.040 |
+| 2 | Off | 84.59 | 1.105 |
+| 3 | On | 79.44 | 1.519 |
+| 3 | Off | 81.68 | 1.230 |
+| 4 | On | 77.55 | 1.427 |
+| 4 | Off | 79.69 | 1.407 |
+
+Decode was 3.9%, 0.8%, 2.7% and 2.7% slower with receipts on, against a
+serving budget of 3%. The rates fell from round to round with both
+settings, and other load on the machine moved single requests by up to
+20%, so this is an estimate and not a stable cost. The time to the first
+chunk does not show a cost of prefill: it was between 6% shorter and 23%
+longer with receipts on, and it varied as much inside one phase.
+
+**Not measured.** More than one lane. A single Metal stage through the
+CLI, because `skippy plan-split` needs two workers: the ignored test is
+the single-stage run. Any other Apple GPU, except the ones in the next
+two sections. An Apple M4 Max passed the same kind of runs on a Mesh build
+in 2026-11, but nobody ran them on Skippy, so this measurement did not
+admit it. Any weight type except Q8_0.
+
+## Metal 2026-12-02: Apple M4 qualification on Skippy
+
+This measurement admits a second device, the base Apple M4, for the same
+weight type and the same profiles. No profile and no tolerance changes.
+
+**Setup.** Mac mini with an Apple M4 and 16 GB, macOS 26.5.2, device
+`MTL0` with the description `Apple M4`. The release CLI, the Metal runtime
+and the capture tool were built on the M5 Max from the source of the
+section above with `Apple M4` added to the admitted devices, and copied to
+this machine. The models, the
+two-stage split and the six turns are the same.
+
+**The arithmetic of the kernels.** llama.cpp turns the tensor API off on
+every device before the M5 (`tensor API disabled for pre-M5 and pre-A19
+devices`), so prefill runs `kernel_mul_mm_q8_0_f32` by default. The capture
+of `evals/receipts-metal` on this machine is the same bytes as the
+committed `legacy.f32le` of the M5 Max, so `F16Weights` fits it with the
+same error. Decode fits the raw profile.
+
+`GGML_METAL_TENSOR_ENABLE` forces `kernel_mul_mm_tensor_q8_0_f32` on this
+device. Its arithmetic is not that of the M5 Max: the capture fits f16
+weights with unrounded f32 activations at 2.4e-7, and the nearest
+profile, `MetalTensor`, at 5.3e-4. No profile models this kernel.
+
+**Served audits.**
+
+| Kernel | Turns | Live audits | Offline rechecks | Worst matrix column error |
+|---|---|---|---|---|
+| Default (`kernel_mul_mm_q8_0_f32`) | The six turns of the section above | 6 of 6 pass | 6 of 6 pass | 2.8e-6 |
+| Forced tensor API | The same six | 6 of 6 pass | 6 of 6 pass | 2.7e-4 |
+
+No audit had an unchecked operation or a repaired column. The worst error
+of a row of the output head was 1.1e-7. An opening took 0.36 s to 9.3 s:
+the longest was the prompt of 2396 tokens on a machine with 16 GB that
+held both stages. The default kernel leaves a margin of more than 300
+times under the tolerance of 1e-3. The forced tensor API leaves 3.7
+times, so it passes but is not a configuration this measurement
+recommends for receipts.
+
+**A lower quantization that claims Q8_0.** The ignored test
+`metal_q8_positive_and_q6_as_q8_numerical_rejection` ran with each kernel.
+The honest Q8_0 turn passed the audit and the recheck, with worst column
+errors of 2.0e-6 and 2.2e-4. The turn that ran the Q6_K file and claimed
+the Q8_0 file failed both: every checked column failed, with worst column
+errors of 2.7e-2 and 2.4e-2, and the output head failed with row errors of
+1.2e-2 and 1.0e-2. Through `skippy serve`, both stages of the Q6_K file
+print `Receipts stay off for this model stage`, and `skippy audit-receipt`
+exits with 2.
+
+**Cost of the recorder.** The workload of the section above on the
+default kernel, with one warm-up request and 5 measured ones for each
+phase.
+
+| Round | Receipts | Median decode, chunks/s | Median time to the first chunk, s |
+|---|---|---|---|
+| 1 | On | 20.37 | 7.040 |
+| 1 | Off | 20.54 | 6.715 |
+| 2 | On | 20.60 | 7.138 |
+| 2 | Off | 20.64 | 6.821 |
+| 3 | On | 20.22 | 7.132 |
+| 3 | Off | 20.65 | 6.811 |
+
+Decode was 0.8%, 0.2% and 2.1% slower with receipts on, inside the
+serving budget of 3%. The time to the first chunk was 4.8%, 4.7% and 4.7%
+longer, inside the budget of 10% for prefill.
+
+**Not measured.** More than one lane. Any other M4 variant: `Apple M4
+Pro` and `Apple M4 Max` are different descriptions, and serving does not
+admit them. Any weight type except Q8_0.
+
+## Metal 2026-12-03: Apple M-series qualification on Skippy
+
+This measurement runs the qualification of the two sections above on six
+more chips, and with it serving admits eight GPUs for Q8_0 instead of
+two, each on the prefill kernels and the release of macOS it ran. No
+profile and no tolerance changes.
+
+**Setup.** Lab machines with macOS 27.2.1, one job per chip: Apple M6
+(24 GB), Apple M5 Pro (48 GB), Apple M3 Ultra (256 GB), Apple M1 Ultra
+(128 GB), Apple M1 (16 GB) and Apple M2 (16 GB). Each job built the release CLI, the Metal
+runtime and the capture tool on its machine from `fc1dc90`, with the
+description of its GPU added to the admitted devices. The M6, the M5 Pro
+and the two Ultras ran Qwen3-4B Q8_0, the two-stage split and the six turns of the
+sections above. The lab limits a job on the M1 and the M2 to 4 GB of
+memory, so those two ran Qwen3-0.6B Q8_0 from `unsloth/Qwen3-0.6B-GGUF`,
+SHA-256 `e150ed544dfe6016930c026a93913a5e3184181ebfe6ab2223ae01dd0491784c`,
+with a shorter long prompt: see below.
+
+**The arithmetic of the kernels.** The capture of `evals/receipts-metal`
+ran on each chip with the default kernel, with
+`GGML_METAL_TENSOR_DISABLE` and with `GGML_METAL_TENSOR_ENABLE`.
+
+| Chip | Default prefill kernel | Default capture | Forced legacy capture | Forced tensor capture |
+|---|---|---|---|---|
+| Apple M6 | Tensor API | Same bytes as `tensor.f32le` | Same bytes as `legacy.f32le` | Same bytes as `tensor.f32le` |
+| Apple M5 Pro | Tensor API | Same bytes as `tensor.f32le` | Same bytes as `legacy.f32le` | Same bytes as `tensor.f32le` |
+| Apple M3 Ultra | Legacy | Same bytes as `legacy.f32le` | Same bytes as `legacy.f32le` | Same bytes as the forced tensor capture of the M4 |
+| Apple M1 Ultra | Legacy | Same bytes as `legacy.f32le` | Same bytes as `legacy.f32le` | Same bytes as the forced tensor capture of the M4 |
+| Apple M1 | Legacy | Same bytes as `legacy.f32le` | Same bytes as `legacy.f32le` | Same bytes as the forced tensor capture of the M4 |
+| Apple M2 | Legacy | Same bytes as `legacy.f32le` | Same bytes as `legacy.f32le` | Same bytes as the forced tensor capture of the M4 |
+
+So every chip before the M5 that was measured (M1, M1 Ultra, M2, M3
+Ultra, M4) gives one output for the kernel it selects, and the M5 Pro,
+the M5 Max and the M6 give one output for theirs. The forced tensor API on a chip
+before the M5 is the kernel that no profile models
+([Apple M4](#metal-2026-12-02-apple-m4-qualification-on-skippy)).
+
+**Served audits.**
+
+| Chip | Kernel | Live audits | Offline rechecks | Worst matrix column error | Failing or repaired tokens |
+|---|---|---|---|---|---|
+| Apple M6 | Default (tensor API) | 6 of 6 pass | 6 of 6 pass | 2.1e-6 | 0 |
+| Apple M6 | Forced legacy | 6 of 6 pass | 6 of 6 pass | 3.7e-6 | 0 |
+| Apple M5 Pro | Default (tensor API) | 6 of 6 pass | 6 of 6 pass | 1.5e-6 | 0 |
+| Apple M5 Pro | Forced legacy | 6 of 6 pass | 6 of 6 pass | 2.9e-6 | 0 |
+| Apple M3 Ultra | Default (legacy) | 6 of 6 pass | 6 of 6 pass | 3.0e-6 | 0 |
+| Apple M1 Ultra | Default (legacy) | 6 of 6 pass | 6 of 6 pass | 4.0e-6 | 0 |
+| Apple M1 | Default (legacy) | 6 of 6 pass | 6 of 6 pass | 2.7e-6 | 0 |
+| Apple M2 | Default (legacy) | 6 of 6 pass | 6 of 6 pass | 1.6e-6 | 0 |
+
+Every column fitted the raw profile, and no audit had an unchecked
+operation. The worst error of a row of the output head was 1.9e-7,
+against a tolerance of 1e-5. The margin under the tolerance of 1e-3 for a
+column is more than 250 times on every chip.
+
+**The M1 and the M2 ran a shorter prompt.** The lab stopped three
+earlier jobs on each chip when they passed 4 GB: in the build, then while
+they served Qwen3-1.7B Q8_0 (5.4 and 5.6 GB), then while they served
+Qwen3-0.6B Q8_0 (5.2 and 4.7 GB). The last two stopped in the turn with
+the prompt of 2444 tokens, after the short turn had passed. The job that
+finished used the first 1677 characters of that prompt, which are 324
+tokens, for the long turn and for the cached one, and kept the other four
+turns. With receipts on, the two stage processes together had a memory
+footprint of 1.3 GB after the model loaded, and of 2.9 GB on the M1 and
+3.0 GB on the M2 after the six turns. The turn with the prompt of 324
+tokens added 0.9 GB on each chip. Nothing measured which part of the
+recorder holds that memory. A prompt longer than 324 tokens did not run
+to its end on these two chips, and the cost of the recorder did not run.
+
+**A lower quantization that claims Q8_0.** The ignored test
+`metal_q8_positive_and_q6_as_q8_numerical_rejection` ran with the default
+kernel on all six chips, with the Qwen3-0.6B files on the M1 and the
+M2. On each, the honest Q8_0 turn passed the audit and the recheck, and
+the turn that ran the Q6_K file and claimed the Q8_0 file failed both.
+
+**Cost of the recorder.** The workload of the M5 Max section on the
+default kernel. Each phase has one warm-up request and 5 measured ones on
+the M6 and the M5 Pro, and 8 measured ones on the Ultras.
+
+| Chip | Round | Median decode, chunks/s, on / off | Decode slower | Median time to the first chunk, s, on / off | First chunk later |
+|---|---|---|---|---|---|
+| Apple M6 | 1 | 30.05 / 30.48 | 1.4% | 2.287 / 2.188 | 4.5% |
+| Apple M6 | 2 | 29.86 / 30.39 | 1.7% | 2.295 / 2.218 | 3.5% |
+| Apple M5 Pro | 1 | 51.80 / 52.50 | 1.3% | 1.684 / 1.624 | 3.7% |
+| Apple M5 Pro | 2 | 51.66 / 52.60 | 1.8% | 1.639 / 1.498 | 9.4% |
+| Apple M3 Ultra | 1 | 90.25 / 92.13 | 2.0% | 1.381 / 1.378 | 0.2% |
+| Apple M3 Ultra | 2 | 89.66 / 92.21 | 2.8% | 1.386 / 1.347 | 2.9% |
+| Apple M3 Ultra | 3 | 89.05 / 91.27 | 2.4% | 1.395 / 1.299 | 7.4% |
+| Apple M3 Ultra | 4 | 89.16 / 91.87 | 3.0% | 1.382 / 1.367 | 1.1% |
+| Apple M1 Ultra, first run | 1 | 68.82 / 71.43 | 3.7% | 2.303 / 2.198 | 4.8% |
+| Apple M1 Ultra, second run | 1 | 68.92 / 72.27 | 4.6% | 2.343 / 2.160 | 8.5% |
+| Apple M1 Ultra, third run | 1 | 68.61 / 72.24 | 5.0% | 2.296 / 2.187 | 5.0% |
+
+The M6, the M5 Pro and the M3 Ultra are inside the serving budget of 3%
+for decode and 10% for prefill, the M3 Ultra at its edge for decode and
+the M5 Pro near it for the first chunk in one round. A shorter run on the M3
+Ultra, with 5 measured requests, gave 5.0% and 2.7%. The M1 Ultra is over
+the decode budget in every round that completed: 3.7%, 4.6% and 5.0%
+above, and 5.3% and 4.0% in a shorter run. The chip stays admitted: the
+cost does not change what an audit accepts.
+
+**The M1 Ultra slowed down in every run of four rounds.** About two to
+three minutes after the first request, the decode rate fell from about 70
+chunks/s to as low as 7, and the time to the first chunk rose from 2.2 s
+to as much as 24 s, with receipts on and with receipts off. The decode
+rate stayed under 57 chunks/s to the end of each run, 11 to 14 minutes
+later, although every phase starts new stage processes. The next job on
+the machine began at the full rate each time, 21 and 29 minutes after the
+run before it. The rounds after the fall are not in the table.
+
+The third run sampled the machine every 5 s. During the fall the load
+average was 2.3 or less, no swap was in use, `pmset -g therm` reported no
+limit, no other process used more than 26% of one core, no stage process
+was left from an earlier phase, and no other lab job ran on the machine.
+The device utilization of the GPU fell from about 90% to between 31% and
+38% for 2 minutes. It then returned to between 43% and 100%, while the
+decode rate stayed between 12 and 29 chunks/s. The samples do not show a cause.
+The same script ran four rounds on the M3 Ultra without a fall.
+
+A fourth run kept receipts off and one pair of stage processes, and sent
+requests without a pause. The fall came again: 35 requests ran at 70 to
+75 chunks/s, the rate began to fall 2 minutes 40 seconds after the first
+request, and it was 7 chunks/s a minute later. After 4 minutes without
+requests, the same processes served 33 requests in 2.5 minutes at 71 to
+74 chunks/s. After one more minute of rest they served 14 at that rate,
+and new stage processes then served 14 more. So rest restores the rate,
+and new processes are not needed for it. `powermetrics` reported the
+thermal pressure of the machine as Moderate before the first request, as
+Heavy after the fall, and as Moderate after the rest and after the
+2.5 minutes of requests, while `pmset -g therm` reported no limit at any
+of the four. That points to the machine limiting its GPU for heat. It is
+one reading of Heavy, and no run had requests for longer than 2 minutes
+40 seconds after a rest, so a second fall was not observed.
+
+**What serving admits.** A GPU, a prefill kernel and a release of macOS
+only together, and only where the capture and the served audits and
+rechecks passed on that kernel, and the control on that GPU (`QUALIFIED`
+in `crates/skippy-serving/src/receipts/metal_kernel.rs`):
+
+| GPU | Prefill kernel | macOS | Record |
+|---|---|---|---|
+| Apple M1, M1 Ultra, M2, M3 Ultra | Older | 27.2.1 | This section |
+| Apple M4 | Older | 26.5.2 | [Apple M4](#metal-2026-12-02-apple-m4-qualification-on-skippy) |
+| Apple M5 Max | Tensor API and older | 27.2.1 | [M5 Max](#metal-2026-12-02-m5-max-qualification-on-skippy) |
+| Apple M5 Pro, M6 | Tensor API and older | 27.2.1 | This section |
+
+A stage on any other combination serves without receipts. The GPU is
+matched by its exact description, and the release by its full number.
+The control ran on the default kernel of each chip of this section, and
+on both kernels of the M5 Max.
+
+**Not measured, and not admitted.** An Apple M1 Pro, M1 Max, M2 Pro, M2
+Max, M2 Ultra, M3, M3 Pro, M3 Max, M4 Pro, M5, M6 Pro and M6 Max. An
+Apple M4 Max passed on a Mesh build in 2026-11 and has not run on Skippy.
+Any GPU on a second release of macOS: the M4 ran on 26.5.2 alone, and
+every other chip on 27.2.1 alone. Any chip that is not an Apple M1 to M6,
+such as an A-series chip. Any weight type except Q8_0.
+
+**Not measured on an admitted combination.** More than one lane. A prompt
+longer than 324 tokens and the cost of the recorder on the M1 and the M2.
+An opening time on any of these chips.

@@ -117,7 +117,8 @@ The full list, with the threat model, is in
   the models that it serves alone and for the splits that it coordinates,
   when `[receipts] enabled` is on.
 - The weights are F32, Q8_0, Q4_0, Q5_0, IQ4_NL, IQ4_XS or a K-quant
-  from Q2_K to Q6_K on the CPU or CUDA, or F16 or BF16 on the CPU. Dense
+  from Q2_K to Q6_K on the CPU or CUDA, F16 or BF16 on the CPU, or Q8_0
+  alone on qualified Metal. Dense
   and MoE models are supported. A stage whose weights have another type
   for its backend, for example F16 or BF16 on CUDA, or Q4_1 anywhere,
   issues no receipts. It serves normally, and `skippy serve` prints the
@@ -127,17 +128,40 @@ The full list, with the threat model, is in
   and, on the last stage, the output head. CUDA sums F16 products in
   half precision, which no profile models: an honest CUDA node with F16
   weights failed every audit. BF16 was never measured on CUDA.
-- The backend is the CPU or CUDA. A stage on another backend (Vulkan,
-  Metal or ROCm) issues no receipts: its recorder does not start, the
-  stage serves normally, and `skippy serve` prints one warning,
-  `Receipts stay off for this model stage`, with the reason. The auditor
-  has no rounding profiles for those backends, so a receipt that names
-  one gets no audit. The CPU runtime for macOS uses the Accelerate
-  BLAS, which is such a backend, so no stage on macOS issues receipts.
-  A Mesh node does not advertise receipts for a runtime on such a
-  backend. Vulkan lost its profiles on 2026-11-10: an
-  honest Vulkan node with Q4_K_M weights on an integrated GPU passed 2 of
-  16 audits.
+- The backend is CPU, CUDA, or qualified Metal. A Metal stage issues
+  receipts only on a GPU, prefill kernel and release of macOS that passed
+  the qualification together:
+
+  | GPU | Prefill kernel | macOS |
+  |---|---|---|
+  | Apple M1, M1 Ultra, M2, M3 Ultra | Older (their default) | 27.2.1 |
+  | Apple M4 | Older (its default) | 26.5.2 |
+  | Apple M5 Pro, M5 Max, M6 | Tensor API (their default) | 27.2.1 |
+  | Apple M5 Pro, M5 Max, M6 | Older (`GGML_METAL_TENSOR_DISABLE=1`) | 27.2.1 |
+
+  The GPU is matched by its exact description, so an Apple M4 Pro or an
+  Apple M3 is not covered by the Apple M4 or the Apple M3 Ultra, and a
+  release of macOS that is not in the table is not covered either. Such
+  a stage serves without receipts until that combination has run the
+  qualification. `GGML_METAL_TENSOR_ENABLE` on a GPU before the M5 turns
+  on a kernel that no profile models, so that stage issues none.
+
+  Metal also requires every matrix in the actual loaded GGUF
+  artifacts (including embeddings and the output head) to be Q8_0, full
+  offload to one unambiguously selected GPU, no host experts, and enabled
+  op offload. Implicit multi-shard GGUF loading is refused; explicitly
+  supplied parts are all checked. This checks artifact metadata and
+  placement configuration, not resident-tensor attestation. Other Metal
+  devices and Metal matrix types remain unqualified. The
+  [measurements](design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-03-apple-m-series-qualification-on-skippy)
+  list the chips that ran served audits and the ones that did not.
+- Unqualified stages, including Vulkan and ROCm, serve normally without
+  receipts. `skippy serve` prints `Receipts stay off for this model stage`
+  with the reason; Mesh derives its receipts flag from the attached recorder,
+  not the requested setting. The auditor refuses missing backend/type
+  profiles. The default macOS CPU runtime uses Accelerate BLAS, which has
+  no profile. Vulkan lost its profiles on 2026-11-10: an honest Vulkan
+  node with Q4_K_M weights on an integrated GPU passed 2 of 16 audits.
 - Every matrix product of the stage runs on one backend. A stage that
   offloads only some of its layers issues no receipts, with the same
   warning. llama.cpp counts the output layer as one more layer and
@@ -1184,7 +1208,10 @@ places:
 | `op ... is not in the receipt op table` | The graph uses a ggml op that the classifier does not know | Serve this model without receipts. Report the op |
 | `the V cache is stored transposed; receipts need flash attention` | Flash attention is off | Turn flash attention on |
 | `no audit covers a quantized KV cache` | A KV cache type of the stage is q8_0 or q4_0. Such a stage also logs `receipts stay off for this stage` when it starts, and then no response carries a receipt | Set both KV cache types of the stage to f16 |
-| `an audit covers CPU and CUDA alone` | The stage runs on Vulkan, Metal, ROCm or another backend without rounding profiles, or on two backends: `partial offload` or `op offload of large batches`. It logs `receipts stay off for this stage` when it starts, and no response carries a receipt | Serve on the CPU or CUDA. Offload every layer of the stage (`--n-gpu-layers -1`), or none with `--op-offload=false` |
+| `an audit covers CPU, CUDA and Metal alone` | The stage runs on Vulkan, ROCm or another backend without rounding profiles, or uses mixed CPU/GPU placement | Serve on a qualified backend with every layer offloaded, or CPU only with op offload disabled |
+| `an audit covers Metal only on a GPU, kernel and macOS that passed the qualification` | The Metal GPU, the prefill kernel it runs or the release of macOS is not a combination that passed the qualification (the reason names all three), or selection is ambiguous | Serve without receipts, or run the qualification on that combination and add it. With `unset GGML_METAL_TENSOR_ENABLE` in the reason, unset that variable |
+| `Metal placement is unqualified` | Partial offload, host experts, split GPU placement, or disabled op offload | Use full offload to one GPU with op offload enabled |
+| `Metal tensor coverage is unqualified` | A loaded matrix is not Q8_0, metadata cannot be read, or GGUF shards are implicit | Use qualified Q8_0 artifacts and explicitly enumerate loaded parts, or serve without receipts |
 | `which nothing commits` | A layer reads a value from another layer that is not the residual stream | Serve this model without receipts |
 | `more than receipts leave unchecked` | Token-mixing ops read more than 1% of the weight bytes of the layer directly | Serve this model without receipts |
 | `token mixing reaches the layer output without a weight matmul` | The classifier cannot bound a token-mixing region | Serve this model without receipts |
@@ -1225,7 +1252,7 @@ Two errors stop a stage at startup:
 | `got no receipt:` | The turn got no receipt | See [A turn gets no receipt](#a-turn-gets-no-receipt) |
 | `the receipt is version N, and this verifier checks version 7` | The node and the auditor are different releases | Use the same release on both sides |
 | `the node ran ..., and this verifier runs ...` | The Skippy ABI or the llama.cpp build differs | Use the same release on both sides |
-| `ran on backend ..., whose rounding no profile models` | A stage ran on Vulkan, Metal, ROCm or another backend without profiles | None. Such a stage cannot be audited. A current node issues no receipts on such a backend |
+| `ran on backend ..., whose rounding no profile models` | A stage ran on Vulkan, ROCm or another backend without profiles | None. Such a stage cannot be audited. A current node issues no receipts on such a backend |
 | `no rounding profile for ... weights` | A stage multiplies a weight type without a profile, for example q4_1 or q5_1 | None |
 | `stored KV rows of type ...: an audit covers a cache of f16 or f32 rows` | A stage has a quantized KV cache | None. A current node issues no receipts with such a cache |
 | `no reference decoding of ... output weights` | The auditor cannot decode the type of the output matrix | None |
@@ -1336,8 +1363,19 @@ tables, and the numbers of earlier builds, are in
   a unified cache pays for this in decode.
 - A Vulkan stage does not record. On 2026-11-10, prefill on Vulkan was 2.4
   to 2.5 times slower with a recorder, before Vulkan lost its receipts.
-- Metal does not record. On 2026-11-11, on a test build that let it
-  record, decode was 1.2% slower and prefill 11.5% slower.
+- A qualified Metal stage records. On 2026-12-02, on an Apple M5 Max
+  with Qwen3-4B Q8_0 in a two-stage split, decode was 1% to 4% slower
+  with receipts on. The cost of prefill was inside the noise of that
+  machine. On an Apple M4 with the same model, decode was 0% to 2%
+  slower and the time to the first token 5% longer. See the measurements
+  for the
+  [M5 Max](design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-m5-max-qualification-on-skippy)
+  and the
+  [M4](design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-02-apple-m4-qualification-on-skippy).
+  On 2026-12-03, decode was 1% to 2% slower on an Apple M6, 2% to 3% on
+  an Apple M3 Ultra, and 3% to 5% on an Apple M1 Ultra, which is over the
+  budget of 3%. See the
+  [measurement of 2026-12-03](design/RECEIPTS_MEASUREMENTS.md#metal-2026-12-03-apple-m-series-qualification-on-skippy).
 - More than one lane was not measured on this build.
 
 **Openings.**
@@ -1385,8 +1423,8 @@ tables, and the numbers of earlier builds, are in
 
 - The limits that are still open are in
   [Open limitations](design/RECEIPTS.md#open-limitations).
-  The most important ones for an operator: only CPU and CUDA stages are
-  audited, attention is a loose check, an audit checks two positions of a
+  The most important ones for an operator: only CPU, CUDA and
+  qualified Metal Q8_0 stages are audited, attention is a loose check, an audit checks two positions of a
   cached prefix, and the tags of a reasoning budget are the statement of
   the node.
 - `GET /v1/models` on a Mesh client node still lists the model of a peer

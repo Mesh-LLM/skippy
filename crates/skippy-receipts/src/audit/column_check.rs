@@ -40,7 +40,7 @@ impl CheckedRows<'_> {
             None => self
                 .rows
                 .iter()
-                .map(|&(r, w)| (r, w.iter().zip(xq).map(|(w, a)| w * a).sum()))
+                .map(|&(r, w)| (r, w.iter().zip(xq).map(|(&w, a)| p.weight(w) * a).sum()))
                 .collect(),
         }
     }
@@ -50,7 +50,7 @@ impl CheckedRows<'_> {
     fn weight(&self, p: Profile, k: usize, i: usize) -> f64 {
         match p.block_sums() {
             Some(rounded) => block_sums::activation_weight(self.blocks[k], i, rounded),
-            None => self.rows[k].1[i],
+            None => p.weight(self.rows[k].1[i]),
         }
     }
 
@@ -135,5 +135,53 @@ mod tests {
         let check = rows.check(p, &x, &other);
         assert_eq!(check.flips, 0);
         assert!(check.error > TOLERANCE);
+    }
+
+    /// Expected products are written as binary fractions here, never
+    /// computed with the rounding helpers under test.
+    #[test]
+    fn metal_columns_use_independent_binary_fraction_references() {
+        // Q8 scale 1 + 2^-10, quant 3; nearest-half weight is 3 + 2^-8.
+        let weights = [3.0029296875, -3.0029296875];
+        let rows = CheckedRows {
+            rows: vec![(0, &weights)],
+            blocks: Vec::new(),
+        };
+        let x = [1.0009, -0.50045];
+        for (profile, expected) in [
+            (
+                Profile::Raw,
+                3.0029296875 * (f64::from(x[0]) - f64::from(x[1])),
+            ),
+            (Profile::F16Weights, 3.00390625 * 1.50146484375),
+            (Profile::MetalTensor, 3.00390625 * 1.5),
+        ] {
+            let honest = [expected as f32];
+            assert!(rows.check(profile, &x, &honest).error <= TOLERANCE);
+            let corrupt = [honest[0] + 0.25];
+            assert!(rows.check(profile, &x, &corrupt).error > TOLERANCE);
+        }
+        // One activation sits on a half boundary, and the node rounded it
+        // the other way: one f16 step of 2^-10 that the second value does
+        // not cancel. Against the scale floor of 8 values, of which 6 are
+        // zero, that is 1.4e-3, past the tolerance.
+        let mut weights = [0.0; 8];
+        weights[..2].copy_from_slice(&[3.0029296875, -3.0029296875]);
+        let rows = CheckedRows {
+            rows: vec![(0, &weights)],
+            blocks: Vec::new(),
+        };
+        for (profile, boundary) in [
+            (Profile::F16Weights, 1.0 + 1.0 / 2048.0),
+            (Profile::MetalTensor, 1.0 + 1.0 / 1024.0 - f32::EPSILON),
+        ] {
+            let mut x = [0.0; 8];
+            x[..2].copy_from_slice(&[boundary, 1.0]);
+            let honest = [(3.00390625 / 1024.0) as f32];
+            let check = rows.check(profile, &x, &honest);
+            assert_eq!(check.flips, 1, "{profile:?}: {check:?}");
+            assert!(check.error <= near_ties::REPAIRED_TOLERANCE);
+            assert!(rows.check(profile, &x, &[honest[0] + 0.25]).error > TOLERANCE);
+        }
     }
 }
