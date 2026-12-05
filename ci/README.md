@@ -58,7 +58,7 @@ PRs can qualify against base commits that predate the helper.
 | Route | Selected work |
 | --- | --- |
 | `automation` | Hosted offline Python, Node and shell contracts, including report/publication tests. No Rust setup, native source, compiler image or model inputs. |
-| `code` | Quality canary: formatting, Clippy, FFI, Rust and C++ tests, after automation passes. |
+| `code` | Quality canary: formatting, Clippy, FFI, Rust and C++ tests, after automation passes. The cargo-machete unused-dependency check runs in parallel in the compiler image. |
 | `packages` | Linux ARM64 CUDA 13 and macOS ARM64 Metal builds and packaged inference on real devices, after automation and any applicable source checks pass. |
 | `inference` | Qualification on each matching PR head, selected from its complete paginated file list by the protected controller. |
 
