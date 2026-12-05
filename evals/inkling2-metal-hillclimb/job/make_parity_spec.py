@@ -27,8 +27,11 @@ import tarfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 PROMPT = "/tmp/atomic-engine-read.i4OG2w/source/docs/atomic-engine-qwen38-context.txt"
-ATOMIC_TGZ = os.environ.get("ATOMIC_TGZ", "/tmp/atomic-pin/pin.tgz")
-ATOMIC_DIAG = os.environ.get("ATOMIC_DIAG", "/tmp/atomic-pin/atomic-diag.patch")
+# The reference tree is 10.8 MB packed and the spawn environment caps near
+# 1 MB, so it rides on the campaign branch instead of the bundle. Pass
+# --atomic-tgz only to override that for a local run.
+ATOMIC_TGZ = os.environ.get("ATOMIC_TGZ", "")
+ATOMIC_DIAG = os.environ.get("ATOMIC_DIAG", "")
 
 
 def git(*args):

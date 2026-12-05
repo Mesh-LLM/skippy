@@ -94,15 +94,10 @@ else
   fi
   if [[ -f "$ATOMIC_SRC/src/models/inkling2-dspark.cpp" ]]; then
     log "bundled atomic tree: $(find "$ATOMIC_SRC" -name '*.cpp' | wc -l | tr -d ' ') cpp files, pin $ATOMIC_SHA"
-    # the local diagnostics in the bundled tree are additive LOG_WRN lines; drop
-    # them so the reference engine runs exactly as published
-    if [[ -f "$WORK/atomic-diag.patch" ]]; then
-      git -C "$ATOMIC_SRC" apply -R "$WORK/atomic-diag.patch" \
-        > "$OUT/atomic-diag-revert.log" 2>&1 || {
-        log "FATAL: could not revert the atomic diagnostics"; tail -n 20 "$OUT/atomic-diag-revert.log"; exit 1; }
-    fi
+    # the tree ships as the clean pin; the local diagnostics live in a separate
+    # patch and must not be present in a measured run
     if grep -q 'DSPARK_DRAFT' "$ATOMIC_SRC/common/speculative.cpp"; then
-      log "FATAL: the diagnostic patch is still applied"; exit 1
+      log "FATAL: the diagnostic patch is applied to the reference tree"; exit 1
     fi
     log "building the Atomic engine (this takes a while)"
     cmake -S "$ATOMIC_SRC" -B "$OUT/atomic-engine/build-metal" \
