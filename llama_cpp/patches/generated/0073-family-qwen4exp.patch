@@ -9,10 +9,10 @@ separately and remain outside the primary decoder stage interval.
 
 ---
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index a3cd1cb97f4ad80806144c4a19924e752c72e22b..fa0278407a59c6db63a6ccf6532007bf30adbaee 100644
+index 61a27c53cd2ba080fcef5b17d80e6a633c12dde4..083e7a8b796880235e26e094b7c73b804848cd16 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -497,6 +497,8 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+@@ -505,6 +505,8 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
      ggml_build_forward_expand(gf, res_hc);
  
      for (int il = 0; il < n_layer; ++il) {
@@ -21,7 +21,7 @@ index a3cd1cb97f4ad80806144c4a19924e752c72e22b..fa0278407a59c6db63a6ccf6532007bf
          if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
              res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
              cb(res->t_layer_inp[il], "layer_inp", il);
-@@ -552,6 +554,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+@@ -560,6 +562,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
  
          // "l_last" is the layer output name that build_cvec and imatrix look for
          cb(res_hc, "l_last", il);

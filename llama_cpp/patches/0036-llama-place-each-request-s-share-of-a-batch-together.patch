@@ -1,4 +1,4 @@
-From 30dd8fb5e2529173c8c878fe58c05844e6eec51e Mon Sep 17 00:00:00 2001
+From 5e6020fa73de3baa994183784085a07c0d5c8b96 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Thu, 12 Nov 2026 08:42:32 +1100
 Subject: [PATCH] llama: place each request's share of a batch together in the
@@ -31,7 +31,7 @@ Claude-Session: https://claude.ai/code/session_01QA3dWey3RBtBgDz1Tery9Y
  create mode 100644 tests/test-skippy-kv-place-together.cpp
 
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 1053cebfe58bf82c484e90ca9518d6bfecf28bec..cb016ab007eba72cf073c43a1ed5ce59d0b7a692 100644
+index d5c8132ff5187d3fc4fa383c9eaf86e358baa2d7..fc99ca998735fc3c738dacd1abd8027d2360d413 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -1251,79 +1251,18 @@ bool llama_kv_cache::update(llama_context * lctx, bool do_shift, const stream_co
