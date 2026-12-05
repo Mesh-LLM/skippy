@@ -1,4 +1,4 @@
-From 7f43bd2ba1539a76c30d790f410aea336a11707c Mon Sep 17 00:00:00 2001
+From b297d2e21de0f14bd96f43561aa27497fc4e39a5 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Wed, 18 Nov 2026 20:03:10 +1100
 Subject: [PATCH] llama: reclaim released chunks before compaction copies rows
@@ -26,7 +26,7 @@ moved rows.
  create mode 100644 tests/test-skippy-kv-release-compact.cpp
 
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index cb016ab007eba72cf073c43a1ed5ce59d0b7a692..1962d3a7ab74342658ea406fd901189e03c6853e 100644
+index fc99ca998735fc3c738dacd1abd8027d2360d413..a51a15b187cdd8f2cb4998b720b3cab39867d2fe 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -675,6 +675,20 @@ void llama_kv_cache::reclaim_chunks(uint32_t stream, const std::vector<uint32_t>
@@ -72,7 +72,7 @@ index 21c2e18e5b84fa62bd271135567ce9a84a7d5f79..6d5eccaf72a510e8b42f67bc7f20f646
      void for_each_chunk_range(uint32_t stream, uint32_t chunk0, uint32_t chunk1,
              const std::function<void(ggml_tensor *, size_t, size_t)> & fn) const;
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index b3f0cce27e22cf9cf3db64db19f2fb69c3f36499..d79157d7f77ff6a82835efa8ad9627c0762ee343 100644
+index 2d5c0e6fac85a3343b3bdf471b96d69ded69bedf..a31e1206e9503680826b3106f5cc6a77e3112490 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
 @@ -195,6 +195,7 @@ if (NOT WIN32 OR NOT BUILD_SHARED_LIBS)

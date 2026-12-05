@@ -1,4 +1,4 @@
-From 481d210cd4e86058bc8b8d0086e3793573603b15 Mon Sep 17 00:00:00 2001
+From fe2dd8d12e83b3ed48d3ddc45939c2a821a7b2bf Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Sun, 8 Nov 2026 20:18:33 +1100
 Subject: [PATCH] llama: zero KV pool cells as the high-water mark advances,
@@ -34,7 +34,7 @@ Claude-Session: https://claude.ai/code/session_01QA3dWey3RBtBgDz1Tery9Y
  6 files changed, 103 insertions(+), 5 deletions(-)
 
 diff --git a/ggml/include/ggml-backend.h b/ggml/include/ggml-backend.h
-index 83ad19bea934f83f6d9e2921475925986ae35b77..968afd56cdce04506a7c80de360411de9e069117 100644
+index 5f02b513d891178cebd61137b6a21d12c378845c..94df9f0355bcdcf05f0ac7dd036c58088085ff5a 100644
 --- a/ggml/include/ggml-backend.h
 +++ b/ggml/include/ggml-backend.h
 @@ -64,6 +64,8 @@ extern "C" {
@@ -47,7 +47,7 @@ index 83ad19bea934f83f6d9e2921475925986ae35b77..968afd56cdce04506a7c80de360411de
      GGML_API enum ggml_backend_buffer_usage ggml_backend_buffer_get_usage     (ggml_backend_buffer_t buffer);
      GGML_API ggml_backend_buffer_type_t     ggml_backend_buffer_get_type      (ggml_backend_buffer_t buffer);
 diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
-index 7b4d3a6d0da3fdc5435a8c9a52969256aa216dd0..bf76ab6cce0c8da2daf3619bea0590d1b65bd27c 100644
+index a6ebecfadccfa6e69119d4ed702bc97ca62016fc..41f83f60e8f776be5f051527c227be2f5909c625 100644
 --- a/ggml/src/ggml-backend.cpp
 +++ b/ggml/src/ggml-backend.cpp
 @@ -386,6 +386,10 @@ size_t ggml_backend_buffer_get_alloc_size(ggml_backend_buffer_t buffer, const st
@@ -62,7 +62,7 @@ index 7b4d3a6d0da3fdc5435a8c9a52969256aa216dd0..bf76ab6cce0c8da2daf3619bea0590d1
      return ggml_backend_buft_is_host(ggml_backend_buffer_get_type(buffer));
  }
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 38215348adae1acaf466db01fd0ef68e35a237ca..569aa54b4d950ec6711af877fa1549a0861b080e 100644
+index 5da883db4bb571f788d2ca500e25a352af84c31a..d0428bb215abf8f474dbf58edc2ff9b8c56f3e9d 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -62,6 +62,14 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
@@ -171,7 +171,7 @@ index 38215348adae1acaf466db01fd0ef68e35a237ca..569aa54b4d950ec6711af877fa1549a0
  bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
      skippy_trace::scope trace("llama.kv_seq_rm", "seq", seq_id);
      // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
-@@ -1366,6 +1432,14 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
+@@ -1382,6 +1448,14 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
  
      assert(ubatch.n_tokens == sinfo.n_stream()*sinfo.size());
  

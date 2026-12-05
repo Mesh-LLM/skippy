@@ -1,4 +1,4 @@
-From aa530bbd0e840eae5f0eb64dc3639b4920b332cb Mon Sep 17 00:00:00 2001
+From 19f49ddfee702d23402cb98a618a9929b3a80abb Mon Sep 17 00:00:00 2001
 From: Mesh-LLM CI <ci@mesh-llm.local>
 Date: Thu, 29 Oct 2026 19:55:52 -0400
 Subject: [PATCH] fix(skippy): take the argmax path for temperature-0 chains

@@ -1,4 +1,4 @@
-From 1f83c8cb203102c5b210f887dd79858291fea5c4 Mon Sep 17 00:00:00 2001
+From b9ef16a7f35173dbcbd12d7487d782fec47e31d0 Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Mon, 30 Nov 2026 21:43:28 +1100
 Subject: [PATCH] llama: read a steady decode's conv states where they sit

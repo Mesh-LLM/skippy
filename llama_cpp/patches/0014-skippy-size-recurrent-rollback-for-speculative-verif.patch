@@ -1,4 +1,4 @@
-From 0044d1c94f1bf536e856ea03249ab9e3450f6026 Mon Sep 17 00:00:00 2001
+From eda6f7b3141335d2992a906429dccbb76c77a64c Mon Sep 17 00:00:00 2001
 From: Daniel Winter <danielwinterw@gmail.com>
 Date: Wed, 28 Oct 2026 14:17:38 +1100
 Subject: [PATCH] skippy: size recurrent rollback for speculative verify
@@ -38,10 +38,10 @@ index bc4da9a07b869c11b4ec8d6e04c447632d7423eb..b570682ef1a9559bd0d76429908bd06d
  
  /** @brief Returns a C-safe runtime configuration with all derived-default controls set to auto. */
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 52dfe91c75de4526f662d73b692346d23423fdf0..2657085306eae301b88dde6fa09f57c6e0cbf571 100644
+index d580af088f955ccd85185eb4d62bf521346edbfe..3eb465a9a031aed3991b47ec927df6682809015f 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -2339,9 +2339,10 @@ int llama_context::decode(
+@@ -2344,9 +2344,10 @@ int llama_context::decode(
                  // are limited to one output row; a sampler on some other
                  // sequence of this context must not reject a multi-output
                  // batch (e.g. speculative verification) for this one.

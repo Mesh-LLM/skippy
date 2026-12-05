@@ -1,4 +1,4 @@
-From 660f07c22597a705e30a3f488ff42112a8eae801 Mon Sep 17 00:00:00 2001
+From fbe0dc8f1355d1fd82b0877c171de834a9be194a Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Sat, 28 Nov 2026 17:15:34 +1100
 Subject: [PATCH] ggml-cuda: gated delta net snapshots at chosen tokens
@@ -270,10 +270,10 @@ index c38684e8fa59b8ec95859837aae7b410eba260a5..e7ee79d1ed08c9fab551767240f2ff98
              return;
          }
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index d2cdabd7b73e46d8df8dc17c9fe97f382ef3f2ce..9dda88744d744cd4accea4bd155321fa601b94d7 100644
+index d6846e5c169820e88a03d535e62b699ad4a97b58..aa690e45c0a5004f5b0ff8cf9c7ecbf65d778719 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2976,6 +2976,7 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+@@ -2978,6 +2978,7 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
              ggml_cuda_op_gated_linear_attn(ctx, dst);
              break;
          case GGML_OP_GATED_DELTA_NET:
@@ -281,7 +281,7 @@ index d2cdabd7b73e46d8df8dc17c9fe97f382ef3f2ce..9dda88744d744cd4accea4bd155321fa
              ggml_cuda_op_gated_delta_net(ctx, dst);
              break;
          case GGML_OP_DSV4_HC_COMB:
-@@ -4718,6 +4719,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -4751,6 +4752,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
              return true;
          case GGML_OP_GATED_DELTA_NET:
              return ggml_are_same_stride(op->src[0], op->src[1]);
@@ -292,10 +292,10 @@ index d2cdabd7b73e46d8df8dc17c9fe97f382ef3f2ce..9dda88744d744cd4accea4bd155321fa
              return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
                  op->src[2]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index f15d47575e4fa34eca2b135d0fac263d43687e10..95edd6a43e05ea71bcba32f93b5ea49a1eac5de1 100644
+index 12eb7b28b41645caf8935de4dbf1f35ffffa1ba3..c431b11eb7c52064f1b6f9804af4d8a1cde35721 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -15553,6 +15553,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -16096,6 +16096,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
      test_cases.emplace_back(new test_gated_delta_net_at(4,  64, 200, 1, false, 2));
      test_cases.emplace_back(new test_gated_delta_net_at(16, 128, 130, 2, false, 1));
      test_cases.emplace_back(new test_gated_delta_net_at(4,  64,  33, 2, true,  2));
