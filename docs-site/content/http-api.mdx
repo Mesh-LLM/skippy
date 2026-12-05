@@ -6,20 +6,24 @@ description: Reference for Skippy model discovery, inference, streaming, and HTT
 # HTTP API
 
 The examples use Skippy's default local listener at `http://127.0.0.1:9337`.
-See the [ONNX model guide](/running-models/onnx/) for commands that start the
-models used below.
+Use the [LLM serving guide](/running-models/#choose-a-model-source) for text
+generation, the [native Whisper example](/embedding/#embed-native-whisper) to
+mount a speech backend, and the [ONNX model guide](/running-models/onnx/) for
+task model serving.
 
 ## Discover served models
 
-`GET /skippy/v1/models` returns models available on the listener, including
-ONNX and Whisper. In managed serving, a model appears when ready and drops out
-when draining starts. Use a returned `id` as the `model` in an inference request.
+`GET /skippy/v1/models` returns the LLMs, native Whisper models, and
+ONNX models available on the listener. In managed serving, a model appears
+when ready and drops out when draining starts. Use a returned `id` as the
+`model` in an inference request.
 
 ```console
 curl -fsS http://127.0.0.1:9337/skippy/v1/models
 ```
 
-Example `200 OK` response from a listener serving a chat model and two task models.
+Example `200 OK` response from an embedded listener serving an LLM, native
+Whisper, and an ONNX embedding model.
 
 ```json
 {
@@ -32,18 +36,18 @@ Example `200 OK` response from a listener serving a chat model and two task mode
       "owned_by": "skippy-runtime"
     },
     {
+      "id": "whisper-native",
+      "object": "model",
+      "created": 1796446800,
+      "owned_by": "skippy-runtime",
+      "task": "transcription"
+    },
+    {
       "id": "minilm",
       "object": "model",
       "created": 1796446800,
       "owned_by": "skippy-onnx",
       "task": "text_embedding"
-    },
-    {
-      "id": "whisper",
-      "object": "model",
-      "created": 1796446800,
-      "owned_by": "skippy-onnx",
-      "task": "transcription"
     }
   ]
 }
@@ -53,8 +57,8 @@ Example `200 OK` response from a listener serving a chat model and two task mode
 clients. On this listener it returns the `chat` entry. Use the `task` field from
 Skippy discovery to choose an inference endpoint for the other entries.
 
-For `text_embedding` and `transcription`, see [Embed text](#embed-text) and
-[Transcribe audio](#transcribe-audio). The [document and image table](#documents-and-images)
+For `transcription` and `text_embedding`, see [Transcribe audio](#transcribe-audio)
+and [Embed text](#embed-text). The [document and image table](#documents-and-images)
 maps the other task names to their endpoints.
 
 ## Health and readiness
@@ -160,42 +164,19 @@ curl -fsS http://127.0.0.1:9337/v1/rerank \
 The response has `id`, `results`, and `usage`. Each result has the original
 zero-based `index` and a `relevance_score`, with highest-scoring results first.
 
-## Embed text
-
-`POST /v1/embeddings` takes a string or an array of strings for a
-`text_embedding` model. Each response entry contains an `index` matching its
-input position and an `embedding` vector.
-This example uses `jq` to display the vector length.
-
-```console
-curl -fsS http://127.0.0.1:9337/v1/embeddings \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"minilm","input":"A short sentence."}' |
-  jq '{model, data: [.data[] | {index, dimensions: (.embedding | length)}]}'
-```
-
-Example response after projection.
-
-```json
-{
-  "model": "minilm",
-  "data": [{ "index": 0, "dimensions": 384 }]
-}
-```
-
 ## Audio
 
 ### Transcribe audio
 
 `POST /v1/audio/transcriptions` accepts a multipart `model` and `file` for a
 `transcription` model. Optional fields include `language`, `prompt`,
-`temperature`, and `response_format`, depending on the backend. ONNX Whisper
-accepts WAV and returns `json` (default) or `text`. Native speech recognition
-can also return timed formats.
+`temperature`, and `response_format`, depending on the backend. Native Whisper
+supports timed formats. ONNX Whisper accepts WAV and returns `json` (default)
+or `text`. Use the ID of the speech model on your listener.
 
 ```console
 curl -fsS http://127.0.0.1:9337/v1/audio/transcriptions \
-  -F model=whisper -F language=en -F file=@recording.wav
+  -F model=whisper-native -F language=en -F file=@recording.wav
 ```
 
 Example `200 OK` response.
@@ -246,6 +227,29 @@ After `session.updated`, send `input_audio_buffer.append` frames with base64
 little-endian mono PCM16 in `audio`. End the turn with
 `{"type":"input_audio_buffer.commit"}`. Read incremental `delta` events and the
 final `transcript` from `conversation.item.input_audio_transcription.completed`.
+
+## Embed text
+
+`POST /v1/embeddings` takes a string or an array of strings for a
+`text_embedding` model. Each response entry contains an `index` matching its
+input position and an `embedding` vector.
+This example uses `jq` to display the vector length.
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"minilm","input":"A short sentence."}' |
+  jq '{model, data: [.data[] | {index, dimensions: (.embedding | length)}]}'
+```
+
+Example response after projection.
+
+```json
+{
+  "model": "minilm",
+  "data": [{ "index": 0, "dimensions": 384 }]
+}
+```
 
 ## Documents and images
 
