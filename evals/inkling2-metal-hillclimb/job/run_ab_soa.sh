@@ -99,14 +99,39 @@ stop() {
 }
 trap 'stop' EXIT
 
-# one phase: start, bench sanity+c1, stop, verify the proofs for that tag
+# preflight: one greedy request, keep the raw body and the logits probe so a
+# proof-pass phase that fails sampling explains itself
+preflight() {
+  local tag="$1" body="$OUT/preflight_soa_$tag.json"
+  local code
+  code="$(curl -s -m 300 -o "$body" -w '%{http_code}' "$BASE/v1/chat/completions" \
+    -H 'Content-Type: application/json' \
+    -d "{\"model\":\"$MODEL_ID\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with the single word: ready\"}],\"max_tokens\":8,\"temperature\":0,\"stream\":false}")"
+  log "preflight $tag http=$code body=$(head -c 400 "$body" 2>/dev/null)"
+  if [[ "$code" != 200 ]]; then
+    log "PREFLIGHT FAIL $tag; stderr tail:"
+    tail -n 40 "$OUT/server_soa_$tag.stderr.log" 2>/dev/null | cut -c1-400 | sed 's/^/  | /'
+    return 1
+  fi
+  return 0
+}
+
+# one phase: start, preflight, bench sanity+c1, stop, verify the proofs for that tag
 run_phase() {
   local tag="$1" disable_env="$2"
   if ! start "$tag" "$disable_env"; then FAIL=1; return 1; fi
+  preflight "$tag" || FAIL=1
   python3 "$S/../scripts/bench.py" --base-url "$BASE" --model-id "$MODEL_ID" --quant IQ4_NL \
     --phases sanity,c1 --reps "$REPS" --tag "bench_soa_$tag" --out "$OUT/bench_soa_$tag.json"
   [[ $? != 0 ]] && { log "bench $tag FAILED"; FAIL=1; }
   stop
+  # keep the tail of every server log in the artifact dir for post-mortem
+  cp "$OUT/server_soa_$tag.stderr.log" "$OUT/server_soa_$tag.stderr.tail.log" 2>/dev/null
+  if [[ "$tag" == cand* ]]; then
+    log "candidate $tag stderr grep (sampling/nan/assert/oom):"
+    grep -iE 'nan|inf|assert|sampling produced|out of memory|error' "$OUT/server_soa_$tag.stderr.log" 2>/dev/null \
+      | tail -n 20 | cut -c1-400 | sed 's/^/  | /'
+  fi
 
   local err="$OUT/server_soa_$tag.stderr.log"
   if [[ "$tag" == cand* ]]; then
