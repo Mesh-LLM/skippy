@@ -9,7 +9,7 @@ from pathlib import Path
 from .ci_artifacts import read_json, write_json
 from .ci_process import command
 from .ci_smoke import curl
-from .inference_inputs import downloaded_path, safe_relative
+from .inference_tokenizer import tokenizer
 
 ENDPOINT = "http://127.0.0.1:9337"
 
@@ -181,15 +181,7 @@ def retain(directory, output):
 
 
 def performance(profile, coordinate, context, output, fixture):
-    revision = fixture["tokenizer_revision"]
-    if not re.fullmatch(r"[0-9a-f]{40}", revision):
-        raise ValueError("unpinned tokenizer revision")
-    files = fixture["tokenizer_files"]
-    tokenizer = downloaded_path(command([
-        "hf", "download", fixture["tokenizer_repo"], "--revision", revision, "--quiet", *files,
-    ], timeout=600, capture_stdout=True))
-    if any((tokenizer / safe_relative(name)).stat().st_size == 0 for name in files):
-        raise ValueError("empty pinned tokenizer asset")
+    tokenizer_path = tokenizer(fixture)
     corpus = read_json(Path("ci/inference-corpus.json"))
     verify_corpus(corpus, output, "before")
     directory = output / "agentx"
@@ -198,7 +190,7 @@ def performance(profile, coordinate, context, output, fixture):
         "uv", "tool", "run", "--python", "3.12", "--constraints", "ci/aiperf-requirements.lock",
         "--from", "aiperf==0.13.0", "aiperf", "profile", "--ui", "simple", "--scenario",
         "inferencex-agentx-mvp", "--url", ENDPOINT, "--model", coordinate, "--tokenizer",
-        str(tokenizer), "--max-context-length", str(context), "--endpoint-type", "chat", "--streaming",
+        str(tokenizer_path), "--max-context-length", str(context), "--endpoint-type", "chat", "--streaming",
         "--cache-bust", "first-turn-prefix", "--public-dataset", corpus["alias"], "--concurrency", "1",
         "--use-server-token-count", "--random-seed", "42", "--benchmark-duration", duration,
         "--artifact-dir", str(directory),

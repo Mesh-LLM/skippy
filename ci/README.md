@@ -267,6 +267,15 @@ Capture errors are isolated so other attempts can still be collected. Incomplete
 capture is reported without replacing the native qualification verdict; cancellation
 still propagates. Results comments direct readers to GitHub Actions logs and saved
 evidence, not an external lab console.
+
+Before extended-run tokenizer downloads, the harness checks that the supplied
+Hugging Face home, Hub and Xet caches are writable. An unavailable cache (including
+an unmounted model store) selects `~/.cache/skippy/inference-tokenizers` for that
+download. The child inherits the job environment and authentication; only the
+three cache paths change. The tokenizer repository, immutable revision, asset
+roster and nonempty-file checks remain authoritative. Download errors still fail
+qualification; a fallback cache does not substitute a model or passing receipt.
+
 The lab-results comment uses `scripts/inference-report.sh` with hosted-runner
 `gh` and `jq`; it needs no Rust setup or compilation. It checks receipt source,
 configuration and native-attempt identity, updates only its bot-owned comment,
