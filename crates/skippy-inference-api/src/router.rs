@@ -421,7 +421,15 @@ async fn system_one(
     Extension(context): Extension<InferenceLifecycleContext>,
     payload: Result<Json<SystemOneRequest>, JsonRejection>,
 ) -> Result<Json<SystemOneResponse>, InferenceError> {
-    let Json(request) = json_payload(payload)?;
+    let Json(mut request) = json_payload(payload)?;
+    if request.model.is_empty() {
+        // A Strands Decider or Jev-shape client may omit `model`; it then
+        // means the model this backend serves. A backend without a single
+        // served identity leaves the request unchanged and validates it.
+        if let Some(served_model) = state.backend.served_model_id() {
+            request.model = served_model.to_string();
+        }
+    }
     let response = call_backend(
         state.config.lifecycle_observer.clone(),
         &context,
