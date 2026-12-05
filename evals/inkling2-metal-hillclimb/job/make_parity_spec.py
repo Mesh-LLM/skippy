@@ -70,13 +70,17 @@ def main():
     ap.add_argument("--reps", default="3")
     ap.add_argument("--ctx", default="4096")
     ap.add_argument("--rev", default="")
+    ap.add_argument("--driver", default=os.path.join(HERE, "run_parity_timing.sh"))
+    ap.add_argument("--candidate", default="parity-timing")
+    ap.add_argument("--budgets", default="8 10 12 14 16 18 20")
     ap.add_argument("--out", default=os.path.join(HERE, "spec-parity.json"))
     a = ap.parse_args()
 
     rev = a.rev or git("rev-parse", "HEAD")
+    driver_name = os.path.basename(a.driver)
     payload = bundle(a.patch, a.prompt, [
         os.path.join(HERE, "bench_dspark.py"),
-        os.path.join(HERE, "run_parity_timing.sh"),
+        a.driver,
     ], a.atomic_tgz, a.atomic_diag)
     digest = hashlib.sha256(payload.encode()).hexdigest()[:12]
     parts = chunks(payload)
@@ -96,7 +100,7 @@ mkdir -p "$WORK"
 bash evals/inkling2-metal-hillclimb/job/read_bundle.sh > "$WORK/bundle.b64" || exit 92
 base64 -d < "$WORK/bundle.b64" | xz -d | tar -xf - -C "$WORK" || exit 93
 bash evals/inkling2-metal-hillclimb/scripts/bootstrap_tools.sh || exit 91
-bash "$WORK/run_parity_timing.sh"
+bash "$WORK/{driver_name}"
 rc=$?
 echo "parity_timing rc=$rc"
 exit $rc
@@ -105,7 +109,7 @@ exit $rc
     nodes = [n for n in a.node.split(",") if n]
     spec = {
         "spec": {
-            "name": f"skippy-inkling2-parity-timing-{digest}",
+            "name": f"skippy-inkling2-{a.candidate}-{digest}",
             "priority": 50,
             "retries": 0,
             "target": {"executor": "lab", "nodes": nodes, "num_nodes": 1, "spot": False},
@@ -125,7 +129,7 @@ exit $rc
                     "ref": "branch:inkling2-dspark-parity",
                     "repo": "skippy",
                     "experiment": "inkling2-iq2m-dspark",
-                    "candidate": "parity-timing",
+                    "candidate": a.candidate,
                     "quant": "IQ2_M",
                     "bundle_digest": digest,
                 },
@@ -134,6 +138,7 @@ exit $rc
                     "JIANYANG_REPO_DIR": "skippy",
                     "INKLING2_CTX": a.ctx,
                     "INKLING2_REPS": a.reps,
+                    "INKLING2_BUDGETS": a.budgets,
                     **env_parts,
                 },
                 "command": command,
