@@ -959,6 +959,15 @@ native source-recipe identity used by embedding consumers. Split planning uses
 actual stage graphs, required tensors, activation boundaries and backend
 compatibility. There is no family certification or experimental bypass.
 
+New and continued upgrade PRs include the published llama.cpp release tag and
+short upstream commit in their title, for example
+`Upgrade llama.cpp to v1.1.1 (1579b0254527)`. The description links that release
+and retains the full upstream and qualified candidate SHAs. The publisher matches
+published release tags to the exact qualified commit, peeling annotated tags;
+it does not label an older candidate with the newest release. Explicit commits
+without a matching published release are labeled `unreleased commit`.
+Metadata lookup failures stop publication before any push or PR edit.
+
 On the JY workflow jobs, the default repair command is
 `goose run --with-builtin developer --text`, with the diagnostic
 prompt appended as one argument. The preparation step and both CI repair rounds
