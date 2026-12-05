@@ -181,15 +181,8 @@ fn single_prefill_sample_requires_prompt_to_fit_session_batch() {
     assert!(!prompt_fits_single_prefill_sample(2049, 2048));
 }
 
-#[test]
-fn local_generation_signal_window_uses_configured_value() {
-    let config = StageConfig {
-        run_id: "signal-window-test".to_string(),
-        topology_id: "signal-window-test".to_string(),
-        model_id: "signal-window-test".to_string(),
-        generation_signal_window: Some(37),
-        ..StageConfig::default()
-    };
+/// A one-lane backend over a modelless runtime and a real scheduler worker.
+fn modelless_backend(config: StageConfig) -> StageOpenAiBackend {
     let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
     let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
     let iteration_scheduler =
@@ -197,14 +190,15 @@ fn local_generation_signal_window_uses_configured_value() {
             .unwrap();
     let runtime_lane_admission = runtime.lock().unwrap().lane_admission();
     let model = LoadedModel::from_runtime(&runtime);
-    let backend = StageOpenAiBackend {
+    let model_id = config.model_id.clone();
+    StageOpenAiBackend {
         runtime,
         model,
         runtime_lane_admission,
         workload: Default::default(),
         config,
         telemetry,
-        model_id: "signal-window-test".to_string(),
+        model_id,
         default_max_tokens: 1,
         request_defaults: EmbeddedOpenAiRequestDefaults::default().into(),
         thinking: None,
@@ -230,9 +224,119 @@ fn local_generation_signal_window_uses_configured_value() {
         linear_proposal_ingress: None,
         kv: None,
         iteration_scheduler,
-    };
+    }
+}
+
+#[test]
+fn local_generation_signal_window_uses_configured_value() {
+    let backend = modelless_backend(StageConfig {
+        run_id: "signal-window-test".to_string(),
+        topology_id: "signal-window-test".to_string(),
+        model_id: "signal-window-test".to_string(),
+        generation_signal_window: Some(37),
+        ..StageConfig::default()
+    });
 
     assert_eq!(backend.generation_signal_window_tokens(), 37);
+}
+
+#[test]
+fn a_session_is_given_back_when_its_request_ends_behind_a_full_command_queue() {
+    let backend = modelless_backend(StageConfig {
+        run_id: "full-queue-cleanup".to_string(),
+        topology_id: "full-queue-cleanup".to_string(),
+        model_id: "full-queue-cleanup".to_string(),
+        ..StageConfig::default()
+    });
+    backend
+        .runtime
+        .lock()
+        .unwrap()
+        .track_session_tokens_for_test("ended", 16);
+    let ids = InferenceGenerationIds::new_with_trust(
+        InferenceCacheHints::default(),
+        Some("ended"),
+        true,
+        None,
+    );
+    // Hold the worker inside one runtime operation and fill the command queue
+    // behind it, as prompts that finish prefill together do.
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (release_tx, release) = std::sync::mpsc::channel::<()>();
+    backend
+        .iteration_scheduler
+        .execute_runtime_detached("hold-worker", move |_| {
+            started_tx.send(()).unwrap();
+            let _ = release.recv();
+        })
+        .unwrap();
+    started.recv().unwrap();
+    while backend
+        .iteration_scheduler
+        .execute_runtime_detached("fill-queue", |_| {})
+        .is_ok()
+    {}
+
+    let cleanup = {
+        let backend = backend.clone();
+        thread::spawn(move || backend.cleanup_local_generation_session("ended", &ids))
+    };
+    thread::sleep(Duration::from_millis(50));
+    assert!(!cleanup.is_finished(), "cleanup gave up on a full queue");
+    release_tx.send(()).unwrap();
+    cleanup.join().unwrap();
+    assert_eq!(
+        backend
+            .runtime
+            .lock()
+            .unwrap()
+            .session_stats()
+            .tracked_token_counts,
+        0
+    );
+}
+
+#[test]
+fn the_scheduler_worker_is_refused_rather_than_waiting_on_its_own_full_queue() {
+    let backend = modelless_backend(StageConfig {
+        run_id: "worker-full-queue".to_string(),
+        topology_id: "worker-full-queue".to_string(),
+        model_id: "worker-full-queue".to_string(),
+        ..StageConfig::default()
+    });
+    let scheduler = backend.iteration_scheduler.clone();
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let (release_tx, release) = std::sync::mpsc::channel::<()>();
+    let (outcome_tx, outcome) = std::sync::mpsc::channel();
+    // Only the worker takes commands off the queue, so work it queues behind a
+    // full queue could never get room.
+    backend
+        .iteration_scheduler
+        .execute_runtime_detached("worker-queues-work", move |_| {
+            started_tx.send(()).unwrap();
+            let _ = release.recv();
+            let queued = scheduler
+                .execute_runtime("queued-from-the-worker", |_| Ok(()))
+                .map(|_| ())
+                .map_err(|error| error.to_string());
+            outcome_tx.send(queued).unwrap();
+        })
+        .unwrap();
+    started.recv().unwrap();
+    while backend
+        .iteration_scheduler
+        .execute_runtime_detached("fill-queue", |_| {})
+        .is_ok()
+    {}
+    release_tx.send(()).unwrap();
+    let Ok(queued) = outcome.recv_timeout(Duration::from_secs(5)) else {
+        // The worker is stuck waiting on itself; dropping the backend would
+        // wait for it too.
+        std::mem::forget(backend);
+        panic!("the worker waited for room only it can make");
+    };
+    let error = queued.unwrap_err();
+    assert!(error.contains("generation queue is full"), "{error}");
 }
 
 #[test]
