@@ -1,4 +1,4 @@
-From ca08167b5e6a52e9deec0f9dddcec08c67ebf12c Mon Sep 17 00:00:00 2001
+From 4721a7d78195aa9d01d3841838c7879e100c5250 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Tue, 10 Nov 2026 21:00:00 +1100
 Subject: [PATCH] skippy: restore resident prefixes as shared cells plus
@@ -218,10 +218,10 @@ index bb9de46afbefd642f11c7bf4e3d9ed3d4b87e29b..2e85dbfe12ae83a942324304529a6c3c
                  COMMAND skippy-sampling-history
                      "${SKIPPY_MODEL_FIXTURE_DIR}/${family}-dense.gguf" ${mode} ${state})
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 2bdbaed596961785e4915919ff33d969ec3a0b98..9b1c1a4df93182f4634e7c798f3ddc4fcd883c29 100644
+index 383ec58f29300f873f08dbdb5b1be7ad12efc558..52441fa10b300bf2c39ba7d182a796ca55049d6b 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -3777,6 +3777,10 @@ private:
+@@ -3824,6 +3824,10 @@ private:
      std::vector<write_info> winfos;
  };
  

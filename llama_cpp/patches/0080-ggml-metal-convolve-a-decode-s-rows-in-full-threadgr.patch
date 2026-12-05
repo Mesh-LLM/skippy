@@ -1,4 +1,4 @@
-From 6cc36b4ed34ce848abaa6b2d9aa7f41416ea7ee8 Mon Sep 17 00:00:00 2001
+From 8f001668a16982e1e58e1ac85e43ad6133246599 Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Mon, 30 Nov 2026 21:54:40 +1100
 Subject: [PATCH] ggml-metal: convolve a decode's rows in full threadgroups
@@ -23,10 +23,10 @@ threadgroup, and times qwen35's 16-sequence decode.
  3 files changed, 16 insertions(+), 3 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 90b1f09bf2fcd701c9d61e80262ee923436dd529..1c9a257e4e3a6d23f6f3558ac2f92e23f9000e53 100644
+index b0c5fa35af349545c4da2bdd225d297ed690315e..2fe2bc31a2ee1d49eae7bebca0c27950ecba4904 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -1924,7 +1924,9 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
+@@ -1938,7 +1938,9 @@ int ggml_metal_op_ssm_conv(ggml_metal_op_t ctx, int idx) {
          ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(op->src[1]), 2);
          ggml_metal_encoder_set_buffer(enc, bid_dst, 3);
  
@@ -74,10 +74,10 @@ index b21c53b74c7b008f32f0f472ab710b66dee23002..ab277e77e7f821fa98d097a9def1128d
    //const int64_t ncs = args.ne00;
    //const int64_t nr  = args.ne01;
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index 95edd6a43e05ea71bcba32f93b5ea49a1eac5de1..5156e350f17812868e1e5ca482e0685a47f33b5a 100644
+index 8882af30ecdb09e01ad45d51659e8860153d5998..fbc3b579003ce4d98a5e4b8b7f7185d1bddc7010 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -13503,6 +13503,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -13797,6 +13797,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
              test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {d_conv - 1 + 64, d_inner, 4, 1}, {d_conv, d_inner, 1, 1}));
          }
      }
@@ -86,7 +86,7 @@ index 95edd6a43e05ea71bcba32f93b5ea49a1eac5de1..5156e350f17812868e1e5ca482e0685a
  
      // fused ssm_conv + (optional) bias_add + silu. The bias-only graph (no silu) is intentionally
      // not tested since there's no fusion for that pattern in ggml_cuda_can_fuse.
-@@ -16273,6 +16275,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
+@@ -16824,6 +16826,7 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
      test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {515, 3328, 1, 1}, {4, 3328, 1, 1})); // prefill
      test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {937, 8192, 1, 1}, {4, 8192, 1, 1})); // prefill
      test_cases.emplace_back(new test_ssm_conv(GGML_TYPE_F32, {4,   3328, 1, 1}, {4, 3328, 1, 1})); // generate
