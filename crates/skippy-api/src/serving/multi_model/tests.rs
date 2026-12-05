@@ -1,15 +1,22 @@
 use super::*;
+use crate::serving::ServedModel;
 use skippy_inference_api::{
     Embedding, EmbeddingResponse, EmbeddingsRequest,
     generation::{GenerationEventStream, GenerationRequest, GenerationResponse},
 };
 
-struct FakeModel(f32);
+struct FakeModel {
+    embedding: f32,
+    context_tokens: std::num::NonZeroUsize,
+}
 
 #[async_trait::async_trait]
 impl InferenceBackend for FakeModel {
     async fn models(&self) -> InferenceResult<Vec<ModelObject>> {
         Ok(vec![])
+    }
+    fn context_window_tokens(&self) -> Option<std::num::NonZeroUsize> {
+        Some(self.context_tokens)
     }
     async fn chat_completion(&self, _: GenerationRequest) -> InferenceResult<GenerationResponse> {
         Err(InferenceError::unsupported("fake embeddings model"))
@@ -32,7 +39,7 @@ impl InferenceBackend for FakeModel {
         Ok(EmbeddingResponse::from_embeddings(
             request.model,
             vec![Embedding {
-                values: vec![self.0],
+                values: vec![self.embedding],
                 index: 0,
             }],
             1,
@@ -42,13 +49,14 @@ impl InferenceBackend for FakeModel {
 }
 
 fn entries() -> Vec<(ModelObject, BackendLease)> {
-    [("one", 1.0), ("two", 2.0)]
+    [("one", 1.0, 2048), ("two", 2.0, 16384)]
         .into_iter()
-        .map(|(id, value)| {
-            (
-                ModelObject::new(id),
-                BackendLease::new(Arc::new(FakeModel(value)), Arc::new(())),
-            )
+        .map(|(id, embedding, context_tokens)| {
+            let served = ServedModel::Decision(Arc::new(FakeModel {
+                embedding,
+                context_tokens: std::num::NonZeroUsize::new(context_tokens).unwrap(),
+            }));
+            (served.model_object(id.into()).unwrap(), served.into_lease())
         })
         .collect()
 }
@@ -81,7 +89,9 @@ async fn independent_models_share_a_listener_and_embedder() {
         .await
         .unwrap();
     assert_eq!(models["data"][0]["id"], "one");
+    assert_eq!(models["data"][0]["context_window_tokens"], 2048);
     assert_eq!(models["data"][1]["id"], "two");
+    assert_eq!(models["data"][1]["context_window_tokens"], 16384);
     for (id, value) in [("one", 1.0), ("two", 2.0)] {
         let response: serde_json::Value = client
             .post(format!("http://{address}/v1/embeddings"))

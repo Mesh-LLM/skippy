@@ -22,6 +22,16 @@ use skippy_inference_api::generation::GenerationResponse;
 use skippy_inference_api::set_chat_skippy_hooks_enabled;
 use tokio::runtime::Runtime;
 
+#[tokio::test]
+async fn model_listing_reports_the_generation_budget() {
+    let backend = hooks_test_backend(None);
+    let models = backend.models().await.unwrap();
+    assert_eq!(
+        models[0].context_window_tokens.map(|limit| limit.get()),
+        Some(128)
+    );
+}
+
 /// A disabled telemetry sink for `StreamEventSender` construction in tests.
 ///
 /// `TelemetryLevel::Off` makes `emit` a no-op, so these tests exercise the

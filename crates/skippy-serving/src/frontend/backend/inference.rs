@@ -16,8 +16,14 @@ impl InferenceBackend for StageOpenAiBackend {
 
     async fn models(&self) -> InferenceResult<Vec<ModelObject>> {
         Ok(vec![
-            ModelObject::new(self.model_id.clone()).with_thinking(self.thinking.clone()),
+            ModelObject::new(self.model_id.clone())
+                .with_thinking(self.thinking.clone())
+                .with_context_window_tokens(self.context_window_tokens()),
         ])
+    }
+
+    fn context_window_tokens(&self) -> Option<std::num::NonZeroUsize> {
+        std::num::NonZeroUsize::new(self.ctx_size)
     }
 
     /// Serve System One requests through the backend's selected execution path.

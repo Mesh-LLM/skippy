@@ -424,6 +424,10 @@ impl InferenceBackend for HookedInferenceBackend {
         self.backend.models().await
     }
 
+    fn context_window_tokens(&self) -> Option<std::num::NonZeroUsize> {
+        self.backend.context_window_tokens()
+    }
+
     async fn system_one(&self, request: SystemOneRequest) -> InferenceResult<SystemOneResponse> {
         self.backend.system_one(request).await
     }

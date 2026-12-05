@@ -1,6 +1,6 @@
 //! Serve native decision models through the common inference API.
 
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use async_trait::async_trait;
 use skippy_inference_api::{
@@ -32,7 +32,14 @@ impl DecisionModelBackend {
 #[async_trait]
 impl InferenceBackend for DecisionModelBackend {
     async fn models(&self) -> InferenceResult<Vec<ModelObject>> {
-        Ok(vec![ModelObject::new(self.model_id.clone())])
+        Ok(vec![
+            ModelObject::new(self.model_id.clone())
+                .with_context_window_tokens(self.context_window_tokens()),
+        ])
+    }
+
+    fn context_window_tokens(&self) -> Option<NonZeroUsize> {
+        self.model.context_window_tokens()
     }
 
     async fn system_one(&self, request: SystemOneRequest) -> InferenceResult<SystemOneResponse> {
@@ -89,6 +96,10 @@ mod tests {
     }
 
     impl DecisionModel for FakeModel {
+        fn context_window_tokens(&self) -> Option<NonZeroUsize> {
+            NonZeroUsize::new(2048)
+        }
+
         fn decide(&self, request: &DecisionRequest) -> Result<DecisionOutput, DecisionError> {
             self.seen.lock().unwrap().push(request.clone());
             if let Some(reason) = self.refuse {
@@ -244,7 +255,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chat_is_refused_and_models_lists_the_id() {
+    async fn chat_is_refused_and_models_lists_the_id_and_context_window() {
         let (status, _) = post(
             Arc::new(FakeModel::default()),
             "/v1/chat/completions",
@@ -264,5 +275,6 @@ mod tests {
         let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
         let models: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(models["data"][0]["id"], "laya-test");
+        assert_eq!(models["data"][0]["context_window_tokens"], 2048);
     }
 }
