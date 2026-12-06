@@ -198,11 +198,14 @@ for f in "$OUT"/result-*.json; do
     grep -h '^INKLING2_RESULT ' "$f" | tail -1
   else
     # a failed run's result file holds the bench traceback preceded by the
-    # 40-line server log dump that dump_log() prints on failure. The last
-    # attempt lost the anchor crash reason to retain=never because only
-    # successful result lines were dumped.
+    # 40-line server log dump that dump_log() prints on failure. Print the
+    # server log section explicitly: tail -45 in the previous attempt captured
+    # only the traceback and threw away the dump, which is the part that holds
+    # the crash reason.
     printf 'FAILRESULT %s\n' "$(basename "$f" .json)"
-    tail -n 45 "$f"
+    sed -n '/server log tail/,/end server log/p' "$f" | head -50
+    printf 'FAILTRACE %s\n' "$(basename "$f" .json)"
+    tail -n 5 "$f"
   fi
 done
 log "dumping path-evidence lines from the server logs"
