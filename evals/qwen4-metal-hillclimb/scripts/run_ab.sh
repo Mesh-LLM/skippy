@@ -19,7 +19,7 @@ M="$MODELS/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
 ROUNDS="${QWEN4_AB_ROUNDS:-5}"
 PROMPT="${QWEN4_AB_PROMPT:-Write a Python function that merges overlapping intervals, then explain its complexity.}"
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
-[[ -f "$MODELS/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf.ok" ]] || { log "FATAL: staged model missing"; exit 1; }
+QWEN4_MODEL_DIR="$MODELS" bash "$HERE/stage_model.sh" || { log "FATAL: model staging failed"; exit 1; }
 
 build_tree() { # build_tree NAME REPO_DIR [instrument] -> sets BIN_<NAME>
   local name="$1" dir="$2" inst="${3:-}" w
