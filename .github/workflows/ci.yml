@@ -862,6 +862,9 @@ jobs:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
           persist-credentials: false
+      - name: Keep the ONNX Runtime cache on the runner volume
+        shell: bash
+        run: echo "ORT_CACHE_DIR=$RUNNER_TEMP/ort-cache" >> "$GITHUB_ENV"
       - uses: ./.github/actions/ci-package
         with:
           runtime-id: linux-aarch64-cuda13

@@ -35,9 +35,9 @@ tokenizers = { version = "0.22.2", default-features = false, features = ["onig"]
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tracing = "0.1"
-onnx-protobuf = { version = "=0.2.3", optional = true }
-# Match the generated ONNX bindings' protobuf runtime version.
-protobuf = { version = "=3.4.0", optional = true }
+onnx-protobuf = { path = "vendor/onnx-protobuf", version = "=0.2.3", optional = true }
+# Keep the ONNX protobuf runtime on a patched release.
+protobuf = { version = "=3.7.2", optional = true }
 half = { version = "2", optional = true }
 sha2 = { version = "0.11", optional = true }
 dirs = { version = "6", optional = true }
@@ -51,7 +51,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 
 [build-dependencies]
 cc = { version = "1", optional = true }
-protobuf-codegen = { version = "=3.4.0", optional = true }
+protobuf-codegen = { version = "=3.7.2", optional = true }
 
 [dev-dependencies]
 libc = "0.2"
