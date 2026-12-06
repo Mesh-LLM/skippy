@@ -1,4 +1,4 @@
-From 7bd132482b0192cd9e11477d98ed9fca78d1adb5 Mon Sep 17 00:00:00 2001
+From 7f3f0025ef84a07c44029714924a708bb5a5dc4b Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Tue, 1 Dec 2026 00:19:04 +1100
 Subject: [PATCH] metal: fuse the mix() concat cascade into one copy kernel
@@ -21,10 +21,10 @@ toggles it off for same-binary A/B measurement
  8 files changed, 299 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 35b5c643c..fda0749bf 100644
+index 597a632fa..959d2b799 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -2498,6 +2498,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_snake(ggml_metal
+@@ -2575,6 +2575,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_snake(ggml_metal
      return res;
  }
  
@@ -47,10 +47,10 @@ index 35b5c643c..fda0749bf 100644
      char base[256];
      char name[256];
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 2aa1f709f..e2c73e21b 100644
+index 1d8e554fa..eb16a4748 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -170,6 +170,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_tran
+@@ -172,6 +172,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_tran
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_col2im_1d         (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_snake             (ggml_metal_library_t lib, enum ggml_type type);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_sqr           (ggml_metal_library_t lib);
@@ -59,10 +59,10 @@ index 2aa1f709f..e2c73e21b 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_add_scale           (ggml_metal_library_t lib);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_situ_tail          (ggml_metal_library_t lib);
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-index 8d32ddf71..5ab34a653 100644
+index f17fb01ea..fa23e01d3 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-@@ -1205,6 +1205,81 @@ struct ggml_metal_moe_reduce_match {
+@@ -1276,6 +1276,81 @@ struct ggml_metal_moe_reduce_match {
      int node_count;
  };
  
@@ -144,7 +144,7 @@ index 8d32ddf71..5ab34a653 100644
  static bool ggml_metal_fusion_match_moe_reduce(
          const ggml_cgraph * gf, int node_idx, const std::vector<ggml_op> & ops_all,
          ggml_metal_moe_reduce_match * match) {
-@@ -1444,6 +1519,57 @@ static const std::vector<ggml_op> ops_gdn_cache = { GGML_OP_GATED_DELTA_NET, GGM
+@@ -1521,6 +1596,57 @@ static const std::vector<ggml_op> ops_ssm_conv_update_cache = { GGML_OP_SSM_CONV
  
  static const std::vector<ggml_op> ops_ssm_conv_silu = { GGML_OP_SSM_CONV, GGML_OP_UNARY };
  
@@ -202,7 +202,7 @@ index 8d32ddf71..5ab34a653 100644
  static const std::vector<ggml_op> ops_moe_reduce_2 = {
      GGML_OP_MUL, GGML_OP_VIEW, GGML_OP_VIEW, GGML_OP_ADD
  };
-@@ -1475,6 +1601,17 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
+@@ -1552,6 +1678,17 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
  static const std::vector<ggml_op> ops_mul_mat_add = { GGML_OP_MUL_MAT, GGML_OP_ADD };
  
  static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
@@ -221,11 +221,11 @@ index 8d32ddf71..5ab34a653 100644
      { GGML_METAL_FUSION_NORM_MUL_ADD, ops_norm_mul_add,     {}, false, ggml_metal_fusion_check_norm },
      { GGML_METAL_FUSION_NORM_SCALE,   ops_norm_scale,       {}, false, ggml_metal_fusion_check_norm },
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
-index 0c5e9239d..dbcbb24be 100644
+index 663716174..b7320b58b 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.h
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
-@@ -41,6 +41,7 @@ typedef enum ggml_metal_fusion_id {
-     GGML_METAL_FUSION_GDN_CACHE,    // GATED_DELTA_NET + CPY (write snapshots into the recurrent cache)
+@@ -42,6 +42,7 @@ typedef enum ggml_metal_fusion_id {
+     GGML_METAL_FUSION_SSM_CONV_UPDATE_CACHE, // SSM_CONV_UPDATE + CPY (write the next conv states into the cache)
      GGML_METAL_FUSION_TOPK_MOE,     // SOFT_MAX + ARGSORT + GET_ROWS + norm/scale (MoE routing)
      GGML_METAL_FUSION_MOE_REDUCE,   // MUL + expert VIEWs + ADD chain (MoE output reduction)
 +    GGML_METAL_FUSION_MIX_PREP,     // a CONCAT cascade of same-shape blocks stacked along dim1 (mix() states)
@@ -233,10 +233,10 @@ index 0c5e9239d..dbcbb24be 100644
      GGML_METAL_FUSION_MUL_MAT_ADD,  // MUL_MAT + ADD (residual added in the few-row MMA store)
      GGML_METAL_FUSION_MUL_SQR,      // MUL + SQR (product kept for a later node, square for a reduction)
 diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
-index fcc172a28..3c3397b0d 100644
+index 40bc31031..bf0af5f81 100644
 --- a/ggml/src/ggml-metal/ggml-metal-impl.h
 +++ b/ggml/src/ggml-metal/ggml-metal-impl.h
-@@ -707,6 +707,16 @@ typedef struct {
+@@ -723,6 +723,16 @@ typedef struct {
      int32_t  p0;
  } ggml_metal_kargs_col2im_1d;
  
@@ -254,10 +254,10 @@ index fcc172a28..3c3397b0d 100644
      int32_t T;
      int32_t C;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index df1081d17..de4df791b 100644
+index d858fde66..00c909f22 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -327,7 +327,13 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+@@ -332,7 +332,13 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
      switch (node->op) {
          case GGML_OP_CONCAT:
              {
@@ -272,7 +272,7 @@ index df1081d17..de4df791b 100644
              } break;
          case GGML_OP_ADD:
          case GGML_OP_SUB:
-@@ -6766,6 +6772,64 @@ int ggml_metal_op_topk_moe(ggml_metal_op_t ctx, int idx) {
+@@ -6928,6 +6934,64 @@ int ggml_metal_op_topk_moe(ggml_metal_op_t ctx, int idx) {
      return n_fuse;
  }
  
@@ -338,10 +338,10 @@ index df1081d17..de4df791b 100644
      ggml_metal_library_t lib = ctx->lib;
      ggml_metal_encoder_t enc = ctx->enc;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
-index ab1aa5578..f97c35515 100644
+index befacfb6b..821156db7 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.h
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.h
-@@ -52,6 +52,7 @@ size_t ggml_metal_op_argmax_extra(const struct ggml_tensor * op);
+@@ -57,6 +57,7 @@ size_t ggml_metal_op_top_k_extra(const struct ggml_tensor * op);
  size_t ggml_metal_op_conv_2d_extra_tmp(const struct ggml_tensor * op);
  
  int ggml_metal_op_concat            (ggml_metal_op_t ctx, int idx);
@@ -350,10 +350,10 @@ index ab1aa5578..f97c35515 100644
  int ggml_metal_op_acc               (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_unary             (ggml_metal_op_t ctx, int idx);
 diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
-index aabaf9709..1dd9a7acc 100644
+index 3cdb1dc4e..620c3e936 100644
 --- a/ggml/src/ggml-metal/kernels/misc.metal
 +++ b/ggml/src/ggml-metal/kernels/misc.metal
-@@ -539,6 +539,75 @@ template [[host_name("kernel_snake_f16")]]  kernel void kernel_snake<half>(const
+@@ -541,6 +541,75 @@ template [[host_name("kernel_snake_f16")]]  kernel void kernel_snake<half>(const
  template [[host_name("kernel_snake_bf16")]] kernel void kernel_snake<bfloat>(constant ggml_metal_kargs_snake &, device const bfloat *, device const float *, device const float *, device bfloat *, uint, uint, uint);
  #endif
  

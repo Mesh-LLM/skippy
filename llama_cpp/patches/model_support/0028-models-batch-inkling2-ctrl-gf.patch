@@ -1,8 +1,7 @@
-From 31ed8e713c74a155f28830ca6038b91595598762 Mon Sep 17 00:00:00 2001
+From 15eb670fef095e750fff775d7fdfa41e577afd78 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 30 Nov 2026 17:20:25 +1100
-Subject: [PATCH 1/2] models: batch the inkling2 control gain/forget
- projections
+Subject: [PATCH] models: batch the inkling2 control gain/forget projections
 
 stack the ctrl_gain/ctrl_forget rows into one [rank, 2*n_embd] weight in a
 device weights buffer (built once at first graph build, diffusion-gemma
@@ -17,7 +16,7 @@ toggles it off for same-binary A/B measurement
  3 files changed, 112 insertions(+), 2 deletions(-)
 
 diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
-index 63fdc84c9..5c1a701b5 100644
+index c12a41820..893385e75 100644
 --- a/src/models/inkling2-loop.cpp
 +++ b/src/models/inkling2-loop.cpp
 @@ -1,4 +1,8 @@
@@ -130,11 +129,11 @@ index 63fdc84c9..5c1a701b5 100644
      const int end   = m.core_end;
  
 diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 618e36861..2f9a344fc 100644
+index 5560c1820..bd6b920dd 100644
 --- a/src/models/inkling2.cpp
 +++ b/src/models/inkling2.cpp
-@@ -242,8 +242,19 @@ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tenso
-     ggml_tensor * gate = ggml_concat(ctx0, ggml_rms_norm(ctx0, cur, 1e-6f), ggml_rms_norm(ctx0, message, 1e-6f), 0);
+@@ -266,8 +266,19 @@ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tenso
+     gate = ggml_reshape_2d(ctx0, ggml_rms_norm(ctx0, gate, 1e-6f), 2*n_embd, n_tokens);
      gate = build_lora_mm(loop.ctrl_down[ctrl], gate);
  
 -    ggml_tensor * gain   = ggml_tanh(ctx0, build_lora_mm(loop.ctrl_gain[ctrl],   gate));
@@ -156,10 +155,10 @@ index 618e36861..2f9a344fc 100644
      return ggml_add(ctx0, ggml_sub(ctx0, cur, ggml_mul(ctx0, forget, cur)), ggml_mul(ctx0, gain, message));
  }
 diff --git a/src/models/models.h b/src/models/models.h
-index 43647a210..5e5a66861 100644
+index c33f18e60..780496d75 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
-@@ -2603,6 +2603,9 @@ struct llama_model_inkling2 : public llama_model_base {
+@@ -2850,6 +2850,9 @@ struct llama_model_inkling2 : public llama_model_base {
          ggml_tensor * ctrl_down[LOOP_CTRL_COUNT]   = {};
          ggml_tensor * ctrl_gain[LOOP_CTRL_COUNT]   = {};
          ggml_tensor * ctrl_forget[LOOP_CTRL_COUNT] = {};
@@ -169,7 +168,7 @@ index 43647a210..5e5a66861 100644
      };
  
      struct graph : public llm_graph_context {
-@@ -2648,6 +2651,7 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
+@@ -2900,6 +2903,7 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
      void load_arch_hparams(llama_model_loader & ml) override;
      void load_arch_tensors(llama_model_loader & ml) override;
      void post_arch_tensors(llama_model_loader & ml) override;
@@ -177,7 +176,7 @@ index 43647a210..5e5a66861 100644
  
      int n_layer_phys() const override { return n_phys; }
      int layer_phys(int il) const;
-@@ -2662,6 +2666,10 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
+@@ -2914,6 +2918,10 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
      // indexed by physical layer - core_start
      std::vector<loop_layer> loop_layers;
  
@@ -190,3 +189,4 @@ index 43647a210..5e5a66861 100644
  
 -- 
 2.56.0
+

@@ -1,4 +1,4 @@
-From 84ab872195ddf925ac5dd3b5e989c7c026ec4125 Mon Sep 17 00:00:00 2001
+From ae15190534380c9929d1ddeaabcaf1b08b4da3b7 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 30 Nov 2026 11:42:00 +1100
 Subject: [PATCH] metal: fuse the full SiTU MoE activation into one kernel
@@ -21,10 +21,10 @@ fusion where it matches
  9 files changed, 285 insertions(+)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 364e72faf..8653c1b6f 100644
+index 540d37ac5..8ea63d44e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -2545,6 +2545,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sigmoid_mul(ggml
+@@ -2622,6 +2622,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sigmoid_mul(ggml
      return res;
  }
  
@@ -47,10 +47,10 @@ index 364e72faf..8653c1b6f 100644
      char base[256];
      char name[256];
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 940f089ca..f1db50f75 100644
+index 9239a0ac3..809433d1e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -173,6 +173,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_sqr
+@@ -175,6 +175,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_sqr
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_l2clip            (ggml_metal_library_t lib);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_add_scale           (ggml_metal_library_t lib);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_situ_tail          (ggml_metal_library_t lib);
@@ -59,10 +59,10 @@ index 940f089ca..f1db50f75 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sqr_sum             (ggml_metal_library_t lib);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_conv_2d           (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-index d9d331abb..54f4d3baa 100644
+index fc4d81a37..cabbb4bff 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-@@ -472,6 +472,114 @@ static bool ggml_metal_fusion_check_situ_tail(
+@@ -543,6 +543,114 @@ static bool ggml_metal_fusion_check_situ_tail(
      return true;
  }
  
@@ -177,7 +177,7 @@ index d9d331abb..54f4d3baa 100644
  // MUL + SQR + SUM_ROWS (or SQR + SUM_ROWS without the scale): the row L2-clip
  // prelude, absorbed g13-style into one kernel. the square is reduced in the kernel with
  // the exact thread layout of kernel_sum_rows_impl, so the sum is bit-identical; the square
-@@ -1235,6 +1343,10 @@ static const std::vector<ggml_op> ops_l2clip  = {
+@@ -1310,6 +1418,10 @@ static const std::vector<ggml_op> ops_l2clip  = {
  };
  static const std::vector<ggml_op> ops_add_scale  = { GGML_OP_ADD, GGML_OP_SCALE };
  static const std::vector<ggml_op> ops_situ_tail = { GGML_OP_MUL, GGML_OP_SCALE, GGML_OP_MUL };
@@ -188,7 +188,7 @@ index d9d331abb..54f4d3baa 100644
  static const std::vector<ggml_op> ops_sigmoid_mul = { GGML_OP_UNARY, GGML_OP_MUL };
  static const std::vector<ggml_op> ops_mul_sqr_sum = { GGML_OP_MUL, GGML_OP_SQR, GGML_OP_SUM_ROWS };
  static const std::vector<ggml_op> ops_sqr_sum     = { GGML_OP_SQR, GGML_OP_SUM_ROWS };
-@@ -1330,6 +1442,8 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+@@ -1409,6 +1521,8 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
  
      { GGML_METAL_FUSION_SITU_TAIL, ops_situ_tail, {}, true, ggml_metal_fusion_check_situ_tail },
  
@@ -198,10 +198,10 @@ index d9d331abb..54f4d3baa 100644
  
      { GGML_METAL_FUSION_MUL_SQR_SUM, ops_mul_sqr_sum, {0}, true, ggml_metal_fusion_check_sqr_sum },
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
-index c4de93a6f..e917770d1 100644
+index 8263fc3de..07fc19a36 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.h
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
-@@ -50,6 +50,7 @@ typedef enum ggml_metal_fusion_id {
+@@ -51,6 +51,7 @@ typedef enum ggml_metal_fusion_id {
      GGML_METAL_FUSION_MUL_SQR_SUM, // MUL + SQR + SUM_ROWS (product kept, square reduced in-kernel)
      GGML_METAL_FUSION_SQR_SUM,     // SQR + SUM_ROWS (square reduced in-kernel)
      GGML_METAL_FUSION_SITU_TAIL,  // MUL + SCALE + MUL (SiTU epilogue: act*sig * lb*tanh_up)
@@ -210,10 +210,10 @@ index c4de93a6f..e917770d1 100644
  
  struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp
 diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
-index 170abf036..67e0a162b 100644
+index 4b59ba457..73b5afeab 100644
 --- a/ggml/src/ggml-metal/ggml-metal-impl.h
 +++ b/ggml/src/ggml-metal/ggml-metal-impl.h
-@@ -781,6 +781,18 @@ typedef struct {
+@@ -797,6 +797,18 @@ typedef struct {
      float    lb;     // up outer scale (linear_beta)
  } ggml_metal_kargs_situ_tail;
  
@@ -233,10 +233,10 @@ index 170abf036..67e0a162b 100644
      int32_t  IC;
      int32_t  IH;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 86ec12115..21e09213f 100644
+index 0410c65f6..534f9957c 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -902,6 +902,16 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
+@@ -914,6 +914,16 @@ int ggml_metal_op_unary(ggml_metal_op_t ctx, int idx) {
          }
      }
  
@@ -253,7 +253,7 @@ index 86ec12115..21e09213f 100644
      ggml_metal_library_t lib = ctx->lib;
      ggml_metal_encoder_t enc = ctx->enc;
  
-@@ -5727,6 +5737,63 @@ int ggml_metal_op_situ_tail_fused(ggml_metal_op_t ctx, int idx) {
+@@ -5889,6 +5899,63 @@ int ggml_metal_op_situ_tail_fused(ggml_metal_op_t ctx, int idx) {
      return 3;
  }
  
@@ -318,10 +318,10 @@ index 86ec12115..21e09213f 100644
  int ggml_metal_op_sigmoid_mul_fused(ggml_metal_op_t ctx, int idx) {
      ggml_metal_library_t lib = ctx->lib;
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
-index 0d3efe588..9c0b7e87c 100644
+index fc77959b9..acf502a7e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.h
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.h
-@@ -98,6 +98,7 @@ int ggml_metal_op_mul_sqr_fused     (ggml_metal_op_t ctx, int idx);
+@@ -105,6 +105,7 @@ int ggml_metal_op_mul_sqr_fused     (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_l2clip_fused      (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_add_scale_fused    (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_situ_tail_fused   (ggml_metal_op_t ctx, int idx);
@@ -330,10 +330,10 @@ index 0d3efe588..9c0b7e87c 100644
  int ggml_metal_op_sqr_sum_fused     (ggml_metal_op_t ctx, int idx);
  int ggml_metal_op_upscale           (ggml_metal_op_t ctx, int idx);
 diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
-index c188f61ce..86d8bc440 100644
+index 1871ff50e..10e4d6a2e 100644
 --- a/ggml/src/ggml-metal/kernels/misc.metal
 +++ b/ggml/src/ggml-metal/kernels/misc.metal
-@@ -571,6 +571,40 @@ kernel void kernel_mul_sqr_f32(
+@@ -573,6 +573,40 @@ kernel void kernel_mul_sqr_f32(
      z[i0] = v * v;
  }
  
@@ -375,10 +375,10 @@ index c188f61ce..86d8bc440 100644
  // chain in one pass; all muls, no transcendental, so the op order matches the unfused
  // chain bit-identically
 diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
-index 639389abe..ea82a9759 100644
+index 7f51341ac..dc85db069 100644
 --- a/tests/test-backend-ops.cpp
 +++ b/tests/test-backend-ops.cpp
-@@ -4809,6 +4809,42 @@ struct test_gate_mul_fuse : public test_case {
+@@ -5235,6 +5235,42 @@ struct test_gate_mul_fuse : public test_case {
  
  // SiTU epilogue (inkling2): out = (act*sig)*(lb*tanh_up). The Metal backend fuses
  // the exact MUL + SCALE + MUL chain into one kernel.
@@ -421,7 +421,7 @@ index 639389abe..ea82a9759 100644
  struct test_situ_tail_fuse : public test_case {
      const std::array<int64_t, 3> ne;
  
-@@ -11171,6 +11207,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+@@ -12599,6 +12635,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
      // SiTU epilogue (inkling2): 48 per token
      test_cases.emplace_back(new test_situ_tail_fuse({1152, 8, 1}));
      test_cases.emplace_back(new test_situ_tail_fuse({1152, 1, 2}));   // ne[2] > 1: must not fuse

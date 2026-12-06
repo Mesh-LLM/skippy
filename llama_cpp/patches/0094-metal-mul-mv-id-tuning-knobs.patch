@@ -1,4 +1,4 @@
-From 214748d517a5ddf057b32dc0024cdf910d541525 Mon Sep 17 00:00:00 2001
+From 281badbb53c49da68e530ce60ea79b256c60aa61 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 2 Dec 2026 08:52:09 +1100
 Subject: [PATCH] metal: tuning knobs for the MoE expert IQ4_NL GEMV
@@ -17,10 +17,10 @@ only - no default-path change.
  2 files changed, 150 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index fda0749bf..7768aa49b 100644
+index 959d2b799..d7ed301fa 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1342,7 +1342,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -1414,7 +1414,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
      const ggml_type tsrc0 = op->src[0]->type;
      const ggml_type tsrc1 = op->src[1]->type;
  
@@ -31,7 +31,7 @@ index fda0749bf..7768aa49b 100644
  
      bool split = false;
  
-@@ -1511,6 +1513,27 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -1588,6 +1590,27 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
                  nsg = N_SG_IQ4_NL;
                  nr0 = N_R0_IQ4_NL;
                  smem = 32*sizeof(float);
@@ -59,7 +59,7 @@ index fda0749bf..7768aa49b 100644
              } break;
          case GGML_TYPE_IQ4_XS:
              {
-@@ -1533,6 +1556,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -1610,6 +1633,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
      snprintf(base, 256, "kernel_mul_mv_id_%s_%s%s", ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
      snprintf(name, 256, "%s_nsg=%d_split=%d", base, nsg, split);
  
@@ -73,10 +73,10 @@ index fda0749bf..7768aa49b 100644
      if (!res.pipeline) {
          ggml_metal_cv_t cv = ggml_metal_cv_init();
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index de9d76ff6..021d93b07 100644
+index 08873502e..817a92504 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
-@@ -2810,6 +2810,122 @@ kernel void kernel_mul_mv_iq1_m_f32(
+@@ -2821,6 +2821,122 @@ kernel void kernel_mul_mv_iq1_m_f32(
      kernel_mul_mv_iq1_m_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
  }
  
@@ -199,7 +199,7 @@ index de9d76ff6..021d93b07 100644
  template<int NR0, typename args_t>
  void kernel_mul_mv_iq4_nl_f32_impl(
          args_t args,
-@@ -3426,5 +3542,9 @@ template [[host_name("kernel_mul_mv_id_iq3_xxs_f32")]] kernel kernel_mul_mv_id_t
+@@ -3548,5 +3664,9 @@ template [[host_name("kernel_mul_mv_id_iq3_xxs_f32")]] kernel kernel_mul_mv_id_t
  template [[host_name("kernel_mul_mv_id_iq3_s_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq3_s_f32_disp<ggml_metal_kargs_mul_mv>>>;
  template [[host_name("kernel_mul_mv_id_iq2_s_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq2_s_f32_disp<ggml_metal_kargs_mul_mv>>>;
  template [[host_name("kernel_mul_mv_id_iq4_nl_f32")]]  kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq4_nl_f32_impl <N_R0_IQ4_NL>>>;

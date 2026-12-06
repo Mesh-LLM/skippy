@@ -1,4 +1,4 @@
-From cc54d0bb872ae538530ffa60d848537c0f6e0c39 Mon Sep 17 00:00:00 2001
+From 173eae46d37808600bcef87316d6982acd718ac5 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 2 Dec 2026 10:01:41 +1100
 Subject: [PATCH] models: repack the inkling2 IQ4_NL experts for the SoA GEMV
@@ -21,12 +21,12 @@ buffer: load with --no-mmap. with mmap the Metal buffer wraps the GGUF
 read-only and the write faults.
 ---
  src/models/inkling2-loop.cpp |  2 ++
- src/models/inkling2.cpp      | 68 ++++++++++++++++++++++++++++++++++++
+ src/models/inkling2.cpp      | 70 ++++++++++++++++++++++++++++++++++++
  src/models/models.h          |  4 +++
- 3 files changed, 74 insertions(+)
+ 3 files changed, 76 insertions(+)
 
 diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
-index 3d2ea4304..a6efb07e5 100644
+index dd6eda20b..59adc46fa 100644
 --- a/src/models/inkling2-loop.cpp
 +++ b/src/models/inkling2-loop.cpp
 @@ -2,6 +2,7 @@
@@ -46,7 +46,7 @@ index 3d2ea4304..a6efb07e5 100644
      const int start = m.core_start;
      const int end   = m.core_end;
 diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 1618fc115..0bf420ce8 100644
+index f37864055..f6c84362e 100644
 --- a/src/models/inkling2.cpp
 +++ b/src/models/inkling2.cpp
 @@ -3,6 +3,8 @@
@@ -132,7 +132,7 @@ index 1618fc115..0bf420ce8 100644
  // stack the wq/attn_rel/attn_sink_proj rows into one [n_embd, sum(M)] weight per physical
  // layer: all three read the same input, so one mm plus three views replaces three
  // launch-bound GEMVs. wqkv_gate stays separate (its mm feeds the sigmoid-gate fusion,
-@@ -563,6 +634,7 @@ void llama_model_inkling2::graph::build_output(ggml_tensor * cur, const std::vec
+@@ -578,6 +647,7 @@ void llama_model_inkling2::graph::build_output(ggml_tensor * cur, const std::vec
  
  llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
      inkling2_ensure_attn_batch(static_cast<const llama_model_inkling2 &>(model));
@@ -141,10 +141,10 @@ index 1618fc115..0bf420ce8 100644
  
      ggml_tensor * cur = build_inp_embd(model.tok_embd);
 diff --git a/src/models/models.h b/src/models/models.h
-index e31a72c7a..d6288bf12 100644
+index b8fce0e1e..39fd4b969 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
-@@ -2616,6 +2616,10 @@ struct llama_model_inkling2 : public llama_model_base {
+@@ -2863,6 +2863,10 @@ struct llama_model_inkling2 : public llama_model_base {
      mutable ggml_context *             attn_bat_ctx = nullptr;
      mutable ggml_backend_buffer_t      attn_bat_buf = nullptr;
  
