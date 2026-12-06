@@ -13,6 +13,7 @@ SKIPPY="$REPO/target/debug/skippy"; BUNDLE="$REPO/target/debug/native-runtimes"
 MODELS="${QWEN4_MODEL_DIR:-/Users/Shared/qwen4-hillclimb/models}"
 M="$MODELS/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
 D="$MODELS/Qwen4-35B-A3B-DFlash2-RadixArk-BF16.gguf"
+DRUN="${QWEN4_DRAFT_FILE:-$D}"
 PORT=19357; BASE="http://127.0.0.1:$PORT"; MODEL_ID=qwen4-35b-a3b
 EXTRA='{"chat_template_kwargs":{"reasoning_effort":"low"}}'
 ROUNDS="${QWEN4_SPEC_ROUNDS:-2}"; DMAX="${QWEN4_DFLASH_MAX:-7}"
@@ -72,8 +73,8 @@ fi
 if [[ -n "${QWEN4_ENV_AB:-}" ]]; then
   # same build, control env vs candidate env, dflash both, interleaved
   for r in $(seq 1 "$ROUNDS"); do
-    ARM_ENV="$QWEN4_ENV_AB" arm "ctl_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$DMAX"
-    ARM_ENV="" arm "cand_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$DMAX"
+    ARM_ENV="$QWEN4_ENV_AB" arm "ctl_r$r" --speculative-strategy dflash --draft-model-path "$DRUN" --dflash-max-tokens "$DMAX"
+    ARM_ENV="${QWEN4_ENV_CAND:-}" arm "cand_r$r" --speculative-strategy dflash --draft-model-path "$DRUN" --dflash-max-tokens "$DMAX"
   done
   same=0; diff_n=0
   for f in "$OUT"/texts/ctl_r1-*.txt; do g="${f/ctl_r1-/cand_r1-}"; if cmp -s "$f" "$g"; then same=$((same+1)); else diff_n=$((diff_n+1)); fi; done
