@@ -21,9 +21,9 @@ log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 QWEN4_MODEL_DIR="$MODELS" bash "$HERE/stage_model.sh" || exit 1
 QWEN4_MODEL_DIR="$MODELS" bash "$HERE/stage_dflash2.sh" || exit 1
 [[ -f "$D.ok" ]] || { log "FATAL: draft missing"; exit 1; }
-start() { # start TAG [extra skippy args...]
+start() { # start TAG [extra skippy args...]; ARM_ENV (space-separated K=V) is applied to the server
   local tag="$1"; shift; local i ready=0
-  "$SKIPPY" --runtime-bundle "$BUNDLE" serve --model-path "$M" --model-id "$MODEL_ID" --ctx-size 16384 --n-gpu-layers 999 \
+  env ${ARM_ENV:-} "$SKIPPY" --runtime-bundle "$BUNDLE" serve --model-path "$M" --model-id "$MODEL_ID" --ctx-size 16384 --n-gpu-layers 999 \
     --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 --startup-timeout-secs 1500 "$@" \
     >"$OUT/server_$tag.stdout.log" 2>"$OUT/server_$tag.stderr.log" &
   SERVER_PID=$!
@@ -39,6 +39,17 @@ arm() { # arm TAG args...
   python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" "$tag" "$OUT/texts" "$EXTRA"
   stop
 }
+if [[ -n "${QWEN4_ENV_AB:-}" ]]; then
+  # same build, control env vs candidate env, dflash both, interleaved
+  for r in $(seq 1 "$ROUNDS"); do
+    ARM_ENV="$QWEN4_ENV_AB" arm "ctl_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$DMAX"
+    ARM_ENV="" arm "cand_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$DMAX"
+  done
+  same=0; diff_n=0
+  for f in "$OUT"/texts/ctl_r1-*.txt; do g="${f/ctl_r1-/cand_r1-}"; if cmp -s "$f" "$g"; then same=$((same+1)); else diff_n=$((diff_n+1)); fi; done
+  echo "QWEN4_SPEC_GATE identical=$same differ=$diff_n"
+  log done; exit 0
+fi
 if [[ -n "${QWEN4_DFLASH_SWEEP:-}" ]]; then
   arm off_sweep --speculative-strategy disabled
   for r in $(seq 1 "$ROUNDS"); do for dm in $QWEN4_DFLASH_SWEEP; do
