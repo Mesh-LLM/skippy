@@ -32,6 +32,7 @@ serve() { # serve TAG SPEC(off|dflash) ENV...
   [[ "$spec" == dflash ]] && sargs=(--speculative-strategy dflash --draft-model-path "$DRAFT" --dflash-max-tokens "$DMAX")
   env "$@" "$SKIPPY" --runtime-bundle "$BUNDLE" serve --model-path "$M" --model-id "$MODEL_ID" --ctx-size 16384 --n-gpu-layers 999 \
     --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 --startup-timeout-secs 1500 \
+    --telemetry-level summary --telemetry-queue-capacity 4096 \
     "${sargs[@]}" >"$OUT/srv_$tag.out" 2>"$OUT/srv_$tag.err" &
   SP=$!; local i; for i in $(seq 1 1800); do curl -sf -m 5 "$BASE/v1/models" >/dev/null 2>&1 && return 0; kill -0 $SP 2>/dev/null || break; sleep 1; done
   log "server $tag failed"; tail -n 20 "$OUT/srv_$tag.out" "$OUT/srv_$tag.err" | cut -c1-250; SP=""; return 1
@@ -41,7 +42,24 @@ trap stop EXIT
 if [[ "${QWEN4_IDLE_ONLY:-0}" == 1 ]]; then
   for arm in off dflash; do
     serve "idle_$arm" "$arm" GI_GPU_IDLE=1 && { python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" "idle_$arm" "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
-    grep -h "GI_GPU_IDLE" "$OUT/srv_idle_$arm.err" "$OUT/srv_idle_$arm.out" | sed "s/^/QWEN4_IDLE $arm /" | tail -n 6
+    grep -h "GI_GPU_IDLE" "$OUT/srv_idle_$arm.err" "$OUT/srv_idle_$arm.out" | grep total | sed "s/^/QWEN4_IDLE $arm /"
+    python3 - "$OUT/srv_idle_$arm.err" "$OUT/srv_idle_$arm.out" <<'PY'
+import json, sys, collections
+tot = collections.Counter(); n = 0
+for path in sys.argv[1:]:
+    for line in open(path, errors="replace"):
+        if "llama_stage.spec.primary_verify_elapsed_ms" not in line or not line.startswith("{"): continue
+        try: ev = json.loads(line)
+        except ValueError: continue
+        a = ev.get("attributes", {})
+        n += 1
+        for k, v in a.items():
+            if k.startswith("llama_stage.spec.") and isinstance(v, (int, float)) and not isinstance(v, bool): tot[k] += v
+        for k in ("llama_stage.decode_ms", "llama_stage.generation_ms", "llama_stage.completion_tokens"):
+            if isinstance(a.get(k), (int, float)): tot[k] += a[k]
+if n: print("QWEN4_SPECPHASES requests=%d %s" % (n, json.dumps({k.replace("llama_stage.", ""): round(v, 1) for k, v in sorted(tot.items())})))
+else: print("QWEN4_SPECPHASES none found")
+PY
   done
   log done; exit 0
 fi
