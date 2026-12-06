@@ -98,10 +98,21 @@ impl StageOpenAiBackend {
         let plan =
             tokio::task::spawn_blocking(crate::telemetry::trace_context::propagate(move || {
                 let reader = scheduler.execute_runtime("decision-plan", move |runtime| {
-                    // A complete model with an embedded BigHead has an explicit
-                    // decision backend even when its backbone is also causal.
-                    let use_bighead = has_complete_model && runtime.model.has_bighead();
-                    Ok((!use_bighead && runtime.model.supports_causal_readout())
+                    // A model with an embedded BigHead has an explicit decision
+                    // backend even when its backbone is also causal. Serving
+                    // one split across stages is not supported, and falling back
+                    // to its logit readout would answer with other semantics.
+                    if runtime.model.has_bighead() {
+                        if !has_complete_model {
+                            return Err(InferenceError::unsupported(
+                                "System One reads through an embedded BigHead currently require a complete model on one Skippy worker",
+                            ));
+                        }
+                        return Ok(None);
+                    }
+                    Ok(runtime
+                        .model
+                        .supports_causal_readout()
                         .then(|| runtime.model.reader()))
                 })?;
                 let Some(reader) = reader else {
