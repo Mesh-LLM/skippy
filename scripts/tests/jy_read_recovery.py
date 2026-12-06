@@ -12,6 +12,7 @@ from urllib.error import HTTPError, URLError
 from unittest.mock import Mock, call, patch
 
 from lib import jy_qualification
+from lib.inference_outcome import InfrastructureError
 from lib.jy_qualification import Pilot, PilotHTTPError
 
 
@@ -58,9 +59,34 @@ class ReadRecoveryTests(unittest.TestCase):
         self.assertEqual(self.sleep.call_args_list, [call(1), call(2), call(4)])
         self.auth.assert_called_once()
 
+    def test_deadline_caps_request_timeout_and_prevents_retry_after_expiry(self):
+        with patch.object(jy_qualification.time, "monotonic", side_effect=[10, 10, 14]), \
+                patch.object(self.pilot.opener, "open", side_effect=TimeoutError()) as send:
+            with self.assertRaises(TimeoutError):
+                self.pilot.api("GET", self.path, status_deadline=15)
+        self.assertEqual(send.call_args.kwargs["timeout"], 5)
+        send.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_expired_deadline_sends_no_request(self):
+        with patch.object(jy_qualification.time, "monotonic", return_value=15), \
+                patch.object(self.pilot.opener, "open") as send:
+            with self.assertRaisesRegex(TimeoutError, "deadline expired"):
+                self.pilot.api("GET", self.path, status_deadline=15)
+        send.assert_not_called()
+
+    def test_retry_request_uses_remaining_budget(self):
+        self.enterContext(patch.object(jy_qualification.random, "uniform", return_value=0))
+        with patch.object(jy_qualification.time, "monotonic", side_effect=[10, 10, 11, 12]), \
+                patch.object(self.pilot.opener, "open", side_effect=[TimeoutError(),
+                             io.BytesIO(b'{"status":"running"}')]) as send:
+            self.assertEqual(self.pilot.api("GET", self.path, status_deadline=15), {"status": "running"})
+        self.assertEqual([item.kwargs["timeout"] for item in send.call_args_list], [5, 3])
+        self.sleep.assert_called_once_with(1)
+
     def test_permanent_errors_fail_immediately(self):
         errors = [HTTPError("https://pilot.jianyang.cloud" + self.path, status, "Permanent", {},
-                            io.BytesIO(b"permanent failure")) for status in (400, 401, 403, 404, 409)]
+                            io.BytesIO(b"permanent failure")) for status in (400, 403, 404, 409)]
         errors += [URLError(ssl.SSLCertVerificationError("invalid certificate")), URLError("bad URL"),
                    ValueError("invalid response")]
         for error in errors:
@@ -69,6 +95,42 @@ class ReadRecoveryTests(unittest.TestCase):
                     self.pilot.api("GET", self.path)
                 send.assert_called_once()
         self.sleep.assert_not_called()
+
+    def test_overloaded_control_plane_retry_after_is_honoured(self):
+        overloaded = HTTPError("https://pilot.jianyang.cloud" + self.path, 503, "Overloaded",
+                               {"Retry-After": "12"}, io.BytesIO(b'{"error":"database_overloaded"}'))
+        with patch.object(self.pilot.opener, "open",
+                          side_effect=[overloaded, io.BytesIO(b'{"status":"running"}')]):
+            self.assertEqual(self.pilot.api("GET", self.path), {"status": "running"})
+        self.assertEqual(self.sleep.call_args_list, [call(12.0)])
+
+    def test_expired_session_signs_in_again_once(self):
+        expired = [HTTPError("https://pilot.jianyang.cloud" + self.path, 401, "Expired", {},
+                             io.BytesIO(b"expired")) for _ in range(2)]
+        with patch.object(self.pilot.opener, "open",
+                          side_effect=[expired[0], io.BytesIO(b'{"status":"running"}')]) as send:
+            self.assertEqual(self.pilot.api("GET", self.path), {"status": "running"})
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(self.auth.call_count, 2)
+        self.auth.reset_mock()
+        with patch.object(self.pilot.opener, "open", side_effect=expired) as send:
+            with self.assertRaisesRegex(PilotHTTPError, "HTTP 401"):
+                self.pilot.api("GET", self.path)
+        self.assertEqual(send.call_count, 2)
+        self.sleep.assert_not_called()
+
+    def test_replayable_launch_and_cancel_recover_from_transient_errors(self):
+        unavailable = HTTPError("https://pilot.jianyang.cloud", 500, "Unavailable", {},
+                                io.BytesIO(b'{"error":"internal"}'))
+        for path in ("/v1/repos/skippy/templates/inference-split/launch", "/v1/formations/frm_test/cancel"):
+            body = {"idempotency_key": "fixture"}
+            with self.subTest(path=path), patch.object(
+                    self.pilot.opener, "open",
+                    side_effect=[unavailable, RemoteDisconnected("lost"), io.BytesIO(b'{"job_id":"job_a"}')]) as send:
+                self.assertEqual(self.pilot.api("POST", path, body, replayable=True), {"job_id": "job_a"})
+                self.assertEqual(send.call_count, 3)
+                self.assertEqual({item.args[0].data for item in send.call_args_list},
+                                 {json.dumps(body).encode()})
 
     def test_launch_cancel_and_authentication_are_not_replayed(self):
         for path in ("/v1/repos/skippy/templates/inference-split/launch", "/v1/formations/frm_test/cancel"):
@@ -89,7 +151,8 @@ class ReadRecoveryTests(unittest.TestCase):
         row = {"id": "model-split", "model": "Fixture/Model", "mode": "split"}
         launch = Mock(return_value={"job_id": "job_test"})
         cleanup = Mock()
-        return dispatch, {"plan": Mock(return_value={"rows": [row]}), "launch": launch, "cancel": cleanup}
+        return dispatch, {"plan": Mock(return_value={"rows": [row]}), "launch": launch, "cancel": cleanup,
+                          "verify_split_peer": Mock()}
 
     def use_fake_clock(self):
         clock = [0.0]
@@ -105,7 +168,7 @@ class ReadRecoveryTests(unittest.TestCase):
         sha = "a" * 40
         succeeded = {"status": "succeeded", "repo_rev": sha, "formation_id": "frm_test"}
         replies = [RemoteDisconnected("connection closed"), io.BytesIO(b'{"status":"running"}'),
-                   io.BytesIO(json.dumps(succeeded).encode()), io.BytesIO(b'{"status":"succeeded"}')]
+                   io.BytesIO(json.dumps(succeeded).encode()), io.BytesIO(b'{"status":"succeeded","members":[]}')]
         with TemporaryDirectory() as tmp, patch.object(self.pilot.opener, "open", side_effect=replies) as send:
             dispatch, mocks = self.dispatch()
             with patch.dict(dispatch.__globals__, mocks):
@@ -114,7 +177,7 @@ class ReadRecoveryTests(unittest.TestCase):
             mocks["cancel"].assert_not_called()
             self.assertTrue(all(item.args[0].method == "GET" for item in send.call_args_list))
             self.assertEqual(json.loads((Path(tmp) / "model-split-formation.json").read_text()),
-                             {"status": "succeeded"})
+                             {"status": "succeeded", "members": []})
 
     def test_status_survives_beyond_one_retry_burst_for_a_whole_formation(self):
         self.use_fake_clock()
@@ -124,9 +187,9 @@ class ReadRecoveryTests(unittest.TestCase):
         errors += [HTTPError("https://pilot.jianyang.cloud" + self.path, 500, "Unavailable",
                              {"CF-Ray": "test-ray"}, io.BytesIO(b"D1 unavailable"))]
         replies = [*errors, io.BytesIO(json.dumps(succeeded).encode()),
-                   io.BytesIO(b'{"status":"running"}'),
+                   io.BytesIO(b'{"status":"running","members":[]}'),
                    io.BytesIO(json.dumps(succeeded).encode()),
-                   io.BytesIO(b'{"status":"succeeded"}')]
+                   io.BytesIO(b'{"status":"succeeded","members":[]}')]
         with TemporaryDirectory() as tmp, patch.object(self.pilot.opener, "open", side_effect=replies) as send:
             dispatch, mocks = self.dispatch()
             with patch.dict(dispatch.__globals__, mocks):
@@ -152,9 +215,13 @@ class ReadRecoveryTests(unittest.TestCase):
                 patch.object(jy_qualification, "STATUS_READ_BUDGET", 8):
             dispatch, mocks = self.dispatch()
             with patch.dict(dispatch.__globals__, mocks):
-                with self.assertRaises(RemoteDisconnected):
+                # The job may still be running: keep reading until the leg's
+                # deadline, then end unjudged rather than as a failure.
+                with self.assertRaisesRegex(InfrastructureError, "timed out"):
                     dispatch(self.pilot, "nightly", "a" * 40, Path(tmp), "model-split")
-            self.assertEqual(send.call_count, 4)
+            self.assertGreater(send.call_count, 4)
+            self.assertEqual(json.loads((Path(tmp) / "outcome.json").read_text())["outcome"],
+                             "infrastructure")
             mocks["launch"].assert_called_once()
             mocks["cancel"].assert_called_once_with(self.pilot, Path(tmp) / "jobs.json")
             self.assertEqual(json.loads((Path(tmp) / "jobs.json").read_text()), ["job_test"])

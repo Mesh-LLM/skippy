@@ -7,21 +7,25 @@ import json
 import os
 import platform
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from contextlib import nullcontext
 
 from lib.ci_artifacts import read_json, write_json
 from lib.ci_process import cancel_on_signal, capture, command, start, stop
 from lib.ci_smoke import curl
-from lib.inference_checks import ENDPOINT, numerical, offload, performance, score, streaming
+from lib.inference_checks import ENDPOINT, numerical, offload, performance, responses, score, streaming
 from lib.inference_inputs import admit, fixture, input_hashes, record
 from lib.inference_ladder import plan
 from lib.inference_admission import split_admissions_digest
 from lib.inference_probe import measure
+from lib.inference_failure import failure_diagnostics, record_failure
+from lib.inference_host import (HOST_UNAVAILABLE_EXIT, HostUnavailable, cuda_init_failed, reset_memory,
+                                wait_until_ready)
+from lib.inference_peer import PeerControl, port_available
 
 
 def authority():
@@ -34,15 +38,6 @@ def authority():
     if "GB10" not in gpu:
         raise ValueError("NVIDIA GB10 required")
     return sha, gpu
-
-
-def available_memory():
-    if os.geteuid() == 0:
-        raise ValueError("native inference must not execute as root")
-    for line in Path("/proc/meminfo").read_text().splitlines():
-        if line.startswith("MemAvailable:"):
-            return int(line.split()[1]) * 1024
-    raise ValueError("MemAvailable missing")
 
 
 def prepare_split(model, coordinate, profile, context, output, worker):
@@ -71,17 +66,7 @@ def prepare_split(model, coordinate, profile, context, output, worker):
     args = ["--config", str(local), "--stage-transport", "binary"]
     if worker:
         args.append("--worker-only")
-    else:
-        deadline = time.monotonic() + 900
-        while True:
-            try:
-                with socket.create_connection((str(follower), 9401), timeout=1):
-                    break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("split worker listener did not become ready")
-                time.sleep(1)
-    return args, "http://" + address(leader, 9912)
+    return args
 
 
 def wait_for(server, url, seconds, poll, check):
@@ -98,25 +83,6 @@ def wait_for(server, url, seconds, poll, check):
     raise RuntimeError("inference server or split leader timed out")
 
 
-def acknowledge_worker():
-    with socket.socket() as listener:
-        listener.bind(("0.0.0.0", 9912))
-        listener.listen(1)
-        listener.settimeout(60)
-        try:
-            connection, _ = listener.accept()
-        except socket.timeout:
-            return
-        with connection:
-            connection.settimeout(2)
-            try:
-                connection.recv(1024)
-            except OSError:
-                pass
-            body = b"qualification-complete"
-            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 22\r\nConnection: close\r\n\r\n" + body)
-
-
 def execute(profile, key, mode):
     sha, gpu = authority()
     result = plan(profile, sha)
@@ -129,56 +95,86 @@ def execute(profile, key, mode):
     output.mkdir(parents=True, exist_ok=True)
     record(output, sha)
     inputs = fixture(key)
-    if available_memory() < sum(file["size"] for file in inputs["files"]) + 16 * 1024**3:
-        raise ValueError("insufficient free unified memory for weights and runtime reserve")
-    model = admit(key, inputs)
-    coordinate = f'{inputs["repo"]}@{inputs["revision"]}'
-    context = 4096 if profile == "pr" else 65536
-    if not worker and profile != "pr":
-        numerical(model, coordinate, inputs, output)
-    args = ["target/debug/skippy", "--debug", "serve", "--startup-timeout-secs", "300"]
-    if not worker:
-        args += ["--speculative-strategy", "disabled", "--generation-concurrency", "1"]
-    control = None
-    if mode == "split":
-        split_args, control = prepare_split(model, coordinate, profile, context, output, worker)
-        args += split_args
-    else:
-        args += [
-            "--ctx-size", str(context), "--n-gpu-layers", "999", "--bind-addr", "127.0.0.1:9337",
-            "--model-path", str(model), "--model-id", coordinate,
-        ]
-    log = output / "server.log"
-    with log.open("wb") as stream:
-        server = start(args, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
-        try:
-            if worker:
-                wait_for(server, control, 18000, 5, lambda body: body == "qualification-complete")
+    if os.geteuid() == 0:
+        raise ValueError("native inference must not execute as root")
+    # The previous job's processes may still be releasing unified memory.
+    # Start every leg from the same memory state: leftover page cache and
+    # fragmentation slow a large model by up to 12% on an identical Spark.
+    reset_memory()
+    wait_until_ready(sum(file["size"] for file in inputs["files"]) + 16 * 1024**3)
+    peer_context = PeerControl.from_environment(sha, key, profile) if mode == "split" else nullcontext()
+    with peer_context as peer:
+        if peer is not None:
+            peer.phase = "preparing"
+        model = admit(key, inputs)
+        coordinate = f'{inputs["repo"]}@{inputs["revision"]}'
+        context = 4096 if profile == "pr" else 65536
+        args = ["target/debug/skippy", "--debug", "serve", "--startup-timeout-secs", "300"]
+        if not worker:
+            args += ["--speculative-strategy", "disabled", "--generation-concurrency", "1"]
+        if mode == "split":
+            args += prepare_split(model, coordinate, profile, context, output, worker)
+        else:
+            args += [
+                "--ctx-size", str(context), "--n-gpu-layers", "999", "--bind-addr", "127.0.0.1:9337",
+                "--model-path", str(model), "--model-id", coordinate,
+            ]
+        log = output / "server.log"
+        with failure_diagnostics(output, sha, f"{key}-{mode}", profile), log.open("wb") as stream:
+            # Keep formation identity observable while the leader runs longer
+            # nightly/release numerical checks, before starting its serving child.
+            if not worker and profile != "pr":
+                numerical(model, coordinate, inputs, output)
+            if peer is not None:
+                peer.await_peer(None if worker else "ready")
+                if worker:
+                    # A ready control response must describe our own new listener.
+                    port_available(peer.host, 9401)
+            if not worker:
+                port_available("127.0.0.1", 9337)
+            server = start(args, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
+            try:
+                if worker:
+                    peer.worker_ready(server, read_json(output / "stage.json"))
+                    peer.await_peer("complete", server, seconds=18000)
+                    offload(log)
+                    peer.acknowledge()
+                    peer.save(output)
+                    return
+                wait_for(server, ENDPOINT + "/v1/models", 900, 2, lambda _body: True)
                 offload(log)
-                return
-            wait_for(server, ENDPOINT + "/v1/models", 900, 2, lambda _body: True)
-            offload(log)
-            score(coordinate, output, profile)
-            if profile == "pr":
-                streaming(coordinate, output)
-                measure(coordinate, output)
-                scope = "GPU startup, deterministic endpoint repeats and bounded streaming smoke"
-            else:
-                performance(profile, coordinate, context, output, inputs)
-                scope = ("native chain parity, state handoff, deterministic endpoint repeat; "
-                         "not an independent implementation reference")
-            write_json(output / "qualification.json", {
-                "source_sha": sha, "model": key, "mode": mode, "profile": profile, "status": "passed",
-                "performance_claim": result["performance_claim"], "gpu": gpu, "layers": inputs["layers"],
-                "artifact_manifest_sha256": input_hashes()["model_manifest_sha256"],
-                "correctness_scope": scope,
-                "split_admissions_sha256": (split_admissions_digest(read_json(output / "split-admissions.json"))
-                                             if mode == "split" else None),
-            })
-            if mode == "split":
-                acknowledge_worker()
-        finally:
-            stop(server)
+                score(coordinate, output, profile)
+                responses(coordinate, output)
+                if profile == "pr":
+                    streaming(coordinate, output)
+                    measure(coordinate, output)
+                    scope = ("GPU startup, deterministic endpoint repeats, bounded streaming smoke, "
+                             "strict-schema Responses and continuation")
+                else:
+                    performance(profile, coordinate, context, output, inputs)
+                    scope = ("native chain parity, state handoff, deterministic endpoint repeat, "
+                             "strict-schema Responses and continuation; "
+                             "not an independent implementation reference")
+                if peer is not None:
+                    peer.complete(server)
+                    peer.save(output)
+                write_json(output / "qualification.json", {
+                    "source_sha": sha, "model": key, "mode": mode, "profile": profile, "status": "passed",
+                    "performance_claim": result["performance_claim"], "gpu": gpu, "layers": inputs["layers"],
+                    "artifact_manifest_sha256": input_hashes()["model_manifest_sha256"],
+                    "correctness_scope": scope,
+                    "split_peer": peer.proof() if peer is not None else None,
+                    "split_admissions_sha256": (split_admissions_digest(read_json(output / "split-admissions.json"))
+                                                 if mode == "split" else None),
+                })
+            except (Exception, KeyboardInterrupt) as error:
+                record_failure(output, sha, f"{key}-{mode}", profile, error, server.pid)
+                if server.poll() is not None and cuda_init_failed(log):
+                    raise HostUnavailable("CUDA could not initialise: the Spark's memory was "
+                                          "already in use") from error
+                raise
+            finally:
+                stop(server)
 
 
 if __name__ == "__main__":
@@ -190,5 +186,8 @@ if __name__ == "__main__":
     try:
         with cancel_on_signal():
             execute(args.profile, args.model, args.mode)
+    except HostUnavailable as error:
+        print(f"Lab host unavailable: {error}", file=sys.stderr, flush=True)
+        sys.exit(HOST_UNAVAILABLE_EXIT)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         sys.exit(str(error))

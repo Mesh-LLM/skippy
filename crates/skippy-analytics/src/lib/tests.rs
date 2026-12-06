@@ -58,6 +58,16 @@ async fn capture_one_request() -> (SocketAddr, oneshot::Receiver<String>) {
     (addr, rx)
 }
 
+/// A client for the plain-HTTP fixtures above. It trusts no roots, so the
+/// tests don't need the system's CA bundle, which build sandboxes lack.
+fn fixture_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .tls_certs_only([])
+        .timeout(client::REQUEST_TIMEOUT)
+        .build()
+        .expect("build the fixture client")
+}
+
 #[tokio::test]
 async fn queued_events_are_delivered_as_a_batch_on_shutdown() {
     let (addr, body) = capture_one_request().await;
@@ -66,6 +76,7 @@ async fn queued_events_are_delivered_as_a_batch_on_shutdown() {
 
     let worker = tokio::spawn(flush_loop(
         receiver,
+        fixture_client(),
         "phc_test_key".to_owned(),
         "install-under-test".to_owned(),
         endpoint,
@@ -105,6 +116,7 @@ async fn delivered_events_carry_the_privacy_properties_and_no_free_text() {
 
     let worker = tokio::spawn(flush_loop(
         receiver,
+        fixture_client(),
         "phc_test_key".to_owned(),
         "install-under-test".to_owned(),
         endpoint,
@@ -145,6 +157,7 @@ async fn an_unreachable_endpoint_is_not_an_error() {
     let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
     let worker = tokio::spawn(flush_loop(
         receiver,
+        fixture_client(),
         "phc_test_key".to_owned(),
         "install-under-test".to_owned(),
         "http://127.0.0.1:1/batch/".to_owned(),
@@ -173,4 +186,96 @@ async fn capture_is_inert_before_init() {
     tokio::time::timeout(std::time::Duration::from_secs(1), shutdown())
         .await
         .expect("shutdown returned promptly");
+}
+
+// Each child gets a fresh reporter and an isolated analytics state directory.
+fn init_fixture(test: &str, state: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", test, "--ignored"])
+        .env("SKIPPY_ANALYTICS_TEST_CHILD", "1")
+        .env("SKIPPY_DATA_DIR", state)
+        .env(ENV_POSTHOG_KEY, "phc_test")
+        .env(ENV_POSTHOG_HOST, "http://127.0.0.1:1")
+        .env(ENV_ANALYTICS, "1");
+    command
+}
+
+#[test]
+fn standalone_init_without_runtime_does_not_spend_first_run() {
+    let state = tempfile::tempdir().unwrap();
+    let output = init_fixture("tests::init_without_runtime_fixture", state.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(!state.path().join("analytics").exists());
+}
+
+#[test]
+#[ignore = "run in a child with isolated state"]
+fn init_without_runtime_fixture() {
+    assert_eq!(
+        std::env::var("SKIPPY_ANALYTICS_TEST_CHILD").as_deref(),
+        Ok("1")
+    );
+    let first = init(ConfigPreference::Unstated);
+    assert_eq!(first.disposition, Disposition::EnabledByEnv);
+    assert_eq!(first.endpoint, None);
+    assert_eq!(first.install_id, None);
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let _entered = runtime.enter();
+    let second = init(ConfigPreference::Unstated);
+    assert_eq!(second.disposition, first.disposition);
+    assert_eq!(second.endpoint, first.endpoint);
+    assert_eq!(second.install_id, first.install_id);
+    assert_eq!(second.install_id_path, first.install_id_path);
+    assert!(!is_reporting());
+}
+
+#[tokio::test]
+async fn timerless_host_can_deliver_an_embedded_event_and_shut_down() {
+    let state = tempfile::tempdir().unwrap();
+    let (addr, body) = capture_one_request().await;
+    let mut child = init_fixture("tests::timerless_host_fixture", state.path());
+    child.env(ENV_POSTHOG_HOST, format!("http://{addr}"));
+    let output = tokio::task::spawn_blocking(move || child.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let body = tokio::time::timeout(std::time::Duration::from_secs(2), body)
+        .await
+        .unwrap()
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(payload["batch"][0]["event"], "cli_command");
+    assert_eq!(
+        payload["batch"][0]["properties"]["distinct_id"],
+        "embedded-test"
+    );
+    assert!(!state.path().join("analytics").exists());
+}
+
+#[test]
+#[ignore = "run in a child with an isolated process reporter"]
+fn timerless_host_fixture() {
+    assert_eq!(
+        std::env::var("SKIPPY_ANALYTICS_TEST_CHILD").as_deref(),
+        Ok("1")
+    );
+    let runtime = Builder::new_current_thread().build().unwrap();
+    runtime.block_on(async {
+        assert!(init_embedded(Host::standalone(), "embedded-test"));
+        capture(Event::CliCommand, Properties::new());
+        shutdown().await;
+        shutdown().await;
+    });
 }

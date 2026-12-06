@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from upgrade_lifecycle import fixture, commit
+from upgrade_abi import seed_abi_fixture
 from lib.upgrade_ci_failure import classify
 from lib.upgrade_lifecycle import verify_or_repair
 from lib.upgrade_repair import repair
@@ -28,6 +29,7 @@ class CompleteGates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             checkout = fixture(root)
+            seed_abi_fixture(checkout)
             calls = root / 'calls.json'
             gate = checkout / 'gate.py'
             gate.write_text(
@@ -57,7 +59,7 @@ class CompleteGates(unittest.TestCase):
                 'if len(turns)==1:\n'
                 '    assert "undefined symbol: llama_set_embeddings_nextn" in logs\n'
                 '    path=Path("crates/skippy-ffi/src/static_bindings.rs")\n'
-                '    path.parent.mkdir(parents=True)\n    path.write_text("FFI repair\\n")\n'
+                '    path.parent.mkdir(parents=True, exist_ok=True)\n    path.write_text("FFI repair\\n")\n'
                 'else:\n'
                 '    assert "LLM_FUSED_OP_LIGHTNING_INDEXER" in logs\n'
                 '    Path("llama_cpp/patches/graph.patch").write_text("native test repair\\n")\n')
@@ -79,6 +81,22 @@ class CIFailure(unittest.TestCase):
 
     def test_native_compile_failure_is_repairable(self):
         self.assertTrue(classify([self.job()], {1: 'error: undeclared LLM_FUSED_OP_LIGHTNING_INDEXER'})['repairable'])
+
+    def test_patch_replay_failure_returns_to_candidate_repair(self):
+        verdict = classify([self.job(step='Run just llama-prepare', name='qualify / Quality canary')],
+                           {1: 'error: sha1 information is lacking or useless (tests/CMakeLists.txt).\n'
+                               'error: could not build fake ancestor\nPatch failed at 0038'})
+        self.assertTrue(verdict['repairable'])
+        self.assertEqual(verdict['failure_class'], 'candidate')
+
+    def test_prepare_network_or_disk_failure_still_stops_source_repair(self):
+        for log in ('fatal: unable to access https://example/: Could not resolve host: example',
+                    'fatal: unable to access https://example/: Failed to connect to example port 443',
+                    'No space left on device'):
+            with self.subTest(log=log):
+                verdict = classify([self.job(step='Run just llama-prepare')], {1: log})
+                self.assertFalse(verdict['repairable'])
+                self.assertEqual(verdict['failure_class'], 'infrastructure')
 
     def test_missing_nvml_stops_even_when_another_source_failure_is_repairable(self):
         jobs = [self.job(), self.job(2, 'Run ./.github/actions/ci-package', 'requalify / ARM64 CUDA 13')]

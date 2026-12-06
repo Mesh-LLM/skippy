@@ -6,11 +6,14 @@ mod detached_runtime;
 mod direct_batch;
 mod direct_execution;
 mod direct_reply;
+mod direct_sessions;
+pub(crate) mod iteration_work;
 pub(crate) mod readout;
 mod step_telemetry;
 
 use self::batch_policy::{
-    BatchPlatform, BatchPolicy, BatchTuning, BatchView, Gather, batch_policy, take_batch,
+    BatchLimits, BatchPlatform, BatchPolicy, BatchTuning, BatchView, Gather, batch_policy,
+    take_batch,
 };
 use self::cache_runtime::{
     CacheAffinityRefresh, CacheRuntimeQueue, CacheRuntimeTelemetry,
@@ -25,6 +28,9 @@ use self::direct_batch::{
 #[cfg(test)]
 use self::direct_batch::{direct_coalesce_target, take_direct_iteration_batch};
 use self::direct_reply::DirectReply;
+pub(crate) use self::direct_sessions::DirectSession;
+use self::direct_sessions::{DirectRole, DirectSessions};
+use self::iteration_work::IterationWork;
 use self::step_telemetry::{StepTiming, sample_kv_used_cells};
 use crate::frontend::admission::DECODE_BATCH_HEADROOM_TOKENS;
 use crate::frontend::generation::TokenControl;
@@ -39,7 +45,7 @@ use crate::telemetry::resource_metrics;
 use crate::telemetry::trace_context;
 use serde_json::json;
 use skippy_inference_api::{InferenceError, InferenceResult};
-use skippy_protocol::StageConfig;
+use skippy_protocol::{BatchConfig, PrefillChunk, StageConfig};
 use skippy_runtime::{ActivationFrame, IterationBatchPhase, SamplingConfig};
 use skippy_scheduler::{
     AdmissionError, IterationPhase, IterationPrediction, MemoryComponent, Scheduler,
@@ -130,6 +136,7 @@ pub(crate) struct DirectIterationChannel {
 struct IterationSchedulerShared {
     commands: std_mpsc::SyncSender<SchedulerCommand>,
     max_direct_iteration_tokens: usize,
+    direct_sessions: Arc<DirectSessions>,
     owner_count: AtomicUsize,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
@@ -155,7 +162,7 @@ struct DirectIteration {
     input: Option<ActivationFrame>,
     sample_last: bool,
     selected_tokens: Option<Vec<i32>>,
-    phase: IterationBatchPhase,
+    work: IterationWork,
     deadline: Option<Instant>,
     cancellation: Option<skippy_inference_api::CancellationToken>,
     enqueued_at: Instant,
@@ -411,6 +418,8 @@ struct SchedulerWorker {
     max_commands_per_turn: usize,
     iteration_interval: Duration,
     active_runtime_sessions: usize,
+    /// The sessions handing in direct iterations, counted by their threads.
+    direct_sessions: Arc<DirectSessions>,
     cache_wave_sessions: usize,
     direct_wave_full: bool,
     telemetry: Option<Telemetry>,
@@ -423,6 +432,28 @@ impl IterationScheduler {
     pub(crate) fn direct_iteration_channel(&self) -> DirectIterationChannel {
         let (reply, result) = std_mpsc::sync_channel(1);
         DirectIterationChannel { reply, result }
+    }
+
+    /// Count a session among the prompts in a chunked prefill until the guard
+    /// drops.
+    pub(crate) fn prefilling(&self) -> DirectSession {
+        DirectSession::enter(&self.shared.direct_sessions, DirectRole::Prefilling)
+    }
+
+    /// Count a session among those generating tokens through direct
+    /// iterations until the guard drops.
+    pub(crate) fn generating(&self) -> DirectSession {
+        DirectSession::enter(&self.shared.direct_sessions, DirectRole::Generating)
+    }
+
+    /// Sessions generating tokens through direct iterations now.
+    pub(crate) fn generating_sessions(&self) -> usize {
+        self.shared.direct_sessions.generating()
+    }
+
+    /// The most tokens one direct iteration may carry.
+    pub(crate) fn max_iteration_tokens(&self) -> usize {
+        self.shared.max_direct_iteration_tokens
     }
 
     pub(crate) fn new(
@@ -473,6 +504,7 @@ impl IterationScheduler {
             scheduler_config.max_tokens_per_iteration,
             config.n_ubatch,
         );
+        validate_prefill_shared_tokens(&config.batch, max_direct_iteration_tokens)?;
         let cache_runtime_queue = CacheRuntimeQueue::new(
             scheduler_config.cache_aging_cost_per_iteration,
             scheduler_config.group_waiting_prefixes,
@@ -527,12 +559,42 @@ impl IterationScheduler {
                     json!(batch_tuning.prefill_window_max.as_millis()),
                 ),
                 (
+                    "skippy.scheduler.batch_prefill_prompts".to_string(),
+                    json!(batch_tuning.prefill_prompts),
+                ),
+                (
+                    "skippy.scheduler.batch_prefill_wait".to_string(),
+                    json!(batch_tuning.prefill_wait),
+                ),
+                (
+                    "skippy.scheduler.batch_mixing".to_string(),
+                    json!(batch_tuning.mixing),
+                ),
+                (
+                    "skippy.scheduler.batch_wait_sessions".to_string(),
+                    json!(batch_tuning.wait_sessions),
+                ),
+                (
+                    "skippy.scheduler.batch_prefill_chunk".to_string(),
+                    json!(config.batch.prefill_chunk.map(PrefillChunk::as_str)),
+                ),
+                (
+                    "skippy.scheduler.batch_prefill_shared_tokens".to_string(),
+                    json!(config.batch.prefill_shared_tokens()),
+                ),
+                (
+                    "skippy.scheduler.batch_checkpoint_align".to_string(),
+                    json!(config.batch.checkpoint_align),
+                ),
+                (
                     "skippy.scheduler.cache_policy".to_string(),
                     json!("weighted_lpm_aging_dfs_waiting_prefix"),
                 ),
             ]),
         );
         let (commands, receiver) = std_mpsc::sync_channel(command_queue_capacity);
+        let direct_sessions = Arc::new(DirectSessions::default());
+        let worker_direct_sessions = Arc::clone(&direct_sessions);
         // The worker outlives whatever constructs it, so its span hangs off
         // the process root rather than the setup section that starts it.
         let scheduler_span = ActiveSpan::start_under_process(
@@ -564,6 +626,7 @@ impl IterationScheduler {
                     max_commands_per_turn: command_queue_capacity.min(MAX_COMMANDS_PER_TURN),
                     iteration_interval,
                     active_runtime_sessions: 0,
+                    direct_sessions: worker_direct_sessions,
                     cache_wave_sessions: 0,
                     direct_wave_full: false,
                     telemetry: Some(telemetry),
@@ -581,6 +644,7 @@ impl IterationScheduler {
             shared: Arc::new(IterationSchedulerShared {
                 commands,
                 max_direct_iteration_tokens,
+                direct_sessions,
                 owner_count: AtomicUsize::new(1),
                 worker: Mutex::new(Some(worker)),
             }),
@@ -735,12 +799,14 @@ impl IterationScheduler {
             positions,
             sampling,
             sample_last,
-            phase,
+            IterationWork::unchunked(phase),
             None,
             None,
         )
     }
 
+    /// Submit one iteration. Every chunk of a prompt passes the same
+    /// [`IterationWork::Prompt`], so the batch policy can order prompts.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_iteration_on(
         &self,
@@ -750,7 +816,7 @@ impl IterationScheduler {
         positions: &[i32],
         sampling: Option<&SamplingConfig>,
         sample_last: bool,
-        phase: IterationBatchPhase,
+        work: IterationWork,
         deadline: Option<Instant>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
@@ -763,7 +829,7 @@ impl IterationScheduler {
             sampling,
             None,
             sample_last,
-            phase,
+            work,
             deadline,
             cancellation,
         )
@@ -790,7 +856,7 @@ impl IterationScheduler {
             sampling,
             input,
             sample_last,
-            IterationBatchPhase::Decode,
+            IterationWork::Generation,
             None,
             None,
         )
@@ -808,7 +874,7 @@ impl IterationScheduler {
         sampling: Option<&SamplingConfig>,
         input: Option<ActivationFrame>,
         sample_last: bool,
-        phase: IterationBatchPhase,
+        work: IterationWork,
         deadline: Option<Instant>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
@@ -829,7 +895,7 @@ impl IterationScheduler {
                 input,
                 sample_last,
                 selected_tokens: None,
-                phase,
+                work,
                 deadline,
                 cancellation: cancellation.cloned(),
                 enqueued_at: Instant::now(),
@@ -1609,6 +1675,20 @@ fn iteration_token_budget(
     max_tokens_per_iteration.min(microbatch_tokens)
 }
 
+/// An adaptive prefill shares at most one step with the sessions generating
+/// tokens; a larger count is refused rather than cut down.
+fn validate_prefill_shared_tokens(batch: &BatchConfig, step_tokens: usize) -> InferenceResult<()> {
+    let Some(shared) = batch.prefill_shared_tokens() else {
+        return Ok(());
+    };
+    if usize::try_from(shared.get()).is_ok_and(|tokens| tokens <= step_tokens) {
+        return Ok(());
+    }
+    Err(InferenceError::unsupported(format!(
+        "batch prefill_shared_tokens is {shared}, more than the {step_tokens} tokens one scheduler step carries"
+    )))
+}
+
 fn build_scheduler_config(
     lane_count: usize,
     kv_pool_tokens: usize,
@@ -1658,7 +1738,8 @@ fn build_scheduler_config(
         // Recurrent models can become substantially slower when several
         // independent prompt rows share one native prefill call. Preserve
         // decode batching, but serialize recurrent prefills through the same
-        // scheduler worker.
+        // scheduler worker. This governs planned requests only; direct
+        // iterations follow the stage's `batch.prefill_prompts`.
         max_prefill_sequences_per_iteration: if recurrent_bytes_per_sequence > 0 {
             1
         } else {
