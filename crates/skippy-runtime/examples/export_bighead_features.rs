@@ -20,6 +20,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use skippy_runtime::decision::bighead_gguf::load_bighead_from_gguf;
 use skippy_runtime::decision::bighead_serve::RenderedQuestion;
 use skippy_runtime::{RuntimeConfig, StageModel, gguf_shard_paths};
 
@@ -32,7 +33,8 @@ struct Progress<'a> {
     records_bytes: u64,
     input_sha256: &'a str,
     model_sha256: &'a str,
-    adapter_sha256: &'a str,
+    /// `None` for a head that serves without an adapter.
+    adapter_sha256: Option<&'a str>,
 }
 
 struct Args {
@@ -90,19 +92,23 @@ fn main() -> Result<()> {
         "input JSONL does not exist: {}",
         args.input.display()
     );
+    let (head, _) = load_bighead_from_gguf(&args.model)
+        .context("read BigHead head")?
+        .ok_or_else(|| anyhow!("model carries no BigHead: {}", args.model.display()))?;
     let adapter = args.model.with_extension("lora.gguf");
-    ensure!(
-        adapter.is_file(),
-        "required decision LoRA sidecar is missing: {}",
-        adapter.display()
-    );
+    if head.lora_required {
+        ensure!(
+            adapter.is_file(),
+            "required decision LoRA sidecar is missing: {}",
+            adapter.display()
+        );
+    }
 
     eprintln!(
         "[features] hashing model and LoRA; input={}",
         args.input.display()
     );
-    let model_parts = gguf_shard_paths(&args.model).context("discover GGUF shards")?;
-    ensure!(!model_parts.is_empty(), "no GGUF model parts were found");
+    let model_parts = model_parts_as_named(&args.model)?;
     let model_part_digests = model_parts
         .iter()
         .map(|path| {
@@ -116,7 +122,11 @@ fn main() -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     let model_sha256 = combined_model_sha256(&model_part_digests);
-    let adapter_sha256 = sha256_file(&adapter)?;
+    let adapter_sha256 = if adapter.is_file() {
+        Some(sha256_file(&adapter)?)
+    } else {
+        None
+    };
     let input_sha256 = sha256_file(&args.input)?;
 
     let manifest_path = args.output.join("manifest.json");
@@ -131,10 +141,17 @@ fn main() -> Result<()> {
         &progress_path,
         &input_sha256,
         &model_sha256,
-        &adapter_sha256,
+        adapter_sha256.as_deref(),
     )?;
 
-    eprintln!("[features] loading model on GPU; ctx=3072; decision LoRA required");
+    eprintln!(
+        "[features] loading model on GPU; ctx=3072; decision LoRA {}",
+        if head.lora_required {
+            "required"
+        } else {
+            "absent"
+        }
+    );
     let config = RuntimeConfig {
         ctx_size: 3072,
         n_gpu_layers: -1,
@@ -145,10 +162,10 @@ fn main() -> Result<()> {
         StageModel::open_from_parts(&model_parts, &config).context("load BigHead model parts")?;
     drop(load_heartbeat);
     ensure!(
-        model.has_bighead_lora_adapter(),
-        "runtime did not attach the BigHead LoRA adapter"
+        model.has_bighead_lora_adapter() == adapter.is_file(),
+        "runtime did not attach the BigHead LoRA adapter found beside the model"
     );
-    eprintln!("[features] model loaded; BigHead and LoRA are attached");
+    eprintln!("[features] model loaded; BigHead is attached");
 
     let input = BufReader::new(File::open(&args.input).context("open input JSONL")?);
     let feature_path = args.output.join("features.f32le");
@@ -294,7 +311,7 @@ fn main() -> Result<()> {
                     records_bytes: fs::metadata(&records_path)?.len(),
                     input_sha256: &input_sha256,
                     model_sha256: &model_sha256,
-                    adapter_sha256: &adapter_sha256,
+                    adapter_sha256: adapter_sha256.as_deref(),
                 },
             )?;
             eprintln!(
@@ -334,8 +351,12 @@ fn main() -> Result<()> {
         "extractor": "skippy-runtime/examples/export_bighead_features.rs",
         "elapsed_seconds": start.elapsed().as_secs_f64(),
     });
-    fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)
+    // The checkpoint is removed only once the manifest is in place, so an
+    // interrupted completion resumes instead of meeting a half-written manifest.
+    let temporary_manifest = args.output.join("manifest.json.tmp");
+    fs::write(&temporary_manifest, serde_json::to_vec_pretty(&manifest)?)
         .context("write completion manifest")?;
+    fs::rename(&temporary_manifest, &manifest_path).context("publish completion manifest")?;
     fs::remove_file(&progress_path).context("remove completed progress checkpoint")?;
     eprintln!(
         "[features] complete: {count} examples, hidden_size={}, {:.1}s",
@@ -345,15 +366,56 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+fn model_parts_as_named(model: &Path) -> Result<Vec<PathBuf>> {
+    let parts = gguf_shard_paths(model).context("discover GGUF shards")?;
+    ensure!(!parts.is_empty(), "no GGUF model parts were found");
+    // A model cache stores a file under a content-addressed name and links
+    // this name to it. The runtime finds the head's adapter beside the name,
+    // and the manifest should record the name, so a single file is opened as
+    // given rather than through its target.
+    Ok(if parts.len() == 1 {
+        vec![model.to_path_buf()]
+    } else {
+        parts
+    })
+}
+
+/// An output directory that holds nothing a checkpoint refers to: no entry
+/// but the two streams, and those still empty.
+fn holds_no_checkpoint_data(output: &Path) -> Result<bool> {
+    for entry in fs::read_dir(output).context("read output directory")? {
+        let entry = entry.context("read output directory entry")?;
+        let vacant = matches!(
+            entry.file_name().to_str(),
+            Some("features.f32le" | "records.jsonl")
+        ) && entry.metadata()?.len() == 0;
+        if !vacant {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn resume_or_initialize(
     output: &Path,
     progress_path: &Path,
     input_sha256: &str,
     model_sha256: &str,
-    adapter_sha256: &str,
+    adapter_sha256: Option<&str>,
 ) -> Result<(usize, u64, Option<usize>)> {
-    if !output.exists() {
-        fs::create_dir_all(output).context("create output directory")?;
+    if !progress_path.is_file() {
+        // Initialization stops between creating the directory, the streams and
+        // the checkpoint. A directory without the checkpoint is initialized
+        // only while nothing has been written into it.
+        if output.exists() {
+            ensure!(
+                holds_no_checkpoint_data(output)?,
+                "output directory exists without a resumable progress file: {}",
+                output.display()
+            );
+        } else {
+            fs::create_dir_all(output).context("create output directory")?;
+        }
         File::create(output.join("features.f32le"))?;
         File::create(output.join("records.jsonl"))?;
         write_progress(
@@ -371,16 +433,22 @@ fn resume_or_initialize(
         return Ok((0, 0, None));
     }
 
-    ensure!(
-        progress_path.is_file(),
-        "output directory exists without a resumable progress file: {}",
-        output.display()
-    );
     let progress: Value = serde_json::from_slice(&fs::read(progress_path)?)?;
+    let adapter_matches = match adapter_sha256 {
+        Some(expected) => {
+            progress.get("decision_lora_sha256").and_then(Value::as_str) == Some(expected)
+        }
+        None => progress
+            .get("decision_lora_sha256")
+            .is_none_or(Value::is_null),
+    };
+    ensure!(
+        adapter_matches,
+        "saved progress decision_lora_sha256 does not match current inputs"
+    );
     for (key, expected) in [
         ("input_sha256", input_sha256),
         ("q4_model_sha256", model_sha256),
-        ("decision_lora_sha256", adapter_sha256),
     ] {
         ensure!(
             progress.get(key).and_then(Value::as_str) == Some(expected),
@@ -551,7 +619,7 @@ mod tests {
                 &progress_path,
                 input_hash,
                 model_hash,
-                adapter_hash
+                Some(adapter_hash)
             )?,
             (0, 0, None)
         );
@@ -568,7 +636,7 @@ mod tests {
                 records_bytes: 4,
                 input_sha256: input_hash,
                 model_sha256: model_hash,
-                adapter_sha256: adapter_hash,
+                adapter_sha256: Some(adapter_hash),
             },
         )?;
         OpenOptions::new()
@@ -586,7 +654,7 @@ mod tests {
                 &progress_path,
                 input_hash,
                 model_hash,
-                adapter_hash
+                Some(adapter_hash)
             )?,
             (1, 4, Some(2))
         );
@@ -600,11 +668,64 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let output = directory.path().join("features");
         let progress_path = output.join("progress.json");
-        resume_or_initialize(&output, &progress_path, "input", "model", "adapter")?;
+        resume_or_initialize(&output, &progress_path, "input", "model", Some("adapter"))?;
 
-        let error =
-            resume_or_initialize(&output, &progress_path, "input", "other-model", "adapter");
+        let error = resume_or_initialize(
+            &output,
+            &progress_path,
+            "input",
+            "other-model",
+            Some("adapter"),
+        );
         assert!(error.is_err());
+        let error = resume_or_initialize(&output, &progress_path, "input", "model", None);
+        assert!(
+            error.is_err(),
+            "an adapter is not part of the saved identity"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn resume_distinguishes_an_adapter_free_head() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let output = directory.path().join("features");
+        let progress_path = output.join("progress.json");
+        resume_or_initialize(&output, &progress_path, "input", "model", None)?;
+        resume_or_initialize(&output, &progress_path, "input", "model", None)?;
+        let error = resume_or_initialize(&output, &progress_path, "input", "model", Some("a"));
+        assert!(error.is_err());
+        Ok(())
+    }
+
+    /// An initialization that stopped before its checkpoint is repeated; a
+    /// directory holding anything else is still refused.
+    #[test]
+    fn resume_repeats_an_interrupted_initialization_only_in_a_vacant_directory() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let output = directory.path().join("features");
+        let progress_path = output.join("progress.json");
+        fs::create_dir_all(&output)?;
+        File::create(output.join("features.f32le"))?;
+        assert_eq!(
+            resume_or_initialize(&output, &progress_path, "input", "model", None)?,
+            (0, 0, None)
+        );
+
+        let unrelated = directory.path().join("unrelated");
+        fs::create_dir_all(&unrelated)?;
+        fs::write(unrelated.join("notes.txt"), "keep")?;
+        assert!(
+            resume_or_initialize(
+                &unrelated,
+                &unrelated.join("progress.json"),
+                "input",
+                "model",
+                None
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_to_string(unrelated.join("notes.txt"))?, "keep");
         Ok(())
     }
 }
