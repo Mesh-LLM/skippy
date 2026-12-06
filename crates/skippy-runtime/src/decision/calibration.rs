@@ -131,8 +131,8 @@ mod tests {
 
     #[test]
     fn missing_file_is_none_not_error() {
-        let dir = std::env::temp_dir().join("skippy-calibration-absent-test");
-        std::fs::create_dir_all(&dir).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
         assert_eq!(
             DecisionCalibration::load(&dir.join("calibration.json")).unwrap(),
             None
@@ -176,8 +176,8 @@ mod tests {
 
     #[test]
     fn discovery_prefers_specific_sidecar() {
-        let dir = std::env::temp_dir().join("skippy-calibration-discovery-test");
-        std::fs::create_dir_all(&dir).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path();
         let model = dir.join("model.gguf");
         std::fs::write(&model, b"").unwrap();
         assert_eq!(discover_beside_model(&model), None);
@@ -187,7 +187,6 @@ mod tests {
         let specific = dir.join("model.calibration.json");
         std::fs::write(&specific, "{}").unwrap();
         assert_eq!(discover_beside_model(&model).unwrap(), specific);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
