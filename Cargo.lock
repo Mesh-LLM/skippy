@@ -5928,6 +5928,7 @@ dependencies = [
  "skippy-model",
  "skippy-model-ref",
  "skippy-package-format",
+ "skippy-protocol",
  "tempfile",
  "tokio",
 ]
