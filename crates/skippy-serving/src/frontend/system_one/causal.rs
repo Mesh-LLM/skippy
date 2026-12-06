@@ -307,12 +307,11 @@ fn decision_response(
             let temperature = calibration
                 .zip(question_kind(&request, plan, question))
                 .map_or(1.0, |(calibration, kind)| calibration.temperature(kind));
-            let scaled: Vec<f64> = entry
-                .candidate_log_probabilities
-                .iter()
-                .map(|score| score / temperature)
-                .collect();
-            normalize_candidate_scores(&scaled).map_err(openai_backend_error)
+            let scores = &entry.candidate_log_probabilities;
+            if temperature == 1.0 {
+                return normalize_candidate_scores(scores).map_err(openai_backend_error);
+            }
+            calibrated_probabilities(scores, temperature)
         })
         .collect::<InferenceResult<Vec<_>>>()?;
     if let Some(calibration) = calibration {
@@ -343,6 +342,44 @@ fn decision_response(
         .collect();
     response.readout_usage = Some(usage);
     Ok(response)
+}
+
+/// softmax(scores / T) as f32 probabilities, with the selected answer fixed by
+/// the raw scores.
+///
+/// The maximum is subtracted before the division, so a very small temperature
+/// underflows the losing candidates to zero instead of overflowing to negative
+/// infinity. Rounding to f32 can merge probabilities whose raw scores differ;
+/// a loser that then ties with or passes the raw winner is moved one step
+/// below it, because calibration changes confidence and never the selection.
+fn calibrated_probabilities(scores: &[f64], temperature: f64) -> InferenceResult<Vec<f32>> {
+    if scores.len() < 2 || !scores.iter().all(|score| score.is_finite()) {
+        return Err(InferenceError::backend(
+            "candidate scores must be finite and include at least two choices",
+        ));
+    }
+    let maximum = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let weights = scores
+        .iter()
+        .map(|score| ((score - maximum) / temperature).exp())
+        .collect::<Vec<_>>();
+    let sum: f64 = weights.iter().sum();
+    let mut probabilities: Vec<f32> = weights
+        .into_iter()
+        .map(|weight| (weight / sum) as f32)
+        .collect();
+    // The frontend's tie rule gives an exact tie to the last candidate.
+    let winner = scores
+        .iter()
+        .rposition(|score| *score == maximum)
+        .expect("finite scores have a maximum");
+    let top = probabilities[winner];
+    for (index, probability) in probabilities.iter_mut().enumerate() {
+        if index != winner && *probability >= top {
+            *probability = f32::from_bits(top.to_bits() - 1);
+        }
+    }
+    Ok(probabilities)
 }
 
 /// Validate and record one job result without accepting duplicate candidate evidence.

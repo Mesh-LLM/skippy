@@ -247,3 +247,70 @@ fn calibration_temperature_scales_scores_and_labels_semantics() {
         CALIBRATED_SEMANTICS
     );
 }
+
+/// A calibration table may carry any positive temperature: a tiny one gives the
+/// raw winner all of the mass instead of failing the request.
+#[test]
+fn tiny_calibration_temperature_keeps_the_raw_winner() {
+    let (request, plan) = fixture();
+    let jobs = decision_jobs(&plan);
+    let results = vec![
+        (jobs[0].clone(), result(&[-1.0, -2.0])),
+        (jobs[1].clone(), result(&[-0.5])),
+        (jobs[2].clone(), result(&[-3.0])),
+    ];
+    let calibration: DecisionCalibration = serde_json::from_value(serde_json::json!({
+        "schema_version": "1",
+        "kinds": {"choice": 1e-308}
+    }))
+    .unwrap();
+    let response = decision_response(
+        request,
+        &plan,
+        results,
+        DecisionReadoutUsage::default(),
+        Some(&calibration),
+    )
+    .unwrap();
+    let serde_json::Value::Object(answers) = serde_json::to_value(response.answers).unwrap() else {
+        panic!("answers must be an object");
+    };
+    assert_eq!(answers["first"]["choice"], "A");
+    assert_eq!(answers["second"]["choice"], "C");
+    assert_eq!(
+        answers["first"]["probabilities"]["A"].as_f64().unwrap(),
+        1.0
+    );
+    assert_eq!(
+        answers["first"]["probabilities"]["B"].as_f64().unwrap(),
+        0.0
+    );
+}
+
+/// Raw scores that round to the same f32 probability under calibration still
+/// select the candidate the raw scores favor, whichever position it is in.
+#[test]
+fn calibration_rounding_does_not_change_the_selected_answer() {
+    let near_tie = [-1.0, -1.0000001192092896];
+    for scores in [near_tie, [-1.0000001192092896, -1.0], [-2.0, -1.0]] {
+        let calibration: DecisionCalibration = serde_json::from_value(serde_json::json!({
+            "schema_version": "1",
+            "kinds": {"choice": 2.0}
+        }))
+        .unwrap();
+        let probabilities =
+            calibrated_probabilities(&scores, calibration.temperature("choice")).unwrap();
+        let winner = scores
+            .iter()
+            .rposition(|score| *score == scores.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+            .unwrap();
+        let selected = probabilities
+            .iter()
+            .enumerate()
+            .max_by(|left, right| left.1.total_cmp(right.1))
+            .map(|(index, _)| index)
+            .unwrap();
+        assert_eq!(selected, winner, "scores {scores:?}");
+        assert!((probabilities.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+    }
+}
