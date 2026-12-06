@@ -22,7 +22,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use skippy_model::gguf_catalog::{GgufCatalog, read_gguf_catalog};
+use skippy_model::gguf_catalog::{GgufCatalog, read_gguf_catalog, read_gguf_tensor_catalog_keys};
 
 use super::bighead::{
     BigHeadConfig, BigHeadWeights, CALIBRATED_SCORE_READOUT_SCHEMA_VERSION,
@@ -52,8 +52,9 @@ struct BigHeadArtifact {
 }
 
 fn read_bighead(path: &Path) -> Result<Option<BigHeadArtifact>> {
-    let catalog = read_gguf_catalog(path)
-        .with_context(|| format!("read GGUF catalog for BigHead head in {}", path.display()))?;
+    let Some(catalog) = read_catalog(path)? else {
+        return Ok(None);
+    };
     if !carries_bighead(&catalog) {
         return Ok(None);
     }
@@ -95,6 +96,35 @@ pub fn load_bighead_backend(path: &Path) -> Result<Option<BigHeadModel>> {
             None => model,
         }
     }))
+}
+
+/// The full catalog, or `None` for an ordinary model whose metadata the full
+/// reader cannot represent.
+///
+/// The native loader accepts a GGUF holding a non-finite float among its
+/// metadata values, which [`serde_json::Value`] cannot carry. Such a file must
+/// stay loadable when no head is in it, so presence is decided from the keys
+/// and tensor names that still parse; a head behind unreadable metadata fails
+/// closed instead of being skipped.
+fn read_catalog(path: &Path) -> Result<Option<GgufCatalog>> {
+    let strict = read_gguf_catalog(path)
+        .with_context(|| format!("read GGUF catalog for BigHead head in {}", path.display()));
+    match strict {
+        Ok(catalog) => Ok(Some(catalog)),
+        Err(strict) => {
+            let (lenient, keys) =
+                read_gguf_tensor_catalog_keys(path).with_context(|| format!("{strict:#}"))?;
+            let carries = keys.iter().any(|key| key.starts_with(BIGHEAD_PREFIX))
+                || lenient
+                    .tensors
+                    .iter()
+                    .any(|tensor| tensor.name.starts_with(BIGHEAD_PREFIX));
+            if carries {
+                return Err(strict);
+            }
+            Ok(None)
+        }
+    }
 }
 
 fn carries_bighead(catalog: &GgufCatalog) -> bool {
@@ -348,6 +378,27 @@ fn read_weights(path: &Path, catalog: &GgufCatalog, cfg: &BigHeadConfig) -> Resu
         weights.q_bias = Some(read_f32_tensor(path, catalog, "bighead.q.bias", &[d])?);
         weights.k_bias = Some(read_f32_tensor(path, catalog, "bighead.k.bias", &[d])?);
     }
+    // A NaN or infinity in any pointer tensor survives decoding and the shape
+    // check, and would turn every score it touches into a NaN probability.
+    for (name, values) in [
+        ("bighead.norm.weight", weights.norm_weight.as_slice()),
+        ("bighead.norm.bias", weights.norm_bias.as_slice()),
+        ("bighead.q.weight", weights.q.as_slice()),
+        ("bighead.k.weight", weights.k.as_slice()),
+        (
+            "bighead.q.bias",
+            weights.q_bias.as_deref().unwrap_or_default(),
+        ),
+        (
+            "bighead.k.bias",
+            weights.k_bias.as_deref().unwrap_or_default(),
+        ),
+    ] {
+        ensure!(
+            values.iter().all(|v| v.is_finite()),
+            "bighead tensor {name} must be finite"
+        );
+    }
     Ok(weights)
 }
 
@@ -381,7 +432,10 @@ fn read_f32_tensor(
         "bighead tensor {name} has dimensions {:?}, expected {dims:?} (torch Linear [out][in])",
         tensor.dimensions
     );
-    let elements: u64 = dims.iter().product();
+    let elements: u64 = dims
+        .iter()
+        .try_fold(1_u64, |acc, &dim| acc.checked_mul(dim))
+        .with_context(|| format!("bighead tensor {name} element count overflows"))?;
     let byte_len: usize = elements
         .checked_mul(4)
         .and_then(|len| usize::try_from(len).ok())
@@ -496,6 +550,14 @@ mod tests {
         (
             Box::leak(key.to_string().into_boxed_str()),
             GGUF_TYPE_FLOAT32,
+            value.to_le_bytes().to_vec(),
+        )
+    }
+
+    fn kv_u64(key: &str, value: u64) -> (&str, u32, Vec<u8>) {
+        (
+            Box::leak(key.to_string().into_boxed_str()),
+            10,
             value.to_le_bytes().to_vec(),
         )
     }
@@ -668,6 +730,76 @@ mod tests {
         let error = load_bighead_from_gguf(&path).unwrap_err();
         fs::remove_file(path).unwrap();
         assert!(format!("{error:#}").contains("requires schema 7"));
+    }
+
+    #[test]
+    fn non_finite_pointer_weights_fail_at_load() {
+        for (name, index) in [
+            ("bighead.q.weight", 3),
+            ("bighead.norm.bias", 1),
+            ("bighead.k.bias", 0),
+        ] {
+            let (metadata, mut tensors) = head_specs();
+            tensors
+                .iter_mut()
+                .find(|spec| spec.name == name)
+                .unwrap()
+                .values[index] = f32::NAN;
+            let path = write_gguf(&metadata, &tensors);
+            let error = format!("{:#}", load_bighead_from_gguf(&path).unwrap_err());
+            fs::remove_file(path).unwrap();
+            assert!(
+                error.contains(&format!("{name} must be finite")),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    /// The native loader accepts a model holding a metadata value no JSON value
+    /// can carry. Such a file stays an ordinary model, while a head behind
+    /// such a value still fails closed.
+    #[test]
+    fn unreadable_metadata_keeps_an_ordinary_model_and_still_exposes_a_head() {
+        let metadata = vec![
+            kv_u32("general.alignment", 32),
+            kv_f32("model.gate_lower_bound", f32::NEG_INFINITY),
+        ];
+        let tensors = vec![TensorSpec {
+            name: "blk.0.attn_q.weight",
+            dims: vec![2, 2],
+            values: vec![1.0; 4],
+        }];
+        let path = write_gguf(&metadata, &tensors);
+        assert!(load_bighead_backend(&path).unwrap().is_none());
+        let mut with_head = metadata;
+        with_head.push(kv_u64("bighead.hidden_size", 1 << 40));
+        with_head.push(kv_u64("bighead.pointer_dim", 1 << 40));
+        let path = write_gguf(&with_head, &tensors);
+        let error = load_bighead_backend(&path)
+            .err()
+            .expect("a head behind unreadable metadata fails closed");
+        fs::remove_file(path).unwrap();
+        assert!(
+            format!("{error:#}").contains("read GGUF catalog"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn widths_whose_product_overflows_fail_at_load() {
+        let (metadata, tensors) = head_specs();
+        let metadata: MetadataSpec = metadata
+            .into_iter()
+            .map(|(key, kind, value)| match key {
+                "bighead.hidden_size" => kv_u64(key, 1 << 40),
+                "bighead.pointer_dim" => kv_u64(key, 1 << 40),
+                _ => (key, kind, value),
+            })
+            .collect();
+        let path = write_gguf(&metadata, &tensors);
+        let error = format!("{:#}", load_bighead_from_gguf(&path).unwrap_err());
+        fs::remove_file(path).unwrap();
+        assert!(error.contains("overflows"), "{error}");
     }
 
     #[test]

@@ -33,6 +33,7 @@
 //!   (state, question, options, the `<answer>` marker) into a
 //!   [`super::DecisionOutput`].
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 /// BigHead artifact schema (v1). Shipping form: GGUF metadata keys
@@ -77,6 +78,15 @@ impl BigHeadConfig {
         }
         anyhow::ensure!(self.hidden_size > 0, "hidden_size must be positive");
         anyhow::ensure!(self.pointer_dim > 0, "pointer_dim must be positive");
+        self.hidden_size
+            .checked_mul(self.pointer_dim)
+            .context("hidden_size*pointer_dim overflows usize")?;
+        for (kind, temperature) in &self.kinds {
+            anyhow::ensure!(
+                temperature.is_finite() && *temperature > 0.0,
+                "bighead temperature for kind {kind:?} must be finite and positive, got {temperature}"
+            );
+        }
         Ok(())
     }
 
@@ -110,10 +120,12 @@ impl BigHeadWeights {
             self.norm_weight.len() == h && self.norm_bias.len() == h,
             "norm params must have hidden_size {h} elements"
         );
+        let elements = d
+            .checked_mul(h)
+            .context("pointer_dim*hidden_size overflows usize")?;
         anyhow::ensure!(
-            self.q.len() == d * h && self.k.len() == d * h,
-            "q/k projections must be pointer_dim*hidden_size = {} elements",
-            d * h
+            self.q.len() == elements && self.k.len() == elements,
+            "q/k projections must be pointer_dim*hidden_size = {elements} elements"
         );
         for (name, bias) in [("q", &self.q_bias), ("k", &self.k_bias)] {
             if let Some(bias) = bias {
@@ -236,6 +248,18 @@ mod tests {
             q_bias: None,
             k_bias: None,
         }
+    }
+
+    #[test]
+    fn validate_rejects_unusable_temperatures_and_overflowing_widths() {
+        for temperature in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut config = cfg(4, 2);
+            config.kinds.insert("noul".into(), temperature);
+            let error = config.validate().unwrap_err();
+            assert!(error.to_string().contains("noul"), "{temperature}: {error}");
+        }
+        cfg(4, 2).validate().unwrap();
+        assert!(cfg(1 << 40, 1 << 40).validate().is_err());
     }
 
     #[test]

@@ -170,16 +170,10 @@ fn classify_model_state(recurrent: bool, hybrid: bool, diffusion: bool) -> Model
 }
 
 fn load_bighead_for_path(path: &Path) -> Result<Option<BigHeadModel>> {
-    if path
-        .extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"))
-    {
-        load_bighead_backend(path)
-            .with_context(|| format!("load BigHead backend from GGUF {}", path.display()))
-    } else {
-        Ok(None)
-    }
+    // Presence is decided by content, not by file name: the native loader has
+    // already opened this path as a GGUF, whatever an artifact store named it.
+    load_bighead_backend(path)
+        .with_context(|| format!("load BigHead backend from GGUF {}", path.display()))
 }
 
 fn install_bighead_for_path(model: &mut StageModel, path: &Path) -> Result<()> {

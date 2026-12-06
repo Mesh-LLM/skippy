@@ -118,6 +118,19 @@ pub fn render(
     Ok(out)
 }
 
+/// A distribution the answer is selected from has to be probabilities. A
+/// non-finite or negative entry, or a sum away from one, means a readout or a
+/// calibration table produced something the request must not be answered from.
+fn check_distribution(kind: &str, distribution: &[f32]) -> Result<(), DecisionError> {
+    let sum: f32 = distribution.iter().sum();
+    if distribution.iter().any(|p| !p.is_finite() || *p < 0.0) || (sum - 1.0).abs() > 1e-3 {
+        return Err(DecisionError::Backend(anyhow::anyhow!(
+            "BigHead returned an invalid probability distribution for a {kind} question"
+        )));
+    }
+    Ok(())
+}
+
 fn render_content(value: &super::DecisionValue) -> String {
     match value {
         super::DecisionValue::Null => String::new(),
@@ -256,6 +269,15 @@ impl BigHeadModel {
                 )));
             }
             let (answer, options) = hidden.split_last().expect("checked above");
+            // The provider is an arbitrary implementation; a row of another
+            // width would read past its end inside the projection.
+            let width = self.config.hidden_size;
+            if answer.len() != width || options.iter().any(|row| row.len() != width) {
+                return Err(DecisionError::Backend(anyhow::anyhow!(
+                    "BigHead hidden states for a {} question are not all {width} wide",
+                    q.kind
+                )));
+            }
             let option_refs: Vec<&[f32]> = options.iter().map(|v| v.as_slice()).collect();
             let logits = pointer_logits(&self.config, &self.weights, answer, &option_refs);
             let routed = score_route
@@ -279,6 +301,7 @@ impl BigHeadModel {
                 // The training prompt renders false first, while the decision API returns true first.
                 distribution.swap(0, 1);
             }
+            check_distribution(&q.kind, &distribution)?;
             probabilities.push(distribution);
             input_tokens += q.prompt_token_count;
         }
@@ -443,6 +466,63 @@ mod tests {
             assert_eq!(dist.len(), n);
             assert!((dist.iter().sum::<f32>() - 1.0).abs() < 1e-5);
         }
+    }
+
+    /// One fixed row set per question.
+    struct FixedStates(Vec<Vec<Vec<f32>>>);
+
+    impl HiddenStateProvider for FixedStates {
+        fn hidden_states(
+            &mut self,
+            rendered: &mut [RenderedQuestion],
+        ) -> Result<Vec<Vec<Vec<f32>>>, DecisionError> {
+            for question in rendered {
+                question.prompt_token_count = 1;
+            }
+            Ok(std::mem::take(&mut self.0))
+        }
+    }
+
+    /// A provider is an arbitrary implementation: a row of another width and a
+    /// distribution that is not probabilities are backend errors, never answers.
+    #[test]
+    fn rejects_rows_of_another_width_and_distributions_that_are_not_probabilities() {
+        let dv = |s: &str| super::super::DecisionValue::String(s.into());
+        let request = super::super::DecisionRequest {
+            state: dv("s"),
+            questions: vec![super::super::DecisionQuestion {
+                key: "q".into(),
+                instructions: None,
+                kind: super::super::DecisionQuestionKind::Choice {
+                    options: vec![("a".into(), dv("alpha")), ("b".into(), dv("beta"))],
+                },
+            }],
+            seed: [0u8; 32],
+        };
+        let mut wide = FixedStates(vec![vec![
+            vec![1.0, 0.0, 0.0, 0.0],
+            vec![0.0; 5],
+            vec![1.0, 0.0, 0.0, 0.0],
+        ]]);
+        assert!(matches!(
+            model().decide_with_provider(&request, &mut wide),
+            Err(DecisionError::Backend(_))
+        ));
+        let mut nan = FixedStates(vec![vec![
+            vec![f32::NAN; 4],
+            vec![0.0, 1.0, 0.0, 0.0],
+            vec![1.0, 0.0, 0.0, 0.0],
+        ]]);
+        assert!(matches!(
+            model().decide_with_provider(&request, &mut nan),
+            Err(DecisionError::Backend(_))
+        ));
+        let mut sound = FixedStates(vec![vec![
+            vec![1.0, 0.0, 0.0, 0.0],
+            vec![0.0, 1.0, 0.0, 0.0],
+            vec![1.0, 0.0, 0.0, 0.0],
+        ]]);
+        assert!(model().decide_with_provider(&request, &mut sound).is_ok());
     }
 
     #[test]
