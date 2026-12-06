@@ -18,16 +18,19 @@ mkdir -p "$REPO/target"; W="$REPO/target/qwen4-skip"; rm -rf "$W"; cp -R .deps/l
 python3 "$HERE/../instr/skip.py" "$W" || exit 1
 cmake -S "$W" -B "$W/build" -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=OFF >"$OUT/cmake.log" 2>&1 || exit 1
 cmake --build "$W/build" --target llama-bench -j 8 >"$OUT/build.log" 2>&1 || { grep error "$OUT/build.log" | head; exit 1; }
-lb() { env GI_SKIP_OP="$1" "$W/build/bin/llama-bench" -m "$M" -ngl 999 -fa 1 -p 0 -n 128 -r 3 -o csv 2>/dev/null | tail -n 1 | awk -F, '{gsub(/"/,""); print $(NF-1)}'; }
+LB_ARGS="${QWEN4_SKIP_LB_ARGS:--p 0 -n 128}"
+# avg_ts for tg is tokens/s; for "-p 8 -n 0" it is prompt tokens/s of an 8-token batch (a verify pass)
+lb() { env GI_SKIP_OP="$1" "$W/build/bin/llama-bench" -m "$M" -ngl 999 -fa 1 $LB_ARGS -r 5 -o csv 2>/dev/null | tail -n 1 | awk -F, '{gsub(/"/,""); print $(NF-1)}'; }
 SMALL="SCALE,SILU,SIGMOID,SOFTPLUS"
 HC="DSV4_HC_PRE,DSV4_HC_POST"
 STATE="GET_ROWS,CPY,CONCAT,SET_ROWS,CONT"
 ELEM="MUL,ADD,SWIGLU,RMS_NORM"
 ATTN="FLASH_ATTN_EXT,SOFT_MAX,TOP_K,TOP_K_MASK,LIGHTNING_INDEXER,ROPE"
 ALL="$SMALL,$HC,$STATE,$ELEM,$ATTN,GATED_DELTA_NET,SSM_CONV,SSM_CONV_UPDATE"
+MM_DENSE="MUL_MAT"
 for r in 1 2; do
-  for arm in "" "$SMALL" "$HC" "$STATE" "$ELEM" "$ATTN" "GATED_DELTA_NET,SSM_CONV,SSM_CONV_UPDATE" "$ALL" "MUL_MAT_ID"; do
-    echo "QWEN4_SKIP round=$r skip=[${arm:-none}] tg128=$(lb "$arm")"
+  for arm in "" "$SMALL" "$HC" "$STATE" "$ELEM" "$ATTN" "GATED_DELTA_NET,SSM_CONV,SSM_CONV_UPDATE" "$ALL" "MUL_MAT_ID" "$MM_DENSE" "$ALL,MUL_MAT_ID"; do
+    echo "QWEN4_SKIP round=$r args=[$LB_ARGS] skip=[${arm:-none}] ts=$(lb "$arm")"
   done
 done
 log done
