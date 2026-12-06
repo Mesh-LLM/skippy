@@ -1,0 +1,134 @@
+{
+ "curve": [
+  {
+   "depth": 0,
+   "ids_sha": "d1e2c828af829fa4",
+   "median_tps_reps": [
+    33.33,
+    33.94
+   ],
+   "first_divergence_vs_target_only": null,
+   "differing_tokens": 0,
+   "compared": 64,
+   "target_token_at_split": null,
+   "engine_token_at_split": null
+  },
+  {
+   "depth": 1,
+   "ids_sha": "b7b4d0fe72c04364",
+   "median_tps_reps": [
+    39.34,
+    39.2
+   ],
+   "first_divergence_vs_target_only": 36,
+   "differing_tokens": 28,
+   "compared": 64,
+   "target_token_at_split": 149876,
+   "engine_token_at_split": 150130
+  },
+  {
+   "depth": 2,
+   "ids_sha": "08202affe3bb6681",
+   "median_tps_reps": [
+    41.44,
+    41.48
+   ],
+   "first_divergence_vs_target_only": 36,
+   "differing_tokens": 28,
+   "compared": 64,
+   "target_token_at_split": 149876,
+   "engine_token_at_split": 150130
+  },
+  {
+   "depth": 3,
+   "ids_sha": "ee16bab0fdb0f71a",
+   "median_tps_reps": [
+    46.24,
+    46.14
+   ],
+   "first_divergence_vs_target_only": 36,
+   "differing_tokens": 28,
+   "compared": 64,
+   "target_token_at_split": 149876,
+   "engine_token_at_split": 150130
+  },
+  {
+   "depth": 4,
+   "ids_sha": "6972719c4ee99f85",
+   "median_tps_reps": [
+    40.06,
+    40.08
+   ],
+   "first_divergence_vs_target_only": 36,
+   "differing_tokens": 28,
+   "compared": 64,
+   "target_token_at_split": 149876,
+   "engine_token_at_split": 150130
+  },
+  {
+   "depth": 5,
+   "ids_sha": "6972719c4ee99f85",
+   "median_tps_reps": [
+    37.31,
+    37.46
+   ],
+   "first_divergence_vs_target_only": 36,
+   "differing_tokens": 28,
+   "compared": 64,
+   "target_token_at_split": 149876,
+   "engine_token_at_split": 150130
+  },
+  {
+   "depth": 6,
+   "ids_sha": "6972719c4ee99f85",
+   "median_tps_reps": [
+    36.0,
+    35.84
+   ],
+   "first_divergence_vs_target_only": 36,
+   "differing_tokens": 28,
+   "compared": 64,
+   "target_token_at_split": 149876,
+   "engine_token_at_split": 150130
+  },
+  {
+   "depth": 7,
+   "ids_sha": "6972719c4ee99f85",
+   "median_tps_reps": [
+    33.44,
+    33.47
+   ],
+   "first_divergence_vs_target_only": 36,
+   "differing_tokens": 28,
+   "compared": 64,
+   "target_token_at_split": 149876,
+   "engine_token_at_split": 150130
+  }
+ ],
+ "identical_depth_pairs": [
+  [
+   4,
+   5
+  ],
+  [
+   4,
+   6
+  ],
+  [
+   4,
+   7
+  ],
+  [
+   5,
+   6
+  ],
+  [
+   5,
+   7
+  ],
+  [
+   6,
+   7
+  ]
+ ]
+}
