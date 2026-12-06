@@ -50,9 +50,13 @@ pub trait EmbeddingsSource {
 /// Positions are found by exact subsequence match: the full prompt is
 /// tokenized with specials; each numbered option line is tokenized without
 /// specials and located after the previous option's match. The `<answer>`
-/// marker closes the prompt, so the query position is simply the final prompt
-/// token. A line whose tokens never appear (tokenizer boundary effects) is an
+/// marker closes the prompt, so the query position is its final token. A line
+/// whose tokens never appear (tokenizer boundary effects) is an
 /// invalid request, not a guessed position.
+///
+/// The read is done in embeddings mode, where llama.cpp marks every token of a
+/// batch as an output, so a target anywhere inside a chunk has a row to read
+/// once that chunk has decoded.
 type QuestionPositionsResult = Result<QuestionPositions, DecisionError>;
 
 type TokenizeFn<'a> = dyn FnMut(&str, bool) -> Result<Vec<i32>, DecisionError> + 'a;
@@ -80,7 +84,7 @@ fn resolve_one(
             question.n_options
         )));
     }
-    let answer = full.len() - 1;
+    let answer = answer_position(&full, tokenize)?;
     let mut options = Vec::with_capacity(question.option_lines.len());
     let mut cursor = 0usize;
     for option_line in &question.option_lines {
@@ -96,6 +100,20 @@ fn resolve_one(
         cursor = base + line_tokens.len();
     }
     Ok(QuestionPositions { answer, options })
+}
+
+/// Token index of the `<answer>` marker's final token in `full`, which was
+/// tokenized with specials. The marker closes the prompt, so it is the last
+/// token unless the vocabulary appends EOS after it. A marker whose standalone
+/// tokenization is not found at the end falls back to the final token.
+fn answer_position(full: &[i32], tokenize: &mut TokenizeFn<'_>) -> Result<usize, DecisionError> {
+    let marker = tokenize(ANSWER_MARKER, false)?;
+    for trailing in [0, 1] {
+        if trailing < full.len() && full[..full.len() - trailing].ends_with(&marker) {
+            return Ok(full.len() - trailing - 1);
+        }
+    }
+    Ok(full.len() - 1)
 }
 
 pub fn resolve_positions(
@@ -403,6 +421,26 @@ mod tests {
         // The question has options at tokens 14 and 16, followed by `<answer>`.
         assert_eq!(positions[0].options, vec![14, 16]);
         assert_eq!(positions[0].answer, 19);
+    }
+
+    #[test]
+    fn answer_marker_is_located_before_an_appended_eos() {
+        // A vocabulary that appends EOS with the special tokens leaves the
+        // marker one token before the end of the prompt.
+        let mut tokens = |text: &str, add_special: bool| {
+            let mut ids: Vec<i32> = text
+                .split_whitespace()
+                .map(|word| word.len() as i32)
+                .collect();
+            if add_special {
+                ids.push(-1);
+            }
+            Ok(ids)
+        };
+        let mut q = question(1, &["true"]);
+        q.prompt = "state\n1. true\n<answer>".into();
+        let positions = resolve_positions(&[q], &mut tokens).unwrap();
+        assert_eq!(positions[0].answer, 3);
     }
 
     #[test]
