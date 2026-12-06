@@ -1,0 +1,11 @@
+PROMPT: List five tips for writing clean code.
+
+<reasoning>
+The user asks for five tips for writing clean code. This is a straightforward informational request. Need answer concise. Ensure no hidden CoT in final. Provide five tips: meaningful names, small functions, consistent formatting, comments/documentation where needed, avoid duplication/refactor, keep simple/readable, error handling maybe. Need exactly five. Let's craft with brief explanations.
+</reasoning>
+
+1. Use clear, descriptive names for variables, functions, and modules.
+2. Keep functions small and focused on one task.
+3. Follow consistent formatting and style conventions.
+4. Avoid duplication by extracting reusable logic.
+5. Write comments and documentation only where they clarify intent, not obvious code.

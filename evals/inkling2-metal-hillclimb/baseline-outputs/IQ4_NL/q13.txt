@@ -1,0 +1,19 @@
+PROMPT: Give three arguments for and against remote work.
+
+<reasoning>
+The user asks for three arguments for and against remote work. Need provide balanced concise answer. Need ensure no hidden CoT in final. We can list three pros and three cons. Need be accurate.
+
+Pros: flexibility/work-life balance; reduced commute/time and costs; access to wider talent pool/productivity. Cons: isolation/communication challenges; blurred boundaries/overwork; management/collaboration/security issues. Need phrase as arguments.
+
+Need final only. Ensure exactly three each. Could mention context-dependent. No need citations.
+</reasoning>
+
+For remote work:
+- Flexibility improves work-life balance and lets people tailor schedules to personal needs.
+- Reduced commuting saves time and money and can lower stress and environmental impact.
+- It expands access to talent beyond a local area and can increase productivity for focused work.
+
+Against remote work:
+- It can increase isolation and weaken team cohesion and informal communication.
+- Boundaries between work and home blur, making overwork and burnout more likely.
+- Collaboration, supervision, and security can be harder to manage without in-person presence.

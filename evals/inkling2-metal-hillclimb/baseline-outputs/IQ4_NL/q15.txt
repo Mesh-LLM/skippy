@@ -1,0 +1,7 @@
+PROMPT: Name the planets in order from the Sun.
+
+<reasoning>
+The user asks for the planets in order from the Sun. This is a factual astronomy question. Need answer concise. Ensure order: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune. Could mention dwarf planets not included. Need final only. No need for more tools. Provide list.
+</reasoning>
+
+Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune.

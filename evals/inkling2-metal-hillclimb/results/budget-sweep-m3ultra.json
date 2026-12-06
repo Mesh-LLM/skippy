@@ -1,0 +1,283 @@
+{
+ "note": "budget cap is Atomic-only; stock and Skippy have no engine-managed budget and are fully-resident anchors",
+ "atomic_sha": "cf192cbf165d715eea845eb572a2510b07bba85d",
+ "curve": [
+  {
+   "budget_gib": 8,
+   "budget_mib": 8292,
+   "atomic_tps": [
+    54.73168443274518,
+    62.22904436930864,
+    62.22332841472737
+   ],
+   "atomic_median_tps": 62.22332841472737,
+   "atomic_ttft_s": [
+    6.040068583039101,
+    6.024094209016766,
+    6.040713916008826
+   ],
+   "atomic_ids": [
+    "280359ac9279c7e0"
+   ],
+   "atomic_draft": [
+    55,
+    55
+   ],
+   "skippy_anchor_tps": [
+    104.51314294245971
+   ],
+   "experts_counters_exposed": true,
+   "budget_high_water_bytes": 8694782482,
+   "budget_high_water_gib": 8.098,
+   "expert_logical_read_bytes": 122848607232,
+   "expert_cache_misses": 14934
+  },
+  {
+   "budget_gib": 10,
+   "budget_mib": 10340,
+   "atomic_tps": [
+    74.90814834191409,
+    75.16025239528567,
+    74.96590836072168
+   ],
+   "atomic_median_tps": 74.96590836072168,
+   "atomic_ttft_s": [
+    5.7670943749835715,
+    5.75471612502588,
+    5.776174957980402
+   ],
+   "atomic_ids": [
+    "280359ac9279c7e0"
+   ],
+   "atomic_draft": [
+    55,
+    55
+   ],
+   "skippy_anchor_tps": [
+    106.60096888436163
+   ],
+   "experts_counters_exposed": true,
+   "budget_high_water_bytes": 9809640210,
+   "budget_high_water_gib": 9.136,
+   "expert_logical_read_bytes": 90456279552,
+   "expert_cache_misses": 8370
+  },
+  {
+   "budget_gib": 12,
+   "budget_mib": 12388,
+   "atomic_tps": [
+    108.30101493522568,
+    107.78148074646374,
+    107.54762396570766
+   ],
+   "atomic_median_tps": 107.78148074646374,
+   "atomic_ttft_s": [
+    5.001397083047777,
+    4.9867696249857545,
+    5.009114000014961
+   ],
+   "atomic_ids": [
+    "280359ac9279c7e0"
+   ],
+   "atomic_draft": [
+    55,
+    55
+   ],
+   "skippy_anchor_tps": [
+    106.4158630579865
+   ],
+   "experts_counters_exposed": true,
+   "budget_high_water_bytes": 11874358578,
+   "budget_high_water_gib": 11.059,
+   "expert_logical_read_bytes": 8284239360,
+   "expert_cache_misses": 984
+  },
+  {
+   "budget_gib": 14,
+   "budget_mib": 14436,
+   "atomic_tps": [
+    114.84258363001,
+    112.64321780549555,
+    113.35318513453944
+   ],
+   "atomic_median_tps": 113.35318513453944,
+   "atomic_ttft_s": [
+    4.838346041971818,
+    4.836063332972117,
+    4.832426834036596
+   ],
+   "atomic_ids": [
+    "280359ac9279c7e0"
+   ],
+   "atomic_draft": [
+    55,
+    55
+   ],
+   "skippy_anchor_tps": [
+    105.94467333725721
+   ],
+   "experts_counters_exposed": true,
+   "budget_high_water_bytes": 12124446034,
+   "budget_high_water_gib": 11.292,
+   "expert_logical_read_bytes": 0,
+   "expert_cache_misses": 0
+  },
+  {
+   "budget_gib": 16,
+   "budget_mib": 16484,
+   "atomic_tps": [
+    112.8310382067387,
+    113.23114970955312,
+    114.94001226026798
+   ],
+   "atomic_median_tps": 113.23114970955312,
+   "atomic_ttft_s": [
+    4.8279010829865,
+    4.831084790988825,
+    4.825223541993182
+   ],
+   "atomic_ids": [
+    "280359ac9279c7e0"
+   ],
+   "atomic_draft": [
+    55,
+    55
+   ],
+   "skippy_anchor_tps": [
+    106.13690312733229
+   ],
+   "experts_counters_exposed": true,
+   "budget_high_water_bytes": 12124446034,
+   "budget_high_water_gib": 11.292,
+   "expert_logical_read_bytes": 0,
+   "expert_cache_misses": 0
+  },
+  {
+   "budget_gib": 18,
+   "budget_mib": 18532,
+   "atomic_tps": [
+    112.99131043017405,
+    113.27614386429877,
+    112.95747778502937
+   ],
+   "atomic_median_tps": 112.99131043017405,
+   "atomic_ttft_s": [
+    4.835224125010427,
+    4.821699291991536,
+    4.832455458003096
+   ],
+   "atomic_ids": [
+    "280359ac9279c7e0"
+   ],
+   "atomic_draft": [
+    55,
+    55
+   ],
+   "skippy_anchor_tps": [
+    107.73300682822058
+   ],
+   "experts_counters_exposed": true,
+   "budget_high_water_bytes": 12124446034,
+   "budget_high_water_gib": 11.292,
+   "expert_logical_read_bytes": 0,
+   "expert_cache_misses": 0
+  },
+  {
+   "budget_gib": 20,
+   "budget_mib": 20580,
+   "atomic_tps": [
+    114.5637847510147,
+    112.6877458336836,
+    113.92487468263786
+   ],
+   "atomic_median_tps": 113.92487468263786,
+   "atomic_ttft_s": [
+    4.827501750027295,
+    4.825974041013978,
+    4.839875874982681
+   ],
+   "atomic_ids": [
+    "280359ac9279c7e0"
+   ],
+   "atomic_draft": [
+    55,
+    55
+   ],
+   "skippy_anchor_tps": [
+    106.07078457023654
+   ],
+   "experts_counters_exposed": true,
+   "budget_high_water_bytes": 12124446034,
+   "budget_high_water_gib": 11.292,
+   "expert_logical_read_bytes": 0,
+   "expert_cache_misses": 0
+  }
+ ],
+ "anchors": {
+  "stock_start": [
+   {
+    "tag": "stock-start",
+    "depth": "0",
+    "reps": 1,
+    "median_tps": 33.08543762843583,
+    "min_tps": 33.08543762843583,
+    "max_tps": 33.08543762843583,
+    "median_ttft": 5.769547750009224,
+    "draft_n": null,
+    "draft_n_accepted": null,
+    "ids_sha": [
+     "280359ac9279c7e0"
+    ]
+   }
+  ],
+  "skippy_start": [
+   {
+    "tag": "skippy-start",
+    "depth": "7",
+    "reps": 1,
+    "median_tps": 105.66020015060772,
+    "min_tps": 105.66020015060772,
+    "max_tps": 105.66020015060772,
+    "median_ttft": 5.8643302919808775,
+    "draft_n": 55,
+    "draft_n_accepted": 55,
+    "ids_sha": [
+     "280359ac9279c7e0"
+    ]
+   }
+  ],
+  "stock_end": [
+   {
+    "tag": "stock-end",
+    "depth": "0",
+    "reps": 1,
+    "median_tps": 33.363819744284854,
+    "min_tps": 33.363819744284854,
+    "max_tps": 33.363819744284854,
+    "median_ttft": 5.727100915974006,
+    "draft_n": null,
+    "draft_n_accepted": null,
+    "ids_sha": [
+     "280359ac9279c7e0"
+    ]
+   }
+  ],
+  "skippy_end": [
+   {
+    "tag": "skippy-end",
+    "depth": "7",
+    "reps": 1,
+    "median_tps": 105.99886261537893,
+    "min_tps": 105.99886261537893,
+    "max_tps": 105.99886261537893,
+    "median_ttft": 5.870602125010919,
+    "draft_n": 55,
+    "draft_n_accepted": 55,
+    "ids_sha": [
+     "280359ac9279c7e0"
+    ]
+   }
+  ]
+ },
+ "errors": []
+}

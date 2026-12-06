@@ -1,0 +1,31 @@
+{
+ "i": 4,
+ "prompt": "A train leaves at 3:15 pm travelling 80 km/h. How far has it gone by 5:00 pm?",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 51,
+ "completion_tokens": 173,
+ "chars": 467,
+ "reasoning_chars": 366,
+ "distinct_4gram_ratio": 0.9444,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 5904.2289169999995,
+  "predicted_n": 173,
+  "predicted_per_second": 29.301031926774126,
+  "prompt_ms": 221.90741599999998,
+  "prompt_n": 51,
+  "prompt_per_second": 229.82557734798735,
+  "queue_wait_ms": 0.013791000000000001,
+  "suffix_prefill_n": 51
+ },
+ "text": "From 3:15 pm to 5:00 pm is 1 hour 45 minutes = 1.75 hours.\n\nDistance = 80 km/h × 1.75 h = **140 km**.",
+ "reasoning": "The user asks a simple math word problem. Need compute elapsed time from 3:15 pm to 5:00 pm. From 3:15 to 5:00 = 1 hour 45 minutes = 1.75 hours. Speed 80 km/h. Distance = 80 * 1.75 = 140 km. Need answer concise. Ensure no hidden trick: train leaves at 3:15 pm travelling 80 km/h. How far by 5:00 pm? Assuming constant speed and no stops. 140 km. Provide calculation."
+}

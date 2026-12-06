@@ -1,0 +1,251 @@
+{
+  "checkpoint_pins": {
+    "native": {
+      "repo": "thinkingmachines/Inkling-2-Mini",
+      "revision": "fcd43a4241eb71e9f56f5f4d4bb125438cc613d9",
+      "files": [
+        {
+          "name": "model-00001-of-00001.safetensors",
+          "bytes": 19526019168,
+          "sha256": "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
+        },
+        {
+          "name": "mtp.safetensors",
+          "bytes": 635801416,
+          "sha256": "7c3b651317f01f73bcf4e1dceba66ef8b7e1a1eac6bc171e882e690a4b10a1d2",
+          "role": "DSpark draft, inactive"
+        }
+      ]
+    },
+    "iq4-nl": {
+      "repo": "ggml-org/Inkling-2-Mini-GGUF",
+      "revision": "0bdc580634ceac4c4d921f452777bf44228de9af",
+      "name": "Inkling-2-Mini-IQ4_NL.gguf",
+      "bytes": 17627940768,
+      "sha256": "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4"
+    },
+    "gsq-q2-k-xl": {
+      "repo": "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF",
+      "revision": "f0da1097633dd7c2f5733e4077cff861be122245",
+      "name": "Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf",
+      "bytes": 9792516224,
+      "sha256": "df264db473adf61660f1968726646a73599e295e882d6a120f675363bd8179e0"
+    },
+    "gsq-iq3-s": {
+      "repo": "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF",
+      "revision": "f0da1097633dd7c2f5733e4077cff861be122245",
+      "name": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+      "bytes": 11425259648,
+      "sha256": "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb"
+    }
+  },
+  "native_reference": {
+    "job": "https://pilot.jianyang.cloud/jobs/job_n7e8qad5db29ftx",
+    "run_id": "run_6x752qcae23ec4h",
+    "backend": "Upstream MLX-VLM on Metal",
+    "backend_source_revision": "d998a6207b7dc613b52618646dbea13a4799f7ca",
+    "node": "macstudio-4f19n3",
+    "hardware": "Apple M3 Ultra",
+    "parameters_materialized_on": "CPU",
+    "runtime_packages": {
+      "mlx": "0.32.4",
+      "mlx-vlm": "0.8.0",
+      "transformers": "5.25.0",
+      "numpy": "2.5.5"
+    },
+    "cache_dtype": "bfloat16",
+    "physical_layers": 24,
+    "loop_passes": 3,
+    "execution_visits": 48,
+    "tensor_types_on_disk": {
+      "F32": 154,
+      "BF16": 994,
+      "F8_E4M3": 48,
+      "U8": 48
+    },
+    "expert_modes_by_layer": {
+      "0": "nvfp4",
+      "1": "nvfp4",
+      "2": "nvfp4",
+      "3": "nvfp4",
+      "4": "nvfp4",
+      "5": "nvfp4",
+      "6": "nvfp4",
+      "7": "nvfp4",
+      "8": "nvfp4",
+      "9": "nvfp4",
+      "10": "nvfp4",
+      "11": "nvfp4",
+      "12": "nvfp4",
+      "13": "nvfp4",
+      "14": "nvfp4",
+      "15": "nvfp4",
+      "16": "nvfp4",
+      "17": "nvfp4",
+      "18": "nvfp4",
+      "19": "nvfp4",
+      "20": "mxfp8",
+      "21": "mxfp8",
+      "22": "mxfp8",
+      "23": "mxfp8"
+    },
+    "aa": {
+      "positions": 20,
+      "vocabulary": 200058,
+      "max_abs_logit_delta": 0.0,
+      "mean_abs_logit_delta": 0.0,
+      "exact_logit_rows": 20,
+      "argmax_matches": 20,
+      "exact_greedy_completions": 20
+    },
+    "greedy_sequences_at_output_cap": 17,
+    "capture_files": {
+      "native-inventory.json": "da0681398a6b2c3112012e76f2aab8f31c39160a0a8270d958a2c64dd0b3a61d",
+      "prompts.json": "72fb05e61968518cb5af87561d30ce9adcbec2c2ccadcdb5f34791297c4a7605",
+      "reference-a-a.json": "ce108f717e80041f95c11edb0b564992bfc8a1892567b526da995b902e2d8411",
+      "reference-a-logits.npz": "65972c99e5848ac9af2de73d1d7c8c102d2796eac8d2a6035fe2733e1d258ca3",
+      "reference-a.json": "489b977d41e84faea115a50737caf559d2a0cbef0f63acb5e262beb7ab756a76",
+      "reference-b-logits.npz": "65972c99e5848ac9af2de73d1d7c8c102d2796eac8d2a6035fe2733e1d258ca3",
+      "reference-b.json": "489b977d41e84faea115a50737caf559d2a0cbef0f63acb5e262beb7ab756a76",
+      "reference-packages.txt": "887e821c2c48f1adbde0c5f49cb4b7927ad87c7b9cda2287d9c178d4e5891ab0"
+    }
+  },
+  "controls": {
+    "job": "https://pilot.jianyang.cloud/jobs/job_02g6qmp0f7fz859",
+    "run_id": "run_e4c247wmzjpzze3",
+    "node": "macstudio-2l0352",
+    "hardware": "Apple M1 Ultra",
+    "metal_device": "MTL0",
+    "build": {
+      "command": "just build backend=metal",
+      "skippy_version": "0.80.0",
+      "skippy_source_revision": "752f879db105302d001f9c1a974aa63469f6be09",
+      "llama_cpp_upstream_revision": "5bacb7c868a2bc98682de15f447fc1ce17c9c49c",
+      "binary_sha256": "a8e06395c4f4ce7115a46a2b953cedf08c5fac8b57a55be0c99a98d15002a6c6"
+    },
+    "context_tokens": 12288,
+    "generation_lanes": 1,
+    "cache_dtype": "f16",
+    "prefix_cache": false,
+    "speculation": false,
+    "top_alternatives": 5,
+    "models": [
+      {
+        "label": "iq4-nl",
+        "architecture": "inkling2_loop",
+        "tensors": 704,
+        "first_token_text_agreements": 20,
+        "identical_prompt_ids": 20,
+        "identical_rendered_prompts": 20,
+        "finish_reasons": {
+          "length": 17,
+          "stop": 3
+        },
+        "gpu_layer_slots": "49/49",
+        "gguf_chat_template_sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+        "expert_banks_by_input_width": [
+          {
+            "input_width": 2304,
+            "bank_types": {
+              "IQ4_NL": 20,
+              "Q8_0": 4
+            }
+          },
+          {
+            "input_width": 1152,
+            "bank_types": {
+              "IQ4_NL": 20,
+              "Q8_0": 4
+            }
+          }
+        ],
+        "capture_sha256": "f2a00dcabc9f591771993f9f47501ca48f27ef9b565009a64f350ac2ff51c9ba",
+        "inventory_sha256": "0c22088d5577c6b50eab43ba7ec37f96d9087d879c8b0cca8a9e4eb096ef2351",
+        "server_log_sha256": "5ec7edb650845d093a877502008d91865f0472c3b382529b99a69558d12e6ec9"
+      },
+      {
+        "label": "gsq-q2-k-xl",
+        "architecture": "inkling2_loop",
+        "tensors": 704,
+        "first_token_text_agreements": 20,
+        "identical_prompt_ids": 20,
+        "identical_rendered_prompts": 20,
+        "finish_reasons": {
+          "length": 17,
+          "stop": 3
+        },
+        "gpu_layer_slots": "49/49",
+        "gguf_chat_template_sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+        "expert_banks_by_input_width": [
+          {
+            "input_width": 2304,
+            "bank_types": {
+              "IQ1_M": 2,
+              "IQ1_S": 5,
+              "IQ2_S": 8,
+              "IQ2_XS": 3,
+              "IQ2_XXS": 5,
+              "IQ3_XXS": 1
+            }
+          },
+          {
+            "input_width": 1152,
+            "bank_types": {
+              "IQ4_NL": 13,
+              "Q2_0": 11
+            }
+          }
+        ],
+        "capture_sha256": "ef421ea7986ca223b80983686f66cfebb0ac5f76b3f33abb92652a466f7b7061",
+        "inventory_sha256": "78aceb03ef1f2f8e8e78b2ac3e016324470965308bd0a7dfee4dd338e7241d7a",
+        "server_log_sha256": "721b7ef207b9ec03338101ffc128459f1685dcd6fd32fa38b5e345beb7d64543"
+      },
+      {
+        "label": "gsq-iq3-s",
+        "architecture": "inkling2_loop",
+        "tensors": 704,
+        "first_token_text_agreements": 20,
+        "identical_prompt_ids": 20,
+        "identical_rendered_prompts": 20,
+        "finish_reasons": {
+          "length": 17,
+          "stop": 3
+        },
+        "gpu_layer_slots": "49/49",
+        "gguf_chat_template_sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc",
+        "expert_banks_by_input_width": [
+          {
+            "input_width": 2304,
+            "bank_types": {
+              "IQ1_S": 3,
+              "IQ2_S": 3,
+              "IQ2_XS": 2,
+              "IQ2_XXS": 6,
+              "IQ3_S": 4,
+              "IQ3_XXS": 6
+            }
+          },
+          {
+            "input_width": 1152,
+            "bank_types": {
+              "IQ4_NL": 21,
+              "Q2_0": 3
+            }
+          }
+        ],
+        "capture_sha256": "c370d49367e5f6a14e3e80fcea359352f5eb9e52564372dba7533e68e53190f8",
+        "inventory_sha256": "6f3c3eb4b19d1a35243a2d997ae7929686daa15ccba649deef998ea09524627b",
+        "server_log_sha256": "011113ba94e91e4d2b7d15533b12767c383201154b67c87962f928b8416b293e"
+      }
+    ]
+  },
+  "prompt_panel": {
+    "source": "evals/inkling2-metal-hillclimb/job/extra_bench.py",
+    "matched_prompts": 20,
+    "reasoning_effort": "none",
+    "output_cap": 128,
+    "decoding": "greedy",
+    "seed": 42,
+    "rendered_prompts_and_token_ids_sha256": "72fb05e61968518cb5af87561d30ce9adcbec2c2ccadcdb5f34791297c4a7605"
+  }
+}

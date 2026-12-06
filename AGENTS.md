@@ -22,6 +22,9 @@ generated documentation, and native source-recipe identities must remain consist
 Model-specific behavior belongs in model builders, not family-name branches in
 shared stage machinery. Keep stage parity, state handoff, and graph contracts.
 
+For Skippy inference optimisation campaigns, use the
+[inference hillclimb skill](.agents/skills/inference-hillclimb/SKILL.md).
+
 Read `.agents/skills/strong-types/SKILL.md` before giving a value in `crates/`
 a type in place of a sentinel or a bare count. `skippy_api/AGENTS.md` and
 `skippy_api/TYPE-RULES.md` hold the same rules for the C++ facade and the bridge.

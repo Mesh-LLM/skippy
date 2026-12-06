@@ -1,0 +1,15 @@
+PROMPT: Translate 'Good morning, how are you?' into French, Spanish, and Japanese.
+
+<reasoning>
+The user wants translations of 'Good morning, how are you?' into French, Spanish, and Japanese. Need provide accurate translations.
+
+French: "Bonjour, comment allez-vous ?" (formal) or "Bonjour, ça va ?" (informal). Since phrase is polite/neutral, use "Bonjour, comment allez-vous ?".
+Spanish: "Buenos días, ¿cómo estás?" (informal) or "¿cómo está usted?" formal. Use "Buenos días, ¿cómo está usted?" maybe. Common: "Buenos días, ¿cómo estás?".
+Japanese: "おはようございます、お元気ですか？" (Ohayō gozaimasu, ogenki desu ka?) or "おはよう、元気ですか？". Formal: "おはようございます、お元気ですか？".
+
+Need answer concise. Ensure Japanese punctuation maybe. Provide maybe note formal/informal. No need extra.
+</reasoning>
+
+- French: Bonjour, comment allez-vous ?  
+- Spanish: Buenos días, ¿cómo está usted? / ¿cómo estás?  
+- Japanese: おはようございます、お元気ですか？

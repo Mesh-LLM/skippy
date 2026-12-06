@@ -1,0 +1,79 @@
+{
+  "spec": {
+    "name": "skippy-inkling2-metal-prof-m5pro-3515c821",
+    "priority": 50,
+    "retries": 0,
+    "target": {
+      "executor": "lab",
+      "nodes": [
+        "macmini-g2hg9f",
+        "macmini-hk732f"
+      ],
+      "num_nodes": 1,
+      "spot": false
+    },
+    "runtime": {
+      "model_package": {
+        "egress": "any",
+        "ref": "none"
+      },
+      "workspace": {
+        "repos": [
+          {
+            "url": "https://github.com/Mesh-LLM/skippy.git",
+            "rev": "3515c8218bbf322e3f14dd2a5305abadaca2cfc5",
+            "submodules": false,
+            "path": "skippy"
+          }
+        ],
+        "build": "cd \"${repo_dir:-skippy}\" && bash evals/inkling2-metal-hillclimb/scripts/bootstrap_tools.sh && just build backend=\"metal\"",
+        "retain": "never"
+      },
+      "flags": {
+        "ref": "branch:inkling2-metal-hillclimb",
+        "repo": "skippy",
+        "experiment": "inkling2-metal-profile",
+        "quant": "IQ4_NL"
+      },
+      "env": {
+        "JIANYANG_COMMIT": "2e36c9f033afe2d2b9a4728c728c264821b8649d",
+        "JIANYANG_REPO_DIR": "skippy",
+        "INKLING2_CTX": "12288"
+      },
+      "command": "set +e\nset -uo pipefail\ncd \"${JIANYANG_REPO_DIR:-skippy}\" || exit 90\nexport PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH\" PYTHONUNBUFFERED=1 HF_HUB_DISABLE_PROGRESS_BARS=1\nexport INKLING2_PORT=19339\nbash evals/inkling2-metal-hillclimb/job/run_profile.sh\nrc=$?\necho \"profile rc=$rc\"\nexit $rc\n",
+      "volumes": []
+    },
+    "harness": {
+      "name": "custom",
+      "version": "adhoc",
+      "trace": {
+        "kind": "synthetic",
+        "ref": "none"
+      },
+      "seed": 0,
+      "warmup_requests": 0,
+      "concurrency": [
+        1
+      ],
+      "percentiles": [
+        50,
+        90,
+        95,
+        99
+      ],
+      "request_count": 1,
+      "args": {}
+    },
+    "budget": {
+      "max_usd": 0,
+      "max_duration_s": 10800,
+      "grace_s": 300
+    },
+    "labels": {
+      "commit": "e93c56ff5518",
+      "repo": "skippy",
+      "experiment": "inkling2-metal-baseline",
+      "quant": "IQ4_NL"
+    }
+  }
+}

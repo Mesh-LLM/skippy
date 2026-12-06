@@ -1,0 +1,88 @@
+{
+ "name": "baseline-iq4_nl",
+ "parent": null,
+ "change": "none (baseline): Skippy serve, Inkling 2 Mini IQ4_NL, speculation disabled",
+ "engine": {
+  "repo": "https://github.com/Mesh-LLM/skippy.git",
+  "rev": "e93c56ff55186b555f3a17dec863cb0486b9d83e",
+  "build_inputs_equal_to": "9c1528f3",
+  "build": "just build backend=metal (debug profile via scripts/build-development-product.sh)"
+ },
+ "model": {
+  "repo": "ggml-org/Inkling-2-Mini-GGUF",
+  "file": "Inkling-2-Mini-IQ4_NL.gguf",
+  "revision": "0bdc580634ceac4c4d921f452777bf44228de9af",
+  "sha256": "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4",
+  "bytes": 17627940768
+ },
+ "serve": {
+  "ctx_size": 12288,
+  "n_gpu_layers": 999,
+  "speculative_strategy": "disabled",
+  "telemetry_level": "summary",
+  "bind": "127.0.0.1"
+ },
+ "bench": {
+  "c1": {
+   "prompt_tokens": 1000,
+   "max_tokens": 1000,
+   "ignore_eos": true,
+   "temperature": 0.0,
+   "seed": 42,
+   "reps": 8,
+   "stat": "median of server-timed decode"
+  },
+  "c4": {
+   "concurrency": 4,
+   "reps": "1 (run_baseline) + 3 (extra) = 4",
+   "stat": "median aggregate tok/s"
+  },
+  "pp_tg": {
+   "prompt_tokens": [
+    512,
+    2048
+   ],
+   "max_tokens": 512,
+   "reps": 8
+  },
+  "prefill_lengths": [
+   512,
+   2048,
+   4096,
+   8192
+  ]
+ },
+ "node": "macstudio-4f19n3 (james-lab, Apple M3 Ultra); macstudio-2l0352 was held by another campaign",
+ "job": {
+  "id": "job_jndv7xfsfm43ppk",
+  "submitted_utc": "2026-11-27T13:25:17Z",
+  "spec": "job/spec-iq4nl.json",
+  "ran_utc": "2026-11-27T13:25Z-14:03Z on macstudio-4f19n3",
+  "failed_attempts": [
+   "job_6fzbggpynd4sh7w (wrapper died: agent prepends set -euo pipefail; no measurement)",
+   "job_9pfx8p80dx7pvk5 (cancelled while queued: node held by another campaign)",
+   "job_hrgab8c8q8aspa1 (13:08Z-13:22Z: built, then cancelled by the earlier worker after the model phase reported rc=1; no measurement)"
+  ],
+  "cancelled_afterwards": [
+   "job_j7ny827r54eh82m (796aacb4 re-measure, queued then cancelled before it ran: the archived log of the run above arrived complete at completion)"
+  ]
+ },
+ "results": {
+  "c1_decode_tps": 29.34,
+  "c4_aggregate_tps": 66.61,
+  "prefill_tps": {
+   "512": 685.9,
+   "2048": 670.1,
+   "4096": 586.6,
+   "8192": 438.5
+  },
+  "ttft_ms": 1492.36,
+  "quality_outputs": "baseline-outputs/IQ4_NL/",
+  "ledger": "ledger.jsonl",
+  "theory": "THEORY.md"
+ },
+ "notes": [
+  "scripts fixed on the branch at 796aacb4 (log-line chunking, ceiling KV/attention FLOPs, model phase rc); build inputs unchanged",
+  "the job's own ceiling_IQ4_NL.json omits KV bytes and attention FLOPs (old ceiling.py); use the recomputed values in THEORY.md"
+ ]
+}

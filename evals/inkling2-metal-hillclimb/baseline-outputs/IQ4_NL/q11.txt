@@ -1,0 +1,19 @@
+PROMPT: Write a SQL query that counts rows per customer in an orders table.
+
+<reasoning>
+The user asks for a SQL query that counts rows per customer in an orders table. This is a benign data query. Need provide query. Need consider schema assumptions: table orders likely has customer_id and maybe order_id. Count rows per customer: SELECT customer_id, COUNT(*) AS order_count FROM orders GROUP BY customer_id; Could mention if want distinct orders use COUNT(DISTINCT order_id). Need answer concise. Ensure no harmful content. Final only.
+</reasoning>
+
+```sql
+SELECT customer_id, COUNT(*) AS order_count
+FROM orders
+GROUP BY customer_id;
+```
+
+If you want to count distinct orders per customer:
+
+```sql
+SELECT customer_id, COUNT(DISTINCT order_id) AS order_count
+FROM orders
+GROUP BY customer_id;
+```

@@ -1,0 +1,22 @@
+PROMPT: What is the difference between TCP and UDP?
+
+<reasoning>
+The user asks for the difference between TCP and UDP. Need answer concise. Need ensure accuracy: TCP connection-oriented, reliable, ordered, error-checked, flow/congestion control, higher overhead, slower; UDP connectionless, unreliable, unordered, no guarantees, lower overhead, faster, used for streaming/gaming/DNS. Mention use cases. No need for tools beyond thinking already used. Final answer only.
+</reasoning>
+
+TCP (Transmission Control Protocol) and UDP (User Datagram Protocol) are both transport-layer protocols, but they differ mainly in reliability and overhead:
+
+- **TCP**
+  - Connection-oriented: establishes a connection before sending data.
+  - Reliable: ensures delivery, ordering, and error checking.
+  - Uses flow control and congestion control.
+  - Slower and heavier due to overhead.
+  - Used for web pages, email, file transfer, and other data where accuracy matters.
+
+- **UDP**
+  - Connectionless: sends data without establishing a connection.
+  - Unreliable: no guarantee of delivery, order, or duplicate protection.
+  - Lower overhead and faster.
+  - Used for streaming, gaming, voice/video calls, DNS, and real-time applications where speed matters more than perfect reliability.
+
+In short: **TCP is reliable and ordered but slower; UDP is faster and lighter but less reliable.**

@@ -1,0 +1,31 @@
+{
+ "i": 6,
+ "prompt": "List five tips for writing clean code.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 30,
+ "completion_tokens": 154,
+ "chars": 705,
+ "reasoning_chars": 394,
+ "distinct_4gram_ratio": 1.0,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 5233.229666,
+  "predicted_n": 154,
+  "predicted_per_second": 29.427334519738235,
+  "prompt_ms": 223.513084,
+  "prompt_n": 30,
+  "prompt_per_second": 134.22033047515018,
+  "queue_wait_ms": 0.012334000000000001,
+  "suffix_prefill_n": 30
+ },
+ "text": "1. Use clear, descriptive names for variables, functions, and modules.\n2. Keep functions small and focused on one task.\n3. Follow consistent formatting and style conventions.\n4. Avoid duplication by extracting reusable logic.\n5. Write comments and documentation only where they clarify intent, not obvious code.",
+ "reasoning": "The user asks for five tips for writing clean code. This is a straightforward informational request. Need answer concise. Ensure no hidden CoT in final. Provide five tips: meaningful names, small functions, consistent formatting, comments/documentation where needed, avoid duplication/refactor, keep simple/readable, error handling maybe. Need exactly five. Let's craft with brief explanations."
+}

@@ -1,0 +1,1286 @@
+{
+  "kind": "file_size_projection",
+  "controls": {
+    "iq4-nl": {
+      "source_file_bytes": 17627940768,
+      "source_sha256": "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4",
+      "source_inventory_sha256": "0c22088d5577c6b50eab43ba7ec37f96d9087d879c8b0cca8a9e4eb096ef2351",
+      "bank_inventory": [
+        {
+          "layer": 0,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 0,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 1,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 1,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 2,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 2,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 3,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 3,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 4,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 4,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 5,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 5,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 6,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 6,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 7,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 7,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 8,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 8,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 9,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 9,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 10,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 10,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 11,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 11,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 12,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 12,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 13,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 13,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 14,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 14,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 15,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 15,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 16,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 16,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 17,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 17,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 18,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 18,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 19,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 19,
+          "projection": "gate_up",
+          "source_type": "IQ4_NL",
+          "source_bytes": 382205952,
+          "packed_bytes": 191102976,
+          "saved_bytes": 191102976
+        },
+        {
+          "layer": 20,
+          "projection": "down",
+          "source_type": "Q8_0",
+          "source_bytes": 360972288,
+          "packed_bytes": 95551488,
+          "saved_bytes": 265420800
+        },
+        {
+          "layer": 20,
+          "projection": "gate_up",
+          "source_type": "Q8_0",
+          "source_bytes": 721944576,
+          "packed_bytes": 191102976,
+          "saved_bytes": 530841600
+        },
+        {
+          "layer": 21,
+          "projection": "down",
+          "source_type": "Q8_0",
+          "source_bytes": 360972288,
+          "packed_bytes": 95551488,
+          "saved_bytes": 265420800
+        },
+        {
+          "layer": 21,
+          "projection": "gate_up",
+          "source_type": "Q8_0",
+          "source_bytes": 721944576,
+          "packed_bytes": 191102976,
+          "saved_bytes": 530841600
+        },
+        {
+          "layer": 22,
+          "projection": "down",
+          "source_type": "Q8_0",
+          "source_bytes": 360972288,
+          "packed_bytes": 95551488,
+          "saved_bytes": 265420800
+        },
+        {
+          "layer": 22,
+          "projection": "gate_up",
+          "source_type": "Q8_0",
+          "source_bytes": 721944576,
+          "packed_bytes": 191102976,
+          "saved_bytes": 530841600
+        },
+        {
+          "layer": 23,
+          "projection": "down",
+          "source_type": "Q8_0",
+          "source_bytes": 360972288,
+          "packed_bytes": 95551488,
+          "saved_bytes": 265420800
+        },
+        {
+          "layer": 23,
+          "projection": "gate_up",
+          "source_type": "Q8_0",
+          "source_bytes": 721944576,
+          "packed_bytes": 191102976,
+          "saved_bytes": 530841600
+        }
+      ],
+      "scenarios": {
+        "layer_6": {
+          "banks": 2,
+          "projected_bytes": 17341286304,
+          "saved_bytes": 286654464
+        },
+        "all_48_banks": {
+          "banks": 48,
+          "projected_bytes": 8709801888,
+          "saved_bytes": 8918138880
+        },
+        "all_banks_with_smaller_payload": {
+          "banks": 48,
+          "projected_bytes": 8709801888,
+          "saved_bytes": 8918138880
+        },
+        "smaller_banks_outside_repeated_core": {
+          "banks": 24,
+          "projected_bytes": 12149655456,
+          "saved_bytes": 5478285312
+        },
+        "smaller_down_banks": {
+          "banks": 24,
+          "projected_bytes": 14655227808,
+          "saved_bytes": 2972712960
+        }
+      }
+    },
+    "gsq-iq3-s": {
+      "source_file_bytes": 11425259648,
+      "source_sha256": "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb",
+      "source_inventory_sha256": "6f3c3eb4b19d1a35243a2d997ae7929686daa15ccba649deef998ea09524627b",
+      "bank_inventory": [
+        {
+          "layer": 0,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 0,
+          "projection": "gate_up",
+          "source_type": "IQ1_S",
+          "source_bytes": 132710400,
+          "packed_bytes": 191102976,
+          "saved_bytes": -58392576
+        },
+        {
+          "layer": 1,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 1,
+          "projection": "gate_up",
+          "source_type": "IQ1_S",
+          "source_bytes": 132710400,
+          "packed_bytes": 191102976,
+          "saved_bytes": -58392576
+        },
+        {
+          "layer": 2,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 2,
+          "projection": "gate_up",
+          "source_type": "IQ1_S",
+          "source_bytes": 132710400,
+          "packed_bytes": 191102976,
+          "saved_bytes": -58392576
+        },
+        {
+          "layer": 3,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 3,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 4,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 4,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 5,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 5,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 6,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 6,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        },
+        {
+          "layer": 7,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 7,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 8,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 8,
+          "projection": "gate_up",
+          "source_type": "IQ3_XXS",
+          "source_bytes": 260112384,
+          "packed_bytes": 191102976,
+          "saved_bytes": 69009408
+        },
+        {
+          "layer": 9,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 9,
+          "projection": "gate_up",
+          "source_type": "IQ3_S",
+          "source_bytes": 291962880,
+          "packed_bytes": 191102976,
+          "saved_bytes": 100859904
+        },
+        {
+          "layer": 10,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 10,
+          "projection": "gate_up",
+          "source_type": "IQ3_S",
+          "source_bytes": 291962880,
+          "packed_bytes": 191102976,
+          "saved_bytes": 100859904
+        },
+        {
+          "layer": 11,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 11,
+          "projection": "gate_up",
+          "source_type": "IQ3_XXS",
+          "source_bytes": 260112384,
+          "packed_bytes": 191102976,
+          "saved_bytes": 69009408
+        },
+        {
+          "layer": 12,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 12,
+          "projection": "gate_up",
+          "source_type": "IQ2_XS",
+          "source_bytes": 196411392,
+          "packed_bytes": 191102976,
+          "saved_bytes": 5308416
+        },
+        {
+          "layer": 13,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 13,
+          "projection": "gate_up",
+          "source_type": "IQ3_XXS",
+          "source_bytes": 260112384,
+          "packed_bytes": 191102976,
+          "saved_bytes": 69009408
+        },
+        {
+          "layer": 14,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 14,
+          "projection": "gate_up",
+          "source_type": "IQ2_XS",
+          "source_bytes": 196411392,
+          "packed_bytes": 191102976,
+          "saved_bytes": 5308416
+        },
+        {
+          "layer": 15,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 15,
+          "projection": "gate_up",
+          "source_type": "IQ3_S",
+          "source_bytes": 291962880,
+          "packed_bytes": 191102976,
+          "saved_bytes": 100859904
+        },
+        {
+          "layer": 16,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 16,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        },
+        {
+          "layer": 17,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 17,
+          "projection": "gate_up",
+          "source_type": "IQ3_XXS",
+          "source_bytes": 260112384,
+          "packed_bytes": 191102976,
+          "saved_bytes": 69009408
+        },
+        {
+          "layer": 18,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 18,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 19,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 19,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 20,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 20,
+          "projection": "gate_up",
+          "source_type": "IQ3_XXS",
+          "source_bytes": 260112384,
+          "packed_bytes": 191102976,
+          "saved_bytes": 69009408
+        },
+        {
+          "layer": 21,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 21,
+          "projection": "gate_up",
+          "source_type": "IQ3_S",
+          "source_bytes": 291962880,
+          "packed_bytes": 191102976,
+          "saved_bytes": 100859904
+        },
+        {
+          "layer": 22,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 22,
+          "projection": "gate_up",
+          "source_type": "IQ3_XXS",
+          "source_bytes": 260112384,
+          "packed_bytes": 191102976,
+          "saved_bytes": 69009408
+        },
+        {
+          "layer": 23,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 23,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        }
+      ],
+      "scenarios": {
+        "layer_6": {
+          "banks": 2,
+          "projected_bytes": 11303166080,
+          "saved_bytes": 122093568
+        },
+        "all_48_banks": {
+          "banks": 48,
+          "projected_bytes": 8781668480,
+          "saved_bytes": 2643591168
+        },
+        "all_banks_with_smaller_payload": {
+          "banks": 36,
+          "projected_bytes": 8510939264,
+          "saved_bytes": 2914320384
+        },
+        "smaller_banks_outside_repeated_core": {
+          "banks": 13,
+          "projected_bytes": 10299875456,
+          "saved_bytes": 1125384192
+        },
+        "smaller_down_banks": {
+          "banks": 21,
+          "projected_bytes": 9418678400,
+          "saved_bytes": 2006581248
+        }
+      },
+      "down_banks_to_beat_gsq_q2_k_xl": {
+        "physical_layers": [
+          2,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20
+        ],
+        "target_bytes": 9792516224,
+        "beats_target": true,
+        "banks": 18,
+        "projected_bytes": 9705332864,
+        "saved_bytes": 1719926784
+      }
+    },
+    "gsq-q2-k-xl": {
+      "source_file_bytes": 9792516224,
+      "source_sha256": "df264db473adf61660f1968726646a73599e295e882d6a120f675363bd8179e0",
+      "source_inventory_sha256": "78aceb03ef1f2f8e8e78b2ac3e016324470965308bd0a7dfee4dd338e7241d7a",
+      "bank_inventory": [
+        {
+          "layer": 0,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 0,
+          "projection": "gate_up",
+          "source_type": "IQ1_S",
+          "source_bytes": 132710400,
+          "packed_bytes": 191102976,
+          "saved_bytes": -58392576
+        },
+        {
+          "layer": 1,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 1,
+          "projection": "gate_up",
+          "source_type": "IQ1_S",
+          "source_bytes": 132710400,
+          "packed_bytes": 191102976,
+          "saved_bytes": -58392576
+        },
+        {
+          "layer": 2,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 2,
+          "projection": "gate_up",
+          "source_type": "IQ1_S",
+          "source_bytes": 132710400,
+          "packed_bytes": 191102976,
+          "saved_bytes": -58392576
+        },
+        {
+          "layer": 3,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 3,
+          "projection": "gate_up",
+          "source_type": "IQ1_S",
+          "source_bytes": 132710400,
+          "packed_bytes": 191102976,
+          "saved_bytes": -58392576
+        },
+        {
+          "layer": 4,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 4,
+          "projection": "gate_up",
+          "source_type": "IQ1_M",
+          "source_bytes": 148635648,
+          "packed_bytes": 191102976,
+          "saved_bytes": -42467328
+        },
+        {
+          "layer": 5,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 5,
+          "projection": "gate_up",
+          "source_type": "IQ1_S",
+          "source_bytes": 132710400,
+          "packed_bytes": 191102976,
+          "saved_bytes": -58392576
+        },
+        {
+          "layer": 6,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 6,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 7,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 7,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 8,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 8,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 9,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 9,
+          "projection": "gate_up",
+          "source_type": "IQ2_XS",
+          "source_bytes": 196411392,
+          "packed_bytes": 191102976,
+          "saved_bytes": 5308416
+        },
+        {
+          "layer": 10,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 10,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        },
+        {
+          "layer": 11,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 11,
+          "projection": "gate_up",
+          "source_type": "IQ2_XS",
+          "source_bytes": 196411392,
+          "packed_bytes": 191102976,
+          "saved_bytes": 5308416
+        },
+        {
+          "layer": 12,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 12,
+          "projection": "gate_up",
+          "source_type": "IQ1_M",
+          "source_bytes": 148635648,
+          "packed_bytes": 191102976,
+          "saved_bytes": -42467328
+        },
+        {
+          "layer": 13,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 13,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        },
+        {
+          "layer": 14,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 14,
+          "projection": "gate_up",
+          "source_type": "IQ2_XS",
+          "source_bytes": 196411392,
+          "packed_bytes": 191102976,
+          "saved_bytes": 5308416
+        },
+        {
+          "layer": 15,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 15,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        },
+        {
+          "layer": 16,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 16,
+          "projection": "gate_up",
+          "source_type": "IQ3_XXS",
+          "source_bytes": 260112384,
+          "packed_bytes": 191102976,
+          "saved_bytes": 69009408
+        },
+        {
+          "layer": 17,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 17,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        },
+        {
+          "layer": 18,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 18,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 19,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 19,
+          "projection": "gate_up",
+          "source_type": "IQ2_XXS",
+          "source_bytes": 175177728,
+          "packed_bytes": 191102976,
+          "saved_bytes": -15925248
+        },
+        {
+          "layer": 20,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 20,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        },
+        {
+          "layer": 21,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 21,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        },
+        {
+          "layer": 22,
+          "projection": "down",
+          "source_type": "IQ4_NL",
+          "source_bytes": 191102976,
+          "packed_bytes": 95551488,
+          "saved_bytes": 95551488
+        },
+        {
+          "layer": 22,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        },
+        {
+          "layer": 23,
+          "projection": "down",
+          "source_type": "Q2_0",
+          "source_bytes": 95551488,
+          "packed_bytes": 95551488,
+          "saved_bytes": 0
+        },
+        {
+          "layer": 23,
+          "projection": "gate_up",
+          "source_type": "IQ2_S",
+          "source_bytes": 217645056,
+          "packed_bytes": 191102976,
+          "saved_bytes": 26542080
+        }
+      ],
+      "scenarios": {
+        "layer_6": {
+          "banks": 2,
+          "projected_bytes": 9808441472,
+          "saved_bytes": -15925248
+        },
+        "all_48_banks": {
+          "banks": 48,
+          "projected_bytes": 8709599360,
+          "saved_bytes": 1082916864
+        },
+        "all_banks_with_smaller_payload": {
+          "banks": 25,
+          "projected_bytes": 8253075584,
+          "saved_bytes": 1539440640
+        },
+        "smaller_banks_outside_repeated_core": {
+          "banks": 7,
+          "projected_bytes": 9399693440,
+          "saved_bytes": 392822784
+        },
+        "smaller_down_banks": {
+          "banks": 13,
+          "projected_bytes": 8550346880,
+          "saved_bytes": 1242169344
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+PROMPT: What is the time complexity of binary search and why?
+
+<reasoning>
+The user asks: What is the time complexity of binary search and why? Need answer concise. Need explain O(log n), because each step halves search space; number of halvings to reduce n to 1 is log2 n; comparisons proportional. Mention worst/average/best maybe best O(1) if found at middle, but standard complexity O(log n). Need final only. Ensure no extra tool mentions. Provide why. Could mention assumes sorted array and random access. Let's craft with formula: T(n)=T(n/2)+O(1), solves to O(log n). Also lower bound for comparison-based search. Keep moderate detail.
+</reasoning>
+
+Binary search runs in **O(log n)** time.
+
+Why: it works on a sorted array by repeatedly comparing the target to the middle element and discarding half of the remaining range. So the problem size goes from `n` to `n/2`, then `n/4`, and so on until it reaches 1. The number of halvings needed is about `log₂ n`.
+
+Recurrence: `T(n) = T(n/2) + O(1)`, which solves to `O(log n)`.
+
+Best case can be O(1) if the target is the middle element, but the standard worst-case/average-case complexity is **O(log n)**.

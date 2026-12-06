@@ -1,0 +1,14 @@
+PROMPT: Sort these numbers ascending: 17, 3, 42, 8, 23, 5.
+
+<reasoning>
+The user wants to sort numbers ascending: 17, 3, 42, 8, 23, 5.
+
+Let me list them: 17, 3, 42, 8, 23, 5.
+
+Sort ascending (smallest to largest):
+3, 5, 8, 17, 23, 42.
+
+Check: 3 < 5 < 8 < 17 < 23 < 42. Yes.
+</reasoning>
+
+3, 5, 8, 17, 23, 42

@@ -1,0 +1,31 @@
+{
+ "i": 3,
+ "prompt": "Translate 'Good morning, how are you?' into French, Spanish, and Japanese.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 41,
+ "completion_tokens": 269,
+ "chars": 794,
+ "reasoning_chars": 664,
+ "distinct_4gram_ratio": 1.0,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 9170.872791,
+  "predicted_n": 269,
+  "predicted_per_second": 29.331995561424424,
+  "prompt_ms": 210.576875,
+  "prompt_n": 41,
+  "prompt_per_second": 194.70324079982666,
+  "queue_wait_ms": 0.013833,
+  "suffix_prefill_n": 41
+ },
+ "text": "- French: Bonjour, comment allez-vous ?  \n- Spanish: Buenos días, ¿cómo está usted? / ¿cómo estás?  \n- Japanese: おはようございます、お元気ですか？",
+ "reasoning": "The user wants translations of 'Good morning, how are you?' into French, Spanish, and Japanese. Need provide accurate translations.\n\nFrench: \"Bonjour, comment allez-vous ?\" (formal) or \"Bonjour, ça va ?\" (informal). Since phrase is polite/neutral, use \"Bonjour, comment allez-vous ?\".\nSpanish: \"Buenos días, ¿cómo estás?\" (informal) or \"¿cómo está usted?\" formal. Use \"Buenos días, ¿cómo está usted?\" maybe. Common: \"Buenos días, ¿cómo estás?\".\nJapanese: \"おはようございます、お元気ですか？\" (Ohayō gozaimasu, ogenki desu ka?) or \"おはよう、元気ですか？\". Formal: \"おはようございます、お元気ですか？\".\n\nNeed answer concise. Ensure Japanese punctuation maybe. Provide maybe note formal/informal. No need extra."
+}

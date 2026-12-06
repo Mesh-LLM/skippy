@@ -1,0 +1,31 @@
+{
+ "i": 5,
+ "prompt": "Summarise the plot of Romeo and Juliet in one paragraph.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 36,
+ "completion_tokens": 281,
+ "chars": 1017,
+ "reasoning_chars": 548,
+ "distinct_4gram_ratio": 0.961,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 9575.0675,
+  "predicted_n": 281,
+  "predicted_per_second": 29.34705160041953,
+  "prompt_ms": 205.915042,
+  "prompt_n": 36,
+  "prompt_per_second": 174.8293842467322,
+  "queue_wait_ms": 0.013458999999999999,
+  "suffix_prefill_n": 36
+ },
+ "text": "Romeo and Juliet follows two star-crossed lovers from feuding families, the Montagues and Capulets. Romeo falls in love with Juliet and secretly marries her, but the family feud escalates: Tybalt kills Mercutio, Romeo kills Tybalt, and is banished. Juliet, believing Romeo dead, takes a sleeping potion to appear dead; Romeo, hearing she is truly dead, kills himself, and Juliet wakes to find him dead and dies too. Their deaths force the feuding families to reconcile.",
+ "reasoning": "The user asks for a one-paragraph summary of the plot of Romeo and Juliet. Need answer concise. Need ensure accuracy: Shakespeare's play: two star-crossed lovers from feuding families Montagues and Capulets. Romeo, Montague, falls in love with Juliet, Capulet. They secretly marry despite family feud. Tybalt kills Mercutio, Romeo kills Tybalt, is banished. Juliet takes potion to fake death, Romeo hears she is dead, kills himself, Juliet wakes and kills herself; families reconcile. Need one paragraph. No need for citations. Ensure not too long."
+}

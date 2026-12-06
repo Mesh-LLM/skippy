@@ -1,0 +1,78 @@
+{
+  "spec": {
+    "name": "skippy-inkling2-metal-ab-quality-base-e6a5b937",
+    "priority": 100,
+    "retries": 0,
+    "target": {
+      "executor": "lab",
+      "nodes": [
+        "macstudio-2l0352"
+      ],
+      "num_nodes": 1,
+      "spot": false
+    },
+    "runtime": {
+      "model_package": {
+        "egress": "lab_only",
+        "ref": "none"
+      },
+      "workspace": {
+        "repos": [
+          {
+            "url": "https://github.com/Mesh-LLM/skippy.git",
+            "rev": "e6a5b937b957ab9d7b0779d010fb79d2f7cd30e8",
+            "submodules": false,
+            "path": "skippy"
+          }
+        ],
+        "build": "cd \"${repo_dir:-skippy}\" && bash evals/inkling2-metal-hillclimb/scripts/bootstrap_tools.sh && just build backend=\"metal\"",
+        "retain": "never"
+      },
+      "flags": {
+        "ref": "branch:inkling2-metal-hillclimb-base",
+        "repo": "skippy",
+        "experiment": "inkling2-metal-ab-quality",
+        "quant": "IQ4_NL"
+      },
+      "env": {
+        "JIANYANG_REPO_DIR": "skippy",
+        "INKLING2_QUALITY_ONLY": "1",
+        "INKLING2_CTX": "12288"
+      },
+      "command": "cd \"${JIANYANG_REPO_DIR:-skippy}\" && bash evals/inkling2-metal-hillclimb/job/run_ab.sh",
+      "volumes": []
+    },
+    "harness": {
+      "name": "custom",
+      "version": "adhoc",
+      "trace": {
+        "kind": "synthetic",
+        "ref": "none"
+      },
+      "seed": 0,
+      "warmup_requests": 0,
+      "concurrency": [
+        1
+      ],
+      "percentiles": [
+        50,
+        90,
+        95,
+        99
+      ],
+      "request_count": 1,
+      "args": {}
+    },
+    "budget": {
+      "max_usd": 0,
+      "max_duration_s": 3600,
+      "grace_s": 120
+    },
+    "labels": {
+      "commit": "e6a5b937",
+      "repo": "skippy",
+      "template": "inkling2-metal-ab-quality",
+      "experiment": "inkling2-metal-ab"
+    }
+  }
+}

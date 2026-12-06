@@ -1,0 +1,31 @@
+{
+ "i": 12,
+ "prompt": "What causes tides?",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 27,
+ "completion_tokens": 197,
+ "chars": 855,
+ "reasoning_chars": 387,
+ "distinct_4gram_ratio": 1.0,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 6694.123209,
+  "predicted_n": 197,
+  "predicted_per_second": 29.428798044102447,
+  "prompt_ms": 167.42195800000002,
+  "prompt_n": 27,
+  "prompt_per_second": 161.26916876697857,
+  "queue_wait_ms": 0.012542,
+  "suffix_prefill_n": 27
+ },
+ "text": "Tides are mainly caused by the gravitational pull of the Moon on Earth’s oceans, with a smaller contribution from the Sun. As Earth rotates, different parts of its surface move into and out of these tidal bulges, producing high and low tides. The Moon’s closer distance makes its effect stronger than the Sun’s, though the Sun still influences tides—especially during spring and neap tides. Earth’s rotation and the shape of coastlines also shape local tidal patterns.",
+ "reasoning": "The user asks a factual science question: causes of tides. Need answer concise. Need ensure accuracy: tides primarily caused by gravitational attraction of Moon and Sun on Earth's oceans, plus Earth's rotation/inertia and centrifugal effects; Moon dominates due to proximity. Mention solar tides smaller, spring/neap. No need for tools beyond thinking already used. Provide final answer."
+}

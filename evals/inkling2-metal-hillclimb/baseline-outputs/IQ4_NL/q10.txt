@@ -1,0 +1,11 @@
+PROMPT: Explain photosynthesis to a ten-year-old.
+
+<reasoning>
+The user wants an explanation of photosynthesis for a ten-year-old. Need answer in simple terms, likely analogy. Need ensure accuracy: plants use sunlight, water, carbon dioxide to make glucose/food and oxygen. Mention leaves, chlorophyll, sunlight energy, water from soil, CO2 from air, oxygen released. Keep concise, friendly. No need for tools beyond thinking already used. Final only.
+</reasoning>
+
+Photosynthesis is how plants make their own food.
+
+Think of a leaf like a tiny solar-powered kitchen. The sun shines on the leaf, and the plant uses that light energy to turn two things into food: water from the soil and carbon dioxide from the air. The plant mixes them together and makes sugar—its energy source—while releasing oxygen into the air.
+
+So plants take in sunlight, water, and air, and they give off oxygen. That oxygen is what we breathe. In short: sunlight + water + air → plant food + oxygen.

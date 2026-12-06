@@ -1,0 +1,31 @@
+{
+ "i": 0,
+ "prompt": "Explain why the sky is blue in two sentences.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 32,
+ "completion_tokens": 198,
+ "chars": 954,
+ "reasoning_chars": 710,
+ "distinct_4gram_ratio": 0.7379,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 6712.796915999999,
+  "predicted_n": 198,
+  "predicted_per_second": 29.495902002943897,
+  "prompt_ms": 202.468084,
+  "prompt_n": 32,
+  "prompt_per_second": 158.0496015362105,
+  "queue_wait_ms": 0.014916,
+  "suffix_prefill_n": 32
+ },
+ "text": "Sunlight contains all visible wavelengths, but air molecules scatter shorter blue wavelengths much more strongly than longer red ones. As a result, blue light is redirected toward our eyes from every part of the sky, making the sky appear blue.",
+ "reasoning": "The user asks for an explanation of why the sky is blue in two sentences. Need answer concise, exactly two sentences likely. Need ensure accuracy: sunlight contains all wavelengths; air molecules scatter shorter blue wavelengths more strongly (Rayleigh scattering), so blue light reaches our eyes from all directions while longer wavelengths scatter less. Need two sentences. No need for extra. Ensure exactly two sentences. Could say: \"Sunlight contains all visible wavelengths, but air molecules scatter shorter blue wavelengths much more strongly than longer red ones. As a result, blue light is redirected toward our eyes from every part of the sky, making the sky appear blue.\" That's two sentences. Good."
+}

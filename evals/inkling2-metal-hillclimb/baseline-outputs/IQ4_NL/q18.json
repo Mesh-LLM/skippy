@@ -1,0 +1,31 @@
+{
+ "i": 18,
+ "prompt": "Describe how a hash map handles collisions.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 32,
+ "completion_tokens": 311,
+ "chars": 1302,
+ "reasoning_chars": 398,
+ "distinct_4gram_ratio": 1.0,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 10568.134917,
+  "predicted_n": 311,
+  "predicted_per_second": 29.428087589960885,
+  "prompt_ms": 150.96637500000003,
+  "prompt_n": 32,
+  "prompt_per_second": 211.96773122491678,
+  "queue_wait_ms": 0.013666,
+  "suffix_prefill_n": 32
+ },
+ "text": "A hash map handles collisions—when two different keys hash to the same bucket—by using a collision-resolution strategy. Common approaches:\n\n- **Chaining:** Each bucket holds a list (or small structure) of key/value pairs that hash to that index. Collisions are stored together in the same bucket, and lookup scans that bucket.\n- **Open addressing:** The map probes for another empty slot when a collision occurs. Variants include linear probing (check next slot), quadratic probing (jump by increasing squares), and double hashing (use a second hash to choose the probe step).\n- **Cuckoo hashing:** Keys are placed in one of two possible buckets; if both are full, existing keys are moved to make room, with occasional rebuilds.\n\nAs the map fills, its **load factor** rises; when it gets too high, the map is typically **resized/rehashed** to a larger table to reduce collisions and keep operations fast.",
+ "reasoning": "The user asks to describe how a hash map handles collisions. Need answer concise. Need explain collision handling: when two keys hash to same index, strategies: chaining (linked list/bucket), open addressing (linear probing, quadratic probing, double hashing), cuckoo hashing maybe. Mention load factor, rehashing/resizing. Need final only. Ensure no extra tool mentions. Provide clear description."
+}

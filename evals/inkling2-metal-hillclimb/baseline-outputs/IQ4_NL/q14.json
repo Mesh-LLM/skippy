@@ -1,0 +1,31 @@
+{
+ "i": 14,
+ "prompt": "Convert 72 degrees Fahrenheit to Celsius and show the steps.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 34,
+ "completion_tokens": 228,
+ "chars": 555,
+ "reasoning_chars": 345,
+ "distinct_4gram_ratio": 0.9462,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 7760.652375000001,
+  "predicted_n": 228,
+  "predicted_per_second": 29.378973439716784,
+  "prompt_ms": 151.558583,
+  "prompt_n": 34,
+  "prompt_per_second": 224.33569466666233,
+  "queue_wait_ms": 0.01325,
+  "suffix_prefill_n": 34
+ },
+ "text": "Formula:  \n\\( °C = (°F - 32) \\times \\frac{5}{9} \\)\n\nSubstitute 72:  \n\\( °C = (72 - 32) \\times \\frac{5}{9} \\)\n\n\\( °C = 40 \\times \\frac{5}{9} \\)\n\n\\( °C = \\frac{200}{9} \\)\n\n\\( °C \\approx 22.2 \\)\n\n**72°F ≈ 22.2°C**",
+ "reasoning": "The user wants conversion from Fahrenheit to Celsius with steps. Need compute accurately. Formula C = (F - 32) * 5/9. F=72. 72-32=40. 40*5/9 = 200/9 = 22.222... °C ≈ 22.2 °C. Need show steps concise. Ensure no hidden CoT? We can provide brief calculation steps, not internal reasoning. That's allowed. Final answer with formula and substitution."
+}

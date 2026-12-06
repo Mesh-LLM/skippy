@@ -1,0 +1,31 @@
+{
+ "i": 9,
+ "prompt": "Sort these numbers ascending: 17, 3, 42, 8, 23, 5.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 45,
+ "completion_tokens": 122,
+ "chars": 220,
+ "reasoning_chars": 201,
+ "distinct_4gram_ratio": 0.8958,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 4159.8532079999995,
+  "predicted_n": 122,
+  "predicted_per_second": 29.3279579590396,
+  "prompt_ms": 213.784292,
+  "prompt_n": 45,
+  "prompt_per_second": 210.49254638409076,
+  "queue_wait_ms": 0.012707999999999999,
+  "suffix_prefill_n": 45
+ },
+ "text": "3, 5, 8, 17, 23, 42",
+ "reasoning": "The user wants to sort numbers ascending: 17, 3, 42, 8, 23, 5.\n\nLet me list them: 17, 3, 42, 8, 23, 5.\n\nSort ascending (smallest to largest):\n3, 5, 8, 17, 23, 42.\n\nCheck: 3 < 5 < 8 < 17 < 23 < 42. Yes."
+}

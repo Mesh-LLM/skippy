@@ -1,0 +1,210 @@
+{
+ "note": "clean reps carry tok/s and ids; the -lv 4 trace rep carries the draft/verify split and acceptance counters. They are never averaged together because trace logging sits in the decode path.",
+ "committed_definition": "1 + acc_tokens / calls_accept (target's own token + accepted drafts)",
+ "verbosity": "-lv 4 is the minimum that shows SPC_TRC (LOG_LEVEL_TRACE == 4)",
+ "curve": [
+  {
+   "prompt": "archive",
+   "depth": 0,
+   "clean_reps": 3,
+   "tps": [
+    33.451901740613955,
+    33.24210223054506,
+    33.30918857759191
+   ],
+   "median_tps": 33.30918857759191,
+   "ttft_s": 5.734693250036798,
+   "ids": [
+    "280359ac9279c7e0"
+   ],
+   "draft_n": null,
+   "draft_n_accepted": null,
+   "trace": null,
+   "warning": "no stats line in the trace log: -lv 4 did not take effect"
+  },
+  {
+   "prompt": "archive",
+   "depth": 3,
+   "clean_reps": 3,
+   "tps": [
+    74.5190857572736,
+    73.4037310067846,
+    73.55894523478148
+   ],
+   "median_tps": 73.55894523478148,
+   "ttft_s": 5.870824750047177,
+   "ids": [
+    "280359ac9279c7e0"
+   ],
+   "draft_n": 47,
+   "draft_n_accepted": 47,
+   "trace": {
+    "calls_begin": 1,
+    "calls_draft": 16,
+    "calls_accept": 16,
+    "gen_drafts": 16,
+    "acc_drafts": 16,
+    "gen_tokens": 47,
+    "acc_tokens": 47,
+    "mean_acc_len": 3.94,
+    "begin_ms": 0.0,
+    "draft_ms": 112.8,
+    "accept_bookkeep_ms": 0.0,
+    "committed_per_target_call": 3.9375,
+    "accepted_per_target_call": 2.9375,
+    "proposed_per_target_call": 2.9375,
+    "draft_ms_is_the_only_absolute": true,
+    "batch_acceptance": 1.0,
+    "token_acceptance": 1.0,
+    "decode_wall_ms": 868.3,
+    "verify_plus_overhead_ms": 755.5,
+    "draft_share": 0.1299,
+    "verify_plus_overhead_share": 0.8701,
+    "split_note": "verify_plus_overhead is the residual: decode wall time minus impl->draft(); it includes the target verify pass plus sampling and streaming"
+   }
+  },
+  {
+   "prompt": "archive",
+   "depth": 7,
+   "clean_reps": 3,
+   "tps": [
+    105.84908608554957,
+    106.35388495548331,
+    106.51535850026374
+   ],
+   "median_tps": 106.35388495548331,
+   "ttft_s": 5.873850457952358,
+   "ids": [
+    "280359ac9279c7e0"
+   ],
+   "draft_n": 55,
+   "draft_n_accepted": 55,
+   "trace": {
+    "calls_begin": 1,
+    "calls_draft": 8,
+    "calls_accept": 8,
+    "gen_drafts": 8,
+    "acc_drafts": 8,
+    "gen_tokens": 55,
+    "acc_tokens": 55,
+    "mean_acc_len": 7.88,
+    "begin_ms": 0.0,
+    "draft_ms": 114.8,
+    "accept_bookkeep_ms": 0.0,
+    "committed_per_target_call": 7.875,
+    "accepted_per_target_call": 6.875,
+    "proposed_per_target_call": 6.875,
+    "draft_ms_is_the_only_absolute": true,
+    "batch_acceptance": 1.0,
+    "token_acceptance": 1.0,
+    "decode_wall_ms": 601.8,
+    "verify_plus_overhead_ms": 487.0,
+    "draft_share": 0.1908,
+    "verify_plus_overhead_share": 0.8092,
+    "split_note": "verify_plus_overhead is the residual: decode wall time minus impl->draft(); it includes the target verify pass plus sampling and streaming"
+   }
+  },
+  {
+   "prompt": "prose",
+   "depth": 0,
+   "clean_reps": 3,
+   "tps": [
+    34.20607695389998,
+    33.287505772476194,
+    33.35415762221917
+   ],
+   "median_tps": 33.35415762221917,
+   "ttft_s": 2.706972209038213,
+   "ids": [
+    "d1e2c828af829fa4"
+   ],
+   "draft_n": null,
+   "draft_n_accepted": null,
+   "trace": null,
+   "warning": "no stats line in the trace log: -lv 4 did not take effect"
+  },
+  {
+   "prompt": "prose",
+   "depth": 3,
+   "clean_reps": 3,
+   "tps": [
+    46.138669404715955,
+    46.42296330301594,
+    46.13363522793677
+   ],
+   "median_tps": 46.138669404715955,
+   "ttft_s": 2.799740875023417,
+   "ids": [
+    "ee16bab0fdb0f71a"
+   ],
+   "draft_n": 76,
+   "draft_n_accepted": 37,
+   "trace": {
+    "calls_begin": 1,
+    "calls_draft": 26,
+    "calls_accept": 26,
+    "gen_drafts": 26,
+    "acc_drafts": 19,
+    "gen_tokens": 76,
+    "acc_tokens": 37,
+    "mean_acc_len": 2.42,
+    "begin_ms": 0.0,
+    "draft_ms": 182.0,
+    "accept_bookkeep_ms": 0.0,
+    "committed_per_target_call": 2.4231,
+    "accepted_per_target_call": 1.4231,
+    "proposed_per_target_call": 2.9231,
+    "draft_ms_is_the_only_absolute": true,
+    "batch_acceptance": 0.7308,
+    "token_acceptance": 0.4868,
+    "decode_wall_ms": 1375.1,
+    "verify_plus_overhead_ms": 1193.1,
+    "draft_share": 0.1324,
+    "verify_plus_overhead_share": 0.8676,
+    "split_note": "verify_plus_overhead is the residual: decode wall time minus impl->draft(); it includes the target verify pass plus sampling and streaming"
+   }
+  },
+  {
+   "prompt": "prose",
+   "depth": 7,
+   "clean_reps": 3,
+   "tps": [
+    33.52087286224624,
+    33.69436218444294,
+    33.75438807044916
+   ],
+   "median_tps": 33.69436218444294,
+   "ttft_s": 2.7987781669944525,
+   "ids": [
+    "6972719c4ee99f85"
+   ],
+   "draft_n": 166,
+   "draft_n_accepted": 36,
+   "trace": {
+    "calls_begin": 1,
+    "calls_draft": 26,
+    "calls_accept": 26,
+    "gen_drafts": 26,
+    "acc_drafts": 15,
+    "gen_tokens": 166,
+    "acc_tokens": 36,
+    "mean_acc_len": 2.38,
+    "begin_ms": 0.0,
+    "draft_ms": 366.0,
+    "accept_bookkeep_ms": 0.0,
+    "committed_per_target_call": 2.3846,
+    "accepted_per_target_call": 1.3846,
+    "proposed_per_target_call": 6.3846,
+    "draft_ms_is_the_only_absolute": true,
+    "batch_acceptance": 0.5769,
+    "token_acceptance": 0.2169,
+    "decode_wall_ms": 1904.5,
+    "verify_plus_overhead_ms": 1538.5,
+    "draft_share": 0.1922,
+    "verify_plus_overhead_share": 0.8078,
+    "split_note": "verify_plus_overhead is the residual: decode wall time minus impl->draft(); it includes the target verify pass plus sampling and streaming"
+   }
+  }
+ ],
+ "errors": []
+}

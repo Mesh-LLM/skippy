@@ -1,0 +1,31 @@
+{
+ "i": 7,
+ "prompt": "Write a haiku about autumn rain.",
+ "status": 200,
+ "finish_reason": "stop",
+ "prompt_n": 31,
+ "completion_tokens": 281,
+ "chars": 706,
+ "reasoning_chars": 633,
+ "distinct_4gram_ratio": 0.982,
+ "looping": false,
+ "timings": {
+  "cache_restore_ms": 0.0,
+  "draft_n": 0,
+  "draft_n_accepted": 0,
+  "native_mtp_proposal_compute_us": 0,
+  "native_mtp_rejected": 0,
+  "native_mtp_verification_compute_us": 0,
+  "native_mtp_verifications": 0,
+  "predicted_ms": 9553.785583,
+  "predicted_n": 281,
+  "predicted_per_second": 29.412424798397318,
+  "prompt_ms": 227.296625,
+  "prompt_n": 31,
+  "prompt_per_second": 136.3856590479511,
+  "queue_wait_ms": 0.012542,
+  "suffix_prefill_n": 31
+ },
+ "text": "Gentle autumn rain  \nfalls on rustling maple leaves  \nquiet puddles shine",
+ "reasoning": "The user wants a haiku about autumn rain. Need answer concise. Need ensure haiku form: 5-7-5 syllables ideally, about autumn rain. Need craft accurate syllables.\n\nLet's compose:\nLine1: \"Autumn rain\" = Au-tumn (2? Au-tumn = 2? Actually autumn = 2 syllables: au-tumn) + rain = 1 => 3? Need 5.\nTry:\n\"Soft autumn rain\" = Soft(1) au(1)tumn(1) rain(1)=4? autumn often 2 syllables (au-tumn), so soft1+2+1=4.\nNeed 5: \"Gentle autumn rain\" = Gentle2? Gen-tle =2, autumn2, rain1 =5. Good.\nLine2 7: \"falls on rustling leaves\" = falls1 on1 rus-tling2 leaves1 =5? Need 7. \"falls on rustling maple leaves\" = falls1 on1 rus2 maple2 leaves1 =7? 1+1+2"
+}

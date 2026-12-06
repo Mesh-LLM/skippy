@@ -25,3 +25,6 @@
 0025-abi-distinguish-b12780-upstream-c-layouts.patch
 0026-skippy-add-receipt-recorder-and-replay.patch
 0027-skippy-reserve-resident-checkpoint-buffers-from-the.patch
+0028-models-batch-inkling2-ctrl-gf.patch
+0029-models-batch-inkling2-attn-projections.patch
+0030-models-repack-inkling2-iq4-nl-experts-for-the-soa-gemv.patch

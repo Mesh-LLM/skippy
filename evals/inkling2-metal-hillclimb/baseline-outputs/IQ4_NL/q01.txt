@@ -1,0 +1,25 @@
+PROMPT: Write a Python function that returns the n-th Fibonacci number using memoisation.
+
+<reasoning>
+The user asks for a Python function returning n-th Fibonacci number using memoisation. This is benign coding. Need provide code and brief explanation. Need ensure correctness. We can give lru_cache or manual dict. Mention n=0 ->0, n=1->1. Provide example. No safety issue. Final concise.
+</reasoning>
+
+```python
+from functools import lru_cache
+
+@lru_cache(maxsize=None)
+def fib(n):
+    if n < 0:
+        raise ValueError("n must be non-negative")
+    if n <= 1:
+        return n
+    return fib(n - 1) + fib(n - 2)
+```
+
+Example:
+
+```python
+print(fib(10))  # 55
+```
+
+This uses memoisation via `functools.lru_cache`, so each Fibonacci value is computed once and reused. For `n = 0`, it returns `0`; for `n = 1`, it returns `1`.
