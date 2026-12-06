@@ -364,16 +364,6 @@ impl StageOpenAiBackend {
             .checked_add(state.decoded_tokens)
             .and_then(|position| u64::try_from(position).ok())
             .ok_or_else(|| InferenceError::backend("DFlash base position overflow"))?;
-        // Experiment: hold this verify's feature rows back until the next proposal, so
-        // the draft's feature injection and block decode run back to back.
-        if std::env::var_os("SKIPPY_DFLASH_DEFER_LOCAL").is_some() {
-            let defer_session_id = session_id.to_string();
-            self.iteration_scheduler
-                .execute_runtime("dflash-defer", move |runtime| {
-                    runtime.dflash_defer_next_ingest(&defer_session_id);
-                    Ok(())
-                })?;
-        }
         let mut verify_inputs = Vec::with_capacity(proposal.tokens.len() + 1);
         verify_inputs.push(state.current);
         verify_inputs.extend_from_slice(&proposal.tokens);
