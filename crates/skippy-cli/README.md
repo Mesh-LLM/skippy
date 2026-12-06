@@ -45,8 +45,9 @@ GGUF files to an immutable revision and reuses installed files from the shared
 Hugging Face cache. It reports the model ID and API address when
 `GET /v1/models` succeeds.
 
-Skippy serves GGUF models only. If you have a SafeTensors checkpoint, choose
-a published GGUF for the same model or convert the checkpoint offline.
+Skippy serves GGUF models and supported ONNX bundles. If you have a
+SafeTensors checkpoint, choose a published runtime bundle for the same
+model or convert the checkpoint offline.
 
 ```sh
 skippy-quantize convert /models/checkpoint /models/model.gguf
@@ -66,6 +67,20 @@ the corresponding automatic choices.
 For multimodal GGUFs, Skippy looks for a matching installed `mmproj` sidecar.
 Catalog downloads include the catalog's projector asset; select an explicit
 local projector with `--mmproj /path/to/mmproj.gguf`.
+
+For an ONNX model, point `--model-path` at the complete bundle or use a
+Hugging Face reference with the `:onnx` selector. Skippy resolves and caches
+the original graphs together with their tokenizer, configuration, and tensor
+sidecars.
+
+```sh
+skippy serve --model onnx-community/whisper-tiny@ff4177021cc41f7db950912b73ea4fdf7d01d8e7:onnx
+skippy serve --model-path /models/minilm --onnx-device cpu
+```
+
+ONNX defaults to ANE where Core ML is available on Apple silicon and uses
+CPU otherwise. `--onnx-device cpu` selects CPU explicitly. The shared
+listener can serve ONNX and GGUF together. See [ONNX serving settings](../../docs/SERVING_SETTINGS.md#serve-onnx-models).
 
 To start the server and immediately chat with the model in the same terminal:
 

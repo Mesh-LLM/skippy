@@ -53,12 +53,27 @@ pub struct ModelsResponse {
     pub data: Vec<ModelObject>,
 }
 
+/// Task models discoverable through `/skippy/v1/models`.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTask {
+    DocumentOcr,
+    ImageTextSimilarity,
+    Transcription,
+    DepthEstimation,
+    TextEmbedding,
+    ImageClassification,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ModelObject {
     pub id: String,
     pub object: &'static str,
     pub created: u64,
     pub owned_by: String,
+    /// A task-specific model is omitted from the compatibility model listing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<ModelTask>,
     /// Render-only observations of the reasoning controls the selected chat
     /// template reacted to, when this model was probed.
     ///
@@ -81,7 +96,13 @@ impl ModelObject {
             created: now_unix_secs(),
             owned_by: "skippy-runtime".to_string(),
             thinking: None,
+            task: None,
         })
+    }
+
+    pub fn with_task(mut self, task: ModelTask) -> Self {
+        self.task = Some(task);
+        self
     }
 
     /// Attaches render-only reasoning-control observations to this model object.
