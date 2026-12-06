@@ -142,6 +142,27 @@ impl LlamaLoraAdapter {
         }
         Ok(())
     }
+
+    /// Removes every LoRA adapter from one llama.cpp context.
+    ///
+    /// # Safety
+    ///
+    /// `context` must be a live llama.cpp context created from the model used
+    /// to load this adapter, and must not be concurrently mutated.
+    pub unsafe fn clear(&self, context: *mut Opaque) -> Result<(), String> {
+        if context.is_null() {
+            return Err("cannot clear LoRA adapters from a null context".into());
+        }
+        // SAFETY: an empty list is how llama.cpp clears a context's adapters;
+        // it reads no adapter or scale entry when `n_adapters` is zero.
+        let status = unsafe { (self.set)(context, std::ptr::null_mut(), 0, std::ptr::null_mut()) };
+        if status != 0 {
+            return Err(format!(
+                "llama.cpp did not clear the LoRA adapter (status {status})"
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Drop for LlamaLoraAdapter {

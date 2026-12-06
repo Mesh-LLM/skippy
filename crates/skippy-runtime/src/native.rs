@@ -305,6 +305,13 @@ impl StageModel {
         self.inner.bighead_lora.is_some()
     }
 
+    pub(crate) fn owns_session(&self, session: &StageSession) -> bool {
+        session
+            ._model_owner
+            .as_ref()
+            .is_some_and(|owner| Arc::ptr_eq(owner, &self.inner))
+    }
+
     /// Collects the option and answer hidden states with the BigHead decision
     /// adapter applied. This uses the same tokenizer, prefill and LoRA path as
     /// production decision serving, while keeping feature vectors off the HTTP API.
@@ -792,6 +799,25 @@ impl StageModel {
         let context = unsafe { skippy_ffi::skippy_session_llama_context(session.raw) };
         unsafe { adapter.apply(context.cast(), 1.0) }
             .map_err(|error| anyhow!("apply BigHead LoRA adapter: {error}"))
+    }
+
+    /// Takes the BigHead adapter back off the session's context. Sessions share
+    /// the model's llama context, so an adapter left set there would also apply
+    /// to chat decodes served afterwards by the same process.
+    pub(crate) fn clear_bighead_lora(&self, session: &StageSession) -> Result<()> {
+        let Some(adapter) = &self.inner.bighead_lora else {
+            return Ok(());
+        };
+        // SAFETY: `session` is created from this model and exclusively borrowed
+        // by the BigHead hidden-state provider until it has dropped.
+        let context = unsafe { skippy_ffi::skippy_session_llama_context(session.raw) };
+        if context.is_null() {
+            return Err(anyhow!(
+                "BigHead session lost its llama context before the adapter was cleared"
+            ));
+        }
+        unsafe { adapter.clear(context.cast()) }
+            .map_err(|error| anyhow!("clear BigHead LoRA adapter: {error}"))
     }
 
     pub(crate) fn dflash_draft(&self) -> Option<&SharedDFlashDraft> {

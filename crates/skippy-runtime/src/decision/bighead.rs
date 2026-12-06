@@ -26,8 +26,9 @@
 //!   [`super::bighead_gguf`] reads it from the file the runtime already opens.
 //!   A GGUF with no `bighead.*` key at all is an ordinary model.
 //! - An unmerged adapter is an adjacent `<model-stem>.lora.gguf` file and is
-//!   applied only to BigHead decision contexts. GGUF metadata marks whether the
-//!   sidecar is required; ordinary chat sessions never receive it.
+//!   set on the model's context only for the span of a BigHead hidden-state
+//!   read. GGUF metadata marks whether the sidecar is required; chat decodes
+//!   never run with it, because sessions share that context.
 //! - [`super::bighead_hidden`] collects per-token final hidden states from a
 //!   prefill pass, and [`super::bighead_serve`] renders the prompt layout
 //!   (state, question, options, the `<answer>` marker) into a

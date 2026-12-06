@@ -263,6 +263,14 @@ impl<'a> LlamaHiddenStateProvider<'a> {
         session: &'a mut StageSession,
         expected_hidden_size: usize,
     ) -> Result<Self, DecisionError> {
+        // A session from another model shares neither this model's tokenizer
+        // nor the adapter's model, and an equal embedding width would not
+        // reveal the mismatch.
+        if !model.owns_session(session) {
+            return Err(DecisionError::Backend(anyhow::anyhow!(
+                "BigHead hidden-state session was not created from the given model"
+            )));
+        }
         // SAFETY: the borrowed session owns its raw handle until this provider
         // is dropped; the lifetime ties the context to that borrow.
         let context: *mut skippy_ffi::Opaque =
@@ -308,6 +316,21 @@ impl<'a> LlamaHiddenStateProvider<'a> {
             context,
             n_embd: n_embd as usize,
         })
+    }
+}
+
+impl Drop for LlamaHiddenStateProvider<'_> {
+    /// Takes the BigHead adapter back off the context on every exit path.
+    ///
+    /// Sessions share the model's llama context, so an adapter left set there
+    /// would also apply to chat decodes served afterwards by the same process.
+    /// Clearing needs no model access beyond the session's context.
+    fn drop(&mut self) {
+        if let Err(error) = self.model.clear_bighead_lora(self.session) {
+            crate::logging::write_native_log_note(format!(
+                "BigHead LoRA adapter stayed on the context after a decision read: {error:#}"
+            ));
+        }
     }
 }
 
