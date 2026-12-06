@@ -20,7 +20,8 @@ QWEN4_MODEL_DIR="$MODELS" bash "$HERE/stage_dflash2.sh" || exit 1
 cd "$REPO" && just llama-prepare >"$OUT/prepare.log" 2>&1 || exit 1
 L=.deps/llama.cpp
 python3 "$HERE/../instr/instr.py" "$L" "$HERE/../instr/gi_hdr.m" "$HERE/../instr/gi_prof.m" >/dev/null || exit 1
-git -C "$L" -c user.name=x -c user.email=x@x commit -qam "experiment: env-gated Metal profiler" || exit 1
+python3 "$HERE/../instr/timing.py" "$REPO" || exit 1
+git -C "$L" -c user.name=x -c user.email=x@x commit -qam "experiment: env-gated Metal profiler and phase timers" || exit 1
 git -C "$L" rev-parse HEAD > "$L/.skippy-patched-sha"
 just build backend="metal" >"$OUT/build.log" 2>&1 || { tail -n 30 "$OUT/build.log"; exit 1; }
 SKIPPY="$REPO/target/debug/skippy"; BUNDLE="$REPO/target/debug/native-runtimes"
@@ -41,8 +42,9 @@ stop() { [[ -n "$SP" ]] || return 0; kill -INT $SP 2>/dev/null; local i; for i i
 trap stop EXIT
 if [[ "${QWEN4_IDLE_ONLY:-0}" == 1 ]]; then
   for arm in off dflash; do
-    serve "idle_$arm" "$arm" GI_GPU_IDLE=1 && { python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" "idle_$arm" "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
+    serve "idle_$arm" "$arm" GI_GPU_IDLE=1 SKIPPY_PHASE_TIMING=1 && { python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" "idle_$arm" "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
     grep -h "GI_GPU_IDLE" "$OUT/srv_idle_$arm.err" "$OUT/srv_idle_$arm.out" | grep total | sed "s/^/QWEN4_IDLE $arm /"
+    grep -h "GI_PHASE" "$OUT/srv_idle_$arm.err" "$OUT/srv_idle_$arm.out" | tail -n 4 | sed "s/^/QWEN4_PHASE $arm /"
     python3 - "$OUT/srv_idle_$arm.err" "$OUT/srv_idle_$arm.out" <<'PY'
 import json, sys, collections
 tot = collections.Counter(); n = 0
