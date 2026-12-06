@@ -314,3 +314,55 @@ fn calibration_rounding_does_not_change_the_selected_answer() {
         assert!((probabilities.iter().sum::<f32>() - 1.0).abs() < 1e-6);
     }
 }
+
+/// The uncalibrated path keeps the raw winner too. Scores that round to the
+/// same f32 probability would otherwise tie, and the frontend gives a tie to
+/// the last candidate, so switching calibration on or off could change the
+/// answer.
+#[test]
+fn uncalibrated_rounding_tie_keeps_the_raw_winner() {
+    for (scores, expected) in [
+        ([-1.0, -1.00000001], "A"),
+        ([-1.00000001, -1.0], "B"),
+        ([-1.0, -1.0], "B"),
+    ] {
+        let rounded = normalize_candidate_scores(&scores).unwrap();
+        assert_eq!(
+            rounded[0], rounded[1],
+            "the case must round to a tie: {rounded:?}"
+        );
+        for temperature in [1.0, 2.0] {
+            let (request, plan) = fixture();
+            let jobs = decision_jobs(&plan);
+            let results = vec![
+                (jobs[0].clone(), result(&scores)),
+                (jobs[1].clone(), result(&[-0.5])),
+                (jobs[2].clone(), result(&[-3.0])),
+            ];
+            let calibration: Option<DecisionCalibration> = (temperature != 1.0).then(|| {
+                serde_json::from_value(serde_json::json!({
+                    "schema_version": "1",
+                    "kinds": {"choice": temperature}
+                }))
+                .unwrap()
+            });
+            let response = decision_response(
+                request,
+                &plan,
+                results,
+                DecisionReadoutUsage::default(),
+                calibration.as_ref(),
+            )
+            .unwrap();
+            let serde_json::Value::Object(answers) =
+                serde_json::to_value(response.answers).unwrap()
+            else {
+                panic!("answers must be an object");
+            };
+            assert_eq!(
+                answers["first"]["choice"], expected,
+                "scores {scores:?} at temperature {temperature}"
+            );
+        }
+    }
+}

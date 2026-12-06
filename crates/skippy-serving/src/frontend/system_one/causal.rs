@@ -309,7 +309,12 @@ fn decision_response(
                 .map_or(1.0, |(calibration, kind)| calibration.temperature(kind));
             let scores = &entry.candidate_log_probabilities;
             if temperature == 1.0 {
-                return normalize_candidate_scores(scores).map_err(openai_backend_error);
+                // Without calibration the answer is still the raw winner, so
+                // turning calibration on or off never changes it.
+                let mut probabilities =
+                    normalize_candidate_scores(scores).map_err(openai_backend_error)?;
+                keep_raw_winner(scores, &mut probabilities);
+                return Ok(probabilities);
             }
             calibrated_probabilities(scores, temperature)
         })
@@ -349,9 +354,7 @@ fn decision_response(
 ///
 /// The maximum is subtracted before the division, so a very small temperature
 /// underflows the losing candidates to zero instead of overflowing to negative
-/// infinity. Rounding to f32 can merge probabilities whose raw scores differ;
-/// a loser that then ties with or passes the raw winner is moved one step
-/// below it, because calibration changes confidence and never the selection.
+/// infinity.
 fn calibrated_probabilities(scores: &[f64], temperature: f64) -> InferenceResult<Vec<f32>> {
     if scores.len() < 2 || !scores.iter().all(|score| score.is_finite()) {
         return Err(InferenceError::backend(
@@ -368,7 +371,17 @@ fn calibrated_probabilities(scores: &[f64], temperature: f64) -> InferenceResult
         .into_iter()
         .map(|weight| (weight / sum) as f32)
         .collect();
-    // The frontend's tie rule gives an exact tie to the last candidate.
+    keep_raw_winner(scores, &mut probabilities);
+    Ok(probabilities)
+}
+
+/// Keeps the selected answer on the candidate with the highest raw score, an
+/// exact tie going to the last. Rounding to f32 can merge probabilities whose
+/// raw scores differ, and the frontend gives a tie to the last candidate, so a
+/// loser that ties with or passes the raw winner is moved one step below it:
+/// calibration changes confidence and never the selection.
+fn keep_raw_winner(scores: &[f64], probabilities: &mut [f32]) {
+    let maximum = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let winner = scores
         .iter()
         .rposition(|score| *score == maximum)
@@ -379,7 +392,6 @@ fn calibrated_probabilities(scores: &[f64], temperature: f64) -> InferenceResult
             *probability = f32::from_bits(top.to_bits() - 1);
         }
     }
-    Ok(probabilities)
 }
 
 /// Validate and record one job result without accepting duplicate candidate evidence.
