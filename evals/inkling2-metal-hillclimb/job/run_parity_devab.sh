@@ -193,8 +193,17 @@ run_bench "archive-d7-anchor" 7 "$BASE" \
 log "dumping raw results into the job log"
 for f in "$OUT"/result-*.json; do
   [[ -f "$f" ]] || continue
-  printf 'RAWRESULT %s ' "$(basename "$f" .json)"
-  grep -h '^INKLING2_RESULT ' "$f" | tail -1 || echo '(no result line)'
+  if grep -q '^INKLING2_RESULT ' "$f"; then
+    printf 'RAWRESULT %s ' "$(basename "$f" .json)"
+    grep -h '^INKLING2_RESULT ' "$f" | tail -1
+  else
+    # a failed run's result file holds the bench traceback preceded by the
+    # 40-line server log dump that dump_log() prints on failure. The last
+    # attempt lost the anchor crash reason to retain=never because only
+    # successful result lines were dumped.
+    printf 'FAILRESULT %s\n' "$(basename "$f" .json)"
+    tail -n 45 "$f"
+  fi
 done
 log "dumping path-evidence lines from the server logs"
 for f in "$OUT"/server-*.log; do
