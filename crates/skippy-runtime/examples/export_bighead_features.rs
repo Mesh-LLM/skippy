@@ -95,7 +95,8 @@ fn main() -> Result<()> {
     let (head, _) = load_bighead_from_gguf(&args.model)
         .context("read BigHead head")?
         .ok_or_else(|| anyhow!("model carries no BigHead: {}", args.model.display()))?;
-    let adapter = args.model.with_extension("lora.gguf");
+    let model_parts = model_parts_as_named(&args.model)?;
+    let adapter = adapter_loaded_by_runtime(&model_parts);
     if head.lora_required {
         ensure!(
             adapter.is_file(),
@@ -108,7 +109,6 @@ fn main() -> Result<()> {
         "[features] hashing model and LoRA; input={}",
         args.input.display()
     );
-    let model_parts = model_parts_as_named(&args.model)?;
     let model_part_digests = model_parts
         .iter()
         .map(|path| {
@@ -379,6 +379,13 @@ fn model_parts_as_named(model: &Path) -> Result<Vec<PathBuf>> {
     } else {
         parts
     })
+}
+
+/// The LoRA adapter the runtime loads for these parts. It is looked up beside
+/// the first part as that part is opened, so the resume identity has to be
+/// that file and not one beside another name for the same model.
+fn adapter_loaded_by_runtime(model_parts: &[PathBuf]) -> PathBuf {
+    model_parts[0].with_extension("lora.gguf")
 }
 
 /// An output directory that holds nothing a checkpoint refers to: no entry
@@ -727,6 +734,36 @@ mod tests {
             .is_err()
         );
         assert_eq!(fs::read_to_string(unrelated.join("notes.txt"))?, "keep");
+        Ok(())
+    }
+
+    /// A split model reached through symlinks opens its resolved shards, and
+    /// the runtime looks for the adapter beside the first of those.
+    #[cfg(unix)]
+    #[test]
+    fn adapter_identity_follows_the_first_opened_part() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let blobs = directory.path().join("blobs");
+        let snapshot = directory.path().join("snapshot");
+        fs::create_dir_all(&blobs)?;
+        fs::create_dir_all(&snapshot)?;
+        for part in ["00001", "00002"] {
+            let name = format!("bighead-{part}-of-00002.gguf");
+            let blob = blobs.join(&name);
+            fs::write(&blob, b"")?;
+            std::os::unix::fs::symlink(&blob, snapshot.join(&name))?;
+        }
+        let beside_the_name = snapshot.join("bighead-00001-of-00002.lora.gguf");
+        fs::write(&beside_the_name, "beside the name")?;
+        let first = snapshot.join("bighead-00001-of-00002.gguf");
+        let parts = model_parts_as_named(&first)?;
+        assert_eq!(parts.len(), 2);
+        let blobs = fs::canonicalize(&blobs)?;
+        assert_eq!(
+            adapter_loaded_by_runtime(&parts),
+            blobs.join("bighead-00001-of-00002.lora.gguf")
+        );
+        assert_ne!(adapter_loaded_by_runtime(&parts), beside_the_name);
         Ok(())
     }
 }
