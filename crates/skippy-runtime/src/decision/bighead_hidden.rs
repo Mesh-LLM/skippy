@@ -406,6 +406,7 @@ mod tests {
 
     fn question(n_options: usize, labels: &[&str]) -> RenderedQuestion {
         RenderedQuestion {
+            key: String::new(),
             prompt: String::new(),
             answer_pos: usize::MAX,
             option_positions: vec![usize::MAX; n_options],

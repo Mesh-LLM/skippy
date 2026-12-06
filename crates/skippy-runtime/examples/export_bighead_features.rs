@@ -235,6 +235,7 @@ fn main() -> Result<()> {
         );
 
         let mut rendered = [RenderedQuestion {
+            key: format!("line {}", line_number + 1),
             prompt: prompt.to_string(),
             answer_pos: usize::MAX,
             option_positions: vec![usize::MAX; n_options],

@@ -18,6 +18,8 @@ use super::{DecisionError, DecisionModel, DecisionOutput, DecisionRequest};
 
 /// Renders one question's prompt and records where hidden states are read.
 pub struct RenderedQuestion {
+    /// Key of the request question this prompt renders.
+    pub key: String,
     /// Prompt text forwarded to the torso.
     pub prompt: String,
     /// Token index of the `<answer>` position (query side).
@@ -106,6 +108,7 @@ pub fn render(
         prompt.push_str("</options>\n</question>\n");
         prompt.push_str(answer_marker);
         out.push(RenderedQuestion {
+            key: question.key.clone(),
             prompt,
             answer_pos: usize::MAX,
             option_positions: (0..options.len()).map(|_| usize::MAX).collect(),
@@ -121,11 +124,11 @@ pub fn render(
 /// A distribution the answer is selected from has to be probabilities. A
 /// non-finite or negative entry, or a sum away from one, means a readout or a
 /// calibration table produced something the request must not be answered from.
-fn check_distribution(kind: &str, distribution: &[f32]) -> Result<(), DecisionError> {
+fn check_distribution(kind: &str, key: &str, distribution: &[f32]) -> Result<(), DecisionError> {
     let sum: f32 = distribution.iter().sum();
     if distribution.iter().any(|p| !p.is_finite() || *p < 0.0) || (sum - 1.0).abs() > 1e-3 {
         return Err(DecisionError::Backend(anyhow::anyhow!(
-            "BigHead returned an invalid probability distribution for a {kind} question"
+            "BigHead returned an invalid probability distribution for the {kind} question {key:?}"
         )));
     }
     Ok(())
@@ -301,7 +304,7 @@ impl BigHeadModel {
                 // The training prompt renders false first, while the decision API returns true first.
                 distribution.swap(0, 1);
             }
-            check_distribution(&q.kind, &distribution)?;
+            check_distribution(&q.kind, &q.key, &distribution)?;
             probabilities.push(distribution);
             input_tokens += q.prompt_token_count;
         }
@@ -513,10 +516,14 @@ mod tests {
             vec![0.0, 1.0, 0.0, 0.0],
             vec![1.0, 0.0, 0.0, 0.0],
         ]]);
-        assert!(matches!(
-            model().decide_with_provider(&request, &mut nan),
-            Err(DecisionError::Backend(_))
-        ));
+        let error = model()
+            .decide_with_provider(&request, &mut nan)
+            .unwrap_err();
+        // A request can hold several questions of one kind; the key says which.
+        assert!(
+            error.to_string().contains("choice question \"q\""),
+            "{error}"
+        );
         let mut sound = FixedStates(vec![vec![
             vec![1.0, 0.0, 0.0, 0.0],
             vec![0.0, 1.0, 0.0, 0.0],
