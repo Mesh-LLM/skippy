@@ -1,0 +1,316 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy <ci@mesh-llm.local>
+Date: Sun, 6 Dec 2026 18:54:56 +1100
+Subject: [PATCH] ggml-metal: fuse the DSV4 hyper-connection combine with the
+ next grouped RMS norm
+
+Qwen4 ends every attention and FFN block with DSV4_HC_POST (each of the 4 streams adds
+the block output scaled by its own weight) and starts the next mix with RMS_NORM + MUL
+over those streams: 80 dependent dispatch pairs per decoded token, each tiny.
+
+GGML_METAL_FUSION_HC_POST_NORM_MUL runs them as one kernel, one threadgroup per stream
+and token: it stores the combined stream (still an output, the next residual), reduces
+its sum of squares, then writes the normalised and gamma-scaled row. The reduction uses
+the float4 path, threadgroup width and order of kernel_rms_norm_mul_f32_4, so the output
+matches the unfused ops.
+---
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp | 59 +++++++++++++++++
+ ggml/src/ggml-metal/ggml-metal-fusion.h   |  1 +
+ ggml/src/ggml-metal/ggml-metal-impl.h     | 19 ++++++
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 79 +++++++++++++++++++++++
+ ggml/src/ggml-metal/kernels/misc.metal    | 60 +++++++++++++++++
+ 5 files changed, 218 insertions(+)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index ee803a8f3..ab0657a71 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -819,6 +819,61 @@ static bool ggml_metal_fusion_check_moe_reduce(
+ 
+ // true if t is or views a tensor in a buffer marked as weights, such as a bias; the model loader marks its buffers before
+ // any graph is optimized, and tensors in unmarked or not yet allocated buffers count as non-weights in both phases
++// DSV4_HC_POST + RMS_NORM + MUL: the hyper-connection combine (no comb matrix), then the
++// grouped RMS norm of every stream and its [n_embd, hc] gamma. The combined streams stay
++// an output (they are the next residual).
++static bool ggml_metal_fusion_check_hc_post_norm_mul(
++        const ggml_metal_fusion       * fusion,
++        const ggml_tensor * const     * nodes,
++        const ggml_cgraph             * gf,
++        const int                     * node_idxs,
++              int                       idx,
++              ggml_metal_fusion_mode    mode) {
++    GGML_UNUSED(fusion);
++    GGML_UNUSED(gf);
++    GGML_UNUSED(node_idxs);
++    GGML_UNUSED(idx);
++    GGML_UNUSED(mode);
++
++    const ggml_tensor * post = nodes[0];
++    const ggml_tensor * norm = nodes[1];
++    const ggml_tensor * mul  = nodes[2];
++
++    if (post->src[3] != nullptr || norm->src[0] != post) {
++        return false;
++    }
++    const ggml_tensor * x        = post->src[0];
++    const ggml_tensor * residual = post->src[1];
++    const ggml_tensor * pw       = post->src[2];
++    const ggml_tensor * gamma    = mul->src[0] == norm ? mul->src[1] : mul->src[0];
++    if (mul->src[0] != norm && mul->src[1] != norm) {
++        return false;
++    }
++    for (const ggml_tensor * t : { x, residual, pw, gamma, post, norm, mul }) {
++        if (t->type != GGML_TYPE_F32 || t->nb[0] != sizeof(float)) {
++            return false;
++        }
++    }
++    const int64_t n_embd = post->ne[0];
++    if (n_embd % 4 != 0 || post->ne[1] != 4 || post->ne[3] != 1) {
++        return false;
++    }
++    if (!ggml_are_same_shape(post, norm) || !ggml_are_same_shape(post, mul) || !ggml_are_same_shape(post, residual)) {
++        return false;
++    }
++    if (x->ne[0] != n_embd || x->ne[1] != post->ne[2] || pw->ne[0] != post->ne[1]) {
++        return false;
++    }
++    // gamma broadcasts over tokens: [n_embd, hc] or [n_embd, hc, 1]
++    if (gamma->ne[0] != n_embd || (gamma->ne[1] != post->ne[1] && gamma->ne[1] != 1) || gamma->ne[3] != 1) {
++        return false;
++    }
++    if (gamma->ne[2] != 1 && gamma->ne[2] != post->ne[2]) {
++        return false;
++    }
++    return true;
++}
++
+ static bool ggml_metal_tensor_is_weight(const struct ggml_tensor * t) {
+     const ggml_tensor * base = t->view_src != NULL ? t->view_src : t;
+ 
+@@ -939,6 +994,8 @@ static const std::vector<ggml_op> ops_moe_reduce_8 = {
+ 
+ static const std::vector<ggml_op> ops_mul_mat_add = { GGML_OP_MUL_MAT, GGML_OP_ADD };
+ 
++static const std::vector<ggml_op> ops_hc_post_norm_mul = { GGML_OP_DSV4_HC_POST, GGML_OP_RMS_NORM, GGML_OP_MUL };
++
+ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+     { GGML_METAL_FUSION_NORM_MUL,     ops_norm_mul,         {}, false, ggml_metal_fusion_check_norm },
+     { GGML_METAL_FUSION_NORM_MUL_ADD, ops_norm_mul_add,     {}, false, ggml_metal_fusion_check_norm },
+@@ -990,6 +1047,8 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+     { GGML_METAL_FUSION_SSM_CONV_SILU, ops_ssm_conv_silu, {}, false, ggml_metal_fusion_check_ssm_conv_silu },
+ 
+     { GGML_METAL_FUSION_MUL_MAT_ADD, ops_mul_mat_add, {}, false, ggml_metal_fusion_check_mul_mat_add },
++
++    { GGML_METAL_FUSION_HC_POST_NORM_MUL, ops_hc_post_norm_mul, {0}, false, ggml_metal_fusion_check_hc_post_norm_mul },
+ };
+ 
+ // ---- alloc deps -----------------------------------------------------------
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
+index e3c03ee02..d67fcb5cf 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.h
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
+@@ -44,6 +44,7 @@ typedef enum ggml_metal_fusion_id {
+     GGML_METAL_FUSION_MOE_REDUCE,   // MUL + expert VIEWs + ADD chain (MoE output reduction)
+     GGML_METAL_FUSION_SSM_CONV_SILU, // SSM_CONV + UNARY (silu)
+     GGML_METAL_FUSION_MUL_MAT_ADD,  // MUL_MAT + ADD (residual added in the few-row MMA store)
++    GGML_METAL_FUSION_HC_POST_NORM_MUL, // DSV4_HC_POST (no comb) + RMS_NORM + MUL (Qwen4 hyper-connection combine and the next grouped norm)
+ } ggml_metal_fusion_id;
+ 
+ struct ggml_metal_fusion; // defined in ggml-metal-fusion.cpp
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+index eef727c30..1bfd2f606 100644
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -1441,6 +1441,25 @@ typedef struct {
+     uint64_t nb_d2;
+ } ggml_metal_kargs_dsv4_hc_post;
+ 
++typedef struct {
++    int32_t  n_embd;
++    int32_t  n_embd4;
++    int32_t  ne_g1;
++    int32_t  ne_g2;
++    uint64_t nb_x1;
++    uint64_t nb_r1;
++    uint64_t nb_r2;
++    uint64_t nb_p0;
++    uint64_t nb_p1;
++    uint64_t nb_g1;
++    uint64_t nb_g2;
++    uint64_t nb_o1;
++    uint64_t nb_o2;
++    uint64_t nb_y1;
++    uint64_t nb_y2;
++    float    eps;
++} ggml_metal_kargs_dsv4_hc_post_norm;
++
+ typedef struct {
+     int32_t  ne00;
+     int32_t  ne01;
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 18df6e967..7436511aa 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -1613,9 +1613,88 @@ int ggml_metal_op_top_k_mask(ggml_metal_op_t ctx, int idx) {
+     return 1;
+ }
+ 
++static int ggml_metal_op_dsv4_hc_post_norm_mul(ggml_metal_op_t ctx, int idx, int n_fuse) {
++    ggml_tensor * post = ctx->node(idx);
++    ggml_tensor * norm = ctx->node(idx + n_fuse - 2);
++    ggml_tensor * mul  = ctx->node(idx + n_fuse - 1);
++
++    GGML_ASSERT(norm->op == GGML_OP_RMS_NORM && mul->op == GGML_OP_MUL);
++
++    const ggml_tensor * x        = post->src[0];
++    const ggml_tensor * residual = post->src[1];
++    const ggml_tensor * pw       = post->src[2];
++    const ggml_tensor * gamma    = mul->src[0] == norm ? mul->src[1] : mul->src[0];
++
++    for (int i = 1; i < n_fuse; ++i) {
++        if (!ggml_metal_op_concurrency_check(ctx, ctx->node(idx + i))) {
++            ggml_metal_op_concurrency_reset(ctx);
++            break;
++        }
++    }
++
++    const char * name = "kernel_dsv4_hc_post_rms_norm_mul_f32";
++    ggml_metal_pipeline_with_params pipeline = ggml_metal_library_get_pipeline(ctx->lib, name);
++    if (!pipeline.pipeline) {
++        pipeline = ggml_metal_library_compile_pipeline(ctx->lib, name, name, nullptr);
++    }
++
++    float eps;
++    memcpy(&eps, norm->op_params, sizeof(float));
++
++    ggml_metal_kargs_dsv4_hc_post_norm args = {
++        /*.n_embd  =*/ (int32_t) post->ne[0],
++        /*.n_embd4 =*/ (int32_t) post->ne[0]/4,
++        /*.ne_g1   =*/ (int32_t) gamma->ne[1],
++        /*.ne_g2   =*/ (int32_t) gamma->ne[2],
++        /*.nb_x1   =*/ x->nb[1],
++        /*.nb_r1   =*/ residual->nb[1],
++        /*.nb_r2   =*/ residual->nb[2],
++        /*.nb_p0   =*/ pw->nb[0],
++        /*.nb_p1   =*/ pw->nb[1],
++        /*.nb_g1   =*/ gamma->nb[1],
++        /*.nb_g2   =*/ gamma->nb[2],
++        /*.nb_o1   =*/ post->nb[1],
++        /*.nb_o2   =*/ post->nb[2],
++        /*.nb_y1   =*/ mul->nb[1],
++        /*.nb_y2   =*/ mul->nb[2],
++        /*.eps     =*/ eps,
++    };
++
++    // same width as the unfused RMS norm encoder picks for this row
++    int nth = 32;
++    while (nth < args.n_embd4 && nth < ggml_metal_pipeline_max_theads_per_threadgroup(pipeline)) {
++        nth *= 2;
++    }
++    nth = std::min(nth, ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
++    nth = std::min(nth, (args.n_embd4 + 31)/32*32);
++
++    ggml_metal_encoder_t enc = ctx->enc;
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(x),        1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(residual), 2);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(pw),       3);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(gamma),    4);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(post),     5);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mul),      6);
++    ggml_metal_encoder_set_threadgroup_memory_size(enc, 32*sizeof(float), 0);
++    ggml_metal_encoder_dispatch_threadgroups(enc, post->ne[1], post->ne[2], 1, nth, 1, 1);
++
++    return n_fuse;
++}
++
+ int ggml_metal_op_dsv4_hc(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
++    if (op->op == GGML_OP_DSV4_HC_POST && op->src[3] == nullptr && ctx->use_fusion()) {
++        int n = 1;
++        const ggml_metal_fusion * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
++        if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_HC_POST_NORM_MUL) {
++            ctx->count_fusions(fusion);
++            return ggml_metal_op_dsv4_hc_post_norm_mul(ctx, idx, n);
++        }
++    }
++
+     ggml_metal_encoder_t enc = ctx->enc;
+     auto pipeline = ggml_metal_library_get_pipeline_dsv4_hc(ctx->lib, op);
+ 
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index 51b435aeb..3c6fef7bc 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -849,6 +849,66 @@ kernel void kernel_dsv4_hc_post_nocomb_f32(
+     }
+ }
+ 
++// DSV4_HC_POST (no comb) + RMS_NORM + MUL in one pass. One threadgroup per (stream, token):
++// o = x*post[stream] + residual is stored (the next residual), then y = rms_norm(o)*gamma.
++// The norm reduces float4 dot products over the same threadgroup width and in the same order
++// as kernel_rms_norm_mul_f32_4, so the result matches the unfused ops.
++kernel void kernel_dsv4_hc_post_rms_norm_mul_f32(
++        constant ggml_metal_kargs_dsv4_hc_post_norm & args,
++        device const char * x,
++        device const char * residual,
++        device const char * post,
++        device const char * gamma,
++        device       char * dst_post,
++        device       char * dst,
++        threadgroup float * shmem_f32 [[threadgroup(0)]],
++        uint3   tgpig[[threadgroup_position_in_grid]],
++        ushort3 tpitg[[thread_position_in_threadgroup]],
++        ushort  sgitg[[simdgroup_index_in_threadgroup]],
++        ushort  tiisg[[thread_index_in_simdgroup]],
++        ushort3   ntg[[threads_per_threadgroup]]) {
++    if (sgitg == 0) {
++        shmem_f32[tiisg] = 0.0f;
++    }
++
++    const int ih = tgpig.x;
++    const int it = tgpig.y;
++
++    const float w = *(device const float *) (post + ih*args.nb_p0 + it*args.nb_p1);
++
++    device const float4 * xr = (device const float4 *) (x        + it*args.nb_x1);
++    device const float4 * rr = (device const float4 *) (residual + ih*args.nb_r1 + it*args.nb_r2);
++    device       float4 * o  = (device       float4 *) (dst_post + ih*args.nb_o1 + it*args.nb_o2);
++
++    float sumf = 0.0f;
++    for (int i = tpitg.x; i < args.n_embd4; i += ntg.x) {
++        const float4 v = xr[i]*w + rr[i];
++        o[i] = v;
++        sumf += dot(v, v);
++    }
++    sumf = simd_sum(sumf);
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (tiisg == 0) {
++        shmem_f32[sgitg] = sumf;
++    }
++
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    sumf = shmem_f32[tiisg];
++    sumf = simd_sum(sumf);
++
++    const float mean  = sumf/args.n_embd;
++    const float scale = 1.0f/sqrt(mean + args.eps);
++
++    device const float4 * g = (device const float4 *) (gamma + (ih%args.ne_g1)*args.nb_g1 + (it%args.ne_g2)*args.nb_g2);
++    device       float4 * y = (device       float4 *) (dst + ih*args.nb_y1 + it*args.nb_y2);
++    for (int i = tpitg.x; i < args.n_embd4; i += ntg.x) {
++        y[i] = (o[i]*scale)*g[i];
++    }
++}
++
+ kernel void kernel_dsv4_hc_post_f32(
+         constant ggml_metal_kargs_dsv4_hc_post & args,
+         device const char * x,
+-- 
+2.54.0 (Apple Git-157)
+
