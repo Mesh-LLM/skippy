@@ -11,6 +11,7 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 OUT="${JIANYANG_ARTIFACT_DIR:-$REPO/target/qwen4-hillclimb}"; mkdir -p "$OUT"
 MODELS="${QWEN4_MODEL_DIR:-/Users/Shared/qwen4-hillclimb/models}"
 M="$MODELS/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"; D="$MODELS/Qwen4-35B-A3B-DFlash2-RadixArk-BF16.gguf"
+DRAFT="${QWEN4_DRAFT_FILE:-$D}"; DMAX="${QWEN4_DFLASH_MAX:-7}"
 PORT=19397; BASE="http://127.0.0.1:$PORT"; MODEL_ID=qwen4-35b-a3b
 EXTRA='{"chat_template_kwargs":{"reasoning_effort":"low"}}'
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -25,20 +26,29 @@ just build backend="metal" >"$OUT/build.log" 2>&1 || { tail -n 30 "$OUT/build.lo
 SKIPPY="$REPO/target/debug/skippy"; BUNDLE="$REPO/target/debug/native-runtimes"
 log "built instrumented Skippy at $(git rev-parse --short HEAD), llama.cpp $(git -C "$L" rev-parse --short HEAD)"
 SP=""
-serve() { # serve TAG ENV...
-  local tag="$1"; shift
+serve() { # serve TAG SPEC(off|dflash) ENV...
+  local tag="$1" spec="$2"; shift 2
+  local sargs=(--speculative-strategy disabled)
+  [[ "$spec" == dflash ]] && sargs=(--speculative-strategy dflash --draft-model-path "$DRAFT" --dflash-max-tokens "$DMAX")
   env "$@" "$SKIPPY" --runtime-bundle "$BUNDLE" serve --model-path "$M" --model-id "$MODEL_ID" --ctx-size 16384 --n-gpu-layers 999 \
     --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 --startup-timeout-secs 1500 \
-    --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens 7 >"$OUT/srv_$tag.out" 2>"$OUT/srv_$tag.err" &
+    "${sargs[@]}" >"$OUT/srv_$tag.out" 2>"$OUT/srv_$tag.err" &
   SP=$!; local i; for i in $(seq 1 1800); do curl -sf -m 5 "$BASE/v1/models" >/dev/null 2>&1 && return 0; kill -0 $SP 2>/dev/null || break; sleep 1; done
   log "server $tag failed"; tail -n 20 "$OUT/srv_$tag.out" "$OUT/srv_$tag.err" | cut -c1-250; SP=""; return 1
 }
 stop() { [[ -n "$SP" ]] || return 0; kill -INT $SP 2>/dev/null; local i; for i in $(seq 1 90); do kill -0 $SP 2>/dev/null || break; sleep 1; done; kill -KILL $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; }
 trap stop EXIT
-serve plain X=1 && { python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" plain "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
-serve idle GI_GPU_IDLE=1 && { python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" idle "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
-grep -ho 'GI_GPU_IDLE.*' "$OUT/srv_idle.err" "$OUT/srv_idle.out" | tail -n 1 | sed 's/^/QWEN4_IDLE /'
-serve prof GI_OP_PROFILE=1 && { CODE_BENCH_PROMPTS=2 CODE_BENCH_TOKENS=128 python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" prof "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
+if [[ "${QWEN4_IDLE_ONLY:-0}" == 1 ]]; then
+  for arm in off dflash; do
+    serve "idle_$arm" "$arm" GI_GPU_IDLE=1 && { python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" "idle_$arm" "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
+    grep -h "GI_GPU_IDLE" "$OUT/srv_idle_$arm.err" "$OUT/srv_idle_$arm.out" | sed "s/^/QWEN4_IDLE $arm /" | tail -n 6
+  done
+  log done; exit 0
+fi
+serve plain dflash X=1 && { python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" plain "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
+serve idle dflash GI_GPU_IDLE=1 && { python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" idle "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
+grep -h "GI_GPU_IDLE" "$OUT/srv_idle.err" "$OUT/srv_idle.out" | tail -n 6 | sed 's/^/QWEN4_IDLE /'
+serve prof dflash GI_OP_PROFILE=1 && { CODE_BENCH_PROMPTS=2 CODE_BENCH_TOKENS=128 python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" prof "$OUT/texts" "$EXTRA" | grep SUMMARY; stop; }
 grep -h "^GI_PROF" "$OUT/srv_prof.err" "$OUT/srv_prof.out" > "$OUT/opprof_skippy_spec.txt"
 sed 's/^/QWEN4_OPPROF /' "$OUT/opprof_skippy_spec.txt" | head -n 50
 log done

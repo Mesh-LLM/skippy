@@ -4,9 +4,8 @@ p=root+'/ggml/src/ggml-metal/ggml-metal-context.m'; s=open(p).read()
 k=s.index('#import <Metal/Metal.h>\n')+len('#import <Metal/Metal.h>\n'); s=s[:k]+hdr+s[k:]
 m=re.search(r'const int n_main = MAX\(64, 0\.1\*gf->n_nodes\);',s)
 s=s[:m.start()]+'const int gi_pct = getenv("GGML_METAL_N_MAIN_PCT") ? atoi(getenv("GGML_METAL_N_MAIN_PCT")) : 10;\n    const int n_main = MAX(64, (gi_pct*gf->n_nodes)/100);'+s[m.end():]
-# instrument every command-buffer commit inside encode_async: last "[cmd_buf commit];" in file before ggml_metal_set_abort_callback
-e=s.index('void ggml_metal_set_abort_callback'); c=s.rindex('[cmd_buf commit];',0,e)
-s=s[:c]+'gi_track(cmd_buf); '+s[c:]
+# instrument every command-buffer commit in the file
+s=s.replace('[cmd_buf commit];','gi_track(cmd_buf); [cmd_buf commit];')
 open(p,'w').write(s)
 p=root+'/ggml/src/ggml-metal/ggml-metal.cpp'; s=open(p).read()
 s=s.replace('ggml_backend_metal_set_n_cb(backend, 1);','ggml_backend_metal_set_n_cb(backend, getenv("GGML_METAL_N_CB") ? atoi(getenv("GGML_METAL_N_CB")) : 1);')
