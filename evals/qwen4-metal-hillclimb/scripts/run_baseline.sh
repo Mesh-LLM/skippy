@@ -54,9 +54,11 @@ phase() {
 stage() {
   local f="$1" sha="$2" src
   mkdir -p "$MODELS"
+  # Skippy only loads a real file (no symlinks): hard-link a verified copy on this volume.
+  [[ -L "$MODELS/$f" ]] && rm -f "$MODELS/$f" "$MODELS/$f.ok"
   if [[ -f "$MODELS/$f.ok" ]]; then return 0; fi
   for src in /Users/Shared/pi-eval/models /Users/Shared/spec-trial/models; do
-    if [[ -f "$src/$f.ok" && ! -e "$MODELS/$f" ]]; then ln -s "$src/$f" "$MODELS/$f"; log "linked $f from $src"; break; fi
+    if [[ -f "$src/$f.ok" && ! -e "$MODELS/$f" ]]; then ln "$src/$f" "$MODELS/$f" && log "hard-linked $f from $src" && break; fi
   done
   if [[ ! -e "$MODELS/$f" ]]; then
     curl -fsSL --retry 5 -C - "$URL/$f" -o "$MODELS/$f.partial" && mv "$MODELS/$f.partial" "$MODELS/$f" || return 1
@@ -81,7 +83,7 @@ start_server() {
   done
   if [[ "$ready" != 1 ]]; then
     log "server $tag is not ready after ${i}s"
-    tail -n 60 "$OUT/server_$tag.stderr.log" 2>/dev/null | cut -c1-300
+    tail -n 40 "$OUT/server_$tag.stderr.log" "$OUT/server_$tag.stdout.log" 2>/dev/null | cut -c1-300
     SERVER_PID=""
     return 1
   fi
