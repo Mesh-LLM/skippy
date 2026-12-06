@@ -39,6 +39,13 @@ arm() { # arm TAG args...
   python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" "$tag" "$OUT/texts" "$EXTRA"
   stop
 }
+if [[ -n "${QWEN4_DFLASH_SWEEP:-}" ]]; then
+  arm off_sweep --speculative-strategy disabled
+  for r in $(seq 1 "$ROUNDS"); do for dm in $QWEN4_DFLASH_SWEEP; do
+    arm "dflash_m${dm}_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$dm"
+  done; done
+  log done; exit 0
+fi
 for r in $(seq 1 "$ROUNDS"); do
   arm "off_r$r" --speculative-strategy disabled
   arm "dflash_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$DMAX"
