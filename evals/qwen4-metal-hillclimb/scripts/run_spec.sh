@@ -44,13 +44,24 @@ if [[ -n "${QWEN4_DRAFT_QUANTS:-}" ]]; then
   ( cd "$REPO" && cmake -S .deps/llama.cpp -B .deps/llama.cpp/build-q -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=OFF -DLLAMA_CURL=OFF >"$OUT/q-cmake.log" 2>&1 && \
     cmake --build .deps/llama.cpp/build-q --target llama-quantize -j 8 >"$OUT/q-build.log" 2>&1 ) || { log "FATAL: llama-quantize build"; exit 1; }
   Q="$REPO/.deps/llama.cpp/build-q/bin/llama-quantize"
+  if [[ -n "${QWEN4_DRAFT_HEADS:-}" ]]; then
+    # drafting-only output heads: Q8_0 draft layers + its own head at each listed type
+    DH="${D%-BF16.gguf}-head-F16.gguf"
+    [[ -f "$DH" ]] || /Users/Shared/qwen4-hillclimb/dflash2-convert/venv/bin/python -c "import sys; sys.path.insert(0, '/Users/Shared/qwen4-hillclimb/dflash2-convert/llama.cpp-b12969/gguf-py'); sys.argv=['x','$D','$M','$DH']; exec(open('$HERE/add_draft_head.py').read())" >"$OUT/addhead.log" 2>&1 || { log "add head failed"; tail -n 15 "$OUT/addhead.log"; }
+    for h in $QWEN4_DRAFT_HEADS; do
+      DQ="${D%-BF16.gguf}-Q8_0-head$h.gguf"
+      [[ -f "$DQ" ]] || "$Q" --output-tensor-type "$h" "$DH" "$DQ" Q8_0 >"$OUT/quant_head$h.log" 2>&1 || { log "quantize head $h failed"; tail -n 8 "$OUT/quant_head$h.log"; }
+      ls -la "$DQ" 2>/dev/null | awk '{print "QWEN4_DRAFT_FILE", $5, $9}'
+    done
+    QWEN4_DRAFT_QUANTS="Q8_0 $(for h in $QWEN4_DRAFT_HEADS; do printf 'Q8_0-head%s ' "$h"; done)"
+  fi
   for q in $QWEN4_DRAFT_QUANTS; do
     DQ="${D%-BF16.gguf}-$q.gguf"
     [[ -f "$DQ" ]] || "$Q" "$D" "$DQ" "$q" >"$OUT/quant_$q.log" 2>&1 || { log "quantize $q failed"; tail -n 8 "$OUT/quant_$q.log"; }
     ls -la "$DQ" 2>/dev/null | awk '{print "QWEN4_DRAFT_FILE", $5, $9}'
   done
   for r in $(seq 1 "$ROUNDS"); do
-    arm "draft_BF16_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$DMAX"
+    [[ -n "${QWEN4_DRAFT_HEADS:-}" ]] || arm "draft_BF16_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$DMAX"
     for q in $QWEN4_DRAFT_QUANTS; do
       DQ="${D%-BF16.gguf}-$q.gguf"; [[ -f "$DQ" ]] || continue
       arm "draft_${q}_r$r" --speculative-strategy dflash --draft-model-path "$DQ" --dflash-max-tokens "$DMAX"
