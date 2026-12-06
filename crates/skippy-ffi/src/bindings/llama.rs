@@ -518,6 +518,11 @@ pub struct llama_logit_bias {
     pub token: llama_token,
     pub bias: f32,
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct llama_adapter_lora {
+    _unused: [u8; 0],
+}
 unsafe extern "C" {
     pub fn llama_model_default_params() -> llama_model_params;
 }
@@ -598,6 +603,23 @@ unsafe extern "C" {
         fname_out: *const ::std::os::raw::c_char,
         params: *const llama_model_quantize_params,
     ) -> u32;
+}
+unsafe extern "C" {
+    pub fn llama_adapter_lora_init(
+        model: *mut llama_model,
+        path_lora: *const ::std::os::raw::c_char,
+    ) -> *mut llama_adapter_lora;
+}
+unsafe extern "C" {
+    pub fn llama_adapter_lora_free(adapter: *mut llama_adapter_lora);
+}
+unsafe extern "C" {
+    pub fn llama_set_adapters_lora(
+        ctx: *mut llama_context,
+        adapters: *mut *mut llama_adapter_lora,
+        n_adapters: usize,
+        scales: *mut f32,
+    ) -> i32;
 }
 unsafe extern "C" {
     pub fn llama_memory_seq_rm(
