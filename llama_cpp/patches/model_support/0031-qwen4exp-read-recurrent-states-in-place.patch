@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy <ci@mesh-llm.local>
+Date: Sun, 6 Dec 2026 18:26:06 +1100
+Subject: [PATCH] qwen4exp: read a steady decode's recurrent states where they
+ are
+
+Qwen4's gated delta net layers copied each sequence's 2 MB recurrent state out
+of the cache with get_rows on every decode step. build_rs_in_place reads it in
+place when the memory context allows it and falls back to build_rs otherwise,
+as qwen35 and qwen35moe already do.
+---
+ src/models/qwen4exp.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 6e59a79f2..5b49605d4 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1176,7 +1176,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
+     ggml_tensor * conv_input = build_conv_state_at(inp, conv_states_all, qkv_mixed,
+             conv_kernel_size - 1, conv_channels, il);
+ 
+-    ggml_tensor * state = build_rs(inp, ssm_states_all, hparams.n_embd_s(), n_seqs, skippy_state_kind::recurrent_ssm, il);
++    ggml_tensor * state = build_rs_in_place(inp, ssm_states_all, hparams.n_embd_s(), n_seqs, skippy_state_kind::recurrent_ssm, il);
+     state = ggml_reshape_4d(ctx0, state, head_v_dim, head_v_dim, num_v_heads, n_seqs);
+     cb(state, "state_predelta", il);
+ 
+-- 
+2.54.0 (Apple Git-157)
+
