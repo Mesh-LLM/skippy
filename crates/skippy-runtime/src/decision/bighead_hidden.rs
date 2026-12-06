@@ -84,7 +84,7 @@ fn resolve_one(
             question.n_options
         )));
     }
-    let answer = answer_position(&full, tokenize)?;
+    let answer = answer_position(&question.prompt, &full, tokenize)?;
     let mut options = Vec::with_capacity(question.option_lines.len());
     let mut cursor = 0usize;
     for option_line in &question.option_lines {
@@ -103,17 +103,34 @@ fn resolve_one(
 }
 
 /// Token index of the `<answer>` marker's final token in `full`, which was
-/// tokenized with specials. The marker closes the prompt, so it is the last
-/// token unless the vocabulary appends EOS after it. A marker whose standalone
-/// tokenization is not found at the end falls back to the final token.
-fn answer_position(full: &[i32], tokenize: &mut TokenizeFn<'_>) -> Result<usize, DecisionError> {
+/// tokenized with specials. The marker closes the prompt, so the position is
+/// the end of its standalone tokenization, allowing for one token a vocabulary
+/// appends after it. A tokenizer that splits the marker differently in context
+/// does not match that way: the prompt is then tokenized without its specials,
+/// and the marker's final token is the last of those, whatever follows them.
+fn answer_position(
+    prompt: &str,
+    full: &[i32],
+    tokenize: &mut TokenizeFn<'_>,
+) -> Result<usize, DecisionError> {
     let marker = tokenize(ANSWER_MARKER, false)?;
     for trailing in [0, 1] {
         if trailing < full.len() && full[..full.len() - trailing].ends_with(&marker) {
             return Ok(full.len() - trailing - 1);
         }
     }
-    Ok(full.len() - 1)
+    let plain = tokenize(prompt, false)?;
+    // The specials sit at the ends of the prompt, so the prompt's own tokens
+    // end where their last occurrence inside `full` ends; whatever follows
+    // them was appended by the vocabulary.
+    let trailing = if plain.is_empty() || plain.len() > full.len() {
+        0
+    } else {
+        full.windows(plain.len())
+            .rposition(|window| window == plain.as_slice())
+            .map_or(0, |start| full.len() - start - plain.len())
+    };
+    Ok(full.len() - trailing - 1)
 }
 
 pub fn resolve_positions(
@@ -465,6 +482,45 @@ mod tests {
         q.prompt = "state\n1. true\n<answer>".into();
         let positions = resolve_positions(&[q], &mut tokens).unwrap();
         assert_eq!(positions[0].answer, 3);
+    }
+
+    #[test]
+    fn answer_marker_is_located_when_the_tokenizer_splits_it_differently_in_context() {
+        // A vocabulary that adds special tokens at the ends of the prompt and
+        // reads the marker in context as one token with the newline before it:
+        // the marker's standalone tokens are not at the end of the prompt, so
+        // the position is the marker's own token, before an appended EOS.
+        for (bos, eos, expected) in [
+            (false, true, 3),
+            (true, true, 4),
+            (true, false, 4),
+            (false, false, 3),
+        ] {
+            let mut tokens = |text: &str, add_special: bool| {
+                let mut ids: Vec<i32> = Vec::new();
+                if let Some(head) = text.strip_suffix("\n<answer>") {
+                    ids.extend(head.split_whitespace().map(|word| word.len() as i32));
+                    ids.push(77);
+                } else if text == ANSWER_MARKER {
+                    ids.push(8);
+                } else {
+                    ids.extend(text.split_whitespace().map(|word| word.len() as i32));
+                }
+                if add_special {
+                    if bos {
+                        ids.insert(0, -2);
+                    }
+                    if eos {
+                        ids.push(-1);
+                    }
+                }
+                Ok(ids)
+            };
+            let mut q = question(1, &["true"]);
+            q.prompt = "state\n1. true\n<answer>".into();
+            let positions = resolve_positions(&[q], &mut tokens).unwrap();
+            assert_eq!(positions[0].answer, expected, "bos={bos} eos={eos}");
+        }
     }
 
     #[test]
