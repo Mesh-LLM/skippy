@@ -122,7 +122,8 @@ to expose the speech backend on a host listener. [Audio HTTP routes](/http-api/#
 This example runs a MiniLM text embedding and transcribes a WAV file with a
 Whisper ONNX bundle in the same process. Use a Skippy CLI and source checkout
 that include ONNX support. Pin the checkout to a full commit and keep both
-Skippy crates on that revision.
+Skippy crates on that revision. The `dynamic-native-runtime` feature avoids a
+static native build; this ONNX example does not load a native GGUF runtime.
 
 ```console
 SKIPPY_SRC=/absolute/path/to/skippy
@@ -130,7 +131,7 @@ cargo new skippy-embedded-demo
 cd skippy-embedded-demo
 cargo add anyhow
 cargo add tokio --features macros,rt-multi-thread
-cargo add --path "$SKIPPY_SRC/crates/skippy-api" --features onnx
+cargo add --path "$SKIPPY_SRC/crates/skippy-api" --features onnx,dynamic-native-runtime
 cargo add --path "$SKIPPY_SRC/crates/skippy-inference-api"
 ```
 
@@ -223,8 +224,9 @@ async fn main() -> Result<()> {
 ```
 
 Download the example models with Skippy and pass the returned graph paths to
-the program. Use an English WAV recording at `recording.wav`. This shell
-example uses `jq` to read each path from the CLI output.
+the program. Use an English WAV recording at `recording.wav`: 16 kHz, mono or
+stereo, encoded as PCM16 or IEEE float32, and no longer than 30 seconds. This
+shell example uses `jq` to read each path from the CLI output.
 
 ```console
 minilm=$(skippy models download Xenova/all-MiniLM-L6-v2@751bff37182d3f1213fa05d7196b954e230abad9:onnx --json | jq -er '.path')
