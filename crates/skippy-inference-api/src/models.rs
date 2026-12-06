@@ -1,6 +1,6 @@
 use std::{error::Error, fmt};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::common::now_unix_secs;
 
@@ -53,12 +53,44 @@ pub struct ModelsResponse {
     pub data: Vec<ModelObject>,
 }
 
+/// Task models discoverable through `/skippy/v1/models`.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelTask {
+    DocumentOcr,
+    ImageTextSimilarity,
+    Transcription,
+    DepthEstimation,
+    TextEmbedding,
+    ImageClassification,
+}
+
+/// Task and format facts produced by the model runtime and exposed through
+/// Skippy model discovery. Consumers can preserve these facts when building
+/// richer catalogs, while adding their own provider and availability data.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ModelMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workload_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_modalities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_modalities: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ModelObject {
     pub id: String,
     pub object: &'static str,
     pub created: u64,
     pub owned_by: String,
+    /// A task-specific model is omitted from the compatibility model listing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<ModelTask>,
     /// Render-only observations of the reasoning controls the selected chat
     /// template reacted to, when this model was probed.
     ///
@@ -66,6 +98,10 @@ pub struct ModelObject {
     /// not off. See [`crate::thinking`] for what these observations can claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<crate::thinking::ThinkingControls>,
+    /// Runtime-produced task metadata for non-generation models and runtimes
+    /// that expose more detail than the compatibility `task` field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<ModelMetadata>,
 }
 
 impl ModelObject {
@@ -81,7 +117,20 @@ impl ModelObject {
             created: now_unix_secs(),
             owned_by: "skippy-runtime".to_string(),
             thinking: None,
+            task: None,
+            metadata: None,
         })
+    }
+
+    pub fn with_task(mut self, task: ModelTask) -> Self {
+        self.task = Some(task);
+        self
+    }
+
+    /// Attaches runtime-produced discovery metadata to this model.
+    pub fn with_metadata(mut self, metadata: ModelMetadata) -> Self {
+        self.metadata = Some(metadata);
+        self
     }
 
     /// Attaches render-only reasoning-control observations to this model object.
