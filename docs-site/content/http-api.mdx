@@ -36,22 +36,47 @@ Example `200 OK` response from a listener serving a chat model and two task mode
       "object": "model",
       "created": 1796446800,
       "owned_by": "skippy-onnx",
-      "task": "text_embedding"
+      "task": "text_embedding",
+      "metadata": {
+        "workload_class": "embedding",
+        "artifact_format": "onnx",
+        "operations": ["embedding"],
+        "input_modalities": ["text"],
+        "output_modalities": ["embedding"]
+      }
     },
     {
       "id": "whisper",
       "object": "model",
       "created": 1796446800,
       "owned_by": "skippy-onnx",
-      "task": "transcription"
+      "task": "transcription",
+      "metadata": {
+        "workload_class": "transcription",
+        "artifact_format": "onnx",
+        "operations": ["transcription"],
+        "input_modalities": ["audio"],
+        "output_modalities": ["text"]
+      }
     }
   ]
 }
 ```
 
 `GET /v1/models` is the compatibility listing for OpenAI and Anthropic generation
-clients. On this listener it returns the `chat` entry. Use the `task` field from
-Skippy discovery to choose an inference endpoint for the other entries.
+clients. On this listener it returns the `chat` entry. The `task` field remains
+available for compatibility; `metadata` gives consumers a richer description of
+the workload, artifact format, operation, and input and output modalities.
+ONNX models report `artifact_format: "onnx"` and these task facts:
+
+| Task | Workload class | Operation | Input → output modalities |
+| --- | --- | --- | --- |
+| `document_ocr` | `document_ocr` | `document_ocr` | image → text |
+| `image_text_similarity` | `image_text_similarity` | `image_text_similarity` | image, text → `similarity_scores` |
+| `transcription` | `transcription` | `transcription` | audio → text |
+| `depth_estimation` | `depth_estimation` | `depth_estimation` | image → `depth_map` |
+| `text_embedding` | `embedding` | `embedding` | text → embedding |
+| `image_classification` | `image_classification` | `image_classification` | image → labels |
 
 For `text_embedding` and `transcription`, see [Embed text](#embed-text) and
 [Transcribe audio](#transcribe-audio). The [document and image table](#documents-and-images)

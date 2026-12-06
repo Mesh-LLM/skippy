@@ -12,8 +12,8 @@ use std::{
 use async_trait::async_trait;
 use skippy_inference_api::{
     AudioTranscriptionRequest, AudioTranscriptionResponse, EmbeddingResponse, EmbeddingsRequest,
-    InferenceBackend, InferenceError, InferenceRequestContext, InferenceResult, ModelObject,
-    ModelTask,
+    InferenceBackend, InferenceError, InferenceRequestContext, InferenceResult, ModelMetadata,
+    ModelObject, ModelTask,
     embeddings::{Embedding, EmbeddingInput},
     generation::{GenerationEventStream, GenerationRequest, GenerationResponse},
     model_dispatch::BackendLease,
@@ -44,15 +44,10 @@ impl Backend {
     }
 
     pub(crate) fn model_object(model: &Model) -> ModelObject {
-        let task = match model.task() {
-            OnnxTask::DocumentOcr => ModelTask::DocumentOcr,
-            OnnxTask::ImageTextSimilarity => ModelTask::ImageTextSimilarity,
-            OnnxTask::Transcription => ModelTask::Transcription,
-            OnnxTask::DepthEstimation => ModelTask::DepthEstimation,
-            OnnxTask::TextEmbedding => ModelTask::TextEmbedding,
-            OnnxTask::ImageClassification => ModelTask::ImageClassification,
-        };
-        let mut object = ModelObject::new(model.id()).with_task(task);
+        let (task, metadata) = discovery_metadata(model.task());
+        let mut object = ModelObject::new(model.id())
+            .with_task(task)
+            .with_metadata(metadata);
         object.owned_by = "skippy-onnx".into();
         object
     }
@@ -104,6 +99,63 @@ impl Backend {
                 result.map_err(|_| InferenceError::timeout("ONNX request deadline exceeded"))?,
         }
     }
+}
+
+fn discovery_metadata(task: OnnxTask) -> (ModelTask, ModelMetadata) {
+    let (task, workload_class, operation, inputs, outputs) = match task {
+        OnnxTask::DocumentOcr => (
+            ModelTask::DocumentOcr,
+            "document_ocr",
+            "document_ocr",
+            &["image"][..],
+            &["text"][..],
+        ),
+        OnnxTask::ImageTextSimilarity => (
+            ModelTask::ImageTextSimilarity,
+            "image_text_similarity",
+            "image_text_similarity",
+            &["image", "text"][..],
+            &["similarity_scores"][..],
+        ),
+        OnnxTask::Transcription => (
+            ModelTask::Transcription,
+            "transcription",
+            "transcription",
+            &["audio"][..],
+            &["text"][..],
+        ),
+        OnnxTask::DepthEstimation => (
+            ModelTask::DepthEstimation,
+            "depth_estimation",
+            "depth_estimation",
+            &["image"][..],
+            &["depth_map"][..],
+        ),
+        OnnxTask::TextEmbedding => (
+            ModelTask::TextEmbedding,
+            "embedding",
+            "embedding",
+            &["text"][..],
+            &["embedding"][..],
+        ),
+        OnnxTask::ImageClassification => (
+            ModelTask::ImageClassification,
+            "image_classification",
+            "image_classification",
+            &["image"][..],
+            &["labels"][..],
+        ),
+    };
+    (
+        task,
+        ModelMetadata {
+            workload_class: Some(workload_class.to_owned()),
+            artifact_format: Some("onnx".to_owned()),
+            operations: vec![operation.to_owned()],
+            input_modalities: inputs.iter().map(|value| (*value).to_owned()).collect(),
+            output_modalities: outputs.iter().map(|value| (*value).to_owned()).collect(),
+        },
+    )
 }
 
 #[async_trait]
