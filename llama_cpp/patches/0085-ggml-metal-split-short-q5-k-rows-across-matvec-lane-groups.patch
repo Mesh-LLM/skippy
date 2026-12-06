@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy <ci@mesh-llm.local>
+Date: Sun, 6 Dec 2026 18:31:02 +1100
+Subject: [PATCH] ggml-metal: split short Q5_K rows across the matvec lane
+ groups
+
+kernel_mul_mv_q5_K_f32 strides 4 lane groups over the 256-value superblocks of one row.
+A row of 512 values has 2 superblocks, so half of every simdgroup idled: Qwen4's
+routed-expert down projections (ne00 = 512) ran at about 120 GB/s on an M5 Pro.
+
+With fewer than 4 superblocks per row (and nb dividing 4), FC_mul_mv_split now gives
+each group of nb lane groups its own slice of N_R0_Q5_K_SPLIT = 4 rows, as the IQ split
+kernels already do. Each lane does the same arithmetic per superblock, so the row sums
+are unchanged. Applies to mul_mv and mul_mv_id.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp | 14 ++++++
+ ggml/src/ggml-metal/ggml-metal-impl.h     |  1 +
+ ggml/src/ggml-metal/kernels/mul_mv.metal  | 54 ++++++++++++++++++-----
+ 3 files changed, 57 insertions(+), 12 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 73d505e9a..23cc0232d 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1183,6 +1183,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+             {
+                 nsg = N_SG_Q5_K;
+                 nr0 = N_R0_Q5_K;
++
++                // short rows (fewer than 4 superblocks): spread the rows across the lane groups
++                const int nb = ne00/256; // QK_K
++                if (nb < 4 && (4 % nb) == 0) {
++                    nr0 = N_R0_Q5_K_SPLIT;
++                    split = true;
++                }
+             } break;
+         case GGML_TYPE_Q6_K:
+             {
+@@ -1495,6 +1502,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+             {
+                 nsg = N_SG_Q5_K;
+                 nr0 = N_R0_Q5_K;
++
++                // short rows (fewer than 4 superblocks): spread the rows across the lane groups
++                const int nb = ne00/256; // QK_K
++                if (nb < 4 && (4 % nb) == 0) {
++                    nr0 = N_R0_Q5_K_SPLIT;
++                    split = true;
++                }
+             } break;
+         case GGML_TYPE_Q6_K:
+             {
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+index bac41d524..eef727c30 100644
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -64,6 +64,7 @@
+ 
+ #define N_R0_Q5_K 1
+ #define N_SG_Q5_K 2
++#define N_R0_Q5_K_SPLIT 4
+ 
+ #define N_R0_Q6_K 2
+ #define N_SG_Q6_K 2
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+index 08873502e..ee98ca040 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -1639,6 +1639,11 @@ kernel void kernel_mul_mv_q4_K_f32(
+     kernel_mul_mv_q4_K_f32_impl<N_R0_Q4_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
++// FC_mul_mv_split: for nb < 4 superblocks per row (nb divides 4), the 4 lane groups that
++// normally stride over the superblocks of one row split into 4/nb groups of nb, and each
++// group takes a slice of the nr0 rows. Every lane does the same arithmetic per superblock
++// as the unsplit kernel, so the row sums are identical; short rows (e.g. ne00 = 512) stop
++// leaving half of each simdgroup idle.
+ template<int nr0, typename args_t>
+ void kernel_mul_mv_q5_K_f32_impl(
+         args_t args,
+@@ -1662,8 +1667,21 @@ void kernel_mul_mv_q5_K_f32_impl(
+     const uint i12 = im%FC_mul_mv_ne12;
+     const uint i13 = im/FC_mul_mv_ne12;
+ 
+-    const uint64_t offset0 = first_row*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
+-    const uint64_t offset1 =        r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
++    const short tid = tiisg/4;
++    const short ix4 = tiisg%4;
++    const short iq  = tid/4;
++    const short ir  = tid%4;
++
++    const short ntx  = FC_mul_mv_split ? (short) nb : 4;
++    const short nrep = 4 / ntx;
++    const short ix   = ix4 % ntx;
++    const short irep = ix4 / ntx;
++
++    const short row0 = (nr0 * irep      ) / nrep;
++    const short row1 = (nr0 * (irep + 1)) / nrep;
++
++    const uint64_t offset0 = (first_row + row0)*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++    const uint64_t offset1 =                r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
+ 
+     device const block_q5_K * x = (device const block_q5_K *) (src0 + offset0);
+     device const float     * yy = (device const float      *) (src1 + offset1);
+@@ -1676,11 +1694,6 @@ void kernel_mul_mv_q5_K_f32_impl(
+     constexpr uint16_t kmask2 = 0x0f0f;
+     constexpr uint16_t kmask3 = 0xc0c0;
+ 
+-    const short tid = tiisg/4;
+-    const short ix  = tiisg%4;
+-    const short iq  = tid/4;
+-    const short ir  = tid%4;
+-
+     const short l0 = 8*ir;
+     const short q_offset = 32*iq + l0;
+     const short y_offset = 64*iq + l0;
+@@ -1695,7 +1708,7 @@ void kernel_mul_mv_q5_K_f32_impl(
+ 
+     device const float * y1 = yy + ix*QK_K + y_offset;
+ 
+-    for (int i = ix; i < nb; i += 4) {
++    for (int i = ix; i < nb; i += ntx) {
+         device const uint8_t * q1 = x[i].qs + q_offset;
+         device const uint8_t * qh = x[i].qh + l0;
+         device const half * dh = &x[i].d;
+@@ -1710,7 +1723,7 @@ void kernel_mul_mv_q5_K_f32_impl(
+             yh[l+8] = y2[l+32]; sumy[3] += yh[l+8];
+         }
+ 
+-        for (short row = 0; row < nr0; ++row) {
++        for (short row = row0; row < row1; ++row) {
+             device const uint8_t * q2 = q1 + 64;
+ 
+             sc16[0] = a[0] & kmask1;
+@@ -1744,7 +1757,7 @@ void kernel_mul_mv_q5_K_f32_impl(
+             a  += args.nb01/2;
+         }
+ 
+-        y1 += 4 * QK_K;
++        y1 += ntx * QK_K;
+     }
+ 
+     device float * dst_f32 = (device float *) dst + (uint64_t)im*args.ne0*args.ne1 + (uint64_t)r1*args.ne0;
+@@ -1757,6 +1770,23 @@ void kernel_mul_mv_q5_K_f32_impl(
+     }
+ }
+ 
++template<typename args_t>
++void kernel_mul_mv_q5_K_f32_disp(
++        args_t args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    if (FC_mul_mv_split) {
++        kernel_mul_mv_q5_K_f32_impl<N_R0_Q5_K_SPLIT, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
++    } else {
++        kernel_mul_mv_q5_K_f32_impl<N_R0_Q5_K, args_t>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
++    }
++}
++
+ [[host_name("kernel_mul_mv_q5_K_f32")]]
+ kernel void kernel_mul_mv_q5_K_f32(
+         constant ggml_metal_kargs_mul_mv & args,
+@@ -1767,7 +1797,7 @@ kernel void kernel_mul_mv_q5_K_f32(
+         ushort tiisg[[thread_index_in_simdgroup]],
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+ 
+-    kernel_mul_mv_q5_K_f32_impl<N_R0_Q5_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
++    kernel_mul_mv_q5_K_f32_disp<constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
+ template<int nr0, typename args_t>
+@@ -3538,7 +3568,7 @@ template [[host_name("kernel_mul_mv_id_nvfp4_f32")]]   kernel kernel_mul_mv_id_t
+ template [[host_name("kernel_mul_mv_id_q2_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q2_K_f32_impl   <N_R0_Q2_K>>>;
+ template [[host_name("kernel_mul_mv_id_q3_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q3_K_f32_impl   <N_R0_Q3_K>>>;
+ template [[host_name("kernel_mul_mv_id_q4_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q4_K_f32_impl   <N_R0_Q4_K>>>;
+-template [[host_name("kernel_mul_mv_id_q5_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q5_K_f32_impl   <N_R0_Q5_K>>>;
++template [[host_name("kernel_mul_mv_id_q5_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q5_K_f32_disp<ggml_metal_kargs_mul_mv>>>;
+ template [[host_name("kernel_mul_mv_id_q6_K_f32")]]    kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_q6_K_f32_impl   <N_R0_Q6_K>>>;
+ template [[host_name("kernel_mul_mv_id_iq1_s_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq1_s_f32_disp<ggml_metal_kargs_mul_mv>>>;
+ template [[host_name("kernel_mul_mv_id_iq1_m_f32")]]   kernel kernel_mul_mv_id_t kernel_mul_mv_id<mmv_fn<kernel_mul_mv_iq1_m_f32_disp<ggml_metal_kargs_mul_mv>>>;
+-- 
+2.54.0 (Apple Git-157)
+
