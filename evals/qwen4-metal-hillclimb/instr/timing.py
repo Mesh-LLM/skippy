@@ -55,3 +55,33 @@ new2 = '''        // The noise block is scratch; only target features persist.
 t = t.replace(old2, new2, 1)
 r.write_text(t)
 print("phase timers added")
+
+c = root / ".deps/llama.cpp/src/llama-context.cpp"; u = c.read_text()
+hdr2 = """#include <chrono>
+#include <cstdlib>
+namespace { struct gi_ctx_t { double build = 0, inputs = 0, compute = 0; long n = 0, reused = 0, built = 0; long tok = 0; }; static gi_ctx_t gi_c;
+static bool gi_c_on() { static int on = -1; if (on < 0) on = std::getenv("SKIPPY_PHASE_TIMING") ? 1 : 0; return on == 1; }
+static double gi_c_now() { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); } }
+"""
+u = hdr2 + u
+o1 = "    if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {"
+assert o1 in u
+u = u.replace(o1, "    const double gi_b0 = gi_c_now(); bool gi_reused = false;\n" + o1, 1)
+o2 = "        n_reused++;\n    } else {"
+assert o2 in u
+u = u.replace(o2, "        n_reused++; gi_reused = true;\n    } else {", 1)
+o3 = "    // set the input data for the input tensors\n    {"
+assert o3 in u
+u = u.replace(o3, "    const double gi_b1 = gi_c_now();\n" + o3, 1)
+o4 = "    // submits the graph; the device may still be running it on return"
+assert o4 in u
+u = u.replace(o4, "    const double gi_b2 = gi_c_now();\n" + o4, 1)
+o5 = "    if (receipt_capture) {\n        skippy_receipt_report_ubatch(*receipt_capture, sched.get(), ubatch, mctx, *res);\n    }\n\n    ret = GGML_STATUS_SUCCESS;"
+assert o5 in u
+u = u.replace(o5, """    if (gi_c_on()) { const double gi_b3 = gi_c_now(); gi_c.n++; gi_c.tok += ubatch.n_tokens; if (gi_reused) gi_c.reused++; else gi_c.built++;
+        gi_c.build += gi_b1 - gi_b0; gi_c.inputs += gi_b2 - gi_b1; gi_c.compute += gi_b3 - gi_b2;
+        if (gi_c.n % 500 == 0) { fprintf(stderr, "GI_PHASE ubatch n=%ld built=%ld reused=%ld avg_tokens=%.2f build_alloc_ms=%.3f set_inputs_ms=%.3f compute_submit_ms=%.3f\\n",
+            gi_c.n, gi_c.built, gi_c.reused, (double)gi_c.tok/gi_c.n, gi_c.build/gi_c.n/1000, gi_c.inputs/gi_c.n/1000, gi_c.compute/gi_c.n/1000); } }
+""" + o5, 1)
+c.write_text(u)
+print("ubatch timers added")
