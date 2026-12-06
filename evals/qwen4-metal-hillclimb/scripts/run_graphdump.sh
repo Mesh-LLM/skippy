@@ -15,13 +15,13 @@ cd "$REPO" && just llama-prepare >"$OUT/prepare.log" 2>&1 || exit 1
 W=.deps/llama.cpp
 cmake -S "$W" -B "$W/build-dump" -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=OFF >"$OUT/cmake.log" 2>&1 || exit 1
 cmake --build "$W/build-dump" --target llama-eval-callback llama-bench -j 8 >"$OUT/build.log" 2>&1 || { grep error "$OUT/build.log" | head; exit 1; }
-"$W/build-dump/bin/llama-eval-callback" -m "$M" -ngl 999 -fa on -p "Hi" -n 1 --no-warmup >"$OUT/evalcb.log" 2>&1
+"$W/build-dump/bin/llama-eval-callback" -m "$M" -ngl 999 -fa on -p "Hi" -n 1 >"$OUT/evalcb.log" 2>&1
 python3 - "$OUT/evalcb.log" <<'PY'
 import re,sys
 rows=[]
 for l in open(sys.argv[1], errors="replace"):
-    m=re.match(r'ggml_debug:\s+(\S+)\s+=\s+\((\w+)\)\s+(\w+)\((.*?)\)\s+=\s+\{([^}]*)\}', l)
-    if m: rows.append((m.group(1), m.group(3), m.group(5).replace(" ","")))
+    m=re.match(r'^\S+:\s+(\S+) = \((\w+)\)\s+(\S+)\(.*\) = \{([^}]*)\}\s*$', l)
+    if m: rows.append((m.group(1), m.group(3), m.group(4).replace(" ","")))
 print("QWEN4_GRAPH nodes=%d" % len(rows))
 def layer(il):
     out=[]; on=False
