@@ -1,26 +1,25 @@
-From 5316b16842d46f90f681a15773f1f847d6bead33 Mon Sep 17 00:00:00 2001
+From 4b5aca70910a9b2362f1687bb89d8d2f070f784d Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Sat, 5 Dec 2026 09:15:52 +1100
 Subject: [PATCH] docs: drop the upstream agent confirmation gate
 
 Skippy maintains its own contributor workflow. Remove the blanket prompt for additional confirmation on large changes or new patterns from the vendored agent guide.
 ---
- AGENTS.md | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
+ AGENTS.md | 1 -
+ 1 file changed, 1 deletion(-)
 
 diff --git a/AGENTS.md b/AGENTS.md
-index 36390a6b4ad6dd96da2557d95bcde4141ea1f553..198235b0dc8de861a790634a88a8a086c0e85a93 100644
+index eac59136b..1f42ab9df 100644
 --- a/AGENTS.md
 +++ b/AGENTS.md
-@@ -82,7 +82,7 @@ These points are extremely important - failing to follow them won't necessarily
-     - Note: Remind yourself of this point regularly, as it often gets lost between context compactions
- - Prefer reusing existing infrastructure over introducing new components. Avoid invasive changes that add whole new subsystems or risk breaking existing behavior
- - Do NOT split a line into multiple lines mid-sentence, do NOT try to force the line to fit a fixed number of characters
--- Before writing any code, read all relevant files and understand the existing patterns - your changes must blend in with the surrounding codebase. If the change is large or introduces a new pattern, **PAUSE and ask the user for confirmation** before proceeding; remind them that large changes submitted without prior discussion are likely to be rejected by maintainers
-+- Before writing any code, read all relevant files and understand the existing patterns - your changes must blend in with the surrounding codebase.
+@@ -47,7 +47,6 @@ If the work is duplicate or busywork, **do not proceed**. Tell the user briefly
+ - Read [skills/code-review/SKILL.md](skills/code-review/SKILL.md). It has the full set of rules (scope, security, testing, per-area) that the change will be reviewed against.
+ - Make sure the user owns the design choices and can defend them without you. Do not generate changes too large for the user to review.
+ - Read all relevant files and follow the existing patterns. Prefer reusing existing infrastructure over adding new components.
+-- If the change is large or introduces a new pattern, PAUSE and ask the user for confirmation. Remind them that large changes without prior discussion in an issue are likely to be rejected.
  
- Common mistakes that AI agents usually make:
- - Write comments first then write code: this usually leads to extensive redundant comments. Instead, write code first, then add comments later to places that absolutely need them
+ ## Code style
+ 
 -- 
 2.56.0
 

@@ -1,4 +1,4 @@
-From ee93ff55145e6a243a4f050b8d44c495ac8d11ca Mon Sep 17 00:00:00 2001
+From 123988218474cc4a9d984d84b5075f0d97f1d8ad Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 30 Nov 2026 17:20:29 +1100
 Subject: [PATCH] models: batch the inkling2 attention projections
@@ -16,7 +16,7 @@ batching off for same-binary A/B measurement
  3 files changed, 127 insertions(+), 7 deletions(-)
 
 diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
-index 5c1a701b5..3d2ea4304 100644
+index 893385e75..dd6eda20b 100644
 --- a/src/models/inkling2-loop.cpp
 +++ b/src/models/inkling2-loop.cpp
 @@ -1,6 +1,8 @@
@@ -37,7 +37,7 @@ index 5c1a701b5..3d2ea4304 100644
      const int start = m.core_start;
      const int end   = m.core_end;
 diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 2f9a344fc..85c5968b0 100644
+index bd6b920dd..f37864055 100644
 --- a/src/models/inkling2.cpp
 +++ b/src/models/inkling2.cpp
 @@ -1,6 +1,98 @@
@@ -139,7 +139,7 @@ index 2f9a344fc..85c5968b0 100644
  void llama_model_inkling2::load_arch_hparams(llama_model_loader & ml) {
      ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
      ml.get_key(LLM_KV_ATTENTION_QK_CLIP,           hparams.f_qk_clip);
-@@ -327,17 +419,35 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+@@ -350,17 +442,35 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
  
      // self-attention
      {
@@ -179,22 +179,21 @@ index 2f9a344fc..85c5968b0 100644
  
          if (!is_swa) {
              Qcur = ggml_mul(ctx0, Qcur, tau);
-@@ -354,13 +464,11 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
-         const int64_t n_stream = (is_swa ? attn->self_attn_mask_swa.raw : attn->self_attn_mask.raw)->ne[3];
-         const int64_t n_kv     = rel_pos->ne[0];
+@@ -372,12 +482,10 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+         cb(Vcur, "Vcur", il);
+         cb(Rcur, "Rcur", il);
  
 -        ggml_tensor * sinks = build_lora_mm(layer.attn_sink_proj, inputs[0]);
 -
-         // project r on the bias table first, then gather by distance: only the gathered bias is n_kv x n_tokens x n_head
          ggml_tensor * table = ggml_mul_mat(ctx0, ggml_pad(ctx0, layer.attn_rel_bias, 0, 1, 0, 0), Rcur);
  
          // the sink logit t is per query: exp(s - t)/(1 + sum(exp(s - t))) = exp(s)/(exp(t) + sum(exp(s))), with a zero sink
 -        table = ggml_sub(ctx0, table, ggml_reshape_3d(ctx0, sinks, 1, n_head, n_tokens));
 +        table = ggml_sub(ctx0, table, sinks);
-         table = ggml_cont(ctx0, ggml_permute(ctx0, table, 1, 0, 2, 3));
  
-         ggml_tensor * kq_b = ggml_get_rows(ctx0, table, rel_pos);
-@@ -448,6 +556,7 @@ void llama_model_inkling2::graph::build_output(ggml_tensor * cur, const std::vec
+         // one zero tensor per head count for the whole graph
+         ggml_tensor *& zero = zero_sinks[n_head];
+@@ -469,6 +577,7 @@ void llama_model_inkling2::graph::build_output(ggml_tensor * cur, const std::vec
  }
  
  llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
@@ -203,10 +202,10 @@ index 2f9a344fc..85c5968b0 100644
  
      ggml_tensor * cur = build_inp_embd(model.tok_embd);
 diff --git a/src/models/models.h b/src/models/models.h
-index 5e5a66861..e31a72c7a 100644
+index 780496d75..b8fce0e1e 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
-@@ -2591,6 +2591,7 @@ struct llama_model_inkling2 : public llama_model_base {
+@@ -2838,6 +2838,7 @@ struct llama_model_inkling2 : public llama_model_base {
      void load_arch_hparams(llama_model_loader & ml) override;
      void load_arch_tensors(llama_model_loader & ml) override;
      uint32_t graph_nodes_per_tensor() const override { return 32; }
@@ -214,7 +213,7 @@ index 5e5a66861..e31a72c7a 100644
  
      // the layers stored in the file
      virtual int n_layer_phys() const { return hparams.n_layer(); }
-@@ -2608,6 +2609,13 @@ struct llama_model_inkling2 : public llama_model_base {
+@@ -2855,6 +2856,13 @@ struct llama_model_inkling2 : public llama_model_base {
          mutable ggml_tensor * ctrl_gf[LOOP_CTRL_COUNT] = {};
      };
  

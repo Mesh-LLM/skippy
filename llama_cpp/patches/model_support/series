@@ -27,5 +27,4 @@
 0027-skippy-reserve-resident-checkpoint-buffers-from-the.patch
 0028-models-batch-inkling2-ctrl-gf.patch
 0029-models-batch-inkling2-attn-projections.patch
-0030-models-drop-redundant-inkling2-cont-copies.patch
-0031-models-repack-inkling2-iq4-nl-experts-for-the-soa-gemv.patch
+0030-models-repack-inkling2-iq4-nl-experts-for-the-soa-gemv.patch
