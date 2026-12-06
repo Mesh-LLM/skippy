@@ -29,3 +29,4 @@
 0029-skippy-retry-disabled-reasoning-with-off-effort.patch
 0030-qwen4exp-allocate-mtp-replay-inputs.patch
 0031-qwen4exp-read-recurrent-states-in-place.patch
+0032-qwen4exp-tap-the-mixed-attention-input-for-dflash.patch

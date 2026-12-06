@@ -18,9 +18,9 @@ index a3cd1cb97f4ad80806144c4a19924e752c72e22b..fa0278407a59c6db63a6ccf6532007bf
      for (int il = 0; il < n_layer; ++il) {
 +        begin_block(res_hc, il);
 +
-         if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
-             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
-             cb(res->t_layer_inp[il], "layer_inp", il);
+         if (hparams.is_ple(il)) {
+             res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, il);
+         }
 @@ -552,6 +554,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
  
          // "l_last" is the layer output name that build_cvec and imatrix look for

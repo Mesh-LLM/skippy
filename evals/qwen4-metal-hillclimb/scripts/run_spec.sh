@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Qwen4 + DFlash2 through Skippy serve on this node: no speculation vs --speculative-strategy
+# dflash with the converted RadixArk draft, alternating, on 8 greedy coding prompts. Greedy text
+# must be identical between the arms (speculation is lossless). The job's build step has run
+# `just build backend="metal"`. Written for bash 3.2.
+set +e
+set -uo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin:$PATH"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$HERE/../../.." && pwd)"
+OUT="${JIANYANG_ARTIFACT_DIR:-$REPO/target/qwen4-hillclimb}"; mkdir -p "$OUT"
+SKIPPY="$REPO/target/debug/skippy"; BUNDLE="$REPO/target/debug/native-runtimes"
+MODELS="${QWEN4_MODEL_DIR:-/Users/Shared/qwen4-hillclimb/models}"
+M="$MODELS/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
+D="$MODELS/Qwen4-35B-A3B-DFlash2-RadixArk-BF16.gguf"
+PORT=19357; BASE="http://127.0.0.1:$PORT"; MODEL_ID=qwen4-35b-a3b
+EXTRA='{"chat_template_kwargs":{"reasoning_effort":"low"}}'
+ROUNDS="${QWEN4_SPEC_ROUNDS:-2}"; DMAX="${QWEN4_DFLASH_MAX:-7}"
+SERVER_PID=""
+log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+QWEN4_MODEL_DIR="$MODELS" bash "$HERE/stage_model.sh" || exit 1
+QWEN4_MODEL_DIR="$MODELS" bash "$HERE/stage_dflash2.sh" || exit 1
+[[ -f "$D.ok" ]] || { log "FATAL: draft missing"; exit 1; }
+start() { # start TAG [extra skippy args...]
+  local tag="$1"; shift; local i ready=0
+  "$SKIPPY" --runtime-bundle "$BUNDLE" serve --model-path "$M" --model-id "$MODEL_ID" --ctx-size 16384 --n-gpu-layers 999 \
+    --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 --startup-timeout-secs 1500 "$@" \
+    >"$OUT/server_$tag.stdout.log" 2>"$OUT/server_$tag.stderr.log" &
+  SERVER_PID=$!
+  for i in $(seq 1 1800); do curl -sf -m 5 "$BASE/v1/models" >/dev/null 2>&1 && { ready=1; break; }; kill -0 "$SERVER_PID" 2>/dev/null || break; sleep 1; done
+  if [[ "$ready" != 1 ]]; then log "server $tag not ready"; tail -n 30 "$OUT/server_$tag.stdout.log" "$OUT/server_$tag.stderr.log" | cut -c1-300; SERVER_PID=""; return 1; fi
+  log "server $tag ready after ${i}s"
+}
+stop() { [[ -n "$SERVER_PID" ]] || return 0; kill -TERM "$SERVER_PID" 2>/dev/null; for i in $(seq 1 120); do kill -0 "$SERVER_PID" 2>/dev/null || break; sleep 1; done; kill -KILL "$SERVER_PID" 2>/dev/null; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""; }
+trap stop EXIT
+arm() { # arm TAG args...
+  local tag="$1"; shift
+  start "$tag" "$@" || return 1
+  python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" "$tag" "$OUT/texts" "$EXTRA"
+  stop
+}
+for r in $(seq 1 "$ROUNDS"); do
+  arm "off_r$r" --speculative-strategy disabled
+  arm "dflash_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$DMAX"
+  grep -h "speculat\|dflash\|draft" "$OUT/server_dflash_r$r.stderr.log" "$OUT/server_dflash_r$r.stdout.log" 2>/dev/null | head -n 6 | cut -c1-250 | sed 's/^/QWEN4_SPEC_LOG /'
+done
+same=0; diff_n=0
+for f in "$OUT"/texts/off_r1-*.txt; do
+  g="${f/off_r1-/dflash_r1-}"; if cmp -s "$f" "$g"; then same=$((same+1)); else diff_n=$((diff_n+1)); fi
+done
+echo "QWEN4_SPEC_GATE identical=$same differ=$diff_n"
+log done
