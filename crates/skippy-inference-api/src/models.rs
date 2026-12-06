@@ -119,6 +119,7 @@ mod tests {
         let controls = crate::thinking::ThinkingControls {
             toggle: crate::thinking::ThinkingToggle::Observed,
             reasoning_parser: Some(true),
+            budget_supported: Some(true),
             efforts: vec!["low".to_string(), "medium".to_string()],
         };
         let probed = serde_json::to_value(
@@ -127,5 +128,6 @@ mod tests {
         .unwrap();
         assert_eq!(probed["thinking"]["toggle"], "observed");
         assert_eq!(probed["thinking"]["efforts"][0], "low");
+        assert_eq!(probed["thinking"]["budget_supported"], true);
     }
 }

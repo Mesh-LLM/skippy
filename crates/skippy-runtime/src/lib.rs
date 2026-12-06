@@ -40,7 +40,9 @@ pub use activation::{
     DecodeFrameBatchRequest, IterationBatchPhase, IterationBatchRequest, PartialBatchExecution,
 };
 pub use capability_probe::{CapabilityReport, probe_capabilities};
-pub use chat_sampling_metadata::chat_sampling_metadata_for_native;
+pub use chat_sampling_metadata::{
+    chat_reasoning_budget_supported, chat_sampling_metadata_for_native,
+};
 pub use clef::{ClefModel, ClefModelInfo};
 pub use config::{
     FlashAttentionType, GGML_TYPE_F16, GGML_TYPE_F32, GGML_TYPE_I32, GGML_TYPE_Q4_0,

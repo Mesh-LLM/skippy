@@ -74,6 +74,11 @@ impl InferenceBackend for StageOpenAiBackend {
                     )
                     .await?;
                 drop(templating);
+                validate_reasoning_budget_support(
+                    &request,
+                    template_options.enable_thinking,
+                    prompt.chat_parse_metadata.as_deref(),
+                )?;
                 let mut template_attrs = self.openai_attrs(&ids);
                 template_attrs.insert(
                     "llama_stage.openai_operation".to_string(),
@@ -227,12 +232,18 @@ impl InferenceBackend for StageOpenAiBackend {
                 let template_options = chat_template_options(&request, &request_defaults)?;
                 let parse_chat_output = chat_output_parser_required(&request, &template_options);
                 let emit_reasoning = template_exposes_reasoning(&template_options);
+                let enable_thinking = template_options.enable_thinking;
                 let template_timer = PhaseTimer::start();
                 let templating = self.enter_openai_phase_task(&template_timer);
                 let prompt = self
                     .prepare_chat_prompt_offloaded(&request, template_options, context.clone())
                     .await?;
                 drop(templating);
+                validate_reasoning_budget_support(
+                    &request,
+                    enable_thinking,
+                    prompt.chat_parse_metadata.as_deref(),
+                )?;
                 let mut template_attrs = self.openai_attrs(&ids);
                 template_attrs.insert(
                     "llama_stage.openai_operation".to_string(),

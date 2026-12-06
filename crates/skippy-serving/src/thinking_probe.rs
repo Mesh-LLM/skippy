@@ -151,10 +151,7 @@ impl ProbeCase {
 fn reasoning_enabled(enabled: bool) -> ReasoningConfig {
     ReasoningConfig {
         enabled: Some(enabled),
-        effort: None,
-        max_tokens: None,
-        exclude: None,
-        extra: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -171,6 +168,7 @@ enum ProbeRender {
         prompt_sha256: String,
         prompt_bytes: usize,
         reasoning_parser: Option<bool>,
+        budget_supported: bool,
     },
     Error(String),
 }
@@ -240,6 +238,12 @@ fn summarize_controls(observations: &[(ProbeCase, ProbeRender)]) -> ThinkingCont
         }) => *reasoning_parser,
         _ => None,
     };
+    let budget_supported = match find_render(observations, ProbeCase::On) {
+        Some(ProbeRender::Rendered {
+            budget_supported, ..
+        }) => Some(*budget_supported),
+        _ => None,
+    };
     let efforts = on
         .map(|on| {
             PROBE_EFFORTS
@@ -252,6 +256,7 @@ fn summarize_controls(observations: &[(ProbeCase, ProbeRender)]) -> ThinkingCont
     ThinkingControls {
         toggle,
         reasoning_parser,
+        budget_supported,
         efforts,
     }
 }
@@ -282,6 +287,9 @@ fn render_case(
         Ok(rendered) => ProbeRender::Rendered {
             prompt_sha256: sha256_hex(rendered.prompt.as_bytes()),
             prompt_bytes: rendered.prompt.len(),
+            budget_supported: skippy_runtime::chat_reasoning_budget_supported(
+                &rendered.metadata_json,
+            ),
             reasoning_parser: serde_json::from_str::<serde_json::Value>(&rendered.metadata_json)
                 .ok()
                 .and_then(|metadata| {
@@ -539,6 +547,7 @@ mod tests {
             ThinkingControls {
                 toggle: ThinkingToggle::NotObserved,
                 reasoning_parser: None,
+                budget_supported: Some(false),
                 efforts: vec![],
             }
         );
@@ -553,6 +562,7 @@ mod tests {
             ThinkingControls {
                 toggle: ThinkingToggle::Observed,
                 reasoning_parser: None,
+                budget_supported: Some(false),
                 efforts: vec![
                     "none".to_string(),
                     "minimal".to_string(),
@@ -612,6 +622,7 @@ mod tests {
             ThinkingControls {
                 toggle: ThinkingToggle::Unknown,
                 reasoning_parser: None,
+                budget_supported: None,
                 efforts: vec![],
             }
         );

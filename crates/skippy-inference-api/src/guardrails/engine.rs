@@ -173,10 +173,7 @@ fn suppress_implicit_thinking(
 
     backend_request.reasoning = Some(ReasoningConfig {
         enabled: Some(false),
-        effort: None,
-        max_tokens: None,
-        exclude: None,
-        extra: Default::default(),
+        ..Default::default()
     });
     backend_request.reasoning_effort = Some(ReasoningEffort::None);
 }

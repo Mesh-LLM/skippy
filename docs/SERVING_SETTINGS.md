@@ -44,6 +44,44 @@ arrays/tables or `@file.json`. Text-valued content options (`system_prompt`,
 paths in TOML are relative to the settings file. Ordinary strings such as model
 IDs and template markers are literal strings, not content files.
 
+## Per-request reasoning controls
+
+On a chat request, set `reasoning.mode` to `on`, `off`, or `auto`. The `auto`
+mode follows the deployment's thinking default. Set `reasoning.effort` to a
+named setting understood by the model's chat template, or omit it for the
+template's default. Use the numeric `reasoning.max_tokens` field to set
+the sampler's per-block thinking budget independently of the model's effort
+setting.
+
+```json
+{
+  "model": "your-model",
+  "messages": [{"role": "user", "content": "Explain lock ordering."}],
+  "max_tokens": 4096,
+  "reasoning": {"mode": "on", "max_tokens": 1024}
+}
+```
+
+The outer `max_tokens` limits the entire completion. On budget exhaustion, the
+sampler finishes any partial UTF-8 sequence and forces the end-of-thinking
+marker. A later thinking block starts with a fresh budget. With thinking on,
+an explicit budget requires recognizable reasoning boundaries in the rendered
+template. Streaming and non-streaming chat reject the request before
+generation if the backend cannot apply that budget. `/v1/models` exposes
+`thinking.budget_supported` when the server evaluated a sample thinking-on
+render. The backend still validates the actual request.
+
+If the request omits a cap, the deployment budget takes precedence over the
+selected package profile. The built-in fallback is the smaller of 4,096
+tokens and half the effective output allowance. Existing numeric aliases such
+as `reasoning_budget_tokens` still work. Use `reasoning_budget_tokens: -1` to
+remove the reasoning-only limit.
+
+Positive `reasoning_effort` values no longer supply a numeric budget. A
+request that relied on the former `low` limit can send the effort and a
+separate cap of 1,024 tokens. For exact parity on smaller output limits, set
+the cap to the smaller of 1,024 and half the effective output allowance.
+
 ## Example
 
 ```toml
