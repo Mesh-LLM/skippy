@@ -1,4 +1,4 @@
-From ba937d293721795827a3043f5b9f0cc8bbf2a912 Mon Sep 17 00:00:00 2001
+From b89863da093291963637eefc58b06cdf65311f6d Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Tue, 1 Dec 2026 16:32:23 +1100
 Subject: [PATCH] ggml-cuda: ssm_conv_update, storing its next states in the
@@ -28,7 +28,7 @@ that cpy.
  4 files changed, 190 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
-index 343857579f7ae430d02edcfbb46c280a30403a37..55953c3a01a36d34db25a6af0d294f5ed6fb767b 100644
+index 0a31c2187eb38c1419871022bbe4b0eb1fec183e..9dd5c7f7ccda541ac0193f4d5eca18060eec2dd7 100644
 --- a/ggml/src/ggml-cuda/fusion.cu
 +++ b/ggml/src/ggml-cuda/fusion.cu
 @@ -512,6 +512,61 @@ static int ggml_cuda_try_gdn_cache_fusion(
@@ -93,7 +93,7 @@ index 343857579f7ae430d02edcfbb46c280a30403a37..55953c3a01a36d34db25a6af0d294f5e
  // match ssm_scan + the strided cpy that scatters its state snapshots into the cache, so the kernel writes them and skips the cpy
  static int ggml_cuda_try_ssm_scan_cache_fusion(
          const ggml_cgraph * cgraph, int node_idx, ggml_cuda_ssm_scan_fused_cache & fused_state_cpy) {
-@@ -1999,6 +2054,20 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
+@@ -2009,6 +2064,20 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
          }
      }
  
@@ -115,10 +115,10 @@ index 343857579f7ae430d02edcfbb46c280a30403a37..55953c3a01a36d34db25a6af0d294f5e
      if (node->op == GGML_OP_SSM_SCAN) {
          ggml_cuda_ssm_scan_fused_cache fused_state_cpy;
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 9dda88744d744cd4accea4bd155321fa601b94d7..bd8b33e9371587c54801e3b1a14b1a2120400f1c 100644
+index aa690e45c0a5004f5b0ff8cf9c7ecbf65d778719..af4b14c5ebfa180aaf0c4d20edec726d28239fed 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -2951,6 +2951,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+@@ -2953,6 +2953,9 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
          case GGML_OP_SSM_CONV:
              ggml_cuda_op_ssm_conv(ctx, dst);
              break;
@@ -128,9 +128,9 @@ index 9dda88744d744cd4accea4bd155321fa601b94d7..bd8b33e9371587c54801e3b1a14b1a21
          case GGML_OP_SSM_SCAN:
              ggml_cuda_op_ssm_scan(ctx, dst);
              break;
-@@ -4642,6 +4645,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+@@ -4658,6 +4661,9 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
              // assumes d_inner % threads == 0
-             return op->src[0]->ne[1] % 128 == 0;
+             return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 && op->src[0]->ne[1] % 128 == 0;
          }
 +        case GGML_OP_SSM_CONV_UPDATE:
 +            return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&

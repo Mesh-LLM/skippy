@@ -1,4 +1,4 @@
-From d1d1be7b94cf8d62c7b73bb79f6c1badc36212a2 Mon Sep 17 00:00:00 2001
+From ea82077b86b7b2bcb2cfe01c08cf4426ee39aa95 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 07:49:52 +1100
 Subject: [PATCH] sampling: begin each logical batch transaction
@@ -11,10 +11,10 @@ Subject: [PATCH] sampling: begin each logical batch transaction
  create mode 100644 src/skippy/tests/backend_transaction_regression.h
 
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 87cf979cf606f6e0fe2eb85efa7bdf52ddf41c14..706b35ce07d944745076181e4ceee66ddb186b63 100644
+index b31a3aaca3ec5f5303af36b1af814429951138ed..4b36f7fa067abba037438daa5475078c9849c4b6 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -2505,6 +2505,12 @@ int llama_context::decode(
+@@ -2531,6 +2531,12 @@ int llama_context::decode(
      };
      output_trace.end();
  

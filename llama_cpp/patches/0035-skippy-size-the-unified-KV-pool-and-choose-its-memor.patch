@@ -1,4 +1,4 @@
-From 769b71543d74850115787774d7d239a186eea804 Mon Sep 17 00:00:00 2001
+From ff6548cd5235c2e820cdd679ad2a4643486e9160 Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Tue, 10 Nov 2026 17:05:21 +1100
 Subject: [PATCH] skippy: size the unified KV pool and choose its memory
@@ -104,10 +104,10 @@ index 6d9028a18e72dc4c6b0ee19f5110e91afe837afb..fc5dcd3894938bfe35a9957d8295b95b
      SKIPPY_KV_PAGE_FLAG_V_TRANSPOSED      = 1 << 0,
      SKIPPY_KV_PAGE_FLAG_HAS_K_IDX         = 1 << 1,
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8e53a0d5f3e8b6fe91ee2d105954316df0c4ed07..87cf979cf606f6e0fe2eb85efa7bdf52ddf41c14 100644
+index 7a6973bcf797f8a70604583b2d920fa57990c674..b31a3aaca3ec5f5303af36b1af814429951138ed 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -426,9 +426,11 @@ llama_context::llama_context(
+@@ -397,9 +397,11 @@ llama_context::llama_context(
      {
          cparams.fused_kv_rows = false;
  
@@ -121,7 +121,7 @@ index 8e53a0d5f3e8b6fe91ee2d105954316df0c4ed07..87cf979cf606f6e0fe2eb85efa7bdf52
              LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
              cparams.auto_fkvr = false;
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 60ae9769df9cedf980d5f759045e631ac08d522f..7422c0e5bf3461c83cb96e7a0e68ef9010be5368 100644
+index cb80bc1d9cc88f2d9da971db2f125913618e9ac3..46767349e4f2d301b85b51044ee7e0770c59731b 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
 @@ -102,6 +102,9 @@ struct skippy_graph_build_inputs {
