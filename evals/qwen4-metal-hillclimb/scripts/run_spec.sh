@@ -39,6 +39,25 @@ arm() { # arm TAG args...
   python3 "$HERE/code_bench.py" "$BASE" "$MODEL_ID" "$tag" "$OUT/texts" "$EXTRA"
   stop
 }
+if [[ -n "${QWEN4_DRAFT_QUANTS:-}" ]]; then
+  # quantise the BF16 draft, then compare draft precisions under the same Skippy build
+  ( cd "$REPO" && cmake -S .deps/llama.cpp -B .deps/llama.cpp/build-q -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=OFF -DLLAMA_CURL=OFF >"$OUT/q-cmake.log" 2>&1 && \
+    cmake --build .deps/llama.cpp/build-q --target llama-quantize -j 8 >"$OUT/q-build.log" 2>&1 ) || { log "FATAL: llama-quantize build"; exit 1; }
+  Q="$REPO/.deps/llama.cpp/build-q/bin/llama-quantize"
+  for q in $QWEN4_DRAFT_QUANTS; do
+    DQ="${D%-BF16.gguf}-$q.gguf"
+    [[ -f "$DQ" ]] || "$Q" "$D" "$DQ" "$q" >"$OUT/quant_$q.log" 2>&1 || { log "quantize $q failed"; tail -n 8 "$OUT/quant_$q.log"; }
+    ls -la "$DQ" 2>/dev/null | awk '{print "QWEN4_DRAFT_FILE", $5, $9}'
+  done
+  for r in $(seq 1 "$ROUNDS"); do
+    arm "draft_BF16_r$r" --speculative-strategy dflash --draft-model-path "$D" --dflash-max-tokens "$DMAX"
+    for q in $QWEN4_DRAFT_QUANTS; do
+      DQ="${D%-BF16.gguf}-$q.gguf"; [[ -f "$DQ" ]] || continue
+      arm "draft_${q}_r$r" --speculative-strategy dflash --draft-model-path "$DQ" --dflash-max-tokens "$DMAX"
+    done
+  done
+  log done; exit 0
+fi
 if [[ -n "${QWEN4_ENV_AB:-}" ]]; then
   # same build, control env vs candidate env, dflash both, interleaved
   for r in $(seq 1 "$ROUNDS"); do
