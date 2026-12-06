@@ -3,7 +3,7 @@
 Prints one QWEN4_CODE line per prompt and a QWEN4_CODE_SUMMARY line, and writes each completion
 to OUT_DIR/<tag>-<i>.txt so two arms can be compared for identical greedy text.
   python3 code_bench.py BASE_URL MODEL_ID TAG OUT_DIR [EXTRA_BODY_JSON]"""
-import json, pathlib, sys, time, urllib.request
+import json, os, pathlib, sys, time, urllib.request
 base, model, tag, out = sys.argv[1], sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
 extra = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
 out.mkdir(parents=True, exist_ok=True)
@@ -24,8 +24,9 @@ def chat(prompt, max_tokens):
     return json.load(urllib.request.urlopen(req, timeout=1800))
 chat("Say hi.", 16)
 tok = sec = dn = da = 0
-for i, p in enumerate(PROMPTS):
-    t = time.time(); r = chat(p, 512); wall = time.time() - t
+NP = int(os.environ.get("CODE_BENCH_PROMPTS", len(PROMPTS))); NT = int(os.environ.get("CODE_BENCH_TOKENS", 512))
+for i, p in enumerate(PROMPTS[:NP]):
+    t = time.time(); r = chat(p, NT); wall = time.time() - t
     tm = r.get("timings", {}); msg = r["choices"][0]["message"]
     text = (msg.get("reasoning_content") or "") + "\n<<content>>\n" + (msg.get("content") or "")
     (out / f"{tag}-{i}.txt").write_text(text)
