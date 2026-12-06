@@ -25,7 +25,7 @@ UPB="$(find "$UP" -name llama-bench -type f | head -n 1)"
 
 cd "$REPO"
 log "prepare llama.cpp"; just llama-prepare >"$OUT/prepare.log" 2>&1 || { tail -n 30 "$OUT/prepare.log"; exit 1; }
-W="$REPO/target/qwen4-instr"; rm -rf "$W"; cp -R .deps/llama.cpp "$W"; rm -rf "$W/build"
+W="$REPO/target/qwen4-instr"; mkdir -p "$REPO/target"; rm -rf "$W"; cp -R .deps/llama.cpp "$W"; rm -rf "$W/build"
 python3 "$HERE/../instr/instr.py" "$W" "$HERE/../instr/gi_hdr.m" "$HERE/../instr/gi_prof.m" || exit 1
 cmake -S "$W" -B "$W/build" -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=OFF >"$OUT/cmake.log" 2>&1 || { tail -n 30 "$OUT/cmake.log"; exit 1; }
 cmake --build "$W/build" --target llama-bench -j 8 >"$OUT/build.log" 2>&1 || { grep -E "error" "$OUT/build.log" | head -n 20; exit 1; }
