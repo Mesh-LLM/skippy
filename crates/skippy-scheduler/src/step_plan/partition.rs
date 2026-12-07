@@ -495,6 +495,40 @@ impl<'v, 'c> Planner<'v, 'c> {
         }
     }
 
+    /// Smallest legal chunk of the oldest prompt in `order` that fits within
+    /// `room` tokens and `rows` rows. Used only when `capped_take` returned
+    /// empty while prompts have aged past `PartitionParams::AGE`, so a slow
+    /// host or large model cannot starve prefill indefinitely under `StallCap`.
+    fn minimum_progress(&self, order: &[usize], room: usize, rows: usize) -> Vec<PlannedChunk> {
+        if rows == 0 || room == 0 {
+            return Vec::new();
+        }
+        let limits = self.view.limits();
+        let grid = limits.grid.get();
+        let mut oldest_first = order.to_vec();
+        oldest_first.sort_by_key(|&index| self.prompt(index).order);
+        for index in oldest_first {
+            let prompt = self.prompt(index);
+            let Some(offer) = prompt.offer else { continue };
+            let min_tokens = limits.min_chunk.get().max(offer.floor());
+            let tokens = if offer.tokens() <= min_tokens {
+                offer.tokens()
+            } else {
+                let end = (prompt.done + min_tokens).div_ceil(grid) * grid;
+                end.saturating_sub(prompt.done).min(offer.tokens())
+            };
+            if tokens <= room
+                && let Some(tokens) = NonZeroUsize::new(tokens)
+            {
+                return vec![PlannedChunk {
+                    prompt: index,
+                    tokens,
+                }];
+            }
+        }
+        Vec::new()
+    }
+
     /// Prompt tokens a priced step takes with `g` generating, under the
     /// cap: the largest grid multiple, by bisection, for prompts with
     /// `left` tokens each in fill order.
@@ -688,6 +722,12 @@ impl<'v, 'c> Planner<'v, 'c> {
             let tokens: usize = chunks.iter().map(|chunk| chunk.tokens.get()).sum();
             if !self.price(g, tokens, chunks.len()).mixing_pays() {
                 chunks.clear();
+            }
+        }
+        if chunks.is_empty() && aged > 0 {
+            chunks = self.minimum_progress(&order[..aged], room.0, room.1);
+            if !chunks.is_empty() {
+                held.retain(|hold| !chunks.iter().any(|chunk| chunk.prompt == hold.prompt));
             }
         }
         let shrunk = g > 0 && chunks != uncapped;
