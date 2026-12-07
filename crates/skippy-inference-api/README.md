@@ -78,6 +78,46 @@ Thinking is requested off by default. A reasoning model whose template ignores
 that control may still emit `reasoning_content` before `content`. A response cut
 off by `max_tokens` can therefore contain reasoning with no final answer.
 
+### Reasoning controls
+
+| Endpoint | Request fields |
+| --- | --- |
+| `POST /v1/responses` | `"reasoning": {"effort": "high"}`. Uses the [Open Responses](https://www.openresponses.org/reference) values `none`, `low`, `medium`, `high`, and `xhigh`. |
+| `POST /v1/chat/completions` | `"reasoning_effort": "high"`. Also accepts the [OpenAI](https://developers.openai.com/api/docs/guides/reasoning) values `minimal` and `max`. |
+| `POST /v1/messages` | `"thinking": {"type": "adaptive", "display": "omitted"}, "output_config": {"effort": "high"}`. Uses the [Claude](https://platform.claude.com/docs/en/build-with-claude/thinking) values `low`, `medium`, `high`, `xhigh`, and `max`. |
+
+Use effort `none` on the OpenAI routes or `"thinking": {"type": "disabled"}`
+on Messages to request that a model skip thinking. Canonical effort takes
+precedence over template-specific thinking toggles and effort kwargs. Custom
+template kwargs unrelated to those controls still pass through. The observed
+capabilities in `GET /v1/models` describe template behavior and depend on the
+loaded model. Effort levels are relative settings and can share a runtime
+budget.
+
+Messages also accepts manual thinking with
+`"thinking": {"type": "enabled", "budget_tokens": 1024, "display": "omitted"}`.
+The thinking budget must be at least 1,024 and smaller than the request's
+`max_tokens`, which covers the entire output. In manual mode the explicit
+budget applies even when a request sets an effort. Token counting uses the
+thinking configuration for the prompt and has no output limit.
+
+The Responses endpoint can emit raw reasoning in typed reasoning items, and
+Chat Completions exposes it through the Skippy `reasoning_content` extension.
+The Messages adapter omits thinking text by default and honors explicit
+`display: "omitted"` while still allowing generation to think. Messages
+does not emit signed thinking blocks and does not support the `between_tools`
+mode. Explicit requests for summaries return an error on both Messages and
+Responses.
+
+For Responses clients using a flat `reasoning_effort` or a legacy top-level
+thinking toggle, send `reasoning.effort` instead. The Responses endpoint rejects
+legacy reasoning object fields such as `enabled`, `max_tokens`, and `exclude`
+and legacy flat reasoning budget fields. Chat Completions still accepts its
+legacy extensions, including the internal bridge's reasoning object, for
+existing callers. Send flat `reasoning_effort` in new Chat Completions clients.
+
+### Endpoints and fields
+
 | Surface | Status | Notes |
 |---|---|---|
 | `GET /v1/models` | Supported | Returns backend-provided model objects with opaque ids such as `org/repo:Q4_K_M`. |
@@ -190,10 +230,8 @@ service.
 translation is supported, while a non-null `text.verbosity` is unsupported.
 `reasoning.effort` accepts the schema values `none`, `low`, `medium`, `high`,
 and `xhigh`, subject to the selected model's existing capability checks. A
-non-null `reasoning.summary` is rejected as unsupported because Skippy does not
-honor reasoning-summary requests; `null` or omission keeps the default. This
-is bounded validation of known Responses controls, not blanket rejection of
-unknown compatibility extensions.
+non-null `reasoning.summary` is unsupported. See the reasoning controls above
+for migration from legacy thinking fields.
 
 Tool authorization belongs to that ingress-owned turn. Continuations inherit
 the original `allowed_tools` object, including an omitted `mode` defaulting to

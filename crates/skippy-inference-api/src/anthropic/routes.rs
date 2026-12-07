@@ -253,7 +253,7 @@ pub(crate) async fn messages_count_tokens(
     let Json(request) = json_payload(payload)?;
     let session = agent_session_from_header(&state.config, &headers)?;
     let backend_context = request_context(&context, session.is_some(), false);
-    let mut chat = messages_request_to_generation(request.into_messages())?;
+    let mut chat = super::translate::count_request_to_generation(request)?;
     chat.set_agent_session(session);
     chat.validate()?;
     let count = call_backend_with_context(

@@ -9,6 +9,7 @@ pub(super) async fn chat_completions(
     payload: Result<Json<ChatCompletionRequest>, JsonRejection>,
 ) -> Result<Response, InferenceError> {
     let Json(request) = json_payload(payload)?;
+    crate::chat::validate_chat_thinking(request.extra.get("thinking"))?;
     let mut request = GenerationRequest::from(request);
     let header_session = agent_session_from_header(&state.config, &headers)?;
     let trusted_agent_session = header_session.is_some();

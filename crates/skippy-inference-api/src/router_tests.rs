@@ -20,6 +20,8 @@ use uuid::Uuid;
 use super::*;
 use crate::AudioTranscriptionRequest;
 
+#[path = "router_tests/reasoning_controls.rs"]
+mod reasoning_controls;
 #[path = "router_tests/responses_numeric_controls.rs"]
 mod responses_numeric_controls;
 
