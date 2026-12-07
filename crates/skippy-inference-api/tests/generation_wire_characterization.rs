@@ -1,4 +1,4 @@
-//! HTTP characterization captured on main before the #2232 boundary migration.
+//! HTTP characterization captured on main before the generation boundary migration.
 //! Keep the golden file unchanged while migrating backend implementations.
 //! Independent upstream fixes are recorded in fixtures/README.md.
 //! Frontend-generated IDs/timestamps and validated random Responses padding are

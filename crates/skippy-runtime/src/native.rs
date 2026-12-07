@@ -850,7 +850,7 @@ impl StageModel {
     /// native microbatch, so it is only sound while the whole iteration is one
     /// microbatch. This branch rejects `kv_unified = false` in
     /// `RuntimeConfig::validate`, and native model loading always enables the
-    /// shared KV pool. #2238 permits non-unified KV only when a multi-lane
+    /// shared KV pool. Non-unified KV is permitted only when a multi-lane
     /// activation-exporting stage is rejected at model open; a single lane
     /// cannot batch requests. Recurrent and hybrid memory, including the
     /// qwen4exp indexer, splits an all-output batch by sequence (`split_seq`),

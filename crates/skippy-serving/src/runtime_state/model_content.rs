@@ -369,7 +369,7 @@ mod tests {
 
     /// The strong stamp is what lets Unix and Windows skip rehashing: a
     /// same-size rewrite that puts the last-write time back must still be
-    /// caught (#3158).
+    /// caught.
     #[cfg(any(unix, windows))]
     #[test]
     fn same_size_rewrite_with_restored_mtime_invalidates_the_proof() {
