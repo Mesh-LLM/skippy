@@ -50,7 +50,8 @@ inference-performance-cancel ledger="target/ci-evidence/inference-performance/jo
 
 # The steps of a performance job, in the order its command runs them.
 inference-performance-toolcheck:
-    @command -v hf uv cmake ninja cargo && {{ automation_python }} scripts/inference-performance.py toolcheck
+    @for tool in hf uv cmake ninja cargo; do command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 1; }; done
+    @"{{ automation_python }}" scripts/inference-performance.py toolcheck
 
 [positional-arguments]
 inference-performance-build-arm arm:

@@ -18,8 +18,12 @@ impl ServeSettings {
     pub fn validate_mode(&self, args: &crate::cli::ServeCommandArgs) -> Result<()> {
         for name in self.values.keys() {
             let section = super::section(name);
+            let disabled_receipt_bool = (name == "receipts" && !args.stage.receipts.receipts)
+                || (name == "receipts-allow-remote" && !args.stage.receipts.receipts_allow_remote);
             if args.stage_transport.is_none()
+                && !disabled_receipt_bool
                 && (section == "network"
+                    || crate::receipts::is_serve_setting(name)
                     || matches!(
                         name.as_str(),
                         "activation-codec"
@@ -47,6 +51,7 @@ impl ServeSettings {
                 bail!("--{name} requires a public API and cannot be used with --worker-only");
             }
         }
+        args.stage.receipts.validate()?;
         Ok(())
     }
 

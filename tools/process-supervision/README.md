@@ -18,4 +18,8 @@ It owns:
 - `interrupt`: the process-wide SIGINT/SIGTERM (or console control) scope whose
   `Cancellation` stops supervised children.
 
+Child supervision is available on Linux, macOS, and Windows. On other Unix
+targets, including iOS, requests to spawn supervised children return an
+unsupported operation error before launching a child.
+
 Run the library tests with `just process-supervision-test`.
