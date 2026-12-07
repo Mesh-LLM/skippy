@@ -15,13 +15,25 @@ The NVIDIA driver restricts performance counters to administrators by default.
 As the job user `ncu` stops with `ERR_NVGPUCTRPERM`, and
 `grep RmProfilingAdminOnly /proc/driver/nvidia/params` prints `1`.
 
-JY jobs on the DGX Sparks can use `sudo -n`. Build as the job user, then run
-only the profiler as root:
+JY jobs on the DGX Sparks can use `sudo -n`. Build as the job user. `sudo` has
+no profiler-only mode: `sudo` execs `env`, `env` execs `ncu`, and `ncu` execs
+the profiled program as its child, so `ncu`, `<program>`, every library they
+load from `LD_LIBRARY_PATH`, and anything `<program>` spawns run as root. On a
+lab machine other jobs share, that is root for whoever wrote those files.
+
+The recipe runs whatever it is given as root, so what it is given is the
+operator's call: give it a build the repository already lets run as a native
+job, a collaborator's branch or a fork PR a maintainer has approved (the
+`manage-ci` skill has that boundary), with `ncu` from the system install. Code
+outside it stays off this recipe: the rest of CI keeps it isolated, and this
+would be the one step that runs it as root.
 
 ```sh
-ncu=$(command -v ncu || ls -d /usr/local/cuda/bin/ncu /usr/local/cuda-*/bin/ncu \
-    /opt/nvidia/nsight-compute/*/ncu 2>/dev/null | head -n 1 || true)
-[ -n "$ncu" ] || { echo "no ncu on this machine" >&2; exit 1; }
+# The system install only: this runs as root, and PATH is the job's.
+ncu=$(ls -d /usr/local/cuda/bin/ncu /usr/local/cuda-*/bin/ncu \
+    /opt/nvidia/nsight-compute/*/ncu /usr/bin/ncu 2>/dev/null \
+    | head -n 1 || true)
+[ -n "$ncu" ] || { echo "no system ncu on this machine" >&2; exit 1; }
 sudo -n true || { echo "no passwordless sudo, so no GPU counters" >&2; exit 1; }
 
 sudo -n env "LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}" "$ncu" \
@@ -33,8 +45,10 @@ sudo -n chown "$(id -u):$(id -g)" "$JIANYANG_ARTIFACT_DIR/<name>.ncu-rep"
     | tee "$JIANYANG_ARTIFACT_DIR/<name>-details.txt"
 ```
 
-- `sudo` clears the environment. Pass what the program needs through `env`:
-  `LD_LIBRARY_PATH`, and every `GGML_*` or `LLAMA_*` switch the run depends on.
+- `sudo` clears the environment. Pass what the program needs through `env`: an
+  `LD_LIBRARY_PATH` holding only the libraries of the build being profiled,
+  and every `GGML_*` or `LLAMA_*` switch the run depends on. Both are read by
+  a root process, so they carry the same trust as the build.
 - The report is written as root. Hand it back before importing or uploading it.
 - Keep both files: the `.ncu-rep` opens in the Nsight Compute UI, and the text
   is what a later reader can diff.

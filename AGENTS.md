@@ -49,8 +49,10 @@ performance claim. InferenceKit experiments do not replace Skippy's model and
 hardware qualification.
 
 Read `.agents/skills/gpu-counters/SKILL.md` before explaining a CUDA kernel's
-time with Nsight Compute. The lab machines need root for the counters, and a
-default profile describes a cold-cache kernel.
+time with Nsight Compute. The lab machines need root for the counters, and the
+profiled program runs under that root as well, so profile only a build the
+repository already admits to native jobs. A default profile describes a
+cold-cache kernel.
 
 ## Pull requests
 
