@@ -1,0 +1,300 @@
+From bd70493edb9cbf4ade2cb6d92c25633253ca4b2e Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Mon, 7 Dec 2026 17:13:52 +1100
+Subject: [PATCH 88/88] ggml-metal: add opt-in 5-step warmup chunk-schedule
+ observer
+
+---
+ ggml/include/ggml-metal.h                |   1 +
+ ggml/src/ggml-metal/ggml-metal-context.m | 141 +++++++++++++++++++++++
+ tests/test-skippy-metal-hw-policy.cpp    |  42 +++++++
+ 3 files changed, 184 insertions(+)
+
+diff --git a/ggml/include/ggml-metal.h b/ggml/include/ggml-metal.h
+index f883fe9bd..c16f80041 100644
+--- a/ggml/include/ggml-metal.h
++++ b/ggml/include/ggml-metal.h
+@@ -76,6 +76,7 @@ struct ggml_metal_chunk_policy {
+     enum ggml_metal_chunk_policy_kind kind;
+     uint16_t nodes[GGML_METAL_CHUNK_SCHEDULE_MAX];
+     uint8_t  n_nodes;
++    bool     auto_warmup_observe; // opt-in 5-step AUTO warmup observer (default false)
+ };
+ 
+ GGML_BACKEND_API void                           ggml_backend_metal_set_chunk_policy(ggml_backend_t backend, struct ggml_metal_chunk_policy policy);
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
+index e96f74f1b..11d6e031f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -13,6 +13,9 @@
+ 
+ #import <Metal/Metal.h>
+ 
++#include <math.h>
++#include <time.h>
++
+ #undef MIN
+ #undef MAX
+ #define MIN(a, b) ((a) < (b) ? (a) : (b))
+@@ -93,8 +96,105 @@
+     struct ggml_metal_chunk_policy chunk_policy;
+     uint16_t chunk_sizes[GGML_METAL_CHUNK_SCHEDULE_MAX];
+     uint8_t  n_chunk_sizes;
++
++    // opt-in 5-step AUTO warmup observer (only active when kind == AUTO && auto_warmup_observe)
++    int                  warmup_n_nodes;
++    int                  warmup_steps_done;
++    bool                 warmup_locked;
++    id<MTLCommandBuffer> warmup_cb0;
++    id<MTLCommandBuffer> warmup_cb1;
++    uint64_t             warmup_pending_enc_ns;
++    uint64_t             warmup_cb0_gpu_ns[5];
++    uint64_t             warmup_cb_enc_ns[5];
++    uint64_t             warmup_cb_gap_ns[5];
+ };
+ 
++static uint64_t ggml_metal_median_u64(uint64_t * vals, int n) {
++    for (int i = 1; i < n; ++i) {
++        uint64_t key = vals[i];
++        int j = i - 1;
++        while (j >= 0 && vals[j] > key) {
++            vals[j + 1] = vals[j];
++            --j;
++        }
++        vals[j + 1] = key;
++    }
++    return vals[n / 2];
++}
++
++static void ggml_metal_warmup_clear_pending(ggml_metal_t ctx) {
++    if (ctx->warmup_cb0) {
++        [ctx->warmup_cb0 release];
++        ctx->warmup_cb0 = nil;
++    }
++    if (ctx->warmup_cb1) {
++        [ctx->warmup_cb1 release];
++        ctx->warmup_cb1 = nil;
++    }
++    ctx->warmup_pending_enc_ns = 0;
++}
++
++static void ggml_metal_warmup_reset(ggml_metal_t ctx) {
++    ggml_metal_warmup_clear_pending(ctx);
++    ctx->warmup_n_nodes    = 0;
++    ctx->warmup_steps_done = 0;
++    ctx->warmup_locked     = false;
++}
++
++static void ggml_metal_warmup_finish_sample(ggml_metal_t ctx) {
++    if (!ctx->warmup_cb0 || !ctx->warmup_cb1) {
++        ggml_metal_warmup_clear_pending(ctx);
++        return;
++    }
++
++    if (@available(macOS 10.15, iOS 10.3, *)) {
++        const CFTimeInterval s0 = [ctx->warmup_cb0 GPUStartTime];
++        const CFTimeInterval e0 = [ctx->warmup_cb0 GPUEndTime];
++        const CFTimeInterval s1 = [ctx->warmup_cb1 GPUStartTime];
++        if (s0 > 0.0 && e0 >= s0 && s1 > 0.0 && ctx->warmup_steps_done < 5) {
++            const double gpu0_ns = (e0 - s0) * 1e9;
++            const double gap_ns  = (s1 - e0) * 1e9;
++            const int k = ctx->warmup_steps_done++;
++            ctx->warmup_cb0_gpu_ns[k] = gpu0_ns > 0.0 ? (uint64_t) llround(gpu0_ns) : 0;
++            ctx->warmup_cb_enc_ns[k]  = ctx->warmup_pending_enc_ns;
++            ctx->warmup_cb_gap_ns[k]  = gap_ns > 0.0 ? (uint64_t) llround(gap_ns) : 0;
++        }
++    }
++
++    ggml_metal_warmup_clear_pending(ctx);
++
++    if (ctx->warmup_steps_done < 5) {
++        return;
++    }
++
++    const uint64_t med_gpu0 = ggml_metal_median_u64(ctx->warmup_cb0_gpu_ns, 5);
++    const uint64_t med_enc  = ggml_metal_median_u64(ctx->warmup_cb_enc_ns, 5);
++    const uint64_t med_gap  = ggml_metal_median_u64(ctx->warmup_cb_gap_ns, 5);
++
++    const uint16_t cb0 = (med_gpu0 > 0 && med_gpu0 < med_enc) ? 512 : 256;
++    if (med_gap >= 15000) {
++        if (med_gpu0 >= 4 * med_enc) {
++            ctx->chunk_sizes[0] = cb0;
++            ctx->chunk_sizes[1] = 512;
++            ctx->chunk_sizes[2] = 1024;
++            ctx->chunk_sizes[3] = 2048;
++            ctx->n_chunk_sizes  = 4;
++        } else {
++            ctx->chunk_sizes[0] = cb0;
++            ctx->chunk_sizes[1] = 512;
++            ctx->chunk_sizes[2] = 1024;
++            ctx->n_chunk_sizes  = 3;
++        }
++    } else {
++        ctx->chunk_sizes[0] = cb0;
++        ctx->n_chunk_sizes  = 1;
++    }
++
++    ctx->warmup_locked = true;
++    GGML_LOG_INFO("%s: warmup locked (n_nodes=%d, cb0_gpu=%.1f us, cb_enc=%.1f us, cb_gap=%.1f us)\n",
++            __func__, ctx->warmup_n_nodes, med_gpu0 / 1000.0, med_enc / 1000.0, med_gap / 1000.0);
++}
++
+ static void ggml_metal_resolve_chunk_policy(ggml_metal_t ctx) {
+     ctx->n_chunk_sizes = 0;
+ 
+@@ -316,6 +416,12 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
+                 policy.kind = GGML_METAL_CHUNK_POLICY_AUTO;
+             }
+ 
++            const char * env_warmup = getenv("GGML_METAL_CHUNK_WARMUP_OBSERVE");
++            if (policy.kind == GGML_METAL_CHUNK_POLICY_AUTO && env_warmup != NULL &&
++                (strcmp(env_warmup, "1") == 0 || strcmp(env_warmup, "true") == 0)) {
++                policy.auto_warmup_observe = true;
++            }
++
+             ggml_metal_set_chunk_policy(res, policy);
+             ggml_metal_log_chunk_policy(res);
+         }
+@@ -339,6 +445,8 @@ void ggml_metal_free(ggml_metal_t ctx) {
+         }
+     }
+ 
++    ggml_metal_warmup_clear_pending(ctx);
++
+     [ctx->cmd_bufs_ext removeAllObjects];
+     [ctx->cmd_bufs_ext release];
+ 
+@@ -391,6 +499,10 @@ void ggml_metal_synchronize(ggml_metal_t ctx) {
+         ctx->cmd_buf_last = nil;
+     }
+ 
++    if (ctx->warmup_cb0 || ctx->warmup_cb1) {
++        ggml_metal_warmup_finish_sample(ctx);
++    }
++
+     // check status of all command buffers
+     {
+         const int n_cb = ctx->n_cb;
+@@ -830,6 +942,19 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+                 }
+             }
+ 
++            const bool observe_warmup =
++                    ctx->chunk_policy.kind == GGML_METAL_CHUNK_POLICY_AUTO &&
++                    ctx->chunk_policy.auto_warmup_observe &&
++                    !ctx->warmup_locked &&
++                    gf->n_nodes > 256;
++            if (observe_warmup) {
++                if (ctx->warmup_n_nodes == 0) {
++                    ctx->warmup_n_nodes = gf->n_nodes;
++                }
++                ggml_metal_warmup_clear_pending(ctx);
++            }
++            const bool record_this_step = observe_warmup && gf->n_nodes == ctx->warmup_n_nodes;
++
+             int chunk_index = 0;
+             for (int i0 = 0; i0 < gf->n_nodes; ++chunk_index) {
+                 const int i1 = ggml_metal_chunk_end(ctx, gf, i0, chunk_index);
+@@ -842,6 +967,9 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+                         ggml_metal_time_nodes(ctx, cmd_buf, chunk_index, n_chunks, i0, i1, false) : NULL;
+                 ggml_metal_timing_encode_start(record);
+ 
++                const uint64_t enc_t0 = (record_this_step && chunk_index == 1)
++                        ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
++
+                 ggml_metal_op_t ctx_op = ggml_metal_op_init(ctx->dev, cmd_buf, gf, ctx->finfo, i0, i1,
+                         ctx->use_concurrency, false, ctx->debug_graph);
+ 
+@@ -856,9 +984,21 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+ 
+                 ggml_metal_op_free(ctx_op);
+ 
++                if (record_this_step && chunk_index == 1) {
++                    ctx->warmup_pending_enc_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - enc_t0;
++                }
++
+                 ggml_metal_timing_encode_end(record);
+                 [cmd_buf commit];
+ 
++                if (record_this_step) {
++                    if (chunk_index == 0) {
++                        ctx->warmup_cb0 = [cmd_buf retain];
++                    } else if (chunk_index == 1) {
++                        ctx->warmup_cb1 = [cmd_buf retain];
++                    }
++                }
++
+                 // checked and released by ggml_metal_synchronize
+                 [ctx->cmd_bufs_ext addObject:cmd_buf];
+ 
+@@ -1132,6 +1272,7 @@ ggml_metal_device_t ggml_metal_get_device(ggml_metal_t ctx) {
+ 
+ void ggml_metal_set_chunk_policy(ggml_metal_t ctx, struct ggml_metal_chunk_policy policy) {
+     ctx->chunk_policy = policy;
++    ggml_metal_warmup_reset(ctx);
+     ggml_metal_resolve_chunk_policy(ctx);
+ }
+ 
+diff --git a/tests/test-skippy-metal-hw-policy.cpp b/tests/test-skippy-metal-hw-policy.cpp
+index 1c150f998..e80dc2cea 100644
+--- a/tests/test-skippy-metal-hw-policy.cpp
++++ b/tests/test-skippy-metal-hw-policy.cpp
+@@ -210,6 +210,7 @@ int main() {
+ 
+     struct ggml_metal_chunk_policy auto_pol = ggml_backend_metal_get_chunk_policy(backend);
+     CHECK(auto_pol.kind == GGML_METAL_CHUNK_POLICY_AUTO);
++    CHECK(!auto_pol.auto_warmup_observe);
+     CHECK(auto_pol.n_nodes >= 1);
+     CHECK(auto_pol.nodes[0] == 256);
+ 
+@@ -240,6 +241,47 @@ int main() {
+     ggml_backend_metal_set_chunk_policy(backend, restore_auto);
+     CHECK(skippy_set_gpu_command_timing_callback(nullptr, nullptr) == SKIPPY_STATUS_OK);
+ 
++    // 2b. Opt-in 5-step AUTO warmup observer (default OFF; locks after 5 computes when opted in).
++    {
++        struct ggml_metal_chunk_policy obs = {};
++        obs.kind                = GGML_METAL_CHUNK_POLICY_AUTO;
++        obs.auto_warmup_observe = true;
++        ggml_backend_metal_set_chunk_policy(backend, obs);
++        struct ggml_metal_chunk_policy got_obs = ggml_backend_metal_get_chunk_policy(backend);
++        CHECK(got_obs.kind == GGML_METAL_CHUNK_POLICY_AUTO && got_obs.auto_warmup_observe);
++
++        constexpr int N_OPS = 514;
++        const size_t mem_sz = ggml_tensor_overhead() * (N_OPS + 16) + ggml_graph_overhead_custom(N_OPS + 16, false);
++        std::vector<uint8_t> buf(mem_sz);
++        ggml_init_params p = { buf.size(), buf.data(), true };
++        ggml_context * ctx = ggml_init(p);
++        CHECK(ctx != nullptr);
++        ggml_tensor * a = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 64);
++        ggml_tensor * x = a;
++        for (int i = 0; i < N_OPS; ++i) {
++            x = (i % 2 == 0) ? ggml_sqr(ctx, x) : ggml_sqrt(ctx, x);
++        }
++        ggml_cgraph * gf = ggml_new_graph_custom(ctx, N_OPS + 16, false);
++        ggml_build_forward_expand(gf, x);
++        ggml_backend_buffer_t tbuf = ggml_backend_alloc_ctx_tensors(ctx, backend);
++        CHECK(tbuf != nullptr);
++        std::vector<float> va(64, 1.0f);
++        ggml_backend_tensor_set(a, va.data(), 0, va.size() * sizeof(float));
++
++        for (int step = 0; step < 6; ++step) {
++            CHECK(ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
++            ggml_backend_synchronize(backend);
++        }
++
++        struct ggml_metal_chunk_policy locked = ggml_backend_metal_get_chunk_policy(backend);
++        CHECK(locked.kind == GGML_METAL_CHUNK_POLICY_AUTO);
++        CHECK(locked.n_nodes >= 1 && (locked.nodes[0] == 256 || locked.nodes[0] == 512));
++
++        ggml_backend_buffer_free(tbuf);
++        ggml_free(ctx);
++        ggml_backend_metal_set_chunk_policy(backend, restore_auto);
++    }
++
+     // 3. Narrow & wide mul_mat across c=1..16 (lanes16 coverage: occupancy fallback + MMA path).
+     for (int64_t ne11 : { 1, 2, 4, 8, 16 }) {
+         CHECK(check_mul_mat_shape(backend, GGML_TYPE_F32,  256, 1,    ne11) == 0);
+-- 
+2.54.0 (Apple Git-157)
+
