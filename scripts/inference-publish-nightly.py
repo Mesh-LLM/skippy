@@ -101,9 +101,9 @@ def publish(api, fetch_file, add, delete, evidence, identity):
     run = nightly_run(evidence, source, run_id, attempt, started_at, matrix_passed)
     if state["history"]:
         run["baseline_revision"] = info.sha
-    run, baselines = apply_baselines(run, state["baselines"])
     history_paths = state["history"][:HISTORY_LIMIT - 1]
     history = load_history(history_paths, fetch)
+    run, baselines = apply_baselines(run, state["baselines"], history)
     report = {"schema_version": 1, "runs": [run, *history], "active_baselines": baselines}
     manifest = {"schema_version": 1, "last_run_number": number,
                 "history": [path, *history_paths], "baselines": baselines}
