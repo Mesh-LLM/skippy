@@ -144,6 +144,22 @@ def sent_errors(log, offset):
         return [found.group(1).strip() for found in SENT.finditer(stream.read().decode("utf-8", "replace"))]
 
 
+def per_request_records(directory):
+    """The single AIPerf per-request JSONL export under `directory`, split into profiling and warmup records."""
+    exports = list(directory.rglob("profile_export.jsonl"))
+    if len(exports) != 1:
+        raise ValueError(f"expected 1 profile_export.jsonl in {directory}, found {len(exports)}")
+    # One record a line. A server's own error text sits inside a record, so split on newlines alone.
+    records = [json.loads(line) for line in exports[0].read_text(encoding="utf-8").split("\n") if line.strip()]
+    measured, warmup = ([record for record in records
+                         if (record.get("metadata") or {}).get("benchmark_phase") == phase]
+                        for phase in ("profiling", "warmup"))
+    failed = Counter(json.dumps(record["error"], sort_keys=True) for record in measured if record.get("error"))
+    cut_short = sum(1 for record in measured if not record.get("error")
+                    and "output_sequence_length" not in (record.get("metrics") or {}))
+    return measured, warmup, failed, cut_short
+
+
 def unserved(directory, requests):
     """The measured requests the server did not serve in full, from AIPerf's per-request export:
     its errors as JSON text with their counts and how many streams were cut short, then every
@@ -154,20 +170,30 @@ def unserved(directory, requests):
     cut short here. None when nothing failed, and None unless the export accounts for every
     measured request, so a load run that broke off is never taken for the server's answer.
     """
-    exports = list(directory.rglob("profile_export.jsonl"))
-    if len(exports) != 1:
+    try:
+        measured, warmup, failed, cut_short = per_request_records(directory)
+    except ValueError:
         return None
-    # One record a line. A server's own error text sits inside a record, so split on newlines alone.
-    records = [json.loads(line) for line in exports[0].read_text(encoding="utf-8").split("\n") if line.strip()]
-    measured, warmup = ([record for record in records
-                         if (record.get("metadata") or {}).get("benchmark_phase") == phase]
-                        for phase in ("profiling", "warmup"))
-    failed = Counter(json.dumps(record["error"], sort_keys=True) for record in measured if record.get("error"))
-    cut_short = sum(1 for record in measured if not record.get("error")
-                    and "output_sequence_length" not in (record.get("metrics") or {}))
     if len(measured) != requests or not (failed or cut_short):
         return None
     return failed, cut_short, warmup
+
+
+def verify_fixed_count_coverage(directory, point):
+    """Require complete per-request export coverage with no failed or cut-short streams."""
+    expected = point["requests"]
+    try:
+        measured, _, failed, cut_short = per_request_records(directory)
+    except ValueError as error:
+        raise ValueError(f'{point["id"]}: {error}') from error
+    if len(measured) != expected:
+        raise ValueError(
+            f'{point["id"]}: per-request export recorded {len(measured)} of {expected} profiling requests')
+    if failed:
+        raise ValueError(
+            f'{point["id"]}: {sum(failed.values())} of {expected} requests failed in per-request export')
+    if cut_short:
+        raise ValueError(f'{point["id"]}: the server cut {cut_short} of {expected} streams short')
 
 
 def rejection(directory, requests, sent):
@@ -244,11 +270,10 @@ def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Pa
     if failure is not None:
         raise failure
     # A point that runs for a time has no request count to hold AIPerf's export to, so its
-    # streams go unchecked.
-    if not may_reject and "requests" in point:
-        _, cut_short, _ = unserved(directory, point["requests"]) or (None, 0, None)
-        if cut_short:
-            raise ValueError(f'{point["id"]}: the server cut {cut_short} of {point["requests"]} streams short')
+    # streams go unchecked. Fixed-count points fail closed on missing, ambiguous, short or
+    # cut-short per-request exports.
+    if "requests" in point:
+        verify_fixed_count_coverage(directory, point)
     # AIPerf 0.13.0 writes the summary at the artifact root and each phase under
     # phases/, so a recursive search sees three exports; the summary is the file
     # this point's numbers come from.

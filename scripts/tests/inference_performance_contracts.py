@@ -851,6 +851,34 @@ class RejectionTests(unittest.TestCase):
                 self.drive(directory, may_reject=False)
             self.assertEqual(self.drive(directory, may_reject=True, sent=[self.full])[1]["cut_short"], 1)
 
+    def test_fixed_count_point_fails_closed_when_per_request_export_is_missing_ambiguous_or_short(self):
+        from tempfile import TemporaryDirectory
+        # Missing profile_export.jsonl
+        with TemporaryDirectory() as directory:
+            (Path(directory) / "profile_export_aiperf.json").write_text(json.dumps(self.summary))
+            for may_reject in (False, True):
+                with self.subTest(case="missing", may_reject=may_reject), \
+                        self.assertRaisesRegex(ValueError, "expected 1 profile_export.jsonl.*found 0"):
+                    self.drive(directory, may_reject=may_reject)
+        # Ambiguous (two profile_export.jsonl files)
+        with TemporaryDirectory() as directory:
+            self.write(directory, served=4)
+            extra = Path(directory) / "sub"
+            extra.mkdir()
+            (extra / "profile_export.jsonl").write_text(
+                (Path(directory) / "profile_export.jsonl").read_text())
+            (Path(directory) / "profile_export_aiperf.json").write_text(json.dumps(self.summary))
+            with self.assertRaisesRegex(ValueError, "expected 1 profile_export.jsonl.*found 2"):
+                self.drive(directory, may_reject=False)
+        # Short profiling record list (3 of 4)
+        with TemporaryDirectory() as directory:
+            self.write(directory, served=3)
+            (Path(directory) / "profile_export_aiperf.json").write_text(json.dumps(self.summary))
+            for may_reject in (False, True):
+                with self.subTest(case="short", may_reject=may_reject), \
+                        self.assertRaisesRegex(ValueError, "recorded 3 of 4 profiling requests"):
+                    self.drive(directory, may_reject=may_reject)
+
     def test_a_point_that_runs_for_a_time_is_measured_without_a_request_count(self):
         from tempfile import TemporaryDirectory
         # AgentX has no request count for its export to be held to, so its streams are not checked.
