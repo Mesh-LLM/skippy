@@ -105,19 +105,23 @@ same Rust crate.
 
 ## ABI Contract
 
-The staged ABI is versioned as `0.1.90`. The patch header in
+The staged ABI is versioned as `0.1.110`. The patch header in
 `llama_cpp/patches/` and the Rust constants in
 `crates/skippy-ffi/src/lib.rs` are the source of truth, so keep this README
 aligned with those files instead of treating it as canonical prose.
 
-ABI `0.1.90` adds `skippy_model_reserve_resident_checkpoints`, which caps the
+ABI `0.1.110` adds `skippy_model_reserve_resident_checkpoints`, which caps the
 recurrent checkpoint buffers the runtime keeps for reuse at the cache's
 checkpoint budget and allocates all of them before the first save. The
-exact-version loader gate rejects `0.1.89` runtimes, which lack it.
+exact-version loader gate rejects `0.1.109` runtimes, which lack it.
 
-ABI `0.1.89` adds the inference receipt functions: the recorder, the replay
+ABI `0.1.91` adds the Turbo4 value-cache type, its native rotation operation
+and the `SKIPPY_FEATURE_TURBO4_KV` capability bit. Existing cache types keep
+their numeric values.
+
+ABI `0.1.90` adds the inference receipt functions: the recorder, the replay
 that opens a turn, and the indexed sampling draw. The exact-version loader
-gate rejects `0.1.88` runtimes, which lack them.
+gate rejects `0.1.89` runtimes, which lack them.
 
 ABI `0.1.88` includes llama.cpp b12780's enlarged `llama_model_quantize_params`,
 which crosses the FFI boundary both by value and by pointer. The exact-version

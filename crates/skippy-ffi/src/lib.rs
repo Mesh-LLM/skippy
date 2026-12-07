@@ -5,7 +5,7 @@ mod dynamic_library;
 // without compiling the crate to determine native-runtime compatibility.
 pub const ABI_VERSION_MAJOR: u32 = 0;
 pub const ABI_VERSION_MINOR: u32 = 1;
-pub const ABI_VERSION_PATCH: u32 = 90;
+pub const ABI_VERSION_PATCH: u32 = 110;
 
 // The facade constants are parsed without compiling; tie them to the generated
 // bindings' view of the native ABI version at compile time so a common.h bump
@@ -56,20 +56,20 @@ pub use abi::{
     FEATURE_LAYA_DECISIONS, FEATURE_MODEL_LOAD_EVENTS_V2, FEATURE_MTP_MULTIMODAL,
     FEATURE_NATIVE_MTP_N1, FEATURE_NATIVE_TRACING, FEATURE_NGRAM_CACHE_DRAFT,
     FEATURE_NON_CHAT_WORKLOADS, FEATURE_RUNTIME_EVENT_REPORTER, FEATURE_RUNTIME_EVENTS,
-    FEATURE_SPEECH_RECOGNITION, FEATURE_STAGE_PLAN, FEATURE_SYSTEM_ONE, FEATURE_UNLOAD_EVENTS,
-    GPU_COMMAND_TIMING_V1_ABI_VERSION, IterationRequest, LAYA_INFO_V1_ABI_VERSION,
-    LAYA_MEMORY_V1_ABI_VERSION, LAYA_QTYPE_COUNT, LayaInfoV1, LayaMemoryV1, LayaModel,
-    LayaSequence, LlamaLogCallback, LlamaPerfContextData, LlamaPerfContextFn, LoadMode, Model,
-    ModelInfo, MtmdProgressCallback, MtpSource, NATIVE_SPAN_ID_BIT, NATIVE_SPAN_V1_ABI_VERSION,
-    NgramCache, Opaque, RuntimeConfig, Session, SkippyDecodeStepSampledMtpFn,
-    SkippyGpuCommandTimingCallback, SkippyGpuCommandTimingV1, SkippyModelAttachMtpDraftModelFn,
-    SkippyNativeSpanCallback, SkippyNativeSpanV1, SkippyRuntimeEventCallback,
-    SkippyRuntimeEventCategory, SkippyRuntimeEventEmitterKind, SkippyRuntimeEventFailureCode,
-    SkippyRuntimeEventKind, SkippyRuntimeEventProgressUnit, SkippyRuntimeEventReporterV1,
-    SkippyRuntimeEventV1, SkippySetGpuCommandTimingCallbackFn, SkippySetNativeSpanCallbackFn,
-    SkippySetTraceTagFn, Status, SystemOneSlot, TRISTATE_AUTO, TRISTATE_FALSE, TRISTATE_TRUE,
-    TensorRole, TokenScoreRequest, WORKLOAD_INFO_V1_ABI_VERSION, WorkloadInfoV1, WorkloadKind,
-    WorkloadPooling, runtime_abi_supported, status_from_raw,
+    FEATURE_SPEECH_RECOGNITION, FEATURE_STAGE_PLAN, FEATURE_SYSTEM_ONE, FEATURE_TURBO4_KV,
+    FEATURE_UNLOAD_EVENTS, GPU_COMMAND_TIMING_V1_ABI_VERSION, IterationRequest,
+    LAYA_INFO_V1_ABI_VERSION, LAYA_MEMORY_V1_ABI_VERSION, LAYA_QTYPE_COUNT, LayaInfoV1,
+    LayaMemoryV1, LayaModel, LayaSequence, LlamaLogCallback, LlamaPerfContextData,
+    LlamaPerfContextFn, LoadMode, Model, ModelInfo, MtmdProgressCallback, MtpSource,
+    NATIVE_SPAN_ID_BIT, NATIVE_SPAN_V1_ABI_VERSION, NgramCache, Opaque, RuntimeConfig, Session,
+    SkippyDecodeStepSampledMtpFn, SkippyGpuCommandTimingCallback, SkippyGpuCommandTimingV1,
+    SkippyModelAttachMtpDraftModelFn, SkippyNativeSpanCallback, SkippyNativeSpanV1,
+    SkippyRuntimeEventCallback, SkippyRuntimeEventCategory, SkippyRuntimeEventEmitterKind,
+    SkippyRuntimeEventFailureCode, SkippyRuntimeEventKind, SkippyRuntimeEventProgressUnit,
+    SkippyRuntimeEventReporterV1, SkippyRuntimeEventV1, SkippySetGpuCommandTimingCallbackFn,
+    SkippySetNativeSpanCallbackFn, SkippySetTraceTagFn, Status, SystemOneSlot, TRISTATE_AUTO,
+    TRISTATE_FALSE, TRISTATE_TRUE, TensorRole, TokenScoreRequest, WORKLOAD_INFO_V1_ABI_VERSION,
+    WorkloadInfoV1, WorkloadKind, WorkloadPooling, runtime_abi_supported, status_from_raw,
 };
 pub use abi::{
     RUNTIME_EVENT_CATEGORY_BACKEND, RUNTIME_EVENT_CATEGORY_DEVICE,

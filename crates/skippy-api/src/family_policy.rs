@@ -2,7 +2,7 @@ use std::path::Path;
 
 use skippy_protocol::{StageConfig, StageKvCacheConfig, StageKvCacheMode};
 
-use skippy_model_artifact::gguf::{GgufCompactMeta, scan_gguf_compact_meta};
+use skippy_model_artifact::gguf::{GgufCompactMeta, GgufKvCacheType, scan_gguf_compact_meta};
 
 const DEFAULT_PREFIX_CACHE_MIN_TOKENS: u64 = 256;
 const DEFAULT_PREFIX_CACHE_MAX_ENTRIES: usize = 512;
@@ -186,12 +186,12 @@ fn estimate_stage_cache_max_bytes(config: &StageConfig, meta: &GgufCompactMeta) 
 fn dtype_bytes(elements: u64, dtype: &str) -> Option<u64> {
     match dtype.trim().to_ascii_lowercase().as_str() {
         "f32" => elements.checked_mul(4),
-        "f16" | "bf16" => elements.checked_mul(2),
-        "q8" | "q8_0" => ggml_block_bytes(elements, 32, 34),
+        "bf16" => elements.checked_mul(2),
+        "q8" => GgufKvCacheType::Q8_0.bytes_for_elements(elements),
         "q8_1" => ggml_block_bytes(elements, 32, 36),
-        "q4" | "q4_0" | "iq4_nl" => ggml_block_bytes(elements, 32, 18),
+        "q4" | "iq4_nl" => GgufKvCacheType::Q4_0.bytes_for_elements(elements),
         "q4_1" => ggml_block_bytes(elements, 32, 20),
-        _ => None,
+        dtype => GgufKvCacheType::from_llama_arg(dtype)?.bytes_for_elements(elements),
     }
 }
 
@@ -249,6 +249,24 @@ mod tests {
         // Per token/layer: K = 4*64*2, V = 4*64*34/32. Two layers and
         // 1024 context cells, with half reserved for active lanes.
         assert_eq!(bytes, Some((512 + 272) * 2 * 1024 / 2));
+    }
+
+    #[test]
+    fn stage_cache_cap_tracks_turbo4_values() {
+        let config = StageConfig {
+            cache_type_k: "q8_0".into(),
+            cache_type_v: "turbo4".into(),
+            ..stage_config()
+        };
+        let meta = GgufCompactMeta {
+            key_length: 128,
+            value_length: 128,
+            ..kv_meta("qwen3")
+        };
+        assert_eq!(
+            estimate_stage_cache_max_bytes(&config, &meta),
+            Some(827_392)
+        );
     }
 
     #[test]

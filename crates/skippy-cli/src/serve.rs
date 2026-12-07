@@ -22,13 +22,17 @@ use tokio::{process::Command, sync::oneshot, task::JoinHandle};
 use crate::{
     cli::{ServeBinaryArgs, ServeCommandArgs, ServeOpenAiArgs, StageTransport},
     conversion, shutdown_signal,
+    startup_receipt::StartupCapture,
 };
 
 pub(crate) fn default_public_bind_addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 9337))
 }
 
-pub async fn run(mut args: ServeCommandArgs) -> Result<()> {
+pub async fn run(
+    mut args: ServeCommandArgs,
+    startup_receipt: Option<Arc<StartupCapture>>,
+) -> Result<()> {
     validate(&args)?;
     if !args.local_models.is_empty() {
         return crate::multi_model::run(args).await;
@@ -36,11 +40,19 @@ pub async fn run(mut args: ServeCommandArgs) -> Result<()> {
     crate::model_source::resolve(&mut args.public).await?;
     match args.stage_transport {
         Some(StageTransport::Binary) => serve_binary_stage(args).await,
-        None => serve_public(args).await,
+        None => serve_public(args, startup_receipt).await,
     }
 }
 
 pub(crate) fn validate(args: &ServeCommandArgs) -> Result<()> {
+    if args.native_startup_receipt
+        && (args.stage_transport.is_some()
+            || !args.local_models.is_empty()
+            || args.print_effective_config
+            || console::mode() != OutputMode::Jsonl)
+    {
+        bail!("--native-startup-receipt requires single-model local serving with --output jsonl");
+    }
     args.public.settings.validate_mode(args)?;
     crate::residency::validate(args)?;
     if args.local_models.is_empty() {
@@ -86,7 +98,10 @@ fn validate_public_settings(args: &ServeOpenAiArgs) -> Result<()> {
     args.settings.apply_stage(&mut stage)
 }
 
-async fn serve_public(args: ServeCommandArgs) -> Result<()> {
+async fn serve_public(
+    args: ServeCommandArgs,
+    startup_receipt: Option<Arc<StartupCapture>>,
+) -> Result<()> {
     let bind_addr = args
         .public
         .bind_addr
@@ -94,6 +109,9 @@ async fn serve_public(args: ServeCommandArgs) -> Result<()> {
     let startup_timeout = Duration::from_secs(args.public.startup_timeout_secs.max(1));
     console::status("🧠 Preparing model")?;
     let residency = crate::residency::options(&args.public);
+    if residency.is_some() && startup_receipt.is_some() {
+        bail!("--native-startup-receipt requires eager model loading");
+    }
     let settings = args.public.settings.clone();
     let discover_draft = args.public.speculative_config.is_none();
     let mut options = conversion::local_openai_options(args.public)?;
@@ -140,6 +158,7 @@ async fn serve_public(args: ServeCommandArgs) -> Result<()> {
         ReadinessServer {
             future: server,
             shutdown_requested,
+            startup_receipt,
         },
         bind_addr,
         model_id,
@@ -238,6 +257,7 @@ async fn serve_binary_stage(mut args: ServeCommandArgs) -> Result<()> {
             ReadinessServer {
                 future: server,
                 shutdown_requested,
+                startup_receipt: None,
             },
             bind_addr,
             model_id,
@@ -262,6 +282,7 @@ async fn serve_binary_stage(mut args: ServeCommandArgs) -> Result<()> {
         ReadinessServer {
             future: server,
             shutdown_requested,
+            startup_receipt: None,
         },
         bind_addr,
         model_id,
@@ -295,6 +316,7 @@ pub(crate) fn apply_public_frontend_tuning(public: &ServeOpenAiArgs, stage: &mut
 struct ReadinessServer<F> {
     future: F,
     shutdown_requested: Arc<AtomicBool>,
+    startup_receipt: Option<Arc<StartupCapture>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -375,6 +397,7 @@ async fn serve_with_readiness(
         bail!("--bind-addr must use a fixed port so readiness can be reported");
     }
     let api_base = format!("http://{}/v1", readiness_addr(bind_addr));
+    let server_startup_receipt = server.startup_receipt;
     let shutdown_requested = server.shutdown_requested;
     console::status("🧠 Loading model and starting the API")?;
     let load_started = std::time::Instant::now();
@@ -392,6 +415,9 @@ async fn serve_with_readiness(
     }
     if readiness? == ReadinessOutcome::ShutdownRequested {
         return Ok(());
+    }
+    if let Some(receipt) = server_startup_receipt {
+        console::event("native_startup_receipt", &receipt.finish()?)?;
     }
     console::event(
         "ready",

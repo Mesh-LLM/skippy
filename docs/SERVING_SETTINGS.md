@@ -285,11 +285,28 @@ When `HF_HUB_OFFLINE=1` or `--print-effective-config` is set, draft preparation
 only considers cached assets. Explicit speculative options take precedence.
 
 Live K/V precision is independent of weight quantization. Supported explicit
-values are `f16`, `q8_0`, and `q4_0`. Quantized V requires compatible Flash
-Attention and model geometry; incompatible explicit choices fail at runtime.
-Precision and KV offload are supplied to local memory planning before context
-selection. Unified KV is mandatory, so the effective-config report states this
-constraint rather than advertising a switch to disable it.
+values are `f16`, `q8_0`, `q4_0`, and `turbo4`. Quantized V requires compatible
+Flash Attention and model geometry; incompatible explicit choices fail at
+runtime. Precision and KV offload are supplied to local memory planning before
+context selection. Unified KV is mandatory, so the effective-config report
+states this constraint rather than advertising a switch to disable it.
+
+`turbo4` is a Metal-only value-cache precision. It requires `q8_0` keys,
+enabled Flash Attention, GPU layer placement with KV offload, and no tensor
+split or `kv_row_attention`; other combinations are rejected at startup.
+It cuts reserved KV memory by 60.5% against `f16` (576 MiB to 227.25 MiB at a
+4096-token context for a Qwen3-8B Q4_K_M model) and is within the decode
+throughput gate of matched `f16` on M6 (105.50%), M4 (105.51%), M5 Pro
+(103.14%), and M3 Ultra (100.13%) at 8K context.
+
+Quality is not certified for accuracy-sensitive workloads on M3 Ultra. The
+GSM8K gate on M3 Ultra measured 76.573% for `q8_0` keys with `turbo4` values
+against 77.786% for `f16`, a deterministic loss of 1.213 percentage points on
+both repeats. The paired difference is not statistically distinguishable from
+zero (McNemar chi-squared 1.52, p = 0.218) and is dominated by the scorer's
+marker rule, but the run also exposed a 0.922x decode cost of the quantized KV
+path at 4096 context. Treat `turbo4` on M3 Ultra as a documented limitation,
+not a promoted configuration.
 
 `prefix_cache = "auto"` follows the model's prefix-cache policy; `on` enables
 lookup/record, `off` disables reuse, and `record` only records state. Automatic
@@ -358,7 +375,7 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | CLI flag | TOML key | Purpose |
 |---|---|---|
 | `--kv-cache-type-k` | `kv_cache_type_k` | Live key-cache precision: f16, q8_0, q4_0 |
-| `--kv-cache-type-v` | `kv_cache_type_v` | Live value-cache precision: f16, q8_0, q4_0 |
+| `--kv-cache-type-v` | `kv_cache_type_v` | Live value-cache precision: f16, q8_0, q4_0, turbo4 (requires q8_0 keys, enabled Flash Attention, KV offload, and Metal; not recommended for accuracy-sensitive workloads on M3 Ultra) |
 | `--flash-attention` | `flash_attention` | Flash Attention: auto, enabled, disabled |
 | `--kv-cache-offload` | `kv_cache_offload` | Offload live KV memory to the backend |
 | `--swa-full` | `swa_full` | Use a full cache window for sliding-window attention |
