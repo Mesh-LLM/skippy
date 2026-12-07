@@ -55,11 +55,18 @@ def requests_report(label, summary, rows, limit):
     out = [f"## {label}", ""]
     if not rows:
         return "\n".join(out + ["No requests with tokens in this trace.", ""])
+    linked = summary.get("attribution") == "linked"
+    if not linked:
+        out += ["Note: this trace has no per-request step links; window columns count any "
+                "prompt-bearing step between arrival and first token and can include other "
+                "concurrent requests.", ""]
+    wait_col, wait_key = ("wait ms", "wait_ms") if linked else ("window wait est ms", "window_wait_est_ms")
+    steps_col, steps_key = ("prompt steps", "prompt_steps") if linked else ("window prompt steps (est)", "window_prompt_steps")
     out += [table(["metric", "value"], [[k, v] for k, v in summary.items()]), "",
-            table(["request", "prompt tokens", "admission span ms", "wait ms", "prompt steps",
+            table(["request", "prompt tokens", "admission span ms", wait_col, steps_col,
                    "stall ms", "longest gap ms", "first token ms", "total ms", "cache hit",
                    "matched tokens"],
-                  [[r["rid"], r["prompt_tokens"], r["admit_ms"], r["wait_ms"], r["prompt_steps"],
+                  [[r["rid"], r["prompt_tokens"], r["admit_ms"], r[wait_key], r[steps_key],
                     r["stall_ms"], r["longest_gap_ms"], r["first_token_ms"], r["total_ms"],
                     r["hit"], r["matched_tokens"]] for r in rows[:limit]]), ""]
     return "\n".join(out)
@@ -68,11 +75,13 @@ def requests_report(label, summary, rows, limit):
 COMPARED = (("tokens_per_s", "tokens per second", 1), ("first_token_p50", "first token p50 ms", 1),
             ("first_token_p95", "first token p95 ms", 1),
             ("between_tokens_p50", "between tokens p50 ms", 1),
-            ("wait_mean", "wait before first prompt step, mean ms", 1),
             ("admit_mean", "admission span, mean ms", 1),
-            ("prompt_steps_mean", "prompt steps before first token, mean", 1),
             ("stall_mean", "stall while generating, mean ms", 1),
             ("longest_gap_mean", "longest gap between tokens, mean ms", 1))
+COMPARED_LINKED = (("wait_mean", "wait before first prompt step, mean ms", 1),
+                   ("prompt_steps_mean", "prompt steps before first token, mean", 1))
+COMPARED_WINDOW = (("window_wait_est_mean", "window wait before prompt step (est), mean ms", 1),
+                   ("window_prompt_steps_mean", "window prompt steps before first token (est), mean", 1))
 
 
 def change(a, b):
@@ -82,8 +91,14 @@ def change(a, b):
 
 
 def compare_report(label, name_a, name_b, a, b, kinds_a, kinds_b, models):
+    metrics = list(COMPARED[:4])
+    if a.get("attribution") == "linked" or b.get("attribution") == "linked":
+        metrics.extend(COMPARED_LINKED)
+    if a.get("attribution") == "window_estimate" or b.get("attribution") == "window_estimate":
+        metrics.extend(COMPARED_WINDOW)
+    metrics.extend(COMPARED[4:])
     rows = [[title, a.get(key), b.get(key), change(a.get(key), b.get(key))]
-            for key, title, _ in COMPARED]
+            for key, title, _ in metrics]
     rows.append(["requests", a.get("requests"), b.get("requests"), None])
     rows.append(["cache hits", f"{a.get('hits')} of {a.get('requests')}",
                  f"{b.get('hits')} of {b.get('requests')}", None])

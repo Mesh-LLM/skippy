@@ -53,7 +53,8 @@ def simulate(policy):
         context = sum(r["pt"] + 1 + r["n"] for r in rows) / len(rows) if rows else 0.0
         sizes = [min(r["left"], chunk) for r in picked]
         wall = step_cost(len(rows), context, len(picked), sum(sizes)) + wobble(len(steps))
-        steps.append(dict(s=t, e=t + wall, D=len(rows), P=len(picked), PT=sum(sizes)))
+        steps.append(dict(s=t, e=t + wall, D=len(rows), P=len(picked), PT=sum(sizes),
+                          rids=[r["rid"] for r in picked + rows]))
         for r, size in zip(picked, sizes):
             r["left"] -= size
             if r["left"] == 0:
@@ -68,20 +69,29 @@ def simulate(policy):
     return steps, reqs
 
 
-def span(name, start, end, **attributes):
+def span(name, start, end, span_id=None, parent_span_id=None, links=(), **attributes):
     def value(v):
         return {"intValue": str(v)} if isinstance(v, int) else {"doubleValue": v} if isinstance(v, float) else {"stringValue": v}
-    return {"name": name, "startTimeUnixNano": str(int((T0 + start) * 1e6)),
+    item = {"name": name, "startTimeUnixNano": str(int((T0 + start) * 1e6)),
             "endTimeUnixNano": str(int((T0 + end) * 1e6)),
             "attributes": [{"key": k, "value": value(v)} for k, v in attributes.items()]}
+    if span_id is not None:
+        item["spanId"] = span_id
+    if parent_span_id is not None:
+        item["parentSpanId"] = parent_span_id
+    if links:
+        item["links"] = [{"spanId": sid} for sid in links]
+    return item
 
 
 def spans(policy):
     steps, reqs = simulate(policy)
+    req_span_id = {r["rid"]: f"{i + 1:016x}" for i, r in enumerate(reqs)}
     out = []
     for s in steps:
         gpu = round((s["e"] - s["s"]) * 0.75, 3)
         out += [span("stage.scheduler_feature_iteration", s["s"], s["e"],
+                     links=[req_span_id[rid] for rid in s["rids"]],
                      **{"skippy.scheduler.decode_requests": s["D"],
                         "skippy.scheduler.prefill_requests": s["P"],
                         "skippy.scheduler.prefill_tokens": s["PT"]}),
@@ -93,6 +103,7 @@ def spans(policy):
         out += [span("stage.openai_generation_admit", r["arrival"], r["arrival"] + 0.2,
                      **{"skippy.request_id": r["rid"]}),
                 span("stage.openai_generation_summary", r["arrival"], end,
+                     span_id=req_span_id[r["rid"]],
                      **{"skippy.request_id": r["rid"], "llama_stage.first_token_ms": r["ft"] - r["arrival"],
                         "llama_stage.prompt_token_count": r["pt"],
                         "llama_stage.completion_token_count": OUTPUT_TOKENS,

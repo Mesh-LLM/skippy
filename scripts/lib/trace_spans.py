@@ -17,6 +17,11 @@ REQUEST_SPANS = (
     "stage.openai_generation_token_admit",
     "stage.openai_decode_token",
 )
+DECODE_SPANS = (
+    "stage.openai_decode",
+    "stage.openai_decode_token",
+    "stage.openai_decode_summary",
+)
 HOST_PREFIXES = ("llama.", "skippy.", "native.", "ggml.", "stage.scheduler_",
                  "stage.runtime_", "cuda.", "mtl.")
 SUFFIX = ".otlp.jsonl"
@@ -33,6 +38,9 @@ class Step:
     gpu_ms: float = 0.0
     context: float | None = None
     host: dict = field(default_factory=dict)
+    links: tuple = ()
+    requests: frozenset = field(default_factory=frozenset)
+    prefill_requests: frozenset = field(default_factory=frozenset)
 
     @property
     def wall_ms(self):
@@ -112,11 +120,13 @@ def is_host(name):
 
 def step_from(span):
     a = attrs(span)
+    links = tuple(link["spanId"] for link in span.get("links", []) if link.get("spanId"))
     return Step(millis(span, "startTimeUnixNano"), millis(span, "endTimeUnixNano"),
                 int(number(a, "skippy.scheduler.decode_requests")),
                 int(number(a, "skippy.scheduler.prefill_requests")),
                 int(number(a, "skippy.scheduler.prefill_tokens")),
-                number(a, "skippy.span.gpu_execute_ms"))
+                number(a, "skippy.span.gpu_execute_ms"),
+                links=links)
 
 
 def request_from(span):
@@ -131,30 +141,71 @@ def request_from(span):
 
 def build(label, spans):
     steps, buffers, hosts, requests, admits, tokens = [], [], [], {}, {}, {}
+    parent_of, span_rid, span_name = {}, {}, {}
     for span in spans:
         name = span["name"]
+        sid = span.get("spanId")
+        parent = span.get("parentSpanId")
+        if sid:
+            span_name[sid] = name
+            if parent:
+                parent_of[sid] = parent
+        a = attrs(span)
+        rid_attr = a.get("skippy.request_id")
+        if sid and rid_attr is not None:
+            span_rid[sid] = str(rid_attr)
         start, end = millis(span, "startTimeUnixNano"), millis(span, "endTimeUnixNano")
         if name == STEP:
             steps.append(step_from(span))
         elif name in GPU_BUFFERS:
-            buffers.append((start, number(attrs(span), "skippy.gpu.execute_ms")))
+            buffers.append((start, number(a, "skippy.gpu.execute_ms")))
         elif is_host(name):
             hosts.append((start, end, name))
         elif name == "stage.openai_generation_summary":
             request = request_from(span)
             requests[request.rid] = request
         elif name == "stage.openai_generation_admit":
-            rid = str(attrs(span).get("skippy.request_id"))
+            rid = str(rid_attr)
             admits[rid] = (start, end - start)
         elif name == "stage.openai_decode_token":
-            tokens.setdefault(str(attrs(span).get("skippy.request_id")), []).append(end)
+            tokens.setdefault(str(rid_attr), []).append(end)
     steps.sort(key=lambda s: s.start)
     attach_children(steps, buffers, hosts)
+    attach_step_requests(steps, parent_of, span_rid, span_name)
     for rid, request in requests.items():
         request.tokens = sorted(tokens.get(rid, []))
         request.admit_start, request.admit_ms = admits.get(rid, (None, None))
     attach_context(steps, list(requests.values()))
     return Trace(label, steps, sorted(requests.values(), key=lambda r: r.start))
+
+
+def resolve_span_request(span_id, parent_of, span_rid, span_name):
+    seen = set()
+    cur = span_id
+    is_decode = False
+    while cur and cur not in seen:
+        if span_name.get(cur) in DECODE_SPANS:
+            is_decode = True
+        if cur in span_rid:
+            return span_rid[cur], is_decode
+        seen.add(cur)
+        cur = parent_of.get(cur)
+    return None, False
+
+
+def attach_step_requests(steps, parent_of, span_rid, span_name):
+    for step in steps:
+        if not step.links:
+            continue
+        rids, prefill_rids = set(), set()
+        for sid in step.links:
+            rid, is_decode = resolve_span_request(sid, parent_of, span_rid, span_name)
+            if rid is not None:
+                rids.add(rid)
+                if not is_decode:
+                    prefill_rids.add(rid)
+        step.requests = frozenset(rids)
+        step.prefill_requests = frozenset(prefill_rids)
 
 
 def owner(starts, steps, t):

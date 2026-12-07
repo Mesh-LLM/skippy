@@ -110,6 +110,127 @@ class Requests(unittest.TestCase):
         rows = json.loads(run_cli("requests", str(BASE), "--skip-requests", "5", "--json"))
         self.assertEqual(len(rows["lanes4"]["requests"]), 7)
 
+    def test_linked_steps_do_not_attribute_earlier_requests_prefill_to_later_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "overlap.otlp.jsonl"
+            items = [
+                MAKE.span("stage.openai_generation_summary", 0.0, 90.0, span_id="0000000000000001",
+                          **{"skippy.request_id": "r0", "llama_stage.first_token_ms": 40.0,
+                             "llama_stage.prompt_token_count": 200, "llama_stage.completion_token_count": 1}),
+                MAKE.span("stage.openai_prefill", 0.0, 40.0, span_id="0000000000000011",
+                          parent_span_id="0000000000000001"),
+                MAKE.span("stage.openai_decode_token", 89.9, 90.0, **{"skippy.request_id": "r0"}),
+                MAKE.span("stage.openai_generation_summary", 5.0, 95.0, span_id="0000000000000002",
+                          **{"skippy.request_id": "r1", "llama_stage.first_token_ms": 65.0,
+                             "llama_stage.prompt_token_count": 200, "llama_stage.completion_token_count": 1}),
+                MAKE.span("stage.openai_prefill", 50.0, 70.0, span_id="0000000000000022",
+                          parent_span_id="0000000000000002"),
+                MAKE.span("stage.openai_decode_token", 94.9, 95.0, **{"skippy.request_id": "r1"}),
+                MAKE.span("stage.scheduler_feature_iteration", 0.0, 20.0, links=["0000000000000011"],
+                          **{"skippy.scheduler.decode_requests": 0, "skippy.scheduler.prefill_requests": 1,
+                             "skippy.scheduler.prefill_tokens": 100}),
+                MAKE.span("stage.scheduler_feature_iteration", 20.0, 40.0, links=["0000000000000011"],
+                          **{"skippy.scheduler.decode_requests": 0, "skippy.scheduler.prefill_requests": 1,
+                             "skippy.scheduler.prefill_tokens": 100}),
+                MAKE.span("stage.scheduler_feature_iteration", 50.0, 70.0, links=["0000000000000022"],
+                          **{"skippy.scheduler.decode_requests": 1, "skippy.scheduler.prefill_requests": 1,
+                             "skippy.scheduler.prefill_tokens": 200}),
+            ]
+            MAKE.write(path, items)
+            data = json.loads(run_cli("requests", str(path), "--skip-requests", "0", "--json"))["overlap"]
+            by_id = {row["rid"]: row for row in data["requests"]}
+            self.assertEqual(data["summary"]["attribution"], "linked")
+            self.assertAlmostEqual(by_id["r0"]["wait_ms"], 0.0, places=3)
+            self.assertEqual(by_id["r0"]["prompt_steps"], 2)
+            self.assertAlmostEqual(by_id["r1"]["wait_ms"], 45.0, places=3)
+            self.assertEqual(by_id["r1"]["prompt_steps"], 1)
+
+    def test_unlinked_trace_labels_window_estimates_and_withholds_per_request_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "unlinked.otlp.jsonl"
+            items = [
+                MAKE.span("stage.openai_generation_summary", 0.0, 90.0,
+                          **{"skippy.request_id": "r0", "llama_stage.first_token_ms": 40.0,
+                             "llama_stage.prompt_token_count": 200, "llama_stage.completion_token_count": 1}),
+                MAKE.span("stage.openai_decode_token", 89.9, 90.0, **{"skippy.request_id": "r0"}),
+                MAKE.span("stage.openai_generation_summary", 5.0, 95.0,
+                          **{"skippy.request_id": "r1", "llama_stage.first_token_ms": 65.0,
+                             "llama_stage.prompt_token_count": 200, "llama_stage.completion_token_count": 1}),
+                MAKE.span("stage.openai_decode_token", 94.9, 95.0, **{"skippy.request_id": "r1"}),
+                MAKE.span("stage.scheduler_feature_iteration", 20.0, 40.0,
+                          **{"skippy.scheduler.decode_requests": 0, "skippy.scheduler.prefill_requests": 1,
+                             "skippy.scheduler.prefill_tokens": 100}),
+                MAKE.span("stage.scheduler_feature_iteration", 50.0, 70.0,
+                          **{"skippy.scheduler.decode_requests": 1, "skippy.scheduler.prefill_requests": 1,
+                             "skippy.scheduler.prefill_tokens": 200}),
+            ]
+            MAKE.write(path, items)
+            data = json.loads(run_cli("requests", str(path), "--skip-requests", "0", "--json"))["unlinked"]
+            by_id = {row["rid"]: row for row in data["requests"]}
+            self.assertEqual(data["summary"]["attribution"], "window_estimate")
+            self.assertNotIn("wait_mean", data["summary"])
+            self.assertIsNone(by_id["r1"]["wait_ms"])
+            self.assertIsNone(by_id["r1"]["prompt_steps"])
+            self.assertAlmostEqual(by_id["r1"]["window_wait_est_ms"], 15.0, places=3)
+            self.assertEqual(by_id["r1"]["window_prompt_steps"], 2)
+            markdown = run_cli("requests", str(path), "--skip-requests", "0")
+            self.assertIn("window wait est ms", markdown)
+            self.assertIn("window prompt steps (est)", markdown)
+            self.assertIn("no per-request step links", markdown)
+
+    def test_partially_linked_trace_falls_back_to_window_estimate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "partial.otlp.jsonl"
+            items = [
+                MAKE.span("stage.openai_generation_summary", 0.0, 90.0, span_id="0000000000000001",
+                          **{"skippy.request_id": "r0", "llama_stage.first_token_ms": 20.0,
+                             "llama_stage.prompt_token_count": 200, "llama_stage.completion_token_count": 1}),
+                MAKE.span("stage.openai_decode_token", 89.9, 90.0, **{"skippy.request_id": "r0"}),
+                # Unlinked prompt step + linked decode step must not claim linked prompt attribution.
+                MAKE.span("stage.scheduler_feature_iteration", 0.0, 20.0,
+                          **{"skippy.scheduler.decode_requests": 0, "skippy.scheduler.prefill_requests": 1,
+                             "skippy.scheduler.prefill_tokens": 200}),
+                MAKE.span("stage.scheduler_feature_iteration", 25.0, 35.0, links=["0000000000000001"],
+                          **{"skippy.scheduler.decode_requests": 1, "skippy.scheduler.prefill_requests": 0,
+                             "skippy.scheduler.prefill_tokens": 0}),
+            ]
+            MAKE.write(path, items)
+            data = json.loads(run_cli("requests", str(path), "--skip-requests", "0", "--json"))["partial"]
+            self.assertEqual(data["summary"]["attribution"], "window_estimate")
+            self.assertIsNone(data["requests"][0]["wait_ms"])
+            self.assertEqual(data["requests"][0]["window_prompt_steps"], 1)
+
+    def test_mixed_step_decode_link_does_not_attribute_other_requests_prefill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mixed-decode.otlp.jsonl"
+            items = [
+                MAKE.span("stage.openai_generation_summary", 0.0, 90.0, span_id="0000000000000001",
+                          **{"skippy.request_id": "r0", "llama_stage.first_token_ms": 40.0,
+                             "llama_stage.prompt_token_count": 200, "llama_stage.completion_token_count": 1}),
+                MAKE.span("stage.openai_decode", 20.0, 90.0, span_id="0000000000000012",
+                          parent_span_id="0000000000000001"),
+                MAKE.span("stage.openai_decode_token", 89.9, 90.0, **{"skippy.request_id": "r0"}),
+                MAKE.span("stage.openai_generation_summary", 10.0, 95.0, span_id="0000000000000002",
+                          **{"skippy.request_id": "r1", "llama_stage.first_token_ms": 30.0,
+                             "llama_stage.prompt_token_count": 200, "llama_stage.completion_token_count": 1}),
+                MAKE.span("stage.openai_prefill", 20.0, 40.0, span_id="0000000000000021",
+                          parent_span_id="0000000000000002"),
+                MAKE.span("stage.openai_decode_token", 94.9, 95.0, **{"skippy.request_id": "r1"}),
+                # Mixed step links r0's decode span and r1's prefill span inside r0's window.
+                MAKE.span("stage.scheduler_feature_iteration", 20.0, 40.0,
+                          links=["0000000000000012", "0000000000000021"],
+                          **{"skippy.scheduler.decode_requests": 1, "skippy.scheduler.prefill_requests": 1,
+                             "skippy.scheduler.prefill_tokens": 200}),
+            ]
+            MAKE.write(path, items)
+            data = json.loads(run_cli("requests", str(path), "--skip-requests", "0", "--json"))["mixed-decode"]
+            by_id = {row["rid"]: row for row in data["requests"]}
+            self.assertEqual(data["summary"]["attribution"], "linked")
+            self.assertEqual(by_id["r0"]["prompt_steps"], 0)
+            self.assertIsNone(by_id["r0"]["wait_ms"])
+            self.assertEqual(by_id["r1"]["prompt_steps"], 1)
+            self.assertAlmostEqual(by_id["r1"]["wait_ms"], 10.0, places=3)
+
 
 class Compare(unittest.TestCase):
     def test_load_points_are_paired_by_name_and_suffix(self):
