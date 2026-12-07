@@ -25,6 +25,7 @@ inference-contracts:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_nightly.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_performance_contracts.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_performance_nightly.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_performance_publish.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/performance_controller_contracts.py
 
 inference-publication-test:
@@ -69,6 +70,10 @@ inference-performance-nightly-report evidence:
 [positional-arguments]
 inference-performance-record evidence:
     @"{{ automation_python }}" scripts/inference-performance-record.py "$@"
+
+[positional-arguments]
+inference-performance-publish evidence *options:
+    @"{{ automation_python }}" scripts/inference-performance-publish.py "$@"
 
 inference-performance-nightly-verdict:
     @"{{ automation_python }}" scripts/inference-performance-nightly.py verdict

@@ -95,9 +95,17 @@ A job already recorded is left as it is, so rerunning the `record` job records o
 missing. A run that an earlier attempt left unfinished stops the recording until it has been
 looked at. A traced lane's spans stay in its evidence artifact; they are not recorded yet.
 
+The `publish` job runs beside `record` on protected `main` and updates the public Hugging Face
+dataset card (`meshllm/skippy-inference-qualification`) from the same verified nightly evidence.
+It holds `HF_TOKEN` (no other job in this workflow does), installs the reporting dependencies in
+`ci/inference-publish-requirements.txt`, writes `runs/<run_id>/<attempt>.parquet` under profile
+`nightly-performance` alongside updated `baselines.json`, PNG health charts, and `README.md`, and
+uploads `publication-report.json`. History and baselines share the existing Parquet schema so the
+dataset transitions cleanly from single-commit nightly AgentX runs to controlled nightly runs.
+
 The `verdict` job then fails the run when a lane did not finish, a lane's checks did not hold,
-Skippy regressed in any cell, or the night was not recorded. An accepted regression is cleared
-with a `rebaseline` dispatch.
+Skippy regressed in any cell, or the night was not recorded or published. An accepted regression
+is cleared with a `rebaseline` dispatch.
 
 ## Backends
 

@@ -79,7 +79,7 @@ def counts():
 
 
 def settle():
-    results = {name: os.environ.get(name.upper()) for name in ("plan", "measure", "report", "record")}
+    results = {name: os.environ.get(name.upper()) for name in ("plan", "measure", "report", "record", "publish")}
     passed, sentence = verdict(os.environ.get("MODE"), results, counts())
     summarized(sentence + "\n")
     if not passed:
