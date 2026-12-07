@@ -1,14 +1,15 @@
 //! Content proof captured once around model open, outside runtime locks.
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 use skippy_protocol::StageConfig;
 use std::{
     fs::{File, Metadata},
-    io::{BufReader, Read},
+    io::Read,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Instant, SystemTime},
 };
+
+const HASH_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 
 type ObservedFiles = Vec<(String, PathBuf, FileStamp)>;
 
@@ -149,44 +150,51 @@ impl VerifiedModelContent {
     fn from_observed(files: ObservedFiles, cancelled: &AtomicBool) -> Result<Self> {
         let started = Instant::now();
         let mut verified_bytes = 0_u64;
-        let mut digest = Sha256::new();
-        digest.update(b"skippy-loaded-model-content-v1\0");
+        let mut digest = blake3::Hasher::new();
+        digest.update(b"skippy-loaded-model-content-v2\0");
         let mut observed = Vec::with_capacity(files.len());
-        let mut buffer = vec![0; 1024 * 1024];
+        let max_file_bytes = files
+            .iter()
+            .map(|(_, _, stamp)| stamp.bytes)
+            .max()
+            .unwrap_or(0);
+        let buffer_len = usize::try_from(max_file_bytes)
+            .unwrap_or(HASH_CHUNK_BYTES)
+            .clamp(1, HASH_CHUNK_BYTES);
+        let mut buffer = vec![0; buffer_len];
         for (name, path, stamp) in files {
             ensure!(
                 !cancelled.load(Ordering::Acquire),
                 "model content verification cancelled"
             );
-            let file = open_regular(&path)
+            let mut file = open_regular(&path)
                 .with_context(|| format!("open model content {}", path.display()))?;
             let before = file.metadata()?;
             ensure!(
                 FileStamp::read(&file, &before)? == stamp,
                 "model content changed before verification"
             );
-            digest.update((name.len() as u64).to_le_bytes());
-            digest.update(name.as_bytes());
-            digest.update(stamp.bytes.to_le_bytes());
-            let mut reader = BufReader::new(file);
+            // Hash each file from offset 0 so power-of-two chunk buffers align
+            // to BLAKE3 subtrees for full rayon parallelism.
+            let mut file_digest = blake3::Hasher::new();
             verified_bytes = verified_bytes.saturating_add(hash_content(
-                &mut reader,
-                &mut digest,
+                &mut file,
+                &mut file_digest,
                 &mut buffer,
                 cancelled,
             )?);
-            let after = reader.get_ref().metadata()?;
+            let after = file.metadata()?;
             ensure!(
-                FileStamp::read(reader.get_ref(), &after)? == stamp,
+                FileStamp::read(&file, &after)? == stamp,
                 "model content changed during verification"
             );
+            digest.update(&(name.len() as u64).to_le_bytes());
+            digest.update(name.as_bytes());
+            digest.update(&stamp.bytes.to_le_bytes());
+            digest.update(file_digest.finalize().as_bytes());
             observed.push((name, path, stamp));
         }
-        let digest = digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let digest = digest.finalize().to_hex().to_string();
         tracing::info!(
             target: "skippy::cache",
             verified_bytes,
@@ -236,7 +244,7 @@ impl VerifiedModelContent {
 /// Hash bounded chunks, abandoning further input reads after a failed model open.
 fn hash_content(
     reader: &mut impl Read,
-    digest: &mut Sha256,
+    digest: &mut blake3::Hasher,
     buffer: &mut [u8],
     cancelled: &AtomicBool,
 ) -> Result<u64> {
@@ -246,11 +254,13 @@ fn hash_content(
             !cancelled.load(Ordering::Acquire),
             "model content verification cancelled"
         );
-        let count = reader.read(buffer)?;
-        if count == 0 {
-            return Ok(bytes);
-        }
-        digest.update(&buffer[..count]);
+        let count = match reader.read(buffer) {
+            Ok(0) => return Ok(bytes),
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        digest.update_rayon(&buffer[..count]);
         bytes = bytes.saturating_add(count as u64);
     }
 }
@@ -465,10 +475,30 @@ mod tests {
             cancelled: &cancelled,
             reads: 0,
         };
-        let error =
-            hash_content(&mut reader, &mut Sha256::new(), &mut [0; 16], &cancelled).unwrap_err();
+        let error = hash_content(
+            &mut reader,
+            &mut blake3::Hasher::new(),
+            &mut [0; 16],
+            &cancelled,
+        )
+        .unwrap_err();
         assert_eq!(reader.reads, 1);
         assert!(error.to_string().contains("verification cancelled"));
+    }
+
+    #[test]
+    fn chunked_hash_content_matches_single_shot_blake3() {
+        let payload: Vec<u8> = (0..512 * 1024 + 37).map(|i| (i % 251) as u8).collect();
+        let expected = blake3::hash(&payload);
+        let cancelled = AtomicBool::new(false);
+        for chunk_len in [777, 16 * 1024, 128 * 1024] {
+            let mut cursor = std::io::Cursor::new(payload.as_slice());
+            let mut digest = blake3::Hasher::new();
+            let mut buffer = vec![0; chunk_len];
+            let bytes = hash_content(&mut cursor, &mut digest, &mut buffer, &cancelled).unwrap();
+            assert_eq!(bytes, payload.len() as u64);
+            assert_eq!(digest.finalize(), expected);
+        }
     }
 
     #[cfg(any(unix, windows))]
