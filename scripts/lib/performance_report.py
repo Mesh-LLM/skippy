@@ -336,6 +336,7 @@ def rows(record, shape, committed_at, job, pull_requests, branches=None):
             "macos": host.get("macos"), "os": host.get("os"), "os_version": host.get("os_version"),
             "kernel": host.get("kernel"), "driver_version": host.get("driver_version"),
             "toolkit_version": host.get("toolkit_version"), "node": host.get("node"),
+            "split": bool(host.get("split", False)), "worker_node": host.get("worker_node"),
             "metal_working_set_bytes": host.get("metal_working_set_bytes"),
             "arm": sample["arm"], "kind": arm["kind"], "sha": arm["sha"],
             "committed_at": committed_at.get(arm["sha"]), "binary_sha256": arm["binary_sha256"],

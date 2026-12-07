@@ -1237,5 +1237,153 @@ class CacheRunnerTests(unittest.TestCase):
                 self.assertNotIn(server_id, default_ids)
 
 
+class SplitFormationTests(unittest.TestCase):
+    def test_split_pairs_validates_distinct_leader_worker_pairs(self):
+        self.assertEqual(
+            performance_plan.split_pairs(["spark-1:spark-2", "spark-3:spark-4"]),
+            [("spark-1", "spark-2"), ("spark-3", "spark-4")],
+        )
+        for bad in ([], ["spark-1"], ["spark-1:spark-1"], ["spark-1:spark-2", "spark-2:spark-3"]):
+            with self.assertRaises(ValueError):
+                performance_plan.split_pairs(bad)
+
+    def test_formation_spec_builds_jy_lab_formation_and_refuses_reference_or_metal(self):
+        from lib import performance_arms
+        skippy_arms = performance_plan.arms("a" * 40, "b" * 40, None)
+        spec = performance_plan.formation_spec(
+            "d" * 40, skippy_arms, ["qwen36-35b-a3b"], 2, ("spark-1", "spark-2"),
+            "spark-1-spark-2", backend="cuda", servers=["lanes1"],
+        )
+        self.assertEqual(spec["executor"], "lab")
+        self.assertNotIn("target", spec)
+        self.assertEqual(spec["roles"], [
+            {"name": "leader", "count": 1, "nodes": ["spark-1"]},
+            {"name": "worker", "count": 1, "nodes": ["spark-2"]},
+        ])
+        self.assertEqual(spec["rendezvous"], {"mode": "peers", "leader_role": "leader", "leader_port": 9400})
+        self.assertEqual(spec["on_member_failure"], "teardown")
+        embedded = json.loads(spec["runtime"]["env"]["SKIPPY_PERFORMANCE_PLAN"])
+        self.assertTrue(embedded["split"])
+        with self.assertRaisesRegex(ValueError, "cuda"):
+            performance_plan.formation_spec("d" * 40, skippy_arms, ["qwen35-4b"], 1,
+                                            ("m1", "m2"), "m1-m2", backend="metal")
+        with_ref = performance_plan.arms("a" * 40, "b" * 40, "c" * 40)
+        with self.assertRaisesRegex(ValueError, "Skippy arms only"):
+            performance_plan.formation_spec("d" * 40, with_ref, ["qwen35-4b"], 1,
+                                            ("spark-1", "spark-2"), "spark-1-spark-2", backend="cuda")
+        help_text = ("--startup-timeout-secs --config --stage-transport --worker-only "
+                     "--generation-concurrency --speculative-strategy --kv-pool-tokens --debug --kv-cache-disk-dir")
+        built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+        server = {"id": "s", "lanes": 4, "pool_tokens": 32768, "points": []}
+        largs, _, _ = performance_arms.split_server_args(built, help_text, Path("/stage-0.json"), server,
+                                                         worker=False, kv_cache_dir=Path("/tmp/kv"))
+        wargs, _, _ = performance_arms.split_server_args(built, help_text, Path("/stage-1.json"), server,
+                                                         worker=True, kv_cache_dir=Path("/tmp/kv"))
+        self.assertNotIn("--worker-only", largs)
+        self.assertIn("--worker-only", wargs)
+        self.assertIn("--speculative-strategy", largs)
+        self.assertNotIn("--speculative-strategy", wargs)
+        self.assertIn("--kv-cache-disk-dir", wargs)
+
+    def test_measure_split_drives_leader_and_worker_across_restart_segments_on_same_kv_dir(self):
+        from lib import performance_split
+        peers = json.dumps([
+            {"rank": 0, "role": "leader", "node": "spark-1", "host": "10.0.0.1"},
+            {"rank": 1, "role": "worker", "node": "spark-2", "host": "10.0.0.2"},
+        ])
+        help_text = ("--startup-timeout-secs --config --stage-transport --worker-only "
+                     "--generation-concurrency --speculative-strategy --kv-pool-tokens --debug --kv-cache-disk-dir")
+        built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+        server = {
+            "id": "l3-split", "lanes": 4, "pool_tokens": 32768,
+            "points": [
+                {"id": "fill", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                 "output_tokens": 128, "requests": 8, "prefix_pool_size": 4},
+                {"id": "replay", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                 "output_tokens": 128, "requests": 8, "prefix_pool_size": 4,
+                 "restart_before": True, "warmup_requests": 0},
+            ],
+        }
+        shape = {"context_per_lane": 8192, "warmup_requests": 2, "servers": [server]}
+        inputs = {"repo": "org/m", "revision": "r1", "trained_context": 32768, "tokenizer_path": "/t"}
+
+        class FakeProc:
+            def poll(self):
+                return None
+
+        for role in ("leader", "worker"):
+            step_ids, dirs_seen, actions = [], [], []
+
+            class FakePeer:
+                host = "10.0.0.1" if role == "leader" else "10.0.0.2"
+
+                def __init__(self, step_id):
+                    self.step_id = step_id
+                    self.phase = "starting"
+
+                def __enter__(self):
+                    step_ids.append(self.step_id)
+                    return self
+
+                def __exit__(self, *_a):
+                    pass
+
+                def await_peer(self, phase=None, process=None, **kw):
+                    actions.append(("await", phase))
+
+                def worker_ready(self, proc, stage):
+                    actions.append(("worker_ready", stage["bind_addr"]))
+
+                def complete(self, proc):
+                    actions.append(("complete",))
+
+                def acknowledge(self):
+                    actions.append(("ack",))
+
+                def save(self, out):
+                    actions.append(("save",))
+
+            def fake_plan(binary, model, coord, ctx, plan_dir, worker):
+                plan_dir.mkdir(parents=True, exist_ok=True)
+                stage = plan_dir / ("stage-1.json" if worker else "stage-0.json")
+                stage.write_text(json.dumps({"bind_addr": "10.0.0.2:9401"}), encoding="utf-8")
+                return stage, "e" * 64
+
+            def fake_start(args, overrides, **kw):
+                dirs_seen.append(overrides["SKIPPY_KV_CACHE_DISK_DIR"])
+                return FakeProc()
+
+            with TemporaryDirectory() as tmp, \
+                    patch.dict("os.environ", JIANYANG_ROLE=role, JIANYANG_PEERS=peers), \
+                    patch.object(performance_split.PeerControl, "from_environment",
+                                 side_effect=lambda sha, key, sid: FakePeer(sid)), \
+                    patch.object(performance_split, "prepare_split_plan", side_effect=fake_plan), \
+                    patch.object(performance_split, "port_available", lambda h, p: None), \
+                    patch.object(performance_split, "start", side_effect=fake_start), \
+                    patch.object(performance_split, "stop", lambda p: None), \
+                    patch.object(performance_split, "offload", lambda l, p: None), \
+                    patch.object(performance_split, "memory_figures", lambda l, p: {}), \
+                    patch.object(performance_split, "run_point",
+                                 lambda *a, **kw: ({"output_tok_s": 42.0}, None)):
+                work = Path(tmp) / "work"
+                out = Path(tmp) / "out"
+                out.mkdir()
+                samples = performance_split.measure_split(
+                    built, help_text, Path("/m.gguf"), inputs, "qwen36-35b-a3b", 0,
+                    server, shape, out, work=work, harness_sha="a" * 40, ready_fn=lambda p, s: None)
+                self.assertEqual(step_ids, ["qwen36-35b-a3b-r1-candidate-l3-split-s0",
+                                            "qwen36-35b-a3b-r1-candidate-l3-split-s1"])
+                self.assertEqual(len(dirs_seen), 2)
+                self.assertEqual(dirs_seen[0], dirs_seen[1])
+                self.assertFalse(Path(dirs_seen[0]).exists())
+                if role == "leader":
+                    self.assertEqual(len(samples), 2)
+                    self.assertTrue(all(s["split_admissions_sha256"] == "e" * 64 for s in samples))
+                    self.assertIn(("complete",), actions)
+                else:
+                    self.assertEqual(samples, [])
+                    self.assertIn(("ack",), actions)
+
+
 if __name__ == "__main__":
     unittest.main()

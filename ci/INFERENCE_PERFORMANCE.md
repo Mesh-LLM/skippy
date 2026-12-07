@@ -27,6 +27,18 @@ gh workflow run inference-performance.yml -f candidate=main \
 | `servers` | `ci/inference-performance.json` server ids; empty runs the scenario's default servers |
 | `rounds` | rounds per arm, at most 9; default 3 |
 | `trace` | after the rounds, one diagnostic pass of the candidate with debug telemetry; default off |
+| `split` | run atomic two-Spark pipeline-split JY formations (`backend=cuda`, `reference=false`, and `leader:worker` pairs in `nodes`); default off |
+
+## Split formations
+
+Setting `SPLIT=true` (with `BACKEND=cuda`, `REFERENCE=false`, and `NODES=leader:worker[,leader2:worker2]`)
+admits atomic two-machine JY formations (`/v1/formations`) with `leader` and `worker` roles and
+`peers` rendezvous on port `9400`. Both machines build the same Skippy arms and execute each
+`(model, round, arm, server)` step in lockstep through `PeerControl` (unique step ID per segment,
+so `restart_before` restarts both leader and worker together on their preserved isolated
+`--kv-cache-disk-dir` directories). The leader runs `plan-split`, serves the HTTP endpoint, drives
+AIPerf, and records `performance.json` (with `host.split = true` and `host.worker_node`); the
+controller collects both leader evidence and worker logs and verifies that both members succeeded.
 
 ## Nightly
 
