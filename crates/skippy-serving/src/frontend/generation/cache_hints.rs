@@ -8,7 +8,7 @@ use skippy_protocol::binary::StageReplyStats;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub(in crate::frontend) static OPENAI_GENERATION_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -42,6 +42,7 @@ pub(in crate::frontend) struct InferenceGenerationIds {
     pub(in crate::frontend) session_id: u64,
     pub(in crate::frontend) request_id: u64,
     pub(in crate::frontend) request_started_at: Instant,
+    pub(in crate::frontend) request_arrival_unix_nanos: u64,
     pub(in crate::frontend) agent_session_id: Option<Box<str>>,
     pub(in crate::frontend) agent_session_trusted: bool,
     pub(in crate::frontend) cache: InferenceCacheHints,
@@ -72,6 +73,10 @@ impl InferenceGenerationIds {
         frontend_request_id: Option<[u8; 16]>,
     ) -> Self {
         let request_started_at = Instant::now();
+        let request_arrival_unix_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
         let sequence = OPENAI_GENERATION_COUNTER.fetch_add(1, Ordering::Relaxed);
         let process_nonce = process_nonce();
         // Only identity supplied by the configured trusted transport header is
@@ -94,6 +99,7 @@ impl InferenceGenerationIds {
             request_id: request_id(&session_label, sequence, process_nonce),
             session_label,
             request_started_at,
+            request_arrival_unix_nanos,
             agent_session_id: agent_session_id.map(Into::into),
             agent_session_trusted: agent_session_trusted && agent_session_id.is_some(),
             cache,
