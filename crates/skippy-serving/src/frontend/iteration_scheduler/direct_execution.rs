@@ -38,27 +38,36 @@ impl SchedulerWorker {
             return;
         }
         let limits = self.batch_limits();
-        let (batch, rejection) = take_batch(
-            &mut self.direct_iterations,
-            self.batch_policy.as_ref(),
-            self.active_runtime_sessions,
-            limits,
-        );
-        if let (Some(rejection), Some(telemetry)) = (rejection, self.telemetry.as_ref()) {
-            telemetry.emit(
-                "stage.scheduler_batch_selection_rejected",
-                BTreeMap::from([
-                    (
-                        "skippy.scheduler.batch_policy".to_string(),
-                        json!(self.batch_policy.kind().as_str()),
-                    ),
-                    (
-                        "skippy.scheduler.batch_rejection".to_string(),
-                        json!(rejection.as_str()),
-                    ),
-                ]),
+        let planned = self
+            .step_planner
+            .as_mut()
+            .and_then(|planner| planner.plan_batch(&mut self.direct_iterations, limits));
+        let (batch, step_plan_summary) = if let Some((batch, summary)) = planned {
+            (batch, Some(summary))
+        } else {
+            let (batch, rejection) = take_batch(
+                &mut self.direct_iterations,
+                self.batch_policy.as_ref(),
+                self.active_runtime_sessions,
+                limits,
             );
-        }
+            if let (Some(rejection), Some(telemetry)) = (rejection, self.telemetry.as_ref()) {
+                telemetry.emit(
+                    "stage.scheduler_batch_selection_rejected",
+                    BTreeMap::from([
+                        (
+                            "skippy.scheduler.batch_policy".to_string(),
+                            json!(self.batch_policy.kind().as_str()),
+                        ),
+                        (
+                            "skippy.scheduler.batch_rejection".to_string(),
+                            json!(rejection.as_str()),
+                        ),
+                    ]),
+                );
+            }
+            (batch, None)
+        };
         debug_assert!(!batch.is_empty(), "validated direct queue must yield work");
         // The lease span covers lock request through release; native calls
         // made under it nest beneath it.
@@ -113,9 +122,11 @@ impl SchedulerWorker {
             .iter()
             .map(|(request, _)| request.enqueued_at.elapsed().as_secs_f64() * 1_000.0)
             .collect();
+        let step_started = Instant::now();
         let result = runtime
             .iteration_batch_scored(&requests, &selections)
             .map_err(openai_backend_error);
+        let step_elapsed = step_started.elapsed();
         let hold = hold_started.elapsed();
         let kv_used_cells = runnable.first().and_then(|(request, _)| {
             sample_kv_used_cells(self.telemetry.as_ref(), &mut runtime, &request.session_id)
@@ -124,6 +135,15 @@ impl SchedulerWorker {
         drop(runtime);
         drop(entered);
         self.record_compute(hold);
+        if result.is_ok()
+            && let Some(planner) = self.step_planner.as_mut()
+        {
+            planner.observe_step(
+                runnable.iter().map(|(request, _)| request),
+                max_context_tokens,
+                step_elapsed,
+            );
+        }
         let timing = BatchTiming {
             wait,
             lock_wait_ms,
@@ -131,7 +151,7 @@ impl SchedulerWorker {
             kv_used_cells,
             max_context_tokens,
         };
-        self.record_direct_batch(&runnable, &timing, span);
+        self.record_direct_batch(&runnable, &timing, step_plan_summary, span);
         let reply_span = ActiveSpan::start(
             self.telemetry.as_ref(),
             "stage.scheduler_reply",
@@ -150,6 +170,7 @@ impl SchedulerWorker {
         &self,
         requests: &[Runnable],
         timing: &BatchTiming,
+        step_plan: Option<StepPlanSummary>,
         mut span: ActiveSpan,
     ) {
         let decode_steps = requests
@@ -216,6 +237,28 @@ impl SchedulerWorker {
                 ),
             ]);
             insert_kv_used_cells(&mut attrs, timing.kv_used_cells);
+            if let Some(summary) = step_plan {
+                attrs.insert(
+                    "skippy.scheduler.step_policy".to_string(),
+                    json!(summary.policy),
+                );
+                attrs.insert(
+                    "skippy.scheduler.step_class".to_string(),
+                    json!(format!("{:?}", summary.class)),
+                );
+                attrs.insert(
+                    "skippy.scheduler.step_predicted_ms".to_string(),
+                    json!(summary.predicted_ms),
+                );
+                attrs.insert(
+                    "skippy.scheduler.step_predicted_stall_ms".to_string(),
+                    json!(summary.predicted_stall_ms),
+                );
+                attrs.insert(
+                    "skippy.scheduler.step_shrunk".to_string(),
+                    json!(summary.shrunk),
+                );
+            }
             requests
                 .iter()
                 .filter_map(|(request, _)| trace_context::sequence_context(&request.session_id))
@@ -365,8 +408,10 @@ fn send_outputs(
             .zip(timing.wait)
             .zip(scores)
     {
+        let consumed_tokens = request.token_ids.len();
         request.reply.send(Ok(SchedulerIterationOutcome {
             predicted: predicted.unwrap_or(-1),
+            consumed_tokens,
             log_probabilities,
             output,
             batch_size,

@@ -204,6 +204,8 @@ impl StageOpenAiBackend {
         if deferred_suffix_prefill && capacity.admitted {
             let prompt = PromptPrefill::begin(
                 session_id,
+                request.prompt_token_ids.len(),
+                std::num::NonZeroU32::new(max_tokens),
                 cache_operation_deadline,
                 request.cancellation,
                 self.iteration_scheduler.prefilling(),
@@ -240,6 +242,8 @@ impl StageOpenAiBackend {
                 };
                 let checkpoint_prefill = self.prefill_suffix(
                     &prompt,
+                    suffix_start,
+                    Some(boundary),
                     &request.prompt_token_ids[suffix_start..boundary],
                     None,
                     false,
@@ -269,6 +273,8 @@ impl StageOpenAiBackend {
 
             let suffix_outcome = self.prefill_suffix(
                 &prompt,
+                suffix_start,
+                None,
                 &request.prompt_token_ids[suffix_start..],
                 request.sampling.enabled.then_some(request.sampling),
                 max_tokens > 0,

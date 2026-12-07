@@ -1,0 +1,426 @@
+//! Bridges the direct iteration queue to `skippy_scheduler::step_plan`
+//! (`SetupAwarePartition` + `OnlineStepCost`).
+
+use super::DirectIteration;
+use super::batch_policy::BatchLimits;
+use super::iteration_work::IterationWork;
+use skippy_protocol::BatchPolicyKind;
+use skippy_scheduler::step_plan::{
+    CaptureMode, ChunkGrid, ChunkOffer, DecodeRows, GeneratingRequest, MinChunk, OnlineStepCost,
+    PartitionParams, SetupAwarePartition, StepClass, StepCostModel, StepCostTerms, StepLimits,
+    StepPolicy, StepShape, StepTokens, StepView, Ubatch, WaitingPrompt,
+};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroUsize;
+use std::time::{Duration, Instant};
+
+const LAST_TOKEN_PRUNE_THRESHOLD: usize = 256;
+const LAST_TOKEN_STALE_AGE: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StepPlanSummary {
+    pub(super) policy: &'static str,
+    pub(super) class: StepClass,
+    pub(super) predicted_ms: f64,
+    pub(super) predicted_stall_ms: f64,
+    pub(super) shrunk: bool,
+}
+
+pub(super) struct StepPlannerState {
+    policy: SetupAwarePartition,
+    cost: OnlineStepCost,
+    last_token_at: BTreeMap<String, Instant>,
+}
+
+impl StepPlannerState {
+    pub(super) fn for_policy(kind: BatchPolicyKind, n_ubatch: Option<u32>) -> Option<Self> {
+        let params = match kind {
+            BatchPolicyKind::ShortestFirst => PartitionParams::shortest_first(),
+            BatchPolicyKind::CoFinish => PartitionParams::co_finish(),
+            BatchPolicyKind::ArrivalOrder | BatchPolicyKind::PromptOrder => return None,
+        };
+        let ubatch = n_ubatch
+            .and_then(|value| usize::try_from(value).ok())
+            .and_then(NonZeroUsize::new)
+            .map(Ubatch::new)
+            .unwrap_or(Ubatch::DEFAULT);
+        Some(Self {
+            policy: SetupAwarePartition::new(params),
+            cost: OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, ubatch),
+            last_token_at: BTreeMap::new(),
+        })
+    }
+
+    /// Choose and remove the next direct batch from `queue` using the active
+    /// `StepPolicy`. Returns `None` if no valid `StepView` or plan can be
+    /// formed, allowing the caller to fall back to `take_batch`.
+    pub(super) fn plan_batch(
+        &mut self,
+        queue: &mut VecDeque<DirectIteration>,
+        limits: BatchLimits,
+    ) -> Option<(Vec<DirectIteration>, StepPlanSummary)> {
+        if limits.mixing == skippy_protocol::BatchMixing::Separate {
+            return None;
+        }
+        if queue.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        let max_lanes = limits.lanes.max(1);
+        let max_tokens = limits.token_budget.max(1);
+
+        // At most one queued iteration per session is eligible (in FIFO order),
+        // preventing a session's later request from overtaking an earlier one.
+        let mut claimed = BTreeSet::new();
+        let mut decode_indices = Vec::new();
+        let mut generating = Vec::new();
+        let mut prompt_indices = Vec::new();
+        let mut waiting = Vec::new();
+        let mut seen_orders = BTreeSet::new();
+
+        for (index, request) in queue.iter().enumerate() {
+            if !claimed.insert(request.session_id.as_str()) {
+                continue;
+            }
+            match request.work {
+                IterationWork::Generation => {
+                    if generating.len() >= max_lanes {
+                        continue;
+                    }
+                    let since_last_token = self.last_token_at.get(&request.session_id).map_or_else(
+                        || now.saturating_duration_since(request.enqueued_at),
+                        |&last| now.saturating_duration_since(last),
+                    );
+                    let context_tokens = if request.step_meta.context_tokens > 0 {
+                        request.step_meta.context_tokens
+                    } else {
+                        request.token_ids.len()
+                    };
+                    decode_indices.push(index);
+                    generating.push(GeneratingRequest {
+                        produced: request.step_meta.produced_tokens,
+                        since_last_token,
+                        output_bound: request.step_meta.output_bound,
+                        context_tokens,
+                    });
+                }
+                IterationWork::Prompt(start) => {
+                    let Some(offer_tokens) = NonZeroUsize::new(request.token_ids.len()) else {
+                        continue;
+                    };
+                    let order = start.order();
+                    if !seen_orders.insert(order) {
+                        return None;
+                    }
+                    let remaining = request
+                        .step_meta
+                        .remaining_prompt_tokens
+                        .unwrap_or(offer_tokens.get())
+                        .max(offer_tokens.get());
+                    let remaining = NonZeroUsize::new(remaining)?;
+                    let splittable = request.step_meta.splittable
+                        && request.positions.is_empty()
+                        && request.input.is_none()
+                        && request.selected_tokens.is_none();
+                    let offer = if splittable {
+                        ChunkOffer::whole_or_part(offer_tokens)
+                    } else {
+                        ChunkOffer::whole(offer_tokens)
+                    };
+                    let waited = request.step_meta.prompt_started_at.map_or_else(
+                        || now.saturating_duration_since(request.enqueued_at),
+                        |started| now.saturating_duration_since(started),
+                    );
+                    prompt_indices.push(index);
+                    waiting.push(WaitingPrompt {
+                        order,
+                        remaining,
+                        done: request.step_meta.done_tokens,
+                        waited,
+                        offer: Some(offer),
+                        capture: CaptureMode::Split,
+                        output_bound: request.step_meta.output_bound,
+                        prefix: None,
+                        next_checkpoint: request.step_meta.next_checkpoint,
+                    });
+                }
+            }
+        }
+
+        let step_limits = StepLimits {
+            lanes: NonZeroUsize::new(max_lanes)?,
+            step_tokens: StepTokens::new(NonZeroUsize::new(max_tokens)?),
+            grid: ChunkGrid::DEFAULT,
+            min_chunk: MinChunk::DEFAULT,
+            pool_room_tokens: None,
+        };
+        let view = StepView::new(&generating, &waiting, step_limits).ok()?;
+        let decision = self.policy.plan(&view, &self.cost).ok()?;
+
+        // Map chosen queue indices -> optional truncated token count for prompts.
+        let mut chosen: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+        if decision.plan.decode() == DecodeRows::All {
+            for &index in &decode_indices {
+                chosen.insert(index, None);
+            }
+        }
+        for chunk in decision.plan.chunks() {
+            let queue_index = *prompt_indices.get(chunk.prompt)?;
+            chosen.insert(queue_index, Some(chunk.tokens.get()));
+        }
+        if chosen.is_empty() {
+            return None;
+        }
+
+        let mut batch = Vec::with_capacity(chosen.len());
+        let mut remaining_queue = VecDeque::with_capacity(queue.len());
+        for (index, mut request) in std::mem::take(queue).into_iter().enumerate() {
+            if let Some(planned_tokens) = chosen.get(&index) {
+                if let Some(tokens) = planned_tokens
+                    && *tokens < request.token_ids.len()
+                {
+                    request.token_ids.truncate(*tokens);
+                    // Only the final token of the full offer may sample.
+                    request.sample_last = false;
+                }
+                batch.push(request);
+            } else {
+                remaining_queue.push_back(request);
+            }
+        }
+        *queue = remaining_queue;
+        batch.sort_unstable_by(|left, right| left.session_id.cmp(&right.session_id));
+
+        let summary = StepPlanSummary {
+            policy: self.policy.name(),
+            class: decision.class,
+            predicted_ms: decision.predicted.as_secs_f64() * 1_000.0,
+            predicted_stall_ms: decision.predicted_stall.as_secs_f64() * 1_000.0,
+            shrunk: decision.shrunk,
+        };
+        Some((batch, summary))
+    }
+
+    pub(super) fn observe_step<'a>(
+        &mut self,
+        requests: impl IntoIterator<Item = &'a DirectIteration>,
+        max_context_tokens: u64,
+        took: Duration,
+    ) {
+        let mut decode_rows = 0usize;
+        let mut prompt_tokens = 0usize;
+        let mut prompts = 0usize;
+        let now = Instant::now();
+        for request in requests {
+            match request.work {
+                IterationWork::Generation => {
+                    decode_rows += 1;
+                }
+                IterationWork::Prompt(_) => {
+                    prompts += 1;
+                    prompt_tokens += request.token_ids.len();
+                }
+            }
+            if request.sample_last {
+                self.last_token_at.insert(request.session_id.clone(), now);
+            }
+        }
+        if self.last_token_at.len() > LAST_TOKEN_PRUNE_THRESHOLD {
+            self.last_token_at
+                .retain(|_, &mut last| now.saturating_duration_since(last) <= LAST_TOKEN_STALE_AGE);
+        }
+        let shape = StepShape {
+            decode_rows,
+            prompt_tokens,
+            prompts,
+            deepest_context: usize::try_from(max_context_tokens).unwrap_or(usize::MAX),
+        };
+        self.cost.observe(&shape, took);
+        self.policy.observe(&shape, took);
+    }
+
+    #[cfg(test)]
+    pub(super) fn observed_steps(&self) -> u64 {
+        self.cost.observed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontend::iteration_scheduler::iteration_work::{PromptStart, StepRequestMeta};
+    use skippy_protocol::{BatchMixing, PrefillPrompts};
+    use std::sync::mpsc as std_mpsc;
+
+    fn prompt_iter(
+        session: &str,
+        order: u64,
+        offer_tokens: usize,
+        remaining: usize,
+        done: usize,
+        splittable: bool,
+        sample_last: bool,
+    ) -> DirectIteration {
+        let (tx, _rx) = std_mpsc::sync_channel(1);
+        DirectIteration {
+            session_id: session.to_string(),
+            target_token_count: None,
+            token_ids: vec![1; offer_tokens],
+            positions: Vec::new(),
+            sampling: None,
+            input: None,
+            sample_last,
+            selected_tokens: None,
+            work: IterationWork::Prompt(PromptStart::nth(order)),
+            step_meta: StepRequestMeta {
+                done_tokens: done,
+                remaining_prompt_tokens: Some(remaining),
+                prompt_started_at: Some(Instant::now()),
+                splittable,
+                next_checkpoint: None,
+                produced_tokens: 0,
+                context_tokens: done + offer_tokens,
+                output_bound: None,
+            },
+            deadline: None,
+            cancellation: None,
+            before_execute: None,
+            enqueued_at: Instant::now(),
+            reply: tx.into(),
+        }
+    }
+
+    fn decode_iter(session: &str, context_tokens: usize) -> DirectIteration {
+        let (tx, _rx) = std_mpsc::sync_channel(1);
+        DirectIteration {
+            session_id: session.to_string(),
+            target_token_count: None,
+            token_ids: vec![7],
+            positions: Vec::new(),
+            sampling: None,
+            input: None,
+            sample_last: true,
+            selected_tokens: None,
+            work: IterationWork::Generation,
+            step_meta: StepRequestMeta {
+                produced_tokens: 4,
+                context_tokens,
+                ..StepRequestMeta::default()
+            },
+            deadline: None,
+            cancellation: None,
+            before_execute: None,
+            enqueued_at: Instant::now(),
+            reply: tx.into(),
+        }
+    }
+
+    fn limits(lanes: usize, token_budget: usize) -> BatchLimits {
+        BatchLimits {
+            lanes,
+            token_budget,
+            prefill_prompts: PrefillPrompts::All,
+            mixing: BatchMixing::Mixed,
+        }
+    }
+
+    #[test]
+    fn shortest_first_runs_short_prompt_ahead_of_long_miss() {
+        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
+            .expect("shortest_first creates a step planner");
+        let mut queue = VecDeque::from([
+            prompt_iter("long-miss", 1, 2048, 4620, 0, true, false),
+            prompt_iter("short-hit", 2, 524, 524, 4096, true, true),
+        ]);
+
+        let (batch, summary) = planner
+            .plan_batch(&mut queue, limits(4, 2048))
+            .expect("planner produces a batch");
+        assert_eq!(summary.policy, "shortest_first");
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].session_id, "short-hit");
+        assert_eq!(batch[0].token_ids.len(), 524);
+        assert!(batch[0].sample_last);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].session_id, "long-miss");
+    }
+
+    #[test]
+    fn partial_prompt_chunk_truncates_tokens_and_clears_sample_last() {
+        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
+            .expect("shortest_first creates a step planner");
+        let mut queue = VecDeque::from([
+            decode_iter("dec-1", 4096),
+            decode_iter("dec-2", 4096),
+            decode_iter("dec-3", 4096),
+            prompt_iter("prefill-1", 10, 2048, 2048, 0, true, true),
+        ]);
+
+        let (batch, summary) = planner
+            .plan_batch(&mut queue, limits(4, 2048))
+            .expect("planner produces a step");
+        assert_eq!(summary.class, StepClass::Mixed);
+        let prefill = batch
+            .iter()
+            .find(|r| r.session_id == "prefill-1")
+            .expect("mixed batch includes prefill chunk");
+        assert!(prefill.token_ids.len() < 2048);
+        assert_eq!(prefill.token_ids.len() % 64, 0);
+        assert!(
+            !prefill.sample_last,
+            "truncated chunk must not sample before the final token"
+        );
+        planner.observe_step(&batch, 4096, Duration::from_millis(200));
+        assert_eq!(planner.observed_steps(), 1);
+    }
+
+    #[test]
+    fn non_splittable_offer_is_never_truncated() {
+        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
+            .expect("shortest_first creates a step planner");
+        let mut queue = VecDeque::from([
+            decode_iter("dec-1", 512),
+            prompt_iter("whole-only", 20, 512, 512, 0, false, true),
+        ]);
+
+        let (batch, _) = planner
+            .plan_batch(&mut queue, limits(4, 2048))
+            .expect("planner produces a step");
+        if let Some(prompt) = batch.iter().find(|r| r.session_id == "whole-only") {
+            assert_eq!(prompt.token_ids.len(), 512);
+            assert!(prompt.sample_last);
+        }
+    }
+
+    #[test]
+    fn slow_host_observations_advance_aged_prompt_at_min_chunk() {
+        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
+            .expect("shortest_first creates a step planner");
+        // Seed online cost model with slow M1-Ultra-like (~1.9 ms/tok) prompt steps.
+        let sample_prompt = prompt_iter("warmup", 1, 2048, 4620, 0, true, false);
+        let sample_decode = decode_iter("dec-warmup", 4620);
+        for _ in 0..20 {
+            planner.observe_step([&sample_prompt], 4620, Duration::from_millis(3_900));
+            planner.observe_step([&sample_decode], 4620, Duration::from_millis(70));
+        }
+        let mut aged_prompt = prompt_iter("prefill-1", 2, 2048, 4620, 0, true, false);
+        aged_prompt.step_meta.prompt_started_at =
+            Some(Instant::now() - PartitionParams::AGE - Duration::from_millis(50));
+        let mut queue = VecDeque::from([decode_iter("dec-1", 4620), aged_prompt]);
+
+        let (batch, summary) = planner
+            .plan_batch(&mut queue, limits(16, 2048))
+            .expect("planner produces a step");
+        assert_ne!(
+            summary.class,
+            StepClass::DecodeOnly,
+            "aged prompt on slow host must advance at MinChunk instead of starving"
+        );
+        let prefill = batch
+            .iter()
+            .find(|r| r.session_id == "prefill-1")
+            .expect("batch includes a minimum-progress prefill chunk");
+        assert_eq!(prefill.token_ids.len(), MinChunk::DEFAULT.get());
+        assert!(!prefill.sample_last);
+    }
+}
