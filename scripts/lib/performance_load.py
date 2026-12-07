@@ -87,8 +87,11 @@ def conversation_args(endpoint, point, coordinate, tokenizer_path, warmup, direc
     if point["dataset"] == "agentx":
         # The scenario the nightly runs: it sets the trace pacing and ignore_eos itself, and
         # keeps only the traces whose turns fit a lane.
-        args += ["--scenario", "inferencex-agentx-mvp", "--max-context-length", str(context),
-                 "--cache-bust", "first-turn-prefix", "--benchmark-duration", str(point["duration_s"])]
+        args += ["--scenario", "inferencex-agentx-mvp", "--max-context-length", str(context)]
+        cache_bust = point.get("cache_bust", "first-turn-prefix")
+        if cache_bust != "none":
+            args += ["--cache-bust", cache_bust]
+        args += ["--benchmark-duration", str(point["duration_s"])]
         return args + (["--unsafe-override"] if point["duration_s"] < AGENTX_MINIMUM_S else [])
     # Each turn asks for its recorded reply's length and gets all of it, so every arm
     # generates the same tokens whatever its model would have stopped at.
@@ -110,10 +113,10 @@ def profile_args(endpoint, point, coordinate, tokenizer_path, warmup, directory,
         # are replaced together, and every later wave queues the way the first one did.
         args += ["--request-rate", str(rate), "--arrival-pattern", "poisson"]
     if point["depth"]:
-        # One shared prefix per concurrent request: each conversation re-reads its own
-        # prefix, so the KV pool has to hold concurrency x depth to keep them resident.
+        # Prefix pool defaults to one shared prefix per concurrent request; prefix_pool_size
+        # lets a point fan multiple lanes onto fewer prefixes or oversubscribe exact-state caps.
         args += ["--prefix-prompt-length", str(point["depth"]),
-                 "--prefix-prompt-pool-size", str(point["concurrency"])]
+                 "--prefix-prompt-pool-size", str(point.get("prefix_pool_size", point["concurrency"]))]
     return args
 
 

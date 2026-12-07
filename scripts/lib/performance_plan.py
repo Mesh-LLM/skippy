@@ -32,7 +32,9 @@ SKIPPY_FLAG = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 FLAG_VALUE = re.compile(r"[A-Za-z0-9._,:-]{1,64}")
 # server_args sets these on every Skippy arm, so a variant's own flags cannot change them
 HARNESS_FLAGS = {"startup-timeout-secs", "ctx-size", "n-gpu-layers", "bind-addr", "model-path", "model-id",
-                 "generation-concurrency", "speculative-strategy", "kv-pool-tokens", "debug", "telemetry-level"}
+                 "generation-concurrency", "speculative-strategy", "kv-pool-tokens", "kv-cache-disk-dir",
+                 "debug", "telemetry-level"}
+CACHE_BUST_MODES = ("first-turn-prefix", "none")
 # What a step is expected to take, in minutes, so the job's progress follows time rather than step count.
 BUILD_MINUTES = {"skippy": 15, "llama-server": 5}
 NOTE = re.compile(r"[A-Za-z0-9 ._:+-]{1,59}")
@@ -106,28 +108,48 @@ def request_tokens(point):
     return point["depth"] + point["input_tokens"] + point["output_tokens"]
 
 
-def generated_point(point, context):
+def _point_lifecycle(point, index):
+    if "restart_before" in point:
+        if type(point["restart_before"]) is not bool:
+            raise ValueError(f'{point["id"]}: restart_before must be true or false')
+        if point["restart_before"] and index == 0:
+            raise ValueError(f'{point["id"]}: restart_before cannot be set on a server\'s first point')
+    if "warmup_requests" in point:
+        count(point["warmup_requests"], f'{point["id"]} warmup_requests', 0)
+
+
+def generated_point(point, context, index=0):
     """A point of generated prompts: its request shape, which one lane must hold whole."""
-    if set(point) - {"request_rate"} != POINT_FIELDS:
+    if set(point) - {"request_rate", "prefix_pool_size", "restart_before", "warmup_requests"} != POINT_FIELDS:
         raise ValueError("invalid or duplicate performance point")
+    _point_lifecycle(point, index)
     if "request_rate" in point:
         rates(point)
     for field in ("concurrency", "input_tokens", "output_tokens", "requests"):
         count(point[field], f'{point["id"]} {field}')
-    count(point["depth"], f'{point["id"]} depth', 0)
+    depth = count(point["depth"], f'{point["id"]} depth', 0)
+    if "prefix_pool_size" in point:
+        if depth == 0:
+            raise ValueError(f'{point["id"]}: prefix_pool_size requires depth > 0')
+        count(point["prefix_pool_size"], f'{point["id"]} prefix_pool_size')
     if request_tokens(point) > context:
         raise ValueError(f'{point["id"]}: one request exceeds a lane\'s context')
 
 
-def conversation_point(point, context, pool):
+def conversation_point(point, context, pool, index=0):
     """A point replaying a pinned dataset, with only the bound its dataset runs to. A
     conversation grows toward a lane's context, so the pool must hold a full lane for each one
     in flight: a failed request is then a fault on every arm, never a pool `llama-server`
     could not fit."""
     entry = DATASETS.get(point["dataset"]) if type(point["dataset"]) is str else None
-    if entry is None or set(point) != {"id", "dataset", "concurrency", entry["bound"]}:
+    optional = {"cache_bust", "restart_before", "warmup_requests"}
+    if entry is None or set(point) - optional != {"id", "dataset", "concurrency", entry["bound"]}:
         raise ValueError(f'{point["id"]}: a conversation point names one of {", ".join(DATASETS)} '
                          "and the bound it runs to")
+    _point_lifecycle(point, index)
+    if "cache_bust" in point:
+        if point["dataset"] != "agentx" or point["cache_bust"] not in CACHE_BUST_MODES:
+            raise ValueError(f'{point["id"]}: cache_bust is only valid on agentx ({", ".join(CACHE_BUST_MODES)})')
     concurrency = count(point["concurrency"], f'{point["id"]} concurrency')
     bound = count(point[entry["bound"]], f'{point["id"]} {entry["bound"]}')
     if entry["bound"] == "duration_s" and bound not in DURATION_S:
@@ -163,16 +185,18 @@ def scenario(named=None):
         context = count(lane_context(value, server), f'{server["id"]} context_per_lane')
         if server["pool_tokens"] is not None and count(server["pool_tokens"], "pool_tokens") < context:
             raise ValueError(f'{server["id"]}: a KV pool must hold at least one lane\'s context')
-        for point in server["points"]:
+        for point_index, point in enumerate(server["points"]):
             if (type(point) is not dict or not isinstance(point.get("id"), str)
                     or not COMPONENT.fullmatch(point["id"]) or point["id"].lower() in points):
                 raise ValueError("invalid or duplicate performance point")
             points.add(point["id"].lower())
             if "dataset" in point:
-                conversation_point(point, context, server["pool_tokens"])
+                conversation_point(point, context, server["pool_tokens"], point_index)
                 named_only.add(server["id"])
             else:
-                generated_point(point, context)
+                generated_point(point, context, point_index)
+                if any(field in point for field in ("prefix_pool_size", "restart_before", "warmup_requests")):
+                    named_only.add(server["id"])
             if point["concurrency"] > lanes:
                 raise ValueError(f'{point["id"]}: concurrency exceeds the server\'s lanes')
     if named is None:
@@ -259,11 +283,12 @@ def measure_minutes(server, backend):
     and as long as their arrivals take at a point's own rate. A conversation point loads its
     dataset for about two minutes, then runs its own time or about four seconds a turn."""
     def seconds(point):
+        restart = 30 if point.get("restart_before") else 0
         entry = dataset(point)
         if entry is not None:
-            return 120 + (point["duration_s"] if entry["bound"] == "duration_s" else point["requests"] * 4)
+            return restart + 120 + (point["duration_s"] if entry["bound"] == "duration_s" else point["requests"] * 4)
         rate = request_rate(point, backend)
-        return point["requests"] * 2 if rate is None else point["requests"] / rate + 10
+        return restart + (point["requests"] * 2 if rate is None else point["requests"] / rate + 10)
     return 0.5 + sum(seconds(point) for point in server["points"]) / 60
 
 

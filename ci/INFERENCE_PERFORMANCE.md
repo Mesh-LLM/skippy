@@ -253,9 +253,23 @@ conversation re-reads its own growing prefix the way a chat client does:
   context fits a lane. The traces pace their own turns, so the point runs for
   `duration_s` (60 to 3,600 seconds); below the scenario's 900 it passes
   `--unsafe-override`, which marks the run as no submission and changes nothing else.
+  By default it passes `--cache-bust first-turn-prefix`; setting `"cache_bust": "none"`
+  omits that flag so concurrent conversations can share turn-1 system prefixes.
 - `sharegpt` replays ShareGPT's conversations, as split to about 2,048 tokens,
   pinned in `inference-chat-corpus.json`, for `requests` turns. Each turn asks for
   its recorded reply's length with `ignore_eos`, so every arm generates the same tokens.
+
+Generated points with `depth > 0` may set `prefix_pool_size` (defaulting to
+`concurrency`) to fan multiple lanes onto fewer shared prefixes or oversubscribe
+exact-state retention caps. Any point after the first on a server may set
+`"restart_before": true` (and an optional per-point `warmup_requests`, such as `0`)
+to restart the server while keeping its isolated L3 disk cache directory intact.
+
+Every Skippy measurement step receives its own temporary `--kv-cache-disk-dir`
+(and `SKIPPY_KV_CACHE_DISK_DIR`), cleaned up on exit, so rounds and arms never
+share `~/.skippy/kv-cache`. Variant servers may set `kv-cache-disk` (e.g. `off` vs
+`auto`) or prefix-cache flags (`prefix-cache`, `prefix-cache-ram`),
+but never `kv-cache-disk-dir`.
 
 AIPerf's loaders resolve each dataset's main branch, so the point checks main
 against the pin before and after it runs, as qualification does, and keeps both

@@ -1137,5 +1137,105 @@ class ReportTests(unittest.TestCase):
                          (None, None, None, None))
 
 
+class CacheRunnerTests(unittest.TestCase):
+    def test_kv_cache_disk_dir_is_owned_by_harness_and_rejected_in_skippy_flags(self):
+        with self.assertRaisesRegex(ValueError, "--kv-cache-disk-dir"):
+            performance_plan.skippy_flags({"id": "bad", "skippy_flags": {"kv-cache-disk-dir": "cache"}})
+        built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+        help_text = ("--startup-timeout-secs --bind-addr --model-id --ctx-size --n-gpu-layers "
+                     "--model-path --generation-concurrency --speculative-strategy --debug --kv-cache-disk-dir")
+        server = {"id": "s", "lanes": 1, "pool_tokens": None, "points": []}
+        args, _, _ = server_args(built, help_text, Path("/m.gguf"), "org/m@r", 8192, server,
+                                 kv_cache_dir=Path("/tmp/isolated-kv"))
+        self.assertIn("--kv-cache-disk-dir", args)
+        self.assertEqual(args[args.index("--kv-cache-disk-dir") + 1], "/tmp/isolated-kv")
+
+    def test_prefix_pool_size_and_cache_bust_wire_into_aiperf_args_and_validate(self):
+        gen = {"id": "p1", "concurrency": 8, "depth": 2048, "input_tokens": 512, "output_tokens": 128,
+               "requests": 32, "prefix_pool_size": 12}
+        performance_plan.generated_point(gen, 8192)
+        args = profile_args("http://127.0.0.1:9337", gen, "m@r", "/t", 2, Path("/tmp/out"))
+        self.assertEqual(args[args.index("--prefix-prompt-pool-size") + 1], "12")
+        with self.assertRaisesRegex(ValueError, "depth > 0"):
+            performance_plan.generated_point({**gen, "depth": 0}, 8192)
+
+        conv = {"id": "p2", "dataset": "agentx", "concurrency": 4, "duration_s": 600, "cache_bust": "none"}
+        performance_plan.conversation_point(conv, 65536, None)
+        cargs = conversation_args("http://127.0.0.1:9337", conv, "m@r", "/t", 2, Path("/tmp/out"),
+                                  65536, {"alias": "semianalysis_cc_traces_weka_062126_256k"})
+        self.assertNotIn("--cache-bust", cargs)
+        with self.assertRaisesRegex(ValueError, "cache_bust"):
+            performance_plan.conversation_point(
+                {"id": "p2", "dataset": "sharegpt", "concurrency": 4, "requests": 8, "cache_bust": "none"},
+                8192, None)
+        with self.assertRaisesRegex(ValueError, "restart_before"):
+            performance_plan.generated_point({**gen, "restart_before": True}, 8192, index=0)
+
+    def test_measure_isolates_kv_cache_dir_and_preserves_it_across_restart_before(self):
+        script = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))
+        measure_fn = script["measure"]
+        starts, warmups, dirs_seen = [], [], []
+
+        class FakeProc:
+            def poll(self):
+                return None
+
+        def fake_start(args, overrides, **kwargs):
+            starts.append((list(args), dict(overrides or {})))
+            dirs_seen.append((overrides or {}).get("SKIPPY_KV_CACHE_DISK_DIR"))
+            return FakeProc()
+
+        def fake_run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory, **kwargs):
+            warmups.append((point["id"], warmup))
+            return {"output_tok_s": 50.0}, None
+
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            out = Path(tmp) / "out"
+            out.mkdir()
+            built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+            help_text = ("--startup-timeout-secs --bind-addr --model-id --ctx-size --n-gpu-layers "
+                         "--model-path --generation-concurrency --speculative-strategy --debug "
+                         "--kv-pool-tokens --kv-cache-disk-dir")
+            server = {
+                "id": "l3-test", "lanes": 4, "pool_tokens": 32768,
+                "points": [
+                    {"id": "fill", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                     "output_tokens": 128, "requests": 8, "prefix_pool_size": 4},
+                    {"id": "replay", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                     "output_tokens": 128, "requests": 8, "prefix_pool_size": 4,
+                     "restart_before": True, "warmup_requests": 0},
+                ],
+            }
+            shape = {"context_per_lane": 8192, "warmup_requests": 2, "servers": [server]}
+            inputs = {"repo": "org/m", "revision": "r1", "trained_context": 32768, "tokenizer_path": "/t"}
+            with patch.dict(measure_fn.__globals__, WORK=work, start=fake_start, stop=lambda p: None,
+                            ready=lambda p, s: None, offload=lambda l, p: None,
+                            memory_figures=lambda l, p: {}, run_point=fake_run_point):
+                samples = measure_fn(built, help_text, Path("/m.gguf"), inputs, "qwen35-4b", 0,
+                                     server, shape, out)
+            self.assertEqual(len(samples), 2)
+            self.assertEqual(len(starts), 2)
+            self.assertIsNotNone(dirs_seen[0])
+            self.assertEqual(dirs_seen[0], dirs_seen[1])
+            self.assertEqual(warmups, [("fill", 2), ("replay", 0)])
+            self.assertFalse(Path(dirs_seen[0]).exists())
+
+    def test_post_pr34_server_groups_validate_as_single_build_server_comparisons(self):
+        alone = performance_plan.arms("a" * 40, None, None)
+        groups = [
+            ["lanes1-agentx-ctx64k-disk-off", "lanes1-agentx-ctx64k-disk-auto"],
+            ["lanes4-pool32k-l3-disk-off", "lanes4-pool32k-l3-disk-auto"],
+            ["lanes4-agentx-shared-disk-off", "lanes4-agentx-shared-disk-auto"],
+        ]
+        for group in groups:
+            self.assertEqual(performance_plan.comparison(alone, group), "servers", group)
+        # Default unnamed campaign remains untouched (all new servers are named-only).
+        default_ids = {s["id"] for s in performance_plan.scenario()["servers"]}
+        for group in groups:
+            for server_id in group:
+                self.assertNotIn(server_id, default_ids)
+
+
 if __name__ == "__main__":
     unittest.main()

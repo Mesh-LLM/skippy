@@ -107,7 +107,7 @@ def server_flags(built, help_text, server):
     return [(f"--{name}", value) for name, value in server["skippy_flags"].items()]
 
 
-def server_args(built, help_text, model, coordinate, context, server):
+def server_args(built, help_text, model, coordinate, context, server, *, kv_cache_dir=None):
     require_capabilities(built, help_text)
     lanes, pool = server["lanes"], server["pool_tokens"]
     if built["kind"] == "llama-server":
@@ -142,6 +142,8 @@ def server_args(built, help_text, model, coordinate, context, server):
     for flag, value in server_flags(built, help_text, server):
         args += [flag, str(value)]
         applied[flag.removeprefix("--").replace("-", "_")] = value
+    if kv_cache_dir is not None and supports(help_text, "--kv-cache-disk-dir"):
+        args += ["--kv-cache-disk-dir", str(kv_cache_dir)]
     return args, applied, missing
 
 
