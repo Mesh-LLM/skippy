@@ -27,12 +27,15 @@ from lib.inference_checks import ENDPOINT, memory_figures, offload
 from lib.inference_inputs import admit as admit_model
 from lib.inference_inputs import fixture
 from lib.jy_qualification import ORIGIN, Pilot
-from lib.performance_arms import build, capabilities, may_reject, server_args, server_flags, supports
+from lib.performance_arms import (build, capabilities, may_reject, require_split_capabilities,
+                                    server_args, server_flags, supports)
 from lib.performance_backends import BACKENDS
 from lib.performance_load import request_rate, run_point, tokenizer
-from lib.performance_plan import (SCENARIO, arms, branch_name, comparison, job_spec, model_context, models,
-                                  nodes, pull_request_head, pull_request_number, request_tokens, scenario)
+from lib.performance_plan import (SCENARIO, arms, branch_name, comparison, formation_spec, job_spec,
+                                  model_context, models, nodes, pull_request_head, pull_request_number,
+                                  request_tokens, scenario, split_pairs)
 from lib.performance_report import against_control, markdown, rows, summarize
+from lib.performance_split import measure_split, split_peers, split_role
 
 REPO = "Mesh-LLM/skippy"
 LLAMA_REPO = "ggml-org/llama.cpp"
@@ -112,20 +115,31 @@ def admit(evidence):
     branches = {"candidate": candidate_branch, "baseline": baseline_branch}
     with_reference = os.environ.get("REFERENCE", "true") == "true"
     trace = os.environ.get("TRACE", "false") == "true"
-    backend = os.environ.get("BACKEND") or "metal"
+    split = os.environ.get("SPLIT", "false") == "true"
+    backend = os.environ.get("BACKEND") or ("cuda" if split else "metal")
+    if split and with_reference:
+        raise ValueError("split formations support Skippy arms only; set REFERENCE=false")
     arm_list = (arms(candidate, baseline, reference_pin(candidate),
                      None if baseline is None else reference_pin(baseline)) if with_reference
                 else arms(candidate, baseline, None))
     keys = models([key.strip() for key in os.environ["MODELS"].split(",") if key.strip()])
-    pins = nodes([node.strip() for node in os.environ.get("NODES", "").split(",") if node.strip()])
+    raw_nodes = [node.strip() for node in os.environ.get("NODES", "").split(",") if node.strip()]
     rounds = int(os.environ.get("ROUNDS") or 3)
     servers = [server.strip() for server in os.environ.get("SERVERS", "").split(",") if server.strip()] or None
-    jobs = [{"label": node or "any",
-             "spec": job_spec(harness, arm_list, keys, rounds, node, node or "any",
-                              trace=trace, backend=backend, servers=servers)}
-            for node in (pins or [None])]
+    if split:
+        pairs = split_pairs(raw_nodes)
+        jobs = [{"label": f"{leader}-{worker}", "kind": "formation", "leader": leader, "worker": worker,
+                 "spec": formation_spec(harness, arm_list, keys, rounds, (leader, worker),
+                                        f"{leader}-{worker}", trace=trace, backend=backend, servers=servers)}
+                for leader, worker in pairs]
+    else:
+        pins = nodes(raw_nodes)
+        jobs = [{"label": node or "any",
+                 "spec": job_spec(harness, arm_list, keys, rounds, node, node or "any",
+                                  trace=trace, backend=backend, servers=servers)}
+                for node in (pins or [None])]
     evidence.mkdir(parents=True, exist_ok=True)
-    write_json(evidence / "plan.json", {"harness": harness, "backend": backend, "arms": arm_list,
+    write_json(evidence / "plan.json", {"harness": harness, "backend": backend, "split": split, "arms": arm_list,
                                         "models": keys,
                                         "rounds": rounds, "trace": trace, "servers": servers,
                                         "pull_requests": pull_requests,
@@ -134,7 +148,8 @@ def admit(evidence):
     for arm in arm_list:
         print(f'{arm["label"]}: {arm["kind"]} {arm["sha"]}')
     print(off_main(pull_requests, branches), end="")
-    print(f"backend {backend}: {len(jobs)} job(s), {len(keys)} model(s), {rounds} round(s); nothing has run yet")
+    kind_label = "formation(s)" if split else "job(s)"
+    print(f"backend {backend}: {len(jobs)} {kind_label}, {len(keys)} model(s), {rounds} round(s); nothing has run yet")
 
 
 def resource_id(identifier):
@@ -143,32 +158,67 @@ def resource_id(identifier):
     return identifier
 
 
+def _is_formation(entry_or_id):
+    if isinstance(entry_or_id, dict):
+        return entry_or_id.get("kind") == "formation" or str(entry_or_id.get("id") or "").startswith("frm_")
+    return isinstance(entry_or_id, str) and entry_or_id.startswith("frm_")
+
+
 def cancel(pilot, ledger, observed=None):
     failures = []
     entries = read_json(ledger)
     for entry in entries:
         identifier = entry if isinstance(entry, str) else entry.get("id")
+        is_formation = _is_formation(entry)
+        route = "/v1/formations" if is_formation else "/v1/jobs"
         try:
             if identifier is None:
-                # JY replays the existing job for a project-scoped idempotency key.
-                recovered = pilot.api("POST", "/v1/jobs", {
+                # JY replays the existing job or formation for a project-scoped idempotency key.
+                recovered = pilot.api("POST", route, {
                     "spec": entry["spec"], "idempotency_key": entry["idempotency_key"]})
                 identifier = resource_id(recovered["id"])
                 entry["id"] = identifier
                 save_ledger(ledger, entries)
-            job = pilot.api("GET", f"/v1/jobs/{resource_id(identifier)}")
-            if job.get("status") in TERMINAL:
+            resource = pilot.api("GET", f"{route}/{resource_id(identifier)}")
+            if resource.get("status") in TERMINAL:
                 if observed is not None:
-                    observed[identifier] = job
+                    observed[identifier] = resource
             else:
-                pilot.api("POST", f"/v1/jobs/{identifier}/cancel")
+                pilot.api("POST", f"{route}/{identifier}/cancel")
         except CONTROLLER_ERRORS as error:
             failures.append(f"{identifier or entry.get('idempotency_key')}: {error}")
     if failures:
         raise RuntimeError("could not cancel: " + "; ".join(failures))
 
 
-def wait(pilot, identifier, evidence, deadline):
+def wait(pilot, identifier, evidence, deadline, *, kind="job"):
+    if kind == "formation" or identifier.startswith("frm_"):
+        while time.monotonic() < deadline:
+            formation = pilot.api("GET", f"/v1/formations/{identifier}")
+            write_json(evidence / f"{identifier}-formation.json", formation)
+            members = formation.get("members") or []
+            if formation.get("status") in TERMINAL and (
+                    not members or all(member.get("status") in TERMINAL for member in members)):
+                jobs_by_role = {}
+                for member in members:
+                    job_id = member.get("job_id")
+                    if job_id:
+                        member_job = pilot.api("GET", f"/v1/jobs/{resource_id(job_id)}")
+                        write_json(evidence / f"{job_id}-job.json", member_job)
+                        jobs_by_role[member.get("role")] = member_job
+                leader_job = jobs_by_role.get("leader")
+                worker_job = jobs_by_role.get("worker")
+                ok = (formation.get("status") == "succeeded"
+                      and leader_job is not None and leader_job.get("status") == "succeeded"
+                      and worker_job is not None and worker_job.get("status") == "succeeded")
+                return {
+                    "id": identifier, "kind": "formation",
+                    "status": "succeeded" if ok else formation.get("status", "failed"),
+                    "formation": formation, "leader_job": leader_job, "worker_job": worker_job,
+                    "runs": (leader_job or {}).get("runs") or [],
+                }
+            time.sleep(30)
+        raise RuntimeError(f"{identifier} did not finish before the controller deadline")
     while time.monotonic() < deadline:
         job = pilot.api("GET", f"/v1/jobs/{identifier}")
         write_json(evidence / f"{identifier}-job.json", job)
@@ -273,17 +323,21 @@ def dispatch(evidence):
     finished_by_id, polling_error = {}, None
     try:
         for job in plan["jobs"]:
+            kind = job.get("kind", "job")
+            route = "/v1/formations" if kind == "formation" else "/v1/jobs"
             entry = {"spec": job["spec"], "idempotency_key": f'inference-performance-{run}-{job["label"]}',
                      "id": None}
+            if kind == "formation":
+                entry["kind"] = "formation"
             submissions.append(entry)
             save_ledger(ledger, submissions)
-            created = pilot.api("POST", "/v1/jobs", {key: entry[key] for key in ("spec", "idempotency_key")})
+            created = pilot.api("POST", route, {key: entry[key] for key in ("spec", "idempotency_key")})
             entry["id"] = resource_id(created["id"])
-            identifiers.append(entry["id"])
+            identifiers.append((entry["id"], kind))
             save_ledger(ledger, submissions)
             print(f'{job["label"]}: {created["id"]} {created.get("status")}', flush=True)
-        for identifier in identifiers:
-            finished_by_id[identifier] = wait(pilot, identifier, evidence, deadline)
+        for identifier, kind in identifiers:
+            finished_by_id[identifier] = wait(pilot, identifier, evidence, deadline, kind=kind)
     except (Exception, KeyboardInterrupt) as error:
         observed = {}
         try:
@@ -321,15 +375,25 @@ def dispatch(evidence):
         if job["status"] != "succeeded":
             failures.append(f'{spec["label"]}: {job["status"]}')
             # a failed run's logs are what explain it; losing them must not hide the failure itself
-            run_id = (job.get("runs") or [{}])[-1].get("id")
-            if run_id:
-                try:
-                    keep_logs(pilot, resource_id(run_id), spec["label"], evidence)
-                except CONTROLLER_ERRORS as error:
-                    failures.append(f'{spec["label"]}: logs not kept: {error}')
+            for suffix, member_job in (("", job.get("leader_job") or job),
+                                       ("-worker", job.get("worker_job"))):
+                if not member_job:
+                    continue
+                run_id = (member_job.get("runs") or [{}])[-1].get("id")
+                if run_id:
+                    try:
+                        keep_logs(pilot, resource_id(run_id), spec["label"] + suffix, evidence,
+                                  exports=(suffix == ""))
+                    except CONTROLLER_ERRORS as error:
+                        failures.append(f'{spec["label"]}{suffix}: logs not kept: {error}')
             continue
         try:
-            reports.append(collect(pilot, job, plan, spec["label"], evidence))
+            target_job = job.get("leader_job") or job
+            reports.append(collect(pilot, target_job, plan, spec["label"], evidence))
+            worker_job = job.get("worker_job")
+            worker_run_id = ((worker_job or {}).get("runs") or [{}])[-1].get("id")
+            if worker_run_id:
+                keep_logs(pilot, resource_id(worker_run_id), f'{spec["label"]}-worker', evidence, exports=False)
         except Exception as error:
             failures.append(f'{spec["label"]}: collection failed: {error}')
     if polling_error is not None:
@@ -358,8 +422,10 @@ def native_plan():
     if plan.get("backend") not in BACKENDS:
         raise ValueError(f'performance plan backend {plan.get("backend")!r} has no entry in the table')
     if (plan["arms"] != expected or plan["models"] != models(plan["models"])
-            or type(plan.get("trace")) is not bool):
-        raise ValueError("performance plan arms, models or trace flag are malformed")
+            or type(plan.get("trace")) is not bool or type(plan.get("split", False)) is not bool):
+        raise ValueError("performance plan arms, models, trace or split flag are malformed")
+    if plan.get("split") and any(arm["kind"] != "skippy" for arm in plan["arms"]):
+        raise ValueError("split performance plan supports Skippy arms only")
     comparison(plan["arms"], plan.get("servers"))
     return plan
 
@@ -477,12 +543,22 @@ def artifacts():
     return output
 
 
+HOST_FACTS = WORK / "host.json"
+
+
+def _is_split_worker(plan):
+    return bool(plan.get("split")) and split_role() == "worker"
+
+
 def start_measurement():
     """Check every arm before any round, so a variant whose flag an arm lacks fails before
     anything is measured, and write the record the later steps add to."""
     if os.geteuid() == 0:
         raise ValueError("native inference must not execute as root")
     plan = native_plan()
+    split = bool(plan.get("split"))
+    worker = _is_split_worker(plan)
+    worker_node = split_peers()[1]["node"] if split else None
     entry = BACKENDS[plan["backend"]]
     built = [read_json(BUILT / f'{arm["label"]}.json') for arm in plan["arms"]]
     if [(arm["label"], arm["sha"]) for arm in built] != [(arm["label"], arm["sha"]) for arm in plan["arms"]]:
@@ -492,14 +568,21 @@ def start_measurement():
             raise ValueError(f'{arm["label"]} binary changed after it was built')
     shape, helps = scenario(plan.get("servers")), {arm["label"]: capabilities(arm) for arm in built}
     for arm in built:
+        if split:
+            require_split_capabilities(arm, helps[arm["label"]], worker=worker)
         for server in shape["servers"]:
             server_flags(arm, helps[arm["label"]], server)
     write_json(HELPS, helps)
+    host = {"node": os.environ.get("JIANYANG_NODE"), "backend": plan["backend"], **entry["facts"]()}
+    if split:
+        host["split"] = True
+        host["worker_node"] = worker_node
+    write_json(HOST_FACTS, host)
+    if worker:
+        return
     record = {"schema_version": 1, "harness": plan["harness"], "scenario_sha256": digest(SCENARIO),
               "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-              "host": {"node": os.environ.get("JIANYANG_NODE"), "backend": plan["backend"],
-                       **entry["facts"]()},
-              "arms": built, "rounds": plan["rounds"], "models": {}, "samples": []}
+              "host": host, "arms": built, "rounds": plan["rounds"], "models": {}, "samples": []}
     if plan["trace"]:
         # Tracing slows the arm it runs on, so its samples never join the comparison.
         record["diagnostic"] = {"telemetry": "debug", "arm": "candidate", "samples": [], "failures": []}
@@ -511,9 +594,12 @@ def prepare_model(key):
     plan = native_plan()
     if key not in plan["models"]:
         raise ValueError(f"{key} is not a model of the admitted plan")
-    entry, record = BACKENDS[plan["backend"]], read_json(artifacts() / RECORD)
+    worker = _is_split_worker(plan)
+    entry = BACKENDS[plan["backend"]]
+    record = None if worker else read_json(artifacts() / RECORD)
+    host = read_json(HOST_FACTS) if worker else record["host"]
     inputs = fixture(key)
-    available = entry["free_memory"](record["host"])
+    available = entry["free_memory"](host)
     if available < sum(file["size"] for file in inputs["files"]) + entry["reserve_gib"] * 1024**3:
         raise ValueError(f"{key}: insufficient {plan['backend']} free memory for weights and reserve")
     model = admit_model(key, inputs)
@@ -524,11 +610,12 @@ def prepare_model(key):
         raise ValueError(f'{key}: its GGUF header says {header_context} tokens, '
                          f'its pin says {expected_context}')
     inputs = {**inputs, "tokenizer_path": str(tokenizer(inputs))}
-    record["models"][key] = {"repo": inputs["repo"], "revision": inputs["revision"], "files": inputs["files"],
-                             "trained_context": inputs["trained_context"]}
     MODELS.mkdir(parents=True, exist_ok=True)
     write_json(MODELS / f"{key}.json", {"model": str(model), "inputs": inputs})
-    write_json(artifacts() / RECORD, record)
+    if not worker:
+        record["models"][key] = {"repo": inputs["repo"], "revision": inputs["revision"], "files": inputs["files"],
+                                 "trained_context": inputs["trained_context"]}
+        write_json(artifacts() / RECORD, record)
 
 
 def measure_step(key, label, server_id, round_number=None):
@@ -541,22 +628,37 @@ def measure_step(key, label, server_id, round_number=None):
             or not diagnostic and not 1 <= round_number <= plan["rounds"]
             or diagnostic and (not plan["trace"] or label != "candidate")):
         raise ValueError(f"{label} on {server_id} is not a step of the admitted plan")
+    split = bool(plan.get("split"))
+    worker = _is_split_worker(plan)
     output = artifacts()
-    record, prepared = read_json(output / RECORD), read_json(MODELS / f"{key}.json")
+    record = None if worker else read_json(output / RECORD)
+    prepared = read_json(MODELS / f"{key}.json")
     try:
-        samples = measure(read_json(BUILT / f"{label}.json"), read_json(HELPS)[label], Path(prepared["model"]),
-                          prepared["inputs"], key, None if diagnostic else round_number - 1, server, shape,
-                          output, trace=TRACES / f"{key}-{server_id}" if diagnostic else None,
-                          prefixes=BACKENDS[plan["backend"]]["device_prefixes"], backend=plan["backend"])
+        if split:
+            samples = measure_split(
+                read_json(BUILT / f"{label}.json"), read_json(HELPS)[label], Path(prepared["model"]),
+                prepared["inputs"], key, None if diagnostic else round_number - 1, server, shape, output,
+                work=WORK, harness_sha=plan["harness"], ready_fn=ready, traced_fn=traced,
+                trace=TRACES / f"{key}-{server_id}" if diagnostic else None,
+                prefixes=BACKENDS[plan["backend"]]["device_prefixes"], backend=plan["backend"])
+        else:
+            samples = measure(
+                read_json(BUILT / f"{label}.json"), read_json(HELPS)[label], Path(prepared["model"]),
+                prepared["inputs"], key, None if diagnostic else round_number - 1, server, shape,
+                output, trace=TRACES / f"{key}-{server_id}" if diagnostic else None,
+                prefixes=BACKENDS[plan["backend"]]["device_prefixes"], backend=plan["backend"])
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         if not diagnostic:
             raise
+        if worker:
+            return
         # The trace pass only looks inside the measured run: a failed one is reported, not fatal.
         record["diagnostic"]["failures"].append(f"{key}/{server_id}: {error}")
         write_json(output / RECORD, record)
         return
-    (record["diagnostic"] if diagnostic else record)["samples"] += samples
-    write_json(output / RECORD, record)
+    if not worker:
+        (record["diagnostic"] if diagnostic else record)["samples"] += samples
+        write_json(output / RECORD, record)
 
 
 def finish_measurement():

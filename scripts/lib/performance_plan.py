@@ -355,9 +355,26 @@ def nodes(values):
     return values
 
 
-def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backend="metal", servers=None):
-    """`trace` adds one diagnostic pass of the candidate with debug telemetry, kept out
-    of the measurements: tracing costs time, so a traced arm is not a comparable one."""
+def split_pairs(values):
+    """Parse `leader:worker` node pairs for two-machine split formations."""
+    if not values:
+        raise ValueError("split formations require at least one leader:worker node pair in NODES")
+    pairs, seen = [], set()
+    for item in values:
+        parts = item.split(":")
+        if len(parts) != 2 or not all(NODE.fullmatch(part) for part in parts):
+            raise ValueError(f"split node pair must be leader:worker of valid JY node names: {item!r}")
+        leader, worker = parts
+        if leader == worker:
+            raise ValueError(f"split formation requires two distinct nodes, got {item!r}")
+        if leader in seen or worker in seen:
+            raise ValueError(f"split node pairs must not reuse a node: {item!r}")
+        seen.update((leader, worker))
+        pairs.append((leader, worker))
+    return pairs
+
+
+def _validate_campaign(arm_list, keys, rounds, trace, backend, servers):
     count(rounds, "rounds")
     if type(trace) is not bool:
         raise ValueError("trace must be true or false")
@@ -367,14 +384,59 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
         raise ValueError(f"unknown backend {backend!r}; the table holds {', '.join(sorted(BACKENDS))}")
     shape = scenario(servers)
     compared = comparison(arm_list, servers)
-    entry = BACKENDS[backend]
     for server in shape["servers"]:
         for point in server["points"]:
             request_rate(point, backend)
-    if entry["pin_required"] and node is None:
-        raise ValueError(f"a {backend} plan must name exactly one node: its GPUs differ between hosts")
     for key in keys:
         conversations_fit(key, fixture(key)["trained_context"], shape)
+    return shape, compared
+
+
+def _campaign_runtime_and_harness(harness, arm_list, keys, rounds, shape, trace, backend, servers, *, split=False):
+    entry = BACKENDS[backend]
+    repos = [{"url": SKIPPY, "rev": harness, "path": "harness"}] + [
+        {"url": SKIPPY if arm["kind"] == "skippy" else LLAMA, "rev": arm["sha"], "path": arm["path"]}
+        for arm in arm_list]
+    plan = {"harness": harness, "backend": backend, "arms": arm_list, "models": keys,
+            "rounds": rounds, "trace": trace}
+    if servers is not None:
+        plan["servers"] = servers
+    if split:
+        plan["split"] = True
+    points = [point for server in shape["servers"] for point in server["points"]]
+    runs = rounds * len(arm_list) * len(keys)
+    request_trace = {"kind": "file" if any(dataset(point) for point in points) else "synthetic",
+                     "ref": f"ci/inference-performance.json@{harness}", "sha256": digest(SCENARIO)}
+    bounds = {"request_count": sum(point.get("requests", 0) for point in points) * runs,
+              "duration_s": sum(point.get("duration_s", 0) for point in points) * runs}
+    timed = bounds["duration_s"] + (sum(point.get("duration_s", 0) for point in points) * len(keys) if trace else 0)
+    if timed > JOB_SECONDS:
+        raise ValueError(f"the timed points alone run {timed} s, past the job's {JOB_SECONDS} s: "
+                         "run fewer rounds, arms, models or timed servers")
+    runtime = {
+        "model_package": {"ref": "skippy://inference-performance/" + "+".join(keys),
+                          "sha256": fixture(keys[0])["files"][0]["sha256"], "egress": "lab_only"},
+        "workspace": {"repos": repos, "retain": "on_failure"},
+        "env": {"SKIPPY_PERFORMANCE_PLAN": json.dumps(plan, separators=(",", ":")),
+                **entry["env"]},
+        "command": job_command(job_steps(arm_list, keys, rounds, shape["servers"], trace, backend)),
+    }
+    harness_spec = {
+        "name": "custom", "version": "aiperf-0.13.0", "trace": request_trace,
+        "seed": 42, "warmup_requests": shape["warmup_requests"],
+        "concurrency": sorted({point["concurrency"] for point in points}),
+        **{name: value for name, value in bounds.items() if value},
+    }
+    return runtime, harness_spec
+
+
+def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backend="metal", servers=None):
+    """`trace` adds one diagnostic pass of the candidate with debug telemetry, kept out
+    of the measurements: tracing costs time, so a traced arm is not a comparable one."""
+    shape, compared = _validate_campaign(arm_list, keys, rounds, trace, backend, servers)
+    entry = BACKENDS[backend]
+    if entry["pin_required"] and node is None:
+        raise ValueError(f"a {backend} plan must name exactly one node: its GPUs differ between hosts")
     largest = max(sum(file["size"] for file in fixture(key)["files"]) for key in keys)
     if entry["selector"]:
         selector = {key: value for key, value in entry["selector"].items() if key != "memory"}
@@ -387,25 +449,8 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
         target = {"executor": "lab", "num_nodes": 1}
     if node is not None:
         target["nodes"] = [node]
-    repos = [{"url": SKIPPY, "rev": harness, "path": "harness"}] + [
-        {"url": SKIPPY if arm["kind"] == "skippy" else LLAMA, "rev": arm["sha"], "path": arm["path"]}
-        for arm in arm_list]
-    plan = {"harness": harness, "backend": backend, "arms": arm_list, "models": keys,
-            "rounds": rounds, "trace": trace}
-    if servers is not None:
-        plan["servers"] = servers
-    points = [point for server in shape["servers"] for point in server["points"]]
-    runs = rounds * len(arm_list) * len(keys)
-    # A replayed point's requests are the dataset's; the scenario names it at its pin.
-    request_trace = {"kind": "file" if any(dataset(point) for point in points) else "synthetic",
-                     "ref": f"ci/inference-performance.json@{harness}", "sha256": digest(SCENARIO)}
-    bounds = {"request_count": sum(point.get("requests", 0) for point in points) * runs,
-              "duration_s": sum(point.get("duration_s", 0) for point in points) * runs}
-    # Timed points run for their whole duration, so they alone show a campaign the job cannot finish.
-    timed = bounds["duration_s"] + (sum(point.get("duration_s", 0) for point in points) * len(keys) if trace else 0)
-    if timed > JOB_SECONDS:
-        raise ValueError(f"the timed points alone run {timed} s, past the job's {JOB_SECONDS} s: "
-                         "run fewer rounds, arms, models or timed servers")
+    runtime, harness_spec = _campaign_runtime_and_harness(
+        harness, arm_list, keys, rounds, shape, trace, backend, servers, split=False)
     return {
         "name": f"skippy-inference-performance-{label}",
         "description": entry["description"] + " of " + ", ".join(
@@ -413,22 +458,39 @@ def job_spec(harness, arm_list, keys, rounds, node, label, *, trace=False, backe
             + (f" across {', '.join(servers)}" if compared == "servers" else "") + f" on {', '.join(keys)}.",
         "priority": 50,
         "target": target,
-        "runtime": {
-            "model_package": {"ref": "skippy://inference-performance/" + "+".join(keys),
-                              "sha256": fixture(keys[0])["files"][0]["sha256"], "egress": "lab_only"},
-            # The arms build in the command rather than the workspace build, so
-            # the job's progress covers its longest steps.
-            "workspace": {"repos": repos, "retain": "on_failure"},
-            "env": {"SKIPPY_PERFORMANCE_PLAN": json.dumps(plan, separators=(",", ":")),
-                    **entry["env"]},
-            "command": job_command(job_steps(arm_list, keys, rounds, shape["servers"], trace, backend)),
-        },
-        "harness": {
-            "name": "custom", "version": "aiperf-0.13.0", "trace": request_trace,
-            "seed": 42, "warmup_requests": shape["warmup_requests"],
-            "concurrency": sorted({point["concurrency"] for point in points}),
-            # JY needs at least one; a bound no point uses stays out rather than reading zero.
-            **{name: value for name, value in bounds.items() if value},
-        },
+        "runtime": runtime,
+        "harness": harness_spec,
         "budget": {"max_usd": 0, "max_duration_s": JOB_SECONDS, "grace_s": 300},
+    }
+
+
+def formation_spec(harness, arm_list, keys, rounds, pair, label, *, trace=False, backend="cuda", servers=None):
+    """Two-machine JY lab FormationSpec for matched pipeline-split Skippy comparisons."""
+    if backend != "cuda":
+        raise ValueError(f"split formations support the cuda backend only, got {backend!r}")
+    if any(arm["kind"] != "skippy" for arm in arm_list):
+        raise ValueError("split formations support Skippy arms only; disable llama-server reference")
+    leader, worker = pair
+    if leader == worker or not NODE.fullmatch(leader) or not NODE.fullmatch(worker):
+        raise ValueError(f"split formation requires two distinct valid JY nodes, got {pair!r}")
+    shape, compared = _validate_campaign(arm_list, keys, rounds, trace, backend, servers)
+    entry = BACKENDS[backend]
+    runtime, harness_spec = _campaign_runtime_and_harness(
+        harness, arm_list, keys, rounds, shape, trace, backend, servers, split=True)
+    return {
+        "name": f"skippy-inference-performance-split-{label}",
+        "description": f'Split {entry["description"]} ({leader} + {worker}) of ' + ", ".join(
+            f'{arm["label"]} {arm["sha"][:12]}' for arm in arm_list)
+            + (f" across {', '.join(servers)}" if compared == "servers" else "") + f" on {', '.join(keys)}.",
+        "priority": 50,
+        "executor": "lab",
+        "roles": [
+            {"name": "leader", "count": 1, "nodes": [leader]},
+            {"name": "worker", "count": 1, "nodes": [worker]},
+        ],
+        "rendezvous": {"mode": "peers", "leader_role": "leader", "leader_port": 9400},
+        "runtime": runtime,
+        "harness": harness_spec,
+        "budget": {"max_usd": 0, "max_duration_s": JOB_SECONDS, "grace_s": 300},
+        "on_member_failure": "teardown",
     }
