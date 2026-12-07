@@ -24,6 +24,18 @@ async fn canonical_reasoning_controls_reach_generation() {
             None,
         ),
         (
+            "/v1/responses",
+            json!({"model":"capture-model","input":"hello","reasoning":{"effort":"none"}}),
+            ReasoningEffort::None,
+            None,
+        ),
+        (
+            "/v1/responses",
+            json!({"model":"capture-model","input":"hello","reasoning":{"effort":"medium"}}),
+            ReasoningEffort::Medium,
+            None,
+        ),
+        (
             "/v1/messages",
             json!({
                 "model":"capture-model", "messages":messages, "max_tokens":2048,
@@ -101,6 +113,7 @@ async fn responses_rejects_reasoning_fields_outside_its_schema() {
         ),
         (json!({"thinking_budget":2048}), "thinking_budget"),
         (json!({"reasoning":{"enabled":false}}), "reasoning.enabled"),
+        (json!({"reasoning":{"effort":"on"}}), "reasoning.effort"),
         (
             json!({"reasoning":{"max_tokens":2048}}),
             "reasoning.max_tokens",

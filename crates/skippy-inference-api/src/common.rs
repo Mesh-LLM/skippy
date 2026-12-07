@@ -307,6 +307,9 @@ pub fn normalize_reasoning_template_options(
 }
 
 impl ReasoningEffort {
+    pub const OPEN_RESPONSES: [Self; 5] =
+        [Self::None, Self::Low, Self::Medium, Self::High, Self::Xhigh];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",

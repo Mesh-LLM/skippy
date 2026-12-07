@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::common::{LEGACY_REASONING_BUDGET_FIELDS, THINKING_BOOLEAN_ALIASES};
+use crate::common::{LEGACY_REASONING_BUDGET_FIELDS, ReasoningEffort, THINKING_BOOLEAN_ALIASES};
 use crate::errors::InferenceError;
 
 const MAX_METADATA_KEYS: usize = 16;
@@ -316,10 +316,9 @@ fn optional_reasoning_effort(reasoning: &Map<String, Value>) -> Result<(), Infer
     match reasoning.get("effort") {
         None | Some(Value::Null) => Ok(()),
         Some(Value::String(effort))
-            if matches!(
-                effort.as_str(),
-                "none" | "low" | "medium" | "high" | "xhigh"
-            ) =>
+            if ReasoningEffort::OPEN_RESPONSES
+                .into_iter()
+                .any(|allowed| allowed.as_str() == effort) =>
         {
             Ok(())
         }
