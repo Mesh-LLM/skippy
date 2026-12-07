@@ -421,34 +421,53 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
               if "dataset" not in point and request_tokens(point) > context]
     if beyond:
         raise ValueError(f'{key} was trained on {context} tokens, fewer than {", ".join(beyond)} sends')
-    args, applied, missing = server_args(built, help_text, model, coordinate, context, server)
-    overrides = None if trace is None else traced(built, help_text, args, applied, missing, trace)
     pass_name = "trace" if index is None else f"r{index + 1}"
     name = f'{key}-{pass_name}-{built["label"]}-{server["id"]}'
+    kv_cache_dir = None
+    if built["kind"] == "skippy":
+        kv_cache_dir = (WORK / "kv-cache" / name).resolve()
+        shutil.rmtree(kv_cache_dir, ignore_errors=True)
+        kv_cache_dir.mkdir(parents=True, exist_ok=True)
+    args, applied, missing = server_args(built, help_text, model, coordinate, context, server,
+                                         kv_cache_dir=kv_cache_dir)
+    overrides = None if trace is None else traced(built, help_text, args, applied, missing, trace)
+    if kv_cache_dir is not None:
+        overrides = {**(overrides or {}), "SKIPPY_KV_CACHE_DISK_DIR": str(kv_cache_dir)}
     log = output / f"{name}.log"
     samples = []
-    with log.open("wb") as stream:
-        process = start(args, overrides, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
-        try:
-            ready(process, 900)
-            offload(log, prefixes)
-            # what this model needs beyond its weights on this server, so a later plan can size its host
-            memory = memory_figures(log, prefixes)
-            for point in server["points"]:
-                metrics, rejected = run_point(ENDPOINT, point, coordinate, inputs["tokenizer_path"],
-                                              shape["warmup_requests"], WORK / "aiperf" / name / point["id"],
-                                              may_reject=may_reject(built, server, point), server_log=log,
-                                              rate=request_rate(point, backend), context=context)
-                # A rejection is the answer of a server that is still serving; one that died is a fault.
-                if rejected is not None and process.poll() is not None:
-                    raise RuntimeError("server exited while it was rejecting requests; inspect its log")
-                samples.append({"model": key, "round": None if index is None else index + 1,
-                                "arm": built["label"],
-                                "server": server["id"], "point": point["id"], "applied": applied,
-                                "unsupported": missing, "metrics": metrics, "rejected": rejected,
-                                "memory": memory})
-        finally:
-            stop(process)
+    try:
+        with log.open("wb") as stream:
+            process = start(args, overrides, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
+            try:
+                ready(process, 900)
+                offload(log, prefixes)
+                # what this model needs beyond its weights on this server, so a later plan can size its host
+                memory = memory_figures(log, prefixes)
+                for point in server["points"]:
+                    if point.get("restart_before"):
+                        stop(process)
+                        process = start(args, overrides, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
+                        ready(process, 900)
+                        offload(log, prefixes)
+                        memory = memory_figures(log, prefixes)
+                    warmup = point.get("warmup_requests", shape["warmup_requests"])
+                    metrics, rejected = run_point(ENDPOINT, point, coordinate, inputs["tokenizer_path"],
+                                                  warmup, WORK / "aiperf" / name / point["id"],
+                                                  may_reject=may_reject(built, server, point), server_log=log,
+                                                  rate=request_rate(point, backend), context=context)
+                    # A rejection is the answer of a server that is still serving; one that died is a fault.
+                    if rejected is not None and process.poll() is not None:
+                        raise RuntimeError("server exited while it was rejecting requests; inspect its log")
+                    samples.append({"model": key, "round": None if index is None else index + 1,
+                                    "arm": built["label"],
+                                    "server": server["id"], "point": point["id"], "applied": applied,
+                                    "unsupported": missing, "metrics": metrics, "rejected": rejected,
+                                    "memory": memory})
+            finally:
+                stop(process)
+    finally:
+        if kv_cache_dir is not None:
+            shutil.rmtree(kv_cache_dir, ignore_errors=True)
     return samples
 
 
