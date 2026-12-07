@@ -59,6 +59,7 @@ impl IterationScheduler {
                     work: IterationWork::Prompt(request.prompt),
                     deadline: None,
                     cancellation: request.cancellation,
+                    before_execute: None,
                     enqueued_at: Instant::now(),
                     reply: sender.into(),
                 },

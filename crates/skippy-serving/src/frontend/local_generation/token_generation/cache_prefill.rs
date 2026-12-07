@@ -79,13 +79,18 @@ impl DeferredCheckpointKind {
     }
 }
 
+pub(super) struct KvPrefillOutcome {
+    pub(super) prompt_prefill_sample: Option<i32>,
+    pub(super) decode_headroom_pending: bool,
+}
+
 impl StageOpenAiBackend {
     pub(super) fn restore_or_record_kv(
         &self,
         request: &LocalGeneration<'_>,
         session_id: &str,
         cache_stats: &mut GenerationCacheStats,
-    ) -> InferenceResult<Option<i32>> {
+    ) -> InferenceResult<KvPrefillOutcome> {
         let prefill_timer = PhaseTimer::start();
         let prefilling = self.enter_openai_phase(&prefill_timer);
         let prefill_tokens =
@@ -191,6 +196,7 @@ impl StageOpenAiBackend {
         } = outcome;
         let mut prefill_chunk_count = 1usize;
         let mut scheduler_batch_size_max = 1usize;
+        let mut decode_headroom_pending = false;
         let deferred_suffix_prefill = deferred_suffix_prefill_enabled(
             self.kv.as_ref().map(|kv| kv.scheduling_policy()),
             max_tokens,
@@ -296,45 +302,16 @@ impl StageOpenAiBackend {
                 // prefill has already sampled. Queuing it as a command of its
                 // own fills the scheduler's command queue when several
                 // prompts finish prefill together, and their first decode
-                // steps are then rejected.
-                let headroom = self
-                    .kv
-                    .as_ref()
-                    .filter(|kv| kv.records_resident_prefixes())
-                    .map(|kv| self.decode_headroom_operation(Arc::clone(kv), session_id));
-                let frees_decode_batch = headroom.is_some();
-                let record_state = self.exact_state_record_operation(
+                // steps are then rejected. If the command queue is already
+                // full here, checkpoint capture stays optional and the
+                // eviction is carried onto the first decode operation instead
+                // so decode never starts without freeing headroom.
+                decode_headroom_pending = self.enqueue_final_exact_state_and_headroom(
                     session_id,
                     request.ids,
                     request.prompt_token_ids.to_vec(),
-                    "final_prefill_state",
-                    self.kv.as_ref().is_some_and(|kv| {
-                        kv.full_exact_state_writes_through_l3(request.prompt_token_ids.len())
-                    }),
-                    ExactStateKvExport::Now,
+                    &mut record,
                 );
-                let queued = self.enqueue_exact_state_operation(
-                    request.ids,
-                    "final_prefill_state",
-                    request.prompt_token_ids.len() as u64,
-                    move |runtime| {
-                        record_state(runtime);
-                        if let Some(free_decode_batch) = headroom {
-                            free_decode_batch(runtime);
-                        }
-                    },
-                );
-                if queued {
-                    record.resident_enqueued_checkpoints =
-                        record.resident_enqueued_checkpoints.saturating_add(1);
-                }
-                if frees_decode_batch {
-                    record.proactive_eviction_status = if queued {
-                        "enqueued"
-                    } else {
-                        "scheduler_rejected"
-                    };
-                }
             } else {
                 let scheduler_backend = self.clone();
                 let scheduler_session_id = session_id.to_string();
@@ -470,7 +447,63 @@ impl StageOpenAiBackend {
         if let Some(error) = record.proactive_eviction_error {
             return Err(openai_backend_error(error));
         }
-        Ok(prompt_prefill_sample)
+        Ok(KvPrefillOutcome {
+            prompt_prefill_sample,
+            decode_headroom_pending,
+        })
+    }
+
+    /// Queue the prompt-end exact-state recording and decode-batch headroom
+    /// eviction together as one detached scheduler operation. Returns `true`
+    /// when resident decode-batch headroom could not be queued and must run
+    /// with the session's first decode operation instead.
+    pub(in crate::frontend::local_generation) fn enqueue_final_exact_state_and_headroom(
+        &self,
+        session_id: &str,
+        ids: &InferenceGenerationIds,
+        prompt_tokens: Vec<i32>,
+        record: &mut KvRecordResult,
+    ) -> bool {
+        let headroom = self
+            .kv
+            .as_ref()
+            .filter(|kv| kv.records_resident_prefixes())
+            .map(|kv| self.decode_headroom_operation(Arc::clone(kv), session_id));
+        let frees_decode_batch = headroom.is_some();
+        let token_count = prompt_tokens.len();
+        let record_state = self.exact_state_record_operation(
+            session_id,
+            ids,
+            prompt_tokens,
+            "final_prefill_state",
+            self.kv
+                .as_ref()
+                .is_some_and(|kv| kv.full_exact_state_writes_through_l3(token_count)),
+            ExactStateKvExport::Now,
+        );
+        let queued = self.enqueue_exact_state_operation(
+            ids,
+            "final_prefill_state",
+            token_count as u64,
+            move |runtime| {
+                record_state(runtime);
+                if let Some(free_decode_batch) = headroom {
+                    let _ = free_decode_batch(runtime);
+                }
+            },
+        );
+        if queued {
+            record.resident_enqueued_checkpoints =
+                record.resident_enqueued_checkpoints.saturating_add(1);
+        }
+        if frees_decode_batch {
+            record.proactive_eviction_status = if queued {
+                "enqueued"
+            } else {
+                "deferred_to_decode"
+            };
+        }
+        frees_decode_batch && !queued
     }
 
     /// The recurrent checkpoints a deferred prefill exports, in prompt order.

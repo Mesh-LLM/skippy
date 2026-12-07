@@ -153,6 +153,11 @@ struct ScheduledRequest {
     reply: std_mpsc::Sender<SchedulerEvent>,
 }
 
+/// Optional runtime preparation run on the scheduler worker under the runtime
+/// lock right before a direct iteration enters native execution.
+pub(crate) type DirectBeforeExecute =
+    Box<dyn FnOnce(&mut RuntimeState) -> InferenceResult<()> + Send>;
+
 struct DirectIteration {
     session_id: String,
     target_token_count: Option<u64>,
@@ -165,6 +170,7 @@ struct DirectIteration {
     work: IterationWork,
     deadline: Option<Instant>,
     cancellation: Option<skippy_inference_api::CancellationToken>,
+    before_execute: Option<DirectBeforeExecute>,
     enqueued_at: Instant,
     reply: DirectReply,
 }
@@ -820,6 +826,34 @@ impl IterationScheduler {
         deadline: Option<Instant>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
+        self.execute_iteration_on_with_before_execute(
+            channel,
+            session_id,
+            token_ids,
+            positions,
+            sampling,
+            sample_last,
+            work,
+            deadline,
+            cancellation,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn execute_iteration_on_with_before_execute(
+        &self,
+        channel: &DirectIterationChannel,
+        session_id: &str,
+        token_ids: &[i32],
+        positions: &[i32],
+        sampling: Option<&SamplingConfig>,
+        sample_last: bool,
+        work: IterationWork,
+        deadline: Option<Instant>,
+        cancellation: Option<&skippy_inference_api::CancellationToken>,
+        before_execute: Option<DirectBeforeExecute>,
+    ) -> InferenceResult<SchedulerIterationOutcome> {
         self.execute_direct_iteration(
             channel,
             session_id,
@@ -832,6 +866,7 @@ impl IterationScheduler {
             work,
             deadline,
             cancellation,
+            before_execute,
         )
     }
 
@@ -859,6 +894,7 @@ impl IterationScheduler {
             IterationWork::Generation,
             None,
             None,
+            None,
         )
     }
 
@@ -877,6 +913,7 @@ impl IterationScheduler {
         work: IterationWork,
         deadline: Option<Instant>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
+        before_execute: Option<DirectBeforeExecute>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
         validate_direct_iteration(
             token_ids,
@@ -898,6 +935,7 @@ impl IterationScheduler {
                 work,
                 deadline,
                 cancellation: cancellation.cloned(),
+                before_execute,
                 enqueued_at: Instant::now(),
                 reply: channel.reply.clone().into(),
             },
