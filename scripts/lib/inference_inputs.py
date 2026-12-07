@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .ci_artifacts import digest, read_json, write_json
 from .ci_process import capture, command
+from .inference_cache import min_free_bytes, model_max_bytes, prune_cache, touch
 
 BINARIES = {"skippy": "cli_sha256", "skippy-correctness": "correctness_sha256"}
 INPUT_MANIFESTS = {
@@ -132,14 +133,24 @@ def admit(key, model):
     local = Path(os.environ["HOME"]) / ".cache/skippy/inference-models"
     for directory in (destination, local):
         directory.mkdir(parents=True, exist_ok=True)
+    active_shards = {row["sha256"] for row in model["files"]}
+    max_bytes = model_max_bytes()
+    free_floor = min_free_bytes()
     paths = []
     for row in model["files"]:
         cached = local / row["sha256"]
         target = destination / Path(row["path"]).name
         with lock(cached.with_suffix(".lock")):
             if cached.is_file() and valid_model(cached, row):
+                touch(cached)
                 print(f'Verified local model cache HIT: {row["path"]}', flush=True)
             else:
+                prune_cache(
+                    local,
+                    keep=active_shards,
+                    max_bytes=max(0, max_bytes - row["size"]),
+                    min_free_bytes=free_floor + row["size"],
+                )
                 print(f'Admitting {model["repo"]}@{model["revision"]}: {row["path"]}', flush=True)
                 with tempfile.TemporaryDirectory(dir=local) as tmp:
                     staged = Path(tmp) / "model"
@@ -149,6 +160,8 @@ def admit(key, model):
                     with staged.open("rb+") as stream:
                         os.fsync(stream.fileno())
                     staged.replace(cached)
+                touch(cached)
             stage(cached, target)
         paths.append(target.resolve(strict=True))
+    prune_cache(local, keep=active_shards, max_bytes=max_bytes, min_free_bytes=free_floor)
     return paths[0]
