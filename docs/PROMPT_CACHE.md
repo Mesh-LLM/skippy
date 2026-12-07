@@ -91,7 +91,7 @@ Their budget is bounded and does not require a disk cache. An entry that cannot
 fit the checkpoint budget is not retained; it cannot remain indefinitely over
 budget merely because it is the last entry. Standalone
 `--prefix-cache-ram SIZE` supplies this
-budget. A zero/unset value selects the bounded 1 GiB native-cache default;
+budget. A zero/unset value selects the bounded 2 GiB native-cache default;
 disable prefix caching itself to retain no entries.
 
 ## Admission

@@ -15,6 +15,7 @@ use crate::frontend::generation_receipt::GenerationLifecycleState;
 use crate::frontend::generation_receipt::complete_generation_before_cleanup;
 use crate::frontend::inference_receipts::SampledTokens;
 use crate::frontend::iteration_scheduler::CacheRuntimeContext;
+use crate::frontend::iteration_scheduler::DirectBeforeExecute;
 use crate::frontend::iteration_scheduler::DirectIterationChannel;
 use crate::frontend::iteration_scheduler::ScheduledGenerationRequest;
 use crate::frontend::iteration_scheduler::ScheduledResumeRequest;
@@ -98,15 +99,16 @@ pub(in crate::frontend) fn resident_capacity_admission_error(
 struct PromptPrefillResult {
     prompt_prefill_sample: Option<i32>,
     chat_sampling_configured: bool,
+    decode_headroom_pending: bool,
 }
 
-struct KvRecordResult {
+pub(super) struct KvRecordResult {
     /// Pages synchronously written during the restore phase.
     resident_recorded_pages: usize,
     /// Exact-state checkpoint tasks enqueued for detached async execution.
     /// These may not result in a write if the session has already advanced.
-    resident_enqueued_checkpoints: usize,
-    proactive_eviction_status: &'static str,
+    pub(super) resident_enqueued_checkpoints: usize,
+    pub(super) proactive_eviction_status: &'static str,
     proactive_eviction_error_kind: Option<&'static str>,
     proactive_eviction_target_tokens: u64,
     proactive_evicted_entries: usize,
@@ -312,6 +314,9 @@ pub(super) struct DecodeState {
     pub(super) post_prefill_hook_checked: bool,
     pub(super) last_mid_generation_hook_at: Option<usize>,
     pub(super) direct_iteration_channel: Option<DirectIterationChannel>,
+    /// True when the detached prompt-end headroom eviction was rejected by a
+    /// full command queue and must run with the first native decode operation.
+    pub(super) decode_headroom_pending: bool,
     /// DFlash block speculation, when the plan attaches a draft and the
     /// request admits token-equality acceptance.
     pub(super) dflash: Option<DFlashDecodeState>,
@@ -483,6 +488,7 @@ impl StageOpenAiBackend {
                 &mut request,
                 &session_id,
                 prefill.prompt_prefill_sample,
+                prefill.decode_headroom_pending,
                 &mut cache_stats,
                 &mut receipt_cancelled,
                 &mut emit_token,
@@ -720,6 +726,7 @@ impl StageOpenAiBackend {
                     cache_stats,
                 )?,
                 chat_sampling_configured,
+                decode_headroom_pending: false,
             });
         }
         if request.prompt_token_ids.len() > 1 {
@@ -744,16 +751,17 @@ impl StageOpenAiBackend {
             } else {
                 false
             };
-            let prompt_prefill_sample =
-                self.restore_or_record_kv(request, session_id, cache_stats)?;
+            let kv_outcome = self.restore_or_record_kv(request, session_id, cache_stats)?;
             return Ok(PromptPrefillResult {
-                prompt_prefill_sample,
+                prompt_prefill_sample: kv_outcome.prompt_prefill_sample,
                 chat_sampling_configured,
+                decode_headroom_pending: kv_outcome.decode_headroom_pending,
             });
         }
         Ok(PromptPrefillResult {
             prompt_prefill_sample: None,
             chat_sampling_configured: false,
+            decode_headroom_pending: false,
         })
     }
 
@@ -870,6 +878,7 @@ impl StageOpenAiBackend {
         request: &mut LocalGeneration<'_>,
         session_id: &str,
         prompt_prefill_sample: Option<i32>,
+        decode_headroom_pending: bool,
         emit_token: &mut impl FnMut(i32) -> InferenceResult<TokenControl>,
     ) -> InferenceResult<DecodeState> {
         let mut decoded_tokens = 0usize;
@@ -964,6 +973,7 @@ impl StageOpenAiBackend {
             post_prefill_hook_checked: false,
             last_mid_generation_hook_at: None,
             direct_iteration_channel: None,
+            decode_headroom_pending,
             dflash: self.admit_dflash(
                 request,
                 session_id,
@@ -973,15 +983,36 @@ impl StageOpenAiBackend {
         })
     }
 
+    /// Consume a deferred decode-batch headroom eviction so it rides on the
+    /// first native decode operation under the scheduler's runtime lock.
+    pub(super) fn take_pending_decode_headroom(
+        &self,
+        session_id: &str,
+        state: &mut DecodeState,
+    ) -> Option<DirectBeforeExecute> {
+        if !std::mem::take(&mut state.decode_headroom_pending) {
+            return None;
+        }
+        self.kv
+            .as_ref()
+            .filter(|kv| kv.records_resident_prefixes())
+            .map(|kv| {
+                Box::new(self.decode_headroom_operation(Arc::clone(kv), session_id))
+                    as DirectBeforeExecute
+            })
+    }
+
     /// Drives feature-specific proposal/checkpoint state while the iteration
     /// scheduler worker remains the sole owner of target runtime execution.
     /// This is not a fallback serving scheduler: native MTP, linear proposals,
     /// hooks, and cache operations submit their target work to that worker.
+    #[allow(clippy::too_many_arguments)]
     fn run_scheduler_feature_loop(
         &self,
         request: &mut LocalGeneration<'_>,
         session_id: &str,
         prompt_prefill_sample: Option<i32>,
+        decode_headroom_pending: bool,
         cache_stats: &mut GenerationCacheStats,
         receipt_cancelled: &mut bool,
         emit_token: &mut impl FnMut(i32) -> InferenceResult<TokenControl>,
@@ -992,14 +1023,20 @@ impl StageOpenAiBackend {
         let _generating =
             (!request.native_mtp_enabled).then(|| self.iteration_scheduler.generating());
         let decoding = self.enter_openai_summary(&decode_timer);
-        let mut state =
-            self.prepare_decode_state(request, session_id, prompt_prefill_sample, emit_token)?;
+        let mut state = self.prepare_decode_state(
+            request,
+            session_id,
+            prompt_prefill_sample,
+            decode_headroom_pending,
+            emit_token,
+        )?;
         let recurrent_checkpoint_required = self
             .kv
             .as_ref()
             .is_some_and(|kv| kv.retains_recurrent_checkpoints());
         let resume_scheduler_decode = prompt_prefill_sample.is_some()
             && !state.stopped
+            && !state.decode_headroom_pending
             && state.decoded_tokens < request.max_tokens as usize
             && !recurrent_checkpoint_required
             && self.linear_proposal_ingress.is_none()
@@ -1057,10 +1094,11 @@ impl StageOpenAiBackend {
                 *receipt_cancelled = true;
                 break;
             }
-            let linear_progress = if linear_proposal_allowed(
-                recurrent_checkpoint_required,
-                first_post_decode_checkpoint_attempted,
-            ) {
+            let linear_progress = if !state.decode_headroom_pending
+                && linear_proposal_allowed(
+                    recurrent_checkpoint_required,
+                    first_post_decode_checkpoint_attempted,
+                ) {
                 self.try_execute_linear_proposal(request, session_id, &mut state, emit_token)?
             } else {
                 // A proposal can consume the final prompt token and commit
@@ -1078,10 +1116,12 @@ impl StageOpenAiBackend {
             // shares the recurrent-checkpoint gate with linear proposals for
             // the same reason: it can advance the session past the prompt
             // boundary before that boundary has been published.
-            if linear_proposal_allowed(
-                recurrent_checkpoint_required,
-                first_post_decode_checkpoint_attempted,
-            ) {
+            if !state.decode_headroom_pending
+                && linear_proposal_allowed(
+                    recurrent_checkpoint_required,
+                    first_post_decode_checkpoint_attempted,
+                )
+            {
                 match self
                     .try_execute_native_mtp_span(request, session_id, &mut state, emit_token)?
                 {
