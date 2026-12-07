@@ -18,8 +18,10 @@ to run and what to write down.
   `<model>-<server>.otlp.jsonl` per server. The traced pass is one extra round
   of the candidate arm, so a trace of `main` or of llama-server may not exist:
   llama-server has no spans at all.
-- Fetch them from the job's artifacts by job id. The investigation's run folder
-  and the MLflow experiment "Skippy vs llama.cpp — inference baselines" index
+- Fetch them from the external JY comparison job's artifacts by job id (the
+  comparison job and its MLflow tracking live outside this repository, separate
+  from `ci/INFERENCE_QUALIFICATION.md`). The investigation's run folder and the
+  shared MLflow experiment `"Skippy vs llama.cpp — inference baselines"` index
   them: each machine type and model has runs for the roles `ceiling`,
   `reference` and `main`, and MLflow counts the recorded traces per machine
   type (zero means the trace pass was never recorded).
@@ -45,13 +47,13 @@ milliseconds per step to these terms:
 
 | term | what it is |
 |---|---|
-| `fixed` | paid by every step whatever it carries; it recurs once per micro-batch (`--microbatch`, 512 tokens): a 517-token prompt step took 120 ms against 104 ms for 509 tokens |
+| `fixed` | paid once per step, whatever it carries |
 | `per_row` | each decode row in the step |
-| `per_row_per_1k_context` | each decode row, for every 1,000 tokens of context depth. Depth is the mean context of the rows decoding in that step, rebuilt from each prompt's length plus the tokens emitted before the step; the trace does not record it per row |
+| `per_row_per_1k_context` | each decode row, for every 1,000 tokens of context depth. Depth is rebuilt per step (`attach_context()`) as the mean context across all requests live at step start (`first_token <= step.start < last_token`), not only the rows selected for that step, from each prompt's length plus tokens emitted before the step; when live requests differ in depth it may differ from the selected rows' mean |
 | `per_prompt_token` | each prompt token in the step |
 | `per_prompt` | each prompt in the step, whatever its length. Where no step carries more than one prompt it means "a prompt is present" |
-| `mixed`, `mixed_per_row` | extra cost of a step that carries both prompt and decode work, and per decode row. Negative means mixing saves the second step's fixed cost |
-| `per_extra_microbatch` | each micro-batch beyond the first |
+| `mixed`, `mixed_per_row` | extra cost of a step that carries both prompt and decode work, and per decode row. Judge savings from `mixed + mixed_per_row * rows` against the avoided second `fixed` cost: negative `mixed` alone is not savings (on the GB10 example at 16 rows, `-2.4 + 1.17 * 16 = 16.32 ms` exceeds `13.6 ms` `fixed`) |
+| `per_extra_microbatch` | each micro-batch beyond the first (`--microbatch`, default 512 tokens over `decode_rows + prompt_tokens`): e.g. a 517-token prompt step took 120 ms against 104 ms for 509 tokens |
 
 A term the trace never varies is printed as "not estimated"; do not fill it in
 from memory. Read the residual p95 and the number of steps with more than one
@@ -71,13 +73,20 @@ These are examples of the size and the spread, not constants. Fit your own.
 
 ## 3. Attribute the time before choosing a fix
 
-- Host against GPU. `steps` prints wall, GPU and host time (wall minus GPU)
-  per group, and the mean time of each host span per step. Host spans nest,
-  so do not add their rows, and the host's wait for the GPU is GPU time.
-  On the GB10, 3.69 ms of a prompt's 4.02 ms was GPU execution and about
-  0.4 ms was host work. On Metal the host work per prompt step is larger
-  (cache and checkpoint operations 1.57 ms against 0.15).
-- Per request, not only aggregate throughput. `requests` prints, per request,
+- Host against GPU. `steps` prints wall, GPU (`skippy.gpu.execute_ms`) and
+  `host p50` (wall minus measured GPU execution) per group, and the mean time of
+  each host span per step. Host spans nest, so do not add their rows; GPU queue
+  and wait time is separate from measured GPU execution and stays in the
+  `wall - gpu_ms` residual, so treat that residual as wall time outside measured
+  GPU execution rather than pure host work. On the GB10, 3.69 ms of a prompt's
+  4.02 ms was GPU execution and about 0.4 ms was outside measured GPU
+  execution. On Metal the host work per prompt step is larger (cache and
+  checkpoint operations 1.57 ms against 0.15).
+- Per request, not only aggregate throughput. `requests` (and `steps`) skips the
+  first 2 warm-up token-bearing requests by default (`--skip-requests 2`), and
+  Markdown tables print at most 25 rows (`--limit 25`); pass `--limit` or
+  `--skip-requests` to change them, or `--json` when all computed rows are
+  needed. `requests` prints, per request,
   the admission span, the wait before its first prompt step and prompt steps
   before its first token when `stage.scheduler_feature_iteration` carries OTLP
   span links to the request, the stall while generating (time in gaps where a
@@ -152,15 +161,24 @@ python3 scripts/trace-compare.py compare runA/ runB/ --suffix-b=-arrival --name-
 
 ## 6. Then measure
 
-Run the comparison job: the candidate, `main` and llama-server, five rounds
-per load point. A cell passes when:
+Run the external JY comparison job (outside `ci/INFERENCE_QUALIFICATION.md`):
+the candidate, `main` and llama-server, five rounds per load point. Classify
+each cell against llama-server (where llama-server answers) and `main`:
 
-- tokens per second is at least llama-server's, where llama-server answers;
-- first token p50 is no later than llama-server's, where it answers;
-- it is no more than 1% worse than `main`, with the five-round ranges not
-  overlapping. A cell fails only when it is more than 1% worse and its rounds
-  separate. A cell past 1% whose rounds overlap is rerun once with five
-  rounds; if it still overlaps it is recorded as within noise.
+- **Fails** if tokens per second is below llama-server's or first token p50 is
+  later than llama-server's, where llama-server answers (even when beating
+  `main`).
+- Otherwise (llama-server bar met or unanswered), classify against `main`:
+  - **Passes** when no more than 1% worse than `main`: if the five-round ranges
+    do not overlap, it passes cleanly; if they overlap, it passes as within
+    noise without a rerun.
+  - **Rerun once** with five more rounds when more than 1% worse than `main`
+    and the five-round ranges overlap: if the combined ranges still overlap,
+    record the cell as **within noise** (non-failing); if they separate and the
+    cell remains more than 1% worse, it **fails** (if it moves to at most 1%
+    worse, it **passes** as above).
+  - **Fails** when more than 1% worse than `main` and the five-round ranges do
+    not overlap.
 
 Report the measured figures beside the prediction from section 4, say which
 cells moved and which did not, and keep the job's artifacts with the trace
