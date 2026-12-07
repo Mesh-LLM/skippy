@@ -9,6 +9,7 @@ mod capacity;
 mod config;
 mod engine;
 mod sequence;
+pub mod step_plan;
 mod telemetry;
 
 pub use cache_policy::{
