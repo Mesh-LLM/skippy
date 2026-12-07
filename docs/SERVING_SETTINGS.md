@@ -579,13 +579,27 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--telemetry-level` | `telemetry_level` | See `skippy serve --help` for values and defaults. |
 | `--startup-timeout-secs` | `startup_timeout_secs` | Defaults to 60 seconds. With model residency enabled, bounds every native load. In that mode, `0` acts as one second and values above 86,400 are rejected. |
 
-Two local telemetry sinks need no collector and are enabled by environment
+Two local debug telemetry sinks need no collector and are enabled by environment
 rather than settings. `SKIPPY_TELEMETRY_STDERR=1` writes Skippy's own event
 JSON to stderr. `SKIPPY_TELEMETRY_OTLP_FILE=/path/trace.otlp.jsonl` appends
 OTLP/JSON trace requests, one per line, in the OpenTelemetry file-exporter
 format that collectors and trace viewers ingest. Either raises an `off` level
 to `debug` but never lowers an explicit level, so pass
 `--telemetry-level debug` for scheduler-iteration spans under `serve`.
+
+For sharing reproducible workload traces without exposing prompt or completion
+text, set `SKIPPY_TELEMETRY_MOONCAKE_FILE=/path/trace.mooncake.jsonl`. Each
+completed generation appends one Mooncake JSONL object (`timestamp` in relative
+milliseconds, `input_length`, `output_length`, and `hash_ids` representing
+prefix-chained keyed BLAKE3 token blocks remapped to dense 0-based integers).
+Unlike the debug sinks above, this sink raises an `off` level only to `summary`,
+so it adds no per-token spans or resource polling. `SKIPPY_TELEMETRY_MOONCAKE_BLOCK_SIZE`
+overrides the token block size (defaults to `512`, matching Mooncake FAST'25
+and NVIDIA AIPerf; lower to `64` or `128` to capture sub-512 prefix sharing).
+`SKIPPY_TELEMETRY_MOONCAKE_INCLUDE_SESSION_ID=1` additionally emits the hashed
+`session_id` on requests carrying a trusted session header. Under concurrency,
+lines are written in completion order; sort by `timestamp` (for example with
+`jq -sc 'sort_by(.timestamp)[]'`) before fixed-schedule replay.
 
 A process exports one trace. The `skippy.process` root span is written at
 graceful shutdown (SIGINT or SIGTERM), and everything else nests under it:

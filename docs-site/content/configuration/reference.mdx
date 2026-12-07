@@ -189,6 +189,44 @@ bounds every native load, including reloads after eviction. In that mode,
 | `SKIPPY_TELEMETRY_OTLP_METRICS_FILE` | OTLP/JSON metrics export requests appended to a file |
 | `SKIPPY_TELEMETRY_METRICS_INTERVAL_MS` | Resource metrics sampling interval. Defaults to 250 ms with a minimum of 20 ms. |
 | `SKIPPY_TELEMETRY_TRACY=1` | Enable a local Tracy sink in a build with Tracy support. Recording starts when a profiler connects. |
+| `SKIPPY_TELEMETRY_MOONCAKE_FILE` | Privacy-preserving Mooncake JSONL request trace (`timestamp`, `input_length`, `output_length`, `hash_ids`) appended to a file. Runs at `summary` level (no debug/per-token overhead). |
+| `SKIPPY_TELEMETRY_MOONCAKE_BLOCK_SIZE` | Token block size for Mooncake `hash_ids`. Defaults to `512` (Mooncake FAST'25 / AIPerf default). |
+| `SKIPPY_TELEMETRY_MOONCAKE_INCLUDE_SESSION_ID=1` | Include the hashed `session_id` field on trusted sessions in the Mooncake trace. |
+
+### Capturing a replayable trace for bug reports
+
+When reporting a serving stall, latency regression, OOM, or prefix-cache issue,
+you can capture a privacy-preserving Mooncake trace without sharing any prompt
+or completion text:
+
+1. Start Skippy with `SKIPPY_TELEMETRY_MOONCAKE_FILE` set (alongside the same
+   model and serving flags you use in production):
+
+   ```sh
+   SKIPPY_TELEMETRY_MOONCAKE_FILE=./skippy-repro.mooncake.jsonl \
+     skippy serve --model <model> [your serving flags]
+   ```
+
+   If your workload relies on short shared prefixes (under 512 tokens), also
+   set `SKIPPY_TELEMETRY_MOONCAKE_BLOCK_SIZE=128` (and note the block size in
+   your report).
+
+2. Run the workload until the issue reproduces, then stop `skippy serve` cleanly
+   with `SIGINT` (`Ctrl-C`) or `SIGTERM` so the final buffered lines flush.
+
+3. Attach `skippy-repro.mooncake.jsonl` along with:
+   - the output of `skippy --version` and your `skippy serve` command line (or
+     `skippy serve --print-effective-config`), and
+   - the hardware/backend (`skippy doctor`).
+
+**What is in the file:** one JSON object per completed request containing only
+relative arrival time (`timestamp` in ms), token counts (`input_length`,
+`output_length`), and opaque integer `hash_ids` derived from per-process keyed
+BLAKE3 prefix block hashes. No prompt text, token IDs, or model outputs are
+written. Under concurrent load, lines appear in completion order; sort by
+arrival timestamp (`jq -sc 'sort_by(.timestamp)[]' skippy-repro.mooncake.jsonl`)
+before fixed-schedule replay (such as NVIDIA AIPerf `--custom-dataset-type
+mooncake_trace --fixed-schedule`).
 
 ## `[network]`
 
