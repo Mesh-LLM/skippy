@@ -52,6 +52,8 @@ the protected `fork-native.yml` controller described below. A pinned
 `dorny/paths-filter` action reads `.github/path-filters.yml` from the PR base
 commit using `some-with-excludes`: each changed file must match an inclusion
 and no exclusion. The routes are independent; mixed PRs run all applicable work.
+The protected path loads its author admission helper from `main` so stacked
+PRs can qualify against base commits that predate the helper.
 
 | Route | Selected work |
 | --- | --- |
@@ -186,6 +188,29 @@ its 60-second grace. This execution clock starts once and never resets on
 later status polls or when the other split member starts. The Actions job
 allows 130 minutes in total, leaving nine minutes for setup, evidence and
 cleanup. Nightly/release total deadlines and native lease budgets are unchanged.
+Each leg records `outcome.json` with one of three outcomes. `passed`: the job
+succeeded and its evidence verified. `failed`: the candidate ran and failed, or
+its evidence did not verify (a native lease overrun counts here, since a hang
+causes it too). `infrastructure`: the lab stopped the leg before judging it —
+JY 5xx/overload, sign-in, placement or queue timeouts, a job JY keeps `blocked`
+for ten minutes (for example an unlinked Hugging Face token), an unclaimed
+expiry, an outside cancellation, or an interrupted controller. Only `failed`
+reports a regression. Sign-in retries with a fresh challenge for up to ten
+minutes; launches and cancels resend the identical body (the idempotency key
+returns the original job, so a split placement never moves on resend); 503
+`Retry-After` is honoured; status reads keep polling a running job through a
+control-plane outage until the leg's deadline. A failed run whose every
+non-passing leg is `infrastructure` sets the `Inference qualification` status to
+`pending`, and `inference-retry.yml` re-runs its failed jobs after 5, then 15
+minutes, up to three attempts, unless a newer run or PR head superseded it. A
+retried leg still has to pass; an outage never satisfies `PR checks`. Admission
+or route failures are not retried. Before loading a model, native
+execution waits up to five minutes for enough free unified memory and an idle
+GPU, since the previous job on a Spark may still be releasing memory. A Spark
+that never becomes ready, or CUDA failing to initialise for lack of memory
+before any model allocation, exits with code 75; the controller records that
+leg, or a split whose member reported it, as `infrastructure`. Approved-fork and Release callers keep manual
+re-runs.
 Split readiness uses a control listener on each reserved machine, bound to the
 JY formation, source SHA, model, profile, role and native attempt ID. The leader
 waits for its own worker's ready response; an unrelated stage listener cannot
@@ -928,11 +953,14 @@ compatibility. There is no family certification or experimental bypass.
 On the JY workflow jobs, the default repair command is
 `goose run --with-builtin developer --text`, with the diagnostic
 prompt appended as one argument. The preparation step and both CI repair rounds
-set `GOOSE_MODEL=glm-5.3` and `GOOSE_THINKING_EFFORT=high` in the step environment
-so they take precedence over runner defaults. The JY runner provides Goose and
-provider authentication. Its gateway grant must include `glm-5.3`. The repair
-controller sets `output_config.effort` in the job-scoped Z.AI gateway profile so
-Goose passes the selected effort to the Anthropic-compatible endpoint.
+set `GOOSE_PROVIDER=custom_llama-upgrade`, `GOOSE_MODEL=z-ai/glm-5.3` and
+`GOOSE_THINKING_EFFORT=high` in the step environment so they take precedence
+over runner defaults. JY supplies Goose and the job-scoped profile for its
+`llama-upgrade` model provider, configured with an OpenAI-compatible OpenRouter
+endpoint. The repair controller sets model-specific `reasoning.effort=high`
+in `config/custom_providers/custom_llama-upgrade.json`. Dynamic JY profiles
+receive an entry for the selected model; a static profile missing it fails
+before launching Goose. Provider credentials remain in JY.
 `GOOSE_MODE=auto` keeps repair noninteractive and session naming is disabled.
 The repository variable `SKIPPY_UPGRADE_REPAIR_COMMAND` may override the command
 with a JSON argv array.
@@ -1045,7 +1073,10 @@ The protected-main resolver selects the immutable upstream revision before any
 native preparation. For a changed pin requiring validation, a separate hosted
 publisher preflight checks the `SKIPPY_UPGRADE_APP_ID` Actions variable and
 `SKIPPY_UPGRADE_APP_PRIVATE_KEY` Actions secret, then requests a repository-scoped
-App token with Contents and Pull requests write permissions. Missing settings,
+App token with Contents and Pull requests write permissions. Set the protected
+`SKIPPY_UPGRADE_APP_BOT_ID` variable to the App bot account's numeric GitHub user ID
+(not the App ID). The preflight checks that ID against the bot belonging to the
+authenticated App's `app-slug` output. Missing settings,
 an invalid key, a missing repository installation or insufficient App permissions
 stop the run before Goose or native builds start. The preflight token is revoked
 on job completion and is never passed to a build job. No-op runs and explicit
@@ -1054,6 +1085,11 @@ unchanged-pin force checks do not require publication credentials.
 Configure those settings with an App installed on this repository before running
 a changed-pin upgrade. Repository source cannot provision or recover its private
 key. These settings are separate from JY's installed Goose/provider configuration.
+Same-repository CI, inference admission and upgrade continuation verify the bot's
+immutable account ID on the current PR. Bot admission is limited to upgrade
+branches targeting main; collaborator admission and approved-fork controls remain
+in place. Repository tokens do not need access to private `/apps/{slug}` metadata,
+and no publisher credential is exposed to native jobs.
 The final publisher requests a fresh scoped App token after full CI. Only the
 preflight and publisher receive the private key; preparation, repair and CI do not.
 The publisher verifies the immutable bundle's source and

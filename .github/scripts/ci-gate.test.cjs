@@ -458,25 +458,55 @@ test('both image recipe files expose the compiler image build and smoke commands
 });
 
 test('native CI trusts only an immutable same-repository PR from a writer', async () => {
+  const checkout = workflow.split('      - name: Check out the protected native admission helper\n')[1]
+    .split('      - name: Verify the same-repository PR author\n')[0];
+  assert.match(checkout, /if: github\.event_name == 'pull_request_target'/);
+  assert.match(checkout, /ref: refs\/heads\/main/);
+  assert.match(checkout, /path: \.skippy-ci-controller/);
+  assert.match(checkout, /sparse-checkout: \.github\/scripts\/native-pr-author\.cjs/);
+  assert.match(checkout, /persist-credentials: false/);
   const admission = workflow.split('      - name: Verify the same-repository PR author\n')[1].split('\n  automation:\n')[0];
-  const script = admission.split('          script: |\n')[1];
-  const evaluate = new Function('github', 'context', 'return (async () => {\n' + script + '\n})()');
+  assert.match(admission, /SKIPPY_UPGRADE_APP_BOT_ID: \$\{\{ vars.SKIPPY_UPGRADE_APP_BOT_ID \}\}/);
+  assert.match(admission, /require\('\.\/\.skippy-ci-controller\/\.github\/scripts\/native-pr-author\.cjs'\)/);
+  const evaluate = require('./native-pr-author.cjs');
   const candidate = {
     head: { sha: 'a'.repeat(40), repo: { id: 42 } },
     base: { ref: 'codex/native-decode-port', repo: { id: 42 } },
     user: { login: 'maintainer' },
   };
-  const assertAdmission = (pr, permission) => evaluate({ rest: { repos: {
+  const assertAdmission = (pr, permission) => evaluate({ github: { rest: { repos: {
     getCollaboratorPermissionLevel: async ({ username }) => {
       assert.equal(username, 'maintainer');
       return { data: { permission } };
     },
-  } } }, { repo: {}, payload: { pull_request: pr, repository: { id: 42 } } });
+  } } }, context: { repo: {}, payload: { pull_request: pr, repository: { id: 42 } } } });
   await assert.doesNotReject(() => assertAdmission(candidate, 'write'));
   await assert.rejects(() => assertAdmission(candidate, 'read'), /trusted PR author/);
   await assert.rejects(() => assertAdmission({ ...candidate, base: { ...candidate.base, repo: { id: 43 } } }, 'admin'), /same-repository PR/);
   await assert.rejects(() => assertAdmission({ ...candidate, head: { ...candidate.head, repo: { id: 43 } } }, 'admin'), /same-repository PR/);
   await assert.rejects(() => assertAdmission({ ...candidate, head: { ...candidate.head, sha: 'main' } }, 'admin'), /immutable source/);
+});
+
+test('native CI verifies the configured publisher App without trusting arbitrary bot names', async () => {
+  const admit = require('./native-pr-author.cjs');
+  const candidate = {
+    head: { sha: 'a'.repeat(40), ref: 'automation/llama-aaaaaaaaaaaa', repo: { id: 42 } },
+    base: { ref: 'main', repo: { id: 42 } },
+    user: { login: 'skippy-upgrade-publisher[bot]', type: 'Bot', id: 123 },
+  };
+  const check = (pr = candidate, publisherBotId = '123') => admit({
+    publisherBotId, context: { repo: {}, payload: { pull_request: pr, repository: { id: 42 } } },
+    github: { rest: { apps: { getBySlug: () => assert.fail('Repository tokens cannot read private App metadata') },
+      repos: { getCollaboratorPermissionLevel: () => assert.fail('App is not a collaborator') } } },
+  });
+  await assert.doesNotReject(() => check());
+  await assert.doesNotReject(() => check({ ...candidate, head: { ...candidate.head, ref: 'automation/llama-bbbbbbbbbbbb' } }));
+  await assert.rejects(() => check(candidate, ''), /configured upgrade publisher App/);
+  await assert.rejects(() => check({ ...candidate, user: { ...candidate.user, id: 999 } }), /configured upgrade publisher App/);
+  await assert.rejects(() => check({ ...candidate, head: { ...candidate.head, ref: 'feature' } }), /configured upgrade publisher App/);
+  await assert.rejects(() => check({ ...candidate, base: { ...candidate.base, ref: 'feature' } }), /configured upgrade publisher App/);
+  await assert.rejects(() => check({ ...candidate, head: { ...candidate.head, repo: { id: 43 } } }), /same-repository PR/);
+  await assert.rejects(() => check({ ...candidate, user: { ...candidate.user, login: 'publisher' } }), /configured upgrade publisher App/);
 });
 
 test('main can reuse only a receipt for the exact release dispatch and candidate', async () => {

@@ -28,26 +28,75 @@ larger. The cache's checkpoint budget bounds the first (1 GiB by default,
 each further drop returned 54 MiB to the system for a later save to map
 again.
 
+take() and give_back() are lock-free and wait-free, so the pool needs no
+lock of its own; its callers' resident prefix lock guards the checkpoint
+map and the llama memory, not the pool. A buffer sits in one of
+LLAMA_MAX_SEQ slots, the most checkpoints a model's sequences can hold,
+and two bit masks say which slots hold a free buffer and which are empty.
+take() clears the lowest set bit it wins in the first mask with a
+fetch_and and moves that slot's buffer out, or with none allocates as
+before; give_back() wins a bit of the second mask the same way, or at
+capacity frees the buffer. A won bit is a slot_claim, the only way to
+reach a slot's buffer, and publishing it with a fetch_or hands the slot
+on, so a slot is never touched by two threads and nothing allocates on
+the way. reserve() and assigning a pool must not overlap other calls. A
+save that finds the pool empty after reserve() still allocates, and is
+counted (allocations_after_reserve), logged with its count and traced as
+skippy.checkpoint_pool_empty.
+
+Where the recurrent state lives on a CUDA device, the pool takes its
+buffers from that device's host buffer type, which is page-locked. A
+buffer is locked once when the pool allocates it and stays locked while
+the pool reuses it, so a save copies by DMA with nothing to register, and
+a restore copies from locked memory; the batched CUDA read leaves memory
+that is already locked to the per-tensor copies instead of registering it
+again. On a GB10 a 50 MiB qwen35-4b save took 4.3 ms, about 3 ms of it
+cudaHostRegister, and 1.4 ms from locked memory. Any other backend, or an
+allocation the driver cannot lock, keeps pageable buffers. Each locked
+allocation is a skippy.checkpoint_pinned_alloc trace span carrying its
+bytes (0 when it fell back), and model open logs where checkpoints live.
+
 skippy_checkpoint_pool tests the pool, and fails once the build has
 std::make_unique_for_overwrite so the C++17 fallback is removed. The
 resident ownership test checks the size measured at load against a real
 save, and resident-gpu-timing reports a first save with an empty pool
-against one after warming twice the lanes.
+against one after warming twice the lanes. The pool test also runs
+eight threads taking and giving back buffers, each stamping the buffers
+it holds, and checks no buffer is shared and none is lost; it fills and
+empties every slot as well.
 ---
- src/CMakeLists.txt                            |  2 +
- src/llama-memory-recurrent.cpp                | 16 +++++
- src/llama-memory-recurrent.h                  |  3 +
- src/skippy/checkpoint_pool.h                  | 45 ++++++++++++
- src/skippy/model_loading.cpp                  |  3 +
- src/skippy/resident_prefix.cpp                | 70 +++++++++++++------
- src/skippy/runtime_types.h                    | 12 ++--
- src/skippy/tests/checkpoint_pool.cpp          | 56 +++++++++++++++
- .../tests/resident_checkpoint_timing.cpp      | 41 ++++++++++-
- src/skippy/tests/sampling_history.cpp         |  5 ++
- 10 files changed, 223 insertions(+), 30 deletions(-)
+ ggml/src/ggml-cuda/batch-copy.cu              |   6 +
+ src/CMakeLists.txt                            |   2 +
+ src/llama-memory-recurrent.cpp                |  16 ++
+ src/llama-memory-recurrent.h                  |   3 +
+ src/skippy/checkpoint_pool.h                  | 184 ++++++++++++++++++
+ src/skippy/model_loading.cpp                  |  20 ++
+ src/skippy/resident_prefix.cpp                |  69 +++++--
+ src/skippy/runtime_types.h                    |  12 +-
+ src/skippy/tests/checkpoint_pool.cpp          | 137 +++++++++++++
+ .../tests/resident_checkpoint_timing.cpp      |  42 +++-
+ src/skippy/tests/sampling_history.cpp         |   5 +
+ 11 files changed, 466 insertions(+), 30 deletions(-)
  create mode 100644 src/skippy/checkpoint_pool.h
  create mode 100644 src/skippy/tests/checkpoint_pool.cpp
 
+diff --git a/ggml/src/ggml-cuda/batch-copy.cu b/ggml/src/ggml-cuda/batch-copy.cu
+index 920b2b15d35532a3640edaa6e9ebf2a7267bdadc..cf1fc9b5b2384e0d9ed01ffebf47273779ea6a52 100644
+--- a/ggml/src/ggml-cuda/batch-copy.cu
++++ b/ggml/src/ggml-cuda/batch-copy.cu
+@@ -140,6 +140,12 @@ static bool ggml_cuda_copy_tensor_n(int device, cudaMemcpyKind direction,
+             return false;
+         }
+     }
++    // Memory its owner page-locked, such as a host buffer, already copies at full speed by DMA; registering it again would fail.
++    cudaPointerAttributes attributes;
++    if (cudaPointerGetAttributes(&attributes, (const void *) begin) == cudaSuccess && attributes.type == cudaMemoryTypeHost) {
++        return false;
++    }
++    (void) cudaGetLastError();
+     // Limit gaps in the CPU span without underflow when sources overlap.
+     if (end - begin > payload_bytes && end - begin - payload_bytes > payload_bytes) {
+         return false;
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
 index 3f953fefefc444b5868909e70d17d6eb8ea2ee6d..53014189cef124cbf87148b8c1459fe2eb34fc43 100644
 --- a/src/CMakeLists.txt
@@ -109,16 +158,29 @@ index 956abcd060670f701a00c855b85ef97d9754fb51..e5e4955135728469013b50cf29444061
      uint32_t head = 0; // the location where the batch will be placed in the cache (see find_slot())
 diff --git a/src/skippy/checkpoint_pool.h b/src/skippy/checkpoint_pool.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..a792a3c1f374ba84313cd1c58fe4bf403b8581c2
+index 0000000000000000000000000000000000000000..f7d6443e99c1ebcefb82c3bfbd8042b7a1c492b4
 --- /dev/null
 +++ b/src/skippy/checkpoint_pool.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,184 @@
 +#pragma once
 +
++#include "../llama-cparams.h"
++#include "ggml-cpp.h"
++#include "ggml.h"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <bitset>
 +#include <cstddef>
 +#include <cstdint>
++#include <iterator>
 +#include <limits>
 +#include <memory>
++#include <numeric>
++#include <optional>
++#include <utility>
++#include <variant>
 +#include <vector>
 +
 +// Host bytes of one recurrent checkpoint, left uninitialized: a save writes
@@ -132,51 +194,220 @@ index 0000000000000000000000000000000000000000..a792a3c1f374ba84313cd1c58fe4bf40
 +    static constexpr bool uses_new_fallback = true;
 +#endif
 +    explicit skippy_checkpoint_buffer(size_t size);
-+    uint8_t * data() const { return bytes.get(); }
++    // Adopts a page-locked buffer of at least `size` bytes.
++    skippy_checkpoint_buffer(size_t size, ggml_backend_buffer_ptr locked);
++    // Page-locked from `pinned` when it allocates, else pageable heap memory.
++    static skippy_checkpoint_buffer allocate(size_t size, ggml_backend_buffer_type_t pinned);
++    uint8_t * data() const { return base; }
 +    size_t size() const { return length; }
++    bool pinned() const { return std::holds_alternative<ggml_backend_buffer_ptr>(owner); }
 +private:
-+    std::unique_ptr<uint8_t[]> bytes;
++    std::variant<std::unique_ptr<uint8_t[]>, ggml_backend_buffer_ptr> owner;
++    uint8_t * base = nullptr;
 +    size_t length;
 +};
++
++// Logs a save that found no free buffer after reserve(); `count` such saves so far.
++void skippy_checkpoint_pool_note_allocation(size_t count);
++
++template <size_t... index>
++constexpr std::array<size_t, sizeof...(index)> skippy_index_array(std::index_sequence<index...>) {
++    return {{index...}};
++}
 +
 +// Buffers of dropped checkpoints, for later saves to take before allocating.
 +// Buffers come back only from checkpoints and reserve(), so the pool and the
 +// checkpoints together never hold more than the most checkpoints held at once
-+// or the reserved count.
++// or the reserved count. take() and give_back() are lock-free and wait-free;
++// reserve() and assigning a pool must not overlap other calls.
 +class skippy_checkpoint_pool {
 +public:
-+    skippy_checkpoint_pool() = default;
-+    explicit skippy_checkpoint_pool(size_t buffer_size) : buffer_bytes(buffer_size) {}
++    skippy_checkpoint_pool() : skippy_checkpoint_pool(0) {}
++    explicit skippy_checkpoint_pool(size_t buffer_size, ggml_backend_buffer_type_t pinned_type = nullptr)
++            : buffer_bytes(buffer_size), pinned(pinned_type), slots(std::make_unique<slot_table>()) {}
 +    size_t buffer_size() const { return buffer_bytes; }
-+    size_t free_count() const { return free.size(); }
-+    skippy_checkpoint_buffer take();
-+    void give_back(skippy_checkpoint_buffer buffer);
++    ggml_backend_buffer_type_t pinned_type() const { return pinned; }
++    size_t free_count() const { return slots->filled.count(); }
++    // Buffers take() allocated because the pool was empty after reserve().
++    size_t allocations_after_reserve() const { return slots->late_allocations.load(std::memory_order_relaxed); }
++    skippy_checkpoint_buffer take() {
++        auto claim = slots->filled.claim();
++        if (!claim) {
++            if (slots->reserved.load(std::memory_order_acquire)) {
++                skippy_checkpoint_pool_note_allocation(slots->late_allocations.fetch_add(1, std::memory_order_relaxed) + 1);
++            }
++            return skippy_checkpoint_buffer::allocate(buffer_bytes, pinned);
++        }
++        auto & held = slots->at(*claim);
++        skippy_checkpoint_buffer buffer = std::move(*held);
++        held.reset();
++        slots->vacant.publish(std::move(*claim));
++        return buffer;
++    }
++    void give_back(skippy_checkpoint_buffer buffer) {
++        GGML_ASSERT(buffer.size() == buffer_bytes);
++        if (auto claim = slots->vacant.claim()) {
++            slots->at(*claim).emplace(std::move(buffer));
++            slots->filled.publish(std::move(*claim));
++        }
++    }
 +    // Keeps at most `capacity` buffers free and maps `warm` of them now.
-+    void reserve(size_t capacity, size_t warm);
++    void reserve(size_t limit, size_t warm) {
++        std::vector<skippy_checkpoint_buffer> buffers;
++        std::generate_n(std::back_inserter(buffers), free_count(), [this] { return take(); });
++        const size_t capacity = std::min(limit, slot_count);
++        slots->vacant.assign_first(capacity);
++        const size_t wanted = std::min(warm, capacity);
++        std::generate_n(std::back_inserter(buffers), wanted > buffers.size() ? wanted - buffers.size() : 0, [this] {
++            auto buffer = skippy_checkpoint_buffer::allocate(buffer_bytes, pinned);
++            // Writing the pages maps them now instead of during the first saves.
++            std::fill_n(buffer.data(), buffer.size(), uint8_t{0});
++            return buffer;
++        });
++        std::for_each(std::make_move_iterator(buffers.begin()), std::make_move_iterator(buffers.end()),
++                [this](skippy_checkpoint_buffer buffer) { give_back(std::move(buffer)); });
++        slots->reserved.store(true, std::memory_order_release);
++    }
 +private:
++    static constexpr size_t slot_count = LLAMA_MAX_SEQ;
++    static constexpr size_t word_bits = 64;
++    static constexpr size_t word_count = slot_count / word_bits;
++    static_assert(slot_count % word_bits == 0);
++    static_assert(std::atomic<uint64_t>::is_always_lock_free);
++
++    static constexpr auto bit_indices = skippy_index_array(std::make_index_sequence<word_bits>{});
++    static constexpr auto word_indices = skippy_index_array(std::make_index_sequence<word_count>{});
++
++    // A slot whose buffer only its holder may touch, until publish() hands it on.
++    class slot_claim {
++    public:
++        slot_claim(slot_claim &&) = default;
++        slot_claim(const slot_claim &) = delete;
++        slot_claim & operator=(const slot_claim &) = delete;
++    private:
++        friend class skippy_checkpoint_pool;
++        explicit slot_claim(size_t slot) : slot(slot) {}
++        size_t slot;
++    };
++
++    // One bit per slot. claim() clears a set bit and owns its slot; publish()
++    // sets it again. A bit names a slot, never a buffer, so a slot taken and
++    // given back between a load and a fetch_and is still the slot claimed.
++    class slot_mask {
++    public:
++        std::optional<slot_claim> claim() {
++            std::optional<slot_claim> claimed;
++            std::find_if(word_indices.begin(), word_indices.end(), [&](size_t w) {
++                auto & word = words[w];
++                const uint64_t seen = word.load(std::memory_order_relaxed);
++                const auto won = std::find_if(bit_indices.begin(), bit_indices.end(), [&](size_t b) {
++                    const uint64_t bit = uint64_t{1} << b;
++                    return (seen & bit) != 0 && (word.fetch_and(~bit, std::memory_order_acquire) & bit) != 0;
++                });
++                if (won == bit_indices.end()) { return false; }
++                claimed.emplace(slot_claim(w * word_bits + *won));
++                return true;
++            });
++            return claimed;
++        }
++        void publish(slot_claim claim) {
++            words[claim.slot / word_bits].fetch_or(uint64_t{1} << claim.slot % word_bits, std::memory_order_release);
++        }
++        size_t count() const {
++            return std::accumulate(words.begin(), words.end(), size_t{0}, [](size_t n, const std::atomic<uint64_t> & word) {
++                return n + std::bitset<word_bits>(word.load(std::memory_order_acquire)).count();
++            });
++        }
++        // Only while no claim is outstanding.
++        void assign_first(size_t n) {
++            std::for_each(word_indices.begin(), word_indices.end(), [&](size_t w) {
++                const size_t first = w * word_bits;
++                const size_t set = n > first ? std::min(n - first, word_bits) : 0;
++                words[w].store(set == word_bits ? ~uint64_t{0} : (uint64_t{1} << set) - 1, std::memory_order_release);
++            });
++        }
++    private:
++        std::array<std::atomic<uint64_t>, word_count> words{};
++    };
++
++    struct slot_table {
++        slot_table() { vacant.assign_first(slot_count); }
++        std::optional<skippy_checkpoint_buffer> & at(const slot_claim & claim) { return buffers[claim.slot]; }
++        // A slot holds a buffer when its bit is set in filled, nothing when it
++        // is set in vacant, and belongs to a claim when it is set in neither.
++        slot_mask filled;
++        slot_mask vacant;
++        std::atomic<bool> reserved{false};
++        std::atomic<size_t> late_allocations{0};
++        std::array<std::optional<skippy_checkpoint_buffer>, slot_count> buffers;
++    };
++
 +    size_t buffer_bytes = 0;
-+    size_t capacity = std::numeric_limits<size_t>::max();
-+    std::vector<skippy_checkpoint_buffer> free;
++    ggml_backend_buffer_type_t pinned = nullptr;
++    std::unique_ptr<slot_table> slots;
 +};
 diff --git a/src/skippy/model_loading.cpp b/src/skippy/model_loading.cpp
-index 364ae850e8455830c3d9b12b5be119239d86b5ea..398d3edd19210e50a82229e76ccca2f397b66093 100644
+index 364ae850e8455830c3d9b12b5be119239d86b5ea..1070d6851dd683f85e35216eb64bd10d1b12bec7 100644
 --- a/src/skippy/model_loading.cpp
 +++ b/src/skippy/model_loading.cpp
-@@ -797,6 +797,9 @@ enum skippy_status skippy_finish_model_open(
+@@ -12,6 +12,7 @@
+ #include "llama-context.h"
+ #include "llama-ext.h"
+ #include "llama-graph.h"
++#include "llama-impl.h"
+ #include "llama-kv-cache.h"
+ #include "llama-kv-cache-iswa.h"
+ #include "llama-kv-cache-dsa.h"
+@@ -63,6 +64,19 @@ using json = nlohmann::ordered_json;
+ #include "skippy/runtime_support.h"
+ #include "skippy/runtime_types.h"
+ 
++// Page-locked host memory for checkpoints of recurrent state on a CUDA device;
++// elsewhere none, and checkpoints stay in pageable memory.
++static ggml_backend_buffer_type_t skippy_checkpoint_pinned_type(const llama_memory_recurrent & recurrent) {
++    const auto state = std::find_if(recurrent.s_l.begin(), recurrent.s_l.end(),
++            [](const ggml_tensor * tensor) { return tensor && tensor->buffer; });
++    if (state == recurrent.s_l.end()) { return nullptr; }
++    auto * device = ggml_backend_buft_get_device(ggml_backend_buffer_get_type((*state)->buffer));
++    if (!device || std::strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(device)), "CUDA") != 0) {
++        return nullptr;
++    }
++    return ggml_backend_dev_host_buffer_type(device);
++}
++
+ static uint64_t skippy_runtime_event_timestamp_mono_ns() {
+     const int64_t now_us = ggml_time_us();
+     return now_us > 0 ? static_cast<uint64_t>(now_us) * UINT64_C(1000) : 0;
+@@ -797,6 +811,12 @@ enum skippy_status skippy_finish_model_open(
          return SKIPPY_STATUS_RUNTIME_ERROR;
      }
      skippy_apply_kv_memory_config(stage_model->ctx->get_memory(), config);
 +    if (const auto * recurrent = skippy_memory_recurrent_adapter(stage_model->ctx->get_memory())) {
-+        stage_model->checkpoint_pool = skippy_checkpoint_pool(recurrent->state_write_size_one_cell());
++        auto * pinned = skippy_checkpoint_pinned_type(*recurrent);
++        stage_model->checkpoint_pool = skippy_checkpoint_pool(recurrent->state_write_size_one_cell(), pinned);
++        LLAMA_LOG_INFO("%s: resident checkpoints of %zu bytes in %s\n", __func__,
++                stage_model->checkpoint_pool.buffer_size(), pinned ? ggml_backend_buft_name(pinned) : "pageable host memory");
 +    }
  
      const auto fail_boundary_load = [&](const char * message) {
          if (event_scope != nullptr) {
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
-index f331ab2ea5b7735cb5b5f592d6cdbbb31ee06868..1e470b5a3bd6af632a92dfbf5938eed1f8e835f5 100644
+index f331ab2ea5b7735cb5b5f592d6cdbbb31ee06868..57bdb69586364eb0c9b5cf2794539db424c558e2 100644
 --- a/src/skippy/resident_prefix.cpp
 +++ b/src/skippy/resident_prefix.cpp
-@@ -18,9 +18,42 @@
+@@ -4,6 +4,7 @@
+ #include "skippy/runtime_support.h"
+ #include "skippy/runtime_types.h"
+ #include "skippy-verify-checkpoint.h"
++#include "llama-impl.h"
+ #include "llama-io.h"
+ #include "llama-kv-cache.h"
+ #include "llama-kv-cache-iswa.h"
+@@ -15,12 +16,43 @@
+ #include "llama-memory-hybrid-iswa.h"
+ #include "llama-memory-recurrent.h"
+ #include "ggml-backend.h"
++#include "skippy/trace_scope.h"
  
  #include <algorithm>
  #include <cstring>
@@ -186,40 +417,37 @@ index f331ab2ea5b7735cb5b5f592d6cdbbb31ee06868..1e470b5a3bd6af632a92dfbf5938eed1
  
 +skippy_checkpoint_buffer::skippy_checkpoint_buffer(size_t size)
 +#if defined(__cpp_lib_smart_ptr_for_overwrite)
-+        : bytes(std::make_unique_for_overwrite<uint8_t[]>(size)), length(size) {}
++        : owner(std::make_unique_for_overwrite<uint8_t[]>(size)), base(std::get<0>(owner).get()), length(size) {}
 +#else
-+        : bytes(new uint8_t[size]), length(size) {}
++        : owner(std::unique_ptr<uint8_t[]>(new uint8_t[size])), base(std::get<0>(owner).get()), length(size) {}
 +#endif
 +
-+skippy_checkpoint_buffer skippy_checkpoint_pool::take() {
-+    if (free.empty()) { return skippy_checkpoint_buffer(buffer_bytes); }
-+    auto buffer = std::move(free.back());
-+    free.pop_back();
-+    return buffer;
++skippy_checkpoint_buffer::skippy_checkpoint_buffer(size_t size, ggml_backend_buffer_ptr locked)
++        : base(static_cast<uint8_t *>(ggml_backend_buffer_get_base(locked.get()))), length(size) {
++    owner = std::move(locked);
 +}
 +
-+void skippy_checkpoint_pool::give_back(skippy_checkpoint_buffer buffer) {
-+    GGML_ASSERT(buffer.size() == buffer_bytes);
-+    if (free.size() < capacity) { free.push_back(std::move(buffer)); }
++skippy_checkpoint_buffer skippy_checkpoint_buffer::allocate(size_t size, ggml_backend_buffer_type_t pinned) {
++    if (!pinned) { return skippy_checkpoint_buffer(size); }
++    skippy_trace::scope trace("skippy.checkpoint_pinned_alloc", "bytes", static_cast<int64_t>(size));
++    ggml_backend_buffer_ptr buffer(ggml_backend_buft_alloc_buffer(pinned, size));
++    // CUDA's host type returns a plain CPU buffer when page-locking fails.
++    if (!buffer || ggml_backend_buffer_get_type(buffer.get()) != pinned || ggml_backend_buffer_get_size(buffer.get()) < size) {
++        trace.set_value("bytes", 0);
++        return skippy_checkpoint_buffer(size);
++    }
++    return skippy_checkpoint_buffer(size, std::move(buffer));
 +}
 +
-+void skippy_checkpoint_pool::reserve(size_t limit, size_t warm) {
-+    capacity = limit;
-+    if (free.size() > limit) { free.erase(free.begin() + static_cast<std::ptrdiff_t>(limit), free.end()); }
-+    const size_t wanted = std::min(warm, limit);
-+    if (free.size() >= wanted) { return; }
-+    std::generate_n(std::back_inserter(free), wanted - free.size(), [this] {
-+        skippy_checkpoint_buffer buffer(buffer_bytes);
-+        // Writing the pages maps them now instead of during the first saves.
-+        std::fill_n(buffer.data(), buffer.size(), uint8_t{0});
-+        return buffer;
-+    });
++void skippy_checkpoint_pool_note_allocation(size_t count) {
++    skippy_trace::scope trace("skippy.checkpoint_pool_empty", "allocations", static_cast<int64_t>(count));
++    LLAMA_LOG_WARN("%s: no free resident checkpoint buffer after reserve; allocated one (%zu so far)\n", __func__, count);
 +}
 +
  namespace {
  
  // These adapters cover complete memory objects, not model-family names. Never
-@@ -86,7 +119,6 @@ private:
+@@ -86,7 +118,6 @@ private:
  
  class checkpoint_reader final : public llama_io_read_i {
  public:
@@ -227,7 +455,7 @@ index f331ab2ea5b7735cb5b5f592d6cdbbb31ee06868..1e470b5a3bd6af632a92dfbf5938eed1
      checkpoint_reader(const uint8_t * payload, size_t bytes) : payload(payload), bytes(bytes) {}
      void read(void * destination, size_t bytes) override {
          require(bytes);
-@@ -154,9 +186,10 @@ skippy_status restore_checkpoint(skippy_session * session, int32_t cache_seq_id,
+@@ -154,9 +185,10 @@ skippy_status restore_checkpoint(skippy_session * session, int32_t cache_seq_id,
      const auto & checkpoint = session->stage_model->resident_prefixes.at(cache_seq_id);
      try {
          if (auto * recurrent = skippy_memory_recurrent_adapter(memory)) {
@@ -240,7 +468,7 @@ index f331ab2ea5b7735cb5b5f592d6cdbbb31ee06868..1e470b5a3bd6af632a92dfbf5938eed1
                  throw std::runtime_error("resident recurrent checkpoint has trailing data");
              }
          }
-@@ -249,18 +282,11 @@ enum skippy_status skippy_session_save_prefix(skippy_session * session, int32_t
+@@ -249,18 +281,11 @@ enum skippy_status skippy_session_save_prefix(skippy_session * session, int32_t
          skippy_synchronize_context_if_pending(session->stage_model);
          auto * memory = session->ctx->get_memory();
          if (auto * recurrent = skippy_memory_recurrent_adapter(memory)) {
@@ -263,7 +491,7 @@ index f331ab2ea5b7735cb5b5f592d6cdbbb31ee06868..1e470b5a3bd6af632a92dfbf5938eed1
              }
              // Upstream's host writer defers tensor reads until destruction.
              // Finish them while the destination and resident owner are stable,
-@@ -327,8 +353,9 @@ enum skippy_status skippy_session_drop_sequence(skippy_session * session, int32_
+@@ -327,8 +352,9 @@ enum skippy_status skippy_session_drop_sequence(skippy_session * session, int32_
          auto & checkpoints = session->stage_model->resident_prefixes;
          const auto found = checkpoints.find(cache_seq_id);
          if (found != checkpoints.end()) {
@@ -275,7 +503,7 @@ index f331ab2ea5b7735cb5b5f592d6cdbbb31ee06868..1e470b5a3bd6af632a92dfbf5938eed1
              checkpoints.erase(found);
          }
          return skippy_success(error);
-@@ -349,7 +376,8 @@ enum skippy_status skippy_session_resident_prefix_bytes(skippy_session * session
+@@ -349,7 +375,8 @@ enum skippy_status skippy_session_resident_prefix_bytes(skippy_session * session
          const auto & checkpoints = session->stage_model->resident_prefixes;
          const auto found = checkpoints.find(cache_seq_id);
          if (found != checkpoints.end()) {
@@ -285,7 +513,7 @@ index f331ab2ea5b7735cb5b5f592d6cdbbb31ee06868..1e470b5a3bd6af632a92dfbf5938eed1
          }
          return skippy_success(error);
      } catch (const std::exception & exception) { return native_error(error, exception); }
-@@ -433,13 +461,13 @@ enum skippy_status skippy_session_export_resident_recurrent_state(skippy_session
+@@ -433,13 +460,13 @@ enum skippy_status skippy_session_export_resident_recurrent_state(skippy_session
              return SKIPPY_STATUS_INVALID_ARGUMENT;
          }
          const auto & payload = found->second.recurrent;
@@ -349,17 +577,21 @@ index 363ebfd3d2e17116f9b0d3f5c0bb9deb09881128..e1b99074f9351856bcb0b1a201085dab
      void (*chat_templates_free)(void *) = nullptr;
 diff --git a/src/skippy/tests/checkpoint_pool.cpp b/src/skippy/tests/checkpoint_pool.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..be63a1a7f3c23c845b98640f082860d3be983fde
+index 0000000000000000000000000000000000000000..2077ca1fb79a6e08e2deb9a8ac93b4f089917edf
 --- /dev/null
 +++ b/src/skippy/tests/checkpoint_pool.cpp
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,137 @@
 +// Pooled resident checkpoint buffers, without a model.
 +#include "../checkpoint_pool.h"
 +
 +#include <algorithm>
 +#include <cstdio>
 +#include <cstdlib>
++#include <cstring>
++#include <iterator>
++#include <thread>
 +#include <utility>
++#include <vector>
 +
 +int skippy_test_checkpoint_pool();
 +
@@ -373,6 +605,73 @@ index 0000000000000000000000000000000000000000..be63a1a7f3c23c845b98640f082860d3
 +    return std::all_of(buffer.data(), buffer.data() + buffer.size(), [](uint8_t byte) { return byte == 0; });
 +}
 +
++// Each thread stamps the buffers it holds and checks the stamps before giving
++// them back, so a buffer handed to two threads at once fails here and is a data
++// race under ThreadSanitizer; afterwards the pool holds its capacity again, in
++// distinct buffers.
++void concurrent_take_and_give_back(size_t buffers, size_t held_per_thread) {
++    constexpr size_t size = 64;
++    constexpr int rounds = 5000;
++    skippy_checkpoint_pool pool(size);
++    pool.reserve(buffers, buffers);
++    REQUIRE(pool.free_count() == buffers);
++    std::vector<std::thread> threads(8);
++    std::generate(threads.begin(), threads.end(), [&, next = uint64_t{1}]() mutable {
++        return std::thread([&, stamp = next++] {
++            std::vector<int> turns(rounds);
++            std::for_each(turns.begin(), turns.end(), [&](int) {
++                std::vector<skippy_checkpoint_buffer> mine;
++                std::generate_n(std::back_inserter(mine), held_per_thread, [&pool] { return pool.take(); });
++                std::for_each(mine.begin(), mine.end(), [&](skippy_checkpoint_buffer & buffer) {
++                    REQUIRE(buffer.size() == size);
++                    std::memcpy(buffer.data(), &stamp, sizeof(stamp));
++                });
++                std::this_thread::yield();
++                std::for_each(std::make_move_iterator(mine.begin()), std::make_move_iterator(mine.end()),
++                        [&](skippy_checkpoint_buffer buffer) {
++                    uint64_t seen = 0;
++                    std::memcpy(&seen, buffer.data(), sizeof(seen));
++                    REQUIRE(seen == stamp);
++                    pool.give_back(std::move(buffer));
++                });
++            });
++        });
++    });
++    std::for_each(threads.begin(), threads.end(), [](std::thread & thread) { thread.join(); });
++    REQUIRE(pool.free_count() == buffers);
++    std::vector<skippy_checkpoint_buffer> held;
++    std::generate_n(std::back_inserter(held), buffers, [&pool] { return pool.take(); });
++    REQUIRE(pool.free_count() == 0);
++    std::vector<const uint8_t *> addresses;
++    std::transform(held.begin(), held.end(), std::back_inserter(addresses),
++            [](const skippy_checkpoint_buffer & buffer) { return buffer.data(); });
++    std::sort(addresses.begin(), addresses.end());
++    REQUIRE(std::adjacent_find(addresses.begin(), addresses.end()) == addresses.end());
++}
++
++// Every slot, across all of the mask's words, is found by take() and filled
++// by give_back() when nothing else runs.
++void every_slot() {
++    constexpr size_t size = 16;
++    skippy_checkpoint_pool pool(size);
++    pool.reserve(LLAMA_MAX_SEQ + 1, LLAMA_MAX_SEQ + 1);
++    REQUIRE(pool.free_count() == LLAMA_MAX_SEQ);
++    std::vector<skippy_checkpoint_buffer> held;
++    std::generate_n(std::back_inserter(held), LLAMA_MAX_SEQ, [&pool] { return pool.take(); });
++    REQUIRE(pool.free_count() == 0);
++    REQUIRE(std::all_of(held.begin(), held.end(), all_zero));
++    std::vector<const uint8_t *> addresses;
++    std::transform(held.begin(), held.end(), std::back_inserter(addresses),
++            [](const skippy_checkpoint_buffer & buffer) { return buffer.data(); });
++    std::sort(addresses.begin(), addresses.end());
++    REQUIRE(std::adjacent_find(addresses.begin(), addresses.end()) == addresses.end());
++    std::for_each(std::make_move_iterator(held.begin()), std::make_move_iterator(held.end()),
++            [&pool](skippy_checkpoint_buffer buffer) { pool.give_back(std::move(buffer)); });
++    REQUIRE(pool.free_count() == LLAMA_MAX_SEQ);
++    pool.give_back(skippy_checkpoint_buffer(size));
++    REQUIRE(pool.free_count() == LLAMA_MAX_SEQ);
++}
++
 +} // namespace
 +
 +int skippy_test_checkpoint_pool() {
@@ -381,16 +680,20 @@ index 0000000000000000000000000000000000000000..be63a1a7f3c23c845b98640f082860d3
 +                "fallback from skippy_checkpoint_buffer, its uses_new_fallback flag and this check\n");
 +        return 1;
 +    }
++    concurrent_take_and_give_back(4, 1);
++    concurrent_take_and_give_back(96, 16);
++    every_slot();
 +    constexpr size_t size = 1 << 16;
 +    skippy_checkpoint_pool pool(size);
 +    auto first = pool.take();
-+    REQUIRE(first.size() == size && pool.free_count() == 0);
++    REQUIRE(first.size() == size && pool.free_count() == 0 && !first.pinned());
 +    const auto * address = first.data();
 +    pool.give_back(std::move(first));
 +    REQUIRE(pool.free_count() == 1);
 +    auto reused = pool.take();
 +    REQUIRE(reused.data() == address && pool.free_count() == 0);
 +
++    REQUIRE(pool.allocations_after_reserve() == 0);
 +    pool.reserve(3, 2);
 +    REQUIRE(pool.free_count() == 2);
 +    auto warm = pool.take();
@@ -406,11 +709,17 @@ index 0000000000000000000000000000000000000000..be63a1a7f3c23c845b98640f082860d3
 +    REQUIRE(pool.free_count() == 0);
 +    pool.give_back(skippy_checkpoint_buffer(size));
 +    REQUIRE(pool.free_count() == 0);
++    skippy_checkpoint_pool counted(size);
++    counted.reserve(1, 1);
++    auto reserved = counted.take();
++    REQUIRE(counted.allocations_after_reserve() == 0);
++    auto extra = counted.take();
++    REQUIRE(counted.allocations_after_reserve() == 1);
 +    std::printf("checkpoint pool: ok\n");
 +    return 0;
 +}
 diff --git a/src/skippy/tests/resident_checkpoint_timing.cpp b/src/skippy/tests/resident_checkpoint_timing.cpp
-index 73390522c5dcd366446eabafca50e6a7e622c115..830a4011785eff2c224946692787ff46f1ce89d7 100644
+index 73390522c5dcd366446eabafca50e6a7e622c115..8526fac7908e312789f54b57b7d1eef1a397d0ee 100644
 --- a/src/skippy/tests/resident_checkpoint_timing.cpp
 +++ b/src/skippy/tests/resident_checkpoint_timing.cpp
 @@ -1,6 +1,7 @@
@@ -440,7 +749,7 @@ index 73390522c5dcd366446eabafca50e6a7e622c115..830a4011785eff2c224946692787ff46
  
  #define REQUIRE(condition) do { if (!(condition)) { \
      std::fprintf(stderr, "checkpoint timing failed: %s at %s:%d\n", #condition, __FILE__, __LINE__); \
-@@ -167,7 +171,40 @@ int skippy_test_resident_checkpoint_timing(const char * model_path, skippy_runti
+@@ -167,7 +171,41 @@ int skippy_test_resident_checkpoint_timing(const char * model_path, skippy_runti
              REQUIRE(zeroed.back() == 0);
          }));
      }
@@ -458,7 +767,8 @@ index 73390522c5dcd366446eabafca50e6a7e622c115..830a4011785eff2c224946692787ff46
 +    };
 +    const auto empty_pool = [&] {
 +        std::lock_guard<std::mutex> lock(model->resident_prefix_mutex);
-+        model->checkpoint_pool = skippy_checkpoint_pool(model->checkpoint_pool.buffer_size());
++        model->checkpoint_pool = skippy_checkpoint_pool(model->checkpoint_pool.buffer_size(),
++                model->checkpoint_pool.pinned_type());
 +    };
 +    std::generate_n(std::back_inserter(cold.ms), first_save_rounds, [&] {
 +        empty_pool();

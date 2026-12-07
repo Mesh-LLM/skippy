@@ -271,22 +271,26 @@ jobs:
           ref: ${{ github.sha }}
           predicate-quantifier: some-with-excludes
           filters: .github/path-filters.yml
+      # A stacked PR's base can predate the helper used by this workflow.
+      - name: Check out the protected native admission helper
+        if: github.event_name == 'pull_request_target'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: refs/heads/main
+          path: .skippy-ci-controller
+          sparse-checkout: .github/scripts/native-pr-author.cjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Verify the same-repository PR author
         if: github.event_name == 'pull_request_target'
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          SKIPPY_UPGRADE_APP_BOT_ID: ${{ vars.SKIPPY_UPGRADE_APP_BOT_ID }}
         with:
           script: |
-            const { pull_request: pr, repository } = context.payload;
-            if (pr.base.repo?.id !== repository.id || pr.head.repo?.id !== repository.id ||
-                !/^[a-f0-9]{40}$/.test(pr.head.sha)) {
-              throw new Error('Native CI requires a same-repository PR and an immutable source');
-            }
-            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
-              ...context.repo, username: pr.user.login,
+            await require('./.skippy-ci-controller/.github/scripts/native-pr-author.cjs')({
+              github, context, publisherBotId: process.env.SKIPPY_UPGRADE_APP_BOT_ID,
             });
-            if (!['write', 'maintain', 'admin'].includes(data.permission)) {
-              throw new Error('Native CI requires a trusted PR author with repository write access');
-            }
   automation:
     name: Automation checks
     needs: changes

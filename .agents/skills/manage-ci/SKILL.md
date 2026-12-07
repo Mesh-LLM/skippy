@@ -136,6 +136,9 @@ contract; no downstream product's workflow topology applies here.
   Linux container labels; Fleet containers do not inherit custom pool labels.
   Both Linux x64 and ARM64 can prepare CPU candidates. Use the supplied GitHub
   CLI rather than installing a replacement in the workflow.
+  Preparation and both repair rounds select JY provider `llama-upgrade`
+  (`GOOSE_PROVIDER=custom_llama-upgrade`) and model `z-ai/glm-5.3` with high
+  reasoning effort through its job-scoped OpenAI-compatible profile.
   The workflow defaults to noninteractive Goose and preflights its
   native tools. Build, generation and repair subprocesses inherit the job
   environment, including JY model configuration and compiler-cache access.
@@ -235,6 +238,10 @@ contract; no downstream product's workflow topology applies here.
   JY jobs on persistent dedicated lab hardware, including DGX Sparks. Admission
   must verify the source repository and contributor's collaborator status using
   GitHub; a branch name or same-repository check alone is not a trust decision.
+  The configured upgrade publisher App is also admitted on same-repository
+  upgrade branches targeting main by its immutable bot account ID. Protected
+  publisher preflight binds that configured ID to the authenticated App; native
+  jobs receive no App credential. Other bots are not admitted by branch name.
   Dispatch and admission policy run from protected code, never from PR source.
   Fork PRs enter native execution only through `fork-native.yml`, after the
   expected fork `pull_request` CI run succeeds under the repository's required
@@ -267,6 +274,18 @@ contract; no downstream product's workflow topology applies here.
   Only release controller jobs may write the candidate refs. Release promotion
   and upgrade publication each use a scoped App credential. Do not expose
   publisher secrets to builds.
+- Each qualification leg records `outcome.json` as `passed`, `failed` (the
+  candidate's verdict) or `infrastructure` (the lab stopped it unjudged: JY
+  5xx/overload, sign-in, placement, blocked or unclaimed jobs, interruption).
+  Retry sign-in and idempotent POSTs (keyed launches resent unchanged, cancels),
+  honour `Retry-After`, and keep polling running jobs through outages. Only
+  `failed` reports a regression. `inference-retry.yml` re-runs runs whose every
+  non-passing leg is `infrastructure` (three attempts, 5/15 minute backoff,
+  skipped when superseded); the status stays `pending` meanwhile. Outages never
+  pass qualification.
+- Native execution waits (five minutes) for free unified memory and an idle
+  GPU before loading. A host that never becomes ready, or CUDA init running
+  out of memory before any model allocation, exits 75 and is `infrastructure`.
 - Native inference logs must stream into the Actions qualification step for every
   standalone/split attempt and be retained with its evidence, including failures.
   Treat candidate log text as data, never Actions commands. Report capture gaps

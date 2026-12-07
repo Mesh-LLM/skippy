@@ -54,6 +54,7 @@ jobs:
           FORCE_CHECK: ${{ inputs.force_check || false }}
           GH_TOKEN: ${{ github.token }}
           SKIPPY_UPGRADE_APP_ID: ${{ vars.SKIPPY_UPGRADE_APP_ID }}
+          SKIPPY_UPGRADE_APP_BOT_ID: ${{ vars.SKIPPY_UPGRADE_APP_BOT_ID }}
         run: just automation-run upgrade resolve --upstream "$UPSTREAM_SHA" --force-check "$FORCE_CHECK"
   publisher_preflight:
     needs: resolve
@@ -67,9 +68,11 @@ jobs:
       - name: Check publisher configuration
         env:
           SKIPPY_UPGRADE_APP_ID: ${{ vars.SKIPPY_UPGRADE_APP_ID }}
+          SKIPPY_UPGRADE_APP_BOT_ID: ${{ vars.SKIPPY_UPGRADE_APP_BOT_ID }}
           SKIPPY_UPGRADE_APP_KEY_CONFIGURED: ${{ secrets.SKIPPY_UPGRADE_APP_PRIVATE_KEY != '' }}
         run: bash scripts/check-upgrade-publisher.sh
       - name: Verify repository-scoped publisher access
+        id: publisher_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
         with:
           app-id: ${{ vars.SKIPPY_UPGRADE_APP_ID }}
@@ -78,6 +81,12 @@ jobs:
           repositories: skippy
           permission-contents: write
           permission-pull-requests: write
+      - name: Verify publisher bot identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SKIPPY_UPGRADE_APP_SLUG: ${{ steps.publisher_app.outputs.app-slug }}
+          SKIPPY_UPGRADE_APP_BOT_ID: ${{ vars.SKIPPY_UPGRADE_APP_BOT_ID }}
+        run: bash scripts/check-upgrade-publisher.sh --verify-author
   candidate:
     needs: [resolve, publisher_preflight]
     if: >-
@@ -134,7 +143,8 @@ jobs:
         id: prepare
         if: needs.resolve.outputs.validate == 'true'
         env:
-          GOOSE_MODEL: glm-5.3
+          GOOSE_PROVIDER: custom_llama-upgrade
+          GOOSE_MODEL: z-ai/glm-5.3
           GOOSE_THINKING_EFFORT: high
           UPSTREAM_SHA: ${{ needs.resolve.outputs.upstream_sha }}
           UPGRADE_CONTINUATION: ${{ needs.resolve.outputs.continuation }}
