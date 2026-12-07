@@ -78,10 +78,16 @@ These are examples of the size and the spread, not constants. Fit your own.
   0.4 ms was host work. On Metal the host work per prompt step is larger
   (cache and checkpoint operations 1.57 ms against 0.15).
 - Per request, not only aggregate throughput. `requests` prints, per request,
-  the admission span, the wait before its first prompt step, the prompt steps
-  before its first token, the stall while generating (time in gaps where a
+  the admission span, the wait before its first prompt step and prompt steps
+  before its first token when `stage.scheduler_feature_iteration` carries OTLP
+  span links to the request, the stall while generating (time in gaps where a
   step carried someone's prompt work), the longest gap between tokens, the
-  first token and the prefix cache hit. Two policies with the same tokens per
+  first token and the prefix cache hit. When a trace has no per-request step
+  links, `requests` withholds per-request `wait_ms` and `prompt_steps` and
+  reports arrival-to-first-token window estimates (`window wait est ms`,
+  `window prompt steps (est)`) instead; on concurrent traces those window
+  columns can count another request's prefill and must not be mistaken for the
+  request's own scheduler wait. Two policies with the same tokens per
   second can differ in stall and first token: four short prompts on four
   lanes took 441 ms of stall per request and a first token of 283 ms when
   served one after another, and 0 ms of stall and 445 ms when served
