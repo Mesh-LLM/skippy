@@ -644,7 +644,12 @@ impl StageSession {
                 &mut error,
             ))
         };
-        ensure_ok(status, error)?;
+        if let Err(error) = ensure_ok(status, error) {
+            if !self.raw.is_null() && apply_recurrent_import_error(status, &mut self.token_count) {
+                self.dflash_after_replace();
+            }
+            return Err(error);
+        }
         // Imported target state has no matching draft features.
         self.dflash_after_replace();
         Ok(())
@@ -653,13 +658,18 @@ impl StageSession {
     /// Import a whole checkpoint into this fresh session. The native side
     /// checks the parts against the stage again, imports the page, the
     /// recurrent state, the position and the token history in that order, and
-    /// leaves the session empty if any of them fails.
+    /// leaves the session empty if any of them fails. Rejecting an already
+    /// occupied session leaves its existing position untouched.
     pub fn import_checkpoint(
         &mut self,
         parts: &CheckpointParts<'_>,
         token_count: u64,
         tokens: &[i32],
     ) -> Result<()> {
+        ensure!(
+            self.token_count == 0,
+            "a checkpoint is imported into a fresh session"
+        );
         ensure!(
             tokens.is_empty() || tokens.len() as u64 == token_count,
             "checkpoint token history has {} tokens for position {token_count}",
@@ -693,7 +703,10 @@ impl StageSession {
         // or `tokens`, all of which outlive the call; native code copies them.
         let status = unsafe { native_call!(skippy_import_checkpoint(self.raw, &view, &mut error)) };
         if let Err(error) = ensure_ok(status, error) {
-            self.token_count = 0;
+            if !self.raw.is_null() {
+                let position = self.native_position();
+                sync_token_count_after_checkpoint_error(&mut self.token_count, position);
+            }
             return Err(error);
         }
         self.token_count = token_count;
@@ -712,6 +725,27 @@ impl StageSession {
     }
 }
 
+/// Native `skippy_import_recurrent_state` clears the sequence and resets
+/// `n_past` to 0 on the attention/recurrent position mismatch branch, which is
+/// the only `InvalidArgument` failure reachable with a live session and slice.
+/// Other errors (`Unsupported`, `RuntimeError`) leave prior session state intact.
+fn apply_recurrent_import_error(status: skippy_ffi::Status, token_count: &mut u64) -> bool {
+    if status == skippy_ffi::Status::InvalidArgument {
+        *token_count = 0;
+        return true;
+    }
+    false
+}
+
+/// Synchronize Rust's cached `token_count` with the native position after a
+/// failed `skippy_import_checkpoint` call: preserve an occupied session's
+/// untouched position, and reset to 0 when native rollback emptied the session.
+fn sync_token_count_after_checkpoint_error(token_count: &mut u64, native_position: Result<u64>) {
+    if let Ok(position) = native_position {
+        *token_count = position;
+    }
+}
+
 fn validate_imported_full_state_position(expected: u64, actual: u64) -> Result<()> {
     ensure!(
         actual == expected,
@@ -724,7 +758,10 @@ fn validate_imported_full_state_position(expected: u64, actual: u64) -> Result<(
 mod tests {
     use skippy_cache::cachegen::archive::{Record, RecordKind, ValidatedArchive};
 
-    use super::{CheckpointParts, cachegen_records, validate_imported_full_state_position};
+    use super::{
+        CheckpointParts, apply_recurrent_import_error, cachegen_records,
+        sync_token_count_after_checkpoint_error, validate_imported_full_state_position,
+    };
     use crate::{CheckpointShape, RuntimeKvPageDesc};
 
     #[test]
@@ -866,5 +903,66 @@ mod tests {
             error.to_string(),
             "full-state import restored native position 0, expected 17"
         );
+    }
+
+    #[test]
+    fn import_checkpoint_into_occupied_session_preserves_token_count() {
+        let mut session = crate::session::StageSession {
+            raw: std::ptr::null_mut(),
+            token_count: 11,
+            terminal_stage: true,
+            batched_activation_exports: true,
+            dflash: None,
+            dflash_split: None,
+        };
+        let parts = CheckpointParts::fit(CheckpointShape::Recurrent, None, b"state")
+            .expect("valid recurrent checkpoint parts");
+        let error = session
+            .import_checkpoint(&parts, 4, &[1, 2, 3, 4])
+            .expect_err("occupied session must reject checkpoint import");
+        assert!(
+            error.to_string().contains("fresh session"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(session.token_count(), 11);
+    }
+
+    #[test]
+    fn checkpoint_error_sync_preserves_occupied_position_and_zeroes_on_rollback() {
+        let mut token_count = 11;
+        sync_token_count_after_checkpoint_error(&mut token_count, Ok(11));
+        assert_eq!(token_count, 11);
+
+        sync_token_count_after_checkpoint_error(&mut token_count, Ok(0));
+        assert_eq!(token_count, 0);
+
+        token_count = 7;
+        sync_token_count_after_checkpoint_error(
+            &mut token_count,
+            Err(anyhow::anyhow!("unavailable")),
+        );
+        assert_eq!(token_count, 7);
+    }
+
+    #[test]
+    fn recurrent_import_error_clears_state_only_on_mismatch_rollback() {
+        let mut token_count = 64;
+        assert!(!apply_recurrent_import_error(
+            skippy_ffi::Status::Unsupported,
+            &mut token_count
+        ));
+        assert_eq!(token_count, 64);
+
+        assert!(!apply_recurrent_import_error(
+            skippy_ffi::Status::RuntimeError,
+            &mut token_count
+        ));
+        assert_eq!(token_count, 64);
+
+        assert!(apply_recurrent_import_error(
+            skippy_ffi::Status::InvalidArgument,
+            &mut token_count
+        ));
+        assert_eq!(token_count, 0);
     }
 }
