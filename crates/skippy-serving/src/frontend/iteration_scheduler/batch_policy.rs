@@ -113,7 +113,9 @@ impl BatchTuning {
                 prefill_window_per_token: PREFILL_COALESCE_PER_TOKEN,
                 prefill_window_max: PREFILL_COALESCE_WINDOW_MAX,
                 prefill_prompts: match config.policy.unwrap_or_default() {
-                    BatchPolicyKind::ArrivalOrder => PrefillPrompts::All,
+                    BatchPolicyKind::ArrivalOrder
+                    | BatchPolicyKind::ShortestFirst
+                    | BatchPolicyKind::CoFinish => PrefillPrompts::All,
                     BatchPolicyKind::PromptOrder => PrefillPrompts::ONE,
                 },
                 prefill_wait: PrefillWait::Wave,
@@ -221,11 +223,11 @@ pub(super) trait BatchPolicy: Send {
     fn select(&self, view: &BatchView<'_>) -> Selection;
 }
 
-/// The policy a stage gets when it configures nothing, on an unnamed backend.
+/// The policy legacy batch-selection tests run against when they configure nothing.
 #[cfg(test)]
 pub(in crate::frontend::iteration_scheduler) fn default_policy() -> Box<dyn BatchPolicy> {
     batch_policy(
-        BatchPolicyKind::default(),
+        BatchPolicyKind::ArrivalOrder,
         BatchTuning::resolve(BatchPlatform::Other, &BatchConfig::default(), None),
     )
 }
@@ -234,6 +236,44 @@ pub(super) fn batch_policy(kind: BatchPolicyKind, tuning: BatchTuning) -> Box<dy
     match kind {
         BatchPolicyKind::ArrivalOrder => Box::new(ArrivalOrder { tuning }),
         BatchPolicyKind::PromptOrder => Box::new(PromptOrder { tuning }),
+        BatchPolicyKind::ShortestFirst => Box::new(StepPlannedPolicy {
+            kind: BatchPolicyKind::ShortestFirst,
+            tuning,
+        }),
+        BatchPolicyKind::CoFinish => Box::new(StepPlannedPolicy {
+            kind: BatchPolicyKind::CoFinish,
+            tuning,
+        }),
+    }
+}
+
+/// Gather/fallback wrapper for policies driven by [`super::step_planner::StepPlannerState`].
+pub(super) struct StepPlannedPolicy {
+    pub(super) kind: BatchPolicyKind,
+    pub(super) tuning: BatchTuning,
+}
+
+impl BatchPolicy for StepPlannedPolicy {
+    fn kind(&self) -> BatchPolicyKind {
+        self.kind
+    }
+
+    fn tuning(&self) -> BatchTuning {
+        self.tuning
+    }
+
+    fn gather(&self, view: &BatchView<'_>) -> Gather {
+        ArrivalOrder {
+            tuning: self.tuning,
+        }
+        .gather(view)
+    }
+
+    fn select(&self, view: &BatchView<'_>) -> Selection {
+        ArrivalOrder {
+            tuning: self.tuning,
+        }
+        .select(view)
     }
 }
 

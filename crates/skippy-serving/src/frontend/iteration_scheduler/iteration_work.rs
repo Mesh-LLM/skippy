@@ -3,7 +3,9 @@
 //! while one of them is between chunks and has nothing queued.
 
 use skippy_runtime::IterationBatchPhase;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 static NEXT_PROMPT: AtomicU64 = AtomicU64::new(0);
 
@@ -18,10 +20,35 @@ impl PromptStart {
         Self(NEXT_PROMPT.fetch_add(1, Ordering::Relaxed))
     }
 
+    pub(crate) const fn order(self) -> u64 {
+        self.0
+    }
+
     #[cfg(test)]
     pub(super) fn nth(place: u64) -> Self {
         Self(place)
     }
+}
+
+/// Per-iteration metadata the step planner reads when building a `StepView`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StepRequestMeta {
+    /// Prompt tokens already in this session's state before this offer.
+    pub(crate) done_tokens: usize,
+    /// Total prompt tokens left to prefill (this offer included), for prompt offers.
+    pub(crate) remaining_prompt_tokens: Option<usize>,
+    /// When this prompt began prefilling.
+    pub(crate) prompt_started_at: Option<Instant>,
+    /// Whether the step planner may execute a grid-aligned prefix of this offer.
+    pub(crate) splittable: bool,
+    /// Tokens past `done_tokens` to the next checkpoint boundary, if any.
+    pub(crate) next_checkpoint: Option<NonZeroUsize>,
+    /// Output tokens produced so far, for generating rows.
+    pub(crate) produced_tokens: u32,
+    /// Current context length of this session, for generating rows.
+    pub(crate) context_tokens: usize,
+    /// Configured `max_tokens` bound, when non-zero.
+    pub(crate) output_bound: Option<NonZeroU32>,
 }
 
 /// A chunk of a prompt, or a generated token.

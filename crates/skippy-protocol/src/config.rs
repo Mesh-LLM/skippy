@@ -337,6 +337,12 @@ pub enum BatchPolicyKind {
     /// The oldest prompts prefill first, one at a time unless
     /// `prefill_prompts` allows more.
     PromptOrder,
+    /// Setup-aware step partition prioritizing shortest remaining prompts
+    /// first (SSP-S) with online step-cost learning and decode stall capping.
+    ShortestFirst,
+    /// Setup-aware step partition co-finishing each group's prompts together
+    /// behind a hold barrier (SSP-CF) with online step-cost learning.
+    CoFinish,
 }
 
 impl BatchPolicyKind {
@@ -344,6 +350,8 @@ impl BatchPolicyKind {
         match self {
             Self::ArrivalOrder => "arrival_order",
             Self::PromptOrder => "prompt_order",
+            Self::ShortestFirst => "shortest_first",
+            Self::CoFinish => "co_finish",
         }
     }
 }
