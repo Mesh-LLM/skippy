@@ -322,7 +322,10 @@ a longer retained checkpoint extends before that. The ceiling always evicts
 superseded checkpoints first.
 `prefix_cache_exact_superseded` says which checkpoints those are:
 `any-extension` (default) is every checkpoint a longer one extends, and
-`single-branch` leaves out a prefix that two or more conversations share.
+`single-branch` excludes a checkpoint from superseded reclaim only when at
+least two of its immediate child subtrees in the radix tree contain recurrent
+checkpoints (a fork deeper below a single immediate child still counts as one
+extending branch).
 
 `prefix_cache_capture` sets when a resident prefix is copied out for the disk
 cache. With `interleaved` (default), a capture at a request's prompt boundary

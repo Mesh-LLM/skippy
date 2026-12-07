@@ -119,10 +119,10 @@ status, matched prefix tokens, suffix prefill tokens, and restore source.
 | `prefix_cache` | Select `auto`, `on`, `off`, or record-only mode |
 | `prefix_cache_budget` | Set the resident retention target |
 | `prefix_cache_exact_budget` | Set the exact-state retention ceiling; one snapshot may exceed it |
-| `prefix_cache_exact_working_set` | Set how many conversations the exact-state soft budget never evicts below |
-| `prefix_cache_exact_reclaim` | Evict by recency above the working set, or superseded checkpoints first |
-| `prefix_cache_exact_superseded` | Count every extended checkpoint as superseded, or keep a prefix that conversations share |
-| `prefix_cache_capture` | Copy prefixes out for the disk cache between scheduler turns, or only while idle |
+| `prefix_cache_exact_working_set` | Conversations the exact-state soft budget never evicts below: a positive integer (default `4`) or `per-lane` |
+| `prefix_cache_exact_reclaim` | What the exact-state soft budget evicts first: `recency` (default) or `superseded` |
+| `prefix_cache_exact_superseded` | Checkpoints a longer retained one supersedes: `any-extension` (default) or `single-branch` (excludes a checkpoint only when at least two immediate child subtrees contain recurrent checkpoints) |
+| `prefix_cache_capture` | When a prompt-boundary prefix is copied out for the disk cache: `interleaved` (default) or `idle` |
 | `prefix_cache_max_entries` | Limit retained prefix entries |
 | `prefix_cache_ram` | Set the L2 host-RAM budget for disk fills |
 | `prefix_cache_checkpoint_ram` | Bound native L1 recurrent checkpoints |
@@ -136,3 +136,5 @@ status, matched prefix tokens, suffix prefill tokens, and restore source.
 
 For cache namespaces in OpenAI-compatible and Anthropic-compatible requests,
 see [Deterministic caching](/getting-started/first-request/#deterministic-caching).
+For accepted values and defaults across all `[cache]` and `[kv]` settings, see
+the [Configuration reference](/configuration/reference/#cache).
