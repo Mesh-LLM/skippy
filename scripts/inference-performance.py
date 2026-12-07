@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -39,6 +40,8 @@ BUILT = WORK / "built.json"
 TRACES = WORK / "traces"
 TERMINAL = {"succeeded", "failed", "cancelled", "expired"}
 RESERVE = 16 * 1024**3
+CONTROLLER_ERRORS = (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError,
+                     http.client.HTTPException)
 
 
 def github(path):
@@ -117,7 +120,7 @@ def resource_id(identifier):
     return identifier
 
 
-def cancel(pilot, ledger):
+def cancel(pilot, ledger, observed=None):
     failures = []
     entries = read_json(ledger)
     for entry in entries:
@@ -131,9 +134,12 @@ def cancel(pilot, ledger):
                 entry["id"] = identifier
                 save_ledger(ledger, entries)
             job = pilot.api("GET", f"/v1/jobs/{resource_id(identifier)}")
-            if job.get("status") not in TERMINAL:
+            if job.get("status") in TERMINAL:
+                if observed is not None:
+                    observed[identifier] = job
+            else:
                 pilot.api("POST", f"/v1/jobs/{identifier}/cancel")
-        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        except CONTROLLER_ERRORS as error:
             failures.append(f"{identifier or entry.get('idempotency_key')}: {error}")
     if failures:
         raise RuntimeError("could not cancel: " + "; ".join(failures))
@@ -163,10 +169,18 @@ def download(pilot, run_id, name, path):
             with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False) as stream:
                 temporary = Path(stream.name)
                 with pilot.opener.open(request, timeout=900) as response:
+                    headers = getattr(response, "headers", None)
+                    expected = headers.get("Content-Length") if headers is not None else None
                     shutil.copyfileobj(response, stream)
+                if expected is not None:
+                    expected_bytes = int(expected.strip())
+                    actual_bytes = stream.tell()
+                    if actual_bytes != expected_bytes:
+                        raise OSError(
+                            f"{name}: truncated download ({actual_bytes} of {expected_bytes} bytes)")
             temporary.replace(path)
             return
-        except OSError as error:
+        except (OSError, ValueError, http.client.HTTPException) as error:
             last = error
         finally:
             if temporary is not None:
@@ -192,7 +206,7 @@ def collect(pilot, job, plan, label, evidence):
     if plan["trace"]:
         try:
             download(pilot, run_id, "traces.tar.gz", evidence / f"{label}-traces.tar.gz")
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        except CONTROLLER_ERRORS as error:
             trace_notice = f"\nDiagnostic trace archive unavailable: {error}\n"
     for failure in result.get("diagnostic", {}).get("failures", []):
         trace_notice += f"\nDiagnostic trace failed: {failure}\n"
@@ -212,7 +226,7 @@ def dispatch(evidence):
     save_ledger(ledger, submissions)
     run = f'{os.environ.get("GITHUB_RUN_ID", "local")}-{os.environ.get("GITHUB_RUN_ATTEMPT", "1")}'
     deadline = time.monotonic() + 20700
-    finished, polling_error = [], None
+    finished_by_id, polling_error = {}, None
     try:
         for job in plan["jobs"]:
             entry = {"spec": job["spec"], "idempotency_key": f'inference-performance-{run}-{job["label"]}',
@@ -225,15 +239,41 @@ def dispatch(evidence):
             save_ledger(ledger, submissions)
             print(f'{job["label"]}: {created["id"]} {created.get("status")}', flush=True)
         for identifier in identifiers:
-            finished.append(wait(pilot, identifier, evidence, deadline))
+            finished_by_id[identifier] = wait(pilot, identifier, evidence, deadline)
     except (Exception, KeyboardInterrupt) as error:
+        observed = {}
         try:
-            cancel(pilot, ledger)
-        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as cleanup:
+            cancel(pilot, ledger, observed=observed)
+        except CONTROLLER_ERRORS as cleanup:
             print(f"Cancellation incomplete: {cleanup}", file=sys.stderr)
+        for identifier, job in observed.items():
+            if identifier not in finished_by_id:
+                finished_by_id[identifier] = job
+                try:
+                    write_json(evidence / f"{identifier}-job.json", job)
+                except CONTROLLER_ERRORS as cleanup:
+                    print(f"Could not write {identifier}-job.json: {cleanup}", file=sys.stderr)
+        # Reconcile any job IDs recovered into the ledger during cancel().
+        if ledger.is_file():
+            try:
+                recovered_by_key = {
+                    entry["idempotency_key"]: entry["id"]
+                    for entry in read_json(ledger)
+                    if isinstance(entry, dict) and entry.get("id") and entry.get("idempotency_key")
+                }
+            except CONTROLLER_ERRORS as cleanup:
+                print(f"Could not read ledger during cleanup: {cleanup}", file=sys.stderr)
+            else:
+                for entry in submissions:
+                    if entry["id"] is None and entry["idempotency_key"] in recovered_by_key:
+                        entry["id"] = recovered_by_key[entry["idempotency_key"]]
         polling_error = error
     reports, failures = [], []
-    for job, spec in zip(finished, plan["jobs"]):
+    for entry, spec in zip(submissions, plan["jobs"]):
+        identifier = entry.get("id")
+        job = finished_by_id.get(identifier) if identifier else None
+        if job is None:
+            continue
         if job["status"] != "succeeded":
             failures.append(f'{spec["label"]}: {job["status"]}')
             run_id = (job.get("runs") or [{}])[-1].get("id")
@@ -242,7 +282,7 @@ def dispatch(evidence):
                     name = f'build-{arm["label"]}.log'
                     try:
                         download(pilot, resource_id(run_id), name, evidence / f'{spec["label"]}-{name}')
-                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    except CONTROLLER_ERRORS as error:
                         failures.append(f'{spec["label"]}: {name} unavailable: {error}')
             continue
         try:
@@ -405,8 +445,24 @@ def execute():
             with tarfile.open(output / "aiperf.tar.gz", "w:gz") as archive:
                 archive.add(WORK / "aiperf", arcname="aiperf")
         if TRACES.is_dir():
-            with tarfile.open(output / "traces.tar.gz", "w:gz") as archive:
-                archive.add(TRACES, arcname="traces")
+            trace_archive = output / "traces.tar.gz"
+            try:
+                with tarfile.open(trace_archive, "w:gz") as archive:
+                    archive.add(TRACES, arcname="traces")
+            except (OSError, tarfile.TarError) as error:
+                trace_archive.unlink(missing_ok=True)
+                diagnostic = record.setdefault("diagnostic", {})
+                diagnostic.setdefault("failures", []).append(f"traces.tar.gz: {error}")
+                pending_record = output / "performance.json.pending"
+                try:
+                    write_json(pending_record, record)
+                    pending_record.replace(output / "performance.json")
+                except OSError as rewrite_error:
+                    pending_record.unlink(missing_ok=True)
+                    print(
+                        f"Could not record trace archive failure in performance.json: {rewrite_error}",
+                        file=sys.stderr,
+                    )
 
 
 def main():

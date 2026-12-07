@@ -49,7 +49,8 @@ inference-performance-cancel ledger="target/ci-evidence/inference-performance/jo
     @"{{ automation_python }}" scripts/inference-performance.py cancel "$@"
 
 inference-performance-build:
-    @command -v hf uv cmake ninja cargo && xcrun --find swift
+    @for tool in hf uv cmake ninja cargo; do command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 1; }; done
+    @xcrun --find swift
     @"{{ automation_python }}" scripts/inference-performance.py build
 
 inference-performance-execute:

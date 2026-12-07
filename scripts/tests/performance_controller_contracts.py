@@ -1,7 +1,9 @@
 """Failure-path contracts for controlled comparison submission and evidence."""
 
+import http.client
 import json
 import subprocess
+import tarfile
 import unittest
 from pathlib import Path
 from runpy import run_path
@@ -174,6 +176,166 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(len(result["samples"]), 4)
         self.assertEqual(len(result["diagnostic"]["failures"]), 2)
         self.assertTrue((self.root / "traces.tar.gz").is_file())
+
+    def test_cancel_continues_after_incomplete_http_response(self):
+        ledger = self.root / "jobs.json"
+        write_json(ledger, ["job_a", "job_b"])
+        pilot = Mock()
+        pilot.api.side_effect = [
+            {"status": "running"},
+            http.client.IncompleteRead(b"partial"),
+            {"status": "queued"},
+            {},
+        ]
+        with self.assertRaisesRegex(RuntimeError, "job_a"):
+            self.functions["cancel"](pilot, ledger)
+        self.assertEqual(pilot.api.call_args.args, ("POST", "/v1/jobs/job_b/cancel"))
+
+    def test_download_rejects_short_content_length_and_falls_back_on_incomplete_read(self):
+        download = self.functions["download"]
+        pilot = Mock(); pilot.auth.return_value = "fake"
+
+        def make_response(chunks, content_length=None, exc=None):
+            resp = Mock()
+            resp.headers = {} if content_length is None else {"Content-Length": str(content_length)}
+            resp.__enter__ = Mock(return_value=resp)
+            resp.__exit__ = Mock(return_value=False)
+            if exc is not None:
+                resp.read.side_effect = [*chunks, exc]
+            else:
+                resp.read.side_effect = [*chunks, b""]
+            return resp
+
+        target = self.root / "traces.tar.gz"
+        short_resp = make_response([b"half"], content_length=10)
+        incomplete_resp = make_response([b"part"], exc=http.client.IncompleteRead(b"part"))
+        good_resp = make_response([b"complete"], content_length=8)
+        pilot.opener.open.side_effect = [short_resp, incomplete_resp, good_resp]
+        download(pilot, "run_a", "traces.tar.gz", target)
+        self.assertEqual(target.read_bytes(), b"complete")
+        self.assertEqual(list(self.root.iterdir()), [target])
+
+        # All routes failing with IncompleteRead still keeps comparison in collect().
+        collect = self.functions["collect"]
+        result = {"harness": "h", "arms": [], "samples": [], "host": {"chip": "Mac"}}
+        pilot2 = Mock(); pilot2.api.return_value = result
+        plan = {"harness": "h", "arms": [], "trace": True, "committed_at": {}, "pull_requests": {}}
+        dl = Mock(side_effect=[None, http.client.IncompleteRead(b"part")])
+        with patch.dict(collect.__globals__, download=dl, rows=lambda *_: [], markdown=Mock(return_value="report")):
+            rendered = collect(pilot2, {"id": "job_a", "runs": [{"id": "run_a"}]}, plan, "host", self.root)
+        self.assertIn("report", rendered)
+        self.assertIn("Diagnostic trace archive unavailable", rendered)
+
+    def test_polling_failure_still_collects_later_job_that_succeeded_during_cleanup(self):
+        dispatch = self.functions["dispatch"]
+        write_json(self.root / "plan.json", {"pull_requests": {}, "jobs": [
+            {"spec": {}, "label": "node_a"}, {"spec": {}, "label": "node_b"}]})
+        pilot = Mock()
+        pilot.api.side_effect = [
+            {"id": "job_a"},
+            {"id": "job_b"},
+            {"id": "job_a", "status": "running"},
+            {},
+            {"id": "job_b", "status": "succeeded", "runs": [{"id": "run_b"}]},
+        ]
+        collect = Mock(return_value="node_b report retained")
+        with patch.dict(dispatch.__globals__, Pilot=lambda: pilot, collect=collect,
+                        wait=Mock(side_effect=OSError("poll lost on node_a"))):
+            with self.assertRaisesRegex(OSError, "poll lost on node_a"):
+                dispatch(self.root)
+        collect.assert_called_once()
+        self.assertEqual(collect.call_args.args[1]["id"], "job_b")
+        self.assertEqual(collect.call_args.args[3], "node_b")
+        summary = (self.root / "summary.md").read_text()
+        self.assertIn("node_b report retained", summary)
+        self.assertIn("poll lost on node_a", summary)
+
+    def test_trace_archive_failure_removes_partial_file_and_keeps_measurements(self):
+        execute = self.functions["execute"]
+        built = [{"label": label, "sha": label, "binary": label, "binary_sha256": "digest"}
+                 for label in ("candidate", "baseline")]
+        plan = {"harness": "h", "arms": built, "models": ["m1"], "rounds": 1, "trace": True}
+        shape = {"servers": [{"id": "s"}]}
+        fixture = {"repo": "org/model", "revision": "r", "files": [{"size": 1}]}
+        real_tar_open = tarfile.open
+
+        def failing_tar_open(name, *args, **kwargs):
+            if Path(name).name == "traces.tar.gz":
+                Path(name).write_bytes(b"partial")
+                raise OSError("disk full writing trace archive")
+            return real_tar_open(name, *args, **kwargs)
+
+        overrides = dict(native_plan=lambda: plan, read_json=lambda _: built, digest=lambda _: "digest",
+                         capture=lambda _: "mock", capabilities=lambda _: "help", scenario=lambda: shape,
+                         fixture=lambda _: fixture, admit_model=lambda *_: "model", tokenizer=lambda _: "tokenizer",
+                         measure=lambda *_a, **_kw: [{"model": "m1", "round": 1}],
+                         WORK=self.root / "work", TRACES=self.root / "traces")
+        with patch.dict(execute.__globals__, **overrides), patch("os.geteuid", return_value=1000), \
+                patch.dict("os.environ", JIANYANG_ARTIFACT_DIR=str(self.root)), \
+                patch("lib.inference_metal.chip", return_value="Mac"), \
+                patch("lib.inference_metal.working_set", return_value=100 * 1024**3), \
+                patch("lib.inference_metal.available_memory", return_value=100 * 1024**3), \
+                patch.object(tarfile, "open", side_effect=failing_tar_open):
+            execute()
+        self.assertFalse((self.root / "traces.tar.gz").exists())
+        result = read_json(self.root / "performance.json")
+        self.assertEqual(len(result["samples"]), 2)
+        self.assertTrue(any("traces.tar.gz" in f for f in result["diagnostic"]["failures"]))
+
+    def test_trace_archive_failure_preserves_intact_performance_json_when_rewrite_hits_enospc(self):
+        execute = self.functions["execute"]
+        built = [{"label": label, "sha": label, "binary": label, "binary_sha256": "digest"}
+                 for label in ("candidate", "baseline")]
+        plan = {"harness": "h", "arms": built, "models": ["m1"], "rounds": 1, "trace": True}
+        shape = {"servers": [{"id": "s"}]}
+        fixture = {"repo": "org/model", "revision": "r", "files": [{"size": 1}]}
+        real_tar_open = tarfile.open
+        real_write_json = execute.__globals__["write_json"]
+
+        def failing_tar_open(name, *args, **kwargs):
+            if Path(name).name == "traces.tar.gz":
+                Path(name).write_bytes(b"partial")
+                raise OSError("No space left on device")
+            return real_tar_open(name, *args, **kwargs)
+
+        def failing_pending_write(path, data):
+            if Path(path).name == "performance.json.pending":
+                raise OSError("No space left on device")
+            return real_write_json(path, data)
+
+        overrides = dict(native_plan=lambda: plan, read_json=lambda _: built, digest=lambda _: "digest",
+                         capture=lambda _: "mock", capabilities=lambda _: "help", scenario=lambda: shape,
+                         fixture=lambda _: fixture, admit_model=lambda *_: "model", tokenizer=lambda _: "tokenizer",
+                         measure=lambda *_a, **_kw: [{"model": "m1", "round": 1}],
+                         write_json=failing_pending_write,
+                         WORK=self.root / "work", TRACES=self.root / "traces")
+        with patch.dict(execute.__globals__, **overrides), patch("os.geteuid", return_value=1000), \
+                patch.dict("os.environ", JIANYANG_ARTIFACT_DIR=str(self.root)), \
+                patch("lib.inference_metal.chip", return_value="Mac"), \
+                patch("lib.inference_metal.working_set", return_value=100 * 1024**3), \
+                patch("lib.inference_metal.available_memory", return_value=100 * 1024**3), \
+                patch.object(tarfile, "open", side_effect=failing_tar_open):
+            execute()
+        self.assertFalse((self.root / "traces.tar.gz").exists())
+        self.assertFalse((self.root / "performance.json.pending").exists())
+        result = read_json(self.root / "performance.json")
+        self.assertEqual(len(result["samples"]), 2)
+
+    def test_cleanup_ledger_read_failure_does_not_mask_original_polling_error(self):
+        dispatch = self.functions["dispatch"]
+        write_json(self.root / "plan.json", {"pull_requests": {}, "jobs": [
+            {"spec": {}, "label": "node_a"}]})
+        pilot = Mock(); pilot.api.return_value = {"id": "job_a"}
+
+        def corrupt_ledger(_pilot, ledger, observed=None):
+            ledger.write_text("{not valid json", encoding="utf-8")
+            raise OSError("cancel failed")
+
+        with patch.dict(dispatch.__globals__, Pilot=lambda: pilot, cancel=corrupt_ledger,
+                        wait=Mock(side_effect=RuntimeError("original poll error"))):
+            with self.assertRaisesRegex(RuntimeError, "original poll error"):
+                dispatch(self.root)
+        self.assertIn("original poll error", (self.root / "summary.md").read_text())
 
 
 if __name__ == "__main__":
