@@ -93,8 +93,12 @@ impl StepPlan {
         if decode_rows == 0 && chunks.is_empty() {
             return Err(PlanError::Empty);
         }
+        let mut step_tokens_left = limits
+            .step_tokens
+            .get()
+            .checked_sub(decode_rows)
+            .ok_or(PlanError::OverStepTokens)?;
         let mut seen = vec![false; view.waiting().len()];
-        let mut prompt_tokens = 0usize;
         for chunk in &chunks {
             let prompt = view
                 .waiting()
@@ -112,13 +116,17 @@ impl StepPlan {
                 return Err(PlanError::BelowOfferFloor);
             }
             let whole = tokens == offer.tokens();
-            if !whole && !(prompt.done + tokens).is_multiple_of(limits.grid.get()) {
+            let grid = limits.grid.get();
+            let need = (grid - (prompt.done % grid)) % grid;
+            if !whole && tokens % grid != need {
                 return Err(PlanError::OffGrid);
             }
             if !whole && tokens < limits.min_chunk.get() {
                 return Err(PlanError::BelowMinChunk);
             }
-            prompt_tokens += tokens;
+            step_tokens_left = step_tokens_left
+                .checked_sub(tokens)
+                .ok_or(PlanError::OverStepTokens)?;
         }
         if held
             .iter()
@@ -126,15 +134,17 @@ impl StepPlan {
         {
             return Err(PlanError::HeldAndPlanned);
         }
-        if prompt_tokens + decode_rows > limits.step_tokens.get() {
-            return Err(PlanError::OverStepTokens);
-        }
-        if chunks.len() + decode_rows > limits.lanes.get() {
+        if chunks
+            .len()
+            .checked_add(decode_rows)
+            .is_none_or(|total| total > limits.lanes.get())
+        {
             return Err(PlanError::OverLanes);
         }
+        let total_tokens = limits.step_tokens.get() - step_tokens_left;
         if limits
             .pool_room_tokens
-            .is_some_and(|room| prompt_tokens + decode_rows > room)
+            .is_some_and(|room| total_tokens > room)
         {
             return Err(PlanError::OverPoolRoom);
         }

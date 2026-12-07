@@ -177,6 +177,87 @@ fn a_plan_outside_the_view_cannot_be_built() {
 }
 
 #[test]
+fn overflowing_offers_and_decode_rows_fail_with_over_step_tokens() {
+    let half_plus = (usize::MAX / 2) + 100;
+    let waiting = [
+        WaitingPrompt {
+            offer: Some(ChunkOffer::whole(n(half_plus))),
+            ..prompt(0, half_plus, half_plus)
+        },
+        WaitingPrompt {
+            offer: Some(ChunkOffer::whole(n(half_plus))),
+            ..prompt(1, half_plus, half_plus)
+        },
+    ];
+    let gens = generating(2, 0);
+    let view = StepView::new(&gens, &waiting, limits()).unwrap();
+    let chunks = vec![
+        PlannedChunk {
+            prompt: 0,
+            tokens: n(half_plus),
+        },
+        PlannedChunk {
+            prompt: 1,
+            tokens: n(half_plus),
+        },
+    ];
+    assert_eq!(
+        StepPlan::new(&view, DecodeRows::None, chunks, Vec::new()).err(),
+        Some(PlanError::OverStepTokens)
+    );
+
+    // Even when step_tokens is usize::MAX, two offers whose sum overflows must be rejected,
+    // and decode rows + a usize::MAX offer must be rejected.
+    let huge_limits = StepLimits {
+        step_tokens: StepTokens::new(NonZeroUsize::MAX),
+        ..limits()
+    };
+    let huge_waiting = [
+        WaitingPrompt {
+            offer: Some(ChunkOffer::whole(NonZeroUsize::MAX)),
+            ..prompt(0, usize::MAX, usize::MAX)
+        },
+        WaitingPrompt {
+            offer: Some(ChunkOffer::whole(n(1))),
+            ..prompt(1, 1, 1)
+        },
+    ];
+    let huge_view = StepView::new(&gens, &huge_waiting, huge_limits).unwrap();
+    assert_eq!(
+        StepPlan::new(
+            &huge_view,
+            DecodeRows::All,
+            vec![PlannedChunk {
+                prompt: 0,
+                tokens: NonZeroUsize::MAX,
+            }],
+            Vec::new(),
+        )
+        .err(),
+        Some(PlanError::OverStepTokens)
+    );
+    assert_eq!(
+        StepPlan::new(
+            &huge_view,
+            DecodeRows::None,
+            vec![
+                PlannedChunk {
+                    prompt: 0,
+                    tokens: NonZeroUsize::MAX,
+                },
+                PlannedChunk {
+                    prompt: 1,
+                    tokens: n(1),
+                },
+            ],
+            Vec::new(),
+        )
+        .err(),
+        Some(PlanError::OverStepTokens)
+    );
+}
+
+#[test]
 fn the_fixed_table_reproduces_the_fit() {
     let cost = FixedStepCost::GB10_QWEN35_4B;
     let ms = |shape: StepShape| cost.predict(&shape).as_secs_f64() * 1_000.0;
