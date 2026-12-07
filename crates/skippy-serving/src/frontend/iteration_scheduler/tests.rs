@@ -19,6 +19,7 @@ pub(super) fn direct_iteration(session_id: &str, token_count: usize) -> DirectIt
         work: IterationWork::unchunked(IterationBatchPhase::Prefill),
         deadline: None,
         cancellation: None,
+        before_execute: None,
         enqueued_at: Instant::now(),
         reply: reply.into(),
     }

@@ -337,13 +337,13 @@ impl StageOpenAiBackend {
         }
     }
 
-    /// The same decode-batch eviction as runtime work for the caller to queue,
-    /// reporting its outcome when it runs.
+    /// The same decode-batch eviction as runtime work for the caller to queue
+    /// or attach to the first decode step, reporting its outcome when it runs.
     pub(super) fn decode_headroom_operation(
         &self,
         kv: Arc<KvStageIntegration>,
         session_id: &str,
-    ) -> impl FnOnce(&mut RuntimeState) + Send + 'static {
+    ) -> impl FnOnce(&mut RuntimeState) -> InferenceResult<()> + Send + 'static {
         let telemetry = self.telemetry.clone();
         let session_id = session_id.to_string();
         move |runtime| {
@@ -360,6 +360,9 @@ impl StageOpenAiBackend {
                     headroom.proactive_evicted_tokens,
                 ),
             );
+            headroom
+                .proactive_eviction_error
+                .map_or(Ok(()), |error| Err(openai_backend_error(error)))
         }
     }
 
