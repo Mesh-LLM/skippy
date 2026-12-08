@@ -424,12 +424,27 @@ End-to-end audits (`skippy audit-receipt` and `skippy recheck-receipt`):
   (`4.2e-7`) passed, while `states left` diverged (~`1.0`) due to a
   separate in-place recurrent/conv state snapshot interaction on this
   branch.
-- Serving cost (two alternating rounds, 6 decode runs of 256 tokens and
-  5 prefill runs per arm):
+- Serving cost before Metal GPU BLAKE3 digests (2026-12-04, two
+  alternating rounds, 6 decode runs of 256 tokens and 5 prefill runs per
+  arm, CPU host-path hashing):
   - `Qwen3-4B-Q8_0`: decode `33.7 -> 32.9 tok/s` (`-2.2%`), prefill
     `1,971.0 -> 1,748.8 tok/s` (`-11.3%`).
   - `Qwen3-4B-Q4_K_M`: decode `52.1 -> 50.6 tok/s` (`-2.9%`), prefill
     `1,934.9 -> 1,695.9 tok/s` (`-12.4%`).
+- Serving cost with Metal GPU BLAKE3 digests (`ggml_backend_receipt_digest`,
+  `kernels/receipt_digest.metal`, 2026-12-07, three alternating rounds
+  each on Apple M6, 4×~1K prefill, 3×~2K prefill, 4×192-token decode per
+  arm; GPU digest time `7.0 ms` per 512-token ubatch / `0.15 ms` per
+  1-token decode):
+  - `Qwen3-4B-Q4_K_M` (mean / median): ~1K prefill `1,056.1 -> 1,027.4`
+    (`-2.7%` / `-2.4%`, down from `-12.2%` / `-13.0%` baseline), ~2K
+    prefill `1,108.0 -> 1,084.7` (`-2.1%` / `-1.6%`), decode `52.3 -> 50.4`
+    (`-3.5%` / `-3.0%`). Total 2-stage RSS delta `+307 MB` (down from
+    `~2.5 GB` of host staging blocks).
+  - `Qwen3-4B-Q8_0` (mean / median): ~1K prefill `1,061.3 -> 1,031.2`
+    (`-2.8%` / `-2.4%`, down from `-15.8%` / `-14.5%` baseline), ~2K
+    prefill `1,112.3 -> 1,087.3` (`-2.2%` / `-2.9%`), decode `33.6 -> 32.9`
+    (`-1.9%` / `-2.0%`). Total 2-stage RSS delta `-116 MB`.
 - 200-prompt soak test across short, medium, long (~1K), and cached-prefix
   turns with greedy and sampled draws (`temperature` 0.0, 0.3, 0.7, 1.2):
   - `Qwen3-4B-Q4_K_M`: `100/100` pass, `11,661` columns (`0` past `1e-3`,
