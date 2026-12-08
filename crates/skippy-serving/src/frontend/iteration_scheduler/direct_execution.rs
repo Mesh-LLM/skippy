@@ -184,7 +184,11 @@ impl SchedulerWorker {
             self.direct_iterations.len(),
             requests.len(),
         );
-        if self.telemetry.is_some() {
+        if self
+            .telemetry
+            .as_ref()
+            .is_some_and(Telemetry::is_debug_enabled)
+        {
             let mut attrs = BTreeMap::from([
                 (
                     "skippy.scheduler.batch_size".to_string(),
@@ -258,6 +262,45 @@ impl SchedulerWorker {
                     "skippy.scheduler.step_shrunk".to_string(),
                     json!(summary.shrunk),
                 );
+                attrs.insert(
+                    "skippy.scheduler.step_held".to_string(),
+                    json!(summary.held.total()),
+                );
+                attrs.insert(
+                    "skippy.scheduler.step_held_stall_cap".to_string(),
+                    json!(summary.held.stall_cap),
+                );
+                attrs.insert(
+                    "skippy.scheduler.step_held_later_group".to_string(),
+                    json!(summary.held.later_group),
+                );
+                attrs.insert(
+                    "skippy.scheduler.step_held_barrier".to_string(),
+                    json!(summary.held.barrier),
+                );
+                attrs.insert(
+                    "skippy.scheduler.step_held_step_full".to_string(),
+                    json!(summary.held.step_full),
+                );
+                if summary.held.not_chosen > 0 {
+                    attrs.insert(
+                        "skippy.scheduler.step_held_not_chosen".to_string(),
+                        json!(summary.held.not_chosen),
+                    );
+                }
+                if let Some(planner) = self.step_planner.as_ref() {
+                    let debug = planner.debug_telemetry();
+                    attrs.insert(
+                        "skippy.scheduler.step_cost.observed".to_string(),
+                        json!(debug.observed_steps),
+                    );
+                    for (key, value) in debug.policy {
+                        attrs.insert(format!("skippy.scheduler.step_policy.{key}"), json!(value));
+                    }
+                    for (name, value) in debug.cost_terms {
+                        attrs.insert(format!("skippy.scheduler.step_cost.{name}"), json!(value));
+                    }
+                }
             }
             requests
                 .iter()

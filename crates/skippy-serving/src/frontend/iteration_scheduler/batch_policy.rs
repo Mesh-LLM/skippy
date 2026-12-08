@@ -181,6 +181,8 @@ pub(super) struct BatchView<'a> {
     /// Sessions a batch waits for, queued or not, as
     /// [`BatchTuning::wait_sessions`] counts them.
     pub(super) active_sessions: usize,
+    /// Sessions currently generating tokens through direct iterations.
+    pub(super) generating_sessions: usize,
     pub(super) limits: BatchLimits,
 }
 
@@ -188,6 +190,7 @@ impl<'a> BatchView<'a> {
     pub(super) fn of(
         queue: &'a VecDeque<DirectIteration>,
         active_sessions: usize,
+        generating_sessions: usize,
         limits: BatchLimits,
     ) -> Self {
         Self {
@@ -200,8 +203,17 @@ impl<'a> BatchView<'a> {
                 })
                 .collect(),
             active_sessions,
+            generating_sessions,
             limits,
         }
+    }
+
+    pub(super) fn decodes_active(&self) -> bool {
+        self.generating_sessions > 0
+            || self
+                .queued
+                .iter()
+                .any(|request| request.work == IterationWork::Generation)
     }
 }
 
@@ -263,11 +275,7 @@ impl BatchPolicy for StepPlannedPolicy {
     }
 
     fn gather(&self, view: &BatchView<'_>) -> Gather {
-        let has_generating = view
-            .queued
-            .iter()
-            .any(|request| request.work == IterationWork::Generation);
-        let tuning = if has_generating {
+        let tuning = if view.decodes_active() {
             BatchTuning {
                 prefill_wait: PrefillWait::Active,
                 ..self.tuning
@@ -347,11 +355,7 @@ impl BatchPolicy for PromptOrder {
     }
 
     fn gather(&self, view: &BatchView<'_>) -> Gather {
-        let has_generating = view
-            .queued
-            .iter()
-            .any(|request| request.work == IterationWork::Generation);
-        let tuning = if has_generating {
+        let tuning = if view.decodes_active() {
             BatchTuning {
                 prefill_wait: PrefillWait::Active,
                 ..self.tuning
@@ -564,7 +568,7 @@ pub(super) fn take_batch(
         return (Vec::new(), None);
     }
     let (positions, rejection) = {
-        let view = BatchView::of(queue, active_sessions, limits);
+        let view = BatchView::of(queue, active_sessions, 0, limits);
         let selection = policy.select(&view);
         match check_selection(&view, &selection) {
             Ok(()) => (selection.0, None),

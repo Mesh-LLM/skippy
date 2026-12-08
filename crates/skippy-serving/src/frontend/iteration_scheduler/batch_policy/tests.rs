@@ -23,6 +23,7 @@ fn view(
     BatchView {
         queued,
         active_sessions: 0,
+        generating_sessions: 0,
         limits: BatchLimits {
             lanes,
             token_budget,
@@ -364,6 +365,18 @@ fn step_planned_gather_uses_active_window_when_decodes_are_queued() {
     held_prompt_with_decode.active_sessions = 2;
     assert_eq!(
         policy.gather(&held_prompt_with_decode),
+        Gather {
+            target: 2,
+            window: Duration::from_millis(2),
+        }
+    );
+
+    let mut held_prompt_between_decode_enqueues =
+        view(vec![queued("p1", 512, prompt(0))], 16, 2048);
+    held_prompt_between_decode_enqueues.active_sessions = 2;
+    held_prompt_between_decode_enqueues.generating_sessions = 1;
+    assert_eq!(
+        policy.gather(&held_prompt_between_decode_enqueues),
         Gather {
             target: 2,
             window: Duration::from_millis(2),
