@@ -33,7 +33,7 @@ impl PrefillChunking {
         let step = step_tokens.clamp(1, MAX_NATIVE_ITERATION_TOKENS);
         let tokens = |count: usize| NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN);
         match batch.prefill_chunk.unwrap_or(PrefillChunk::Microbatch) {
-            PrefillChunk::Microbatch => Self::Fixed(tokens(microbatch)),
+            PrefillChunk::Microbatch => Self::Fixed(tokens(microbatch.min(step))),
             PrefillChunk::Adaptive { shared_tokens } => Self::Adaptive {
                 alone: tokens(step),
                 shared: tokens(
@@ -98,7 +98,7 @@ impl<'a> PromptPrefill<'a> {
         }
         if Instant::now() >= self.deadline {
             return Err(InferenceError::timeout(
-                "cache operation deadline exceeded during deferred suffix prefill",
+                "generation deadline exceeded during prompt prefill",
             ));
         }
         Ok(())
