@@ -297,7 +297,7 @@ fn logits_left_out_or_malformed_are_the_nodes_fault() {
         &weights,
         &receipt(0),
         &[opening(&residual(), Some(&logits))],
-        "ROCm0",
+        "Vulkan0",
         SEED,
         (&TokenRule::Greedy, &Forcing::Free),
     )
