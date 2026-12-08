@@ -128,6 +128,10 @@ impl SchedulerWorker {
             .map_err(openai_backend_error);
         let step_elapsed = step_started.elapsed();
         let hold = hold_started.elapsed();
+        let eog_flags = match &result {
+            Ok((output, _)) => sample_eog_flags(&runtime, &runnable, output),
+            Err(_) => Vec::new(),
+        };
         let kv_used_cells = runnable.first().and_then(|(request, _)| {
             sample_kv_used_cells(self.telemetry.as_ref(), &mut runtime, &request.session_id)
         });
@@ -158,7 +162,10 @@ impl SchedulerWorker {
             SpanLevel::Debug,
         );
         match result {
-            Ok((output, scores)) => send_outputs(runnable, output, scores, timing),
+            Ok((output, scores)) => {
+                let next_steps = send_outputs(runnable, output, scores, &eog_flags, timing);
+                self.direct_iterations.extend(next_steps);
+            }
             Err(error) => fail_requests(runnable, error),
         }
         reply_span.end();
@@ -312,16 +319,22 @@ impl SchedulerWorker {
     }
 }
 
-/// Remove cancelled requests before a direct batch enters native execution.
-/// Fail every queued request that is cancelled or past its deadline.
-fn drop_inactive(queue: &mut VecDeque<DirectIteration>) {
+/// Remove stopped or cancelled requests before a direct batch enters native
+/// execution. Complete caller-stopped decode streams cleanly and fail every
+/// queued request that is cancelled or past its deadline.
+pub(super) fn drop_inactive(queue: &mut VecDeque<DirectIteration>) {
     *queue = std::mem::take(queue)
         .into_iter()
-        .filter_map(|request| match request.ensure_active() {
-            Ok(()) => Some(request),
-            Err(error) => {
-                request.reply.send(Err(error));
-                None
+        .filter_map(|mut request| {
+            if request.reply.complete_if_stopped() {
+                return None;
+            }
+            match request.ensure_active() {
+                Ok(()) => Some(request),
+                Err(error) => {
+                    request.reply.send(Err(error));
+                    None
+                }
             }
         })
         .collect();
@@ -344,6 +357,9 @@ fn align_requests(runtime: &mut RuntimeState, batch: Vec<DirectIteration>) -> Ve
     batch
         .into_iter()
         .filter_map(|mut request| {
+            if request.reply.complete_if_stopped() {
+                return None;
+            }
             let alignment = request.ensure_active().and_then(|()| {
                 if let Some(before_execute) = request.before_execute.take() {
                     before_execute(runtime)?;
@@ -428,31 +444,59 @@ fn prediction_slots(
     Ok(predicted)
 }
 
-/// Deliver frames, predictions, scores and timing to their matching request owners.
+fn sample_eog_flags(
+    runtime: &RuntimeState,
+    runnable: &[Runnable],
+    output: &IterationBatchOutput,
+) -> Vec<bool> {
+    let mut flags = vec![false; runnable.len()];
+    for sample in &output.samples {
+        if let Some(((request, _), flag)) = runnable
+            .get(sample.request_index)
+            .zip(flags.get_mut(sample.request_index))
+            && request.reply.stops_on_eog()
+            && sample.predicted_token >= 0
+        {
+            *flag = runtime
+                .token_is_eog(sample.predicted_token)
+                .unwrap_or(false);
+        }
+    }
+    flags
+}
+
+/// Deliver frames, predictions, scores and timing to their matching request
+/// owners, returning any auto-advanced next steps for active decode streams.
 fn send_outputs(
     requests: Vec<Runnable>,
     output: IterationBatchOutput,
     scores: Vec<Vec<f32>>,
+    eog_flags: &[bool],
     timing: BatchTiming,
-) {
+) -> Vec<DirectIteration> {
     let predicted = match prediction_slots(&output, requests.len(), scores.len()) {
         Ok(predicted) => predicted,
         Err(error) => {
             fail_requests(requests, error);
-            return;
+            return Vec::new();
         }
     };
     let batch_size = requests.len();
-    for (((((request, session_alignment), output), predicted), batch_wait_ms), log_probabilities) in
-        requests
-            .into_iter()
-            .zip(output.request_outputs)
-            .zip(predicted)
-            .zip(timing.wait)
-            .zip(scores)
+    let mut next_steps = Vec::new();
+    for (
+        index,
+        (((((request, session_alignment), output), predicted), batch_wait_ms), log_probabilities),
+    ) in requests
+        .into_iter()
+        .zip(output.request_outputs)
+        .zip(predicted)
+        .zip(timing.wait)
+        .zip(scores)
+        .enumerate()
     {
         let consumed_tokens = request.token_ids.len();
-        request.reply.send(Ok(SchedulerIterationOutcome {
+        let is_eog = eog_flags.get(index).copied().unwrap_or(false);
+        let outcome = SchedulerIterationOutcome {
             predicted: predicted.unwrap_or(-1),
             consumed_tokens,
             log_probabilities,
@@ -462,6 +506,18 @@ fn send_outputs(
             runtime_lock_wait_ms: timing.lock_wait_ms,
             runtime_lock_hold_ms: timing.lock_hold_ms,
             session_alignment,
-        }));
+        };
+        if let Some(next_step) = request.reply.send_and_advance(
+            request.session_id,
+            request.sampling,
+            request.step_meta,
+            request.deadline,
+            request.cancellation,
+            outcome,
+            is_eog,
+        ) {
+            next_steps.push(next_step);
+        }
     }
+    next_steps
 }
