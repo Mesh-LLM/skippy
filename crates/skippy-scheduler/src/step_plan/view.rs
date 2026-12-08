@@ -199,6 +199,14 @@ impl WaitingPrompt {
     }
 }
 
+/// Whether generating rows and prompt chunks may share a step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StepMixing {
+    #[default]
+    Mixed,
+    Separate,
+}
+
 /// What one step may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepLimits {
@@ -218,6 +226,7 @@ pub struct StepView<'a> {
     waiting: &'a [WaitingPrompt],
     limits: StepLimits,
     engine: EngineFacts,
+    mixing: StepMixing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +265,7 @@ impl<'a> StepView<'a> {
             waiting,
             limits,
             engine: EngineFacts::default(),
+            mixing: StepMixing::Mixed,
         })
     }
 
@@ -265,6 +275,14 @@ impl<'a> StepView<'a> {
 
     pub fn engine(&self) -> EngineFacts {
         self.engine
+    }
+
+    pub fn with_mixing(self, mixing: StepMixing) -> Self {
+        Self { mixing, ..self }
+    }
+
+    pub fn mixing(&self) -> StepMixing {
+        self.mixing
     }
 
     pub fn generating(&self) -> &'a [GeneratingRequest] {
