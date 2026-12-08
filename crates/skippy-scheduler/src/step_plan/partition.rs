@@ -286,9 +286,9 @@ struct Planner<'v, 'c> {
 /// How a step with generating requests prices what it adds to their gap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StallPricing {
-    /// Mixed or separate, whichever is cheaper.
-    Cheaper,
-    /// Mixed: the generating requests already waited a step.
+    /// Separate: no decode rows in the step; stall is the prompt step itself.
+    Separate,
+    /// Mixed: decode rows join the step; stall is mixed minus decode_step.
     Mixed,
 }
 
@@ -377,7 +377,7 @@ impl<'v, 'c> Planner<'v, 'c> {
 
     fn stall(&self, pricing: StallPricing, price: &MixOrSplit) -> Duration {
         match pricing {
-            StallPricing::Cheaper => price.stall(),
+            StallPricing::Separate => price.prompt_step,
             StallPricing::Mixed => price.mixed.saturating_sub(price.decode_step),
         }
     }
@@ -408,6 +408,7 @@ impl<'v, 'c> Planner<'v, 'c> {
     fn take(&self, order: &[usize], cap: usize, rows: usize) -> Vec<PlannedChunk> {
         let limits = self.view.limits();
         let grid = limits.grid.get();
+        let min_chunk = limits.min_chunk.get();
         let mut chunks = Vec::new();
         let mut used = 0usize;
         for &index in order {
@@ -417,13 +418,27 @@ impl<'v, 'c> Planner<'v, 'c> {
             let prompt = self.prompt(index);
             let Some(offer) = prompt.offer else { continue };
             let left = cap.saturating_sub(used);
+            let prompt_min = min_chunk.max(offer.floor());
             let tokens = if offer.tokens() <= left {
                 offer.tokens()
             } else {
                 let end = (prompt.done + left) / grid * grid;
-                let tokens = end.saturating_sub(prompt.done);
-                if tokens < limits.min_chunk.get().max(offer.floor()) {
+                let mut tokens = end.saturating_sub(prompt.done);
+                if tokens < prompt_min {
                     continue;
+                }
+                let rem = offer.tokens() - tokens;
+                if rem < min_chunk {
+                    if !chunks.is_empty() {
+                        continue;
+                    }
+                    if offer.tokens() >= min_chunk * 2 {
+                        let max_end = (prompt.done + offer.tokens() - min_chunk) / grid * grid;
+                        let reduced = max_end.saturating_sub(prompt.done);
+                        if reduced >= prompt_min {
+                            tokens = reduced;
+                        }
+                    }
                 }
                 tokens
             };
@@ -439,11 +454,16 @@ impl<'v, 'c> Planner<'v, 'c> {
         chunks
     }
 
-    /// The largest step of `order`'s offers whose stall keeps under the cap,
-    /// scanning down the grid from the room the step has.
-    fn capped_take(&self, order: &[usize], pricing: StallPricing) -> Vec<PlannedChunk> {
+    /// The largest step of `order`'s offers within `room` whose stall keeps
+    /// under the cap, scanning down the grid from the room the step has.
+    fn capped_take_in(
+        &self,
+        order: &[usize],
+        room: (usize, usize),
+        pricing: StallPricing,
+    ) -> Vec<PlannedChunk> {
         let g = self.generating();
-        let (tokens, rows) = self.room(g);
+        let (tokens, rows) = room;
         let grid = self.view.limits().grid.get();
         let full = self.take(order, tokens, rows);
         let fits = |chunks: &[PlannedChunk]| {
@@ -665,20 +685,47 @@ impl<'v, 'c> Planner<'v, 'c> {
             )
             .collect();
         let waited_a_step = self.waited_a_step();
-        let pricing = if waited_a_step {
-            StallPricing::Mixed
+        let (room, pricing, mut chunks) = if g == 0 {
+            let room = self.room(0);
+            let chunks = self.capped_take_in(&group, room, StallPricing::Separate);
+            (room, StallPricing::Separate, chunks)
+        } else if waited_a_step {
+            let room = self.room(g);
+            let chunks = self.capped_take_in(&group, room, StallPricing::Mixed);
+            (room, StallPricing::Mixed, chunks)
         } else {
-            StallPricing::Cheaper
+            let mixed_room = self.room(g);
+            let mixed_chunks = if mixed_room.0 > 0 && mixed_room.1 > 0 {
+                self.capped_take_in(&group, mixed_room, StallPricing::Mixed)
+            } else {
+                Vec::new()
+            };
+            let mixed_pays = !mixed_chunks.is_empty() && {
+                let tokens: usize = mixed_chunks.iter().map(|chunk| chunk.tokens.get()).sum();
+                self.price(g, tokens, mixed_chunks.len()).mixing_pays()
+            };
+            if mixed_pays {
+                (mixed_room, StallPricing::Mixed, mixed_chunks)
+            } else {
+                let separate_room = self.room(0);
+                let separate_chunks =
+                    self.capped_take_in(&group, separate_room, StallPricing::Separate);
+                (separate_room, StallPricing::Separate, separate_chunks)
+            }
         };
-        let (room, rows) = self.room(g);
-        let uncapped = self.take(&group, room, rows);
-        let mut chunks = self.capped_take(&group, pricing);
+        let uncapped = self.take(&group, room.0, room.1);
         let mut held: Vec<Held> = Vec::new();
         if self.params.finish == FinishOrder::CoFinish {
-            chunks = self.barrier(&order, chunks, pricing, &mut held);
+            chunks = self.barrier(&order, chunks, room, pricing, &mut held);
+        }
+        if !chunks.is_empty() && g > 0 && waited_a_step {
+            let tokens: usize = chunks.iter().map(|chunk| chunk.tokens.get()).sum();
+            if !self.price(g, tokens, chunks.len()).mixing_pays() {
+                chunks.clear();
+            }
         }
         if chunks.is_empty() && aged > 0 {
-            chunks = self.minimum_progress(&order[..aged], room, rows);
+            chunks = self.minimum_progress(&order[..aged], room.0, room.1);
             if !chunks.is_empty() {
                 held.retain(|hold| !chunks.iter().any(|chunk| chunk.prompt == hold.prompt));
             }
@@ -712,11 +759,12 @@ impl<'v, 'c> Planner<'v, 'c> {
         }
         let tokens: usize = chunks.iter().map(|chunk| chunk.tokens.get()).sum();
         let price = self.price(g, tokens, chunks.len());
-        let decode = if g == 0 || waited_a_step || price.mixing_pays() {
-            DecodeRows::All
-        } else {
-            DecodeRows::None
-        };
+        let decode =
+            if g == 0 || waited_a_step || (pricing == StallPricing::Mixed && price.mixing_pays()) {
+                DecodeRows::All
+            } else {
+                DecodeRows::None
+            };
         let (predicted, predicted_stall) = match (g, decode) {
             (0, _) => (price.prompt_step, Duration::ZERO),
             (_, DecodeRows::All) => (price.mixed, price.mixed.saturating_sub(price.decode_step)),
@@ -753,6 +801,7 @@ impl<'v, 'c> Planner<'v, 'c> {
         &self,
         order: &[usize],
         chunks: Vec<PlannedChunk>,
+        room: (usize, usize),
         pricing: StallPricing,
         held: &mut Vec<Held>,
     ) -> Vec<PlannedChunk> {
@@ -774,7 +823,7 @@ impl<'v, 'c> Planner<'v, 'c> {
         if !kept.is_empty() || finishing.is_empty() {
             return kept;
         }
-        self.capped_take(&[oldest], pricing)
+        self.capped_take_in(&[oldest], room, pricing)
     }
 
     fn decode_only(&self, held: Vec<Held>, shrunk: bool) -> Result<StepDecision, PlanError> {
