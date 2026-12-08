@@ -1,6 +1,7 @@
 mod batch_policy;
 pub(super) mod cache_runtime;
 mod cache_wave;
+mod command_queue;
 mod command_waits;
 mod detached_runtime;
 mod direct_batch;
@@ -20,6 +21,7 @@ use self::cache_runtime::{
     should_coalesce_direct_iterations, should_fill_cache_runtime_wave, should_serve_cache_runtime,
     should_suppress_cache_runtime,
 };
+use self::command_queue::WhenQueueFull;
 use self::direct_batch::{
     PIPELINE_DECODE_GROUPS_ENV, effective_scheduler_lane_count, pipeline_group_batch_size,
     resolve_pipeline_decode_groups, scheduler_safe_mode_from_value, should_serve_direct,
@@ -665,17 +667,20 @@ impl IterationScheduler {
         let started = Instant::now();
         let (reply, events) = std_mpsc::channel();
         let _sequence = trace_context::bind_sequence(request.id);
-        self.enqueue_command(SchedulerCommand::Submit(ScheduledRequest {
-            id: request.id.to_string(),
-            prompt_tokens: request.prompt_tokens.to_vec(),
-            max_tokens: request.max_tokens,
-            sampling: request.sampling.cloned(),
-            chat_sampling_metadata: request.chat_sampling_metadata.map(str::to_string),
-            generated_tokens: Vec::new(),
-            runtime_configured: false,
-            retain_runtime: false,
-            reply,
-        }))?;
+        self.enqueue_command(
+            SchedulerCommand::Submit(ScheduledRequest {
+                id: request.id.to_string(),
+                prompt_tokens: request.prompt_tokens.to_vec(),
+                max_tokens: request.max_tokens,
+                sampling: request.sampling.cloned(),
+                chat_sampling_metadata: request.chat_sampling_metadata.map(str::to_string),
+                generated_tokens: Vec::new(),
+                runtime_configured: false,
+                retain_runtime: false,
+                reply,
+            }),
+            WhenQueueFull::Refuse,
+        )?;
 
         self.drive_generation_events(
             request.id,
@@ -695,17 +700,23 @@ impl IterationScheduler {
         let started = Instant::now();
         let (reply, events) = std_mpsc::channel();
         let _sequence = trace_context::bind_sequence(request.id);
-        self.enqueue_command(SchedulerCommand::Submit(ScheduledRequest {
-            id: request.id.to_string(),
-            prompt_tokens: request.prompt_tokens.to_vec(),
-            max_tokens: request.max_tokens,
-            sampling: request.sampling.cloned(),
-            chat_sampling_metadata: None,
-            generated_tokens: request.generated_tokens.to_vec(),
-            runtime_configured: true,
-            retain_runtime: true,
-            reply,
-        }))?;
+        self.enqueue_command(
+            SchedulerCommand::Submit(ScheduledRequest {
+                id: request.id.to_string(),
+                prompt_tokens: request.prompt_tokens.to_vec(),
+                max_tokens: request.max_tokens,
+                sampling: request.sampling.cloned(),
+                chat_sampling_metadata: None,
+                generated_tokens: request.generated_tokens.to_vec(),
+                runtime_configured: true,
+                retain_runtime: true,
+                reply,
+            }),
+            WhenQueueFull::Wait {
+                deadline: None,
+                cancellation: request.cancellation,
+            },
+        )?;
 
         self.drive_generation_events(
             request.id,
@@ -733,6 +744,9 @@ impl IterationScheduler {
         let mut stopped = false;
         let mut undelivered_tokens = Vec::new();
         loop {
+            // A Cancel that finds the queue full is dropped without harm: once
+            // this returns, `events` is gone, and the worker cancels the
+            // request when it cannot deliver its next token.
             if cancellation.is_some_and(skippy_inference_api::CancellationToken::is_cancelled) {
                 let _ = self
                     .shared
@@ -922,8 +936,8 @@ impl IterationScheduler {
         )?;
         ensure_direct_iteration_active(deadline, cancellation)?;
         let _sequence = trace_context::bind_sequence(session_id);
-        self.enqueue_command(SchedulerCommand::ExecuteIteration(Box::new(
-            DirectIteration {
+        self.enqueue_command(
+            SchedulerCommand::ExecuteIteration(Box::new(DirectIteration {
                 session_id: session_id.to_string(),
                 target_token_count,
                 token_ids: token_ids.to_vec(),
@@ -938,8 +952,12 @@ impl IterationScheduler {
                 before_execute,
                 enqueued_at: Instant::now(),
                 reply: channel.reply.clone().into(),
+            })),
+            WhenQueueFull::Wait {
+                deadline,
+                cancellation,
             },
-        )))?;
+        )?;
         let result = channel.result.recv().map_err(|error| {
             InferenceError::backend(format!("iteration scheduler stopped: {error}"))
         })?;
@@ -971,22 +989,16 @@ impl IterationScheduler {
         T: Send + 'static,
     {
         let (operation, result) = runtime_operation(label, operation);
-        self.enqueue_command(SchedulerCommand::ExecuteRuntime(operation))?;
+        self.enqueue_command(
+            SchedulerCommand::ExecuteRuntime(operation),
+            WhenQueueFull::Wait {
+                deadline: None,
+                cancellation: None,
+            },
+        )?;
         result.recv().map_err(|error| {
             InferenceError::backend(format!("iteration scheduler stopped: {error}"))
         })?
-    }
-
-    fn enqueue_command(&self, command: SchedulerCommand) -> InferenceResult<()> {
-        self.shared
-            .commands
-            .try_send(command)
-            .map_err(|error| match error {
-                std_mpsc::TrySendError::Full(_) => generation_queue_full_error(),
-                std_mpsc::TrySendError::Disconnected(_) => {
-                    InferenceError::backend("iteration scheduler stopped")
-                }
-            })
     }
 }
 
