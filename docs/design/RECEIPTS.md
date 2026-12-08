@@ -1280,10 +1280,10 @@ This is the single list for all receipts documents.
 7. **Backends and models.** CPU, CUDA, ROCm and Metal stages are audited.
    The CPU runtime for macOS uses the Accelerate BLAS, which has no
    profile, so a macOS stage issues receipts only when fully offloaded to
-   Metal. Metal prefill overhead was measured at 11.3%–12.4% on Apple M6
-   (over the 10% prefill budget; decode overhead was 2.2%–2.9%, inside the
-   3% decode budget) because Metal hashes unified memory on CPU threads
-   rather than on the GPU; see
+   Metal. Metal computes receipt BLAKE3 digests asynchronously on the GPU
+   via `ggml_backend_receipt_digest` (`kernels/receipt_digest.metal`),
+   bringing Apple M6 prefill overhead to 2.1%–2.8% (well inside the 10%
+   prefill budget; decode 1.9%–3.0% median); see
    [the measurement](RECEIPTS_MEASUREMENTS.md#metal-2026-12-04). ROCm was
    measured on an AMD Radeon 8060S (`gfx1151`, ROCm 10.0); other AMD GPU
    architectures and ROCm releases share the same `ggml-hip` kernels and
