@@ -263,10 +263,19 @@ impl BatchPolicy for StepPlannedPolicy {
     }
 
     fn gather(&self, view: &BatchView<'_>) -> Gather {
-        ArrivalOrder {
-            tuning: self.tuning,
-        }
-        .gather(view)
+        let has_generating = view
+            .queued
+            .iter()
+            .any(|request| request.work == IterationWork::Generation);
+        let tuning = if has_generating {
+            BatchTuning {
+                prefill_wait: PrefillWait::Active,
+                ..self.tuning
+            }
+        } else {
+            self.tuning
+        };
+        ArrivalOrder { tuning }.gather(view)
     }
 
     fn select(&self, view: &BatchView<'_>) -> Selection {
@@ -338,10 +347,19 @@ impl BatchPolicy for PromptOrder {
     }
 
     fn gather(&self, view: &BatchView<'_>) -> Gather {
-        ArrivalOrder {
-            tuning: self.tuning,
-        }
-        .gather(view)
+        let has_generating = view
+            .queued
+            .iter()
+            .any(|request| request.work == IterationWork::Generation);
+        let tuning = if has_generating {
+            BatchTuning {
+                prefill_wait: PrefillWait::Active,
+                ..self.tuning
+            }
+        } else {
+            self.tuning
+        };
+        ArrivalOrder { tuning }.gather(view)
     }
 
     fn select(&self, view: &BatchView<'_>) -> Selection {

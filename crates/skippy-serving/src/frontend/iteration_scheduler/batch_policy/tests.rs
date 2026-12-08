@@ -339,3 +339,34 @@ fn separate_batches_take_the_kind_at_the_head() {
     tokens_first.limits.mixing = BatchMixing::Separate;
     assert_eq!(arrival.select(&tokens_first), Selection(vec![0, 2]));
 }
+
+#[test]
+fn step_planned_gather_uses_active_window_when_decodes_are_queued() {
+    let policy = StepPlannedPolicy {
+        kind: BatchPolicyKind::ShortestFirst,
+        tuning: default_tuning(),
+    };
+    let mut cold_wave = view(vec![queued("a", 512, prompt(0))], 16, 2048);
+    cold_wave.active_sessions = 1;
+    assert_eq!(
+        policy.gather(&cold_wave),
+        Gather {
+            target: 16,
+            window: Duration::from_micros(7_680),
+        }
+    );
+
+    let mut held_prompt_with_decode = view(
+        vec![queued("d0", 1, DECODE), queued("p1", 512, prompt(0))],
+        16,
+        2048,
+    );
+    held_prompt_with_decode.active_sessions = 2;
+    assert_eq!(
+        policy.gather(&held_prompt_with_decode),
+        Gather {
+            target: 2,
+            window: Duration::from_millis(2),
+        }
+    );
+}
