@@ -20,6 +20,26 @@ fn deferred_suffix_split(
     (suffix_start, checkpoint)
 }
 
+/// Whether a chat prompt's pre-assistant message boundary already sits in
+/// the cache (restored or just exported), making a second recurrent
+/// checkpoint after the assistant-turn opener redundant.
+fn chat_prefix_covers_prompt_end(
+    recurrent_cache_prefix_token_ids: Option<&[i32]>,
+    prefill_tokens: &[i32],
+    restored_prefill_tokens: usize,
+    exported_chat_prefix: bool,
+) -> bool {
+    if exported_chat_prefix {
+        return true;
+    }
+    recurrent_cache_prefix_token_ids.is_some_and(|checkpoint_tokens| {
+        !checkpoint_tokens.is_empty()
+            && checkpoint_tokens.len() <= prefill_tokens.len()
+            && prefill_tokens.starts_with(checkpoint_tokens)
+            && restored_prefill_tokens >= checkpoint_tokens.len()
+    })
+}
+
 /// The boundaries a deferred prefill checkpoints, in prompt order.
 ///
 /// Recurrent state resumes only at a checkpoint that is a whole prefix of the
@@ -228,6 +248,7 @@ impl StageOpenAiBackend {
                 None,
             );
             let mut checkpoint_chunks = 0usize;
+            let mut exported_chat_prefix = false;
             for (checkpoint, kind) in checkpoints {
                 let Some(boundary) = deferred_suffix_split(
                     suffix_start,
@@ -263,6 +284,9 @@ impl StageOpenAiBackend {
                 ) {
                     record.resident_enqueued_checkpoints =
                         record.resident_enqueued_checkpoints.saturating_add(1);
+                    if kind == DeferredCheckpointKind::ChatPrefix {
+                        exported_chat_prefix = true;
+                    }
                 }
                 suffix_start = boundary;
             }
@@ -306,12 +330,21 @@ impl StageOpenAiBackend {
                 // full here, checkpoint capture stays optional and the
                 // eviction is carried onto the first decode operation instead
                 // so decode never starts without freeing headroom.
-                decode_headroom_pending = self.enqueue_final_exact_state_and_headroom(
-                    session_id,
-                    request.ids,
-                    request.prompt_token_ids.to_vec(),
-                    &mut record,
-                );
+                if chat_prefix_covers_prompt_end(
+                    request.recurrent_cache_prefix_token_ids,
+                    prefill_tokens.as_ref(),
+                    restored_prefill_tokens,
+                    exported_chat_prefix,
+                ) {
+                    decode_headroom_pending = self.enqueue_decode_headroom(session_id, &mut record);
+                } else {
+                    decode_headroom_pending = self.enqueue_final_exact_state_and_headroom(
+                        session_id,
+                        request.ids,
+                        request.prompt_token_ids.to_vec(),
+                        &mut record,
+                    );
+                }
             } else {
                 let scheduler_backend = self.clone();
                 let scheduler_session_id = session_id.to_string();
@@ -504,6 +537,37 @@ impl StageOpenAiBackend {
             };
         }
         frees_decode_batch && !queued
+    }
+
+    /// Queue resident decode-batch headroom eviction alone when the prompt's
+    /// chat-prefix checkpoint already covers the reusable history. Returns
+    /// `true` when eviction could not be queued and must run with the first
+    /// decode operation.
+    pub(in crate::frontend::local_generation) fn enqueue_decode_headroom(
+        &self,
+        session_id: &str,
+        record: &mut KvRecordResult,
+    ) -> bool {
+        let Some(headroom) = self
+            .kv
+            .as_ref()
+            .filter(|kv| kv.records_resident_prefixes())
+            .map(|kv| self.decode_headroom_operation(Arc::clone(kv), session_id))
+        else {
+            return false;
+        };
+        let queued = self
+            .iteration_scheduler
+            .execute_runtime_detached("feature-decode-headroom", move |runtime| {
+                let _ = headroom(runtime);
+            })
+            .is_ok();
+        record.proactive_eviction_status = if queued {
+            "enqueued"
+        } else {
+            "deferred_to_decode"
+        };
+        !queued
     }
 
     /// The recurrent checkpoints a deferred prefill exports, in prompt order.
@@ -943,4 +1007,25 @@ fn deferred_exact_prefill_satisfies_the_recurrent_checkpoint_gate() {
     assert!(initial_recurrent_checkpoint_attempted(true, Some(42)));
     assert!(!initial_recurrent_checkpoint_attempted(true, None));
     assert!(initial_recurrent_checkpoint_attempted(false, None));
+}
+
+#[cfg(test)]
+#[test]
+fn chat_prefix_covers_prompt_end_when_exported_or_restored() {
+    let prefill = [1, 2, 3, 4, 5, 6];
+    let chat = [1, 2, 3, 4];
+    for (candidate, restored, exported, expected) in [
+        (Some(chat.as_slice()), 0, true, true),
+        (Some(chat.as_slice()), 4, false, true),
+        (Some(chat.as_slice()), 6, false, true),
+        (Some(chat.as_slice()), 2, false, false),
+        (Some([1, 2, 9, 4].as_slice()), 4, false, false),
+        (None, 4, false, false),
+    ] {
+        assert_eq!(
+            chat_prefix_covers_prompt_end(candidate, &prefill, restored, exported),
+            expected,
+            "candidate {candidate:?} restored {restored} exported {exported}"
+        );
+    }
 }
