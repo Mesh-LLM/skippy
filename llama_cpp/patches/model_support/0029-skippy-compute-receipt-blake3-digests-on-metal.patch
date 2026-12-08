@@ -1,0 +1,787 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Neale <michael.neale@gmail.com>
+Date: Tue, 8 Dec 2026 19:12:12 +1100
+Subject: [PATCH] skippy: compute receipt BLAKE3 digests on Metal without
+ patching ggml
+
+Run skippy's own BLAKE3 shader on its own Metal queue. ggml-metal keeps
+buffers in shared memory on unified-memory devices, so the values and the
+staging block are wrapped as no-copy MTLBuffers through their host
+addresses after ggml_backend_synchronize. Private-memory devices refuse,
+and the ubatch falls back to copying values.
+---
+ src/CMakeLists.txt                  |  14 ++
+ src/skippy/receipt_digest_metal.inc | 327 +++++++++++++++++++++++++
+ src/skippy/receipts_digest.cpp      |   5 +
+ src/skippy/receipts_digest_metal.mm | 358 ++++++++++++++++++++++++++++
+ src/skippy/receipts_internal.h      |   4 +
+ src/skippy/receipts_readback.cpp    |   4 +-
+ 6 files changed, 711 insertions(+), 1 deletion(-)
+ create mode 100644 src/skippy/receipt_digest_metal.inc
+ create mode 100644 src/skippy/receipts_digest_metal.mm
+
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 32db33f3c..09113d81c 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -1014,3 +1014,17 @@ if (APPLE)
+     find_library(SKIPPY_ACCELERATE_FRAMEWORK Accelerate REQUIRED)
+     target_link_libraries(llama PRIVATE ${SKIPPY_ACCELERATE_FRAMEWORK})
+ endif()
++
++# Receipt digests on Metal run skippy's own BLAKE3 shader on its own queue,
++# reading ggml-metal's shared buffers through their host addresses.
++if (APPLE AND GGML_METAL)
++    target_sources(llama PRIVATE skippy/receipts_digest_metal.mm)
++    set_source_files_properties(skippy/receipts_digest_metal.mm PROPERTIES
++        LANGUAGE CXX
++        SKIP_UNITY_BUILD_INCLUSION ON
++        COMPILE_OPTIONS "-xobjective-c++;-fno-objc-arc")
++    target_compile_definitions(llama PRIVATE SKIPPY_RECEIPT_METAL_DIGEST)
++    find_library(SKIPPY_METAL_FRAMEWORK Metal REQUIRED)
++    find_library(SKIPPY_FOUNDATION_FRAMEWORK Foundation REQUIRED)
++    target_link_libraries(llama PRIVATE ${SKIPPY_METAL_FRAMEWORK} ${SKIPPY_FOUNDATION_FRAMEWORK})
++endif()
+diff --git a/src/skippy/receipt_digest_metal.inc b/src/skippy/receipt_digest_metal.inc
+new file mode 100644
+index 000000000..8a1dfffc0
+--- /dev/null
++++ b/src/skippy/receipt_digest_metal.inc
+@@ -0,0 +1,327 @@
++// The receipt digest shader, compiled by the Metal device at first use.
++// BLAKE3 over receipt values; must match ggml-cuda/receipt-digest.cu.
++R"SKIPPYMETAL(
++#include <metal_stdlib>
++using namespace metal;
++
++// BLAKE3 (unkeyed hash, 32-byte output), matching ggml-cuda/receipt-digest.cu
++// and the reference BLAKE3 specification.
++// One thread compresses one 1 KiB chunk; a second pass merges chunk chaining
++// values into the root digest for multi-chunk messages.
++
++constant uint32_t RD_CHUNK_START = 1u << 0;
++constant uint32_t RD_CHUNK_END   = 1u << 1;
++constant uint32_t RD_PARENT      = 1u << 2;
++constant uint32_t RD_ROOT        = 1u << 3;
++constant uint64_t RD_CHUNK_LEN   = 1024;
++constant uint64_t RD_BLOCK_LEN   = 64;
++constant int      RD_MAX_DEPTH   = 32;
++
++constant uint32_t RD_RAW           = 0;
++constant uint32_t RD_F16           = 1;
++constant uint32_t RD_BF16          = 2;
++constant uint64_t RD_CELLS         = 1ull << 8;
++constant uint64_t RD_UNSIGNED_ZERO = 1ull << 9;
++
++constant uint32_t RD_IV0 = 0x6A09E667u;
++constant uint32_t RD_IV1 = 0xBB67AE85u;
++constant uint32_t RD_IV2 = 0x3C6EF372u;
++constant uint32_t RD_IV3 = 0xA54FF53Au;
++constant uint32_t RD_IV4 = 0x510E527Fu;
++constant uint32_t RD_IV5 = 0x9B05688Cu;
++constant uint32_t RD_IV6 = 0x1F83D9ABu;
++constant uint32_t RD_IV7 = 0x5BE0CD19u;
++
++struct receipt_desc_mtl {
++    const device uint8_t * ptr;
++    uint64_t seg_bytes;
++    uint64_t seg_stride;
++    uint64_t n_segs;
++    uint64_t col_stride;
++    uint64_t n_cols;
++    uint64_t flags;
++    uint64_t reserved;
++};
++
++struct receipt_digest_params {
++    uint32_t n_descs;
++    uint32_t pad;
++    uint64_t n_chunks;
++    uint64_t n_messages;
++};
++
++#define RD_G(a, b, c, d, mx, my)       \
++    a = a + b + (mx);                  \
++    d = rotate(d ^ a, 16u);            \
++    c = c + d;                         \
++    b = rotate(b ^ c, 20u);            \
++    a = a + b + (my);                  \
++    d = rotate(d ^ a, 24u);            \
++    c = c + d;                         \
++    b = rotate(b ^ c, 25u);
++
++#define RD_ROUND(a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11,a12,a13,a14,a15) \
++    RD_G(v0, v4,  v8, v12, a0,  a1)                                     \
++    RD_G(v1, v5,  v9, v13, a2,  a3)                                     \
++    RD_G(v2, v6, v10, v14, a4,  a5)                                     \
++    RD_G(v3, v7, v11, v15, a6,  a7)                                     \
++    RD_G(v0, v5, v10, v15, a8,  a9)                                     \
++    RD_G(v1, v6, v11, v12, a10, a11)                                    \
++    RD_G(v2, v7,  v8, v13, a12, a13)                                    \
++    RD_G(v3, v4,  v9, v14, a14, a15)
++
++static inline void rd_compress_reg(
++        thread uint32_t & cv0, thread uint32_t & cv1, thread uint32_t & cv2, thread uint32_t & cv3,
++        thread uint32_t & cv4, thread uint32_t & cv5, thread uint32_t & cv6, thread uint32_t & cv7,
++        uint32_t m0,  uint32_t m1,  uint32_t m2,  uint32_t m3,
++        uint32_t m4,  uint32_t m5,  uint32_t m6,  uint32_t m7,
++        uint32_t m8,  uint32_t m9,  uint32_t m10, uint32_t m11,
++        uint32_t m12, uint32_t m13, uint32_t m14, uint32_t m15,
++        uint64_t counter, uint32_t block_len, uint32_t flags) {
++    uint32_t v0  = cv0, v1  = cv1, v2  = cv2, v3  = cv3;
++    uint32_t v4  = cv4, v5  = cv5, v6  = cv6, v7  = cv7;
++    uint32_t v8  = RD_IV0, v9  = RD_IV1, v10 = RD_IV2, v11 = RD_IV3;
++    uint32_t v12 = (uint32_t) counter;
++    uint32_t v13 = (uint32_t) (counter >> 32);
++    uint32_t v14 = block_len;
++    uint32_t v15 = flags;
++
++    RD_ROUND(m0,  m1,  m2,  m3,  m4,  m5,  m6,  m7,  m8,  m9,  m10, m11, m12, m13, m14, m15)
++    RD_ROUND(m2,  m6,  m3,  m10, m7,  m0,  m4,  m13, m1,  m11, m12, m5,  m9,  m14, m15, m8)
++    RD_ROUND(m3,  m4,  m10, m12, m13, m2,  m7,  m14, m6,  m5,  m9,  m0,  m11, m15, m8,  m1)
++    RD_ROUND(m10, m7,  m12, m9,  m14, m3,  m13, m15, m4,  m0,  m11, m2,  m5,  m8,  m1,  m6)
++    RD_ROUND(m12, m13, m9,  m11, m15, m10, m14, m8,  m7,  m2,  m5,  m3,  m0,  m1,  m6,  m4)
++    RD_ROUND(m9,  m14, m11, m5,  m8,  m12, m15, m1,  m13, m3,  m0,  m10, m2,  m6,  m4,  m7)
++    RD_ROUND(m11, m15, m5,  m0,  m1,  m9,  m8,  m6,  m14, m10, m2,  m12, m3,  m4,  m7,  m13)
++
++    cv0 = v0 ^ v8;  cv1 = v1 ^ v9;  cv2 = v2 ^ v10; cv3 = v3 ^ v11;
++    cv4 = v4 ^ v12; cv5 = v5 ^ v13; cv6 = v6 ^ v14; cv7 = v7 ^ v15;
++}
++
++static inline uint32_t rd_fix_uz(uint32_t w, bool uz) {
++    return (uz && w == 0x80000000u) ? 0u : w;
++}
++
++static inline uint32_t rd_load_word_general(
++        const device uint8_t * base,
++        uint32_t conv,
++        bool uz,
++        uint64_t seg_bytes,
++        uint64_t seg_stride,
++        uint64_t w) {
++    uint32_t word;
++    if (conv == RD_RAW) {
++        const uint64_t byte = w * 4;
++        const uint64_t seg = byte / seg_bytes;
++        word = *(const device uint32_t *) (base + seg * seg_stride + byte - seg * seg_bytes);
++    } else {
++        const uint64_t per_seg = seg_bytes >> 1;
++        const uint64_t seg = w / per_seg;
++        const uint16_t bits = *(const device uint16_t *) (base + seg * seg_stride + ((w - seg * per_seg) << 1));
++        if (conv == RD_F16) {
++            word = as_type<uint32_t>(float(as_type<half>(bits)));
++        } else {
++            word = (uint32_t) bits << 16;
++        }
++    }
++    return rd_fix_uz(word, uz);
++}
++
++static inline int rd_find_desc(const device uint64_t * bases, int n, uint64_t i) {
++    int lo = 0;
++    int hi = n - 1;
++    while (lo < hi) {
++        const int mid = (lo + hi + 1) >> 1;
++        if (bases[mid] <= i) {
++            lo = mid;
++        } else {
++            hi = mid - 1;
++        }
++    }
++    return lo;
++}
++
++static inline void rd_store_digest(device uint8_t * out,
++        uint32_t cv0, uint32_t cv1, uint32_t cv2, uint32_t cv3,
++        uint32_t cv4, uint32_t cv5, uint32_t cv6, uint32_t cv7) {
++    device uint4 * out4 = (device uint4 *) out;
++    out4[0] = uint4(cv0, cv1, cv2, cv3);
++    out4[1] = uint4(cv4, cv5, cv6, cv7);
++}
++
++kernel void kernel_receipt_digest_chunks(
++        const device receipt_desc_mtl * descs         [[buffer(0)]],
++        const device uint64_t         * chunk_bases   [[buffer(1)]],
++        const device uint64_t         * message_bases [[buffer(2)]],
++        const device uint32_t         * cells         [[buffer(3)]],
++        device uint32_t               * cvs           [[buffer(4)]],
++        device uint8_t                * out           [[buffer(5)]],
++        constant receipt_digest_params & params       [[buffer(6)]],
++        uint gid                                      [[thread_position_in_grid]]) {
++    const uint64_t g = (uint64_t) gid;
++    if (g >= params.n_chunks) {
++        return;
++    }
++    const int di = rd_find_desc(chunk_bases, (int) params.n_descs, g);
++    const receipt_desc_mtl d = descs[di];
++    const uint32_t conv = (uint32_t) (d.flags & 0xffu);
++    const bool uz = (d.flags & RD_UNSIGNED_ZERO) != 0;
++    const uint64_t source = d.seg_bytes * d.n_segs;
++    const uint64_t bytes = conv == RD_RAW ? source : (source << 1);
++    const uint64_t per_message = bytes == 0 ? 1 : (bytes + RD_CHUNK_LEN - 1) >> 10;
++    const uint64_t local = g - chunk_bases[di];
++    const uint64_t col = local / per_message;
++    const uint64_t chunk = local - col * per_message;
++    const uint64_t start = chunk << 10;
++    const uint64_t len = bytes - start < RD_CHUNK_LEN ? bytes - start : RD_CHUNK_LEN;
++    const uint32_t n_blocks = len == 0 ? 1u : (uint32_t) ((len + RD_BLOCK_LEN - 1) >> 6);
++
++    const uint64_t column = (d.flags & RD_CELLS) ? (uint64_t) cells[col] * d.col_stride
++                                                 : col * d.col_stride;
++    const device uint8_t * base = d.ptr + column;
++
++    uint32_t cv0 = RD_IV0, cv1 = RD_IV1, cv2 = RD_IV2, cv3 = RD_IV3;
++    uint32_t cv4 = RD_IV4, cv5 = RD_IV5, cv6 = RD_IV6, cv7 = RD_IV7;
++
++    const bool fast_raw = (d.n_segs == 1 && conv == RD_RAW);
++    const bool fast_f16 = (d.n_segs == 1 && conv == RD_F16);
++
++    for (uint32_t b = 0; b < n_blocks; ++b) {
++        const uint64_t block_start = start + ((uint64_t) b << 6);
++        const uint32_t block_len = (uint32_t) (len - ((uint64_t) b << 6) < RD_BLOCK_LEN ? len - ((uint64_t) b << 6) : RD_BLOCK_LEN);
++        uint32_t m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15;
++
++        if (fast_raw && block_len == 64u) {
++            const device uint32_t * p = (const device uint32_t *) (base + block_start);
++            m0  = rd_fix_uz(p[0],  uz); m1  = rd_fix_uz(p[1],  uz);
++            m2  = rd_fix_uz(p[2],  uz); m3  = rd_fix_uz(p[3],  uz);
++            m4  = rd_fix_uz(p[4],  uz); m5  = rd_fix_uz(p[5],  uz);
++            m6  = rd_fix_uz(p[6],  uz); m7  = rd_fix_uz(p[7],  uz);
++            m8  = rd_fix_uz(p[8],  uz); m9  = rd_fix_uz(p[9],  uz);
++            m10 = rd_fix_uz(p[10], uz); m11 = rd_fix_uz(p[11], uz);
++            m12 = rd_fix_uz(p[12], uz); m13 = rd_fix_uz(p[13], uz);
++            m14 = rd_fix_uz(p[14], uz); m15 = rd_fix_uz(p[15], uz);
++        } else if (fast_f16 && block_len == 64u) {
++            const device half * hp = (const device half *) (base + (block_start >> 1));
++            m0  = rd_fix_uz(as_type<uint32_t>(float(hp[0])),  uz);
++            m1  = rd_fix_uz(as_type<uint32_t>(float(hp[1])),  uz);
++            m2  = rd_fix_uz(as_type<uint32_t>(float(hp[2])),  uz);
++            m3  = rd_fix_uz(as_type<uint32_t>(float(hp[3])),  uz);
++            m4  = rd_fix_uz(as_type<uint32_t>(float(hp[4])),  uz);
++            m5  = rd_fix_uz(as_type<uint32_t>(float(hp[5])),  uz);
++            m6  = rd_fix_uz(as_type<uint32_t>(float(hp[6])),  uz);
++            m7  = rd_fix_uz(as_type<uint32_t>(float(hp[7])),  uz);
++            m8  = rd_fix_uz(as_type<uint32_t>(float(hp[8])),  uz);
++            m9  = rd_fix_uz(as_type<uint32_t>(float(hp[9])),  uz);
++            m10 = rd_fix_uz(as_type<uint32_t>(float(hp[10])), uz);
++            m11 = rd_fix_uz(as_type<uint32_t>(float(hp[11])), uz);
++            m12 = rd_fix_uz(as_type<uint32_t>(float(hp[12])), uz);
++            m13 = rd_fix_uz(as_type<uint32_t>(float(hp[13])), uz);
++            m14 = rd_fix_uz(as_type<uint32_t>(float(hp[14])), uz);
++            m15 = rd_fix_uz(as_type<uint32_t>(float(hp[15])), uz);
++        } else {
++            uint32_t blk[16];
++            const uint64_t end_byte = start + len;
++            for (int i = 0; i < 16; ++i) {
++                const uint64_t byte = block_start + ((uint64_t) i << 2);
++                blk[i] = byte < end_byte
++                    ? rd_load_word_general(base, conv, uz, d.seg_bytes, d.seg_stride, byte >> 2)
++                    : 0u;
++            }
++            m0 = blk[0]; m1 = blk[1]; m2 = blk[2]; m3 = blk[3];
++            m4 = blk[4]; m5 = blk[5]; m6 = blk[6]; m7 = blk[7];
++            m8 = blk[8]; m9 = blk[9]; m10 = blk[10]; m11 = blk[11];
++            m12 = blk[12]; m13 = blk[13]; m14 = blk[14]; m15 = blk[15];
++        }
++
++        uint32_t flags = 0u;
++        if (b == 0u) {
++            flags |= RD_CHUNK_START;
++        }
++        if (b == n_blocks - 1u) {
++            flags |= RD_CHUNK_END;
++            if (per_message == 1) {
++                flags |= RD_ROOT;
++            }
++        }
++        rd_compress_reg(cv0, cv1, cv2, cv3, cv4, cv5, cv6, cv7,
++                        m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15,
++                        chunk, block_len, flags);
++    }
++
++    if (per_message == 1) {
++        rd_store_digest(out + 32 * (message_bases[di] + col), cv0, cv1, cv2, cv3, cv4, cv5, cv6, cv7);
++    } else {
++        device uint4 * dst4 = (device uint4 *) (cvs + 8 * g);
++        dst4[0] = uint4(cv0, cv1, cv2, cv3);
++        dst4[1] = uint4(cv4, cv5, cv6, cv7);
++    }
++}
++
++kernel void kernel_receipt_digest_merge(
++        const device receipt_desc_mtl * descs         [[buffer(0)]],
++        const device uint64_t         * chunk_bases   [[buffer(1)]],
++        const device uint64_t         * message_bases [[buffer(2)]],
++        const device uint32_t         * cvs           [[buffer(3)]],
++        device uint8_t                * out           [[buffer(4)]],
++        constant receipt_digest_params & params       [[buffer(5)]],
++        uint gid                                      [[thread_position_in_grid]]) {
++    const uint64_t m = (uint64_t) gid;
++    if (m >= params.n_messages) {
++        return;
++    }
++    const int di = rd_find_desc(message_bases, (int) params.n_descs, m);
++    const receipt_desc_mtl d = descs[di];
++    const uint32_t conv = (uint32_t) (d.flags & 0xffu);
++    const uint64_t source = d.seg_bytes * d.n_segs;
++    const uint64_t bytes = conv == RD_RAW ? source : (source << 1);
++    const uint64_t per_message = bytes == 0 ? 1 : (bytes + RD_CHUNK_LEN - 1) >> 10;
++    if (per_message == 1) {
++        return;
++    }
++    const uint64_t col = m - message_bases[di];
++    const device uint4 * chunk_cvs = (const device uint4 *) (cvs + 8 * (chunk_bases[di] + col * per_message));
++
++    uint4 stack_lo[RD_MAX_DEPTH];
++    uint4 stack_hi[RD_MAX_DEPTH];
++    int depth = 0;
++
++    for (uint64_t c = 0; c + 1 < per_message; ++c) {
++        uint4 lo = chunk_cvs[2 * c];
++        uint4 hi = chunk_cvs[2 * c + 1];
++        for (uint64_t total = c + 1; (total & 1) == 0; total >>= 1) {
++            --depth;
++            uint4 llo = stack_lo[depth];
++            uint4 lhi = stack_hi[depth];
++            uint32_t cv0 = RD_IV0, cv1 = RD_IV1, cv2 = RD_IV2, cv3 = RD_IV3;
++            uint32_t cv4 = RD_IV4, cv5 = RD_IV5, cv6 = RD_IV6, cv7 = RD_IV7;
++            rd_compress_reg(cv0, cv1, cv2, cv3, cv4, cv5, cv6, cv7,
++                            llo.x, llo.y, llo.z, llo.w, lhi.x, lhi.y, lhi.z, lhi.w,
++                            lo.x,  lo.y,  lo.z,  lo.w,  hi.x,  hi.y,  hi.z,  hi.w,
++                            0, 64u, RD_PARENT);
++            lo = uint4(cv0, cv1, cv2, cv3);
++            hi = uint4(cv4, cv5, cv6, cv7);
++        }
++        stack_lo[depth] = lo;
++        stack_hi[depth] = hi;
++        ++depth;
++    }
++
++    uint4 lo = chunk_cvs[2 * (per_message - 1)];
++    uint4 hi = chunk_cvs[2 * (per_message - 1) + 1];
++    while (depth > 0) {
++        --depth;
++        uint4 llo = stack_lo[depth];
++        uint4 lhi = stack_hi[depth];
++        uint32_t cv0 = RD_IV0, cv1 = RD_IV1, cv2 = RD_IV2, cv3 = RD_IV3;
++        uint32_t cv4 = RD_IV4, cv5 = RD_IV5, cv6 = RD_IV6, cv7 = RD_IV7;
++        rd_compress_reg(cv0, cv1, cv2, cv3, cv4, cv5, cv6, cv7,
++                        llo.x, llo.y, llo.z, llo.w, lhi.x, lhi.y, lhi.z, lhi.w,
++                        lo.x,  lo.y,  lo.z,  lo.w,  hi.x,  hi.y,  hi.z,  hi.w,
++                        0, 64u, RD_PARENT | (depth == 0 ? RD_ROOT : 0u));
++        lo = uint4(cv0, cv1, cv2, cv3);
++        hi = uint4(cv4, cv5, cv6, cv7);
++    }
++    rd_store_digest(out + 32 * m, lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w);
++}
++)SKIPPYMETAL"
+diff --git a/src/skippy/receipts_digest.cpp b/src/skippy/receipts_digest.cpp
+index e4944141f..38da63865 100644
+--- a/src/skippy/receipts_digest.cpp
++++ b/src/skippy/receipts_digest.cpp
+@@ -110,6 +110,11 @@ skippy_receipt_digest_fn skippy_receipt_digest_proc(ggml_backend_t backend) {
+     if (reg == nullptr) {
+         return nullptr;
+     }
++#ifdef SKIPPY_RECEIPT_METAL_DIGEST
++    if (skippy_receipt_digest_fn metal = skippy_receipt_metal_digest_proc(backend)) {
++        return metal;
++    }
++#endif
+     return reinterpret_cast<skippy_receipt_digest_fn>(
+             ggml_backend_reg_get_proc_address(reg, "ggml_backend_receipt_digest"));
+ }
+diff --git a/src/skippy/receipts_digest_metal.mm b/src/skippy/receipts_digest_metal.mm
+new file mode 100644
+index 000000000..91f14372c
+--- /dev/null
++++ b/src/skippy/receipts_digest_metal.mm
+@@ -0,0 +1,358 @@
++// Receipt digests on an Apple GPU, without reaching into ggml-metal.
++//
++// ggml-metal keeps its buffers in shared memory on unified-memory devices,
++// so a tensor's data pointer is an ordinary host address the GPU can also
++// read. This file wraps the pages holding a ubatch's values and the staging
++// block in its own no-copy MTLBuffers, runs the BLAKE3 shader on its own
++// queue, and waits for it. It needs only the public ggml backend API: it
++// first waits for the backend's queued work, so the values are final.
++//
++// A device that keeps buffers in private memory (a discrete GPU, or
++// GGML_METAL_SHARED_BUFFERS_DISABLE) has no host address for its values;
++// wrapping fails and the ubatch falls back to copying, as on any device
++// that cannot hash.
++
++#include "receipts_internal.h"
++
++#include "ggml-backend.h"
++
++#import <Foundation/Foundation.h>
++#import <Metal/Metal.h>
++
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <unistd.h>
++#include <vector>
++
++namespace {
++
++const char * const RECEIPT_DIGEST_METAL_SRC =
++#include "receipt_digest_metal.inc"
++        ;
++
++struct rd_desc {
++    uint64_t ptr;
++    uint64_t seg_bytes;
++    uint64_t seg_stride;
++    uint64_t n_segs;
++    uint64_t col_stride;
++    uint64_t n_cols;
++    uint64_t flags;
++    uint64_t reserved;
++};
++
++struct rd_params {
++    uint32_t n_descs;
++    uint32_t pad;
++    uint64_t n_chunks;
++    uint64_t n_messages;
++};
++
++constexpr uint64_t RD_CHUNK = 1024;
++constexpr uint64_t RD_CELLS = 1ull << 8;
++constexpr uint64_t RD_KNOWN = 0xffu | (1ull << 8) | (1ull << 9);
++
++uint64_t message_bytes(const rd_desc & d) {
++    const uint64_t source = d.seg_bytes * d.n_segs;
++    return (d.flags & 0xffu) == 0 ? source : source * 2;
++}
++
++uint64_t chunks_of(const rd_desc & d) {
++    const uint64_t bytes = message_bytes(d);
++    return bytes == 0 ? 1 : (bytes + RD_CHUNK - 1) / RD_CHUNK;
++}
++
++bool desc_valid(const rd_desc & d, int n_cells) {
++    const uint32_t conv = static_cast<uint32_t>(d.flags & 0xffu);
++    if (d.ptr == 0 || d.seg_bytes == 0 || d.n_segs == 0 || d.reserved != 0 || (d.flags & ~RD_KNOWN)) {
++        return false;
++    }
++    if ((d.flags & RD_CELLS) && d.n_cols > static_cast<uint64_t>(n_cells)) {
++        return false;
++    }
++    if (d.seg_bytes > UINT64_MAX / d.n_segs) {
++        return false;
++    }
++    const uint64_t source = d.seg_bytes * d.n_segs;
++    if (source > (UINT64_MAX - RD_CHUNK) / 2) {
++        return false;
++    }
++    // the merge kernel's stack depth is 32: at most 2^31 chunks per column
++    if (chunks_of(d) > (1ull << 31)) {
++        return false;
++    }
++    if (conv == 0u) {
++        return d.seg_bytes % 4 == 0 && d.ptr % 4 == 0 && d.seg_stride % 4 == 0 && d.col_stride % 4 == 0;
++    }
++    if (conv == 1u || conv == 2u) {
++        return d.seg_bytes % 2 == 0 && d.ptr % 2 == 0 && d.seg_stride % 2 == 0 && d.col_stride % 2 == 0;
++    }
++    return false;
++}
++
++// Bytes from d.ptr that the shader may read.
++bool required_span(const rd_desc & d, const uint32_t * cells, uint64_t & span) {
++    if (d.n_cols == 0) {
++        span = 0;
++        return true;
++    }
++    uint64_t seg_span = d.seg_bytes;
++    if (d.n_segs > 1) {
++        if (d.seg_stride > (UINT64_MAX - d.seg_bytes) / (d.n_segs - 1)) {
++            return false;
++        }
++        seg_span = (d.n_segs - 1) * d.seg_stride + d.seg_bytes;
++    }
++    uint64_t max_col = d.n_cols - 1;
++    if (d.flags & RD_CELLS) {
++        max_col = 0;
++        for (uint64_t c = 0; c < d.n_cols; ++c) {
++            max_col = cells[c] > max_col ? cells[c] : max_col;
++        }
++    }
++    if (max_col > 0 && d.col_stride > (UINT64_MAX - seg_span) / max_col) {
++        return false;
++    }
++    span = max_col * d.col_stride + seg_span;
++    return true;
++}
++
++struct metal_digester {
++    id<MTLDevice> device = nil;
++    id<MTLCommandQueue> queue = nil;
++    id<MTLComputePipelineState> chunks = nil;
++    id<MTLComputePipelineState> merge = nil;
++    bool failed = false;
++};
++
++std::mutex g_lock;
++metal_digester g_digester;
++
++// The digester, created at first use; null when the device or shader is unusable.
++metal_digester * digester() {
++    if (g_digester.failed) {
++        return nullptr;
++    }
++    if (g_digester.queue != nil) {
++        return &g_digester;
++    }
++    g_digester.failed = true;
++    if (getenv("GGML_METAL_SHARED_BUFFERS_DISABLE") != nullptr) {
++        return nullptr;
++    }
++    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
++    if (device == nil || !device.hasUnifiedMemory) {
++        return nullptr;
++    }
++    NSError * error = nil;
++    MTLCompileOptions * options = [MTLCompileOptions new];
++    options.mathMode = MTLMathModeSafe;
++    id<MTLLibrary> library = [device newLibraryWithSource:@(RECEIPT_DIGEST_METAL_SRC) options:options error:&error];
++    [options release];
++    if (library == nil) {
++        fprintf(stderr, "skippy: receipt digest shader failed to compile: %s\n",
++                error != nil ? error.localizedDescription.UTF8String : "unknown");
++        return nullptr;
++    }
++    id<MTLFunction> f0 = [library newFunctionWithName:@"kernel_receipt_digest_chunks"];
++    id<MTLFunction> f1 = [library newFunctionWithName:@"kernel_receipt_digest_merge"];
++    id<MTLComputePipelineState> p0 = f0 != nil ? [device newComputePipelineStateWithFunction:f0 error:&error] : nil;
++    id<MTLComputePipelineState> p1 = f1 != nil ? [device newComputePipelineStateWithFunction:f1 error:&error] : nil;
++    [f0 release];
++    [f1 release];
++    [library release];
++    if (p0 == nil || p1 == nil) {
++        [p0 release];
++        [p1 release];
++        return nullptr;
++    }
++    g_digester.device = device;
++    g_digester.queue = [device newCommandQueue];
++    g_digester.chunks = p0;
++    g_digester.merge = p1;
++    g_digester.failed = g_digester.queue == nil;
++    return g_digester.failed ? nullptr : &g_digester;
++}
++
++// No-copy views of host pages, one per distinct page range.
++struct page_views {
++    struct view {
++        uintptr_t lo;
++        uintptr_t hi;
++        id<MTLBuffer> buffer;
++    };
++    std::vector<view> views;
++
++    ~page_views() {
++        for (view & v : views) {
++            [v.buffer release];
++        }
++    }
++
++    // The GPU address of host byte `p`, whose next `span` bytes must be readable.
++    bool gpu_address(id<MTLDevice> device, uintptr_t p, uint64_t span, uint64_t & out, id<MTLBuffer> * used) {
++        const uintptr_t page = static_cast<uintptr_t>(getpagesize());
++        const uintptr_t lo = p & ~(page - 1);
++        const uintptr_t hi = (p + span + page - 1) & ~(page - 1);
++        for (const view & v : views) {
++            if (lo >= v.lo && hi <= v.hi) {
++                out = v.buffer.gpuAddress + (p - v.lo);
++                if (used != nullptr) {
++                    *used = v.buffer;
++                }
++                return true;
++            }
++        }
++        id<MTLBuffer> buffer = [device newBufferWithBytesNoCopy:reinterpret_cast<void *>(lo)
++                                                         length:hi - lo
++                                                        options:MTLResourceStorageModeShared
++                                                    deallocator:nil];
++        if (buffer == nil) {
++            return false;
++        }
++        views.push_back({lo, hi, buffer});
++        out = buffer.gpuAddress + (p - lo);
++        if (used != nullptr) {
++            *used = buffer;
++        }
++        return true;
++    }
++};
++
++bool metal_receipt_digest(ggml_backend_t backend, const uint64_t * descs, int n_descs, const uint32_t * cells,
++        int n_cells, uint64_t * bases, void * out) {
++    if (backend == nullptr || descs == nullptr || n_descs <= 0 || out == nullptr || bases == nullptr ||
++            n_cells < 0 || (n_cells > 0 && cells == nullptr)) {
++        return false;
++    }
++    const auto * host = reinterpret_cast<const rd_desc *>(descs);
++    uint64_t * chunk_bases = bases;
++    uint64_t * msg_bases = bases + n_descs + 1;
++    chunk_bases[0] = 0;
++    msg_bases[0] = 0;
++    for (int i = 0; i < n_descs; ++i) {
++        if (!desc_valid(host[i], n_cells)) {
++            return false;
++        }
++        const uint64_t per_msg = chunks_of(host[i]);
++        if (host[i].n_cols > UINT64_MAX / per_msg) {
++            return false;
++        }
++        const uint64_t add = host[i].n_cols * per_msg;
++        if (add > UINT64_MAX - chunk_bases[i] || host[i].n_cols > UINT64_MAX - msg_bases[i]) {
++            return false;
++        }
++        chunk_bases[i + 1] = chunk_bases[i] + add;
++        msg_bases[i + 1] = msg_bases[i] + host[i].n_cols;
++    }
++    const uint64_t n_chunks = chunk_bases[n_descs];
++    const uint64_t n_messages = msg_bases[n_descs];
++    if (n_messages == 0) {
++        return true;
++    }
++    if (n_chunks > SIZE_MAX / 32 || n_messages > SIZE_MAX / 32) {
++        return false;
++    }
++
++    std::lock_guard<std::mutex> hold(g_lock);
++    metal_digester * md = digester();
++    if (md == nullptr) {
++        return false;
++    }
++
++    // the values must be final before the GPU reads them on another queue
++    ggml_backend_synchronize(backend);
++
++    @autoreleasepool {
++        page_views pages;
++        std::vector<rd_desc> gpu(host, host + n_descs);
++        std::vector<id<MTLBuffer>> sources;
++        for (int i = 0; i < n_descs; ++i) {
++            uint64_t span = 0;
++            id<MTLBuffer> used = nil;
++            if (!required_span(host[i], cells, span) ||
++                    !pages.gpu_address(md->device, static_cast<uintptr_t>(host[i].ptr), span, gpu[i].ptr, &used)) {
++                return false;
++            }
++            sources.push_back(used);
++        }
++        uint64_t out_addr = 0;
++        id<MTLBuffer> out_buf = nil;
++        if (!pages.gpu_address(md->device, reinterpret_cast<uintptr_t>(out), n_messages * 32, out_addr, &out_buf)) {
++            return false;
++        }
++        const NSUInteger out_offs = static_cast<NSUInteger>(out_addr - out_buf.gpuAddress);
++
++        const size_t cvs_bytes = n_chunks > n_messages ? static_cast<size_t>(n_chunks) * 32 : 64;
++        id<MTLBuffer> cvs = [md->device newBufferWithLength:cvs_bytes options:MTLResourceStorageModePrivate];
++        if (cvs == nil) {
++            return false;
++        }
++        const rd_params params = {static_cast<uint32_t>(n_descs), 0u, n_chunks, n_messages};
++        const size_t base_bytes = static_cast<size_t>(n_descs + 1) * sizeof(uint64_t);
++        const size_t cell_bytes = n_cells > 0 ? static_cast<size_t>(n_cells) * sizeof(uint32_t) : 4;
++        static const uint32_t no_cells = 0;
++
++        id<MTLBuffer> b_descs = [md->device newBufferWithBytes:gpu.data()
++                                                        length:gpu.size() * sizeof(rd_desc)
++                                                       options:MTLResourceStorageModeShared];
++        id<MTLBuffer> b_cbases = [md->device newBufferWithBytes:chunk_bases length:base_bytes options:MTLResourceStorageModeShared];
++        id<MTLBuffer> b_mbases = [md->device newBufferWithBytes:msg_bases length:base_bytes options:MTLResourceStorageModeShared];
++        id<MTLBuffer> b_cells = [md->device newBufferWithBytes:(n_cells > 0 ? cells : &no_cells)
++                                                        length:cell_bytes
++                                                       options:MTLResourceStorageModeShared];
++
++        id<MTLCommandBuffer> cmd = [md->queue commandBuffer];
++        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
++        for (id<MTLBuffer> s : sources) {
++            [enc useResource:s usage:MTLResourceUsageRead];
++        }
++        const NSUInteger tptg = n_chunks < 4096 ? 64 : 128;
++        [enc setComputePipelineState:md->chunks];
++        [enc setBuffer:b_descs offset:0 atIndex:0];
++        [enc setBuffer:b_cbases offset:0 atIndex:1];
++        [enc setBuffer:b_mbases offset:0 atIndex:2];
++        [enc setBuffer:b_cells offset:0 atIndex:3];
++        [enc setBuffer:cvs offset:0 atIndex:4];
++        [enc setBuffer:out_buf offset:out_offs atIndex:5];
++        [enc setBytes:&params length:sizeof(params) atIndex:6];
++        [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((n_chunks + tptg - 1) / tptg), 1, 1)
++            threadsPerThreadgroup:MTLSizeMake(tptg, 1, 1)];
++        if (n_chunks > n_messages) {
++            [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
++            [enc setComputePipelineState:md->merge];
++            [enc setBuffer:b_descs offset:0 atIndex:0];
++            [enc setBuffer:b_cbases offset:0 atIndex:1];
++            [enc setBuffer:b_mbases offset:0 atIndex:2];
++            [enc setBuffer:cvs offset:0 atIndex:3];
++            [enc setBuffer:out_buf offset:out_offs atIndex:4];
++            [enc setBytes:&params length:sizeof(params) atIndex:5];
++            [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((n_messages + tptg - 1) / tptg), 1, 1)
++                threadsPerThreadgroup:MTLSizeMake(tptg, 1, 1)];
++        }
++        [enc endEncoding];
++        [cmd commit];
++        [cmd waitUntilCompleted];
++        const bool ok = cmd.status == MTLCommandBufferStatusCompleted;
++        [b_descs release];
++        [b_cbases release];
++        [b_mbases release];
++        [b_cells release];
++        [cvs release];
++        return ok;
++    }
++}
++
++}  // namespace
++
++// The Metal backend's receipt digest, or null on any other backend.
++skippy_receipt_digest_fn skippy_receipt_metal_digest_proc(ggml_backend_t backend) {
++    ggml_backend_dev_t dev = backend != nullptr ? ggml_backend_get_device(backend) : nullptr;
++    ggml_backend_reg_t reg = dev != nullptr ? ggml_backend_dev_backend_reg(dev) : nullptr;
++    if (reg == nullptr || std::strcmp(ggml_backend_reg_name(reg), "MTL") != 0) {
++        return nullptr;
++    }
++    return metal_receipt_digest;
++}
+diff --git a/src/skippy/receipts_internal.h b/src/skippy/receipts_internal.h
+index 3b659e27f..d67acae14 100644
+--- a/src/skippy/receipts_internal.h
++++ b/src/skippy/receipts_internal.h
+@@ -366,6 +366,10 @@ using skippy_receipt_digest_fn = bool (*)(ggml_backend_t backend, const uint64_t
+ // The backend's receipt digest function, or null when its device cannot hash.
+ skippy_receipt_digest_fn skippy_receipt_digest_proc(ggml_backend_t backend);
+ 
++// Skippy's own digest for a Metal backend (receipts_digest_metal.mm), or null
++// on any other backend or on a build without Metal.
++skippy_receipt_digest_fn skippy_receipt_metal_digest_proc(ggml_backend_t backend);
++
+ // Plans the digests of the capture's targets computed on `compute`, whose
+ // stored rows are rows `cells` of the cache tensors (stream * size + cell).
+ // False when a target is on another device or laid out so the device cannot
+diff --git a/src/skippy/receipts_readback.cpp b/src/skippy/receipts_readback.cpp
+index 4361f6463..5d2d1b858 100644
+--- a/src/skippy/receipts_readback.cpp
++++ b/src/skippy/receipts_readback.cpp
+@@ -337,7 +337,9 @@ void place_in_host_block(skippy_receipt_capture & capture, ggml_backend_sched_t
+         }
+         break;
+     }
+-    copy.pageable.resize(size);
++    if (copy.pageable.size() < size) {
++        copy.pageable.resize(size);
++    }
+     rec.block = copy.pageable.data();
+     rec.pinned = false;
+ }
