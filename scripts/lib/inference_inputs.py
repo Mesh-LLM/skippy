@@ -82,6 +82,14 @@ def fixture(key):
     value = fixtures[key]
     if not re.fullmatch(r"[0-9a-f]{40}", value["revision"]) or not value["files"]:
         raise ValueError("unpinned fixture")
+    # what the model was trained for, so a plan can refuse a point it cannot serve before any build;
+    # admission checks it against the GGUF
+    if type(value.get("trained_context")) is not int or value["trained_context"] < 1:
+        raise ValueError(f"{key} needs its trained_context pinned")
+    if "gguf_context_length" in value and (
+        type(value["gguf_context_length"]) is not int or value["gguf_context_length"] < 1
+    ):
+        raise ValueError(f"{key} needs a positive integer gguf_context_length")
     names = set()
     for file in value["files"]:
         name = safe_relative(file["path"]).name
