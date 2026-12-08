@@ -231,24 +231,40 @@ pub(in crate::kv_integration) fn start_durable_spill_worker(
                 let prefix = pending
                     .native_raw
                     .then(|| (pending.namespace.clone(), pending.token_ids.clone()));
-                spill_exact_record_to_l3(&l3, cachegen_enabled, pending);
-                if let Some((namespace, tokens)) = prefix
-                    && let Ok(Some(location)) = l3.locate_longest(&namespace, &tokens, 1)
-                    && location.token_count == tokens.len() as u64
-                    && location.native_kv_passthrough
-                {
-                    DurableSpillSender::remember_native_checkpoint(
-                        &recent_checkpoints,
-                        NativeCheckpoint {
-                            namespace,
-                            tokens,
-                            location,
-                        },
-                    );
+                let outcome = spill_exact_record_to_l3(&l3, cachegen_enabled, pending);
+                if let Some((namespace, tokens)) = prefix {
+                    let location = match outcome {
+                        SpillOutcome::AlreadyPresent(location) => Some(location),
+                        SpillOutcome::Spilled => l3
+                            .locate_longest(&namespace, &tokens, 1)
+                            .ok()
+                            .flatten()
+                            .filter(|loc| {
+                                loc.token_count == tokens.len() as u64 && loc.native_kv_passthrough
+                            }),
+                        SpillOutcome::SkippedOrFailed => None,
+                    };
+                    if let Some(location) = location {
+                        DurableSpillSender::remember_native_checkpoint(
+                            &recent_checkpoints,
+                            NativeCheckpoint {
+                                namespace,
+                                tokens,
+                                location,
+                            },
+                        );
+                    }
                 }
             }
         })?;
     Ok((Some(sender), Some(task)))
+}
+
+/// Outcome of a durable spill attempt.
+pub(in crate::kv_integration) enum SpillOutcome {
+    AlreadyPresent(skippy_cache::L3Location),
+    Spilled,
+    SkippedOrFailed,
 }
 
 /// Persists one exact-state payload without affecting its already-published L1 entry.
@@ -256,7 +272,7 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
     l3: &L3Tier,
     cachegen_enabled: bool,
     pending: PendingDurableSpill,
-) {
+) -> SpillOutcome {
     let PendingDurableSpill {
         page_id,
         payload,
@@ -270,17 +286,15 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
     // committed disk entries here on the durable worker, never under either
     // scheduler lock. The in-flight claim remains held across this lookup.
     if native_raw
-        && l3
-            .locate_longest(&namespace, &token_ids, 1)
-            .is_ok_and(|entry| {
-                entry.is_some_and(|entry| entry.token_count == token_ids.len() as u64)
-            })
+        && let Ok(Some(entry)) = l3.locate_longest(&namespace, &token_ids, 1)
+        && entry.token_count == token_ids.len() as u64
+        && entry.native_kv_passthrough
     {
-        return;
+        return SpillOutcome::AlreadyPresent(entry);
     }
     let Ok(payload) = payload.assemble() else {
         tracing::debug!(%page_id, "durable checkpoint assembly failed");
-        return;
+        return SpillOutcome::SkippedOrFailed;
     };
     let kv_desc_json = extra
         .kv_desc
@@ -352,7 +366,9 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
                 },
             );
         }
+        return SpillOutcome::SkippedOrFailed;
     }
+    SpillOutcome::Spilled
 }
 
 #[cfg(test)]

@@ -102,7 +102,7 @@ impl KvCaptureChunks {
         }
         let layers = u64::from(full.layer_count);
         let bytes_per_token = full.payload_bytes / full.token_count;
-        let tokens_per_step = NonZeroU64::new(step_bytes.checked_div(bytes_per_token)?)?;
+        let tokens_per_step = NonZeroU64::new(step_bytes.checked_div(bytes_per_token)?.max(1))?;
         let key = u64::from(full.k_row_bytes);
         let index = u64::from(full.k_idx_row_bytes);
         let other_bytes = layers.checked_mul(key.checked_add(index)?)?;
