@@ -5,7 +5,7 @@ mod dynamic_library;
 // without compiling the crate to determine native-runtime compatibility.
 pub const ABI_VERSION_MAJOR: u32 = 0;
 pub const ABI_VERSION_MINOR: u32 = 1;
-pub const ABI_VERSION_PATCH: u32 = 91;
+pub const ABI_VERSION_PATCH: u32 = 92;
 
 // The facade constants are parsed without compiling; tie them to the generated
 // bindings' view of the native ABI version at compile time so a common.h bump
@@ -145,7 +145,7 @@ pub use state::{
     CACHEGEN_RECORD_Q8_0, CACHEGEN_RECORD_V1_ABI_VERSION, CHECKPOINT_PART_KV_PAGE,
     CHECKPOINT_PART_RECURRENT, CacheGenRecordV1, CheckpointView, KV_PAGE_CODEC_ISWA_COMPOSITE_V1,
     KV_PAGE_CODEC_SINGLE_V1, KV_PAGE_FLAG_CANONICAL_POSITIONS, KV_PAGE_FLAG_HAS_K_IDX,
-    KV_PAGE_FLAG_V_TRANSPOSED, KvPageComponentDesc, KvPageDesc,
+    KV_PAGE_FLAG_V_TRANSPOSED, KvPageChunk, KvPageComponentDesc, KvPageComponentRole, KvPageDesc,
 };
 
 #[cfg(not(feature = "dynamic-runtime"))]
@@ -192,11 +192,11 @@ pub use dynamic::{
     skippy_detokenize, skippy_error_free, skippy_export_full_state, skippy_export_kv_page,
     skippy_export_recurrent_state, skippy_export_state, skippy_import_cachegen_kv_page_v1,
     skippy_import_checkpoint, skippy_import_full_state, skippy_import_kv_page,
-    skippy_import_recurrent_state, skippy_import_state, skippy_iteration_batch_sampled,
-    skippy_laya_model_free, skippy_laya_model_info_v1, skippy_laya_model_memory_v1,
-    skippy_laya_model_open, skippy_laya_read, skippy_laya_tokenize, skippy_model_arm_receipt_state,
-    skippy_model_attach_mtp_draft_model_fn, skippy_model_checkpoint_parts,
-    skippy_model_eval_receipt_entry, skippy_model_eval_receipt_glue,
+    skippy_import_kv_page_chunks, skippy_import_recurrent_state, skippy_import_state,
+    skippy_iteration_batch_sampled, skippy_laya_model_free, skippy_laya_model_info_v1,
+    skippy_laya_model_memory_v1, skippy_laya_model_open, skippy_laya_read, skippy_laya_tokenize,
+    skippy_model_arm_receipt_state, skippy_model_attach_mtp_draft_model_fn,
+    skippy_model_checkpoint_parts, skippy_model_eval_receipt_entry, skippy_model_eval_receipt_glue,
     skippy_model_eval_receipt_region, skippy_model_flush_receipt_recorder, skippy_model_free,
     skippy_model_info_free, skippy_model_info_open, skippy_model_info_tensor_at,
     skippy_model_info_tensor_count, skippy_model_input_activation_boundary,
@@ -217,9 +217,10 @@ pub use dynamic::{
     skippy_receipt_runtime_source, skippy_receipt_stored_row_error,
     skippy_retire_verify_checkpoint, skippy_session_batch_size,
     skippy_session_begin_external_decode, skippy_session_configure_chat_sampling,
-    skippy_session_copy_output_activation_frame, skippy_session_create,
-    skippy_session_create_from_resident_prefix, skippy_session_drop_sequence, skippy_session_embed,
-    skippy_session_encode_prompt, skippy_session_end_external_decode,
+    skippy_session_copy_output_activation_frame, skippy_session_copy_resident_recurrent_range,
+    skippy_session_create, skippy_session_create_from_resident_prefix,
+    skippy_session_drop_sequence, skippy_session_embed, skippy_session_encode_prompt,
+    skippy_session_end_external_decode, skippy_session_export_resident_kv_component,
     skippy_session_export_resident_kv_page, skippy_session_export_resident_recurrent_state,
     skippy_session_free, skippy_session_last_token_signal, skippy_session_llama_context,
     skippy_session_memory_used_cells, skippy_session_position, skippy_session_rerank,
@@ -274,11 +275,12 @@ pub use static_bindings::{
     skippy_decode_step_sampled_mtp, skippy_detokenize, skippy_error_free, skippy_export_full_state,
     skippy_export_kv_page, skippy_export_recurrent_state, skippy_export_state,
     skippy_import_cachegen_kv_page_v1, skippy_import_checkpoint, skippy_import_full_state,
-    skippy_import_kv_page, skippy_import_recurrent_state, skippy_import_state,
-    skippy_iteration_batch_sampled, skippy_laya_model_free, skippy_laya_model_info_v1,
-    skippy_laya_model_memory_v1, skippy_laya_model_open, skippy_laya_read, skippy_laya_tokenize,
-    skippy_model_arm_receipt_state, skippy_model_attach_mtp_draft_model,
-    skippy_model_checkpoint_parts, skippy_model_eval_receipt_entry, skippy_model_eval_receipt_glue,
+    skippy_import_kv_page, skippy_import_kv_page_chunks, skippy_import_recurrent_state,
+    skippy_import_state, skippy_iteration_batch_sampled, skippy_laya_model_free,
+    skippy_laya_model_info_v1, skippy_laya_model_memory_v1, skippy_laya_model_open,
+    skippy_laya_read, skippy_laya_tokenize, skippy_model_arm_receipt_state,
+    skippy_model_attach_mtp_draft_model, skippy_model_checkpoint_parts,
+    skippy_model_eval_receipt_entry, skippy_model_eval_receipt_glue,
     skippy_model_eval_receipt_region, skippy_model_flush_receipt_recorder, skippy_model_free,
     skippy_model_info_free, skippy_model_info_open, skippy_model_info_tensor_at,
     skippy_model_info_tensor_count, skippy_model_input_activation_boundary,
@@ -298,9 +300,10 @@ pub use static_bindings::{
     skippy_receipt_runtime_source, skippy_receipt_stored_row_error,
     skippy_retire_verify_checkpoint, skippy_session_batch_size,
     skippy_session_begin_external_decode, skippy_session_configure_chat_sampling,
-    skippy_session_copy_output_activation_frame, skippy_session_create,
-    skippy_session_create_from_resident_prefix, skippy_session_drop_sequence, skippy_session_embed,
-    skippy_session_encode_prompt, skippy_session_end_external_decode,
+    skippy_session_copy_output_activation_frame, skippy_session_copy_resident_recurrent_range,
+    skippy_session_create, skippy_session_create_from_resident_prefix,
+    skippy_session_drop_sequence, skippy_session_embed, skippy_session_encode_prompt,
+    skippy_session_end_external_decode, skippy_session_export_resident_kv_component,
     skippy_session_export_resident_kv_page, skippy_session_export_resident_recurrent_state,
     skippy_session_free, skippy_session_last_token_signal, skippy_session_llama_context,
     skippy_session_memory_used_cells, skippy_session_position, skippy_session_rerank,
