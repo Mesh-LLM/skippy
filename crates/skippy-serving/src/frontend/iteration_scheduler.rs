@@ -1120,7 +1120,7 @@ impl SchedulerWorker {
                 return;
             }
             self.run_work_turn();
-            if !self.wait_iteration_interval() {
+            if !self.run_prefix_capture_after_work() || !self.wait_iteration_interval() {
                 return;
             }
         }
