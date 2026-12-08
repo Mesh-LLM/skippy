@@ -432,6 +432,14 @@ impl InferenceBackend for HookedInferenceBackend {
         self.backend.system_one(request).await
     }
 
+    async fn system_one_with_context(
+        &self,
+        request: SystemOneRequest,
+        context: InferenceRequestContext,
+    ) -> InferenceResult<SystemOneResponse> {
+        self.backend.system_one_with_context(request, context).await
+    }
+
     async fn chat_completion(
         &self,
         request: GenerationRequest,
@@ -445,6 +453,7 @@ impl InferenceBackend for HookedInferenceBackend {
         mut request: GenerationRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationResponse> {
+        request.request_class = context.request_class();
         let exchange_id = crate::http_exchange::dispatch_exchange_id();
         // Armed immediately after minting the exchange id — before
         // `before_chat_completion` and `on_effective_chat_completion` run —
@@ -546,6 +555,7 @@ impl InferenceBackend for HookedInferenceBackend {
         mut request: GenerationRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationEventStream> {
+        request.request_class = context.request_class();
         let exchange_id = crate::http_exchange::dispatch_exchange_id();
         context.publish_exchange_id(exchange_id.clone());
         // Same admission-time arming as `chat_completion_with_context` above

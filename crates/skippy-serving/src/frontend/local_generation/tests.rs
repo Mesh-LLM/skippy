@@ -1029,6 +1029,7 @@ fn saturated_command_queue_defers_decode_headroom_eviction_to_first_decode_on_ti
                 seq_id,
                 token_count: 480,
                 recompute_cost: 480,
+                retention_priority: 0,
             },
         )
         .unwrap();
