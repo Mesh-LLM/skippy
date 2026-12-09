@@ -27,3 +27,4 @@
 0027-skippy-reserve-resident-checkpoint-buffers-from-the.patch
 0028-skippy-import-stage-checkpoints-whole-and-check-recurrent-imports.patch
 0029-llama-metal-fast-async-host-input-device-ordered-rec.patch
+0030-skippy-cell-auxiliary-cell-tier-attention-cache-adap.patch
