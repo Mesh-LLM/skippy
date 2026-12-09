@@ -569,13 +569,20 @@ impl StageOpenAiBackend {
                     .collect::<InferenceResult<Vec<_>>>()
             },
         )?;
+        // A stage with a downstream peer can only restore the canonical shared
+        // checkpoint, because every peer persists nothing longer. An
+        // off-checkpoint full state here could never be chain-restored, and
+        // keeping it would push the catalog past the host-memory budget the
+        // later checkpoints need.
+        let checkpoint_aligned = kv.full_exact_state_writes_through_l3(token_ids.len());
         let exact_record_queued = kv.retains_recurrent_checkpoints()
+            && (self.config.downstream.is_none() || checkpoint_aligned)
             && self.enqueue_exact_state_record_at_tokens(
                 session_id,
                 ids,
                 token_ids.to_vec(),
                 "embedded_full_prefill_state",
-                kv.full_exact_state_writes_through_l3(token_ids.len()),
+                checkpoint_aligned,
                 kv_export,
             );
         let mut recorded_any = exact_record_queued;
@@ -617,6 +624,14 @@ impl StageOpenAiBackend {
                 json!(record_candidate_count),
             );
             attrs.insert("skippy.kv.token_count".to_string(), json!(token_ids.len()));
+            attrs.insert(
+                "skippy.kv.checkpoint_aligned".to_string(),
+                json!(checkpoint_aligned),
+            );
+            attrs.insert(
+                "skippy.kv.has_downstream".to_string(),
+                json!(self.config.downstream.is_some()),
+            );
             self.telemetry
                 .emit("stage.openai_kv_record_decision", attrs);
         }
