@@ -26,3 +26,6 @@
 0026-skippy-add-receipt-recorder-and-replay.patch
 0027-skippy-reserve-resident-checkpoint-buffers-from-the.patch
 0028-skippy-import-stage-checkpoints-whole-and-check-recurrent-imports.patch
+0029-models-batch-inkling2-ctrl-gf.patch
+0030-models-batch-inkling2-attn-projections.patch
+0031-models-repack-inkling2-iq4-nl-experts-for-the-soa-gemv.patch
