@@ -384,3 +384,101 @@ fn past_sixteen_waiting_prompts_an_aged_one_still_goes_first() {
         );
     });
 }
+
+#[test]
+fn waited_decode_emits_decode_only_instead_of_unprofitable_mixed() {
+    let high_mix_cost = FixedStepCost::linear(
+        StepCostTerms {
+            mixed: 40.0,
+            ..StepCostTerms::GB10_QWEN35_4B
+        },
+        Ubatch::DEFAULT,
+    );
+    let waiting = [prompt(0, 524, 2_048)];
+
+    let fresh_gens = generating(4, 600);
+    let separate_view = StepView::new(&fresh_gens, &waiting, limits()).unwrap();
+    let separate = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&separate_view, &high_mix_cost)
+        .unwrap();
+    assert_eq!(separate.class, StepClass::Separate);
+
+    let mut waited_gens = fresh_gens;
+    waited_gens[0].since_last_token = Duration::from_millis(50);
+    let waited_view = StepView::new(&waited_gens, &waiting, limits()).unwrap();
+    let decode_only = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&waited_view, &high_mix_cost)
+        .unwrap();
+    assert_eq!(decode_only.class, StepClass::DecodeOnly);
+    assert!(decode_only.plan.chunks().is_empty());
+    assert_eq!(
+        decode_only.plan.held(),
+        &[Held {
+            prompt: 0,
+            reason: HoldReason::StallCap,
+        }]
+    );
+}
+
+#[test]
+fn separate_step_uses_full_lanes_and_step_tokens_when_decode_rows_are_full() {
+    let high_mix_cost = FixedStepCost::linear(
+        StepCostTerms {
+            mixed: 40.0,
+            ..StepCostTerms::GB10_QWEN35_4B
+        },
+        Ubatch::DEFAULT,
+    );
+    let gens = generating(16, 600);
+    let waiting = [prompt(0, 512, 2_048), prompt(1, 512, 2_048)];
+    let view = StepView::new(&gens, &waiting, limits()).unwrap();
+    let decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&view, &high_mix_cost)
+        .unwrap();
+    assert_eq!(decision.class, StepClass::Separate);
+    assert_eq!(decision.plan.decode(), DecodeRows::None);
+    assert_eq!(decision.plan.chunks().len(), 2);
+    assert_eq!(decision.plan.prompt_tokens(), 1_024);
+    assert!(
+        StepPlan::new(
+            &view,
+            decision.plan.decode(),
+            decision.plan.chunks().to_vec(),
+            decision.plan.held().to_vec(),
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn take_avoids_stranding_sub_min_chunk_sliver_remainders() {
+    let cap_512 = StepLimits {
+        step_tokens: StepTokens::new(n(512)),
+        ..limits()
+    };
+    let single = [prompt(0, 524, 524)];
+    let view = StepView::new(&[], &single, cap_512).unwrap();
+    let single_decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&view, &FixedStepCost::GB10_QWEN35_4B)
+        .unwrap();
+    assert_eq!(single_decision.plan.chunks().len(), 1);
+    assert_eq!(single_decision.plan.chunks()[0].tokens.get(), 256);
+
+    let pair = [prompt(0, 1_536, 1_536), prompt(1, 524, 524)];
+    let pair_view = StepView::new(&[], &pair, limits()).unwrap();
+    let pair_decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&pair_view, &FixedStepCost::GB10_QWEN35_4B)
+        .unwrap();
+    assert_eq!(pair_decision.plan.chunks().len(), 1);
+    assert_eq!(pair_decision.plan.chunks()[0].prompt, 1);
+    assert_eq!(pair_decision.plan.chunks()[0].tokens.get(), 524);
+
+    let fit_then_sliver = [prompt(0, 1_536, 1_536), prompt(1, 524, 524)];
+    let cf_view = StepView::new(&[], &fit_then_sliver, limits()).unwrap();
+    let cf_decision = SetupAwarePartition::new(PartitionParams::co_finish())
+        .plan(&cf_view, &FixedStepCost::GB10_QWEN35_4B)
+        .unwrap();
+    assert_eq!(cf_decision.plan.chunks().len(), 1);
+    assert_eq!(cf_decision.plan.chunks()[0].prompt, 0);
+    assert_eq!(cf_decision.plan.chunks()[0].tokens.get(), 1_536);
+}
