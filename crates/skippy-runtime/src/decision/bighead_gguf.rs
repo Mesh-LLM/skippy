@@ -22,7 +22,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use skippy_model::gguf_catalog::{GgufCatalog, read_gguf_catalog, read_gguf_tensor_catalog_keys};
+use skippy_model::gguf_catalog::{
+    GgufCatalog, GgufTensor, read_gguf_catalog, read_gguf_metadata_catalog,
+    read_gguf_tensor_catalog_keys,
+};
 
 use super::bighead::{
     BigHeadConfig, BigHeadWeights, CALIBRATED_SCORE_READOUT_SCHEMA_VERSION,
@@ -35,13 +38,21 @@ use super::bighead_serve::BigHeadModel;
 /// GGML type id for fp32 payloads; the head trains and serves in f32.
 const GGML_TYPE_F32: u32 = 0;
 const BIGHEAD_PREFIX: &str = "bighead.";
+const METADATA_ONLY_KEY: &str = "skippy.package.metadata_only";
 
 /// Reads the embedded BigHead, if any, from a model GGUF.
 ///
 /// `Ok(None)` when the file carries no `bighead.*` metadata or tensors.
 /// Errors when it carries some but the head is incomplete or malformed.
 pub fn load_bighead_from_gguf(path: &Path) -> Result<Option<(BigHeadConfig, BigHeadWeights)>> {
-    Ok(read_bighead(path)?.map(|artifact| (artifact.config, artifact.weights)))
+    load_bighead_from_gguf_parts(&[path])
+}
+
+/// Reads BigHead metadata from the primary GGUF and head tensors from all ordered parts.
+pub fn load_bighead_from_gguf_parts(
+    paths: &[impl AsRef<Path>],
+) -> Result<Option<(BigHeadConfig, BigHeadWeights)>> {
+    Ok(read_bighead(paths)?.map(|artifact| (artifact.config, artifact.weights)))
 }
 
 struct BigHeadArtifact {
@@ -51,23 +62,20 @@ struct BigHeadArtifact {
     choice_readout: Option<ChoiceReadout>,
 }
 
-fn read_bighead(path: &Path) -> Result<Option<BigHeadArtifact>> {
-    let Some(catalog) = read_catalog(path)? else {
+fn read_bighead(paths: &[impl AsRef<Path>]) -> Result<Option<BigHeadArtifact>> {
+    let Some(catalog) = read_head_catalog(paths)? else {
         return Ok(None);
     };
-    if !carries_bighead(&catalog) {
-        return Ok(None);
-    }
     let config = read_config(&catalog)?;
     config
         .validate()
         .context("validate BigHead metadata in model GGUF")?;
-    let weights = read_weights(path, &catalog, &config)?;
+    let weights = read_weights(&catalog, &config)?;
     weights
         .validate(&config)
         .context("validate BigHead tensor shapes in model GGUF")?;
-    let score_readout = read_score_readout(path, &catalog, &config)?;
-    let choice_readout = read_choice_readout(path, &catalog, &config)?;
+    let score_readout = read_score_readout(&catalog, &config)?;
+    let choice_readout = read_choice_readout(&catalog, &config)?;
     Ok(Some(BigHeadArtifact {
         config,
         weights,
@@ -85,7 +93,13 @@ fn read_bighead(path: &Path) -> Result<Option<BigHeadArtifact>> {
 /// serve time over the llama context (see [`super::bighead_hidden`]), and
 /// `decide` fails closed until then.
 pub fn load_bighead_backend(path: &Path) -> Result<Option<BigHeadModel>> {
-    Ok(read_bighead(path)?.map(|artifact| {
+    load_bighead_backend_from_parts(&[path])
+}
+
+pub(crate) fn load_bighead_backend_from_parts(
+    paths: &[impl AsRef<Path>],
+) -> Result<Option<BigHeadModel>> {
+    Ok(read_bighead(paths)?.map(|artifact| {
         let model = BigHeadModel::new(artifact.config, artifact.weights);
         let model = match artifact.score_readout {
             Some(readout) => model.with_score_readout(readout),
@@ -98,6 +112,70 @@ pub fn load_bighead_backend(path: &Path) -> Result<Option<BigHeadModel>> {
     }))
 }
 
+struct TensorSource<'a> {
+    path: &'a Path,
+    artifact_bytes: u64,
+    tensor: GgufTensor,
+}
+
+#[derive(Default)]
+struct BigHeadCatalog<'a> {
+    metadata: BTreeMap<String, Value>,
+    tensors: BTreeMap<String, TensorSource<'a>>,
+}
+
+impl<'a> BigHeadCatalog<'a> {
+    fn add_tensors(&mut self, path: &'a Path, catalog: GgufCatalog) -> Result<()> {
+        for tensor in catalog
+            .tensors
+            .into_iter()
+            .filter(|tensor| tensor.name.starts_with(BIGHEAD_PREFIX))
+        {
+            if let Some(previous) = self.tensors.insert(
+                tensor.name.clone(),
+                TensorSource {
+                    path,
+                    artifact_bytes: catalog.artifact_bytes,
+                    tensor,
+                },
+            ) {
+                anyhow::bail!(
+                    "duplicate BigHead tensor {} in {} and {}",
+                    previous.tensor.name,
+                    previous.path.display(),
+                    path.display(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn read_head_catalog(paths: &[impl AsRef<Path>]) -> Result<Option<BigHeadCatalog<'_>>> {
+    let (primary, extra_parts) = paths.split_first().context("no GGUF model parts")?;
+    let mut head = BigHeadCatalog::default();
+    if let Some(mut catalog) = read_catalog(primary.as_ref(), !extra_parts.is_empty())? {
+        catalog
+            .metadata
+            .retain(|key, _| key.starts_with(BIGHEAD_PREFIX));
+        head.metadata = std::mem::take(&mut catalog.metadata);
+        head.add_tensors(primary.as_ref(), catalog)?;
+    }
+
+    // The first GGUF owns model metadata; later parts contribute tensor payloads.
+    let mut has_extra_head_metadata = false;
+    for part in extra_parts {
+        let path = part.as_ref();
+        let (catalog, keys) = read_gguf_tensor_catalog_keys(path)
+            .with_context(|| format!("read GGUF part for BigHead head in {}", path.display()))?;
+        has_extra_head_metadata |= keys.iter().any(|key| key.starts_with(BIGHEAD_PREFIX));
+        head.add_tensors(path, catalog)?;
+    }
+
+    let has_head = !head.metadata.is_empty() || !head.tensors.is_empty() || has_extra_head_metadata;
+    Ok(has_head.then_some(head))
+}
+
 /// The full catalog, or `None` for an ordinary model whose metadata the full
 /// reader cannot represent.
 ///
@@ -106,11 +184,28 @@ pub fn load_bighead_backend(path: &Path) -> Result<Option<BigHeadModel>> {
 /// stay loadable when no head is in it, so presence is decided from the keys
 /// and tensor names that still parse; a head behind unreadable metadata fails
 /// closed instead of being skipped.
-fn read_catalog(path: &Path) -> Result<Option<GgufCatalog>> {
+fn read_catalog(path: &Path, allow_metadata_carrier: bool) -> Result<Option<GgufCatalog>> {
     let strict = read_gguf_catalog(path)
+        .or_else(|error| {
+            if allow_metadata_carrier {
+                read_gguf_metadata_catalog(path)
+                    .ok()
+                    .filter(is_metadata_only)
+                    .ok_or(error)
+            } else {
+                Err(error)
+            }
+        })
         .with_context(|| format!("read GGUF catalog for BigHead head in {}", path.display()));
     match strict {
-        Ok(catalog) => Ok(Some(catalog)),
+        Ok(mut catalog) => {
+            // Ordered loading uses the carrier for metadata and obtains every tensor from
+            // the payload parts. Its descriptors can have offsets at or beyond EOF.
+            if allow_metadata_carrier && is_metadata_only(&catalog) {
+                catalog.tensors.clear();
+            }
+            Ok(Some(catalog))
+        }
         Err(strict) => {
             let (lenient, keys) =
                 read_gguf_tensor_catalog_keys(path).with_context(|| format!("{strict:#}"))?;
@@ -127,18 +222,11 @@ fn read_catalog(path: &Path) -> Result<Option<GgufCatalog>> {
     }
 }
 
-fn carries_bighead(catalog: &GgufCatalog) -> bool {
-    catalog
-        .metadata
-        .keys()
-        .any(|key| key.starts_with(BIGHEAD_PREFIX))
-        || catalog
-            .tensors
-            .iter()
-            .any(|tensor| tensor.name.starts_with(BIGHEAD_PREFIX))
+fn is_metadata_only(catalog: &GgufCatalog) -> bool {
+    catalog.metadata.get(METADATA_ONLY_KEY) == Some(&Value::Bool(true))
 }
 
-fn read_config(catalog: &GgufCatalog) -> Result<BigHeadConfig> {
+fn read_config(catalog: &BigHeadCatalog<'_>) -> Result<BigHeadConfig> {
     let metadata = &catalog.metadata;
     let hidden_size = required_usize(metadata, "bighead.hidden_size")?;
     let pointer_dim = required_usize(metadata, "bighead.pointer_dim")?;
@@ -179,8 +267,7 @@ fn read_config(catalog: &GgufCatalog) -> Result<BigHeadConfig> {
 }
 
 fn read_score_readout(
-    path: &Path,
-    catalog: &GgufCatalog,
+    catalog: &BigHeadCatalog<'_>,
     config: &BigHeadConfig,
 ) -> Result<Option<ScoreReadout>> {
     let prefix = "bighead.score.";
@@ -195,10 +282,7 @@ fn read_score_readout(
     ) {
         ensure!(
             !catalog.metadata.keys().any(|key| key.starts_with(prefix))
-                && !catalog
-                    .tensors
-                    .iter()
-                    .any(|tensor| tensor.name.starts_with(prefix)),
+                && !catalog.tensors.keys().any(|name| name.starts_with(prefix)),
             "BigHead score route data requires schema 6, 7 or 8"
         );
         return Ok(None);
@@ -221,12 +305,8 @@ fn read_score_readout(
         let mut weights = BTreeMap::new();
         for &width in widths {
             let name = format!("{prefix}{kind}.width_{width}.weight");
-            let values = read_f32_tensor(
-                path,
-                catalog,
-                &name,
-                &[width as u64, config.hidden_size as u64],
-            )?;
+            let values =
+                read_f32_tensor(catalog, &name, &[width as u64, config.hidden_size as u64])?;
             ensure!(
                 values.iter().all(|v| v.is_finite()),
                 "{name} must be finite"
@@ -286,15 +366,14 @@ fn read_score_readout(
 }
 
 fn read_choice_readout(
-    path: &Path,
-    catalog: &GgufCatalog,
+    catalog: &BigHeadCatalog<'_>,
     config: &BigHeadConfig,
 ) -> Result<Option<ChoiceReadout>> {
     let prefix = "bighead.choice.";
     if config.schema_version.as_deref() != Some(CHOICE_READOUT_SCHEMA_VERSION) {
         ensure!(
             !catalog.metadata.keys().any(|key| key.starts_with(prefix))
-                && !catalog.tensors.iter().any(|t| t.name.starts_with(prefix)),
+                && !catalog.tensors.keys().any(|name| name.starts_with(prefix)),
             "BigHead choice route data requires schema 8"
         );
         return Ok(None);
@@ -327,7 +406,6 @@ fn read_choice_readout(
         "BigHead choice calibration has an invalid temperature or uniform mass"
     );
     let weights = read_f32_tensor(
-        path,
         catalog,
         "bighead.choice.token_rows",
         &[SLOT_COUNT as u64, config.hidden_size as u64],
@@ -361,22 +439,24 @@ fn required_usize(metadata: &BTreeMap<String, Value>, key: &str) -> Result<usize
     .context("{key} exceeds usize")
 }
 
-fn read_weights(path: &Path, catalog: &GgufCatalog, cfg: &BigHeadConfig) -> Result<BigHeadWeights> {
+fn read_weights(catalog: &BigHeadCatalog<'_>, cfg: &BigHeadConfig) -> Result<BigHeadWeights> {
     let h = cfg.hidden_size as u64;
     let d = cfg.pointer_dim as u64;
     let mut weights = BigHeadWeights {
-        norm_weight: read_f32_tensor(path, catalog, "bighead.norm.weight", &[h])?,
-        norm_bias: read_f32_tensor(path, catalog, "bighead.norm.bias", &[h])?,
-        q: read_f32_tensor(path, catalog, "bighead.q.weight", &[d, h])?,
-        k: read_f32_tensor(path, catalog, "bighead.k.weight", &[d, h])?,
+        norm_weight: read_f32_tensor(catalog, "bighead.norm.weight", &[h])?,
+        norm_bias: read_f32_tensor(catalog, "bighead.norm.bias", &[h])?,
+        q: read_f32_tensor(catalog, "bighead.q.weight", &[d, h])?,
+        k: read_f32_tensor(catalog, "bighead.k.weight", &[d, h])?,
         q_bias: None,
         k_bias: None,
     };
     // Projection biases are required only when the head was packaged with a
     // torch-default nn.Linear; a bias=False head ships without them.
-    if has_tensor(catalog, "bighead.q.bias") || has_tensor(catalog, "bighead.k.bias") {
-        weights.q_bias = Some(read_f32_tensor(path, catalog, "bighead.q.bias", &[d])?);
-        weights.k_bias = Some(read_f32_tensor(path, catalog, "bighead.k.bias", &[d])?);
+    if catalog.tensors.contains_key("bighead.q.bias")
+        || catalog.tensors.contains_key("bighead.k.bias")
+    {
+        weights.q_bias = Some(read_f32_tensor(catalog, "bighead.q.bias", &[d])?);
+        weights.k_bias = Some(read_f32_tensor(catalog, "bighead.k.bias", &[d])?);
     }
     // A NaN or infinity in any pointer tensor survives decoding and the shape
     // check, and would turn every score it touches into a NaN probability.
@@ -402,26 +482,14 @@ fn read_weights(path: &Path, catalog: &GgufCatalog, cfg: &BigHeadConfig) -> Resu
     Ok(weights)
 }
 
-fn has_tensor(catalog: &GgufCatalog, name: &str) -> bool {
-    catalog.tensors.iter().any(|tensor| tensor.name == name)
-}
-
 /// Reads one fp32 tensor payload from the artifact. The catalog reader parses
 /// the GGUF structure and resolves absolute payload offsets; the bytes
 /// themselves are read here, once, per tensor the head needs.
-fn read_f32_tensor(
-    path: &Path,
-    catalog: &GgufCatalog,
-    name: &str,
-    dims: &[u64],
-) -> Result<Vec<f32>> {
-    let tensor = catalog
-        .tensors
-        .iter()
-        .find(|tensor| tensor.name == name)
-        .with_context(|| {
-            format!("model GGUF carries bighead.* keys but is missing tensor {name}")
-        })?;
+fn read_f32_tensor(catalog: &BigHeadCatalog<'_>, name: &str, dims: &[u64]) -> Result<Vec<f32>> {
+    let source = catalog.tensors.get(name).with_context(|| {
+        format!("model GGUF carries bighead.* keys but is missing tensor {name}")
+    })?;
+    let tensor = &source.tensor;
     ensure!(
         tensor.ggml_type == GGML_TYPE_F32,
         "bighead tensor {name} must be fp32 (ggml type {GGML_TYPE_F32}), got type {}",
@@ -445,11 +513,11 @@ fn read_f32_tensor(
         .checked_add(byte_len as u64)
         .context("bighead tensor {name} payload offset overflow")?;
     ensure!(
-        end <= catalog.artifact_bytes,
+        end <= source.artifact_bytes,
         "bighead tensor {name} payload extends past the artifact"
     );
-    let mut file =
-        File::open(path).with_context(|| format!("open GGUF artifact {}", path.display()))?;
+    let mut file = File::open(source.path)
+        .with_context(|| format!("open GGUF artifact {}", source.path.display()))?;
     file.seek(SeekFrom::Start(tensor.data_offset))
         .with_context(|| format!("seek to bighead tensor {name}"))?;
     let mut bytes = vec![0_u8; byte_len];
@@ -654,6 +722,48 @@ mod tests {
         assert_eq!(weights.q_bias.as_deref(), Some(&[0.5, 0.6][..]));
         assert_eq!(weights.k_bias.as_deref(), Some(&[0.7, 0.8][..]));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reads_head_tensors_from_later_gguf_parts() {
+        let (metadata, tensors) = head_specs();
+        let parts = [
+            write_gguf(&metadata, &[]),
+            write_gguf(&[], &tensors[..3]),
+            write_gguf(&[], &tensors[3..]),
+        ];
+        let result = load_bighead_from_gguf_parts(&parts);
+        for part in parts {
+            fs::remove_file(part).unwrap();
+        }
+        let (config, weights) = result.unwrap().unwrap();
+        assert!(config.lora_required);
+        assert_eq!(weights.norm_weight, tensors[0].values);
+        assert_eq!(weights.q, tensors[2].values);
+        assert_eq!(weights.k, tensors[3].values);
+        assert_eq!(weights.k_bias.as_ref(), Some(&tensors[5].values));
+    }
+
+    #[test]
+    fn reads_head_payloads_instead_of_metadata_carrier_descriptors() {
+        let (mut metadata, tensors) = head_specs();
+        metadata.push(kv_bool(METADATA_ONLY_KEY, true));
+        let primary = write_gguf(&metadata, &tensors);
+        let data_start = read_gguf_metadata_catalog(&primary).unwrap().data_start;
+        File::options()
+            .write(true)
+            .open(&primary)
+            .unwrap()
+            .set_len(data_start)
+            .unwrap();
+        let payload = write_gguf(&[], &tensors);
+        let result = load_bighead_from_gguf_parts(&[&primary, &payload]);
+        fs::remove_file(primary).unwrap();
+        fs::remove_file(payload).unwrap();
+        let (config, weights) = result.unwrap().unwrap();
+        assert!(config.lora_required);
+        assert_eq!(weights.q, tensors[2].values);
+        assert_eq!(weights.k, tensors[3].values);
     }
 
     #[test]

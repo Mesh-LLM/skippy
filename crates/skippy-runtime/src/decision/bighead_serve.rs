@@ -11,10 +11,16 @@
 //! loader attaches a BigHead artifact to `StageModel`; its decision dispatch
 //! creates the session and provides the hidden-state reader for one call.
 
+use std::ops::Range;
+
 use super::bighead::{BigHeadConfig, BigHeadWeights, kind_probabilities, pointer_logits};
 use super::bighead_choice::ChoiceReadout;
 use super::bighead_score::ScoreReadout;
 use super::{DecisionError, DecisionModel, DecisionOutput, DecisionRequest};
+
+pub(super) const ANSWER_MARKER: &str = "<answer>";
+const OPTIONS_OPEN: &str = "<options>\n";
+const OPTIONS_CLOSE: &str = "</options>\n</question>\n";
 
 /// Renders one question's prompt and records where hidden states are read.
 pub struct RenderedQuestion {
@@ -32,8 +38,72 @@ pub struct RenderedQuestion {
     pub kind: String,
     /// Exact option lines, including labels and descriptions from training.
     pub option_lines: Vec<String>,
+    /// Byte ranges in `prompt`, including each option's terminating newline.
+    pub(super) option_spans: Vec<Range<usize>>,
     /// Number of offered options.
     pub n_options: usize,
+}
+
+impl RenderedQuestion {
+    /// Recovers the option spans of a pre-rendered training prompt without
+    /// changing its text. The supplied lines must match its final options block.
+    pub fn from_prompt(
+        key: String,
+        prompt: String,
+        kind: String,
+        option_lines: Vec<String>,
+    ) -> Result<Self, DecisionError> {
+        let invalid_options = || {
+            DecisionError::InvalidRequest(format!(
+                "BigHead prompt for {key:?} does not end with its declared option lines"
+            ))
+        };
+        let mut prefix = prompt
+            .strip_suffix(ANSWER_MARKER)
+            .and_then(|prefix| prefix.strip_suffix(OPTIONS_CLOSE))
+            .ok_or_else(invalid_options)?;
+        let mut option_spans = Vec::with_capacity(option_lines.len());
+        for line in option_lines.iter().rev() {
+            let end = prefix.len();
+            prefix = prefix
+                .strip_suffix('\n')
+                .and_then(|prefix| prefix.strip_suffix(line))
+                .ok_or_else(invalid_options)?;
+            option_spans.push(prefix.len()..end);
+        }
+        if !prefix.ends_with(OPTIONS_OPEN) {
+            return Err(invalid_options());
+        }
+        option_spans.reverse();
+        Ok(Self::with_spans(
+            key,
+            prompt,
+            kind,
+            option_lines,
+            option_spans,
+        ))
+    }
+
+    fn with_spans(
+        key: String,
+        prompt: String,
+        kind: String,
+        option_lines: Vec<String>,
+        option_spans: Vec<Range<usize>>,
+    ) -> Self {
+        let n_options = option_spans.len();
+        Self {
+            key,
+            prompt,
+            answer_pos: usize::MAX,
+            option_positions: vec![usize::MAX; n_options],
+            prompt_token_count: 0,
+            kind,
+            option_lines,
+            option_spans,
+            n_options,
+        }
+    }
 }
 
 /// Renders the reference implementation's state/question/options layout so the
@@ -92,8 +162,9 @@ pub fn render(
             .as_ref()
             .map_or_else(String::new, render_content);
         let mut prompt =
-            format!("{state}<question type=\"{kind}\">\n{header}\n{instructions}\n<options>\n");
+            format!("{state}<question type=\"{kind}\">\n{header}\n{instructions}\n{OPTIONS_OPEN}");
         let mut option_lines = Vec::with_capacity(options.len());
+        let mut option_spans = Vec::with_capacity(options.len());
         for (index, (name, description)) in options.iter().enumerate() {
             let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
             let line = if description.is_empty() {
@@ -101,22 +172,21 @@ pub fn render(
             } else {
                 format!("{}. {name} — {description}", index + 1)
             };
+            let start = prompt.len();
             prompt.push_str(&line);
             prompt.push('\n');
+            option_spans.push(start..prompt.len());
             option_lines.push(line);
         }
-        prompt.push_str("</options>\n</question>\n");
+        prompt.push_str(OPTIONS_CLOSE);
         prompt.push_str(answer_marker);
-        out.push(RenderedQuestion {
-            key: question.key.clone(),
+        out.push(RenderedQuestion::with_spans(
+            question.key.clone(),
             prompt,
-            answer_pos: usize::MAX,
-            option_positions: (0..options.len()).map(|_| usize::MAX).collect(),
-            prompt_token_count: 0,
-            kind: kind.to_string(),
+            kind.to_string(),
             option_lines,
-            n_options: options.len(),
-        });
+            option_spans,
+        ));
     }
     Ok(out)
 }
@@ -253,7 +323,7 @@ impl BigHeadModel {
         request: &DecisionRequest,
         provider: &mut dyn HiddenStateProvider,
     ) -> Result<DecisionOutput, DecisionError> {
-        let mut rendered = render(request, "<answer>")?;
+        let mut rendered = render(request, ANSWER_MARKER)?;
         let score_route = self.score_readout.as_ref().and_then(|readout| {
             rendered
                 .iter()
@@ -420,6 +490,23 @@ mod tests {
         assert_eq!(
             rendered[0].option_lines,
             ["1. a — first option", "2. b — second option"]
+        );
+        let question = &rendered[0];
+        let exported = RenderedQuestion::from_prompt(
+            question.key.clone(),
+            question.prompt.clone(),
+            question.kind.clone(),
+            question.option_lines.clone(),
+        )
+        .unwrap();
+        assert_eq!(question.option_spans, exported.option_spans);
+        assert_eq!(
+            &question.prompt[question.option_spans[0].clone()],
+            "1. a — first option\n"
+        );
+        assert_eq!(
+            &question.prompt[question.option_spans[1].clone()],
+            "2. b — second option\n"
         );
     }
 

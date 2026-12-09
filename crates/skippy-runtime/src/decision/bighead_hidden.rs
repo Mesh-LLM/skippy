@@ -10,25 +10,24 @@
 //!
 //! The seam stays testable without a loaded model: row access is a
 //! [`EmbeddingsSource`] trait, chunk prefill is an injected closure, and
-//! tokenization is an injected closure, so the position-resolution and
+//! token-piece lookup is an injected closure, so the position-resolution and
 //! batching math run against synthetic callbacks in tests.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::ops::Range;
+
 use super::DecisionError;
-use super::bighead_serve::{HiddenStateProvider, RenderedQuestion};
+use super::bighead_serve::{ANSWER_MARKER, HiddenStateProvider, RenderedQuestion};
 use crate::native;
 use crate::{StageModel, StageSession};
-
-/// The `<answer>` marker [`super::bighead_serve::render`] closes every prompt
-/// with; the provider resolves its token position.
-const ANSWER_MARKER: &str = "<answer>";
 
 /// Token indices of the hidden states one question reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuestionPositions {
     /// Token index of the `<answer>` marker's final token (the query side).
     pub answer: usize,
-    /// Token index of the final token of each option's `- option` line, in
-    /// option order.
+    /// Token index of the final token of each option's line, in option order.
     pub options: Vec<usize>,
 }
 
@@ -42,114 +41,81 @@ pub trait EmbeddingsSource {
     fn row(&self, index: i32) -> Result<Vec<f32>, DecisionError>;
 }
 
-/// Maps each rendered question's option lines and `<answer>` marker to token
-/// indices. `tokenize` is injected (native tokenizer in production, a fake in
-/// tests) and receives the full prompt once per question plus each option line
-/// standalone.
-///
-/// Positions are found by exact subsequence match: the full prompt is
-/// tokenized with specials; each numbered option line is tokenized without
-/// specials and located after the previous option's match. The `<answer>`
-/// marker closes the prompt, so the query position is its final token. A line
-/// whose tokens never appear (tokenizer boundary effects) is an
-/// invalid request, not a guessed position.
-///
-/// The read is done in embeddings mode, where llama.cpp marks every token of a
-/// batch as an output, so a target anywhere inside a chunk has a row to read
-/// once that chunk has decoded.
-type QuestionPositionsResult = Result<QuestionPositions, DecisionError>;
-
-type TokenizeFn<'a> = dyn FnMut(&str, bool) -> Result<Vec<i32>, DecisionError> + 'a;
-
-fn resolve_one(
+/// Maps the rendered option spans to tokens in the exact sequence passed to
+/// prefill. Match raw token pieces backwards from the end of the prompt, so
+/// repeated option text in the state or instructions cannot affect the match.
+fn resolve_positions(
     question: &RenderedQuestion,
-    tokenize: &mut TokenizeFn<'_>,
-) -> QuestionPositionsResult {
-    let full = tokenize(&question.prompt, true)?;
-    if full.is_empty() {
-        return Err(DecisionError::InvalidRequest(
-            "BigHead prompt produced no tokens".into(),
-        ));
-    }
+    full: &[i32],
+    plain: &[i32],
+    mut token_piece: impl FnMut(i32) -> Result<Vec<u8>, DecisionError>,
+    pieces: &mut HashMap<i32, Vec<u8>>,
+) -> Result<QuestionPositions, DecisionError> {
     if !question.prompt.ends_with(ANSWER_MARKER) {
         return Err(DecisionError::Backend(anyhow::anyhow!(
             "rendered BigHead prompt is missing the {ANSWER_MARKER} marker"
         )));
     }
-    if question.option_lines.len() != question.n_options {
-        return Err(DecisionError::Backend(anyhow::anyhow!(
-            "rendered question {:?} has {} labels for {} options",
-            question.kind,
-            question.option_lines.len(),
-            question.n_options
+    let content = prompt_token_range(full, plain).ok_or_else(|| {
+        DecisionError::InvalidRequest("tokenizer could not locate BigHead prompt tokens".into())
+    })?;
+    let answer = content.end - 1;
+    let mut options = Vec::with_capacity(question.option_spans.len());
+    let mut spans = question.option_spans.iter().rev().peekable();
+    let mut remaining_prompt = question.prompt.as_bytes();
+    for (index, &token) in full
+        .iter()
+        .enumerate()
+        .take(content.end)
+        .skip(content.start)
+        .rev()
+    {
+        let Some(span) = spans.peek() else {
+            break;
+        };
+        let piece = match pieces.entry(token) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(token_piece(token)?),
+        };
+        let end = remaining_prompt.len();
+        remaining_prompt = remaining_prompt
+            .strip_suffix(piece.as_slice())
+            .ok_or_else(|| {
+                DecisionError::InvalidRequest(format!(
+                    "tokenizer could not align the BigHead options for question {:?}",
+                    question.key
+                ))
+            })?;
+        if !piece.is_empty() && remaining_prompt.len() >= span.start && end <= span.end {
+            options.push(index);
+            spans.next();
+        } else if end <= span.start {
+            break;
+        }
+    }
+    if let Some(span) = spans.next() {
+        return Err(DecisionError::InvalidRequest(format!(
+            "tokenizer produced no token inside the BigHead option at bytes {}..{} for question {:?}",
+            span.start, span.end, question.key
         )));
     }
-    let answer = answer_position(&question.prompt, &full, tokenize)?;
-    let mut options = Vec::with_capacity(question.option_lines.len());
-    let mut cursor = 0usize;
-    for option_line in &question.option_lines {
-        let line = format!("{option_line}\n");
-        let line_tokens = tokenize(&line, false)?;
-        let Some(start) = find_subsequence(&full[cursor..], &line_tokens) else {
-            return Err(DecisionError::InvalidRequest(format!(
-                "tokenizer could not place the option line {line:?} in the BigHead prompt"
-            )));
-        };
-        let base = cursor + start;
-        options.push(base + line_tokens.len() - 1);
-        cursor = base + line_tokens.len();
-    }
+    options.reverse();
     Ok(QuestionPositions { answer, options })
 }
 
-/// Token index of the `<answer>` marker's final token in `full`, which was
-/// tokenized with specials. The marker closes the prompt, so the position is
-/// the end of its standalone tokenization, allowing for one token a vocabulary
-/// appends after it. A tokenizer that splits the marker differently in context
-/// does not match that way: the prompt is then tokenized without its specials,
-/// and the marker's final token is the last of those, whatever follows them.
-fn answer_position(
-    prompt: &str,
-    full: &[i32],
-    tokenize: &mut TokenizeFn<'_>,
-) -> Result<usize, DecisionError> {
-    let marker = tokenize(ANSWER_MARKER, false)?;
-    for trailing in [0, 1] {
-        if trailing < full.len() && full[..full.len() - trailing].ends_with(&marker) {
-            return Ok(full.len() - trailing - 1);
-        }
-    }
-    let plain = tokenize(prompt, false)?;
-    // The specials sit at the ends of the prompt, so the prompt's own tokens
-    // end where their last occurrence inside `full` ends; whatever follows
-    // them was appended by the vocabulary.
-    let trailing = if plain.is_empty() || plain.len() > full.len() {
-        0
-    } else {
-        full.windows(plain.len())
-            .rposition(|window| window == plain.as_slice())
-            .map_or(0, |start| full.len() - start - plain.len())
-    };
-    Ok(full.len() - trailing - 1)
-}
-
-pub fn resolve_positions(
-    rendered: &[RenderedQuestion],
-    tokenize: &mut TokenizeFn<'_>,
-) -> Result<Vec<QuestionPositions>, DecisionError> {
-    rendered
-        .iter()
-        .map(|question| resolve_one(question, tokenize))
-        .collect()
-}
-
-fn find_subsequence(haystack: &[i32], needle: &[i32]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > haystack.len() {
+/// llama.cpp can add one beginning token and one ending token. The final
+/// content token belongs to the answer marker even if it merges with the
+/// preceding newline in context.
+fn prompt_token_range(full: &[i32], plain: &[i32]) -> Option<Range<usize>> {
+    if plain.is_empty() || full.len().checked_sub(plain.len())? > 2 {
         return None;
     }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    let mut matches = (0..=1).filter_map(|start| {
+        let end = start + plain.len();
+        (full.get(start..end) == Some(plain) && full.len() - end <= 1).then_some(start..end)
+    });
+    let range = matches.next()?;
+    matches.next().is_none().then_some(range)
 }
 
 /// Prefills `prompt_tokens` in `batch_size` chunks and reads the hidden-state
@@ -367,21 +333,34 @@ impl HiddenStateProvider for LlamaHiddenStateProvider<'_> {
             context: self.context,
         };
 
-        let raw_model = self.model.raw_model();
-        let mut tokenize = |text: &str, add_special: bool| {
+        let model = self.model;
+        let raw_model = model.raw_model();
+        let tokenize = |text: &str, add_special: bool| {
             native::tokenize(raw_model, text, add_special).map_err(DecisionError::Backend)
         };
-        let positions = resolve_positions(rendered, &mut tokenize)?;
         let source = LlamaEmbeddingsSource {
             context: self.context,
             n_embd: self.n_embd,
         };
         let mut states = Vec::with_capacity(rendered.len());
-        for (question, positions) in rendered.iter_mut().zip(positions) {
+        let mut pieces = HashMap::new();
+        for question in rendered {
+            let prompt_tokens = tokenize(&question.prompt, true)?;
+            let plain = tokenize(&question.prompt, false)?;
+            let positions = resolve_positions(
+                question,
+                &prompt_tokens,
+                &plain,
+                |token| {
+                    model
+                        .detokenize_bytes(&[token])
+                        .map_err(DecisionError::Backend)
+                },
+                &mut pieces,
+            )?;
             // Each question prefills independently: reset clears the previous
             // question's KV so its hidden states never bleed into this read.
             self.session.reset().map_err(DecisionError::Backend)?;
-            let prompt_tokens = tokenize(&question.prompt, true)?;
             question.prompt_token_count = prompt_tokens.len();
             states.push(collect_hidden_states(
                 &source,
@@ -421,123 +400,97 @@ mod tests {
         }
     }
 
-    fn question(n_options: usize, labels: &[&str]) -> RenderedQuestion {
-        RenderedQuestion {
-            key: String::new(),
-            prompt: String::new(),
-            answer_pos: usize::MAX,
-            option_positions: vec![usize::MAX; n_options],
-            prompt_token_count: 0,
-            kind: "choice".into(),
-            option_lines: labels
-                .iter()
-                .enumerate()
-                .map(|(index, label)| format!("{}. {label}", index + 1))
-                .collect(),
-            n_options,
-        }
+    fn question(prompt: &str, option_lines: &[&str]) -> RenderedQuestion {
+        RenderedQuestion::from_prompt(
+            "test".into(),
+            prompt.into(),
+            "choice".into(),
+            option_lines.iter().map(|line| (*line).into()).collect(),
+        )
+        .unwrap()
     }
 
     #[test]
-    fn resolves_option_lines_and_answer_marker() {
-        // Stable token IDs avoid collisions between unrelated words of equal length.
-        let mut vocab = std::collections::HashMap::new();
-        let mut tokens = |text: &str, _add_special: bool| {
-            Ok(text
-                .split_whitespace()
-                .map(|word| {
-                    if let Some(id) = vocab.get(word) {
-                        *id
-                    } else {
-                        let id = i32::try_from(vocab.len()).unwrap();
-                        vocab.insert(word.to_string(), id);
-                        id
-                    }
-                })
-                .collect())
-        };
-        let mut q = question(2, &["true", "false"]);
-        q.prompt = "<state>\nsky is blue\n</state>\n<question type=\"choice\">\nSelect exactly one option.\ncolor?\n<options>\n1. true\n2. false\n</options>\n</question>\n<answer>".into();
-        let positions = resolve_positions(&[q], &mut tokens).unwrap();
-        // The question has options at tokens 14 and 16, followed by `<answer>`.
-        assert_eq!(positions[0].options, vec![14, 16]);
-        assert_eq!(positions[0].answer, 19);
+    fn resolves_options_from_the_rendered_block_even_when_the_state_quotes_them() {
+        let q = question(
+            "<state>\n1. a — alpha\n</state>\n<question type=\"choice\">\n\
+             1. a — alpha\n<options>\n1. a — alpha\n2. b\n</options>\n</question>\n<answer>",
+            &["1. a — alpha", "2. b"],
+        );
+        let vocab: &[&[u8]] = &[
+            b"<state>\n",
+            "1. a — alpha\n".as_bytes(),
+            b"</state>\n<question type=\"choice\">\n",
+            b"<options>\n",
+            b"2. b",
+            b"\n",
+            b"</options>\n</question>",
+            b"\n<answer>",
+        ];
+        let plain = [0, 1, 2, 1, 3, 1, 4, 5, 6, 7];
+        let positions = resolve_positions(
+            &q,
+            &plain,
+            &plain,
+            |id| Ok(vocab[id as usize].to_vec()),
+            &mut HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(positions.options, [5, 7]);
+        assert_eq!(positions.answer, 9);
     }
 
     #[test]
-    fn answer_marker_is_located_before_an_appended_eos() {
-        // A vocabulary that appends EOS with the special tokens leaves the
-        // marker one token before the end of the prompt.
-        let mut tokens = |text: &str, add_special: bool| {
-            let mut ids: Vec<i32> = text
-                .split_whitespace()
-                .map(|word| word.len() as i32)
+    fn uses_in_context_tokens_with_or_without_bos_and_eos() {
+        let q = question(
+            "<options>\n1. a\n2. b\n</options>\n</question>\n<answer>",
+            &["1. a", "2. b"],
+        );
+        let vocab: &[&[u8]] = &[
+            b"<options>\n1.",
+            b" a\n",
+            b"2. b",
+            b"\n</options>\n</question>",
+            b"\n<answer>",
+        ];
+        let plain = [0, 1, 2, 3, 4];
+        for (bos, eos) in [(false, false), (true, false), (false, true), (true, true)] {
+            let full: Vec<_> = bos
+                .then_some(-1)
+                .into_iter()
+                .chain(plain)
+                .chain(eos.then_some(-2))
                 .collect();
-            if add_special {
-                ids.push(-1);
-            }
-            Ok(ids)
-        };
-        let mut q = question(1, &["true"]);
-        q.prompt = "state\n1. true\n<answer>".into();
-        let positions = resolve_positions(&[q], &mut tokens).unwrap();
-        assert_eq!(positions[0].answer, 3);
-    }
-
-    #[test]
-    fn answer_marker_is_located_when_the_tokenizer_splits_it_differently_in_context() {
-        // A vocabulary that adds special tokens at the ends of the prompt and
-        // reads the marker in context as one token with the newline before it:
-        // the marker's standalone tokens are not at the end of the prompt, so
-        // the position is the marker's own token, before an appended EOS.
-        for (bos, eos, expected) in [
-            (false, true, 3),
-            (true, true, 4),
-            (true, false, 4),
-            (false, false, 3),
-        ] {
-            let mut tokens = |text: &str, add_special: bool| {
-                let mut ids: Vec<i32> = Vec::new();
-                if let Some(head) = text.strip_suffix("\n<answer>") {
-                    ids.extend(head.split_whitespace().map(|word| word.len() as i32));
-                    ids.push(77);
-                } else if text == ANSWER_MARKER {
-                    ids.push(8);
-                } else {
-                    ids.extend(text.split_whitespace().map(|word| word.len() as i32));
-                }
-                if add_special {
-                    if bos {
-                        ids.insert(0, -2);
-                    }
-                    if eos {
-                        ids.push(-1);
-                    }
-                }
-                Ok(ids)
-            };
-            let mut q = question(1, &["true"]);
-            q.prompt = "state\n1. true\n<answer>".into();
-            let positions = resolve_positions(&[q], &mut tokens).unwrap();
-            assert_eq!(positions[0].answer, expected, "bos={bos} eos={eos}");
+            let positions = resolve_positions(
+                &q,
+                &full,
+                &plain,
+                |id| Ok(vocab[id as usize].to_vec()),
+                &mut HashMap::new(),
+            )
+            .unwrap();
+            let shift = usize::from(bos);
+            assert_eq!(positions.options, [1 + shift, 2 + shift]);
+            assert_eq!(positions.answer, 4 + shift);
         }
     }
 
     #[test]
-    fn unplaceable_option_line_is_invalid_request() {
-        // Tokenizer that never emits the "- x" line as written.
-        let mut tokens = |text: &str, _add_special: bool| {
-            if text.starts_with("1. ") {
-                return Ok(vec![-1]); // never matches the prompt's tokens
-            }
-            Ok(text
-                .split_whitespace()
-                .map(|word| word.len() as i32)
-                .collect())
-        };
-        let mut q = question(1, &["true"]);
-        q.prompt = "state\n1. true\n<answer>".into();
-        let error = resolve_positions(&[q], &mut tokens).unwrap_err();
+    fn rejects_options_without_a_matching_token() {
+        let q = question(
+            "<options>\n1. a\n</options>\n</question>\n<answer>",
+            &["1. a"],
+        );
+        let tokens = [0, 1];
+        let vocab: &[&[u8]] = &[b"<options>\n1. a\n</options>", b"\n</question>\n<answer>"];
+        let error = resolve_positions(
+            &q,
+            &tokens,
+            &tokens,
+            |id| Ok(vocab[id as usize].to_vec()),
+            &mut HashMap::new(),
+        )
+        .unwrap_err();
         assert!(matches!(error, DecisionError::InvalidRequest(_)));
     }
 

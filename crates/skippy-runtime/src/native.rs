@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow};
 use skippy_ffi::{LlamaLoraAdapter, Model as RawModel};
 
-use crate::decision::bighead_gguf::load_bighead_backend;
+use crate::decision::bighead_gguf::load_bighead_backend_from_parts;
 use crate::decision::bighead_hidden::LlamaHiddenStateProvider;
 use crate::decision::bighead_serve::BigHeadModel;
 use crate::decision::bighead_serve::{HiddenStateProvider, RenderedQuestion};
@@ -169,16 +169,38 @@ fn classify_model_state(recurrent: bool, hybrid: bool, diffusion: bool) -> Model
     }
 }
 
-fn load_bighead_for_path(path: &Path) -> Result<Option<BigHeadModel>> {
-    // Presence is decided by content, not by file name: the native loader has
-    // already opened this path as a GGUF, whatever an artifact store named it.
-    load_bighead_backend(path)
-        .with_context(|| format!("load BigHead backend from GGUF {}", path.display()))
+fn opened_gguf_parts(model: &StageModel, primary: PathBuf) -> Result<Vec<PathBuf>> {
+    let numbered = primary
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(skippy_model_ref::split_gguf_shard_info);
+    if numbered.is_none() {
+        return Ok(vec![primary]);
+    }
+    // SAFETY: the StageModel owns the opened native model.
+    let llama_model: *const skippy_ffi::Opaque =
+        unsafe { skippy_ffi::skippy_model_llama_model(model.raw_model()) }.cast();
+    if llama_model.is_null() {
+        return Ok(vec![primary]);
+    }
+    // SAFETY: the checked pointer is valid for the lifetime of model.
+    let split_count = unsafe { skippy_ffi::llama_model_meta_val_str(llama_model, "split.count") }
+        .and_then(|value| value.parse::<u16>().ok());
+    if split_count.is_none_or(|count| count <= 1) {
+        return Ok(vec![primary]);
+    }
+
+    let mut parts = crate::stage_planning::gguf_shard_paths(&primary)?;
+    // Preserve the first filename used by the native loader for adapter discovery.
+    parts[0] = primary;
+    Ok(parts)
 }
 
-fn install_bighead_for_path(model: &mut StageModel, path: &Path) -> Result<()> {
-    let bighead = load_bighead_for_path(path)?;
-    let adapter_path = path.with_extension("lora.gguf");
+fn install_bighead_for_parts(model: &mut StageModel, paths: &[impl AsRef<Path>]) -> Result<()> {
+    let primary = paths.first().context("no GGUF model parts")?.as_ref();
+    let bighead = load_bighead_backend_from_parts(paths)
+        .with_context(|| format!("load BigHead backend for {}", primary.display()))?;
+    let adapter_path = primary.with_extension("lora.gguf");
     let lora_required = bighead.as_ref().is_some_and(BigHeadModel::lora_required);
     if lora_required && !adapter_path.is_file() {
         return Err(anyhow!(
@@ -517,7 +539,8 @@ impl StageModel {
         open_result?;
         let mut model =
             Self::from_opened_raw(raw, Some(source_gguf.clone()), config, null_handle_message)?;
-        install_bighead_for_path(&mut model, &source_gguf)?;
+        let parts = opened_gguf_parts(&model, source_gguf)?;
+        install_bighead_for_parts(&mut model, &parts)?;
         Ok(model)
     }
 
@@ -533,8 +556,10 @@ impl StageModel {
             skippy_model_ref::validate_gguf_model_path(path.as_ref())
                 .map_err(anyhow::Error::msg)?;
         }
-        // GGUF split files store metadata and the model-wide head on part 1.
-        let model_path = std::path::absolute(paths[0].as_ref())?;
+        let absolute_paths = paths
+            .iter()
+            .map(|path| std::path::absolute(path.as_ref()))
+            .collect::<std::io::Result<Vec<_>>>()?;
         let use_events = event_queue.is_some() && runtime_events::model_open_events_supported();
         let begin_label = if use_events {
             "skippy_model_open_from_parts_with_events begin"
@@ -561,9 +586,9 @@ impl StageModel {
             path_list,
             config.native_log_summary()
         ));
-        let paths = paths
+        let paths = absolute_paths
             .iter()
-            .map(|path| path_to_cstring(path.as_ref(), "part path"))
+            .map(|path| path_to_cstring(path, "part path"))
             .collect::<Result<Vec<_>>>()?;
         let path_ptrs = paths.iter().map(|path| path.as_ptr()).collect::<Vec<_>>();
         let raw_config = config.as_raw()?;
@@ -628,7 +653,7 @@ impl StageModel {
         }
         open_result?;
         let mut model = Self::from_opened_raw(raw, None, config, null_handle_message)?;
-        install_bighead_for_path(&mut model, &model_path)?;
+        install_bighead_for_parts(&mut model, &absolute_paths)?;
         Ok(model)
     }
 

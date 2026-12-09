@@ -2,29 +2,31 @@
 //!
 //! ```sh
 //! cargo run -p skippy-runtime --example export_bighead_features -- \
-//!   --model <model.gguf> --input examples.jsonl --out <directory>
+//!   --model ./model.gguf --input ./examples.jsonl --out ./features
 //! ```
 //!
 //! Input is JSONL with `sample_id`, `task`, `prompt`, `kind`, `option_lines`,
 //! `label`, `weight`, and optional `label_dist`/`teacher`. Output is a compact
 //! little-endian f32 feature stream plus JSONL row metadata and a hash manifest.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use skippy_runtime::decision::bighead_gguf::load_bighead_from_gguf;
+use skippy_runtime::decision::bighead_gguf::load_bighead_from_gguf_parts;
 use skippy_runtime::decision::bighead_serve::RenderedQuestion;
 use skippy_runtime::{RuntimeConfig, StageModel, gguf_shard_paths};
 
 const PROGRESS_INTERVAL: usize = 100;
+const CONTEXT_SIZE: u32 = 3072;
+const OUTPUT_LOCK_NAME: &str = ".export.lock";
+const PROGRESS_TEMP_NAME: &str = "progress.json.tmp";
 
 struct Progress<'a> {
     examples: usize,
@@ -43,25 +45,103 @@ struct Args {
     output: PathBuf,
 }
 
+struct DecodedRow {
+    fields: Value,
+    prompt: String,
+    kind: String,
+    split: &'static str,
+    option_lines: Vec<String>,
+    label: u64,
+}
+
+struct ModelInputs {
+    paths: Vec<PathBuf>,
+    part_digests: Vec<(String, String)>,
+    digest: String,
+    adapter_digest: Option<String>,
+}
+
+impl ModelInputs {
+    fn inspect(model: &Path) -> Result<Self> {
+        ensure!(
+            model.is_file(),
+            "model file does not exist: {}",
+            model.display()
+        );
+        let paths = model_parts_as_named(model)?;
+        let (head, _) = load_bighead_from_gguf_parts(&paths)
+            .context("read BigHead head")?
+            .ok_or_else(|| anyhow!("model carries no BigHead: {}", model.display()))?;
+        let adapter = adapter_loaded_by_runtime(&paths);
+        let adapter_present = adapter.is_file();
+        ensure!(
+            !head.lora_required || adapter_present,
+            "required decision LoRA sidecar is missing: {}",
+            adapter.display()
+        );
+
+        eprintln!(
+            "[features] hashing model and decision LoRA: {}",
+            model.display()
+        );
+        let part_digests = paths
+            .iter()
+            .map(|path| {
+                Ok((
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    sha256_file(path)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let digest = combined_model_sha256(&part_digests);
+        let adapter_digest = adapter_present.then(|| sha256_file(&adapter)).transpose()?;
+        Ok(Self {
+            paths,
+            part_digests,
+            digest,
+            adapter_digest,
+        })
+    }
+
+    fn load(&self, config: &RuntimeConfig) -> Result<StageModel> {
+        let adapter_present = self.adapter_digest.is_some();
+        eprintln!(
+            "[features] loading model on GPU; ctx={}; decision LoRA {}",
+            config.ctx_size,
+            if adapter_present { "present" } else { "absent" }
+        );
+        let load_heartbeat = LoadHeartbeat::start();
+        let model =
+            StageModel::open_from_parts(&self.paths, config).context("load BigHead model parts")?;
+        drop(load_heartbeat);
+        ensure!(
+            model.has_bighead_lora_adapter() == adapter_present,
+            "runtime's BigHead LoRA adapter presence differs from the hashed inputs"
+        );
+        eprintln!("[features] model loaded; BigHead is attached");
+        Ok(model)
+    }
+}
+
 struct LoadHeartbeat {
-    stop: Arc<AtomicBool>,
+    stop: Sender<()>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl LoadHeartbeat {
     fn start() -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_stop = Arc::clone(&stop);
+        let (stop, stopped) = mpsc::channel();
         let worker = thread::spawn(move || {
             let start = Instant::now();
-            while !worker_stop.load(Ordering::Relaxed) {
-                thread::sleep(std::time::Duration::from_secs(30));
-                if !worker_stop.load(Ordering::Relaxed) {
-                    eprintln!(
-                        "[features] model load still active; elapsed_s={}",
-                        start.elapsed().as_secs()
-                    );
-                }
+            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_secs(30))
+            {
+                eprintln!(
+                    "[features] model load still active; elapsed_s={}",
+                    start.elapsed().as_secs()
+                );
             }
         });
         Self {
@@ -73,7 +153,7 @@ impl LoadHeartbeat {
 
 impl Drop for LoadHeartbeat {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.stop.send(());
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -83,52 +163,16 @@ impl Drop for LoadHeartbeat {
 fn main() -> Result<()> {
     let args = parse_args()?;
     ensure!(
-        args.model.is_file(),
-        "model file does not exist: {}",
-        args.model.display()
-    );
-    ensure!(
         args.input.is_file(),
         "input JSONL does not exist: {}",
         args.input.display()
     );
-    let (head, _) = load_bighead_from_gguf(&args.model)
-        .context("read BigHead head")?
-        .ok_or_else(|| anyhow!("model carries no BigHead: {}", args.model.display()))?;
-    let model_parts = model_parts_as_named(&args.model)?;
-    let adapter = adapter_loaded_by_runtime(&model_parts);
-    if head.lora_required {
-        ensure!(
-            adapter.is_file(),
-            "required decision LoRA sidecar is missing: {}",
-            adapter.display()
-        );
-    }
+    let model_inputs = ModelInputs::inspect(&args.model)?;
+    let model_sha256 = &model_inputs.digest;
+    let adapter_sha256 = model_inputs.adapter_digest.as_deref();
+    let (input, input_sha256) = snapshot_input(&args.input)?;
 
-    eprintln!(
-        "[features] hashing model and LoRA; input={}",
-        args.input.display()
-    );
-    let model_part_digests = model_parts
-        .iter()
-        .map(|path| {
-            Ok((
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string(),
-                sha256_file(path)?,
-            ))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let model_sha256 = combined_model_sha256(&model_part_digests);
-    let adapter_sha256 = if adapter.is_file() {
-        Some(sha256_file(&adapter)?)
-    } else {
-        None
-    };
-    let input_sha256 = sha256_file(&args.input)?;
-
+    let _output_lock = lock_output(&args.output)?;
     let manifest_path = args.output.join("manifest.json");
     let progress_path = args.output.join("progress.json");
     ensure!(
@@ -140,34 +184,17 @@ fn main() -> Result<()> {
         &args.output,
         &progress_path,
         &input_sha256,
-        &model_sha256,
-        adapter_sha256.as_deref(),
+        model_sha256,
+        adapter_sha256,
     )?;
 
-    eprintln!(
-        "[features] loading model on GPU; ctx=3072; decision LoRA {}",
-        if head.lora_required {
-            "required"
-        } else {
-            "absent"
-        }
-    );
     let config = RuntimeConfig {
-        ctx_size: 3072,
+        ctx_size: CONTEXT_SIZE,
         n_gpu_layers: -1,
         ..RuntimeConfig::default()
     };
-    let load_heartbeat = LoadHeartbeat::start();
-    let model =
-        StageModel::open_from_parts(&model_parts, &config).context("load BigHead model parts")?;
-    drop(load_heartbeat);
-    ensure!(
-        model.has_bighead_lora_adapter() == adapter.is_file(),
-        "runtime did not attach the BigHead LoRA adapter found beside the model"
-    );
-    eprintln!("[features] model loaded; BigHead is attached");
+    let model = model_inputs.load(&config)?;
 
-    let input = BufReader::new(File::open(&args.input).context("open input JSONL")?);
     let feature_path = args.output.join("features.f32le");
     let records_path = args.output.join("records.jsonl");
     let feature_file = OpenOptions::new()
@@ -192,58 +219,28 @@ fn main() -> Result<()> {
         if seen <= count {
             continue;
         }
-        let row: Value = serde_json::from_str(&line)
-            .with_context(|| format!("parse input JSON on line {}", line_number + 1))?;
-        let prompt = required_string(&row, "prompt", line_number)?;
-        let kind = required_string(&row, "kind", line_number)?;
-        ensure!(
-            matches!(kind, "noul" | "choice" | "score"),
-            "line {} has unsupported kind {kind:?}",
-            line_number + 1
-        );
-        let split = row.get("split").and_then(Value::as_str).unwrap_or("train");
-        ensure!(
-            matches!(split, "train" | "validation"),
-            "line {} has unsupported split {split:?}",
-            line_number + 1
-        );
-        let option_lines = required_strings(&row, "option_lines", line_number)?;
-        ensure!(
-            !option_lines.is_empty(),
-            "line {} has no options",
-            line_number + 1
-        );
+        let DecodedRow {
+            fields,
+            prompt,
+            kind,
+            split,
+            option_lines,
+            label,
+        } = decode_row(&line, line_number)?;
         let token_count = model
-            .tokenize(prompt, true)
+            .tokenize(&prompt, true)
             .with_context(|| format!("tokenize sample on line {}", line_number + 1))?
             .len();
-        ensure!(
-            token_count <= config.ctx_size as usize,
-            "line {} is {token_count} tokens, exceeding runtime context {}",
-            line_number + 1,
-            config.ctx_size
-        );
+        validate_context(token_count, config.ctx_size, line_number)?;
         let n_options = option_lines.len();
-        let label = row
-            .get("label")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| anyhow!("line {} has no non-negative integer label", line_number + 1))?;
-        ensure!(
-            label < n_options as u64,
-            "line {} label is outside its option range",
-            line_number + 1
-        );
 
-        let mut rendered = [RenderedQuestion {
-            key: format!("line {}", line_number + 1),
-            prompt: prompt.to_string(),
-            answer_pos: usize::MAX,
-            option_positions: vec![usize::MAX; n_options],
-            prompt_token_count: 0,
-            kind: kind.to_string(),
-            option_lines: option_lines.clone(),
-            n_options,
-        }];
+        let mut rendered = [RenderedQuestion::from_prompt(
+            format!("line {}", line_number + 1),
+            prompt,
+            kind,
+            option_lines,
+        )
+        .with_context(|| format!("locate options for sample on line {}", line_number + 1))?];
         let hidden = model
             .collect_bighead_hidden_states(&mut rendered)
             .with_context(|| format!("extract features for sample on line {}", line_number + 1))?;
@@ -281,15 +278,15 @@ fn main() -> Result<()> {
             }
         }
         let record = json!({
-            "sample_id": row.get("sample_id").cloned().unwrap_or(json!(count)),
-            "task": row.get("task").cloned().unwrap_or(json!("unknown")),
+            "sample_id": fields.get("sample_id").cloned().unwrap_or(json!(count)),
+            "task": fields.get("task").cloned().unwrap_or(json!("unknown")),
             "split": split,
-            "kind": kind,
+            "kind": rendered[0].kind,
             "n_options": n_options,
             "label": label,
-            "weight": row.get("weight").cloned().unwrap_or(json!(1.0)),
-            "label_dist": row.get("label_dist"),
-            "teacher": row.get("teacher"),
+            "weight": fields.get("weight").cloned().unwrap_or(json!(1.0)),
+            "label_dist": fields.get("label_dist"),
+            "teacher": fields.get("teacher"),
             "float_offset": float_count,
             "float_count": states.len() * width,
             "prompt_tokens": rendered[0].prompt_token_count,
@@ -311,8 +308,8 @@ fn main() -> Result<()> {
                     hidden_size: hidden_size.unwrap_or_default(),
                     records_bytes: fs::metadata(&records_path)?.len(),
                     input_sha256: &input_sha256,
-                    model_sha256: &model_sha256,
-                    adapter_sha256: adapter_sha256.as_deref(),
+                    model_sha256,
+                    adapter_sha256,
                 },
             )?;
             eprintln!(
@@ -329,40 +326,118 @@ fn main() -> Result<()> {
     features.flush().context("flush features")?;
     records.flush().context("flush records")?;
     let hidden_size = hidden_size.ok_or_else(|| anyhow!("no hidden-state rows were written"))?;
+    let elapsed_seconds = start.elapsed().as_secs_f64();
+    publish_manifest(
+        &args.output,
+        Progress {
+            examples: count,
+            float_values: float_count,
+            hidden_size,
+            records_bytes: fs::metadata(&records_path)?.len(),
+            input_sha256: &input_sha256,
+            model_sha256,
+            adapter_sha256,
+        },
+        &model_inputs.part_digests,
+        elapsed_seconds,
+    )?;
+    eprintln!(
+        "[features] complete: {count} examples, hidden_size={hidden_size}, {elapsed_seconds:.1}s"
+    );
+    Ok(())
+}
+
+fn publish_manifest(
+    output: &Path,
+    progress: Progress<'_>,
+    model_part_digests: &[(String, String)],
+    elapsed_seconds: f64,
+) -> Result<()> {
+    let feature_path = output.join("features.f32le");
+    let records_path = output.join("records.jsonl");
     let manifest = json!({
         "schema_version": 1,
         "complete": true,
         "feature_dtype": "float32-le",
         "feature_row_order": "options_then_answer",
-        "context_size": 3072,
-        "hidden_size": hidden_size,
-        "examples": count,
-        "float_values": float_count,
+        "context_size": CONTEXT_SIZE,
+        "hidden_size": progress.hidden_size,
+        "examples": progress.examples,
+        "float_values": progress.float_values,
         "features_bytes": fs::metadata(&feature_path)?.len(),
-        "records_bytes": fs::metadata(&records_path)?.len(),
+        "records_bytes": progress.records_bytes,
         "features_sha256": sha256_file(&feature_path)?,
         "records_sha256": sha256_file(&records_path)?,
-        "input_sha256": input_sha256,
-        "q4_model_sha256": model_sha256,
+        "input_sha256": progress.input_sha256,
+        "q4_model_sha256": progress.model_sha256,
         "q4_model_parts": model_part_digests
             .iter()
             .map(|(name, digest)| json!({"file": name, "sha256": digest}))
             .collect::<Vec<_>>(),
-        "decision_lora_sha256": adapter_sha256,
+        "decision_lora_sha256": progress.adapter_sha256,
         "extractor": "skippy-runtime/examples/export_bighead_features.rs",
-        "elapsed_seconds": start.elapsed().as_secs_f64(),
+        "elapsed_seconds": elapsed_seconds,
     });
     // The checkpoint is removed only once the manifest is in place, so an
     // interrupted completion resumes instead of meeting a half-written manifest.
-    let temporary_manifest = args.output.join("manifest.json.tmp");
+    let temporary_manifest = output.join("manifest.json.tmp");
     fs::write(&temporary_manifest, serde_json::to_vec_pretty(&manifest)?)
         .context("write completion manifest")?;
-    fs::rename(&temporary_manifest, &manifest_path).context("publish completion manifest")?;
-    fs::remove_file(&progress_path).context("remove completed progress checkpoint")?;
-    eprintln!(
-        "[features] complete: {count} examples, hidden_size={}, {:.1}s",
-        hidden_size,
-        start.elapsed().as_secs_f64()
+    fs::rename(&temporary_manifest, output.join("manifest.json"))
+        .context("publish completion manifest")?;
+    let progress_path = output.join("progress.json");
+    if let Err(error) = fs::remove_file(&progress_path)
+        && error.kind() != ErrorKind::NotFound
+    {
+        eprintln!(
+            "[features] warning: could not remove completed checkpoint {}: {error}",
+            progress_path.display()
+        );
+    }
+    Ok(())
+}
+
+fn decode_row(line: &str, line_number: usize) -> Result<DecodedRow> {
+    let fields: Value = serde_json::from_str(line)
+        .with_context(|| format!("parse input JSON on line {}", line_number + 1))?;
+    let prompt = required_string(&fields, "prompt", line_number)?.to_owned();
+    let kind = required_string(&fields, "kind", line_number)?.to_owned();
+    ensure!(
+        matches!(kind.as_str(), "noul" | "choice" | "score"),
+        "line {} has unsupported kind {kind:?}",
+        line_number + 1
+    );
+    let split = row_split(&fields, line_number)?;
+    let option_lines = required_strings(&fields, "option_lines", line_number)?;
+    ensure!(
+        !option_lines.is_empty(),
+        "line {} has no options",
+        line_number + 1
+    );
+    let label = fields
+        .get("label")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| anyhow!("line {} has no non-negative integer label", line_number + 1))?;
+    ensure!(
+        label < option_lines.len() as u64,
+        "line {} label is outside its option range",
+        line_number + 1
+    );
+    Ok(DecodedRow {
+        fields,
+        prompt,
+        kind,
+        split,
+        option_lines,
+        label,
+    })
+}
+
+fn validate_context(token_count: usize, context_size: u32, line_number: usize) -> Result<()> {
+    ensure!(
+        token_count <= context_size as usize,
+        "line {} is {token_count} tokens, exceeding runtime context {context_size}",
+        line_number + 1
     );
     Ok(())
 }
@@ -388,15 +463,45 @@ fn adapter_loaded_by_runtime(model_parts: &[PathBuf]) -> PathBuf {
     model_parts[0].with_extension("lora.gguf")
 }
 
-/// An output directory that holds nothing a checkpoint refers to: no entry
-/// but the two streams, and those still empty.
+/// The OS releases the lock when the file closes, including after a crash.
+/// Keep the lock file in place so contenders always open the same file.
+fn lock_output(output: &Path) -> Result<File> {
+    fs::create_dir_all(output).context("create output directory")?;
+    let path = output.join(OUTPUT_LOCK_NAME);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => ensure!(metadata.is_file(), "output lock must be a regular file"),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("inspect output lock"),
+    }
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .context("open output lock")?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(anyhow!(
+            "another exporter is writing to {}",
+            output.display()
+        )),
+        Err(TryLockError::Error(error)) => Err(error).context("lock output directory"),
+    }
+}
+
+/// Only empty streams, the lock, and a partial initial checkpoint may exist.
 fn holds_no_checkpoint_data(output: &Path) -> Result<bool> {
     for entry in fs::read_dir(output).context("read output directory")? {
         let entry = entry.context("read output directory entry")?;
-        let vacant = matches!(
-            entry.file_name().to_str(),
-            Some("features.f32le" | "records.jsonl")
-        ) && entry.metadata()?.len() == 0;
+        if !entry.file_type()?.is_file() {
+            return Ok(false);
+        }
+        let vacant = match entry.file_name().to_str() {
+            Some(OUTPUT_LOCK_NAME | PROGRESS_TEMP_NAME) => true,
+            Some("features.f32le" | "records.jsonl") => entry.metadata()?.len() == 0,
+            _ => false,
+        };
         if !vacant {
             return Ok(false);
         }
@@ -518,7 +623,7 @@ fn write_progress(path: &Path, progress: Progress<'_>) -> Result<()> {
         "q4_model_sha256": progress.model_sha256,
         "decision_lora_sha256": progress.adapter_sha256,
     });
-    let temporary = path.with_extension("json.tmp");
+    let temporary = path.with_file_name(PROGRESS_TEMP_NAME);
     fs::write(&temporary, serde_json::to_vec_pretty(&progress)?)?;
     fs::rename(temporary, path).context("atomically write progress checkpoint")
 }
@@ -552,6 +657,21 @@ fn required_string<'a>(row: &'a Value, field: &str, line: usize) -> Result<&'a s
         .ok_or_else(|| anyhow!("line {} is missing string field {field:?}", line + 1))
 }
 
+fn row_split(row: &Value, line: usize) -> Result<&'static str> {
+    let Some(value) = row.get("split") else {
+        return Ok("train");
+    };
+    match value.as_str() {
+        Some("train") => Ok("train"),
+        Some("validation") => Ok("validation"),
+        Some(split) => Err(anyhow!("line {} has unsupported split {split:?}", line + 1)),
+        None => Err(anyhow!(
+            "line {} field \"split\" must be a string",
+            line + 1
+        )),
+    }
+}
+
 fn required_strings(row: &Value, field: &str, line: usize) -> Result<Vec<String>> {
     row.get(field)
         .and_then(Value::as_array)
@@ -566,6 +686,26 @@ fn required_strings(row: &Value, field: &str, line: usize) -> Result<Vec<String>
             })
         })
         .collect()
+}
+
+/// Copy once into a private temporary file and hash the bytes we will export.
+fn snapshot_input(path: &Path) -> Result<(BufReader<File>, String)> {
+    let source = File::open(path).context("open input JSONL")?;
+    let mut source = BufReader::with_capacity(64 * 1024, source);
+    let mut snapshot = tempfile::tempfile().context("create input snapshot")?;
+    let mut hasher = Sha256::new();
+    loop {
+        let bytes = source.fill_buf().context("read input JSONL for snapshot")?;
+        if bytes.is_empty() {
+            break;
+        }
+        snapshot.write_all(bytes).context("write input snapshot")?;
+        hasher.update(bytes);
+        let count = bytes.len();
+        source.consume(count);
+    }
+    snapshot.rewind().context("rewind input snapshot")?;
+    Ok((BufReader::new(snapshot), hex::encode(hasher.finalize())))
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -611,6 +751,115 @@ fn combined_model_sha256(parts: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_lock_rejects_another_writer_and_can_be_reacquired() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let output = directory.path().join("features");
+        let lock = lock_output(&output)?;
+        let locked = lock_output(&output).unwrap_err();
+        assert!(locked.to_string().contains("another exporter"));
+        drop(lock);
+        let _lock = lock_output(&output)?;
+        assert!(holds_no_checkpoint_data(&output)?);
+        Ok(())
+    }
+
+    #[test]
+    fn input_snapshot_keeps_the_bytes_it_hashed_after_the_source_changes() -> Result<()> {
+        use std::io::Read;
+
+        let directory = tempfile::tempdir()?;
+        let input = directory.path().join("examples.jsonl");
+        let original = b"{\"sample_id\":\"original\"}\n";
+        fs::write(&input, original)?;
+        let (mut snapshot, digest) = snapshot_input(&input)?;
+        fs::write(&input, b"{\"sample_id\":\"updated\"}\n")?;
+
+        let mut bytes = Vec::new();
+        snapshot.read_to_end(&mut bytes)?;
+        assert_eq!(bytes, original);
+        assert_eq!(digest, hex::encode(Sha256::digest(bytes)));
+        Ok(())
+    }
+
+    #[test]
+    fn row_validation_rejects_malformed_fields_before_model_use() -> Result<()> {
+        let valid =
+            json!({"prompt": "question", "kind": "choice", "option_lines": ["a"], "label": 0});
+        assert_eq!(decode_row(&valid.to_string(), 0)?.split, "train");
+        let mut validation = valid.clone();
+        validation["split"] = json!("validation");
+        assert_eq!(decode_row(&validation.to_string(), 0)?.split, "validation");
+
+        for (field, value, message) in [
+            ("prompt", json!(false), "missing string field"),
+            ("kind", json!("wrong"), "unsupported kind"),
+            ("split", json!(null), "must be a string"),
+            ("split", json!(1), "must be a string"),
+            ("split", json!("test"), "unsupported split"),
+            ("option_lines", json!([]), "has no options"),
+            ("option_lines", json!([1]), "must contain only strings"),
+            ("label", json!(-1), "no non-negative integer label"),
+            ("label", json!(1), "label is outside its option range"),
+        ] {
+            let mut malformed = valid.clone();
+            malformed[field] = value;
+            let error = decode_row(&malformed.to_string(), 2)
+                .err()
+                .expect("invalid row");
+            assert!(error.to_string().starts_with("line 3 "));
+            assert!(error.to_string().contains(message), "{field}: {error}");
+        }
+        assert!(validate_context(16, 16, 2).is_ok());
+        let error = validate_context(17, 16, 2).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "line 3 is 17 tokens, exceeding runtime context 16"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_publication_distinguishes_publish_and_cleanup_errors() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let output = directory.path();
+        let progress_path = output.join("progress.json");
+        let manifest_path = output.join("manifest.json");
+        fs::write(output.join("features.f32le"), 1.0_f32.to_le_bytes())?;
+        fs::write(output.join("records.jsonl"), b"{}\n")?;
+        fs::write(&progress_path, b"checkpoint")?;
+        let publish = || {
+            publish_manifest(
+                output,
+                Progress {
+                    examples: 1,
+                    float_values: 1,
+                    hidden_size: 1,
+                    records_bytes: 3,
+                    input_sha256: "input",
+                    model_sha256: "model",
+                    adapter_sha256: None,
+                },
+                &[],
+                0.0,
+            )
+        };
+
+        fs::create_dir(&manifest_path)?;
+        assert!(publish().is_err());
+        assert_eq!(fs::read(&progress_path)?, b"checkpoint");
+        fs::remove_dir(&manifest_path)?;
+
+        fs::remove_file(&progress_path)?;
+        fs::create_dir(&progress_path)?;
+        publish()?;
+        let manifest: Value = serde_json::from_slice(&fs::read(manifest_path)?)?;
+        assert_eq!(manifest["complete"], true);
+        assert_eq!(manifest["records_bytes"], 3);
+        assert!(progress_path.is_dir());
+        Ok(())
+    }
 
     #[test]
     fn resume_truncates_uncheckpointed_feature_and_record_tails() -> Result<()> {
@@ -715,10 +964,14 @@ mod tests {
         let progress_path = output.join("progress.json");
         fs::create_dir_all(&output)?;
         File::create(output.join("features.f32le"))?;
+        let temporary_progress = output.join(PROGRESS_TEMP_NAME);
+        fs::write(&temporary_progress, b"{\"schema_version\":")?;
         assert_eq!(
             resume_or_initialize(&output, &progress_path, "input", "model", None)?,
             (0, 0, None)
         );
+        assert!(progress_path.is_file());
+        assert!(!temporary_progress.exists());
 
         let unrelated = directory.path().join("unrelated");
         fs::create_dir_all(&unrelated)?;
