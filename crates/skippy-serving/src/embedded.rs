@@ -100,8 +100,10 @@ pub struct EmbeddedRuntimeOptions {
     pub telemetry_queue_capacity: usize,
     pub telemetry_level: TelemetryLevel,
     /// Optional session-lifecycle observer, attached to the loaded
-    /// `RuntimeState` at construction (plan task 12, §8.7).
+    /// `RuntimeState` at construction.
     pub session_lifecycle_observer: Option<Arc<dyn crate::runtime_state::SessionLifecycleObserver>>,
+    /// Issue inference receipts for the turns this runtime serves.
+    pub receipts: Option<crate::receipts::ReceiptsOptions>,
 }
 
 pub struct SkippyRuntimeHandle {
@@ -225,6 +227,9 @@ impl SkippyRuntimeHandle {
             options.session_lifecycle_observer.clone(),
         )?
         .with_context(|| format!("stage {} requires model_path", options.config.stage_id))?;
+        if let Some(receipts) = options.receipts {
+            crate::receipts::start(receipts, &options.config, runtime.clone())?;
+        }
         telemetry.emit(
             "stage.embedded_runtime_ready",
             lifecycle_attrs(&options.config),
@@ -277,6 +282,9 @@ impl SkippyRuntimeHandle {
             options.session_lifecycle_observer.clone(),
         )?
         .with_context(|| format!("stage {} requires model_path", options.config.stage_id))?;
+        if let Some(receipts) = options.receipts {
+            crate::receipts::start(receipts, &options.config, runtime.clone())?;
+        }
         telemetry.emit(
             "stage.embedded_runtime_ready",
             lifecycle_attrs(&options.config),
@@ -303,6 +311,25 @@ impl SkippyRuntimeHandle {
 
     pub fn runtime(&self) -> Arc<Mutex<RuntimeState>> {
         self.runtime.clone()
+    }
+
+    /// The receipts route for the OpenAI surface, when this runtime issues
+    /// receipts ([`crate::receipts::client_router`]).
+    pub fn receipts_router(&self) -> Option<Router> {
+        crate::receipts::client_router(&self.runtime)
+    }
+
+    /// The backend this runtime's receipts name, when it issues receipts
+    /// ([`crate::receipts::backend_name`]).
+    pub fn receipts_backend(&self) -> Option<String> {
+        crate::receipts::backend_name(&self.runtime)
+    }
+
+    /// Whether this runtime issues receipts on a stage with recurrent
+    /// state, which gives a turn that continues a cached prefix none
+    /// ([`crate::receipts::keeps_recurrent_state`]).
+    pub fn receipts_keep_recurrent_state(&self) -> bool {
+        crate::receipts::keeps_recurrent_state(&self.runtime)
     }
 
     pub fn telemetry(&self) -> Telemetry {
@@ -522,11 +549,14 @@ fn spawn_openai_backend(bind_addr: SocketAddr, router: Router) -> EmbeddedServer
                 let mut status = task_status.lock().expect("server status lock poisoned");
                 status.state = EmbeddedState::Ready;
             }
-            axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    let _ = shutdown_rx.await;
-                })
-                .await?;
+            axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await?;
             Ok(())
         }
         .await;
@@ -570,8 +600,27 @@ pub fn start_openai_backend_with_tokenizer_and_lifecycle_observer(
     tokenizer: TokenizerCapability,
     lifecycle_observer: Option<Arc<dyn InferenceLifecycleObserver>>,
 ) -> EmbeddedServerHandle {
+    start_openai_backend_with_routes(
+        bind_addr,
+        backend,
+        tokenizer,
+        lifecycle_observer,
+        Router::new(),
+    )
+}
+
+/// [`start_openai_backend_with_tokenizer_and_lifecycle_observer`] with
+/// `routes` merged in, such as [`SkippyRuntimeHandle::receipts_router`].
+pub fn start_openai_backend_with_routes(
+    bind_addr: SocketAddr,
+    backend: Arc<dyn InferenceBackend>,
+    tokenizer: TokenizerCapability,
+    lifecycle_observer: Option<Arc<dyn InferenceLifecycleObserver>>,
+    routes: Router,
+) -> EmbeddedServerHandle {
     let router = openai_backend_router_with_lifecycle_observer(backend, lifecycle_observer)
-        .merge(tokenizer_http_router(tokenizer));
+        .merge(tokenizer_http_router(tokenizer))
+        .merge(routes);
     spawn_openai_backend(bind_addr, router)
 }
 
@@ -579,9 +628,14 @@ fn openai_backend_router_with_lifecycle_observer(
     backend: Arc<dyn InferenceBackend>,
     lifecycle_observer: Option<Arc<dyn InferenceLifecycleObserver>>,
 ) -> Router {
-    let config = lifecycle_observer.map_or_else(InferenceFrontendConfig::default, |observer| {
-        InferenceFrontendConfig::default().with_lifecycle_observer(observer)
-    });
+    // The embedder is the trusted upstream: it strips client-supplied request
+    // class headers at its own ingress and stamps its classification before
+    // it forwards a request to this in-process server.
+    let config = InferenceFrontendConfig::default().with_trusted_request_class_headers();
+    let config = match lifecycle_observer {
+        Some(observer) => config.with_lifecycle_observer(observer),
+        None => config,
+    };
     skippy_inference_api::router_for_with_config(backend, config)
 }
 
@@ -770,6 +824,89 @@ mod tests {
         fn reset_after_panic(&mut self) {
             *self = 0;
         }
+    }
+
+    #[derive(Default)]
+    struct ClassCaptureBackend {
+        classes: Mutex<Vec<skippy_inference_api::InferenceRequestClass>>,
+    }
+
+    #[async_trait::async_trait]
+    impl InferenceBackend for ClassCaptureBackend {
+        async fn models(
+            &self,
+        ) -> skippy_inference_api::InferenceResult<Vec<skippy_inference_api::ModelObject>> {
+            Ok(vec![skippy_inference_api::ModelObject::new("class-model")])
+        }
+
+        async fn chat_completion(
+            &self,
+            request: skippy_inference_api::generation::GenerationRequest,
+        ) -> skippy_inference_api::InferenceResult<
+            skippy_inference_api::generation::GenerationResponse,
+        > {
+            Ok(skippy_inference_api::generation::GenerationResponse::new(
+                request.model,
+                "ok",
+                skippy_inference_api::Usage::new(1, 1),
+            ))
+        }
+
+        async fn chat_completion_with_context(
+            &self,
+            request: skippy_inference_api::generation::GenerationRequest,
+            context: skippy_inference_api::InferenceRequestContext,
+        ) -> skippy_inference_api::InferenceResult<
+            skippy_inference_api::generation::GenerationResponse,
+        > {
+            self.classes.lock().unwrap().push(context.request_class());
+            self.chat_completion(request).await
+        }
+
+        async fn chat_completion_stream(
+            &self,
+            _request: skippy_inference_api::generation::GenerationRequest,
+            _context: skippy_inference_api::InferenceRequestContext,
+        ) -> skippy_inference_api::InferenceResult<
+            skippy_inference_api::generation::GenerationEventStream,
+        > {
+            Ok(Box::pin(futures_util::stream::empty()))
+        }
+    }
+
+    /// An embedder such as MeshLLM classifies a request at its own ingress and
+    /// forwards it to this server with the class in headers.
+    #[tokio::test]
+    async fn embedded_openai_backend_keeps_the_embedders_request_class() {
+        use axum::{body::Body, http::Request};
+        use skippy_inference_api::{
+            CACHE_PARTITION_HEADER, InferenceRequestClass, InferenceRequestTier,
+            REQUEST_TIER_HEADER,
+        };
+        use tower::ServiceExt;
+
+        let backend = Arc::new(ClassCaptureBackend::default());
+        let response = openai_backend_router_with_lifecycle_observer(backend.clone(), None)
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("content-type", "application/json")
+                    .header(REQUEST_TIER_HEADER, "trusted")
+                    .header(CACHE_PARTITION_HEADER, "private")
+                    .body(Body::from(
+                        r#"{"model":"class-model","messages":[{"role":"user","content":"test"}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(
+            *backend.classes.lock().unwrap(),
+            [InferenceRequestClass::new(
+                InferenceRequestTier::Trusted,
+                true
+            )],
+        );
     }
 
     #[tokio::test]

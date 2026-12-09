@@ -34,6 +34,8 @@ impl From<ChatCompletionRequest> for GenerationRequest {
             prompt_cache_retention: value.prompt_cache_retention,
             stream_options: value.stream_options,
             extra: value.extra,
+            // The body never names its class; the backend sets it from context.
+            request_class: Default::default(),
         }
     }
 }
@@ -124,6 +126,7 @@ impl From<ChatCompletionResponse> for GenerationResponse {
             choices: value.choices.into_iter().map(Into::into).collect(),
             usage: value.usage,
             timings: value.timings,
+            receipt: value.receipt,
             capsule_marker: value.capsule_marker,
             exchange_id: value.exchange_id,
         }
@@ -140,6 +143,7 @@ impl From<GenerationResponse> for ChatCompletionResponse {
             choices: value.choices.into_iter().map(Into::into).collect(),
             usage: value.usage,
             timings: value.timings,
+            receipt: value.receipt,
             capsule_marker: value.capsule_marker,
             exchange_id: value.exchange_id,
         }
@@ -199,6 +203,7 @@ impl From<ChatCompletionChunk> for GenerationEvent {
             choices: value.choices.into_iter().map(Into::into).collect(),
             usage: value.usage,
             timings: value.timings,
+            receipt: value.receipt,
         }
     }
 }
@@ -213,6 +218,7 @@ impl From<GenerationEvent> for ChatCompletionChunk {
             choices: value.choices.into_iter().map(Into::into).collect(),
             usage: value.usage,
             timings: value.timings,
+            receipt: value.receipt,
         }
     }
 }

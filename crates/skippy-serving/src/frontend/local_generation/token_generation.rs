@@ -13,7 +13,9 @@ use crate::frontend::generation::StageOpenAiBackend;
 use crate::frontend::generation::TokenControl;
 use crate::frontend::generation_receipt::GenerationLifecycleState;
 use crate::frontend::generation_receipt::complete_generation_before_cleanup;
+use crate::frontend::inference_receipts::SampledTokens;
 use crate::frontend::iteration_scheduler::CacheRuntimeContext;
+use crate::frontend::iteration_scheduler::DirectBeforeExecute;
 use crate::frontend::iteration_scheduler::DirectIterationChannel;
 use crate::frontend::iteration_scheduler::ScheduledGenerationRequest;
 use crate::frontend::iteration_scheduler::ScheduledResumeRequest;
@@ -41,8 +43,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::LocalGenerationReceiptFinalization;
 use super::receipt_lifecycle::begin_generation_receipt;
-use super::{LocalGenerationReceiptFinalization, prompt_fits_single_prefill_sample};
 use crate::frontend::generation_commit_batcher::GenerationCommitBatcher;
 
 mod exact_state_recording;
@@ -97,15 +99,16 @@ pub(in crate::frontend) fn resident_capacity_admission_error(
 struct PromptPrefillResult {
     prompt_prefill_sample: Option<i32>,
     chat_sampling_configured: bool,
+    decode_headroom_pending: bool,
 }
 
-struct KvRecordResult {
+pub(super) struct KvRecordResult {
     /// Pages synchronously written during the restore phase.
     resident_recorded_pages: usize,
     /// Exact-state checkpoint tasks enqueued for detached async execution.
     /// These may not result in a write if the session has already advanced.
-    resident_enqueued_checkpoints: usize,
-    proactive_eviction_status: &'static str,
+    pub(super) resident_enqueued_checkpoints: usize,
+    pub(super) proactive_eviction_status: &'static str,
     proactive_eviction_error_kind: Option<&'static str>,
     proactive_eviction_target_tokens: u64,
     proactive_evicted_entries: usize,
@@ -153,6 +156,37 @@ impl Default for KvRecordResult {
             proactive_evicted_tokens: 0,
             proactive_eviction_error: None,
         }
+    }
+}
+
+impl KvRecordResult {
+    /// Note how freeing one native decode batch of cells went. Decode adds a
+    /// cell per session each step and evicts nothing itself, so a pool left
+    /// full of idle cached prefixes fails every request in the batch that
+    /// runs out.
+    fn with_decode_headroom(
+        mut self,
+        eviction: anyhow::Result<crate::kv_integration::ResidentPrefixEviction>,
+    ) -> Self {
+        match eviction {
+            Ok(eviction) => {
+                self.proactive_eviction_status = if eviction.evicted_entries > 0 {
+                    "evicted"
+                } else {
+                    "noop"
+                };
+                self.proactive_eviction_target_tokens = eviction.target_tokens;
+                self.proactive_evicted_entries = eviction.evicted_entries;
+                self.proactive_evicted_tokens = eviction.evicted_tokens;
+            }
+            Err(error) => {
+                self.proactive_eviction_status = "error";
+                self.proactive_eviction_error_kind = Some(proactive_eviction_error_kind(&error));
+                self.proactive_eviction_error =
+                    Some(error.context("evict resident-prefix KV before local OpenAI decode"));
+            }
+        }
+        self
     }
 }
 
@@ -280,6 +314,9 @@ pub(super) struct DecodeState {
     pub(super) post_prefill_hook_checked: bool,
     pub(super) last_mid_generation_hook_at: Option<usize>,
     pub(super) direct_iteration_channel: Option<DirectIterationChannel>,
+    /// True when the detached prompt-end headroom eviction was rejected by a
+    /// full command queue and must run with the first native decode operation.
+    pub(super) decode_headroom_pending: bool,
     /// DFlash block speculation, when the plan attaches a draft and the
     /// request admits token-equality acceptance.
     pub(super) dflash: Option<DFlashDecodeState>,
@@ -402,7 +439,9 @@ impl StageOpenAiBackend {
             receipt_request_id,
             receipt_session_id,
         );
+        let inference_receipt_tokens = SampledTokens::default();
         let mut emit_token = |token_id| {
+            inference_receipt_tokens.note(token_id);
             if let Some(observation) = receipt_observation.as_ref()
                 && let Some(observation) = observation.borrow_mut().as_mut()
             {
@@ -449,6 +488,7 @@ impl StageOpenAiBackend {
                 &mut request,
                 &session_id,
                 prefill.prompt_prefill_sample,
+                prefill.decode_headroom_pending,
                 &mut cache_stats,
                 &mut receipt_cancelled,
                 &mut emit_token,
@@ -483,6 +523,10 @@ impl StageOpenAiBackend {
             Ok(())
         });
         let generation_succeeded = result.is_ok();
+        if generation_succeeded {
+            cache_stats.receipt =
+                self.finish_local_receipt_turn(&request, &session_id, &inference_receipt_tokens);
+        }
         if receipt_cancelled {
             lifecycle.mark_cancelled();
         }
@@ -527,7 +571,10 @@ impl StageOpenAiBackend {
         )
             // The built-in driver drops (and resets) the session as the sequence
             // ends, before the recorded logprobs can be taken.
-            && request.sampling.top_logprobs.is_none();
+            && request.sampling.top_logprobs.is_none()
+            // Likewise before the turn's inference receipt can be committed:
+            // the freed lane would serve another request first.
+            && !self.commits_local_receipt(request);
         let mut attrs = self.openai_attrs(request.ids);
         attrs.insert("skippy.scheduler.eligible".to_string(), json!(eligible));
         attrs.insert(
@@ -576,6 +623,7 @@ impl StageOpenAiBackend {
         let stats = self.iteration_scheduler.generate(
             ScheduledGenerationRequest {
                 id: session_id,
+                priority: request.ids.request_tier().priority(),
                 prompt_tokens: request.prompt_token_ids,
                 max_tokens: request.max_tokens,
                 sampling: request.sampling.enabled.then_some(request.sampling),
@@ -615,32 +663,6 @@ impl StageOpenAiBackend {
         ))
     }
 
-    fn can_sample_whole_prompt_in_prefill(
-        &self,
-        request: &LocalGeneration<'_>,
-        session_id: &str,
-    ) -> InferenceResult<bool> {
-        if request.max_tokens == 0 || request.prompt_token_ids.len() <= 1 || self.kv.is_some() {
-            return Ok(false);
-        }
-        let scheduler_session_id = session_id.to_string();
-        let batch_size = self.iteration_scheduler.execute_runtime(
-            "feature-prefill-admission",
-            move |runtime| {
-                runtime
-                    .ensure_session_active(&scheduler_session_id)
-                    .map_err(openai_backend_error)?;
-                runtime
-                    .admit_session_batch_size(&scheduler_session_id)
-                    .map_err(openai_backend_error)
-            },
-        )?;
-        Ok(prompt_fits_single_prefill_sample(
-            request.prompt_token_ids.len(),
-            batch_size,
-        ))
-    }
-
     fn prefill_prompt(
         &self,
         request: &LocalGeneration<'_>,
@@ -660,7 +682,9 @@ impl StageOpenAiBackend {
                 request.sampling.enabled.then_some(request.sampling),
             )?;
         }
-        if self.can_sample_whole_prompt_in_prefill(request, session_id)? {
+        // Uncached and cooperative cached requests both sample the final
+        // prompt token in the last prefill chunk, even above n_batch.
+        if self.kv.is_none() && request.max_tokens > 0 && request.prompt_token_ids.len() > 1 {
             let chat_sampling_configured = if let Some(metadata) = request.chat_sampling_metadata {
                 self.configure_chat_sampling(
                     session_id,
@@ -673,12 +697,13 @@ impl StageOpenAiBackend {
                 false
             };
             return Ok(PromptPrefillResult {
-                prompt_prefill_sample: self.prefill_whole_prompt(
+                prompt_prefill_sample: self.prefill_uncached_prompt(
                     request,
                     session_id,
                     cache_stats,
                 )?,
                 chat_sampling_configured,
+                decode_headroom_pending: false,
             });
         }
         if request.prompt_token_ids.len() > 1 {
@@ -703,82 +728,18 @@ impl StageOpenAiBackend {
             } else {
                 false
             };
-            let prompt_prefill_sample =
-                self.restore_or_record_kv(request, session_id, cache_stats)?;
+            let kv_outcome = self.restore_or_record_kv(request, session_id, cache_stats)?;
             return Ok(PromptPrefillResult {
-                prompt_prefill_sample,
+                prompt_prefill_sample: kv_outcome.prompt_prefill_sample,
                 chat_sampling_configured,
+                decode_headroom_pending: kv_outcome.decode_headroom_pending,
             });
         }
         Ok(PromptPrefillResult {
             prompt_prefill_sample: None,
             chat_sampling_configured: false,
+            decode_headroom_pending: false,
         })
-    }
-
-    fn prefill_whole_prompt(
-        &self,
-        request: &LocalGeneration<'_>,
-        session_id: &str,
-        cache_stats: &mut GenerationCacheStats,
-    ) -> InferenceResult<Option<i32>> {
-        let prefill_timer = PhaseTimer::start();
-        let _prefill = self.enter_openai_phase(&prefill_timer);
-        let runtime_sessions_before = self
-            .iteration_scheduler
-            .execute_runtime("feature-prefill-stats-before", |runtime| {
-                Ok(runtime.session_stats())
-            })?;
-        let outcome = self.iteration_scheduler.execute_iteration(
-            session_id,
-            request.prompt_token_ids,
-            &[],
-            request.sampling.enabled.then_some(request.sampling),
-            true,
-            skippy_runtime::IterationBatchPhase::Prefill,
-        )?;
-        let prompt_prefill_sample = Some(outcome.predicted);
-        cache_stats.suffix_prefill_tokens = saturating_u32(request.prompt_token_ids.len());
-        let runtime_sessions_after = self
-            .iteration_scheduler
-            .execute_runtime("feature-prefill-stats-after", |runtime| {
-                Ok(runtime.session_stats())
-            })?;
-        let mut attrs = self.openai_attrs(request.ids);
-        attrs.insert(
-            "llama_stage.prefill_token_count".to_string(),
-            json!(request.prompt_token_ids.len()),
-        );
-        attrs.insert("llama_stage.prefill_chunk_count".to_string(), json!(1));
-        attrs.insert("skippy.kv.restored_prefill".to_string(), json!(false));
-        attrs.insert("skippy.kv.restored_prefill_tokens".to_string(), json!(0));
-        attrs.insert(
-            "skippy.kv.prefill_suffix_tokens".to_string(),
-            json!(request.prompt_token_ids.len()),
-        );
-        attrs.insert("skippy.kv.recorded_pages".to_string(), json!(0));
-        attrs.insert(
-            "llama_stage.runtime_lock_wait_ms".to_string(),
-            json!(outcome.runtime_lock_wait_ms),
-        );
-        attrs.insert(
-            "llama_stage.runtime_lock_hold_ms".to_string(),
-            json!(outcome.runtime_lock_hold_ms),
-        );
-        attrs.insert("llama_stage.runtime_lock_acquires".to_string(), json!(1));
-        Self::insert_runtime_session_stats(
-            &mut attrs,
-            "llama_stage.runtime_sessions_before",
-            &runtime_sessions_before,
-        );
-        Self::insert_runtime_session_stats(
-            &mut attrs,
-            "llama_stage.runtime_sessions_after",
-            &runtime_sessions_after,
-        );
-        cache_stats.prompt_ms = prefill_timer.elapsed_ms();
-        self.emit_openai_phase("stage.openai_prefill", prefill_timer, attrs);
-        Ok(prompt_prefill_sample)
     }
 
     fn configure_chat_sampling(
@@ -829,6 +790,7 @@ impl StageOpenAiBackend {
         request: &mut LocalGeneration<'_>,
         session_id: &str,
         prompt_prefill_sample: Option<i32>,
+        decode_headroom_pending: bool,
         emit_token: &mut impl FnMut(i32) -> InferenceResult<TokenControl>,
     ) -> InferenceResult<DecodeState> {
         let mut decoded_tokens = 0usize;
@@ -923,6 +885,7 @@ impl StageOpenAiBackend {
             post_prefill_hook_checked: false,
             last_mid_generation_hook_at: None,
             direct_iteration_channel: None,
+            decode_headroom_pending,
             dflash: self.admit_dflash(
                 request,
                 session_id,
@@ -932,29 +895,60 @@ impl StageOpenAiBackend {
         })
     }
 
+    /// Consume a deferred decode-batch headroom eviction so it rides on the
+    /// first native decode operation under the scheduler's runtime lock.
+    pub(super) fn take_pending_decode_headroom(
+        &self,
+        session_id: &str,
+        state: &mut DecodeState,
+    ) -> Option<DirectBeforeExecute> {
+        if !std::mem::take(&mut state.decode_headroom_pending) {
+            return None;
+        }
+        self.kv
+            .as_ref()
+            .filter(|kv| kv.records_resident_prefixes())
+            .map(|kv| {
+                Box::new(self.decode_headroom_operation(Arc::clone(kv), session_id))
+                    as DirectBeforeExecute
+            })
+    }
+
     /// Drives feature-specific proposal/checkpoint state while the iteration
     /// scheduler worker remains the sole owner of target runtime execution.
     /// This is not a fallback serving scheduler: native MTP, linear proposals,
     /// hooks, and cache operations submit their target work to that worker.
+    #[allow(clippy::too_many_arguments)]
     fn run_scheduler_feature_loop(
         &self,
         request: &mut LocalGeneration<'_>,
         session_id: &str,
         prompt_prefill_sample: Option<i32>,
+        decode_headroom_pending: bool,
         cache_stats: &mut GenerationCacheStats,
         receipt_cancelled: &mut bool,
         emit_token: &mut impl FnMut(i32) -> InferenceResult<TokenControl>,
     ) -> InferenceResult<Duration> {
         let decode_timer = PhaseTimer::start();
+        // Counted while it hands in one token a step; native MTP decodes
+        // through runtime operations instead.
+        let _generating =
+            (!request.native_mtp_enabled).then(|| self.iteration_scheduler.generating());
         let decoding = self.enter_openai_summary(&decode_timer);
-        let mut state =
-            self.prepare_decode_state(request, session_id, prompt_prefill_sample, emit_token)?;
+        let mut state = self.prepare_decode_state(
+            request,
+            session_id,
+            prompt_prefill_sample,
+            decode_headroom_pending,
+            emit_token,
+        )?;
         let recurrent_checkpoint_required = self
             .kv
             .as_ref()
             .is_some_and(|kv| kv.retains_recurrent_checkpoints());
         let resume_scheduler_decode = prompt_prefill_sample.is_some()
             && !state.stopped
+            && !state.decode_headroom_pending
             && state.decoded_tokens < request.max_tokens as usize
             && !recurrent_checkpoint_required
             && self.linear_proposal_ingress.is_none()
@@ -967,6 +961,7 @@ impl StageOpenAiBackend {
             let stats = self.iteration_scheduler.resume_generation(
                 ScheduledResumeRequest {
                     id: session_id,
+                    priority: request.ids.request_tier().priority(),
                     prompt_tokens: request.prompt_token_ids,
                     generated_tokens: &initial_generated_tokens,
                     max_tokens: request.max_tokens,
@@ -1012,10 +1007,11 @@ impl StageOpenAiBackend {
                 *receipt_cancelled = true;
                 break;
             }
-            let linear_progress = if linear_proposal_allowed(
-                recurrent_checkpoint_required,
-                first_post_decode_checkpoint_attempted,
-            ) {
+            let linear_progress = if !state.decode_headroom_pending
+                && linear_proposal_allowed(
+                    recurrent_checkpoint_required,
+                    first_post_decode_checkpoint_attempted,
+                ) {
                 self.try_execute_linear_proposal(request, session_id, &mut state, emit_token)?
             } else {
                 // A proposal can consume the final prompt token and commit
@@ -1033,10 +1029,12 @@ impl StageOpenAiBackend {
             // shares the recurrent-checkpoint gate with linear proposals for
             // the same reason: it can advance the session past the prompt
             // boundary before that boundary has been published.
-            if linear_proposal_allowed(
-                recurrent_checkpoint_required,
-                first_post_decode_checkpoint_attempted,
-            ) {
+            if !state.decode_headroom_pending
+                && linear_proposal_allowed(
+                    recurrent_checkpoint_required,
+                    first_post_decode_checkpoint_attempted,
+                )
+            {
                 match self
                     .try_execute_native_mtp_span(request, session_id, &mut state, emit_token)?
                 {

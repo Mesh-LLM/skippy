@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from unittest.mock import Mock, patch
 
-from lib import inference_ladder, inference_throughput, inference_probe
+from lib import inference_ladder, inference_metal, inference_throughput, inference_probe
 from lib.inference_inputs import fixture
 from lib.jy_qualification import Pilot, PilotHTTPError, placement
 
@@ -28,7 +28,7 @@ class LadderTests(unittest.TestCase):
         self.assertEqual(plan["performance_claim"], "smoke-only")
         for row in rows:
             self.assertEqual(row["machines"], 2 if row["mode"] == "split" else 1)
-            self.assertEqual(row["checks"], ["gpu-startup", "scored-quality", "streaming-smoke",
+            self.assertEqual(row["checks"], ["gpu-startup", "scored-quality", "responses", "streaming-smoke",
                                              "bounded-throughput-probes"])
 
     def test_extended_profiles(self):
@@ -194,6 +194,51 @@ class ForkAdmissionTests(unittest.TestCase):
                 admit(sha)
 
 
+class PublisherAdmissionTests(unittest.TestCase):
+    def setUp(self):
+        self.admit = run_path(str(Path(__file__).resolve().parents[1] / "inference-plan.py"))["admit_pr"]
+        self.sha = "a" * 40
+        self.pr = {"number": 285, "state": "open",
+                   "user": {"login": "skippy-upgrade-publisher[bot]", "type": "Bot", "id": 123},
+                   "head": {"sha": self.sha, "ref": "automation/llama-aaaaaaaaaaaa",
+                            "repo": {"full_name": "Mesh-LLM/skippy"}},
+                   "base": {"ref": "main"}}
+
+    def test_configured_publisher_app_and_unchanged_head_are_required(self):
+        for expected, bot, accepted in [("123", 123, True), ("", 123, False), ("123", 999, False)]:
+            calls = []
+            pr = {**self.pr, "user": {**self.pr["user"], "id": bot}}
+            def github(path):
+                calls.append(path)
+                if path.endswith('/pulls'):
+                    return [pr]
+                self.assertEqual(path, 'repos/Mesh-LLM/skippy/pulls/285')
+                return pr
+            with self.subTest(expected=expected, bot=bot), \
+                    patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request_target", SKIPPY_UPGRADE_APP_BOT_ID=expected), \
+                    patch.dict(self.admit.__globals__, github=github):
+                if accepted:
+                    self.admit(self.sha)
+                    self.assertEqual(calls[-1], 'repos/Mesh-LLM/skippy/pulls/285')
+                else:
+                    with self.assertRaisesRegex(ValueError, "configured upgrade publisher App"):
+                        self.admit(self.sha)
+
+    def test_app_cannot_admit_other_branches_or_a_changed_head(self):
+        for field, value in [("head", "feature"), ("base", "feature")]:
+            pr = {**self.pr, field: {**self.pr[field], "ref": value}}
+            with self.subTest(field=field), \
+                    patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request_target", SKIPPY_UPGRADE_APP_BOT_ID="123"), \
+                    patch.dict(self.admit.__globals__, github=Mock(return_value=[pr])):
+                with self.assertRaisesRegex(ValueError, "configured upgrade publisher App"):
+                    self.admit(self.sha)
+        replies = [[self.pr], {**self.pr, "head": {**self.pr["head"], "sha": "b" * 40}}]
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request_target", SKIPPY_UPGRADE_APP_BOT_ID="123"), \
+                patch.dict(self.admit.__globals__, github=Mock(side_effect=replies)):
+            with self.assertRaisesRegex(ValueError, "PR head changed"):
+                self.admit(self.sha)
+
+
 class ReleaseAdmissionTests(unittest.TestCase):
     def setUp(self):
         self.admission = run_path(str(Path(__file__).resolve().parents[1] / "inference-plan.py"))
@@ -261,6 +306,31 @@ class ReleaseAdmissionTests(unittest.TestCase):
             admit()
         planner.assert_called_once_with("release", self.candidate)
         output.assert_called_once_with(source=self.candidate, profile="release")
+
+
+class MetalAdmissionTests(unittest.TestCase):
+    def test_available_memory_is_bounded_by_vm_stats_and_metal_budget(self):
+        stats = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 3.\nPages inactive: 5.\n"
+        self.assertEqual(inference_metal.available_memory(stats, 2**20), 8 * 16384)
+        self.assertEqual(inference_metal.available_memory(stats, 65536), 65536)
+        with self.assertRaisesRegex(ValueError, "could not be measured"):
+            inference_metal.available_memory("invalid", 65536)
+
+    def test_rejects_the_wrong_apple_chip(self):
+        with patch.object(inference_metal.platform, "system", return_value="Darwin"), \
+             patch.object(inference_metal.platform, "machine", return_value="arm64"), \
+             patch.object(inference_metal, "capture", return_value="Apple M5 Max\n"):
+            with self.assertRaisesRegex(ValueError, "Apple M3 Ultra"):
+                inference_metal.device_and_budget()
+
+    def test_comparisons_take_any_apple_m_series_chip_with_its_own_metal_gpu(self):
+        with patch.object(inference_metal.platform, "system", return_value="Darwin"), \
+             patch.object(inference_metal.platform, "machine", return_value="arm64"):
+            with patch.object(inference_metal, "capture", return_value="Apple M1 Ultra\n"):
+                self.assertEqual(inference_metal.chip(), "Apple M1 Ultra")
+            with patch.object(inference_metal, "capture", return_value="Apple Paravirtual device\n1024\n"):
+                with self.assertRaisesRegex(ValueError, "Metal device"):
+                    inference_metal.working_set("Apple M1 Ultra")
 
 
 if __name__ == "__main__":

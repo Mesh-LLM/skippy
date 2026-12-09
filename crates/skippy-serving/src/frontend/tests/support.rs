@@ -49,6 +49,7 @@ pub(super) fn prefix_cache_test_config() -> StageConfig {
             max_entries: 8,
             max_bytes: 0,
             l2_max_bytes: 0,
+            l1_checkpoint_max_bytes: None,
             codec: skippy_protocol::StageKvCacheCodec::Native,
             min_tokens: 256,
             shared_prefix_stride_tokens: 128,
@@ -114,6 +115,7 @@ pub(super) fn seed_resident_prefix(kv: &KvStageIntegration, identity: &PrefillKv
                 seq_id,
                 token_count,
                 recompute_cost: token_count,
+                retention_priority: 0,
             },
         )
         .expect("synthetic radix prefix should record");

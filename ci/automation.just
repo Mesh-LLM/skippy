@@ -8,6 +8,7 @@ ci-rocm-preflight:
     @bash scripts/ci-rocm-preflight.sh
 
 inference-contracts:
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_failure.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_logs.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_streaming.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_build.py
@@ -18,8 +19,14 @@ inference-contracts:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_contracts.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_probe.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/jy_read_recovery.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_outcome.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_host.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_markdown.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_nightly.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_performance_contracts.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_performance_nightly.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_performance_publish.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/performance_controller_contracts.py
 
 inference-publication-test:
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/inference_publication.py
@@ -40,6 +47,8 @@ automation-contracts: inference-contracts ci-vulkan-contracts
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/ci_smoke_readiness.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/ci_product_contracts.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_contracts.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_resolution.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_continuation.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_abi.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_publisher_config.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_diagnostics.py
@@ -48,6 +57,26 @@ automation-contracts: inference-contracts ci-vulkan-contracts
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/upgrade_rehearsal.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/graph_contracts.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/release_contracts.py
+    @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/trace_compare.py
+
+# The nightly comparison of main with the commit the last successful nightly measured.
+inference-performance-nightly-plan:
+    @"{{ automation_python }}" scripts/inference-performance-nightly.py plan
+
+[positional-arguments]
+inference-performance-nightly-report evidence:
+    @"{{ automation_python }}" scripts/inference-performance-nightly.py report "$@"
+
+[positional-arguments]
+inference-performance-record evidence:
+    @"{{ automation_python }}" scripts/inference-performance-record.py "$@"
+
+[positional-arguments]
+inference-performance-publish evidence *options:
+    @"{{ automation_python }}" scripts/inference-performance-publish.py "$@"
+
+inference-performance-nightly-verdict:
+    @"{{ automation_python }}" scripts/inference-performance-nightly.py verdict
 
 [positional-arguments]
 inference-render-report format input *options:

@@ -293,9 +293,13 @@ impl StageOpenAiBackend {
                     .emit("stage.openai_kv_record_decision", attrs);
             }
             for identity in kv.record_identities(&self.config, &base, 0, prefill_tokens) {
-                if let Ok(Some(record)) =
-                    kv.record_resident_prefix(runtime, session_id, &identity, prefill_tokens)
-                {
+                if let Ok(Some(record)) = kv.record_resident_prefix_with_capture(
+                    runtime,
+                    session_id,
+                    &identity,
+                    prefill_tokens,
+                    true,
+                ) {
                     resident_recorded_pages = resident_recorded_pages.saturating_add(1);
                     let mut attrs = self.openai_attrs(ids);
                     attrs.insert(
@@ -323,47 +327,49 @@ impl StageOpenAiBackend {
                 }
             }
         }
-        // Proactive eviction: after prefill recording, evict enough
-        // LRU resident-prefix entries to free one native decode batch
-        // for grammar-triggered retries during the decode loop.
-        let mut proactive_eviction_status = "disabled";
-        let mut proactive_eviction_error_kind_attr = None;
-        let mut proactive_eviction_target_tokens = 0_u64;
-        let mut proactive_evicted_entries = 0_usize;
-        let mut proactive_evicted_tokens = 0_u64;
-        let mut proactive_eviction_error = None;
-        if let Some(kv) = self.kv.as_ref() {
-            match kv.evict_resident_prefix_for_decode_batch(runtime, session_id) {
-                Ok(eviction) => {
-                    proactive_eviction_status = if eviction.evicted_entries > 0 {
-                        "evicted"
-                    } else {
-                        "noop"
-                    };
-                    proactive_eviction_target_tokens = eviction.target_tokens;
-                    proactive_evicted_entries = eviction.evicted_entries;
-                    proactive_evicted_tokens = eviction.evicted_tokens;
-                }
-                Err(error) => {
-                    proactive_eviction_status = "error";
-                    proactive_eviction_error_kind_attr =
-                        Some(proactive_eviction_error_kind(&error));
-                    proactive_eviction_error =
-                        Some(error.context("evict resident-prefix KV before local OpenAI decode"));
-                }
-            }
-        }
-        KvRecordResult {
+        // After prefill recording, evict enough LRU resident-prefix entries
+        // to free one native decode batch for the decode loop.
+        let record = KvRecordResult {
             resident_recorded_pages,
-            resident_enqueued_checkpoints: 0,
-            proactive_eviction_status,
-            proactive_eviction_error_kind: proactive_eviction_error_kind_attr,
-            proactive_eviction_target_tokens,
-            proactive_evicted_entries,
-            proactive_evicted_tokens,
-            proactive_eviction_error,
+            ..KvRecordResult::default()
+        };
+        match self.kv.as_ref() {
+            Some(kv) => record.with_decode_headroom(
+                kv.evict_resident_prefix_for_decode_batch(runtime, session_id),
+            ),
+            None => record,
         }
     }
+
+    /// The same decode-batch eviction as runtime work for the caller to queue
+    /// or attach to the first decode step, reporting its outcome when it runs.
+    pub(super) fn decode_headroom_operation(
+        &self,
+        kv: Arc<KvStageIntegration>,
+        session_id: &str,
+    ) -> impl FnOnce(&mut RuntimeState) -> InferenceResult<()> + Send + 'static {
+        let telemetry = self.telemetry.clone();
+        let session_id = session_id.to_string();
+        move |runtime| {
+            let headroom = KvRecordResult::default().with_decode_headroom(
+                kv.evict_resident_prefix_for_decode_batch(runtime, &session_id),
+            );
+            telemetry.emit(
+                "stage.openai_kv_record_decision",
+                proactive_eviction_attrs(
+                    headroom.proactive_eviction_status,
+                    headroom.proactive_eviction_error_kind,
+                    headroom.proactive_eviction_target_tokens,
+                    headroom.proactive_evicted_entries,
+                    headroom.proactive_evicted_tokens,
+                ),
+            );
+            headroom
+                .proactive_eviction_error
+                .map_or(Ok(()), |error| Err(openai_backend_error(error)))
+        }
+    }
+
     fn emit_kv_restore_error(
         &self,
         ids: &InferenceGenerationIds,

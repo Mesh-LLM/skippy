@@ -129,12 +129,10 @@ async fn serve_public(args: ServeCommandArgs) -> Result<()> {
         tokio::select! { _ = shutdown => {}, _ = stopped => {} }
     });
     let server = async move {
-        skippy_api::serving::serve_local_openai_with_default_draft(
-            options,
-            draft.as_ref(),
-            shutdown,
-        )
-        .await
+        let (bind_addr, request) = options.into_request()?;
+        let _admin = crate::kv_cache::start_admin(request.l3_manager.as_ref()).await?;
+        let served = request.load_served(draft.as_ref())?;
+        served.serve_http_with_shutdown(bind_addr, shutdown).await
     };
     serve_with_readiness(
         ReadinessServer {
@@ -177,6 +175,9 @@ async fn serve_binary_stage(mut args: ServeCommandArgs) -> Result<()> {
     args.public
         .settings
         .validate_cache_dependencies(&options.config)?;
+    args.public
+        .settings
+        .validate_prefill_chunking(&options.config)?;
     if args.print_effective_config {
         let frontend = options.openai.as_ref().map(|stage| {
             let mut frontend = skippy_api::serving::InferenceOptions::embedded_stage_defaults(
@@ -219,6 +220,7 @@ async fn serve_binary_stage(mut args: ServeCommandArgs) -> Result<()> {
         ));
     }
     options.l3_manager = disk_cache.and_then(skippy_api::serving::LocalDiskCacheOptions::acquire);
+    let _admin = crate::kv_cache::start_admin(options.l3_manager.as_ref()).await?;
     let Some(openai) = options.openai.as_ref() else {
         if args.prompt {
             bail!("--prompt requires stage 0 to expose the public inference API");
@@ -400,6 +402,15 @@ async fn serve_with_readiness(
     if !prompt {
         return server.await.context("join serving task")?;
     }
+    run_prompt(&api_base, &model_id, server, stop).await
+}
+
+pub(crate) async fn run_prompt(
+    api_base: &str,
+    model_id: &str,
+    mut server: JoinHandle<Result<()>>,
+    stop: oneshot::Sender<()>,
+) -> Result<()> {
     // Readline cannot interrupt a blocked terminal read. Keep it in a child
     // process so server shutdown can terminate and join the prompt reliably.
     let mut prompt_process =
@@ -411,9 +422,9 @@ async fn serve_with_readiness(
                 "human",
                 "prompt",
                 "--endpoint",
-                &api_base,
+                api_base,
                 "--model",
-                &model_id,
+                model_id,
             ])
             .kill_on_drop(true)
             .spawn()
@@ -457,7 +468,7 @@ pub(crate) fn record_model_load(model_id: &str, elapsed: Duration, succeeded: bo
     skippy_analytics::capture(skippy_analytics::Event::ModelLoad, properties);
 }
 
-fn readiness_addr(bind_addr: SocketAddr) -> SocketAddr {
+pub(crate) fn readiness_addr(bind_addr: SocketAddr) -> SocketAddr {
     // A wildcard listener accepts loopback; a LAN-only listener does not.
     if bind_addr.ip().is_unspecified() {
         SocketAddr::new(

@@ -9,10 +9,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import quote
 
 from lib.ci_artifacts import digest, read_json, source
 from lib.ci_process import cancel_on_signal, command
-from lib.upgrade_resolution import REPO, open_upgrade
+from lib.upgrade_resolution import REPO, open_upgrade, release_for_commit
+from lib.upgrade_continuation import continuation
 from lib.upgrade_source import PIN, WORKFLOW, check_changes, git, validate_sha
 
 
@@ -58,17 +60,21 @@ def authenticated(*args):
         raise RuntimeError(f"authenticated {args[0]} failed") from None
 
 
-def description(candidate):
+def description(candidate, release=None):
     sha = validate_sha(candidate["candidate_sha"])
     upstream = validate_sha(candidate["upstream_sha"])
     run = os.environ["GITHUB_RUN_ID"]
     if not run.isdecimal():
         raise ValueError("invalid workflow run ID")
+    release_text = f"release `{release}` at commit" if release else "unreleased commit"
+    release_link = (f"[llama.cpp release {release}](https://github.com/ggml-org/llama.cpp/releases/tag/{quote(release, safe='')}). "
+                    if release else "No published release tag matches this commit. ")
     return (
         "## Original problem\n\n"
-        f"Integrate llama.cpp `{upstream}` with Skippy's native stage implementation. Tracks #12.\n\n"
+        f"Integrate llama.cpp {release_text} `{upstream}` with Skippy's native stage implementation. Tracks #12.\n\n"
         "## Diagnostics\n\n"
-        f"[Upstream revision](https://github.com/ggml-org/llama.cpp/commit/{upstream}). "
+        + release_link
+        + f"[Upstream revision](https://github.com/ggml-org/llama.cpp/commit/{upstream}). "
         f"[Upgrade checks and repair evidence](https://github.com/{REPO}/actions/runs/{run}).\n\n"
         "## Fix\n\n"
         "Update the pinned native source, ordered patch queues, generated bindings and source-recipe identity. "
@@ -86,15 +92,41 @@ def description(candidate):
     )
 
 
-def publish(candidate):
+def publish(candidate, previous=None):
     sha, upstream = candidate["candidate_sha"], candidate["upstream_sha"]
-    current = open_upgrade(upstream)
-    if current:
-        print(current)
+    current = open_upgrade()
+    already_pushed = False
+    if previous:
+        identity = ("number", "branch", "url")
+        if current is None or any(current[key] != previous[key] for key in identity):
+            raise ValueError("continuing PR changed or closed during validation; retain candidate and resolve again")
+        already_pushed = (current["head"], current["upstream_sha"]) == (sha, upstream)
+        if not already_pushed and any(current[key] != previous[key] for key in ("head", "upstream_sha")):
+            raise ValueError("continuing PR changed or closed during validation; retain candidate and resolve again")
+    elif current:
+        if (current["head"], current["upstream_sha"]) != (sha, upstream):
+            raise ValueError("an upgrade PR appeared during validation; resolve again to preserve its repairs")
+        print(current["url"])
         return
-    body_text = description(candidate)
-    branch = "automation/llama-" + sha[:12]
-    authenticated("git", "push", f"https://github.com/{REPO}.git", f"{sha}:refs/heads/{branch}")
+    release = release_for_commit(upstream)
+    title = (f"Upgrade llama.cpp to {release} ({upstream[:12]})" if release
+             else f"Upgrade llama.cpp to unreleased commit {upstream[:12]}")
+    body_text = description(candidate, release)
+    branch = previous["branch"] if previous else "automation/llama-" + sha[:12]
+    lease = [f"--force-with-lease=refs/heads/{branch}:{previous['head']}"] if previous else []
+    if not already_pushed:
+        authenticated("git", "push", *lease, f"https://github.com/{REPO}.git", f"{sha}:refs/heads/{branch}")
+    if previous:
+        body_text = body_text.replace("## Diagnostics\n\n", "## Diagnostics\n\n"
+                                     f"Continues repairs from `{previous['head']}` on this PR. "
+                                     "The linked preparation recovery artifact retains the previous commits.\n\n", 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            body = Path(tmp) / "body.md"
+            body.write_text(body_text, encoding="utf-8")
+            authenticated("gh", "pr", "edit", str(previous["number"]), "--repo", REPO,
+                          "--title", title, "--body-file", str(body))
+        print(previous["url"])
+        return
     existing = json.loads(authenticated("gh", "pr", "list", "--repo", REPO, "--head", branch,
                                         "--state", "open", "--json", "headRefOid,baseRefName,url"))
     if existing:
@@ -106,7 +138,7 @@ def publish(candidate):
         body = Path(tmp) / "body.md"
         body.write_text(body_text, encoding="utf-8")
         print(authenticated("gh", "pr", "create", "--repo", REPO, "--base", "main", "--head", branch,
-                            "--title", f"Upgrade llama.cpp to {upstream[:12]}", "--body-file", str(body)))
+                            "--title", title, "--body-file", str(body)))
 
 
 def validated_candidate(root, bundle, expected):
@@ -117,18 +149,19 @@ def validated_candidate(root, bundle, expected):
     return candidate
 
 
-def main(bundle, expected):
+def main(bundle, expected, previous=None):
     require_publisher()
-    publish(validated_candidate(Path.cwd(), bundle, expected))
+    publish(validated_candidate(Path.cwd(), bundle, expected), previous)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", required=True, type=Path)
     parser.add_argument("--validated-sha", required=True)
+    parser.add_argument("--continuation", default="")
     args = parser.parse_args()
     try:
         with cancel_on_signal():
-            main(args.candidate, args.validated_sha)
+            main(args.candidate, args.validated_sha, continuation(args.continuation))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         sys.exit(str(error))

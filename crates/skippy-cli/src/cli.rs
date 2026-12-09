@@ -62,6 +62,8 @@ pub enum Command {
         #[arg(long, default_value_t = 120)]
         timeout_secs: u64,
     },
+    /// Inspect or maintain the local disk KV cache.
+    KvCache(crate::kv_cache::CacheArgs),
     /// Prompt a running Skippy OpenAI endpoint interactively.
     Prompt(PromptArgs),
     /// Serve OpenAI and Anthropic APIs, or an explicitly selected stage transport.
@@ -86,6 +88,10 @@ pub enum Command {
     },
     /// Plan and admit a direct GGUF split for explicit worker endpoints.
     PlanSplit(PlanSplitArgs),
+    /// Send a chat request to a node serving with receipts, then audit the receipt.
+    AuditReceipt(crate::receipts::AuditReceiptArgs),
+    /// Check an audit's evidence again from the file and the claimed GGUF alone.
+    RecheckReceipt(crate::receipts::RecheckReceiptArgs),
     /// List, install, remove, or prune verified native runtime bundles.
     Runtime {
         #[command(subcommand)]
@@ -160,6 +166,8 @@ pub struct ServeBinaryArgs {
     pub worker_only: bool,
     #[arg(skip)]
     pub api_bind_addr: Option<SocketAddr>,
+    #[command(flatten)]
+    pub receipts: crate::receipts::ServeReceiptsArgs,
     #[arg(long, default_value_t = 4)]
     pub max_inflight: usize,
     #[arg(long)]

@@ -24,9 +24,10 @@ pub(crate) use frame_operations::slice_activation_frame;
 pub(crate) mod lane_admission;
 mod lane_lifecycle;
 pub mod lifecycle;
-pub(crate) mod model_content;
 pub mod panic_recovery;
+mod receipt_turns;
 mod resident_prefix;
+pub use receipt_turns::SessionTurn;
 mod restore_transaction;
 mod session_end_exports;
 mod state_transfer;
@@ -51,7 +52,6 @@ pub struct RuntimeLaunchOverrides {
 pub struct RuntimeState {
     pub model: StageModel,
     runtime_lane_admission: Arc<lane_admission::RuntimeLaneAdmission>,
-    pub(crate) verified_model_content: Option<Arc<model_content::VerifiedModelContent>>,
     pub(crate) generation_token_budget:
         Option<Arc<crate::frontend::admission::GenerationTokenBudget>>,
     compute_meter: Arc<crate::compute_meter::StageComputeMeter>,
@@ -97,6 +97,12 @@ pub struct RuntimeState {
     /// Set while parked sessions' exports run, so their own runtime calls do
     /// not start completing the rest.
     completing_parked_session_ends: bool,
+    /// The turn each session computes, for receipts; see `receipt_turns`.
+    receipt_turns: receipt_turns::ReceiptTurns,
+    /// Verifiable inference receipts, when the operator turned them on.
+    receipts: Option<Arc<crate::receipts::StageReceipts>>,
+    prefix_capture: Option<resident_prefix::PrefixCaptureJob>,
+    next_prefix_capture: Option<resident_prefix::PrefixCaptureJob>,
     #[cfg(test)]
     modelless_for_test: bool,
     /// Lets modelless tests exercise a split DFlash final stage.
@@ -105,6 +111,9 @@ pub struct RuntimeState {
     /// Lets modelless tests stand in for a stage with a sliding-window cache.
     #[cfg(test)]
     pub(crate) sliding_window_kv_for_test: bool,
+    /// Lets modelless tests report a decode batch size without a native session.
+    #[cfg(test)]
+    pub(crate) modelless_batch_size_for_test: Option<usize>,
 }
 
 /// What a split DFlash final stage needs to draft the block after a verify
@@ -281,7 +290,6 @@ impl RuntimeState {
         Self {
             model: StageModel::new_dummy(),
             runtime_lane_admission: lane_admission::RuntimeLaneAdmission::new(lane_count),
-            verified_model_content: None,
             generation_token_budget: None,
             layer_start: 0,
             layer_end: 1,
@@ -298,12 +306,17 @@ impl RuntimeState {
             session_end_kv_exports: BTreeMap::new(),
             parked_session_ends: Vec::new(),
             completing_parked_session_ends: false,
+            receipt_turns: receipt_turns::ReceiptTurns::default(),
+            receipts: None,
+            prefix_capture: None,
+            next_prefix_capture: None,
             session_resident_prefixes: BTreeMap::new(),
             session_lifecycle_observer: None,
             compute_meter: Arc::default(),
             modelless_for_test: true,
             dflash_drafts_for_test: false,
             sliding_window_kv_for_test: false,
+            modelless_batch_size_for_test: None,
         }
     }
 
@@ -405,42 +418,22 @@ pub fn load_runtime_with_overrides(
         .iter()
         .map(std::path::PathBuf::from)
         .collect::<Vec<_>>();
-    let (model, content) = model_content::VerifiedModelContent::verify_during_load(config, || {
-        let model = match config.load_mode {
-            _ if !admitted_model_parts.is_empty() => {
-                open_stage_model_from_parts(&admitted_model_parts, &runtime_config)?
-            }
-            _ => {
-                let Some(model_path) = config.model_path.as_ref().map(std::path::Path::new) else {
-                    return Ok(None);
-                };
-                open_stage_model(model_path, &runtime_config)?
-            }
-        };
-        Ok(Some(model))
-    })?;
-    let Some(model) = model else {
-        return Ok(None);
+    let model = match config.load_mode {
+        _ if !admitted_model_parts.is_empty() => {
+            open_stage_model_from_parts(&admitted_model_parts, &runtime_config)?
+        }
+        _ => {
+            let Some(model_path) = config.model_path.as_ref().map(std::path::Path::new) else {
+                return Ok(None);
+            };
+            open_stage_model(model_path, &runtime_config)?
+        }
     };
-    Ok(Some(runtime_from_verified_model(
+    Ok(Some(runtime_from_loaded_model(
         config,
         model,
         session_lifecycle_observer,
-        content,
     )?))
-}
-
-fn runtime_from_verified_model(
-    config: &StageConfig,
-    model: StageModel,
-    observer: Option<Arc<dyn SessionLifecycleObserver>>,
-    content: Option<model_content::VerifiedModelContent>,
-) -> Result<Arc<Mutex<RuntimeState>>> {
-    // Verification and its post-open file checks finished outside this lock.
-    let content = content.map(Arc::new);
-    let runtime = runtime_from_loaded_model(config, model, observer)?;
-    panic_recovery::lock_runtime(&runtime).verified_model_content = content;
-    Ok(runtime)
 }
 
 /// Apply workload admission and retain the host's session-lifecycle observer.
@@ -459,7 +452,6 @@ fn runtime_from_loaded_model(
     Ok(Arc::new(Mutex::new(RuntimeState {
         model,
         runtime_lane_admission: lane_admission::RuntimeLaneAdmission::new(lane_count),
-        verified_model_content: None,
         generation_token_budget: None,
         layer_start: config.layer_start,
         layer_end: config.layer_end,
@@ -476,6 +468,10 @@ fn runtime_from_loaded_model(
         session_end_kv_exports: BTreeMap::new(),
         parked_session_ends: Vec::new(),
         completing_parked_session_ends: false,
+        receipt_turns: receipt_turns::ReceiptTurns::default(),
+        receipts: None,
+        prefix_capture: None,
+        next_prefix_capture: None,
         session_resident_prefixes: BTreeMap::new(),
         session_lifecycle_observer,
         compute_meter: Arc::default(),
@@ -485,6 +481,8 @@ fn runtime_from_loaded_model(
         dflash_drafts_for_test: false,
         #[cfg(test)]
         sliding_window_kv_for_test: false,
+        #[cfg(test)]
+        modelless_batch_size_for_test: None,
     })))
 }
 
@@ -501,30 +499,23 @@ pub fn load_runtime_with_overrides_and_open_events(
         .iter()
         .map(std::path::PathBuf::from)
         .collect::<Vec<_>>();
-    let (model, content) = model_content::VerifiedModelContent::verify_during_load(config, || {
-        let model = match config.load_mode {
-            _ if !admitted_model_parts.is_empty() => open_stage_model_from_parts_with_events(
-                &admitted_model_parts,
-                &runtime_config,
-                model_open_events,
-            )?,
-            _ => {
-                let Some(model_path) = config.model_path.as_ref().map(std::path::Path::new) else {
-                    return Ok(None);
-                };
-                open_stage_model_with_events(model_path, &runtime_config, model_open_events)?
-            }
-        };
-        Ok(Some(model))
-    })?;
-    let Some(model) = model else {
-        return Ok(None);
+    let model = match config.load_mode {
+        _ if !admitted_model_parts.is_empty() => open_stage_model_from_parts_with_events(
+            &admitted_model_parts,
+            &runtime_config,
+            model_open_events,
+        )?,
+        _ => {
+            let Some(model_path) = config.model_path.as_ref().map(std::path::Path::new) else {
+                return Ok(None);
+            };
+            open_stage_model_with_events(model_path, &runtime_config, model_open_events)?
+        }
     };
-    Ok(Some(runtime_from_verified_model(
+    Ok(Some(runtime_from_loaded_model(
         config,
         model,
         session_lifecycle_observer,
-        content,
     )?))
 }
 
@@ -572,6 +563,18 @@ fn reject_legacy_serving_package(config: &StageConfig) -> Result<()> {
         "layer-package schema v1 is offline-only; split serving requires package-v2 graph admission"
     );
     Ok(())
+}
+
+/// Check the runtime options a stage config names (KV cache types, expert
+/// placement, checkpoint quantization, batch sizes) without opening a model.
+/// A host replacing a serving stage calls this first, so a config the runtime
+/// would refuse at startup is refused while the old stage still serves.
+pub fn validate_stage_runtime_config(config: &StageConfig) -> Result<()> {
+    reject_legacy_serving_package(config)?;
+    runtime_config_from_stage_config(config, &RuntimeLaunchOverrides::default())?
+        .validate()
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("runtime options for {}", config.stage_id))
 }
 
 pub(crate) fn runtime_config_from_stage_config(
@@ -717,6 +720,7 @@ mod tests {
         RuntimeLaunchOverrides, RuntimeState, effective_lane_count, lane_count_for_workload,
         load_runtime_with_overrides, max_idle_sessions_from_stage_config,
         reject_legacy_serving_package, runtime_config_from_stage_config, runtime_from_loaded_model,
+        validate_stage_runtime_config,
     };
 
     /// Model-load bypass must not query native metadata through its absent handle.
@@ -1076,6 +1080,35 @@ mod tests {
             max_idle_sessions_from_stage_config(&five),
             "cache_idle_slots=2 and cache_idle_slots=5 must produce different idle-pool bounds"
         );
+    }
+
+    #[test]
+    fn stage_runtime_options_are_checked_without_opening_a_model() {
+        let config = fake_stage_config_with_cache_idle_slots(None);
+        validate_stage_runtime_config(&config).expect("valid runtime options");
+
+        let mut bad_cache = config.clone();
+        bad_cache.cache_type_k = "bogus".to_string();
+        let error = format!(
+            "{:#}",
+            validate_stage_runtime_config(&bad_cache).unwrap_err()
+        );
+        assert!(error.contains("unsupported KV cache type"), "{error}");
+
+        let mut bad_batch = config.clone();
+        bad_batch.n_batch = Some(0);
+        let error = format!(
+            "{:#}",
+            validate_stage_runtime_config(&bad_batch).unwrap_err()
+        );
+        assert!(
+            error.contains("n_batch must be greater than zero"),
+            "{error}"
+        );
+
+        let mut legacy = config;
+        legacy.load_mode = LoadMode::LayerPackage;
+        assert!(validate_stage_runtime_config(&legacy).is_err());
     }
 
     #[test]

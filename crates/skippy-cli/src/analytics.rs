@@ -32,6 +32,7 @@ pub fn init(command: &Command) {
 pub fn family(command: &Command) -> &'static str {
     match command {
         Command::Doctor { .. } => "doctor",
+        Command::KvCache(_) => "kv_cache",
         Command::GpuBenchmark { .. } => "gpu_benchmark",
         Command::Prompt(_) => "prompt",
         Command::Serve(_) => "serve",
@@ -45,6 +46,8 @@ pub fn family(command: &Command) -> &'static str {
         Command::Models { .. } => "models",
         Command::PlanSplit(_) => "plan_split",
         Command::Runtime { .. } => "runtime",
+        Command::AuditReceipt(_) => "audit_receipt",
+        Command::RecheckReceipt(_) => "recheck_receipt",
         Command::Analytics { .. } => "analytics",
     }
 }

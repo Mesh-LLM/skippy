@@ -192,7 +192,7 @@ jobs:
       - name: Verify the approved-fork caller and current source
         id: fork
         if: github.event_name == 'workflow_run'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKFLOW_REF: ${{ github.workflow_ref }}
           SOURCE: ${{ inputs.source_ref }}
@@ -225,7 +225,7 @@ jobs:
       - name: Reuse qualification from the exact promoted release
         id: release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             try {
@@ -250,7 +250,7 @@ jobs:
             } catch (error) {
               core.warning(`Release validation could not be verified. Running ordinary CI. ${error.message}`);
             }
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request != null || (github.event_name == 'push' && steps.release.outputs.verified != 'true')
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
@@ -259,7 +259,7 @@ jobs:
       - name: Find the last covered main commit
         id: main_base
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.release.outputs.verified != 'true'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             await require('./.github/scripts/main-ci-base.cjs')({ github, context, core });
@@ -271,22 +271,26 @@ jobs:
           ref: ${{ github.sha }}
           predicate-quantifier: some-with-excludes
           filters: .github/path-filters.yml
+      # A stacked PR's base can predate the helper used by this workflow.
+      - name: Check out the protected native admission helper
+        if: github.event_name == 'pull_request_target'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          path: .skippy-ci-controller
+          sparse-checkout: .github/scripts/native-pr-author.cjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Verify the same-repository PR author
         if: github.event_name == 'pull_request_target'
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SKIPPY_UPGRADE_APP_BOT_ID: ${{ vars.SKIPPY_UPGRADE_APP_BOT_ID }}
         with:
           script: |
-            const { pull_request: pr, repository } = context.payload;
-            if (pr.base.repo?.id !== repository.id || pr.head.repo?.id !== repository.id ||
-                !/^[a-f0-9]{40}$/.test(pr.head.sha)) {
-              throw new Error('Native CI requires a same-repository PR and an immutable source');
-            }
-            const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
-              ...context.repo, username: pr.user.login,
+            await require('./.skippy-ci-controller/.github/scripts/native-pr-author.cjs')({
+              github, context, publisherBotId: process.env.SKIPPY_UPGRADE_APP_BOT_ID,
             });
-            if (!['write', 'maintain', 'admin'].includes(data.permission)) {
-              throw new Error('Native CI requires a trusted PR author with repository write access');
-            }
   automation:
     name: Automation checks
     needs: changes
@@ -296,7 +300,7 @@ jobs:
     env:
       SKIPPY_PYTHON: python3
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -308,9 +312,9 @@ jobs:
         with:
           artifact: ${{ inputs.candidate_artifact }}
           sha: ${{ inputs.candidate_sha }}
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22.23.0'
+          node-version: '22.23.5'
           package-manager-cache: false
       - name: Install reporting test dependencies
         run: just ci-automation-setup "$RUNNER_TEMP/skippy-automation"
@@ -355,7 +359,7 @@ jobs:
             echo "::error::Ad hoc CI must run from the protected main branch."
             exit 1
           fi
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -369,7 +373,7 @@ jobs:
         run: just ci-plan
       - name: Authenticate compiler image lookup
         if: needs.changes.outputs.code == 'true' || steps.plan.outputs.profile == 'full'
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -430,7 +434,7 @@ jobs:
     # Cold caches can take more than 30 minutes for lint and tests alone.
     timeout-minutes: ${{ needs.plan.outputs.profile == 'pr' && 60 || 180 }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -483,7 +487,7 @@ jobs:
         uses: ./.github/actions/report-sccache
         with:
           phase: tests
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ env.SKIPPY_ARTIFACT_SCOPE }}-quality-evidence
@@ -516,7 +520,7 @@ jobs:
       CMAKE_BUILD_PARALLEL_LEVEL: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && '4' || '2' }}
       CTEST_PARALLEL_LEVEL: '2'
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -541,7 +545,7 @@ jobs:
       - run: just llama-check
       - uses: ./.github/actions/report-sccache
         if: ${{ !cancelled() && env.SCCACHE != '' }}
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: ${{ env.SKIPPY_ARTIFACT_SCOPE }}-native-contracts-evidence
@@ -567,7 +571,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -596,7 +600,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -618,7 +622,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -648,7 +652,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -671,7 +675,7 @@ jobs:
       labels: ["self-hosted", "skippy-ephemeral", "Linux", "X64", "runtime-image", "cuda12"]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -699,7 +703,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -738,7 +742,7 @@ jobs:
       SKIPPY_CI_ROCM_DEVICE_SMOKE: '1'
       TAR_OPTIONS: --no-same-owner
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -758,7 +762,7 @@ jobs:
           candidate-sha: ${{ inputs.candidate_sha }}
       - name: Upload ROCm preflight evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.SKIPPY_ARTIFACT_SCOPE }}-rocm-device
           path: target/ci-evidence/rocm-preflight.log
@@ -773,7 +777,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -803,7 +807,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -826,7 +830,7 @@ jobs:
       labels: ["self-hosted", "skippy-ephemeral", "Linux", "ARM64", "runtime-image", "cuda12"]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -853,7 +857,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -874,7 +878,7 @@ jobs:
       labels: ["self-hosted", "skippy-ephemeral", "Linux", "X64", "runtime-image", "cuda13"]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -885,6 +889,29 @@ jobs:
           download-package: 'true'
           candidate_artifact: ${{ inputs.candidate_artifact }}
           candidate_sha: ${{ inputs.candidate_sha }}
+  package_windows_aarch64_cpu:
+    name: Build and package · Windows ARM64 CPU
+    needs: [plan, quality]
+    if: needs.plan.outputs.profile == 'full'
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    env:
+      SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
+          allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/ci-package
+        with:
+          runtime-id: windows-aarch64-cpu
+          host-id: windows-aarch64
+          build-cli: 'true'
+          setup-host: 'true'
+          smoke: 'none'
+          candidate-artifact: ${{ inputs.candidate_artifact }}
+          candidate-sha: ${{ inputs.candidate_sha }}
   package_windows_x86_64_cpu:
     name: Build and verify archive · Windows x64 CPU
     needs: [plan, quality]
@@ -894,7 +921,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -917,7 +944,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -940,7 +967,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -963,7 +990,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -987,7 +1014,7 @@ jobs:
     env:
       SKIPPY_CI_PROFILE: ${{ needs.plan.outputs.profile }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -1012,7 +1039,7 @@ jobs:
       # Exercise shader-generator compiler checks beyond the old MAX_PATH failure.
       SKIPPY_LLAMA_BUILD_ROOT: ${{ github.workspace }}/.deps/windows/vulkan/long-path-regression/llama-build
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -1043,7 +1070,7 @@ jobs:
       SKIPPY_CI_VULKAN_VENDOR: nvidia
       TAR_OPTIONS: --no-same-owner
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -1064,7 +1091,7 @@ jobs:
           evidence-suffix: -nvidia
       - name: Upload Vulkan setup failure evidence
         if: failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.SKIPPY_ARTIFACT_SCOPE }}-vulkan-setup-nvidia
           path: target/ci-evidence/vulkan-runtime.log
@@ -1093,7 +1120,7 @@ jobs:
       SKIPPY_CI_VULKAN_VENDOR: amd
       TAR_OPTIONS: --no-same-owner
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -1115,7 +1142,7 @@ jobs:
           evidence-suffix: -amd
       - name: Upload Vulkan setup failure evidence
         if: failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.SKIPPY_ARTIFACT_SCOPE }}-vulkan-setup-amd
           path: target/ci-evidence/vulkan-runtime.log
@@ -1133,7 +1160,7 @@ jobs:
       SKIPPY_CI_PROFILE: full
       WINDOWS_HOST_PROFILE: ${{ vars.SKIPPY_WINDOWS_CUDA_PROFILE }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -1155,7 +1182,7 @@ jobs:
       SKIPPY_CI_PROFILE: full
       WINDOWS_HOST_PROFILE: ${{ vars.SKIPPY_WINDOWS_ROCM_PROFILE }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
@@ -1172,7 +1199,8 @@ jobs:
       package_darwin_aarch64_cpu, package_darwin_aarch64_metal,
       package_linux_x86_64_cpu, package_linux_x86_64_cuda12, package_linux_x86_64_cuda13, package_linux_x86_64_rocm, package_linux_x86_64_vulkan,
       package_linux_aarch64_cpu, package_linux_aarch64_cuda12, package_linux_aarch64_cuda13,
-      package_windows_x86_64_cpu, package_windows_x86_64_cuda12, package_windows_x86_64_cuda13, package_windows_x86_64_rocm, package_windows_x86_64_vulkan,
+      package_windows_aarch64_cpu, package_windows_x86_64_cpu, package_windows_x86_64_cuda12,
+      package_windows_x86_64_cuda13, package_windows_x86_64_rocm, package_windows_x86_64_vulkan,
       smoke_linux_x86_64_vulkan_nvidia, smoke_linux_x86_64_vulkan_amd,
       release_smoke_linux_x86_64_cuda12, release_smoke_linux_aarch64_cuda12, release_smoke_linux_x86_64_cuda13,
       smoke_windows_cuda, smoke_windows_rocm
@@ -1181,7 +1209,7 @@ jobs:
     runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
-      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           CHECK_RESULTS: ${{ toJSON(needs) }}
           RELEASE_SMOKE: ${{ inputs.artifact_scope == 'release' }}

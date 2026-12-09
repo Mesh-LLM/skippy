@@ -27,11 +27,15 @@ For an admitted resident representation:
   distinct boundary: the message history before the assistant turn, which the
   next turn of the same conversation shares; the leading system messages up to
   where the first user's text begins, which every conversation with those
-  system messages shares, however long its first message; and the stride-grid
-  boundary one to two strides below the prompt's end, for prompts that share
-  an earlier part without a system message. A boundary shorter than the
-  cache's minimum prefix is neither split at nor recorded. Identical system
-  messages map to one cached checkpoint.
+  system messages shares, however long its first message; and the microbatch
+  boundary at or below one to two strides before the prompt's end, for prompts
+  that share an earlier part without a system message. That default
+  (`--batch-checkpoint-align microbatch`) lets the prefill reach the boundary
+  in whole microbatches rather than an extra short step, at the cost of up to
+  one microbatch less to share; `--batch-checkpoint-align stride` keeps the
+  stride-grid boundary itself. A boundary shorter than the cache's minimum prefix
+  is neither split at nor recorded. Identical system messages map to one cached
+  checkpoint.
 
 This follows SGLang's radix ownership model: token paths identify shared KV
 blocks, while recurrent state has separate checkpoint ownership. It is an
@@ -51,19 +55,19 @@ without a key share the default namespace.
 Run and topology instance IDs do not fragment the namespace. Equivalent
 placements can reuse state when the numerical model and state layout match.
 
-Persistent reuse also binds its cache keys to verified bytes of the model inputs
-actually opened by the runtime, including every shard and any checkpoint,
-projector or importance matrix inputs. On Unix, serving captures strong file
-fingerprints before open and hashes on a scoped worker concurrently with model
-loading. Fingerprints must remain unchanged before hashing, after hashing, and
-after model open. Verification logs the byte count and elapsed time. Unix
-frontends reuse that strong fingerprint proof. Platforms without equivalent
-file identity and change-time evidence recheck bytes after load and at backend
-construction, retaining the pre-load hash instead of overlapping it with load;
-requests do not rehash weights. Declared model or
-manifest digests alone cannot authorize disk reuse. Integrations constructed
-from a raw stage configuration without loaded-content proof keep their native
-in-memory cache, but disable L3 and the L3-backed host tier.
+Persistent reuse uses the model identity supplied by model resolution and artifact
+admission: the source-model digest and, for packaged inputs, the manifest digest
+and package reference. The cache does not reopen or rehash model files, inspect
+filesystem timestamps, or create a second model identity. Changing admitted
+weights changes the existing cache keys. Configurations without a source-model
+or manifest digest keep their native in-memory cache but disable L3 and its
+host-RAM tier.
+
+Runtime compatibility remains part of the state key: native ABI, backend/device
+placement, layer range, KV layout, context shape, payload and storage codec must
+match before state can be reused. Run and topology instance labels do not change
+model identity. Cache entries written with the former loaded-content wrapper
+have different keys and are not reused; normal pruning can reclaim them.
 
 A saved native prefix remains usable after the originating session is freed.
 Eviction drops the cache's native attention references and recurrent checkpoint.
@@ -85,10 +89,11 @@ working set grows.
 Recurrent checkpoints consume host RAM independently of the attention pool.
 Their budget is bounded and does not require a disk cache. An entry that cannot
 fit the checkpoint budget is not retained; it cannot remain indefinitely over
-budget merely because it is the last entry. Standalone
-`--prefix-cache-ram SIZE` supplies this
-budget. A zero/unset value selects the bounded 1 GiB native-cache default;
-disable prefix caching itself to retain no entries.
+budget merely because it is the last entry. Set
+`--prefix-cache-checkpoint-ram SIZE` to override the 1 GiB default.
+`--prefix-cache-ram` controls the separate L2 host-RAM tier. Move an
+existing native checkpoint override to the new flag to preserve its size.
+Disable prefix caching itself to retain no entries.
 
 ## Admission
 
@@ -98,26 +103,32 @@ Prefix lookup and restore run as one cache operation under the runtime lock.
 - `cooperative` (default): the operation restores the prefix only. The suffix
   is submitted as iteration batches, chunked at `n_ubatch`, which coalesce
   with other requests' prompt chunks and with decode rows in the same native
-  step. Four prompts arriving together prefill as one wave, and running
-  requests keep decoding between chunks.
+  step. Under the default `arrival_order` batch policy, four prompts arriving
+  together prefill as one wave; `prompt_order` prefills the oldest first.
+  Running requests keep decoding between chunks.
 - `serialized`: the operation prefills the whole prompt itself. One prompt
   enters at a time and every other request's decode waits for it. This was
   the implicit behaviour for attention models before the policy existed; keep
   it for a runtime whose cache operation must capture state mid-prompt.
 
 `SKIPPY_PREFILL_ADMISSION=serialized|cooperative` overrides the configured
-policy for a benchmark or an incident without a replan. Whether a step mixed
+policy for a benchmark or an incident without a replan. `skippy serve`
+refuses `batch_prefill_chunk` and `batch_prefill_shared_tokens` under a
+configured serialized policy, but the override stays an escape hatch:
+`cooperative` lets them through a serialized plan, and `serialized` over a
+cooperative plan starts the stage with a warning that the chunk setting goes
+unread and prompts prefill one microbatch at a time. Whether a step mixed
 prompt chunks with decode rows is visible per native batch on the
 `stage.scheduler_feature_iteration` span (`skippy.scheduler.batch_size`,
 `skippy.scheduler.token_count`).
 
 ## Persistence boundary
 
-The resident path does not eagerly export complete KV state into a blob store
-or mirror every new prefix to disk. When persistent L3 is enabled, eviction is
-the cold offload boundary: serving exports the retained attention cells and
-their recurrent checkpoint, then queues a bounded durable write before
-releasing native cache ownership. Disk payload integrity remains verified.
+The resident path reclaims cells immediately when it evicts a prefix.
+With L3 enabled, the scheduler can capture one retained prefix while the
+runtime is idle and hand its owned payload to the disk writer. A prefix can
+be evicted before capture or skipped when the export or writer queue exceeds
+its byte limit. L3 verifies payload integrity on restore.
 
 An L3 fill restores the complete state after a resident miss and can warm the
 native radix cache again. Completed durable records survive a process restart.

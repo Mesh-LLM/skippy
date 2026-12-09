@@ -25,6 +25,7 @@ use crate::kv_integration::ExactStateKvExport;
 use crate::kv_integration::KvStageIntegration;
 use crate::kv_integration::proactive_eviction_attrs;
 use crate::kv_integration::proactive_eviction_error_kind;
+use crate::runtime_state::panic_recovery::lock_runtime;
 use anyhow::Context;
 use serde_json::Value;
 use serde_json::json;
@@ -35,7 +36,6 @@ use skippy_protocol::SCHEMA_VERSION;
 use skippy_protocol::StageConfig;
 use skippy_protocol::binary::StageReplyStats;
 use skippy_protocol::binary::StageSamplingConfig as WireSamplingConfig;
-use skippy_protocol::binary::StageWireMessage;
 use skippy_protocol::binary::WireMessageKind;
 use skippy_protocol::binary::WireReplyKind;
 use skippy_protocol::binary::recv_reply;
@@ -313,7 +313,10 @@ impl StageOpenAiBackend {
         token_ids: &[i32],
         activation_width: i32,
     ) -> InferenceResult<Option<ActivationFrame>> {
-        if token_start != 0 {
+        // a later stage takes no prefix alone while the stage issues
+        // receipts (`maybe_lookup_binary_prefill`), so neither does stage 0:
+        // every stage must start a turn at the same position
+        if token_start != 0 || !lock_runtime(&self.runtime).restores_prefixes_alone() {
             return Ok(None);
         }
         let Some(kv) = self.kv.as_ref() else {
@@ -441,7 +444,7 @@ impl StageOpenAiBackend {
                                 .unwrap_or(usize::MAX)
                                 .min(scheduler_token_ids.len());
                             scheduler_kv
-                                .record_resident_prefix(
+                                .record_resident_prefix_for_idle_capture(
                                     runtime,
                                     &scheduler_session_id,
                                     identity,
@@ -554,7 +557,7 @@ impl StageOpenAiBackend {
                             .unwrap_or(usize::MAX)
                             .min(scheduler_token_ids.len());
                         scheduler_kv
-                            .record_resident_prefix(
+                            .record_resident_prefix_for_idle_capture(
                                 runtime,
                                 &scheduler_session_id,
                                 identity,
@@ -565,13 +568,20 @@ impl StageOpenAiBackend {
                     .collect::<InferenceResult<Vec<_>>>()
             },
         )?;
+        // A stage with a downstream peer can only restore the canonical shared
+        // checkpoint, because every peer persists nothing longer. An
+        // off-checkpoint full state here could never be chain-restored, and
+        // keeping it would push the catalog past the host-memory budget the
+        // later checkpoints need.
+        let checkpoint_aligned = kv.full_exact_state_writes_through_l3(token_ids.len());
         let exact_record_queued = kv.retains_recurrent_checkpoints()
+            && (self.config.downstream.is_none() || checkpoint_aligned)
             && self.enqueue_exact_state_record_at_tokens(
                 session_id,
                 ids,
                 token_ids.to_vec(),
                 "embedded_full_prefill_state",
-                kv.full_exact_state_writes_through_l3(token_ids.len()),
+                checkpoint_aligned,
                 kv_export,
             );
         let mut recorded_any = exact_record_queued;
@@ -613,6 +623,14 @@ impl StageOpenAiBackend {
                 json!(record_candidate_count),
             );
             attrs.insert("skippy.kv.token_count".to_string(), json!(token_ids.len()));
+            attrs.insert(
+                "skippy.kv.checkpoint_aligned".to_string(),
+                json!(checkpoint_aligned),
+            );
+            attrs.insert(
+                "skippy.kv.has_downstream".to_string(),
+                json!(self.config.downstream.is_some()),
+            );
             self.telemetry
                 .emit("stage.openai_kv_record_decision", attrs);
         }
@@ -797,6 +815,7 @@ impl StageOpenAiBackend {
         if request.prompt_token_ids.is_empty()
             || !kv.should_lookup()
             || !request_allows_exact_replay(request)
+            || self.receipts_forbid_generated_token_reuse()
         {
             return Ok(None);
         }
@@ -902,7 +921,10 @@ impl StageOpenAiBackend {
         let Some(kv) = self.kv.as_ref() else {
             return Ok(None);
         };
-        if request.prompt_token_ids.is_empty() || !kv.should_lookup() {
+        if request.prompt_token_ids.is_empty()
+            || !kv.should_lookup()
+            || self.receipts_forbid_generated_token_reuse()
+        {
             return Ok(None);
         }
         let timer = PhaseTimer::start();
@@ -1001,6 +1023,7 @@ impl StageOpenAiBackend {
             current,
             sampling: wire_sampling.clone(),
             native_mtp_draft_tokens: request.native_mtp_draft_tokens(),
+            request_class: request.ids.request_class(),
         })?;
         let has_downstream = request.config.downstream.is_some();
         let scheduler_kv = Arc::clone(kv);
@@ -1086,6 +1109,7 @@ impl StageOpenAiBackend {
                 sampling: wire_sampling,
                 chat_sampling_metadata: request.chat_sampling_metadata,
                 native_mtp_draft_tokens: request.native_mtp_draft_tokens(),
+                request_class: request.ids.request_class(),
             })?;
         let forwarded = forwarded_stage_message_timed(
             request.config,
@@ -1194,8 +1218,11 @@ impl StageOpenAiBackend {
                     .map_err(openai_backend_error)
             },
         );
-        let stop =
-            StageWireMessage::stop_with_identity(request.ids.request_id, request.ids.session_id);
+        let stop = crate::frontend::wire_messages::stop_message(
+            request.ids.request_id,
+            request.ids.session_id,
+            request.ids.request_class(),
+        );
         if write_stage_message_conditioned(
             &mut *downstream,
             &stop,
@@ -1204,6 +1231,12 @@ impl StageOpenAiBackend {
         .is_ok()
         {
             let _ = recv_reply(&mut *downstream);
+        }
+        // The stop closed the final stage's return stream for these ids; the
+        // request goes on under the same ids, and the end of that stream
+        // must not read as the end of the next attempt's.
+        if let Some(prediction_return) = request.prediction_return.as_ref() {
+            prediction_return.restart();
         }
     }
 }
@@ -1302,6 +1335,7 @@ mod tests {
                 max_entries: 8,
                 max_bytes: 0,
                 l2_max_bytes: 0,
+                l1_checkpoint_max_bytes: None,
                 codec: skippy_protocol::StageKvCacheCodec::Native,
                 min_tokens: 1,
                 shared_prefix_stride_tokens: 1,
@@ -1392,6 +1426,7 @@ mod tests {
                 max_entries: 8,
                 max_bytes: 0,
                 l2_max_bytes: 0,
+                l1_checkpoint_max_bytes: None,
                 codec: skippy_protocol::StageKvCacheCodec::Native,
                 min_tokens: 1,
                 shared_prefix_stride_tokens: 1,

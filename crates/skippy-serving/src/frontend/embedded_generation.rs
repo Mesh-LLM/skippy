@@ -19,6 +19,7 @@ use crate::binary_transport::{
     forwarded_stage_message_timed, run_binary_stage_message, write_stage_message_conditioned,
 };
 use crate::frontend::embedded_execution::{StaleWindowDiscard, VerifyRetirement};
+use crate::frontend::inference_receipts::SampledTokens;
 use crate::frontend::request::wire_sampling_config;
 use crate::frontend::speculative::{
     InferenceSpeculativeStats, classify_verify_window_with_threshold,
@@ -77,6 +78,8 @@ impl StageOpenAiBackend {
         if request.config.downstream.is_none() {
             return self.generate_embedded_request_locally(request, on_token);
         }
+        let inference_receipt_tokens = SampledTokens::default();
+        let on_token = inference_receipt_tokens.observing(on_token);
 
         let wire_sampling = wire_sampling_config(request.sampling);
         let session_id = request.ids.session_id;
@@ -217,6 +220,7 @@ impl StageOpenAiBackend {
                         tokens: chunk,
                         request_id,
                         session_id,
+                        request_class: request.ids.request_class(),
                     })?;
                     message.state.set_split_dflash_unattended_rows(unattended);
                     let stage0_timer = PhaseTimer::start();
@@ -796,6 +800,7 @@ impl StageOpenAiBackend {
                 sampling: wire_sampling.clone(),
                 sideband_capacity: skippy_protocol::binary::MAX_STAGE_SIDEBAND_VALUES,
                 native_mtp_draft_tokens: request.native_mtp_draft_tokens(),
+                request_class: request.ids.request_class(),
             })?;
             decode_message.set_split_dflash(request.split_dflash());
             let mut native_mtp = NativeMtpVerifier::default();
@@ -1340,6 +1345,7 @@ impl StageOpenAiBackend {
                                     tokens: &input_tokens,
                                     sampling: wire_sampling.clone(),
                                     native_mtp_draft_tokens: request.native_mtp_draft_tokens(),
+                                    request_class: request.ids.request_class(),
                                 })?;
                             message.state.set_split_dflash(request.split_dflash());
                             let dispatched = self.dispatch_embedded_stage_message(
@@ -1740,6 +1746,7 @@ impl StageOpenAiBackend {
                                 tokens: &verify_inputs,
                                 sampling: wire_sampling.clone(),
                                 native_mtp_draft_tokens: request.native_mtp_draft_tokens(),
+                                request_class: request.ids.request_class(),
                             })?;
                         message.state.set_split_dflash(request.split_dflash());
                         let verify = self.execute_embedded_stage_message(
@@ -2296,6 +2303,10 @@ impl StageOpenAiBackend {
         })();
 
         finish_generation_lifecycle(lifecycle, lifecycle_cancelled, result.is_ok());
+        if result.is_ok() {
+            cache_stats.receipt =
+                self.finish_split_receipt_turn(&request, &session_key, &inference_receipt_tokens);
+        }
         self.finish_embedded_generation_session(&request, lane_pool, lane, &result, &session_key)?;
         result?;
         Ok(cache_stats)

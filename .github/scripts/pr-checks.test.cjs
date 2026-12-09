@@ -154,6 +154,10 @@ test('native trigger patterns distinguish metadata, code-only, inference and mix
     ['crates/skippy-cli/docs/reference.rs', []],
     ['crates/skippy-cli/tests/smoke.rs', ['ci.yml']],
     ['crates/skippy-cli/src/helper_tests.rs', ['ci.yml']],
+    ['crates/skippy-runtime/src/test_support/libraries.rs', ['ci.yml']],
+    ['scripts/lib/inference_labels.py', ['ci.yml']],
+    ['scripts/lib/inference_health.py', ['ci.yml']],
+    ['ci/inference.just', ['ci.yml', 'inference.yml']],
     ['crates/skippy-cli/src/main.rs', ['ci.yml', 'inference.yml']],
     ['crates/skippy-runtime/src/session.rs', ['ci.yml', 'inference.yml']],
     ['llama_cpp/upstream.txt', ['ci.yml', 'inference.yml']],
@@ -191,7 +195,8 @@ test('native CI and inference triggers match their independent route lists', () 
   const [prPaths, targetPaths, pushPaths] = ci.split(/^  (?:pull_request_target|push):\n/m);
   const spark = readFileSync(join(__dirname, '../workflows/inference.yml'), 'utf8');
   assert.deepEqual(lists(pushPaths.split(/^  schedule:\n/m)[0]), automation);
-  assert.deepEqual(lists(spark.split(/^  schedule:\n/m)[0]), inference);
+  assert.doesNotMatch(spark.split(/^  schedule:\n/m)[0], /paths(?:-ignore)?:/);
+  assert.ok(inference.length > 0);
   assert.deepEqual(lists(prPaths), automation);
   assert.deepEqual(lists(targetPaths), automation);
   const depotPr = readFileSync(join(__dirname, '../workflows/ci-pr.yml'), 'utf8');
@@ -246,6 +251,50 @@ test('latest run and attempt govern reruns; old cancellations do not poison new 
   assert.equal((await evaluate({ runs })).state, 'pending');
   runs[3].status = 'completed'; runs[3].conclusion = 'failure';
   assert.equal((await evaluate({ runs })).state, 'failure');
+});
+
+test('cancelled GitHub Actions jobs from a superseded producer cannot poison its replacement', async () => {
+  const current = run('inference.yml', 3, { check_suite_id: 30 });
+  const oldUrl = 'https://github.com/Mesh-LLM/skippy/actions/runs/2';
+  const oldRun = run('inference.yml', 2, { check_suite_id: 20, conclusion: 'cancelled', html_url: oldUrl });
+  const runs = [run('ci.yml'), oldRun, current];
+  const oldJob = { id: 12, name: 'Publish nightly qualification', status: 'completed', conclusion: 'cancelled',
+    app: { slug: 'github-actions' }, check_suite: { id: 20 } };
+  const oldStatus = { context: 'Inference qualification', creator: { login: 'github-actions[bot]' },
+    state: 'failure', target_url: oldUrl };
+  assert.equal((await evaluate({ runs, checks: [oldJob], statuses: [oldStatus] })).state, 'success');
+  assert.equal((await evaluate({ runs, statuses: [{ ...oldStatus, creator: { login: 'external' } }] })).state, 'failure');
+  assert.equal((await evaluate({ runs, checks: [{ ...oldJob, check_suite: { id: 30 } }] })).state, 'failure');
+  assert.equal((await evaluate({ runs, checks: [{ ...oldJob, app: { slug: 'external' } }] })).state, 'failure');
+  assert.equal((await evaluate({ runs, checks: [{ ...oldJob, check_suite: { id: 90 } }] })).state, 'failure');
+});
+
+test('inference retries stay pending despite inherited failures', async () => {
+  const url = 'https://github.com/Mesh-LLM/skippy/actions/runs/2';
+  const current = run('inference.yml', 2, { check_suite_id: 20, html_url: url, run_attempt: 2,
+    status: 'in_progress', conclusion: null, run_started_at: '2026-12-03T21:49:56Z' });
+  const runs = [run('ci.yml'), current];
+  const status = { context: 'Inference qualification', creator: { login: 'github-actions[bot]' },
+    target_url: url, state: 'failure' };
+  const check = { id: 5, name: 'qualification (qwen3-coder-30b-a3b-split)', status: 'completed',
+    conclusion: 'failure', app: { slug: 'github-actions' }, check_suite: { id: 20 } };
+  assert.equal((await evaluate({ runs, checks: [check], statuses: [status] })).state, 'pending');
+  const independent = { name: 'Dependency scan', status: 'completed', conclusion: 'failure' };
+  assert.equal((await evaluate({ runs, checks: [check, independent], statuses: [status] })).state, 'failure');
+
+  current.status = 'completed';
+  current.conclusion = 'failure';
+  assert.equal((await evaluate({ runs, statuses: [status] })).state, 'failure');
+  const retry = { ...status, state: 'pending', created_at: '2026-12-03T22:05:00Z' };
+  assert.equal((await evaluate({ runs, checks: [check], statuses: [retry] })).state, 'pending');
+  assert.equal((await evaluate({ runs, statuses: [{ ...retry, target_url: url + '0' }] })).state, 'failure');
+  assert.equal((await evaluate({ runs, statuses: [{ ...retry, creator: { login: 'someone' } }] })).state, 'failure');
+  assert.equal((await evaluate({ runs, statuses: [{ ...retry, created_at: '2026-12-03T08:37:25Z' }] })).state, 'failure');
+
+  current.run_attempt = 3;
+  assert.equal((await evaluate({ runs, statuses: [retry] })).state, 'failure');
+  current.conclusion = 'success';
+  assert.equal((await evaluate({ runs, statuses: [{ ...status, state: 'success' }] })).state, 'success');
 });
 
 test('other sources, other PRs, different triggers and the controller do not satisfy missing work', async () => {
@@ -400,4 +449,19 @@ test('base Depot configuration does not change any fork producer (real #218 cont
     assert.equal((await evaluate({ ...forkOptions(), depot, files,
       runs: [run('ci-pr.yml'), run('ci-images-pr.yml'), run('docs-pr.yml')] })).state, 'pending');
   }
+});
+
+
+test('complete large diffs require qualification beyond the native trigger limit', async () => {
+  const files = [...Array.from({ length: 300 }, (_, index) =>
+    ({ filename: `crates/skippy-runtime/src/test_support/helper-${index}.rs` })), inferenceChange];
+  const pr = { changed_files: files.length };
+  assert.equal((await evaluate({ files, pr, runs: [run('ci.yml')] })).state, 'pending');
+  assert.equal((await evaluate({ files, pr })).state, 'success');
+  assert.equal((await evaluate({ files, pr, jobs: inferenceJobs().slice(0, -1) })).state, 'failure');
+});
+
+test('unfiltered metadata-only inference controllers do not demand qualification on unrelated diffs', async () => {
+  const files = [{ filename: 'README.md' }];
+  assert.equal((await evaluate({ files, runs: [run('inference.yml')], jobs: [] })).state, 'success');
 });
