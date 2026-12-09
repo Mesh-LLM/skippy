@@ -1,5 +1,6 @@
 use skippy_runtime::ActivationFrame;
 
+use super::CaptureAdmission;
 use crate::kv_proto::{KvPageManifest, PageIdentity};
 use skippy_cache::{CacheBytesReconstructStats, CacheDedupeStats, ExactStatePayloadKind};
 
@@ -9,6 +10,15 @@ pub struct PrefillKvIdentity {
     pub page_id: String,
     pub namespace: String,
     pub token_ids: Vec<i32>,
+}
+
+impl PrefillKvIdentity {
+    /// Eviction order for exact-state entries, lower first: a session's
+    /// post-decode continuations leave before the shared prefill boundaries
+    /// sibling requests still reuse.
+    pub fn exact_state_retention_priority(&self, capture: CaptureAdmission) -> u64 {
+        u64::from(capture == CaptureAdmission::BestEffort)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +197,29 @@ mod resident_miss_reason_tests {
                 reason
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod exact_state_retention_priority_tests {
+    use super::{CaptureAdmission, PrefillKvIdentity};
+
+    #[test]
+    fn continuations_leave_before_shared_boundaries() {
+        let identity = PrefillKvIdentity {
+            identity: crate::kv_proto::PageIdentity::default(),
+            page_id: String::new(),
+            namespace: String::new(),
+            token_ids: Vec::new(),
+        };
+        assert_eq!(
+            identity.exact_state_retention_priority(CaptureAdmission::Continuation),
+            0
+        );
+        assert_eq!(
+            identity.exact_state_retention_priority(CaptureAdmission::BestEffort),
+            1
+        );
     }
 }
 

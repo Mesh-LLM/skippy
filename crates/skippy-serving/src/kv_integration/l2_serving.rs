@@ -326,6 +326,7 @@ impl KvStageIntegration {
         let logical_bytes = payload.byte_len();
         let payload_kind = payload.kind();
         let rewarm_enqueued = ExactStateAdmissionCredit::acquire(
+            self.exact_state_admission_budget,
             &self.admission_outstanding,
             &self.admission_best_effort_outstanding,
             CaptureAdmission::BestEffort,
@@ -338,6 +339,8 @@ impl KvStageIntegration {
                         payload,
                         extra: ExactStateExtra { kv_desc },
                         namespace: identity.namespace.clone(),
+                        retention_priority: identity
+                            .exact_state_retention_priority(CaptureAdmission::BestEffort),
                         token_ids: identity.token_ids[..token_count as usize].to_vec(),
                         l3_fill_claim: None,
                         write_through_l3: false,

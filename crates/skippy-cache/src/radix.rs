@@ -366,14 +366,24 @@ impl<R, E> UnifiedRadixCache<R, E> {
         })
     }
 
-    /// Evict the least-recently-used unreferenced recurrent entry that is a
-    /// strict prefix of another recurrent entry in its namespace. A longer
-    /// entry already continues that conversation, so the shorter one is the
-    /// cheapest snapshot to lose.
-    pub fn evict_lru_superseded_recurrent(&mut self) -> Option<RadixEviction<E>> {
+    /// Evict the unreferenced recurrent entry with the lowest `retention`
+    /// that is a strict prefix of another recurrent entry in its namespace,
+    /// least recently used first among equals. A longer entry already
+    /// continues that conversation, so the shorter one is the cheapest
+    /// snapshot to lose.
+    pub fn evict_superseded_recurrent_by_retention(
+        &mut self,
+        retention: impl Fn(&E) -> u64,
+    ) -> Option<RadixEviction<E>> {
         let mut victim = None;
         for (namespace, root) in &self.roots {
-            collect_lru_superseded_recurrent(namespace, root, &mut Vec::new(), &mut victim);
+            collect_lru_superseded_recurrent(
+                namespace,
+                root,
+                &retention,
+                &mut Vec::new(),
+                &mut victim,
+            );
         }
         let victim = victim?;
         let value = self.remove_recurrent(&victim.namespace, &victim.tokens)?;
@@ -699,6 +709,7 @@ struct Victim {
     tokens: Vec<i32>,
     logical_bytes: u64,
     last_used: u64,
+    retention: u64,
 }
 
 fn validate_tokens(tokens: &[i32]) -> Result<()> {
@@ -919,6 +930,7 @@ fn consider_lru_victim(
             tokens: path.to_vec(),
             logical_bytes,
             last_used,
+            retention: 0,
         });
     }
 }
@@ -995,10 +1007,12 @@ fn count_recurrent_leaves<R, E>(node: &RadixNode<R, E>) -> (usize, bool) {
     (leaves, here || below)
 }
 
-/// Returns whether the subtree holds any recurrent entry.
+/// Returns whether the subtree holds any recurrent entry, tracking the
+/// superseded entry with the lowest `(retention, last_used)`.
 fn collect_lru_superseded_recurrent<R, E>(
     namespace: &str,
     node: &RadixNode<R, E>,
+    retention: &dyn Fn(&E) -> u64,
     path: &mut Vec<i32>,
     victim: &mut Option<Victim>,
 ) -> bool {
@@ -1006,13 +1020,15 @@ fn collect_lru_superseded_recurrent<R, E>(
     path.extend_from_slice(&node.edge);
     let mut below = false;
     for child in node.children.values() {
-        below |= collect_lru_superseded_recurrent(namespace, child, path, victim);
+        below |= collect_lru_superseded_recurrent(namespace, child, retention, path, victim);
     }
     let entry = node.components.recurrent.as_ref();
     if below && let Some(entry) = entry.filter(|entry| entry.active_refs == 0) {
+        let retention = retention(&entry.value);
         let replace = victim.as_ref().is_none_or(|current| {
-            (entry.last_used, namespace, path.as_slice())
+            (retention, entry.last_used, namespace, path.as_slice())
                 < (
+                    current.retention,
                     current.last_used,
                     current.namespace.as_str(),
                     current.tokens.as_slice(),
@@ -1024,6 +1040,7 @@ fn collect_lru_superseded_recurrent<R, E>(
                 tokens: path.clone(),
                 logical_bytes: entry.logical_bytes,
                 last_used: entry.last_used,
+                retention,
             });
         }
     }
@@ -1517,11 +1534,53 @@ mod tests {
             .unwrap();
         assert_eq!(cache.recurrent_leaf_entries(), 2);
         assert_eq!(
-            cache.evict_lru_superseded_recurrent().unwrap().value,
+            cache
+                .evict_superseded_recurrent_by_retention(|_| 0)
+                .unwrap()
+                .value,
             "a-prefill"
         );
-        assert!(cache.evict_lru_superseded_recurrent().is_none());
+        assert!(
+            cache
+                .evict_superseded_recurrent_by_retention(|_| 0)
+                .is_none()
+        );
         assert_eq!(cache.recurrent_leaf_entries(), 2);
+    }
+
+    #[test]
+    fn superseded_recurrent_eviction_ranks_retention_above_recency() {
+        let mut cache = UnifiedRadixCache::<(), &str>::new();
+        // The older shared boundary outranks the newer conversation entry
+        // that is equally superseded.
+        for (tokens, value) in [
+            (&[1, 2][..], "shared"),
+            (&[1, 2, 3][..], "shared-decode"),
+            (&[7, 8][..], "other"),
+            (&[7, 8, 9][..], "other-decode"),
+        ] {
+            cache.insert_recurrent("stage", tokens, 1, value).unwrap();
+        }
+        let retention = |value: &&str| u64::from(*value == "shared");
+        assert_eq!(
+            cache
+                .evict_superseded_recurrent_by_retention(retention)
+                .unwrap()
+                .value,
+            "other"
+        );
+        assert_eq!(
+            cache
+                .evict_superseded_recurrent_by_retention(retention)
+                .unwrap()
+                .value,
+            "shared"
+        );
+        assert!(
+            cache
+                .evict_superseded_recurrent_by_retention(retention)
+                .is_none()
+        );
     }
 
     #[test]

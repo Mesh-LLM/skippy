@@ -360,6 +360,51 @@ fn only_a_resident_prefix_tier_reserves_checkpoint_buffers() {
 }
 
 #[test]
+fn exact_state_catalog_owns_the_checkpoint_budget_only_without_a_resident_tier() {
+    let mib = |mib: u64| mib * 1024 * 1024;
+    let limits = |soft_bytes, hard_bytes, hard_is_explicit| ExactStateByteLimits {
+        soft_bytes,
+        hard_bytes,
+        hard_is_explicit,
+    };
+    for (resident, max_bytes, exact_max_bytes, expected) in [
+        // Eight times 1 MiB sits under the 64 MiB budget: the floor lifts it.
+        (false, mib(1), None, limits(mib(1), mib(64), false)),
+        // An unbounded stage budget stays unbounded.
+        (false, 0, None, limits(0, 0, false)),
+        // The native resident tier owns the budget; the catalog gets none.
+        (true, mib(1), None, limits(mib(1), mib(8), false)),
+        (false, mib(1), Some(0), limits(mib(1), 0, true)),
+        (false, mib(1), Some(mib(32)), limits(mib(1), mib(32), true)),
+    ] {
+        let mut config = enabled_auto_config("future/model");
+        let cache = config.kv_cache.as_mut().expect("enabled cache config");
+        // the host-RAM checkpoint budget follows the L2 size when one is set
+        cache.l2_max_bytes = mib(64);
+        cache.max_bytes = max_bytes;
+        cache.exact_max_bytes = exact_max_bytes;
+        let kv = KvStageIntegration::from_loaded_model(
+            &config,
+            Some(ModelStateKind::Hybrid),
+            Some(skippy_runtime::MemoryCacheCapabilities {
+                resident_attention: resident,
+                resident_checkpoint: resident,
+                resident,
+                kv_recurrent: true,
+                full_state: true,
+            }),
+            None,
+        )
+        .unwrap()
+        .expect("prefix cache should remain enabled");
+        assert_eq!(
+            kv.exact_byte_limits, expected,
+            "resident={resident} max_bytes={max_bytes} exact_max_bytes={exact_max_bytes:?}"
+        );
+    }
+}
+
+#[test]
 fn parses_cache_mode_aliases() {
     assert_eq!(
         parse_cache_mode("lookup_record"),

@@ -77,6 +77,92 @@ fn store_sessions(
     }
 }
 
+fn store_with_retention(
+    radix: &Mutex<UnifiedRadixCache<RadixResidentEntry, RadixExactEntry>>,
+    blobs: &Mutex<CacheBlobStore>,
+    max_entries: usize,
+    limits: ExactStateByteLimits,
+    entries: &[(&str, &[i32], u8, u64)],
+) {
+    let budget = StorageBudget::new();
+    for (page, tokens, seed, retention_priority) in entries {
+        let mut record = pending(page, tokens, &distinct_payload(*seed, 32), &budget);
+        record.retention_priority = *retention_priority;
+        store_exact_radix_record(radix, blobs, max_entries, limits, None, None, record).unwrap();
+    }
+}
+
+/// `PrefillKvIdentity::exact_state_retention_priority`: post-decode
+/// continuations rank below the shared prefill boundaries.
+const CONTINUATION: u64 = 0;
+const SHARED_BOUNDARY: u64 = 1;
+
+#[test]
+fn post_decode_continuations_leave_before_shared_boundaries_under_entry_pressure() {
+    let radix = Mutex::new(UnifiedRadixCache::new());
+    let blobs = Mutex::new(CacheBlobStore::new(4));
+    store_with_retention(
+        &radix,
+        &blobs,
+        3,
+        limits(0, 0),
+        &[
+            ("shared", &[1, 2], 0, SHARED_BOUNDARY),
+            ("a-decode", &[1, 2, 3], 1, CONTINUATION),
+            ("b-decode", &[1, 2, 4], 2, CONTINUATION),
+            ("c-decode", &[1, 2, 5], 3, CONTINUATION),
+        ],
+    );
+    let mut radix = radix.lock().unwrap();
+    assert!(
+        radix.lookup_recurrent("model", &[1, 2, 6]).is_some(),
+        "a sibling branching at the shared boundary must still hit it"
+    );
+    assert!(
+        radix.recurrent_exact("model", &[1, 2, 3]).is_none(),
+        "the oldest continuation leaves first"
+    );
+    for tokens in [&[1, 2, 4][..], &[1, 2, 5]] {
+        assert!(radix.recurrent_exact("model", tokens).is_some());
+    }
+}
+
+#[test]
+fn post_decode_continuations_leave_before_shared_boundaries_under_byte_pressure() {
+    let radix = Mutex::new(UnifiedRadixCache::new());
+    let blobs = Mutex::new(CacheBlobStore::new(4));
+    // An explicit ceiling of three snapshots. The hard pass reclaims
+    // superseded checkpoints first; the boundary and its first continuation
+    // are both superseded by the longer continuation.
+    let ceiling = ExactStateByteLimits {
+        soft_bytes: 0,
+        hard_bytes: 3 * 32,
+        hard_is_explicit: true,
+    };
+    store_with_retention(
+        &radix,
+        &blobs,
+        512,
+        ceiling,
+        &[
+            ("shared", &[1, 2], 0, SHARED_BOUNDARY),
+            ("a-decode", &[1, 2, 3], 1, CONTINUATION),
+            ("a-decode-2", &[1, 2, 3, 4], 2, CONTINUATION),
+            ("b", &[7, 8], 3, CONTINUATION),
+        ],
+    );
+    let mut radix = radix.lock().unwrap();
+    assert!(
+        radix.lookup_recurrent("model", &[1, 2, 6]).is_some(),
+        "the superseded shared boundary survives"
+    );
+    assert!(
+        radix.recurrent_exact("model", &[1, 2, 3]).is_none(),
+        "the superseded continuation is reclaimed first"
+    );
+    assert_eq!(blobs.lock().unwrap().physical_bytes(), 3 * 32);
+}
+
 #[test]
 fn explicit_exact_budget_stays_a_strict_ceiling_past_the_retention_floor() {
     let radix = Mutex::new(UnifiedRadixCache::new());
