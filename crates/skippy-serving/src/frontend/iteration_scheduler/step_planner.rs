@@ -4,15 +4,15 @@
 use super::DirectIteration;
 use super::batch_policy::BatchLimits;
 use super::iteration_work::IterationWork;
-use skippy_protocol::{BatchMixing, BatchPolicyKind};
+use skippy_protocol::{BatchMixing, BatchPolicyKind, PrefillPrompts};
 use skippy_scheduler::step_plan::{
     CaptureMode, ChunkGrid, ChunkOffer, DecodeRows, GeneratingRequest, HoldReason, MinChunk,
-    OnlineStepCost, PartitionParams, PrefixKey, PrefixReuse, SetupAwarePartition, StepClass,
-    StepCostModel, StepCostTerms, StepLimits, StepMixing, StepPolicy, StepShape, StepTokens,
-    StepView, Ubatch, WaitingPrompt,
+    OnlineStepCost, OutputBoundHint, PartitionParams, PrefixKey, PrefixReuse, SetupAwarePartition,
+    StallCap, StepClass, StepCostModel, StepCostTerms, StepLimits, StepMixing, StepPolicy,
+    StepShape, StepTokens, StepView, Ubatch, WaitingPrompt,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::{Duration, Instant};
 
 const LAST_TOKEN_PRUNE_THRESHOLD: usize = 256;
@@ -58,12 +58,20 @@ pub(super) struct StepPlannerState {
 }
 
 impl StepPlannerState {
-    pub(super) fn for_policy(kind: BatchPolicyKind, n_ubatch: Option<u32>) -> Option<Self> {
-        let params = match kind {
+    pub(super) fn for_policy(
+        kind: BatchPolicyKind,
+        n_ubatch: Option<u32>,
+        stall_cap_ms: Option<NonZeroU32>,
+    ) -> Option<Self> {
+        let mut params = match kind {
             BatchPolicyKind::ShortestFirst => PartitionParams::shortest_first(),
             BatchPolicyKind::CoFinish => PartitionParams::co_finish(),
             BatchPolicyKind::ArrivalOrder | BatchPolicyKind::PromptOrder => return None,
         };
+        if let Some(millis) = stall_cap_ms {
+            params.stall_cap = StallCap::from_millis(millis);
+        }
+        params.output_bound = OutputBoundHint::MaxTokens;
         let ubatch = n_ubatch
             .and_then(|value| usize::try_from(value).ok())
             .and_then(NonZeroUsize::new)
@@ -221,12 +229,19 @@ impl StepPlannerState {
             });
         }
 
+        let max_prompts = match limits.prefill_prompts {
+            PrefillPrompts::All => None,
+            PrefillPrompts::AtMost(limit) => {
+                NonZeroUsize::new(usize::try_from(limit.get()).unwrap_or(usize::MAX))
+            }
+        };
         let step_limits = StepLimits {
             lanes: NonZeroUsize::new(max_lanes)?,
             step_tokens: StepTokens::new(NonZeroUsize::new(max_tokens)?),
             grid: ChunkGrid::DEFAULT,
             min_chunk: MinChunk::DEFAULT,
             pool_room_tokens: None,
+            max_prompts,
         };
         let step_mixing = match limits.mixing {
             BatchMixing::Mixed => StepMixing::Mixed,
@@ -449,8 +464,9 @@ mod tests {
 
     #[test]
     fn shortest_first_runs_short_prompt_ahead_of_long_miss() {
-        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
-            .expect("shortest_first creates a step planner");
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
         let mut queue = VecDeque::from([
             prompt_iter("long-miss", 1, 2048, 4620, 0, true, false),
             prompt_iter("short-hit", 2, 524, 524, 4096, true, true),
@@ -470,8 +486,9 @@ mod tests {
 
     #[test]
     fn partial_prompt_chunk_truncates_tokens_and_clears_sample_last() {
-        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
-            .expect("shortest_first creates a step planner");
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
         let mut queue = VecDeque::from([
             decode_iter("dec-1", 4096),
             decode_iter("dec-2", 4096),
@@ -499,8 +516,9 @@ mod tests {
 
     #[test]
     fn non_splittable_offer_is_never_truncated() {
-        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
-            .expect("shortest_first creates a step planner");
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
         let mut queue = VecDeque::from([
             decode_iter("dec-1", 512),
             prompt_iter("whole-only", 20, 512, 512, 0, false, true),
@@ -517,8 +535,9 @@ mod tests {
 
     #[test]
     fn slow_host_observations_advance_aged_prompt_at_min_chunk() {
-        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
-            .expect("shortest_first creates a step planner");
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
         // Seed online cost model with slow M1-Ultra-like (~1.9 ms/tok) prompt steps.
         let sample_prompt = prompt_iter("warmup", 1, 2048, 4620, 0, true, false);
         let sample_decode = decode_iter("dec-warmup", 4620);
@@ -549,8 +568,9 @@ mod tests {
 
     #[test]
     fn separate_mixing_uses_step_planner_without_mixing_decode_and_prefill() {
-        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
-            .expect("shortest_first creates a step planner");
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
         let mut queue = VecDeque::from([
             decode_iter("dec-1", 4096),
             decode_iter("dec-2", 4096),
@@ -572,8 +592,9 @@ mod tests {
 
     #[test]
     fn shared_prefix_burst_populates_awaitable_and_holds_duplicate_in_later_group() {
-        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
-            .expect("shortest_first creates a step planner");
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
         let key = PrefixKey(0xfeed_face);
         let mut leader = prompt_iter("leader", 1, 2048, 4620, 0, true, false);
         leader.step_meta.prefix_key = Some(key);
@@ -606,8 +627,9 @@ mod tests {
 
     #[test]
     fn held_counts_and_debug_telemetry_report_stall_cap_and_policy_metrics() {
-        let mut planner = StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512))
-            .expect("shortest_first creates a step planner");
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
         let sample_prompt = prompt_iter("warmup", 1, 2048, 4620, 0, true, false);
         let sample_decode = decode_iter("dec-warmup", 4620);
         for _ in 0..20 {
@@ -634,5 +656,34 @@ mod tests {
                 .iter()
                 .any(|&(k, _)| k == "per_prompt_token")
         );
+    }
+
+    #[test]
+    fn stall_cap_and_prefill_prompt_cap_reach_the_step_planner() {
+        let mut planner = StepPlannerState::for_policy(
+            BatchPolicyKind::ShortestFirst,
+            Some(512),
+            NonZeroU32::new(120),
+        )
+        .expect("shortest_first creates a step planner");
+        let policy = planner.debug_telemetry().policy;
+        assert!(policy.contains(&("stall_cap_ms", 120.0)), "{policy:?}");
+        assert!(
+            policy.contains(&("output_bound_max_tokens", 1.0)),
+            "{policy:?}"
+        );
+        let mut queue = VecDeque::from([
+            prompt_iter("prefill-1", 1, 256, 256, 0, true, true),
+            prompt_iter("prefill-2", 2, 256, 256, 0, true, true),
+        ]);
+        let one_at_a_time = BatchLimits {
+            prefill_prompts: PrefillPrompts::ONE,
+            ..limits(4, 2_048)
+        };
+        let (batch, _) = planner
+            .plan_batch(&mut queue, one_at_a_time)
+            .expect("planner produces a batch");
+        assert_eq!(batch.len(), 1);
+        assert_eq!(queue.len(), 1);
     }
 }

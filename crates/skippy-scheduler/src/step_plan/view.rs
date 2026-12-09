@@ -217,6 +217,8 @@ pub struct StepLimits {
     pub min_chunk: MinChunk,
     /// Tokens of cache the pool can still take, when it is bounded.
     pub pool_room_tokens: Option<usize>,
+    /// The most prompt chunks one step takes, when bounded.
+    pub max_prompts: Option<NonZeroUsize>,
 }
 
 /// Everything a policy may know at a step.

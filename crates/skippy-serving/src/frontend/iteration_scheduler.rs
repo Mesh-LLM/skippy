@@ -499,7 +499,11 @@ impl IterationScheduler {
             config.prefill_coalesce_max_ms,
         );
         let batch_policy = batch_policy(config.batch.policy.unwrap_or_default(), batch_tuning);
-        let step_planner = StepPlannerState::for_policy(batch_policy.kind(), config.n_ubatch);
+        let step_planner = StepPlannerState::for_policy(
+            batch_policy.kind(),
+            config.n_ubatch,
+            config.batch.stall_cap_ms,
+        );
         let uses_step_planner = step_planner.is_some();
         let pipeline_decode_groups = resolve_pipeline_decode_groups(
             env::var(PIPELINE_DECODE_GROUPS_ENV).ok().as_deref(),

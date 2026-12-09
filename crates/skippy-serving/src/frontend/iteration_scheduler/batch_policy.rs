@@ -118,7 +118,15 @@ impl BatchTuning {
                     | BatchPolicyKind::CoFinish => PrefillPrompts::All,
                     BatchPolicyKind::PromptOrder => PrefillPrompts::ONE,
                 },
-                prefill_wait: PrefillWait::Wave,
+                // The step planner groups prompts itself, so it waits for no wave.
+                prefill_wait: match config.policy.unwrap_or_default() {
+                    BatchPolicyKind::ShortestFirst | BatchPolicyKind::CoFinish => {
+                        PrefillWait::Active
+                    }
+                    BatchPolicyKind::ArrivalOrder | BatchPolicyKind::PromptOrder => {
+                        PrefillWait::Wave
+                    }
+                },
                 mixing: BatchMixing::Mixed,
                 wait_sessions: WaitSessions::Runtime,
             },
