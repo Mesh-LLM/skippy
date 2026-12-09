@@ -473,8 +473,8 @@ known size. Use them without `--prompt` or `--stage-transport`.
 
 For Responses clients, `GET /v1/models` reports the selected chat template's
 observed effort choices in `thinking.efforts`. If the template has a binary
-control and advertises `["none", "medium"]`, use `reasoning.effort: "none"`
-for Off and `reasoning.effort: "medium"` for On in `POST /v1/responses`.
+control and advertises `["none", "high"]`, use `reasoning.effort: "none"`
+for Off and `reasoning.effort: "high"` for On in `POST /v1/responses`.
 Use the model's advertised values when it has additional effort levels.
 
 ### [speculative]

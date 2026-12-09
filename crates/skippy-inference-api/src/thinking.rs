@@ -23,7 +23,7 @@ pub struct ThinkingControls {
     /// `None` means the renderer did not supply this evidence.
     pub reasoning_parser: Option<bool>,
     /// Open Responses effort values that produced a distinct render. For a
-    /// binary model, the probe prefers `none` for Off and `medium` for On.
+    /// binary model, the probe prefers `none` for Off and `high` for On.
     pub efforts: Vec<ReasoningEffort>,
 }
 
@@ -35,12 +35,12 @@ mod tests {
     fn the_wire_shape_is_the_client_summary_and_nothing_else() {
         let controls = ThinkingControls {
             reasoning_parser: Some(true),
-            efforts: vec![ReasoningEffort::None, ReasoningEffort::Medium],
+            efforts: vec![ReasoningEffort::None, ReasoningEffort::High],
         };
         let serialized = serde_json::to_value(&controls).expect("serialize thinking controls");
         assert_eq!(
             serialized,
-            serde_json::json!({ "reasoning_parser": true, "efforts": ["none", "medium"] })
+            serde_json::json!({ "reasoning_parser": true, "efforts": ["none", "high"] })
         );
         let restored: ThinkingControls =
             serde_json::from_value(serialized).expect("deserialize thinking controls");

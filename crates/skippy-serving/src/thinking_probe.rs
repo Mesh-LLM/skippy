@@ -231,7 +231,7 @@ fn summarize_controls(observations: &[(ProbeCase, ProbeRender)]) -> ThinkingCont
         if single_enabled_mode {
             let on = enabled
                 .iter()
-                .find(|(effort, _)| *effort == ReasoningEffort::Medium)
+                .find(|(effort, _)| *effort == ReasoningEffort::High)
                 .unwrap_or(&enabled[0]);
             efforts = vec![on.0];
         }
@@ -550,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn a_binary_template_offers_none_and_medium() {
+    fn a_binary_template_offers_none_and_high() {
         struct BinaryTemplate;
         impl ChatTemplateProbeRenderer for BinaryTemplate {
             fn render(
@@ -563,7 +563,7 @@ mod tests {
         }
         let defaults = defaults();
         let report = run_thinking_probe(&BinaryTemplate, &inputs(&defaults));
-        assert_eq!(report.controls().efforts, [Off, Medium]);
+        assert_eq!(report.controls().efforts, [Off, High]);
     }
 
     #[test]

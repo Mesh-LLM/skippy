@@ -118,7 +118,7 @@ mod tests {
 
         let controls = crate::thinking::ThinkingControls {
             reasoning_parser: Some(true),
-            efforts: vec![crate::ReasoningEffort::None, crate::ReasoningEffort::Medium],
+            efforts: vec![crate::ReasoningEffort::None, crate::ReasoningEffort::High],
         };
         let probed = serde_json::to_value(
             ModelObject::new("org/model:Q4_K_M").with_thinking(Some(controls)),
@@ -126,7 +126,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             probed["thinking"],
-            serde_json::json!({ "reasoning_parser": true, "efforts": ["none", "medium"] })
+            serde_json::json!({ "reasoning_parser": true, "efforts": ["none", "high"] })
         );
     }
 }

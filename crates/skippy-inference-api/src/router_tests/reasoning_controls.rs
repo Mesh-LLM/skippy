@@ -31,8 +31,8 @@ async fn canonical_reasoning_controls_reach_generation() {
         ),
         (
             "/v1/responses",
-            json!({"model":"capture-model","input":"hello","reasoning":{"effort":"medium"}}),
-            ReasoningEffort::Medium,
+            json!({"model":"capture-model","input":"hello","reasoning":{"effort":"high"}}),
+            ReasoningEffort::High,
             None,
         ),
         (
