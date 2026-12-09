@@ -56,7 +56,9 @@ pub const CHECKPOINT_PART_RECURRENT: u32 =
 
 pub type CheckpointView = bindings::skippy::skippy_checkpoint_view;
 
+pub type KvPageComponentRole = bindings::skippy::skippy_kv_page_component_role;
 pub type KvPageDesc = bindings::skippy::skippy_kv_page_desc;
+pub type KvPageChunk = bindings::skippy::skippy_kv_page_chunk;
 
 #[allow(clippy::derivable_impls)]
 impl Default for KvPageDesc {
