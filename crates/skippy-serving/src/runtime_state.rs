@@ -130,6 +130,13 @@ struct RuntimeLaneSession {
     resident_prefix: Option<ResidentLanePrefix>,
 }
 
+/// An execution lane taken for a job that ends within one call, with whether
+/// the idle pool lent it.
+struct BorrowedLane {
+    lane: RuntimeLaneSession,
+    from_pool: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeSessionLaneStats {
     pub index: usize,

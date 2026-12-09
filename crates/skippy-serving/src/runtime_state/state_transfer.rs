@@ -61,6 +61,38 @@ impl RuntimeState {
         import_result
     }
 
+    /// Whole state of resident prefix `sequence`, exported through a lane that
+    /// holds a copy of it: the runtime exports whole state for a lane only. The
+    /// copy shares the prefix's cells and is dropped with the lane. `reserve`
+    /// admits the bytes before they are copied; `None` when it declines or
+    /// every lane is busy.
+    pub(crate) fn export_resident_full_state<R>(
+        &mut self,
+        sequence: i32,
+        tokens: &[i32],
+        reserve: impl FnOnce(u64) -> Option<R>,
+    ) -> Result<Option<(Vec<u8>, R)>> {
+        let layers = (
+            i32::try_from(self.model_layer_start())?,
+            i32::try_from(self.model_layer_end())?,
+        );
+        let exported = self.with_resident_prefix_copy(sequence, tokens, |lane| {
+            let bytes = lane.full_state_size(layers.0, layers.1)?;
+            if bytes == 0 {
+                return Ok(None);
+            }
+            let Some(reservation) = reserve(bytes) else {
+                return Ok(None);
+            };
+            Ok(Some((
+                lane.export_full_state(layers.0, layers.1)?,
+                reservation,
+            )))
+        });
+        self.notify_export_outcome(&exported);
+        exported
+    }
+
     pub fn export_full_state(&mut self, session_id: &str) -> Result<Vec<u8>> {
         let layer_start = i32::try_from(self.model_layer_start())?;
         let layer_end = i32::try_from(self.model_layer_end())?;
