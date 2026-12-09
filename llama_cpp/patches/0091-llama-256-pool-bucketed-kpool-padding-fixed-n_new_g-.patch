@@ -1,21 +1,21 @@
-From d83832737eb33aa429c6b58bf387fb53b86c2baf Mon Sep 17 00:00:00 2001
+From 711b1385ee039ff36865c0f035ad34cbd8c61230 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 9 Dec 2026 16:30:19 +1100
 Subject: [PATCH] llama: 256-pool bucketed kpool padding, fixed n_new_g graph
  reuse, and 2D-gamma RMS_NORM+MUL fusion
 
-kpool_pad rounds the hybrid-indexer pool count up to a 256-pool bucket clamped to n_pool_max + 1, and kpool_build_state pads n_new_g to a fixed ubatch upper bound ((n_ubatch + kpool - 1) / kpool + n_seq_max + 2, never past the reserved pools or the non-rep cells available for scatter padding) so consecutive ubatches reuse one graph shape. Padded slots gather from dummy_cell and scatter into distinct empty cells first, falling back to non-rep occupied cells only when free capacity is exhausted. glm5-next and qwen4exp read get_n_kpool_new() without the max(., 1) dummy entry.
+kpool_pad uses tiered short-context buckets (64, 128) before 256-pool buckets clamped to n_pool_max + 1, and kpool_build_state pads n_new_g to a stable upper bound: full ubatch bound for multi-ubatch prefill, tight decode bound ((n_tokens + kpool - 1) / kpool + n_seqs_unq + 1) when single-ubatch n_tokens <= n_seq_max, and 256-token-bucketed bound for single-ubatch chunked prefill (never past reserved pools or available non-rep cells) so consecutive steps reuse one graph shape without inflating short-context decode. Padded slots gather from dummy_cell and scatter into distinct empty cells first, falling back to non-rep occupied cells only when free capacity is exhausted. glm5-next and qwen4exp read get_n_kpool_new() without the max(., 1) dummy entry.
 
 The Metal RMS_NORM+MUL(+ADD) fusion accepts F32 weight/bias tensors that broadcast over higher dims and writes the fused output through the last node's strides (2D gamma); the CUDA fusion check requires contiguous rows on every input and a contiguous fused output.
 ---
- ggml/src/ggml-cuda/fusion.cu              |  7 +-
- ggml/src/ggml-metal/ggml-metal-fusion.cpp | 27 ++++++-
- ggml/src/ggml-metal/ggml-metal-ops.cpp    |  7 +-
- src/llama-memory-hybrid-idx.cpp           | 94 +++++++++++++++++------
- src/llama-memory-hybrid-idx.h             |  6 +-
- src/models/glm5-next.cpp                  |  7 +-
- src/models/qwen4exp.cpp                   |  2 +-
- 7 files changed, 112 insertions(+), 38 deletions(-)
+ ggml/src/ggml-cuda/fusion.cu              |   7 +-
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp |  27 +++++-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    |   7 +-
+ src/llama-memory-hybrid-idx.cpp           | 113 +++++++++++++++++-----
+ src/llama-memory-hybrid-idx.h             |   7 +-
+ src/models/glm5-next.cpp                  |   7 +-
+ src/models/qwen4exp.cpp                   |   2 +-
+ 7 files changed, 132 insertions(+), 38 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
 index 55953c3a01a36d34db25a6af0d294f5ed6fb767b..ca5ce4daa5fdca6df0c26777f3db9cec24a5d06c 100644
@@ -94,10 +94,10 @@ index ee803a8f3c6889c6b8135af08b818a0a80e7b838..f8293e0e538a46ed6bf67699300fe062
          }
      }
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 5c0da8e52ccebb9793433d4340617248530bd919..891683c80b2c056eabbc78be8576b109d1628f53 100644
+index 155af099813494dc00b02ce9cf7054a7bacc9476..8b4afcd501e40d628ef7c5030c7a19328c46d9bd 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -5156,7 +5156,12 @@ int ggml_metal_op_norm(ggml_metal_op_t ctx, int idx) {
+@@ -5107,7 +5107,12 @@ int ggml_metal_op_norm(ggml_metal_op_t ctx, int idx) {
      }
  
      if (n_fuse > 1) {
@@ -112,7 +112,7 @@ index 5c0da8e52ccebb9793433d4340617248530bd919..891683c80b2c056eabbc78be8576b109
          for (int i = 1; i < n_fuse; ++i) {
              if (!ggml_metal_op_concurrency_check(ctx, ctx->node(idx + i))) {
 diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
-index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3ddf2bdfd0 100644
+index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..0b542f912e0d88c90eb498e4009a5cc2ed35d20c 100644
 --- a/src/llama-memory-hybrid-idx.cpp
 +++ b/src/llama-memory-hybrid-idx.cpp
 @@ -130,7 +130,7 @@ llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr
@@ -124,7 +124,7 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
      } while(false);
  
      return std::make_unique<llama_memory_hybrid_idx_context>(LLAMA_MEMORY_STATUS_FAILED_PREPARE);
-@@ -371,9 +371,18 @@ struct llama_memory_hybrid_idx_context::kpool_state {
+@@ -371,9 +371,26 @@ struct llama_memory_hybrid_idx_context::kpool_state {
  
  namespace {
  
@@ -133,10 +133,18 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
 -    return std::max<uint32_t>(64u, GGML_PAD(n_pool + 1, 64u));
 +constexpr uint32_t KPOOL_BUCKET = 256u;
 +
-+// Coarse 256-pool buckets clamped to n_pool_max + 1; the last padded pool is always unused.
++// Tiered short-context buckets (64, 128) before 256-pool buckets, clamped to n_pool_max + 1;
++// the last padded pool is always unused.
 +uint32_t kpool_pad(uint32_t n_pool, uint32_t n_pool_max) {
 +    const uint64_t max_padded = std::max<uint64_t>(uint64_t(std::max(n_pool_max, n_pool)) + 1, 1);
-+    const uint64_t padded     = std::max<uint64_t>(KPOOL_BUCKET, ((uint64_t(n_pool) + KPOOL_BUCKET) / KPOOL_BUCKET) * KPOOL_BUCKET);
++    uint64_t padded;
++    if (uint64_t(n_pool) + 1 <= 64u) {
++        padded = 64u;
++    } else if (uint64_t(n_pool) + 1 <= 128u) {
++        padded = 128u;
++    } else {
++        padded = ((uint64_t(n_pool) + KPOOL_BUCKET) / KPOOL_BUCKET) * KPOOL_BUCKET;
++    }
 +    return (uint32_t) std::min(padded, max_padded);
 +}
 +
@@ -146,7 +154,7 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
  }
  
  // Rank of (pos, cell) in a sequence's cells sorted by position then cell, or -1 when absent.
-@@ -506,7 +515,7 @@ llama_memory_hybrid_idx_context::llama_memory_hybrid_idx_context(llama_memory_hy
+@@ -506,7 +523,7 @@ llama_memory_hybrid_idx_context::llama_memory_hybrid_idx_context(llama_memory_hy
          auto st = kpool_build_sizes();
          const auto * idx = mem->get_mem_idx();
          const uint64_t n_pool_max = uint64_t(idx->get_size() / mem->get_kpool()) * idx->get_n_seq_max();
@@ -155,7 +163,7 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
          st.n_pool_real = std::max(st.n_pool_real, uint32_t(n_pool_max));
          st.n_pool_ub   = st.n_pool_real;
          st.n_new   = st.n_pool_real;
-@@ -530,14 +539,16 @@ llama_memory_hybrid_idx_context::llama_memory_hybrid_idx_context(
+@@ -530,14 +547,17 @@ llama_memory_hybrid_idx_context::llama_memory_hybrid_idx_context(
          llama_memory_hybrid_idx * mem,
                  slot_info_vec_t   sinfos_attn,
                  slot_info_vec_t   sinfos_idx,
@@ -170,11 +178,12 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
      ctx_idx(mem->get_mem_idx() == nullptr ? nullptr :
 -        new llama_kv_cache_context(mem->get_mem_idx(), std::move(sinfos_idx), ubatches)) {
 +        new llama_kv_cache_context(mem->get_mem_idx(), std::move(sinfos_idx), ubatches)),
-+    n_ubatch(n_ubatch) {
++    n_ubatch(n_ubatch),
++    multi_ubatch(ubatches.size() > 1) {
      // Sequence edits force the touched positions to re-pool.
      mem_idx_stale_batch = mem->mem_idx_stale_get();
  }
-@@ -736,11 +747,30 @@ void llama_memory_hybrid_idx_context::kpool_build_state(const llama_ubatch & uba
+@@ -736,11 +756,40 @@ void llama_memory_hybrid_idx_context::kpool_build_state(const llama_ubatch & uba
          }
      }
  
@@ -183,11 +192,21 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
 -    const uint32_t n_pool_max = kv_size / kpool * idx->get_n_seq_max();
 -    const uint32_t bound = ubatch.n_tokens/kpool + ubatch.n_seqs_unq;
 -    st.n_new_g = std::max({st.n_new, 1u, std::min({bound, kpool_pad(st.n_pool_real) - 1, n_pool_max})});
-+    // Pad to a fixed ubatch upper bound so consecutive ubatches reuse one graph shape;
-+    // never exceed init_full()'s reserved n_pool_max or available non-rep cells for scatter padding.
-+    const uint32_t n_pool_max   = (kv_size / kpool) * idx->get_n_seq_max();
-+    const uint32_t n_ubatch_eff = std::max(n_ubatch, ubatch.n_tokens);
-+    const uint32_t bound        = (n_ubatch_eff + kpool - 1) / kpool + idx->get_n_seq_max() + 2;
++    // Pad to a stable ubatch upper bound so consecutive ubatches reuse one graph shape;
++    // single-ubatch decode steps pad tightly for the active batch, single-ubatch chunked prefill
++    // buckets by 256 tokens, and multi-ubatch prefill uses the full ubatch bound.
++    // Never exceed init_full()'s reserved n_pool_max or available non-rep cells for scatter padding.
++    const uint32_t n_pool_max = (kv_size / kpool) * idx->get_n_seq_max();
++    uint32_t bound;
++    if (multi_ubatch) {
++        const uint32_t n_ubatch_eff = std::max(n_ubatch, ubatch.n_tokens);
++        bound = (n_ubatch_eff + kpool - 1) / kpool + idx->get_n_seq_max() + 2;
++    } else if (ubatch.n_tokens <= idx->get_n_seq_max()) {
++        bound = (ubatch.n_tokens + kpool - 1) / kpool + ubatch.n_seqs_unq + 1;
++    } else {
++        const uint32_t n_ubatch_eff = std::min(std::max(n_ubatch, ubatch.n_tokens), GGML_PAD(ubatch.n_tokens, 256u));
++        bound = (n_ubatch_eff + kpool - 1) / kpool + ubatch.n_seqs_unq + 2;
++    }
 +    const uint64_t n_cells      = (uint64_t) kv_size * idx->get_n_stream();
 +    uint64_t       max_pad      = std::min<uint64_t>(n_pool_max, n_cells);
 +    if (uint64_t(st.n_pool_real) + bound > n_cells) {
@@ -210,7 +229,7 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
  }
  
  const llama_memory_hybrid_idx_context::kpool_state & llama_memory_hybrid_idx_context::kpool_cur() const {
-@@ -750,7 +780,7 @@ const llama_memory_hybrid_idx_context::kpool_state & llama_memory_hybrid_idx_con
+@@ -750,7 +799,7 @@ const llama_memory_hybrid_idx_context::kpool_state & llama_memory_hybrid_idx_con
  }
  
  uint32_t llama_memory_hybrid_idx_context::get_n_kpool() const {
@@ -219,7 +238,7 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
  }
  
  uint32_t llama_memory_hybrid_idx_context::get_n_kpool_new() const {
-@@ -780,7 +810,7 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
+@@ -780,7 +829,7 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
  
      const bool by_order = mem->get_kpool_by_order();
  
@@ -228,7 +247,7 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
      GGML_ASSERT(st.is_new.size() == st.n_pool_real);
      GGML_ASSERT(pool_mask->ne[0] == (int64_t) n_pool && pool_mask->ne[1] == (int64_t) n_tokens);
      GGML_ASSERT(tail_idxs->ne[0] == (int64_t) kpool - 1 && tail_idxs->ne[1] == (int64_t) n_tokens);
-@@ -920,20 +950,36 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
+@@ -920,20 +969,36 @@ void llama_memory_hybrid_idx_context::set_input_kpool(ggml_tensor * pool_cells,
      GGML_ASSERT(i_new == n_new);
      GGML_ASSERT(ip_all == st.n_pool_real && pool_end.size() == st.n_pool_ub);
  
@@ -276,7 +295,7 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..c0b151e5bbcc42c31a6ca31ffe599c3d
  
      const uint32_t n_pool_real = (uint32_t) pool_end.size();
 diff --git a/src/llama-memory-hybrid-idx.h b/src/llama-memory-hybrid-idx.h
-index d32ea0c7b1f32442d214396d7a16bf0eac08d956..f978d1880a86b8fc392a758f0747c5eb7d2c05f9 100644
+index d32ea0c7b1f32442d214396d7a16bf0eac08d956..c9652451d8b635b1801b20a60474aad9469e2488 100644
 --- a/src/llama-memory-hybrid-idx.h
 +++ b/src/llama-memory-hybrid-idx.h
 @@ -173,7 +173,8 @@ public:
@@ -289,12 +308,13 @@ index d32ea0c7b1f32442d214396d7a16bf0eac08d956..f978d1880a86b8fc392a758f0747c5eb
  
      ~llama_memory_hybrid_idx_context(); // Defined out of line because kpool_state is incomplete here.
  
-@@ -221,6 +222,9 @@ private:
+@@ -221,6 +222,10 @@ private:
      // mirrors the base class's ubatch cursor, which is private there
      size_t i_cur = 0;
  
 +    // target ubatch token capacity passed to init_batch (0 in reserve/unit contexts)
 +    const uint32_t n_ubatch = 0;
++    const bool multi_ubatch = false;
 +
      // Which pools of the layout this ubatch must re-pool. The layout itself belongs to the memory.
      struct kpool_state;
@@ -337,3 +357,6 @@ index a3cd1cb97f4ad80806144c4a19924e752c72e22b..2431cc37e2300440e77d5799d5b3ab25
      uint32_t n_sel = 0;
      uint32_t n_kv  = 0;
  };
+-- 
+2.54.0 (Apple Git-157)
+
