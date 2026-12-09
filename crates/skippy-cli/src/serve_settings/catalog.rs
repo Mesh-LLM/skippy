@@ -376,7 +376,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "scheduling",
         "batch.checkpoint_align",
         Kind::Text,
-        "Where a prompt's shared-prefix checkpoint lands: stride (default), one cache stride before the prompt's tail, or microbatch, the microbatch boundary at or below that",
+        "Where a prompt's shared-prefix checkpoint lands: microbatch (default), the microbatch boundary at or below one cache stride before the prompt's tail, or stride, that point itself",
     ),
     option(
         "batch-decode-window-us",

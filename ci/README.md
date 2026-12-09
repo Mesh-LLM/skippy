@@ -17,9 +17,12 @@ latest run must contain successful plan, summary and every PR matrix job selecte
 by the protected inference ladder. Each job's latest execution governs, including
 successful jobs inherited by partial reruns; a green workflow with skipped jobs
 does not count. Results bind to the current PR head; older runs
-and attempts cannot override newer results. It includes additional automatic PR
-workflows and independent checks/statuses, rather than requiring their names
-in branch protection. The aggregate reads native PR trigger paths for CI,
+and attempts cannot override newer results. GitHub Actions job checks from
+superseded producer runs are ignored even if no replacement job used the same
+name. Inference retries leave the gate pending while the retry is in progress
+or the protected qualification status records an infrastructure retry. It
+includes additional automatic PR workflows and independent checks/statuses,
+rather than requiring their names in branch protection. The aggregate reads native PR trigger paths for CI,
 documentation and images
 from protected workflows, and the inference route from protected
 `.github/path-filters.yml`. Missing matching producers keep it pending even
@@ -955,6 +958,15 @@ Preparation regenerates bindings and documentation and updates the portable
 native source-recipe identity used by embedding consumers. Split planning uses
 actual stage graphs, required tensors, activation boundaries and backend
 compatibility. There is no family certification or experimental bypass.
+
+New and continued upgrade PRs include the published llama.cpp release tag and
+short upstream commit in their title, for example
+`Upgrade llama.cpp to v1.1.1 (1579b0254527)`. The description links that release
+and retains the full upstream and qualified candidate SHAs. The publisher matches
+published release tags to the exact qualified commit, peeling annotated tags;
+it does not label an older candidate with the newest release. Explicit commits
+without a matching published release are labeled `unreleased commit`.
+Metadata lookup failures stop publication before any push or PR edit.
 
 On the JY workflow jobs, the default repair command is
 `goose run --with-builtin developer --text`, with the diagnostic
