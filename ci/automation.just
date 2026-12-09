@@ -1,5 +1,9 @@
 # Offline automation and reporting recipes; no native build inputs.
 
+# Dependencies against the RustSec advisory database; policy in deny.toml.
+deny:
+    cargo deny --all-features check advisories
+
 ci-windows-vm-contracts:
     @powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/tests/ci_windows_vm_variants.ps1
 
