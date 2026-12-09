@@ -3,7 +3,10 @@ use skippy_protocol::StageKvCacheConfig;
 
 /// Zero RAM mirrors means use the native checkpoint default, not disable prefix reuse.
 /// Disabling the stage cache itself remains the explicit off switch.
-const DEFAULT_CHECKPOINT_BYTES: u64 = 1024 * 1024 * 1024;
+/// Sized to hold ~40 hybrid-model checkpoints (~50 MiB each on Qwen3.5-4B) so
+/// multi-lane working sets are not evicted after a single wave; only `2 * lanes`
+/// buffers are pre-warmed at load time.
+const DEFAULT_CHECKPOINT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 pub(super) fn checkpoint_budget(cache: &StageKvCacheConfig) -> u64 {
     if cache.l2_max_bytes > 0 {

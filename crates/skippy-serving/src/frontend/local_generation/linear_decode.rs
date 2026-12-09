@@ -506,6 +506,7 @@ mod tests {
             post_prefill_hook_checked: false,
             last_mid_generation_hook_at: None,
             direct_iteration_channel: None,
+            decode_headroom_pending: false,
             dflash: None,
         };
         let mut emitted = Vec::new();

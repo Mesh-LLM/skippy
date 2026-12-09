@@ -332,6 +332,14 @@ impl StageModel {
             .map_err(|error| anyhow!("collect BigHead hidden states: {error}"))
     }
 
+    /// The parts an exact checkpoint of this stage carries, or `None` when
+    /// only full state checkpoints it, and for the dummy model.
+    pub fn checkpoint_shape(&self) -> Option<crate::CheckpointShape> {
+        self.has_native_model()
+            .then(|| unsafe { skippy_ffi::skippy_model_checkpoint_parts(self.inner.raw) })
+            .and_then(crate::CheckpointShape::from_native_parts)
+    }
+
     pub fn output_activation_boundary(&self) -> Option<ActivationBoundaryDesc> {
         let mut raw = skippy_ffi::ActivationBoundaryDesc::default();
         let present = unsafe {

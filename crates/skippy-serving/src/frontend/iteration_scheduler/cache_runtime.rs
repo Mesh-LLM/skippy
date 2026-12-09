@@ -1,6 +1,6 @@
 use super::{
     CacheRuntimeContext, IterationScheduler, RuntimeOperation, SchedulerCommand,
-    SchedulerRuntimeOutcome, cache_runtime_operation, wait_for_cache_runtime,
+    SchedulerRuntimeOutcome, WhenQueueFull, cache_runtime_operation, wait_for_cache_runtime,
 };
 use crate::kv_integration::scheduling::CacheSchedulingPolicy;
 use crate::runtime_state::RuntimeState;
@@ -346,13 +346,19 @@ impl IterationScheduler {
             request.cancellation,
             operation,
         );
-        self.enqueue_command(SchedulerCommand::ExecuteCacheAwareRuntime(
-            runtime_operation,
-            request.prompt_tokens,
-            request.priority,
-            request.scheduling,
-            request.refresh_affinity,
-        ))?;
+        self.enqueue_command(
+            SchedulerCommand::ExecuteCacheAwareRuntime(
+                runtime_operation,
+                request.prompt_tokens,
+                request.priority,
+                request.scheduling,
+                request.refresh_affinity,
+            ),
+            WhenQueueFull::Wait {
+                deadline: Some(request.deadline),
+                cancellation: request.cancellation,
+            },
+        )?;
         wait_for_cache_runtime(result, &control)
     }
 }
