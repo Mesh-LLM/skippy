@@ -39,7 +39,8 @@ impl PrefillChunking {
                 shared: tokens(
                     shared_tokens
                         .and_then(|shared| usize::try_from(shared.get()).ok())
-                        .unwrap_or_else(|| microbatch.min(step)),
+                        .unwrap_or(microbatch)
+                        .min(step),
                 ),
             },
         }
@@ -69,6 +70,7 @@ pub(super) struct PromptPrefill<'a> {
     /// Counts the prompt among the sessions the scheduler waits for, across
     /// its checkpoint boundaries too.
     _prefilling: DirectSession,
+    session_batch_size: Option<usize>,
 }
 
 impl<'a> PromptPrefill<'a> {
@@ -84,7 +86,13 @@ impl<'a> PromptPrefill<'a> {
             deadline,
             cancellation,
             _prefilling: prefilling,
+            session_batch_size: None,
         }
+    }
+
+    pub(super) fn with_session_batch_size(mut self, session_batch_size: usize) -> Self {
+        self.session_batch_size = Some(session_batch_size);
+        self
     }
 
     fn ensure_active(&self) -> InferenceResult<()> {
@@ -133,11 +141,12 @@ impl StageOpenAiBackend {
                 "deferred suffix prefill requires at least one token",
             ));
         }
-        let chunking = PrefillChunking::resolve(
-            &self.config.batch,
-            self.config.n_ubatch,
-            self.iteration_scheduler.max_iteration_tokens(),
+        let step_tokens = prompt.session_batch_size.map_or_else(
+            || self.iteration_scheduler.max_iteration_tokens(),
+            |batch_size| batch_size.min(self.iteration_scheduler.max_iteration_tokens()),
         );
+        let chunking =
+            PrefillChunking::resolve(&self.config.batch, self.config.n_ubatch, step_tokens);
         let channel = self.iteration_scheduler.direct_iteration_channel();
         let mut predicted = None;
         let mut chunk_count = 0usize;
@@ -224,5 +233,16 @@ mod tests {
         let chunking = PrefillChunking::resolve(&adaptive(None), Some(1024), 512);
         assert_eq!(chunking.next(4620, 0), 512);
         assert_eq!(chunking.next(4620, 1), 511);
+    }
+
+    #[test]
+    fn session_batch_step_bounds_microbatch_and_explicit_shared_budget() {
+        let microbatch = PrefillChunking::resolve(&BatchConfig::default(), Some(512), 256);
+        assert_eq!(microbatch.next(1024, 0), 256);
+        assert_eq!(microbatch.next(1024, 3), 256);
+
+        let shared = PrefillChunking::resolve(&adaptive(Some(1024)), Some(512), 384);
+        assert_eq!(shared.next(2048, 0), 384);
+        assert_eq!(shared.next(2048, 1), 383);
     }
 }
