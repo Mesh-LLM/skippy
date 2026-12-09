@@ -396,7 +396,7 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--pipeline-decode-groups` | `pipeline_decode_groups` | Number of decode dispatch groups |
 | `--prefill-coalesce-max-ms` | `prefill_coalesce_max_ms` | Longest a prompt waits for others to join its prefill wave, in milliseconds; zero never waits |
 | `--sample-threads` | `sample_threads` | Threads that sample one decode wave: 0 as many as the wave and the hardware allow, 1 the scheduler thread alone, N at most N |
-| `--batch-policy` | `batch_policy` | Algorithm that forms the scheduler's batches: arrival_order, or prompt_order to prefill the oldest prompts first |
+| `--batch-policy` | `batch_policy` | Algorithm that forms the scheduler's batches: shortest_first (default) or co_finish for the setup-aware step planner, arrival_order, or prompt_order to prefill the oldest prompts first |
 | `--batch-prefill-prompts` | `batch_prefill_prompts` | How many prompts one batch prefills: all, or at most N; unset, all under arrival_order and 1 under prompt_order |
 | `--batch-prefill-wait` | `batch_prefill_wait` | How long a batch that holds a prompt waits for more requests: wave for a full set of lanes, or active for the sessions already running; unset, active under shortest_first and co_finish, and wave while idle and active while requests are generating tokens under arrival_order and prompt_order |
 | `--batch-mixing` | `batch_mixing` | Whether a batch may hold prompt chunks and generated tokens together: mixed (default), or separate for one kind per batch |

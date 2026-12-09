@@ -332,13 +332,13 @@ impl StageActivationCodecPolicy {
 pub enum BatchPolicyKind {
     /// Requests join a batch in the order they arrived, up to the lane count
     /// and the token budget.
-    #[default]
     ArrivalOrder,
     /// The oldest prompts prefill first, one at a time unless
     /// `prefill_prompts` allows more.
     PromptOrder,
     /// Setup-aware step partition prioritizing shortest remaining prompts
     /// first (SSP-S) with online step-cost learning and decode stall capping.
+    #[default]
     ShortestFirst,
     /// Setup-aware step partition co-finishing each group's prompts together
     /// behind a hold barrier (SSP-CF) with online step-cost learning.

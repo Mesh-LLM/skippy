@@ -37,8 +37,18 @@ fn at_most(prompts: u32) -> PrefillPrompts {
     PrefillPrompts::AtMost(NonZeroU32::new(prompts).unwrap())
 }
 
+/// Arrival order's tuning with nothing configured: the values the other
+/// policies state their defaults against.
 fn default_tuning() -> BatchTuning {
-    BatchTuning::resolve(BatchPlatform::Other, &BatchConfig::default(), None)
+    arrival_order_tuning(BatchPlatform::Other, &BatchConfig::default())
+}
+
+fn arrival_order_tuning(platform: BatchPlatform, config: &BatchConfig) -> BatchTuning {
+    let arrival_order = BatchConfig {
+        policy: Some(BatchPolicyKind::ArrivalOrder),
+        ..config.clone()
+    };
+    BatchTuning::resolve(platform, &arrival_order, None)
 }
 
 const DECODE: IterationWork = IterationWork::Generation;
@@ -64,7 +74,9 @@ fn device_names_map_to_platforms() {
     );
 }
 
-/// Every backend starts from the values the scheduler has always used.
+/// Every backend starts an unset arrival_order stage from the values the
+/// scheduler has always used; an unset stage of any other policy is covered
+/// by `step_planned_policies_wait_only_for_active_sessions_unless_a_wave_is_configured`.
 #[test]
 fn unset_tuning_is_the_scheduler_default_on_every_platform() {
     for platform in [
@@ -74,7 +86,7 @@ fn unset_tuning_is_the_scheduler_default_on_every_platform() {
         BatchPlatform::Cpu,
         BatchPlatform::Other,
     ] {
-        let tuning = BatchTuning::resolve(platform, &BatchConfig::default(), None);
+        let tuning = arrival_order_tuning(platform, &BatchConfig::default());
         assert_eq!(tuning.decode_window, Duration::from_millis(2));
         assert_eq!(tuning.prefill_window_per_token, Duration::from_micros(15));
         assert_eq!(tuning.prefill_window_max, Duration::from_millis(8));

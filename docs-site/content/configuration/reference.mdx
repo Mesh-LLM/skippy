@@ -103,7 +103,7 @@ The environment overrides are `SKIPPY_SERVE_ON_DEMAND`,
 | --- | --- |
 | `generation_concurrency` | Set active generation lanes |
 | `continuous_batching` | Serve concurrent lanes in the iteration scheduler |
-| `batch_policy` | Select `arrival_order` (default), or `prompt_order` to prefill the oldest prompts first |
+| `batch_policy` | Select `shortest_first` (default) or `co_finish` for the setup-aware step planner, `arrival_order`, or `prompt_order` to prefill the oldest prompts first |
 | `batch_prefill_prompts` | Cap the prompts one batch prefills: `all`, or a count. Unset, `arrival_order` takes all and `prompt_order` takes 1 |
 | `batch_prefill_wait` | Select `wave`, where a batch holding a prompt waits for a full set of lanes, or `active`, where it waits only for the sessions already running. Unset, `shortest_first` and `co_finish` take `active`, and `arrival_order` and `prompt_order` take `wave` while no request is generating tokens and `active` while any is |
 | `batch_mixing` | Select `mixed` (default), where generated tokens join batches that hold prompt chunks, or `separate`, where each batch holds one kind |
