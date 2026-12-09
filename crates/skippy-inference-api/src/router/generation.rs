@@ -10,6 +10,7 @@ pub(super) async fn chat_completions(
 ) -> Result<Response, InferenceError> {
     let Json(request) = json_payload(payload)?;
     let mut request = GenerationRequest::from(request);
+    let class = crate::InferenceRequestClass::from_headers(&headers);
     let header_session = agent_session_from_header(&state.config, &headers)?;
     let trusted_agent_session = header_session.is_some();
     request.set_agent_session(header_session);
@@ -17,7 +18,7 @@ pub(super) async fn chat_completions(
     if request.stream {
         let include_usage = request.include_usage();
         let model = request.model.clone();
-        let backend_context = request_context(&context, trusted_agent_session, true);
+        let backend_context = request_context(&context, class, trusted_agent_session, true);
         let cancellation = backend_context.cancellation_token();
         let stream = call_backend_with_context(
             state.config.lifecycle_observer.clone(),
@@ -72,7 +73,7 @@ pub(super) async fn chat_completions(
         }
         Ok(response)
     } else {
-        let backend_context = request_context(&context, trusted_agent_session, false);
+        let backend_context = request_context(&context, class, trusted_agent_session, false);
         let response = call_backend_with_context(
             state.config.lifecycle_observer.clone(),
             &context,
