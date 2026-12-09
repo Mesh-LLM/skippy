@@ -1,4 +1,4 @@
-From c7f2f8be4b5bbd2e4950129b327ea5a1f6d15f1c Mon Sep 17 00:00:00 2001
+From 59c970a34588877dd8ebad2d8b65623f83e59c5c Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 9 Dec 2026 16:30:19 +1100
 Subject: [PATCH] ggml-metal: double-buffer mul_mm, adaptive NR1 mul_mm_id, and
@@ -15,9 +15,10 @@ Flash attention skips kernel_flash_attn_ext_rows when every kv_rows slice is one
  ggml/src/ggml-metal/ggml-metal-device.cpp     |  26 +-
  ggml/src/ggml-metal/ggml-metal-device.h       |   2 +-
  ggml/src/ggml-metal/ggml-metal-ops.cpp        | 117 ++++-
- ggml/src/ggml-metal/kernels/mul_mm.metal      | 478 ++++++++++--------
+ ggml/src/ggml-metal/kernels/mul_mm.metal      | 479 ++++++++++--------
  .../ggml-metal/kernels/mul_mm_tensor.metal    | 121 +++--
- 7 files changed, 485 insertions(+), 278 deletions(-)
+ tests/test-backend-ops.cpp                    |  64 +++
+ 8 files changed, 551 insertions(+), 277 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-common.cpp b/ggml/src/ggml-metal/ggml-metal-common.cpp
 index af3b2cb96c68405a0dccd8cdd4ba4e9fff03f0c3..461be0639906fd588753a2658adb7b90a33f4cb1 100644
@@ -341,7 +342,7 @@ index be9794a8b09c1e481eafa8d9ed4b7017d7db8633..5c0da8e52ccebb9793433d4340617248
              /*.nb11          =*/ nb11_attn,
              /*.nb12          =*/ nb12_attn,
 diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
-index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf385a8caa6 100644
+index 1d47b916615837497c10b782e14097f11917e9ba..be1e281790806c1defd9e4abff03a7ee1b5c4611 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mm.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
 @@ -8,6 +8,119 @@ constant short   FC_mul_mm_ne13         [[function_constant(FC_MUL_MM + 3)]];
@@ -645,7 +646,7 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
  
      // pass 1: count the entries of this expert - every occurrence of this expert within the
      // ids is an entry (duplicate ids produce multiple entries for the same token)
-@@ -283,53 +320,64 @@ kernel void kernel_mul_mm_id_map0(
+@@ -283,53 +320,67 @@ kernel void kernel_mul_mm_id_map0(
          threadgroup_barrier(mem_flags::mem_threadgroup);
      }
  
@@ -671,26 +672,16 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
 -        uint32_t tile = 0;
 -
 -        device uint32_t * tpe_u32 = (device uint32_t *) (htpe);
--
--        for (int e = 0; e < FC_mul_mm_id_map0_ne02; ++e) {
--            const uint32_t n = cnt[e];
--
--            bas[e] = base;
--
--            for (uint32_t k = 0; k < n; k += NTILE) {
--                tpe_u32[1 + 3*tile    ] = e;
--                tpe_u32[1 + 3*tile + 1] = base + k;
--                tpe_u32[1 + 3*tile + 2] = n - k < NTILE ? n - k : NTILE;
 +    if (tiisg == 0) {
 +        sg_base_tot[sgitg] = sg_base_sum;
 +        sg_tile_tot[sgitg] = sg_tile_sum;
 +    }
  
--                tile++;
--            }
+-        for (int e = 0; e < FC_mul_mm_id_map0_ne02; ++e) {
+-            const uint32_t n = cnt[e];
 +    threadgroup_barrier(mem_flags::mem_threadgroup);
  
--            base += n + 1;
+-            bas[e] = base;
 +    // ne02 <= 1024 guarantees nsg <= 32, so simdgroup 0 scans all simdgroup totals
 +    if (sgitg == 0) {
 +        const uint32_t b = tiisg < nsg ? sg_base_tot[tiisg] : 0;
@@ -705,23 +696,35 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
 +        }
 +        if (tiisg == 0) {
 +            ((device uint32_t *) htpe)[0] = t_all;
-         }
--
--        tpe_u32[0] = tile;
-     }
++        }
++    }
  
-     threadgroup_barrier(mem_flags::mem_threadgroup);
+-            for (uint32_t k = 0; k < n; k += NTILE) {
+-                tpe_u32[1 + 3*tile    ] = e;
+-                tpe_u32[1 + 3*tile + 1] = base + k;
+-                tpe_u32[1 + 3*tile + 2] = n - k < NTILE ? n - k : NTILE;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
  
+-                tile++;
+-            }
 +    const uint32_t my_base = sg_base_tot[sgitg] + sg_base_excl;
 +    const uint32_t my_tile = sg_tile_tot[sgitg] + sg_tile_excl;
-+
+ 
+-            base += n + 1;
+-        }
++    // Wait for every simdgroup to read sg_base_tot/sg_tile_tot before Pass 2 reuses shmem for sids.
++    threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+-        tpe_u32[0] = tile;
 +    device uint32_t * tpe_u32 = (device uint32_t *) (htpe);
 +    for (uint32_t k = 0, t = my_tile; k < n_all; k += NTILE, ++t) {
 +        tpe_u32[1 + 3*t    ] = ide;
 +        tpe_u32[1 + 3*t + 1] = my_base + k;
 +        tpe_u32[1 + 3*t + 2] = n_all - k < NTILE ? n_all - k : NTILE;
-+    }
-+
+     }
+ 
+-    threadgroup_barrier(mem_flags::mem_threadgroup);
+-
      // pass 2: write the entries of this expert into its slice of the compact list
      device int32_t * ids_i32 = (device int32_t *) (hids);
  
@@ -739,7 +742,7 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
              }
          }
  
-@@ -413,19 +461,19 @@ template [[host_name("kernel_mul_mm_id_map0_ne20_10")]] kernel kernel_mul_mm_id_
+@@ -413,19 +464,19 @@ template [[host_name("kernel_mul_mm_id_map0_ne20_10")]] kernel kernel_mul_mm_id_
  template [[host_name("kernel_mul_mm_id_map0_ne20_16")]] kernel kernel_mul_mm_id_map0_t kernel_mul_mm_id_map0<16>;
  template [[host_name("kernel_mul_mm_id_map0_ne20_22")]] kernel kernel_mul_mm_id_map0_t kernel_mul_mm_id_map0<22>;
  
@@ -766,7 +769,7 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
      using S0_4x4 = typename value_type_4x4<S0>::type;
      using S0_8x8 = typename value_type_8x8<S0>::type;
      using S1_2x4 = typename value_type_2x4<S1>::type;
-@@ -434,16 +482,19 @@ kernel void kernel_mul_mm_id(
+@@ -434,16 +485,19 @@ kernel void kernel_mul_mm_id(
      using T1_2x4 = typename value_type_2x4<T1>::type;
  
      constexpr int NR0 = 64;
@@ -788,7 +791,7 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
      const int tile = tgpig.x; // entry tile, described by the prepass
      const int r0   = tgpig.y*NR0;
  
-@@ -462,7 +513,7 @@ kernel void kernel_mul_mm_id(
+@@ -462,7 +516,7 @@ kernel void kernel_mul_mm_id(
      // number of entries in this tile, always <= NR1
      const short nr1 = (short) ((tpe_u32[1 + 3*tile + 2] < NR1) ? tpe_u32[1 + 3*tile + 2] : NR1);
  
@@ -797,7 +800,7 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
      const short nr0 = (args.ne0 - r0 < NR0) ? (args.ne0 - r0) : NR0;
  
      // a thread shouldn't load data outside of the matrix
-@@ -477,39 +528,37 @@ kernel void kernel_mul_mm_id(
+@@ -477,39 +531,37 @@ kernel void kernel_mul_mm_id(
  
      const short iy = 8*(tiitg % NL1);
  
@@ -857,7 +860,7 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
  
      for (int loop_k = 0; loop_k < args.ne00; loop_k += NK) {
          // load data and store to threadgroup memory
-@@ -521,8 +570,6 @@ kernel void kernel_mul_mm_id(
+@@ -521,8 +573,6 @@ kernel void kernel_mul_mm_id(
                  const short sx = 2*il0 + i/8;
                  const short sy = (tiitg/NL0)/8;
  
@@ -866,7 +869,7 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
                  const short lx = (tiitg/NL0)%8;
                  const short ly = i%8;
  
-@@ -540,93 +587,86 @@ kernel void kernel_mul_mm_id(
+@@ -540,93 +590,86 @@ kernel void kernel_mul_mm_id(
                  const short sx = 2*il0 + i/8;
                  const short sy = (tiitg/NL0)/8;
  
@@ -989,7 +992,7 @@ index 1d47b916615837497c10b782e14097f11917e9ba..62a011714f98484850102027b33acaf3
          }
      }
  
-@@ -656,6 +696,30 @@ kernel void kernel_mul_mm_id(
+@@ -656,6 +699,30 @@ kernel void kernel_mul_mm_id(
      }
  }
  
@@ -1250,3 +1253,102 @@ index 2ccce5f413587cd37e2c06d51dc9108ccf4484bb..010420044a81e56f268aa57c2cf75cfe
  // matrix-matrix multiplication
  //
  
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 64b9283102a365aa37d2ecface62cee97ba4e4a9..dfe2097fb26a88159b6dc727de9232391bdb4187 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -1347,6 +1347,7 @@ struct test_case {
+     }
+ 
+     virtual bool run_whole_graph() { return false; }
++    virtual int repeat_dispatches() { return 0; }
+     // the output must be the same in each run on the same backend
+     virtual bool deterministic(ggml_backend_t backend) {
+         GGML_UNUSED(backend);
+@@ -1634,6 +1635,35 @@ struct test_case {
+                                                                run_whole_graph() ? fused_nodes_to_verify.data() : nullptr,
+                                                                fused_nodes_to_verify.size());
+ 
++        if (const int n_repeats = repeat_dispatches(); n_repeats > 0 && ud.ok && cmp_ok) {
++            std::vector<float> ref_out = tensor_to_float(out);
++            for (int i = 0; i < n_repeats && ud.ok; i++) {
++                ggml_backend_tensor_memset(out, 0xff, 0, ggml_nbytes(out));
++                if (ggml_backend_graph_compute(backend1, gf) != GGML_STATUS_SUCCESS) {
++                    printf("[%s] repeat dispatch %d failed ", ggml_op_desc(out), i);
++                    ud.ok = false;
++                    break;
++                }
++                std::vector<float> cur_out = tensor_to_float(out);
++                for (size_t j = 0; j < cur_out.size(); j++) {
++                    if (std::isnan(cur_out[j]) || isinf_or_max(cur_out[j])) {
++                        printf("[%s] non-finite output on repeat %d at index %zu (%f) ",
++                               ggml_op_desc(out), i, j, cur_out[j]);
++                        ud.ok = false;
++                        break;
++                    }
++                }
++                if (ud.ok) {
++                    const double repeat_err = err(cur_out.data(), ref_out.data(), cur_out.size());
++                    if (repeat_err > max_err(backend1)) {
++                        printf("[%s] repeat %d ERR = %.9f > %.9f ",
++                               ggml_op_desc(out), i, repeat_err, max_err(backend1));
++                        ud.ok = false;
++                    }
++                }
++            }
++        }
++
+         // compare backend1 with itself: a second copy of the graph must give the same bytes
+         if (deterministic(backend1)) {
+             auto callback_same = [](int index, ggml_tensor * t1, ggml_tensor * t2, void * user_data) -> bool {
+@@ -7099,6 +7129,34 @@ struct test_mul_mat_id_dup : public test_mul_mat_id {
+     }
+ };
+ 
++// Multi-simdgroup MUL_MAT_ID with experts 0..31 inactive while higher simdgroups run
++struct test_mul_mat_id_skew : public test_mul_mat_id {
++    using test_mul_mat_id::test_mul_mat_id;
++    std::string vars() override { return test_mul_mat_id::vars() + ",skew=1"; }
++    int repeat_dispatches() override { return 100; }
++    void initialize_tensors(ggml_context * ctx) override {
++        GGML_ASSERT(n_mats > 32 && n_used <= n_mats - 32);
++        std::default_random_engine rng(1234);
++        std::vector<int32_t> pool(n_mats - 32);
++        std::iota(pool.begin(), pool.end(), 32);
++        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
++            if (t->type == GGML_TYPE_I32) {
++                if (ggml_is_view_op(t->op)) { continue; }
++                for (int64_t r = 0; r < ggml_nrows(t); r++) {
++                    std::shuffle(pool.begin(), pool.end(), rng);
++                    std::vector<int32_t> data(t->ne[0]);
++                    for (int i = 0; i < t->ne[0]; i++) {
++                        data[i] = pool[i % pool.size()];
++                    }
++                    ggml_backend_tensor_set(t, data.data(), r * t->nb[1], t->ne[0] * sizeof(int32_t));
++                }
++            } else {
++                init_tensor_uniform(t);
++            }
++        }
++    }
++};
++
+ // FP4 W4A8 path on the MoE path (GGML_PREC_Q8 on src1 disallows 4-bit activations)
+ struct test_mul_mat_id_w4a8 : public test_mul_mat_id {
+     test_mul_mat_id_w4a8(ggml_type type_a = GGML_TYPE_NVFP4, ggml_type type_b = GGML_TYPE_F32,
+@@ -14140,6 +14198,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+         test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32, 8, 1, false, 512, 1, 256));
+     }
+ 
++    // Multi-simdgroup MoE regression: sgitg == 0 (experts 0..31) has n_all == 0 while higher simdgroups run.
++    for (ggml_type type_a : {GGML_TYPE_F16, GGML_TYPE_Q4_K}) {
++        test_cases.emplace_back(new test_mul_mat_id_skew(type_a, GGML_TYPE_F32, 128,  8, false, 64, 16, 256));
++        test_cases.emplace_back(new test_mul_mat_id_skew(type_a, GGML_TYPE_F32, 512, 10, false, 64, 16, 256));
++    }
++
+     for (ggml_type type_a : other_types) {
+         for (ggml_type type_b : {GGML_TYPE_F32}) {
+             if (ggml_blck_size(type_a) != 256) {
+-- 
+2.54.0 (Apple Git-157)
+
