@@ -470,7 +470,7 @@ fn a_two_microbatch_mixed_outlier_neither_locks_mixing_out_nor_leaves_the_fit_pr
     };
     online.observe(&cliff, truth.predict(&cliff) + Duration::from_millis(50));
     assert!(
-        saving(&online) > Duration::from_millis(25),
+        saving(&online) > Duration::from_millis(5),
         "{:?}",
         online.terms()
     );
@@ -1130,4 +1130,79 @@ fn a_learning_model_runs_four_mixed_steps_before_its_mixing_price_is_believed() 
     };
     (0..4).for_each(|_| online.observe(&mixed, online.predict(&mixed)));
     assert_eq!(class(&mut policy, &mut online), StepClass::Separate);
+}
+
+#[test]
+fn large_chunk_mixing_overhead_attributes_to_tokens_without_locking_out_small_suffixes() {
+    let q38 = qwen38_flash_next_cost();
+    let observe_q38 = |online: &mut OnlineStepCost, shape: StepShape| {
+        online.observe(&shape, q38.predict(&shape));
+    };
+
+    let mut q38_online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+    observe_q38(&mut q38_online, StepShape::prompt_only(782, 1, 782));
+    observe_q38(&mut q38_online, StepShape::decode_only(3, 512));
+    (0..4).for_each(|_| {
+        observe_q38(
+            &mut q38_online,
+            StepShape {
+                decode_rows: 3,
+                prompt_tokens: 256,
+                prompts: 1,
+                deepest_context: 512,
+            },
+        );
+    });
+    observe_q38(&mut q38_online, StepShape::prompt_only(256, 1, 512));
+
+    let q38_terms = q38_online.terms();
+    assert!(q38_terms.fixed < 60.0, "{q38_terms:?}");
+    assert!(q38_terms.per_decode_row > 0.0, "{q38_terms:?}");
+    assert!(!MixOrSplit::price(&q38_online, 3, 256, 1, 512).mixing_pays());
+    let q38_gens = generating(3, 512);
+    let q38_waiting = [WaitingPrompt {
+        waited: PartitionParams::AGE + Duration::from_millis(1),
+        ..prompt(0, 524, 2_048)
+    }];
+    let q38_view = StepView::new(&q38_gens, &q38_waiting, limits()).unwrap();
+    let q38_decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&q38_view, &q38_online)
+        .unwrap();
+    assert_eq!(q38_decision.class, StepClass::Separate);
+    assert_eq!(q38_decision.plan.prompt_tokens(), 256);
+
+    let mut split_online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+    [
+        (StepShape::decode_only(16, 512), 140),
+        (StepShape::prompt_only(256, 1, 512), 350),
+        (StepShape::prompt_only(7, 1, 512), 60),
+    ]
+    .into_iter()
+    .chain((0..4).map(|_| {
+        (
+            StepShape {
+                decode_rows: 16,
+                prompt_tokens: 256,
+                prompts: 1,
+                deepest_context: 512,
+            },
+            515,
+        )
+    }))
+    .for_each(|(shape, millis)| split_online.observe(&shape, Duration::from_millis(millis)));
+
+    assert!(!MixOrSplit::price(&split_online, 16, 256, 1, 512).mixing_pays());
+    assert!(MixOrSplit::price(&split_online, 16, 7, 1, 512).mixing_pays());
+    let suffix_limits = StepLimits {
+        lanes: n(32),
+        ..limits()
+    };
+    let suffix_gens = generating(16, 512);
+    let suffix_waiting = [prompt(0, 7, 2_048)];
+    let suffix_view = StepView::new(&suffix_gens, &suffix_waiting, suffix_limits).unwrap();
+    let suffix_decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&suffix_view, &split_online)
+        .unwrap();
+    assert_eq!(suffix_decision.class, StepClass::Mixed);
+    assert_eq!(suffix_decision.plan.prompt_tokens(), 7);
 }

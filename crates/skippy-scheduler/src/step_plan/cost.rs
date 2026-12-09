@@ -410,19 +410,34 @@ pub struct OnlineStepCost {
 impl OnlineStepCost {
     /// Feature scales, so every scaled feature is of order one.
     const SCALE: [f64; StepCostTerms::COUNT] = [
-        1.0, 16.0, 2_048.0, 16.0, 1.0, 16.0, 2_048.0, 16.0, 2_048.0, 4.0,
+        1.0, 16.0, 2_048.0, 16.0, 1.0, 16.0, 512.0, 16.0, 2_048.0, 4.0,
     ];
     const SEED_VARIANCE: f64 = 100.0;
+    /// Keep intercepts tight and throughput slopes wide so early PromptOnly/DecodeOnly
+    /// steps adapt slopes instead of blowing `fixed` up and driving `per_decode_row` negative.
+    const FIXED_SEED_VARIANCE: f64 = 16.0;
+    const SLOPE_SEED_VARIANCE: f64 = 4_900.0;
+    const MIXED_FIXED_SEED_VARIANCE: f64 = 16.0;
     /// `ubatch.count(tokens)` is collinear with `tokens` on every multiple of
     /// `ubatch` (512, 1024, 2048). Keep its initial variance tighter so full-step
     /// prompt observations attribute compute cost to `per_prompt_token` instead
     /// of inflating `per_ubatch` and making small chunks look stall-capped.
     const PER_UBATCH_SEED_VARIANCE: f64 = 1.0;
     const PER_UBATCH_INDEX: usize = 9;
-    const MIXED_FIRST: usize = 4;
-    const MIXED_LAST: usize = 6;
-    /// The mixed terms learn from the first so many mixed steps with their
-    /// innovation clipped, so one startup outlier does not set them.
+    const SEED_VARIANCES: [f64; StepCostTerms::COUNT] = [
+        Self::FIXED_SEED_VARIANCE,
+        Self::SLOPE_SEED_VARIANCE,
+        Self::SLOPE_SEED_VARIANCE,
+        Self::FIXED_SEED_VARIANCE,
+        Self::MIXED_FIXED_SEED_VARIANCE,
+        Self::MIXED_FIXED_SEED_VARIANCE,
+        Self::SEED_VARIANCE,
+        Self::SEED_VARIANCE,
+        Self::SEED_VARIANCE,
+        Self::PER_UBATCH_SEED_VARIANCE,
+    ];
+    /// Mixed warmup steps clamp innovation symmetrically across all terms so an
+    /// early mixed outlier neither locks mixing out nor dumps residual into `fixed`.
     const MIXED_WARMUP_STEPS: u64 = 8;
     const MIXED_WARMUP_INNOVATION_MS: f64 = 25.0;
     const MAX_VARIANCE: f64 = 1.0e4;
@@ -435,8 +450,10 @@ impl OnlineStepCost {
             .zip(Self::SCALE)
             .for_each(|(term, scale)| *term *= scale);
         let mut covariance = [[0.0; StepCostTerms::COUNT]; StepCostTerms::COUNT];
-        (0..StepCostTerms::COUNT).for_each(|i| covariance[i][i] = Self::SEED_VARIANCE);
-        covariance[Self::PER_UBATCH_INDEX][Self::PER_UBATCH_INDEX] = Self::PER_UBATCH_SEED_VARIANCE;
+        Self::SEED_VARIANCES
+            .iter()
+            .enumerate()
+            .for_each(|(i, &variance)| covariance[i][i] = variance);
         Self {
             terms,
             covariance,
@@ -510,17 +527,15 @@ impl StepCostModel for OnlineStepCost {
         let predicted: f64 = x.iter().zip(self.terms).map(|(a, b)| a * b).sum();
         let error = actual.as_secs_f64() * 1_000.0 - predicted;
         let warmup = shape.is_mixed() && self.mixed_observed < Self::MIXED_WARMUP_STEPS;
-        (0..N).for_each(|i| {
-            let error = if warmup && (Self::MIXED_FIRST..=Self::MIXED_LAST).contains(&i) {
-                error.clamp(
-                    -Self::MIXED_WARMUP_INNOVATION_MS,
-                    Self::MIXED_WARMUP_INNOVATION_MS,
-                )
-            } else {
-                error
-            };
-            self.terms[i] += gain[i] * error;
-        });
+        let error = if warmup {
+            error.clamp(
+                -Self::MIXED_WARMUP_INNOVATION_MS,
+                Self::MIXED_WARMUP_INNOVATION_MS,
+            )
+        } else {
+            error
+        };
+        (0..N).for_each(|i| self.terms[i] += gain[i] * error);
         // Forgetting stretches only the directions the step excites. Dividing the
         // whole matrix would grow the unexcited mixed directions on every separate
         // step, until one mixed step moves its terms far on a small error.
