@@ -42,7 +42,12 @@ the same lifecycle but emit incremental events. Invalid model IDs, unsupported
 request features, conflicting token limits, and context overflow return an API
 error rather than silently changing the request.
 
-For endpoint schemas, streaming events, and task models, see the [HTTP API reference](/http-api/).
+For endpoint schemas, streaming events, and task models, see the
+[HTTP API reference](/http-api/).
+
+Each loaded model with a known token budget reports `context_window_tokens` in
+its model listing. For generation, this capacity covers both prompt and output
+tokens. For Clef, it covers the rendered state, questions, and choices together.
 
 ## Deterministic caching
 

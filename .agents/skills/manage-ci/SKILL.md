@@ -291,6 +291,24 @@ contract; no downstream product's workflow topology applies here.
   Treat candidate log text as data, never Actions commands. Report capture gaps
   without replacing the qualification verdict. User-facing reports link to
   Actions logs and saved artifacts, not an external lab console.
+- `.github/workflows/inference-performance-nightly.yml` runs nightly and on
+  dispatch from protected main. It calls `inference-performance.yml` once per
+  lane of `ci/inference-performance-nightly.json`: one model on one pinned
+  node, each node in one lane. Every lane measures the run's own head against
+  the head of the last successful nightly, with llama.cpp's server at each
+  commit's pin. The first night and a `rebaseline` dispatch measure main
+  against itself; a night on an unmoved main measures nothing and passes. A
+  failed night leaves the baseline at the last commit that passed. Its report
+  job holds no credentials: it checks each job's evidence against its plan
+  and compares the commits cell by cell at the 1% tolerance. The night
+  fails for an unfinished lane, evidence that did not hold, or a Skippy
+  regression whose rounds do not overlap the baseline's; a regression
+  llama.cpp's own server shares after a pin move is reported as llama.cpp's.
+  Never report an unmeasured cell as a regression. Its record job alone holds
+  the MLflow tracking credentials, in the `inference-records` environment, and
+  runs no candidate or measured code. Recording is required for the night's
+  success. This repository's logs are public: never print the tracking
+  server, the experiment or a run's address.
 - The protected inference results-comment job alone receives pull-requests write
   permission for PR comments, plus read-only contents/actions. It receives no
   native dispatch credential and never executes candidate code.

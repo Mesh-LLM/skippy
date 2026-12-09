@@ -1,4 +1,4 @@
-use std::{error::Error, fmt};
+use std::{error::Error, fmt, num::NonZeroUsize};
 
 use serde::{Deserialize, Serialize};
 
@@ -91,6 +91,9 @@ pub struct ModelObject {
     /// A task-specific model is omitted from the compatibility model listing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<ModelTask>,
+    /// Token capacity enforced by the serving backend for this loaded model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<NonZeroUsize>,
     /// Render-only observations of the reasoning controls the selected chat
     /// template reacted to, when this model was probed.
     ///
@@ -116,6 +119,7 @@ impl ModelObject {
             object: "model",
             created: now_unix_secs(),
             owned_by: "skippy-runtime".to_string(),
+            context_window_tokens: None,
             thinking: None,
             task: None,
             metadata: None,
@@ -133,6 +137,11 @@ impl ModelObject {
         self
     }
 
+    pub fn with_context_window_tokens(mut self, limit: Option<NonZeroUsize>) -> Self {
+        self.context_window_tokens = limit;
+        self
+    }
+
     /// Attaches render-only reasoning-control observations to this model object.
     pub fn with_thinking(mut self, thinking: Option<crate::thinking::ThinkingControls>) -> Self {
         self.thinking = thinking;
@@ -143,6 +152,19 @@ impl ModelObject {
 #[cfg(test)]
 mod tests {
     use super::{ModelId, ModelObject};
+
+    #[test]
+    fn model_object_only_reports_a_known_context_window() {
+        let model = ModelObject::new("example");
+        let unknown = serde_json::to_value(&model).unwrap();
+        assert!(unknown.get("context_window_tokens").is_none());
+
+        let known = serde_json::to_value(
+            model.with_context_window_tokens(std::num::NonZeroUsize::new(4096)),
+        )
+        .unwrap();
+        assert_eq!(known["context_window_tokens"], 4096);
+    }
 
     #[test]
     fn model_id_accepts_mesh_style_selector_refs_as_opaque_ids() {

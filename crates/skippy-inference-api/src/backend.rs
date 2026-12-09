@@ -1,4 +1,5 @@
 use std::{
+    num::NonZeroUsize,
     pin::Pin,
     sync::{
         Arc, OnceLock,
@@ -204,6 +205,11 @@ pub trait InferenceBackend: Send + Sync + 'static {
         None
     }
     async fn models(&self) -> InferenceResult<Vec<ModelObject>>;
+
+    /// Effective token capacity for a single loaded model, when known.
+    fn context_window_tokens(&self) -> Option<NonZeroUsize> {
+        None
+    }
 
     /// Count the model-rendered chat prompt without generating or running hooks.
     async fn count_chat_tokens(&self, _request: GenerationRequest) -> InferenceResult<u32> {
