@@ -82,7 +82,7 @@ pub use lifecycle::{
     parse_single_client_nonce, parse_single_request_id, request_id_from_headers_or_generate,
     request_id_response_header,
 };
-pub use models::{ModelId, ModelIdError, ModelObject, ModelsResponse};
+pub use models::{ModelId, ModelIdError, ModelMetadata, ModelObject, ModelTask, ModelsResponse};
 pub use receipts::{
     RECEIPT_CLIENT_KEY_HEADER, RECEIPT_ID_HEADER, RECEIPT_PARENT_HEADER, RECEIPT_SEED_HEADER,
     ReceiptRequest,

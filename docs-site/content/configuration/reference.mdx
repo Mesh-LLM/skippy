@@ -17,8 +17,8 @@ controls supported by a measurement or deployment requirement.
 
 | TOML key | Purpose |
 | --- | --- |
-| `model` | Select a catalog ID, Hugging Face GGUF or layer package, or a local GGUF path |
-| `model_path` | Select a local GGUF path explicitly |
+| `model` | Select a catalog ID, Hugging Face reference, or a local model path |
+| `model_path` | Select a local GGUF or ONNX bundle explicitly |
 | `mmproj` | Select a multimodal projector |
 | `mmap`, `mlock` | Control model weight mapping and page locking |
 
@@ -30,7 +30,7 @@ Set `version = 1` and choose exactly one source per entry.
 | TOML key | Purpose |
 | --- | --- |
 | `model` | Resolve a model using the same rules as `[model].model` and `--model` |
-| `model_path` | Open a local GGUF path explicitly. Replaces the previous `path` key. |
+| `model_path` | Open a local GGUF or ONNX bundle explicitly. Replaces the previous `path` key. |
 | `id` | Override the public model ID. Defaults to the model reference or local filename stem. IDs must be unique. |
 | `settings` | Override per-model controls from `[defaults]` |
 
@@ -57,6 +57,7 @@ on runtime allocations.
 | `device` | Select a backend device reported by `skippy doctor` |
 | `n_gpu_layers` | Control GPU layer placement |
 | `gpu_id` | Pin a local model to a stable GPU ID. Requires GPU offload and conflicts with `device` and prepared stage configs. |
+| `onnx_device` | Select `auto` (default), `cpu`, or `ane` for a local ONNX bundle. Auto selects ANE on Apple silicon with Core ML available and CPU otherwise. |
 | `threads`, `threads_batch` | Set CPU threads for generation and prompt processing |
 | `batch_size`, `microbatch_size` | Set native batch token limits. Local preparation defaults to 2048 and 512, respectively. |
 | `split_mode`, `main_gpu` | Configure supported multi-GPU placement |
@@ -155,6 +156,14 @@ explicit draft or speculative plan takes precedence.
 
 `mmproj` selects the optional multimodal projector GGUF. This section also
 controls request-side media limits.
+
+| TOML key | Purpose |
+| --- | --- |
+| `onnx_math` | Enable optional Indra math recognition. Defaults to `false`. |
+| `onnx_request_defaults` | Set task defaults for an ONNX model, such as `{ language = "en" }` for Whisper. |
+| `onnx_pdfium_library` | Select the Pdfium dynamic library for PDF input. |
+
+[ONNX usage and task reference](/running-models/onnx/)
 
 ## `[api]`
 

@@ -28,12 +28,35 @@ pub(crate) fn default_public_bind_addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 9337))
 }
 
-pub async fn run(mut args: ServeCommandArgs) -> Result<()> {
+pub async fn run(
+    mut args: ServeCommandArgs,
+    prepare_native: impl Future<Output = Result<()>>,
+) -> Result<()> {
     validate(&args)?;
     if !args.local_models.is_empty() {
+        let mut has_native = false;
+        let mut has_onnx = false;
+        for model in &mut args.local_models {
+            crate::model_source::resolve(model).await.with_context(|| {
+                format!("resolve {}", crate::multi_model::describe_model(model))
+            })?;
+            let onnx = crate::onnx::bundle(model)?.is_some();
+            has_onnx |= onnx;
+            has_native |= !onnx;
+        }
+        if has_native {
+            prepare_native.await?;
+        }
+        if has_onnx {
+            return crate::onnx::serve(args).await;
+        }
         return crate::multi_model::run(args).await;
     }
     crate::model_source::resolve(&mut args.public).await?;
+    if crate::onnx::bundle(&args.public)?.is_some() {
+        return crate::onnx::serve(args).await;
+    }
+    prepare_native.await?;
     match args.stage_transport {
         Some(StageTransport::Binary) => serve_binary_stage(args).await,
         None => serve_public(args).await,

@@ -34,7 +34,7 @@ Use snake_case option names in TOML, under the section shown below. CLI-only
 `version = 1` is optional and identifies the current file format.
 
 Paths in the file are relative to its directory. Model repository references
-stay intact. Explicit relative paths and bare `.gguf` filenames resolve from
+stay intact. Explicit relative paths and bare `.gguf` or `.onnx` filenames resolve from
 the settings file. The CLI keeps paths relative to the
 working directory. `runtime_bundle` accepts an array of directories.
 
@@ -114,6 +114,36 @@ backend capability checks and package request profiles can resolve later.
 The `options` map includes CLI defaults; `null` marks an automatic or omitted
 operator value whose resolved behavior is represented by the stage/frontend or
 selected after loading. `overrides` contains only explicitly supplied settings.
+
+## Serve ONNX models
+
+Use the same model source and settings precedence as other local models.
+A local ONNX source can be a bundle directory or its primary graph. For
+Hugging Face, `:onnx` selects a supported bundle and `:onnx-int8` selects an
+available quantized bundle. Keep the publisher's filenames for multi-graph
+bundles and external tensor data.
+
+```toml
+version = 1
+
+[model]
+model_path = "models/whisper"
+
+[execution]
+onnx_device = "auto"
+threads = 4
+
+[media]
+onnx_request_defaults = { language = "en" }
+```
+
+See the [HTTP API reference](../docs-site/content/http-api.mdx) for model discovery
+and task endpoints.
+
+For an Indra bundle with the optional math graphs, set
+`[media].onnx_math = true`. `[media].onnx_pdfium_library` selects the PDF
+decoder library. In `[[models]]`, put per-model options in
+`[models.settings]`.
 
 ## Serve multiple local models
 

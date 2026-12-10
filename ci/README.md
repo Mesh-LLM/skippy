@@ -768,8 +768,9 @@ gate against the candidate's plan. Full CI and release validation use the
 workflow and roster from the same protected revision.
 
 1. Each platform's CPU job builds and verifies its CLI once using
-   `just ci-host`. Inference PR jobs build their two CLIs locally because they
-   do not run the CPU package jobs.
+   `just ci-host`. The build places ONNX Runtime's downloaded binaries under
+   `RUNNER_TEMP` on Actions, on the same runner volume as the build. Inference
+   PR jobs build their two CLIs locally because they do not run the CPU package jobs.
 2. Each selected job calls `just ci-runtime` to retain the source-bound
    runtime directory and file receipt. `just ci-package` combines it with the
    shared CLI and compresses the final product. Smoke runs against the extracted

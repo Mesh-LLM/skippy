@@ -347,6 +347,7 @@ pub fn router_for_with_config(
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/v1/models", get(models))
+        .route("/skippy/v1/models", get(skippy_models))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/rerank", post(rerank))
         .route("/v1/audio/speech", post(audio_speech))
@@ -411,6 +412,15 @@ async fn ready(
 }
 
 async fn models(
+    State(state): State<FrontendState>,
+    Extension(context): Extension<InferenceLifecycleContext>,
+) -> Result<Json<ModelsResponse>, InferenceError> {
+    let Json(mut response) = skippy_models(State(state), Extension(context)).await?;
+    response.data.retain(|model| model.task.is_none());
+    Ok(Json(response))
+}
+
+async fn skippy_models(
     State(state): State<FrontendState>,
     Extension(context): Extension<InferenceLifecycleContext>,
 ) -> Result<Json<ModelsResponse>, InferenceError> {
@@ -1030,7 +1040,7 @@ fn lifecycle_route(uri: &Uri) -> InferenceFrontendRoute {
         "/health" => InferenceFrontendRoute::Health,
         "/healthz" => InferenceFrontendRoute::Healthz,
         "/readyz" => InferenceFrontendRoute::Readyz,
-        "/v1/models" => InferenceFrontendRoute::Models,
+        "/v1/models" | "/skippy/v1/models" => InferenceFrontendRoute::Models,
         "/v1/embeddings" => InferenceFrontendRoute::Embeddings,
         "/v1/rerank" => InferenceFrontendRoute::Rerank,
         "/v1/audio/speech" => InferenceFrontendRoute::AudioSpeech,
