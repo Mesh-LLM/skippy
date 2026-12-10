@@ -217,15 +217,30 @@ int main(int argc, char **argv) {
             "full graph constructor next to a helper-only variant");
     std::cout << "PASS auxiliary-no-build.cpp\n";
     check(tool, root, temp, "multiple-domains.cpp", "supported_whole_model");
-    auto delegated = invoke(tool, root, temp / "delegated-stacks.json", "delegated-stacks.cpp");
-    const auto &delegatedRecord = builder(delegated);
-    const auto &delegatedProof = object(field(delegatedRecord, "proof"));
-    require(text(delegatedRecord, "verdict") == "supported_whole_model" &&
-                text(delegatedProof, "execution_scope") == "multiple_sequential_layer_domains" &&
-                array(delegatedProof, "scope_evidence").size() == 1 &&
-                contains(array(delegatedProof, "scope_evidence"), "model.n_layers_per_stack") &&
-                editKinds(delegatedRecord).empty(), "delegated scope");
-    std::cout << "PASS delegated-stacks.cpp\n";
+    // A delegated stack builder whose slots come from a computed base has no
+    // visit counter to order block boundaries and hands its activation
+    // straight from one stack to the next: it refuses. Whole-model is never
+    // a default; it takes the positive intervention proof checked below.
+    check(tool, root, temp, "delegated-stacks.cpp", "unsupported_shape", {},
+          "cannot prove the delegated visit counter for layer domains: model.n_layers_per_stack");
+    // Delegated domains that provably cannot chain are whole-model: the
+    // stack is re-entered on a tensor mixed after the previous exit, or the
+    // loop's back edge rebinds the carrier through a memory read.
+    for (const auto &entry :
+         {std::pair{"delegated-mixed.cpp",
+                    "intervened_domain_activation: model_delegated_mixed::graph::build_stack is re-entered with ggml_add(zH, zL) instead of the previous domain's exit"},
+          std::pair{"delegated-rebound.cpp",
+                    "intervened_domain_activation: inpL is rebound between model_delegated_rebound::graph::build_pass invocations: ggml_tensor *retrieved = read_back(&inpL);"}}) {
+      auto report = invoke(tool, root, temp / (std::string(entry.first) + ".json"), entry.first);
+      const auto &record = builder(report);
+      const auto &scope = array(object(field(record, "proof")), "scope_evidence");
+      require(text(record, "verdict") == "supported_whole_model" &&
+                  text(object(field(record, "proof")), "execution_scope") == "multiple_sequential_layer_domains" &&
+                  contains(scope, "model.n_layers_per_stack") && contains(scope, entry.second) &&
+                  editKinds(record).empty(),
+              std::string(entry.first) + ": whole-model proof mismatch");
+      std::cout << "PASS " << entry.first << '\n';
+    }
     auto delegatedVisits = invoke(tool, root, temp / "delegated-visits.json", "delegated-visits.cpp");
     const auto &delegatedVisitsRecord = builder(delegatedVisits);
     auto delegatedVisitsKinds = editKinds(delegatedVisitsRecord);
@@ -246,7 +261,13 @@ int main(int argc, char **argv) {
     require(text(builder(delegatedVisitsSecond), "verdict") == "already_transformed" &&
                 editKinds(builder(delegatedVisitsSecond)).empty(), "delegated visits second pass must have zero edits");
     std::cout << "PASS delegated-visits.cpp apply and idempotence\n";
-    check(tool, root, temp, "delegated-visits-noassert.cpp", "supported_whole_model");
+    check(tool, root, temp, "delegated-visits-noassert.cpp", "unsupported_shape", {},
+          "cannot prove the delegated visit counter for layer domains: model.core_start + model.n_layer_core");
+    // A delegated layer domain that snapshots through a computed index
+    // instead of the visit counter must refuse: proving only the other
+    // domains would ship the builder with silent holes in its boundaries.
+    check(tool, root, temp, "delegated-visits-computed.cpp", "unsupported_shape", {},
+          "cannot prove the delegated visit counter for layer domains: model.core_start + model.n_layer_core");
     check(tool, root, temp, "delegated-opaque.cpp", "unsupported_shape", {}, "no layer block loop");
     check(tool, root, temp, "filter-only.cpp", "unsupported_shape", {}, "legacy model-local stage filter is not supported");
     check(tool, root, temp, "two-loops.cpp", "unsupported_shape", {}, "multiple equally ranked layer block loops");
