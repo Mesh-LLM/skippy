@@ -1720,6 +1720,21 @@ unsafe extern "C" {
     ) -> skippy_status;
 }
 unsafe extern "C" {
+    #[doc = " @brief Exports full sequence state for a resident prefix without borrowing or modifying an execution lane."]
+    pub fn skippy_session_export_resident_full_state(
+        session: *mut skippy_session,
+        cache_seq_id: i32,
+        token_ids: *const llama_token,
+        token_count: usize,
+        layer_start: i32,
+        layer_end: i32,
+        output: *mut ::std::os::raw::c_void,
+        output_capacity: usize,
+        out_bytes: *mut usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
     #[doc = " @brief Reports cache-owned recurrent checkpoint and token identity bytes; shared attention cells remain in the native pool."]
     pub fn skippy_session_resident_prefix_bytes(
         session: *mut skippy_session,

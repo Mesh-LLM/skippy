@@ -9,7 +9,7 @@ description: Generated reference for the capability-oriented Skippy C ABI.
 
 This reference is generated from the patched llama.cpp public headers. It documents the native C ABI used by Skippy's Rust FFI layer and staged runtime. The ABI is experimental and versioned for lockstep native/Rust builds.
 
-Current generated surface: **22 headers** and **158 exported functions**.
+Current generated surface: **22 headers** and **159 exported functions**.
 
 ## Quick navigation
 
@@ -216,7 +216,7 @@ Current generated surface: **22 headers** and **158 exported functions**.
       </div>
     </section>
     <section class="skippy-api-index__group">
-      <a class="skippy-api-index__group-title" href="#skippy-header-state-h"><code>state.h</code><span>24 functions</span></a>
+      <a class="skippy-api-index__group-title" href="#skippy-header-state-h"><code>state.h</code><span>25 functions</span></a>
       <div class="skippy-api-index__functions">
         <a href="#skippy-fn-skippy-model-memory-cache-capabilities"><code>skippy_model_memory_cache_capabilities</code></a>
         <a href="#skippy-fn-skippy-model-kv-pool-cells"><code>skippy_model_kv_pool_cells</code></a>
@@ -239,6 +239,7 @@ Current generated surface: **22 headers** and **158 exported functions**.
         <a href="#skippy-fn-skippy-session-restore-prefix"><code>skippy_session_restore_prefix</code></a>
         <a href="#skippy-fn-skippy-session-export-resident-kv-page"><code>skippy_session_export_resident_kv_page</code></a>
         <a href="#skippy-fn-skippy-session-export-resident-recurrent-state"><code>skippy_session_export_resident_recurrent_state</code></a>
+        <a href="#skippy-fn-skippy-session-export-resident-full-state"><code>skippy_session_export_resident_full_state</code></a>
         <a href="#skippy-fn-skippy-session-resident-prefix-bytes"><code>skippy_session_resident_prefix_bytes</code></a>
         <a href="#skippy-fn-skippy-session-memory-used-cells"><code>skippy_session_memory_used_cells</code></a>
         <a href="#skippy-fn-skippy-session-drop-sequence"><code>skippy_session_drop_sequence</code></a>
@@ -2310,6 +2311,25 @@ Copies a cache-owned recurrent-only checkpoint for cold offload; a size query do
 LLAMA_API enum skippy_status skippy_session_export_resident_recurrent_state(
          struct skippy_session * session,
         int32_t cache_seq_id,
+        void * output,
+        size_t output_capacity,
+        size_t * out_bytes,
+        struct skippy_error ** out_error);
+```
+
+<a id="skippy-fn-skippy-session-export-resident-full-state"></a>
+#### `skippy_session_export_resident_full_state`
+
+Exports full sequence state for a resident prefix without borrowing or modifying an execution lane.
+
+```cpp
+LLAMA_API enum skippy_status skippy_session_export_resident_full_state(
+         struct skippy_session * session,
+        int32_t cache_seq_id,
+        const llama_token * token_ids,
+        size_t token_count,
+        int32_t layer_start,
+        int32_t layer_end,
         void * output,
         size_t output_capacity,
         size_t * out_bytes,

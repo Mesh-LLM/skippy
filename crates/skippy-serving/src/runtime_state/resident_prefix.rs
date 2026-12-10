@@ -1,5 +1,4 @@
-//! Cold exports read cache owners, never the lane serving a request; whole
-//! state is read through a lane that holds a copy of the prefix
+//! Cold exports read cache owners, never modifying the lane serving a request
 //! ([`RuntimeState::export_resident_full_state`]).
 use super::*;
 

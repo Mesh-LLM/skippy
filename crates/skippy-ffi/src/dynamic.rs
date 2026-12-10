@@ -21,9 +21,10 @@ use crate::{
     NativeMtpDraft, NativeRuntimeLoadError, NgramCache, Opaque, ReceiptAnchor, ReceiptGlueRequest,
     ReceiptMemoryFn, ReceiptReplayStep, ReceiptStateFn, ReceiptUbatchFn, RuntimeConfig,
     SamplingConfig, Session, SkippyDecodeStepSampledMtpFn, SkippyModelAttachMtpDraftModelFn,
-    StagePlan, StagePlanDescV1, StagePlanProfileDescV1, StagePlanStateDescV1, StagePlanStringRefV1,
-    StagePlanValueDescV1, StagePlanValueKind, StagePlanner, StagePlannerConfigV1, Status,
-    SystemOneSlot, TensorInfo, TokenLogprobs, TokenSignal, WorkloadInfoV1, runtime_abi_supported,
+    SkippySessionExportResidentFullStateFn, StagePlan, StagePlanDescV1, StagePlanProfileDescV1,
+    StagePlanStateDescV1, StagePlanStringRefV1, StagePlanValueDescV1, StagePlanValueKind,
+    StagePlanner, StagePlannerConfigV1, Status, SystemOneSlot, TensorInfo, TokenLogprobs,
+    TokenSignal, WorkloadInfoV1, runtime_abi_supported,
 };
 
 static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
@@ -625,6 +626,16 @@ pub fn skippy_decode_step_sampled_mtp_fn() -> Option<SkippyDecodeStepSampledMtpF
     })
 }
 
+pub fn skippy_session_export_resident_full_state_fn()
+-> Option<SkippySessionExportResidentFullStateFn> {
+    static CACHE: OnceLock<Option<SkippySessionExportResidentFullStateFn>> = OnceLock::new();
+    *CACHE.get_or_init(|| {
+        symbols().lookup_optional::<SkippySessionExportResidentFullStateFn>(
+            b"skippy_session_export_resident_full_state\0",
+        )
+    })
+}
+
 pub fn skippy_model_open_from_parts_with_events_fn() -> Option<SkippyModelOpenFromPartsWithEventsFn>
 {
     static CACHE: OnceLock<Option<SkippyModelOpenFromPartsWithEventsFn>> = OnceLock::new();
@@ -754,6 +765,38 @@ pub unsafe fn skippy_decode_step_sampled_mtp(
             out_predicted_token,
             max_draft_tokens,
             out_mtp_draft,
+            out_error,
+        )
+    }
+}
+
+#[allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
+pub unsafe fn skippy_session_export_resident_full_state(
+    session: *mut Session,
+    cache_seq_id: i32,
+    token_ids: *const i32,
+    token_count: usize,
+    layer_start: i32,
+    layer_end: i32,
+    output: *mut c_void,
+    output_capacity: usize,
+    out_bytes: *mut usize,
+    out_error: *mut *mut Error,
+) -> Status {
+    let Some(function) = skippy_session_export_resident_full_state_fn() else {
+        return Status::Unsupported;
+    };
+    unsafe {
+        function(
+            session,
+            cache_seq_id,
+            token_ids,
+            token_count,
+            layer_start,
+            layer_end,
+            output,
+            output_capacity,
+            out_bytes,
             out_error,
         )
     }
