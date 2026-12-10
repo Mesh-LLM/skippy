@@ -353,6 +353,138 @@ one line and reported the first submit as failed after the lab had already creat
 nothing else had been submitted; the lab showed exactly one round-30 job; the record was corrected to the real id and the tool now
 parses both lines and resumes only the devices without a job. No job was submitted twice.
 
+## The sync branch refreshed and pushed: it now carries round 27's verdict and the round-30 bench (written 2026-12-10T11:04:54Z)
+
+**What moved.** `origin/inkling2-fleet-sync` = main `3cd73430` (#400) + `db181d1a` (the fleet record) + `62804a28` (the fourteen
+campaign queue entries, renumbered past main's queue) + `6c4a8f7d` (written 11:04Z: the result files and the verdict of round 27,
+the round-30 bundle `e2416e016c21` with its harness, the port test on the campaign queue's tree - 14 apply, 3 conflict, 4 reject -
+and the corrected port status in the README). Record, tools, bundle and job logs only; `6c4a8f7d` changes no build input.
+
+**Where it stands.** `origin/main` was still `3cd73430` at the push, so the branch sits directly on main's tip (no rebase needed).
+Nothing is merged and no pull request is opened: PR #362 (the parity branch `bc348d14`, conflicting with main) remains the
+operator's review. A PR for this branch follows the repository's pull request template once the round-30 evidence is in.
+
+**The state file.** `RECOVERY-STATE.md` was rewritten for this pass: section 5 (the eight jobs in flight), section 6 (the lab table
+with the round-27 verdict in the two M5 Pro rows and the M6 target on the M6 b row), section 7 (the round-27 result and the round-30
+rule as written), section 8 (the sync facts: the base discovery, the port inventory, the tree equivalence, the places; then the plan
+with the round-30 close-out first) and section 9 (the only push is the review branch; the main checkout holds someone's uncommitted
+work and is not touched; never pipe `prepare-llama.sh` into `head`). Both note files in `/tmp` carry the same pass note.
+
+**A credentials scan of the 75 changed files found nothing.**
+
+#### Round 29 — step 1, the sweep on the M3 Ultra: G1 CLOSED (written 2026-12-10T11:14:07Z; job `job_3cs4yv30meqxq4m`; queued 2026-12-10T02:14:19Z behind other users' jobs on its node, started 10:55:44.947Z, ended 10:59:54.805Z; first job; log copied and reduced to `fleet-r29-tune-m3ultra.json`)
+
+| device (job) | GPU family | table at the fleet point | cell KV 3072, batch 8 | cell KV 8192, batch 8 | gate G1 | next |
+|---|---|---|---|---|---|---|
+| M3 Ultra (`job_3cs4yv30meqxq4m`) | 9 (`GGML_METAL_DEVICE_M3_ULTRA`) | (1, 4) by its batch default | best (1, 4): 149.1 us - it is the table configuration; 0.0 % to gain, noise 1.1 % | best (2, 4): 339.2 us against 339.3 us for the table configuration (1, 4): +0.03 %, noise 0.6 % | G1_CLOSED | nothing is built for this generation; the lever is closed, as registered |
+
+- *measured*: every cell at batch 8: KV 2048 best (1, 4) 101.1 us (the table configuration); KV 3072 best (1, 4) 149.1 us; KV 8192 best (2, 4) 339.2 us against 339.3 us for (1, 4); KV 32768 best (2, 4) 1135.8 us against 1203.1 us for (1, 4), +5.9 % in time (not a gate cell).
+- *measured*: 36 cells, 36 noise lines, 0 dropped as untrusted, `favec rc=0`; build 29 s, sweep 118 s on a Mac15,14 (Apple M3 Ultra, 256 GB, 80 GPU cores); the stack check carried 20 patches on tree `a084485add`; the 1-min load was 2.00 when the job started, 3.71 when the sweep began and 1.47 at its end; no thermal or throttling record.
+- the rows the tuner itself emitted for this machine (2): `{ { GGML_METAL_DEVICE_M3_ULTRA, GGML_TYPE_Q4_0, 128, 128, -1, 0 }, { 1, 4 } }` and `{ { GGML_METAL_DEVICE_M3_ULTRA, GGML_TYPE_Q4_0, 128, 128, -1, 1 }, { 1, 4 } }`.
+- *decision by the registered rule* (read on the first job; no re-run): the sweep is a measurement and it is clean - a GPU family is named, both gate cells have their cell line, a noise spread of 1.1 % and 0.6 %, nothing dropped and no configuration at 0. It fails G1: in neither cell is the fastest configuration at least 15 % faster than the table configuration of the fleet point (0.0 % and +0.03 %). As registered, a clean sweep that fails the gate closes the lever for that generation: nothing is built for the M3 Ultra.
+- The standing M3 Ultra number (152.99 tok/s) does not change: this step measured a kernel cell, not the model.
+- The round goes on for the other generations: the sweeps of the two M5 Pro nodes, the M1 Ultra and the M2 Air were ordered after the final verdict of round 27 (REVERT, final since 10:47:21Z) and are not submitted yet; they queue behind the round-30 jobs on their nodes.
+
+#### Round 29 — step 1: the four remaining sweeps submitted, and a correction to the reducer's table reading before any of their results (written 2026-12-10T11:17:48Z)
+
+- **Submitted once each** (Part A orders "the M5 Pro nodes, the M1 Ultra and the M2 Air after the final verdict of round 27", which is
+  final since 10:47:21Z): M5 Pro A `job_nngn05ght82x1r9`, M5 Pro B `job_rhyhwa5v9kzyfcf`, M1 Ultra `job_wq1wqszk9vg3kdd`, M2 Air
+  `job_eqd228pm0endsy5` - all queued at 11:16Z, behind the round-30 jobs of their nodes (the M1 Ultra sweep also behind the
+  round-27 control). Each spec is the recorded M3 Ultra sweep spec with four fields changed - the name, the candidate flag, the node
+  hardware flag and the target node; the bundle `a92194836670`, the command and the environment are untouched (`tools/submit_r29_sweeps.py`
+  asserts it against both recorded sweep specs; the lab shows exactly one job of each name). The M2 Air sweep is a kernel job of a few
+  minutes in the round's registered order; it is not the clean-row re-measure, which still holds for the operator's quiet window.
+- **Correction, made before any result of these four sweeps was read:** the reducer's `table_cfg` read the configuration (2, 4) for
+  GPU family 10. The registered correction (01:59:21Z) and `fa_vec_pick` with `fa_vec_tuned_table` in `ggml-metal-tuning.cpp` at
+  `a084485ad` (read 11:17Z) say otherwise: at the fleet point family 10 takes its exact row for the bucket (2, 4), which is (1, 4);
+  (2, 4) is only its batch default (the row with the KV-length bucket collapsed). Family 7 (1, 4), family 8 (2, 4) and family 9 (1, 4)
+  by their batch defaults; family 11 and later (1, 1). The reducer now reads (1, 4) for family 10. No result read before the correction
+  was of family 10 (the M6 b is family 11, the M3 Ultra family 9); their result files are unchanged.
+- **Next for this round:** when a sweep ends, copy its log, reduce it to `fleet-r29-tune-<device>.json` and read the gate as written - a
+  named GPU family, both gate cells measured and clean; PASS when the fastest configuration is at least 15 % faster than the table
+  configuration of the fleet point in each cell; a clean sweep that fails the gate closes the lever for that generation; an invalid
+  sweep gets ONE re-run, and a device whose re-run is invalid again drops out with the lever left open.
+
+#### Record integrity: for about one minute a self-test of the round-30 close-out tool put a fixture-built entry into this record (disclosed 2026-12-10T11:44:54Z)
+
+- **What happened.** At 11:33:27Z the first run of `tools/r30_closeout.py --selftest` wrote a Part B entry headed "Round 30 - the sync bench: the
+  verdict on M5 Pro A, M5 Pro B, M6 b, M2 Air" into THIS record. Its numbers were fixture numbers - cases derived from the recorded round-27 job
+  of the M5 Pro B node (`fleet-r27-m5pro-b.json`), not from any round-30 job - and no round-30 job had ended at that time. Cause: the self-test
+  redirected its own paths to a temporary copy, but the helper that writes Part B (`tools/record_entry.py`) carries the real record's path
+  hard-coded, so it wrote to the real file.
+- **Repair, 11:33-11:35Z.** Exactly that block (the last Part B entry, 22 lines) was removed. Checked again at 11:44Z against the committed copy
+  of the record (`6c4a8f7d`, branch `inkling2-fleet-sync`): Part A is byte-identical; Part B is the committed Part B plus exactly the three
+  entries written since that commit (11:04:54Z the sync branch refreshed, 11:14:07Z the M3 Ultra sweep, 11:17:48Z the four sweeps), with no
+  line removed; no `job_fix` fixture identifier remains in the record, the ledger, `verdicts.json` or the lab table. The ledger, `verdicts.json`,
+  the lab table and the result files were not touched by that run (their paths were redirected; the ledger of that moment carries only the two
+  round-30 lines PRE_REGISTERED and SUBMITTED).
+- **No number of this record was affected.** The removed entry was never read, reduced, exported or mirrored; no MLflow run and no gbrain fact
+  was written from it. It is disclosed here because the record must carry its own accidents.
+- **Rule added to the state file (section 9):** a self-test of a tool that writes never runs a helper against the real record. The helper is run
+  from a patched copy inside the temporary directory, and the real record, ledger, `verdicts.json` and lab table are hashed before and after the
+  self-test; a hash that changes fails it. The self-test now does both (11:43Z: passes on five built cases; the four real files keep their
+  hashes), and a crash of the self-test is reported as FAILED, never as PASSED.
+
+#### Round 30 - the sync bench: the verdict on M5 Pro A, M5 Pro B, M6 b (written 2026-12-10T11:45:15Z)
+
+Every number below is read from the device's own job log (`record/results/fleet-r30-m5pro-a.json`, `record/results/fleet-r30-m5pro-b.json`, `record/results/fleet-r30-m6b.json`); the rule is Part A "Round 30", applied as written. `main` = main as it stands (skippy `db181d1a`, llama.cpp pin `918fe468`, main's queue); `main + ported` = the same plus the fourteen campaign queue entries and the fourteen portable patches (bundle `e2416e016c21`).
+
+| device (job) | main (`old`) | main + ported (`sync`) | `sync` against `main`: paired mean, se, pairs in favour, robust gain | one ids value (draft n / accepted) | the node when the timed phase began | decision |
+|---|---:|---:|---|---|---|---|
+| M5 Pro A (`job_n4n2yjk1ntsr73v`) | 82.783 | 95.151 | +14.945 %, se 0.788 %, 6 of 6, +14.940 % | 280359ac9279c7e0 (55/55) | settled after 1514 s, 1-min load 1.04 | **REVERT** |
+| M5 Pro B (`job_cqd59r32ehwxtpm`) | 82.257 | 95.659 | +16.294 %, se 0.721 %, 6 of 6, +16.293 % | 280359ac9279c7e0 (55/55) | settled after 1514 s, 1-min load 1.36 | **REVERT** |
+| M6 b (`job_pqsfb18khtaszzr`) | 57.574 | 61.848 | +7.425 %, se 0.060 %, 6 of 6, +7.423 % | 280359ac9279c7e0 (55/55 / 58/54) | settled after 1513 s, 1-min load 0.88 | **KEPT** |
+
+- *M5 Pro A, decision by the registered rule:* REVERT. `sync` against `main` +14.945 % (se 0.788 %, 6 of 6 pairs in favour, robust gain +14.940 %). H1 is not met; H2 fails. NOTE, written with the verdict and changing no reading: this REVERT rests on the standard-error clause alone (H2 asks for se <= 0.3 %); the paired mean is positive on 6 of 6 pairs. The rule is applied as written; whether that clause was written for effects near 1 % is the operator's call (flagged in the pass report).
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run, 12 timed records; one ids value over the whole job; arm spreads 1.09 % (`old`) and 2.99 % (`sync`); the proof lines (`IQ2XXS_MV_TUNING`, `MUL_MV_ID_TUNING`) in all 6 `sync` runs and in no `old` run.
+- *M5 Pro B, decision by the registered rule:* REVERT. `sync` against `main` +16.294 % (se 0.721 %, 6 of 6 pairs in favour, robust gain +16.293 %). H1 is not met; H2 fails. NOTE, written with the verdict and changing no reading: this REVERT rests on the standard-error clause alone (H2 asks for se <= 0.3 %); the paired mean is positive on 6 of 6 pairs. The rule is applied as written; whether that clause was written for effects near 1 % is the operator's call (flagged in the pass report).
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run, 12 timed records; one ids value over the whole job; arm spreads 1.37 % (`old`) and 4.23 % (`sync`); the proof lines (`IQ2XXS_MV_TUNING`, `MUL_MV_ID_TUNING`) in all 6 `sync` runs and in no `old` run.
+- *M6 b, decision by the registered rule:* KEPT. `sync` against `main` +7.425 % (se 0.060 %, 6 of 6 pairs in favour, robust gain +7.423 %). H1 holds; H2 holds.
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run, 12 timed records; one ids value over the whole job; arm spreads 0.91 % (`old`) and 0.97 % (`sync`); the proof lines (`IQ2XXS_MV_TUNING`, `MUL_MV_ID_TUNING`) in all 6 `sync` runs and in no `old` run.
+- *H0, the main references on the new pin (no threshold):* M5 Pro A 82.783; M5 Pro B 82.257; M6 b 57.574. Against the standing numbers, taken on the old base (skippy `ebd048c8`, pin `5bacb7c8`, the full stack), the difference is M5 Pro A -21.857 %; M5 Pro B -21.997 %; M6 b -20.344 % - a cross-pin difference, never a lever.
+- *What follows:* M5 Pro A: REVERT on this device: H2 fails on a valid job; the ported set is not proposed for this generation and the next round splits it (instrumentation, fusions, kernel and defaults); the main reference on the new pin is the `old` mean. M5 Pro B: REVERT on this device: H2 fails on a valid job; the ported set is not proposed for this generation and the next round splits it (instrumentation, fusions, kernel and defaults); the main reference on the new pin is the `old` mean. M6 b: KEPT on the new pin: the twenty-eight entries (the fourteen campaign queue entries and the fourteen portable patches) are proposed for `llama_cpp/patches` for this generation; the main reference on the new pin is the measured `sync` mean.
+- The standing numbers of the lab table do not change in this round; the table gains the main-pin block (`main` = the `old` mean, `main + ported` = the `sync` mean). Nothing is merged and no pull request is opened by this.
+
+#### Round 29 — step 1: the sweeps on both M5 Pro nodes: G1 PASS on GPU family 10 (written 2026-12-10T11:51:24Z)
+
+- **M5 Pro A** (`macmini-g2hg9f`, job `job_nngn05ght82x1r9`, ended 11:38:15Z; log 31218 bytes, sha256 `37f5a758fc042060…`; reduced to
+  `record/results/fleet-r29-tune-m5pro-a.json`, MLflow run `c452863b02264fbd8b78625950782e7a`): GPU family 10 named; the table configuration at the
+  fleet point is (1, 4) - its exact row for the KV-length bucket 2 and the batch bucket 4; the batch-default row (2, 4) does not apply there; 36
+  cells, 0 dropped, noise 0.0-4.5 %, `favec rc=0`. Gate cells: KV 3072 batch 8 - the fastest setting is (2, 4), 274.3 us against the table's
+  (1, 4) 348.0 us, +26.868 % (1.69x), noise 1.3 %; KV 8192 batch 8 - the fastest setting is (2, 4), 682.4 us against 858.8 us, +25.850 % (1.70x),
+  noise 1.4 %. Both cells at least +15 % -> **PASS**.
+- **M5 Pro B** (`macmini-hk732f`, job `job_rhyhwa5v9kzyfcf`, ended 11:39:24Z; log 31219 bytes, sha256 `d730419c0b8088c5…`; reduced to
+  `record/results/fleet-r29-tune-m5pro-b.json`, MLflow run `2013ed400a1a4cccb5355ca2e1a834c5`): GPU family 10 named; the same table configuration
+  (1, 4); 36 cells, 0 dropped, noise 0.0-4.5 %, `favec rc=0`. KV 3072 batch 8 - the fastest setting is (2, 4), 276.4 us against 353.3 us,
+  +27.822 % (1.70x), noise 0.6 %; KV 8192 batch 8 - the fastest setting is (4, 4), 690.5 us against 893.4 us, +29.385 % (1.74x), noise 1.3 %
+  ((2, 4) there: 704.8 us, +26.75 %). Both cells at least +15 % -> **PASS**.
+- **Read by the gate as written:** two clean sweeps, both PASS. The candidate on both nodes is (2, 4) - the fastest setting of the KV 3072
+  batch-8 cell, and within about 2 % of the fastest setting of the KV 8192 batch-8 cell on each node. These are kernel measurements, NOT
+  measurements in the model: no standing number changes. What the setting is worth in the whole model is not measured here (attention is about
+  13 % of a step; a few percent at most is an inference).
+- Round 29 step 1 so far: M6 b G1_PASS (family 11), M3 Ultra G1_CLOSED (family 9), M5 Pro A and M5 Pro B G1_PASS (family 10). Still queued:
+  the M1 Ultra sweep `job_wq1wqszk9vg3kdd` and the M2 Air sweep `job_eqd228pm0endsy5`.
+- Next for this round: step 2 (the candidate table row, the measurement switch and the in-situ A/B), pre-registered before any code; it now has
+  two generations to cover (family 10 and family 11).
+
+#### Heartbeat succession: fleet-watch-15 3d6db0a3 -> c70ac5d2 (written 2026-12-10T11:56:42Z)
+
+- **Created 11:55:36Z:** `c70ac5d2` "fleet-watch-15 (rounds 29-30 + the M6 climb)", every 15 minutes (cron `*/15 * * * *`, UTC), at
+  most 12 runs, expires 2026-12-10T14:55:36Z, next run 12:00:00Z, same target agent. Verified in `~/.paseo/schedules/`: status
+  active, and the only active schedule of this agent. The old heartbeat `3d6db0a3` (it would have expired 14:30:28Z) is deleted
+  after that verification.
+- **The pass prompt now describes the state of this pass:** the three round-30 verdicts are recorded; the M2 Air, M1 Ultra and M3
+  Ultra round-30 jobs and the M1 Ultra and M2 Air sweeps are in flight; the round-27 control is evidence only; the round-30 rule's
+  standard-error clause labelled the M5 Pros REVERT on a positive gain and that is FLAGGED to the operator (the ported set is not
+  split and nothing is re-read under another rule until the operator answers); the verdict tools are named per round; the MLflow
+  export is part of the step that reduces a log; the new standing rules are in it (the only push is the review branch; a self-test
+  never runs against the real record; a decision that needs to be made is flagged, not made).
+- Bookkeeping of the same pass: `record/mlflow-runs.json` is now the complete map from result file to MLflow run (it used to hold
+  only the last write's). It was rebuilt from the experiment's own tags, read-only, at 11:54Z: 50 runs, 50 distinct result files,
+  none logged twice; every result file has its run except `fork-ablation-036fa842fe7f.json`, which carries no metric and was
+  always skipped by the exporter. The round-30 runs: `fleet-r30-m5pro-a.json` `45d92ef1a9a8491fa8d73a3132d559e0`,
+  `fleet-r30-m5pro-b.json` `2658a3a9b28d4226902540e5fe1ad2b7`, `fleet-r30-m6b.json` `6ec71e5c815f400583301b862dbab330`.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)

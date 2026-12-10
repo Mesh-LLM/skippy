@@ -1,4 +1,4 @@
-**Lab performance table** (rebuilt 2026-12-10T10:47:21Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
+**Lab performance table** (rebuilt 2026-12-10T11:45:15Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
 
 | Device | Start (round 18) | Now | Change | Share of ceiling | One third of ceiling | Status |
 |---|---:|---:|---:|---:|---:|---|
@@ -19,3 +19,17 @@ Notes (one per device, from the recovered record):
 - **M5 Pro B:** the candidate measured +2.16 % in round 24 and +2.163 % in round 27 (6 of 6 pairs in favour) with a standard error of 0.448 %, above the pre-registered 0.3 %: round 27 is REVERTED by the rule as written; the pipeline is unchanged
 - **M6 a:** left alone as agreed (a co-tenant runs on it)
 - **M6 b:** round 22 kept the fleet kernel as the default; round 28: no exact gate_up kernel reaches +1.0 %
+
+**Main's pin - the sync bench (round 30)** (llama.cpp `918fe468`, skippy `db181d1a`: `main` = main as it stands, `main + ported` = the same plus the fourteen campaign queue entries and the fourteen portable patches; one job per device, a rule written before the jobs; the standing numbers above are the full stack on the old base and do not change this round)
+
+| Device | main | main + ported | ported against main (paired mean, se, pairs) | Main reference on the new pin | Decision | Label |
+|---|---:|---:|---|---:|---|---|
+| M5 Pro A | 82.783 | 95.151 | +14.945 % (se 0.788 %, 6 of 6) | 82.783 | REVERT | - |
+| M5 Pro B | 82.257 | 95.659 | +16.294 % (se 0.721 %, 6 of 6) | 82.257 | REVERT | - |
+| M6 b | 57.574 | 61.848 | +7.425 % (se 0.060 %, 6 of 6) | 61.848 | KEPT | - |
+
+Notes of the main-pin block (one per device):
+
+- **M5 Pro A:** round 30: REVERT - sync against main +14.945 % (se 0.788 %, 6 of 6 pairs, robust +14.940 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %) while the paired mean is positive on 6 of 6 pairs - the rule as written, flagged to the operator
+- **M5 Pro B:** round 30: REVERT - sync against main +16.294 % (se 0.721 %, 6 of 6 pairs, robust +16.293 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %) while the paired mean is positive on 6 of 6 pairs - the rule as written, flagged to the operator
+- **M6 b:** round 30: KEPT - sync against main +7.425 % (se 0.060 %, 6 of 6 pairs, robust +7.423 %); the 28 entries are proposed for llama_cpp/patches for this generation; the main reference is the sync mean

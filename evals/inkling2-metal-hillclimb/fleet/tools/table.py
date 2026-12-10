@@ -4,6 +4,8 @@
 usage: table.py [--write]        --write also stores it as record/LAB-TABLE.md
 Start = round 18 depth-7 robust mean; current = the arm named in record/verdicts.json; ceilings = Table A of the
 recovered record text (round 20). No number is typed into this file.
+Second block (round 30, the sync bench): verdicts.json['main_pin'][device] = {file, decision, reference_arm
+('sync' or 'old'), label, note}; its numbers are read from that result file.
 """
 import json
 import os
@@ -55,6 +57,25 @@ def main():
             out.append('| %s | %.2f | %.2f | %+.1f %% | %.1f %% | ≥ %.0f | %s |' % (lab, start, cur, 100.0 * (cur / start - 1.0), 100.0 * cur / c, c / 3.0, status))
     out += ['', 'Notes (one per device, from the recovered record):', '']
     out += ['- **%s:** %s' % (lab, note) for lab, start, cur, status, note, c in rows]
+    # ---- the main-pin block (round 30, the sync bench): verdicts.json['main_pin'] names the job and the decision per device
+    mp = [(dev, e) for dev in v['order'] for e in [v.get('main_pin', {}).get(dev)] if e and e.get('file')]
+    if mp:
+        out += ['', '**Main\'s pin - the sync bench (round 30)** (llama.cpp `918fe468`, skippy `db181d1a`: `main` = main as it stands, '
+                '`main + ported` = the same plus the fourteen campaign queue entries and the fourteen portable patches; one job per device, a rule '
+                'written before the jobs; the standing numbers above are the full stack on the old base and do not change this round)', '',
+                '| Device | main | main + ported | ported against main (paired mean, se, pairs) | Main reference on the new pin | Decision | Label |',
+                '|---|---:|---:|---|---:|---|---|']
+        for dev, e in mp:
+            ab = load(e['file'])['ab']
+            old, new = ab['arms']['old'], ab['arms'].get(e.get('ported_arm', 'sync'))
+            pr = ab['pairs'].get('vs_old', {}).get(e.get('ported_arm', 'sync'), {})
+            ref = new if e.get('reference_arm') == 'sync' else old
+            out.append('| %s | %.3f | %.3f | %+.3f %% (se %s %%, %s of %s) | %.3f | %s | %s |' % (
+                e.get('label', dev), old['mean_tps'], new['mean_tps'], pr.get('mean_gain_pct', 0.0),
+                'n/a' if pr.get('se_pct') is None else '%.3f' % pr['se_pct'], pr.get('pairs_positive', 'n/a'), pr.get('n', 'n/a'),
+                ref['mean_tps'], e['decision'], e.get('label_note') or '-'))
+        out += ['', 'Notes of the main-pin block (one per device):', '']
+        out += ['- **%s:** %s' % (e.get('label', dev), e['note']) for dev, e in mp]
     text = '\n'.join(out) + '\n'
     print(text)
     if '--write' in sys.argv:

@@ -125,7 +125,11 @@ def main():
         client.set_terminated(rid.info.run_id, 'FINISHED')
         x['run_id'] = rid.info.run_id
         print('logged', x['file'][:38], x['run_id'])
-    json.dump({x['file']: x['run_id'] for x in jobs}, open(D + '/record/mlflow-runs.json', 'w'), indent=1)
+    # record/mlflow-runs.json is the complete map {result file: run id}: earlier writes are kept (it used to hold only the last write's)
+    p = D + '/record/mlflow-runs.json'
+    runs_of = json.load(open(p)) if os.path.exists(p) else {}
+    runs_of.update({x['file']: x['run_id'] for x in jobs})
+    json.dump(runs_of, open(p, 'w'), indent=1)
     runs = client.search_runs([exp_id], filter_string="tags.fleet.kind ILIKE ''", max_results=500) or client.search_runs([exp_id], max_results=500)
     print('read back: %d runs in the experiment %s' % (len(runs), exp_id))
     spot = [x for x in jobs if x['file'] == 'fleet-r25-m1ultra.json']

@@ -68,5 +68,25 @@ written before the jobs. The committed merged queue plus the bundle patches and
 main's prepared tree plus the same entries applied by the harness give the identical
 tree (`07e94090`; `tools/make_sync_bench.py` asserts it).
 
+Round 30 so far - three of six devices, every job valid, verdicts of 2026-12-10T11:45:15Z
+by the rule as written (`record/LAB-TABLE.md`, second block; `record/FLEET.md`, Part B):
+
+| Device | main (tok/s) | main + ported (tok/s) | ported against main (paired mean, se, pairs) | Decision by the rule as written |
+|---|---:|---:|---|---|
+| M5 Pro A | 82.783 | 95.151 | +14.945 % (se 0.788 %, 6 of 6) | REVERT - on the standard-error clause alone |
+| M5 Pro B | 82.257 | 95.659 | +16.294 % (se 0.721 %, 6 of 6) | REVERT - on the standard-error clause alone |
+| M6 b | 57.574 | 61.848 | +7.425 % (se 0.060 %, 6 of 6) | KEPT |
+
+Two facts for a reviewer. First, the ported set is faster than main as it stands on
+every pair measured so far (the smallest pair of the three jobs is +12.97 %). The
+REVERT label on the two M5 Pro nodes comes from the registered clause "standard error
+at most 0.3 %", which an effect of 15-16 % does not meet; the label is recorded as the
+rule gives it, and whether it is re-read is the operator's decision, not this branch's.
+Second, main is the slower base today: against the campaign's numbers on the old base
+with its full stack (105.938, 105.453 and 72.278 tok/s), main as it stands is 20-22 %
+slower, and main plus the ported set is still 9-14 % slower. The pin itself and the
+patches not ported yet are both candidates for that difference; neither is measured
+separately. The M2 Air, M1 Ultra and M3 Ultra jobs were still to run when this was written.
+
 Each ported group enters the queue as a claimed gain only with a measured verdict on
 the new pin. Nothing is merged to main by this branch.

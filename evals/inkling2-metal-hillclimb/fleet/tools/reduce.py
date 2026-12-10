@@ -198,8 +198,14 @@ QNE = re.compile(r'Q(\d)NE(\d)=([0-9.]+)(\*?)')
 
 
 def table_cfg(fam):
-    """Configuration the tuned table gives the fleet verify point for a GPU family (as registered in round 29)."""
-    return {7: [1, 4], 8: [2, 4], 9: [1, 4], 10: [2, 4]}.get(fam, [1, 1])
+    """Configuration the tuned table gives the fleet verify point (q4_0, 128, 128, KV-length bucket 2, batch bucket 4) for a
+    GPU family, as corrected in Part A of record/FLEET.md (01:59:21Z) and read in fa_vec_pick / fa_vec_tuned_table of
+    ggml-metal-tuning.cpp at a084485ad (2026-12-10T11:17Z): the exact row for the bucket, else the batch default row
+    (ne11_b -1, ne01_b 1), else the baseline. family 7 (1, 4) by its batch default; family 8 (2, 4) by its batch default;
+    family 9 (1, 4) by its batch default; family 10 (1, 4) by its EXACT row for the bucket (its batch default is (2, 4));
+    every family from 11 on (1, 1). The first version of this function read (2, 4) for family 10; no result read before
+    the correction was of family 10 (the M6 b is 11, the M3 Ultra 9)."""
+    return {7: [1, 4], 8: [2, 4], 9: [1, 4], 10: [1, 4]}.get(fam, [1, 1])
 
 
 def reduce_favec(ls):
