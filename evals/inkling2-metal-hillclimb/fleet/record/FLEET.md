@@ -573,6 +573,90 @@ Every number below is read from the device's own job log (`record/results/fleet-
 - For context only, on a node that did not settle and so not a number for any table: main's 15.519 against the standing lower bound of the old
   base (14.886) is +4.252 %.
 
+#### The sync branch refreshed and pushed; the heartbeat renewed in place (written 2026-12-10T13:00:31Z)
+
+- `origin/inkling2-fleet-sync` stands at `7864060b` (pushed 12:59:41Z: `2d8c739f` -> `7864060b`). `origin/main` is still `3cd73430`, an
+  ancestor of the branch - nothing to rebase. Nothing is merged and no pull request is opened.
+- **`7864060b` carries (52 files):** the Part A registration of round 29 step 2 and the Part B entries since 12:03Z; the ledger; the M2 Air
+  round-30 result file and the complete `mlflow-runs.json` (51 runs); the tools (`record_part_a.py`, `ledger_line.py`, `make_r29_patch.py`,
+  `make_r29.py`, `r29_verdict.py`, `submit_r29_favec.py`, the extended `reduce.py`, the extended `sync_branch_refresh.py`); the job log of
+  `job_nap455jbe5y0r9v`; bundle `b4c2f1b83a40` (28 files, the tar and its manifest); a new directory `local-checks/` (`r29-local/`: the runner
+  and four logs; `sync-local/`: the runner and its log - never a binary, a server log or a build directory); the state file; and the README
+  (two bullets for the bundle and the local checks; the "Round 30 so far" paragraph now says the M2 Air's first job was invalid).
+- **The scan of this refresh:** no credential format in any of the 52 files. Four name-only hits, each in a patch file that is byte-identical
+  to its copy in bundle `8f4a1385f678` (already on the branch); every matched text was read with the value masked: a C++ identifier of the
+  draft graph (`device_token`, `block_token`, `has_token`, `use_token`, `n_token`) followed by an expression. None is a key.
+- The refresh ran in two steps this time: the tool committed without pushing so that its scan could be read first; the same refspec
+  (`HEAD:refs/heads/inkling2-fleet-sync`) was then pushed by hand. A second commit of the same refresh follows this entry and carries it,
+  its ledger line and the state file's pass line.
+- **Heartbeat, renewed in place at 12:55:23Z.** The create call did not add a second schedule: it matched the schedule of the same name and
+  updated `c70ac5d2`. Its prompt now carries round 29 step 2 (the verdict tool `tools/r29_verdict.py`, the result files, the submit record)
+  and both operator flags; its expiry moved from 14:55:36Z to 15:55:23Z; the next run is 13:00Z. Verified in
+  `~/.paseo/schedules/c70ac5d2.json`: active, the only active fleet-watch schedule (`894d39eb` is completed). Nothing was deleted because
+  nothing was duplicated - and `c70ac5d2` must not be deleted. For later passes: the create call renews a schedule of the same name.
+
+#### Round 29 — step 1, the sweep on the M2 Air: G1 CLOSED (written 2026-12-10T13:02:32Z; job `job_eqd228pm0endsy5`; queued 2026-12-10T11:16:48Z behind the round-30 job on its node, started 12:27:48.666Z, ended 12:51:04.943Z; first job; log copied and reduced to `fleet-r29-tune-m2air.json`; MLflow run `0c66347b245f4e0ab2255a47696bf996`, 52 runs)
+
+| device (job) | GPU family | table at the fleet point | cell KV 3072, batch 8 | cell KV 8192, batch 8 | gate G1 | next |
+|---|---|---|---|---|---|---|
+| M2 Air (`job_eqd228pm0endsy5`) | 8 (`GGML_METAL_DEVICE_M2`) | (2, 4) by its batch default | best (2, 4): 1302.0 us - it is the table configuration; 0.0 % to gain, noise 0.2 % | best (2, 4): 4104.3 us - it is the table configuration; 0.0 % to gain, noise 2.1 % | G1_CLOSED | nothing is built for this generation; the lever is closed, as registered |
+
+- *measured*: in both gate cells the table configuration is the fastest by a wide margin. KV 3072, batch 8: (2, 4) 1302.0 us; the next is
+  (1, 4) at 1626.0 us (24.9 % more time), then (2, 2) 1673.5 and (4, 4) 1856.0; the slowest is (4, 1) at 3710.7. KV 8192, batch 8:
+  (2, 4) 4104.3 us; the next is (4, 4) at 5212.7 us (27.0 % more time), then (2, 2) 5276.2 and (1, 4) 5564.3; the slowest is (4, 1) at 9639.4.
+- *measured*: the other cells at batch 8: KV 2048 best (2, 4) 840.6 us and KV 32768 best (2, 4) 13687.5 us - both the table configuration.
+  36 cells, 36 noise lines, 0 dropped, no configuration at 0, `favec rc=0`; build 33 s, sweep 1258 s on a Mac14,2 (Apple M2, 16 GB,
+  10 GPU cores); the stack check carried 20 patches on tree `a084485add`. The node was loaded throughout (the one-minute load 2.72 when
+  the job started, 6.89 after the build, 3.68 when the sweep began, 1.99 at its end); no thermal or throttling record. One cell outside
+  the gate carries a noise spread of 67 % (KV 8192, batch 1); the two gate cells carry 0.2 % and 2.1 %.
+- the rows the tuner itself emitted for this machine (3): `{ GGML_METAL_DEVICE_M2, GGML_TYPE_Q4_0, 128, 128, -1, 0 }, { 1, 4 }`,
+  `{ … -1, 1 }, { 2, 4 }` and `{ … 1, 2 }, { 1, 4 }`.
+- *decision by the registered rule* (read on the first job; no re-run): the sweep is a clean measurement - a GPU family is named, both
+  gate cells have their cell line, a noise spread of 0.2 % and 2.1 %, nothing dropped and no configuration at 0. It fails G1: in neither
+  cell is the fastest configuration at least 15 % faster than the table configuration of the fleet point (0.0 % and 0.0 % - it is that
+  configuration). As registered, a clean sweep that fails the gate closes the lever for that generation: nothing is built for the M2 Air.
+- The standing M2 Air number (14.89 tok/s, a lower bound) does not change: this step measured a kernel cell, not the model.
+- Where the round-29 lead stands after this sweep: the lever is closed on two generations (family 8 M2 Air, family 9 M3 Ultra), passed the
+  gate on two (family 10 M5 Pro, family 11 M6 b - step 2 is in flight on both), and family 7 (M1 Ultra) is still to be swept
+  (`job_wq1wqszk9vg3kdd`, queued).
+
+#### Round 29 — step 2: the close-out tool, written and self-tested before any job ended (written 2026-12-10T13:18:42Z)
+
+- **`tools/r29_closeout.py` exists** (written 13:11Z, while all three step-2 jobs were still running; modelled on `tools/r30_closeout.py`; dry
+  run by default, idempotent per device). It records what `tools/r29_verdict.py <device>` decides by the rule AS WRITTEN, and nothing else:
+  one Part B entry, one ledger line per device (status `ROUND_29_STEP2_<DECISION>`), `record/verdicts.json['round29_step2'][<device>]`
+  for every decided device (so that no device is decided twice), and - on KEPT only - that device's standing entry (arm `defaults`, status
+  `gain kept (round 29)`) with `tools/table.py --write`, and a row of `record/decision-trail-m6-100tps.tsv` when the M6 b is KEPT.
+  A KEPT therefore changes a standing number, `verdicts.json`, the lab table and - on the M6 b - the decision trail through one
+  self-tested write path, never by hand and never from memory.
+- **What it does not do:** MLflow (it runs right after `reduce.py --write`, in the same step) and gbrain (the pass writes the fact). An INVALID
+  first job is not a decision: the tool records nothing and prints the one allowed `jy rerun`, which the pass issues. Where the two nodes of one
+  GPU family get different verdicts (M5 Pro A and M5 Pro B are both family 10) the tool FLAGs it; which rows a kept file carries is then not
+  decided, and nothing is built for that family until the operator answers. After a KEPT the pass still makes the family's row a patch of the
+  kept stack after the 21 - the candidate file as measured, checked by a local build and correctness run.
+- **Self-test (re-run 13:18:12Z: `SELFTEST PASSED`, 23 checks):** the whole write path runs in a temporary copy of `record/` and `tools/` on
+  cases built from the recorded round-27 job log of node A (never the real record): a KEPT on M5 Pro A with a REJECTED on M5 Pro B (the family
+  flag names both nodes), an UNDECIDED on the M6 b, then a KEPT re-run on the M6 b (one ledger line noting the re-run, the standing arm, a
+  trail row). The real record, ledger, `verdicts.json`, lab table and decision trail are hashed before and after - unchanged in every run.
+  Dry run on the real record at 13:11Z: all three devices NOT REDUCED YET.
+- **Faults met while writing and testing it (disclosed; none reached the record):**
+  - `r29_closeout.py --selftest`, first run: `FileNotFoundError` on the mould log - the fixture builder was called after the verdict module's
+    log directory had been redirected into the temporary copy. Fixed: the builder is made before the redirection.
+  - Four faults of the test cases themselves, the write path being right each time: the expected family flag was missing from one case's
+    expectations; two step counts (4 and 5 -> 5 and 6, the standing-arm line and the trail row are separate items); a table check that read a
+    dict as a number; a `KeyError: 'first_job'` because `r29_verdict.verdict_for()` does not carry `is_rerun` / the first job id - the
+    close-out tool now adds both from `r29_verdict.jobs_for()`.
+  - `r29_verdict.py`, 13:08Z: the fixture builder of its self-test moved verbatim into a module-level `fixture_factory()` and `build()` takes
+    the device (family and table / alt configuration), so that the close-out tool can build its cases. A first move dedented the block by four
+    spaces and the module failed to import (`NameError: name 'arms' is not defined`); the file was restored from the copy taken before the edit
+    and the move was redone. A pure move: the self-test passes as before (`SELFTEST PASSED`, 21 checks, re-run 13:18:12Z).
+- **`r30_closeout.py --selftest`, repaired 13:12Z in the SELF-TEST ONLY** (the write path is unchanged): a latent time-dependent fault - the
+  temporary copy of the real record already held three `main_pin` devices since 11:45Z, so three of its five built cases read as already
+  recorded and the self-test printed `SELFTEST FAILED`. The copy now starts without the `main_pin` / `_main_pin` keys. Re-run 13:18:13Z:
+  `SELFTEST PASSED`, 12 checks; the real files hashed before and after - unchanged.
+- **No verdict is written by this entry.** State read 13:16:09Z: no step-2 job had ended (M5 Pro A `job_wc0j6qrwhvg361r`, M5 Pro B
+  `job_pcgbr895yd7a0yg`, M6 b `job_xjjsta353h4x60f`, running since 12:49Z).
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)

@@ -95,8 +95,31 @@ with its full stack (105.938, 105.453 and 72.278 tok/s), main as it stands is 20
 slower, and main plus the ported set is still 9-14 % slower. The pin itself and the
 patches not ported yet are both candidates for that difference; neither is measured
 separately. The M2 Air's first job was invalid by the rule (the `main` arm's spread
-20.33 % against a limit of 12 %, on a node that did not settle) and is re-run once;
-the M1 Ultra and M3 Ultra jobs were still queued when this was written.
+20.33 % against a limit of 12 %, on a node that did not settle) and is re-run once
+(the re-run was running when this was written); the M1 Ultra and M3 Ultra jobs were
+still queued when this was written.
+
+## Round 29: the flash-attention vec row at the fleet point (in flight)
+
+Step 1 swept that setting on the attention kernel alone, per GPU generation, under a
+gate written before any result (`record/results/fleet-r29-tune-*.json`). The M6 b
+(family 11) and both M5 Pros (family 10) pass: the setting their table uses today is
+not the fastest. The M3 Ultra (family 9) and the M2 Air (family 8) are closed: theirs
+already is the fastest, so nothing is built for them. The M1 Ultra sweep was still
+queued when this was written.
+
+Step 2 (registered 2026-12-10T12:29:41Z, Part A) measures the row in the full model,
+on the old base plus the kept stack: `old`, `defaults` (the new row), `table` (the row
+before the round, selected through a measurement switch) and `alt`, six pairs per job,
+one job each on the M5 Pro A, the M5 Pro B and the M6 b, submitted once at 12:49Z
+(`bundles/b4c2f1b83a40/`). No verdict at the time of writing. The verdicts are taken by
+`tools/r29_verdict.py` and recorded by `tools/r29_closeout.py`, which was written and
+self-tested before any of the three jobs ended (Part B, 13:18:42Z): a kept row changes a
+standing number, `record/verdicts.json`, the lab table and - on the M6 b - the decision
+trail through that one write path. One point is flagged for the operator in Part A: the
+registered validity sentence names `old` against `defaults`, where `defaults` is the
+candidate, so the reference pair is read on `table` against `old`. That reading was
+fixed before any measurement; both readings come from the same logs.
 
 Each ported group enters the queue as a claimed gain only with a measured verdict on
 the new pin. Nothing is merged to main by this branch.

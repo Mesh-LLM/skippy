@@ -267,6 +267,12 @@ def selftest():
     VERDICTS, LEDGER, FLEET, ENTRIES, TABLE, RECORD_ENTRY, LABTABLE = (tmp + '/record/verdicts.json', tmp + '/record/ledger-fleet.jsonl', tmp + '/record/FLEET.md',
                                                                          tmp + '/recovery-src', tp, rep, tmp + '/record/LAB-TABLE.md')
     assert FLEET not in REAL and all(REAL)
+    # the TEMPORARY copy starts without a main-pin block: three devices are recorded in the real one since 11:45Z, and the five built
+    # cases must all be new here (the real file is not touched - it is hashed before and after)
+    v = json.load(open(VERDICTS))
+    v.pop('main_pin', None)
+    v.pop('_main_pin', None)
+    dump_verdicts(v)
     saved = (V.jobs_for, V.result_path, V.L, V.standing_number)
     try:
         ab = json.load(open(ROOT + '/record/results/fleet-r27-m5pro-b.json'))['ab']

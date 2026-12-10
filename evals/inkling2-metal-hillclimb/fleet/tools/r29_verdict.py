@@ -317,28 +317,10 @@ def summary(outs):
             o['v2_literal_pair']['mean_gain_pct'], 'n/a' if o['v2_literal_pair']['se_pct'] is None else '%.3f' % o['v2_literal_pair']['se_pct']))
 
 
-def selftest():
-    import copy
-    import tempfile
-    ok = True
-    hashes = {f: hashlib.sha256(open(os.path.join(ROOT, f), 'rb').read()).hexdigest() for f in RECORD_FILES}
-
-    def chk(name, cond, detail=None):
-        nonlocal ok
-        ok = ok and bool(cond)
-        print('  %-92s %s' % (name, 'OK' if cond else 'FAIL'))
-        if not cond and isinstance(detail, dict):
-            for k in ('valid', 'v1_ok', 'proof_ok', 'v2_ok', 'invalid_because', 'decision', 'proof', 'v1', 'v2', 'h1', 'ids'):
-                if k in detail:
-                    print('      %s: %s' % (k, json.dumps(detail[k], sort_keys=True)[:500]))
-
-    print('paired gains against the recorded r27 numbers (fleet-r27-m5pro-a.json, job_j76qky2q7ktmtj6):')
+def fixture_factory():
+    """A builder of r29-shaped (result file, log) pairs for ONE job, moulded on the recorded round-27 log of node A (never the
+    real record). For self-tests only: tools/r29_closeout.py builds its cases with it. Returns build(tmp, name, gains, ...)."""
     arms = json.load(open(R + 'fleet-r27-m5pro-a.json'))['ab']['arms']
-    m, se = mean_se(paired_gains(arms['defaults']['runs'], arms['stock']['runs'], 'new-defaults-', 'new-stock-'))
-    chk('defaults vs stock +1.952 se 0.113 (recorded)', abs(m - 1.952) < 0.011 and abs(se - 0.113) < 0.011)
-    m, se = mean_se(paired_gains(arms['stock']['runs'], arms['old']['runs'], 'new-stock-', 'old-'))
-    chk('stock vs old +1.848 se 0.241 (the registered V2 reference of M5 Pro A)', abs(m - 1.848) < 0.011 and abs(se - 0.241) < 0.011)
-
     # the recorded r27 log of node A is the mould: old and stock are measured arms there
     src = L + 'job_j76qky2q7ktmtj6.log'
     ls = ablog.lines(src)
@@ -353,7 +335,7 @@ def selftest():
     old = arms['old']['runs']
     stock = arms['stock']['runs']
 
-    def build(tmp, name, gains, alt_gain=1.5, table_gains=None, bad_proof=None, bad_ids=None):
+    def build(tmp, name, gains, alt_gain=1.5, table_gains=None, bad_proof=None, bad_ids=None, dev='m5pro-a'):
         """An r29-shaped result file and log for one job. `table` = the recorded stock arm (times (1 + table_gains/100) when given)."""
         table = {('new-table-' + k[len('new-stock-'):]): stock[k] * (1.0 + tg / 100.0) for k, tg in zip(sorted(stock), table_gains or [0.0] * 6)}
         dflt = {('new-defaults-' + k[len('new-stock-'):]): table['new-table-' + k[len('new-stock-'):]] * (1.0 + g / 100.0) for k, g in zip(sorted(stock), gains)}
@@ -371,7 +353,7 @@ def selftest():
                        'warmup_tps': {'warmup-defaults': 140.0, 'warmup-table': 138.0, 'warmup-alt': 139.0},
                        'markers': {}}
         lines = list(head)
-        fam = CFG['m5pro-a']['fam']
+        fam, tcfg, acfg = CFG[dev]['fam'], CFG[dev]['table'], CFG[dev]['alt']
         pick = 'FA_VEC_PICK fam=%d type=q4_0 dk=128 dv=128 kvb=2 qb=4 %%s' % fam
         for t in all_tags() + WARM:
             a = 'old' if t.startswith('old-') else t.split('-')[1]
@@ -390,11 +372,11 @@ def selftest():
             a = 'old' if t.startswith('old-') else t.split('-')[1]
             parts = list(base.get('old-d7' if a == 'old' else 'new-stock-d7', []))
             if a == 'table':
-                parts.append(cfg_line(CFG['m5pro-a']['table']))
-                parts.append(pick % ('q=%d ne=%d src=switch' % CFG['m5pro-a']['table']))
+                parts.append(cfg_line(tcfg))
+                parts.append(pick % ('q=%d ne=%d src=switch' % tcfg))
             if a == 'alt':
-                parts.append(cfg_line(CFG['m5pro-a']['alt']))
-                parts.append(pick % ('q=%d ne=%d src=switch' % CFG['m5pro-a']['alt']))
+                parts.append(cfg_line(acfg))
+                parts.append(pick % ('q=%d ne=%d src=switch' % acfg))
             if a == 'defaults':
                 parts.append(pick % 'q=2 ne=4 src=row')
                 parts.append('FA_VEC_PICK fam=%d type=q8_0 dk=64 dv=64 kvb=2 qb=0 q=1 ne=2 src=row' % fam)
@@ -424,6 +406,32 @@ def selftest():
 
     def tags_of(path):
         return proof_tags(path)
+    return build
+
+
+def selftest():
+    import copy
+    import tempfile
+    ok = True
+    hashes = {f: hashlib.sha256(open(os.path.join(ROOT, f), 'rb').read()).hexdigest() for f in RECORD_FILES}
+
+    def chk(name, cond, detail=None):
+        nonlocal ok
+        ok = ok and bool(cond)
+        print('  %-92s %s' % (name, 'OK' if cond else 'FAIL'))
+        if not cond and isinstance(detail, dict):
+            for k in ('valid', 'v1_ok', 'proof_ok', 'v2_ok', 'invalid_because', 'decision', 'proof', 'v1', 'v2', 'h1', 'ids'):
+                if k in detail:
+                    print('      %s: %s' % (k, json.dumps(detail[k], sort_keys=True)[:500]))
+
+    print('paired gains against the recorded r27 numbers (fleet-r27-m5pro-a.json, job_j76qky2q7ktmtj6):')
+    arms = json.load(open(R + 'fleet-r27-m5pro-a.json'))['ab']['arms']
+    m, se = mean_se(paired_gains(arms['defaults']['runs'], arms['stock']['runs'], 'new-defaults-', 'new-stock-'))
+    chk('defaults vs stock +1.952 se 0.113 (recorded)', abs(m - 1.952) < 0.011 and abs(se - 0.113) < 0.011)
+    m, se = mean_se(paired_gains(arms['stock']['runs'], arms['old']['runs'], 'new-stock-', 'old-'))
+    chk('stock vs old +1.848 se 0.241 (the registered V2 reference of M5 Pro A)', abs(m - 1.848) < 0.011 and abs(se - 0.241) < 0.011)
+
+    build = fixture_factory()
 
     print('built r29-shaped cases (from the recorded r27 job; never the real record):')
     with tempfile.TemporaryDirectory() as tmp:
