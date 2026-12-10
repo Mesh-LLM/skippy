@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Neale <michael.neale@gmail.com>
+Date: Thu, 10 Dec 2026 20:50:46 +1100
+Subject: [PATCH] skippy: warn when graph state admission disables prefix
+ caching
+
+A graph whose state cannot be inferred admits no cache capability and
+prefix reuse turns off with no diagnostic. Name the reason at warning
+level so a model that silently loses caching is visible in logs.
+
+Co-authored-by: NeonFlux <4f1f41393b1804dbfff4dc52d6c2a71c4d769000ea61b0104e6287a753fe9cd3@buzz>
+---
+ src/skippy/state_memory.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/skippy/state_memory.cpp b/src/skippy/state_memory.cpp
+index a8a3757ca..abb6a5853 100644
+--- a/src/skippy/state_memory.cpp
++++ b/src/skippy/state_memory.cpp
+@@ -1,4 +1,5 @@
+ #include "skippy/state_memory.h"
++#include "llama-impl.h"
+ #include "skippy/state.h"
+ #include "skippy/runtime.h"
+ #include "skippy/runtime_types.h"
+@@ -129,6 +130,7 @@ uint32_t skippy_graph_cache_capabilities(const llm_graph_result & result) {
+     }
+     for (const auto & input : result.inputs) {
+         if (input->has_unserialized_context_state()) {
++            LLAMA_LOG_WARN("%s: graph input holds unserialized context state; prefix caching is disabled\n", __func__);
+             return 0;
+         }
+     }
+@@ -136,6 +138,7 @@ uint32_t skippy_graph_cache_capabilities(const llm_graph_result & result) {
+     std::string error;
+     if (!skippy_infer_state_effects(result.get_state_effects(), result.get_gf(),
+                 result.get_block_boundaries(), effects, error)) {
++        LLAMA_LOG_WARN("%s: graph state inference failed, prefix caching is disabled: %s\n", __func__, error.c_str());
+         return 0;
+     }
+     // A phase with no persistent effects adds no cache restrictions. It must

@@ -30,3 +30,5 @@
 0030-skippy-batch-native-kv-page-reads.patch
 0031-skippy-export-resident-kv-in-bounded-slices.patch
 0032-skippy-bump-abi-for-resident-cache-slices.patch
+0033-models-mark-inkling2-loop-blocks-and-register-conv-state.patch
+0034-skippy-warn-when-graph-state-admission-disables-prefix-caching.patch
