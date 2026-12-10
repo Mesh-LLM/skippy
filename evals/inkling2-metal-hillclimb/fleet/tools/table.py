@@ -7,6 +7,9 @@ recovered record text (round 20). No number is typed into this file.
 Second block (round 30, the sync bench): verdicts.json['main_pin'][device] = {file, decision, reference_arm
 ('sync' or 'old'; null when the decision is UNDECIDED - an invalid job establishes no
 main reference and the table prints 'none (invalid job)'), label, note}; its numbers are read from that result file.
+Third block (round 31, the remaining port): verdicts.json['round31'][device] = {file, job, decision, paired (the statistics the rule
+read, or null when the decision is UNDECIDED - the means are then shown for the record only and nothing is read), label,
+label_note, note}; the means are read from that result file (`old` = sync, `full` = full), the standing number from the first block.
 """
 import json
 import os
@@ -79,6 +82,32 @@ def main():
                 ref, e['decision'], e.get('label_note') or '-'))
         out += ['', 'Notes of the main-pin block (one per device):', '']
         out += ['- **%s:** %s' % (e.get('label', dev), e['note']) for dev, e in mp]
+    # ---- the remaining port (round 31): verdicts.json['round31'] names the result file, the job, the decision and the paired statistics
+    # the rule read (null for UNDECIDED: the job and its re-run are both invalid - the means are shown for the record only, nothing is read)
+    r31 = [(dev, e) for dev in v['order'] for e in [v.get('round31', {}).get(dev)] if e and e.get('file')]
+    if r31:
+        out += ['', '**The remaining port (round 31)** (llama.cpp `918fe468`, skippy `b47d9179`: `sync` = the round-30 stack, the checkout\'s queue with the '
+                'fourteen campaign entries plus the fourteen portable patches; `full` = the same plus the seven ported patches; one job per device, a rule '
+                'written before the jobs; the standing numbers above do not change this round)', '',
+                '| Device | sync | full | full against sync (paired mean, se, pairs) | Against the standing number: sync, full | Decision | Label |',
+                '|---|---:|---:|---|---|---|---|']
+        for dev, e in r31:
+            ab = load(e['file'])['ab']
+            sync, full = ab['arms']['old'], ab['arms']['full']
+            und = e['decision'] == 'UNDECIDED'
+            st = v[dev]
+            standing = load(st['file'])['ab']['arms'][st['arm']]['mean_tps'] if st.get('file') else None
+            p = e.get('paired') or {}
+            paired = 'not read (invalid job)' if und else '%+.3f %% (se %s %%, %s of %s)%s' % (
+                p['mean_gain_pct'], 'n/a' if p.get('se_pct') is None else '%.3f' % p['se_pct'], p.get('pairs_in_favour'), p.get('pairs'),
+                '; one dipped run excluded with its pair' if p.get('excluded_run_and_pair') else '')
+            cross = 'not read (invalid job)' if und else 'n/a (no standing number)' if standing is None else '%+.3f %%, %+.3f %%' % (
+                100.0 * (sync['mean_tps'] / standing - 1.0), 100.0 * (full['mean_tps'] / standing - 1.0))
+            bad = ' (invalid job)' if und else ''
+            out.append('| %s | %.3f%s | %.3f%s | %s | %s | %s | %s |' % (
+                e.get('label', dev), sync['mean_tps'], bad, full['mean_tps'], bad, paired, cross, e['decision'], e.get('label_note') or '-'))
+        out += ['', 'Notes of the remaining-port block (one per device):', '']
+        out += ['- **%s:** %s' % (e.get('label', dev), e['note']) for dev, e in r31]
     text = '\n'.join(out) + '\n'
     print(text)
     if '--write' in sys.argv:

@@ -41,9 +41,13 @@ a measurement only when it comes from a job log.
   `8f4a1385f678` with its candidate replaced by `dspark-favec-fleet-rows.patch`
   (one file, `ggml-metal-tuning.cpp`: the flash-attention vec row at the fleet
   point for GPU families 10 and 11, and a measurement switch for the A/B).
+- `bundles/ea305f2f17bf/`: the round-31 bundle: the fourteen portable patches as the base and
+  the seven ported graph-level patches as the candidate, with `run_ab_r31.sh`, the harness that
+  measures the round-30 stack (`sync`) against the same plus the seven (`full`). See "Round 31"
+  below.
 - `local-checks/`: the local build and correctness runs that gate a submit
-  (`r29-local/`, `sync-local/`): the runner and its logs. Local tokens per second
-  never count.
+  (`r29-local/`, `sync-local/`, `r31-local/gate/`): the runner and its logs. Local tokens
+  per second never count.
 
 ## State of the port to main's pin (2026-12-10, corrected after the first test)
 
@@ -125,7 +129,7 @@ The M3 Ultra (2026-12-10T20:50:27Z) is KEPT: a valid job - arm spreads 0.70 % an
 106.904 and `main + ported` 132.262 tok/s, +23.721 % (se 0.139 %, 6 of 6 pairs); its
 main reference on the new pin is the `main + ported` mean.
 
-## Round 31 (in preparation, no job yet): the remaining port of the fleet's graph-level ops
+## Round 31 (six jobs submitted 2026-12-10T21:57Z, no verdict yet): the remaining port of the fleet's graph-level ops
 
 The seven patches of the campaign's stack that do not apply on main's pin are ported onto the
 round-30 tree and verified (`r31-local/` in the campaign workspace, branch `r31-port`, final tree
@@ -134,8 +138,18 @@ review of the port found a positional off-by-one in the campaign's own `dspark-d
 its initializer listed `backend_greedy` one slot ahead of the declaration order, so every campaign
 number was measured with the draft's next-token rows masked and no greedy chain. The port keeps
 those flags on the Inkling2 path (what was measured); the variant the comments describe is kept
-aside and would need its own registration. No job has been submitted and nothing here is a
-measurement (`record/FLEET.md`, Part B, 2026-12-10T21:10:17Z).
+aside and would need its own registration.
+
+Six jobs were submitted once each at 2026-12-10T21:57Z, one per measurable device (M1 Ultra, M2
+Air, M3 Ultra, M5 Pro A, M5 Pro B, M6 b), from `bundles/ea305f2f17bf/` at skippy rev `b47d9179`:
+the fourteen portable patches are the base and the seven ported patches the candidate. The arms
+are `sync` (the round-30 stack, source tree `07e94090`) and `full` (the same plus the seven, tree
+`7a8e2fde`), run by `run_ab_r31.sh`. The registered local gate passed twice on the M5 Max
+(`local-checks/r31-local/gate/`: both arms build and the binaries differ, one ids value in every
+arm, the proof lines in the `full` server log only); local numbers never count. No job had ended
+when this was written, so `record/` holds no round-31 measurement yet; the verdicts are taken by
+the rule as written, per device, when the jobs end (`record/FLEET.md`, Part B,
+2026-12-10T21:56:44Z and 22:00:56Z).
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 

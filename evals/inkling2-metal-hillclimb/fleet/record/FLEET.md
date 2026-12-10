@@ -1083,6 +1083,102 @@ The port was delegated at 20:36:35Z to a background agent (paseo `3e4f23be-d74e-
 - *Disclosed:* the agent replaced the Git link of the checkout `r31-local/llama` (it was a worktree of `sync-main/.deps/llama.cpp`) by a workspace-local Git directory `r31-local/.port/git` that reads sync-main's object store through `objects/info/alternates`. `sync-main`'s own repository is intact (HEAD `9c7bb40dd`, clean; its stale worktree entry for `r31-local/llama` is harmless). The agent pushed nothing and fetched nothing.
 - *Not established by this entry:* runtime token parity, the proof lines of the rule (`inkling2 widths:` and `spec draft-dspark: no-logits default active`) and speed. The registered local gate on the M5 Max and the six jobs test them; this entry is written before any job is submitted.
 
+## Round 31 — the remaining port: what is submitted, and as what (written 2026-12-10T21:56:44Z)
+
+**Registered first.** Part A "Round 31" (20:30:15Z, before any code): the seven fleet patches that round 30 left out, measured on the six
+measurable rows against the round-30 stack. `sync` = round 30's candidate as it was measured; `full` = the same plus the port. H1 (KEPT): paired
+mean >= +1.0 %, se <= max(0.3 %, mean / 5), >= 5 of 6 pairs in favour, robust gain >= +1.0 %; H2: paired mean > -0.5 %, or within three standard
+errors of zero; one ids value over the job. The rule is applied as written.
+
+**The port (a separate agent's work, verified and corrected here before any job: the entry of 21:10:17Z).** Seven patches, in application order,
+each with the first eight digits of its sha256: `dspark-series` 3ad1fe0c, `dspark-widthlog` 99cda218, `dspark-slotorder` 9a390b4a,
+`dspark-devtokens` 93beb7ab, `dspark-devtokens-default` c4524d84, `dspark-nologits` 59185315, `dspark-nologits-default` 6566ba90 (the full
+digests: `recovery-src/bundles/ea305f2f17bf/PORT-NOTES.md` and `MANIFEST.json`). Applied in that order on the sync tree `07e94090` they give tree
+`7a8e2fde`. **LEFT OUT: nothing** - every patch of the fleet stack that round 30 did not carry is in this bundle. One finding, corrected under
+P1 and P5: the fleet's `dspark-devtokens` patch filled three option slots one position off their declaration order, so the OLD binary ran the
+Inkling 2 path with `nextn_masked` true and `backend_greedy` false - not the values the field comments name. The port keeps the old binary's
+effective flags on that path, so that the measurement shows what the port adds and not a behaviour change hidden in it. The variant that follows
+the comments instead (`r31-port-labelled`, tree `3ae4b68c`) is kept apart and UNMEASURED; whether it becomes a round of its own is the operator's call.
+
+**Which patch lists the job uses.** The base is registered as "the review branch as it stands". At skippy `b47d9179` the checkout's own queue
+already carries the fourteen campaign entries (eleven in `llama_cpp/patches`, three in `model_support/`; `prepare-llama.sh pinned` applies all of
+them: prepared tip `41900c97`). The job therefore sets `INKLING2_BASE_PATCHES` = the fourteen PORTABLE patches and `INKLING2_PATCHES` = the
+seven, and takes no campaign entry from the bundle. Check: prepared tree + the fourteen portable = `07e94090`, the tree of round 30's `sync` arm.
+
+**Before any submit, as pre-registered.** (1) The seven apply in order on the sync tree: `07e94090` -> `7a8e2fde` (`tools/make_r31.py`, step 5).
+(2) The local correctness run on the M5 Max with the REAL patch lists, in the job's own configuration (`r31-local/gate/correctness-repo.log`,
+21:32:38Z-21:33:44Z): both servers build, the binaries differ, `done (failed arms: 0)`, one ids value `280359ac9279c7e0` on both arms and on the
+warm-up, with `draft_n` 55 and `draft_n_accepted` 55; the two proof lines are in the `full` server's log and in no `sync` log. An earlier run on
+main's own queue with the twenty-eight patches as base (21:21:48Z-21:23:48Z) passed the same way, with the same two trees; the job's configuration
+was then run because it is the one that counts. An attempt with seventeen base patches (21:30:18Z) failed at once - `0033-models-batch-inkling2-ctrl-gf.patch`
+does not apply, the checkout's queue had already applied it - and built nothing; its log and a stale dry-run message are kept beside the two
+passing logs. The local tokens/s never count. (3) The six specs are the round-30 spec of each node except the candidate, the patch lists, the
+arm, the harness name and the revision (`tools/make_r31.py --check`; `tools/submit_r31.py` in dry run).
+
+**One deviation from "the same command", disclosed.** The command's proof grep, `IQ2XXS_MV_TUNING|MUL_MV_ID_TUNING` in round 30, reads
+`inkling2 widths:|spec draft-dspark: no-logits default active` here, so that the two lines the registration names as proof reach the job log under
+`KNOBPROOF tag=<run>`; without that change the proof could not be read from a job log at all. The tag name is kept.
+
+**Fixed here, before any submit, because the rule leaves it to the reading: "the node's load and thermal records are clean"** (the one tolerated
+dipped run). Clean means: the settle reached its load limit (it did not give up), the 1-min load at the end of the timed phase is below that limit,
+and every clause of both thermal records starts with `No `. A dipped run on any other node is not tolerated: the job is invalid.
+
+**Bundle `ea305f2f17bf`** (27 files: the fourteen portable patches, the seven ported, the harness `run_ab_r31.sh` - the round-30 harness plus the
+base-patch step and a tree line before each build - the bench, the three collectors and the archive prompt; 77,864 bytes; ten chunks). One incident
+without consequence: the first `--write` of `tools/make_r31.py` (21:42Z) stopped after the files, before the manifest and the specs (a line used
+before its definition). The incomplete directory, which nothing referenced, was removed and the write repeated at 21:43:01Z: the same bundle id,
+it is the hash of the content. `--check` passes.
+
+**The tools, self-tested before any job and never against the real record.** `r31_verdict.py`: 23 checks - the recorded M3 Ultra and M5 Pro A
+numbers are reproduced; KEPT, NEUTRAL, REVERT by H2, REVERT by the ids rule, invalid by proof, by ids, by spread; one dipped run is tolerated on
+clean records and not on a busy node; a pairs block that disagrees with its own runs stops the reading. `r31_closeout.py`: 21 checks in a temporary
+copy of the record (Part B entry, ledger lines, `verdicts.json` key `round31`, the third block of the lab table). `submit_r31.py`: 13 checks
+through a fake `jy` - a second submit of a spec is impossible, and a submit whose output carries no job line stops every further submit.
+
+**What is submitted:** one job per measurable row, once each - M5 Pro A `macmini-g2hg9f`, M5 Pro B `macmini-hk732f`, M1 Ultra `macstudio-2l0352`,
+M2 Air `macbookair-jxgfd4`, M3 Ultra `macstudio-4f19n3`, M6 b `macmini-2x4jx1`; the M6 a stays out (the co-tenant rule). The job ids follow in the
+next entry. Nothing is merged and no pull request is opened by this.
+
+## Round 31 submitted: six jobs, the round-30 stack against the same plus the seven ported patches (written 2026-12-10T22:00:56Z)
+
+**What was submitted, and when.** `tools/submit_r31.py --write`, 21:57:36Z-21:57:48Z: one submit per device, each answered with a job
+id. Bundle `ea305f2f17bf`, skippy `b47d9179`. The record `recovery-src/r31-submit.json` (mode 600) carries the ids, and the tool submits
+none of these specs again. The lab showed no round-31 job before the submits; after them it holds 68 jobs: 62 succeeded, 6 running.
+
+| device | node | job | state at the read of 21:58Z |
+|---|---|---|---|
+| M5 Pro A | `macmini-g2hg9f` | `job_cm1jbc7zzh222rk` | running (created 21:57:36Z) |
+| M5 Pro B | `macmini-hk732f` | `job_q1h18src5zgzjcc` | running (created 21:57:39Z) |
+| M1 Ultra | `macstudio-2l0352` | `job_bfcyxvbaavsyfpb` | running (created 21:57:41Z) |
+| M2 Air | `macbookair-jxgfd4` | `job_0e166htbzcmazs6` | running (created 21:57:43Z) |
+| M3 Ultra | `macstudio-4f19n3` | `job_9es6h602gy5nh41` | running (created 21:57:46Z) |
+| M6 b | `macmini-2x4jx1` | `job_vxe1fmtzjcaqhq5` | running (created 21:57:48Z) |
+
+**A first look, status only (21:58Z-22:00Z, the M5 Pro A job's log as it grows):** the bundle was read and the harness started at
+21:57:47Z; the checkout's queue was prepared by 22:00:22Z; the fourteen base patches applied, and the OLD build's source tree is
+`07e94090b239eec7285cff5b3bf5d3b8e97a3e1e` - the registered `sync` tree, on the lab node. No verdict is read from a running job.
+
+**What follows.** Each job is read when it ends, by the rule as written (`tools/r31_verdict.py`, then `tools/r31_closeout.py`); an invalid
+first job gets one `jy rerun`, invalid twice is UNDECIDED. The heartbeat `fleet-watch-20` drives the passes (next entry). Nothing is merged
+and no pull request is opened by this.
+
+#### Heartbeat created: fleet-watch-20 `b3fa46af` for round 31 (written 2026-12-10T22:01:56Z)
+
+- *Why now:* the six round-31 jobs were submitted at 21:57Z and are running (the two entries above). `fleet-watch-19` was deleted at 20:55Z
+  under the operator's directive of 20:05Z ("Stop checking if there's nothing going on"), which holds in both directions: a heartbeat exists
+  again only because lab jobs are in flight.
+- *Created:* `b3fa46af` "fleet-watch-20 (round 31 - the remaining port)", 22:01:22Z, under a NEW name: cron `*/15 * * * *`, timezone UTC,
+  maxRuns 12, 3 h - it expires 2026-12-11T01:01:22Z. The prompt names the state file first and says the state file is authoritative where
+  its in-flight paragraph is stale; it carries the six job ids, the reading order (the log saved, reduced and logged to MLflow in the same
+  step, then `tools/r31_verdict.py`, then `tools/r31_closeout.py`), the one-`jy rerun` rule, the operator's flags (the pull request, the
+  labelled variant, the never-taken lines, the open round-30 flags) and the rule that the Part A registration of round 32 is written in a
+  pass of its own, after round 31 is closed. Its text is kept at `recovery-src/heartbeat-fleet-watch-20-prompt.txt`.
+- *Verified* in `~/.paseo/schedules/b3fa46af.json` (selected keys only): status active; cadence cron `*/15 * * * *` UTC; maxRuns 12;
+  expiresAt 2026-12-11T01:01:22.576Z; nextRunAt 22:15:00Z; 0 runs; its prompt equals the prepared file. It is the only active schedule.
+- *End:* the pass that has recorded the close-out of the last round-31 device and finds nothing in flight lets it expire or deletes it, and
+  creates no successor (the directive of 20:05Z). A fire that lands while a pass is running is recorded as a failed run and counts against
+  maxRuns: the successor rule of the state file (item 8) applies from 7 of 12 runs.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)

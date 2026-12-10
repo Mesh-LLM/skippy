@@ -22,12 +22,17 @@ SRC = '/Users/jdumay/skippy-fleet-hillclimb'
 DST = SRC + '/sync-main'
 SUB = 'evals/inkling2-metal-hillclimb/fleet'
 BRANCH = 'inkling2-fleet-sync'
-BUNDLES = ['8f4a1385f678', 'e2416e016c21', 'a92194836670', 'b4c2f1b83a40']   # round 27, round 30, the round-29 sweep, round 29 step 2
+BUNDLES = ['8f4a1385f678', 'e2416e016c21', 'a92194836670', 'b4c2f1b83a40', 'ea305f2f17bf']   # round 27, round 30, the round-29 sweep, round 29 step 2, round 31
 # <directory> -> the files of the local correctness check that are carried: the runner and its logs
 LOCAL_CHECKS = {'r29-local': ('run.sh', 'correctness1.log', 'correctness2.log',
                               'correctness1-failed-launch.log', 'correctness1-failed-launch2.log',
                               'correctness3-kept.log'),   # run 3 = the kept-file check of 2026-12-10T14:05Z
                 'sync-local': ('run.sh', 'correctness.log'),
+                # the round-31 gate (the job's configuration: the checkout's own queue + the fourteen portable patches + the seven ported):
+                # the runner, the harness derivation, the two passing logs, the two failed attempts and the digest files (no server log, no build)
+                'r31-local/gate': ('run.sh', 'make_harness.py', 'correctness-mainq.log', 'correctness-repo.log', 'failed-repo-17base.log',
+                                  'failed-repo-dry.log', 'applied-mainq.sha256', 'applied-repo.sha256', 'port-out.sha256',
+                                  'repo-queue.sha256'),
                 # the self-test outputs of the r30_closeout H0 fix of 2026-12-10T14:45Z: the new checks FAIL on the old text builders, PASS after
                 # ... and of the self-test repair of 2026-12-10T20:19Z (the stale check; the write path unchanged)
                 'recovery-src': ('r30-closeout-selftest-before-fix.txt', 'r30-closeout-selftest-after-fix.txt',

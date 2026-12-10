@@ -1,0 +1,12 @@
+r31-local-gate[repo]: start 2026-12-10T21:30:18Z base 17 patches, candidate 7 patches, harness run_ab_r31.sh, checkout b47d9179
+[21:30:18] preparing the pinned llama.cpp tree
+[21:30:21] OLD = the repository's own queue at the pinned revision + the base patches (17 files, INKLING2_BASE_PATCHES)
+[21:30:21] applying the base patch 0033-models-batch-inkling2-ctrl-gf.patch
+error: patch failed: src/models/inkling2-loop.cpp:1
+error: src/models/inkling2-loop.cpp: patch does not apply
+error: patch failed: src/models/inkling2.cpp:266
+error: src/models/inkling2.cpp: patch does not apply
+error: patch failed: src/models/models.h:2850
+error: src/models/models.h: patch does not apply
+[21:30:21] FATAL: 0033-models-batch-inkling2-ctrl-gf.patch (base) does not apply
+r31-local-gate[repo]: harness rc=1 end 2026-12-10T21:30:21Z
