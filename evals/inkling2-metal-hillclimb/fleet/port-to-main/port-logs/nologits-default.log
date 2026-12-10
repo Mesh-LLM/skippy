@@ -1,0 +1,5 @@
+error: repository lacks the necessary blob to perform 3-way merge.
+Falling back to direct application...
+error: patch failed: common/speculative.cpp:1451
+error: common/speculative.cpp: patch does not apply
+error: src/models/inkling2-dspark.cpp: does not exist in index

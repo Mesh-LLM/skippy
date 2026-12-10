@@ -1,0 +1,15 @@
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-device.cpp' with conflicts.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-device.h' with conflicts.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-fusion.cpp' with conflicts.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-fusion.h' with conflicts.
+error: repository lacks the necessary blob to perform 3-way merge.
+Falling back to direct application...
+error: patch failed: ggml/src/ggml-metal/ggml-metal-impl.h:857
+error: ggml/src/ggml-metal/ggml-metal-impl.h: patch does not apply
+error: repository lacks the necessary blob to perform 3-way merge.
+Falling back to direct application...
+error: patch failed: ggml/src/ggml-metal/ggml-metal-ops.cpp:333
+error: ggml/src/ggml-metal/ggml-metal-ops.cpp: patch does not apply
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-ops.h' with conflicts.
+Applied patch to 'ggml/src/ggml-metal/kernels/norm.metal' cleanly.
+Applied patch to 'tests/test-backend-ops.cpp' with conflicts.

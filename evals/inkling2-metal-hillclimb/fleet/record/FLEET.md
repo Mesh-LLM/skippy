@@ -1,0 +1,2040 @@
+# Fleet program record: Skippy Inkling 2 Mini (Q4) on the lab's Apple Silicon devices
+
+**REBUILT RECORD, written 2026-12-10T03:37:35Z.** The original record was lost when the operator's Mac restarted at about
+2026-12-10T02:57Z and macOS emptied `/tmp`. This file has two parts:
+
+- **Part A** is the recovered text: the gbrain mirror page of the record, fetched 2026-12-10T03:16Z, from its
+  title to the operator sections. The page was generated from the original record (state as of 2026-12-10T02:38Z),
+  so it is a faithful rendering, not the original file. Its sentence "Where the record lives" is out of date:
+  the record now lives in `/Users/jdumay/skippy-fleet-hillclimb/record/`.
+- **Part B** holds what was written after the loss: the rebuild, its checks, and every later entry.
+
+Durable location (a restart cannot wipe it): `/Users/jdumay/skippy-fleet-hillclimb/`: `record/` (this file,
+`ledger-fleet.jsonl`, `results/*.json`, `LAB-TABLE.md`, `verdicts.json`), `job-logs/<job id>.log` (every fleet
+job's full log copied from the lab control plane), `tools/` (`reduce.py`, `table.py`, `jobs_status.py`,
+`save_logs.sh`), `RECOVERY-STATE.md` (state file every pass reads first).
+
+---
+
+# Part B: entries since the rebuild
+
+## The rebuild (written 2026-12-10T03:37:35Z)
+
+1. **Raw logs.** 42 fleet job logs copied from the lab control plane to `job-logs/` (every fleet job of rounds 18 to 29
+   except the two still in flight). The lab kept them all.
+2. **Result files.** 42 files in `record/results/`, one per job, each reduced from the job's own log by
+   `tools/reduce.py` (round 18: per-run depth-sweep results; A/B jobs: every run value, the harness mean, the robust
+   mean and the paired gains against `old` and `stock`; round 20: bandwidth and isolated kernel lines; round 21: knob
+   lines; round 29: the sweep cells, noise, gate). The derived tables of rounds 18 to 21 are in Part A.
+3. **Checks against the recovered text** (a number counts only if the log gives it):
+
+   - OK   round 18 depth-7 robust mean, M1 Ultra: rebuilt 68.829, recovered text 68.83
+   - OK   round 18 depth-7 robust mean, M2 Air: rebuilt 15.069, recovered text 15.07
+   - OK   round 18 depth-7 robust mean, M3 Ultra: rebuilt 153.286, recovered text 153.29
+   - OK   round 18 depth-7 robust mean, M6 a: rebuilt 71.738, recovered text 71.74
+   - OK   round 18 depth-7 robust mean, M6 b: rebuilt 71.883, recovered text 71.88
+   - OK   round 18 depth-7 robust mean, M5 Pro A: rebuilt 106.112, recovered text 106.11
+   - OK   round 18 depth-7 robust mean, M5 Pro B: rebuilt 105.488, recovered text 105.49
+   - OK   round 18 depth-7 robust means equal to the recovered text on 7 of 7 devices
+   -      for information, not a pass/fail check: 46 of the 99 arm means of the A/B jobs appear verbatim (two decimals) in the recovered text; the text does not print every arm of every job (round 19 is on its own page). The standing arms of the lab table were checked one by one:
+   - OK   M1 Ultra, standing arm `defaults` of fleet-r25-m1ultra.json: 71.732
+   - OK   M2 Air, standing arm `defaults` of fleet-r23-m2air.json: 14.590
+   - OK   M3 Ultra, standing arm `defaults` of fleet-r28-m3ultra.json: 152.987
+   - OK   M5 Pro A, standing arm `stock` of fleet-r24-m5pro-a.json: 105.938
+   - OK   M5 Pro B, standing arm `stock` of fleet-r24-m5pro-b.json: 105.453
+   - OK   M6 b, standing arm `defaults` of fleet-r28-m6b.json: 72.278
+4. **Record.** Part A below; the ledger was rebuilt as one line per lab job plus one line per round outcome as
+   recorded in Part A (each marked `"rebuilt": true`). New ledger entries are appended as before.
+
+**Not recovered:** the working copy with the uncommitted patch stacks and the old tools. The patch stacks have to be
+rebuilt from the job definitions on the lab before any new job is submitted.
+
+## Lab performance table (rebuilt from the result files)
+
+**Lab performance table** (rebuilt 2026-12-10T03:36:04Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
+
+| Device | Start (round 18) | Now | Change | Share of ceiling | One third of ceiling | Status |
+|---|---:|---:|---:|---:|---:|---|
+| M1 Ultra | 68.83 | 71.73 | +4.2 % | 12.8 % | ≥ 187 | gain kept |
+| M2 Air | 15.07 | 14.59 | -3.2 % | 22.1 % | ≥ 22 | unknown (a lower bound) |
+| M3 Ultra | 153.29 | 152.99 | -0.2 % | 24.7 % | ≥ 207 | flat |
+| M5 Pro A | 106.11 | 105.94 | -0.2 % | 47.9 % | ≥ 74 | flat |
+| M5 Pro B | 105.49 | 105.45 | -0.0 % | 47.7 % | ≥ 74 | flat |
+| M6 a | 71.74 | – | – | 58 % | ≥ 41 | not measured since the start |
+| M6 b | 71.88 | 72.28 | +0.5 % | 58.8 % | ≥ 41 | small gain kept |
+
+Notes (one per device, from the recovered record):
+
+- **M1 Ultra:** round 25, KEPT 2026-12-09T22:58:53Z: the reference gate_up kernel is the M1 default in code, no knob
+- **M2 Air:** measured under a background load; round 26 re-measures it (its first job was invalid for noise, the one re-run is running)
+- **M3 Ultra:** round 28: no exact gate_up kernel reaches +1.0 % in situ
+- **M5 Pro A:** the candidate measured +1.99 % in round 24 and was rejected as not proven on a valid job; round 27 re-tests it
+- **M5 Pro B:** same candidate measured +2.16 % in round 24; round 27 re-tests it
+- **M6 a:** left alone as agreed (a co-tenant runs on it)
+- **M6 b:** round 22 kept the fleet kernel as the default; round 28: no exact gate_up kernel reaches +1.0 %
+
+## Jobs in flight at the rebuild
+
+- `job_9sw57h37z32qbe7`: round 26 re-run on the M2 Air (the ONE allowed re-run; never submit it again); running since
+  2026-12-10T02:11:37Z, expected to end about 04:30Z.
+- `job_3cs4yv30meqxq4m`: round 29 step 1, the attention-kernel setting sweep on the M3 Ultra; queued since
+  2026-12-10T02:14:19Z (its node is busy with other users' jobs).
+
+## Patch bundles recovered (written 2026-12-10T03:39:16Z)
+
+The operator asked for a rebuild of everything that was lost. The patch stacks were not lost after all: every fleet job
+definition on the lab carries its bundle as base64 chunks, the same chunks the job itself decodes. They were extracted
+with `tools/recover_bundles.py` into `recovery-src/bundles/<bundle id>/` (patches, harness scripts, `BUNDLE.tar.xz`,
+`MANIFEST.json`). Integrity: each bundle id equals the first 12 hexadecimal digits of the SHA-256 of its base64 text,
+and every one of the nine matches.
+
+| bundle | used by | patches | harness |
+|---|---|---:|---|
+| `50b82b2cb72e` | round 18 | 21 | `run_ab_m5pro15.sh` |
+| `d78a7095f50b` | rounds 19, 22, 23 (the fleet binary) | 19 | `run_ab_m5pro15.sh` |
+| `c6f55bc5128a` | round 20 (floors) | 15 | `run_floors.sh` |
+| `528df81c4a47` | round 21 (knobs) | 15 | `run_knobs.sh` |
+| `98b1f380acf0` | round 24 | 20 | `run_ab_m5pro15.sh` |
+| `c2ddb08f5bee` | round 25 | 20 | `run_ab_m5pro15.sh` |
+| `0fd7985f79d5` | round 26 (the candidate adds `dspark-iq2xxs-m2-default.patch`) | 21 | `run_ab_m5pro15.sh` |
+| `288942f0b222` | round 28 (the kept stack: 16 backend + 4 drafter patches) | 20 | `run_ab_m5pro15.sh` |
+| `a92194836670` | round 29 step 1 | 20 | `run_favec.sh` |
+
+Still not recovered: the old helper scripts (rebuilt only as needed, under `tools/`) and the working copy itself. A
+working copy is branch `inkling2-dspark-parity` at `bc348d14` (committed, intact) plus the patches of a bundle; it has
+to be recreated before anything new is built locally.
+
+## Working copy recreated (written 2026-12-10T03:40:34Z)
+
+`worktree/` next to this record is an independent clone of `/Users/jdumay/code/skippy` checked out at `bc348d14`, the tip
+of `inkling2-dspark-parity` (the commit the old working copy stood on). It is clean: no patch is applied yet; a stack is
+applied from `recovery-src/bundles/<bundle id>/` when a build is needed. The main checkout was only read; its stale
+`/private/tmp/skippy-parity-work` worktree entry is still listed as prunable and was left alone.
+
+## Measurement history mirrored into MLflow (written 2026-12-10T04:02:57Z)
+
+The operator asked to get our traces into MLflow. Every rebuilt result file is now one run of the experiment
+`skippy-inkling2-fleet-hillclimb` on the lab's MLflow server; the tracking URI and credentials come from the
+environment and are never printed. 41 runs for the 42 result files (one is not a measurement). Each run carries:
+
+- tags: job id, job name, result file, kind, machine, rerun-of;
+- params: candidate, node model/brand/memory, the fixed protocol, the source log's SHA-256;
+- metrics: per-arm tokens per second and robust means, the paired gains and standard errors against `old` and
+  `stock`, the round-18 depth means, the round-20 bandwidth figures, the round-29 gate cells and their gains;
+- artifacts: the result file and the full job log.
+
+A run's start time is the job's end time, so the history lines up in the UI. Tool: `tools/mlflow_export.py`
+(dry run by default; `--write` logs and verifies), environment `.venv-mlflow` (MLflow 3.18.1). The run ids are in
+`record/mlflow-runs.json`. One orphan run from a failed first attempt was deleted; the read-back shows 41 runs and
+the spot check (fleet-r25-m1ultra, `tps/defaults` 71.732) matches. Every result file reduced from now on is logged
+the same way in the same step.
+
+## Round 26 — the re-run decision: KEPT (written 2026-12-10T04:49:32Z)
+
+Job `job_9sw57h37z32qbe7` (the ONE allowed re-run; succeeded 2026-12-10T04:28:39Z; timed phase 03:04:50Z .. about 04:28Z;
+M2 Air `macbookair-jxgfd4`; log `job-logs/job_9sw57h37z32qbe7.log`, reduced to `record/results/fleet-r26-m2air-rerun.json`).
+The machine was busy through the whole job again (settle gave up after 2411 s at 1-min load 1.87 against the 1.5 limit;
+per-run loads 1.56-2.01; no thermal warnings recorded) - the pre-registered relative rules exist for exactly this.
+
+**Validity.** V1 OK: `ab rc=0`; the log prints "candidate binaries differ from the fixed stack"; one record per run; ids
+`280359ac9279c7e0` in every run, identical. V2, the reference pair `stock` against `old` on **PAIRS 2-6 ONLY** as
+pre-registered: **+0.348 % (se 0.638 %)** -> the gap to the round-22 reference of this device (+1.51 %) is 1.16 <= 2.5 and
+the se is <= 1.5 -> **V2 PASSES; the job is VALID for the decision.** (For the record: the full-6 pair reads -0.41 %
+(se 0.919 %, 4 of 6; diffs -4.19, -2.12, +0.38, +1.23, +1.29, +0.96) - the first pair is disturbed again, and this time the
+pre-registered pairs-2-6 reading is what makes the job valid. In the first job the same reading failed on its se.)
+
+**H1 (the flip holds), `defaults` against `stock`:** paired mean **+8.855 %** (se **0.766 %**), robust-mean gain **+8.895 %**
+(robust means 14.886 against 13.670), **6 of 6 pairs in favour**, ids identical in every run, proof lines in every run
+(`IQ2XXS_MV_TUNING variant=ru_oh ... selected=1` + the `v2ru_oh` MUL_MV_ID line in all 6 `defaults` runs and the warmup;
+`variant=cg_oh` in all 6 `stock` runs and `old` runs; `variant=off` in all 6 `off` runs) -> **H1 HOLDS on a valid job.**
+
+**H2 (`off` against `defaults`):** **-1.033 %** (se 1.065 %, 2 of 6) -> slower than the new default -> **REJECTED**: the
+reference kernel does not beat `ru_oh` as the M2 default, and no later-round candidate comes out of H2 this time.
+
+**Decision: KEPT (written 2026-12-10T04:49:32Z).** Per the pre-registered rule: the candidate `job/dspark-iq2xxs-m2-default.patch`
+(variant A, sha256 prefix `c560d5db28c0`, byte-identical to the measured file, carried in bundle `0fd7985f79d5`) becomes
+the **17th backend patch of the kept stack**, applied after the round-25 patch (`dspark-iq2xxs-m1-default.patch`); later
+specs are generated after it and must not list it under `--patch`; the knob stays as an override. Nothing is committed or
+pushed. The standing M2 Air number becomes the measured `defaults` mean of this job: **14.886 tokens/s** (robust = plain
+mean, no outliers; runs 16.08, 14.87, 14.56, 14.39, 14.57, 14.84), **labelled a lower bound**: the same job's `stock` arm
+read 13.670 and `old` 13.738, both below the round-18 start of 15.07, i.e. the machine ran busy the whole job; the
+near-clean glimpses (round-18 warmup 23.3 after the VM was stopped, round-23 first run 22.43) remain the evidence that a
+quiet session would measure higher. The M2 Air still owes the fleet one clean measurement (operator's word - standing
+rule: no guard runs on the M2 Air).
+
+## The M6 target is set: 100 tokens/s (written 2026-12-10T05:15:04Z)
+
+The operator set the target of the M6 climb (message 2026-12-10T05:12Z, with the hillclimb discipline loaded): **100 tok/s
+on the fixed protocol**. The baseline does not change: the fixed test (archive fixture, 4000-token context, 64 greedy tokens per
+run, draft depth 7, KV q4_0, the identical-output ids gate), and a number counts only from a valid job. The measurable M6 is
+**M6 b `macmini-2x4jx1`**; the M6 a stays off-limits per the standing rules (co-tenant, never used for measurement). If the
+operator wants the M6 a under the same target, that needs their word on the co-tenant (standing decision list).
+
+**Measured framing (all from the result files):**
+- start, round 18 depth-7 robust mean: **71.883** (`fleet-r18-m6b.json`)
+- standing, round 28 `defaults` mean (the standing arm per `verdicts.json`): **72.278** (`fleet-r28-m6b.json`)
+- round 22 kept the fleet kernel as the M6 default (that job: `defaults` 72.302 against `old` 71.031)
+- streaming ceiling, round 20 floors: **123** -> the target 100 is 81.3 % of the ceiling; the device stands at 58.8 %
+- required gain from the standing number: **+38.3 %**
+
+**What feeds the climb (measured + inferred):** round 29 step 1 **PASSED G1** on this device (fa_vec best `(2, 4)`,
++81.35 % / +83.69 % kernel-level on the two check cells, both clean); attention is about 13 % of a step, so the whole-model
+gain is a few percent at most (inferred - the round-29 step-2 in-situ A/B measures it; the M6 b is first in line after the
+M3 Ultra, and step 2 is gated on the round-27 verdict). The round-18 matrix: matrix multiply 78 % of the M6 verify step,
+small pointwise commands 8 %, GPU idle 3.3 % - the +38.3 % must come mostly out of the 78 %.
+
+**Honest assessment (inferred):** the pre-registered levers known to touch the M6 b (round 29 step 2, then new rounds to be
+pre-registered) plausibly buy a few percent, not 38. Closing to 81.3 % of the ceiling needs hypothesis space beyond the
+rounds now pre-registered. The standing candidates behind operator decisions are: porting the fork's graph-level ops into
+Skippy, deeper drafting (the M6 accepts all drafted tokens; the deeper draft artifact is an operator decision), and
+ternary/Q2_0 experts. The climb proceeds one pre-registered round at a time; when the pre-registered space is exhausted
+below 100 tok/s, the remaining lever choices come back to the operator rather than being taken unilaterally.
+
+**Climb log:** this record (Part B + the ledger) plus `record/decision-trail-m6-100tps.tsv` - one row per round from the
+start of the fleet, historical rows filled from the result files. Round-30+ pre-registrations for the M6 follow the standing
+method (question, candidate, arms, hypotheses, validity - written before any code).
+
+## Round 27 preparation — the candidate is re-based, local build running (written 2026-12-10T05:33:40Z)
+
+The round-27 candidate does not apply byte-identical on the stack as it stands: the round-25 patch already provides the
+`dev` parameter of `ggml_metal_library_get_pipeline_mul_mv_id` and the round-26 patch changed the same function's
+surroundings. Per the pre-registered round-27 rule the measured round-24 change was **re-based**: the same two hunks of
+`ggml/src/ggml-metal/ggml-metal-device.cpp` (the comment update and the M5-generation `(1, 8)` default block, +14 / -1,
+one file), with the round-24 plumbing hunks dropped as already present. The re-based candidate: sha256 prefix
+**579b97dc0442** (`recovery-src/r27-candidate/dspark-iq4-m5-default.patch`; the measured round-24 file, prefix
+`0bcf0b685b7a`, is present byte-identical in bundle `98b1f380acf0`). It applies cleanly on the post-round-26 stack
+(17 backend + 4 drafter patches), verified on a fresh application.
+
+**Prep discovery (recorded so it is not lost):** the fleet jobs run the skippy checkout at `ebd048c8` (from
+`spec.runtime.workspace.repos[0].rev`), whose `llama_cpp/upstream.txt` pins llama.cpp at `5bacb7c8` — NOT `bc348d14`'s pin
+`918fe468` (that commit bumped the pin). The worktree now stands at `ebd048c8` with `.deps/llama.cpp` prepared on the
+correct pin (patched queue tip `a084485a`); on the wrong pin the stack patches do not apply, which is what first looked
+like a candidate conflict. All 21 stack patches (16 + the 17th from round 26 + 4 drafter) apply cleanly on the correct
+base.
+
+A local build-only run of the harness (base 16 patches + m2-default + 4 drafter patches + the re-based candidate as
+`INKLING2_PATCHES`, `INKLING2_BUILD_ONLY=1`) is running in the background on the local M5 Max — build validation of the
+candidate only, its tokens/s never count — and the model fetch for the correctness run started in the background
+(logs: `recovery-src/r27-local/build-only.log`, `recovery-src/r27-local/model-fetch.log`). Nothing is submitted; the spec
+generation and the submit follow the local correctness run, per the pre-registered sequence (the correctness checks: with
+no knob the M5 Max prints the `_r8 nsg=1 nr0=8` line; with `NSG=2` the `nsg=2 nr0=2` line; the archive prompt reproduces
+the ids).
+
+## Heartbeat succession: fleet-watch-14 -> fleet-watch-15 (written 2026-12-10T09:27:51Z)
+
+Heartbeat `04c45d61` (fleet-watch-14 "recovery + rounds 26-29", created 03:12:28Z, cron `*/15 * * * *` UTC, maxRuns 28) was
+replaced before its expiry (10:12:28Z) by `3d6db0a3` (fleet-watch-15 "rounds 27-29 + the M6 climb", same cadence, created
+2026-12-10T08:30:28Z, expires 14:30:28Z, maxRuns 28, verified active via `~/.paseo/schedules/3d6db0a3.json` before the
+swap). `04c45d61` was then deleted. The successor prompt carries the current state: round 26 closed (KEPT), the M6 target
+100 tok/s on the fixed protocol, the M2 Air clean-row job held for the operator's quiet-window decision, the standing rules
+unchanged. fleet-watch-14 ran the recovery passes, the round-26 close-out (KEPT), the M6 target recording and the round-27
+preparation.
+
+## Round 27 local check — the correctness run passes on the M5 Max (written 2026-12-10T09:52:07Z)
+
+The pre-registered "before any submit" local check of round 27 is complete: the re-based candidate builds and runs
+correctly on the local M5 Max (build and correctness only; its tokens/s never count). Correctness run 5
+(`recovery-src/r27-local/correctness5.log`) ended `done (failed arms: 0)` at 09:41:24Z with every arm reproducing the
+ids `280359ac9279c7e0` (identical across arms, 55 of 55 drafted tokens accepted). Runs 1-4 failed only on local
+tooling gaps (missing `bench_dspark.py` and `archive.txt` in the work dir, untracked files left by `git checkout -f`
+without `git clean -fd`, and a missing explicit `defaults:` variant in `INKLING2_NEW_ENV`), never on the candidate.
+
+*Measured (proof lines, not tokens/s):* the `defaults` arm (no knob, the candidate default in code) prints
+`MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128` in every run (140 lines in each of
+`server-new-defaults-d7.log` and `server-warmup-defaults.log`; no `nsg=2 nr0=2` iq4_nl line in either); the `stock`
+arm (`GGML_METAL_MUL_MV_ID_NSG=2`) prints `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128`
+in every run (140 lines in each of `server-new-stock-d7.log` and `server-warmup-stock.log`; no `_r8` line in either);
+the reference binary `bin-old` prints no iq4_nl tuning line (its `cg_oh` line, the round-25 default, appears in every
+arm). The local machine carried a heavy background load (1-min load 4.5-6.3) — irrelevant to correctness.
+
+The three "before any submit" conditions of the round-27 registration: (1) the re-based candidate (sha256 prefix
+`579b97dc0442`) applies cleanly on the post-round-26 stack — held since 05:33Z and re-proven by every local build;
+(2) this local correctness run — now PASSED; (3) the specs validate against the round-24 specs of the same nodes
+(the same command except the patch list and the arms) — part of the spec generation that follows. The round-27
+bundle (17 backend patches including the round-26 one as a base patch, the 4 drafter patches, the re-based candidate)
+and the three specs (m5pro-a `macmini-g2hg9f`, m5pro-b `macmini-hk732f`, m1ultra control `macstudio-2l0352`) are
+generated next; each job is submitted once. Round 29 step 1 (the M3 Ultra sweep `job_3cs4yv30meqxq4m`) is still
+queued on its busy node.
+
+## Round 27 submitted — bundle 8f4a1385f678, three jobs, one submit each (written 2026-12-10T09:55:17Z)
+
+The round-27 fleet round is in flight. The bundle `8f4a1385f678` (28 files: the 16 kept backend patches plus the
+round-25 and round-26 patches as base patches 16 and 17 — so the `old` arm is the standing 17-patch stack — the 4
+drafter patches, the re-based candidate `dspark-iq4-m5-default.patch` sha256 prefix `579b97dc0442`, the collectors
+and the archive fixture) lives at `recovery-src/bundles/8f4a1385f678/` and was built by `tools/make_r27.py`; the
+harness differs from the round-26 one by exactly one line (the round-26 patch moved from `INKLING2_PATCHES` into
+the base apply list), and the tool verified the round-26 bundle files byte-identical to their tar before reuse.
+The specs are the round-24 specs of the same nodes with only `INKLING2_CANDIDATE`, the arms and the bundle changed
+(the pre-registered validation, asserted line by line; budget 14400 s; workspace rev `ebd048c8`, llama.cpp pin
+`5bacb7c8`):
+
+- m5pro-a `job_j76qky2q7ktmtj6` (`macmini-g2hg9f`), running since 09:53:59Z — arms `old | defaults | stock`;
+- m5pro-b `job_3yhjk7x41fa0a7r` (`macmini-hk732f`), running since 09:54:06Z — arms `old | defaults | stock`;
+- m1ultra `job_nd8g9yykmr8d65w` (control `macstudio-2l0352`), queued since 09:53:57Z — arms `old | defaults |
+  stock | iq4s2r8` (`NSG=2 NR0=8`).
+
+Each spec was submitted once. The first submit attempt failed on the request format — the file must wrap the spec
+in a `spec` key — and created nothing (the lab shows exactly three fleet-r27 jobs). The verdicts follow when the
+jobs end: V1/V2 first, then H1 on both M5 Pros, H2 and H3 on the M1 Ultra, per the round-27 registration as
+written (one re-run per job, never a second). The M2 Air clean-row job still holds for the operator's
+quiet-window decision; round 29 step 1 (`job_3cs4yv30meqxq4m`) is still queued on its busy node.
+
+---
+
+# Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
+# Skippy on Apple Silicon: Inkling 2 Mini + DSpark performance program
+
+**What it is.** Work on how fast Skippy serves Inkling 2 Mini with DSpark speculative decoding on Apple Silicon GPUs:
+the Metal backend of the bundled llama.cpp, extended by an ordered queue of `dspark-*` patches in a private worktree.
+Two phases, both run as a hillclimb (one hypothesis per round, stated before any code; measured on the lab node
+itself through JY jobs; keep or revert only from an in-situ A/B; every claim labelled measured, inferred or guess):
+
+1. **Closed: the M5 Pro hillclimb** (2026-12-07 to 2026-12-08, target "get to 150 tps on M5 Pro 48 GB"). Final kept
+   number 103.959 tps (node B) / 105.268 tps (node A) against the fixed baseline 101.07 tps. The target was not
+   reached: the step cannot go below about 55 ms with these kernels (inferred). Detail:
+   [[analysis/skippy-inkling2-m5pro-hillclimb-final-result]]. An earlier M3 Ultra climb is frozen at 147.25 tps
+   (history only).
+2. **Open: the fleet generation matrix (rounds 18 onward).** Owner's directive (2026-12-08): "This is not for m5 pro
+   optimizations. Our software needs to run well on all these devices." Round 18 measures every generation in the lab
+   with one binary; later rounds take per-generation opportunities, per-generation defaults and regression checks.
+   Round 18 detail: [[analysis/skippy-inkling2-fleet-round18-generation-matrix]]. Round 19:
+   [[analysis/skippy-inkling2-fleet-round19-lever-audit]] (closed: every kept lever holds on all four devices).
+   Round 20 measured each generation's peak bandwidth and isolated kernel cost (every generation now has a measured
+   streaming ceiling); round 21, an isolated kernel knob sweep, is closed invalid by its own noise rule; rounds 22 and 23, the
+   in-situ keep-or-revert A/Bs of expert-GEMV kernel configurations, kept one iq4_nl thread shape on the M5 Pro (+2.04 %, proof
+   in every run) and, on the M1 Ultra, three exact gate_up kernel variants (off, ru, ruoh: +4.9 % to +7.7 % by the rule; the job
+   was disturbed in its second half, about +4.8 % on the undisturbed pairs), and nothing on the M3 Ultra (its fastest isolated
+   gate_up settings were ablations that do not compute the model or lost in situ); round 24 (measured 2026-12-09 19:55-20:02 UTC)
+   makes the iq4 shape the default of the M5 generation in code and is the first KEPT speed-up of the fleet program: with no knob,
+   M5 Pro A 108.05 tok/s (+1.99 %) and M5 Pro B 107.73 tok/s (+2.16 %), 6 of 6 pairs each (the no-regression gate on the M1 Ultra
+   and the M2 Air still pending at the time of writing); round 25 (pre-registered 20:25 UTC) makes the reference gate_up kernel the
+   default of the M1 generation in code. The owner's rule from
+   2026-12-09: "This is for hill climbing" - every round must end in a keep or a revert. See "Goal proposal and
+   standing" below for the yardstick the queue is ranked against (a proposal, not an owner decision).
+
+**Where the record lives (durable, not in this brain).** Git worktree `/private/tmp/skippy-parity-work`
+(Mesh-LLM/skippy, branch `inkling2-dspark-parity`, HEAD `bc348d14`), directory
+`evals/inkling2-metal-hillclimb/`: `CAMPAIGN.md` (closed hillclimb record; must stay untouched),
+`FLEET.md` (fleet program record), `results/*.json` (one distilled result per job), `.omc/state/ledger.jsonl`
+(hillclimb) and `.omc/state/ledger-fleet.jsonl` (fleet), `job/` (patch queue, harness, specs). Full job logs on the
+operator's Mac under `/tmp/fleet-r18-<device>-job.log`. **Nothing is committed or pushed from that worktree** while
+PR #362 (the parity work) awaits human review.
+
+## The fixed measurement protocol
+
+- Same binary in every arm of a job; archive fixture prompt; ctx 4096; `-np 1 -fa on`; KV cache q4_0; draft depth
+  through `--spec-draft-n-max`; REPS 3 per run; interleaved arms (old, then every candidate) repeated 6 times.
+- Every run must reproduce the output ids `280359ac9279c7e0` (lossless gate: the target model is unaffected).
+- Job means carry 1 to 3 % of node-state noise, so decisions use paired per-rep differences between interleaved
+  arms, and every job pre-stages its models and waits for an idle node (settle 1500 s) before its timed phase.
+- A kept lever must hold as the flipped default with no knob, and the knob-off arm must restore the old behaviour
+  in the same binary.
+
+## Binary lineage (patch queues on llama.cpp rev `ebd048c8ffbe`)
+
+- **14-patch stack** ("old" in the closed hillclimb): dspark-series, widthlog, opprofile, fusionstats, chunking,
+  unfused, classrun, fusion3d, widebin, slotorder, ctltanh, relbias, mixtail, convstore.
+- **15-patch base**: the 14 + dspark-iq2kernel-cgoh (the kept expert GEMV kernel). This is the `old` arm of fleet
+  round 19 and the backend built by the round-20 floors jobs.
+- **Kept 19**: the 15 + dspark-devtokens, dspark-devtokens-default, dspark-nologits, dspark-nologits-default.
+  This is the shipped-candidate default: no knobs.
+- **Fleet 21 (round 18 only)**: the kept 19 + dspark-cmddump + dspark-hostmark2 (print-only instrumentation).
+
+## Device pool
+
+| gen | machine | hw.model | RAM | GPU cores | JY node | Fleet host | state before round 18 | peak read bandwidth GB/s (measured, round 20) |
+|---|---|---|---|---|---|---|---|---|
+| M1 Ultra | Mac Studio | Mac13,2 | 128 GB | 48 | macstudio-2l0352 | laba0d23b90ae1a | idle (load 1.3), 111 GB free, no model cache, HF 31 MB/s | 778.73 measured (vendor 800: 97.3 %) |
+| M2 | MacBook Air | Mac14,2 | 16 GB | 10 | macbookair-jxgfd4 | lab06f276c764ac.localdomain | colima VM stopped 20:03Z (operator), swap 0.7 GB used, 278 GB free, no cache, HF 31 MB/s | 91.81 measured (vendor 100: 91.8 %) |
+| M3 Ultra | Mac Studio | Mac15,14 | 256 GB | 80 | macstudio-4f19n3 | lab29b8c0006608 | load 2.0, 239 GB free, no cache, HF 31 MB/s | 811.44 measured (vendor 819: 99.1 %) |
+| M6 | Mac mini | Mac18,5 | 24 GB | 12 | macmini-gq7vhw | lab205ff4b1dce3 | **colima VM resident, 12.6 GB** (left running), swap 0.6 GB used, 216 GB free, no cache, HF 31 MB/s | 162.19 / 160.31 measured (a / b; no vendor figure) |
+| M6 | Mac mini | Mac18,5 | 24 GB | 12 | macmini-2x4jx1 | labd70bb7a2699b | idle (load 1.2–1.7), swap 0.7 GB used, 154 GB free, no cache, HF 31 MB/s | 162.19 / 160.31 measured (a / b; no vendor figure) |
+| M5 Pro | Mac mini | Mac17,16 | 48 GB | 20 | macmini-g2hg9f (A) | lab50b18d9f03e1 | model cache present; kept number 105.268 tps | 289.64 measured on A (vendor 307: 94.3 %); B not measured (twin) |
+| M5 Pro | Mac mini | Mac17,16 | 48 GB | 20 | macmini-hk732f (B) | labc136fd0eae3a | model cache present; kept number 103.959 tps | 289.64 measured on A (vendor 307: 94.3 %); B not measured (twin) |
+
+Not in the pool: **M4** (the three M4 16 GB minis are drained; undrain not requested), the M1 16 GB mini (drained),
+and the local M5 Max 128 GB (build and correctness machine only; timings there never count).
+
+## Rounds
+
+| round | date | kind | question / hypothesis | devices | jobs | status | outcome |
+|---|---|---|---|---|---|---|---|
+| 18 | 2026-12-09 | measurement | Does the verify-step cost structure differ by generation? | 7 | 7 | RESULTS 7/7 devices MEASURED | see Findings |
+| 19 | 2026-12-09 | in-situ A/B × 4 devices | Do the kept levers keep their value on the other generations? | 4 | 4 | SUBMITTED 2026-12-09 00:24Z: m1ultra `job_pjykddppjhr0jgc`, m3ultra `job_ecrn4bjkf486xx3`, m6b `job_yqxbv9pd9ztv4fs`, m5pro-a `job_7ds7btg67bdmdb3`; DONE 01:26Z | RESULTS 4/4 devices MEASURED: the three kept levers HOLD on all four (two no-logits verdicts NEUTRAL inside the 1 % band); no default flip | see Round 19 results |
+| 20 | 2026-12-09 | measurement (floors) | What peak bandwidth and what isolated kernel floor does each generation have? | 6 | 6 | SUBMITTED 2026-12-09 04:44Z: m1ultra `job_9hwjssxfd739mxj`, m2air `job_rgwq4wfb8c4nwqj`, m3ultra `job_490qp8qz0qhn25c`, m6a `job_tfqfpnjhqxqk5by`, m6b `job_3gbc4dykfysw32f`, m5pro-a `job_vzjyv75998c7xtd` (bundle `c6f55bc5128a`; validated end to end locally, rc 0); DONE 04:51Z | RESULTS 6/6 devices MEASURED: peak read M1 Ultra 778.73, M2 Air 91.81, M3 Ultra 811.44, M6 162.19 / 160.31 (first figure), M5 Pro A 289.64 GB/s; H1 holds on the M1 Ultra and the M3 Ultra, refuted on the M2 Air and the M5 Pro; H2 holds (the M1 Ultra's expert GEMVs are 3.3–3.9x slower per byte in isolation); the expert GEMV time does not follow the bytes (the `mul_mv_id` kernel works per expert-token pair); nothing kept or reverted | see Round 20 results |
+| 21 | 2026-12-09 | measurement (knob sweep in isolation) | Is the expert GEMV thread shape and kernel variant the fleet runs the best one on each generation? | 6 | 6 | PRE_REGISTERED 2026-12-09 06:15Z (the first record said 06:30Z: corrected, that is later than the write); SUBMITTED 06:43Z: m1ultra `job_whpky998w8wd2bg`, m2air `job_8xb3t33n849jth3`, m3ultra `job_zy6p56p6k9adchr`, m6a `job_d3pcnqnhbx7jzyh`, m6b `job_r3g5cqbm5gv2xmr`, m5pro-a `job_5bb8jxympbt9ey8` (bundle `528df81c4a47`; 58 settings after the amendment below; validated end to end locally, rc 0) | CLOSED INVALID 07:10Z: all six jobs succeeded, but every device fails the validity rule (reference drift 10-48 %); no verdict; candidates selected for round 22 | see Round 21 results |
+| 22 | 2026-12-09 | in-situ A/B (environment knobs, one binary) | Is a different expert-GEMV kernel configuration faster in situ on this device? | 5 | 5 | PRE_REGISTERED 2026-12-09T07:06Z; SUBMITTED 07:10Z: m1ultra `job_ghfhqnzbyp9egjp`, m3ultra `job_vt4x2jwwxv3g47e`, m5pro-a `job_btpxps7bhtfhmqz`, m2air `job_cm11dcmcs7qeb5d`, m6b `job_a95w6tna2fqeceb` (bundle `d78a7095f50b` = the round-19 bundle, the fleet binary; specs validated against the round-19 specs) | nothing KEPT: `bare` / `ns` REJECTED on five devices (ablation kernels, ids differ, −41 % to −85 %); iq4 shapes with identical ids +0.55 % to +2.23 % (M1 Ultra `iq4r8` +2.23 %, M5 Pro A `iq4s1r8` +1.46 %, M2 Air `iq4s1r4` +1.45 %, M3 Ultra +0.55 / +0.61 %), all UNPROVEN (proof line cut); H1 REFUTED, H2 REFUTED, H3 NOT TESTABLE; DONE 2026-12-09T19:05Z | see Round 22 |
+| 23 | 2026-12-09 | in-situ A/B (environment knobs, one binary) | Is an exact gate_up kernel variant, or an iq4 thread shape, faster in situ on this device? | 4 | 4 | PRE_REGISTERED 2026-12-09T08:08:07Z (wording amended 08:11Z, before any submit; the ledger note was first written 08:12Z); SUBMITTED 08:11Z: m5pro-a `job_5dmzwt1sazwmffb`, m3ultra `job_1afbz9gr47rbtp7` (bundle `d78a7095f50b` = the fleet binary; specs validated against the round-19 specs; proof block now keeps 12 distinct lines per run); m1ultra `job_mzy091x03xzn8eq`, m2air `job_26g9jahxww4gtqe` SUBMITTED 18:59Z (about 10 h late: the heartbeat's firings 08:30Z–02:45Z were never processed) | IN FLIGHT at 19:05Z: M5 Pro A `iq4s1r8` KEPT candidate (+2.04 %, se 0.10, 6 / 6, proof 6 / 6; goes to round 24); M3 Ultra nothing kept (`g64` −1.46 % REJECTED, `iq4s1r4` +0.60 % NEUTRAL, `g64iq4s1r4` −0.75 % NEUTRAL); m1ultra measured 20:01Z: `off` +7.69 %, `ru` +7.57 %, `ruoh` +4.89 % KEPT candidates by the rule (job disturbed in its second half); m2air measured 21:13Z: `off` +6.53 % (se 0.95), `ruoh` +7.35 % (se 1.02), 6 / 6 each, KEPT candidates. CLOSED 2026-12-09T21:24:11Z: H1, H2, H4 and H5 hold, H3 refuted; KEPT candidates M5 Pro A `iq4s1r8` (→ round 24), M1 Ultra `off` / `ru` / `ruoh` (→ round 25), M2 Air `off` / `ruoh` (→ round 26); nothing kept on the M3 Ultra; no default changed in this round; fastest measured arm of the round on the M2 Air: `ruoh` 15.654 tok/s (robust mean) | see Round 23 |
+| 24 | 2026-12-09 | in-situ A/B (one backend candidate: the iq4_nl thread shape as the M5-generation default) | Does the kept iq4 shape of round 23 hold as the default in code, with no knob, on both M5 Pro nodes; is the candidate identical in behaviour on the other generations; is another iq4 shape worth a default there? | 4 | 4 | PRE_REGISTERED 2026-12-09T19:09:38Z (before any code): arms and rules below; then local build and correctness check, validated specs, one submit per device (`/tmp/r24/submit.sh`); local build and correctness run passed 19:17Z; specs validated (bundle `98b1f380acf0` = the kept 19 + `dspark-iq4-m5-default.patch`); SUBMITTED 19:19Z: m5pro-a `job_z4fctj7qskvzpw2`, m5pro-b `job_789vwwm97wg43b4` (both running 19:19Z); m1ultra SUBMITTED 20:19Z `job_swfe45etwkepnf3` (its round-23 job ended 20:01Z); m2air SUBMITTED 21:17Z `job_y020nwr9mtaecxx` (its round-23 job ended 21:13Z). RESULTS: M5 Pro A and B measured 19:55-20:02Z, H1 HOLDS on both (+1.99 % and +2.16 %, 6 of 6 pairs each) = KEPT on H1; INTEGRATED 2026-12-09T21:20:55Z: the 20th patch of the kept stack in `job/make_ab15_spec.py` and `job/run_ab_m5pro15.sh` (a first run of the integration script truncated both files at 21:17Z; restored in the same minutes, see the results); H2 and H3 pending on the M1 Ultra and the M2 Air. M1 Ultra measured 21:35Z: H2 VIOLATED (reference pair −1.53 %, se 4.56 %, 3 / 6, on the noisiest job of this device: spreads 16-27 %); H3 nothing kept. **REJECTED 2026-12-09T21:38Z by the rule written before any code ("H2 violated on a device → REJECTED")**: the stack integration is reverted at 21:37:55Z, the standing M5 Pro numbers return to 106.11 / 105.49 (round 18), the round-25 candidate is regenerated against the stack without the round-24 patch; the M2 Air job keeps running and is recorded as evidence; M2 Air result recorded as EVIDENCE ONLY at 2026-12-09T23:33:17Z (job job_y020nwr9mtaecxx): H2 VIOLATED: old against defaults -4.07 % (se 5.14 %, 5 of 6 pairs); round-22 reference pair +1.51 %; gap 5.58 % (limit 1.0 %); candidate runs without a knob pr; the round stays REJECTED | 106.11 / 105.49 (round 18) | see Round 24 |
+| 25 | 2026-12-09 | in-situ A/B (one backend candidate: the reference iq2_xxs gate_up kernel as the default of the M1 generation) | Does the kept gate_up result of round 23 on the M1 Ultra hold as the default in code, with no knob, on a valid job; is `ru` or `ruoh` faster still? | 1 | 1 | PRE_REGISTERED 2026-12-09T20:25:25Z (before any code): arms and rules below; CODE WRITTEN AFTER IT: candidate `dspark-iq2xxs-m1-default.patch` (sha `37e6277be54d`), spec validated (bundle `9ef60a58911b`), local build and correctness run passed 20:40Z; REGENERATED after the rejection of round 24 (written 2026-12-09T21:57:28Z): candidate sha `7979001ed04c` on the stack without the round-24 patch, spec bundle `c2ddb08f5bee` validated, local build and correctness run passed 21:52Z; the round-24 M1 Ultra job has ended and its H2 is VIOLATED (round 24 REJECTED), so `/tmp/r25/submit.sh` submits the regenerated candidate (gate: `/tmp/r25/regenerated.ok`); SUBMITTED 2026-12-09T21:57:36Z, once: `job_mrg00e64zgaxhhw` (marker `/tmp/fleet-r25-m1ultra-submit.log`, bundle `c2ddb08f5bee`; about 65 min on this device; the result is distilled by `/tmp/r25/watch.py`); KEPT 2026-12-09T22:58:53Z (job job_mrg00e64zgaxhhw): H1 HOLDS on a valid job — H1 HOLDS (+3.88 %, se 0.13 %, 6 of 6 pairs, robust-mean gain +3.88 %); integration: INTEGRATED 2026-12-09T22:58:53Z: the round-25 patch is the 16th backend patch of the kept stack (BASE_PATCHES + driver); later specs are gen; the standing M1 Ultra number is 71.732 tok/s | 71.732 tok/s (M1 Ultra, round 25) | see Round 25 |
+| 26 | 2026-12-09 | in-situ A/B (one backend candidate: the exact gate_up kernel `ruoh` as the default of the M2 generation) | Does the kept gate_up result of round 23 on the M2 Air hold as the default in code, with no knob, on a valid job; is the reference kernel (`off`) faster still? | 1 | 1 | PRE_REGISTERED 2026-12-09T21:27:09Z (before any code): arms and rules below; the base of the candidate follows the verdict of round 25; AMENDED 2026-12-09T22:14:58Z after the rejection of round 24: bases without the round-24 patch, both variants rebuilt (A sha `c560d5db28c0` after the regenerated round-25 patch, B sha `e9289e2a2e58` on the 15-patch stack), tooling amended (`/tmp/r26/pick.sh A|B`; `/tmp/r26/submit.sh` refuses until `/tmp/r26/amended.ok` and needs a final verdict of round 25); PREPARED (variant B) 2026-12-09T22:15Z: spec bundle `688f1c40df70` validated, local build + correctness run passed 22:27:02Z; NOT submitted (waits for the end of the round-24 M2 Air job and a final verdict of round 25); PREPARED (variant A) 2026-12-09T22:59Z: round 25 KEPT 22:58:53Z, so variant A is the candidate (sha `c560d5db28c0`); spec bundle `0fd7985f79d5` validated 22:59:11Z; local build + correctness run started 22:59:18Z; NOT submitted (waits for that local check and the end of the round-24 M2 Air job); SUBMITTED 2026-12-09T23:33:33Z (variant A, candidate `c560d5db28c0`, bundle `0fd7985f79d5`): m2air `job_6mjx2jap2e6b5nz`; INVALID 2026-12-10T02:09:07Z (job job_6mjx2jap2e6b5nz): V2: its standard error is 2.47 % over 5 pairs (limit 1.5 % over at least 5); one re-run of the same spec (R26_RERUN=1 bash /tmp/r26/submit.sh); RE-RUN SUBMITTED 2026-12-10T02:11:30Z: m2air `job_9sw57h37z32qbe7` | — | see Round 26 |
+| 27 | 2026-12-09 | in-situ A/B (one backend candidate: the iq4_nl thread shape `(1, 8)` as the default of the M5 generation in code) | Does the twice-measured M5 Pro gain of round 24 hold as the default in code on valid jobs on both nodes, under validity rules written before the data; is the M1 Ultra unchanged; is `(2, 8)` a candidate for the M1 generation? | 2 (+1 control) | 0 | PRE_REGISTERED 2026-12-09T22:50:00Z (before any code): arms, hypotheses, validity with reference bands and decision rule below; the candidate is built after the final verdict of round 26 on the stack as it then stands | — | see Round 27 |
+| 28 | 2026-12-09 | in-situ A/B (environment knobs of the unchanged fleet binary: the exact gate_up kernels `off`, `ru`, `ruoh` against the default `cg_oh`) | Is one of the exact iq2_xxs gate_up kernels faster than the fleet default on the M3 Ultra and on the M6 b, the two devices on which none of the three was ever measured in situ, by a rule written before the data? | 2 | 0 | PRE_REGISTERED 2026-12-09T23:50:07Z (before any spec): arms, hypotheses, validity with reference values and decision rule below; no code in this round; the specs are generated after this registration; SUBMITTED 2026-12-09T23:58:13Z, once each (bundle `288942f0b222`; one binary: the kept stack, 16 backend patches + 4 drafter patches, no candidate): m3ultra `job_vdj5ktnmexy78kh` (23:58:13Z), m6b `job_j62xavvaf1rnsyt` (23:58:14Z) (markers `/tmp/fleet-r28-<label>-submit.log`; the specs were generated and validated after the registration; the local build + correctness run on the M5 Max passed 2026-12-09T23:56:41Z; about 40-60 min per device; the results are distilled by `/tmp/r28/watch.py`); REJECTED 2026-12-10T01:02:38Z (M3 Ultra, job `job_vdj5ktnmexy78kh`): REJECTED on a valid job: `off` -1.36 %, `ru` -0.69 %, `ruoh` -0.40 % (no variant reaches +1.0 %); REJECTED 2026-12-10T01:02:38Z (M6 b, job `job_j62xavvaf1rnsyt`): REJECTED on a valid job: `off` -4.45 %, `ru` -3.82 %, `ruoh` -2.98 % (no variant reaches +1.0 %) | M3 Ultra REJECTED (no exact kernel at +1.0 %); M6 b REJECTED (no exact kernel at +1.0 %) | see Round 28 |
+| 29 | 2026-12-10 | in-situ A/B (one backend candidate per generation: the flash-attention vec configuration at the verify point, as a table row of the GPU family) | Does a flash-attention vec configuration (Q, NE) measured on the device beat, in situ on the fixed protocol, the configuration the tuned table gives the fleet verify point (q4_0 KV, head 128, KV length 4096, batch 8) today, per generation, by a rule written before the data? | 0 | 0 | PRE_REGISTERED 2026-12-10T01:40:18Z (before any code and before any job of this round): mechanism, evidence, the gate of the sweep, arms, hypotheses, validity and decision rule below; stage 1 is a tuner sweep on each device (no code), stage 2 the candidate; READING OF GATE G1 FIXED 2026-12-10T01:59:21Z, before any sweep (see the end of this section: the table gives family 8 (2, 4) at the fleet point; G1 is read on both cells KV 3072 and KV 8192 at batch 8; one re-run of an INVALID sweep); SUBMITTED 2026-12-10T02:14:19Z, once each (bundle `a92194836670`; no code: the kept stack as it stands, 16 backend patches + 4 drafter patches; the tuner `ggml-metal-tuning` is built in the job and runs `fa-vec --dtype q4_0 --dk 128` once): m3ultra `job_3cs4yv30meqxq4m` (02:14:19Z), m6b `job_pcya51xp41nqvwr` (02:14:20Z) (markers `/tmp/fleet-r29-tune-<label>-submit.log`; the specs were generated and validated after the registration and the reading; the real spec command ran end to end on the M5 Max 2026-12-10T02:14:10Z; about 15-30 min per device; the results are distilled by `/tmp/r29/watch.py`); SECOND READING OF THE GATE FIXED 2026-12-10T02:37:34Z, before any result of a sweep was read or distilled (a cell the tuner leaves at its baseline is a clean measurement: its fastest configuration is the minimum of its nine times; the distiller was corrected to the registered definition before any result was distilled); SWEEP M6B (recorded 2026-12-10T02:38:22Z): G1_PASS on first job: family 11; table at the fleet point (1, 1) by baseline (no row for family 11); KV 3072 cell best (2, 4) +81.3 % (noise 0.1 %), KV 8192 cell best (2, 4) +83.7 % (noise 0.0 %) -> CANDIDATE (Q, NE) = (2, 4) | — | see Round 29 |
+
+## Round 20 — the floors of each generation (pre-registered before any job)
+
+**Question.** Two measured denominators per generation: (a) what peak read bandwidth does the GPU of each device
+actually deliver, and (b) what does each matmul and attention shape of one batch-8 verify compute cost in isolation
+(GPU µs per dispatch, GB/s, and how far over the streaming floor)? No model, no server, no tps: pure measurement;
+nothing is kept or reverted and no default changes.
+
+**Hypotheses** (each falsifiable by the job itself).
+
+1. *Peak bandwidth.* Skippy's membench (`crates/skippy-gpu-bench/native/metal/membench_metal.m`, 512 MB read, 20 runs)
+   reads within 5 % of the vendor figure on every generation that has one (M1 Ultra 800, M2 100, M3 Ultra 819, M5 Pro
+   307 GB/s), and the two M6 twins read the same figure within 2 %. If false, every ceiling in the goal section is
+   recomputed from the measured figure: the goal is defined on measured peaks.
+2. *Kernel floor against in-situ cost.* The M1 Ultra's slow matmul class is a property of the kernels in isolation:
+   in `mmbench` its expert GEMVs run 2.6–3.0× slower per byte than the M3 Ultra's for the same shapes, as the in-situ
+   profile shows (133 against 392 GB/s on routed bytes). If false (the isolated kernels are near the M3 Ultra's rate per
+   byte), the M1 Ultra's matmul cost comes from in-situ interleaving or occupancy, and the lever is scheduling, not
+   kernels.
+
+**Method.** One job per device on six devices (M1 Ultra, M2 Air, M3 Ultra, M6 a, M6 b, M5 Pro A), one spec generator
+(`job/make_floors_spec.py`), one bundle: the 15 backend patches of the kept stack + `mmbench_sweep.cpp` + Skippy's
+membench with its standalone entry point + the driver `job/run_floors.sh`. The driver builds libggml from the pinned
+tree with those patches (the Metal backend the server under measurement runs; an rpath check proves the tool loads that
+build), compiles the two tools, cools down 180 s, then runs two passes of membench and of `mmbench-sweep` with four
+argument sets: `8 500 64` (the verify shape), `8 500 50` (the census routed share), `8 500 8` (all tokens on the same
+8 experts: the byte floor), `1 500 8` (the decode shape). The distiller takes the smaller GPU time of the two passes per
+shape and builds the kernel-floor model of the step (dispatch count × isolated GPU µs per shape). No guard runs on the
+M2 Air: the machine is used as it is and its node state is recorded with the result.
+
+**Use.** The measured peaks replace the vendor figures in `/tmp/r18/roofline.py` and the goal table; the per-shape costs
+say, per generation, how much of the in-situ class time is the kernel itself. Rounds 21 onward take their targets from
+the largest in-situ-minus-isolated gaps, one hypothesis and one device per round.
+
+**Decision rule.** None (measurement). Validity: the two membench passes within 5 % of each other; every shape measured
+in both passes; the rpath check passed; the 15 patches applied (the driver exits non-zero otherwise).
+
+Not covered: M5 Pro B (twin of A, within 0.6 % of it in rounds 17–18) and M4 (no device in the pool).
+
+<!-- R20_RESULTS_BEGIN -->
+### Round 20 — results (measured 2026-12-09 04:44–04:51Z; distilled 04:52Z)
+
+Six jobs, one bundle (`c6f55bc5128a`), all six succeeded in 5–6 min each: M1 Ultra 128 GB Mac Studio `job_9hwjssxfd739mxj` (04:50Z); M2 16 GB MacBook Air `job_rgwq4wfb8c4nwqj` (04:51Z); M3 Ultra 256 GB Mac Studio `job_490qp8qz0qhn25c` (04:49Z); M6 24 GB Mac mini (a) `job_tfqfpnjhqxqk5by` (04:49Z); M6 24 GB Mac mini (b) `job_3gbc4dykfysw32f` (04:49Z); M5 Pro 48 GB Mac mini (A) `job_vzjyv75998c7xtd` (04:50Z).
+Validity (all six): the two membench passes within 6.3 % of each other (M2 Air; every other device within 1 %), every shape measured in
+both passes (184 clean `MMBENCH` lines per job, none unparsed), the rpath check passed, the 15 patches applied, libggml built in the job.
+Nothing is kept or reverted (measurement); the results are `results/fleet-r20-<gen>.json`.
+
+**Table A — measured peaks and the ceilings they give.**
+| generation | peak read GB/s (measured, p50) | pass spread | vendor figure | % of vendor | H1 (within 5 %) | FP32 / FP16 TFLOPS | bytes per step (GB, inferred) | streaming floor ms | streaming ceiling tok/s | tps today (round 18) | % of ceiling | x above floor | goal 1/3 of ceiling |
+|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| M1 Ultra | 778.73 | 0.45 % | 800 GB/s | 97.3 % | holds | 8.23 / 11.3 | 10.45 | 13.4 | 560 | 68.83 | 12 % | 8.14x | ≥ 187 (2.7x needed) |
+| M2 Air | 91.81 | 6.3 % | 100 GB/s | 91.8 % | **refuted** | 2.11 / 3.07 | 10.45 | 113.9 | 66 | 15.07 | 23 % | 4.38x | ≥ 22 (1.5x needed) |
+| M3 Ultra | 811.44 | 0.11 % | 819 GB/s | 99.1 % | holds | 19.97 / 21.32 | 10.47 | 12.9 | 620 | 153.29 | 25 % | 4.05x | ≥ 207 (1.3x needed) |
+| M6 a | 162.19 | 0.53 % | none | first figure (twin b 160.3: 1.2 % apart) | no vendor figure: this is the first measured figure (twins compared in the round table) | 4.77 / 8.9 | 10.47 | 64.5 | 124 | 71.74 | 58 % | 1.73x | ≥ 41 (met) |
+| M6 b | 160.31 | 0.17 % | none | first figure | no vendor figure: this is the first measured figure (twins compared in the round table) | 4.78 / 8.91 | 10.47 | 65.3 | 123 | 71.88 | 59 % | 1.70x | ≥ 41 (met) |
+| M5 Pro A | 289.64 | 0.99 % | 307 GB/s | 94.3 % | **refuted** | 7.41 / 13.66 | 10.47 | 36.1 | 221 | 106.11 | 48 % | 2.09x | ≥ 74 (met) |
+
+**Table B — isolated GPU cost per dispatch (8 tokens, 64 distinct experts; the smaller of two passes).** The multiple is over the device's own measured streaming floor; the last column is the M3 Ultra's per-byte speed over the slowest device.
+| shape (8 tokens, 64 distinct experts) | dispatches / compute | MB | M1 Ultra | M2 Air | M3 Ultra | M6 a | M6 b | M5 Pro A | M3 Ultra ÷ slowest (per byte) |
+|---|---:|---:|---|---|---|---|---|---|---:|
+| expert gate_up iq2_xxs [2304x2304x128] | 48 | 87.59 | 872.7 us / 100 GB/s (7.8x) | 2742.3 us / 32 GB/s (2.9x) | 222.3 us / 394 GB/s (2.1x) | 738.7 us / 119 GB/s (1.4x) | 738.3 us / 119 GB/s (1.4x) | 499.2 us / 175 GB/s (1.6x) | 12.3x |
+| expert down q2_0 [1152x2304x128] | 34 | 47.78 | 368.7 us / 130 GB/s (6.0x) | 1098.0 us / 44 GB/s (2.1x) | 94.9 us / 503 GB/s (1.6x) | 380.3 us / 126 GB/s (1.3x) | 382.7 us / 125 GB/s (1.3x) | 269.1 us / 178 GB/s (1.6x) | 11.4x |
+| expert down iq4_nl [1152x2304x128] | 14 | 95.55 | 484.0 us / 197 GB/s (3.9x) | 1725.3 us / 55 GB/s (1.7x) | 144.9 us / 659 GB/s (1.2x) | 651.2 us / 147 GB/s (1.1x) | 663.1 us / 144 GB/s (1.1x) | 406.3 us / 235 GB/s (1.2x) | 12.0x |
+| dense q8_0 [2304x1024] | 96 | 2.51 | 28.4 us / 88 GB/s (8.8x) | 92.5 us / 27 GB/s (3.4x) | 9.1 us / 276 GB/s (2.9x) | 13.8 us / 182 GB/s (0.9x) | 13.3 us / 189 GB/s (0.8x) | 17.0 us / 148 GB/s (2.0x) | 10.2x |
+| dense q8_0 [2304x3480] | 48 | 8.52 | 43.4 us / 196 GB/s (4.0x) | 177.6 us / 48 GB/s (1.9x) | 16.5 us / 516 GB/s (1.6x) | 72.0 us / 118 GB/s (1.4x) | 47.3 us / 180 GB/s (0.9x) | 42.1 us / 202 GB/s (1.4x) | 10.8x |
+| dense q8_0 [3072x2304] | 48 | 7.52 | 37.7 us / 199 GB/s (3.9x) | 103.5 us / 73 GB/s (1.3x) | 22.4 us / 336 GB/s (2.4x) | 97.5 us / 77 GB/s (2.1x) | 44.8 us / 168 GB/s (1.0x) | 61.2 us / 123 GB/s (2.4x) | 4.6x |
+| dense q8_0 [2304x3072] | 48 | 7.52 | 31.0 us / 243 GB/s (3.2x) | 184.8 us / 41 GB/s (2.3x) | 18.9 us / 398 GB/s (2.0x) | 79.4 us / 95 GB/s (1.7x) | 45.9 us / 164 GB/s (1.0x) | 54.5 us / 138 GB/s (2.1x) | 9.7x |
+| control gate q8_0 [4608x64] | 96 | 0.31 | 26.1 us / 12 GB/s | 23.1 us / 13 GB/s | 13.2 us / 23 GB/s | 11.6 us / 27 GB/s | 11.0 us / 28 GB/s | 12.5 us / 25 GB/s | 2.3x |
+| control gate q8_0 [64x4608] | 96 | 0.31 | 17.2 us / 18 GB/s | 26.8 us / 12 GB/s | 11.8 us / 26 GB/s | 15.6 us / 20 GB/s | 12.5 us / 25 GB/s | 8.5 us / 36 GB/s | 3.0x |
+| dense q8_0 [2304x128] | 64 | 0.31 | 19.3 us / 16 GB/s | 19.4 us / 16 GB/s | 10.3 us / 30 GB/s | 7.5 us / 41 GB/s | 13.9 us / 22 GB/s | 19.2 us / 16 GB/s | 2.6x |
+| router f32 [2304x128] | 48 | 1.18 | 20.3 us / 58 GB/s (13.4x) | 32.1 us / 37 GB/s (2.5x) | 8.8 us / 134 GB/s (6.0x) | 7.3 us / 162 GB/s (1.0x) | 7.5 us / 157 GB/s (1.0x) | 6.3 us / 187 GB/s (1.6x) | 5.1x |
+| vocab q6_K [2304x201024] | 1 | 379.94 | 1361.7 us / 279 GB/s (2.8x) | 5660.9 us / 67 GB/s (1.4x) | 564.1 us / 674 GB/s (1.2x) | 2761.0 us / 138 GB/s (1.2x) | 2853.7 us / 133 GB/s (1.2x) | 1474.7 us / 258 GB/s (1.1x) | 10.1x |
+| attention sliding window q7 (3.13 MB) | 40 | 3.13 | 307.6 us / 10 GB/s (76.5x) | 908.4 us / 3 GB/s (26.6x) | 89.7 us / 35 GB/s (23.2x) | 382.1 us / 8 GB/s (19.8x) | 295.7 us / 11 GB/s (15.1x) | 240.3 us / 13 GB/s (22.2x) | 11.7x |
+| attention full q7 (6.18 MB) | 8 | 6.18 | 467.0 us / 13 GB/s (58.9x) | 1346.0 us / 5 GB/s (20.0x) | 140.8 us / 44 GB/s (18.5x) | 517.4 us / 12 GB/s (13.6x) | 573.6 us / 11 GB/s (14.9x) | 342.4 us / 18 GB/s (16.1x) | 8.8x |
+
+Launch floor (`floor_add_1024`, GPU us): M1 Ultra 7.7, M2 Air 4.2, M3 Ultra 4.6, M6 a 2.4, M6 b 2.2, M5 Pro A 4.3.
+
+**Table C — the expert GEMVs against the number of distinct experts.**
+| expert tensor | M1 Ultra | M2 Air | M3 Ultra | M6 a | M6 b | M5 Pro A |
+|---|---|---|---|---|---|---|
+| gate_up iq2_xxs: us at 64 / 50 / 8 distinct experts (MB at 64 / 8) | 872.7 / 771.2 / 709.0 (87.59 / 10.95 MB) | 2742.3 / 2757.2 / 2698.9 (87.59 / 10.95 MB) | 222.3 / 223.2 / 251.9 (87.59 / 10.95 MB) | 738.7 / 800.2 / 766.7 (87.59 / 10.95 MB) | 738.3 / 778.3 / 762.0 (87.59 / 10.95 MB) | 499.2 / 551.7 / 529.1 (87.59 / 10.95 MB) |
+| down q2_0: us at 64 / 50 / 8 distinct experts (MB at 64 / 8) | 368.7 / 380.6 / 361.3 (47.78 / 5.97 MB) | 1098.0 / 1116.0 / 1243.9 (47.78 / 5.97 MB) | 94.9 / 98.7 / 99.0 (47.78 / 5.97 MB) | 380.3 / 376.9 / 367.3 (47.78 / 5.97 MB) | 382.7 / 377.9 / 367.4 (47.78 / 5.97 MB) | 269.1 / 360.8 / 276.4 (47.78 / 5.97 MB) |
+| down iq4_nl: us at 64 / 50 / 8 distinct experts (MB at 64 / 8) | 484.0 / 487.5 / 498.3 (95.55 / 11.94 MB) | 1725.3 / 1720.6 / 1724.4 (95.55 / 11.94 MB) | 144.9 / 176.7 / 142.0 (95.55 / 11.94 MB) | 651.2 / 652.8 / 636.1 (95.55 / 11.94 MB) | 663.1 / 618.6 / 647.2 (95.55 / 11.94 MB) | 406.3 / 404.0 / 384.2 (95.55 / 11.94 MB) |
+
+**Table D — the kernel-floor model against the in-situ class time of round 18 (same device).**
+| generation | matmul: isolated ms (64 distinct) | in-situ ms (round 18) | in-situ − isolated | attention: isolated ms | in-situ ms | in-situ − isolated | depth-7 step ms today | step if the classes cost their isolated time | H2 per byte, M3 Ultra ÷ device (gate_up / q2_0 / iq4_nl / vocab) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| M1 Ultra | 80.20 | 61.30 | -18.91 | 16.04 | 9.34 | -6.70 | 109.2 | 134.8 ms = 55.8 tok/s | 3.9 / 3.9 / 3.3 / 2.4 |
+| M2 Air | 240.36 | 224.03 | -16.33 | 47.10 | 30.09 | -17.01 | 498.8 | 532.2 ms = 14.1 tok/s | 12.3 / 11.4 / 12.0 / 10.1 |
+| M3 Ultra | 25.24 | 25.74 | +0.50 | 4.71 | 3.94 | -0.77 | 52.2 | 52.5 ms = 152.5 tok/s | 1.0 / 1.0 / 1.0 / 1.0 |
+| M6 a | 77.72 | 74.82 | -2.90 | 19.42 | 12.47 | -6.95 | 111.5 | 121.4 ms = 65.9 tok/s | 3.3 / 4.0 / 4.5 / 4.9 |
+| M6 b | 72.69 | 74.76 | +2.08 | 16.42 | 12.45 | -3.97 | 111.3 | 113.2 ms = 70.7 tok/s | 3.3 / 4.0 / 4.6 / 5.1 |
+| M5 Pro A | 54.92 | 49.51 | -5.41 | 12.35 | 6.86 | -5.49 | 75.4 | 86.3 ms = 92.7 tok/s | 2.3 / 2.8 / 2.8 / 2.6 |
+
+**Reading (written after the round).**
+
+1. *H1, peak within 5 % of the vendor figure:* **holds** on the M1 Ultra (97.3 %) and the M3 Ultra (99.1 %); **refuted** on the M2 Air
+   (91.8 %) and on the M5 Pro (94.3 %, by the strict rule). The M6 twins agree within 1.2 % (162.19 and 160.31 GB/s: the first figure for
+   that generation). *measured*. Every ceiling in the goal section is now computed from the measured figure.
+2. *H2, the M1 Ultra's slow expert GEMVs are a kernel property, not in-situ interleaving:* **holds**. *measured*: in isolation the M1 Ultra
+   is 3.9x / 3.9x / 3.3x slower per byte than the M3 Ultra on the same shapes (gate_up / q2_0 / iq4_nl; vocab 2.4x); the M2 Air 10–12x,
+   the M6 3.3–4.5x, the M5 Pro 2.3–2.8x. Inside one device the order is the same everywhere: iq4_nl down streams best, gate_up iq2_xxs worst,
+   and the 379 MB vocab GEMV reaches 1.1–1.4x of the streaming floor on every generation.
+3. *The expert GEMV time does not follow the bytes.* *measured*: with 8x fewer bytes (8 distinct experts instead of 64) the time moves by
+   at most 19 % on any device (table C; the M3 Ultra even takes 13 % longer on gate_up). *inferred*: the kernel does the same work per
+   (expert, token) pair whatever the routing, 64 pairs per dispatch at 8 tokens x top-8, and a byte does not get cheaper when it is shared.
+   So the routed-bytes ceiling over-credits these three ops: reading each distinct expert once would save at most about 20 %.
+4. *Which kernel runs (read from the backend source the jobs built; not a measurement).* `ggml_metal_op_mul_mat_id_use_mm` sends a
+   `MUL_MAT_ID` to the matrix kernel `kernel_mul_mm_id` (which reads each expert once for all its tokens) only at 32 or more tokens; the
+   depth-7 verify compute has 8, so every generation runs the matrix-vector family `kernel_mul_mv_id_<type>_f32`: one column of
+   threadgroups per (expert, token) pair, each column reading and dequantizing its expert's weights, so an expert shared by several
+   tokens is read once per token. Firing proof in the round-18 logs: `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh
+   nsg=2 nr0=4`. The thread shapes are compile-time constants, equal on every generation (`ggml-metal-impl.h`: iq2_xxs 4 rows x 2
+   simdgroups, q2_0 8 x 2, iq4_nl 2 x 2); the iq2_xxs variant `cg_oh` was chosen on the M5 Pro (closed climb, round 2: +3.2 % in situ
+   there); the tensor API is off by default before M5. *inferred*: the fleet runs one thread shape tuned on one generation on all seven.
+5. *Kernel floor against in situ* (*inferred*): on the M3 Ultra (+0.50 ms) and the M6 b (+2.08 ms) the matmul class costs in situ what
+   its kernels cost in isolation. On the M6 a (−2.90), the M5 Pro A (−5.41), the M2 Air (−16.33) and the M1 Ultra (−18.91 ms) the
+   isolated one-node graphs are slower than the in-situ class (cause not identified: fewer rows than 8 in part of the computes, the
+   distinct-expert pattern, interleaving, or timer attribution), so the isolated sums are not a strict floor there. The attention model
+   overestimates on all six (isolated 1.2–1.8x the in-situ time), so "step if the classes cost their isolated time" is a bound on the
+   M3 Ultra only, where it reproduces the measured step (52.5 against 52.2 ms).
+6. *What the expert-GEMV lever is worth* (*inferred* upper bounds on the in-situ numbers, per device in the readings): if every expert GEMV
+   ran at the device's own vocab rate, about M1 Ultra +23 %, M2 Air +23 %, M3 Ultra +12 %, M6 a +6 %, M6 b +4 %, M5 Pro A +15 %;
+   the M1 Ultra at the M3 Ultra's per-byte rate for the same shapes +38 %. The first kernel target of the fleet.
+7. *The goal against measured ceilings:* met on the M6 (58–59 % of 124 tok/s) and the M5 Pro (48 % of 221); to reach one third the M3
+   Ultra needs 1.3x (at least 207 tok/s), the M2 Air 1.5x (22) and the M1 Ultra 2.7x (187).
+8. *Corrections.* The pre-registration's "use" said rounds 21 onward take their targets from the largest in-situ-minus-isolated gap:
+   withdrawn; those gaps are zero or negative on four devices and measure the benchmark's fidelity, not an opportunity. The kernel floors
+   quoted in the goal section before this round (M5 Pro about 47 ms, M3 Ultra about 19 ms, from census r14) are replaced by table D.
+
+Per device:
+
+- **M1 Ultra**
+  - *MEASURED: peak read bandwidth*: 778.73 GB/s (membench p50, the smaller of two passes: 782.23 / 778.73, spread 0.45 %) = 97.3 % of the vendor figure (800 GB/s); FP32 8.23 / FP16 11.30 TFLOPS; H1 (within 5 % of vendor) HOLDS.
+  - *INFERRED: standing against the measured ceiling*: streaming floor 13.4 ms for a depth-7 step (10.45 GB, routed-bytes model) and ceiling 560 tok/s; today 68.83 tok/s = 12 % of the ceiling, 8.14x above the floor; goal (one third) = at least 187 tok/s: 2.7x needed.
+  - *MEASURED: expert GEMVs in isolation (8 tokens, 64 distinct experts, per dispatch)*: gate_up iq2_xxs 872.7 us (100 GB/s, 7.8x over floor); down q2_0 368.7 us (130 GB/s, 6.0x over floor); down iq4_nl 484.0 us (197 GB/s, 3.9x over floor).
+  - *MEASURED: the time does not follow the bytes*: at 64 / 50 / 8 distinct experts (8x fewer bytes at 8): gate_up iq2_xxs 872.7 / 771.2 / 709.0 us; down q2_0 368.7 / 380.6 / 361.3 us; down iq4_nl 484.0 / 487.5 / 498.3 us.
+  - *MEASURED: H2 (kernel property, not in-situ interleaving)*: per byte the M1 Ultra is 3.9 / 3.9 / 3.3x slower than the M3 Ultra on the same shapes in isolation (gate_up / q2_0 / iq4_nl; vocab 2.4x): the same 3-4x as in situ, so the cause is the kernel path and the GPU family, not in-situ interleaving. HOLDS.
+  - *INFERRED: kernel-floor model against in situ*: matmul 80.20 ms in isolation against 61.30 ms in situ (-18.91); attention 16.04 against 9.34 (-6.70); if both classes cost their isolated time the step would be 134.8 ms = 55.8 tok/s. the isolated one-node graphs are slower than in situ (cause not identified): the isolated sums are not a strict floor here.
+  - *INFERRED: value of the expert-GEMV lever*: in situ the three expert signatures cost 46.2 ms of the 109.2 ms step (42 %): gate_up iq2_xxs 31.72 ms (133 GB/s in situ against 100 isolated); down q2_0 8.98 ms (181 GB/s in situ against 130 isolated); down iq4_nl 5.50 ms (243 GB/s in situ against 197 isolated). Upper bounds on the same in-situ basis: if each ran at the device's own vocab rate (isolated 279 GB/s) about +23 % tps; at the M3 Ultra's per-byte rate for the same shape (each of its rates is below this device's peak) about +38 %.
+  - *MEASURED: node state at the end of the job*: load 1.77 2.31 1.95; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;; window 2026-12-09T04:44:43Z .. 2026-12-09T04:50:13Z.
+- **M2 Air**
+  - *MEASURED: peak read bandwidth*: 91.81 GB/s (membench p50, the smaller of two passes: 97.59 / 91.81, spread 6.30 %) = 91.8 % of the vendor figure (100 GB/s); FP32 2.11 / FP16 3.07 TFLOPS; H1 (within 5 % of vendor) REFUTED.
+  - *INFERRED: standing against the measured ceiling*: streaming floor 113.9 ms for a depth-7 step (10.45 GB, routed-bytes model) and ceiling 66 tok/s; today 15.07 tok/s = 23 % of the ceiling, 4.38x above the floor; goal (one third) = at least 22 tok/s: 1.5x needed.
+  - *MEASURED: expert GEMVs in isolation (8 tokens, 64 distinct experts, per dispatch)*: gate_up iq2_xxs 2742.3 us (32 GB/s, 2.9x over floor); down q2_0 1098.0 us (44 GB/s, 2.1x over floor); down iq4_nl 1725.3 us (55 GB/s, 1.7x over floor).
+  - *MEASURED: the time does not follow the bytes*: at 64 / 50 / 8 distinct experts (8x fewer bytes at 8): gate_up iq2_xxs 2742.3 / 2757.2 / 2698.9 us; down q2_0 1098.0 / 1116.0 / 1243.9 us; down iq4_nl 1725.3 / 1720.6 / 1724.4 us.
+  - *MEASURED: H2 (kernel property, not in-situ interleaving)*: per byte this device is 12.3 / 11.4 / 12.0x slower than the M3 Ultra on the same shapes in isolation (gate_up / q2_0 / iq4_nl; vocab 10.1x), the same ordering as in situ: holds (not at issue here).
+  - *INFERRED: kernel-floor model against in situ*: matmul 240.36 ms in isolation against 224.03 ms in situ (-16.33); attention 47.10 against 30.09 (-17.01); if both classes cost their isolated time the step would be 532.2 ms = 14.1 tok/s. the isolated one-node graphs are slower than in situ (cause not identified): the isolated sums are not a strict floor here.
+  - *INFERRED: value of the expert-GEMV lever*: in situ the three expert signatures cost 201.3 ms of the 498.8 ms step (40 %): gate_up iq2_xxs 139.02 ms (30 GB/s in situ against 32 isolated); down q2_0 38.07 ms (43 GB/s in situ against 44 isolated); down iq4_nl 24.18 ms (55 GB/s in situ against 55 isolated). Upper bounds on the same in-situ basis: if each ran at the device's own vocab rate (isolated 67 GB/s) about +23 % tps (the in-situ basis is round 18's flagged class profile of an arm 12.9x slower than clean: indicative only).
+  - *MEASURED: node state at the end of the job*: load 1.88 2.44 2.33; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;; window 2026-12-09T04:44:46Z .. 2026-12-09T04:51:14Z.
+- **M3 Ultra**
+  - *MEASURED: peak read bandwidth*: 811.44 GB/s (membench p50, the smaller of two passes: 811.44 / 812.36, spread 0.11 %) = 99.1 % of the vendor figure (819 GB/s); FP32 19.97 / FP16 21.32 TFLOPS; H1 (within 5 % of vendor) HOLDS.
+  - *INFERRED: standing against the measured ceiling*: streaming floor 12.9 ms for a depth-7 step (10.47 GB, routed-bytes model) and ceiling 620 tok/s; today 153.29 tok/s = 25 % of the ceiling, 4.05x above the floor; goal (one third) = at least 207 tok/s: 1.3x needed.
+  - *MEASURED: expert GEMVs in isolation (8 tokens, 64 distinct experts, per dispatch)*: gate_up iq2_xxs 222.3 us (394 GB/s, 2.1x over floor); down q2_0 94.9 us (503 GB/s, 1.6x over floor); down iq4_nl 144.9 us (659 GB/s, 1.2x over floor).
+  - *MEASURED: the time does not follow the bytes*: at 64 / 50 / 8 distinct experts (8x fewer bytes at 8): gate_up iq2_xxs 222.3 / 223.2 / 251.9 us; down q2_0 94.9 / 98.7 / 99.0 us; down iq4_nl 144.9 / 176.7 / 142.0 us.
+  - *MEASURED: H2 (kernel property, not in-situ interleaving)*: reference device: its kernels set the per-byte mark the other generations are compared with (in situ it is also the fastest). holds (not at issue here).
+  - *INFERRED: kernel-floor model against in situ*: matmul 25.24 ms in isolation against 25.74 ms in situ (+0.50); attention 4.71 against 3.94 (-0.77); if both classes cost their isolated time the step would be 52.5 ms = 152.5 tok/s. in situ costs what its kernels cost in isolation: the isolated sums are close to a strict floor here.
+  - *INFERRED: value of the expert-GEMV lever*: in situ the three expert signatures cost 16.2 ms of the 52.2 ms step (31 %): gate_up iq2_xxs 10.72 ms (392 GB/s in situ against 394 isolated); down q2_0 3.32 ms (490 GB/s in situ against 503 isolated); down iq4_nl 2.13 ms (627 GB/s in situ against 659 isolated). Upper bounds on the same in-situ basis: if each ran at the device's own vocab rate (isolated 674 GB/s) about +12 % tps.
+  - *MEASURED: node state at the end of the job*: load 2.03 2.15 1.96; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;; window 2026-12-09T04:44:55Z .. 2026-12-09T04:49:53Z.
+- **M6 a**
+  - *MEASURED: peak read bandwidth*: 162.19 GB/s (membench p50, the smaller of two passes: 162.19 / 163.05, spread 0.53 %); no vendor figure exists, so this is the first figure for the generation; the twin M6 b read 160.31 GB/s (1.2 % apart); FP32 4.77 / FP16 8.90 TFLOPS.
+  - *INFERRED: standing against the measured ceiling*: streaming floor 64.5 ms for a depth-7 step (10.47 GB, routed-bytes model) and ceiling 124 tok/s; today 71.74 tok/s = 58 % of the ceiling, 1.73x above the floor; goal (one third) = at least 41 tok/s: met.
+  - *MEASURED: expert GEMVs in isolation (8 tokens, 64 distinct experts, per dispatch)*: gate_up iq2_xxs 738.7 us (119 GB/s, 1.4x over floor); down q2_0 380.3 us (126 GB/s, 1.3x over floor); down iq4_nl 651.2 us (147 GB/s, 1.1x over floor).
+  - *MEASURED: the time does not follow the bytes*: at 64 / 50 / 8 distinct experts (8x fewer bytes at 8): gate_up iq2_xxs 738.7 / 800.2 / 766.7 us; down q2_0 380.3 / 376.9 / 367.3 us; down iq4_nl 651.2 / 652.8 / 636.1 us.
+  - *MEASURED: H2 (kernel property, not in-situ interleaving)*: per byte this device is 3.3 / 4.0 / 4.5x slower than the M3 Ultra on the same shapes in isolation (gate_up / q2_0 / iq4_nl; vocab 4.9x), the same ordering as in situ: holds (not at issue here).
+  - *INFERRED: kernel-floor model against in situ*: matmul 77.72 ms in isolation against 74.82 ms in situ (-2.90); attention 19.42 against 12.47 (-6.95); if both classes cost their isolated time the step would be 121.4 ms = 65.9 tok/s. in situ costs what its kernels cost in isolation: the isolated sums are close to a strict floor here.
+  - *INFERRED: value of the expert-GEMV lever*: in situ the three expert signatures cost 56.3 ms of the 111.5 ms step (51 %): gate_up iq2_xxs 35.72 ms (118 GB/s in situ against 119 isolated); down q2_0 12.66 ms (128 GB/s in situ against 126 isolated); down iq4_nl 7.94 ms (169 GB/s in situ against 147 isolated). Upper bounds on the same in-situ basis: if each ran at the device's own vocab rate (isolated 138 GB/s) about +6 % tps.
+  - *MEASURED: node state at the end of the job*: load 1.67 1.75 1.48; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;; window 2026-12-09T04:44:41Z .. 2026-12-09T04:49:51Z.
+- **M6 b**
+  - *MEASURED: peak read bandwidth*: 160.31 GB/s (membench p50, the smaller of two passes: 160.31 / 160.58, spread 0.17 %); no vendor figure exists, so this is the first figure for the generation; the twin M6 a read 162.19 GB/s (1.2 % apart); FP32 4.78 / FP16 8.91 TFLOPS.
+  - *INFERRED: standing against the measured ceiling*: streaming floor 65.3 ms for a depth-7 step (10.47 GB, routed-bytes model) and ceiling 123 tok/s; today 71.88 tok/s = 59 % of the ceiling, 1.70x above the floor; goal (one third) = at least 41 tok/s: met.
+  - *MEASURED: expert GEMVs in isolation (8 tokens, 64 distinct experts, per dispatch)*: gate_up iq2_xxs 738.3 us (119 GB/s, 1.4x over floor); down q2_0 382.7 us (125 GB/s, 1.3x over floor); down iq4_nl 663.1 us (144 GB/s, 1.1x over floor).
+  - *MEASURED: the time does not follow the bytes*: at 64 / 50 / 8 distinct experts (8x fewer bytes at 8): gate_up iq2_xxs 738.3 / 778.3 / 762.0 us; down q2_0 382.7 / 377.9 / 367.4 us; down iq4_nl 663.1 / 618.6 / 647.2 us.
+  - *MEASURED: H2 (kernel property, not in-situ interleaving)*: per byte this device is 3.3 / 4.0 / 4.6x slower than the M3 Ultra on the same shapes in isolation (gate_up / q2_0 / iq4_nl; vocab 5.1x), the same ordering as in situ: holds (not at issue here).
+  - *INFERRED: kernel-floor model against in situ*: matmul 72.69 ms in isolation against 74.76 ms in situ (+2.08); attention 16.42 against 12.45 (-3.97); if both classes cost their isolated time the step would be 113.2 ms = 70.7 tok/s. in situ costs what its kernels cost in isolation: the isolated sums are close to a strict floor here.
+  - *INFERRED: value of the expert-GEMV lever*: in situ the three expert signatures cost 56.4 ms of the 111.3 ms step (51 %): gate_up iq2_xxs 35.76 ms (118 GB/s in situ against 119 isolated); down q2_0 12.72 ms (128 GB/s in situ against 125 isolated); down iq4_nl 7.89 ms (169 GB/s in situ against 144 isolated). Upper bounds on the same in-situ basis: if each ran at the device's own vocab rate (isolated 133 GB/s) about +4 % tps.
+  - *MEASURED: node state at the end of the job*: load 1.28 1.43 1.27; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;; window 2026-12-09T04:44:41Z .. 2026-12-09T04:49:48Z.
+- **M5 Pro A**
+  - *MEASURED: peak read bandwidth*: 289.64 GB/s (membench p50, the smaller of two passes: 289.64 / 292.52, spread 0.99 %) = 94.3 % of the vendor figure (307 GB/s); FP32 7.41 / FP16 13.66 TFLOPS; H1 (within 5 % of vendor) REFUTED.
+  - *INFERRED: standing against the measured ceiling*: streaming floor 36.1 ms for a depth-7 step (10.47 GB, routed-bytes model) and ceiling 221 tok/s; today 106.11 tok/s = 48 % of the ceiling, 2.09x above the floor; goal (one third) = at least 74 tok/s: met.
+  - *MEASURED: expert GEMVs in isolation (8 tokens, 64 distinct experts, per dispatch)*: gate_up iq2_xxs 499.2 us (175 GB/s, 1.6x over floor); down q2_0 269.1 us (178 GB/s, 1.6x over floor); down iq4_nl 406.3 us (235 GB/s, 1.2x over floor).
+  - *MEASURED: the time does not follow the bytes*: at 64 / 50 / 8 distinct experts (8x fewer bytes at 8): gate_up iq2_xxs 499.2 / 551.7 / 529.1 us; down q2_0 269.1 / 360.8 / 276.4 us; down iq4_nl 406.3 / 404.0 / 384.2 us.
+  - *MEASURED: H2 (kernel property, not in-situ interleaving)*: per byte this device is 2.3 / 2.8 / 2.8x slower than the M3 Ultra on the same shapes in isolation (gate_up / q2_0 / iq4_nl; vocab 2.6x), the same ordering as in situ: holds (not at issue here).
+  - *INFERRED: kernel-floor model against in situ*: matmul 54.92 ms in isolation against 49.51 ms in situ (-5.41); attention 12.35 against 6.86 (-5.49); if both classes cost their isolated time the step would be 86.3 ms = 92.7 tok/s. the isolated one-node graphs are slower than in situ (cause not identified): the isolated sums are not a strict floor here.
+  - *INFERRED: value of the expert-GEMV lever*: in situ the three expert signatures cost 37.4 ms of the 75.4 ms step (50 %): gate_up iq2_xxs 23.88 ms (176 GB/s in situ against 175 isolated); down q2_0 8.34 ms (195 GB/s in situ against 178 isolated); down iq4_nl 5.18 ms (258 GB/s in situ against 235 isolated). Upper bounds on the same in-situ basis: if each ran at the device's own vocab rate (isolated 258 GB/s) about +15 % tps.
+  - *MEASURED: node state at the end of the job*: load 1.26 1.51 1.33; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;; window 2026-12-09T04:44:45Z .. 2026-12-09T04:50:48Z.
+<!-- R20_RESULTS_END -->
+
+## Round 21 — the expert GEMV thread shape and kernel variant per generation (pre-registered before any code)
+
+<!-- R21_STATE_BEGIN -->
+**CLOSED 07:10Z: invalid by the validity rule on all six devices** (no verdict). See "Round 21 — results" below; the candidates went to round 22.
+<!-- R21_STATE_END -->
+
+**Question.** Round 20 found that the three expert GEMVs of the batch-8 verify compute cost the same whatever experts
+are used (their time is bound by the work per (expert, token) pair) and that every generation runs the same kernel
+configuration: the `mul_mv_id` family with compile-time thread shapes (iq2_xxs 4 rows x 2 simdgroups, q2_0 8 x 2,
+iq4_nl 2 x 2) and the iq2_xxs variant `cg_oh` chosen on the M5 Pro. In isolation, which of the kernel variants and
+thread shapes that already exist in the backend is the fastest on each generation for the gate_up (iq2_xxs) GEMV and
+the iq4_nl down GEMV, and how far is it from what the fleet binary runs?
+
+**Hypotheses** (each falsifiable by the job itself).
+
+1. *Pre-M3 families.* On the M1 Ultra at least one existing setting beats the default by 15 % or more on at least one
+   of the two sweepable shapes. If false, the existing knobs cannot fix the M1 Ultra's expert GEMVs and the lever
+   needs a kernel that does not exist yet.
+2. *The device the defaults were tuned on.* On the M5 Pro A the default is within 5 % of the best setting on both
+   shapes.
+3. *Fleet.* The best setting is not the same on every generation: at least two generations disagree on the best setting
+   of at least one shape. If false, one default serves the fleet and only its value is at issue.
+
+**Method.** No model, no server, no tps: pure measurement in isolation; nothing is kept or reverted. One job per
+device on the six devices of round 20 (M1 Ultra, M2 Air, M3 Ultra, M6 a, M6 b, M5 Pro A), one bundle: the 15 backend
+patches of the kept stack + `mmbench_sweep.cpp` + the driver `job/run_knobs.sh` (the round-20 build without membench).
+After the build and a cool-down, two passes. Each pass starts and ends with a reference set (the three expert shapes,
+one dense q8_0 shape and the vocab GEMV, no knobs) and runs every setting in between: the gate_up shape under each
+`GGML_METAL_IQ2XXS_MV` variant the backend knows (`off`, `v1`, `r8`, and the v2 modes ref / ns / ng / bare / cg / f16t /
+f16c / mk / mkc / ru / rm / f4t / f4c / g64 / g64m, each with the nobal / bal / oh handoff); the iq4_nl down shape under
+`GGML_METAL_MUL_MV_ID_NSG` x `GGML_METAL_MUL_MV_ID_NR0` (1, 2, 4, 8 each, and unset) and `_SEL`. Pass 2 runs the
+settings in reverse order. The backend prints a firing-proof line per knob (`IQ2XXS_MV_TUNING ... selected=`,
+`MUL_MV_ID_TUNING base=...`); the driver copies it into the job log, and a setting without proof of its kernel is
+recorded as "fell back to the default", never as a measurement of the variant. The distiller reports per device and
+shape the GPU us of every setting (the smaller of the two passes), the best setting, its lead over the default, and the
+drift between the two reference sets. The q2_0 down has no knob (fixed 8 x 2) and is measured in the reference sets only.
+
+**Use.** The winner per device goes to round 22: an in-situ A/B on the M1 Ultra under the fixed protocol (identical
+ids). Only a kept verdict there may change a default, as a per-generation kernel selection in the pipeline getter (no
+knob).
+
+**Decision rule.** None (measurement). Validity: the two reference sets of a pass agree within 5 % on every device but
+the M2 Air (its node has a co-tenant: 10 %), the rpath check passed, the 15 patches applied (the driver exits non-zero
+otherwise).
+
+Not in this round: the q2_0 kernel (no knob), a kernel that dequantizes an expert once for all its tokens (does not
+exist yet), the in-situ value of a setting, and the graph-level node removal (the goal section's first lever: an
+operator decision, a development project).
+
+**Amendment before submit (2026-12-09 06:40Z, after the local end-to-end run, before any job).** The owner/helper handoff
+(`_oh`) is a kernel for six modes only (`ref`, `cg`, `ru`, `rm`, `g64m`, `f4c`: the `IQ2V_KERNEL` list of
+`kernels/mul_mv.metal`); for the other nine modes the name has no kernel and the backend aborts the process (seen locally:
+nine settings, exit 134). They are not swept. The sweep is therefore 58 settings: gate_up 40 (`default`, `off`, `v1`, `r8`,
+15 modes x nobal / bal, the 6 `_oh`) and iq4_nl down 18 (`default`, `NSG` 1 / 2 / 4 / 8, `NR0` 1 / 4 / 8, their 3 x 3 crosses,
+`SEL`; `NR0` = 2 is the default and the override accepts 1, 4 and 8 only). Every setting runs in its own process; a failed
+setting is recorded and the job fails only when a reference run fails. What the proof lines look like: with no knob the
+backend prints `IQ2XXS_MV_TUNING variant=cg_oh selected=1` (the kept default) and nothing for iq4_nl; `off` prints nothing
+(it returns before the proof line). Local end-to-end run (M5 Max, 30 computes, a busy machine: never a fleet number):
+`/tmp/r21/e2e/job-b.log`, 120 processes, all exit 0, every proof line matched its setting; bundle `528df81c4a47`.
+
+### Round 21 — results (measured 2026-12-09 06:43–06:51Z; distilled 06:51Z)
+
+**Outcome: INVALID by the validity rule of the pre-registration on all six devices. No verdict, nothing kept or reverted,
+nothing goes to round 22 as a winner.** Every job succeeded (120 processes each, exit 0, every proof line matched its setting),
+but the reference sets of each pass drift far beyond 5 % (10 % on the M2 Air) on the MoE shapes. The jobs: m1ultra
+`job_whpky998w8wd2bg`, m2air `job_8xb3t33n849jth3`, m3ultra `job_zy6p56p6k9adchr`, m6a `job_d3pcnqnhbx7jzyh`, m6b
+`job_r3g5cqbm5gv2xmr`, m5pro-a `job_5bb8jxympbt9ey8` (bundle `528df81c4a47`; `results/fleet-r21-<gen>.json`, status PARTIAL).
+
+| device | reference drift %: gate_up / q2_0 / iq4_nl / q8_0 / vocab | gate_up GPU us: default -> best by mean (lead) | gate_up, best three by mean | iq4_nl down: default -> best | iq4_nl down, best three by mean |
+| M1 Ultra | 22.95 / 9.37 / 12.41 / 9.14 / 2.03 | 807.8 -> bare 339.1 (138.2 %) | bare 339.1, ns 623.7, ng 639.1 | 581.8 -> r8 453.5 (28.3 %) | r8 453.5, s4r4 455.7, s1r8 458.2 |
+| M2 Air | 1.45 / 15.26 / 9.03 / 67.01 / 0.3 | 2761.3 -> bare 1491.4 (85.1 %) | bare 1491.4, ns 1837.5, ng 2126.2 | 1887.2 -> s1r4 1407.2 (34.1 %) | s1r4 1407.2, r8 1419.1, s1r8 1424.1 |
+| M3 Ultra | 29.91 / 47.87 / 30.12 / 30.74 / 2.51 | 269.9 -> bare 184.1 (46.6 %) | bare 184.1, ng 205.7, bare-bal 216.0 | 201.3 -> s4r8 135.4 (48.7 %) | s4r8 135.4, s1r4 135.6, s8r4 139.7 |
+| M6 a | 16.06 / 1.93 / 16.7 / 73.92 / 3.02 | 822.6 -> ns 725.1 (13.4 %) | ns 725.1, bare 747.0, ng 763.0 | 753.5 -> r4 716.2 (5.2 %) | r4 716.2, s4 724.0, s4r8 731.6 |
+| M6 b | 10.97 / 11.72 / 17.48 / 103.99 / 2.29 | 775.0 -> ns 718.9 (7.8 %) | ns 718.9, bare 729.4, ng 792.5 | 723.0 -> s4 734.9 (-1.6 %) | s4 734.9, s1 741.1, s2 742.0 |
+| M5 Pro A | 10.06 / 14.76 / 22.86 / 153.12 / 2.2 | 549.7 -> bare 441.1 (24.6 %) | bare 441.1, bare-bal 566.8, ng 593.0 | 533.8 -> s1r8 469.9 (13.6 %) | s1r8 469.9, s4r8 472.8, s1r4 484.9 |
+
+Reading (written 07:10Z).
+
+1. *The instrument was at fault, not the kernels* (*measured*, per-pass series of the M3 Ultra log): a setting whose
+   300 computes take 150 ms or more agrees between the two passes to 0.1 % (`f16t` 682.8 / 681.3 us, `mk-bal` 1101.6 /
+   1103.9), a setting in the 170-450 us range varies by up to 45 % (`ng` 172.4 / 239.0, `f4t` 415.0 / 286.1). Each setting is
+   a short process that starts on a cold GPU with 10 warm-up computes; the node load was about 2 on the M3 Ultra.
+   *inferred*: the GPU clock state at the start of a short process decides its mean.
+2. *The pre-registered statistic (the smaller pass) selects lucky passes, not fast kernels* (*measured*: on the M3 Ultra it
+   names `ng`, the mean of both passes names `bare`). The table above therefore uses the mean of both passes, and only as
+   candidate selection.
+3. *Leads far beyond that noise exist* (*measured in isolation, mean of both passes, gate_up `bare` against the default
+   `cg_oh`*): M1 Ultra 807.8 -> 339.1 us (2.4x), M2 Air 2761.3 -> 1491.4 (1.85x), M3 Ultra 269.9 -> 184.1 (1.47x), M5 Pro A
+   549.7 -> 441.1 (1.25x), M6 a 822.6 -> 747.0 (`bare`; `ns` 725.1), M6 b 775.0 -> 729.4 (`ns` 718.9). iq4_nl down thread
+   shapes lead by 12-33 % on the M1 Ultra, the M2 Air, the M3 Ultra and the M5 Pro and by nothing on the M6 b.
+4. *H1, H2, H3: not tested* (the validity rule failed). H3's premise (different best settings per generation) is suggested
+   by the data but not established.
+5. *Consequence*: no rerun of the isolated sweep now. The question that matters for speed is in situ, so the candidates above
+   go to an in-situ A/B on the unchanged fleet binary (round 22); a kept verdict there is the hill-climb step. A rerun of the
+   isolated sweep with a warm-up inside each process is parked (not queued).
+
+
+**Correction after round 22 (08:08Z).** The best gate_up settings of the table above on the M1 Ultra, the M2 Air, the M3 Ultra and the
+M5 Pro (`bare`) and on the M6 (`ns`) are ablation kernels: `kernels/mul_mv.metal` documents `ns`, `ng` and `bare` as "NOT
+bit-identical" (the sign or the codebook removed). They are faster in isolation because they skip work; in situ they change the
+output (round 22). The fastest *exact* settings of the same sweep (mean of both passes, default `cg_oh` in brackets): M1 Ultra `ru`
+698.8 us and the reference kernel `off` 700.7 (807.8), `ru_oh` 738.7; M2 Air `ru_oh` 2351.8 and `ref_oh` 2361.6 (2761.3), `off`
+2478.1; M3 Ultra `g64` 248.8, `r8` 260.4, `off` 265.6 (269.9); M5 Pro A and M6 b: the default is the fastest exact setting.
+
+## Round 22 — the expert-GEMV kernel knobs in situ (pre-registered before any job)
+
+**Interim at 08:08Z (three of five devices distilled: M6 b, M5 Pro A, M3 Ultra).** *measured* `bare` and `ns` change the output
+ids and collapse the draft acceptance (accepted / drafted at depth 7: M6 b defaults 55 / 55, `bare` 2 / 399, `ns` 49 / 93; M5 Pro
+A defaults 55 / 55, `bare` 0 / 413) and run 6.5x (`bare`) and 1.7x (`ns`) slower in situ. *read from the backend source*
+`kernels/mul_mv.metal` marks `ns`, `ng` and `bare` as ablations ("NOT bit-identical": the sign or the codebook removed): they do
+not compute the model, and their isolated speed was the speed of skipped work. Round 21's candidate table ranked them first because
+that sweep timed only, so every `bare` / `ns` arm of this round is void by construction (REJECTED: the ids differ). The iq4_nl
+thread shapes that ran with identical ids: M5 Pro A `s1r8` +1.46 % (6 of 6 pairs, se 0.17 %), M3 Ultra `s4r8` +0.55 % and `s1r4`
++0.61 % (6 of 6 each): consistent, but below the +2.0 % bar of this round, and UNPROVEN because the proof block kept only the first
+four tuning lines of each server log (the iq4_nl line comes later). The distiller was corrected after the first two results (v2: it
+reads every tuning line; an arm whose ids differ is REJECTED; an arm without its proof is UNPROVEN) and both were distilled again
+(the first versions are kept under `results/.superseded/`). The exact variants go to round 23.
+
+**Question.** Set through the environment knobs of the unchanged fleet binary (the kept 19-patch stack of rounds 18 to 20), is
+a different expert-GEMV kernel configuration faster in situ at draft depth 7 on this device, with identical output ids?
+
+**Where the candidates come from.** Round 21's isolated data (candidate selection only: that round gave no verdict). *inferred*
+upper bounds if the in-situ ratios equal the isolated ones (gate_up share of the step from the round-18 class profile and the
+round-20 isolated proportions): M1 Ultra about +20 %, M2 Air about +14 % (its profile is flagged), M3 Ultra about +9 %, M5 Pro A
+about +7 %, M6 b about +2 %.
+
+**Arms** (one binary; interleaved, 6 repetitions; fixed protocol; `old` = the 15-patch fixed stack without the drafter patches,
+as in round 19):
+
+| device | arms after `defaults` | environment of each arm |
+|---|---|---|
+| M1 Ultra | `bare`, `iq4r8`, `iq4s4r4`, `bareiq4r8` | `GGML_METAL_IQ2XXS_MV=bare`; `GGML_METAL_MUL_MV_ID_NR0=8`; `GGML_METAL_MUL_MV_ID_NSG=4 GGML_METAL_MUL_MV_ID_NR0=4`; both `bare` and `NR0=8` |
+| M3 Ultra | `bare`, `iq4s4r8`, `iq4s1r4`, `bareiq4s4r8` | `bare`; `NSG=4 NR0=8`; `NSG=1 NR0=4`; `bare` + `NSG=4 NR0=8` |
+| M5 Pro A | `bare`, `iq4s1r8`, `bareiq4s1r8` | `bare`; `NSG=1 NR0=8`; both |
+| M2 Air | `bare`, `iq4s1r4`, `bareiq4s1r4` | `bare`; `NSG=1 NR0=4`; both |
+| M6 b | `bare`, `ns` | `GGML_METAL_IQ2XXS_MV=bare`; `GGML_METAL_IQ2XXS_MV=ns` |
+
+**Hypotheses** (robust mean tokens/s of an arm against `defaults`, identical ids).
+
+1. *M1 Ultra:* at least one candidate arm is faster than `defaults` by 5 % or more.
+2. *M3 Ultra and M5 Pro A:* at least one candidate arm is faster than `defaults` by 2 % or more.
+3. *Fleet:* the fastest arm is not the same configuration on every device (a per-generation default is needed).
+
+**Decision rule (keep / revert).** An arm is KEPT on a device when every run of every arm reproduces ids
+`280359ac9279c7e0`, the arm's runs carry the backend's proof line for the kernel (`KNOBPROOF tag=<run> ...` in the job log:
+`defaults` = `IQ2XXS_MV_TUNING variant=cg_oh ... selected=1` and no iq4_nl line; `bare` / `ns` = that variant selected; an
+iq4 arm = `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32[_r<n>] nsg=<n> nr0=<m>`), its robust mean is at least +2.0 %
+above `defaults`, and at least 5 of the 6 interleaved pairs favour it. Keeping means round 23: the default for that GPU family
+changes in the pipeline getter (code), verified again with no knobs. Between 0 and +2 %, or split pairs: NEUTRAL. Slower:
+rejected. No default changes in this round.
+
+Not in this round: code changes, a kernel that does not exist yet, the q2_0 down GEMV (no knob), the graph-level node removal
+(the goal section's first lever), M6 a, M5 Pro B. The M2 Air job runs without a guard (operator instruction); its row is
+indicative when its load lines show the co-tenant.
+
+*Record note:* the only code written for this round is the spec generator's optional `--proof-knobs` flag (logging: it copies
+the proof lines of the server logs into the job log; bundle and runs unchanged). It was written minutes before this text; no
+backend code is involved.
+### Round 22 — results (measured 2026-12-09 07:10–09:59Z on five devices; distilled with the v2 distiller, the last two at 18:54Z)
+
+Robust mean tokens/s. Paired gain against `defaults` in the same job (6 interleaved pairs; se = standard error of the pairs).
+`old` = the 15-patch fixed stack without the drafter patches (reference pair, not a candidate).
+
+| device (job) | `old` | `defaults` | arm | robust tps | paired gain | pairs for | ids | verdict |
+|---|---|---|---|---|---|---|---|---|
+| M1 Ultra (`job_ghfhqnzbyp9egjp`) | 66.497 | 67.856 | `bare` | 11.829 | −83.89 % (se 0.98) | 0 / 6 | differ | REJECTED |
+| | | | `iq4r8` (NSG=2, NR0=8) | 69.359 | +2.23 % (se 0.54) | 6 / 6 | same | UNPROVEN (no proof line) |
+| | | | `iq4s4r4` | 68.601 | +1.09 % (se 0.50) | 5 / 6 | same | UNPROVEN (no proof line) |
+| | | | `bareiq4r8` | 12.158 | −83.28 % (se 0.64) | 0 / 6 | differ | REJECTED |
+| M2 Air (`job_cm11dcmcs7qeb5d`) | 14.818 | 15.041 | `bare` | 2.628 | −82.53 % (se 0.27) | 0 / 6 | differ | REJECTED |
+| | | | `iq4s1r4` | 15.261 | +1.45 % (se 0.72) | 5 / 6 | same | UNPROVEN (no proof line) |
+| | | | `bareiq4s1r4` | 2.748 | −81.73 % (se 0.03) | 0 / 6 | differ | REJECTED |
+| M3 Ultra (`job_vt4x2jwwxv3g47e`) | 148.987 | 152.996 | `bare` | 22.415 | −85.35 % (se 0.06) | 0 / 6 | differ | REJECTED |
+| | | | `iq4s4r8` | 153.831 | +0.55 % (se 0.10) | 6 / 6 | same | UNPROVEN (no proof line) |
+| | | | `iq4s1r4` | 153.934 | +0.61 % (se 0.12) | 6 / 6 | same | UNPROVEN (no proof line) |
+| | | | `bareiq4s4r8` | 22.473 | −85.31 % (se 0.07) | 0 / 6 | differ | REJECTED |
+| M5 Pro A (`job_btpxps7bhtfhmqz`) | 102.708 | 104.743 | `bare` | 15.865 | −84.85 % (se 0.03) | 0 / 6 | differ | REJECTED |
+| | | | `iq4s1r8` | 106.275 | +1.46 % (se 0.17) | 6 / 6 | same | UNPROVEN (no proof line) |
+| | | | `bareiq4s1r8` | 16.152 | −84.58 % (se 0.02) | 0 / 6 | differ | REJECTED |
+| M6 b (`job_a95w6tna2fqeceb`) | 71.031 | 72.302 | `bare` | 11.044 | −84.73 % (se 0.02) | 0 / 6 | differ | REJECTED |
+| | | | `ns` | 42.822 | −40.77 % (se 0.04) | 0 / 6 | differ | REJECTED |
+
+`old` against `defaults` (the drafter patches' value, reference): M1 Ultra +2.08 % (se 1.05, 5 / 6), M2 Air +1.51 % (se 0.18, 6 / 6),
+M3 Ultra +2.69 % (se 0.07, 6 / 6), M5 Pro A +1.99 % (se 0.22, 6 / 6), M6 b +1.79 % (se 0.04, 6 / 6). Every device: `ab rc=0`, one
+record per run, ids `280359ac9279c7e0` in the `old`, `defaults` and iq4 arms. Jobs: `results/fleet-r22-<device>.json`.
+
+**Result by the rule of this round: nothing is KEPT on any device.** Every `bare` / `ns` arm is REJECTED (the ids differ: these
+kernels do not compute the model). The iq4_nl thread-shape arms keep the ids but are below the +2.0 % bar on the M2 Air, the M3
+Ultra and the M5 Pro A, and the one arm above it (M1 Ultra `iq4r8`, +2.23 %, 6 of 6) is UNPROVEN: its proof line is not in the job
+log, so it is not eligible for a keep.
+
+**Hypotheses.**
+1. *M1 Ultra, at least one candidate arm at least +5 % over `defaults`:* REFUTED. The only arm above +5 % is `bare` (−84 % in
+   situ, ids differ). The fastest arm with identical ids is `iq4r8` at +2.23 % (se 0.54 %).
+2. *M3 Ultra and M5 Pro A, at least one candidate arm at least +2 %:* REFUTED on both (largest gain with identical ids: +0.61 %
+   and +1.46 %).
+3. *Fleet, the fastest arm is not the same configuration on every device:* NOT TESTABLE in this round. The M6 b ran no iq4 arm,
+   no device ran more than two iq4 shapes, and on the M1 Ultra the two shapes differ by less than their standard errors
+   (+2.23 ± 0.54 % against +1.09 ± 0.50 %). Deferred to round 24, which runs the remaining shapes with proof.
+
+**Readings** (written 2026-12-09T19:05Z).
+- *measured* A kernel that skips the codebook or the sign does not compute the model: the ids differ on every device, the draft
+  acceptance collapses in situ (accepted / drafted at depth 7: M6 b `defaults` 55 / 55, `bare` 2 / 399, `ns` 49 / 93; M5 Pro A
+  `defaults` 55 / 55, `bare` 0 / 413) and the step takes 1.7x (`ns`) to 6.5x (`bare`) longer, although the same kernels are up to
+  2.4x faster in isolation (round 21). An isolated timing without an output check ranks skipped work first.
+- *measured* The iq4_nl thread shape (NSG / NR0 of `kernel_mul_mv_id_iq4_nl_f32`) is a small, repeatable effect with identical
+  ids: +0.55 % to +2.23 %, 5 or 6 of 6 pairs, on four devices. Re-measured in round 23 on the M3 Ultra (+0.61 % then +0.60 %) and
+  the M5 Pro A (+1.46 % then +2.04 %).
+- *inferred* The iq4_nl shape is worth about +2 % on the M5 Pro and (if its proof holds) on the M1 Ultra, about +0.6 % on the M3
+  Ultra, and +1 % to +1.5 % on the M2 Air, where one pair in six went against it (se 0.72 %: its load is not under control).
+- *measured* The proof block of this round cut the iq4_nl line (it kept the first four tuning lines of a server log). Fixed in the
+  spec generator before round 23 (up to 12 distinct lines); the M3 Ultra and M5 Pro A logs of round 23 carry the line
+  (`MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128`).
+
+## Round 23 — the exact gate_up kernel variants in situ, and the iq4 thread shape with its proof (pre-registered before any job)
+
+**Question.** Through the environment knobs of the unchanged fleet binary (the round-19 bundle, no code change), is an *exact*
+gate_up kernel variant, or an iq4_nl thread shape, faster in situ at depth 7 on this device, with the output ids unchanged and
+the proof of the kernel in every run?
+
+**Where the candidates come from.** Round 22 showed that the fastest settings of round 21 on the gate_up tensor (`bare`, `ns`)
+are ablations: they do not compute the model. The exact variants of the same sweep (per `kernels/mul_mv.metal`: `off` = the
+reference kernel, `ru` = the reference arithmetic with the lattice-vector body unrolled, `g64` = the lattice vector as one 64-bit
+load; the sign handling is exact in each) are 8-15 % faster than the kept default `cg_oh` in isolation on the pre-M3 generations
+and on the M3 Ultra, while on the M5 Pro and the M6 the default is the fastest exact setting. *inferred from an instrument that
+failed its own validity rule: candidate selection only.* The iq4_nl thread shapes come from round 22 (identical ids, 6 of 6 pairs,
++0.55 % to +1.46 %, no proof line in the log).
+
+**Arms** (each device: `old` | `defaults` | the candidates; 6 interleaved repetitions; KNOBPROOF lines per run, now up to 12
+distinct lines per server log):
+
+| device | arms (environment of the candidate) | inferred upper bound |
+|---|---|---|
+| M1 Ultra | `off` (GGML_METAL_IQ2XXS_MV=off); `ru` (=ru); `ruoh` (=ru_oh) | gate_up about 29 % of the step x 13-15 % = about +4 % |
+| M2 Air | `off`; `ruoh` | about +4 % |
+| M3 Ultra | `iq4s1r4` (GGML_METAL_MUL_MV_ID_NSG=1, GGML_METAL_MUL_MV_ID_NR0=4); `g64` (IQ2XXS_MV=g64); `g64iq4s1r4` (both) | about +2 % |
+| M5 Pro A | `iq4s1r8` (NSG=1, NR0=8) | about +1.5 % (round 22: +1.46 %) |
+
+Not in this round: the M6 b (its default is the fastest exact setting and its iq4 shapes gave nothing), any ablation kernel
+(`ns`, `ng`, `bare`), code changes, a kernel that does not exist yet, M5 Pro B.
+
+**Hypotheses.** H1 (M1 Ultra): at least one of `off`, `ru`, `ruoh` is at least +2.0 % over `defaults`. H2 (M2 Air): `off` or
+`ruoh` at least +2.0 %. H3 (M3 Ultra): `iq4s1r4`, `g64` or `g64iq4s1r4` at least +2.0 % (expected small). H4 (M5 Pro A): the
+iq4 thread shape replicates: pooled over round 22 (6 pairs, +1.46 %, se 0.17 %) and round 23 (6 pairs) the paired mean is at least
++1.0 % with a pooled standard error of at most 0.3 % and at least 11 of 12 pairs in favour. H5: the fastest exact configuration
+is not the same on every generation.
+
+**Decision rule** (written 2026-12-09T08:08:07Z, before any round-23 data).
+- Gate_up arms (`off`, `ru`, `ruoh`, `g64`, and the combined arm `g64iq4s1r4`, which has no round-22 pairs of its own): KEPT candidate when every run reproduces ids `280359ac9279c7e0`, every run carries
+  the proof of its kernel (for `off`, which prints nothing by design: no tuning line in that run's server log while other runs of
+  the same job carry theirs), the paired mean AND the robust-mean gain over `defaults` are at least +2.0 %, and at least 5 of 6
+  pairs favour it. 0 to +2 % = NEUTRAL; slower = REJECTED; different ids = REJECTED.
+- iq4 arms (`iq4s1r4`, `iq4s1r8`; small-effect rule, new for this round; round 22 keeps its own +2.0 % bar and its iq4 arms stay NEUTRAL there):
+  KEPT candidate when every run of this round reproduces the ids and carries the line
+  `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r<n>` with the arm's nsg / nr0, and the pairs pooled over round 22 and round
+  23 give a paired mean of at least +1.0 %, a standard error of at most 0.3 % and at least 11 of 12 pairs in favour (the M3 Ultra
+  arms pooled with their round-22 pairs therefore need a round-23 mean of about +1.4 % or more).
+- A KEPT arm goes to round 24: the default flipped for that GPU family in the pipeline getter (code), verified with no knobs.
+- Validity as in round 22: `ab rc=0`, one RAWRESULT per run, the ids in the `defaults` and `old` arms.
+
+**Scheduling.** A device is submitted only once its round-22 job has ended (one job per device at a time; the M2 Air is left
+alone otherwise).
+
+<!-- r23-results-begin -->
+### Round 23 — results (final, written 2026-12-09T21:24:11Z: M5 Pro A and M3 Ultra measured 2026-12-09 08:11–11:35Z; M1 Ultra 18:59–20:01Z; M2 Air 18:59–21:13Z, distilled 21:15Z)
+
+| device (job) | `old` | `defaults` | arm | robust tps | paired gain | pairs for | proof (runs) | verdict |
+|---|---|---|---|---|---|---|---|---|
+| M5 Pro A (`job_5dmzwt1sazwmffb`) | 103.191 | 104.875 | `iq4s1r8` | 107.018 | +2.04 % (se 0.10) | 6 / 6 | 6 | **KEPT candidate** |
+| M3 Ultra (`job_1afbz9gr47rbtp7`) | 148.856 | 152.987 | `iq4s1r4` | 153.900 | +0.60 % (se 0.15) | 6 / 6 | 6 | NEUTRAL (pooled mean +0.60 % < +1.0 %) |
+| | | | `g64` | 150.751 | −1.46 % (se 0.05) | 0 / 6 | 6 | REJECTED |
+| | | | `g64iq4s1r4` | 151.843 | −0.75 % (se 0.16) | 0 / 6 | 6 | NEUTRAL |
+| M1 Ultra (`job_mzy091x03xzn8eq`) | 65.574 | 67.94 | `off` | 71.588 | +7.69 % (se 2.43) | 6 / 6 | 6 | **KEPT candidate** by the rule; job disturbed in its second half (reading below) |
+| | | | `ru` | 71.499 | +7.57 % (se 2.48) | 6 / 6 | 6 | **KEPT candidate** by the rule; same disturbance |
+| | | | `ruoh` | 69.802 | +4.89 % (se 2.16) | 5 / 6 | 6 | **KEPT candidate** by the rule; unstable in this job |
+| M2 Air (`job_26g9jahxww4gtqe`) | 14.267 | 14.590 | `off` | 15.533 | +6.53 % (se 0.95) | 6 / 6 | 6 | **KEPT candidate** |
+| | | | `ruoh` | 15.654 | +7.35 % (se 1.02) | 6 / 6 | 6 | **KEPT candidate** |
+
+`old` against `defaults`: M5 Pro A +1.64 % (se 0.19, 6 / 6); M3 Ultra +2.78 % (se 0.21, 6 / 6). Both devices: `ab rc=0`, one record
+per run, ids `280359ac9279c7e0` in every run, and the backend's proof line in every candidate run. M2 Air −4.36 % (se 5.22 %, 5 / 6), driven by the first run of `old` (reading below).
+
+**M5 Pro A — H4 HOLDS: the first KEPT candidate of the fleet program.** The iq4_nl thread shape `NSG=1, NR0=8`
+(`kernel_mul_mv_id_iq4_nl_f32_r8`) against the defaults `NSG=2, NR0=2`: +2.04 % (se 0.10 %), 6 of 6 pairs, robust-mean gain +2.04 %,
+proof in 6 of 6 runs. Pooled with the six round-22 pairs of the same arm (+1.46 %): paired mean +1.75 % over 12 pairs, 12 of 12 in
+favour, standard error 0.11 %: the small-effect rule of this round is met (at least +1.0 %, se at most 0.3 %, at least 11 of 12).
+Per pair this round: 2.48, 1.86, 1.82, 2.06, 2.05, 1.98 %.
+
+**M3 Ultra — H3 REFUTED: nothing kept.** `g64` (an exact variant, 8 % faster than the default in isolation) is 1.46 % slower in
+situ with 0 of 6 pairs for it. `iq4s1r4` is +0.60 % with proof, but pooled with round 22 (+0.61 %) the mean is +0.60 %: below the
++1.0 % of the small-effect rule, so NEUTRAL. The combined arm `g64iq4s1r4` is −0.75 % (0 of 6): NEUTRAL by the gate_up rule, and it
+shows that the `g64` loss is not offset by the iq4 shape. The isolated lead of `g64` on this device (248.8 against 269.9 us) does
+not reach the step: *inferred* the gate_up GEMV is a smaller share of the M3 Ultra step than the isolated sweep assumes, or the
+kernel's extra registers cost more next to the other work of the step.
+
+**M1 Ultra — H1 HOLDS by the rule of this round, with a validity caveat (written 2026-12-09T20:25:25Z).**
+- *measured*: tokens/s per run — `old` 67.73, 67.66, 53.88, 67.73, 55.45, 59.18 (robust 65.574); `defaults` 69.10, 69.07,
+  68.15, 68.71, 60.09, 64.68 (67.94); `off` 72.53, 71.93, 71.85, 71.86, 71.89, 69.46 (71.588); `ru` 71.80, 71.84, 71.78, 71.93,
+  71.89, 69.75 (71.499); `ruoh` 72.96, 72.75, 72.77, 65.14, 66.42, 68.79 (69.802). Ids identical in every run, the proof in
+  every arm, 54 of 58 drafted tokens accepted in every arm (this device's normal, the same as in round 22), settle 1501 s, load
+  1.34, no thermal warning.
+- *measured*: the validity that round 23 pre-registered (`ab rc=0`, one record per run, ids in `old` and `defaults`) is met,
+  so the verdicts of its rule stand: `off` +7.69 % (se 2.43 %), `ru` +7.57 % (se 2.48 %), `ruoh` +4.89 % (se 2.16 %), each
+  with a robust-mean gain of +5.37 %, +5.24 % and +2.74 %.
+- *measured*: the job is disturbed in its second half. From the third repetition on, `old`, `defaults` and `ruoh` lose up to
+  20 %, while `off` and `ru` keep 71.8-72.5 tokens/s through the fifth run and lose only 3 % in the sixth
+  (69.46 and 69.75). The reference pair `old` against `defaults`
+  reads +8.28 % (se 3.9 %; pairs 2.02, 2.09, 26.48, 1.44, 8.36, 9.30 %) against the round-22 reference of this device,
+  +2.08 % (se 1.05 %). The rule of this round had no reference-pair band, so its magnitudes are inflated by the two slow
+  `defaults` runs.
+- *measured*: the undisturbed first four pairs give `off` +4.8 % (4.97, 4.14, 5.43, 4.59 %) and `ru` +4.5 % (3.91, 4.01, 5.34,
+  4.70 %); `ruoh` +5.9 % on its first three pairs, then -5.19, +10.53, +6.35 %. `off` and `ru` are equal within noise (their
+  pair differences: +1.06, +0.13, +0.09, -0.11, 0.00, -0.44 %).
+- *guess*: the three slow arms are the three that run an owner/helper-handoff kernel (`cg_oh` in `old` and `defaults`, `ru_oh`),
+  the two steady arms run the reference kernel and `ru`. A sustained-load property of that kernel class would explain the
+  pattern as well as an outside disturbance does; one job cannot separate the two.
+- Consequence: the candidates of this device go to round 25 as `off` (chosen: the reference kernel as the M1-generation
+  default in code) with `ru` and `ruoh` as measured arms, and round 25 carries a reference-pair validity band.
+
+**M2 Air — H2 of round 23 HOLDS (written 2026-12-09T21:24:11Z).**
+- *measured*: tokens/s per run — `old` 22.43, 14.45, 13.97, 14.53, 14.39, 14.00; `defaults` 15.60, 14.54, 14.21, 14.57, 14.45, 14.17; `off` 16.02, 15.37, 15.50, 15.82, 15.29, 15.19; `ruoh` 16.07, 15.50, 15.62, 15.94, 15.60, 15.20 (robust means 14.267, 14.590,
+  15.533, 15.654). Ids `280359ac9279c7e0` in every run; proof in 6 of 6 runs of `ruoh` (`IQ2XXS_MV_TUNING
+  variant=ru_oh smem=2560 selected=1` and `kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh nsg=2 nr0=4 smem=2560`); `off` is silent in its
+  6 runs while every other run of the job prints its tuning line (its proof, as pre-registered); 54 of 58 drafted tokens
+  accepted in every arm; `ab rc=0`.
+- *measured*: `off` against `defaults` +6.53 % (se 0.95 %; pairs 2.71, 5.74, 9.1, 8.59, 5.82, 7.18), robust-mean gain +6.46 %;
+  `ruoh` +7.35 % (se 1.02 %; pairs 2.99, 6.62, 9.98, 9.38, 7.95, 7.21), robust-mean gain +7.29 %; 6 of 6 pairs for both. The rule of this
+  round is met by both arms.
+- *measured*: `ruoh` against `off` run by run: +0.78 % (se 0.28 %): equal within the noise of this device.
+- *measured, validity caveat*: the first timed run of `old` is 22.43 tokens/s, 57 % over its other five
+  (13.97-14.53); every arm runs its first repetition fastest (`defaults` +8.0 %, `off` +4.2 %, `ruoh` +3.0 %
+  over the lower median). The reference pair `old` against `defaults` therefore reads −4.36 % (se 5.22 %; pairs -30.44, 0.64, 1.71, 0.26, 0.43, 1.22);
+  without the first pair it is +0.85 % over 5 of 5 pairs, against the round-22 reference of this device, +1.51 %.
+- *measured*: the device was not quiet: the settle phase stopped at its 2412 s cap (1-min load 2.25, limit 1.5); load 1.96-2.04
+  at the start and 1.82-1.96 at the end of the timed phase; no thermal warning; spreads 10 % (`defaults`), 5 %
+  (`off`), 6 % (`ruoh`), 61 % (`old`; 4.0 % without its first run). The numbers of this device are
+  a lower bound: another project's colima VM shares it (the operator knows).
+- *inferred*: the anomaly touches only the `old` arm, which no decision pair uses: both decision pairs compare `defaults`
+  with a candidate, they agree in all 12 pairs, and their smallest gain (2.71 %) is in the disturbed first pair.
+- *guess*: the `old` binary (the stack without the drafter patches: more host work per token) gains the most when the
+  constant background load pauses, as it apparently did at the start of the timed phase; one job cannot say more.
+- Consequence: round 26 = `ruoh` as the default of the M2 generation in code (fastest exact setting in isolation in round 21,
+  2351.8 against 2478.1 us for `off`; +7.35 % in situ), verified with no knobs on this device, with a validity rule for
+  the reference pair that leaves its first pair out.
+
+**Round 23 — final verdicts (written 2026-12-09T21:24:11Z).**
+- H1 (M1 Ultra): HOLDS by the rule of the round (`off` +7.69 %, `ru` +7.57 %, `ruoh` +4.89 %), with the caveat that the job
+  was disturbed in its second half; conservative `off` +4.8 % on the undisturbed pairs. Goes to round 25 as `off`.
+- H2 (M2 Air): HOLDS (`off` +6.53 %, `ruoh` +7.35 %). Goes to round 26 as `ruoh`.
+- H3 (M3 Ultra): REFUTED. The best arm, `iq4s1r4`, is +0.60 % (below the +1.0 % of the small-effect rule); `g64` is −1.46 %.
+- H4 (M5 Pro A): HOLDS. `iq4s1r8` +2.04 % this round, +1.75 % pooled over 12 pairs (se 0.11 %); kept as the default of the
+  M5 generation in round 24 (H1 of that round).
+- H5: HOLDS. The fastest exact configuration is not the same on every generation: M1 Ultra the reference kernel (`off`) or
+  `ru`; M2 Air `ruoh`, then `off`; M3 Ultra the default (nothing kept); M5 Pro the default gate_up kernel with the iq4 shape
+  (1, 8).
+- Outcome: **KEPT candidates** M5 Pro A `iq4s1r8` (→ round 24), M1 Ultra `off`, `ru`, `ruoh` (→ round 25), M2 Air `off`,
+  `ruoh` (→ round 26); **nothing kept on the M3 Ultra**. No default changed in this round: every arm was an environment knob.
+
+**Instrument note (2026-12-09T19:05Z).** The first distil of these two results reported `proof 0` for every pure iq4 arm and the
+verdict UNPROVEN. The cause was in the round-23 distiller, not in the data: for an arm without the `g64` prefix its proof lookup
+used the empty prefix as the key and returned before reading the iq4_nl line. The job logs carried the line all along
+(`MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128` in all 6 runs of the M5 Pro A arm, `_r4 nsg=1 nr0=4`
+on the M3 Ultra). The distiller was corrected (`(m.group(1) or 'defaults')`), the M3 Ultra result was distilled again from the same
+log (the first version is kept under `results/.superseded/fleet-r23-m3ultra.v1-proof-parser-defect.json`); no number changed, only
+the proof fields and the verdicts that depend on them (M3 Ultra `iq4s1r4`: UNPROVEN → NEUTRAL; M5 Pro A `iq4s1r8`: UNPROVEN → KEPT
+candidate). The round-22 results keep their UNPROVEN verdicts: their logs do not contain the iq4_nl line.
+<!-- r23-results-end -->
+
+## Round 24 — the iq4_nl thread shape as the default of the M5 generation in code, verified with no knobs (pre-registered before any code)
+
+**Question.** Round 23 kept one candidate: on the M5 Pro A the iq4_nl expert-GEMV thread shape `NSG=1, NR0=8` (set through the
+environment knobs) is +2.04 % over the defaults (6 of 6 pairs, proof in 6 of 6 runs). Does the gain hold when that shape is the
+*default in code* for the M5 generation and no knob is set? And on the generations whose code path does not change: does the
+candidate binary behave exactly like the fleet binary, and is another iq4_nl shape worth a default there (proof in every run)?
+
+**The candidate (one code change, backend).** `ggml_metal_library_get_pipeline_mul_mv_id`, `case GGML_TYPE_IQ4_NL`
+(`ggml-metal-device.cpp`): when nothing overrides the thread shape (no `GGML_METAL_MUL_MV_ID_*` knob, no SoA repack, no SEL
+experiment) and the device is of the M5 generation (`GGML_METAL_DEVICE_M5`, `_M5_PRO`, `_M5_MAX`, `_M5_ULTRA`), the shape is
+`(1, 8)` and the kernel symbol is `kernel_mul_mv_id_iq4_nl_f32_r8` — the pipeline the knob arm ran in round 23. Every other
+generation keeps the M1-era `(2, 2)`; the knobs keep precedence. No other tensor type, no other pipeline changes. The function
+receives the device (it has only the library and the tensor today).
+
+**Why the device id and not the Metal family.** *measured 2026-12-09 on the local M5 Max (the backend's own log line):* this M5
+reports `MTLGPUFamilyApple10`, the number the M4 also has, so `props.gpu_family` cannot separate an M4 from an M5;
+`props.device_id` is parsed from the Metal device name and can. Round 23's rule said "the default flipped for that GPU family":
+it is read here as the M5 generation (four device ids), not as Metal family 10 (which would include the M4, a generation without
+a device in the pool and without a measurement).
+
+**How the flip is measured in situ.** The harness builds two binaries per job: `old` = the 15-patch fixed stack (no drafter
+patches) and the candidate = the fleet stack (the kept 19) + the one candidate patch. The fleet binary itself is not a third
+binary, so the flip gets its own pair *on the candidate binary*: `defaults` (no environment knob at all) against `stock`
+(the same binary with `GGML_METAL_MUL_MV_ID_NSG=2`, which selects exactly the pipeline the fleet binary runs by default:
+`kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2`). Both arms carry the proof of their pipeline; the only difference between them is
+the pipeline. *checked in the backend source:* the knob variables are read in the IQ4_NL branch only, and the round-23 proof
+lines show the iq2_xxs and q2_0 pipelines unchanged under the knobs.
+
+**Arms** (fixed protocol; 6 interleaved repetitions; `old` = the 15-patch fixed stack, reference only).
+
+| device | arms | environment of the arm |
+|---|---|---|
+| M5 Pro A (macmini-g2hg9f) | `old` \| `defaults` \| `stock` \| `iq4s2r4` \| `iq4s4r8` | none; `NSG=2`; `NSG=2 NR0=4`; `NSG=4 NR0=8` |
+| M5 Pro B (macmini-hk732f) | `old` \| `defaults` \| `stock` | none; `NSG=2` |
+| M1 Ultra | `old` \| `defaults` \| `iq4s2r8` \| `iq4s1r8` \| `iq4s4r8` | none; `NSG=2 NR0=8`; `NSG=1 NR0=8`; `NSG=4 NR0=8` |
+| M2 Air | `old` \| `defaults` \| `iq4s1r4` \| `iq4s1r8` | none; `NSG=1 NR0=4`; `NSG=1 NR0=8` |
+
+Not in this round: the M3 Ultra (its iq4 shapes are +0.55 % to +0.61 %: NEUTRAL in two independent jobs; its exact gate_up
+variants lost in situ), the M6 b (in isolation its default is within 0.5 % of every iq4 shape), the M4 (no device), the M5, M5 Max
+and M5 Ultra (no fleet device; the local M5 Max serves as a build and correctness check only and its numbers never count).
+
+**Hypotheses** (written 2026-12-09T19:09Z, before any code and before any round-24 data).
+- **H1 (the flip holds; M5 Pro A and M5 Pro B, each on its own):** `defaults` (no knob) against `stock` (same binary, the fleet
+  pipeline): paired mean at least +1.0 %, standard error at most 0.3 %, at least 5 of 6 pairs in favour, ids `280359ac9279c7e0`
+  in every run, the line `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128` in every `defaults` run
+  and `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128` in every `stock` run.
+- **H2 (no change on an unchanged generation; M1 Ultra and M2 Air):** `defaults` (candidate, no knob) against `old` behaves like
+  the round-22 / round-23 reference pair of the same device (drafter patches only: M1 Ultra +2.08 %, M2 Air +1.51 %): the paired
+  mean lies within 1.0 % of that number with at least 5 of 6 pairs in favour, and the ids are identical.
+- **H3 (iq4 shapes on the other generations; the small-effect rule of round 23, unchanged):** an iq4 arm is a KEPT candidate
+  when every run of this round reproduces the ids and carries its proof line, and its pairs pooled with the round-22 pairs of the
+  same arm (M1 Ultra `iq4r8` = `iq4s2r8`: +2.23 %, se 0.54 %; M2 Air `iq4s1r4`: +1.45 %, se 0.72 %) give a paired mean of at
+  least +1.0 %, a standard error of at most 0.3 % and at most one pair against of the pool; an arm without round-22 pairs is
+  judged on its own 6 pairs by the same three limits.
+- **H4 (M5 Pro A only, exploration around the new default):** `iq4s2r4` or `iq4s4r8` against `defaults` reaches the same three
+  limits on 6 pairs (at least +1.0 %, se at most 0.3 %, at least 5 of 6, proof): a shape better still.
+
+**Decision rule (keep / revert).**
+- H1 holds on both nodes → **KEPT**: the candidate patch becomes part of the kept stack (the default of the M5 generation in
+  code); the fleet binary changes (new bundle digest); the standing M5 Pro number becomes the measured `defaults` mean of this
+  round (kept numbers only from measured means); the knobs stay as overrides.
+- H1 fails on a node (mean below +1.0 %, se above 0.3 %, fewer than 5 of 6 pairs, a different id, or a missing / wrong proof
+  line) → **REVERT**: nothing is kept, the candidate is recorded as not holding as a default, and the cause is investigated
+  before any resubmission.
+- H2 violated on a device → the candidate is **REJECTED** as a regression on an unchanged generation (the code path was not
+  supposed to change there).
+- An H3 / H4 arm KEPT → round 25 flips the default for that generation and verifies it with no knobs (pre-registered before any
+  code). A KEPT arm never changes code in this round.
+- Validity as before: `ab rc=0`, the candidate binaries differ from the fixed stack (the harness checks it), one record per run,
+  the ids in `old`, `defaults` and `stock`.
+- Nothing is committed or pushed: the candidate lives as a patch file of the job bundle and in the parity worktree only.
+
+**Before any submit.** (1) The candidate is applied with `git apply --check` on a scratch copy of the pinned tree that carries the
+15 stack patches from `job/` (the same files the job applies). (2) It builds locally on the M5 Max (build and correctness only):
+with no knob the server prints the `_r8 nsg=1 nr0=8` line, and the archive prompt reproduces ids `280359ac9279c7e0`. (3) The specs
+are validated against the round-23 specs: the same command except the patch list and the arms (the proof block is the round-23 one).
+
+**Scheduling.** The M5 Pro A and B jobs go first (both devices are free). The M1 Ultra and M2 Air jobs are submitted once their
+round-23 jobs have ended (one job per device; the M2 Air is left alone otherwise).
+
+<!-- r24-results-begin -->
+### Round 24 — results (written 2026-12-09T20:16:40Z from the result files; 3 of 4 devices distilled; **REJECTED on H2 at 2026-12-09T21:38Z: the decision is at the end of this section**)
+
+Robust mean tokens/s. `old` = the 15-patch fixed stack; `defaults` = the candidate with no environment knob; `stock` = the same candidate
+binary with `GGML_METAL_MUL_MV_ID_NSG=2` (the pipeline the fleet binary runs by default). Paired gain = the second arm against the first
+of the pair (6 interleaved pairs; se = standard error of the pairs).
+
+| device (job) | `old` | `defaults` | arm | robust tps | paired gain | pairs for | proof (runs) | verdict |
+|---|---|---|---|---|---|---|---|---|
+| M5 Pro A (macmini-g2hg9f) (`job_z4fctj7qskvzpw2`) | 104.121 | 108.046 | `stock` (NSG=2) | 105.938 | +1.99 % (se 0.12) | 6 / 6 | 6 | H1 HOLDS on this node (KEPT only when both M5 Pro nodes hold) |
+|  (`job_z4fctj7qskvzpw2`) |  |  | `iq4s2r4` (NSG=2, NR0=4) | 107.157 | -0.82 % (se 0.13) | 0 / 6 | 6 | NEUTRAL |
+|  (`job_z4fctj7qskvzpw2`) |  |  | `iq4s4r8` (NSG=4, NR0=8) | 107.369 | -0.63 % (se 0.16) | 0 / 6 | 6 | NEUTRAL |
+
+`m5pro-a`: status MEASURED; ids ['280359ac9279c7e0'] in every arm; `ab rc=0`; `old` against `defaults` +3.77 % (se 0.07, 6 of 6 pairs) = the drafter patches plus the flip.
+| M5 Pro B (macmini-hk732f) (`job_789vwwm97wg43b4`) | 103.746 | 107.731 | `stock` (NSG=2) | 105.453 | +2.16 % (se 0.2) | 6 / 6 | 6 | H1 HOLDS on this node (KEPT only when both M5 Pro nodes hold) |
+| M1 Ultra (`job_swfe45etwkepnf3`) | 64.442 | 67.396 | `iq4s2r8` | 67.138 | +7.30 % (se 5.78) | 4 / 6 | 6 | NEUTRAL (se above 0.3 %; job disturbed) |
+| M1 Ultra (`job_swfe45etwkepnf3`) | 64.442 | 67.396 | `iq4s1r8` | 68.377 | +7.33 % (se 7.25) | 4 / 6 | 6 | NEUTRAL (se above 0.3 %; job disturbed) |
+| M1 Ultra (`job_swfe45etwkepnf3`) | 64.442 | 67.396 | `iq4s4r8` | 67.978 | +6.54 % (se 7.32) | 4 / 6 | 6 | NEUTRAL (se above 0.3 %; job disturbed) |
+
+`m5pro-b`: status MEASURED; ids ['280359ac9279c7e0'] in every arm; `ab rc=0`; `old` against `defaults` +3.84 % (se 0.23, 6 of 6 pairs) = the drafter patches plus the flip.
+- m5pro-a, `kept_arms`: ['defaults (M5 default in code)']
+- m5pro-a, `h1_flip`: H1 HOLDS: the default in code keeps the gain with no knob (+1.99 %, se 0.12 %, 6 of 6 pairs, robust-mean gain +1.99 %)
+- m5pro-a, `h4_m5_explore_iq4s2r4`: -0.82 % (se 0.13 %, 0 of 6; pooled {"n": 6, "mean_pct": -0.82, "se_pct": 0.135, "positive": 0})
+- m5pro-a, `h4_m5_explore_iq4s4r8`: -0.63 % (se 0.16 %, 0 of 6; pooled {"n": 6, "mean_pct": -0.627, "se_pct": 0.164, "positive": 0})
+- m5pro-b, `kept_arms`: ['defaults (M5 default in code)']
+- m5pro-b, `h1_flip`: H1 HOLDS: the default in code keeps the gain with no knob (+2.16 %, se 0.2 %, 6 of 6 pairs, robust-mean gain +2.16 %)
+<!-- r24-results-end -->
+
+**Reading after the two M5 Pro nodes (written 2026-12-09T20:25:25Z).**
+- *measured*: H1 holds on both nodes. The default in code (`kernel_mul_mv_id_iq4_nl_f32_r8`, no knob) against the fleet
+  pipeline on the same binary: node A 108.046 against 105.938 tokens/s = +1.99 % (se 0.12 %; pairs 2.51, 1.96, 1.82, 1.96,
+  2.02, 1.67 %), node B 107.731 against 105.453 = +2.16 % (se 0.20 %; pairs 1.87, 2.12, 1.65, 2.36, 1.95, 3.03 %); 6 of 6
+  pairs on both; proof in every run of both arms; ids `280359ac9279c7e0` in every run; `ab rc=0`; 55 of 55 drafted tokens
+  accepted in every arm; settle 1513 s (A) and 1514 s (B); low load on both nodes.
+- *measured*: the size is the one the knob gave in round 23 (+2.04 %): the flip in code loses nothing of the knob's gain.
+  `old` against `defaults`: +3.77 % (A) and +3.84 % (B) = the drafter patches (node A's reference pairs: +1.64 % and +1.99 % in
+  rounds 23 and 22) plus the flip.
+- *measured*: H4 does not hold: `iq4s2r4` is -0.82 % (se 0.13 %, 0 of 6) and `iq4s4r8` -0.63 % (se 0.16 %, 0 of 6) against the
+  new default. Of the shapes tried on this generation the kept one is the best.
+- *inferred*: the gain is small because the iq4_nl expert GEMV is one signature of a step that also carries the gate_up GEMV,
+  the attention, the small commands and the drafter; the isolated iq4_nl kernel time fell about 12 % (round 21) and the step 2 %.
+- *inferred*: the standing M5 Pro number of the fleet stack is now 108.0 tokens/s on A and 107.7 on B (49 % of the 221
+  tokens/s streaming ceiling; round 18: 106.11 and 105.49 = 48 %).
+- *inferred, not measured*: the M5, the M5 Max and the M5 Ultra read the same default (four device ids); only the M5 Pro was
+  measured (two nodes). The local M5 Max passed build and correctness only.
+- State: **KEPT on H1**. H2 (the unchanged generations) is read from the M1 Ultra and M2 Air jobs; a violation rejects the
+  candidate and reverts. The stack integration (the 20th patch in `job/make_ab15_spec.py` and `job/run_ab_m5pro15.sh`) is done
+  by `/tmp/r24/integrate_kept.sh` only once the round-24 M2 Air spec has been submitted: the spec validator compares the
+  bundle's harness files with `job/`, so an earlier integration would block that pending spec.
+
+**Stack integration (written 2026-12-09T21:24:11Z).**
+- *measured*: at 2026-12-09T21:20:55Z the measured candidate became the 20th patch of the kept stack: `dspark-iq4-m5-default.patch` (sha256
+  prefix `0bcf0b685b7a`, unchanged) is the entry after `dspark-iq2kernel-cgoh.patch` in `BASE_PATCHES` of
+  `job/make_ab15_spec.py` (line 35) and the `apply_patch` line after the cgoh line of `job/run_ab_m5pro15.sh` (line 144).
+  Against the pre-integration copies (`.before-r24-integration`) each file differs by exactly that one line (15376 → 15554
+  and 30730 → 30885 bytes); the generator compiles, the driver passes `bash -n`; the round-25 spec stays valid (its validator
+  compares the bundle with the frozen copies in `/tmp/r25/jobgen`).
+- From now on no spec lists this patch under `--patch`: it is in the stack, and later rounds get a new bundle digest.
+  *(Superseded at 2026-12-09T21:38Z: the patch left the stack again with the rejection.)*
+- *Incident, 2026-12-09T21:17:20Z*: the first run of the integration script truncated both job files to 0 bytes while printing
+  `INTEGRATED`: its last lines re-opened each file for writing before reading it. Detected in the same minute by the
+  verification grep; both files were restored from the `.before-r24-integration` backups (byte-identical to the frozen
+  copies `/tmp/r25/jobgen/run_ab_m5pro15.sh` and `/tmp/r24/make_ab15_spec.py.before-r24`), the false marker was removed, the
+  script was corrected (read into a variable first, keep the existing backups, read back after writing, size asserts) and run
+  again at 2026-12-09T21:20:55Z. No spec was generated from the empty files; the running round-24 M2 Air job carries its own bundle.
+- State at 2026-12-09T21:20:55Z: KEPT on H1, integrated; H2 pending. **Outcome at 2026-12-09T21:38Z: REVERTED** (H2 violated on the M1 Ultra; the block
+  below), by `/usr/bin/python3 /tmp/r24/integrate_kept.py --revert` at 21:37:55Z.
+
+**M1 Ultra — H2 VIOLATED by the rule of this round; the candidate is REJECTED (written 2026-12-09T21:52:41Z).**
+- *measured*: tokens/s per run — `old` 69.47, 67.44, 67.79, 63.52, 59.27, 59.15; `defaults` 69.18, 51.91, 68.98, 68.79, 62.63, 58.31; `iq4s2r8` 69.85, 69.83, 65.86, 68.04, 65.52, 63.73; `iq4s1r8` 69.77, 69.61, 59.69, 63.58, 69.08, 69.84; `iq4s4r8` 69.70, 69.70, 58.65, 63.72, 67.60, 69.16 (robust
+  means 64.442, 67.396, 67.138, 68.377, 67.978). Ids `280359ac9279c7e0` in every run; proof in every run; the
+  candidate's runs print no iq4_nl suffix (this device keeps the shape (2, 2)); 54 of 58 drafted tokens accepted in every arm;
+  `ab rc=0`; settle 1503 s (load 1.47); load 0.46-0.99 at the end of the timed phase; no thermal warning. Window
+  2026-12-09T20:30:32Z .. 21:35:25Z.
+- *measured*: the reference pair `defaults` against `old` reads -1.53 % (se 4.56 %; pairs -0.41, -23.04, +1.76, +8.30, +5.66, -1.43), 3 of 6 in favour. H2 of
+  this round: within 1.0 % of the round-22 reference pair (+2.08 %) with at least 5 of 6 pairs. The gap is 3.61 %:
+  **VIOLATED**.
+- *measured*: it is the noisiest job the program has had on this device. The standard error of the reference pair is 4.56 %
+  against 1.05 % (round 22) and 3.9 % (round 23); the spreads are 17 % (`old`), 33 % (`defaults`: one run at
+  51.91 tokens/s, 17 % under its median) and 9-17 % (the iq4 arms); both binaries lose speed over the job (`old`
+  69.5 → 59.2, `defaults` 69.2 → 58.3 tokens/s).
+- *measured*: the pairs are dominated by single slow runs: pair 2 by the 51.91 run of `defaults` (-23.04 %), pairs 4 and 5
+  by `old` at 63.52 and 59.27 (+8.30 % and +5.66 %). The first, third and sixth pairs read -0.41, +1.76 and
+  -1.43 % (mean -0.03 %): outside the band as well, and three pairs at this noise level resolve nothing either way.
+- *measured*: the mechanism does not touch this device. The candidate's only behavioural change sits in a branch for the M5 device
+  ids, which an M1 Ultra does not enter (proof above); its pipeline on this device is the reference pipeline plus the drafter
+  patches, as in `old`.
+- *inferred*: the violation is a failure to demonstrate "no change" inside a band that assumes a quiet device; it is not evidence
+  of a regression. Nothing in the job contradicts H2, and nothing in it supports H2 within the rule.
+- H3 (the iq4 arms by the small-effect rule of round 23): `iq4s2r8` +7.30 % (se 5.78 %, 4 of 6; pooled with round 22:
+  {"n": 12, "mean_pct": 4.764, "se_pct": 2.871, "positive": 10, "round22_pairs": [1.28, 1.43, 1.27, 2.04, 4.67, 2.69]}), `iq4s1r8` +7.33 % (se 7.25 %, 4 of 6), `iq4s4r8` +6.54 % (se 7.32 %, 4 of 6): all NEUTRAL
+  (the rule needs a standard error of at most 0.3 % and at most one pair against); nothing kept.
+- **Decision: REJECTED, by the rule written before any code.** "H2 violated on a device → the candidate is REJECTED as a
+  regression on an unchanged generation." The rule of this round has no validity band for a disturbed job (round 25 received one
+  after the disturbed M1 Ultra job of round 23; this round was registered before that lesson); a rule is applied as written, not
+  re-read after the data. Done at 2026-12-09T21:38Z: the stack integration is reverted (`/tmp/r24/integrate_kept.py --revert`, 21:37:55Z; both
+  job files are again byte-identical to their pre-integration copies and the frozen copies of rounds 24 and 25), the standing M5
+  Pro numbers return to those of round 18 (106.11 and 105.49 tokens/s), and the round-25 candidate is regenerated against the stack
+  without the round-24 patch, as its pre-registration provides.
+- What stands: the M5-generation default has two clean, replicated measurements in its favour (node A +1.99 %, se 0.12 %; node B
+  +2.16 %, se 0.20 %; 6 of 6 pairs each; ids identical; proof in every run) and one rejection on a job whose reference pair carries
+  a standard error of 4.56 %. A later round may pre-register the same flip again with validity rules (a standard-error limit on
+  the reference pair and one re-run of an invalid job) on the M1 Ultra and the M2 Air; it is not pre-registered here.
+- The round-24 M2 Air job (`job_y020nwr9mtaecxx`, started 21:17Z) keeps running; its result is recorded below as evidence and
+  changes nothing in this decision.
+
+**Done before any submit (amendment at 2026-12-09T19:19:14Z).** (1) The candidate applies with `git apply --check` on a scratch clone of the pinned tree that
+carries the 15 stack patches from `job/` (its three touched files are byte-identical to the local reference tree). (2) Local build and
+correctness run of the real M5 Pro A spec command on the M5 Max, one repetition per arm, settle 0 (19:11–19:17Z,
+`/tmp/r24/e2e/job.log`; its tokens/s never count): `ab rc=0`, the candidate binaries differ from the fixed stack, ids
+`280359ac9279c7e0` in all 9 records; with no knob the candidate printed `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8
+nsg=1 nr0=8 smem=128`, the `stock` arm `kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2`, the two iq4 arms their own lines. (3) The four
+specs validate (`/tmp/r24/validate_specs.py`: one bundle `98b1f380acf0`; the candidate, sha `0bcf0b685b7a`, is
+`job/dspark-iq4-m5-default.patch`). *Correction:* the plan to copy the backend's `GPU family` line into the proof was dropped: the
+bench runs the server with its log disabled, so that line never reaches the server log. The chip of a node is read from the harness
+`node:` line, and the proof that the M5 branch ran is the `_r8 nsg=1 nr0=8` line itself, printed in a run whose environment has no knob.
+
+**M2 Air — evidence only (round 24 stays REJECTED; written 2026-12-09T23:33:17Z).** Job `job_y020nwr9mtaecxx` (bundle 98b1f380acf0), status MEASURED, measured 2026-12-09T21:17:26Z .. 2026-12-09T23:30:56Z.
+
+| device (job) | `old` | `defaults` | arm | robust tps | paired gain | pairs for | proof (runs) | verdict |
+|---|---|---|---|---|---|---|---|---|
+| M2 Air (`job_y020nwr9mtaecxx`) | 14.928 | 15.256 | `iq4s1r4` | 15.469 | +1.41 % (se 0.32 %) | 6 of 6 | 6 of 6 | +1.41 % (se 0.32 %, 6 of 6; pooled {"n": 12, "mean_pct": 1.433, "se_pct": 0.376, "positive": 11, "round22_pairs": [1.81, -1.97, 1.97, 3.27, 1.91, 1.74 (information only) |
+|  | 14.928 | 15.256 | `iq4s1r8` | 15.509 | +1.68 % (se 0.64 %) | 5 of 6 | 6 of 6 | +1.68 % (se 0.64 %, 5 of 6; pooled {"n": 6, "mean_pct": 1.683, "se_pct": 0.639, "positive": 5}) (information only) |
+
+- *measured*: tokens/s per run — `old` 22.92, 15.34, 15.12, 14.78, 14.59, 14.80; `defaults` 16.10, 15.42, 15.26, 14.89, 14.70, 15.16; `iq4s1r4` 16.20, 15.64, 15.42, 15.00, 15.09, 15.45; `iq4s1r8` 16.08, 15.70, 15.43, 14.95, 15.30, 15.60 (robust means old 14.928, defaults 15.256, iq4s1r4 15.469, iq4s1r8 15.509). Ids `280359ac9279c7e0` in every run (identical: True); proof per arm defaults 6 of 6, iq4s1r4 6 of 6, iq4s1r8 6 of 6; `ab rc=0`; settle: stopped waiting after 2412s (1-min load 2.22, limit 1.5); thermal record: No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;; node: Mac14,2 Apple M2 16 GB  load: 2.22 2.17 2.27; gpu: Total Number of Cores: 10; end of the timed phase: load: 1.89 1.80 1.76; thermal record: No thermal warning level has been recorded;No performance warning level has been recorde.
+- *measured*: H2 as pre-registered for round 24 (the reference pair `old` against `defaults` within 1.0 % of the round-22 value +1.51 %): H2 VIOLATED: old against defaults -4.07 % (se 5.14 %, 5 of 6 pairs); round-22 reference pair +1.51 %; gap 5.58 % (limit 1.0 %); candidate runs without a knob print no iq4_nl suffix: 6.
+- *measured*: the other arms (H3 / H4 of round 24): h3_iq4_iq4s1r4: +1.41 % (se 0.32 %, 6 of 6; pooled {"n": 12, "mean_pct": 1.433, "se_pct": 0.376, "positive": 11, "round22_pairs": [1.81, -1.97, 1.97, 3.27, 1.91, 1.74]}); h3_iq4_iq4s1r8: +1.68 % (se 0.64 %, 5 of 6; pooled {"n": 6, "mean_pct": 1.683, "se_pct": 0.639, "positive": 5}).
+- *measured*: the candidate's no-knob runs print no iq4_nl `_r8` suffix on this device (the M5-id branch of the candidate is not taken on an M2 Air).
+- *measured*: the co-tenant of the node (another project's colima VM, 22 h up) was killed on the operator's instruction at 21:51Z, during the settle phase of this job.
+- *measured*: runs more than 25 % above the median run of the job: `old` r1 22.92 tok/s (the other 23 runs span 14.59 to 16.20 tok/s); the reference pair without its first pair reads +0.53, +0.91, +0.72, +0.79, +2.38 = +1.07 % (5 pairs) against the round-22 reference +1.51 %.
+- *inferred*: the reference arm is out of its band on this device as well (round 23 had its first-run anomaly here): evidence about the noise of the reference arm, not about a regression. The decision of round 24 does not depend on it.
+- **Decision: unchanged — REJECTED** (2026-12-09T21:38Z, H2 violated on the M1 Ultra, the rule applied as written). This block is evidence; nothing is integrated.
+## Round 25 — the exact gate_up kernel for the M1 generation: the reference kernel as the default in code, verified with no knobs (pre-registered before any code)
+
+**Question.** Round 23 kept three candidates on the M1 Ultra: the exact `iq2_xxs` gate_up variants `off` (the reference
+kernel), `ru` and `ruoh`, each faster than the fleet default `cg_oh` by the rule of that round (+7.69 %, +7.57 %, +4.89 %; 6, 6
+and 5 of 6 pairs). That job was disturbed in its second half; its undisturbed pairs give `off` +4.8 % and `ru` +4.5 %, and the
+two are equal within noise. Does the gain hold when the reference kernel is the *default in code* for the M1 generation and no
+knob is set? And is `ru` or `ruoh` faster still than that default, in the same valid job?
+
+**The candidate (one code change, backend; applied after the round-24 patch).** `ggml_metal_iq2xxs_mv_variant`
+(`ggml-metal-device.cpp`) reads today `const char * v = getenv("GGML_METAL_IQ2XXS_MV"); if (!v || !v[0]) v = "cg_oh";` and has
+no device. The candidate: (1) the function receives the device (`ggml_metal_device_t`); the two library pipeline getters that
+call it receive it as a last parameter (`ggml_metal_library_get_pipeline_mul_mv_id` has it from round 24;
+`ggml_metal_library_get_pipeline_mul_mv` and the header gain it) and their two call sites in `ggml-metal-ops.cpp` pass
+`ctx->dev`. (2) Without a knob the default is `off` when `ggml_metal_device_get_props(dev)->device_id` is
+`GGML_METAL_DEVICE_M1`, `_M1_PRO`, `_M1_MAX` or `_M1_ULTRA` (parsed from the Metal device name, as in round 24) and stays
+`cg_oh` on every other generation. (3) The `off` path prints its proof line `IQ2XXS_MV_TUNING variant=off smem=<n> selected=0`
+before it returns (today `off` prints nothing, so a default could not prove itself). An explicit knob keeps precedence on every
+generation. No other tensor type, no other pipeline, no kernel source changes: `off` selects the reference kernel that the stack
+already carries.
+
+**Why `off` and not `ru`.** *measured* (round 23, the undisturbed pairs; round 21, isolation): the two are equal within noise
+on the M1 Ultra (`off` +4.8 % and `ru` +4.5 % in situ; 700.7 against 698.8 us in isolation). *inferred* (a choice, not a
+measurement): the reference kernel is the smaller change for the product, since the M1 generation then only stops using the
+`cg_oh` override that was kept for the M5 Pro; `ru` stays in the round as a measured arm and replaces `off` as the default only
+if it beats it by the small-effect rule.
+
+**How the flip is measured in situ.** The design of round 24. Two binaries per job: `old` = the 15-patch fixed stack; the
+candidate = the fleet stack (the kept 19, the round-24 patch and this candidate). The flip is the pair on the candidate binary:
+`defaults` (no environment knob) against `stock` (the same binary with `GGML_METAL_IQ2XXS_MV=cg_oh`, the pipeline the fleet
+binary runs on this device today).
+
+**Arms** (fixed protocol; 6 interleaved repetitions; the M1 Ultra `macstudio-2l0352`, the only M1-generation device in the pool).
+
+| device | arms | environment of the arm |
+|---|---|---|
+| M1 Ultra | `old` \| `defaults` \| `stock` \| `ru` \| `ruoh` | none; `GGML_METAL_IQ2XXS_MV=cg_oh`; `GGML_METAL_IQ2XXS_MV=ru`; `GGML_METAL_IQ2XXS_MV=ru_oh` |
+
+Expected proof lines (*measured* in round 23 for the three knob arms; the `off` line is new in this candidate):
+`defaults` prints `IQ2XXS_MV_TUNING variant=off smem=... selected=0` and no other kernel-choice line; `stock` prints
+`IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1` and
+`MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176`; `ru` prints `variant=ru smem=2176
+selected=1` and `..._v2ru_nobal nsg=2 nr0=4 smem=2176`; `ruoh` prints `variant=ru_oh smem=2560 selected=1` and
+`..._v2ru_oh nsg=2 nr0=4 smem=2560`.
+
+Not in this round: the M2 Air (its round-23 gate_up result is still running; a candidate kept there gets its own round), the M3
+Ultra (`g64` lost in situ in round 23), the M5 Pro and the M6 (their default is the fastest exact setting in isolation), the M4
+(no device). An iq4 shape kept by round 24's H3 on the M1 Ultra becomes the candidate of a later round, verified on top of this
+one; a KEPT arm never changes code in the round that measured it.
+
+**Hypotheses** (written 2026-12-09T20:25:25Z, before any code and before any round-25 data).
+- **H1 (the flip holds):** `defaults` against `stock` on a valid job: paired mean at least +2.0 %, robust-mean gain at least
+  +2.0 %, standard error at most 1.0 %, at least 5 of 6 pairs in favour, ids `280359ac9279c7e0` in every run, the `off` proof
+  line in every `defaults` run and the `cg_oh` lines in every `stock` run.
+- **H2 (is another exact kernel faster still?):** `ru` or `ruoh` against `defaults`, the small-effect rule of round 23
+  unchanged: paired mean at least +1.0 %, standard error at most 0.3 %, at least 5 of 6 pairs, ids identical, proof in every
+  run. A KEPT arm becomes the candidate of a later round (the same flip for that kernel); 0 to +2 % is NEUTRAL; slower is
+  REJECTED.
+
+**Validity (pre-registered; new after the disturbed M1 Ultra job of round 23).**
+- V1, as before: `ab rc=0`, the candidate binaries differ from the fixed stack (the harness checks it), one record per run,
+  the ids in every run.
+- V2, the reference pair: `stock` against `old` is the drafter patches only (both sides run `cg_oh`). Its paired mean must lie
+  within 2.5 % of the round-22 reference pair of this device (+2.08 %, se 1.05 %) and its standard error must be at most
+  1.5 %. The analogous pair of the round-23 job read +8.28 % (se 3.9 %).
+- A job that fails V1 or V2 is **invalid for the decision**: no hypothesis is read from it; the same spec is submitted once
+  more (one re-run, never a second), and its per-run table is written into the record.
+- **Fallback, when the re-run fails V2 the same way** (the slow runs sit in the `_oh` arms and the reference pair is out of
+  band in both jobs): H1 is read on the first three pairs of the re-run only, with the same limits (mean at least +2.0 %,
+  standard error at most 1.0 %, all three pairs in favour, ids, proof), and the result is labelled "kept on the first half of
+  two disturbed jobs". H2 is not read on an invalid job.
+
+**Decision rule (keep / revert).**
+- H1 holds on a valid job (or by the fallback) -> **KEPT**: the candidate becomes the 21st patch of the kept stack (the 17th
+  backend patch, applied after the round-24 patch); the standing M1 Ultra number becomes the measured `defaults` mean of that
+  job (kept numbers only from measured means); the knob stays as an override.
+- H1 fails on a valid job -> **REVERT**: nothing is kept, the candidate is recorded as not holding as a default, and the cause
+  is investigated before any resubmission.
+- The other generations do not change: a device outside the M1 generation reads the same default (`cg_oh`) as before. No
+  regression job is planned for them: the changed path is one comparison on the device id, the mechanism round 24's H2 tests on
+  the M1 Ultra and the M2 Air.
+- Nothing is committed or pushed: the candidate lives as a patch file of the job bundle and in the parity worktree only.
+
+**Before any submit.** (1) `git apply --check` on a scratch copy of the pinned tree that carries the stack including the
+round-24 patch. (2) Local build and correctness run of the real spec command on the M5 Max (build and correctness only; its
+tokens/s never count): with the knob `off` the candidate prints the new `off` line and reproduces the ids; with no knob the M5
+Max still prints `variant=cg_oh ... selected=1` (the default of the other generations is unchanged). (3) The spec validates
+against the round-24 M1 Ultra spec: the same command except the patch list and the arms.
+
+**Scheduling and dependencies.** The job is submitted after the round-24 M1 Ultra job has ended (one job per device) and after
+round 24's H2 has been read on that device. If H2 is violated there, round 24 is rejected and this candidate is regenerated
+against the stack without the round-24 patch before any submit.
+
+**Done before any submit (written 2026-12-09T20:41:13Z).** (1) *The code is the candidate of the pre-registration, nothing else:* `job/dspark-iq2xxs-m1-default.patch`
+(sha256 prefix `37e6277be54d`, +24 / -8 lines over `ggml-metal-device.cpp`, `ggml-metal-device.h`, `ggml-metal-ops.cpp`), generated as
+the diff of a scratch commit that carries the pinned tree, the 15 stack patches and the round-24 patch (a reverse apply of the
+round-24 patch on that commit reproduces the stack reference tree byte for byte); `git apply --check` passes on a clean copy of
+that state. The function receives the device; without a knob the default is `off` for the four M1 device ids and `cg_oh` on every
+other generation; the `off` path prints its proof line. (2) The spec `job/spec-fleet-r25-m1ultra.json` (name
+`fleet-r25-m1gateup-m1ultra`, bundle `9ef60a58911b`) validates against the round-24 M1 Ultra spec (`/tmp/r25/validate_specs.py`): the
+same command outside the candidate, the patch list and the arms; the patch list is the 4 drafter patches + the round-24 patch (not
+yet part of the stack when the spec was generated) + the candidate; the bundle's files are byte-identical to their generation-time
+copies in `/tmp/r25/jobgen`, so the validation stays true after the round-24 integration changes `job/`. (3) *Local build and
+correctness run* of the real spec command on the M5 Max (one repetition per arm plus one local-only arm `off`, settle 0; its
+tokens/s never count; `/tmp/r25/e2e/job.log`): `ab rc=0`, the candidate binaries differ from the fixed stack, ids
+`280359ac9279c7e0` in all 11 records. With the knob `off` the candidate prints `IQ2XXS_MV_TUNING variant=off smem=2176 selected=0` and no v2 gate_up pipeline: the new
+proof line works. With no knob the M5 Max still runs `cg_oh` (`variant=cg_oh smem=2176 selected=1`, `_v2cg_oh nsg=2 nr0=4`) and the
+round-24 iq4_nl default (`_r8 nsg=1 nr0=8`): the generations outside the M1 family are unchanged and the round-24 patch still
+applies under this candidate; `stock`, `ru` and `ruoh` print their round-23 lines. The M1 branch itself (the device id compared
+with M1 / M1 Pro / M1 Max / M1 Ultra, the `off` default) cannot run on this machine: it is verified in situ by the proof line and
+the ids of the M1 Ultra job.
+(The machine carried the load of its own builds during the timed runs, load average 11 to 70: its tokens/s are noise and were not read.)
+
+**Regenerated after the rejection of round 24 (written 2026-12-09T21:57:28Z; labels as marked).** Round 24 was REJECTED on its H2 at
+2026-12-09T21:38Z (the rule of that round, applied as written) and the stack integration was reverted at 21:37:55Z, so the stack this
+candidate applies to is the 15 backend patches again, without the round-24 patch: the second sentence of the Scheduling paragraph above
+applied as written. The regenerated candidate `job/dspark-iq2xxs-m1-default.patch` (sha256 prefix `7979001ed04c`, +27 / -11 lines over the
+same three files) is the same code change (the device passed to `ggml_metal_iq2xxs_mv_variant`, `off` as the no-knob default of the four M1
+device ids, the `off` proof line) and, since the rejected patch no longer provides it, adds itself the device parameter of
+`ggml_metal_library_get_pipeline_mul_mv_id` (header, definition and its call site in `ggml-metal-ops.cpp`). Its default block and its `off`
+proof line are byte-identical to those of the first build (checked by the builder, `/tmp/r25b/make_candidate_r25b.py`). It is the diff of a
+scratch commit that carries the pinned tree and the 15 stack patches (`/tmp/r25b/scratch`, `db69cf2c5`). The first build (sha `37e6277be54d`)
+is not submitted; it stays in `/tmp/r25/` and `/tmp/r25/jobgen.rejected-base/`. *measured (local: build and correctness only, tokens/s never
+read):* the regenerated spec `job/spec-fleet-r25-m1ultra.json` (bundle `c2ddb08f5bee`) validates (`/tmp/r25/validate_specs.py`: the 4 drafter
+patches and the candidate after the stack, no round-24 patch), and the local build and correctness run of the real spec command on the M5 Max
+passed at 21:52Z (`ab rc=0`, the candidate binaries differ from the fixed stack, 11 records, ids `280359ac9279c7e0` in every record,
+`/tmp/r25/local-check.ok`): with the knob `off` the candidate prints `IQ2XXS_MV_TUNING variant=off smem=2176 selected=0`; with no knob the
+M5 Max prints `variant=cg_oh smem=2176 selected=1` and `_v2cg_oh nsg=2 nr0=4` and no iq4_nl `_r8` line (the round-24 default is gone on the
+M5 generation, as the rejection requires); `stock`, `ru` and `ruoh` print their round-23 lines. The M1 branch itself is verified in situ by
+the proof line and the ids of the M1 Ultra job. The first spec (bundle `9ef60a58911b`) was never submitted; it is kept as
+`/tmp/r25/spec-fleet-r25-m1ultra.rejected-base.json`. The bundle's generation-time copies are in `/tmp/r25/jobgen` (those of the first build
+in `/tmp/r25/jobgen.rejected-base`), so the validation stays true.
+**What the rejection changes in this section, and nothing else:** the candidate now applies directly after the 15 stack patches (not after
+the round-24 patch); on H1 KEPT it becomes the 16th backend patch of the stack (the 20th patch of the kept stack), not the 17th; the flip is
+`defaults` against `stock` on the candidate binary = stack + 4 drafter patches + this candidate. The question, the arms, the hypotheses,
+the validity rules (V1, V2, one re-run, the fallback) and the decision rule are those written at 20:25:25Z, before any code.
+
+### Round 25 — results (written 2026-12-09T22:58:53Z; M1 Ultra `macstudio-2l0352`, job `job_mrg00e64zgaxhhw`; measured 2026-12-09T21:57:40Z .. 2026-12-09T22:58:10Z; validity VALID)
+
+
+| device (job) | `old` | `defaults` | pair | robust tps of the arm | paired gain | pairs for | proof (runs) | verdict |
+|---|---|---|---|---|---|---|---|---|
+| M1 Ultra (`job_mrg00e64zgaxhhw`) | 67.093 | 71.732 | `defaults` against `stock` (H1) | 71.732 | +3.88 % (se 0.13 %) | 6 of 6 | 6 of 6 | **H1 HOLDS → KEPT** |
+|  | 67.093 | 71.732 | `ru` against `defaults` (H2) | 71.773 | +0.06 % (se 0.18 %) | 4 of 6 | 6 of 6 | NEUTRAL |
+|  | 67.093 | 71.732 | `ruoh` against `defaults` (H2) | 73.057 | -1.96 % (se 3.85 %) | 5 of 6 | 6 of 6 | REJECTED |
+|  | 67.093 | 71.732 | `stock` against `old` (V2, reference) | 69.056 | +2.95 % (se 0.76 %) | 6 of 6 | 6 of 6 | V2 met |
+
+- *measured*: tokens/s per run — `old` 67.42, 67.54, 64.70, 67.56, 67.78, 67.56; `defaults` 71.78, 71.83, 71.53, 71.67, 71.69, 71.89; `stock` 69.45, 68.91, 69.01, 68.86, 69.00, 69.10; `ru` 71.93, 71.76, 71.65, 71.79, 72.13, 71.37; `ruoh` 72.82, 56.63, 72.51, 72.81, 72.81, 74.34 (robust means old 67.093, defaults 71.732, stock 69.056, ru 71.773, ruoh 73.057). Ids `280359ac9279c7e0` in every run (identical: True); proof per arm defaults 6 of 6, stock 6 of 6, ru 6 of 6, ruoh 6 of 6; `ab rc=0`; settle: 1502s after the build (>= 1500s, 1-min load 1.45 < 1.5); thermal record: No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;; node: Mac13,2 Apple M1 Ultra 128 GB  load: 1.45 1.58 2.39; gpu: Total Number of Cores: 48; end of the timed phase: load: 0.81 0.87 0.99; thermal record: No thermal warning level has been recorded;No performance warning level has been recorde.
+- *measured*: V2, the reference pair `stock` against `old` (the drafter patches only): +2.95 % (se 0.76 %; 6 of 6 pairs; diffs +3.02, +2.03, +6.66, +1.93, +1.80, +2.28); the rule: within 2.5 % of +2.08 % and se at most 1.5 % -> met (gap 0.87 %).
+- H1, `defaults` (no knob = the reference kernel, chosen by the device id) against `stock`: H1 HOLDS (+3.88 %, se 0.13 %, 6 of 6 pairs, robust-mean gain +3.88 %) -> **HOLDS**.
+- H2 (the small-effect rule: at least +1.0 %, se at most 0.3 %, at least 5 of 6 pairs, ids, proof): `ru` +0.06 % (se 0.18 %, 4 of 6) -> NEUTRAL (small-effect rule not met: needs >= +1.0 %, se <= 0.3 %, >= 5 of 6); `ruoh` -1.96 % (se 3.85 %, 5 of 6) -> REJECTED (slower than the new default).
+**Decision: KEPT (2026-12-09T22:58:53Z).** H1 holds on a valid job. The candidate `job/dspark-iq2xxs-m1-default.patch` (sha256 prefix `7979001ed04c`) becomes the 16th backend patch of the kept stack; the standing M1 Ultra number is the measured `defaults` mean of this job, 71.732 tokens/s (robust), against 67.093 for the fixed stack without the drafter patches. Integration: INTEGRATED 2026-12-09T22:58:53Z: the round-25 patch is the 16th backend patch of the kept stack (BASE_PATCHES + driver); later specs are generated after it and must not list it under --patch
+
+## Round 26 — the exact gate_up kernel for the M2 generation: `ruoh` as the default in code, verified with no knobs (pre-registered before any code)
+
+**Question.** Round 23 kept two candidates on the M2 Air (`macbookair-jxgfd4`, 10 GPU cores): the exact `iq2_xxs` gate_up
+variants `off` (the reference kernel) and `ruoh` (the reference arithmetic with the lattice-vector body unrolled, owner/helper
+handoff), +6.53 % and +7.35 % over the fleet default `cg_oh` (6 of 6 pairs each; robust tokens/s 15.53 and 15.65 against 14.59).
+Does the gain hold when `ruoh` is the *default in code* for the M2 generation and no knob is set? And is `off` faster still than
+that default, in the same valid job?
+
+**The candidate (one code change, backend; its base follows the verdict of round 25).** `ggml_metal_iq2xxs_mv_variant`
+(`ggml-metal-device.cpp`) chooses its default since round 25 by the typed device id of the device (M1, M1 Pro, M1 Max, M1 Ultra
+-> `off`; every other generation -> `cg_oh`). The candidate: without a knob the default is `ru_oh` when the device id is
+`GGML_METAL_DEVICE_M2`, `_M2_PRO`, `_M2_MAX` or `_M2_ULTRA` (the table `k_metal_devices` maps the names "M2", "M2 Pro", "M2 Max",
+"M2 Ultra"); the M1 generation keeps the default of round 25, every other generation keeps `cg_oh`. An explicit knob keeps
+precedence everywhere. No kernel source change: `ru_oh` selects `kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh`, which the stack has
+carried since the M5 Pro climb. **Two variants are prepared and only one is measured:** variant A applies after the round-25
+patch (round 25 KEPT); variant B applies after the round-24 patch only (round 25 REVERTED) and carries the device parameter and
+the `off` proof line itself. The variant that does not match the verdict of round 25 is discarded unused. *(Amended after the rejection of round 24: no base
+carries the round-24 patch; see "Amendment of the bases" at the end of this section.)*
+
+**Why `ruoh` and not `off`.** *measured*: round 21, in isolation on this device: `ruoh` 2351.8 us, `ru` 2470.0, `off` 2478.1,
+default 2761.3 (15 %, 11 % and 10 % faster than the default). Round 23, in situ: `ruoh` +7.35 % (se 1.02 %), `off` +6.53 %
+(se 0.95 %); `ruoh` against `off` run by run +0.78 % (se 0.28 %), below the +1.0 % of the small-effect rule: equal in situ
+within noise. *inferred (a choice, not a measurement)*: `ruoh` leads in both instruments and trails in neither, and it was steady
+in round 23 (spread 6 %); `off` stays in the round as the measured arm and replaces `ruoh` only if it beats the new default by
+the small-effect rule. *guess*: on the M1 Ultra `ruoh` was the unstable arm of a disturbed job; on this device it was not.
+
+**How the flip is measured in situ.** The design of rounds 24 and 25. Two binaries per job: `old` = the fixed stack of
+`BASE_PATCHES` (the 15 backend patches and the round-24 patch) without the drafter patches; the candidate = the fleet stack
+(the kept 19, the round-24 patch, the round-25 patch when it was kept, and this candidate). The flip is the pair on the candidate
+binary: `defaults` (no environment knob) against `stock` (the same binary with `GGML_METAL_IQ2XXS_MV=cg_oh`, the pipeline the
+fleet binary runs on this device today).
+
+**Arms** (fixed protocol; 6 interleaved repetitions; the M2 Air).
+
+| device | arms | environment of the arm |
+|---|---|---|
+| M2 Air | `old` \| `defaults` \| `stock` \| `off` | none; `GGML_METAL_IQ2XXS_MV=cg_oh`; `GGML_METAL_IQ2XXS_MV=off` |
+
+Expected proof lines (*measured* in round 23 for the two knob arms; the `off` line exists since the round-25 candidate):
+`defaults` prints `IQ2XXS_MV_TUNING variant=ru_oh smem=2560 selected=1` and
+`MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh nsg=2 nr0=4 smem=2560`; `stock` prints `variant=cg_oh smem=2176
+selected=1` and `..._v2cg_oh nsg=2 nr0=4 smem=2176`; `off` prints `variant=off smem=2176 selected=0` and no other
+kernel-choice line.
+
+Not in this round: the M1 Ultra (round 25 measures its default), the M3 Ultra (`g64` lost in situ in round 23), the M5 and the
+M6 (their default is the fastest exact setting in isolation), the M4 (no device). No other M2 device is in the pool: the result
+covers one of the four M2 ids (*inferred, not measured* for the M2 Pro, M2 Max and M2 Ultra). An `off` arm kept by H2 becomes the
+candidate of a later round; a KEPT arm never changes code in the round that measured it.
+
+**Hypotheses** (written 2026-12-09T21:27:09Z, before any code and before any round-26 data).
+- **H1 (the flip holds):** `defaults` against `stock` on a valid job: paired mean at least +2.0 %, robust-mean gain at least
+  +2.0 %, standard error at most 2.0 % (the decision pairs of this device read se 0.95 % and 1.02 % in round 23; twice that is
+  the limit), at least 5 of 6 pairs in favour, ids `280359ac9279c7e0` in every run, the `ru_oh` lines in every `defaults` run and
+  the `cg_oh` lines in every `stock` run.
+- **H2 (is the reference kernel faster still?):** `off` against `defaults`, the small-effect rule of round 23: paired mean at
+  least +1.0 %, standard error at most 0.3 %, at least 5 of 6 pairs, ids identical, the `off` line in every `off` run. A KEPT
+  arm becomes the candidate of a later round (the same flip for the reference kernel); 0 to +1 % is NEUTRAL; slower is REJECTED.
+
+**Validity (pre-registered; the lesson of the round-23 M2 Air job).**
+- V1, as before: `ab rc=0`, the candidate binaries differ from the fixed stack (the harness checks it), one record per run,
+  the ids in every run.
+- V2, the reference pair: `stock` against `old` is the drafter patches only (both sides run `cg_oh`). **Its first pair is left
+  out** (*measured*, round 23: the first timed run of `old` ran 22.43 tokens/s, 57 % over its other five, and every arm was
+  fastest in its first repetition). The paired mean of pairs 2-6 must lie within 2.5 % of the round-22 reference pair of this
+  device (+1.51 %, se 0.18 %) and its standard error must be at most 1.5 %. In round 23 pairs 2-6 read +0.85 % (se 0.27 %).
+- A job that fails V1 or V2 is **invalid for the decision**: no hypothesis is read from it; the same spec is submitted once
+  more (one re-run, never a second), and its per-run table is written into the record.
+- **Fallback, when the re-run fails V2 the same way:** H1 is read on the re-run when the decision pair itself is clean - every
+  pair of `defaults` against `stock` at least +2.0 %, standard error at most 2.0 %, and the spread of both arms at most 12 %
+  (round 23: 6 % and 5 %) - and the result is labelled "kept with the reference arm disturbed in both jobs". H2 is not read on
+  an invalid job.
+
+**Decision rule (keep / revert).**
+- H1 holds on a valid job (or by the fallback) -> **KEPT**: the candidate becomes the next patch of the kept stack (after the
+  round-25 patch when that was kept, otherwise after the 15-patch stack: amended, no round-24 patch), byte-identical to the measured file; the standing M2
+  Air number becomes the measured `defaults` mean of that job, labelled a lower bound (the co-tenant); the knob stays as an
+  override.
+- H1 fails on a valid job -> **REVERT**: nothing is kept, the candidate is recorded as not holding as a default, and the cause
+  is investigated before any resubmission.
+- The other generations do not change: the M1 generation keeps the default of round 25, the M3 to M6 generations and the M4
+  keep `cg_oh`. The changed path is one comparison on the device id, the mechanism rounds 24 and 25 test on their devices.
+- Nothing is committed or pushed: the candidate lives as a patch file of the job bundle and in the parity worktree only.
+
+**Before any submit.** (1) `git apply --check` on a scratch copy of the pinned tree that carries the stack the measured variant
+is built on. (2) Local build and correctness run of the real spec command on the M5 Max (build and correctness only; its
+tokens/s never count): with no knob the M5 Max still prints `variant=cg_oh ... selected=1`; with the knob `ru_oh` the candidate
+prints the `ru_oh` lines and reproduces the ids; with the knob `off` it prints the `off` line. (3) The spec validates against
+the round-25 M1 Ultra spec: the same command except the patch list and the arms.
+
+**Scheduling and dependencies.** The job is submitted once the round-24 M2 Air job has ended (one job per device; it started
+21:17Z and needs about two hours) and after the H2 of round 24 has been read there (a violation rejects round 24: the stack is
+reverted and this candidate is regenerated against the stack without the round-24 patch). The candidate is generated only after
+the verdict of round 25, which decides its base.
+
+**Amendment of the bases after the rejection of round 24 (written 2026-12-09T22:14:58Z; the hypotheses, the arms, the validity and the decision rules are
+those of 21:27:09Z and do not change).** Round 24 was REJECTED on its H2 at 21:38Z and its stack integration reverted at 21:37:55Z, so no
+base carries the round-24 patch any more: every statement of this section that names the round-24 patch as part of `old`, of the fleet
+stack or as the base of variant B is superseded by this paragraph. The bases are now a common base = the pinned tree + the 15 stack patches
+(`db69cf2c5`) + the regenerated round-25 candidate (sha256 prefix `7979001ed04c`), which provides the device parameter of both pipeline
+getters and the `off` proof line. **Variant A** (round 25 KEPT, its patch integrated into the stack as the 16th backend patch): the M2
+default on top of it; `job/dspark-iq2xxs-m2-default.patch` = `/tmp/r26/dspark-iq2xxs-m2-default.A.patch` (sha256 prefix `c560d5db28c0`, +6 / -2,
+one file), applied after the stack; on KEPT it becomes the 17th backend patch of the stack (after the round-25 patch). **Variant B** (round
+25 REVERT, or a re-run that is invalid without the fallback = UNDECIDED: nothing integrated): the same plumbing with the M2 default instead
+of the M1 default; `/tmp/r26/dspark-iq2xxs-m2-default.B.patch` (sha256 prefix `e9289e2a2e58`, +27 / -11, three files), applied after the 15-patch
+stack; on KEPT it becomes the 16th backend patch. `old` = `BASE_PATCHES` without the drafter patches (15 backend patches; 16 with the
+round-25 patch for variant A). The spec command is the same for both variants (the 4 drafter patches + the candidate after the stack; no
+round-25 patch under `--patch`): variant B's spec is generated once this amendment is recorded, variant A's only after the integration of
+round 25 (`bash /tmp/r26/pick.sh A`, which sets the files of the other variant aside).
+**Scheduling, amended:** the round-24 M2 Air job must have ended (one job per device), but its result no longer gates this submit: round 24
+is REJECTED and that result is evidence only. The submit needs a final verdict of round 25 (KEPT, or kept on its pre-registered fallback ->
+variant A; REVERT, or UNDECIDED -> variant B); `/tmp/r26/submit.sh` refuses until `/tmp/r26/amended.ok` exists and checks that `job/`
+carries the variant the verdict selects.
+*Chronology, as it happened:* the candidates on the first bases (with the round-24 patch) were built 21:28-21:35Z; round 24 was rejected at
+21:38Z; both variants were rebuilt on these bases between 22:10Z and 22:13Z (`/tmp/r26b/make_candidate2.py`; the first outputs, the first spec, its
+frozen copies and the first local check are kept under `/tmp/r26/rejected-base/`; none of them was submitted); this amendment was written
+after that rebuild (2026-12-09T22:14:58Z), which is recorded as such: the code change is the one pre-registered at 21:27:09Z, only its base moved.
+
+**Done before any submit (variant B; written 2026-12-09T22:43:52Z).** With the verdict of round 25 still pending, the variant that needs nothing integrated is prepared:
+`bash /tmp/r26/pick.sh B` (22:15:15Z) put variant B in `job/` (`job/dspark-iq2xxs-m2-default.patch`, byte-identical to
+`/tmp/r26/dspark-iq2xxs-m2-default.B.patch`, sha256 prefix `e9289e2a2e58`), generated `job/spec-fleet-r26-m2air.json`
+(`skippy-inkling2-ab15-fleet-r26-m2gateup-m2air-688f1c40df70`: the M2 Air `macbookair-jxgfd4`, node-hw M2-16GB, max duration
+14400 s; the command = the 4 drafter patches + the candidate after the 15-patch stack; arms `defaults`, `stock` =
+`GGML_METAL_IQ2XXS_MV=cg_oh`, `off` = `GGML_METAL_IQ2XXS_MV=off`) and froze 25 generation-time copies under `/tmp/r26/jobgen`;
+`/tmp/r26/validate_specs.py B` prints `ROUND-26 SPEC VALID (variant B, m2air, bundle 688f1c40df70, candidate e9289e2a2e58, stack: 15 backend patches + 4 drafter + candidate; no round-24 patch)` (re-checked at 2026-12-09T22:43:52Z). The local build and
+correctness run of the real spec command on the M5 Max (build and correctness only; its tokens/s never count) passed at
+22:27:02Z (`/tmp/r26/local-check.ok`: 9 records, ids `280359ac9279c7e0` in every record, `ru_oh` through the knob, the
+no-knob default on the M5 Max still `cg_oh`, the `off` line and the `ru_oh` line as pre-registered; the first run of this cache
+downloaded the model, about 12 minutes in all). *Nothing is submitted yet:* `/tmp/r26/submit.sh` waits for the end of the
+round-24 M2 Air job and a final verdict of round 25; a KEPT round 25 switches to variant A (`bash /tmp/r26/pick.sh A` after the
+integration, then the local run of that variant). Close-out tooling, sandbox-tested on synthetic logs with the real distiller
+(`/tmp/r26/test_record.py`, 74 checks, the record and the integration run against copies): `/tmp/r26/record_verdict.py` (built by
+`/tmp/r26b/build_record.py` from the round-25 recorder; a KEPT result whose integration does not run is not recorded),
+`/tmp/r26/integrate_kept.py` (variant A after the round-25 line of the stack and only with `/tmp/r25/integrated.done`, variant
+B after the cgoh line), `/tmp/r26/CLOSEOUT.md`.
+**Variant A picked after the KEPT verdict of round 25 (written 2026-12-09T23:05:03Z).** Round 25 was KEPT at 2026-12-09T22:58:53Z
+and its patch is the 16th backend patch of the stack, so the candidate of this round is variant A: `ru_oh` on top of the round-25
+patch (`job/dspark-iq2xxs-m2-default.patch`, byte-identical to `/tmp/r26/dspark-iq2xxs-m2-default.A.patch`, sha256 prefix
+`c560d5db28c0`, +6 / -2 lines in one file). `bash /tmp/r26/pick.sh A` (22:59:11Z) set the variant-B files aside in
+`/tmp/r26/superseded/variant-B-20261209T225911Z/` (spec, candidate, frozen copies, local check and local logs), generated
+`job/spec-fleet-r26-m2air.json` (`skippy-inkling2-ab15-fleet-r26-m2gateup-m2air-0fd7985f79d5`: the M2 Air `macbookair-jxgfd4`,
+node-hw M2-16GB, max duration 14400 s; the command = the 4 drafter patches + the candidate after the 16-patch stack; arms
+`defaults`, `stock` = `GGML_METAL_IQ2XXS_MV=cg_oh`, `off` = `GGML_METAL_IQ2XXS_MV=off`; no round-24 patch) and froze 26
+generation-time copies under `/tmp/r26/jobgen`; `/tmp/r26/validate_specs.py A` prints `ROUND-26 SPEC VALID (variant A, m2air, bundle
+0fd7985f79d5, candidate c560d5db28c0, stack: 15 backend patches + the round-25 patch = 16 + 4 drafter + candidate; no round-24
+patch)` (re-checked at 2026-12-09T23:05:03Z). The local build and correctness run of the real spec command on the M5 Max (build and
+correctness only; its tokens/s never count) started at 22:59:18Z in the background (the 8.5 GB model cache was moved back from the
+superseded directory). *Nothing is submitted yet:* `/tmp/r26/submit.sh` waits for that local check to name variant A and for the end
+of the round-24 M2 Air job; question, arms and rules are those of the pre-registration and its amendment.
+
+### Round 26 — results (written 2026-12-10T02:09:07Z; M2 Air `macbookair-jxgfd4`, job `job_6mjx2jap2e6b5nz`; variant A of the candidate; measured 2026-12-09T23:33:44Z .. 2026-12-10T01:50:22Z; validity INVALID)
+
+
+| device (job) | `old` | `defaults` | pair | robust tps of the arm | paired gain | pairs for | proof (runs) | verdict |
+|---|---|---|---|---|---|---|---|---|
+| M2 Air (`job_6mjx2jap2e6b5nz`) | 14.852 | 16.056 | `defaults` against `stock` (H1), not read: invalid job | 16.056 | +9.47 % (se 1.16 %) | 6 of 6 | 6 of 6 | INVALID |
+|  | 14.852 | 16.056 | `off` against `defaults` (H2) | 15.716 | -1.88 % (se 1.95 %) | 1 of 6 | 6 of 6 | NEUTRAL |
+|  | 14.852 | 16.056 | `stock` against `old` (V2, reference) | 14.715 | +0.77 % (se 2.47 %) | 4 of 6 | 6 of 6 | V2 FAILED |
+
+- *measured*: tokens/s per run — `old` 15.26, 13.05, 12.90, 14.39, 14.83, 14.93; `defaults` 16.22, 13.72, 14.93, 16.08, 16.50, 16.54; `stock` 14.28, 12.33, 14.19, 14.81, 15.19, 15.10; `off` 14.46, 13.56, 15.45, 16.08, 16.29, 16.31 (robust means old 14.852, defaults 16.056, stock 14.715, off 15.716). Ids `280359ac9279c7e0` in every run (identical: True); proof per arm defaults 6 of 6, stock 6 of 6, off 6 of 6; `ab rc=0`; settle: stopped waiting after 2412s (1-min load 2.04, limit 1.5); thermal record: No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;; node: Mac14,2 Apple M2 16 GB  load: 2.03 2.14 2.28; gpu: Total Number of Cores: 10; end of the timed phase: load: 1.70 1.78 1.79; thermal record: No thermal warning level has been recorded;No performance warning level has been recorde.
+- *measured*: V2, the reference pair `stock` against `old` (the drafter patches only): +0.77 % (se 2.47 %; 4 of 6 pairs; diffs -6.41, -5.50, +9.99, +2.93, +2.45, +1.16); the rule (round 26): pairs 2-6 within 2.5 % of +1.51 % (the round-22 reference of this device) and se at most 1.5 % -> FAILED (gap 0.7 %).
+- Validity INVALID: V2: its standard error is 2.47 % over 5 pairs (limit 1.5 % over at least 5). No hypothesis is read from this job (H1 for the record only, not used: H1 HOLDS).
+**Decision: INVALID for the decision (2026-12-10T02:09:07Z).** V2: its standard error is 2.47 % over 5 pairs (limit 1.5 % over at least 5). No hypothesis is read; the same spec is submitted once more (one re-run, never a second): `R26_RERUN=1 bash /tmp/r26/submit.sh`.
+
+## Round 27 — the iq4_nl thread shape `(1, 8)` as the default of the M5 generation in code, verified again under validity rules (pre-registered before any code)
+
+**Question.** Round 24 measured this flip in situ on both M5 Pro nodes (`defaults`, no knob, against `stock`, the fleet pipeline on the
+same binary: A +1.99 %, se 0.12 %; B +2.16 %, se 0.20 %; 6 of 6 pairs each; ids and proof in every run) and was REJECTED by its H2 on a
+disturbed control job on the M1 Ultra (reference pair -1.53 %, se 4.56 %; pairs -0.41, -23.04, +1.76, +8.30, +5.66, -1.43: the noisiest job
+of the program on that device). Round 24 was registered before the validity lesson of round 23; its decision stands. Does the gain hold as
+the default in code of the M5 generation on a **valid** job on each M5 Pro node, under validity rules written before the data; is the M1
+Ultra, an unchanged generation, unchanged on a valid job (two arms of the same binary with the same pipeline); and is the `(2, 8)` shape
+of round 22 on the M1 Ultra (+2.23 %, se 0.54 %) a candidate for the M1 generation under the small-effect rule?
+
+**The candidate (the code change of round 24, unchanged; backend).** `ggml_metal_library_get_pipeline_mul_mv_id`, `case GGML_TYPE_IQ4_NL`
+(`ggml-metal-device.cpp`): when nothing overrides the thread shape (no `GGML_METAL_MUL_MV_ID_*` knob, no SoA repack, no SEL experiment) and
+the device is of the M5 generation (`GGML_METAL_DEVICE_M5`, `_M5_PRO`, `_M5_MAX`, `_M5_ULTRA`), the shape is `(1, 8)` and the kernel symbol is
+`kernel_mul_mv_id_iq4_nl_f32_r8`. Every other generation keeps `(2, 2)`; the knobs keep precedence; no other tensor type, no other pipeline.
+The candidate is built **after the final verdict of round 26**, on the stack as it then stands (the 15 backend patches + the round-25 patch
+when kept + the round-26 patch when kept), because rounds 25 and 26 change the signature and the call sites of the same function: the measured
+patch of round 24 (sha256 prefix `0bcf0b685b7a`) is used byte-identical when it applies unchanged on that stack, otherwise the same change is
+re-based and the sha256 prefix of the built file is recorded in this section before the submit. No code before this registration.
+
+**Arms** (fixed protocol; 6 interleaved repetitions; `old` = the stack without the drafter patches, reference only).
+
+| device | arms | environment of the arm | role |
+|---|---|---|---|
+| M5 Pro A (macmini-g2hg9f) | `old` \| `defaults` \| `stock` | none; `GGML_METAL_MUL_MV_ID_NSG=2` | decision (H1) |
+| M5 Pro B (macmini-hk732f) | `old` \| `defaults` \| `stock` | none; `GGML_METAL_MUL_MV_ID_NSG=2` | decision (H1) |
+| M1 Ultra (macstudio-2l0352) | `old` \| `defaults` \| `stock` \| `iq4s2r8` | none; `NSG=2`; `NSG=2 NR0=8` | control (H2) and exploration (H3) |
+
+`stock` selects exactly the pipeline the fleet binary runs by default on every generation (`kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2`), so on
+the M1 Ultra `defaults` and `stock` are two arms of one binary with one pipeline: their pair measures only noise (expected 0.00 %), which is
+the cleaner no-change check than the `old` pair of round 24 (two binaries, drafter patches included). Not in this round: the M2 generation
+(its iq4 shapes are read from the round-24 M2 Air job, evidence only: `iq4s1r4` +1.45 %, se 0.72 % in round 22; a qualifying shape gets its
+own round), the M3 Ultra (`iq4s1r4` +0.60 % and `iq4s4r8` +0.55 % in two jobs: below the small-effect limit), the M6 (within its drift), the
+M4 (no device), the M5, M5 Max and M5 Ultra (no fleet device; the local M5 Max is a build and correctness check only).
+
+**Hypotheses (written 2026-12-09T22:50:00Z, before any code and before any round-27 data).**
+- **H1 (the flip holds; M5 Pro A and M5 Pro B, each on its own):** `defaults` against `stock`: paired mean at least +1.0 %, robust-mean
+  gain at least +1.0 %, standard error at most 0.3 %, at least 5 of 6 pairs in favour, ids `280359ac9279c7e0` in every run, the line
+  `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128` in every `defaults` run and
+  `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128` in every `stock` run.
+- **H2 (no change on an unchanged generation; M1 Ultra):** `defaults` against `stock` on the same binary: the paired mean lies within
+  +-1.0 % of zero with a standard error of at most 1.0 %, identical ids, no `_r8` line in any `defaults` run (without a knob the
+  backend prints no iq4_nl tuning line on that generation: the proof of round 24), and `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128`
+  in every `stock` run. *(Proof clause corrected 2026-12-09T22:50:31Z, before any code and before any round-27 data: the first text asked for the
+  reference line in both arms; the job log of round 24 on this device shows that the no-knob arm prints none.)*
+- **H3 (exploration; M1 Ultra):** `iq4s2r8` against `defaults`, the small-effect rule of round 23: paired mean at least +1.0 %, standard
+  error at most 0.3 %, at least 5 of 6 pairs, ids identical, the line `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8` in
+  every `iq4s2r8` run (the round-24 job log prints it as `... nsg=2 nr0=8 smem=128`) -> a KEPT candidate for a later round (the M1-generation iq4 default); slower is REJECTED; not read on an invalid job.
+
+**Validity (pre-registered; the lesson of rounds 23 and 24).**
+- V1, as before: `ab rc=0`, the candidate binaries differ from the fixed stack, one record per run, the ids in every run.
+- V2, the reference pair: `stock` against `old` (the drafter patches only; both sides run the fleet pipeline), **pairs 2-6** (the first
+  timed pair is left out), within 2.5 % of the reference of the device and a standard error of at most 1.5 %: M5 Pro A +1.82 % (se 0.07 %),
+  M5 Pro B +1.65 % (se 0.32 %) - both computed from the per-run values of the round-24 jobs - and M1 Ultra +2.08 % (round 22).
+- A job that fails V1 or V2 is **invalid for the decision**: no hypothesis is read from it; the same spec is submitted once more (one re-run,
+  never a second), and its per-run table is written into the record.
+- **Fallback, when the re-run fails V2 the same way:** the decision pair of the re-run is read only when it is clean - for H1 every pair of
+  `defaults` against `stock` at least +1.0 %, standard error at most 0.3 %, the spread of both arms at most 12 %; for H2 every pair within
+  +-1.0 %, standard error at most 1.0 %, both spreads at most 12 % - and the result is labelled "kept with the reference arm disturbed in
+  both jobs". H3 is never read on an invalid job.
+
+**Decision rule (keep / revert).**
+- H1 holds on both nodes, each on a valid job or by the fallback, and H2 holds on a valid job or by the fallback -> **KEPT**: the candidate
+  becomes the next patch of the kept stack, byte-identical to the measured file; the standing M5 Pro numbers A and B become the measured
+  `defaults` means of this round (kept numbers only from measured means); the knobs stay as overrides. A KEPT H3 arm changes no code in
+  this round: it is the candidate of the next round (pre-registered before any code).
+- H1 fails on a node on a valid job, or H2 fails on a valid job (a difference beyond +-1.0 % with a standard error of at most 1.0 %: a
+  change on an unchanged generation) -> **REVERT**: nothing is kept, the candidate is recorded as not holding, and the cause is investigated
+  before any resubmission.
+- Otherwise (a node or the control invalid twice without a clean decision pair) -> **UNDECIDED**: no keep, no revert; one re-run, never a
+  second; a further job of this round is an operator decision.
+- The other generations do not change: the M1 generation keeps the default of round 25, the M2 generation the one of round 26, the M3 to M6
+  generations keep `cg_oh` and `(2, 2)`. Nothing is committed or pushed: the candidate lives as a patch file of the job bundle and in the
+  parity worktree only.
+
+**Before any submit.** (1) `git apply --check` on a scratch copy of the stack as it stands after the verdict of round 26 (the same files the
+job applies). (2) Local build and correctness run of each real spec command on the M5 Max (build and correctness only; its tokens/s never
+count): with no knob the M5 Max prints the `_r8 nsg=1 nr0=8` line; with `NSG=2` the `nsg=2 nr0=2` line; the archive prompt reproduces the ids.
+(3) The specs validate against the round-24 specs of the same nodes: the same command except the patch list and the arms (the proof block
+is unchanged).
+
+**Scheduling.** The candidate is built after the final verdict of round 26 (about 2.5 hours after the verdict of round 25). The M5 Pro A and
+B jobs and the M1 Ultra job are submitted together once the round-25 and round-26 jobs of those devices have ended (one job per device);
+about 55 minutes per M5 Pro job and about 75 minutes on the M1 Ultra.
+**Sandbox run before the candidate (written 2026-12-09T23:38:43Z).** The round-27 M5 Pro A spec command of the
+end-to-end sandbox test of the tooling (bundle `d0892af2c8fe`, the sandbox candidate `f9ecca2fdff3` = the re-based
+candidate on the 16-patch stack of the UNDECIDED case) was built and run on the M5 Max from 23:23Z to 23:32Z.
+*Measured*: `ab rc=0`; 7 records with the ids `280359ac9279c7e0`; proof lines as pre-registered — `defaults` (no
+knob) `kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128` without a knob line, `stock`
+`kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128`, `iq4s2r8` `kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128`,
+the reference binary no iq4_nl line; build and correctness only, its tokens/s never count. The checker
+`/tmp/r27/local_check.py` raised four false problems on the tag format of the real harness log (`warmup-<arm>`,
+`old-d7`) and was corrected in the same pass (12 checks in `/tmp/r27/test_local_check.py`; it now also requires that
+the reference binary ran and prints no iq4_nl line). The real candidate gets its own local run through
+`/tmp/r27/local_run.sh`.
+
+
+## Round 28 — the exact gate_up kernels `off`, `ru` and `ruoh` against the fleet default `cg_oh` in situ on the M3 Ultra and the M6 b (pre-registered before any spec)
+
+**Question.** Round 23 established that the fastest exact iq2_xxs gate_up kernel differs per generation (its H5): the
+M5 Pro climb kept `cg_oh` (+3.2 % against the reference kernel `off`, round 2 of that climb, on the M5 Pro B); on the
+M1 Ultra `off` gave +7.69 % and `ru` +7.57 % against `cg_oh` (round 23; +3.88 %, se 0.13 %, as the default in code in
+round 25); on the M2 Air `ruoh` +7.35 % and `off` +6.53 % (round 23). On the M3 Ultra and the M6 b none of the three
+exact variants has ever been measured in situ: rounds 22 and 23 gave those devices other arms (M3 Ultra: `g64` -1.46 %
+and `iq4s1r4` +0.60 % in round 23; M6 b: `bare` and `ns` in round 22). In isolation (round 20, membench) the gate_up
+iq2_xxs shape of one batch-8 verify compute takes 222.3 µs on the M3 Ultra (394 GB/s against the measured peak of 811
+GB/s) and 738 µs on the M6 (measured peak 162 GB/s). Is one of the exact variants faster than `cg_oh` on the M3 Ultra
+and on the M6 b under a rule written before the data? A kept candidate becomes the default in code of its generation
+in a later round that is registered before any code.
+**No code in this round.** One binary: the kept stack as it stands when the specs are generated (16 backend patches +
+the 4 drafter patches; the bundle digest is recorded with the validated specs); every candidate arm is that binary
+with one environment knob of the backend (`GGML_METAL_IQ2XXS_MV`). Nothing is integrated by this round. The M6 a is
+not used: another project's colima VM runs on it (left running on the operator's instruction).
+
+**Arms** (fixed protocol; 6 interleaved repetitions; `old` = the stack without the drafter patches, reference only).
+
+| device | arms | environment of the arm | role |
+|---|---|---|---|
+| M3 Ultra (macstudio-4f19n3) | `old` \| `defaults` \| `off` \| `ru` \| `ruoh` | none; `GGML_METAL_IQ2XXS_MV=off`; `=ru`; `=ru_oh` | decision (H1) |
+| M6 b (macmini-2x4jx1) | `old` \| `defaults` \| `off` \| `ru` \| `ruoh` | none; `GGML_METAL_IQ2XXS_MV=off`; `=ru`; `=ru_oh` | decision (H1) |
+
+**Proof of the kernel of every run** (KNOBPROOF lines; measured on the M1 Ultra job of round 25 with this stack:
+`stock` there = `cg_oh` through the knob = the `defaults` line here, also the no-knob line of the M3 Ultra and M6 b
+jobs of rounds 22 and 23; `defaults` there = the reference kernel = the `off` line here): `defaults` `IQ2XXS_MV_TUNING
+variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4
+smem=2176`; `off` `IQ2XXS_MV_TUNING variant=off smem=2176 selected=0` (and no iq2_xxs segment); `ru` `IQ2XXS_MV_TUNING
+variant=ru smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_nobal nsg=2 nr0=4
+smem=2176`; `ruoh` `IQ2XXS_MV_TUNING variant=ru_oh smem=2560 selected=1 ; MUL_MV_ID_TUNING
+base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh nsg=2 nr0=4 smem=2560`. The proof of a run is its variant name and its
+kernel base; a different shared-memory figure on another chip does not fail it.
+**Hypotheses (written 2026-12-09T23:50:07Z, before any spec and before any round-28 data).**
+- **H1 (per device and per variant):** `off`, `ru` and `ruoh`, each against `defaults` (the same binary, `cg_oh`):
+paired mean at least +1.0 %; robust-mean gain at least +1.0 % (robust mean = median-centred mean without runs further
+than 10 % from the median); at least 5 of 6 pairs positive; the paired mean at least 3 times its standard error;
+identical ids `280359ac9279c7e0`; proof in every run. The **KEPT candidate** of a device is the variant with the
+largest paired mean among those that meet H1; when two meet H1 within 0.3 % of each other, the reference kernel `off`
+(the choice of the M1 generation in round 25; no owner/helper hand-off kernel).
+- **H2 (exploration, recorded only, no decision):** the ranking on a device follows the isolated bandwidth of its
+`cg_oh` gate_up kernel: the M3 Ultra (394 GB/s in isolation, a regime nearer the M5 Pro, where `cg_oh` wins) keeps
+`cg_oh`; the M6 (738 µs against a floor of about 540 µs, inferred from 222.3 µs x 394 GB/s = 88 MB at 162 GB/s) has at
+most about a quarter of that kernel to gain. Expected size (inferred, not a promise): the same swap moved the whole
+step by +3.88 % on the M1 Ultra, where the kernel ran at 100 GB/s in isolation; on the M3 Ultra a gain should be
+smaller (+1 to +2 %) and it may be nothing; the share of the gate_up kernel in the step of these two devices is not
+known until a class profile exists.
+**Validity (pre-registered; the lesson of rounds 23 and 24).**
+- **V1:** `ab rc=0`; the binaries differ; the ids `280359ac9279c7e0` in every record; the proof of every arm in every
+run as registered above.
+- **V2 (reference pair):** `old` against `defaults` within 2.5 % of the reference value of the device, with a standard
+error at most 1.5 %, over all 6 pairs: M3 Ultra +2.74 % (round 22 measured +2.69 %, se 0.07 %; round 23 +2.78 %, se
+0.21 %); M6 b +1.79 % (round 22, se 0.04 %). The stacks of those jobs differ from this one only by the round-25 patch,
+which changes no default on an M3 Ultra or an M6. Neither device showed a first-run anomaly in those jobs.
+- A job that fails V1 or V2 is **INVALID** and is **re-run once**. When the re-run fails V2 the same way, a decision
+is read only on a **clean decision pair**: for H1 every pair at least +1.0 %, the paired mean at least 3 times its
+standard error, and the spread of the per-run tokens/s of both arms at most 12 % - labelled "kept with the reference
+arm disturbed in both jobs".
+**Decision rule (keep / revert; a rule is never re-read after the data).** Per device: a variant meets H1 on a valid
+job, or on the clean decision pair of the fallback -> **KEPT candidate** for its generation: the next round of that
+generation registers the code default before any code and builds it on the stack as it then stands. A valid job on
+which no variant reaches a paired mean of +1.0 % -> **REJECTED** for that generation: `cg_oh` stays and the lever of
+the three exact gate_up kernels is closed there. Every other outcome (a variant at or above +1.0 % that does not
+resolve; no valid reading after the re-run) -> **UNDECIDED** for that device.
+**Before any submit.** (1) The specs validate (`/tmp/r28/validate_specs.py`): one bundle for the two specs; the
+command equals that of the current generator once the candidate label, the arms and the proof block are stripped;
+nodes, hardware tags, durations and candidate labels as registered here. (2) Local build and correctness run of the M3
+Ultra spec command on the M5 Max (build and correctness only; its tokens/s never count): the four proof lines as
+registered above and the archive prompt reproduces the ids. (3) One submit per node (markers
+`/tmp/fleet-r28-<label>-submit.log`; never twice).
+**Scheduling.** The M3 Ultra and the M6 b are idle: no job of rounds 26 or 27 uses them. The two jobs are submitted
+together and run in parallel with round 26 (M2 Air) and round 27 (M5 Pro A and B, M1 Ultra). This round changes no
+file of the stack, so the order of the verdicts does not matter; the code round of a kept candidate waits for the
+stack as it stands after rounds 26 and 27. Expected duration per job: about 40 to 60 minutes (round 22 on the M6 b: 49
+minutes with 4 arms; round 23 on the M3 Ultra: 38 minutes with 5).
+
+### Round 28 — results
+
+One paragraph per device and job; written when its result is distilled. Numbers are measured unless labelled inferred. "KEPT candidate" here is a decision on an environment knob of the unchanged fleet binary: nothing is integrated by this round.
+
+**M3 Ultra (macstudio-4f19n3) — REJECTED (job `job_vdj5ktnmexy78kh`; written 2026-12-10T01:02:38Z).**
+- *measured*: job `job_vdj5ktnmexy78kh`, window 2026-12-09T23:58:26Z .. 2026-12-10T00:49:27Z, bundle `288942f0b222`;
+status MEASURED, validity VALID; `node: Mac15,14 Apple M3 Ultra 256 GB`
+- *measured* (conditions): `settle: stopped waiting after 2411s (1-min load 2.09, limit 1.5)`; `node: Mac15,14 Apple
+M3 Ultra 256 GB  load: 2.09 1.86 1.85`.
+- *measured* (robust / mean tok/s; spread of the per-run tokens/s): `old` 149.081 / 149.081 (1.2 %); `defaults`
+152.987 / 152.987 (0.5 %); `off` 150.904 / 150.904 (1.0 %); `ru` 151.927 / 151.927 (0.5 %); `ruoh` 152.368 / 152.368
+(0.5 %).
+- *measured* (paired against `defaults`, per repetition): `off` -1.36 % (se 0.12 %, 0 of 6 pairs positive, robust-mean
+gain -1.36 %, mean -11.57 x its standard error, smallest pair -1.78 %); `ru` -0.69 % (se 0.07 %, 0 of 6 pairs
+positive, robust-mean gain -0.69 %, mean -10.42 x its standard error, smallest pair -0.92 %); `ruoh` -0.40 % (se 0.13
+%, 1 of 6 pairs positive, robust-mean gain -0.40 %, mean -3.18 x its standard error, smallest pair -0.80 %).
+- *measured* (reference pair, V2): `old` against `defaults` +2.62 % (se 0.11 %, 6 of 6 pairs positive; diffs +2.08,
++2.82, +2.73, +2.74, +2.78, +2.58) against the reference +2.74 % (rounds 22 and 23: +2.69 %, se 0.07 %, and +2.78 %,
+se 0.21 %).
+- *inferred* (H2, exploration only): the ranking against `cg_oh` is `ruoh` (-0.40 %) > `ru` (-0.69 %) > `off` (-1.36
+%); no exact kernel reaches the +1.0 % threshold of H1 against the fleet default on this device.
+- *decision* (rule pre-registered 2026-12-09T23:50:07Z, applied as written): on a valid job no variant reaches a
+paired mean of +1.0 % -> **REJECTED for the M3 generation**: `cg_oh` stays and the lever of the three exact gate_up
+kernels is closed there.
+
+**M6 b (macmini-2x4jx1) — REJECTED (job `job_j62xavvaf1rnsyt`; written 2026-12-10T01:02:38Z).**
+- *measured*: job `job_j62xavvaf1rnsyt`, window 2026-12-09T23:58:20Z .. 2026-12-10T00:50:40Z, bundle `288942f0b222`;
+status MEASURED, validity VALID; `node: Mac18,5 Apple M6 24 GB`
+- *measured* (conditions): `settle: 1500s after the build (>= 1500s, 1-min load 1.19 < 1.5)`; `node: Mac18,5 Apple M6
+24 GB  load: 1.19 1.17 1.30`.
+- *measured* (robust / mean tok/s; spread of the per-run tokens/s): `old` 71.059 / 71.059 (1.4 %); `defaults` 72.278 /
+72.278 (1.0 %); `off` 69.064 / 69.064 (1.5 %); `ru` 69.517 / 69.517 (1.8 %); `ruoh` 70.125 / 70.125 (1.2 %).
+- *measured* (paired against `defaults`, per repetition): `off` -4.45 % (se 0.08 %, 0 of 6 pairs positive, robust-mean
+gain -4.45 %, mean -54.57 x its standard error, smallest pair -4.84 %); `ru` -3.82 % (se 0.10 %, 0 of 6 pairs
+positive, robust-mean gain -3.82 %, mean -39.23 x its standard error, smallest pair -4.25 %); `ruoh` -2.98 % (se 0.06
+%, 0 of 6 pairs positive, robust-mean gain -2.98 %, mean -54.15 x its standard error, smallest pair -3.22 %).
+- *measured* (reference pair, V2): `old` against `defaults` +1.72 % (se 0.09 %, 6 of 6 pairs positive; diffs +1.52,
++1.78, +1.67, +1.50, +2.11, +1.71) against the reference +1.79 % (round 22: +1.79 %, se 0.04 %).
+- *inferred* (H2, exploration only): the ranking against `cg_oh` is `ruoh` (-2.98 %) > `ru` (-3.82 %) > `off` (-4.45
+%); no exact kernel reaches the +1.0 % threshold of H1 against the fleet default on this device.
+- *decision* (rule pre-registered 2026-12-09T23:50:07Z, applied as written): on a valid job no variant reaches a
+paired mean of +1.0 % -> **REJECTED for the M6 generation**: `cg_oh` stays and the lever of the three exact gate_up
+kernels is closed there.
+
+## Round 29 — the flash-attention vec configuration at the verify point (q4_0 KV, head 128, KV length 4096, batch 8), pre-registered before any code
+
+**Registered 2026-12-10T01:40:18Z, before any code and before any job of this round.** Nothing of this round is
+measured in situ yet: the evidence is the round-18 command profile, a reading of the pinned tree and one local run of
+the upstream tuner (local numbers never count for a keep).
+
+**Where the time is** (*measured*, round 18 command profile, depth-7 verify compute: 16 full-attention layers, 48
+nodes, one `FLASH_ATTN_EXT` per layer with q4_0 K and V, head 128, 24 heads, 1 KV head): the attention class costs
+12.45 ms per compute on the M6 b (13.00 % of the serialized compute), 6.86 ms on the M5 Pro A (10.36 %) and 3.94 ms on
+the M3 Ultra (8.78 %).
+
+**Mechanism** (*measured* in the pinned tree a084485ad with the kept stack applied, read 01:40:18; no patch of the
+stack touches these files): with a batch below 20 tokens and a head size that is a multiple of 32 the Metal backend
+always takes the `kernel_flash_attn_ext_vec` path (`ggml_metal_op_flash_attn_ext_use_vec` in `ggml-metal-ops.cpp`), so
+the verify compute of the fleet protocol (8 tokens) never uses the tensor or the half8x8 kernels, on any generation.
+The vec kernel reads quantized K and V inline (no dequant pass at this batch size) and its shape is a table lookup:
+`ggml_metal_tuning::fa_vec_pick` in `ggml-metal-tuning.cpp` picks Q (queries per threadgroup) and NE (how many rows a
+simdgroup covers at once, with NW/NE lanes per row) from `fa_vec_tuned_table`, keyed by GPU family, KV type, head
+size, a KV-length bucket (below 1024, 4096, 16384, beyond) and a batch-width bucket (1; 2; 3; 4; 5 and more). The
+header of `ggml-metal-tuning.h` says "An untuned family matches no row and gets the baseline", and the table carries
+families 7 to 10 only. The fleet point is KV type q4_0, head 128, KV length 4096 (bucket 2: the cache view of the
+4000-token fixture prompt with 64 generated tokens, *inferred*) and batch 8 (bucket 4). The configuration that lookup
+gives the fleet point today, for (q4_0, 128, 128): family 7 has no exact row for the bucket (2, 4) and falls to its
+batch default (1, 4); family 8 has the exact row (1, 4); family 9 has no exact row and falls to its batch default (1,
+4); family 10 has the exact row (1, 4). The M5 Max reports family 10 (*measured*, tuner log); *inferred*: so does the
+M5 Pro. The family number of the M6 is not known yet: if it is 11 or later, the M6 runs the baseline (1, 1) today, the
+slowest configuration of the local cells below.
+
+**Evidence** (*measured* locally on the M5 Max with the upstream tuner `ggml-metal-tuning fa-vec --dtype q4_0 --dk
+128`, built from the pinned tree with the kept stack, 2026-12-10 01:25-01:32 UTC, 411 s; log
+`/tmp/r29/fa-vec-local-sweep.log`, rows `/tmp/r29/fa-vec-local-rows.txt`; the machine was loaded, 1-min load 3.4):
+time per op in microseconds for the nine legal configurations, in the order (1, 1), (2, 1), (4, 1), (1, 2), (2, 2),
+(4, 2), (1, 4), (2, 4), (4, 4).
+
+- KV 3072, batch 8 (noise spread 1.4 %): 307.8, 386.1, 472.9, 299.1, 213.8, 286.9, 227.9, 175.8, 173.5 -> the fastest is (4, 4): 1.77x the baseline (1, 1) and 1.31x the configuration the table gives the fleet point, (1, 4).
+- KV 8192, batch 8 (noise spread 70.9 %): 1436.7, 2372.7, 1875.5, 1781.8, 1240.6, 1431.3, 1379.5, 969.9, 646.1 -> the fastest is (4, 4): 2.22x the baseline (1, 1) and 2.14x the configuration the table gives the fleet point, (1, 4).
+
+The tuner emitted no row of its own for the bucket (KV 4096 to 16383, batch 5 and more) on this machine, so its lookup
+falls to the batch default (2, 4) there (969.9 us at KV 8192). *inferred* size in situ, an upper bound that assumes
+the attention class scales with the configuration and nothing else moves: M5 Pro about +2.5 % (the clean cell) to +5.5
+% (the loaded cell); M6 b about +5 % if its family is untuned and the device behaves like the M5 Max cell.
+
+**Screened and dropped** (*measured* locally on the M5 Max, direction only, identical output ids in both arms, 2
+repetitions each, 64 generated tokens): the unified KV cache with the K/V row lists, an environment switch of the
+unchanged server (`LLAMA_ARG_KV_UNIFIED=1`; the server log confirms `kv_unified = 'true'`): 111.63 against 148.73
+tokens/s -> slower; not a lever; not pursued.
+
+**Hypothesis of the round.** **H1, per generation:** a configuration (Q, NE) that the device itself measures fastest
+at the fleet point is faster in situ than the configuration the table gives that point today, by at least +1.0 % on
+the fixed protocol, with identical output ids.
+
+**Steps** (each on the target node; nothing is stacked on an unverified change):
+
+1. *Sweep (measurement, no code):* the upstream tuner on each lab device, built in the job from the pinned tree with
+   the kept stack as it stands then (`ggml-metal-tuning fa-vec --dtype q4_0 --dk 128`), one job per device, submitted
+   once; the sweep log and the rows are saved (`/tmp/fleet-r29-tune-<label>-sweep.log`).
+   **Gate G1 per device:** proceed only when the log names a GPU family, its cell at batch 8 shows a noise spread
+   below 10 %, and the fastest configuration of that cell is at least 15 % faster than the configuration the table
+   gives the fleet point for that family (the exact row, else the batch default). A device that fails G1: the lever is
+   closed for that generation, recorded, and nothing is built for it.
+2. *Candidate (code, only after G1; built on the kept stack as it stands after the final verdicts of rounds 26 and
+   27):* one backend patch: (a) one exact table row per family that passed G1 for (q4_0, 128, 128) at the bucket (2,
+   4), carrying the configuration of the sweep cell; (b) one measurement-only environment switch
+   `GGML_METAL_FA_VEC_CFG=<Q>,<NE>` that forces a configuration and prints one proof line `FA_VEC_CFG q=<Q> ne=<NE>`
+   in every run; unset, the switch changes nothing. Local build and correctness run on the M5 Max first.
+3. *In-situ A/B per device* (fixed protocol, 6 interleaved repetitions): `old` (reference only) | `defaults` (the
+   candidate: its table row, no knob) | `table` (`GGML_METAL_FA_VEC_CFG=` the configuration the table gives the fleet
+   point today, the behaviour before the round) | `alt` (the second-fastest configuration of the sweep cell, when it
+   differs from both).
+4. *Keep or revert* by the rule below. A kept candidate is a backend patch of the kept stack (a default in code, no
+   knob) of that family.
+
+**Hypotheses, validity and decision rule for the A/B (written 2026-12-10T01:40:18Z, before any sweep and before any
+round-29 data).**
+
+- **H1 (per device): `defaults` (the candidate) against `table` (the behaviour before the round), paired per
+  repetition as (tokens/s of `defaults` / tokens/s of `table` - 1) x 100, a positive number meaning the candidate is
+  faster:** paired mean at least +1.0 %; robust-mean gain at least +1.0 % (robust mean = median-centred mean without
+  runs further than 10 % from the median); at least 5 of 6 pairs positive; the paired mean at least 3 times its
+  standard error; identical ids `280359ac9279c7e0`; the proof line in every run. **KEPT candidate** when H1 holds on a
+  valid job (or on the clean decision pair below): the table row of that family becomes a patch of the kept stack.
+- **H2 (exploration, recorded only, no decision):** `alt` against `table` ranks as in the sweep cell.
+- **V1:** `ab rc=0`; the binaries differ; the ids in every record; `FA_VEC_CFG` with the registered configuration in
+  every `table` and `alt` run and in no `defaults` run.
+- **V2 (reference pair):** `old` against `defaults` within 2.5 % of the reference value of the device, standard error
+  at most 1.5 %, over 6 pairs: M3 Ultra +2.74 % and M6 b +1.79 % (rounds 22, 23 and 28). For any other device the
+  value is written here from its latest valid job before its spec is generated.
+- A job that fails V1 or V2 is **INVALID** and is **re-run once**. When the re-run fails V2 the same way, a decision
+  is read only on a **clean decision pair**: every `defaults`-`table` pair at least +1.0 %, the paired mean at least 3
+  times its standard error, the spread of the per-run tokens/s of both arms at most 12 % (labelled "kept with the
+  reference arm disturbed in both jobs").
+- **Decision rule:** a valid job with H1 -> **KEPT**; a valid job on which the candidate is not +1.0 % faster than
+  `table` -> **REJECTED** for that generation (the table row stays and the lever is closed there); a valid job at +1.0
+  % or more that misses another H1 condition -> **UNDECIDED** (no keep, no revert; a new job is an operator decision).
+  A configuration that changes the output ids is never kept, whatever its speed.
+- **Order of the devices:** the M3 Ultra and the M6 b first (idle; not used by rounds 26 and 27); the M5 Pro nodes,
+  the M1 Ultra and the M2 Air after the final verdict of round 27. The M6 a is not used.
+
+**Reading of the sweep gate, fixed 2026-12-10T01:59:21Z, before any sweep of this round ran** (no round-29 job was submitted; the sweep
+jobs of the M3 Ultra and the M6 b are submitted after this note). Two facts were read in the pinned tree after the
+registration and change how step 1 is read; the registered sentences above stay as written.
+
+- *Correction of the table reading* (*measured* in `ggml-metal-tuning.cpp` of a084485ad by `/tmp/r29/favec_table.py`, a
+  mirror of `fa_vec_pick`): at the fleet point (q4_0, 128, 128, KV length 4096, batch 8) the configuration the table gives
+  today is family 7 (1, 4) by its batch default; **family 8 (2, 4) by its batch default** (the registration read the row
+  keyed (1, 4) of family 8 as a configuration: that row is KV-length bucket 1 with batch bucket 4, not the fleet point's
+  bucket 2); family 9 (1, 4) by its batch default; family 10 (1, 4) by its exact row for the bucket (2, 4); every family
+  from 11 on (1, 1), the baseline. No measurement of the round depended on the wrong reading (the M2 Air is not among the
+  first devices).
+- *The KV length of the fleet point and the shape of the kernel* (*measured* in source): the cache view length is the
+  highest cell in use padded to a multiple of 256 (`llama_kv_cache::get_n_kv`), so the 4000-token prompt plus the tokens
+  of the verify batch gives KV length 4096 for the whole run (the *inferred* bucket 2 of the registration stands). The vec
+  kernel is specialized on `nsg`, the simdgroups per threadgroup: with `nwg` = 32 and `ncpsg` = 32 the host loop takes
+  `nsg` = 1 up to 2048 rows, 2 up to 4096 and 4 above, so the fleet point runs `nsg` = 2. The tuner samples the KV lengths
+  2048, 3072, 8192 and 32768 (`ne11_rep` in `tools/tuning/fa-vec.cpp`): its cell KV 3072 has the fleet point's `nsg` (2);
+  its cell KV 8192 lies in the fleet point's table bucket (2) with `nsg` = 4. No cell of the tuner has both.
+- *Reading:* "its cell at batch 8" is both cells of the evidence, KV 3072 and KV 8192 at batch 8. G1 passes for a device
+  when the log names a GPU family, **both** cells are measured and clean (a cell line, a noise spread below 10 %, not
+  dropped as untrusted, no configuration at 0) and in **each** of the two cells the fastest configuration is at least 15 %
+  faster than the table configuration of the fleet point for that family (the list above). "The sweep cell" of step 2 and
+  of the `alt` arm is the cell KV 3072 (the kernel shape of the fleet point): its fastest configuration goes into the
+  candidate row, `alt` is its second-fastest configuration when that differs from both, and the fastest configuration of
+  the cell KV 8192 is recorded with them. A clean sweep that fails G1 closes the lever for that generation, as registered.
+- *A cell that is not a measurement:* when the log names no GPU family, or one of the two cells is dropped as untrusted
+  or has a noise spread of 10 % or more, the sweep job is **INVALID** and is run once more (one re-run per device, marker
+  `/tmp/fleet-r29-tune-<label>-rerun-submit.log`). When the re-run fails the same way the device drops out of the round:
+  recorded, nothing built, the lever is not closed (the tuner could not measure it).
+
+**Second reading of the sweep gate, fixed 2026-12-10T02:37:34Z, before any result of a sweep of this round was read or distilled** (the sweep jobs
+of the M3 Ultra and the M6 b were submitted at 02:14Z; when this was written no job log of this round had been fetched and no cell of
+these jobs had been read). Found by a synthetic test of the gate recorder on a fabricated log, not on a measurement.
+
+- *Fact, read in the tuner of the pinned tree* (*measured* in `tools/tuning/fa-vec.cpp` of a084485ad): for a cell the tuner marks
+  the fastest of the nine configurations with `*` and prints `=> Q<q>,NE<ne> <gain>x` only when that fastest is at least 2 % faster
+  than the baseline (Q 1, NE 1 for 128/128: `r.t[best_i] < base_t * 0.98`); otherwise it prints `=> baseline`. Such a cell is a
+  measurement: it has its cell line and its nine times.
+- *Reading, from the registered definition as written:* "measured and clean" asks for a cell line, a noise spread below 10 %, not
+  dropped as untrusted and no configuration at 0. A cell printed `=> baseline` meets that definition: it is clean, it never makes the
+  job INVALID. Its fastest configuration is the minimum of its nine times (the baseline itself, or a candidate less than 2 % faster);
+  the gain against the table configuration of the fleet point and the gate G1 are computed on it as on any other cell.
+- *What was wrong:* the first version of the distiller asked for a starred verdict for a cell to be clean. On such a cell it would
+  have declared the sweep INVALID, spent the one re-run on a rule the registration does not contain, and ended on NOT_MEASURED (the
+  lever left open) where the registered rule gives a verdict (PASS, or FAIL_CLOSED: the lever closed). The distiller
+  (`/tmp/r29/distill_sweep.py`, `/tmp/r29/sweep_parse.py`) was corrected to the registered definition before any result was
+  distilled; no result of this round depends on the wrong version.
+- *Unchanged:* the INVALID cases are the ones registered: no GPU family line, or one of the two gate cells dropped as untrusted or
+  with a noise spread of 10 % or more (and a job that did not end `favec rc=0`, whose stack check or build failed).
+
+#### Round 29 — step 1, the sweep on the M6 b (written 2026-12-10T02:38:22Z; job `job_pcya51xp41nqvwr`; claimed 2026-12-10T02:14:27.921Z, ended 2026-12-10T02:21:03.948Z; first job)
+
+| device (job) | GPU family | table at the fleet point | cell KV 3072, batch 8 | cell KV 8192, batch 8 | gate G1 | next |
+|---|---|---|---|---|---|---|
+| M6 b (`job_pcya51xp41nqvwr`) | 11 (token `GGML_METAL_DEVICE_GENERIC`) | (1, 1) by baseline (no row for family 11) | best (2, 4): 326.0 us against 591.2 us for the table configuration (1, 1): +81.3 %, noise 0.1 % | best (2, 4): 824.1 us against 1513.8 us for the table configuration (1, 1): +83.7 %, noise 0.0 % | G1_PASS | step 2 for this family after the final verdicts of rounds 26 and 27: the candidate row `{ { 11, GGML_TYPE_Q4_0, 128, 128, 2, 4 }, { 2, 4 } }`; `alt` (4, 4) |
+
+- *measured*: every cell at batch 8: KV 2048 best (2, 4) 1.79x, noise 0.1 %; KV 3072 best (2, 4) 1.81x, noise 0.1 %; KV 8192 best (2, 4) 1.84x, noise 0.0 %; KV 32768 best (2, 4) 1.88x, noise 0.1 %.
+- *measured*: 36 cells, 0 dropped as untrusted, 0 cooldown lines, 0 throttling warnings; build 14 s, sweep 285 s on a Mac18,5; files `/tmp/fleet-r29-tune-m6b-sweep.log`, `/tmp/fleet-r29-tune-m6b-rows.txt`.
+- the rows the tuner itself emitted for this machine (2): { { GGML_METAL_DEVICE_GENERIC, GGML_TYPE_Q4_0, 128, 128, -1, 0 }, { 1, 4 } }; { { GGML_METAL_DEVICE_GENERIC, GGML_TYPE_Q4_0, 128, 128, -1, 1 }, { 2, 4 } }
+- *decision by the registered rule* (read on first job): G1_PASS on first job: family 11; table at the fleet point (1, 1) by baseline (no row for family 11); KV 3072 cell best (2, 4) +81.3 % (noise 0.1 %), KV 8192 cell best (2, 4) +83.7 % (noise 0.0 %). Next: step 2 for this family after the final verdicts of rounds 26 and 27: the candidate row `{ { 11, GGML_TYPE_Q4_0, 128, 128, 2, 4 }, { 2, 4 } }`; `alt` (4, 4).
+
+## Correction to the round-18 reading (written after round 19)
+
+Written 2026-12-09 04:40Z, before round 20. It changes the reading of round 18, not its measurements: every tps, ms and
+GB/s above is as measured; only the derived shares and bounds change.
+
+- **The profiler's bytes are whole-tensor bytes.** The Metal op profiler credits every MoE matmul with the whole expert
+  tensor (all 128 experts), but a batch-8 verify compute reads only the routed experts: top-8 of 128 per token, so 8
+  tokens touch 39 % of the experts on average (50 % is the census convention of `results/census-r14-m5pro.json`). The
+  18 GB per step in the table is therefore an upper bound. *inferred* byte model: whole expert tensors per compute =
+  175.26 × 48 + 95.85 × 34 + 191.4 × 14 = 14,350.9 MB; true matmul bytes = 16,351.6 − 14,350.9 × (1 − ROUTED), i.e.
+  **9.18 GB at 50 % and 7.64 GB at 39 %**; with KV 0.18 GB and the drafter's 1.11 GB (census r14) a depth-7 step reads
+  **10.47 GB at 50 %, 8.93 GB at 39 %**.
+- **Bandwidth on routed bytes (50 %).** Matmul class: M1 Ultra 150 GB/s (19 % of the vendor's 800), M2 Air 41 (41 % of
+  100), M3 Ultra 356 (43 % of 819), M6 123 (no vendor figure), M5 Pro 185 (60 % of 307). Per signature, gate_up / q2_0
+  down / iq4_nl down in GB/s: M1 Ultra 133 / 181 / 244; M2 Air 30 / 43 / 55; M3 Ultra 392 / 491 / 628; M6 118 / 129 /
+  170; M5 Pro 176 / 195 / 259.
+- **WITHDRAWN: "the M5 Pro has the smallest headroom of the fleet / its matmul runs above the vendor figure".** That
+  reading came from the whole-tensor bytes (330 GB/s = "121 % of vendor"). On routed bytes the M5 Pro's matmul class
+  runs at 60 % of its bandwidth and is 1.66× over its streaming floor (up to 19.6–20.8 ms of a 75 ms step); the M3
+  Ultra 2.30× (up to 14.5 ms of 52 ms); the M1 Ultra 5.34× (up to 49.8 ms of 109 ms). The Opportunities queue below is
+  regenerated with this model.
+- **M5 Pro vendor bandwidth: 307 GB/s, not 273.** 273 GB/s is the M4 Pro's figure (source of both: the rating table of
+  Skippy's `membench_metal.m`); the Device matrix is corrected. Round 20 measures the real figure on every generation: 289.64 GB/s on the M5 Pro A (94.3 % of the
+  vendor figure), 778.73 on the M1 Ultra, 91.81 on the M2 Air, 811.44 on the M3 Ultra, 162.19 / 160.31 on the two M6. The goal
+  section and `/tmp/r18/roofline.py` use these measured figures since round 20.
+- Unchanged in ratio: the M1 Ultra streams the same expert signatures 2.6–3.0× slower per byte than the M3 Ultra (133
+  against 392 GB/s on routed bytes; 265 against 785 on whole tensors).
+- Round 18's draft-acceptance reading ("the draft model's logits differ by generation") is sharpened by round 19: on the
+  M1 Ultra the count follows the arm, not the device — 54 of 58 with fusion on, 55 of 55 with fusion off, the same
+  output ids — so the fused path changes the drafter's proposals (*measured*; mechanism inferred).
+
+## Goal proposal and standing (proposed by the agent on 2026-12-09; **not set by the owner**)
+
+**Status: proposed by the agent on 2026-12-09 after rounds 18 to 20; the operator has not set it.** Nothing in
+this section is a decision. It is the yardstick the queue is ranked against until the operator sets or changes it.
+
+**The goal in one line.** *Inkling 2 Mini + DSpark at depth 7 runs at one third of each device's streaming ceiling
+on every generation in the pool, under the fixed protocol (identical output ids), and no generation is more than
+1 % slower than its round-18/19 number.* Stretch: one half, which is where the M6 stands today.
+
+**Why a fraction of a ceiling and not a tokens-per-second number.** One tps number cannot fit six generations whose
+memory bandwidth differs ninefold: 150 tok/s is 41 % above what the M5 Pro measures today (106) and 10x the M2 Air
+(15.07). The closed campaign's "150 tps on the M5 Pro" could not even be judged: on whole-tensor bytes the step looked
+to be below its memory floor; on routed bytes 150 tok/s is 68 % of the M5 Pro's measured streaming ceiling (221 tok/s).
+And a third of the step does not follow the bytes at all (the expert GEMVs, round 20), so a byte ceiling says nothing
+about how to get there. Skippy's accepted fusion stack for the elementwise chains, which keeps every node, is worth
++5.7 % at batch 1 (the ternary-port ablation below), and the closed climb's 19 rounds of work in place bought 3-4 % at
+depth 7. A fraction of the ceiling asks the same of every device and is checked from three measured numbers per
+device: tokens per step, step time, and peak read bandwidth.
+
+**The standing** (round 18, depth 7, robust step time, routed-bytes model; peaks measured in round 20; regenerated by
+`/tmp/r18/roofline.py --md`).
+
+<!-- GOAL_BEGIN -->
+| device | depth-7 step ms | tokens/step | tps today | bytes per step (GB, inferred) | peak GB/s (source) | streaming floor ms | streaming ceiling tok/s | today, % of ceiling | x above floor | goal: 1/3 of ceiling (tok/s) | multiple needed |
+|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| M3 Ultra | 52.2 | 8.000 | 153.29 | 10.47 | 811 (measured r20) | 12.9 | 620 | 25 % | 4.05x | ≥ 207 | 1.3x |
+| M5 Pro A | 75.4 | 8.000 | 106.11 | 10.47 | 290 (measured r20) | 36.1 | 221 | 48 % | 2.09x | ≥ 74 | met |
+| M5 Pro B | 75.8 | 8.000 | 105.49 | 10.47 | 290 (twin A r20) | 36.1 | 221 | 48 % | 2.10x | ≥ 74 | met |
+| M6 a | 111.5 | 8.000 | 71.74 | 10.47 | 162 (measured r20) | 64.5 | 124 | 58 % | 1.73x | ≥ 41 | met |
+| M6 b | 111.3 | 8.000 | 71.88 | 10.47 | 160 (measured r20) | 65.3 | 123 | 58 % | 1.70x | ≥ 41 | met |
+| M1 Ultra | 109.2 | 7.517 | 68.83 | 10.45 | 779 (measured r20) | 13.4 | 560 | 12 % | 8.15x | ≥ 187 | 2.7x |
+| M2 Air‡ | 498.8 | 7.517 | 15.07 | 10.45 | 92 (measured r20) | 113.9 | 66 | 23 % | 4.38x | ≥ 22 | 1.5x |
+
+- *inferred*: bytes per step = true matmul bytes (9.18 GB when half of the experts of every visit are read, which is
+  what the per-pair kernel reads: 64 expert-token pairs per visit) + KV 0.18 GB + the drafter's 1.11 GB = 10.47 GB. A kernel that
+  read each distinct expert once (39 % of them) would read 8.89 GB and raise every ceiling by 18 %.
+- *The expert GEMVs do not follow the bytes* (*measured*, round 20): their time is flat from 64 to 8 distinct experts,
+  because the `mul_mv_id` kernel works per (expert, token) pair. The byte ceiling is therefore generous for these three
+  ops: on the M1 Ultra they run at 100-197 GB/s of a 779 GB/s peak in isolation.
+- *Kernel floor* (*measured* in round 20): only on the M3 Ultra do the isolated kernels cost what the step costs in situ
+  (25.2 ms of matmul against 25.7 ms; the whole step would be 52.5 ms). On the other devices the isolated one-node
+  graphs are slower than the in-situ class, so no kernel floor is derived there (FLEET.md, Round 20 results).
+- *Where the goal stands:* met on the M6 (58 % of 124 tok/s) and the M5 Pro (48 % of 221); the M3 Ultra is at 25 % and needs
+  1.3x to reach at least 207, the M2 Air 1.5x (at least 22) and the M1 Ultra 2.7x (at least 187).
+<!-- GOAL_END -->
+
+**Standing after the fleet rounds** (measured means of the round that set each number; the table above stays the round-18
+baseline): no change on any device (round 24 was rejected on H2 at 2026-12-09T21:38Z: its +2 % on the M5 Pro nodes is measured but not kept). Every
+device as in the table.
+
+**What stands between today and the goal** (measured shares of the depth-7 step; "small commands" is the round-18 `other`
+class, 966 commands per verify compute; the expert GEMVs are the part of the matmul class behind the three expert signatures):
+
+| generation | tps today (r18 / r19) | goal, 1/3 of ceiling | multiple needed | matmul class (expert GEMVs) | attention | small commands + GPU idle | drafter |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| M3 Ultra | 153.29 / 153.05 | ≥ 207 | 1.3x | 49 % (31 %) | 8 % | 36 % | 8 % |
+| M1 Ultra | 68.83 / 68.81 | ≥ 187 | 2.7x | 56 % (42 %) | 9 % | 22 % | 7 % |
+| M5 Pro A | 106.11 / 107.00 | ≥ 74 | met | 66 % (50 %) | 9 % | 17 % | 9 % |
+| M6 a | 71.74 / twin b 71.99 | ≥ 41 | met | 67 % (51 %) | 11 % | 10 % | 12 % |
+| M2 Air (lower bound) | 15.07 / not run | ≥ 22 | 1.5x | not comparable (round-18 note) | | | |
+
+*Feasibility* (*inferred*, upper bounds, everything else unchanged). The M3 Ultra needs +35 %: its step must lose 13.5 ms,
+  which is 71 % of its 19.0 ms of small commands and idle, or 42 % of them once its expert GEMVs run at the vocab
+  rate: reachable. The M1 Ultra needs +172 %; all known levers at their upper bound (expert GEMVs at the M3 Ultra's per-byte
+  rate, every small command and every idle millisecond gone, attention at the M5 Pro's rate, every drafted token
+  accepted) reach about +123 %: the M1 Ultra is the one generation where the goal is beyond today's levers.
+
+**Evidence from outside this program** (read 2026-12-09; *measured* there, in a different protocol: `llama-bench`,
+batch 1, no speculation, the stock IQ4_NL file, on the M3 Ultra; source `evals/inkling2-ternary-port/ablation-results.md`,
+job `job_r99bzyc32qbpnc6`). A fork of llama.cpp carries nine graph-level switches that collapse Inkling 2's elementwise
+and reduction chains into single nodes (row clip, depth mix, short convolution, loop control, SITU, relative-bias mask,
+residual adds and cont copies folded in): about 6,260 nodes per token become about 1,860, with the stock-quant Metal
+kernels identical. Plain decode goes from 28.84 to 59.28 tok/s (+106 %); with the switches off the fork runs at Skippy
+stock speed (29.34); Skippy's accepted fusion stack for the same chains, which keeps every node, is +5.7 % (31.0);
+kernel-side and scheduling knobs are inside the noise band there. *inferred* for the fleet protocol: the same node
+removal is bounded by the part of the step outside the matmul, 36 % on the M3 Ultra.
+
+**The levers it asks for** (each becomes one pre-registered round on one device; keep or revert only from an
+in-situ A/B there):
+
+1. *Nodes between the matmuls.* The fusion mechanism is worth, measured in situ in round 19, +17.7 % (M6 b),
+   +22.0 % (M5 Pro A), +39.6 % (M3 Ultra) and at least +11 % (M1 Ultra). Inferred upper bounds from the shares above:
+   halving the small commands and the GPU idle is worth +22 % on the M3 Ultra, +13 % on the M1 Ultra, +9 % on the M5 Pro
+   and +5 % on the M6; removing them entirely +57 %, +29 %, +21 % and +11 %. The evidence above says
+   that the next step is not more fusion in place but first-class graph ops that remove the nodes. This is the
+   "purpose-built Inkling 2 graph" in a concrete form: an adapted port of the fork's ops into Skippy's tree, a development
+   project of several rounds, the first on the M3 Ultra (the generation that needs it for the goal). An operator
+   decision; not queued by the agent.
+2. *The expert GEMV kernels at batch 8* (42 % of the M1 Ultra step, 51 % of the M6, 50 % of the M5 Pro, 31 % of the M3 Ultra):
+   round 20 showed the time is bound by the work per (expert, token) pair and that every generation runs the same
+   thread shape (the iq2_xxs variant chosen on the M5 Pro). *inferred* bounds at each device's own vocab rate: +23 %
+   (M1 Ultra), +12 % (M3 Ultra), +15 % (M5 Pro), +6 % (M6). Round 21 sweeps the existing kernel knobs in isolation
+   on six devices; the in-situ A/B of the winner on the M1 Ultra follows.
+3. *Attention on the M6* (11 % of the step; the same signatures run 1.8x faster on the M5 Pro).
+4. *Draft acceptance on the pre-M3 families* (54 of 58 drafted tokens with fusion on, 55 of 55 with it off in
+   round 19: the fused path changes the drafter's proposals, not the output; +6.4 % at depth 7 if it matched the
+   M5 Pro).
+5. *The M2 Air*: a clean rerun on a quiet node first; its floors from round 20 then say what is left.
+
+Not in the goal: time to first token (3.7 s on the M3 Ultra to 60 s on the M2 Air; tracked, not targeted), the
+M4 (no device in the pool), and any change to the output ids.
+
+## State as of 2026-12-10 02:38 (UTC)
+
+- **Round 18 (generation matrix):** 7 of 7 devices MEASURED (ledger DONE). Depth 7 robust mean tps: M1 Ultra 68.83, M2 Air 15.07, M3 Ultra 153.29, M6 a 71.74, M6 b 71.88, M5 Pro A 106.11, M5 Pro B 105.49.
+- **Round 19 (kept-lever audit on M1 Ultra, M3 Ultra, M6 b, M5 Pro A):** DONE (jobs submitted 2026-12-09T00:25:04Z, bundle `d78a7095f50b`) Outcome: Yes: all three kept levers hold on all four generations and no lever is faster switched off anywhere, so no per-generation default changes. Fusion off costs +17.71 % (M6 b), +21.98 % (M5 Pro A), +39.63 % (M3 Ultra) and at least +11 % (M1 Ultra); device draft tokens off +2.04 to +2.83 %; the no-logits draft block off +0.83 to +1.53 % (NEUTRAL on the M3 Ultra and the M1 Ultra, inside the 1 % band); the two token-path levers together are worth +1.73 to +2.59 % against the fixed 15-patch backend stack..
+- **Round 20 (floors: measured peak bandwidth and isolated kernel cost per generation):** DONE (submitted 2026-12-09T04:44:41Z, bundle `c6f55bc5128a`). Outcome: Every generation now has a measured peak and a measured isolated cost per matmul shape. Peak read bandwidth: M1 Ultra 778.73 GB/s (97.3 % of vendor), M2 Air 91.81 (91.8 %), M3 Ultra 811.44 (99.1 %), M6 162.19 / 160.31 (first figure; twins 1.2 % apart), M5 Pro A 289.64 (94.3 %). H1 holds on the M1 Ultra and the M3 Ultra and is refuted on the M2 Air and the M5 Pro. H2 holds: in isolation the M1 Ultra expert GEMVs are 3.3-3.9x slower per byte than the M3 Ultra (the kernel path / GPU family, not in-situ interleaving). The expert GEMV time does not follow the bytes (8x fewer bytes moves it at most 19 %): the mul_mv_id kernel does its work per (expert, token) pair. With measured ceilings the goal  ...
+- **Round 21 (isolated expert-GEMV kernel knob sweep on six devices):** DONE. Outcome: INVALID by the pre-registered validity rule on all six devices: reference drift 10-48 % on the MoE shapes (9-153 % on the dense q8_0 shape) against a limit of 5 % (10 % on the M2 Air); no verdict on H1-H3; nothing kept or reverted
+- **Round 22 (in-situ A/B of the expert-GEMV kernel knobs on five devices: the first keep-or-revert round):** DONE (submitted 2026-12-09T07:10:31Z, bundle `d78a7095f50b`). Outcome: No: nothing is kept. The kernels that were fastest in isolation (bare, ns) are ablations that do not compute the model: the output ids differ and the draft acceptance collapses. The iq4_nl thread shapes keep the ids and give +0.55 % to +2.23 % (5 or 6 of 6 pairs), below the +2.0 % bar except on the M1 Ultra, where the one arm above it has no proof line.
+- **Round 23 (in-situ A/B of the exact gate_up kernel variants and the iq4 thread shapes on four devices):** DONE. Outcome: KEPT candidates: M5 Pro A iq4s1r8 (kept in round 24), M1 Ultra off / ru / ruoh (round 25), M2 Air off / ruoh (round 26); nothing kept on the M3 Ultra; no default changed in this round
+- **Round 24 (the iq4_nl thread shape as the default of the M5 generation in code, verified with no knobs on both M5 Pro nodes):** REJECTED. Context: M2 Air result of round 24 recorded as evidence only; nothing integrated
+- **Round 25 (see the Rounds table):** DONE. Outcome: KEPT Context: KEPT 2026-12-09T22:58:53Z (job job_mrg00e64zgaxhhw): H1 HOLDS on a valid job — H1 HOLDS (+3.88 %, se 0.13 %, 6 of 6 pairs, robust-mean gain +3.88 %); integration: INTEGRATED 2026-12-09T22:58:53Z: the round-25 patch is the 16th backend patch of the kept stack (BASE_PATCHES + driver); later specs are gen; the standing M1 Ultra number is 71.732 tok/s
+- **Round 26 (see the Rounds table):** RERUN_SUBMITTED (submitted 2026-12-10T02:11:30Z, bundle `0fd7985f79d5`). Context: the one re-run of the INVALID first job
+- **Round 27 (see the Rounds table):** PRE_REGISTERED_CORRECTED. Context: H2 proof clause corrected before any code and before any round-27 data: the no-knob arm prints no iq4_nl tuning line on the M1 Ultra (round-24 job log), so H2 asks for no _r8 line in the defaults runs and the reference line in the stock runs; limits, arms and decision rule unchanged
+- **Round 28 (see the Rounds table):** REJECTED. Context: round 28 (M6 b): valid job, no variant at +1.0 %: cg_oh stays; the lever of the three exact gate_up kernels is closed for this generation
+- **Round 29 (see the Rounds table):** G1_PASS. Context: round 29 step 1 (the tuner sweep), gate G1 by the registered rule: G1_PASS on first job: family 11; table at the fleet point (1, 1) by baseline (no row for family 11); KV 3072 cell best (2, 4) +81.3 % (noise 0.1 %), KV 8192 cell best (2, 4) +83.7 % (noise 0.0 %)
+- **Closed hillclimb (M5 Pro):** final and untouched; kept 103.959 / 105.268 tps.
+- Watching: a bounded paseo heartbeat every 15 min runs the watch drivers, distils finished jobs and mirrors the pages into gbrain. The M2 Air guard (re-stopping the co-tenant VM) ended with that device's round-18 job; the machine is left alone.
+
+## Standing instructions from the owner (verbatim where quoted)
+
+- 2026-12-08: "This is not for m5 pro optimizations. Our software needs to run well on all these devices." The fleet
+  program exists because of this; the M5 Pro hillclimb record is closed and is not re-opened.
+- 2026-12-08, about the M2 Air: "Kill then I on the m2 air" (twice) - stop the co-tenant colima Docker VM on the
+  M2 Air. Another project's periodic Fleet script keeps restoring it; the conflict is for the owner to settle. The
+  VM is stopped again on each watch pass only while a fleet job runs on that machine; afterwards it is left alone.
+- "Why did you stop?" (twice): never end a turn by asking whether to continue; start the next queued item or end
+  with "next: X - continuing unless redirected".
+- "You don't monitor ci. Move on.": CI watching is not part of this work.
+- 2026-12-09: "keep storing results in gbrain as we go along": every result is mirrored into this brain as it lands
+  (the analysis pages linked above), not only at the end.
+- 2026-12-09: "This is for hill climbing" and "Improving the q4. If this is not, stop": the work must produce
+  measurable speed-ups of Inkling 2 Mini (the Q4 / IQ4_NL model) on the lab devices; rounds that only measure or
+  fiddle with the instrument are not the purpose (the round-21 instrument rerun was stopped and is not queued).
+
+## Operator decisions and notes (from the fleet record)
+
+- **M2 Air, 2026-12-08 20:03Z (operator: "Kill … on the m2 air")**: the co-tenant was a colima (Lima + Virtualization)
+  Docker VM, 5.3 GB, up since boot. Stopped gracefully (`colima stop`, guest shut down, rc 0) and its Homebrew
+  LaunchAgent `sh.brew.colima` unloaded (`KeepAlive` would have relaunched it). Free memory 0.7 → 5.5 GB, swap in use
+  3.4 → 0.7 GB. It hosted `buildx_buildkit_jy-fleet-runner0` (a JY fleet runner's buildx builder, up 8 days).
+  The plist is still enabled: a login/reboot or `brew services start colima` (as `gi`) brings it back.
+- **M2 Air, 2026-12-08 21:33Z: colima was back and was stopped again.** The launchd log shows the agent re-enabled and
+  started at 20:42Z, 39 min after the stop above, by another Fleet run-script (`launchctl ← ruby (brew services) ← sudo ←
+  bash ← orbit`), and once more at 20:43Z (`launchctl ← bash ← orbit`). It was idle (147 MB) and was stopped again:
+  `colima stop` reported the guest "not running"; the leftover lima / Virtualization processes needed SIGTERM and then
+  SIGKILL; the agent is unloaded again. While the round-18 job runs on that node each watch pass re-checks and stops it
+  again; after the job the machine is left alone. The two instructions conflict (operator: kill; another Fleet script:
+  restore) and need to be settled by the operator.
+- **M2 Air, 2026-12-08 22:49Z: colima was back a third time and was stopped again** (same leftovers: SIGTERM on the lima /
+  Virtualization processes, agent unloaded). The guard found it absent at 23:10Z and 23:20Z. The round-18 job ended at 23:22:50Z;
+  from here the machine is left alone.
+- **M6-a** has the same kind of co-tenant (colima VM, 12.6 GB of 24 GB). Left running: not named by the operator.
+  Its round-18 row is therefore measured in a memory-constrained state.
+- **M2 Air, 2026-12-09 21:51Z (operator: "Kill the co tenant")**: colima was back (up 22 h 05 min, i.e. since about 23:46Z on
+  2026-12-08: `colima start -f`, two `limactl usernet`, the hostagent, the Virtualization VM at 420 MB RSS, an ssh mux).
+  Stopped with the procedure of 2026-12-08 (`fleetctl run-script --host lab06f276c764ac.localdomain --script-path
+  /tmp/r18/m2air_kill.sh --quiet`; output `/tmp/r18/m2air_kill_2146.out`): `colima stop` rc 0; the leftover lima /
+  Virtualization processes needed SIGTERM and then SIGKILL; the agent `sh.brew.colima` is unloaded (rc 113 = not loaded).
+  Load at the kill 1.94 / 2.05 / 2.48; swap in use 0.70 GB. The round-24 job of that node (`job_y020nwr9mtaecxx`, started
+  21:17Z, 34 min in) was alive before and after the kill (its `run.sh` and `run_ab_m5pro15.sh`): it was in its settle phase,
+  so its timed phase starts on a machine without the co-tenant unless the other project's script restores the VM again.
+  No guard runs (standing instruction of 2026-12-08); the M6-a co-tenant is not touched (not named).
+- **Model source re-pin (harness)**: the HF repository `AtomicChat/Inkling-2-Mini-GGUF` had its history rewritten on
+  2026-12-08 10:13Z and the pinned revision `309509848b…` no longer exists (tree 404), so any device without the cache
+  would have failed at the download. `MODEL_REV` now points at the live revision `412917a4dbf42232b5366e00e5913926e63f2973`:
+  both files carry the same LFS sha256 and byte size there (HF tree API, full-hash equality checked), and the harness
+  still verifies sha256 before any run. Model bytes are unchanged.
+- Node-local model cache: round 18 populates `/Users/gi/.cache/skippy-inkling2-hillclimb/models` on every new device
+  (APFS clone, sha256-verified), so later rounds pre-stage instead of downloading.
+
+## Other open owner decisions (not acted on)
+
+- The M2 Air co-tenant: the other project's CI script re-enables colima minutes after each stop (persistent
+  disable, pausing that CI, or draining the node are all owner calls).
+- An M4 data point needs one of the drained M4 minis to be undrained.
+- A deeper draft artifact (block 16 with trained mask rows): projected about +10.5 % on the M5 Pro (inferred), the
+  acceptance of positions 8 to 15 is unmeasured on any node.
+- PR #362 (parity work) needs human review; PR #363 (BigHead) is separate: [[projects/system-one-decision-program]].

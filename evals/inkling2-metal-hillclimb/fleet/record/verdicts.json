@@ -1,0 +1,12 @@
+{
+ "_source": "WHICH job and arm is the standing number of each device, and the status wording, come from the recovered record (gbrain mirror page projects/skippy-inkling2-apple-silicon-performance, state as of 2026-12-10T02:38Z). The numbers themselves are never typed here: tools/table.py reads them from the result files in record/results/. Change this file only when a verdict is recorded.",
+ "_statistic": "start = round 18 depth-7 robust mean (runs more than 10 % from the median run excluded); current = the harness mean of the 6 runs of the named arm",
+ "order": ["m1ultra", "m2air", "m3ultra", "m5pro-a", "m5pro-b", "m6a", "m6b"],
+ "m1ultra": {"label": "M1 Ultra", "file": "fleet-r25-m1ultra.json", "arm": "defaults", "status": "gain kept", "note": "round 25, KEPT 2026-12-09T22:58:53Z: the reference gate_up kernel is the M1 default in code, no knob"},
+ "m2air": {"label": "M2 Air", "file": "fleet-r26-m2air-rerun.json", "arm": "defaults", "status": "gain kept (a lower bound)", "note": "round 26, KEPT 2026-12-10: the ru_oh gate_up kernel is the M2 default in code (the 17th backend patch, after the round-25 patch); H1 +8.86 % (se 0.77 %, 6/6) on a valid job (V2 = pairs 2-6, +0.35 %, se 0.64 %); H2 off vs defaults -1.03 % rejected; the number is a lower bound - the machine ran busy throughout (settle gave up at load 1.87)"},
+ "m3ultra": {"label": "M3 Ultra", "file": "fleet-r28-m3ultra.json", "arm": "defaults", "status": "flat", "note": "round 28: no exact gate_up kernel reaches +1.0 % in situ"},
+ "m5pro-a": {"label": "M5 Pro A", "file": "fleet-r24-m5pro-a.json", "arm": "stock", "status": "flat", "note": "the candidate measured +1.99 % in round 24 and was rejected as not proven on a valid job; round 27 re-tests it"},
+ "m5pro-b": {"label": "M5 Pro B", "file": "fleet-r24-m5pro-b.json", "arm": "stock", "status": "flat", "note": "same candidate measured +2.16 % in round 24; round 27 re-tests it"},
+ "m6a": {"label": "M6 a", "file": null, "arm": null, "status": "not measured since the start", "note": "left alone as agreed (a co-tenant runs on it)"},
+ "m6b": {"label": "M6 b", "file": "fleet-r28-m6b.json", "arm": "defaults", "status": "small gain kept", "note": "round 22 kept the fleet kernel as the default; round 28: no exact gate_up kernel reaches +1.0 %"}
+}
