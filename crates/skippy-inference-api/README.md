@@ -64,15 +64,15 @@ the pre-migration main, including ordered SSE output and backend context.
 
 ## Supported API Surface
 
-`GET /v1/models` can include a `thinking` summary from the loaded template probe:
-`{"toggle":"not_observed","reasoning_parser":true,"efforts":[]}`. `toggle`
-is `observed` when on/off renders differ, `not_observed` when both succeed but
-match, and `unknown` when the comparison cannot be made. `reasoning_parser`
-reports whether the native parser recognizes reasoning in the default render;
-`null` means no evidence was supplied. Neither field promises that generation
-obeys an off request. `efforts` contains tested effort values that changed the
-prompt relative to thinking-on. This replaces the ambiguous `thinking.enabled`
-field without a compatibility alias. An absent `thinking` object remains unprobed.
+`GET /v1/models` can include a `thinking` summary from the loaded template
+probe. A binary template can report
+`{"reasoning_parser":true,"efforts":["none","high"]}`. `reasoning_parser`
+reports whether the native parser recognizes reasoning in the default render.
+`null` means the probe had no evidence about the parser. `efforts` reports
+controls observed in template renders. For a binary template, the probe
+prefers `high` as the enabled value when that render succeeds. Clients send
+their chosen value as `reasoning.effort`. An absent `thinking` object means
+the model has yet to be probed.
 
 Thinking is requested off by default. A reasoning model whose template ignores
 that control may still emit `reasoning_content` before `content`. A response cut
@@ -98,8 +98,9 @@ Messages also accepts manual thinking with
 `"thinking": {"type": "enabled", "budget_tokens": 1024, "display": "omitted"}`.
 The thinking budget must be at least 1,024 and smaller than the request's
 `max_tokens`, which covers the entire output. In manual mode the explicit
-budget applies even when a request sets an effort. Token counting uses the
-thinking configuration for the prompt and has no output limit.
+budget applies alongside the requested effort. When the request omits
+`output_config.effort`, manual thinking uses `high`. Token counting uses
+the thinking configuration for the prompt and has no output limit.
 
 The Responses endpoint can emit raw reasoning in typed reasoning items, and
 Chat Completions exposes it through the Skippy `reasoning_content` extension.

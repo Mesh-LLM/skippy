@@ -235,6 +235,8 @@ fn summarize_controls(observations: &[(ProbeCase, ProbeRender)]) -> ThinkingCont
                 .unwrap_or(&enabled[0]);
             efforts = vec![on.0];
         }
+    }
+    if off.is_some_and(|off| !enabled.is_empty() || baseline.is_some_and(|on| off != on)) {
         efforts.insert(0, ReasoningEffort::None);
     }
     ThinkingControls {
@@ -564,6 +566,29 @@ mod tests {
         let defaults = defaults();
         let report = run_thinking_probe(&BinaryTemplate, &inputs(&defaults));
         assert_eq!(report.controls().efforts, [Off, High]);
+    }
+
+    #[test]
+    fn a_distinct_off_render_is_offered_when_enabled_efforts_fail() {
+        struct OffOnlyEffortTemplate;
+
+        impl ChatTemplateProbeRenderer for OffOnlyEffortTemplate {
+            fn render(
+                &self,
+                messages_json: &str,
+                options: ChatTemplateJsonOptions,
+            ) -> Result<ChatTemplateJsonResult, String> {
+                match kwargs(&options)["reasoning_effort"].as_str() {
+                    Some("none") => fixture_render(format!("off:{messages_json}")),
+                    None => fixture_render(format!("on:{messages_json}")),
+                    Some(effort) => Err(format!("unsupported effort: {effort}")),
+                }
+            }
+        }
+
+        let defaults = defaults();
+        let report = run_thinking_probe(&OffOnlyEffortTemplate, &inputs(&defaults));
+        assert_eq!(report.controls().efforts, [Off]);
     }
 
     #[test]

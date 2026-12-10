@@ -83,7 +83,7 @@ pub(super) fn translate_thinking(
                     max_tokens: Some(budget),
                     ..Default::default()
                 },
-                effort,
+                effort.or(Some(ReasoningEffort::High)),
             )
         }
         Thinking::Disabled => (

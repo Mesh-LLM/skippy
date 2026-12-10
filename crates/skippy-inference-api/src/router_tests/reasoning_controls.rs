@@ -49,6 +49,15 @@ async fn canonical_reasoning_controls_reach_generation() {
             "/v1/messages",
             json!({
                 "model":"capture-model", "messages":messages, "max_tokens":2048,
+                "thinking":{"type":"enabled","budget_tokens":1024}
+            }),
+            ReasoningEffort::High,
+            Some(1024),
+        ),
+        (
+            "/v1/messages",
+            json!({
+                "model":"capture-model", "messages":messages, "max_tokens":2048,
                 "thinking":{"type":"enabled","budget_tokens":1024,"display":"omitted"},
                 "output_config":{"effort":"medium"}
             }),
