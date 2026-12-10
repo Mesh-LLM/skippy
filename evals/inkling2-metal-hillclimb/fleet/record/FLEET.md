@@ -1057,6 +1057,20 @@ The operator's message of 2026-12-10T20:12Z answered the five-point recommendati
 - *The pull request (the operator's question, answered; nothing opened or altered):* a pull request is tied to its head branch. PR #362's head branch is `inkling2-dspark-parity` (`bc348d14`), which conflicts with main (GitHub, read 20:13Z: mergeable CONFLICTING, mergeStateStatus DIRTY); the review branch `inkling2-fleet-sync` (`01df47ca`) carries the same fourteen queue entries rebuilt on current main. To reuse #362 the sync commits would have to be force-pushed onto its head branch, which rewrites the pull request's 96-commit history and leaves its review comments on outdated revisions; a new pull request from `inkling2-fleet-sync` that supersedes #362 keeps both histories. Recommended: the new pull request, with #362 closed pointing at it. Awaiting the operator's word.
 - *Tool facts of this pass (no verdict, number or standing arm changes):* (1) `tools/r30_closeout.py`: when it writes `verdicts.json`, the description of the main-pin block now keeps the sentence on `operator_decision` (before this, its next write would have dropped it). (2) Its `--selftest` FAILED at 20:18Z, for a reason in the self-test alone: the built all-UNDECIDED case carries the heading "the verdict on M1 Ultra", which the real record holds since 15:46:24Z, so the write path found the entry "already present" and wrote nothing, and one check read the first heading of that name (an old timestamp). Repaired at 20:19Z in the SELF-TEST only: the temporary copy now also starts without the real round-30 verdict entries of Part B, and the check reads the last heading of a name. PASSED at 20:19:40Z (`recovery-src/r30-closeout-selftest-after-repair.txt`); the real record, ledger, `verdicts.json` and lab table, hashed before and after, are untouched. The write path's decision logic is not touched.
 
+#### Round 30 - the sync bench: the verdict on M3 Ultra (written 2026-12-10T20:50:27Z)
+
+Every number below is read from the device's own job log (`record/results/fleet-r30-m3ultra.json`); the rule is Part A "Round 30", applied as written. `main` = main as it stands (skippy `db181d1a`, llama.cpp pin `918fe468`, main's queue); `main + ported` = the same plus the fourteen campaign queue entries and the fourteen portable patches (bundle `e2416e016c21`).
+
+| device (job) | main (`old`) | main + ported (`sync`) | `sync` against `main`: paired mean, se, pairs in favour, robust gain | one ids value (draft n / accepted) | the node when the timed phase began | decision |
+|---|---:|---:|---|---|---|---|
+| M3 Ultra (`job_8zgegqrdxas5g8m`) | 106.904 | 132.262 | +23.721 %, se 0.139 %, 6 of 6, +23.720 % | 280359ac9279c7e0 (55/55) | settled after 2154 s, 1-min load 1.44 | **KEPT** |
+
+- *M3 Ultra, decision by the registered rule:* KEPT. `sync` against `main` +23.721 % (se 0.139 %, 6 of 6 pairs in favour, robust gain +23.720 %). H1 holds; H2 holds.
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run, 12 timed records; one ids value over the whole job; arm spreads 0.7 % (`old`) and 0.78 % (`sync`); the proof lines (`IQ2XXS_MV_TUNING`, `MUL_MV_ID_TUNING`) in all 6 `sync` runs and in no `old` run.
+- *H0, the main references on the new pin (no threshold):* M3 Ultra 106.904. Against the standing numbers, taken on the old base (skippy `ebd048c8`, pin `5bacb7c8`, the full stack), the difference is M3 Ultra -30.122 % - a cross-pin difference, never a lever.
+- *What follows:* M3 Ultra: KEPT on the new pin: the twenty-eight entries (the fourteen campaign queue entries and the fourteen portable patches) are proposed for `llama_cpp/patches` for this generation; the main reference on the new pin is the measured `sync` mean.
+- The standing numbers of the lab table do not change in this round; the main-pin block of the table (`main` = the `old` mean, `main + ported` = the `sync` mean, read from the result file named above) carries one row per device of this entry. Nothing is merged and no pull request is opened by this.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)

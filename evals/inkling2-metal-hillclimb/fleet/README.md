@@ -75,9 +75,9 @@ written before the jobs. The committed merged queue plus the bundle patches and
 main's prepared tree plus the same entries applied by the harness give the identical
 tree (`07e94090`; `tools/make_sync_bench.py` asserts it).
 
-Round 30 so far - five of six devices read by the rule as written: three decided on
-valid jobs (verdicts of 2026-12-10T11:45:15Z), two UNDECIDED (2026-12-10T14:45:09Z
-and 15:46:24Z)
+Round 30 - closed: six of six devices read by the rule as written, four decided on
+valid jobs (verdicts of 2026-12-10T11:45:15Z and 20:50:27Z), two UNDECIDED
+(2026-12-10T14:45:09Z and 15:46:24Z)
 (`record/LAB-TABLE.md`, second block; `record/FLEET.md`, Part B):
 
 | Device | main (tok/s) | main + ported (tok/s) | ported against main (paired mean, se, pairs) | Decision by the rule as written |
@@ -85,10 +85,11 @@ and 15:46:24Z)
 | M5 Pro A | 82.783 | 95.151 | +14.945 % (se 0.788 %, 6 of 6) | REVERT by the rule as written - on the standard-error clause alone; the ported set is PROPOSED for this generation by the operator's decision of 2026-12-10T20:12Z |
 | M5 Pro B | 82.257 | 95.659 | +16.294 % (se 0.721 %, 6 of 6) | REVERT by the rule as written - on the standard-error clause alone; the ported set is PROPOSED for this generation by the operator's decision of 2026-12-10T20:12Z |
 | M6 b | 57.574 | 61.848 | +7.425 % (se 0.060 %, 6 of 6) | KEPT |
+| M3 Ultra | 106.904 | 132.262 | +23.721 % (se 0.139 %, 6 of 6) | KEPT |
 | M2 Air | 15.853 | 15.330 | -2.960 % (se 2.652 %, 2 of 6) | UNDECIDED - the job and its one re-run are both invalid (the `main` arm's spread 20.33 % and 19.15 % against a limit of 12 %, on a node that did not settle); a lower bound, no main reference |
 | M1 Ultra | 59.152 | 64.415 | +8.917 % (se 8.160 %, 5 of 6) | UNDECIDED - the job and its one re-run are both invalid (proof: the `main + ported` binary prints only one of the two tuning lines on the M1 generation; V4: a spread of 39 % in the `main` arm, then 45 % in the `main + ported` arm); no main reference |
 
-Two facts for a reviewer. First, on the three valid jobs the ported set is faster than
+Two facts for a reviewer. First, on the four valid jobs the ported set is faster than
 main as it stands on every pair (the smallest pair is +12.97 %). The
 REVERT label on the two M5 Pro nodes comes from the registered clause "standard error
 at most 0.3 %", which an effect of 15-16 % does not meet; the label is recorded as the
@@ -99,8 +100,9 @@ for the M6 b by its KEPT verdict. The REVERT labels stay in the record as the ru
 them; `record/verdicts.json` carries the decision beside them (`operator_decision`), and
 the main references stay the `main` means (82.783 and 82.257). Nothing was split or re-read.
 Second, main is the slower base today: against the campaign's numbers on the old base
-with its full stack (105.938, 105.453 and 72.278 tok/s), main as it stands is 20-22 %
-slower, and main plus the ported set is still 9-14 % slower. The pin itself and the
+with its full stack (105.938, 105.453, 72.278 and 152.987 tok/s), main as it stands is
+20-22 % slower on the first three and 30 % slower on the M3 Ultra, and main plus the
+ported set is still 9-14 % slower. The pin itself and the
 patches not ported yet are both candidates for that difference; neither is measured
 separately. The M2 Air is UNDECIDED: its job and its one re-run are both invalid by
 the rule (the `main` arm's spread 20.33 % and 19.15 % against a limit of 12 %, on a
@@ -117,7 +119,11 @@ both times, on a node that had settled. Because the re-run fails on the spread a
 the proof clause no longer changes the outcome; both facts are the operator's
 (`record/FLEET.md`, Part B, 14:51:40Z and 15:46-15:47Z). For the record only, the two
 invalid jobs read `main` 55.630 and 59.152, and `main + ported` 69.224 and 64.415
-tok/s. The M3 Ultra job was still queued when this was written.
+tok/s.
+The M3 Ultra (2026-12-10T20:50:27Z) is KEPT: a valid job - arm spreads 0.70 % and
+0.78 %, one ids value, the proof lines in all six `main + ported` runs - with `main`
+106.904 and `main + ported` 132.262 tok/s, +23.721 % (se 0.139 %, 6 of 6 pairs); its
+main reference on the new pin is the `main + ported` mean.
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 

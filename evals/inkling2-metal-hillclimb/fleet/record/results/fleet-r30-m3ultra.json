@@ -1,0 +1,201 @@
+{
+ "ab": {
+  "ab_rc": "ab rc=0",
+  "arms": {
+   "old": {
+    "best_tps": 107.33,
+    "depth": "d7",
+    "mean_tps": 106.904,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 106.904,
+    "runs": {
+     "old-d7": 106.71400477333437,
+     "old-d7-r2": 107.14413266824604,
+     "old-d7-r3": 107.06692702624159,
+     "old-d7-r4": 106.58744230743203,
+     "old-d7-r5": 107.3303201339755,
+     "old-d7-r6": 106.58221295126148
+    },
+    "spread_rel": 0.007,
+    "worst_tps": 106.582
+   },
+   "sync": {
+    "best_tps": 132.911,
+    "depth": "d7",
+    "mean_tps": 132.262,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 132.262,
+    "runs": {
+     "new-sync-d7": 132.16191722887928,
+     "new-sync-d7-r2": 131.87944962309692,
+     "new-sync-d7-r3": 132.35655595636015,
+     "new-sync-d7-r4": 132.23570699925696,
+     "new-sync-d7-r5": 132.91111200187342,
+     "new-sync-d7-r6": 132.02897092847803
+    },
+    "spread_rel": 0.0078,
+    "worst_tps": 131.879
+   }
+  },
+  "candidate": "fleet-r30-sync-m3ultra",
+  "compare_new_minus_old": {
+   "new_sync": {
+    "d7": {
+     "delta_best_tps": 25.581,
+     "delta_mean_rel": 0.2372,
+     "delta_mean_tps": 25.358,
+     "delta_ms_per_step": 14.347,
+     "largest_within_arm_spread_rel": 0.0078,
+     "new_best_tps": 132.911,
+     "new_mean_tps": 132.262,
+     "new_ms_per_step": 60.486,
+     "old_best_tps": 107.33,
+     "old_mean_tps": 106.904,
+     "old_ms_per_step": 74.833,
+     "resolves_above_arm_spread": true
+    }
+   }
+  },
+  "done_line": "[20:44:41] done (failed arms: 0)",
+  "ids": {
+   "280359ac9279c7e0": 13
+  },
+  "ids_identical": true,
+  "knobproof": {
+   "new-sync-d7": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-sync-d7-r2": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-sync-d7-r3": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-sync-d7-r4": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-sync-d7-r5": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-sync-d7-r6": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "old-d7": [],
+   "old-d7-r2": [],
+   "old-d7-r3": [],
+   "old-d7-r4": [],
+   "old-d7-r5": [],
+   "old-d7-r6": [],
+   "warmup-sync": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ]
+  },
+  "markers": {
+   "new-sync-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-sync": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   }
+  },
+  "mean_rule": "mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run",
+  "node": {
+   "brand": "Apple M3 Ultra",
+   "host": "lab29B8C0006608",
+   "mem_gb": 256,
+   "model": "Mac15,14"
+  },
+  "pairs": {
+   "vs_old": {
+    "sync": {
+     "gain_pct": [
+      23.847,
+      23.086,
+      23.62,
+      24.063,
+      23.834,
+      23.875
+     ],
+     "mean_gain_pct": 23.721,
+     "mean_gain_vs_ref_mean_pct": 23.72,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 23.72,
+     "se_pct": 0.139
+    }
+   }
+  },
+  "warmup_tps": {
+   "warmup-sync": 133.88075687254553
+  }
+ },
+ "created_at": "2026-12-10T10:55:43.883Z",
+ "ended_at": "2026-12-10T20:44:43.532Z",
+ "job": "job_8zgegqrdxas5g8m",
+ "job_name": "skippy-inkling2-ab15-fleet-r30-sync-m3ultra-e2416e016c21",
+ "kind": "ab",
+ "last_line": "ab rc=0",
+ "log_bytes": 30386,
+ "log_sha256": "2f0274c768e7c0745d406734f9d0a8e1174f332f4086d53623e290306dbf5ff4",
+ "machine": "macstudio-4f19n3",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T20:49:55Z",
+ "rerun_of": null,
+ "result_file": "fleet-r30-m3ultra.json",
+ "source_log": "job-logs/job_8zgegqrdxas5g8m.log",
+ "started_at": "2026-12-10T19:59:34.645Z"
+}
