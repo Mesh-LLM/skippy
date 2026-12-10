@@ -437,7 +437,9 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
 ## 8. Plan, in order
 
 0. ACTIVE - operator directive 2026-12-10T10:19Z "Sync everything with main and bench on all rows" (after "Do it" at 10:18Z).
-   - SYNC (pushed; tip `01df47ca` at 19:47:05Z - the refresh of the 19:45Z pass: the heartbeat succession record 18 -> 19 and the state file, no
+   - SYNC (pushed; tip `7edadb73` at 20:24:42Z - the refresh of the operator-driven pass of 20:12-20:25Z: the operator's decision on the M5 Pros
+     (Part B 20:20:38Z, ledger lines 112-113, `verdicts.json` `operator_decision`, the lab table, the README), the repaired self-test of
+     `r30_closeout.py`, `tools/m5pro_operator_decision.py` and the state file - no verdict; before it `01df47ca` at 19:47:05Z - the refresh of the 19:45Z pass: the heartbeat succession record 18 -> 19 and the state file, no
      verdict; before it `111d2b90` at 18:03:07Z - the refresh of the 18:00Z pass: the succession record 17 -> 18 - `97c21743` at 16:30:48Z - the refresh of the 16:30Z pass: the succession record 16 -> 17 - `a2542270` at 15:52:21Z - the refresh of the 15:45Z pass: the M1 Ultra round-30 UNDECIDED - `e549a208` at 15:31:20Z
      (the round 31 groundwork) and `cd3a575d` at 15:03:37Z; `89cf12c4` at 14:16:56Z, `0eadd56e` at 13:37:58Z, `51fdd711` at 13:22:43Z and
      `7864060b` at 12:59:41Z): branch `origin/inkling2-fleet-sync`
@@ -577,6 +579,17 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
      against the real record); (4) the specs and the jobs, submitted ONCE each; (5) a heartbeat under a new name once its jobs are in
      flight. THEN ROUND 32 (operator "5 - yes"): the shared-read expert kernel for the batch-8 verify on the M6 b (inferred upper bound
      about +12.5 %), Part A registration first.
+   - ROUND 31 REGISTERED in Part A at 2026-12-10T20:30:15Z (`record/FLEET.md`, after the round-30 registration; source copy
+     `recovery-src/part-a-r31-registered.md`; ledger line 115; gbrain #1395) BEFORE any code: arms `sync` (the round-30 stack, tree
+     `07e94090`) | `full` (the same + the seven ported patches applied after the fourteen: series, widthlog, slotorder, devtokens,
+     devtokens-default, nologits, nologits-default); port rules P1-P5 (a conflict resolution, not a redesign; every resolution in the
+     bundle's `PORT-NOTES.md`; what cannot be ported is LEFT OUT and named in the submission entry before any job is read); six
+     devices, one job each, no environment variable; H1 = paired mean >= +1.0 %, >= 5 of 6 pairs, robust >= +1.0 %, se <= max(0.3 %,
+     mean / 5) -> KEPT; H2 = mean > -0.5 % or within 3 se of zero (H2 failing -> REVERT); two ids values between the arms -> REVERT;
+     proof = `inkling2 widths:` and `spec draft-dspark: no-logits default active` in every `full` run and in no `sync` run; V4 tolerates
+     ONE dipped run per job (reported; a second -> invalid); one re-run, never a second; the standing numbers do not change. NEXT: the
+     port in `r31-local/` -> local build + correctness run on the M5 Max -> `tools/make_r31.py`, `submit_r31.py`, `r31_verdict.py`,
+     `r31_closeout.py` (self-tested, never against the real record) -> six jobs, ONCE each -> a heartbeat under a new name.
 5. DONE - the round-27 control `job_nd8g9yykmr8d65w` (M1 Ultra) ended 13:41:38Z: reduced to `fleet-r27-m1ultra.json`; `tools/r27_verdict.py`:
    valid, H2 and H3 do not hold; recorded as EVIDENCE ONLY at 14:03:41Z (Part B + ledger line 92 + gbrain #1371; the round stays REVERTED).
    Nothing remains here. How a control on that node survives single-run dips is a question for a later registration (not decided).

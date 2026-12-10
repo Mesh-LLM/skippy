@@ -29,7 +29,9 @@ LOCAL_CHECKS = {'r29-local': ('run.sh', 'correctness1.log', 'correctness2.log',
                               'correctness3-kept.log'),   # run 3 = the kept-file check of 2026-12-10T14:05Z
                 'sync-local': ('run.sh', 'correctness.log'),
                 # the self-test outputs of the r30_closeout H0 fix of 2026-12-10T14:45Z: the new checks FAIL on the old text builders, PASS after
-                'recovery-src': ('r30-closeout-selftest-before-fix.txt', 'r30-closeout-selftest-after-fix.txt')}
+                # ... and of the self-test repair of 2026-12-10T20:19Z (the stale check; the write path unchanged)
+                'recovery-src': ('r30-closeout-selftest-before-fix.txt', 'r30-closeout-selftest-after-fix.txt',
+                                 'r30-closeout-selftest-after-repair.txt')}
 # the KEPT file of round 29 step 2 (the patch, its sha256 note and the two sources; no job definition, no environment)
 KEPT_FILE = 'r29-kept'
 PATTERNS = [

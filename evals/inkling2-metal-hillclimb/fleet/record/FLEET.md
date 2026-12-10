@@ -2786,6 +2786,118 @@ passes. (The first bundle `f280e5058822` with nine patches was never submitted: 
 The M1 Ultra and the M3 Ultra nodes have fleet jobs queued (the round-27 control, the round-29 sweep); the round-30 jobs queue behind
 them. About 60 to 75 minutes per job including the settle.
 
+## Round 31 — the remaining port: the round-30 stack against the same plus the fork's graph-level ops, on every measurable row (pre-registered before any code)
+
+**Why this round.** Operator decision (2026-12-10T20:12Z: "4 - yes" ... "Make it so."): round 31 is the remaining port of the fork's
+graph-level ops. Round 30 measured that main plus the fourteen campaign queue entries and the fourteen portable patches is still
+9.3 % to 14.4 % below the old base with the full stack on the three devices with a valid job (M5 Pro A -10.18 %, M5 Pro B -9.29 %,
+M6 b -14.43 %) - and that is a stack of fourteen, where the old base carries twenty-one. Seven patches are not ported:
+`dspark-series`, `slotorder` and `widthlog` conflict on the campaign queue's tree (20, 13 and 1 hunks), and `devtokens`,
+`devtokens-default`, `nologits` and `nologits-default` do not apply at all (they need `src/models/inkling2-dspark.cpp`, the draft graph
+file that `dspark-series` creates; `port-to-main/PORT-CONFLICTS.txt`). In the fork's own ablation (gbrain #851) the graph-level ops carry
+about two thirds of its node-removal gain, and on the M6 b small commands and idle are 10 % of the step - an inferred bound of about
++11 %, never a number of this round. This round measures what the port adds on top of the round-30 stack, device by device.
+
+**The base (the repository, not a bundle).** skippy = the review branch `inkling2-fleet-sync` as it stands (no build input change since
+`62804a28`): llama.cpp pin `918fe468`, main's queue plus the fourteen campaign queue entries (core 0089-0099, model_support 0033-0035).
+
+**The reference arm `sync`** = the candidate of round 30 as it was measured: the fourteen campaign queue entries, then the fourteen
+portable patches `opprofile`, `fusionstats`, `chunking`, `unfused`, `classrun`, `fusion3d`, `widebin`, `ctltanh`, `relbias`, `mixtail`,
+`convstore`, `iq2kernel-cgoh`, `iq2xxs-m1-default`, `iq2xxs-m2-default`, byte-identical to bundle `e2416e016c21` (tree `07e94090`).
+This round does not change a main reference: on the three devices round 30 decided, that reference stays as recorded in
+`record/verdicts.json` (the `old` mean on the M5 Pros, the `sync` mean on the M6 b).
+
+**The candidate arm `full`** = the same list, then THE PORT: the seven remaining patches of the kept stack, ported onto the `sync` tree
+and applied after the fourteen, in the kept stack's relative order - `series` first (it creates the draft graph file), `widthlog`,
+`slotorder`, then the four drafter patches `devtokens`, `devtokens-default`, `nologits`, `nologits-default`. The port is a conflict
+resolution, not a redesign; its rules, written before any code:
+- P1: each ported patch keeps the fleet's code intent - its added lines, their defaults and their knobs. A conflict is resolved by keeping
+  the fleet's lines and adapting them to what upstream renamed, moved or split. Where upstream carries its own implementation of the same
+  thing (its Inkling 2 DSpark support `33aeb17f8`, the rebuilt Inkling 2 graph `abca69200`, the clip as `ggml_l2_norm` `e683365a7`), the
+  port keeps upstream's code for the target graph and adds the fleet's draft path beside it; it deletes nothing of upstream's.
+- P2: the fourteen queue entries and the fourteen portable patches are NOT re-ported: they stay byte-identical to round 30 (sha256 of
+  each file against the manifests of `e2416e016c21` and `bc348d14`).
+- P3: the port changes no backend tuning default and no kernel selection: it touches no file under `ggml/src/ggml-metal/` except where the
+  fleet's own patch does.
+- P4: every conflict resolution is written down, file by file and hunk by hunk, in the bundle's `PORT-NOTES.md` (what was kept, what was
+  adapted, why) before any submit.
+- P5: a patch, or a part of one, that cannot be ported as a conflict resolution under P1-P4 is LEFT OUT, with its reason, in the Part B
+  submission entry - before any job is read. The candidate is then the ported subset and the entry says so. The agent does not design a
+  new mechanism in this round: that would be a new registration.
+
+**Arms** (fixed protocol: archive prompt, ctx 4096, `-np 1 -fa on`, KV q4_0, 64 greedy tokens, draft depth 7, REPS 3, 6 interleaved
+repetitions; one job per device; no environment variable set).
+
+| device (node) | arms | role |
+|---|---|---|
+| M1 Ultra (`macstudio-2l0352`) | `sync` \| `full` | H0, H1, H2 |
+| M2 Air (`macbookair-jxgfd4`) | `sync` \| `full` | H0, H1, H2 (labelled by load) |
+| M3 Ultra (`macstudio-4f19n3`) | `sync` \| `full` | H0, H1, H2 |
+| M5 Pro A (`macmini-g2hg9f`) | `sync` \| `full` | H0, H1, H2 |
+| M5 Pro B (`macmini-hk732f`) | `sync` \| `full` | H0, H1, H2 |
+| M6 b (`macmini-2x4jx1`) | `sync` \| `full` | H0, H1, H2 |
+
+Every measurable row, as in round 30: the M6 a stays out (the co-tenant rule; only the operator lifts it). No guard runs on the M2 Air;
+whether that node was quiet is read from its load record, not assumed.
+
+**Hypotheses (written before any code and before any submit).**
+- **H0 (where the ported stack stands; every device; no threshold):** the means of `sync` and `full` are recorded, and each is compared
+  with the device's standing number (the full stack on the old base, pin `5bacb7c8`): `mean / standing number - 1` is reported as a
+  cross-pin difference, never as a lever. Round 30's reading on three devices was main as it stands -20.3 % to -22.0 % and the round-30
+  stack -9.3 % to -14.4 %; what the port closes of the rest is this hypothesis' reading.
+- **H1 (the port is worth its place; every device):** `full` against `sync`, pairs 1-6: paired mean at least +1.0 %; at least 5 of 6 pairs
+  in favour; robust-mean gain at least +1.0 %; and the mean is at least five standard errors above zero - standard error at most
+  `max(0.3 %, paired mean / 5)`. (Round 30's fixed "at most 0.3 %" was written for effects near 1 % and labelled a +15 % gain REVERT; the
+  clause here keeps that limit for small effects and scales it for large ones. Written before any measurement of this round.) -> **KEPT**.
+- **H2 (no regression; every device):** the paired mean is above -0.5 %, or it is not distinguishable from zero (within three standard
+  errors of it). H2 failing on a valid job -> **REVERT** on that device.
+- **The same output (part of the decision, not of validity):** the two arms of a job give ONE ids value. Two values - the ported draft
+  path changes the output - -> **REVERT** on that device whatever the speed; the pair statistics are still reported.
+- H1 not met and H2 met -> **NEUTRAL** on that device.
+- **Proof:** every `full` run prints the port's proof lines and no `sync` run prints them: the width line of the port (`inkling2 widths:
+  dec=...`, printed when the draft model is loaded) and the drafter line of the port (`spec draft-dspark: no-logits default active
+  (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)`); both are printed with no environment variable set. They are load-time lines,
+  printed on every generation - round 30's second line depended on a generation's kernel selection and could not be printed on the M1. The
+  strings are checked against the server log of the local correctness run; if the port had to change one, the changed string is
+  written into the Part B submission entry before any job is
+  submitted. A `full` run without its proof lines invalidates the job.
+
+**Validity (pre-registered).**
+- V1: `ab rc=0`; the candidate binaries differ from the reference; one record per run; 12 timed records (6 per arm) besides the warm-ups.
+- V2 (ids): all six runs of an arm share one ids value, recorded with the draft acceptance (`draft_n`, `draft_n_accepted`). On this pin the
+  value need not equal `280359ac9279c7e0`; two values within one arm -> invalid. Two values between the arms -> the decision above.
+- V3 (load): the settle record and the loads at both ends are part of the result; a job whose settle gave up without reaching the load
+  limit is labelled "lower bound (node busy)" and its verdict is read with that label.
+- V4 (spread): each arm's spread (its slowest against its fastest run, over its mean) is at most 12 %; otherwise the job is invalid for
+  the decision. ONE dipped run per job is tolerated, and reported: a run more than 25 % below its arm's median, when the arm's other five
+  runs lie within 12 % of each other and the node's load and thermal records are clean, is excluded from its arm and its pair from the
+  paired statistics; the arm's spread is then read on the five remaining runs. A second dipped run, in either arm -> invalid. With five
+  pairs, "5 of 6" reads "4 of 5".
+- An invalid job: one re-run (`jy rerun`), never a second; the re-run is read by the same rules. Invalid twice -> **UNDECIDED** on that
+  device: no keep, no revert.
+
+**Decision rule.** Per device, from a valid job: KEPT (H1 and H2 hold, one ids value) -> the ported patches are proposed for
+`llama_cpp/patches` for that generation, after the twenty-eight entries of round 30 (the M5 Pros by the operator's decision of
+2026-12-10T20:12Z, the M6 b by its KEPT verdict, the other generations by round 30's own outcome); NEUTRAL (H2 only) -> proposed as build
+inputs that complete the stack, not as a claimed gain; REVERT -> not proposed for that generation; UNDECIDED -> nothing. The lab table
+gains a third block (`sync` and `full` means, the paired gain, the cross-pin differences); the standing numbers do not change in this
+round: they belong to the full stack on the old base, and which base the campaign measures on is the operator's decision (flagged).
+
+**Tools, written and self-tested before any job ends (never a self-test of a writing tool against the real record):** `tools/make_r31.py`
+(the bundle and the six specs from the round-30 specs; asserts the byte identity of the twenty-eight and the patch lists),
+`tools/submit_r31.py` (one job per device, never twice), `tools/r31_verdict.py` (this rule as written over the result files and logs),
+`tools/r31_closeout.py` (Part B entry, ledger line, `verdicts.json['round31']`, `tools/table.py --write`).
+
+**Before any submit.** (1) The seven ported patches apply in order on the `sync` tree; the resulting tree hash and the sha256 of every
+ported file are recorded in the bundle's manifest and `PORT-NOTES.md`. (2) Local build and correctness run of the real patch lists on the
+M5 Max (`r31-local/`): both arms build, the binaries differ, both arms reproduce one ids value, `failed arms: 0`, the `full` arm's server
+log carries the proof lines and the `sync` arm's does not; local tokens per second never count. (3) The six specs validate against the
+round-30 spec of each node: the same command except the candidate, the patch list, the arm name and the harness name. Nothing is
+submitted before (2) passes.
+
+**Scheduling.** Six jobs, one per device, one submit each, after the M3 Ultra round-30 job has ended. About 60 to 75 minutes per job
+including the settle; the M3 Ultra node held the round-30 job in its queue for 9 h 03 min.
+
 ## Correction to the round-18 reading (written after round 19)
 
 Written 2026-12-09 04:40Z, before round 20. It changes the reading of round 18, not its measurements: every tps, ms and
