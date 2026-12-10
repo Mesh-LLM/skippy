@@ -226,6 +226,27 @@ int main(int argc, char **argv) {
                 contains(array(delegatedProof, "scope_evidence"), "model.n_layers_per_stack") &&
                 editKinds(delegatedRecord).empty(), "delegated scope");
     std::cout << "PASS delegated-stacks.cpp\n";
+    auto delegatedVisits = invoke(tool, root, temp / "delegated-visits.json", "delegated-visits.cpp");
+    const auto &delegatedVisitsRecord = builder(delegatedVisits);
+    auto delegatedVisitsKinds = editKinds(delegatedVisitsRecord);
+    require(text(delegatedVisitsRecord, "verdict") == "transformable" &&
+                delegatedVisitsKinds.size() == 7 &&
+                std::count(delegatedVisitsKinds.begin(), delegatedVisitsKinds.end(), "insert_begin_block") == 3 &&
+                std::count(delegatedVisitsKinds.begin(), delegatedVisitsKinds.end(), "insert_end_block") == 3 &&
+                std::count(delegatedVisitsKinds.begin(), delegatedVisitsKinds.end(), "insert_end_block_before_continue") == 1 &&
+                contains(array(object(field(delegatedVisitsRecord, "proof")), "scope_evidence"), "visit_counter") &&
+                contains(array(object(field(delegatedVisitsRecord, "proof")), "scope_evidence"), "visit_equals_n_layer"),
+            "delegated visit scope");
+    invoke(tool, root, temp / "delegated-visits-applied.json", "delegated-visits.cpp", true);
+    auto delegatedVisitsSource = read(root / "src/models/delegated-visits.cpp");
+    for (auto expected : {"begin_block(cur, visit);\n    t_layer_inp[visit++]",
+                          "end_block(cur, visit - 1);\n      continue;"})
+      require(delegatedVisitsSource.find(expected) != std::string::npos, "missing delegated visit transformation");
+    auto delegatedVisitsSecond = invoke(tool, root, temp / "delegated-visits-second.json", "delegated-visits.cpp");
+    require(text(builder(delegatedVisitsSecond), "verdict") == "already_transformed" &&
+                editKinds(builder(delegatedVisitsSecond)).empty(), "delegated visits second pass must have zero edits");
+    std::cout << "PASS delegated-visits.cpp apply and idempotence\n";
+    check(tool, root, temp, "delegated-visits-noassert.cpp", "supported_whole_model");
     check(tool, root, temp, "delegated-opaque.cpp", "unsupported_shape", {}, "no layer block loop");
     check(tool, root, temp, "filter-only.cpp", "unsupported_shape", {}, "legacy model-local stage filter is not supported");
     check(tool, root, temp, "two-loops.cpp", "unsupported_shape", {}, "multiple equally ranked layer block loops");

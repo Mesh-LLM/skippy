@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -33,20 +34,26 @@
 namespace {
 
 using clang::ASTContext;
+using clang::ArraySubscriptExpr;
 using clang::BinaryOperator;
 using clang::CallExpr;
 using clang::CompoundStmt;
+using clang::ContinueStmt;
 using clang::CXXConstructorDecl;
 using clang::DeclRefExpr;
+using clang::DeclStmt;
 using clang::Expr;
 using clang::ForStmt;
 using clang::FunctionDecl;
 using clang::IfStmt;
+using clang::MemberExpr;
+using clang::ParmVarDecl;
 using clang::RecursiveASTVisitor;
 using clang::SourceLocation;
 using clang::SourceManager;
 using clang::Stmt;
 using clang::StringLiteral;
+using clang::UnaryOperator;
 using clang::VarDecl;
 using clang::ast_matchers::cxxConstructorDecl;
 using clang::ast_matchers::isDefinition;
@@ -615,10 +622,502 @@ layerCarriedName(const CompoundStmt *body, llvm::StringRef embedding_activation,
       ->name;
 }
 
+// One cache-slot layer visit in a whole-model builder with multiple
+// sequential layer domains: a t_layer_inp element records the layer-carried
+// activation while a shared visit counter advances from its pre-increment
+// value. The counter ordinal is sequential in program order by construction,
+// which is what paired block boundaries require.
+struct delegated_visit_domain {
+  const ForStmt *loop = nullptr;
+  const BinaryOperator *snapshot = nullptr;
+  const UnaryOperator *counter_increment = nullptr;
+  const VarDecl *counter = nullptr;
+};
+
+struct delegated_visit_plan {
+  const VarDecl *counter = nullptr;
+  std::string carried;
+  std::vector<delegated_visit_domain> domains;
+};
+
+// Recognize `res->t_layer_inp[counter++] = activation;`.
+const BinaryOperator *visitSnapshotAssignment(
+    const Stmt *statement, const VarDecl **counter,
+    const DeclRefExpr **activation, const UnaryOperator **counter_increment) {
+  const auto *assignment = llvm::dyn_cast<BinaryOperator>(statement);
+  if (assignment == nullptr || assignment->getOpcode() != clang::BO_Assign) {
+    return nullptr;
+  }
+  // The destination is either a native array subscript or the subscript
+  // operator of a member container named t_layer_inp.
+  const Expr *index_expression = nullptr;
+  const Expr *base_expression = nullptr;
+  if (const auto *subscript =
+          llvm::dyn_cast<ArraySubscriptExpr>(assignment->getLHS())) {
+    index_expression = subscript->getIdx();
+    base_expression = subscript->getBase();
+  } else if (const auto *subscript = llvm::dyn_cast<clang::CXXOperatorCallExpr>(
+                 assignment->getLHS())) {
+    if (subscript->getOperator() != clang::OO_Subscript ||
+        subscript->getNumArgs() != 2) {
+      return nullptr;
+    }
+    index_expression = subscript->getArg(1);
+    base_expression = subscript->getArg(0);
+  } else {
+    return nullptr;
+  }
+  const auto *base =
+      llvm::dyn_cast<MemberExpr>(base_expression->IgnoreParenImpCasts());
+  if (base == nullptr ||
+      base->getMemberDecl()->getNameAsString() != "t_layer_inp") {
+    return nullptr;
+  }
+  const auto *increment =
+      llvm::dyn_cast<UnaryOperator>(index_expression->IgnoreParenImpCasts());
+  if (increment == nullptr || increment->getOpcode() != clang::UO_PostInc) {
+    return nullptr;
+  }
+  const auto *counter_reference = llvm::dyn_cast<DeclRefExpr>(
+      increment->getSubExpr()->IgnoreParenImpCasts());
+  const auto *counter_decl =
+      counter_reference == nullptr
+          ? nullptr
+          : llvm::dyn_cast<VarDecl>(counter_reference->getDecl());
+  if (counter_decl == nullptr) {
+    return nullptr;
+  }
+  const auto *carried =
+      llvm::dyn_cast<DeclRefExpr>(assignment->getRHS()->IgnoreParenImpCasts());
+  if (carried == nullptr) {
+    return nullptr;
+  }
+  *counter = counter_decl;
+  *activation = carried;
+  *counter_increment = increment;
+  return assignment;
+}
+
+std::vector<const ForStmt *> visitCandidateLoops(const Stmt *scope) {
+  class Collector final : public RecursiveASTVisitor<Collector> {
+  public:
+    bool VisitForStmt(ForStmt *loop) { loops.push_back(loop); return true; }
+    std::vector<const ForStmt *> loops;
+  } collector;
+  collector.TraverseStmt(const_cast<Stmt *>(scope));
+  return std::move(collector.loops);
+}
+
+// Prove the per-visit boundary structure of a whole-model builder whose
+// repeating-layer domains are delegated to helper loops: every domain
+// iteration must snapshot exactly one t_layer_inp slot from one shared visit
+// counter and rebuild the carried activation from a graph-building call
+// before any loop exit. Refusal keeps the unannotated whole-model verdict.
+std::optional<delegated_visit_plan>
+delegatedVisitPlan(const CompoundStmt *constructor_body,
+                   llvm::StringRef activation, ASTContext &context,
+                   const SourceManager &sm, const clang::LangOptions &lang) {
+  const auto carried_name =
+      layerCarriedName(constructor_body, activation, context, sm, lang);
+  if (!carried_name) {
+    return std::nullopt;
+  }
+  const std::string carried = *carried_name;
+  const auto main_file = sm.getFileID(constructor_body->getBeginLoc());
+
+  // Helper bodies reached only from statements inside the constructor's own
+  // loops, staying inside this translation unit: the same restriction and
+  // intent as delegatedLayerLoopBounds. Call sites are kept so a helper's
+  // snapshot counter can be proven to alias the constructor's counter.
+  std::map<const CompoundStmt *, const FunctionDecl *> helper_functions;
+  std::vector<std::pair<const FunctionDecl *, const CallExpr *>> helper_calls;
+  for (const ForStmt *loop : visitCandidateLoops(constructor_body)) {
+    const auto *body = llvm::dyn_cast_or_null<CompoundStmt>(loop->getBody());
+    if (body == nullptr) {
+      continue;
+    }
+    class HelperCalls final : public RecursiveASTVisitor<HelperCalls> {
+    public:
+      bool VisitCallExpr(CallExpr *call) {
+        calls.push_back(call);
+        return true;
+      }
+      std::vector<const CallExpr *> calls;
+    } call_collector;
+    call_collector.TraverseStmt(const_cast<CompoundStmt *>(body));
+    for (const CallExpr *call : call_collector.calls) {
+      const FunctionDecl *callee = directCallee(call);
+      // Parameter identities live on the definition: body references bind to
+      // the definition's ParmVarDecls, not to an in-class redeclaration's.
+      if (callee != nullptr) {
+        callee = callee->getDefinition();
+      }
+      if (callee == nullptr || !callee->hasBody()) {
+        continue;
+      }
+      const auto *helper_body =
+          llvm::dyn_cast_or_null<CompoundStmt>(callee->getBody());
+      if (helper_body == nullptr ||
+          sm.getFileID(helper_body->getBeginLoc()) != main_file) {
+        continue;
+      }
+      helper_functions[helper_body] = callee;
+      helper_calls.emplace_back(callee, call);
+    }
+  }
+
+  // Every domain is a compound loop body holding exactly one snapshot. The
+  // constructor's domains share one counter; a helper's domain may snapshot
+  // through a by-reference alias of that counter instead.
+  const VarDecl *canonical_counter = nullptr;
+  std::vector<delegated_visit_domain> domains;
+  std::vector<const UnaryOperator *> snapshot_increments;
+  const auto collectDomainLoop = [&](const Stmt *scope) {
+    for (const ForStmt *loop : visitCandidateLoops(scope)) {
+      const auto *body = llvm::dyn_cast_or_null<CompoundStmt>(loop->getBody());
+      if (body == nullptr) {
+        continue;
+      }
+      const BinaryOperator *snapshot = nullptr;
+      const VarDecl *counter = nullptr;
+      const DeclRefExpr *carried_reference = nullptr;
+      const UnaryOperator *increment = nullptr;
+      for (const Stmt *statement : body->body()) {
+        const VarDecl *statement_counter = nullptr;
+        const DeclRefExpr *statement_activation = nullptr;
+        const UnaryOperator *statement_increment = nullptr;
+        const auto *found = visitSnapshotAssignment(
+            statement, &statement_counter, &statement_activation,
+            &statement_increment);
+        if (found == nullptr) {
+          continue;
+        }
+        if (snapshot != nullptr) {
+          return false;
+        }
+        snapshot = found;
+        counter = statement_counter;
+        carried_reference = statement_activation;
+        increment = statement_increment;
+      }
+      if (snapshot == nullptr) {
+        continue;
+      }
+      if (carried_reference->getDecl()->getNameAsString() != carried) {
+        return false;
+      }
+      domains.push_back(
+          delegated_visit_domain{loop, snapshot, increment, counter});
+      snapshot_increments.push_back(increment);
+    }
+    return true;
+  };
+  for (const auto &[helper_body, helper_function] : helper_functions) {
+    (void)helper_function;
+    if (!collectDomainLoop(helper_body)) {
+      return std::nullopt;
+    }
+  }
+  if (!collectDomainLoop(constructor_body)) {
+    return std::nullopt;
+  }
+  // The constructor's domains pin the canonical counter; the first one found
+  // in program order carries the zero-initialized ordinal.
+  for (const delegated_visit_domain &domain : domains) {
+    if (llvm::dyn_cast_or_null<ParmVarDecl>(domain.counter) != nullptr) {
+      continue;
+    }
+    if (canonical_counter == nullptr) {
+      canonical_counter = domain.counter;
+    }
+    if (canonical_counter != domain.counter) {
+      return std::nullopt;
+    }
+  }
+  if (domains.empty() || canonical_counter == nullptr) {
+    return std::nullopt;
+  }
+
+  // A helper domain must snapshot through a by-reference parameter that every
+  // call site binds to the constructor's counter, or through the counter
+  // itself. Anything else breaks the shared ordinal space.
+  std::set<const ParmVarDecl *> counter_aliases;
+  for (const delegated_visit_domain &domain : domains) {
+    if (domain.counter == canonical_counter) {
+      continue;
+    }
+    const auto *alias = llvm::dyn_cast_or_null<ParmVarDecl>(domain.counter);
+    if (alias == nullptr || !alias->getType()->isReferenceType()) {
+      return std::nullopt;
+    }
+    const FunctionDecl *owner = nullptr;
+    for (const auto &[helper_body, helper_function] : helper_functions) {
+      (void)helper_body;
+      for (unsigned index = 0; index < helper_function->getNumParams(); ++index) {
+        if (helper_function->getParamDecl(index) == alias) {
+          owner = helper_function;
+          break;
+        }
+      }
+      if (owner != nullptr) {
+        break;
+      }
+    }
+    if (owner == nullptr) {
+      return std::nullopt;
+    }
+    const unsigned position = alias->getFunctionScopeIndex();
+    bool bound_at_every_call = false;
+    for (const auto &[callee, call] : helper_calls) {
+      if (callee != owner || position >= call->getNumArgs()) {
+        continue;
+      }
+      const auto *argument = llvm::dyn_cast<DeclRefExpr>(
+          call->getArg(position)->IgnoreParenImpCasts());
+      if (argument == nullptr || argument->getDecl() != canonical_counter) {
+        return std::nullopt;
+      }
+      bound_at_every_call = true;
+    }
+    if (!bound_at_every_call) {
+      return std::nullopt;
+    }
+    counter_aliases.insert(alias);
+  }
+  const auto counter_decls = [&canonical_counter,
+                              &counter_aliases](const VarDecl *counter) {
+    if (counter == nullptr) {
+      return false;
+    }
+    if (counter == canonical_counter) {
+      return true;
+    }
+    const auto *alias = llvm::dyn_cast<ParmVarDecl>(counter);
+    return alias != nullptr && counter_aliases.count(alias) != 0;
+  };
+
+  for (size_t outer_index = 0; outer_index < domains.size(); ++outer_index) {
+    const auto outer_begin =
+        fileOffset(domains[outer_index].loop->getBeginLoc(), sm);
+    const auto outer_end = fileOffset(domains[outer_index].loop->getEndLoc(), sm);
+    if (!outer_begin || !outer_end) {
+      return std::nullopt;
+    }
+    for (size_t inner_index = 0; inner_index < domains.size(); ++inner_index) {
+      if (inner_index == outer_index) {
+        continue;
+      }
+      const auto inner_begin =
+          fileOffset(domains[inner_index].loop->getBeginLoc(), sm);
+      if (inner_begin && *outer_begin < *inner_begin && *inner_begin < *outer_end) {
+        return std::nullopt;
+      }
+    }
+  }
+
+  // The counter is a constructor-local zero-initialized slot ordinal and the
+  // snapshots are its only writers, so visit order is program order.
+  class CounterDecl final : public RecursiveASTVisitor<CounterDecl> {
+  public:
+    CounterDecl(const VarDecl *counter, const SourceManager &sm,
+                const clang::LangOptions &lang)
+        : counter_(counter), sm_(sm), lang_(lang) {}
+    bool VisitVarDecl(VarDecl *decl) {
+      if (decl == counter_ && decl->hasInit()) {
+        zero_local_ =
+            sourceText(decl->getInit()->getSourceRange(), sm_, lang_) == "0";
+      }
+      return true;
+    }
+    bool found() const { return zero_local_; }
+
+  private:
+    const VarDecl *counter_;
+    const SourceManager &sm_;
+    const clang::LangOptions &lang_;
+    bool zero_local_ = false;
+  } counter_decl(canonical_counter, sm, lang);
+  counter_decl.TraverseStmt(const_cast<CompoundStmt *>(constructor_body));
+  if (!counter_decl.found()) {
+    return std::nullopt;
+  }
+
+  class CounterWrites final : public RecursiveASTVisitor<CounterWrites> {
+  public:
+    CounterWrites(const std::function<bool(const VarDecl *)> &is_counter)
+        : is_counter_(is_counter) {}
+    bool VisitUnaryOperator(UnaryOperator *operation) {
+      if (operation->isIncrementDecrementOp()) {
+        const auto *reference = llvm::dyn_cast<DeclRefExpr>(
+            operation->getSubExpr()->IgnoreParenImpCasts());
+        if (reference != nullptr && is_counter_(llvm::dyn_cast<VarDecl>(reference->getDecl()))) {
+          writes.push_back(operation);
+        }
+      }
+      return true;
+    }
+    bool VisitBinaryOperator(BinaryOperator *operation) {
+      if (operation->getOpcode() == clang::BO_Assign ||
+          operation->isCompoundAssignmentOp()) {
+        const auto *reference = llvm::dyn_cast<DeclRefExpr>(
+            operation->getLHS()->IgnoreParenImpCasts());
+        if (reference != nullptr && is_counter_(llvm::dyn_cast<VarDecl>(reference->getDecl()))) {
+          writes.push_back(operation);
+        }
+      }
+      return true;
+    }
+    std::vector<const Stmt *> writes;
+
+  private:
+    const std::function<bool(const VarDecl *)> &is_counter_;
+  } counter_writes(counter_decls);
+  counter_writes.TraverseStmt(const_cast<CompoundStmt *>(constructor_body));
+  for (const auto &[helper_body, helper_function] : helper_functions) {
+    (void)helper_function;
+    counter_writes.TraverseStmt(const_cast<CompoundStmt *>(helper_body));
+  }
+  for (const Stmt *write : counter_writes.writes) {
+    if (std::find(snapshot_increments.begin(), snapshot_increments.end(),
+                  write) == snapshot_increments.end()) {
+      return std::nullopt;
+    }
+  }
+
+  // The closing assertion ties the visit space to the model's cache-slot
+  // space, so emitted boundary pairs cover exactly one slot per visit.
+  class CounterEquality final : public RecursiveASTVisitor<CounterEquality> {
+  public:
+    CounterEquality(const VarDecl *counter) : counter_(counter) {}
+    bool VisitBinaryOperator(BinaryOperator *operation) {
+      if (operation->getOpcode() != clang::BO_EQ) {
+        return true;
+      }
+      // A member operand arrives as an implicit `this->` member access, and
+      // the counter operand must be the exact visit variable.
+      const auto names_layers = [](const Expr *expression) {
+        const Expr *normalized = expression->IgnoreParenImpCasts();
+        const clang::ValueDecl *declaration = nullptr;
+        if (const auto *reference = llvm::dyn_cast<DeclRefExpr>(normalized)) {
+          declaration = reference->getDecl();
+        } else if (const auto *member = llvm::dyn_cast<MemberExpr>(normalized)) {
+          declaration = member->getMemberDecl();
+        }
+        return declaration != nullptr &&
+               llvm::StringRef(declaration->getNameAsString())
+                   .contains("n_layer");
+      };
+      const auto is_counter = [this](const Expr *expression) {
+        const auto *reference =
+            llvm::dyn_cast<DeclRefExpr>(expression->IgnoreParenImpCasts());
+        return reference != nullptr && reference->getDecl() == counter_;
+      };
+      if ((is_counter(operation->getLHS()) && names_layers(operation->getRHS())) ||
+          (is_counter(operation->getRHS()) && names_layers(operation->getLHS()))) {
+        reaches_ = true;
+      }
+      return true;
+    }
+    bool found() const { return reaches_; }
+
+  private:
+    const VarDecl *counter_;
+    bool reaches_ = false;
+  } counter_equality(canonical_counter);
+  counter_equality.TraverseStmt(const_cast<CompoundStmt *>(constructor_body));
+  if (!counter_equality.found()) {
+    return std::nullopt;
+  }
+
+  // Each domain iteration rebuilds the carried activation with a graph call
+  // after the snapshot and before every continue, so the exit boundary is
+  // always that slot's output. Rebuilds may sit inside conditionals but never
+  // inside another loop, which would repeat one slot's work per iteration.
+  class RebuildCollector final : public RecursiveASTVisitor<RebuildCollector> {
+  public:
+    RebuildCollector(llvm::StringRef carried, const SourceManager &sm)
+        : carried_(carried), sm_(sm) {}
+    bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
+    bool TraverseForStmt(ForStmt *) { return true; }
+    bool TraverseWhileStmt(clang::WhileStmt *) { return true; }
+    bool TraverseDoStmt(clang::DoStmt *) { return true; }
+    bool VisitBinaryOperator(BinaryOperator *operation) {
+      if (operation->getOpcode() != clang::BO_Assign) {
+        return true;
+      }
+      const auto *target = llvm::dyn_cast<DeclRefExpr>(
+          operation->getLHS()->IgnoreParenImpCasts());
+      if (llvm::dyn_cast<CallExpr>(operation->getRHS()->IgnoreParenImpCasts()) ==
+              nullptr ||
+          target == nullptr ||
+          target->getDecl()->getNameAsString() != carried_) {
+        return true;
+      }
+      const auto offset = fileOffset(operation->getBeginLoc(), sm_);
+      if (offset) {
+        offsets.push_back(*offset);
+      }
+      return true;
+    }
+    std::vector<uint64_t> offsets;
+
+  private:
+    llvm::StringRef carried_;
+    const SourceManager &sm_;
+  };
+  for (const delegated_visit_domain &domain : domains) {
+    const auto *body = llvm::cast<CompoundStmt>(domain.loop->getBody());
+    const auto snapshot_offset = fileOffset(domain.snapshot->getBeginLoc(), sm);
+    uint64_t end_rebuild_offset = 0;
+    bool rebuilt_at_end = false;
+    for (const Stmt *statement : body->body()) {
+      const auto *rebuild = llvm::dyn_cast<BinaryOperator>(statement);
+      if (rebuild == nullptr || rebuild->getOpcode() != clang::BO_Assign) {
+        continue;
+      }
+      const auto *target = llvm::dyn_cast<DeclRefExpr>(
+          rebuild->getLHS()->IgnoreParenImpCasts());
+      if (target == nullptr ||
+          target->getDecl()->getNameAsString() != carried ||
+          llvm::dyn_cast<CallExpr>(rebuild->getRHS()->IgnoreParenImpCasts()) ==
+              nullptr) {
+        continue;
+      }
+      const auto offset = fileOffset(rebuild->getBeginLoc(), sm);
+      if (offset && snapshot_offset && *offset > *snapshot_offset) {
+        rebuilt_at_end = true;
+        end_rebuild_offset = *offset;
+      }
+    }
+    if (!rebuilt_at_end) {
+        return std::nullopt;
+    }
+    RebuildCollector rebuilds(carried, sm);
+    rebuilds.TraverseStmt(const_cast<CompoundStmt *>(body));
+    ExitVisitor exits(context, domain.loop);
+    exits.TraverseStmt(const_cast<CompoundStmt *>(body));
+    if (!exits.exits.empty()) {
+      return std::nullopt;
+    }
+    for (const ContinueStmt *statement : exits.continues) {
+      const auto offset = fileOffset(statement->getBeginLoc(), sm);
+      const bool rebuilt_before_continue =
+          offset && std::any_of(rebuilds.offsets.begin(), rebuilds.offsets.end(),
+                                [offset](uint64_t rebuild) {
+                                  return rebuild < *offset;
+                                });
+      if (!rebuilt_before_continue) {
+        return std::nullopt;
+      }
+    }
+  }
+
+  return delegated_visit_plan{canonical_counter, carried, std::move(domains)};
+}
+
 class FactVisitor final : public RecursiveASTVisitor<FactVisitor> {
 public:
   bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
-
   bool VisitCallExpr(CallExpr *call) {
     const auto *callee = directCallee(call);
     if (callee == nullptr) {
@@ -1593,9 +2092,11 @@ public:
     FactVisitor facts;
     facts.TraverseStmt(const_cast<CompoundStmt *>(constructor_body));
 
-    const bool has_begin = facts.calls["begin_block"].size() == 1;
     // A transformed loop has one terminal end marker plus one marker on each
-    // loop-level continue path. More than one end marker is therefore valid.
+    // loop-level continue path. More than one end marker is therefore valid,
+    // and a whole-model builder with several sequential layer domains carries
+    // one begin marker per domain, so any begin marker proves annotation.
+    const bool has_begin = !facts.calls["begin_block"].empty();
     const bool has_end = !facts.calls["end_block"].empty();
     if (!facts.has_stage_filter && has_begin && has_end) {
       report.verdict = "already_transformed";
@@ -1698,9 +2199,91 @@ public:
         reports_.push_back(std::move(report));
         return;
       }
-      report.verdict = "supported_whole_model";
       report.proof.execution_scope = "multiple_sequential_layer_domains";
       report.proof.scope_evidence = std::move(delegated);
+      // A proven per-visit counter structure can carry real block boundaries:
+      // every domain iteration snapshots exactly one t_layer_inp slot, so the
+      // counter's pre-increment value orders the emitted boundary pairs and
+      // the post-snapshot value minus one orders their exits.
+      auto visits = delegatedVisitPlan(constructor_body, *activation, context,
+                                       sm, lang);
+      if (!visits) {
+        report.verdict = "supported_whole_model";
+        reports_.push_back(std::move(report));
+        return;
+      }
+      bool annotations_valid = true;
+      for (const delegated_visit_domain &domain : visits->domains) {
+        const auto *body = llvm::cast<CompoundStmt>(domain.loop->getBody());
+        const std::string counter_name = domain.counter->getNameAsString();
+        const std::string snapshot_indent =
+            indentationAt(domain.snapshot->getBeginLoc(), sm);
+        annotations_valid &= addInsert(
+            report.edits, "insert_begin_block", report.file,
+            domain.snapshot->getBeginLoc(),
+            "begin_block(" + visits->carried + ", " + counter_name + ");\n" +
+                snapshot_indent,
+            sm);
+        const std::string loop_indent = indentationAt(body->getRBracLoc(), sm);
+        const std::string end_block_indent =
+            llvm::StringRef(snapshot_indent).starts_with(loop_indent)
+                ? llvm::StringRef(snapshot_indent)
+                      .drop_front(loop_indent.size())
+                      .str()
+                : snapshot_indent;
+        annotations_valid &= addInsert(
+            report.edits, "insert_end_block", report.file,
+            body->getRBracLoc(),
+            end_block_indent + "end_block(" + visits->carried + ", " +
+                counter_name + " - 1);\n" + loop_indent,
+            sm);
+        ExitVisitor exits(context, domain.loop);
+        exits.TraverseStmt(const_cast<CompoundStmt *>(body));
+        for (const ContinueStmt *statement : exits.continues) {
+          const std::string continue_indent =
+              indentationAt(statement->getBeginLoc(), sm);
+          const auto parents = context.getParents(*statement);
+          if (parents.size() == 1 &&
+              parents[0].get<CompoundStmt>() != nullptr) {
+            annotations_valid &= addInsert(
+                report.edits, "insert_end_block_before_continue", report.file,
+                statement->getBeginLoc(),
+                "end_block(" + visits->carried + ", " + counter_name +
+                    " - 1);\n" + continue_indent,
+                sm);
+            continue;
+          }
+          const auto next_token =
+              clang::Lexer::findNextToken(statement->getEndLoc(), sm, lang);
+          if (!next_token || !next_token->is(clang::tok::semi)) {
+            annotations_valid = false;
+            continue;
+          }
+          std::string block_indent = continue_indent;
+          if (block_indent.empty() && parents.size() == 1) {
+            if (const auto *parent = parents[0].get<Stmt>()) {
+              block_indent = indentationAt(parent->getBeginLoc(), sm);
+            }
+          }
+          annotations_valid &= addReplace(
+              report.edits, "wrap_end_block_before_continue", report.file,
+              clang::SourceRange(statement->getBeginLoc(),
+                                 next_token->getLocation()),
+              "{\n" + block_indent + "    end_block(" + visits->carried + ", " +
+                  counter_name + " - 1);\n" + block_indent + "    continue;\n" +
+                  block_indent + "}",
+              sm, lang);
+        }
+      }
+      if (!annotations_valid || !nonOverlapping(report.edits)) {
+        report.edits.clear();
+        refuse(report, annotations_valid ? "planned edits overlap"
+                                         : "cannot map edit to source bytes");
+      } else {
+        report.proof.scope_evidence.emplace_back("visit_counter");
+        report.proof.scope_evidence.emplace_back("visit_equals_n_layer");
+        report.verdict = "transformable";
+      }
       reports_.push_back(std::move(report));
       return;
     }
