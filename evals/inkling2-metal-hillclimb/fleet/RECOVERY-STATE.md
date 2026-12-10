@@ -154,14 +154,24 @@ Not rebuilt: the old helper scripts. They are rewritten only when needed, under 
 - `r30_closeout.py --selftest` repaired 13:12Z (the SELF-TEST only; the write path is unchanged): the temporary copy of the real record already
   held three `main_pin` devices since 11:45Z, so three of its five built cases read as already recorded - the copy now starts without the
   `main_pin` / `_main_pin` keys. PASSED 13:12Z (12 checks); the real files hashed before and after - untouched.
+- `m5pro_operator_decision.py [--write]` (written 20:20Z, after the operator's decision of 20:12Z): records that decision BESIDE the rule's
+  verdicts in `record/verdicts.json['main_pin']` (m5pro-a, m5pro-b: the field `operator_decision`, a `label_note`, a sentence appended to
+  `note`); `decision`, `reference_arm` and the numbers are not touched; refuses a device whose decision is not that REVERT and refuses to run
+  twice; `tools/table.py --write` prints the label note in the main-pin block.
+- `r30_closeout.py` since 20:19Z: (1) the write path keeps the `operator_decision` sentence when it rewrites the `_main_pin` description;
+  (2) its `--selftest` had been FAILING since 15:46Z for a reason in the SELF-TEST alone (the built all-UNDECIDED case carries the heading
+  "the verdict on M1 Ultra", which the real record holds since 15:46:24Z, so the entry was found "already present" and one check read the
+  first heading of that name) - repaired in the self-test only: the temporary copy also starts without the real round-30 verdict entries
+  of Part B, and the check reads the last heading of a name. PASSED 20:19:40Z (`recovery-src/r30-closeout-selftest-after-repair.txt`); the
+  real record, ledger, `verdicts.json` and lab table hashed before and after - untouched. The decision logic is not touched.
 
-## 5. Jobs (state read 2026-12-10T19:30:49Z)
+## 5. Jobs (state read 2026-12-10T20:24:05Z)
 
-In flight (read 2026-12-10T19:45:24Z; status only, never a wait):
+In flight (read 2026-12-10T20:06:45Z; status only, never a wait):
 
 | job | what | device | state |
 |---|---|---|---|
-| job_8zgegqrdxas5g8m | round 30 | M3 Ultra `macstudio-4f19n3` | queued since 10:55:43Z - NOT placed after 8 h 49 min at 19:45Z (no run, no attempt, no status detail; the node is not ours to touch); result file `fleet-r30-m3ultra.json` |
+| job_8zgegqrdxas5g8m | round 30 | M3 Ultra `macstudio-4f19n3` | RUNNING since 19:59:34Z on the node it was queued for (in the queue 9 h 03 min; attempt 1 of 1; status read 2026-12-10T20:06:45Z) - read it by the rule as written when it ends; result file `fleet-r30-m3ultra.json` |
 
 Closed since the previous table:
 - **Round 30, the M1 Ultra: UNDECIDED at 15:46:24Z** (`job_ae3d13dz9g5a31g`, 14:51:57-15:39:02Z - the one re-run of `job_mprpaa8cjysfs9a`,
@@ -235,7 +245,7 @@ Closed since the previous table:
   `c452863b02264fbd8b78625950782e7a` / `2013ed400a1a4cccb5355ca2e1a834c5`; gbrain #1358, #1359).
 - All other fleet jobs ended; their logs are copied and their result files reduced (61 in `record/results/`; 60 MLflow runs -
   `fork-ablation-036fa842fe7f.json` carries no metric and has none).
-## 6. Lab table (standing block refreshed 2026-12-10T13:49:43Z from record/LAB-TABLE.md - the M6 b row, round 29 step 2; the main-pin block was last rewritten 15:46:24Z: the M1 Ultra row, UNDECIDED)
+## 6. Lab table (standing block refreshed 2026-12-10T13:49:43Z from record/LAB-TABLE.md - the M6 b row, round 29 step 2; the main-pin block was last rewritten 2026-12-10T20:19:56Z: the M5 Pro rows carry the operator's decision of 20:12Z)
 
 Tokens per second on the fixed test (4000-token context, 64 tokens generated, draft depth 7). Start = round 18 robust mean;
 now = mean of 6 runs of the standing arm. The standing numbers are the full kept stack on the OLD base (skippy `ebd048c8`,
@@ -256,19 +266,23 @@ stands, `main + ported` = the same plus the fourteen campaign queue entries and 
 
 | Device | main | main + ported | ported against main (paired mean, se, pairs) | Standing number (old base, full stack) | main against the standing number (cross-pin) | main + ported against the standing number | Decision by the rule as written |
 |---|---:|---:|---|---:|---:|---:|---|
-| M5 Pro A | 82.783 | 95.151 | +14.945 % (se 0.788 %, 6 of 6) | 105.938 | -21.86 % | -10.18 % | REVERT (the standard-error clause alone; flagged to the operator) |
-| M5 Pro B | 82.257 | 95.659 | +16.294 % (se 0.721 %, 6 of 6) | 105.453 | -22.00 % | -9.29 % | REVERT (the standard-error clause alone; flagged to the operator) |
+| M5 Pro A | 82.783 | 95.151 | +14.945 % (se 0.788 %, 6 of 6) | 105.938 | -21.86 % | -10.18 % | REVERT by the rule as written (the standard-error clause alone); the ported set IS PROPOSED for this generation by the operator's decision of 20:12Z |
+| M5 Pro B | 82.257 | 95.659 | +16.294 % (se 0.721 %, 6 of 6) | 105.453 | -22.00 % | -9.29 % | REVERT by the rule as written (the standard-error clause alone); the ported set IS PROPOSED for this generation by the operator's decision of 20:12Z |
 | M6 b | 57.574 | 61.848 | +7.425 % (se 0.060 %, 6 of 6) | 72.278 | -20.34 % | -14.43 % | KEPT |
 | M2 Air | 15.853 | 15.330 | -2.960 % (se 2.652 %, 2 of 6) | 14.886 (a lower bound) | not read (invalid job) | not read | UNDECIDED - the job and its one re-run are both invalid by V4; a lower bound of a busy node, no main reference |
 | M1 Ultra | 59.152 | 64.415 | +8.917 % (se 8.160 %, 5 of 6) | 71.732 | not read (invalid job) | not read | UNDECIDED - the job and its one re-run are both invalid (proof; V4); no main reference |
 
 Reading (measured, three devices): main as it stands is about a fifth slower than the old base with the full stack on these
 devices; the ported set recovers 11.4 to 13.4 points of that on the two M5 Pros and 6.6 on the M6 b, and stays 9.3 % to 14.4 %
-below the standing numbers. Not read yet: the M3 Ultra (`job_8zgegqrdxas5g8m`, queued).
+below the standing numbers. Not read yet: the M3 Ultra (`job_8zgegqrdxas5g8m`, running since 19:59:34Z).
 UNDECIDED at 14:45:09Z: the M2 Air - its job and its one re-run are both invalid by V4 (for the record only, a lower bound of a busy
 node: main 15.853, main + ported 15.330, -2.960 %, se 2.652 %; no main reference). UNDECIDED at 15:46:24Z: the M1 Ultra - its job and
 its one re-run `job_ae3d13dz9g5a31g` are both invalid (proof; V4; for the record only, from the re-run: main 59.152, main + ported
 64.415, +8.917 %, se 8.160 %, robust +17.021 %; no main reference; the dipped run is the fifth pair in both jobs: section 8, item 1).
+
+OPERATOR DECISION 2026-12-10T20:12Z on the M5 Pros ("2 - yes"): as the operator's own decision and not a rule outcome, the ported set
+IS PROPOSED for the M5 Pro generation (GPU family 10); the REVERT labels by the rule as written stay in the record unchanged
+(`verdicts.json` `operator_decision` beside `decision`; Part B 20:20:38Z; ledger line 112; gbrain #1392); main references 82.783 / 82.257.
 
 Round 29 lead (measured on the kernel alone, NOT in the full model): the flash-attention vec setting at the verify point.
 Step 1 so far: M6 b G1_PASS (family 11: baseline (1, 1), best (2, 4) +81 % / +84 %); M5 Pro A G1_PASS (family 10: the table's
@@ -346,7 +360,7 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
   STATE: three devices decided; the M2 Air UNDECIDED at 14:45:09Z (its job and its one re-run are both invalid by V4: the `old`
   arm's spread 20.33 % then 19.15 %; a lower bound of a busy node; no main reference); the M1 Ultra UNDECIDED at 15:46:24Z (its job and
   its one re-run `job_ae3d13dz9g5a31g` are both invalid: proof + V4 - the proof clause cannot be met on the M1 generation and the re-run
-  is invalid by V4 on its own, so that question is moot; no main reference); the M3 Ultra job `job_8zgegqrdxas5g8m` is queued (read 2026-12-10T15:45:10Z).
+  is invalid by V4 on its own, so that question is moot; no main reference); the M3 Ultra job `job_8zgegqrdxas5g8m` was still queued (read 2026-12-10T15:45:10Z; placed 19:59:34Z).
 
 - Round 30 RESULTS (first three devices; all three jobs valid; verdicts 2026-12-10T11:45:15Z by the rule AS WRITTEN): M6 b KEPT
   (`sync` against `main` +7.425 %, se 0.060 %, 6 of 6, robust +7.423 %; the main reference on the new pin is the `sync` mean 61.848).
@@ -423,8 +437,8 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
 ## 8. Plan, in order
 
 0. ACTIVE - operator directive 2026-12-10T10:19Z "Sync everything with main and bench on all rows" (after "Do it" at 10:18Z).
-   - SYNC (pushed; tip `111d2b90` at 18:03:07Z - the refresh of the 18:00Z pass: the heartbeat succession record 17 -> 18 and the state file, no
-     verdict; before it `97c21743` at 16:30:48Z - the refresh of the 16:30Z pass: the succession record 16 -> 17 - `a2542270` at 15:52:21Z - the refresh of the 15:45Z pass: the M1 Ultra round-30 UNDECIDED - `e549a208` at 15:31:20Z
+   - SYNC (pushed; tip `01df47ca` at 19:47:05Z - the refresh of the 19:45Z pass: the heartbeat succession record 18 -> 19 and the state file, no
+     verdict; before it `111d2b90` at 18:03:07Z - the refresh of the 18:00Z pass: the succession record 17 -> 18 - `97c21743` at 16:30:48Z - the refresh of the 16:30Z pass: the succession record 16 -> 17 - `a2542270` at 15:52:21Z - the refresh of the 15:45Z pass: the M1 Ultra round-30 UNDECIDED - `e549a208` at 15:31:20Z
      (the round 31 groundwork) and `cd3a575d` at 15:03:37Z; `89cf12c4` at 14:16:56Z, `0eadd56e` at 13:37:58Z, `51fdd711` at 13:22:43Z and
      `7864060b` at 12:59:41Z): branch `origin/inkling2-fleet-sync`
      = main `3cd73430` (#400) + `db181d1a` (the fleet record: README, RECOVERY-STATE.md snapshot, record/, tools/, job-logs/, bundle
@@ -485,19 +499,20 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
      run in the FIFTH pair of both round-30 jobs (`old-d7-r5` = 37.721; `new-sync-d7-r5` = 40.387) - the fourth job on that node
      with one dipped run; the cause is not identified and the agent does not touch the node. Until the operator answers: the M1 Ultra
      stays UNDECIDED with no main reference; nothing is submitted.
-   - The M3 Ultra job `job_8zgegqrdxas5g8m` is still NOT placed (status read 2026-12-10T16:00Z: queued since 10:55:43Z, 5 h 04 min; the lab's
+   - The M3 Ultra job `job_8zgegqrdxas5g8m` was NOT placed until 19:59:34Z - 9 h 03 min in the queue (status read 2026-12-10T16:00Z: queued since 10:55:43Z, 5 h 04 min; the lab's
      own record of the job shows no run, no attempt (attempts 0) and no status detail; `machine` null; `updated_at` = `created_at`). Nothing
      on our side is readable from the status; the job is NOT resubmitted (never twice). For the operator, from the job table
      (`fleet-jobs-all.json`): on that node two earlier fleet jobs waited in the queue - `job_1afbz9gr47rbtp7` 2 h 45 min (created
      2026-12-09T08:11:39Z, started 10:56:48Z) and `job_3cs4yv30meqxq4m` 8 h 41 min (created 2026-12-10T02:14:19Z, started 10:55:44Z) -
      while every other job of the node started within seconds. So the close-out of round 30 may fall after this heartbeat's expiry
      (17:06:21Z): the successor `fleet-watch-17` carries it (item 8).
-   - The M3 Ultra `job_8zgegqrdxas5g8m` (queued since 10:55:43Z), when it ends: `jobs_status.py` -> `save_logs.sh` ->
+   - PLACED (status read 2026-12-10T20:00:24Z): the job started 2026-12-10T19:59:34Z on `macstudio-4f19n3` - attempt 1 of max_attempts 1, run 1, status running, `status_detail` null. The queue held it 9 h 03 min, longer than both precedents on that node (2 h 45 min, 8 h 41 min); nothing on our side changed and the job was never resubmitted. When it ends: the procedure below (item 1); the close-out refresh of the review branch follows it (item 9).
+   - The M3 Ultra `job_8zgegqrdxas5g8m` (running since 19:59:34Z), when it ends: `jobs_status.py` -> `save_logs.sh` ->
      `reduce.py --write <job id>` and, in the SAME step, `mlflow_export.py --write fleet-r30-m3ultra.json` -> `tools/r30_verdict.py
      m3ultra` (section 7, AS WRITTEN) -> `tools/r30_closeout.py m3ultra` (dry run, read, `--write`: Part B entry, ledger line,
      `verdicts.json` main_pin, lab table) -> gbrain fact -> state file + `pass_note.py`. Invalid -> ONE `jy rerun <job id>`; invalid
      twice -> UNDECIDED.
-2. OPERATOR DECISION - FLAGGED 11:45Z, NOT decided by the agent: the round-30 rule as written labels the M5 Pros REVERT on a
+2. OPERATOR DECISION - FLAGGED 11:45Z, DECIDED by the operator at 20:12Z (the last sub-bullet of this item; the flag as written follows): the round-30 rule as written labels the M5 Pros REVERT on a
    +14.945 % / +16.294 % gain (6 of 6 pairs each) because H2 asks for a standard error of at most 0.3 % - a clause written for effects
    near 1 %. Until the operator answers: the label stands in the record as written; NOTHING is split; the sync branch is neither
    merged nor opened as a pull request (it stays the operator's review); no reading under another rule is made by the agent. The
@@ -505,6 +520,13 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
    that the ported set is proposed for the M5 Pro generation; (c) order a new pre-registered reading. Belongs to the same decision:
    main as it stands is 20-22 % slower than the old base with the full stack on the three devices measured and main + the ported set is
    still 9-14 % below it - whether the campaign moves to main's pin, and when the remaining port (item 4) runs, is the operator's call.
+   - DECIDED by the operator 2026-12-10T20:12Z ("2 - yes" ... "Make it so."): option (b). As the operator's own decision and not a rule
+     outcome, the ported set (the fourteen campaign queue entries and the fourteen portable patches, bundle `e2416e016c21`) IS PROPOSED
+     for the M5 Pro generation (GPU family 10) - as it is for the M6 b by its KEPT verdict. The REVERT label by the rule as written STAYS
+     in the record unchanged (`verdicts.json` `decision` REVERT + the field `operator_decision`, written by
+     `tools/m5pro_operator_decision.py`; the lab table's label note; Part B 20:20:38Z; ledger line 112; gbrain #1392); the main
+     references stay 82.783 / 82.257. Nothing split, no re-read, no new job. STILL NOT decided (flagged; repeat briefly when reporting):
+     whether the campaign moves to main's pin, and the pull request (item 9).
 3. Round 29 step 2 - ALL THREE DEVICES DECIDED, no job of this step in flight: both M5 Pros REJECTED at 13:33:58Z (the lever CLOSED for
    family 10) and the M6 b KEPT at 13:49:43Z (section 7); the standing number of the M6 b is 73.909. (Registered in Part A 12:29:41Z BEFORE any code; built; the registered local gate passed on the
    M5 Max twice; three jobs submitted ONCE each at 12:49:20-24Z: section 5; Part B + ledger line 81 at 12:52:45Z; gbrain #1361.) The candidate
@@ -544,11 +566,17 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
    - Not in this step: M1 Ultra and M2 Air (the M2 Air sweep is CLOSED - G1_CLOSED on family 8, 13:02:32Z; the M1 Ultra sweep is
      CLOSED too - G1_CLOSED on family 7, 14:51:40Z). No family is left to pass G1 later; a row for one that did would need a
      corrected registration and a changed candidate file.)
-4. THE REMAINING PORT, in later rounds, each pre-registered before any code: `dspark-series` (reconcile the fleet's
+4. THE REMAINING PORT = ROUND 31 - CHOSEN by the operator 2026-12-10T20:12Z ("4 - yes" ... "Make it so."), Part A registration before any code: `dspark-series` (reconcile the fleet's
    `inkling2-dspark.cpp` draft graph with upstream #32218), `slotorder` (13 hunks), `widthlog`, `devtokens` / `nologits` + their
    defaults. The 14 bundle patches enter `llama_cpp/patches` only with a measured verdict; the native-recipe identity guards
    (crates/skippy-api/build.rs, crates/skippy-ffi/build.rs, scripts/native-manifest.py, scripts/lib/native_recipe.py) must stay
    consistent when queue entries land.
+   - ROUND 31 ORDER OF WORK (ledger line 113; gbrain #1393): (1) the Part A registration FIRST - template: the round-30 registration
+     (Part A 10:53:45Z; `tools/record_part_a.py`, dry run first); (2) the port of the seven patches onto the round-30 tree; (3) local
+     build + correctness run on the M5 Max (the real patch list; local tokens/s never count; never a self-test of a writing tool
+     against the real record); (4) the specs and the jobs, submitted ONCE each; (5) a heartbeat under a new name once its jobs are in
+     flight. THEN ROUND 32 (operator "5 - yes"): the shared-read expert kernel for the batch-8 verify on the M6 b (inferred upper bound
+     about +12.5 %), Part A registration first.
 5. DONE - the round-27 control `job_nd8g9yykmr8d65w` (M1 Ultra) ended 13:41:38Z: reduced to `fleet-r27-m1ultra.json`; `tools/r27_verdict.py`:
    valid, H2 and H3 do not hold; recorded as EVIDENCE ONLY at 14:03:41Z (Part B + ledger line 92 + gbrain #1371; the round stays REVERTED).
    Nothing remains here. How a control on that node survives single-run dips is a question for a later registration (not decided).
@@ -569,7 +597,20 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
    latest by the ninth - create the successor under a new name (`fleet-watch-20 (...)`: the same prompt with its in-flight paragraph
    brought up to date and its own name - write its text to `recovery-src/` first, as was done for 17, 18 and 19; its Part B source
    can be drafted the same way from `recovery-src/entry-heartbeat-succession-18-to-19.md`), verify it, then delete `26af6598` last.
-   - RUN BUDGET, `26af6598` (fleet-watch-19): 0 runs of maxRuns 12 at 19:46Z; created 19:45:52Z, expires 22:45:52Z (3 h). With one
+   - OPERATOR DIRECTIVE 2026-12-10T20:05Z (between the passes of 20:00Z and 20:15Z): "Stop checking if there's nothing going on."
+     -> the heartbeat `26af6598` is kept ONLY while something is going on: the M3 Ultra round-30 job `job_8zgegqrdxas5g8m`
+     (running since 19:59:34Z). The pass that has recorded its close-out (verdict by the rule as written, Part B, ledger line,
+     `verdicts.json`, the lab table, gbrain, this state file, the sync refresh with push) and finds nothing else in flight DELETES
+     `26af6598` (paseo delete_heartbeat; verify the file is gone), creates NO successor, and ends with that: from then on no pass
+     runs and nothing is polled. A heartbeat is created again only when work is in flight - after the operator chooses the next
+     round and its jobs are submitted - the operator chose round 31 at 20:12Z (item 4): if the round-31 jobs are in flight when the M3 Ultra
+     close-out is recorded, `26af6598` (or its successor) STAYS; if they are not, it is deleted as written and a new heartbeat is created
+     when the round-31 jobs are submitted. This supersedes the run-budget and succession rules below and the succession rule in the
+     item head for as long as nothing is in flight. The operator also asked "What should we do next?" - the recommendation given
+     20:07Z: finish round 30 (the M3 Ultra job), rule on the M5 Pro label (+15 %/+16 % on 6 of 6 pairs is real), open the PR for
+     the review branch, then round 31 = the remaining graph-level port (a measured 9-14 % gap to the old base on every device),
+     then the shared-read expert kernel for the M6; both M6 levers at their bounds give about 92 tok/s, short of 100.
+   - RUN BUDGET, `26af6598` (fleet-watch-19): 2 runs of maxRuns 12 as read when this was written (20:00Z succeeded, 20:15Z failed; a FAILED fire is one that arrived while the operator-driven pass ran); created 19:45:52Z, expires 22:45:52Z (3 h). With one
      run per 15-minute fire and every fire recorded: the pass that finds 7 runs is that of 21:30Z (fires 20:00Z to 21:30Z) and the
      ninth is 22:00Z. Read the count in `~/.paseo/schedules/26af6598.json` at the start of each pass (selected keys only, never the
      whole file) - count, never assume: a pass takes 5-30 minutes and the cron fires every 15, so a fire that arrives during a pass
@@ -606,6 +647,14 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
 9. After each close-out: refresh the review branch (copy record/, tools/, RECOVERY-STATE.md, the new job logs and the README into
    `sync-main/evals/inkling2-metal-hillclimb/fleet/`, scan the added files for credentials - names only -, commit, push
    `origin inkling2-fleet-sync`). The pull request only on the operator's word.
+   - PULL REQUEST - the operator's question of 20:12Z ("3 - reuse same PR? Why a new one?") ANSWERED with the facts (gh, read
+     20:13Z; ledger line 113; gbrain #1393): a pull request is tied to its head branch. PR #362 ("Run Inkling 2 Mini at 106 tok/s on
+     Metal with DSpark speculative decoding"; base main; open, not a draft) has the head branch `inkling2-dspark-parity` (`bc348d14`),
+     which CONFLICTS with main (mergeable CONFLICTING, mergeStateStatus DIRTY; 96 commits, 187 files); the review branch
+     `inkling2-fleet-sync` carries the same fourteen queue entries rebuilt on current main. Reuse = force-push the sync commits onto
+     #362's head branch (rewrites the PR's history; its review comments go to outdated revisions); or a NEW PR from
+     `inkling2-fleet-sync` that supersedes #362 (closed with a pointer) - recommended. NO PR is opened or altered, and #362's branch is
+     not touched, until the operator's explicit word.
 10. ROUND 31 GROUNDWORK - DONE 15:24:36Z (Part B 'Round 31 groundwork - the candidate levers for the M6 climb', ledger line 101, gbrain
     #1380): nothing measured, nothing registered, no job submitted. The M6 b needs +35.3 % (73.909 toward 100). The candidates, as read
     from the record:
@@ -621,6 +670,9 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
       once chosen; (2) and (3) are operator decisions; or a measurement first (a depth sweep past 7 on the M6 b, to replace the inference
       in (3) with measured numbers). Until the operator answers: nothing is registered and nothing is submitted for round 31; round 30
       closes first (items 1 and 9).
+    - DECIDED by the operator 2026-12-10T20:12Z: (2) the remaining port of the fork's graph-level ops = ROUND 31 (item 4); (1) the
+      shared-read expert kernel = ROUND 32; (3) deeper drafting and (4) the model side are not chosen. Nothing is registered yet -
+      the Part A registration of round 31 is the next work (item 4).
 
 
 Closed, for the facts they carry:
@@ -656,6 +708,8 @@ first step and flags).
 A self-test of a tool that writes never runs a writing helper against the real record: the helper runs from a patched copy
 inside the temporary directory, and the real record, ledger, `verdicts.json` and lab table are hashed before and after the self-test
 (rule of 11:44Z, after the incident disclosed in Part B). A percentage inside a string that is %-formatted is written `%%`.
+
+Reading the raw `jy job` record - selected keys only, never `spec`, `key`, `idempotency_key`: its `machine` value is an OBJECT (host details, network addresses, telemetry), not the node name it is in `fleet-jobs-all.json`; print `machine.name` only. A slip of the 20:00Z pass printed that object once: no key, no env, no credential in it, and its addresses are not repeated in the record.
 
 ## 10. Pass log (newest last)
 
@@ -700,3 +754,7 @@ inside the temporary directory, and the real record, ledger, `verdicts.json` and
 - 2026-12-10T19:00:45Z 2026-12-10T19:00:45Z 2026-12-10T19:00:45Z pass (19:00Z fire, fleet-watch-18 f400bad9): NOTHING ENDED - the status read of 19:00:24Z is clean (62 jobs: 61 succeeded, 0 UNKNOWN; only the M3 Ultra round-30 job job_8zgegqrdxas5g8m is left, queued since 10:55:43Z, still not placed after 8 h 04 min - no run, no attempt, no status detail, machine null), so no close-out this pass and no sync refresh (nothing new to carry but ledger line 109 and the state file). No verdict tool run, no rerun (never a second submit), nothing registered or submitted for round 31 (the lever is the operator's choice). The old schedules 753f8d88 and 3ab69f1d no longer exist (verified). Standing numbers unchanged (M6 b 73.909; +35.3 % to the target of 100). Heartbeat f400bad9: 4 runs of 12 at 19:00Z (this pass is the fourth), next fire 19:15Z, expires 21:01:14Z; fleet-watch-19 is created in the pass that finds 7 or more runs recorded (19:45Z if every fire is recorded; the ninth is 20:15Z). Operator flags unchanged: the M3 Ultra node's queue (8 h 04 min; the node's precedents 2 h 45 min and 8 h 41 min), a new registration for the M1 Ultra, the dip on macstudio-2l0352, the lever for round 31, the round-30 REVERT label on the M5 Pros, whether the campaign moves to main's pin.
 - 2026-12-10T19:16:08Z 2026-12-10T19:16:08Z 2026-12-10T19:16:08Z pass (19:15Z fire, fleet-watch-18 f400bad9): NOTHING ENDED - the status read of 19:15:24Z is clean (62 jobs: 61 succeeded, 0 UNKNOWN; only the M3 Ultra round-30 job job_8zgegqrdxas5g8m is left, queued since 10:55:43Z, still not placed after 8 h 19 min - no run, no attempt, no status detail, machine null), so no close-out this pass and no sync refresh (nothing new to carry but ledger line 109 and the state file). No verdict tool run, no rerun (never a second submit), nothing registered or submitted for round 31 (the lever is the operator's choice). The old schedules 753f8d88 and 3ab69f1d no longer exist (verified). Standing numbers unchanged (M6 b 73.909; +35.3 % to the target of 100). HEARTBEAT PREPARATION: the prompt of the successor is drafted at recovery-src/heartbeat-fleet-watch-19-prompt.txt (the 18 prompt with its own name and its in-flight paragraph as written 19:15Z; re-read against the status at the creation pass) and its Part B source at recovery-src/entry-heartbeat-succession-18-to-19.DRAFT.md. Heartbeat f400bad9: 5 runs of 12 at 19:15Z (this pass is the fifth), next fire 19:30Z, expires 21:01:14Z; fleet-watch-19 is created in the pass that finds 7 or more runs recorded (19:45Z if every fire is recorded; the ninth is 20:15Z). Operator flags unchanged: the M3 Ultra node's queue (8 h 19 min; the node's precedents 2 h 45 min and 8 h 41 min), a new registration for the M1 Ultra, the dip on macstudio-2l0352, the lever for round 31, the round-30 REVERT label on the M5 Pros, whether the campaign moves to main's pin.
 - 2026-12-10T19:30:49Z 2026-12-10T19:30:49Z 2026-12-10T19:30:49Z pass (19:30Z fire, fleet-watch-18 f400bad9): NOTHING ENDED - the status read of 19:30:23Z is clean (62 jobs: 61 succeeded, 0 UNKNOWN; only the M3 Ultra round-30 job job_8zgegqrdxas5g8m is left, queued since 10:55:43Z, still not placed after 8 h 34 min - no run, no attempt, no status detail, machine null), so no close-out this pass and no sync refresh (nothing new to carry but ledger line 109 and the state file). No verdict tool run, no rerun (never a second submit), nothing registered or submitted for round 31 (the lever is the operator's choice). The old schedules 753f8d88 and 3ab69f1d no longer exist (verified). Standing numbers unchanged (M6 b 73.909; +35.3 % to the target of 100). Heartbeat f400bad9: 6 runs of 12 at 19:30Z (this pass is the sixth), next fire 19:45Z, expires 21:01:14Z; THE NEXT PASS (19:45Z) FINDS 7 RUNS IF ITS FIRE IS RECORDED: create fleet-watch-19 under the new name (the prompt draft recovery-src/heartbeat-fleet-watch-19-prompt.txt re-read against the status read and its in-flight paragraph brought up to date; cron */15 UTC, maxRuns 12, expiresIn 3h), verify, record (Part B entry from recovery-src/entry-heartbeat-succession-18-to-19.DRAFT.md + ledger line + gbrain), refresh the sync branch, pass note, then delete f400bad9 LAST (the ninth run would be 20:15Z). Operator flags unchanged: the M3 Ultra node's queue (8 h 34 min; the node's precedents 2 h 45 min and 8 h 41 min), a new registration for the M1 Ultra, the dip on macstudio-2l0352, the lever for round 31, the round-30 REVERT label on the M5 Pros, whether the campaign moves to main's pin.
+- 2026-12-10T19:47:36Z 2026-12-10T19:47:36Z 2026-12-10T19:47:36Z pass (19:45Z fire, fleet-watch-18 f400bad9, its seventh run): NOTHING ENDED - the status read of 19:45:24Z is clean (62 jobs: 61 succeeded, 0 UNKNOWN; only the M3 Ultra round-30 job job_8zgegqrdxas5g8m is left, queued since 10:55:43Z, still not placed after 8 h 49 min), so no close-out this pass. HEARTBEAT SUCCESSION: f400bad9 (fleet-watch-18) had 7 of 12 runs recorded at 19:45Z (18:15Z to 19:45Z, none failed), so the successor 26af6598 'fleet-watch-19 (rounds 29-31 + the M6 climb)' was created 19:45:52Z under a NEW name (cron */15 UTC, maxRuns 12, expires 22:45:52Z, next fire 20:00Z; the standing prompt with its in-flight paragraph brought up to date as written 19:45Z and its own name in the first line; the text is kept at recovery-src/heartbeat-fleet-watch-19-prompt.txt), verified active in ~/.paseo/schedules/26af6598.json (0 runs; its prompt equals the prepared file and differs from the old schedule's; the same target agent), and f400bad9 is deleted as the LAST step of this pass (Part B 'Heartbeat succession: fleet-watch-18 -> fleet-watch-19' at 19:46:17Z, ledger line 110, gbrain #1389; state file section 8 item 8 rewritten: ACTIVE = 26af6598; if f400bad9 still exists at the next pass while 26af6598 is active: delete it then, nothing else). SYNC BRANCH REFRESHED AND PUSHED: origin/inkling2-fleet-sync = 01df47ca at 19:47:05Z (111d2b90..01df47ca; it carries the succession record, ledger lines 109-110 and the state file; 3 files copied, 0 new, no credential-format hit; ledger line 111); origin/main still 3cd73430; nothing merged, no pull request. OPERATOR QUESTION 19:43Z (answered 19:44Z, NOT decided): 'Are you repeating the same bench over and over again?' - no: no bench has run since 15:39:02Z, each pass is a status-only read plus bookkeeping; offered to slow the heartbeat (30 or 60 min), to pause it until round 31 is chosen, or to send two-line idle reports with the full table only on change; the standing cadence and report format stay as written until the operator's word (state file item 8). No verdict tool run, no rerun, nothing registered or submitted for round 31. Standing numbers unchanged (M6 b 73.909; +35.3 % to the target of 100). Heartbeat 26af6598 (fleet-watch-19): 0 runs of 12 at 19:47Z, next fire 20:00Z, expires 22:45:52Z; fleet-watch-20 is created in the pass that finds 7 or more runs recorded (21:30Z if every fire is recorded; the ninth is 22:00Z). Operator flags unchanged otherwise: the M3 Ultra node's queue (8 h 49 min; the node's precedents 2 h 45 min and 8 h 41 min), a new registration for the M1 Ultra, the dip on macstudio-2l0352, the lever for round 31, the round-30 REVERT label on the M5 Pros, whether the campaign moves to main's pin. Not on the branch yet: ledger line 111 and the state file's last edits (carried by the next refresh, item 9).
+- 2026-12-10T20:02:08Z 2026-12-10T20:02:08Z 2026-12-10T20:02:08Z pass (20:00Z fire, fleet-watch-19 26af6598, its first run): THE M3 ULTRA ROUND-30 JOB IS PLACED AND RUNNING - job_8zgegqrdxas5g8m started 2026-12-10T19:59:34Z on macstudio-4f19n3 (the queue held it 9 h 03 min; attempt 1 of max_attempts 1; status running, status_detail null; the status read of 20:00:24Z is otherwise clean: 62 jobs, 61 succeeded, 0 UNKNOWN). Nothing has ENDED, so no close-out yet, no verdict tool, no rerun (never a second submit), nothing registered or submitted for round 31. When the job ends: jobs_status.py -> save_logs.sh -> reduce.py --write job_8zgegqrdxas5g8m + mlflow_export.py --write fleet-r30-m3ultra.json in the SAME step -> r30_verdict.py m3ultra -> r30_closeout.py m3ultra (dry run, read, --write) -> gbrain -> state file sections 5/6/7/8 -> sync refresh + push (README row, 'six of six devices read'); invalid -> ONE jy rerun, never a second. No sync refresh this pass (nothing new to carry but ledger line 111 and the state file). A slip of this pass, recorded in section 9: the raw job record's `machine` object (host details, addresses, telemetry; no key, no env) was printed once - print machine.name only. Standing numbers unchanged (M6 b 73.909; +35.3 % to the target of 100). The old schedules f400bad9, 753f8d88 and 3ab69f1d no longer exist (verified). Heartbeat 26af6598: 1 run of 12 at 20:00Z (this pass), next fire 20:15Z, expires 22:45:52Z; fleet-watch-20 is created in the pass that finds 7 or more runs recorded (21:30Z if every fire is recorded; the ninth is 22:00Z). Operator flags unchanged: the heartbeat cadence and report format (the question of 19:43Z), a new registration for the M1 Ultra, the dip on macstudio-2l0352, the lever for round 31, the round-30 REVERT label on the M5 Pros, whether the campaign moves to main's pin; the M3 Ultra queue question is overtaken by the placement (9 h 03 min; the precedents were 2 h 45 min and 8 h 41 min).
+- 2026-12-10T20:06:55Z 2026-12-10T20:06:55Z 2026-12-10T20:06:55Z OPERATOR DIRECTIVE 20:05Z (between the passes of 20:00Z and 20:15Z): "Stop checking if there's nothing going on." -> recorded in state file item 8: the heartbeat 26af6598 is kept ONLY while the M3 Ultra round-30 job job_8zgegqrdxas5g8m runs (started 19:59:34Z); the pass that has recorded its close-out and finds nothing else in flight DELETES 26af6598, creates no successor and ends - from then on no pass runs and nothing is polled; a heartbeat is created again only when work is in flight, after the operator chooses the next round and its jobs are submitted. The operator also asked "What should we do next?" - recommendation given 20:07Z (state file item 8). Status read 20:06:45Z: clean, 62 jobs, 61 succeeded, the M3 Ultra job still running. Standing numbers unchanged (M6 b 73.909).
+- 2026-12-10T20:24:05Z OPERATOR MESSAGE 20:12Z ("2 - yes", "3 - reuse same PR? Why a new one?", "4 - yes", "5 - yes", "Make it so.") EXECUTED, THE DECISIONS RECORDED: (2) the M5 Pro round-30 result is accepted by the operator - as the operator's own decision and not a rule outcome, the ported set IS proposed for GPU family 10 (record/verdicts.json: `operator_decision` beside `decision` REVERT, which stays as written; lab table main-pin block; Part B 20:20:38Z; ledger line 112; gbrain #1392; README); (4) round 31 = the remaining port of the fork's graph-level ops and (5) round 32 = the shared-read expert kernel for the M6 b (state file items 4 and 10; ledger line 113; gbrain #1393); (3) the PR question answered with the facts (a PR is tied to its head branch; PR #362's head branch inkling2-dspark-parity CONFLICTS with main; reuse = force-push the sync commits onto it, or a new PR from inkling2-fleet-sync superseding #362 - recommended) - NO PR opened or altered, #362 and its branch untouched, awaiting the operator's word. Tool facts: tools/m5pro_operator_decision.py added; tools/r30_closeout.py keeps the operator_decision sentence and its self-test (failing since 15:46Z on a self-test-only staleness) is repaired and PASSES 20:19:40Z - the real record untouched. The M3 Ultra job job_8zgegqrdxas5g8m is still RUNNING (status read 20:15:21Z: 62 jobs, 61 succeeded, 0 UNKNOWN) - no close-out, no verdict tool, no rerun. NEXT WORK: the Part A registration of round 31 (before any code), then the port.

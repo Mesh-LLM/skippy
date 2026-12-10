@@ -66,8 +66,19 @@
    "decision": "REVERT",
    "reference_arm": "old",
    "label": "M5 Pro A",
-   "label_note": null,
-   "note": "round 30: REVERT - sync against main +14.945 % (se 0.788 %, 6 of 6 pairs, robust +14.940 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %) while the paired mean is positive on 6 of 6 pairs - the rule as written, flagged to the operator"
+   "label_note": "REVERT is the rule as written (the standard-error clause alone); the ported set is PROPOSED for this generation by the operator's decision of 2026-12-10T20:12Z",
+   "note": "round 30: REVERT - sync against main +14.945 % (se 0.788 %, 6 of 6 pairs, robust +14.940 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %) while the paired mean is positive on 6 of 6 pairs - the rule as written, flagged to the operator; OPERATOR DECISION 2026-12-10T20:12Z (\"2 - yes\"): as the operator's own decision, not a rule outcome, the ported set IS proposed for the M5 Pro A generation (GPU family 10); the decision field stays REVERT as the rule gives it",
+   "operator_decision": {
+    "decision": "PROPOSED_FOR_GENERATION",
+    "decided_utc": "2026-12-10T20:12Z",
+    "by": "the operator - an own decision, not an outcome of the rule",
+    "scope": "M5 Pro A (GPU family 10)",
+    "object": "the ported set of round 30: the fourteen campaign queue entries and the fourteen portable patches (bundle e2416e016c21), on llama.cpp pin 918fe468",
+    "operator_words": "\"2 - yes\" ... \"Make it so.\" - the answer to option (b) of the flag of 11:45Z",
+    "rule_decision_unchanged": "REVERT",
+    "main_reference_unchanged": "old",
+    "not_done": "no split of the ported set, no reading under another rule, no new job"
+   }
   },
   "m5pro-b": {
    "file": "fleet-r30-m5pro-b.json",
@@ -75,8 +86,19 @@
    "decision": "REVERT",
    "reference_arm": "old",
    "label": "M5 Pro B",
-   "label_note": null,
-   "note": "round 30: REVERT - sync against main +16.294 % (se 0.721 %, 6 of 6 pairs, robust +16.293 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %) while the paired mean is positive on 6 of 6 pairs - the rule as written, flagged to the operator"
+   "label_note": "REVERT is the rule as written (the standard-error clause alone); the ported set is PROPOSED for this generation by the operator's decision of 2026-12-10T20:12Z",
+   "note": "round 30: REVERT - sync against main +16.294 % (se 0.721 %, 6 of 6 pairs, robust +16.293 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %) while the paired mean is positive on 6 of 6 pairs - the rule as written, flagged to the operator; OPERATOR DECISION 2026-12-10T20:12Z (\"2 - yes\"): as the operator's own decision, not a rule outcome, the ported set IS proposed for the M5 Pro B generation (GPU family 10); the decision field stays REVERT as the rule gives it",
+   "operator_decision": {
+    "decision": "PROPOSED_FOR_GENERATION",
+    "decided_utc": "2026-12-10T20:12Z",
+    "by": "the operator - an own decision, not an outcome of the rule",
+    "scope": "M5 Pro B (GPU family 10)",
+    "object": "the ported set of round 30: the fourteen campaign queue entries and the fourteen portable patches (bundle e2416e016c21), on llama.cpp pin 918fe468",
+    "operator_words": "\"2 - yes\" ... \"Make it so.\" - the answer to option (b) of the flag of 11:45Z",
+    "rule_decision_unchanged": "REVERT",
+    "main_reference_unchanged": "old",
+    "not_done": "no split of the ported set, no reading under another rule, no new job"
+   }
   },
   "m6b": {
    "file": "fleet-r30-m6b.json",
@@ -106,7 +128,7 @@
    "note": "round 30: UNDECIDED - the job and its one re-run are both invalid (proof; V4 spread); nothing is kept or reverted"
   }
  },
- "_main_pin": "Round 30, the sync bench (llama.cpp pin 918fe468): per device the result file, the decision by the rule as written, and which arm is the main reference on the new pin (sync when KEPT, old when NEUTRAL or REVERT, null when UNDECIDED: an invalid job establishes no main reference). tools/table.py reads the numbers from the result files; the standing numbers of the first block do not change in this round.",
+ "_main_pin": "Round 30, the sync bench (llama.cpp pin 918fe468): per device the result file, the decision by the rule as written, and which arm is the main reference on the new pin (sync when KEPT, old when NEUTRAL or REVERT, null when UNDECIDED: an invalid job establishes no main reference). tools/table.py reads the numbers from the result files; the standing numbers of the first block do not change in this round. Since 2026-12-10T20:12Z an entry can carry `operator_decision`: a decision the OPERATOR took beside the rule (m5pro-a and m5pro-b: the ported set is proposed for GPU family 10); `decision`, `reference_arm` and the numbers stay what the rule as written gives, and `label_note` is what the lab table prints in its Label column.",
  "round29_step2": {
   "m5pro-a": {
    "file": "fleet-r29-m5pro-a.json",

@@ -82,8 +82,8 @@ and 15:46:24Z)
 
 | Device | main (tok/s) | main + ported (tok/s) | ported against main (paired mean, se, pairs) | Decision by the rule as written |
 |---|---:|---:|---|---|
-| M5 Pro A | 82.783 | 95.151 | +14.945 % (se 0.788 %, 6 of 6) | REVERT - on the standard-error clause alone |
-| M5 Pro B | 82.257 | 95.659 | +16.294 % (se 0.721 %, 6 of 6) | REVERT - on the standard-error clause alone |
+| M5 Pro A | 82.783 | 95.151 | +14.945 % (se 0.788 %, 6 of 6) | REVERT by the rule as written - on the standard-error clause alone; the ported set is PROPOSED for this generation by the operator's decision of 2026-12-10T20:12Z |
+| M5 Pro B | 82.257 | 95.659 | +16.294 % (se 0.721 %, 6 of 6) | REVERT by the rule as written - on the standard-error clause alone; the ported set is PROPOSED for this generation by the operator's decision of 2026-12-10T20:12Z |
 | M6 b | 57.574 | 61.848 | +7.425 % (se 0.060 %, 6 of 6) | KEPT |
 | M2 Air | 15.853 | 15.330 | -2.960 % (se 2.652 %, 2 of 6) | UNDECIDED - the job and its one re-run are both invalid (the `main` arm's spread 20.33 % and 19.15 % against a limit of 12 %, on a node that did not settle); a lower bound, no main reference |
 | M1 Ultra | 59.152 | 64.415 | +8.917 % (se 8.160 %, 5 of 6) | UNDECIDED - the job and its one re-run are both invalid (proof: the `main + ported` binary prints only one of the two tuning lines on the M1 generation; V4: a spread of 39 % in the `main` arm, then 45 % in the `main + ported` arm); no main reference |
@@ -93,6 +93,11 @@ main as it stands on every pair (the smallest pair is +12.97 %). The
 REVERT label on the two M5 Pro nodes comes from the registered clause "standard error
 at most 0.3 %", which an effect of 15-16 % does not meet; the label is recorded as the
 rule gives it, and whether it is re-read is the operator's decision, not this branch's.
+The operator answered on 2026-12-10T20:12Z: as the operator's own decision, not an outcome
+of the rule, the ported set is proposed for the M5 Pro generation (GPU family 10), as it is
+for the M6 b by its KEPT verdict. The REVERT labels stay in the record as the rule gives
+them; `record/verdicts.json` carries the decision beside them (`operator_decision`), and
+the main references stay the `main` means (82.783 and 82.257). Nothing was split or re-read.
 Second, main is the slower base today: against the campaign's numbers on the old base
 with its full stack (105.938, 105.453 and 72.278 tok/s), main as it stands is 20-22 %
 slower, and main plus the ported set is still 9-14 % slower. The pin itself and the
@@ -192,6 +197,11 @@ The two inferred bounds together reach about 92 tok/s (arithmetic on bounds, not
 measurement). Thread shapes, the exact gate_up kernels and the flash-attention vec
 configuration are swept on this device, so no small lever with a recorded basis of +1 %
 or more remains in the present kernel design.
+
+The operator chose the order on 2026-12-10T20:12Z: round 31 is the remaining port of the
+fork's graph-level ops (`dspark-series`, `slotorder`, `widthlog`, the drafter patches and
+their defaults), registered in Part A before any code; round 32 is the shared-read expert
+kernel for the batch-8 verify on the M6 b.
 
 Each ported group enters the queue as a claimed gain only with a measured verdict on
 the new pin. Nothing is merged to main by this branch.

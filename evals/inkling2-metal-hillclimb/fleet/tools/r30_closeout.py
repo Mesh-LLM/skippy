@@ -259,6 +259,12 @@ def record(outs, changes, run_table=True):
                              'which arm is the main reference on the new pin (sync when KEPT, old when NEUTRAL or REVERT, null when UNDECIDED: an invalid job establishes no main '
                              'reference). tools/table.py reads the numbers from the '
                              'result files; the standing numbers of the first block do not change in this round.')
+        if any(x.get('operator_decision') for x in mp.values()):
+            # the operator's decision of 2026-12-10T20:12Z stands BESIDE the rule's verdict (tools/m5pro_operator_decision.py); a later
+            # write of this key must not drop its description
+            verd['_main_pin'] += (' Since 2026-12-10T20:12Z an entry can carry `operator_decision`: a decision the OPERATOR took beside the rule '
+                                  '(m5pro-a and m5pro-b: the ported set is proposed for GPU family 10); `decision`, `reference_arm` and the '
+                                  'numbers stay what the rule as written gives, and `label_note` is what the lab table prints in its Label column.')
         dump_verdicts(verd)
         done.append('verdicts.json main_pin: ' + ', '.join('%s=%s' % (k, v['decision']) for k, v in sorted(new.items())))
     if run_table:
@@ -311,6 +317,19 @@ def selftest():
     v.pop('main_pin', None)
     v.pop('_main_pin', None)
     dump_verdicts(v)
+    # ...and without the real round-30 verdict entries of Part B (that of the M2 Air since 14:45Z, that of the M1 Ultra since 15:46Z):
+    # record() skips an entry whose heading it finds already present, and the all-UNDECIDED built case carries the M1 Ultra's heading
+    # (the self-test FAILED on that from 15:46Z on, until this repair; the real file is not touched)
+    mark = '\n---\n\n# Part A: recovered text'
+    fh, ft = open(FLEET).read().split(mark)
+    kept, skipping = [], False
+    for line in fh.split('\n'):
+        if line.startswith('#'):
+            skipping = line.startswith('#### Round 30 - the sync bench: the verdict on ')
+        if not skipping:
+            kept.append(line)
+    open(FLEET, 'w').write('\n'.join(kept) + mark + ft)
+    n_removed = len(fh.split('\n')) - len(kept)
     saved = (V.jobs_for, V.result_path, V.L, V.standing_number)
     try:
         ab = json.load(open(ROOT + '/record/results/fleet-r27-m5pro-b.json'))['ab']
@@ -389,9 +408,11 @@ def selftest():
         import calendar
 
         def stamped(names):
-            m = re.search(re.escape('#### Round 30 - the sync bench: the verdict on %s (written ' % names) +
-                         r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\)', rec)
-            return bool(m) and abs(time.time() - calendar.timegm(time.strptime(m.group(1), '%Y-%m-%dT%H:%M:%SZ'))) < 60
+            # the LAST heading of this name: the real record holds earlier entries of the same name with old timestamps (that of the M1
+            # Ultra since 15:46:24Z), so the first match is not the entry written here - the one written here is the last in Part B
+            ms = re.findall(re.escape('#### Round 30 - the sync bench: the verdict on %s (written ' % names) +
+                            r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\)', rec)
+            return bool(ms) and abs(time.time() - calendar.timegm(time.strptime(ms[-1], '%Y-%m-%dT%H:%M:%SZ'))) < 60
         names = ', '.join(json.load(open(VERDICTS))[d]['label'] for d in list(plan)[:5])   # the devices in the order they were asked for
         chk('both Part B entries are in the record with real timestamps, their devices in the asked order', stamped('M1 Ultra') and stamped(names), rec[-1800:])
         lines = [json.loads(x) for x in open(LEDGER).read().splitlines()[n_ledger:]]
