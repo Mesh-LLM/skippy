@@ -155,13 +155,13 @@ Not rebuilt: the old helper scripts. They are rewritten only when needed, under 
   held three `main_pin` devices since 11:45Z, so three of its five built cases read as already recorded - the copy now starts without the
   `main_pin` / `_main_pin` keys. PASSED 13:12Z (12 checks); the real files hashed before and after - untouched.
 
-## 5. Jobs (state read 2026-12-10T15:51:59Z)
+## 5. Jobs (state read 2026-12-10T16:18:01Z)
 
-In flight (read 2026-12-10T15:45:10Z; status only, never a wait):
+In flight (read 2026-12-10T16:15:08Z; status only, never a wait):
 
 | job | what | device | state |
 |---|---|---|---|
-| job_8zgegqrdxas5g8m | round 30 | M3 Ultra `macstudio-4f19n3` | queued since 10:55:43Z (a busy node; not ours to fix); result file `fleet-r30-m3ultra.json` |
+| job_8zgegqrdxas5g8m | round 30 | M3 Ultra `macstudio-4f19n3` | queued since 10:55:43Z - NOT placed after 5 h 04 min at 16:00Z (no run, no attempt, no status detail; the node is not ours to touch); result file `fleet-r30-m3ultra.json` |
 
 Closed since the previous table:
 - **Round 30, the M1 Ultra: UNDECIDED at 15:46:24Z** (`job_ae3d13dz9g5a31g`, 14:51:57-15:39:02Z - the one re-run of `job_mprpaa8cjysfs9a`,
@@ -423,9 +423,9 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
 ## 8. Plan, in order
 
 0. ACTIVE - operator directive 2026-12-10T10:19Z "Sync everything with main and bench on all rows" (after "Do it" at 10:18Z).
-   - SYNC (pushed; tip `e549a208` at 15:31:20Z - the refresh of the 15:30Z pass: the round 31 groundwork; before it `cd3a575d` at 15:03:37Z -
-     the refresh of the 14:30Z pass; `89cf12c4` at 14:16:56Z, `0eadd56e` at 13:37:58Z, `51fdd711` at 13:22:43Z and `7864060b` at 12:59:41Z):
-     branch `origin/inkling2-fleet-sync`
+   - SYNC (pushed; tip `a2542270` at 15:52:21Z - the refresh of the 15:45Z pass: the M1 Ultra round-30 UNDECIDED; before it `e549a208` at
+     15:31:20Z - the refresh of the 15:30Z pass (the round 31 groundwork) - and `cd3a575d` at 15:03:37Z; `89cf12c4` at 14:16:56Z, `0eadd56e`
+     at 13:37:58Z, `51fdd711` at 13:22:43Z and `7864060b` at 12:59:41Z): branch `origin/inkling2-fleet-sync`
      = main `3cd73430` (#400) + `db181d1a` (the fleet record: README, RECOVERY-STATE.md snapshot, record/, tools/, job-logs/, bundle
      `8f4a1385f678`, port-to-main evidence; NO build input change) + `62804a28` (the fourteen campaign queue entries byte-identical to
      `bc348d14`, renumbered past main's queue: core 0089-metal-fuse-row-l2-clip-chains ... 0099-metal-soa-read-path-for-repacked-iq4-nl-experts;
@@ -443,9 +443,10 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
      disclosure, the state file, the README with all three step-2 verdicts) and `e0c26a4f` + `cd3a575d` (the pass of 14:30Z: the M2 Air
      round-30 UNDECIDED record, the M1 Ultra's invalid first job and its one re-run, the M1 Ultra sweep G1_CLOSED, the fixed
      `r30_closeout.py` and `table.py` with the self-test outputs under `local-checks/recovery-src/`, the README, the state file) -
-     the record only, no build input change) and `e549a208` (the pass of 15:30Z: the round 31 groundwork - the Part B entry, ledger
-     line 101, the README section on the M6 target, the state file) - the record only, no build input change. Not on the branch: job
-     definitions, submit
+     the record only, no build input change), `e549a208` (the pass of 15:30Z: the round 31 groundwork - the Part B entry, ledger
+     line 101, the README section on the M6 target, the state file) and `a2542270` (the pass of 15:45Z: the M1 Ultra round-30 UNDECIDED -
+     the re-run's log and result file, Part B, ledger lines 102-104, `verdicts.json`, the lab table, the README, the state file) - the record
+     only, no build input change. Not on the branch: job definitions, submit
      records (they carry an environment), `fleet-jobs-all.json`, binaries and server logs.
    - NOTHING merged, NO PR opened. PR #362 (the parity branch `bc348d14`, 96 commits, CONFLICTING with main, it deletes main's skills)
      stays the operator's review; only its fourteen queue entries and the two lab scripts (`job/read_bundle.sh`,
@@ -482,7 +483,14 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
      run in the FIFTH pair of both round-30 jobs (`old-d7-r5` = 37.721; `new-sync-d7-r5` = 40.387) - the fourth job on that node
      with one dipped run; the cause is not identified and the agent does not touch the node. Until the operator answers: the M1 Ultra
      stays UNDECIDED with no main reference; nothing is submitted.
-   - The M3 Ultra `job_8zgegqrdxas5g8m` (queued on a busy node since 10:55:43Z), when it ends: `jobs_status.py` -> `save_logs.sh` ->
+   - The M3 Ultra job `job_8zgegqrdxas5g8m` is still NOT placed (status read 2026-12-10T16:00Z: queued since 10:55:43Z, 5 h 04 min; the lab's
+     own record of the job shows no run, no attempt (attempts 0) and no status detail; `machine` null; `updated_at` = `created_at`). Nothing
+     on our side is readable from the status; the job is NOT resubmitted (never twice). For the operator, from the job table
+     (`fleet-jobs-all.json`): on that node two earlier fleet jobs waited in the queue - `job_1afbz9gr47rbtp7` 2 h 45 min (created
+     2026-12-09T08:11:39Z, started 10:56:48Z) and `job_3cs4yv30meqxq4m` 8 h 41 min (created 2026-12-10T02:14:19Z, started 10:55:44Z) -
+     while every other job of the node started within seconds. So the close-out of round 30 may fall after this heartbeat's expiry
+     (17:06:21Z): the successor `fleet-watch-17` carries it (item 8).
+   - The M3 Ultra `job_8zgegqrdxas5g8m` (queued since 10:55:43Z), when it ends: `jobs_status.py` -> `save_logs.sh` ->
      `reduce.py --write <job id>` and, in the SAME step, `mlflow_export.py --write fleet-r30-m3ultra.json` -> `tools/r30_verdict.py
      m3ultra` (section 7, AS WRITTEN) -> `tools/r30_closeout.py m3ultra` (dry run, read, `--write`: Part B entry, ledger line,
      `verdicts.json` main_pin, lab table) -> gbrain fact -> state file + `pass_note.py`. Invalid -> ONE `jy rerun <job id>`; invalid
@@ -547,21 +555,23 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
    `4a2ad5a4b759413f9e0a86874cc4b801`; gbrain #1376). The gate is read on the six devices: G1_PASS on families 10 and 11,
    G1_CLOSED on 7, 8 and 9; no job of round 29 is in flight; nothing is built for the M1 Ultra.
 7. Mirror every result to gbrain (entity `projects/skippy-inkling2-apple-silicon-performance`).
-8. Keep the heartbeat alive: ACTIVE = `3ab69f1d` "fleet-watch-16 (rounds 29-31 + the M6 climb)" - created 14:06:21Z under a NEW name
-   (cron */15 UTC, maxRuns 12, expires 2026-12-10T17:06:21Z; its prompt names this state file first and says the state file is
-   authoritative where its in-flight paragraph is stale); verified active in `~/.paseo/schedules/3ab69f1d.json`. `c70ac5d2` (fleet-watch-15)
-   is deleted as the LAST step of the pass of 13:45Z - the one case in which it may be deleted: a second, active fleet-watch schedule
-   exists. If `c70ac5d2` still exists at the next pass while `3ab69f1d` is active: delete it then, nothing else. A fire that arrives while
-   a pass runs is recorded as a FAILED run and counts against maxRuns: by the NINTH run of `3ab69f1d` create the successor under a new name
-   (`fleet-watch-17 (...)`: the same prompt with its in-flight paragraph brought up to date and its own name), verify it, then delete
-   `3ab69f1d` last.
-   - RUN BUDGET, `3ab69f1d` (fleet-watch-16; read in the passes of 14:30Z to 15:45Z): 5 runs recorded at 15:45Z of maxRuns 12 - 14:15Z,
-     recorded FAILED (it arrived while the pass of 13:45Z ran); 14:30Z (the pass of 14:30Z, which ran until 15:05Z); 15:15Z; 15:30Z and
-     15:45Z (the passes of 15:15Z, 15:30Z and 15:45Z). The 14:45Z and 15:00Z fires were not recorded as runs - read the count in
-     `~/.paseo/schedules/3ab69f1d.json` at the start of each pass (selected keys only, never the whole file). A pass takes 25-30
-     minutes and the cron fires every 15, so fires that arrive during a pass may be recorded failed: create the successor
-     `fleet-watch-17 (...)` under a NEW name in the pass that finds 7 or more runs recorded - at the latest by the ninth - verify
-     it, then delete `3ab69f1d` last. The expiry is 17:06:21Z.
+8. Keep the heartbeat alive: ACTIVE = `753f8d88` "fleet-watch-17 (rounds 29-31 + the M6 climb)" - created 16:16:04Z under a NEW name
+   (cron */15 UTC, maxRuns 12, expires 2026-12-10T19:16:04Z; its prompt names this state file first and says the state file is
+   authoritative where its in-flight paragraph is stale; the prompt text is kept at `recovery-src/heartbeat-fleet-watch-17-prompt.txt`);
+   verified active in `~/.paseo/schedules/753f8d88.json` at 16:16Z (cadence cron `*/15 * * * *` UTC, maxRuns 12, nextRunAt 16:30Z, 0
+   runs; Part B 'Heartbeat succession: fleet-watch-16 -> fleet-watch-17', ledger line 106). `3ab69f1d` (fleet-watch-16) is deleted as
+   the LAST step of the pass of 16:15Z - the one case in which it may be deleted: a second, active fleet-watch schedule exists. If
+   `3ab69f1d` still exists at the next pass while `753f8d88` is active: delete it then, nothing else. A fire that arrives while a pass
+   runs is recorded as a FAILED run and counts against maxRuns: by the NINTH run of `753f8d88` create the successor under a new name
+   (`fleet-watch-18 (...)`: the same prompt with its in-flight paragraph brought up to date and its own name - write its text to
+   `recovery-src/` first, as was done for 17), verify it, then delete `753f8d88` last.
+   - RUN BUDGET, `753f8d88` (fleet-watch-17): 0 runs of maxRuns 12 at 16:16Z; created 16:16:04Z, expires 19:16:04Z (3 h). Create
+     `fleet-watch-18` in the pass that finds 7 or more runs recorded - at the latest by the ninth - verify it, then delete
+     `753f8d88` last. Read the count in `~/.paseo/schedules/753f8d88.json` at the start of each pass (selected keys only, never the
+     whole file). A pass takes 5-30 minutes and the cron fires every 15, so fires that arrive during a pass may be recorded failed.
+   History of fleet-watch-16 (`3ab69f1d`; created 14:06:21Z, cron */15 UTC, maxRuns 12; deleted in the pass of 16:15Z; its expiry was
+   17:06:21Z): 7 runs recorded at 16:15Z - 14:15Z (recorded FAILED: it arrived while the pass of 13:45Z ran), 14:30Z (the pass ran
+   until 15:05Z), 15:15Z, 15:30Z, 15:45Z, 16:00Z and 16:15Z; the 14:45Z and 15:00Z fires were not recorded as runs.
    History of fleet-watch-15 (`c70ac5d2`; created 11:55:36Z,
    cron */15 UTC, maxRuns 12). RENEWED IN PLACE at 12:55:23Z: the create call matched the schedule of the same name and updated it -
    its prompt now carries round 29 step 2 (`tools/r29_verdict.py`, both operator flags) and its expiry moved to 2026-12-10T15:55:23Z;
@@ -658,3 +668,5 @@ inside the temporary directory, and the real record, ledger, `verdicts.json` and
 - 2026-12-10T15:26:43Z 2026-12-10T15:26:43Z pass (15:15Z fire, fleet-watch-16): NOTHING ENDED - the status reads of 15:19:37Z and 15:26:06Z are clean (62 jobs: 60 succeeded; job_ae3d13dz9g5a31g running since 14:51:57Z; job_8zgegqrdxas5g8m queued since 10:55:43Z), so no close-out this pass. ROUND 31 GROUNDWORK DONE 15:24:36Z - the candidate levers for the M6 climb, read from the record (Part B 'Round 31 groundwork - the candidate levers for the M6 climb'; ledger line 101; gbrain #1380; nothing measured, nothing registered, no job submitted): the M6 b needs +35.3 % (73.909 toward 100); (1) a shared-read expert kernel for the batch-8 verify - inferred upper bound about +12.5 %, since on the M6 b the expert GEMVs are bound by their work per (expert, token) pair, not by bytes (round 20 table C); (2) the remaining port of the fork's graph-level ops - inferred bound about +11 %; (3) deeper drafting - the measured round-18 depth sweep gives 9.6-18.3 ms per further draft token, an inferred asymptote of 93-105 tok/s at full acceptance; (4) the model side; (1) + (2) at their bounds about 92 tok/s (arithmetic on bounds, not a measurement); no small lever with a recorded basis of +1 % or more remains in the present kernel design on the M6 b. FLAGGED for the operator (state file section 8 item 10): which lever round 31 pre-registers, or a measurement first. Heartbeat 3ab69f1d: 3 runs of 12 at 15:15Z, next fire 15:30Z, expires 17:06:21Z. Not on the sync branch yet: ledger line 101, the Part B entry and this state file (carried by the next refresh, item 9). In flight at 15:27Z: the M1 Ultra round-30 re-run job_ae3d13dz9g5a31g (running; expected to end about 15:40Z) and the M3 Ultra round-30 job job_8zgegqrdxas5g8m (queued).
 - 2026-12-10T15:32:34Z 2026-12-10T15:32:34Z pass (15:30Z fire, fleet-watch-16): NOTHING ENDED - the status reads of 15:30:10Z and 15:31:59Z are clean (62 jobs: 60 succeeded; job_ae3d13dz9g5a31g running since 14:51:57Z; job_8zgegqrdxas5g8m queued since 10:55:43Z), so no close-out this pass. SYNC BRANCH REFRESHED AND PUSHED: origin/inkling2-fleet-sync = e549a208 at 15:31:20Z (cd3a575d..e549a208; it carries the round 31 groundwork: the Part B entry 'Round 31 groundwork - the candidate levers for the M6 climb', ledger line 101, a new README section on the M6 target, the state file; 3 files copied, 0 new, no credential-format hit; ledger line 102; gbrain #1381); origin/main still 3cd73430; nothing merged, no pull request. Not on the branch yet: ledger line 102 and this state file (carried by the next refresh, item 9). Standing numbers unchanged (M6 b 73.909). Heartbeat 3ab69f1d: 4 runs of 12 at 15:30Z, next fire 15:45Z, expires 17:06:21Z. In flight at 15:32Z: the M1 Ultra round-30 re-run job_ae3d13dz9g5a31g (running; expected to end about 15:40Z) and the M3 Ultra round-30 job job_8zgegqrdxas5g8m (queued).
 - 2026-12-10T15:51:59Z 2026-12-10T15:51:59Z pass (15:45Z fire, fleet-watch-16): ROUND 30 - the M1 Ultra UNDECIDED at 15:46:24Z: its one re-run job_ae3d13dz9g5a31g (14:51:57-15:39:02Z on macstudio-2l0352) is INVALID again by the rule AS WRITTEN (proof: 0 of 6 sync runs print the MUL_MV_ID_TUNING line on the M1 generation; V4: the sync arm's spread 45.27 %, new-sync-d7-r5 = 40.387 against 68.895-69.550; the old arm 1.94 %) - recorded by tools/r30_closeout.py m1ultra --write (Part B, ledger line 103, verdicts.json main_pin m1ultra = UNDECIDED with reference_arm null, the lab table row; fleet-r30-m1ultra-rerun.json, reduced and logged to MLflow 9fd1cae2de92472694914f4df0dd1738 in the same step; gbrain #1382) plus a facts entry in Part B (ledger line 104: the operator's proof-clause options a/b/c are MOOT - invalid by V4 under any clause; the dipped run is the FIFTH pair in both jobs on that node: old-d7-r5 = 37.721, new-sync-d7-r5 = 40.387 - the fourth job on that node with one dipped run; cause not identified); nothing kept, nothing reverted, never a second re-run; for the record only: main 59.152, main + ported 64.415, +8.917 % (se 8.160 %, 5 of 6, robust +17.021 %). FIVE of six devices are read (three decided, two UNDECIDED); ONE is left: the M3 Ultra job_8zgegqrdxas5g8m (queued since 10:55:43Z; status read clean at 15:51:23Z: 62 jobs, 61 succeeded, 1 queued). Standing numbers unchanged (M6 b 73.909). The sync branch is refreshed and pushed in this pass (the tip: item 0 and the next ledger line). Heartbeat 3ab69f1d: 5 runs of 12 at 15:45Z, next fire 16:00Z, expires 17:06:21Z; the successor fleet-watch-17 is created in the pass that finds 7 or more runs recorded (expected the 16:15Z pass), at the latest by the ninth.
+- 2026-12-10T16:03:42Z 2026-12-10T16:03:42Z pass (16:00Z fire, fleet-watch-16): NOTHING ENDED - the status read of 16:00:10Z is clean (62 jobs: 61 succeeded; only the M3 Ultra round-30 job job_8zgegqrdxas5g8m is left, queued since 10:55:43Z), so no close-out this pass. The M3 Ultra job is NOT placed after 5 h 04 min: a status-only read of the lab's own record shows no run, no attempt and no status detail (machine null, updated_at = created_at); on that node (macstudio-4f19n3) two earlier fleet jobs waited 2 h 45 min (job_1afbz9gr47rbtp7) and 8 h 41 min (job_3cs4yv30meqxq4m) in the queue while every other job started within seconds - the close-out of round 30 may fall after this heartbeat's expiry; the job is NOT resubmitted (never twice); flagged for the operator (state file section 8 item 1; gbrain fact of this pass). Heartbeat 3ab69f1d: 6 runs of 12 at 16:00Z, next fire 16:15Z, expires 17:06:21Z; the successor fleet-watch-17 is created in the pass that finds 7 or more runs recorded (expected the 16:15Z pass, at the latest by the ninth), and its prompt is prepared at recovery-src/heartbeat-fleet-watch-17-prompt.txt (state file item 8). Standing numbers unchanged (M6 b 73.909). Not on the sync branch yet: ledger line 105 and the state-file edits since 15:52Z (carried by the next refresh, item 9).
+- 2026-12-10T16:18:01Z 2026-12-10T16:18:01Z pass (16:15Z fire, fleet-watch-16): NOTHING ENDED - the status read of 16:15:08Z is clean (62 jobs: 61 succeeded; only the M3 Ultra round-30 job job_8zgegqrdxas5g8m is left, queued since 10:55:43Z, still not placed after 5 h 19 min), so no close-out this pass. HEARTBEAT SUCCESSION: 3ab69f1d (fleet-watch-16) had 7 of 12 runs recorded at 16:15Z, so the successor 753f8d88 'fleet-watch-17 (rounds 29-31 + the M6 climb)' was created 16:16:04Z under a NEW name (cron */15 UTC, maxRuns 12, expires 19:16:04Z; the standing prompt with its in-flight paragraph brought up to date as written 16:15Z and its own name in the first line; the text is kept at recovery-src/heartbeat-fleet-watch-17-prompt.txt), verified active in ~/.paseo/schedules/753f8d88.json (0 runs, nextRunAt 16:30Z; its prompt equals the prepared file), and 3ab69f1d is deleted as the LAST step of this pass (Part B 'Heartbeat succession: fleet-watch-16 -> fleet-watch-17' at 16:16:50Z, ledger line 106, gbrain #1385; state file section 8 item 8 rewritten: ACTIVE = 753f8d88; if 3ab69f1d still exists at the next pass while 753f8d88 is active: delete it then, nothing else). Standing numbers unchanged (M6 b 73.909). Not on the sync branch yet: ledger lines 105-106, the succession entry and the state-file edits since 15:52Z (carried by the next refresh, item 9).

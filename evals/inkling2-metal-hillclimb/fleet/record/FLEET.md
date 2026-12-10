@@ -991,6 +991,25 @@ from the two result files of the device.
   pairs) - is the operator's call; nothing is submitted. (2) The recurring dip of that node, in the fifth pair of both jobs, is a
   fact for whoever owns the lab node; the agent does not touch the node.
 
+#### Heartbeat succession: fleet-watch-16 `3ab69f1d` -> fleet-watch-17 `753f8d88` (written 2026-12-10T16:16:50Z)
+
+- *Why now:* `3ab69f1d` (fleet-watch-16; created 14:06:21Z, cron `*/15 * * * *` UTC, maxRuns 12, expiring 17:06:21Z) had 7 of its
+  12 runs recorded at 16:15Z - the threshold fixed in the state file (item 8: the pass that finds 7 or more runs, at the latest by
+  the ninth). One of the seven was recorded FAILED (14:15Z: it arrived while a pass ran); the 14:45Z and 15:00Z fires were not
+  recorded as runs. The only job still in flight, the M3 Ultra's round-30 `job_8zgegqrdxas5g8m`, was not placed after 5 h 19 min, so
+  the close-out of round 30 may fall after the old schedule's expiry.
+- *The successor:* `753f8d88` "fleet-watch-17 (rounds 29-31 + the M6 climb)", created 16:16:04Z under a NEW name (a same-name call
+  only renews a schedule and does not reset its run count) with the same parameters - cron `*/15 * * * *`, timezone UTC, maxRuns 12,
+  3 h: it expires 19:16:04Z - and the same standing prompt except for its own name in the first line and its in-flight paragraph,
+  brought up to date as written 16:15Z: one job left (`job_8zgegqrdxas5g8m`), five of six devices read (three decided, two
+  UNDECIDED), round 29 closed on all six, round 31 not registered - the lever is the operator's choice (state file item 10). The
+  prompt text is kept at `recovery-src/heartbeat-fleet-watch-17-prompt.txt`.
+- *Verified* in `~/.paseo/schedules/753f8d88.json` (selected keys only): status active; cadence cron `*/15 * * * *` UTC; maxRuns 12;
+  expiresAt 2026-12-10T19:16:04.903Z; nextRunAt 16:30:00Z; 0 runs; its prompt equals the prepared file and differs from the old
+  schedule's.
+- *The old one:* `3ab69f1d` is deleted as the LAST step of this pass - the one case in which a heartbeat may be deleted: a second,
+  active fleet-watch schedule exists. If it still exists at the next pass while `753f8d88` is active: delete it then, nothing else.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
