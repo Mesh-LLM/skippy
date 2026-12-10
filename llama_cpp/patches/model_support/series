@@ -30,3 +30,4 @@
 0030-skippy-batch-native-kv-page-reads.patch
 0031-skippy-export-resident-kv-in-bounded-slices.patch
 0032-skippy-bump-abi-for-resident-cache-slices.patch
+0033-llama-metal-fast-async-host-input-device-ordered-rec.patch
