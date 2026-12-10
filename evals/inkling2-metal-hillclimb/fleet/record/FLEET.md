@@ -1028,6 +1028,24 @@ from the two result files of the device.
 - *The old one:* `753f8d88` is deleted as the LAST step of this pass - the one case in which a heartbeat may be deleted: a second,
   active fleet-watch schedule exists. If it still exists at the next pass while `f400bad9` is active: delete it then, nothing else.
 
+#### Heartbeat succession: fleet-watch-18 `f400bad9` -> fleet-watch-19 `26af6598` (written 2026-12-10T19:46:17Z)
+
+- *Why now:* `f400bad9` (fleet-watch-18; created 18:01:14Z, cron `*/15 * * * *` UTC, maxRuns 12, expiring 21:01:14Z) had 7 of its
+  12 runs recorded at 19:45Z - the threshold fixed in the state file (item 8: the pass that finds 7 or more runs, at the latest by
+  the ninth): the passes of 18:15Z, 18:30Z, 18:45Z, 19:00Z, 19:15Z, 19:30Z and 19:45Z, all recorded, none failed (the 19:45Z pass is the seventh). The only job still in flight, the M3 Ultra's round-30 `job_8zgegqrdxas5g8m`, was not placed after 8 h 49 min (no
+  run, no attempt, no status detail), so the close-out of round 30 may fall after the old schedule's expiry.
+- *The successor:* `26af6598` "fleet-watch-19 (rounds 29-31 + the M6 climb)", created 19:45:52Z under a NEW name (a same-name call
+  only renews a schedule and does not reset its run count) with the same parameters - cron `*/15 * * * *`, timezone UTC, maxRuns 12,
+  3 h: it expires 22:45:52Z - and the same standing prompt except for its own name in the first line and its in-flight paragraph,
+  brought up to date as written 19:45Z: one job left (`job_8zgegqrdxas5g8m`), five of six devices read (three decided, two
+  UNDECIDED), round 29 closed on all six, round 31 not registered - the lever is the operator's choice (state file item 10). The
+  prompt text is kept at `recovery-src/heartbeat-fleet-watch-19-prompt.txt` (drafted in the pass of 19:15Z and re-read against the
+  status read before the creation).
+- *Verified* in `~/.paseo/schedules/26af6598.json` (selected keys only): status active; cadence cron `*/15 * * * *` UTC; maxRuns 12;
+  expiresAt 2026-12-10T22:45:52.629Z; nextRunAt 20:00:00Z; 0 runs; its prompt equals the prepared file and differs from the old schedule's.
+- *The old one:* `f400bad9` is deleted as the LAST step of this pass - the one case in which a heartbeat may be deleted: a second,
+  active fleet-watch schedule exists. If it still exists at the next pass while `26af6598` is active: delete it then, nothing else.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
