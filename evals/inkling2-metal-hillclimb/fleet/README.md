@@ -164,5 +164,27 @@ on `table` against `old`. That reading was fixed before any measurement; both re
 come from the same logs, and all three jobs are valid under either (the M6 b: +1.939 % on
 the fixed reading, +4.098 % on the literal pair).
 
+## The M6 target: what the record holds for the next round (groundwork only, 2026-12-10T15:24:36Z)
+
+The M6 b stands at 73.909 tok/s against the operator's target of 100 on the fixed
+protocol (+35.3 %). Nothing is registered for a next round and no job was submitted for
+it; the choice of the lever is the operator's. Part B ("Round 31 groundwork",
+`record/FLEET.md`) lists what the record already holds:
+
+- the expert GEMVs of the depth-7 step are bound by their work per (expert, token) pair,
+  not by bytes read, on the M6 b (round 20: the isolated gate_up time does not fall with
+  8x fewer bytes). A kernel that reads each expert once for all its tokens was never
+  swept; its inferred upper bound is about +12.5 %;
+- the fork's graph-level ops (the remaining port) are bounded by the 10 % of the step
+  that the M6 spends in small commands and idle: about +11 %, inferred;
+- deeper drafting was measured in round 18 at 9.6-18.3 ms per further draft token on the
+  M6 b, which gives an inferred asymptote of 93-105 tok/s at full acceptance: alone it
+  does not reach the target, and it changes the depth of the protocol.
+
+The two inferred bounds together reach about 92 tok/s (arithmetic on bounds, not a
+measurement). Thread shapes, the exact gate_up kernels and the flash-attention vec
+configuration are swept on this device, so no small lever with a recorded basis of +1 %
+or more remains in the present kernel design.
+
 Each ported group enters the queue as a claimed gain only with a measured verdict on
 the new pin. Nothing is merged to main by this branch.

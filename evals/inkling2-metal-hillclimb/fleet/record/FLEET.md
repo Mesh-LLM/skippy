@@ -905,6 +905,52 @@ Every number below is read from the device's own job log (`record/results/fleet-
   for the operator: the single-run dips of this node recur (the round-24 control, the round-27 control, and now run 5 of the `old`
   arm) although its load and thermal records are clean.
 
+#### Round 31 groundwork - the candidate levers for the M6 climb, read from the record (written 2026-12-10T15:24:36Z; nothing measured, nothing registered, no job submitted)
+
+The M6 b stands at 73.909 tok/s (round 29 step 2) against the operator's target of 100 tok/s on the fixed protocol: +35.3 % needed, 60.1 % of the
+round-20 streaming ceiling (123) today, 81.3 % at the target. Round 30 is not closed (the M1 Ultra re-run and the M3 Ultra job are still to end), so
+round 31 is not registered here. This entry lists what the record already holds for the choice of the next lever. Every number below was read this
+pass from a result file, from Part A of this record, or from a gbrain fact; nothing was rebuilt from memory. The choice is the operator's.
+
+- *Where the depth-7 step goes on the M6 b (round 18 and round 20, measured):* the three expert GEMV signatures cost 56.4 ms of the 111.3 ms step
+  (51 %: gate_up iq2_xxs 35.76, down q2_0 12.72, down iq4_nl 7.89); attention 12.45 ms in situ (11 %); the matmul class 74.76 ms in all.
+- *The expert GEMVs are bound by their work per (expert, token) pair, not by bytes, on this device (round 20, table C, measured):* at 64 / 50 / 8
+  distinct experts (8x fewer bytes at 8) the isolated gate_up takes 738.3 / 778.3 / 762.0 us, down q2_0 382.7 / 377.9 / 367.4 us, down iq4_nl
+  663.1 / 618.6 / 647.2 us: on the M6 b the time does not fall when the bytes do. Every generation runs the matrix-vector family
+  `kernel_mul_mv_id_<type>_f32`, one column of threadgroups per pair; the matrix kernel `kernel_mul_mm_id`, which reads each expert once for all
+  its tokens, is selected only at 32 or more tokens (round 20, read from the backend source the job built).
+- *What was already swept on the M6 b inside the present kernel design:* thread shapes and variants (rounds 21-23), the exact gate_up kernels
+  (round 28: none reaches +1.0 %), the flash-attention vec configuration (round 29: +2.118 % kept). The bandwidth bound of round 20 stands: at the
+  device's own vocab rate the three signatures give about +4 %. The streaming ceiling of 123 credits routed bytes at the 160.31 GB/s peak, so on
+  this device it is not a bound the present kernels approach.
+
+The candidates, largest recorded basis first:
+
+1. *A shared-read expert kernel for the batch-8 verify* (the mm path at 8 tokens, or an equivalent that dequantizes each expert once for all its
+   tokens). *inferred upper bound, not a measurement:* 64 pairs over about 50 distinct experts (round 20: 8 tokens touch 39 % of the 128 experts)
+   is at most 22 % of the pair work = 12.3 ms of the step = up to about +12.5 %; it also lowers the cost of every further draft token. New backend
+   code: a pre-registered round with a local build and correctness run before any job. Not swept by any round so far.
+2. *The fork's graph-level ops* (CLIP_ROWS, SHORT_CONV, DEPTH_MIX first: two thirds of the fork's node-removal gain in its own ablation, gbrain
+   #851). *inferred bound:* small commands and idle are 10 % of the step on the M6 (#851), so up to about +11 %. The fusion stack already carries
+   17.71 % on the M6 (round 19, #832). This is the remaining port of state file section 8 item 4 (`dspark-series`, `slotorder`, `widthlog`,
+   `devtokens` / `nologits`: 3 CONFLICT, 4 REJECT on main's pin) - an operator decision.
+3. *Deeper drafting.* *measured basis:* the round-18 depth sweep on the M6 b (`fleet-r18-m6b.json`, job `job_k5a9q061mh2887s`, one ids value):
+   depths 0 / 1 / 3 / 5 / 7 read 32.528 / 40.815 / 56.561 / 65.052 / 71.883 tok/s; tokens per step divided by the rate gives step times of
+   30.7 / 49.0 / 70.7 / 92.2 / 111.3 ms, so each further draft token costs 18.3 ms for the first and 9.6 to 10.9 ms after. *inferred from those
+   two lines:* at that cost, with every draft accepted, the rate tends to about 93-105 tok/s as the depth grows (about 85 at depth 15, about 91 at
+   depth 23): deeper drafting alone does not reach 100, and it changes the depth of the fixed protocol. With candidate 1 the cost per further
+   draft token would fall, which is where the two combine. An operator decision (the draft block).
+4. *The model side* (ternary / Q2_0 experts, the fork's own route): changes the checkpoint, so it is outside the fixed protocol and the lossless
+   gate. An operator decision.
+
+- *Arithmetic on the bounds, not a measurement:* candidates 1 and 2 at their upper bounds together give about +25 %, that is about 92 tok/s, with
+  candidate 3 needed on top. No small lever with a recorded basis of +1 % or more remains in the present kernel design on this device.
+- *Not a candidate:* another reading of the round-30 results on the new pin (main as it stands reads 57.574 and main + ported 61.848 on the M6 b
+  against 73.909 on the old base with the full stack): whether the campaign moves to main's pin is the operator's decision (section 8 item 2).
+- *For the operator:* which lever round 31 pre-registers - 1 (new kernel code, within the agent's reach once chosen), 2 or 3 (operator decisions),
+  or a measurement first (for example a depth sweep past 7 on the M6 b, to replace the inference in candidate 3 with measured numbers). Until
+  then the agent registers nothing and submits nothing for round 31.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
