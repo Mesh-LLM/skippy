@@ -22,6 +22,7 @@ fn fixture(root: &Path) -> (KvStageIntegration, PrefillKvIdentity) {
             max_entries: 8,
             max_bytes: 0,
             l2_max_bytes: 1024,
+            l1_checkpoint_max_bytes: None,
             exact_max_bytes: None,
             codec: Default::default(),
             shared_prefix_stride_tokens: 1,
@@ -83,6 +84,7 @@ fn resident(kv: &KvStageIntegration, identity: &PrefillKvIdentity, count: usize,
                 seq_id: seq,
                 token_count: count as u64,
                 recompute_cost: 1,
+                retention_priority: 0,
             },
         )
         .unwrap();

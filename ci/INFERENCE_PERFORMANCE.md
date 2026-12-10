@@ -27,6 +27,18 @@ gh workflow run inference-performance.yml -f candidate=main \
 | `servers` | `ci/inference-performance.json` server ids; empty runs the scenario's default servers |
 | `rounds` | rounds per arm, at most 9; default 3 |
 | `trace` | after the rounds, one diagnostic pass of the candidate with debug telemetry; default off |
+| `split` | run atomic two-Spark pipeline-split JY formations (`backend=cuda`, `reference=false`, and `leader:worker` pairs in `nodes`); default off |
+
+## Split formations
+
+Setting `SPLIT=true` (with `BACKEND=cuda`, `REFERENCE=false`, and `NODES=leader:worker[,leader2:worker2]`)
+admits atomic two-machine JY formations (`/v1/formations`) with `leader` and `worker` roles and
+`peers` rendezvous on port `9400`. Both machines build the same Skippy arms and execute each
+`(model, round, arm, server)` step in lockstep through `PeerControl` (unique step ID per segment,
+so `restart_before` restarts both leader and worker together on their preserved isolated
+`--kv-cache-disk-dir` directories). The leader runs `plan-split`, serves the HTTP endpoint, drives
+AIPerf, and records `performance.json` (with `host.split = true` and `host.worker_node`); the
+controller collects both leader evidence and worker logs and verifies that both members succeeded.
 
 ## Nightly
 
@@ -95,9 +107,17 @@ A job already recorded is left as it is, so rerunning the `record` job records o
 missing. A run that an earlier attempt left unfinished stops the recording until it has been
 looked at. A traced lane's spans stay in its evidence artifact; they are not recorded yet.
 
+The `publish` job runs beside `record` on protected `main` and updates the public Hugging Face
+dataset card (`meshllm/skippy-inference-qualification`) from the same verified nightly evidence.
+It holds `HF_TOKEN` (no other job in this workflow does), installs the reporting dependencies in
+`ci/inference-publish-requirements.txt`, writes `runs/<run_id>/<attempt>.parquet` under profile
+`nightly-performance` alongside updated `baselines.json`, PNG health charts, and `README.md`, and
+uploads `publication-report.json`. History and baselines share the existing Parquet schema so the
+dataset transitions cleanly from single-commit nightly AgentX runs to controlled nightly runs.
+
 The `verdict` job then fails the run when a lane did not finish, a lane's checks did not hold,
-Skippy regressed in any cell, or the night was not recorded. An accepted regression is cleared
-with a `rebaseline` dispatch.
+Skippy regressed in any cell, or the night was not recorded or published. An accepted regression
+is cleared with a `rebaseline` dispatch.
 
 ## Backends
 
@@ -245,9 +265,23 @@ conversation re-reads its own growing prefix the way a chat client does:
   context fits a lane. The traces pace their own turns, so the point runs for
   `duration_s` (60 to 3,600 seconds); below the scenario's 900 it passes
   `--unsafe-override`, which marks the run as no submission and changes nothing else.
+  By default it passes `--cache-bust first-turn-prefix`; setting `"cache_bust": "none"`
+  omits that flag so concurrent conversations can share turn-1 system prefixes.
 - `sharegpt` replays ShareGPT's conversations, as split to about 2,048 tokens,
   pinned in `inference-chat-corpus.json`, for `requests` turns. Each turn asks for
   its recorded reply's length with `ignore_eos`, so every arm generates the same tokens.
+
+Generated points with `depth > 0` may set `prefix_pool_size` (defaulting to
+`concurrency`) to fan multiple lanes onto fewer shared prefixes or oversubscribe
+exact-state retention caps. Any point after the first on a server may set
+`"restart_before": true` (and an optional per-point `warmup_requests`, such as `0`)
+to restart the server while keeping its isolated L3 disk cache directory intact.
+
+Every Skippy measurement step receives its own temporary `--kv-cache-disk-dir`
+(and `SKIPPY_KV_CACHE_DISK_DIR`), cleaned up on exit, so rounds and arms never
+share `~/.skippy/kv-cache`. Variant servers may set `kv-cache-disk` (e.g. `off` vs
+`auto`) or prefix-cache flags (`prefix-cache`, `prefix-cache-ram`),
+but never `kv-cache-disk-dir`.
 
 AIPerf's loaders resolve each dataset's main branch, so the point checks main
 against the pin before and after it runs, as qualification does, and keeps both

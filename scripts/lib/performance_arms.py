@@ -11,6 +11,7 @@ from .performance_plan import ROOT
 PORT = 9337
 REQUIRED = ("--startup-timeout-secs", "--bind-addr", "--model-id", "--ctx-size",
             "--n-gpu-layers", "--model-path")
+SPLIT_REQUIRED = ("--startup-timeout-secs", "--config", "--stage-transport")
 # llama.cpp files its library's INFO lines under trace, and the offload line the
 # startup check reads is one of them.
 REFERENCE_VERBOSITY = 4
@@ -107,7 +108,7 @@ def server_flags(built, help_text, server):
     return [(f"--{name}", value) for name, value in server["skippy_flags"].items()]
 
 
-def server_args(built, help_text, model, coordinate, context, server):
+def server_args(built, help_text, model, coordinate, context, server, *, kv_cache_dir=None):
     require_capabilities(built, help_text)
     lanes, pool = server["lanes"], server["pool_tokens"]
     if built["kind"] == "llama-server":
@@ -142,6 +143,46 @@ def server_args(built, help_text, model, coordinate, context, server):
     for flag, value in server_flags(built, help_text, server):
         args += [flag, str(value)]
         applied[flag.removeprefix("--").replace("-", "_")] = value
+    if kv_cache_dir is not None and supports(help_text, "--kv-cache-disk-dir"):
+        args += ["--kv-cache-disk-dir", str(kv_cache_dir)]
+    return args, applied, missing
+
+
+def require_split_capabilities(built, help_text, *, worker=False):
+    if built["kind"] != "skippy":
+        raise ValueError(f'{built["label"]} unsupported: split formations require Skippy arms')
+    needed = (*SPLIT_REQUIRED, "--worker-only") if worker else SPLIT_REQUIRED
+    missing = [flag for flag in needed if not supports(help_text, flag)]
+    if missing:
+        raise ValueError(f'{built["label"]} unsupported: required split options missing: {", ".join(missing)}')
+
+
+def split_server_args(built, help_text, stage_path, server, *, worker=False, kv_cache_dir=None):
+    """Build `skippy serve` arguments for a pipeline-split leader or worker stage."""
+    require_split_capabilities(built, help_text, worker=worker)
+    lanes, pool = server["lanes"], server["pool_tokens"]
+    args = [built["binary"], "serve", "--startup-timeout-secs", "300",
+            "--config", str(stage_path), "--stage-transport", "binary"]
+    if worker:
+        args.append("--worker-only")
+    applied, missing = {"stage_transport": "binary", "worker_only": worker}, []
+    wanted = []
+    if not worker:
+        wanted += [("--generation-concurrency", lanes), ("--speculative-strategy", "disabled")]
+    if pool is not None:
+        wanted.append(("--kv-pool-tokens", pool))
+    wanted.append(("--debug", None))
+    for flag, value in wanted:
+        if not supports(help_text, flag):
+            missing.append(flag)
+            continue
+        args += [flag] if value is None else [flag, str(value)]
+        applied[flag.removeprefix("--").replace("-", "_")] = True if value is None else value
+    for flag, value in server_flags(built, help_text, server):
+        args += [flag, str(value)]
+        applied[flag.removeprefix("--").replace("-", "_")] = value
+    if kv_cache_dir is not None and supports(help_text, "--kv-cache-disk-dir"):
+        args += ["--kv-cache-disk-dir", str(kv_cache_dir)]
     return args, applied, missing
 
 

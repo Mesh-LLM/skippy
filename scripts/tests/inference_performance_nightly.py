@@ -666,14 +666,17 @@ class VerdictTests(unittest.TestCase):
         def passed(mode, totals=None, **results):
             return verdict(mode, results, totals)[0]
 
-        finished = {"plan": "success", "measure": "success", "report": "success", "record": "success"}
+        finished = {"plan": "success", "measure": "success", "report": "success", "record": "success",
+                    "publish": "success"}
         self.assertTrue(passed("commits", self.clean, **finished))
         self.assertTrue(passed("noise", self.clean, **finished))
-        self.assertTrue(passed("unchanged", plan="success", measure="skipped", report="skipped", record="skipped"))
+        self.assertTrue(passed("unchanged", plan="success", measure="skipped", report="skipped",
+                               record="skipped", publish="skipped"))
         for mode, change in (("commits", {"plan": "failure"}), ("", {}), ("commits", {"measure": "failure"}),
                              ("commits", {"measure": "cancelled"}), ("noise", {"measure": "skipped"}),
                              ("commits", {"report": "failure"}), ("commits", {"report": "skipped"}),
-                             ("commits", {"record": "failure"}), ("noise", {"record": "skipped"})):
+                             ("commits", {"record": "failure"}), ("noise", {"record": "skipped"}),
+                             ("commits", {"publish": "failure"}), ("noise", {"publish": "skipped"})):
             self.assertFalse(passed(mode, self.clean, **{**finished, **change}), (mode, change))
         self.assertFalse(passed("commits", None, **finished))
         self.assertFalse(passed("commits", {**self.clean, "regressions": 1}, **finished))
@@ -683,11 +686,12 @@ class VerdictTests(unittest.TestCase):
     def test_the_verdict_step_fails_the_run_unless_the_report_handed_on_clean_counts(self):
         settle = run_path(SCRIPT)["settle"]
         environment = {"PLAN": "success", "MODE": "commits", "MEASURE": "success", "REPORT": "success",
-                       "RECORD": "success", "REGRESSIONS": "0", "UNVERIFIED": "0", "GITHUB_STEP_SUMMARY": ""}
+                       "RECORD": "success", "PUBLISH": "success", "REGRESSIONS": "0", "UNVERIFIED": "0",
+                       "GITHUB_STEP_SUMMARY": ""}
         with patch.dict("os.environ", environment):
             settle()
             for change in ({"REGRESSIONS": "2"}, {"UNVERIFIED": "1"}, {"REGRESSIONS": ""}, {"REPORT": "failure"},
-                           {"RECORD": "failure"}):
+                           {"RECORD": "failure"}, {"PUBLISH": "failure"}):
                 with patch.dict("os.environ", change):
                     with self.assertRaises(SystemExit):
                         settle()

@@ -45,8 +45,19 @@ test('only the recording job holds the tracking credentials, in its own environm
   }
   assert.ok(record.includes('::add-mask::'));
   assert.ok(!record.includes('JIANYANG_INFERENCE_SSH_KEY'));
-  for (const name of ['plan', 'measure', 'report', 'verdict']) {
+  for (const name of ['plan', 'measure', 'report', 'publish', 'verdict']) {
     assert.ok(!job(name).includes('MLFLOW'), name);
+  }
+});
+
+test('only the publication job holds the Hugging Face token and publishes from verified report evidence', () => {
+  const publish = job('publish');
+  assert.ok(publish.includes("if: always() && !cancelled() && needs.report.result == 'success'"));
+  assert.ok(publish.includes('secrets.HF_TOKEN'));
+  assert.ok(publish.includes('just inference-performance-publish'));
+  assert.ok(!publish.includes('JIANYANG_INFERENCE_SSH_KEY'));
+  for (const name of ['plan', 'measure', 'report', 'record', 'verdict']) {
+    assert.ok(!job(name).includes('HF_TOKEN'), name);
   }
 });
 

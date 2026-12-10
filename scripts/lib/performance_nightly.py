@@ -252,6 +252,8 @@ def verdict(mode, results, totals=None):
         return False, f'Skippy regressed at {totals["regressions"]} cell(s) since the last successful nightly.'
     if results.get("record") != "success":
         return False, "The night was measured but not recorded."
+    if results.get("publish") != "success":
+        return False, "The night was measured but its Hugging Face card was not published."
     if mode == "noise":
         return True, "The A/A run finished; the next nightly compares with this commit."
     return True, "No regression in Skippy since the last successful nightly."

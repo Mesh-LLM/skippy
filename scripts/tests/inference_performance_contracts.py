@@ -9,7 +9,7 @@ from runpy import run_path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from lib import performance_arms, performance_backends, performance_plan
+from lib import performance_arms, performance_backends, performance_load, performance_plan
 from lib.gguf_header import trained_context
 from lib.inference_checks import memory_figures
 from lib.inference_nightly_metrics import contract
@@ -525,6 +525,52 @@ class PlanTests(unittest.TestCase):
             performance_plan.models(["qwen35-4b", "qwen35-4b"])
         with self.assertRaises(ValueError):
             performance_plan.models(["llama-70b"])
+
+    def test_aiperf_pin_matches_requirements_and_lockfile(self):
+        in_text = (performance_plan.ROOT / "ci/aiperf-requirements.in").read_text(encoding="utf-8")
+        lock_text = (performance_plan.ROOT / "ci/aiperf-requirements.lock").read_text(encoding="utf-8")
+        self.assertIn(f"aiperf=={performance_load.AIPERF_VERSION}", in_text.splitlines())
+        self.assertRegex(lock_text, rf"(?m)^aiperf=={re.escape(performance_load.AIPERF_VERSION)}\b")
+        self.assertIn(f"aiperf=={performance_load.AIPERF_VERSION}", performance_load.AIPERF)
+        arm_list = performance_plan.arms(self.candidate, self.baseline, self.pin)
+        spec = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, None, "any")
+        self.assertEqual(spec["harness"]["version"], f"aiperf-{performance_load.AIPERF_VERSION}")
+
+    def test_metal_selector_includes_working_set_headroom(self):
+        arm_list = performance_plan.arms(self.candidate, self.baseline, self.pin)
+        mins = {
+            model: performance_plan.job_spec("d" * 40, arm_list, [model], 3, None, "any")["target"]["selector"][
+                "memory"]["system_gib"]["min"]
+            for model in ("qwen35-4b", "qwen3-coder-30b-a3b", "qwen36-35b-a3b", "qwen38-flash-next")
+        }
+        self.assertGreater(mins["qwen35-4b"], 24)
+        self.assertLessEqual(mins["qwen3-coder-30b-a3b"], 48)
+        self.assertGreater(mins["qwen36-35b-a3b"], 48)
+        self.assertLessEqual(mins["qwen38-flash-next"], 128)
+        cuda_spec = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, None, "any", backend="cuda")
+        self.assertEqual(cuda_spec["target"]["selector"]["memory"]["system_gib"]["min"], 19)
+
+    def test_toolcheck_fails_before_builds_when_host_lacks_memory(self):
+        perf = run_path(str(performance_plan.ROOT / "scripts/inference-performance.py"))
+        plan = {
+            "harness": "d" * 40,
+            "backend": "metal",
+            "arms": performance_plan.arms(self.candidate, self.baseline, self.pin),
+            "models": ["qwen35-4b"],
+            "rounds": 3,
+            "trace": False,
+        }
+        fake_metal = {
+            **performance_backends.BACKENDS["metal"],
+            "tool_check": lambda: None,
+            "facts": lambda: {"chip": "Apple M6", "metal_working_set_bytes": 16 * 1024**3},
+            "free_memory": lambda host: 10 * 1024**3,
+        }
+        with patch.dict("os.environ", SKIPPY_PERFORMANCE_PLAN=json.dumps(plan)), \
+                patch.dict(perf["native_plan"].__globals__, capture=lambda _: "d" * 40), \
+                patch.dict(perf["BACKENDS"], {"metal": fake_metal}):
+            with self.assertRaisesRegex(ValueError, "insufficient metal free memory for weights and reserve"):
+                perf["toolcheck"]()
 
 
 class CleanupTests(unittest.TestCase):
@@ -1135,6 +1181,369 @@ class ReportTests(unittest.TestCase):
                          (3, "agentx", 600, 12000))
         self.assertEqual((row["depth"], row["input_tokens"], row["requests"], row["request_rate"]),
                          (None, None, None, None))
+
+
+class CacheRunnerTests(unittest.TestCase):
+    def test_kv_cache_disk_dir_is_owned_by_harness_and_rejected_in_skippy_flags(self):
+        with self.assertRaisesRegex(ValueError, "--kv-cache-disk-dir"):
+            performance_plan.skippy_flags({"id": "bad", "skippy_flags": {"kv-cache-disk-dir": "cache"}})
+        built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+        help_text = ("--startup-timeout-secs --bind-addr --model-id --ctx-size --n-gpu-layers "
+                     "--model-path --generation-concurrency --speculative-strategy --debug --kv-cache-disk-dir")
+        server = {"id": "s", "lanes": 1, "pool_tokens": None, "points": []}
+        args, _, _ = server_args(built, help_text, Path("/m.gguf"), "org/m@r", 8192, server,
+                                 kv_cache_dir=Path("/tmp/isolated-kv"))
+        self.assertIn("--kv-cache-disk-dir", args)
+        self.assertEqual(args[args.index("--kv-cache-disk-dir") + 1], "/tmp/isolated-kv")
+
+    def test_prefix_pool_size_and_cache_bust_wire_into_aiperf_args_and_validate(self):
+        gen = {"id": "p1", "concurrency": 8, "depth": 2048, "input_tokens": 512, "output_tokens": 128,
+               "requests": 32, "prefix_pool_size": 12}
+        performance_plan.generated_point(gen, 8192)
+        args = profile_args("http://127.0.0.1:9337", gen, "m@r", "/t", 2, Path("/tmp/out"))
+        self.assertEqual(args[args.index("--prefix-prompt-pool-size") + 1], "12")
+        with self.assertRaisesRegex(ValueError, "depth > 0"):
+            performance_plan.generated_point({**gen, "depth": 0}, 8192)
+
+        conv = {"id": "p2", "dataset": "agentx", "concurrency": 4, "duration_s": 600, "cache_bust": "none"}
+        performance_plan.conversation_point(conv, 65536, None)
+        cargs = conversation_args("http://127.0.0.1:9337", conv, "m@r", "/t", 2, Path("/tmp/out"),
+                                  65536, {"alias": "semianalysis_cc_traces_weka_062126_256k"})
+        self.assertNotIn("--cache-bust", cargs)
+        with self.assertRaisesRegex(ValueError, "cache_bust"):
+            performance_plan.conversation_point(
+                {"id": "p2", "dataset": "sharegpt", "concurrency": 4, "requests": 8, "cache_bust": "none"},
+                8192, None)
+        with self.assertRaisesRegex(ValueError, "restart_before"):
+            performance_plan.generated_point({**gen, "restart_before": True}, 8192, index=0)
+
+    def test_measure_isolates_kv_cache_dir_and_preserves_it_across_restart_before(self):
+        script = run_path(str(Path(__file__).resolve().parents[1] / "inference-performance.py"))
+        measure_fn = script["measure"]
+        starts, warmups, dirs_seen = [], [], []
+
+        class FakeProc:
+            def poll(self):
+                return None
+
+        def fake_start(args, overrides, **kwargs):
+            starts.append((list(args), dict(overrides or {})))
+            dirs_seen.append((overrides or {}).get("SKIPPY_KV_CACHE_DISK_DIR"))
+            return FakeProc()
+
+        def fake_run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory, **kwargs):
+            warmups.append((point["id"], warmup))
+            return {"output_tok_s": 50.0}, None
+
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            out = Path(tmp) / "out"
+            out.mkdir()
+            built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+            help_text = ("--startup-timeout-secs --bind-addr --model-id --ctx-size --n-gpu-layers "
+                         "--model-path --generation-concurrency --speculative-strategy --debug "
+                         "--kv-pool-tokens --kv-cache-disk-dir")
+            server = {
+                "id": "l3-test", "lanes": 4, "pool_tokens": 32768,
+                "points": [
+                    {"id": "fill", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                     "output_tokens": 128, "requests": 8, "prefix_pool_size": 4},
+                    {"id": "replay", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                     "output_tokens": 128, "requests": 8, "prefix_pool_size": 4,
+                     "restart_before": True, "warmup_requests": 0},
+                ],
+            }
+            shape = {"context_per_lane": 8192, "warmup_requests": 2, "servers": [server]}
+            inputs = {"repo": "org/m", "revision": "r1", "trained_context": 32768, "tokenizer_path": "/t"}
+            with patch.dict(measure_fn.__globals__, WORK=work, start=fake_start, stop=lambda p: None,
+                            ready=lambda p, s: None, offload=lambda l, p: None,
+                            memory_figures=lambda l, p: {}, run_point=fake_run_point):
+                samples = measure_fn(built, help_text, Path("/m.gguf"), inputs, "qwen35-4b", 0,
+                                     server, shape, out)
+            self.assertEqual(len(samples), 2)
+            self.assertEqual(len(starts), 2)
+            self.assertIsNotNone(dirs_seen[0])
+            self.assertEqual(dirs_seen[0], dirs_seen[1])
+            self.assertEqual(warmups, [("fill", 2), ("replay", 0)])
+            self.assertFalse(Path(dirs_seen[0]).exists())
+
+    def test_post_pr34_server_groups_validate_as_single_build_server_comparisons(self):
+        alone = performance_plan.arms("a" * 40, None, None)
+        groups = [
+            ["lanes1-agentx-ctx64k-disk-off", "lanes1-agentx-ctx64k-disk-auto"],
+            ["lanes4-pool32k-l3-disk-off", "lanes4-pool32k-l3-disk-auto"],
+            ["lanes4-agentx-shared-disk-off", "lanes4-agentx-shared-disk-auto"],
+        ]
+        for group in groups:
+            self.assertEqual(performance_plan.comparison(alone, group), "servers", group)
+        # Default unnamed campaign remains untouched (all new servers are named-only).
+        default_ids = {s["id"] for s in performance_plan.scenario()["servers"]}
+        for group in groups:
+            for server_id in group:
+                self.assertNotIn(server_id, default_ids)
+
+
+class SplitFormationTests(unittest.TestCase):
+    def test_split_pairs_validates_distinct_leader_worker_pairs(self):
+        self.assertEqual(
+            performance_plan.split_pairs(["spark-1:spark-2", "spark-3:spark-4"]),
+            [("spark-1", "spark-2"), ("spark-3", "spark-4")],
+        )
+        for bad in ([], ["spark-1"], ["spark-1:spark-1"], ["spark-1:spark-2", "spark-2:spark-3"]):
+            with self.assertRaises(ValueError):
+                performance_plan.split_pairs(bad)
+
+    def test_formation_spec_builds_jy_lab_formation_and_refuses_reference_or_metal(self):
+        from lib import performance_arms
+        skippy_arms = performance_plan.arms("a" * 40, "b" * 40, None)
+        spec = performance_plan.formation_spec(
+            "d" * 40, skippy_arms, ["qwen36-35b-a3b"], 2, ("spark-1", "spark-2"),
+            "spark-1-spark-2", backend="cuda", servers=["lanes1"],
+        )
+        self.assertEqual(spec["executor"], "lab")
+        self.assertNotIn("target", spec)
+        self.assertEqual(spec["roles"], [
+            {"name": "leader", "count": 1, "nodes": ["spark-1"]},
+            {"name": "worker", "count": 1, "nodes": ["spark-2"]},
+        ])
+        self.assertEqual(spec["rendezvous"], {"mode": "peers", "leader_role": "leader", "leader_port": 9400})
+        self.assertEqual(spec["on_member_failure"], "teardown")
+        embedded = json.loads(spec["runtime"]["env"]["SKIPPY_PERFORMANCE_PLAN"])
+        self.assertTrue(embedded["split"])
+        with self.assertRaisesRegex(ValueError, "cuda"):
+            performance_plan.formation_spec("d" * 40, skippy_arms, ["qwen35-4b"], 1,
+                                            ("m1", "m2"), "m1-m2", backend="metal")
+        with_ref = performance_plan.arms("a" * 40, "b" * 40, "c" * 40)
+        with self.assertRaisesRegex(ValueError, "Skippy arms only"):
+            performance_plan.formation_spec("d" * 40, with_ref, ["qwen35-4b"], 1,
+                                            ("spark-1", "spark-2"), "spark-1-spark-2", backend="cuda")
+        help_text = ("--startup-timeout-secs --config --stage-transport --worker-only "
+                     "--generation-concurrency --speculative-strategy --kv-pool-tokens --debug --kv-cache-disk-dir")
+        built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+        server = {"id": "s", "lanes": 4, "pool_tokens": 32768, "points": []}
+        largs, _, _ = performance_arms.split_server_args(built, help_text, Path("/stage-0.json"), server,
+                                                         worker=False, kv_cache_dir=Path("/tmp/kv"))
+        wargs, _, _ = performance_arms.split_server_args(built, help_text, Path("/stage-1.json"), server,
+                                                         worker=True, kv_cache_dir=Path("/tmp/kv"))
+        self.assertNotIn("--worker-only", largs)
+        self.assertIn("--worker-only", wargs)
+        self.assertIn("--generation-concurrency", largs)
+        self.assertNotIn("--generation-concurrency", wargs)
+        self.assertIn("--speculative-strategy", largs)
+        self.assertNotIn("--speculative-strategy", wargs)
+        self.assertIn("--kv-cache-disk-dir", wargs)
+
+    def test_measure_split_drives_leader_and_worker_across_restart_segments_on_same_kv_dir(self):
+        from lib import performance_split
+        peers = json.dumps([
+            {"rank": 0, "role": "leader", "node": "spark-1", "host": "10.0.0.1"},
+            {"rank": 1, "role": "worker", "node": "spark-2", "host": "10.0.0.2"},
+        ])
+        help_text = ("--startup-timeout-secs --config --stage-transport --worker-only "
+                     "--generation-concurrency --speculative-strategy --kv-pool-tokens --debug --kv-cache-disk-dir")
+        built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+        server = {
+            "id": "l3-split", "lanes": 4, "pool_tokens": 32768,
+            "points": [
+                {"id": "fill", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                 "output_tokens": 128, "requests": 8, "prefix_pool_size": 4},
+                {"id": "replay", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                 "output_tokens": 128, "requests": 8, "prefix_pool_size": 4,
+                 "restart_before": True, "warmup_requests": 0},
+            ],
+        }
+        shape = {"context_per_lane": 8192, "warmup_requests": 2, "servers": [server]}
+        inputs = {"repo": "org/m", "revision": "r1", "trained_context": 32768, "tokenizer_path": "/t"}
+
+        class FakeProc:
+            def poll(self):
+                return None
+
+        for role in ("leader", "worker"):
+            step_ids, dirs_seen, actions = [], [], []
+
+            class FakePeer:
+                host = "10.0.0.1" if role == "leader" else "10.0.0.2"
+
+                def __init__(self, step_id):
+                    self.step_id = step_id
+                    self.phase = "starting"
+
+                def __enter__(self):
+                    step_ids.append(self.step_id)
+                    return self
+
+                def __exit__(self, *_a):
+                    pass
+
+                def await_peer(self, phase=None, process=None, **kw):
+                    actions.append(("await", phase))
+
+                def worker_ready(self, proc, stage):
+                    actions.append(("worker_ready", stage["bind_addr"]))
+
+                def complete(self, proc):
+                    actions.append(("complete",))
+
+                def acknowledge(self):
+                    actions.append(("ack",))
+
+                def save(self, out):
+                    actions.append(("save",))
+
+            def fake_plan(binary, model, coord, ctx, plan_dir, worker, lanes=1):
+                plan_dir.mkdir(parents=True, exist_ok=True)
+                stage = plan_dir / ("stage-1.json" if worker else "stage-0.json")
+                stage.write_text(json.dumps({"bind_addr": "10.0.0.2:9401"}), encoding="utf-8")
+                return stage, "e" * 64
+
+            def fake_start(args, overrides, **kw):
+                dirs_seen.append(overrides["SKIPPY_KV_CACHE_DISK_DIR"])
+                return FakeProc()
+
+            with TemporaryDirectory() as tmp, \
+                    patch.dict("os.environ", JIANYANG_ROLE=role, JIANYANG_PEERS=peers), \
+                    patch.object(performance_split.PeerControl, "from_environment",
+                                 side_effect=lambda sha, key, sid: FakePeer(sid)), \
+                    patch.object(performance_split, "prepare_split_plan", side_effect=fake_plan), \
+                    patch.object(performance_split, "port_available", lambda h, p: None), \
+                    patch.object(performance_split, "start", side_effect=fake_start), \
+                    patch.object(performance_split, "stop", lambda p: None), \
+                    patch.object(performance_split, "offload", lambda l, p: None), \
+                    patch.object(performance_split, "memory_figures", lambda l, p: {}), \
+                    patch.object(performance_split, "run_point",
+                                 lambda *a, **kw: ({"output_tok_s": 42.0}, None)):
+                work = Path(tmp) / "work"
+                out = Path(tmp) / "out"
+                out.mkdir()
+                samples = performance_split.measure_split(
+                    built, help_text, Path("/m.gguf"), inputs, "qwen36-35b-a3b", 0,
+                    server, shape, out, work=work, harness_sha="a" * 40, ready_fn=lambda p, s: None)
+                self.assertEqual(step_ids, ["qwen36-35b-a3b-r1-candidate-l3-split-s0",
+                                            "qwen36-35b-a3b-r1-candidate-l3-split-s1"])
+                self.assertEqual(len(dirs_seen), 2)
+                self.assertEqual(dirs_seen[0], dirs_seen[1])
+                self.assertFalse(Path(dirs_seen[0]).exists())
+                if role == "leader":
+                    self.assertEqual(len(samples), 2)
+                    self.assertTrue(all(s["split_admissions_sha256"] == "e" * 64 for s in samples))
+                    self.assertIn(("complete",), actions)
+                else:
+                    self.assertEqual(samples, [])
+                    self.assertIn(("ack",), actions)
+
+    def test_prepare_split_plan_passes_lanes_and_leaves_output_dir_uncreated(self):
+        from lib import performance_split
+        peers = json.dumps([
+            {"rank": 0, "role": "leader", "node": "spark-1", "host": "10.0.0.1"},
+            {"rank": 1, "role": "worker", "node": "spark-2", "host": "10.0.0.2"},
+        ])
+        seen = {}
+
+        def fake_command(argv, **_kw):
+            out_dir = Path(argv[argv.index("--output-dir") + 1])
+            seen["argv"] = argv
+            seen["parent_exists"] = out_dir.parent.is_dir()
+            seen["dir_exists_before"] = out_dir.exists()
+            out_dir.mkdir()
+            (out_dir / "admissions.json").write_text(json.dumps({"stages": []}), encoding="utf-8")
+
+        with TemporaryDirectory() as tmp, \
+                patch.dict("os.environ", JIANYANG_PEERS=peers), \
+                patch.object(performance_split, "command", side_effect=fake_command), \
+                patch.object(performance_split, "split_admissions_digest", return_value="d" * 64):
+            plan_dir = Path(tmp) / "split" / "step-0"
+            stage, digest = performance_split.prepare_split_plan(
+                "/bin/skippy", "/m.gguf", "org/m@r1", 8192, plan_dir, False, lanes=4)
+        self.assertTrue(seen["parent_exists"])
+        self.assertFalse(seen["dir_exists_before"])
+        self.assertEqual(seen["argv"][seen["argv"].index("--lanes") + 1], "4")
+        self.assertEqual((stage, digest), (plan_dir / "stage-0.json", "d" * 64))
+
+    def test_measure_split_diagnostic_failure_releases_worker_even_if_leader_exited(self):
+        from lib import performance_split
+        peers = json.dumps([
+            {"rank": 0, "role": "leader", "node": "spark-1", "host": "10.0.0.1"},
+            {"rank": 1, "role": "worker", "node": "spark-2", "host": "10.0.0.2"},
+        ])
+        help_text = ("--startup-timeout-secs --config --stage-transport --worker-only "
+                     "--generation-concurrency --speculative-strategy --kv-pool-tokens --debug")
+        built = {"label": "candidate", "kind": "skippy", "binary": "/bin/skippy"}
+        server = {"id": "l3-split", "lanes": 4, "pool_tokens": 32768,
+                  "points": [{"id": "fill", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                              "output_tokens": 128, "requests": 8},
+                             {"id": "replay", "concurrency": 4, "depth": 4096, "input_tokens": 512,
+                              "output_tokens": 128, "requests": 8, "restart_before": True}]}
+        shape = {"context_per_lane": 8192, "warmup_requests": 0, "servers": [server]}
+        inputs = {"repo": "org/m", "revision": "r1", "trained_context": 32768, "tokenizer_path": "/t"}
+
+        class ExitedLeader:
+            def poll(self):
+                return 1
+
+        class LiveWorker:
+            def poll(self):
+                return None
+
+        for role in ("leader", "worker"):
+            calls = []
+
+            class FakePeer:
+                host = "10.0.0.1" if role == "leader" else "10.0.0.2"
+                peer_phase = "aborted"
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    pass
+
+                def await_peer(self, phase=None, process=None, **kw):
+                    calls.append(("await", phase))
+
+                def worker_ready(self, proc, stage):
+                    calls.append(("worker_ready",))
+
+                def complete(self, proc=None, **kw):
+                    calls.append(("complete", proc, kw.get("phase")))
+
+                def acknowledge(self):
+                    calls.append(("ack",))
+
+                def save(self, out):
+                    calls.append(("save",))
+
+            def fake_plan(_b, _m, _c, _ctx, plan_dir, worker, lanes=1):
+                plan_dir.mkdir(parents=True, exist_ok=True)
+                stage = plan_dir / ("stage-1.json" if worker else "stage-0.json")
+                stage.write_text(json.dumps({"bind_addr": "10.0.0.2:9401"}), encoding="utf-8")
+                return stage, "e" * 64
+
+            with TemporaryDirectory() as tmp, \
+                    patch.dict("os.environ", JIANYANG_ROLE=role, JIANYANG_PEERS=peers), \
+                    patch.object(performance_split.PeerControl, "from_environment", return_value=FakePeer()), \
+                    patch.object(performance_split, "prepare_split_plan", side_effect=fake_plan), \
+                    patch.object(performance_split, "port_available", lambda h, p: None), \
+                    patch.object(performance_split, "start",
+                                 return_value=LiveWorker() if role == "worker" else ExitedLeader()), \
+                    patch.object(performance_split, "stop", lambda p: None), \
+                    patch.object(performance_split, "offload", lambda l, p: None), \
+                    patch.object(performance_split, "memory_figures", lambda l, p: {}):
+                work, out = Path(tmp) / "work", Path(tmp) / "out"
+                out.mkdir()
+                if role == "leader":
+                    with self.assertRaisesRegex(RuntimeError, "trace boom"):
+                        performance_split.measure_split(
+                            built, help_text, Path("/m.gguf"), inputs, "qwen36-35b-a3b", None,
+                            server, shape, out, work=work, harness_sha="a" * 40,
+                            ready_fn=Mock(side_effect=RuntimeError("trace boom")))
+                    self.assertEqual(calls, [("await", "ready"), ("complete", None, "aborted")])
+                else:
+                    samples = performance_split.measure_split(
+                        built, help_text, Path("/m.gguf"), inputs, "qwen36-35b-a3b", None,
+                        server, shape, out, work=work, harness_sha="a" * 40, ready_fn=lambda p, s: None)
+                    self.assertEqual(samples, [])
+                    self.assertEqual(calls, [("await", None), ("worker_ready",), ("await", "complete"), ("ack",)])
 
 
 if __name__ == "__main__":

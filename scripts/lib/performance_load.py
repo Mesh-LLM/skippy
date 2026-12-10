@@ -13,8 +13,21 @@ from .ci_process import command
 from .inference_checks import verify_corpus
 from .inference_inputs import downloaded_path, safe_relative
 
+ROOT = Path(__file__).resolve().parents[2]
+AIPERF_IN = ROOT / "ci/aiperf-requirements.in"
+
+
+def _pinned_aiperf_version():
+    for line in AIPERF_IN.read_text(encoding="utf-8").splitlines():
+        match = re.fullmatch(r"aiperf==([0-9]+(?:\.[0-9]+)*)", line.strip())
+        if match:
+            return match.group(1)
+    raise ValueError(f"missing pinned aiperf==<version> in {AIPERF_IN}")
+
+
+AIPERF_VERSION = _pinned_aiperf_version()
 AIPERF = ["uv", "tool", "run", "--python", "3.12", "--constraints", "ci/aiperf-requirements.lock",
-          "--from", "aiperf==0.13.0", "aiperf", "profile"]
+          "--from", f"aiperf=={AIPERF_VERSION}", "aiperf", "profile"]
 # A conversation point replays recorded conversations, each turn sent with the turns before it,
 # instead of generated prompts. `bound` is what ends it: AgentX paces its turns from the traces'
 # own gaps, so it runs for a time; ShareGPT sends each turn once the last is answered, so it runs
@@ -87,8 +100,11 @@ def conversation_args(endpoint, point, coordinate, tokenizer_path, warmup, direc
     if point["dataset"] == "agentx":
         # The scenario the nightly runs: it sets the trace pacing and ignore_eos itself, and
         # keeps only the traces whose turns fit a lane.
-        args += ["--scenario", "inferencex-agentx-mvp", "--max-context-length", str(context),
-                 "--cache-bust", "first-turn-prefix", "--benchmark-duration", str(point["duration_s"])]
+        args += ["--scenario", "inferencex-agentx-mvp", "--max-context-length", str(context)]
+        cache_bust = point.get("cache_bust", "first-turn-prefix")
+        if cache_bust != "none":
+            args += ["--cache-bust", cache_bust]
+        args += ["--benchmark-duration", str(point["duration_s"])]
         return args + (["--unsafe-override"] if point["duration_s"] < AGENTX_MINIMUM_S else [])
     # Each turn asks for its recorded reply's length and gets all of it, so every arm
     # generates the same tokens whatever its model would have stopped at.
@@ -110,10 +126,10 @@ def profile_args(endpoint, point, coordinate, tokenizer_path, warmup, directory,
         # are replaced together, and every later wave queues the way the first one did.
         args += ["--request-rate", str(rate), "--arrival-pattern", "poisson"]
     if point["depth"]:
-        # One shared prefix per concurrent request: each conversation re-reads its own
-        # prefix, so the KV pool has to hold concurrency x depth to keep them resident.
+        # Prefix pool defaults to one shared prefix per concurrent request; prefix_pool_size
+        # lets a point fan multiple lanes onto fewer prefixes or oversubscribe exact-state caps.
         args += ["--prefix-prompt-length", str(point["depth"]),
-                 "--prefix-prompt-pool-size", str(point["concurrency"])]
+                 "--prefix-prompt-pool-size", str(point.get("prefix_pool_size", point["concurrency"]))]
     return args
 
 
@@ -274,7 +290,7 @@ def run_point(endpoint, point, coordinate, tokenizer_path, warmup, directory: Pa
     # cut-short per-request exports.
     if "requests" in point:
         verify_fixed_count_coverage(directory, point)
-    # AIPerf 0.13.0 writes the summary at the artifact root and each phase under
+    # AIPerf writes the summary at the artifact root and each phase under
     # phases/, so a recursive search sees three exports; the summary is the file
     # this point's numbers come from.
     export = directory / "profile_export_aiperf.json"

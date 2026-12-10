@@ -57,7 +57,7 @@ def agentx_metrics(trials):
     requests = []
     series = {key: [] for key in AGENTX_METRICS[:3]}
     for trial in trials:
-        if (trial["aiperf_version"] != "0.13.0" or trial["is_complete"] is not True
+        if (trial["aiperf_version"] != "0.14.0" or trial["is_complete"] is not True
                 or trial["metadata"]["submission_valid"] is not True or trial["error_summary"] != []
                 or metric_value(trial["request_error_rate"]["avg"]) != 0):
             raise ValueError("invalid or unsuccessful AgentX trial")

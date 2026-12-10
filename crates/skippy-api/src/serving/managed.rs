@@ -145,7 +145,7 @@ impl ManagedModels {
             let served = request
                 .load_served(None)
                 .with_context(|| format!("load {id}"))?;
-            let model = ModelObject::try_new(id)?.with_thinking(served.thinking());
+            let model = served.model_object(id)?;
             Ok((model, served.into_lease()))
         })
     }

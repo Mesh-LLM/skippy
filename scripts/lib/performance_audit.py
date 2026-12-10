@@ -20,6 +20,8 @@ def audit(plan, record, node):
     found = {}
     if node is not None and ran_on != node:
         found[f"it ran on {ran_on}, not the pinned {node}"] = None
+    if plan.get("split") and not (record.get("host") or {}).get("split"):
+        found["split plan evidence is missing split host metadata"] = None
     if len(samples) != expected:
         found[f"{len(samples)} measured samples, not the {expected} its arms, points and rounds make"] = None
     traced = len((record.get("diagnostic") or {}).get("samples") or [])
