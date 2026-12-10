@@ -165,7 +165,7 @@ Not rebuilt: the old helper scripts. They are rewritten only when needed, under 
   of Part B, and the check reads the last heading of a name. PASSED 20:19:40Z (`recovery-src/r30-closeout-selftest-after-repair.txt`); the
   real record, ledger, `verdicts.json` and lab table hashed before and after - untouched. The decision logic is not touched.
 
-## 5. Jobs (state read 2026-12-10T20:37:16Z)
+## 5. Jobs (state read 2026-12-10T20:56:22Z)
 
 In flight (read 2026-12-10T20:48:56Z; status only, never a wait): NONE - 62 jobs, 62 succeeded, 0 UNKNOWN. No lab job is in
 flight; round 30 is CLOSED on all six devices. The next jobs are those of round 31 (section 8, item 4), submitted only after the
@@ -457,8 +457,10 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
 ## 8. Plan, in order
 
 0. ACTIVE - operator directive 2026-12-10T10:19Z "Sync everything with main and bench on all rows" (after "Do it" at 10:18Z).
-   - SYNC (pushed; tip `d4deab00` at 20:30:50Z - the refresh after the round-31 registration: the Part A rule as written, ledger lines
-     114-115, the self-test output of the close-out tool repair, the state file - no verdict, no build input change; before it `7edadb73` at
+   - SYNC (pushed; tip `b40c623a` at 20:54:24Z - the close-out of round 30 on the M3 Ultra: the verdict entry of 20:50:27Z, ledger line
+     117, `fleet-r30-m3ultra.json`, the job log, `verdicts.json`, the lab table row, the README, the state file - no build input change;
+     ledger line 118 and the state-file edits since are carried by the next refresh; before it `d4deab00` at 20:30:50Z - the refresh after
+     the round-31 registration: the Part A rule as written, ledger lines 114-115, the self-test output of the close-out tool repair, the state file - no verdict, no build input change; before it `7edadb73` at
      20:24:42Z - the refresh of the operator-driven pass of 20:12-20:25Z: the operator's decision on the M5 Pros
      (Part B 20:20:38Z, ledger lines 112-113, `verdicts.json` `operator_decision`, the lab table, the README), the repaired self-test of
      `r30_closeout.py`, `tools/m5pro_operator_decision.py` and the state file - no verdict; before it `01df47ca` at 19:47:05Z - the refresh of the 19:45Z pass: the heartbeat succession record 18 -> 19 and the state file, no
@@ -610,23 +612,40 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
      ONE dipped run per job (reported; a second -> invalid); one re-run, never a second; the standing numbers do not change. NEXT: the
      port in `r31-local/` -> local build + correctness run on the M5 Max -> `tools/make_r31.py`, `submit_r31.py`, `r31_verdict.py`,
      `r31_closeout.py` (self-tested, never against the real record) -> six jobs, ONCE each -> a heartbeat under a new name.
-   - THE PORT IS IN FLIGHT since 2026-12-10T20:36:35Z - delegated to a background paseo agent (NOT a lab job; nothing is polled for it: paseo notifies
-     this session when it finishes, errors or needs permission): agent `3e4f23be-d74e-4b62-8a5f-e1e4c4864a55` ("Round 31 port: seven fleet
-     patches onto main's pin", codex/gpt-6.2-astra, mode `auto` = Codex's default approval flow: anything beyond a write inside its workspace
-     comes here as a permission request), workspace `wks_65e1ebb43914725c` = `/Users/jdumay/skippy-fleet-hillclimb/r31-local/` (`BRIEF.md` =
-     the full brief with the port rules P1-P5 and the hard limits; `llama/` = a git worktree of `sync-main/.deps/llama.cpp`, branch
-     `r31-sync` = commit `4d81880ed`, tree `07e94090` VERIFIED by write-tree = main's prepared tree `9c7bb40d` + the 28 files of round 30;
-     `reference-old/` = the old base with the full 21-patch stack as last built (commits `62bdf8e`, `bf6710c`; read-only); `original/` =
-     the seven original patches; `out/` = the deliverables: `dspark-*.patch` x7, `PORT-NOTES.md`, `build-*.log`).
-     WHEN IT REPORTS: (1) verify its work myself, never trust the report: a fresh worktree at `r31-sync` -> plain `git apply --check` +
-     `git apply` of `out/*.patch` in order -> write-tree equals the reported tree; the 28 files untouched; read `PORT-NOTES.md` for LEFT
-     OUT items; (2) build the round-31 bundle + six specs (`tools/make_r31.py`: INKLING2_PATCHES = the 28 + the ported) and the registered
-     local gate (modelled on `sync-local/run.sh`, run from `sync-main/`; arms `sync` | `full`; both arms one ids value; the `full` arm prints
-     `inkling2 widths:` and `spec draft-dspark: no-logits default active`, the `sync` arm neither); (3) `tools/r31_verdict.py`,
-     `r31_closeout.py`, `submit_r31.py` with self-tests (never against the real record); (4) the Part B submission entry (the proof strings,
-     any LEFT OUT) BEFORE the jobs; (5) six jobs, ONCE each; (6) a heartbeat under a new name (`fleet-watch-20`) once they are in flight. If
-     it errors or asks for permission: `paseo get_agent_status` / `list_pending_permissions`, then decide; never widen its limits to full
-     access without the operator's word. It is NOT a reason to keep the heartbeat after the M3 Ultra close-out (no lab job is polled for it).
+   - THE PORT IS DONE - VERIFIED AND CORRECTED by this pass (Part B 'Round 31 - the port of the seven fleet patches onto the round-30 tree:
+     verified and corrected before any job', 21:10:17Z; ledger line 119; gbrain #1399; `r31-local/out/PORT-NOTES.md`, correction section at
+     its top). The port agent `3e4f23be-d74e-4b62-8a5f-e1e4c4864a55` finished about 20:42Z. RESULT: branch `r31-port` in `r31-local/llama` =
+     7 commits on `r31-sync` (`4d81880ed`, tree `07e94090`), final tree `7a8e2fde2a8942cda12ffd70e1fc1b190b41678b`; the deliverables are
+     `r31-local/out/dspark-*.patch` x7 (sha256 prefixes: series 3ad1fe0c, widthlog 99cda218, slotorder 9a390b4a, devtokens 93beb7ab,
+     devtokens-default c4524d84, nologits 59185315, nologits-default 6566ba90; full digests in PORT-NOTES.md) and `out/PORT-NOTES.md`.
+     VERIFIED (by me, not from the report): a fresh worktree at r31-sync -> plain `git apply --check` + `git apply` of the seven in order ->
+     the staged tree equalled its commit at every step (a `git archive` replay is NOT a valid check: the archive drops files); P2 - the port
+     removes no line the 28 added, and in the two files they share (`src/models/inkling2-loop.cpp`, `src/models/models.h`) all the 28's added
+     lines are present (64/64, 17/17); P3 - no `ggml/src/ggml-metal` file touched; every added line of the four small originals carried
+     verbatim; the Metal llama-server build at the head exit 0 (`r31-local/out/build-dspark-corrected.log`; 39 warnings, all outside the
+     port's files); nothing LEFT OUT.
+     THE FINDING AND THE CORRECTION: the fleet's round-13 `dspark-devtokens` patch wrote `backend_greedy` ONE SLOT AHEAD of the declaration
+     order of `dflash_options` (aggregate initialization is positional), and `init()` runs after the draft context exists and after the init
+     result set it unmasked, with nothing setting the mask again - so the OLD BINARY (every standing number) ran the Inkling2 path with
+     dev_features = has_rnn_context && device_tokens, nextn_masked = TRUE and backend_greedy = FALSE. The agent had followed the field
+     comments (nextn_masked false, backend_greedy true) = a behaviour change against what was measured. Corrected under P1/P5: the Inkling2
+     path keeps the old binary's effective flags (`dev_features = has_rnn_context ? device_tokens : true`, upstream's line `nextn_masked =
+     !has_markov_context` = true there, `backend_greedy = false`), every other draft keeps upstream's values; 10 lines of
+     `common/speculative.cpp` differ from the agent's variant; rebuilt and replayed again. The agent's labelled variant is KEPT, not
+     measured: branch `r31-port-labelled` (`951fc6100`, tree `3ae4b68c`) and `r31-local/out-labelled/` - measuring it = a new registration
+     (FLAGGED to the operator).
+     DISCLOSED: the agent replaced the Git link of `r31-local/llama` (it was a worktree of `sync-main/.deps/llama.cpp`) by a workspace-local
+     git dir `r31-local/.port/git` (objects/info/alternates -> sync-main's objects, read-only); sync-main's repo is intact (HEAD `9c7bb40dd`,
+     clean; a stale worktree entry for r31-local/llama is harmless). `r31-local/replay-check/` is a scratch worktree (safe to remove).
+     NOT ESTABLISHED YET: runtime token parity, the proof lines, speed - the registered local gate and the six jobs test them.
+     NEXT (in order): (1) `tools/make_r31.py`: the round-31 bundle (the seven patches + PORT-NOTES.md) + six specs from the round-30 specs
+     (INKLING2_PATCHES = the 28 + the ported; asserts byte identity; the six specs validate against the round-30 spec of each node); (2) the
+     registered local gate on the M5 Max (a runner modelled on `sync-local/run.sh`, run from `sync-main/`; arms `sync` | `full`; both arms
+     one ids value, failed arms 0; the `full` arm's server log prints `inkling2 widths:` and `spec draft-dspark: no-logits default active`,
+     the `sync` arm's neither; local tokens/s never count); (3) `tools/r31_verdict.py`, `r31_closeout.py`, `submit_r31.py` with self-tests
+     (never against the real record); (4) the Part B submission entry (the proof strings, the off-by-one disclosure, any LEFT OUT) BEFORE
+     the jobs; (5) six jobs, ONCE each; (6) a heartbeat under a new name (`fleet-watch-20`) once they are in flight. The port agent is NOT a
+     lab job and nothing is polled for it.
 5. DONE - the round-27 control `job_nd8g9yykmr8d65w` (M1 Ultra) ended 13:41:38Z: reduced to `fleet-r27-m1ultra.json`; `tools/r27_verdict.py`:
    valid, H2 and H3 do not hold; recorded as EVIDENCE ONLY at 14:03:41Z (Part B + ledger line 92 + gbrain #1371; the round stays REVERTED).
    Nothing remains here. How a control on that node survives single-run dips is a question for a later registration (not decided).
@@ -635,7 +654,14 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
    `4a2ad5a4b759413f9e0a86874cc4b801`; gbrain #1376). The gate is read on the six devices: G1_PASS on families 10 and 11,
    G1_CLOSED on 7, 8 and 9; no job of round 29 is in flight; nothing is built for the M1 Ultra.
 7. Mirror every result to gbrain (entity `projects/skippy-inkling2-apple-silicon-performance`).
-8. Keep the heartbeat alive: ACTIVE = `26af6598` "fleet-watch-19 (rounds 29-31 + the M6 climb)" - created 19:45:52Z under a NEW name
+8. Heartbeat: NONE ACTIVE. `26af6598` "fleet-watch-19 (rounds 29-31 + the M6 climb)" was DELETED at 2026-12-10T20:55Z by the pass that
+   recorded the round-30 close-out - the operator's directive of 20:05Z ("Stop checking if there's nothing going on."): no lab job is
+   in flight (status read 20:48:56Z: 62 jobs, 62 succeeded) and the round-31 jobs are not submitted. `paseo delete_heartbeat` returned
+   success; the file `~/.paseo/schedules/26af6598.json` is verified gone (20:55:49Z); it had 4 runs (20:00Z succeeded; 20:15Z, 20:30Z and
+   20:45Z failed - fires that arrived while a pass ran). NO successor is created. A heartbeat is created again ONLY when the round-31
+   jobs are in flight: a NEW name (`fleet-watch-20 (...)`), its prompt written to `recovery-src/` first, verified, the Part B succession
+   entry, a ledger line, then it exists - as for 17 -> 18 -> 19. Until then no pass runs and nothing is polled. History of `26af6598`:
+   created 19:45:52Z under a NEW name
    (cron */15 UTC, maxRuns 12, expires 2026-12-10T22:45:52Z; its prompt names this state file first and says the state file is
    authoritative where its in-flight paragraph is stale; the prompt text is kept at `recovery-src/heartbeat-fleet-watch-19-prompt.txt`);
    verified active in `~/.paseo/schedules/26af6598.json` at 19:46Z (cadence cron `*/15 * * * *` UTC, maxRuns 12, nextRunAt 20:00Z, 0
@@ -809,3 +835,4 @@ Reading the raw `jy job` record - selected keys only, never `spec`, `key`, `idem
 - 2026-12-10T20:06:55Z 2026-12-10T20:06:55Z 2026-12-10T20:06:55Z OPERATOR DIRECTIVE 20:05Z (between the passes of 20:00Z and 20:15Z): "Stop checking if there's nothing going on." -> recorded in state file item 8: the heartbeat 26af6598 is kept ONLY while the M3 Ultra round-30 job job_8zgegqrdxas5g8m runs (started 19:59:34Z); the pass that has recorded its close-out and finds nothing else in flight DELETES 26af6598, creates no successor and ends - from then on no pass runs and nothing is polled; a heartbeat is created again only when work is in flight, after the operator chooses the next round and its jobs are submitted. The operator also asked "What should we do next?" - recommendation given 20:07Z (state file item 8). Status read 20:06:45Z: clean, 62 jobs, 61 succeeded, the M3 Ultra job still running. Standing numbers unchanged (M6 b 73.909).
 - 2026-12-10T20:24:05Z OPERATOR MESSAGE 20:12Z ("2 - yes", "3 - reuse same PR? Why a new one?", "4 - yes", "5 - yes", "Make it so.") EXECUTED, THE DECISIONS RECORDED: (2) the M5 Pro round-30 result is accepted by the operator - as the operator's own decision and not a rule outcome, the ported set IS proposed for GPU family 10 (record/verdicts.json: `operator_decision` beside `decision` REVERT, which stays as written; lab table main-pin block; Part B 20:20:38Z; ledger line 112; gbrain #1392; README); (4) round 31 = the remaining port of the fork's graph-level ops and (5) round 32 = the shared-read expert kernel for the M6 b (state file items 4 and 10; ledger line 113; gbrain #1393); (3) the PR question answered with the facts (a PR is tied to its head branch; PR #362's head branch inkling2-dspark-parity CONFLICTS with main; reuse = force-push the sync commits onto it, or a new PR from inkling2-fleet-sync superseding #362 - recommended) - NO PR opened or altered, #362 and its branch untouched, awaiting the operator's word. Tool facts: tools/m5pro_operator_decision.py added; tools/r30_closeout.py keeps the operator_decision sentence and its self-test (failing since 15:46Z on a self-test-only staleness) is repaired and PASSES 20:19:40Z - the real record untouched. The M3 Ultra job job_8zgegqrdxas5g8m is still RUNNING (status read 20:15:21Z: 62 jobs, 61 succeeded, 0 UNKNOWN) - no close-out, no verdict tool, no rerun. NEXT WORK: the Part A registration of round 31 (before any code), then the port.
 - 2026-12-10T20:37:16Z ROUND 31 REGISTERED in Part A at 20:30:15Z BEFORE any code (the rule as written: arms sync | full, six devices, H1 se <= max(0.3 %, mean / 5), one dipped run tolerated; ledger line 115; gbrain #1395; source copy recovery-src/part-a-r31-registered.md) and THE PORT IS IN FLIGHT since 20:36Z - delegated to the background paseo agent 3e4f23be-d74e-4b62-8a5f-e1e4c4864a55 (codex/gpt-6.2-astra, mode auto; workspace wks_65e1ebb43914725c = r31-local/; brief r31-local/BRIEF.md; the target tree verified: r31-local/llama branch r31-sync = commit 4d81880ed, tree 07e94090; paseo notifies when it finishes - nothing is polled for it). Review branch pushed twice: 7edadb73 at 20:24:42Z (the operator's decisions: Part B 20:20:38Z, ledger lines 112-113, verdicts.json operator_decision, the lab table, the README; ledger line 114; gbrain #1394) and d4deab00 at 20:30:50Z (the round-31 registration; ledger line 116; gbrain #1396). The M3 Ultra job job_8zgegqrdxas5g8m is still RUNNING (status read 20:36:50Z: 62 jobs, 61 succeeded, 0 UNKNOWN) - no close-out yet, no verdict tool, no rerun.
+- 2026-12-10T20:56:22Z ROUND 30 CLOSED - THE M3 ULTRA KEPT by the rule AS WRITTEN at 20:50:27Z (job_8zgegqrdxas5g8m ended 20:44:43Z after 9 h 03 min in the queue; VALID; main 106.904, main + ported 132.262 tok/s, +23.721 %, se 0.139 %, 6 of 6, robust +23.720 %; main reference on the new pin 132.262; cross-pin against the standing 152.987: main -30.122 %, main + ported -13.547 %). Part B entry, ledger line 117, verdicts.json main_pin m3ultra = KEPT, the lab table row; fleet-r30-m3ultra.json; MLflow 7acec2b8aa9347e9bd454871c5244160; gbrain #1397. SIX OF SIX DEVICES READ: KEPT M6 b, M3 Ultra; REVERT by the rule + PROPOSED by the operator M5 Pro A, B; UNDECIDED M1 Ultra, M2 Air. Review branch pushed b40c623a at 20:54:24Z (ledger line 118; gbrain #1398). NO lab job in flight (status read 20:48:56Z: 62 jobs, 62 succeeded). HEARTBEAT 26af6598 DELETED at 20:55Z per the operator's directive of 20:05Z, no successor until round-31 jobs are in flight. The port agent 3e4f23be FINISHED about 20:42Z reporting all seven patches ported (r31-port tree 3ae4b68c); it flagged a positional off-by-one in the old devtokens initializer (its port follows the field comments = a behaviour change against the old binary) - the verification and that decision are IN PROGRESS in this turn.

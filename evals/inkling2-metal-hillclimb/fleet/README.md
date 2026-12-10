@@ -125,6 +125,18 @@ The M3 Ultra (2026-12-10T20:50:27Z) is KEPT: a valid job - arm spreads 0.70 % an
 106.904 and `main + ported` 132.262 tok/s, +23.721 % (se 0.139 %, 6 of 6 pairs); its
 main reference on the new pin is the `main + ported` mean.
 
+## Round 31 (in preparation, no job yet): the remaining port of the fleet's graph-level ops
+
+The seven patches of the campaign's stack that do not apply on main's pin are ported onto the
+round-30 tree and verified (`r31-local/` in the campaign workspace, branch `r31-port`, final tree
+`7a8e2fde`; the rule is Part A "Round 31", registered 2026-12-10T20:30:15Z before any code). The
+review of the port found a positional off-by-one in the campaign's own `dspark-devtokens` patch:
+its initializer listed `backend_greedy` one slot ahead of the declaration order, so every campaign
+number was measured with the draft's next-token rows masked and no greedy chain. The port keeps
+those flags on the Inkling2 path (what was measured); the variant the comments describe is kept
+aside and would need its own registration. No job has been submitted and nothing here is a
+measurement (`record/FLEET.md`, Part B, 2026-12-10T21:10:17Z).
+
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 
 Step 1 swept that setting on the attention kernel alone, per GPU generation, under a
