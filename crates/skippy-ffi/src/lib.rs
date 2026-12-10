@@ -121,8 +121,9 @@ pub use multimodal::{
 };
 pub use receipts::*;
 pub use runtime::{
-    NativeRuntimeLoadError, abi_features, llama_model_is_diffusion, llama_model_is_hybrid,
-    llama_model_is_recurrent, llama_model_meta_val_str, try_abi_features,
+    LlamaLoraAdapter, LlamaModelNEmbdFn, NativeRuntimeLoadError, abi_features,
+    llama_model_is_diffusion, llama_model_is_hybrid, llama_model_is_recurrent,
+    llama_model_meta_val_str, llama_model_n_embd_fn, try_abi_features,
 };
 pub use sampling::{
     GenerationSignalWindow, LogprobEntry, MAX_DRY_SEQUENCE_BREAKER_BYTES,
