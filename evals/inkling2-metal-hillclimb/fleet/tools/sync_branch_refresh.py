@@ -27,7 +27,9 @@ BUNDLES = ['8f4a1385f678', 'e2416e016c21', 'a92194836670', 'b4c2f1b83a40']   # r
 LOCAL_CHECKS = {'r29-local': ('run.sh', 'correctness1.log', 'correctness2.log',
                               'correctness1-failed-launch.log', 'correctness1-failed-launch2.log',
                               'correctness3-kept.log'),   # run 3 = the kept-file check of 2026-12-10T14:05Z
-                'sync-local': ('run.sh', 'correctness.log')}
+                'sync-local': ('run.sh', 'correctness.log'),
+                # the self-test outputs of the r30_closeout H0 fix of 2026-12-10T14:45Z: the new checks FAIL on the old text builders, PASS after
+                'recovery-src': ('r30-closeout-selftest-before-fix.txt', 'r30-closeout-selftest-after-fix.txt')}
 # the KEPT file of round 29 step 2 (the patch, its sha256 note and the two sources; no job definition, no environment)
 KEPT_FILE = 'r29-kept'
 PATTERNS = [

@@ -1,0 +1,38 @@
+the write path on six built cases (KEPT, NEUTRAL, REVERT, a busy node, a wide-standard-error REVERT on a positive mean, and an invalid re-run = UNDECIDED), in a temporary copy:
+  six decisions gathered, none pending, none an invalid first job                  OK
+  decisions KEPT / NEUTRAL / REVERT / NEUTRAL / REVERT / UNDECIDED                 OK
+  the UNDECIDED case is an invalid re-run (V4 spread) labelled "lower bound (node busy)" OK
+  an entry of UNDECIDED devices only: H0 says that no main reference is established, quotes the means for the record, reads no cross-pin difference FAIL
+    - *H0, the main references on the new pin (no threshold):* . Against the standing numbers, taken on the old base (skippy `ebd048c8`, pin `5bacb7c8`, the full stack), the difference is  - a cross-pin difference, never a lever.
+  the all-UNDECIDED entry carries no blank fragment                                FAIL
+    :* . 
+  a mixed entry: H0 keeps the five valid references and differences, then the explicit sentence for the UNDECIDED device FAIL
+    - *H0, the main references on the new pin (no threshold):* M5 Pro A 101.922; M5 Pro B 101.922; M6 b 101.922; M2 Air 101.922; M3 Ultra 101.922. Against the standing numbers, taken on the old base (skippy `ebd048c8`, pin `5bacb7c8`, the full stack), the difference is M5 Pro A +1.922 %; M5 Pro B +1.922 %; M6 b +1.922 %; M2 Air +1.922 %; M3 Ultra +1.922 % - a cross-pin difference, never a lever.
+  the mixed entry carries every number and the decisions                           OK
+  the standard-error note stands on the positive-mean REVERT only (once)           OK
+  a valid device without a standing number: no blank difference fragment           FAIL
+    - *H0, the main references on the new pin (no threshold):* M5 Pro A 101.922. Against the standing numbers, taken on the old base (skippy `ebd048c8`, pin `5bacb7c8`, the full stack), the difference is  - a cross-pin difference, never a lever.
+recorded at 2026-12-10T14:42:47Z: #### Round 30 - the sync bench: the verdict on M1 Ultra (written <NOW>)
+  the all-UNDECIDED entry is recorded in four steps (entry, ledger, verdicts, table) OK
+recorded at 2026-12-10T14:42:47Z: #### Round 30 - the sync bench: the verdict on M5 Pro A, M5 Pro B, M6 b, M2 Air, M3 Ultra (written <NOW>)
+  four steps done (entry, ledger, verdicts, table)                                 OK
+  both Part B entries are in the record with real timestamps, their devices in the asked order OK
+  six ledger lines, one per device, sorted keys, statuses right, the re-run named  OK
+  verdicts.json main_pin: reference_arm sync only for the KEPT device, none for the UNDECIDED device FAIL
+  the standing block of verdicts.json is untouched                                 OK
+  the lab table keeps its standing block and gains the main-pin block              OK
+  the lab table gives the UNDECIDED device no main reference, and every decided device a numeric one FAIL
+     0 of 6) | 101.922 | REVERT | - |
+
+Notes of the main-pin block (one per device):
+
+- **M1 Ultra:** round 30: UNDECIDED - the job and its one re-run are both invalid (V4 spread); nothing is kept or reverted; the job is labelled "lower bound (node busy)"
+- **M2 Air:** round 30: NEUTRAL - sync against main +0.200 % (se 0.000 %, 6 of 6 pairs, robust +0.200 %); the entries are proposed as build inputs only; the main reference is the old mean; the job is labelled "lower bound (node busy)"
+- **M3 Ultra:** round 30: REVERT - sync against main +14.950 % (se 0.787 %, 6 of 6 pairs, robust +14.974 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %) while the paired mean is positive on 6 of 6 pairs - the rule as written, flagged to the operator
+- **M5 Pro A:** round 30: KEPT - sync against main +2.000 % (se 0.000 %, 6 of 6 pairs, robust +2.001 %); the 28 entries are proposed for llama_cpp/patches for this generation; the main reference is the sync mean
+- **M5 Pro B:** round 30: NEUTRAL - sync against main +0.200 % (se 0.000 %, 6 of 6 pairs, robust +0.200 %); the entries are proposed as build inputs only; the main reference is the old mean
+- **M6 b:** round 30: REVERT - sync against main -1.000 % (se 0.000 %, 0 of 6 pairs, robust -1.000 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean
+
+  a second run finds all six recorded and writes nothing                           OK
+  the real record, ledger, verdicts.json and lab table are untouched               OK
+SELFTEST FAILED

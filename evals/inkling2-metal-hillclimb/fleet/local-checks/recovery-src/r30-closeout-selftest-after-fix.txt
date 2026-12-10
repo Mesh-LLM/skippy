@@ -1,0 +1,23 @@
+the write path on six built cases (KEPT, NEUTRAL, REVERT, a busy node, a wide-standard-error REVERT on a positive mean, and an invalid re-run = UNDECIDED), in a temporary copy:
+  six decisions gathered, none pending, none an invalid first job                  OK
+  decisions KEPT / NEUTRAL / REVERT / NEUTRAL / REVERT / UNDECIDED                 OK
+  the UNDECIDED case is an invalid re-run (V4 spread) labelled "lower bound (node busy)" OK
+  an entry of UNDECIDED devices only: H0 says that no main reference is established, quotes the means for the record, reads no cross-pin difference OK
+  the all-UNDECIDED entry carries no blank fragment                                OK
+  a mixed entry: H0 keeps the five valid references and differences, then the explicit sentence for the UNDECIDED device OK
+  the mixed entry carries every number and the decisions                           OK
+  the standard-error note stands on the positive-mean REVERT only (once)           OK
+  a valid device without a standing number: no blank difference fragment           OK
+recorded at 2026-12-10T14:45:01Z: #### Round 30 - the sync bench: the verdict on M1 Ultra (written <NOW>)
+  the all-UNDECIDED entry is recorded in four steps (entry, ledger, verdicts, table) OK
+recorded at 2026-12-10T14:45:01Z: #### Round 30 - the sync bench: the verdict on M5 Pro A, M5 Pro B, M6 b, M2 Air, M3 Ultra (written <NOW>)
+  four steps done (entry, ledger, verdicts, table)                                 OK
+  both Part B entries are in the record with real timestamps, their devices in the asked order OK
+  six ledger lines, one per device, sorted keys, statuses right, the re-run named  OK
+  verdicts.json main_pin: reference_arm sync only for the KEPT device, none for the UNDECIDED device OK
+  the standing block of verdicts.json is untouched                                 OK
+  the lab table keeps its standing block and gains the main-pin block              OK
+  the lab table gives the UNDECIDED device no main reference, and every decided device a numeric one OK
+  a second run finds all six recorded and writes nothing                           OK
+  the real record, ledger, verdicts.json and lab table are untouched               OK
+SELFTEST PASSED
