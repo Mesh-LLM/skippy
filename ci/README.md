@@ -17,9 +17,12 @@ latest run must contain successful plan, summary and every PR matrix job selecte
 by the protected inference ladder. Each job's latest execution governs, including
 successful jobs inherited by partial reruns; a green workflow with skipped jobs
 does not count. Results bind to the current PR head; older runs
-and attempts cannot override newer results. It includes additional automatic PR
-workflows and independent checks/statuses, rather than requiring their names
-in branch protection. The aggregate reads native PR trigger paths for CI,
+and attempts cannot override newer results. GitHub Actions job checks from
+superseded producer runs are ignored even if no replacement job used the same
+name. Inference retries leave the gate pending while the retry is in progress
+or the protected qualification status records an infrastructure retry. It
+includes additional automatic PR workflows and independent checks/statuses,
+rather than requiring their names in branch protection. The aggregate reads native PR trigger paths for CI,
 documentation and images
 from protected workflows, and the inference route from protected
 `.github/path-filters.yml`. Missing matching producers keep it pending even
@@ -307,6 +310,12 @@ write access to this Hugging Face dataset. Only the publisher step receives
 the token. Public receipts contain aggregate results, source and workload
 identities, and verdicts. Native logs, lab receipts, and native access
 credentials stay in their existing systems.
+
+`inference-performance.yml` is manual/reusable and compares protected-main commits or admitted same-repository PR heads
+on one host of a chosen backend at a time; it reports into the run summary and gates nothing
+(see [`INFERENCE_PERFORMANCE.md`](INFERENCE_PERFORMANCE.md)). `inference-performance-nightly.yml`
+runs it every night for main against the commit its last successful run measured, one lane per
+pinned node.
 
 Scheduled, manual and reusable full/candidate validation bypass path selection.
 Tagged releases retain their explicit triggers; llama upgrades run each evening
@@ -659,7 +668,7 @@ Jobs that initialize the shared compiler cache send Cargo and CMake C/C++
 compilation through sccache. Pushes, scheduled runs, and manual runs on protected
 `main` warm the GitHub compiler cache when they build the triggering commit. PRs
 and other builds can read compatible entries. The job log shows the access mode.
-sccache 0.19.0 counts writes skipped in read-only mode as write errors. Quality
+sccache can count writes skipped in read-only mode as write errors. Quality
 canary records cumulative statistics after lint and again after tests, including
 JSON counters in its evidence artifact.
 
@@ -677,8 +686,8 @@ still requires absent `target/llama-upgrade/native`,
 `target/llama-upgrade/cargo` and evidence directories, builds independently and
 executes the full qualification battery; those directories are never cached.
 
-The hosted setup action installs full-SHA-pinned Just 1.58.0. The documentation
-job additionally selects Node.js 22.23.0. Both hosted and native runners restore
+The hosted setup action installs full-SHA-pinned Just 1.59.0. The documentation
+job additionally selects Node.js 22.23.5. Both hosted and native runners restore
 Cargo dependencies, debug artifacts and bounded
 sccache compiler results using the shared cache action. Rust follows
 `rust-toolchain.toml`. Build agents must already provide Git, CMake, Ninja, a
@@ -949,6 +958,15 @@ Preparation regenerates bindings and documentation and updates the portable
 native source-recipe identity used by embedding consumers. Split planning uses
 actual stage graphs, required tensors, activation boundaries and backend
 compatibility. There is no family certification or experimental bypass.
+
+New and continued upgrade PRs include the published llama.cpp release tag and
+short upstream commit in their title, for example
+`Upgrade llama.cpp to v1.1.1 (1579b0254527)`. The description links that release
+and retains the full upstream and qualified candidate SHAs. The publisher matches
+published release tags to the exact qualified commit, peeling annotated tags;
+it does not label an older candidate with the newest release. Explicit commits
+without a matching published release are labeled `unreleased commit`.
+Metadata lookup failures stop publication before any push or PR edit.
 
 On the JY workflow jobs, the default repair command is
 `goose run --with-builtin developer --text`, with the diagnostic

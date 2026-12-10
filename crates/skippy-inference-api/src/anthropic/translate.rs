@@ -179,6 +179,7 @@ fn translate_request(
             extra: BTreeMap::new(),
         }),
         extra: request.extra,
+        request_class: Default::default(),
     })
 }
 

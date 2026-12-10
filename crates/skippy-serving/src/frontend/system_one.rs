@@ -46,16 +46,18 @@ impl StageOpenAiBackend {
 
     fn validate_system_one_request(&self, request: &SystemOneRequest) -> InferenceResult<()> {
         validate_request_fields(request, &self.model_id)?;
-        match &self.mode {
-            InferenceBackendMode::LocalRuntime => Ok(()),
-            InferenceBackendMode::EmbeddedStageZero { config, .. }
-                if config.downstream.is_none() =>
-            {
-                Ok(())
-            }
-            InferenceBackendMode::EmbeddedStageZero { .. } => Err(InferenceError::unsupported(
+        if !self.has_complete_system_one_model() {
+            return Err(InferenceError::unsupported(
                 "System One reads currently require a complete model on one Skippy worker",
-            )),
+            ));
+        }
+        Ok(())
+    }
+
+    fn has_complete_system_one_model(&self) -> bool {
+        match &self.mode {
+            InferenceBackendMode::LocalRuntime => true,
+            InferenceBackendMode::EmbeddedStageZero { config, .. } => config.downstream.is_none(),
         }
     }
 }

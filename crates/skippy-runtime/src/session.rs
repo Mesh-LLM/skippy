@@ -1,6 +1,7 @@
 use crate::native_timing::native_call;
 use std::ffi::CString;
 use std::ptr;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use skippy_ffi::{
@@ -46,6 +47,9 @@ pub struct StageSession {
     pub(crate) dflash: Option<crate::dflash::DFlashSessionLink>,
     /// Split-DFlash feature capture and the rows an earlier stage sent.
     pub(crate) dflash_split: Option<Box<crate::dflash::DFlashSplitSession>>,
+    /// Keeps the native model, its adapters, and any model-borrowing contexts
+    /// alive until this session's context has been freed.
+    pub(crate) _model_owner: Option<Arc<crate::native::StageModelInner>>,
 }
 
 pub struct DecodeBatchRequest<'a> {

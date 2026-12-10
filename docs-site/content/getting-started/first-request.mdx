@@ -63,6 +63,10 @@ error rather than silently changing the request.
 | Anthropic Messages | `POST /v1/messages` | `model`, `messages`, `max_tokens` |
 | Model discovery | `GET /v1/models` | None |
 
+Each loaded model with a known token budget reports `context_window_tokens` in
+its model listing. For generation, this capacity covers both prompt and output
+tokens. For Clef, it covers the rendered state, questions, and choices together.
+
 Send `Content-Type: application/json` for request bodies. Anthropic-compatible
 clients should also send an `anthropic-version` header. Use the model-specific
 request fields for sampling, reasoning, tools, structured output, streaming,

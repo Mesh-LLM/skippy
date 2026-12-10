@@ -89,7 +89,7 @@ impl MultiModelServer {
                 served.backend().http_exchange_policy().is_none() || http_policy.is_some(),
                 "model {id} requested HTTP exchange admission; supply a public-listener policy"
             );
-            let model = ModelObject::try_new(id)?.with_thinking(served.thinking());
+            let model = served.model_object(id)?;
             entries.push((model, served.into_lease()));
         }
         Self::from_backends(entries, http_policy)

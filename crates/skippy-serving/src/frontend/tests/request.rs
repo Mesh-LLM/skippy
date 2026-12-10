@@ -18,6 +18,24 @@ fn chat_runtime_feature_guard_allows_noop_parity_fields() {
     ensure_chat_runtime_features_supported(&request).unwrap();
 }
 
+#[test]
+fn public_response_format_overrides_default_native_constraints() {
+    let defaults = EmbeddedOpenAiRequestDefaults {
+        json_schema: Some(json!({"type":"object", "required":["default_only"]})),
+        ..Default::default()
+    };
+    for format in [json!({"type":"text"}), json!({"type":"json_object"})] {
+        let mut request = chat_request_with(&json!({"response_format":format}));
+        apply_chat_request_defaults(&mut request, &defaults).unwrap();
+        assert!(!request.extra.contains_key("json_schema"));
+        let options = chat_template_options(&request, &defaults).unwrap();
+        assert_eq!(
+            options.json_schema.is_some(),
+            format["type"] == "json_object"
+        );
+    }
+}
+
 /// A one-message chat request with `extra` fields merged in.
 fn chat_request_with(extra: &serde_json::Value) -> GenerationRequest {
     let mut payload = json!({
