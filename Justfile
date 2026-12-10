@@ -131,6 +131,11 @@ lint: llama-prepare
     @cargo fmt --manifest-path skippy-api-rs/Cargo.toml --all --check
     @cargo clippy --manifest-path skippy-api-rs/Cargo.toml --workspace --all-targets -- -D warnings
 
+# Dependency advisories for both workspaces (needs cargo-deny).
+deny:
+    @cargo deny check advisories
+    @cargo deny --manifest-path skippy-api-rs/Cargo.toml --config deny.toml check advisories
+
 test: skippy-api-test
     @cargo test --workspace --no-default-features
     @cargo test --manifest-path skippy-api-rs/Cargo.toml --workspace
