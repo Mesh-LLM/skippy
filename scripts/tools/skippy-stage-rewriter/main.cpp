@@ -245,6 +245,21 @@ bool containsLayerBound(const Expr *expression) {
   return visitor.found();
 }
 
+// A loop that walks a layer-count bound or indexes the model's per-layer
+// tensor array: the recognition shared by every delegated-domain proof.
+bool isLayerDomainLoop(const ForStmt *loop) {
+  const auto *condition =
+      llvm::dyn_cast_or_null<BinaryOperator>(loop->getCond());
+  if (condition == nullptr || condition->getOpcode() != clang::BO_LT) {
+    return false;
+  }
+  if (containsLayerBound(condition->getRHS())) {
+    return true;
+  }
+  const auto *body = llvm::dyn_cast_or_null<CompoundStmt>(loop->getBody());
+  return body != nullptr && containsName(body, "layers");
+}
+
 // Layer-loop bounds of helper bodies that constructor loops delegate their
 // repeating-layer work to. Only callees reached from statements inside the
 // constructor are inspected, so the evidence stays local to the translation
@@ -296,11 +311,9 @@ delegatedLayerLoopBounds(const CompoundStmt *constructor_body,
       if (condition == nullptr || condition->getOpcode() != clang::BO_LT) {
         return true;
       }
-      const auto *body = llvm::dyn_cast_or_null<CompoundStmt>(loop->getBody());
       // Conventional helper layer loops either use a layer-count bound or
       // index the model's per-layer tensor array inside the loop body.
-      if (!containsLayerBound(condition->getRHS()) &&
-          (body == nullptr || !containsName(body, "layers"))) {
+      if (!isLayerDomainLoop(loop)) {
         return true;
       }
       std::string bound =
@@ -708,29 +721,26 @@ std::vector<const ForStmt *> visitCandidateLoops(const Stmt *scope) {
   return std::move(collector.loops);
 }
 
-// Prove the per-visit boundary structure of a whole-model builder whose
-// repeating-layer domains are delegated to helper loops: every domain
-// iteration must snapshot exactly one t_layer_inp slot from one shared visit
-// counter and rebuild the carried activation from a graph-building call
-// before any loop exit. Refusal keeps the unannotated whole-model verdict.
-std::optional<delegated_visit_plan>
-delegatedVisitPlan(const CompoundStmt *constructor_body,
-                   llvm::StringRef activation, ASTContext &context,
-                   const SourceManager &sm, const clang::LangOptions &lang) {
-  const auto carried_name =
-      layerCarriedName(constructor_body, activation, context, sm, lang);
-  if (!carried_name) {
-    return std::nullopt;
-  }
-  const std::string carried = *carried_name;
-  const auto main_file = sm.getFileID(constructor_body->getBeginLoc());
+// Layer-domain helpers that the constructor's own loops delegate their
+// repeating-layer work to: callees with a body in this translation unit,
+// reached from statements inside those loops. The restriction and intent
+// match delegatedLayerLoopBounds. Call sites are kept in source order so a
+// helper's snapshot counter can be proven to alias the constructor's
+// counter and consecutive invocations of one domain can be compared.
+struct delegated_helpers {
+  std::map<const CompoundStmt *, const FunctionDecl *> functions;
+  std::vector<std::pair<const FunctionDecl *, const CallExpr *>> calls;
+};
 
-  // Helper bodies reached only from statements inside the constructor's own
-  // loops, staying inside this translation unit: the same restriction and
-  // intent as delegatedLayerLoopBounds. Call sites are kept so a helper's
-  // snapshot counter can be proven to alias the constructor's counter.
-  std::map<const CompoundStmt *, const FunctionDecl *> helper_functions;
-  std::vector<std::pair<const FunctionDecl *, const CallExpr *>> helper_calls;
+delegated_helpers
+delegatedHelperFunctions(const CompoundStmt *constructor_body,
+                         const SourceManager &sm) {
+  delegated_helpers helpers;
+  if (constructor_body == nullptr) {
+    return helpers;
+  }
+  const auto main_file = sm.getFileID(constructor_body->getBeginLoc());
+  std::set<const CallExpr *> seen;
   for (const ForStmt *loop : visitCandidateLoops(constructor_body)) {
     const auto *body = llvm::dyn_cast_or_null<CompoundStmt>(loop->getBody());
     if (body == nullptr) {
@@ -761,10 +771,45 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
           sm.getFileID(helper_body->getBeginLoc()) != main_file) {
         continue;
       }
-      helper_functions[helper_body] = callee;
-      helper_calls.emplace_back(callee, call);
+      helpers.functions[helper_body] = callee;
+      // A call nested in an inner loop is reached once per enclosing loop;
+      // it is still one call site.
+      if (seen.insert(call).second) {
+        helpers.calls.emplace_back(callee, call);
+      }
     }
   }
+  const auto begin_offset = [&sm](const CallExpr *call) {
+    return fileOffset(call->getBeginLoc(), sm);
+  };
+  std::stable_sort(helpers.calls.begin(), helpers.calls.end(),
+                   [&begin_offset](const auto &left, const auto &right) {
+                     return begin_offset(left.second) <
+                            begin_offset(right.second);
+                   });
+  return helpers;
+}
+
+// Prove the per-visit boundary structure of a whole-model builder whose
+// repeating-layer domains are delegated to helper loops: every domain
+// iteration must snapshot exactly one t_layer_inp slot from one shared visit
+// counter and rebuild the carried activation from a graph-building call
+// before any loop exit. Refusal hands the builder to the whole-model
+// intervention proof, or to a refusal the report gate turns into a hard stop.
+std::optional<delegated_visit_plan>
+delegatedVisitPlan(const CompoundStmt *constructor_body,
+                   llvm::StringRef activation, ASTContext &context,
+                   const SourceManager &sm, const clang::LangOptions &lang) {
+  const auto carried_name =
+      layerCarriedName(constructor_body, activation, context, sm, lang);
+  if (!carried_name) {
+    return std::nullopt;
+  }
+  const std::string carried = *carried_name;
+  const delegated_helpers helpers =
+      delegatedHelperFunctions(constructor_body, sm);
+  const auto &helper_functions = helpers.functions;
+  const auto &helper_calls = helpers.calls;
 
   // Every domain is a compound loop body holding exactly one snapshot. The
   // constructor's domains share one counter; a helper's domain may snapshot
@@ -801,6 +846,14 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
         increment = statement_increment;
       }
       if (snapshot == nullptr) {
+        // A layer domain that never snapshots a visit counter is a domain
+        // this plan cannot annotate. Skipping it would prove a prefix of the
+        // builder's domains and silently leave the rest without boundaries,
+        // so refuse the whole plan: the builder then needs a positive
+        // whole-model proof, or the report gate stops the build.
+        if (isLayerDomainLoop(loop)) {
+          return false;
+        }
         continue;
       }
       if (carried_reference->getDecl()->getNameAsString() != carried) {
@@ -1113,6 +1166,439 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
   }
 
   return delegated_visit_plan{canonical_counter, carried, std::move(domains)};
+}
+
+// `ggml_tensor`, or a pointer, reference or array of it.
+bool isTensorType(clang::QualType type) {
+  for (unsigned depth = 0; depth < 8; ++depth) {
+    if (const auto *pointer = type->getAs<clang::PointerType>()) {
+      type = pointer->getPointeeType();
+    } else if (const auto *reference = type->getAs<clang::ReferenceType>()) {
+      type = reference->getPointeeType();
+    } else if (type->isArrayType()) {
+      type = clang::cast<clang::ArrayType>(type.getTypePtr())->getElementType();
+    } else {
+      break;
+    }
+  }
+  const auto *record = type->getAs<clang::RecordType>();
+  const auto *record_decl = record == nullptr ? nullptr : record->getDecl();
+  return record_decl != nullptr &&
+         record_decl->getNameAsString() == "ggml_tensor";
+}
+
+// Tensor-typed parameters that one of the helper's layer-domain loops
+// reassigns while walking the domain: the parameters that hand the layer
+// activation on across it. Nested loops are not entered, so a parameter
+// counts only when the domain iteration itself carries it.
+std::vector<const ParmVarDecl *>
+domainCarriedParameters(const FunctionDecl *helper) {
+  class Writes final : public RecursiveASTVisitor<Writes> {
+  public:
+    explicit Writes(const FunctionDecl *helper) {
+      for (unsigned index = 0; index < helper->getNumParams(); ++index) {
+        const auto *parameter = helper->getParamDecl(index);
+        if (isTensorType(parameter->getType())) {
+          parameters_.insert(parameter);
+        }
+      }
+    }
+    bool TraverseForStmt(ForStmt *) { return true; }
+    bool TraverseWhileStmt(clang::WhileStmt *) { return true; }
+    bool TraverseDoStmt(clang::DoStmt *) { return true; }
+    bool TraverseCXXForRangeStmt(clang::CXXForRangeStmt *) { return true; }
+    bool VisitBinaryOperator(BinaryOperator *operation) {
+      if (operation->getOpcode() == clang::BO_Assign ||
+          operation->isCompoundAssignmentOp()) {
+        const auto *reference = llvm::dyn_cast<DeclRefExpr>(
+            operation->getLHS()->IgnoreParenImpCasts());
+        const auto *parameter =
+            reference == nullptr
+                ? nullptr
+                : llvm::dyn_cast<ParmVarDecl>(reference->getDecl());
+        if (parameter != nullptr && parameters_.count(parameter) != 0) {
+          written_.push_back(parameter);
+        }
+      }
+      return true;
+    }
+    std::vector<const ParmVarDecl *> written_;
+
+  private:
+    std::set<const ParmVarDecl *> parameters_;
+  } writes(helper);
+  const auto *body = llvm::dyn_cast_or_null<CompoundStmt>(helper->getBody());
+  for (const ForStmt *loop : visitCandidateLoops(body)) {
+    if (isLayerDomainLoop(loop)) {
+      writes.TraverseStmt(const_cast<Stmt *>(loop->getBody()));
+    }
+  }
+  std::sort(writes.written_.begin(), writes.written_.end());
+  writes.written_.erase(std::unique(writes.written_.begin(),
+                                    writes.written_.end()),
+                        writes.written_.end());
+  return std::move(writes.written_);
+}
+
+// How a constructor statement intervenes on a carrier variable.
+enum class intervention_kind { written, addressed, rebound };
+
+struct carrier_intervention {
+  uint64_t offset = 0;
+  intervention_kind kind = intervention_kind::written;
+  const Stmt *node = nullptr;
+  const VarDecl *variable = nullptr;
+};
+
+// The statement a block holds directly around a node, so evidence can quote
+// what the constructor does rather than a bare operator. Declarations count
+// as their statement: `t * v = f(&x);` is the evidence for `&x`.
+const Stmt *enclosingBlockStatement(const Stmt *node, ASTContext &context) {
+  clang::DynTypedNode current = clang::DynTypedNode::create(*node);
+  for (unsigned depth = 0; depth < 64; ++depth) {
+    const auto parents = context.getParents(current);
+    if (parents.empty()) {
+      return nullptr;
+    }
+    if (parents[0].get<CompoundStmt>() != nullptr) {
+      return current.get<Stmt>();
+    }
+    current = parents[0];
+  }
+  return nullptr;
+}
+
+std::string evidenceText(const Stmt *statement, const SourceManager &sm,
+                         const clang::LangOptions &lang) {
+  const std::string text =
+      statement == nullptr
+          ? std::string()
+          : sourceText(statement->getSourceRange(), sm, lang);
+  std::string line;
+  for (const char ch : text) {
+    if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+      if (!line.empty() && line.back() != ' ') {
+        line.push_back(' ');
+      }
+      continue;
+    }
+    line.push_back(ch);
+  }
+  if (!line.empty() && line.back() == ' ') {
+    line.pop_back();
+  }
+  constexpr size_t limit = 160;
+  if (line.size() > limit) {
+    line = line.substr(0, limit) + "...";
+  }
+  return line;
+}
+
+// Prove that a whole-model builder's delegated layer domains cannot carry
+// block boundaries. A layer-domain helper hands its activation on through a
+// tensor parameter it reassigns while walking the domain, and the domains of
+// one builder chain only when every later invocation receives exactly the
+// variable the previous one left, untouched in between: block boundaries
+// require each entry to be the previous exit. Graph work that replaces,
+// writes, or lets a callee rebind that carrier between consecutive
+// invocations breaks the chain, so no boundary sequence can partition the
+// builder and the graph is whole-model. Consecutive invocations are
+// neighbouring call sites, and a site that is the only one of its domain in
+// its innermost loop repeats across that loop's back edge. Returns the
+// evidence of the first proven intervention in source order; no evidence
+// means the builder stays unproven.
+std::optional<std::string> delegatedDomainIntervention(
+    const CompoundStmt *constructor_body, ASTContext &context,
+    const SourceManager &sm, const clang::LangOptions &lang,
+    const delegated_helpers &helpers) {
+  if (constructor_body == nullptr) {
+    return std::nullopt;
+  }
+  class Interventions final : public RecursiveASTVisitor<Interventions> {
+  public:
+    Interventions(ASTContext &context, const SourceManager &sm)
+        : context_(context), sm_(sm) {}
+
+    bool TraverseLambdaExpr(clang::LambdaExpr *) { return true; }
+
+    bool VisitUnaryOperator(UnaryOperator *operation) {
+      // `&x` as a call argument is judged by that call's parameter type;
+      // anywhere else the address escapes into a pointer.
+      if (operation->getOpcode() == clang::UO_AddrOf &&
+          !isCallArgument(operation)) {
+        record(operation, operation->getSubExpr(),
+               intervention_kind::addressed);
+      }
+      return true;
+    }
+
+    bool VisitBinaryOperator(BinaryOperator *operation) {
+      if (operation->getOpcode() == clang::BO_Assign ||
+          operation->isCompoundAssignmentOp()) {
+        record(operation, operation->getLHS(), intervention_kind::written);
+      }
+      return true;
+    }
+
+    bool VisitCallExpr(CallExpr *call) {
+      const FunctionDecl *callee = directCallee(call);
+      for (unsigned index = 0; index < call->getNumArgs(); ++index) {
+        const Expr *argument = call->getArg(index)->IgnoreParenImpCasts();
+        const auto *address = llvm::dyn_cast<UnaryOperator>(argument);
+        if (address != nullptr && address->getOpcode() != clang::UO_AddrOf) {
+          address = nullptr;
+        }
+        clang::QualType type;
+        if (callee == nullptr || index >= callee->getNumParams()) {
+          // The variable's value passed to an unknown callee is a read; its
+          // address is not.
+          if (address == nullptr) {
+            continue;
+          }
+        } else {
+          type = callee->getParamDecl(index)->getType();
+        }
+        // A callee can rebind the caller's variable only through a
+        // reference, or through a pointer that reaches the variable: its
+        // address handed to any pointer parameter, or the variable itself
+        // handed to a pointer-to-pointer or reference parameter.
+        const bool rebinds =
+            type.isNull()
+                ? true
+                : (type->isReferenceType() ||
+                   (type->isPointerType() &&
+                    (address != nullptr ||
+                     type->getPointeeType()->isPointerType() ||
+                     type->getPointeeType()->isReferenceType())));
+        if (rebinds) {
+          record(call, address != nullptr ? address->getSubExpr() : argument,
+                 intervention_kind::rebound);
+        }
+      }
+      return true;
+    }
+
+    std::vector<carrier_intervention> found;
+
+  private:
+    bool isCallArgument(const Expr *expression) const {
+      const Expr *current = expression;
+      for (unsigned depth = 0; depth < 16; ++depth) {
+        const auto parents = context_.getParents(*current);
+        if (parents.empty()) {
+          return false;
+        }
+        if (parents[0].get<CallExpr>() != nullptr) {
+          return true;
+        }
+        const Expr *parent = parents[0].get<Expr>();
+        if (parent == nullptr ||
+            !llvm::isa<clang::ImplicitCastExpr, clang::ParenExpr,
+                       clang::FullExpr>(parent)) {
+          return false;
+        }
+        current = parent;
+      }
+      return false;
+    }
+
+    void record(const Stmt *node, const Expr *operand,
+                intervention_kind kind) {
+      const auto *reference = llvm::dyn_cast<DeclRefExpr>(
+          operand->IgnoreParenImpCasts());
+      const auto *variable =
+          reference == nullptr
+              ? nullptr
+              : llvm::dyn_cast<VarDecl>(reference->getDecl());
+      const auto offset = fileOffset(node->getBeginLoc(), sm_);
+      if (variable == nullptr || !offset) {
+        return;
+      }
+      found.push_back(carrier_intervention{*offset, kind, node, variable});
+    }
+
+    ASTContext &context_;
+    const SourceManager &sm_;
+  } interventions(context, sm);
+  interventions.TraverseStmt(const_cast<CompoundStmt *>(constructor_body));
+
+  // [begin, end) source byte range of a node.
+  const auto node_range = [&sm, &lang](const Stmt *node)
+      -> std::optional<std::pair<uint64_t, uint64_t>> {
+    const auto range = tokenRange(node->getSourceRange(), sm, lang);
+    if (!range) {
+      return std::nullopt;
+    }
+    return std::pair<uint64_t, uint64_t>{range->first,
+                                         range->first + range->second};
+  };
+  const auto loop_body = [](const Stmt *loop) -> const Stmt * {
+    if (const auto *for_loop = llvm::dyn_cast<ForStmt>(loop)) {
+      return for_loop->getBody();
+    }
+    if (const auto *while_loop = llvm::dyn_cast<clang::WhileStmt>(loop)) {
+      return while_loop->getBody();
+    }
+    if (const auto *do_loop = llvm::dyn_cast<clang::DoStmt>(loop)) {
+      return do_loop->getBody();
+    }
+    return llvm::dyn_cast<clang::CXXForRangeStmt>(loop) != nullptr
+               ? llvm::cast<clang::CXXForRangeStmt>(loop)->getBody()
+               : nullptr;
+  };
+  const auto innermost_loop = [&context, &loop_body](const Stmt *node)
+      -> const Stmt * {
+    const Stmt *current = node;
+    for (unsigned depth = 0; current != nullptr && depth < 64; ++depth) {
+      const auto parents = context.getParents(*current);
+      if (parents.empty()) {
+        return nullptr;
+      }
+      const Stmt *parent = parents[0].get<Stmt>();
+      if (parent == nullptr) {
+        return nullptr;
+      }
+      if (loop_body(parent) != nullptr) {
+        return parent;
+      }
+      current = parent;
+    }
+    return nullptr;
+  };
+
+  // Source order keeps the evidence of a run reproducible.
+  std::vector<std::pair<uint64_t, const FunctionDecl *>> ordered;
+  for (const auto &[helper_body, helper] : helpers.functions) {
+    (void)helper_body;
+    const auto offset = fileOffset(helper->getBeginLoc(), sm);
+    if (offset) {
+      ordered.emplace_back(*offset, helper);
+    }
+  }
+  std::sort(ordered.begin(), ordered.end(),
+            [](const auto &left, const auto &right) {
+              return left.first < right.first;
+            });
+
+  using region = std::pair<uint64_t, uint64_t>;
+  for (const auto &[helper_offset, helper] : ordered) {
+    (void)helper_offset;
+    const auto parameters = domainCarriedParameters(helper);
+    if (parameters.empty()) {
+      continue;
+    }
+    std::vector<const CallExpr *> sites;
+    for (const auto &[callee, call] : helpers.calls) {
+      if (callee == helper) {
+        sites.push_back(call);
+      }
+    }
+    if (sites.empty()) {
+      continue;
+    }
+    // Invocation pairs in execution order, each with the source ranges a
+    // statement lies in when it runs between the two invocations.
+    std::vector<std::pair<const CallExpr *, const CallExpr *>> pairs;
+    std::vector<std::vector<region>> between;
+    for (size_t index = 1; index < sites.size(); ++index) {
+      const auto previous = node_range(sites[index - 1]);
+      const auto next = node_range(sites[index]);
+      if (previous && next && previous->second <= next->first) {
+        pairs.emplace_back(sites[index - 1], sites[index]);
+        between.push_back({{previous->second, next->first}});
+      }
+    }
+    for (const CallExpr *site : sites) {
+      const Stmt *loop = innermost_loop(site);
+      const Stmt *body = loop == nullptr ? nullptr : loop_body(loop);
+      const auto site_range = node_range(site);
+      const auto body_range = body == nullptr ? std::nullopt : node_range(body);
+      if (!body_range || !site_range || site_range->first < body_range->first ||
+          site_range->second > body_range->second) {
+        continue;
+      }
+      bool shared_domain = false;
+      for (const CallExpr *other : sites) {
+        const auto other_range =
+            other == site ? std::nullopt : node_range(other);
+        if (other_range && body_range->first <= other_range->first &&
+            other_range->second <= body_range->second) {
+          shared_domain = true;
+        }
+      }
+      if (shared_domain) {
+        continue;
+      }
+      pairs.emplace_back(site, site);
+      between.push_back({{body_range->first, site_range->first},
+                         {site_range->second, body_range->second}});
+    }
+
+    const std::string helper_name = helper->getQualifiedNameAsString();
+    static const char *const kinds[] = {"written", "addressed", "rebound"};
+    for (size_t index = 0; index < pairs.size(); ++index) {
+      const auto &[previous, next] = pairs[index];
+      for (const ParmVarDecl *parameter : parameters) {
+        const unsigned position = parameter->getFunctionScopeIndex();
+        if (position >= previous->getNumArgs() ||
+            position >= next->getNumArgs()) {
+          continue;
+        }
+        const auto *carried_in = llvm::dyn_cast<DeclRefExpr>(
+            previous->getArg(position)->IgnoreParenImpCasts());
+        const auto *carried_out = llvm::dyn_cast<DeclRefExpr>(
+            next->getArg(position)->IgnoreParenImpCasts());
+        if (carried_out == nullptr) {
+          // The domain is re-entered on a tensor built after the previous
+          // domain exited, so the entry can never be the previous exit.
+          return "intervened_domain_activation: " + helper_name +
+                 " is re-entered with " +
+                 evidenceText(next->getArg(position), sm, lang) +
+                 " instead of the previous domain's exit";
+        }
+        if (carried_in == nullptr) {
+          continue;
+        }
+        const auto *carrier = llvm::cast<VarDecl>(carried_out->getDecl());
+        if (carried_in->getDecl() != carrier) {
+          return "intervened_domain_activation: " + helper_name +
+                 "'s carrier changes from " +
+                 carried_in->getDecl()->getNameAsString() + " to " +
+                 carrier->getNameAsString() + " between invocations";
+        }
+        // The statements holding the two invocations are not between them:
+        // `carrier = helper(carrier)` is the handoff itself, not an
+        // intervention on it.
+        const Stmt *handoffs[2] = {enclosingBlockStatement(previous, context),
+                                   enclosingBlockStatement(next, context)};
+        for (const carrier_intervention &intervention : interventions.found) {
+          if (intervention.variable != carrier) {
+            continue;
+          }
+          const Stmt *statement =
+              enclosingBlockStatement(intervention.node, context);
+          if (statement != nullptr &&
+              (statement == handoffs[0] || statement == handoffs[1])) {
+            continue;
+          }
+          const bool in_between = std::any_of(
+              between[index].begin(), between[index].end(),
+              [&intervention](const region &range) {
+                return range.first < intervention.offset &&
+                       intervention.offset < range.second;
+              });
+          if (!in_between) {
+            continue;
+          }
+          return "intervened_domain_activation: " + carrier->getNameAsString() +
+                 " is " + kinds[static_cast<int>(intervention.kind)] +
+                 " between " + helper_name + " invocations: " +
+                 evidenceText(statement, sm, lang);
+        }
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 class FactVisitor final : public RecursiveASTVisitor<FactVisitor> {
@@ -2208,6 +2694,33 @@ public:
       auto visits = delegatedVisitPlan(constructor_body, *activation, context,
                                        sm, lang);
       if (!visits) {
+        // The layer domains are proven, but the counter that orders their
+        // boundaries is not. Reporting "supported" here shipped builders with
+        // no block boundaries at all: the graph filter then cannot partition
+        // them, their per-layer state effects never register, and nothing
+        // fails. The builder is whole-model only when its domains provably
+        // cannot chain; anything else is refused, and the report gate stops
+        // the build.
+        const auto intervention = delegatedDomainIntervention(
+            constructor_body, context, sm, lang,
+            delegatedHelperFunctions(constructor_body, sm));
+        if (!intervention) {
+          std::string domains;
+          for (const auto &evidence : report.proof.scope_evidence) {
+            if (!domains.empty()) {
+              domains += ", ";
+            }
+            domains += evidence;
+          }
+          refuse(report, "cannot prove the delegated visit counter for layer "
+                         "domains: " + domains);
+          reports_.push_back(std::move(report));
+          return;
+        }
+        // Graph work between consecutive domain invocations intervenes on
+        // the carried activation, so no block boundary sequence can make
+        // each entry the previous exit: the graph stays whole-model.
+        report.proof.scope_evidence.emplace_back(*intervention);
         report.verdict = "supported_whole_model";
         reports_.push_back(std::move(report));
         return;
