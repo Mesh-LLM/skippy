@@ -485,6 +485,94 @@ Every number below is read from the device's own job log (`record/results/fleet-
   always skipped by the exporter. The round-30 runs: `fleet-r30-m5pro-a.json` `45d92ef1a9a8491fa8d73a3132d559e0`,
   `fleet-r30-m5pro-b.json` `2658a3a9b28d4226902540e5fe1ad2b7`, `fleet-r30-m6b.json` `6ec71e5c815f400583301b862dbab330`.
 
+#### The sync branch refreshed and pushed: round 30 on three devices, both M5 Pro sweeps, the close-out tools and the record's own incident (written 2026-12-10T12:03:47Z)
+
+- `origin/inkling2-fleet-sync` stands at `2d8c739f` (pushed 12:02:55Z: `6c4a8f7d` -> `864d23dc` -> `2d8c739f`). `origin/main` is still
+  `3cd73430`, an ancestor of the branch - nothing to rebase. Nothing is merged and no pull request is opened.
+- **`864d23dc` carries:** the three round-30 result files and their verdicts; both M5 Pro sweep results
+  (`fleet-r29-tune-m5pro-a.json`, `fleet-r29-tune-m5pro-b.json`) and the M3 Ultra sweep result; the record with its Part B entries
+  since 11:04Z (the M3 Ultra sweep, the four sweeps, the record-integrity disclosure, the three round-30 verdicts, both M5 Pro sweeps,
+  the heartbeat succession); the ledger; `verdicts.json` with the main-pin block; the lab table with its second block; the complete
+  `mlflow-runs.json`; the tools (`r30_verdict.py`, `r30_closeout.py`, `table.py`, `reduce.py`, `mlflow_export.py`,
+  `submit_r29_sweeps.py`, `sync_branch_refresh.py`); six job logs; the round-29 sweep bundle `a92194836670`; the state file as of its
+  11:56:56Z status read; and the README's "Round 30 so far" table with the two facts for a reviewer (the ported set is faster than main on every pair
+  measured; main is the slower base today).
+- **`2d8c739f`:** the refresh tool's secret-name pattern, corrected before the push (below).
+- **`tools/sync_branch_refresh.py`** is the refresh in one step. It copies the record, the tools, the state file, the job logs and the
+  named bundles into the review worktree - never a job definition or a submit record, which carry their environment - then scans
+  every added or changed file for credential formats and prints NAMES ONLY; a hit of a credential format stops before the commit. It
+  pushes one refspec only: the review branch.
+- **The scan of this refresh:** no credential format in any of the 49 files. Eight name-only hits, each reviewed line by line with the
+  value masked: all are C++ identifiers of the patch files (`device_token`, `n_block_tokens`, `has_token`, `use_token`, `n_token`) or
+  the name of a knob read with `getenv` (`SKIPPY_DSPARK_DEVICE_TOKENS`, a switch that takes `0` or `1`); none is a key. A self-test of
+  the scanner - every pattern against a sample built on the spot - showed that the name pattern missed underscore-prefixed names
+  (`SOMETHING_API_KEY = ...`); the pattern was corrected and the scan repeated before the push.
+
+#### Round 29 — step 2: registered, built, checked locally and submitted on M5 Pro A, M5 Pro B and M6 b (written 2026-12-10T12:52:45Z; nothing of the step is measured yet)
+
+- **Registered before any code:** Part A, "Round 29 — step 2: the candidate rows, the measurement switch and the in-situ A/B",
+  written 2026-12-10T12:29:41Z (ledger line 80, `fleet-r29 STEP2_PREREGISTERED`, 12:30:08Z). The pass that wrote it started from the
+  state file's plan item 3: "pre-register first, then build".
+- **The candidate** (`recovery-src/r29-candidate/dspark-favec-fleet-rows.patch`, sha256
+  `240a88ef037ee742dc1b7771a1421d0bc6b46b22124229f38bc4d173dfcbfec2`): one file, `ggml/src/ggml-metal/ggml-metal-tuning.cpp`, built by
+  `tools/make_r29_patch.py` from the pristine file (`git show HEAD:<path>` of `worktree/.deps/llama.cpp` at `a084485ad`; pristine sha256
+  `b96a167f…`; 1175 lines, 1244 after). Three changes, as registered: the family-10 row for (q4_0, 128, 128) at bucket (KV 2, batch 4)
+  becomes (2, 4); a family-11 row for the same key with (2, 4); the switch `GGML_METAL_FA_VEC_CFG=<Q>,<NE>` acting on exactly that lookup key
+  (every other lookup keeps the table's answer, so the `table` arm repeats the behaviour before the round), with the once-per-process line
+  `FA_VEC_CFG q=<Q> ne=<NE>` and the pick line `FA_VEC_PICK … src=<row|default|baseline|switch>`.
+- **The bundle `b4c2f1b83a40`** (`tools/make_r29.py`): the round-27 bundle `8f4a1385f678` with its candidate replaced in place - 28 files, the
+  harness `run_ab_m5pro15.sh` byte-identical, 10 chunks. The three specs (`recovery-src/specs/r29-favec-{m5pro-a,m5pro-b,m6b}.json`, mode 600)
+  come from the round-27 specs of the two M5 Pro nodes and the round-28 spec of the M6 b; each command differs from its template in exactly
+  four lines (candidate, patch list, arms, proof grep).
+- **The local gate, as registered, held before any submit** (the M5 Max, GPU family 10, loaded at 1.8-5 - the local tokens/s never count):
+  - run 1, the arms of the `m5pro-a` spec, 12:35:07Z-12:36:45Z, harness rc=0; run 2, the arms of the `m6b` spec (table = (1, 1)),
+    12:45:48Z-12:47:24Z, rc=0. In each: "candidate binaries differ from the fixed stack"; ids `280359ac9279c7e0`, 55 of 55 accepted, in all
+    seven runs (`old-d7`, the three warm-ups, `new-defaults-d7`, `new-table-d7`, `new-alt-d7`).
+  - the proof lines: a `defaults` run prints `FA_VEC_PICK fam=10 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=2 ne=4 src=row` and no `FA_VEC_CFG`
+    line (the new row acted at the fleet point); `table` prints `FA_VEC_CFG q=1 ne=4` (run 1) and `q=1 ne=1` (run 2) and the fleet key
+    with `src=switch`; `alt` prints `FA_VEC_CFG q=4 ne=4`; the old binary prints none.
+  - **the fleet point's lookup key is (KV bucket 2, batch bucket 4), as registered - the registration needed no correction.**
+  - Two launches of `r29-local/run.sh` failed before run 1 (12:33:38Z, 12:33:57Z), a fault of the launcher and not of the candidate: the
+    spec-reading program was fed to `read` instead of being run, then the five-word patch list displaced the fields so that bash ran a patch
+    file as a script. That file contains no `$` and no backtick, so nothing was substituted; what ran was a `diff --git …` usage error and
+    failed lookups - no side effect. The harness
+    never started; both logs are kept (`correctness1-failed-launch.log`, `correctness1-failed-launch2.log`); the launcher now names the
+    harness only from the bundle, demands exactly five patch names and has a parse-only mode.
+- **Submitted once each at 12:49:20Z, 12:49:22Z and 12:49:24Z** by `tools/submit_r29_favec.py` (a dry run first; the tool re-validates the
+  specs against the registration, decodes the chunks and compares them with the bundle tar, checks the candidate member's sha256, and
+  re-reads the local gate from the run's output files): M5 Pro A `job_wc0j6qrwhvg361r` (`macmini-g2hg9f`), M5 Pro B `job_pcgbr895yd7a0yg`
+  (`macmini-hk732f`), M6 b `job_xjjsta353h4x60f` (`macmini-2x4jx1`). All three were running at 12:49:50Z. Their result files will be
+  `fleet-r29-m5pro-a.json`, `fleet-r29-m5pro-b.json`, `fleet-r29-m6b.json`; the verdict tool is `tools/r29_verdict.py` (it writes nothing).
+- **Flagged to the operator - the V2 reading, fixed before measurement.** The registered sentence names "old against defaults", but in the
+  four-arm design `defaults` is the candidate itself, so read literally the reference check would compare the candidate's gain with the
+  device's null reference (on the M6 b, expected about +6 % against +1.79 %, that would mark every job invalid). The reference pair is read on
+  `table` against `old` over the six pairs (within 2.5 % of the device's reference, se at most 1.5 %); the literal pair (`defaults` against
+  `old`) is computed and reported, never deciding. Both readings come from the same logs, so nothing is lost whichever the operator prefers.
+- **Tools:** `tools/record_part_a.py` (a Part A registration inserted as one block; the bytes outside it asserted identical),
+  `tools/ledger_line.py`, `tools/make_r29_patch.py`, `tools/make_r29.py`, `tools/r29_verdict.py` (self-test: twenty-one checks - seventeen on
+  cases built from the recorded round-27 log of node A, four hashes of the real record before and after), `tools/submit_r29_favec.py`. `tools/reduce.py` now
+  pairs every arm against `old`, `stock` and `table` and copies the `KNOBPROOF` lines into the result (`ab.knobproof`); all 51 existing job logs
+  reduce to the same output as the committed copy apart from that new key, and no existing result file was rewritten.
+- **Not in this entry: a measurement of the candidate.** The size expected is an inference from the sweep (about +2.2 % on the M5 Pros, about
+  +6 % on the M6 b). M1 Ultra and M2 Air are not in this step.
+
+#### Round 30 — the M2 Air job is INVALID by the rule as written: one re-run (written 2026-12-10T12:52:45Z; job `job_nap455jbe5y0r9v`)
+
+- `job_nap455jbe5y0r9v` ended 12:27:16Z after 91 minutes (status succeeded, "done (failed arms: 0)"). Its log is copied
+  (`job-logs/job_nap455jbe5y0r9v.log`, 30377 bytes) and reduced to `record/results/fleet-r30-m2air.json`; logged to MLflow in the same
+  step (run `b66dd54c86624c7796e06461e2324b6d`; 51 runs).
+- **What the job shows:** main as it stands (`old`) 15.519 tok/s, main plus the ported set (`sync`) 15.577 tok/s; paired mean +0.675 %,
+  standard error 2.165 %, 3 of 6 pairs (-8.176, +7.541, +1.012, -0.085, +4.283, -0.527); robust means 15.055 and 15.577 (+3.467 %). Ids
+  `280359ac9279c7e0` in all 13 records, the proof lines in every `sync` run - V1, V2 and the proof hold.
+- **Why it is invalid:** V4. The `old` arm's spread is 20.33 % (first run 17.838, the other five 14.683-15.361; the limit is 12 %); the `sync`
+  arm's spread is 7.86 %. The settle gave up after 2412 s: the one-minute load was 2.25 against the limit 1.5 (loads at start 2.25, 2.18,
+  2.26; at the end 1.92, 1.97, 1.91; the thermal record is clean). This is the node's standing condition, not a fault of the job.
+- **Not a decision.** `tools/r30_closeout.py` records nothing for an invalid first job. The one allowed re-run was issued at 12:48:18Z:
+  `jy rerun job_nap455jbe5y0r9v` -> `job_9gc43gyzqj41gxf`, queued behind the M2 Air sweep `job_eqd228pm0endsy5` (running since 12:27:48Z).
+  Its result file will be `fleet-r30-m2air-rerun.json`, read by the same rules; an invalid re-run is UNDECIDED. There is no second submit.
+- For context only, on a node that did not settle and so not a number for any table: main's 15.519 against the standing lower bound of the old
+  base (14.886) is +4.252 %.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
@@ -2033,6 +2121,104 @@ these jobs had been read). Found by a synthetic test of the gate recorder on a f
 - *measured*: 36 cells, 0 dropped as untrusted, 0 cooldown lines, 0 throttling warnings; build 14 s, sweep 285 s on a Mac18,5; files `/tmp/fleet-r29-tune-m6b-sweep.log`, `/tmp/fleet-r29-tune-m6b-rows.txt`.
 - the rows the tuner itself emitted for this machine (2): { { GGML_METAL_DEVICE_GENERIC, GGML_TYPE_Q4_0, 128, 128, -1, 0 }, { 1, 4 } }; { { GGML_METAL_DEVICE_GENERIC, GGML_TYPE_Q4_0, 128, 128, -1, 1 }, { 2, 4 } }
 - *decision by the registered rule* (read on first job): G1_PASS on first job: family 11; table at the fleet point (1, 1) by baseline (no row for family 11); KV 3072 cell best (2, 4) +81.3 % (noise 0.1 %), KV 8192 cell best (2, 4) +83.7 % (noise 0.0 %). Next: step 2 for this family after the final verdicts of rounds 26 and 27: the candidate row `{ { 11, GGML_TYPE_Q4_0, 128, 128, 2, 4 }, { 2, 4 } }`; `alt` (4, 4).
+
+#### Round 29 — step 2: the candidate rows, the measurement switch and the in-situ A/B (registered 2026-12-10T12:29:41Z, before any code, before any spec and before any job of the step)
+
+**Registered before any code of the step.** When this was written no patch of step 2 existed, no spec had been generated and
+no step-2 job had been submitted. The only data of the round are four step-1 sweeps (M6 b, M3 Ultra, M5 Pro A, M5 Pro B);
+the M1 Ultra and M2 Air sweeps are queued and not read. The registered text above (steps 2-4, H1, H2, V1, V2, the decision
+rule) is applied as written. This entry adds what it leaves open - the concrete rows, the switch, the reference values and
+the specs - and fixes two readings before anything is measured; each is marked *FIXED BEFORE MEASUREMENT*.
+
+**1. The candidate: one backend patch file, `dspark-favec-fleet-rows.patch`, applied after the twenty-one patches of the
+kept stack.** It changes one file, `ggml/src/ggml-metal/ggml-metal-tuning.cpp`.
+
+- *(a) The rows* (*measured* in that file at `a084485ad`; no patch of the queue or of the stack touches it, and it is
+  byte-identical on main's prepared tree `9c7bb40d`):
+  - family 10 (M5 Pro): its exact row for (q4_0, 128, 128) at the bucket (KV 2, batch 4) changes its configuration from
+    (1, 4) to (2, 4) - the line `{ { 10, GGML_TYPE_Q4_0, 128, 128, 2, 4 }, { 1, 4 } },` becomes
+    `{ { 10, GGML_TYPE_Q4_0, 128, 128, 2, 4 }, { 2, 4 } },`;
+  - family 11 (M6): one new row at the end of the table, `{ { 11, GGML_TYPE_Q4_0, 128, 128, 2, 4 }, { 2, 4 } },` (today
+    the family has no row and takes the baseline (1, 1)).
+  Nothing else in the table changes: one-token steps, KV lengths below 1024 and every other bucket keep today's answer.
+- *(b) The switch* `GGML_METAL_FA_VEC_CFG=<Q>,<NE>` (measurement only): it acts on exactly the lookup key of these rows -
+  type q4_0, head 128, KV-length bucket 2 (4096 to 16383), batch bucket 4 (5 tokens and more) - on any GPU family. Every
+  other lookup keeps the table's answer, so the arm `table` repeats the behaviour before the round at every lookup. Legal
+  values: Q one of 1, 2, 4 and NE one of 1, 2, 4, written `<Q>,<NE>`. Unset or empty: nothing changes. A value outside the
+  legal set is ignored (the table decides) and says so in one line `FA_VEC_SWITCH_INVALID`. The first time the switch acts
+  in a process it prints one proof line `FA_VEC_CFG q=<Q> ne=<NE>`; a run in which it never acts prints no such line.
+- *(c) The pick line* (so that a default can prove itself, as the round-25 default does): the candidate binary prints, once
+  per distinct lookup key and process, `FA_VEC_PICK fam=<family> type=<type> dk=<dk> dv=<dv> kvb=<KV bucket> qb=<batch
+  bucket> q=<Q> ne=<NE> src=<row|default|baseline|switch>`. The `old` binary prints none of these lines.
+
+**2. The configurations per device** (*measured*, step 1; "the sweep cell" is the cell KV 3072, batch 8, as registered):
+
+| device (step-1 job) | GPU family | `table`: the table today | `defaults`: the candidate row | `alt`: second-fastest | the candidate in the cell |
+|---|---|---|---|---|---|
+| M5 Pro A (`job_nngn05ght82x1r9`) | 10 | (1, 4) | (2, 4) | (4, 4) | +26.868 %: 274.3 us against 348.0 us; (4, 4) 279.7 us; noise 1.3 % |
+| M5 Pro B (`job_rhyhwa5v9kzyfcf`) | 10 | (1, 4) | (2, 4) | (4, 4) | +27.822 %: 276.4 us against 353.3 us; (4, 4) 279.8 us; noise 0.6 % |
+| M6 b (`job_pcya51xp41nqvwr`) | 11 | (1, 1) | (2, 4) | (4, 4) | +81.35 %: 326.0 us against 591.2 us; (4, 4) 357.2 us; noise 0.1 % |
+
+`alt` is (4, 4) on all three: the second-fastest configuration of the cell, different from the candidate and from the
+table's. The fastest configuration of the cell KV 8192 is (2, 4) on M5 Pro A and the M6 b and (4, 4) on M5 Pro B; it is
+recorded with the step-1 results and is not an arm here.
+
+**3. The jobs.** One per device, submitted once: `skippy-inkling2-ab15-fleet-r29-favec-<device>-<bundle id>`, on the
+nodes macmini-g2hg9f (M5 Pro A), macmini-hk732f (M5 Pro B) and macmini-2x4jx1 (M6 b); result files
+`record/results/fleet-r29-<device>.json` (a re-run: `-rerun`). The specs are the round-27 specs of the same nodes (M5 Pro A
+`job_j76qky2q7ktmtj6`, M5 Pro B `job_3yhjk7x41fa0a7r`) and the round-28 spec of the M6 b (`job_j62xavvaf1rnsyt`), changed
+only in the name, `INKLING2_CANDIDATE`, `INKLING2_PATCHES` (the four drafter patches plus the candidate file),
+`INKLING2_NEW_ENV` (the arms), the proof grep of the job's `KNOBPROOF` loop (it gains `FA_VEC_CFG|FA_VEC_PICK` and keeps up
+to 24 distinct lines instead of 12) and the bundle. The harness is the round-27 harness byte for byte: the seventeen base
+patches, then the four drafter patches, then the candidate. Arms as the harness interleaves them, six repetitions:
+`old-d7` | `new-defaults-d7` | `new-table-d7` | `new-alt-d7`. `INKLING2_NEW_ENV`: M5 Pro A and M5 Pro B
+`defaults:;table:GGML_METAL_FA_VEC_CFG=1,4;alt:GGML_METAL_FA_VEC_CFG=4,4`; M6 b
+`defaults:;table:GGML_METAL_FA_VEC_CFG=1,1;alt:GGML_METAL_FA_VEC_CFG=4,4`. Budget 14400 s per job.
+
+*Before any submit:* the local build and the correctness run on the M5 Max (GPU family 10) - the four arms, one repetition
+each, settle skipped, its tokens/s never count - must show identical ids `280359ac9279c7e0` in every arm and the proof
+lines of V1 below. If it shows that the fleet point's lookup key is not (KV bucket 2, batch bucket 4), this registration is
+corrected before any job is submitted; nothing will have been measured.
+
+**4. V1 and V2, made concrete.**
+
+- *V1:* `ab rc=0`; the binaries differ (the harness stops otherwise); the ids in every record; the proof lines read from
+  the job's `KNOBPROOF` lines: `FA_VEC_CFG q=1 ne=4` in every `table` run and `FA_VEC_CFG q=4 ne=4` in every `alt` run of
+  the M5 Pros (the M6 b: `q=1 ne=1` for `table`); no `FA_VEC_CFG` line in any `defaults` run. And - *FIXED BEFORE
+  MEASUREMENT*, the proof that the candidate acted - in every `defaults` run the `FA_VEC_PICK` line of the fleet point's key
+  (`type=q4_0 dk=128 dv=128 kvb=2 qb=4`) reads `q=2 ne=4 src=row`. A job in which that line is missing or reads another
+  configuration in a `defaults` run is INVALID: the row did not act, which is a fault of this registration or of the build
+  and never a closure of the lever; after the one re-run such a device is UNDECIDED and the registration is corrected
+  before any new job.
+- *V2 (reference pair) - reading FIXED BEFORE MEASUREMENT:* the registered sentence names the pair "`old` against
+  `defaults`". In this four-arm design `defaults` is the candidate, and the arm that repeats the behaviour before the round
+  is `table`. A reference pair read on the candidate would compare the candidate's gain with the device's null reference and
+  make a faster candidate invalid. The reference pair is therefore read on `table` against `old`, over the 6 pairs: the
+  paired mean within 2.5 % of the device's reference value and its standard error at most 1.5 %. The registered sentence
+  stays as written above, and every verdict also reports what the literal pair (`defaults` against `old`) gives - for the
+  record only. FLAGGED to the operator with this entry: a different reading is the operator's to order before a verdict
+  is read.
+- *Reference values* (*measured*: `stock` against `old` over the 6 pairs of the device's latest valid job - the null pair of
+  round 27): M5 Pro A **+1.848 %** (se 0.241 %; `job_j76qky2q7ktmtj6`, `fleet-r27-m5pro-a.json`); M5 Pro B **+1.310 %**
+  (se 0.379 %; `job_3yhjk7x41fa0a7r`, `fleet-r27-m5pro-b.json`); M6 b **+1.79 %** (as registered: rounds 22, 23 and 28).
+- *A re-run that fails V1:* the registered text gives the fallback for V2 only; such a device is UNDECIDED (no keep, no
+  revert; a new job is an operator decision).
+
+**5. Decision and what follows.** By the registered rule as written: a valid job with H1 -> **KEPT**; a valid job on which
+the candidate is not +1.0 % faster than `table` -> **REJECTED** for that generation (the table row stays and the lever is
+closed there); a valid job at +1.0 % or more that misses another H1 condition -> **UNDECIDED**; a configuration that changes
+the ids is never kept. H2 (`alt` against `table` ranks as in the sweep cell: `alt` faster than `table`) is recorded only.
+KEPT on a device: its family's row becomes a patch of the kept stack after the twenty-one - the candidate file as measured;
+where the families of one file get different verdicts the kept file carries only the rows kept (a row of another family is
+one that device can never match), checked by a local build and correctness run and not by a new measurement - and that
+device's standing number becomes the `defaults` mean of the job. Nothing is committed or pushed to main either way.
+
+**6. Size expected** (*inference*, not a measurement; an upper bound that assumes the attention class scales with the cell
+and nothing else moves): M5 Pro about +2.2 % (the attention class is 10.36 % of the step and the cell's time falls 21 %);
+M6 b about +6 % (13.00 % of the step, the cell's time falls 45 %).
+
+**7. Not in this step now.** The M1 Ultra (family 7) and the M2 Air (family 8): their sweeps are queued; a family that
+passes G1 later gets its row in a job of this step, under the same rule. The M6 a is not used.
 
 ## Round 30 — the sync bench: main as it stands against main plus the ported campaign queue and fleet patches, on every measurable row (pre-registered before any submit)
 

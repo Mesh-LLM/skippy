@@ -1,0 +1,45 @@
+{
+ "bundle": "b4c2f1b83a40",
+ "job": null,
+ "job_name": null,
+ "id_check": [
+  "sha256_b64"
+ ],
+ "digests": {
+  "sha256_b64": "b4c2f1b83a40ec2fde490643a54f0a3f81c5fa9de1a7085361538f13a874aa3f",
+  "sha1_b64": "4a3dc85fcb438ff395e39fbdf0f8769dae52b3d0",
+  "sha256_xz": "ee4da16c45a5c336aba4d2c853c61588fe9e6ce86d03e8e43064ec6307bfa78c",
+  "sha1_xz": "54bd70928b1cd8dba2ba717bb2ec6bd39d78f3cf"
+ },
+ "files": [
+  "dspark-series.patch",
+  "dspark-widthlog.patch",
+  "dspark-opprofile.patch",
+  "dspark-fusionstats.patch",
+  "dspark-chunking.patch",
+  "dspark-unfused.patch",
+  "dspark-classrun.patch",
+  "dspark-fusion3d.patch",
+  "dspark-widebin.patch",
+  "dspark-slotorder.patch",
+  "dspark-ctltanh.patch",
+  "dspark-relbias.patch",
+  "dspark-mixtail.patch",
+  "dspark-convstore.patch",
+  "dspark-iq2kernel-cgoh.patch",
+  "dspark-iq2xxs-m1-default.patch",
+  "dspark-devtokens.patch",
+  "dspark-devtokens-default.patch",
+  "dspark-nologits.patch",
+  "dspark-nologits-default.patch",
+  "dspark-iq2xxs-m2-default.patch",
+  "dspark-favec-fleet-rows.patch",
+  "bench_dspark.py",
+  "run_ab_m5pro15.sh",
+  "timeline_collect.py",
+  "class_collect.py",
+  "cmd_collect.py",
+  "archive.txt"
+ ],
+ "created_utc": "2026-12-10T12:33:24Z"
+}

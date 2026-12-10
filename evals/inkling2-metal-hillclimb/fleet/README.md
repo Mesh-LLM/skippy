@@ -37,6 +37,13 @@ a measurement only when it comes from a job log.
   patches in harness order on main's queue alone (`PORT-TEST.txt`,
   `PORT-CONFLICTS.txt`); `port_test_parity.sh` applies them on the campaign queue's
   tree (`PORT-TEST-PARITY.txt`).
+- `bundles/b4c2f1b83a40/`: the round-29 step-2 bundle: the kept stack of
+  `8f4a1385f678` with its candidate replaced by `dspark-favec-fleet-rows.patch`
+  (one file, `ggml-metal-tuning.cpp`: the flash-attention vec row at the fleet
+  point for GPU families 10 and 11, and a measurement switch for the A/B).
+- `local-checks/`: the local build and correctness runs that gate a submit
+  (`r29-local/`, `sync-local/`): the runner and its logs. Local tokens per second
+  never count.
 
 ## State of the port to main's pin (2026-12-10, corrected after the first test)
 
@@ -68,8 +75,9 @@ written before the jobs. The committed merged queue plus the bundle patches and
 main's prepared tree plus the same entries applied by the harness give the identical
 tree (`07e94090`; `tools/make_sync_bench.py` asserts it).
 
-Round 30 so far - three of six devices, every job valid, verdicts of 2026-12-10T11:45:15Z
-by the rule as written (`record/LAB-TABLE.md`, second block; `record/FLEET.md`, Part B):
+Round 30 so far - three of six devices decided, their jobs valid; verdicts of
+2026-12-10T11:45:15Z by the rule as written (`record/LAB-TABLE.md`, second block;
+`record/FLEET.md`, Part B):
 
 | Device | main (tok/s) | main + ported (tok/s) | ported against main (paired mean, se, pairs) | Decision by the rule as written |
 |---|---:|---:|---|---|
@@ -86,7 +94,9 @@ Second, main is the slower base today: against the campaign's numbers on the old
 with its full stack (105.938, 105.453 and 72.278 tok/s), main as it stands is 20-22 %
 slower, and main plus the ported set is still 9-14 % slower. The pin itself and the
 patches not ported yet are both candidates for that difference; neither is measured
-separately. The M2 Air, M1 Ultra and M3 Ultra jobs were still to run when this was written.
+separately. The M2 Air's first job was invalid by the rule (the `main` arm's spread
+20.33 % against a limit of 12 %, on a node that did not settle) and is re-run once;
+the M1 Ultra and M3 Ultra jobs were still queued when this was written.
 
 Each ported group enters the queue as a claimed gain only with a measured verdict on
 the new pin. Nothing is merged to main by this branch.

@@ -54,6 +54,9 @@ def result_name(j):
 
 
 # ---------------------------------------------------------------- A/B jobs (one JSON block)
+KNOBPROOF = re.compile(r'^KNOBPROOF tag=(\S+)\s*(.*?)\s*$')   # the job command's proof grep, one line per server log
+
+
 def robust(vals):
     """Mean of the per-run values, runs more than 10 % from the median run excluded (the record's 'robust mean')."""
     med = statistics.median(vals)
@@ -93,10 +96,11 @@ def reduce_ab(obj, ls):
                       'worst_tps': st['worst'], 'spread_rel': st['spread_rel'], 'runs': runs,
                       'robust_mean_tps': r3(robust(vals)), 'outlier_runs': [k for k in sorted(runs) if abs(runs[k] / med - 1.0) > 0.10]}
     ref_runs = {'old': arms['old']['runs']}
-    if 'stock' in arms:
-        ref_runs['stock'] = arms['stock']['runs']
+    for ref in ('stock', 'table'):          # `table`: the round-29 arm that repeats the behaviour before the round
+        if ref in arms:
+            ref_runs[ref] = arms[ref]['runs']
     pairs = {}
-    for ref in ('old', 'stock'):
+    for ref in ('old', 'stock', 'table'):
         if ref not in ref_runs:
             continue
         pairs['vs_' + ref] = {}
@@ -117,8 +121,13 @@ def reduce_ab(obj, ls):
     rc = [s for s in ls if re.match(r'^ab rc=\d+', s)]
     done = [s for s in ls if 'done (failed arms:' in s]
     order = ['old'] + sorted(k for k in arms if k != 'old')
+    proof = {}
+    for s in ls:
+        m = KNOBPROOF.match(s)
+        if m:
+            proof[m.group(1)] = [x.strip() for x in m.group(2).split(' ; ') if x.strip()]
     return {'candidate': obj.get('candidate'), 'node': obj.get('node'), 'ids_identical': obj.get('ids_identical'), 'ids': ids,
-            'arms': {k: arms[k] for k in order}, 'pairs': pairs, 'markers': markers,
+            'arms': {k: arms[k] for k in order}, 'pairs': pairs, 'markers': markers, 'knobproof': proof,
             'compare_new_minus_old': obj.get('compare_new_minus_old'), 'warmup_tps': obj.get('warmup_tps'),
             'ab_rc': rc[-1] if rc else None, 'done_line': done[-1] if done else None,
             'mean_rule': 'mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run'}

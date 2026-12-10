@@ -1,0 +1,4 @@
+r29-local: start 2026-12-10T12:33:38Z bundle b4c2f1b83a40 harness json, patches 1 arms re,
+r29-local: load 2.27 2.35 2.35 (a loaded machine is irrelevant to correctness)
+bash: /Users/jdumay/skippy-fleet-hillclimb/r29-local/work/json,: No such file or directory
+r29-local: harness rc=127 end 2026-12-10T12:33:38Z

@@ -1,0 +1,33 @@
+r29-local: start 2026-12-10T12:33:57Z bundle b4c2f1b83a40 harness dspark-devtokens-default.patch patches 1 arms dspark-nologits.patch
+r29-local: load 1.98 2.27 2.32 (a loaded machine is irrelevant to correctness)
+diff: unrecognized option `--git'
+usage: diff [-aBbdilpTtw] [-c | -e | -f | -n | -q | -u] [--ignore-case]
+            [--no-ignore-case] [--normal] [--strip-trailing-cr] [--tabsize]
+            [-I pattern] [-F pattern] [-L label] file1 file2
+       diff [-aBbdilpTtw] [-I pattern] [-L label] [--ignore-case]
+            [--no-ignore-case] [--normal] [--strip-trailing-cr] [--tabsize]
+            [-F pattern] -C number file1 file2
+       diff [-aBbdiltw] [-I pattern] [--ignore-case] [--no-ignore-case]
+            [--normal] [--strip-trailing-cr] [--tabsize] -D string file1 file2
+       diff [-aBbdilpTtw] [-I pattern] [-L label] [--ignore-case]
+            [--no-ignore-case] [--normal] [--tabsize] [--strip-trailing-cr]
+            [-F pattern] -U number file1 file2
+       diff [-aBbdilNPprsTtw] [-c | -e | -f | -n | -q | -u] [--ignore-case]
+            [--no-ignore-case] [--normal] [--tabsize] [-I pattern] [-L label]
+            [-F pattern] [-S name] [-X file] [-x pattern] dir1 dir2
+       diff [-aBbditwW] [--expand-tabs] [--ignore-all-space]
+            [--ignore-blank-lines] [--ignore-case] [--minimal]
+            [--no-ignore-file-name-case] [--strip-trailing-cr]
+            [--suppress-common-lines] [--tabsize] [--text] [--width]
+            -y | --side-by-side file1 file2
+       diff [--help] [--version]
+/Users/jdumay/skippy-fleet-hillclimb/r29-local/work/dspark-devtokens-default.patch: line 2: ---: command not found
+/Users/jdumay/skippy-fleet-hillclimb/r29-local/work/dspark-devtokens-default.patch: line 3: +++: command not found
+/Users/jdumay/skippy-fleet-hillclimb/r29-local/work/dspark-devtokens-default.patch: line 4: @@: command not found
+/Users/jdumay/skippy-fleet-hillclimb/r29-local/work/dspark-devtokens-default.patch: line 5: //: Is a directory
+/Users/jdumay/skippy-fleet-hillclimb/r29-local/work/dspark-devtokens-default.patch: line 5: gives: command not found
+/Users/jdumay/skippy-fleet-hillclimb/r29-local/work/dspark-devtokens-default.patch: line 6: //: Is a directory
+/Users/jdumay/skippy-fleet-hillclimb/r29-local/work/dspark-devtokens-default.patch: line 7: //: Is a directory
+/Users/jdumay/skippy-fleet-hillclimb/r29-local/work/dspark-devtokens-default.patch: line 8: syntax error near unexpected token `('
+/Users/jdumay/skippy-fleet-hillclimb/r29-local/work/dspark-devtokens-default.patch: line 8: `-        device_tokens = getenv("SKIPPY_DSPARK_DEVICE_TOKENS") != nullptr &&'
+r29-local: harness rc=2 end 2026-12-10T12:33:57Z

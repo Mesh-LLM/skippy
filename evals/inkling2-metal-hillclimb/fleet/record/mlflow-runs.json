@@ -48,5 +48,6 @@
  "fleet-r29-tune-m6b.json": "5aeaed3a2df6403580888216dcbd7ca7",
  "fleet-r30-m5pro-a.json": "45d92ef1a9a8491fa8d73a3132d559e0",
  "fleet-r30-m5pro-b.json": "2658a3a9b28d4226902540e5fe1ad2b7",
- "fleet-r30-m6b.json": "6ec71e5c815f400583301b862dbab330"
+ "fleet-r30-m6b.json": "6ec71e5c815f400583301b862dbab330",
+ "fleet-r30-m2air.json": "b66dd54c86624c7796e06461e2324b6d"
 }

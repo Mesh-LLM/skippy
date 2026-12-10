@@ -4,7 +4,9 @@
 usage: sync_branch_refresh.py "<commit message>" [--no-push]
 Copies into sync-main/evals/inkling2-metal-hillclimb/fleet/ (the git worktree on the review branch `inkling2-fleet-sync`):
   record/ (the record, the ledger, the result files, verdicts.json, the lab table), tools/ (*.py, *.sh), RECOVERY-STATE.md,
-  job-logs/*.log, and recovery-src/bundles/<id>/ of the bundles named in BUNDLES (patch files and harness scripts).
+  job-logs/*.log, recovery-src/bundles/<id>/ of the bundles named in BUNDLES (patch files and harness scripts), and the local
+  correctness checks named in LOCAL_CHECKS (the runner and its logs - never a binary, a server log or a build directory) under
+  local-checks/.
 NEVER copied: job definitions and submit records (a spec carries its environment), fleet-jobs-*.json, *.err files.
 Every added or changed file is scanned for credential patterns; the output is NAMES ONLY (file, pattern, number of hits).
 Any hit stops before the commit. This is the only push the campaign makes: `origin`, the review branch, nothing else.
@@ -20,7 +22,11 @@ SRC = '/Users/jdumay/skippy-fleet-hillclimb'
 DST = SRC + '/sync-main'
 SUB = 'evals/inkling2-metal-hillclimb/fleet'
 BRANCH = 'inkling2-fleet-sync'
-BUNDLES = ['8f4a1385f678', 'e2416e016c21', 'a92194836670']   # round 27, round 30, the round-29 sweep
+BUNDLES = ['8f4a1385f678', 'e2416e016c21', 'a92194836670', 'b4c2f1b83a40']   # round 27, round 30, the round-29 sweep, round 29 step 2
+# <directory> -> the files of the local correctness check that are carried: the runner and its logs
+LOCAL_CHECKS = {'r29-local': ('run.sh', 'correctness1.log', 'correctness2.log',
+                              'correctness1-failed-launch.log', 'correctness1-failed-launch2.log'),
+                'sync-local': ('run.sh', 'correctness.log')}
 PATTERNS = [
     ('aws access key', re.compile(r'AKIA[0-9A-Z]{16}')),
     ('github token', re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}')),
@@ -78,6 +84,14 @@ def main():
         shutil.copy2(SRC + '/RECOVERY-STATE.md', '%s/%s/RECOVERY-STATE.md' % (DST, SUB))
         n += 1
     n += copy_tree(SRC + '/job-logs', '%s/%s/job-logs' % (DST, SUB), only=lambda name, p: name.endswith('.log'))
+    for d, names in sorted(LOCAL_CHECKS.items()):
+        os.makedirs('%s/%s/local-checks/%s' % (DST, SUB, d), exist_ok=True)
+        for name in names:
+            p = '%s/%s/%s' % (SRC, d, name)
+            q = '%s/%s/local-checks/%s/%s' % (DST, SUB, d, name)
+            if os.path.exists(p) and not (os.path.exists(q) and open(p, 'rb').read() == open(q, 'rb').read()):
+                shutil.copy2(p, q)
+                n += 1
     print('%d file(s) copied into the review worktree' % n)
     r = git('add', '-A', '--', SUB)
     assert r.returncode == 0, r.stdout
