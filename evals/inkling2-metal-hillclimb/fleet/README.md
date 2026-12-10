@@ -75,8 +75,9 @@ written before the jobs. The committed merged queue plus the bundle patches and
 main's prepared tree plus the same entries applied by the harness give the identical
 tree (`07e94090`; `tools/make_sync_bench.py` asserts it).
 
-Round 30 so far - four of six devices read by the rule as written: three decided on
-valid jobs (verdicts of 2026-12-10T11:45:15Z), one UNDECIDED (2026-12-10T14:45:09Z)
+Round 30 so far - five of six devices read by the rule as written: three decided on
+valid jobs (verdicts of 2026-12-10T11:45:15Z), two UNDECIDED (2026-12-10T14:45:09Z
+and 15:46:24Z)
 (`record/LAB-TABLE.md`, second block; `record/FLEET.md`, Part B):
 
 | Device | main (tok/s) | main + ported (tok/s) | ported against main (paired mean, se, pairs) | Decision by the rule as written |
@@ -85,6 +86,7 @@ valid jobs (verdicts of 2026-12-10T11:45:15Z), one UNDECIDED (2026-12-10T14:45:0
 | M5 Pro B | 82.257 | 95.659 | +16.294 % (se 0.721 %, 6 of 6) | REVERT - on the standard-error clause alone |
 | M6 b | 57.574 | 61.848 | +7.425 % (se 0.060 %, 6 of 6) | KEPT |
 | M2 Air | 15.853 | 15.330 | -2.960 % (se 2.652 %, 2 of 6) | UNDECIDED - the job and its one re-run are both invalid (the `main` arm's spread 20.33 % and 19.15 % against a limit of 12 %, on a node that did not settle); a lower bound, no main reference |
+| M1 Ultra | 59.152 | 64.415 | +8.917 % (se 8.160 %, 5 of 6) | UNDECIDED - the job and its one re-run are both invalid (proof: the `main + ported` binary prints only one of the two tuning lines on the M1 generation; V4: a spread of 39 % in the `main` arm, then 45 % in the `main + ported` arm); no main reference |
 
 Two facts for a reviewer. First, on the three valid jobs the ported set is faster than
 main as it stands on every pair (the smallest pair is +12.97 %). The
@@ -98,14 +100,19 @@ patches not ported yet are both candidates for that difference; neither is measu
 separately. The M2 Air is UNDECIDED: its job and its one re-run are both invalid by
 the rule (the `main` arm's spread 20.33 % and 19.15 % against a limit of 12 %, on a
 node that did not settle in either); its means are a lower bound of a busy node and
-establish no main reference. The M1 Ultra's first job is invalid for two reasons: one
-`main` run dipped to 37.7 tok/s against about 59 (a spread of 39 %), and its
-`main + ported` binary prints only one of the two tuning lines the rule asks for as
-proof - the second is printed only where the ported knobs select a non-default thread
-shape, which the M1 generation does not, so the proof clause as registered cannot be
-met on that generation (flagged for the operator, `record/FLEET.md` Part B, 14:51:40Z).
-For the record only, that invalid job reads `main` 55.630 and `main + ported` 69.224
-tok/s. Its one re-run and the M3 Ultra job were queued when this was written.
+establish no main reference. The M1 Ultra is UNDECIDED too
+(2026-12-10T15:46:24Z): its job and its one re-run are both invalid on two counts.
+Proof: the `main + ported` binary prints only one of the two tuning lines the rule
+asks for - the second is printed only where the ported knobs select a non-default
+thread shape, which the M1 generation does not, so the proof clause as registered
+cannot be met on that generation. Spread: one run dipped in each job - 37.7 tok/s
+against about 59 in the `main` arm of the first job (a spread of 39 %), then 40.4
+against about 69 in the `main + ported` arm of the re-run (45 %) - the fifth pair
+both times, on a node that had settled. Because the re-run fails on the spread alone,
+the proof clause no longer changes the outcome; both facts are the operator's
+(`record/FLEET.md`, Part B, 14:51:40Z and 15:46-15:47Z). For the record only, the two
+invalid jobs read `main` 55.630 and 59.152, and `main + ported` 69.224 and 64.415
+tok/s. The M3 Ultra job was still queued when this was written.
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 

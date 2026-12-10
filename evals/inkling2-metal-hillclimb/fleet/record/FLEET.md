@@ -951,6 +951,46 @@ The candidates, largest recorded basis first:
   or a measurement first (for example a depth sweep past 7 on the M6 b, to replace the inference in candidate 3 with measured numbers). Until
   then the agent registers nothing and submits nothing for round 31.
 
+#### Round 30 - the sync bench: the verdict on M1 Ultra (written 2026-12-10T15:46:24Z)
+
+Every number below is read from the device's own job log (`record/results/fleet-r30-m1ultra-rerun.json`); the rule is Part A "Round 30", applied as written. `main` = main as it stands (skippy `db181d1a`, llama.cpp pin `918fe468`, main's queue); `main + ported` = the same plus the fourteen campaign queue entries and the fourteen portable patches (bundle `e2416e016c21`).
+
+| device (job) | main (`old`) | main + ported (`sync`) | `sync` against `main`: paired mean, se, pairs in favour, robust gain | one ids value (draft n / accepted) | the node when the timed phase began | decision |
+|---|---:|---:|---|---|---|---|
+| M1 Ultra (`job_ae3d13dz9g5a31g`) | 59.152 | 64.415 | +8.917 %, se 8.160 %, 5 of 6, +17.021 % | 280359ac9279c7e0 (55/55) | settled after 1547 s, 1-min load 1.40 | **UNDECIDED** |
+
+- *M1 Ultra, decision by the registered rule:* UNDECIDED. `sync` against `main` +8.917 % (se 8.160 %, 5 of 6 pairs in favour, robust gain +17.021 %). Invalid in both jobs: proof; V4 spread (the first job `job_mprpaa8cjysfs9a`, its re-run `job_ae3d13dz9g5a31g`).
+- *H0, the main references on the new pin (no threshold):* none is established here - an invalid job establishes no main reference. For the record only, from the invalid re-run: the M1 Ultra reads `main` 59.152 and `main + ported` 64.415 - not a main reference and not a decision; the cross-pin difference is not read for an invalid job.
+- *What follows:* M1 Ultra: UNDECIDED: the job and its one re-run are both invalid; nothing is kept and nothing is reverted on this device.
+- The standing numbers of the lab table do not change in this round; the main-pin block of the table (`main` = the `old` mean, `main + ported` = the `sync` mean, read from the result file named above) carries one row per device of this entry. Nothing is merged and no pull request is opened by this.
+
+#### Round 30 - the M1 Ultra is UNDECIDED by the rule as written: the re-run is invalid by V4 as well, so the question of the proof clause is moot; a pattern on the node (written 2026-12-10T15:47:24Z)
+
+The verdict is the entry above, written by `tools/r30_closeout.py m1ultra` at 15:46:24Z from
+`record/results/fleet-r30-m1ultra-rerun.json` (ledger line 103; `record/verdicts.json` main_pin m1ultra = UNDECIDED with no main
+reference; the row of the lab table). This entry adds what a reviewer or the operator needs next. Every number was read this pass
+from the two result files of the device.
+
+- *The re-run is invalid on its own V4, whatever the proof clause.* The `sync` arm's spread is 45.27 % (`new-sync-d7-r5` = 40.387
+  against 68.895-69.550 for the other five runs); the `old` arm is clean at 1.94 % (58.260-59.409). The first job was invalid by V4
+  on the `old` arm (39.03 %). So the operator's options on the proof clause for the M1 generation - (a) let the re-run run as written,
+  (b) cancel it, (c) pre-register a corrected clause before it ends - are moot since the re-run ended at 15:39:02Z: under any proof
+  clause the device is UNDECIDED. The registration fault stays on record: on the M1 generation the `sync` binary prints
+  `IQ2XXS_MV_TUNING variant=off smem=2176 selected=0` and no `MUL_MV_ID_TUNING` line (0 of 6 `sync` runs with the pair, in both jobs).
+- *The node `macstudio-2l0352` dips one run in each round-30 job, the fifth pair both times.* First job: `old-d7-r5` = 37.721;
+  re-run: `new-sync-d7-r5` = 40.387 - a different arm and a different binary, the same position in the timed phase. *inferred:* the
+  cause is on the node or in the timing of the phase, not in either binary; it is not identified. The node settled before the timed
+  phase of the re-run (1547 s, one-minute load 1.40; the thermal record is clean; loads at the end 0.47 / 0.81 / 1.38). It is the
+  fourth job on that node with a single dipped run (the round-24 control, the round-27 control, both round-30 jobs).
+- *What the two jobs show - not a decision:* for the record only, each with its dipped run in the mean: the re-run reads `main`
+  59.152 and `main + ported` 64.415, +8.917 % (se 8.160 %, 5 of 6 pairs in favour, robust +17.021 %; robust means 59.152 and
+  69.220); its five clean pairs read +16.056 % to +18.618 %. The first job read +28.154 % (se 11.546 %, robust +16.911 %). No main
+  reference is established on the M1 Ultra.
+- *For the operator (nothing acted on):* (1) whether the M1 Ultra is measured again under a NEW registration - a proof clause that
+  can be met on the M1 generation and a validity rule that survives one dipped run (more pairs, or a rule on the median of the
+  pairs) - is the operator's call; nothing is submitted. (2) The recurring dip of that node, in the fifth pair of both jobs, is a
+  fact for whoever owns the lab node; the agent does not touch the node.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)

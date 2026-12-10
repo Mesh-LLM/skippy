@@ -95,6 +95,15 @@
    "label": "M2 Air",
    "label_note": "lower bound (node busy)",
    "note": "round 30: UNDECIDED - the job and its one re-run are both invalid (V4 spread); nothing is kept or reverted; the re-run is labelled \"lower bound (node busy)\""
+  },
+  "m1ultra": {
+   "file": "fleet-r30-m1ultra-rerun.json",
+   "job": "job_ae3d13dz9g5a31g",
+   "decision": "UNDECIDED",
+   "reference_arm": null,
+   "label": "M1 Ultra",
+   "label_note": null,
+   "note": "round 30: UNDECIDED - the job and its one re-run are both invalid (proof; V4 spread); nothing is kept or reverted"
   }
  },
  "_main_pin": "Round 30, the sync bench (llama.cpp pin 918fe468): per device the result file, the decision by the rule as written, and which arm is the main reference on the new pin (sync when KEPT, old when NEUTRAL or REVERT, null when UNDECIDED: an invalid job establishes no main reference). tools/table.py reads the numbers from the result files; the standing numbers of the first block do not change in this round.",
