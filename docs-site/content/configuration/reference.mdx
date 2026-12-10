@@ -118,6 +118,12 @@ The environment overrides are `SKIPPY_SERVE_ON_DEMAND`,
 | `generation_admission_timeout_secs` | Bound queue wait time. Defaults to `0`, which waits until cancellation. |
 | `prefill_chunk_size`, `prefill_chunk_policy` | Configure the chunks stage 0 of a split prefills and sends downstream. Local serving prefills in `microbatch_size` chunks, or as `batch_prefill_chunk` says, and rejects these settings. A split model's stage 0 rejects `batch_prefill_chunk` and `batch_prefill_shared_tokens`, as does serialized admission. |
 
+When `batch_policy` is `shortest_first` or `co_finish`, the setup-aware step
+planner defaults to an automatic decode-scaled stall cap (`250–750 ms`, `6×`
+decode-step latency, with whole-offer setup snap for short prompts and sub-grid
+tail capture). In a stage configuration (`--config`), `batch.stall_cap_ms`
+overrides that with a fixed positive millisecond ceiling.
+
 ## `[sampling]`
 
 Request defaults include `temperature`, `top_k`, `top_p`, `min_p`, `typical_p`,

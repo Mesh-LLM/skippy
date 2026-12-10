@@ -660,18 +660,42 @@ mod tests {
 
     #[test]
     fn stall_cap_and_prefill_prompt_cap_reach_the_step_planner() {
+        for (stall_cap_ms, expected_ms, expected_auto) in [
+            (None, 250.0, 1.0),
+            (NonZeroU32::new(250), 250.0, 0.0),
+            (NonZeroU32::new(120), 120.0, 0.0),
+        ] {
+            let planner = StepPlannerState::for_policy(
+                BatchPolicyKind::ShortestFirst,
+                Some(512),
+                stall_cap_ms,
+            )
+            .expect("shortest_first creates a step planner");
+            let policy = planner.debug_telemetry().policy;
+            assert!(
+                policy.contains(&("stall_cap_ms", expected_ms)),
+                "{stall_cap_ms:?}: {policy:?}"
+            );
+            assert!(
+                policy.contains(&("stall_cap_auto", expected_auto)),
+                "{stall_cap_ms:?}: {policy:?}"
+            );
+            assert!(
+                policy.contains(&("effective_stall_cap_ms", expected_ms)),
+                "{stall_cap_ms:?}: {policy:?}"
+            );
+            assert!(
+                policy.contains(&("output_bound_max_tokens", 1.0)),
+                "{policy:?}"
+            );
+        }
+
         let mut planner = StepPlannerState::for_policy(
             BatchPolicyKind::ShortestFirst,
             Some(512),
             NonZeroU32::new(120),
         )
         .expect("shortest_first creates a step planner");
-        let policy = planner.debug_telemetry().policy;
-        assert!(policy.contains(&("stall_cap_ms", 120.0)), "{policy:?}");
-        assert!(
-            policy.contains(&("output_bound_max_tokens", 1.0)),
-            "{policy:?}"
-        );
         let mut queue = VecDeque::from([
             prompt_iter("prefill-1", 1, 256, 256, 0, true, true),
             prompt_iter("prefill-2", 2, 256, 256, 0, true, true),

@@ -420,6 +420,12 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--prefill-adaptive-max` | `prefill_adaptive_max` | Largest adaptive-ramp chunk. Split stage 0 only |
 | `--prefill-adaptive-target-ms` | `prefill_adaptive_target_ms` | Processing time per chunk the adaptive-ramp policy aims for, in milliseconds. Split stage 0 only |
 
+When `batch_policy` is `shortest_first` or `co_finish`, the setup-aware step
+planner defaults to an automatic decode-scaled stall cap (`250–750 ms`, `6×`
+decode-step latency, with whole-offer setup snap for short prompts and sub-grid
+tail capture). In a stage configuration (`--config`), `batch.stall_cap_ms`
+overrides this with a fixed positive millisecond ceiling.
+
 ### [sampling]
 
 | CLI flag | TOML key | Purpose |

@@ -13,19 +13,77 @@ use super::view::{StepMixing, StepView, WaitingPrompt};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
+/// Configuration for [`StallCap::Auto`]: single-step ceiling scaled to decode
+/// latency.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DynamicStallConfig {
+    step_decode_multiple: f64,
+    min_step_cap: Duration,
+    max_step_cap: Duration,
+}
+
+impl DynamicStallConfig {
+    pub const DEFAULT: Self = Self {
+        step_decode_multiple: 6.0,
+        min_step_cap: Duration::from_millis(250),
+        max_step_cap: Duration::from_millis(750),
+    };
+
+    /// Validates finite positive `step_decode_multiple` and non-zero
+    /// `min_step_cap <= max_step_cap`.
+    pub fn new(
+        step_decode_multiple: f64,
+        min_step_cap: Duration,
+        max_step_cap: Duration,
+    ) -> Option<Self> {
+        (step_decode_multiple.is_finite()
+            && step_decode_multiple > 0.0
+            && !min_step_cap.is_zero()
+            && min_step_cap <= max_step_cap)
+            .then_some(Self {
+                step_decode_multiple,
+                min_step_cap,
+                max_step_cap,
+            })
+    }
+
+    pub const fn step_decode_multiple(self) -> f64 {
+        self.step_decode_multiple
+    }
+
+    pub const fn min_step_cap(self) -> Duration {
+        self.min_step_cap
+    }
+
+    pub const fn max_step_cap(self) -> Duration {
+        self.max_step_cap
+    }
+}
+
 /// The most one step may add to a generating request's gap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct StallCap(Duration);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StallCap {
+    Fixed(NonZeroU32),
+    Auto(DynamicStallConfig),
+}
 
 impl StallCap {
-    pub const DEFAULT: Self = Self(Duration::from_millis(250));
+    pub const FIXED_DEFAULT: Self = Self::Fixed(NonZeroU32::new(250).unwrap());
+    pub const DEFAULT: Self = Self::Auto(DynamicStallConfig::DEFAULT);
 
     pub const fn from_millis(millis: NonZeroU32) -> Self {
-        Self(Duration::from_millis(millis.get() as u64))
+        Self::Fixed(millis)
     }
 
     pub const fn get(self) -> Duration {
-        self.0
+        match self {
+            Self::Fixed(cap) => Duration::from_millis(cap.get() as u64),
+            Self::Auto(cfg) => cfg.min_step_cap,
+        }
+    }
+
+    pub const fn is_auto(self) -> bool {
+        matches!(self, Self::Auto(_))
     }
 }
 
@@ -159,6 +217,7 @@ pub struct SetupAwarePartition {
     holds: Holds,
     stall_cap_decodes: u32,
     cadence_steps: u64,
+    last_effective_stall_cap: Duration,
 }
 
 /// Prompts held while they could have finished, by their order, with how
@@ -217,6 +276,7 @@ impl SetupAwarePartition {
             holds: Holds::default(),
             stall_cap_decodes: 0,
             cadence_steps: 0,
+            last_effective_stall_cap: params.stall_cap.get(),
         }
     }
 
@@ -257,15 +317,16 @@ impl StepPolicy for SetupAwarePartition {
             }
             _ => Vec::new(),
         };
-        let (decision, cadence) = Planner::new(
+        let planner = Planner::new(
             self.params,
             view,
             cost,
             overdue,
             self.stall_cap_decodes,
             self.cadence_steps,
-        )
-        .decide()?;
+        );
+        self.last_effective_stall_cap = planner.step_cap_for(view.generating().len());
+        let (decision, cadence) = planner.decide()?;
         match cadence {
             CadenceUpdate::Reset => self.stall_cap_decodes = 0,
             CadenceUpdate::HeldInfeasible => {
@@ -290,6 +351,14 @@ impl StepPolicy for SetupAwarePartition {
         vec![
             ("exchange", params.exchange.get()),
             ("stall_cap_ms", millis(params.stall_cap.get())),
+            (
+                "effective_stall_cap_ms",
+                millis(self.last_effective_stall_cap),
+            ),
+            (
+                "stall_cap_auto",
+                f64::from(u8::from(params.stall_cap.is_auto())),
+            ),
             ("age_ms", millis(params.age)),
             (
                 "output_bound_max_tokens",
@@ -534,6 +603,122 @@ impl<'v, 'c> Planner<'v, 'c> {
         )
     }
 
+    fn step_cap_for(&self, g: usize) -> Duration {
+        match self.params.stall_cap {
+            StallCap::Fixed(cap) => Duration::from_millis(cap.get() as u64),
+            StallCap::Auto(cfg) => {
+                let min_ms = Self::millis(cfg.min_step_cap);
+                let max_ms = Self::millis(cfg.max_step_cap);
+                let raw_ms = cfg.step_decode_multiple * self.decode_step(g);
+                if raw_ms.is_nan() || raw_ms <= min_ms {
+                    cfg.min_step_cap
+                } else if raw_ms >= max_ms {
+                    cfg.max_step_cap
+                } else {
+                    Duration::from_secs_f64(raw_ms / 1_000.0)
+                }
+            }
+        }
+    }
+
+    fn prompt_ms_per_token(&self, tokens: usize) -> f64 {
+        Self::millis(self.price(0, tokens, 1).prompt_step) / tokens as f64
+    }
+
+    fn qualifies_for_setup_snap(
+        &self,
+        cfg: DynamicStallConfig,
+        tokens: usize,
+        min_tokens: usize,
+        step_stall: Duration,
+    ) -> bool {
+        if tokens <= min_tokens {
+            return false;
+        }
+        let limits = self.view.limits();
+        let snap_cap = limits
+            .min_chunk
+            .get()
+            .saturating_mul(2)
+            .saturating_add(limits.grid.get());
+        if tokens > snap_cap {
+            return false;
+        }
+        let Some(ubatch) = self.cost.ubatch() else {
+            return false;
+        };
+        if tokens > ubatch.get() || step_stall > cfg.max_step_cap {
+            return false;
+        }
+        self.prompt_ms_per_token(tokens)
+            <= WHOLE_MICROBATCH_SAVING * self.prompt_ms_per_token(min_tokens)
+    }
+
+    fn setup_snap_offer(&self, index: usize, pricing: StallPricing) -> Option<usize> {
+        let StallCap::Auto(cfg) = self.params.stall_cap else {
+            return None;
+        };
+        let offer_tokens = self.prompt(index).offer?.tokens();
+        let min_tokens = self.min_prompt_chunk(index)?;
+        let step_stall = self.stall(pricing, &self.price(self.generating(), offer_tokens, 1));
+        self.qualifies_for_setup_snap(cfg, offer_tokens, min_tokens, step_stall)
+            .then_some(offer_tokens)
+    }
+
+    /// Absorbs a sub-grid remainder (`0 < offer - tokens < grid`) into a single
+    /// chunk when it fits in `room_tokens`, stays in the same microbatch,
+    /// respects the `CoFinish` barrier, and (if over `step_cap`) adds less
+    /// stall than running the orphan tail as a separate step.
+    fn capture_tail(
+        &self,
+        index: usize,
+        tokens: usize,
+        room_tokens: usize,
+        pricing: StallPricing,
+        barrier_oldest: Option<usize>,
+    ) -> usize {
+        let prompt = self.prompt(index);
+        let Some(offer) = prompt.offer else {
+            return tokens;
+        };
+        let offer_tokens = offer.tokens();
+        let Some(rem) = offer_tokens.checked_sub(tokens) else {
+            return tokens;
+        };
+        if rem == 0 || rem >= self.view.limits().grid.get() || offer_tokens > room_tokens {
+            return tokens;
+        }
+        if barrier_oldest.is_some_and(|oldest| {
+            index != oldest && !self.overdue.contains(&index) && prompt.finishes_with(offer_tokens)
+        }) {
+            return tokens;
+        }
+        let g = self.generating();
+        let decode_rows = match pricing {
+            StallPricing::Mixed => g,
+            StallPricing::Separate => 0,
+        };
+        if let Some(ubatch) = self.cost.ubatch() {
+            let u = ubatch.get();
+            if tokens.saturating_add(decode_rows).div_ceil(u)
+                != offer_tokens.saturating_add(decode_rows).div_ceil(u)
+            {
+                return tokens;
+            }
+        }
+        if g > 0 {
+            let offer_stall = self.stall(pricing, &self.price(g, offer_tokens, 1));
+            if offer_stall > self.step_cap_for(g) {
+                let tokens_stall = self.stall(pricing, &self.price(g, tokens, 1));
+                let rem_stall = self.stall(pricing, &self.price(g, rem, 1));
+                if offer_stall >= tokens_stall.saturating_add(rem_stall) {
+                    return tokens;
+                }
+            }
+        }
+        offer_tokens
+    }
+
     /// Prompt tokens the step's rows and tokens leave for chunks.
     fn room(&self, decode_rows: usize) -> (usize, usize) {
         let limits = self.view.limits();
@@ -632,9 +817,9 @@ impl<'v, 'c> Planner<'v, 'c> {
         let Some(ubatch_tokens) = whole_microbatch else {
             return Some(min_tokens);
         };
-        let ms_per_token =
-            |tokens: usize| Self::millis(self.price(0, tokens, 1).prompt_step) / tokens as f64;
-        if ms_per_token(ubatch_tokens) <= WHOLE_MICROBATCH_SAVING * ms_per_token(min_tokens) {
+        if self.prompt_ms_per_token(ubatch_tokens)
+            <= WHOLE_MICROBATCH_SAVING * self.prompt_ms_per_token(min_tokens)
+        {
             Some(ubatch_tokens)
         } else {
             Some(min_tokens)
@@ -648,6 +833,7 @@ impl<'v, 'c> Planner<'v, 'c> {
         order: &[usize],
         room: (usize, usize),
         pricing: StallPricing,
+        barrier_oldest: Option<usize>,
     ) -> Vec<PlannedChunk> {
         let g = self.generating();
         let (tokens, rows) = room;
@@ -691,18 +877,53 @@ impl<'v, 'c> Planner<'v, 'c> {
             }
             found
         };
+        if g > 0
+            && let Some(&first) = order.first()
+            && let Some(snap) = self.setup_snap_offer(first, pricing)
+            && snap <= tokens
+            && (under_cap.is_empty()
+                || under_cap
+                    .iter()
+                    .all(|chunk| chunk.prompt == first && chunk.tokens.get() < snap))
+            && let Some(snap_tokens) = NonZeroUsize::new(snap)
+        {
+            return vec![PlannedChunk {
+                prompt: first,
+                tokens: snap_tokens,
+            }];
+        }
         if g == 0 || under_cap.is_empty() {
             return under_cap;
         }
-        self.unspilled(under_cap, order, rows, pricing, fits)
+        let mut chosen = self.unspilled(under_cap, order, rows, pricing, fits);
+        if chosen.len() == 1 {
+            let captured = self.capture_tail(
+                chosen[0].prompt,
+                chosen[0].tokens.get(),
+                tokens,
+                pricing,
+                barrier_oldest,
+            );
+            if let Some(captured) = NonZeroUsize::new(captured) {
+                chosen[0].tokens = captured;
+            }
+        }
+        chosen
     }
 
     /// Whether a step of these chunks keeps what it adds to the generating
     /// requests' gap under the cap.
     fn fits(&self, pricing: StallPricing, chunks: &[PlannedChunk]) -> bool {
+        if chunks.len() == 1
+            && let Some(snap) = self.setup_snap_offer(chunks[0].prompt, pricing)
+            && chunks[0].tokens.get() == snap
+        {
+            return true;
+        }
+        let g = self.generating();
         let tokens = chunks.iter().map(|chunk| chunk.tokens.get()).sum();
-        let price = self.price(self.generating(), tokens, chunks.len());
-        self.stall(pricing, &price) <= self.params.stall_cap.get()
+        let price = self.price(g, tokens, chunks.len());
+        self.stall(pricing, &price) <= self.step_cap_for(g)
     }
 
     /// A mixed step packs its rows in with its prompt tokens, microbatch by
@@ -776,9 +997,22 @@ impl<'v, 'c> Planner<'v, 'c> {
                     continue;
                 }
                 let tokens = if whole_microbatch {
-                    self.separate_progress_chunk(index, room_tokens)?
+                    let base = self.separate_progress_chunk(index, room_tokens)?;
+                    self.capture_tail(
+                        index,
+                        base,
+                        room_tokens,
+                        StallPricing::Separate,
+                        barrier_oldest,
+                    )
                 } else {
-                    min_tokens
+                    self.capture_tail(
+                        index,
+                        min_tokens,
+                        room_tokens,
+                        StallPricing::Mixed,
+                        barrier_oldest,
+                    )
                 };
                 if barrier_oldest.is_some_and(|oldest| {
                     index != oldest
@@ -849,16 +1083,33 @@ impl<'v, 'c> Planner<'v, 'c> {
                 });
             self.effective_stall(&self.price(g, used, prompts))
         };
+        let step_cap = self.step_cap_for(g);
         let (mut low, mut high) = (0usize, room / grid);
         while low < high {
             let mid = (low + high).div_ceil(2);
-            if stall(mid * grid) <= self.params.stall_cap.get() {
+            if stall(mid * grid) <= step_cap {
                 low = mid;
             } else {
                 high = mid - 1;
             }
         }
-        (low * grid).max(floor).min(room)
+        let base_cap = (low * grid).max(floor).min(room);
+        if let StallCap::Auto(cfg) = self.params.stall_cap
+            && let Some(first_left) = left.iter().copied().find(|&tokens| tokens > 0)
+            && base_cap < first_left
+            && first_left <= room
+        {
+            let first_min = if first_left <= min_chunk {
+                first_left
+            } else {
+                grid_min.min(first_left)
+            };
+            let first_stall = self.effective_stall(&self.price(g, first_left, 1));
+            if self.qualifies_for_setup_snap(cfg, first_left, first_min, first_stall) {
+                return first_left;
+            }
+        }
+        base_cap
     }
 
     /// The cost of running `group` to the end of its prefill with `g`
@@ -911,9 +1162,9 @@ impl<'v, 'c> Planner<'v, 'c> {
             } else {
                 price.prompt_step
             });
-            let decode = self.decode_step(generating);
             cost += TTFT_WEIGHT * waiting as f64 * wall;
             if generating > 0 {
+                let decode = self.decode_step(generating);
                 let stall = if mixed { wall - decode } else { wall };
                 cost += gap_weight * generating as f64 * stall;
                 if !mixed {
@@ -963,6 +1214,130 @@ impl<'v, 'c> Planner<'v, 'c> {
         (cut[0] + 1, best[0])
     }
 
+    fn select_initial_chunks(
+        &self,
+        order: &[usize],
+        group: &[usize],
+        g: usize,
+        waited_a_step: bool,
+        barrier_oldest: Option<usize>,
+        held: &mut Vec<Held>,
+    ) -> (StallPricing, Vec<PlannedChunk>, Vec<PlannedChunk>) {
+        let (room, pricing, mut chunks) = if g == 0 {
+            let room = self.room(0);
+            let chunks = self.capped_take_in(group, room, StallPricing::Separate, barrier_oldest);
+            (room, StallPricing::Separate, chunks)
+        } else if waited_a_step {
+            let room = self.room(g);
+            let chunks = if self.view.mixing() == StepMixing::Mixed {
+                self.capped_take_in(group, room, StallPricing::Mixed, barrier_oldest)
+            } else {
+                Vec::new()
+            };
+            (room, StallPricing::Mixed, chunks)
+        } else {
+            let mixed_room = self.room(g);
+            let mixed_chunks = if self.view.mixing() == StepMixing::Mixed
+                && mixed_room.0 > 0
+                && mixed_room.1 > 0
+            {
+                self.capped_take_in(group, mixed_room, StallPricing::Mixed, barrier_oldest)
+            } else {
+                Vec::new()
+            };
+            let mixed_pays = !mixed_chunks.is_empty() && {
+                let tokens: usize = mixed_chunks.iter().map(|chunk| chunk.tokens.get()).sum();
+                self.mixing_pays(&self.price(g, tokens, mixed_chunks.len()))
+            };
+            if mixed_pays {
+                (mixed_room, StallPricing::Mixed, mixed_chunks)
+            } else {
+                let separate_room = self.room(0);
+                let separate_chunks = self.capped_take_in(
+                    group,
+                    separate_room,
+                    StallPricing::Separate,
+                    barrier_oldest,
+                );
+                (separate_room, StallPricing::Separate, separate_chunks)
+            }
+        };
+        let uncapped = if g > 0 {
+            self.take(group, room.0, room.1)
+        } else {
+            Vec::new()
+        };
+        if self.params.finish == FinishOrder::CoFinish {
+            chunks = self.barrier(order, chunks, room, pricing, held);
+        }
+        if !chunks.is_empty() && g > 0 && waited_a_step {
+            let tokens: usize = chunks.iter().map(|chunk| chunk.tokens.get()).sum();
+            if !self.mixing_pays(&self.price(g, tokens, chunks.len())) {
+                chunks.clear();
+            }
+        }
+        (pricing, chunks, uncapped)
+    }
+
+    fn fallback_progress(
+        &self,
+        order: &[usize],
+        aged: usize,
+        group: &[usize],
+        g: usize,
+        waited_a_step: bool,
+        barrier_oldest: Option<usize>,
+    ) -> (Option<(Vec<PlannedChunk>, StallPricing)>, CadenceUpdate) {
+        // An aged prompt's step goes now, unless a generating request has
+        // already waited out a step and the step would leave it out again:
+        // then the decodes run alone and the prompt goes on the next step.
+        let aged_step = if aged > 0 {
+            self.progress_step(&order[..aged], true, None)
+        } else {
+            None
+        };
+        match aged_step {
+            Some((aged_chunks, aged_pricing))
+                if !waited_a_step || aged_pricing == StallPricing::Mixed =>
+            {
+                return (Some((aged_chunks, aged_pricing)), CadenceUpdate::Reset);
+            }
+            Some((_, StallPricing::Separate)) => return (None, CadenceUpdate::HeldInfeasible),
+            _ => {}
+        }
+        let candidate = self
+            .progress_step(group, false, barrier_oldest)
+            .or_else(|| {
+                barrier_oldest.and_then(|oldest| self.progress_step(&[oldest], false, None))
+            });
+        let Some((cadence_chunks, cadence_pricing)) = candidate else {
+            return (None, CadenceUpdate::Reset);
+        };
+        let tokens = cadence_chunks[0].tokens.get();
+        let price = self.price(g, tokens, 1);
+        let step_stall = self.stall(cadence_pricing, &price);
+        let step_cap = self.step_cap_for(g);
+        if step_stall <= step_cap {
+            return (None, CadenceUpdate::Reset);
+        }
+        let cap_ms = Self::millis(step_cap);
+        let required_decodes = if cap_ms > 0.0 {
+            (Self::millis(step_stall) / cap_ms).ceil() as u32
+        } else {
+            1
+        }
+        .max(1);
+        let can_fire_separate = !waited_a_step || cadence_pricing == StallPricing::Mixed;
+        if self.stall_cap_decodes >= required_decodes && can_fire_separate {
+            (
+                Some((cadence_chunks, cadence_pricing)),
+                CadenceUpdate::Fired,
+            )
+        } else {
+            (None, CadenceUpdate::HeldInfeasible)
+        }
+    }
+
     fn decide(&self) -> Result<(StepDecision, CadenceUpdate), PlanError> {
         let g = self.generating();
         let (order, aged, mut held) = self.candidates_and_prefix_holds();
@@ -982,112 +1357,24 @@ impl<'v, 'c> Planner<'v, 'c> {
             )
             .collect();
         let waited_a_step = self.waited_a_step();
-        let (room, mut pricing, mut chunks) = if g == 0 {
-            let room = self.room(0);
-            let chunks = self.capped_take_in(&group, room, StallPricing::Separate);
-            (room, StallPricing::Separate, chunks)
-        } else if waited_a_step {
-            let room = self.room(g);
-            let chunks = if self.view.mixing() == StepMixing::Mixed {
-                self.capped_take_in(&group, room, StallPricing::Mixed)
-            } else {
-                Vec::new()
-            };
-            (room, StallPricing::Mixed, chunks)
-        } else {
-            let mixed_room = self.room(g);
-            let mixed_chunks = if self.view.mixing() == StepMixing::Mixed
-                && mixed_room.0 > 0
-                && mixed_room.1 > 0
-            {
-                self.capped_take_in(&group, mixed_room, StallPricing::Mixed)
-            } else {
-                Vec::new()
-            };
-            let mixed_pays = !mixed_chunks.is_empty() && {
-                let tokens: usize = mixed_chunks.iter().map(|chunk| chunk.tokens.get()).sum();
-                self.mixing_pays(&self.price(g, tokens, mixed_chunks.len()))
-            };
-            if mixed_pays {
-                (mixed_room, StallPricing::Mixed, mixed_chunks)
-            } else {
-                let separate_room = self.room(0);
-                let separate_chunks =
-                    self.capped_take_in(&group, separate_room, StallPricing::Separate);
-                (separate_room, StallPricing::Separate, separate_chunks)
-            }
-        };
-        let uncapped = if g > 0 {
-            self.take(&group, room.0, room.1)
-        } else {
-            Vec::new()
-        };
-        if self.params.finish == FinishOrder::CoFinish {
-            chunks = self.barrier(&order, chunks, room, pricing, &mut held);
-        }
-        if !chunks.is_empty() && g > 0 && waited_a_step {
-            let tokens: usize = chunks.iter().map(|chunk| chunk.tokens.get()).sum();
-            if !self.mixing_pays(&self.price(g, tokens, chunks.len())) {
-                chunks.clear();
-            }
-        }
+        let barrier_oldest = (self.params.finish == FinishOrder::CoFinish)
+            .then(|| {
+                order
+                    .iter()
+                    .copied()
+                    .min_by_key(|&index| self.prompt(index).order)
+            })
+            .flatten();
+        let (mut pricing, mut chunks, uncapped) =
+            self.select_initial_chunks(&order, &group, g, waited_a_step, barrier_oldest, &mut held);
         let mut cadence = CadenceUpdate::Reset;
         if chunks.is_empty() && g > 0 {
-            // An aged prompt's step goes now, unless a generating request has
-            // already waited out a step and the step would leave it out again:
-            // then the decodes run alone and the prompt goes on the next step.
-            let aged_step = if aged > 0 {
-                self.progress_step(&order[..aged], true, None)
-            } else {
-                None
-            };
-            match aged_step {
-                Some((aged_chunks, aged_pricing))
-                    if !waited_a_step || aged_pricing == StallPricing::Mixed =>
-                {
-                    chunks = aged_chunks;
-                    pricing = aged_pricing;
-                }
-                Some((_, StallPricing::Separate)) => cadence = CadenceUpdate::HeldInfeasible,
-                _ => {
-                    let barrier_oldest = (self.params.finish == FinishOrder::CoFinish)
-                        .then(|| {
-                            order
-                                .iter()
-                                .copied()
-                                .min_by_key(|&index| self.prompt(index).order)
-                        })
-                        .flatten();
-                    let candidate =
-                        self.progress_step(&group, false, barrier_oldest)
-                            .or_else(|| {
-                                barrier_oldest
-                                    .and_then(|oldest| self.progress_step(&[oldest], false, None))
-                            });
-                    if let Some((cadence_chunks, cadence_pricing)) = candidate {
-                        let tokens = cadence_chunks[0].tokens.get();
-                        let price = self.price(g, tokens, 1);
-                        let step_stall = self.stall(cadence_pricing, &price);
-                        if step_stall > self.params.stall_cap.get() {
-                            let cap_ms = Self::millis(self.params.stall_cap.get());
-                            let required_decodes = if cap_ms > 0.0 {
-                                (Self::millis(step_stall) / cap_ms).ceil() as u32
-                            } else {
-                                1
-                            }
-                            .max(1);
-                            let can_fire_separate =
-                                !waited_a_step || cadence_pricing == StallPricing::Mixed;
-                            if self.stall_cap_decodes >= required_decodes && can_fire_separate {
-                                chunks = cadence_chunks;
-                                pricing = cadence_pricing;
-                                cadence = CadenceUpdate::Fired;
-                            } else {
-                                cadence = CadenceUpdate::HeldInfeasible;
-                            }
-                        }
-                    }
-                }
+            let (chosen, next_cadence) =
+                self.fallback_progress(&order, aged, &group, g, waited_a_step, barrier_oldest);
+            cadence = next_cadence;
+            if let Some((next_chunks, next_pricing)) = chosen {
+                chunks = next_chunks;
+                pricing = next_pricing;
             }
         }
         if !chunks.is_empty() {
@@ -1188,7 +1475,7 @@ impl<'v, 'c> Planner<'v, 'c> {
         if !kept.is_empty() || finishing.is_empty() {
             return kept;
         }
-        self.capped_take_in(&[oldest], room, pricing)
+        self.capped_take_in(&[oldest], room, pricing, Some(oldest))
     }
 
     fn decode_only(&self, held: Vec<Held>, shrunk: bool) -> Result<StepDecision, PlanError> {
