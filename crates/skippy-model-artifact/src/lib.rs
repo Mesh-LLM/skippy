@@ -3,6 +3,7 @@ pub mod sizes;
 
 pub mod checkpoint;
 pub mod gguf;
+pub mod onnx;
 pub mod selection;
 
 use std::path::Path;
@@ -166,6 +167,7 @@ pub enum ModelFormat {
     Gguf,
     /// A whisper.cpp speech model file (a `ggml-*.bin` weight file).
     SpeechGgml,
+    Onnx,
 }
 
 /// A single file in a model artifact: its path plus optional size and SHA-256.
@@ -262,42 +264,50 @@ pub async fn resolve_model_artifact_with_budget(
         .await?;
     repo_files.sort_by(|left, right| left.path.cmp(&right.path));
 
-    let speech_selector = model_ref
-        .selector
-        .as_deref()
-        .filter(|value| is_speech_ggml_reference(value));
-    let primary_file = match speech_selector {
-        Some(selector) => select_speech_file(selector, &repo_files).ok_or_else(|| {
+    let selector = model_ref.selector.as_deref();
+    let speech_selector = selector.filter(|value| is_speech_ggml_reference(value));
+    let onnx_requested = selector.is_some_and(onnx::is_onnx_selector);
+    let gguf = match selector {
+        _ if speech_selector.is_some() || onnx_requested => None,
+        Some(selector) => Some(select_primary_file(selector, &repo_files)?),
+        None => selection::select_default_gguf_file(&repo_files, available_bytes),
+    };
+    let (format, primary_file, files, distribution_id) = if let Some(selector) = speech_selector
+    {
+        let primary = select_speech_file(selector, &repo_files).ok_or_else(|| {
             anyhow::anyhow!(
                 "no speech model file '{selector}' found in {}@{source_revision}; whisper.cpp repositories publish files such as ggml-base.en.bin",
                 model_ref.repo
             )
-        })?,
-        None => match model_ref.selector.as_deref() {
-            Some(selector) => select_primary_file(selector, &repo_files)?,
-            None => selection::select_default_gguf_file(&repo_files, available_bytes)
-                .ok_or_else(|| anyhow::anyhow!(
-                    "no runnable GGUF model files found in {}@{source_revision}. {SAFETENSORS_SERVING_GUIDANCE}",
-                    model_ref.repo
-                ))?,
-        },
+        })?;
+        let distribution_id = normalize_speech_distribution_id(&primary.path)
+            .ok_or_else(|| anyhow::anyhow!("invalid speech artifact file name: {}", primary.path))?;
+        let files = artifact_file_set(&primary.path, &repo_files);
+        (ModelFormat::SpeechGgml, primary.path, files, distribution_id)
+    } else if let Some(gguf) = gguf {
+        let distribution_id = normalize_gguf_distribution_id(&gguf.path)
+            .ok_or_else(|| anyhow::anyhow!("invalid GGUF artifact file name: {}", gguf.path))?;
+        let files = artifact_file_set(&gguf.path, &repo_files);
+        (ModelFormat::Gguf, gguf.path, files, distribution_id)
+    } else if let Some((bundle, files)) = onnx::OnnxBundle::resolve(&repo_files, selector) {
+        let primary = bundle.primary();
+        let distribution_id = Path::new(primary).file_stem().unwrap_or_default();
+        (
+            ModelFormat::Onnx,
+            primary.to_owned(),
+            files,
+            distribution_id.to_string_lossy().into_owned(),
+        )
+    } else if onnx_requested {
+        bail!("no complete supported ONNX bundle found for {model_ref} at {source_revision}");
+    } else {
+        bail!(
+            "no runnable GGUF model files found in {}@{source_revision}. {SAFETENSORS_SERVING_GUIDANCE}",
+            model_ref.repo
+        );
     };
-    let (format, distribution_id) = match speech_selector {
-        Some(_) => (
-            ModelFormat::SpeechGgml,
-            normalize_speech_distribution_id(&primary_file.path).ok_or_else(|| {
-                anyhow::anyhow!("invalid speech artifact file name: {}", primary_file.path)
-            })?,
-        ),
-        None => (
-            ModelFormat::Gguf,
-            normalize_gguf_distribution_id(&primary_file.path).ok_or_else(|| {
-                anyhow::anyhow!("invalid GGUF artifact file name: {}", primary_file.path)
-            })?,
-        ),
-    };
-    let files = artifact_file_set(&primary_file.path, &repo_files);
 
+    let canonical_ref = format_canonical_ref(&model_ref.repo, &source_revision, &primary_file);
     Ok(ResolvedModelArtifact {
         model_id: model_ref.display_id(),
         source_repo: model_ref.repo.clone(),
@@ -305,8 +315,8 @@ pub async fn resolve_model_artifact_with_budget(
         selector: model_ref.selector.clone(),
         format,
         files,
-        primary_file: primary_file.path.clone(),
-        canonical_ref: format_canonical_ref(&model_ref.repo, &source_revision, &primary_file.path),
+        primary_file,
+        canonical_ref,
         distribution_id,
     })
 }
@@ -332,8 +342,16 @@ pub fn select_primary_artifact_file(
     files: &[ModelArtifactFile],
 ) -> Result<ModelArtifactFile> {
     match selector {
+        Some(selector) if onnx::is_onnx_selector(selector) => {
+            let (_, files) = onnx::OnnxBundle::resolve(files, Some(selector))
+                .ok_or_else(|| anyhow::anyhow!("no complete supported ONNX bundle matching '{selector}'"))?;
+            files.into_iter().next().ok_or_else(|| anyhow::anyhow!("empty ONNX bundle"))
+        }
         Some(selector) => select_primary_file(selector, files),
-        None => selection::select_default_gguf_file(files, 0).ok_or_else(|| {
+        None => selection::select_default_gguf_file(files, 0).or_else(|| {
+            let (_, files) = onnx::OnnxBundle::resolve(files, None)?;
+            files.into_iter().next()
+        }).ok_or_else(|| {
             anyhow::anyhow!(
                 "no runnable GGUF model files found in repository. {SAFETENSORS_SERVING_GUIDANCE}"
             )
@@ -347,7 +365,13 @@ pub fn artifact_files_for_primary(
     primary_file: &str,
     files: &[ModelArtifactFile],
 ) -> Vec<ModelArtifactFile> {
-    artifact_file_set(primary_file, files)
+    if onnx::is_onnx_selector(primary_file) {
+        onnx::OnnxBundle::resolve(files, Some(primary_file))
+            .map(|(_, bundle)| bundle)
+            .unwrap_or_default()
+    } else {
+        artifact_file_set(primary_file, files)
+    }
 }
 
 fn select_primary_file(selector: &str, files: &[ModelArtifactFile]) -> Result<ModelArtifactFile> {
@@ -475,6 +499,62 @@ mod tests {
 
     fn files(paths: &[&str]) -> Vec<ModelArtifactFile> {
         paths.iter().copied().map(ModelArtifactFile::new).collect()
+    }
+
+    #[tokio::test]
+    async fn resolves_the_requested_onnx_bundle_with_original_sidecar_paths() {
+        let repository = repo(vec![
+            "Model-Q4_K_M.gguf",
+            "onnx/model_quantized.onnx",
+            "onnx/model_quantized.onnx_data",
+            "config.json",
+            "preprocessor_config.json",
+            "README.md",
+        ]);
+        let gguf = resolve_model_artifact_ref("org/repo", &repository)
+            .await
+            .unwrap();
+        assert_eq!(gguf.format, ModelFormat::Gguf);
+        let selected = resolve_model_artifact_ref("org/repo@frozen:onnx-int8", &repository)
+            .await
+            .unwrap();
+        assert_eq!(selected.format, ModelFormat::Onnx);
+        assert_eq!(selected.source_revision, "frozen");
+        assert_eq!(selected.primary_file, "onnx/model_quantized.onnx");
+        assert_eq!(
+            selected.files,
+            files(&[
+                "onnx/model_quantized.onnx",
+                "onnx/model_quantized.onnx_data",
+                "config.json",
+                "preprocessor_config.json",
+            ])
+        );
+        let exact = resolve_model_artifact_ref(
+            "https://huggingface.co/org/repo/resolve/frozen/onnx/model_quantized.onnx",
+            &repository,
+        )
+        .await
+        .unwrap();
+        assert_eq!(selected.canonical_ref, exact.canonical_ref);
+    }
+
+    #[tokio::test]
+    async fn explicit_onnx_selector_reports_a_missing_required_sidecar() {
+        let repository = repo(vec![
+            "Model-Q4_K_M.gguf",
+            "onnx/model_quantized.onnx",
+            "config.json",
+            "preprocessor_config.json",
+        ]);
+        let error = resolve_model_artifact_ref("org/repo:onnx-int8", &repository)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no complete supported ONNX bundle")
+        );
     }
 
     #[tokio::test]

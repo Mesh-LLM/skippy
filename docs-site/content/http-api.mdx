@@ -1,0 +1,381 @@
+---
+title: HTTP API
+description: Reference for Skippy model discovery, inference, streaming, and HTTP extensions.
+---
+
+# HTTP API
+
+The examples use Skippy's default local listener at `http://127.0.0.1:9337`.
+See the [ONNX model guide](/running-models/onnx/) for commands that start the
+models used below.
+
+## Discover served models
+
+`GET /skippy/v1/models` returns models available on the listener, including
+ONNX and Whisper. In managed serving, a model appears when ready and drops out
+when draining starts. Use a returned `id` as the `model` in an inference request.
+
+```console
+curl -fsS http://127.0.0.1:9337/skippy/v1/models
+```
+
+Example `200 OK` response from a listener serving a chat model and two task models.
+
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "chat",
+      "object": "model",
+      "created": 1796446800,
+      "owned_by": "skippy-runtime"
+    },
+    {
+      "id": "minilm",
+      "object": "model",
+      "created": 1796446800,
+      "owned_by": "skippy-onnx",
+      "task": "text_embedding",
+      "metadata": {
+        "workload_class": "embedding",
+        "artifact_format": "onnx",
+        "operations": ["embedding"],
+        "input_modalities": ["text"],
+        "output_modalities": ["embedding"]
+      }
+    },
+    {
+      "id": "whisper",
+      "object": "model",
+      "created": 1796446800,
+      "owned_by": "skippy-onnx",
+      "task": "transcription",
+      "metadata": {
+        "workload_class": "transcription",
+        "artifact_format": "onnx",
+        "operations": ["transcription"],
+        "input_modalities": ["audio"],
+        "output_modalities": ["text"]
+      }
+    }
+  ]
+}
+```
+
+`GET /v1/models` is the compatibility listing for OpenAI and Anthropic generation
+clients. On this listener it returns the `chat` entry. The `task` field remains
+available for compatibility; `metadata` gives consumers a richer description of
+the workload, artifact format, operation, and input and output modalities.
+ONNX models report `artifact_format: "onnx"` and these task facts:
+
+| Task | Workload class | Operation | Input → output modalities |
+| --- | --- | --- | --- |
+| `document_ocr` | `document_ocr` | `document_ocr` | image → text |
+| `image_text_similarity` | `image_text_similarity` | `image_text_similarity` | image, text → `similarity_scores` |
+| `transcription` | `transcription` | `transcription` | audio → text |
+| `depth_estimation` | `depth_estimation` | `depth_estimation` | image → `depth_map` |
+| `text_embedding` | `embedding` | `embedding` | text → embedding |
+| `image_classification` | `image_classification` | `image_classification` | image → labels |
+
+For `text_embedding` and `transcription`, see [Embed text](#embed-text) and
+[Transcribe audio](#transcribe-audio). The [document and image table](#documents-and-images)
+maps the other task names to their endpoints.
+
+## Health and readiness
+
+| Method and path | Successful response |
+| --- | --- |
+| `GET /health` or `GET /healthz` | `{"status":"ok"}` when the listener can respond |
+| `GET /readyz` | `{"status":"ready"}` when the inference backend can answer a readiness check |
+
+```console
+curl -fsS http://127.0.0.1:9337/readyz
+```
+
+Use model discovery to check for a specific model on a ready listener.
+
+## Text generation
+
+Send JSON with `Content-Type: application/json`. Substitute an ID from the
+compatibility model list for `chat`. Features such as tools, structured output,
+reasoning, and image inputs depend on the served model and its template.
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `POST /v1/chat/completions` | `model` and `messages`. Use `max_completion_tokens` or `max_tokens` to set the output limit. | Chat completion with `choices` and `usage`. Set `stream` to `true` for SSE chunks. |
+| `POST /v1/completions` | `model` and `prompt`. Use `max_tokens` to set the output limit. | Text completion with `choices` and `usage`. Set `stream` to `true` for SSE chunks. |
+| `POST /v1/responses` | `model` and `input`. Use `max_output_tokens` to set the output limit. Use `previous_response_id` to continue a retained response on a listener with response storage. | A response object with `status`, `output`, and `usage`. Set `stream` to `true` for Responses SSE events. |
+| `POST /v1/responses/compact` | `model` and `input`. | A `response.compaction` object. Pass its `output` items back as input context for a later request. |
+| `GET /v1/responses` | Upgrade to WebSocket and send `response.create` events. | Responses events as JSON WebSocket frames. |
+
+### Chat Completions and text Completions
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chat","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":32}'
+
+curl -fsS http://127.0.0.1:9337/v1/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chat","prompt":"The capital of France is","max_tokens":12}'
+```
+
+Chat text is in `choices[0].message.content`. Text completion output is in
+`choices[0].text`. Streaming chat chunks carry changes in `choices[0].delta`.
+Use `curl -N` to print SSE as events arrive. Set
+`stream_options.include_usage` to receive usage in a final chunk.
+
+### Responses and compaction
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chat","input":"Reply with OK.","max_output_tokens":32}'
+
+curl -fsS http://127.0.0.1:9337/v1/responses/compact \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chat","input":"Remember that the deployment target is staging."}'
+```
+
+For WebSocket streaming, connect to `ws://127.0.0.1:9337/v1/responses` and send
+this JSON frame.
+
+```json
+{"type":"response.create","model":"chat","input":"Reply with OK.","max_output_tokens":32}
+```
+
+The listener sends events such as `response.created`,
+`response.output_text.delta`, and `response.completed`. A completed event carries
+its result under `response`. A later turn on the same connection can pass the
+previous response ID to continue.
+
+## Anthropic Messages
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `POST /v1/messages` | `model`, `messages`, and `max_tokens`. Optional inputs include `system`, sampling controls, and tools. | Message with `content`, `stop_reason`, and `usage`. Set `stream` to `true` for named SSE events. |
+| `POST /v1/messages/count_tokens` | `model` and `messages`. Include the system prompt and tools when counting a prepared conversation. | `{"input_tokens":14}` for an example request. |
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/messages \
+  -H 'Content-Type: application/json' -H 'anthropic-version: 2023-06-01' \
+  -d '{"model":"chat","messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":32}'
+
+curl -fsS http://127.0.0.1:9337/v1/messages/count_tokens \
+  -H 'Content-Type: application/json' -H 'anthropic-version: 2023-06-01' \
+  -d '{"model":"chat","messages":[{"role":"user","content":"Reply with OK."}]}'
+```
+
+Read message text from the `text` field of text blocks in `content`. Streams
+emit `message_start`, content block events, `message_delta`, and `message_stop`.
+
+## Rerank documents
+
+`POST /v1/rerank` takes a `model`, a `query`, and `documents`. A document is a
+string or an object with a `text` field. Set `top_n` to limit the result count
+and `return_documents` to include the input documents in the results.
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/rerank \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"reranker","query":"What is a neural engine?","documents":["A processor for neural networks.","A kind of database."],"top_n":1}'
+```
+
+The response has `id`, `results`, and `usage`. Each result has the original
+zero-based `index` and a `relevance_score`, with highest-scoring results first.
+
+## Embed text
+
+`POST /v1/embeddings` takes a string or an array of strings for a
+`text_embedding` model. Each response entry contains an `index` matching its
+input position and an `embedding` vector.
+This example uses `jq` to display the vector length.
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"minilm","input":"A short sentence."}' |
+  jq '{model, data: [.data[] | {index, dimensions: (.embedding | length)}]}'
+```
+
+Example response after projection.
+
+```json
+{
+  "model": "minilm",
+  "data": [{ "index": 0, "dimensions": 384 }]
+}
+```
+
+## Audio
+
+### Transcribe audio
+
+`POST /v1/audio/transcriptions` accepts a multipart `model` and `file` for a
+`transcription` model. Optional fields include `language`, `prompt`,
+`temperature`, and `response_format`, depending on the backend. ONNX Whisper
+accepts WAV and returns `json` (default) or `text`. Native speech recognition
+can also return timed formats.
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/audio/transcriptions \
+  -F model=whisper -F language=en -F file=@recording.wav
+```
+
+Example `200 OK` response.
+
+```json
+{
+  "text": "The quick brown fox jumps over the lazy dog."
+}
+```
+
+### Audio translation, speech, and live transcription
+
+| Method and path | Request | Response |
+| --- | --- | --- |
+| `POST /v1/audio/translations` | Multipart `model` and `file` for a speech backend that supports translating to English. | English transcript in the requested format. |
+| `POST /v1/audio/speech` | JSON `model`, `input`, and `voice`. Optional `response_format` and `speed` select audio encoding and playback rate. | Audio bytes with the selected media type. |
+| `GET /v1/realtime` | Upgrade to WebSocket for live transcription with a compatible speech backend. | JSON session, audio buffer, and transcript events. |
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/audio/translations \
+  -F model=whisper-native -F file=@recording.wav
+
+curl -fsS http://127.0.0.1:9337/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"speech","voice":"alloy","input":"Hello.","response_format":"wav"}' \
+  -o reply.wav
+```
+
+Use a voice name supported by the served speech model. For live transcription,
+connect to `ws://127.0.0.1:9337/v1/realtime?intent=transcription&model=whisper-native`
+and send a session update. This example uses manual commits and 16 kHz PCM.
+
+```json
+{
+  "type":"session.update",
+  "session":{
+    "type":"transcription",
+    "audio":{"input":{
+      "format":{"type":"audio/pcm","rate":16000},
+      "transcription":{"language":"en"},
+      "turn_detection":null
+    }}
+  }
+}
+```
+
+After `session.updated`, send `input_audio_buffer.append` frames with base64
+little-endian mono PCM16 in `audio`. End the turn with
+`{"type":"input_audio_buffer.commit"}`. Read incremental `delta` events and the
+final `transcript` from `conversation.item.input_audio_transcription.completed`.
+
+## Documents and images
+
+These routes accept multipart `model` and `file` fields. Set `Accept` to choose
+among the route's response types.
+
+| `task` | Method and path | Other inputs | Response |
+| --- | --- | --- | --- |
+| `document_ocr` | `POST /skippy/v1/documents/ocr` | Optional page range and OCR settings. PDF input requires Pdfium. | JSON pages and lines by default. Accepts `text/plain`, `text/markdown`, and `application/x-ndjson` for other representations. |
+| `document_ocr` | `POST /v1/documents/ocr` | Legacy OCR alias. `response_format` selects the representation when `Accept` is absent. | JSON, text, or Markdown. |
+| `image_text_similarity` | `POST /skippy/v1/images/similarity` | `labels` as a JSON string array. Optional `top_k`. | Ranked `scores` with the `label` and cosine `score`. |
+| `depth_estimation` | `POST /skippy/v1/images/depth` | Optional `output_resolution` and `visualization`. | JSON with width, height and depth values, or an `image/png` preview. |
+| `image_classification` | `POST /skippy/v1/images/classify` | Optional `top_k`. | Ranked `scores` with the class `index` and model `score`. |
+
+```console
+curl -fsS http://127.0.0.1:9337/skippy/v1/documents/ocr \
+  -H 'Accept: text/plain' -F model=indra -F file=@scan.png
+```
+
+Example response from the [CLIP request in the ONNX guide](/running-models/onnx/#clip-image-and-text-similarity).
+
+```json
+{
+  "model":"clip",
+  "score_type":"cosine_similarity",
+  "scores":[{"label":"a dog","score":0.17},{"label":"a cat","score":0.16}]
+}
+```
+
+See runnable examples for every media route in the [ONNX model guide](/running-models/onnx/#serve-an-onnx-model).
+
+## Decisions
+
+`POST /v1/decisions` accepts a `model`, text `input`, and an array of `questions`.
+Each question has a `type` and `instructions`. The response returns `answers`
+in request order and reports `usage`. See the [Decisions API example and question types](/running-models/decision-models/#call-the-decisions-api).
+
+Clients using the System One request format can send a `model`, `state`, and a
+`questions` object to `POST /v1/systemone` or `POST /systemone`.
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/systemone \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"clef","state":"I was charged twice.","questions":{"billing":{"type":"noul","instructions":"Does this ticket concern billing?"}}}'
+```
+
+The response returns an `answers` object keyed by question name. For example,
+`answers.billing` can be `{"type":"noul","noul":0.93}`.
+
+## Tokenization
+
+`POST /v1/tokenize` is available on listeners that expose an exact stage-zero
+tokenizer. It takes `text` and `expected_identity`, the tokenizer identity from
+the loaded model. Optional `special_tokens` accepts `omit` or `add`. Set
+`include_token_pieces` to return the bytes for each token.
+
+```console
+jq -n --slurpfile tokenizer tokenizer-identity.json \
+  '{expected_identity: $tokenizer[0], text: "Hello", special_tokens: "omit"}' |
+  curl -fsS http://127.0.0.1:9337/v1/tokenize \
+    -H 'Content-Type: application/json' -d @-
+```
+
+The response contains `identity` and `token_ids`, plus `token_pieces` when
+requested. An identity mismatch returns `409 Conflict`. Identity includes
+`model_id`, `source_model_sha256`, `tokenizer_id`, and `stage_index`.
+
+## Receipt auditing
+
+Receipt endpoints are available when configured for auditing. The routes on
+the inference listener require a host that mounts the bound-receipt router.
+The stage listener is enabled with `--receipts-listen`.
+
+| Listener | Method and path | Operation |
+| --- | --- | --- |
+| Inference | `POST /v1/receipts/open` | Submit a signed challenge for a bound receipt and receive the opening. |
+| Inference | `POST /v1/receipts/rows` | Request committed rows from a challenged bound receipt. |
+| Receipt stage | `GET /receipts/{id}` | Retrieve the stage's receipt. |
+| Receipt stage | `POST /receipts/commit` | Commit a downstream stage's turn. |
+| Receipt stage | `POST /receipts/open` | Submit the auditor's challenge and receive the opening. |
+| Receipt stage | `POST /receipts/rows` | Request committed rows for the opening. |
+
+```console
+curl -fsS http://127.0.0.1:9501/receipts/RECEIPT_ID
+curl -fsS http://127.0.0.1:9337/v1/receipts/open \
+  -H 'Content-Type: application/json' -d @challenge.json
+```
+
+Use `skippy audit-receipt` to create challenges and verify receipt openings.
+A busy receipts listener can respond with `503` and `Retry-After`.
+
+## Errors
+
+| Status | Meaning |
+| --- | --- |
+| `400` | A request field, feature, or model operation was rejected. |
+| `404` | The requested route or model ID was unknown. |
+| `405` | The route accepts a different HTTP method. |
+| `406` | The media route cannot return any acceptable response type. |
+| `413` | The request exceeded an upload or body limit. |
+| `429` | The listener rejected admission under its configured limits. |
+| `502` or `503` | The serving backend could not complete or accept the request. |
+| `504` | The operation exceeded its deadline. |
+
+Inference errors use the selected API's JSON error envelope. For a streaming
+request, also handle the protocol's error or failure event after the response
+has started. The local `skippy manage` commands use a separate Unix socket
+for loading, draining, and unloading models.
