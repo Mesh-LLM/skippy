@@ -1281,6 +1281,25 @@ most 14 runs, expires 2026-12-11T05:15:51Z; prompt `recovery-src/heartbeat-fleet
 PR table, and the round-31 M2 Air close-out). `fleet-watch-20` (`b3fa46af`) was deleted at 23:16Z, once the successor was read back.
 When no lab job is in flight, no successor is created (operator directive 20:05Z).
 
+#### Round 31 — the M2 Air job is INVALID by the rule as written: one re-run (written 2026-12-10T23:32:25Z; job `job_0e166htbzcmazs6`)
+
+- `job_0e166htbzcmazs6` ended 23:25:14Z after 87 minutes (status succeeded, "done (failed arms: 0)", `ab rc=0`). Its log is copied
+  (`job-logs/job_0e166htbzcmazs6.log`, 31537 bytes) and reduced to `record/results/fleet-r31-m2air.json`; logged to MLflow in the same
+  step (run `72b5da00efeb4806ab0ca9c4ba6bb3c1`; 67 runs in the experiment).
+- **What the job shows:** `sync` (the round-30 stack) 17.586 tok/s, `full` (the same plus the seven ported patches) 19.301 tok/s; paired
+  mean +9.654 %, standard error 4.713 %, 5 of 6 pairs (+28.449, -7.456, +10.113, +12.201, +6.171, +8.448); robust means 16.328 and 17.949
+  (+9.928 %). Ids `280359ac9279c7e0` in every record, one value in both arms - V1 and V2 hold; the source trees are the registered ones
+  (`07e94090`, `7a8e2fde`).
+- **Why it is invalid:** V4. The `sync` arm's spread is 25.02 % (first runs 20.287 and 19.918, the other four 15.887-16.951; the limit is
+  12 %); the `full` arm's spread is 44.67 % (first run 26.058, the other five 17.435-18.433). The settle gave up after 2411 s: the
+  one-minute load was 2.22 against the limit 1.5 (1.84 at the end); the thermal record is clean. Label: "lower bound (node busy)". No
+  run is a dipped run under the rule (a dipped run lies more than 25 % below its arm's median), so nothing is excluded. This is the
+  node's standing condition, not a fault of the job.
+- **Not a decision.** `tools/r31_closeout.py` records nothing for an invalid first job. The one allowed re-run was issued at 23:31:41Z:
+  `jy rerun job_0e166htbzcmazs6` -> `job_7y937mapj3qddjk`, queued behind the round-33 M2 Air job `job_j5wwajpn9dnrb7t` (running on
+  the same node at the read of 23:30Z). Its result file will be `fleet-r31-m2air-rerun.json`, read by the same rules; an invalid re-run
+  is UNDECIDED. There is no second submit.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
