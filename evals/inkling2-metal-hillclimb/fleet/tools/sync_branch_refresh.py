@@ -32,7 +32,7 @@ PATTERNS = [
     ('bearer', re.compile(r'Bearer\s+[A-Za-z0-9._~+/-]{24,}')),
     ('mlflow / databricks secret-ish value', re.compile(r'dapi[0-9a-f]{32}')),
     ('url with credentials', re.compile(r'[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s:@]{6,}@')),
-    ('assigned secret (name only)', re.compile(r'(?i)\b(api[_-]?key|secret|secret[_-]?key|password|passwd|access[_-]?token|auth[_-]?token)\b\s*["\']?\s*[:=]\s*["\']?[^\s"\'&,;)]{8,}')),
+    ('assigned secret (name only)', re.compile(r"(?i)(?:^|[^a-z0-9])(api[_-]?key|secret|secret[_-]?key|password|passwd|access[_-]?token|auth[_-]?token|[a-z0-9]+_token|[a-z0-9]+_key)\w*\s*[\"']?\s*[:=]\s*[\"']?[^\s\"'&,;)]{8,}")),
 ]
 
 
