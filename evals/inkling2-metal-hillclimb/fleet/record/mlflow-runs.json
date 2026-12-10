@@ -54,5 +54,8 @@
  "fleet-r29-m5pro-a.json": "2bfda55880e84e83a98381545d47bb50",
  "fleet-r29-m5pro-b.json": "eccad0229038452e997a980403fd0a47",
  "fleet-r27-m1ultra.json": "be2c86242f124b15bedd6e731a40111c",
- "fleet-r29-m6b.json": "26b4ca2e34794f37a219a3e729dc7e88"
+ "fleet-r29-m6b.json": "26b4ca2e34794f37a219a3e729dc7e88",
+ "fleet-r30-m1ultra.json": "1480b8890d6342f9a05c680ff10025f4",
+ "fleet-r30-m2air-rerun.json": "51966c21347447b08a62da5dcdfb64be",
+ "fleet-r29-tune-m1ultra.json": "4a2ad5a4b759413f9e0a86874cc4b801"
 }

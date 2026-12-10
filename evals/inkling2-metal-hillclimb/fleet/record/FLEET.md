@@ -801,6 +801,110 @@ records the second half, which applies here.
 - **For the port to main's pin (not started; the operator's call - state file section 8, items 2 and 4):** the tuning file is byte-identical
   on main's prepared tree, so the kept file applies there too - as a measured verdict on the new pin, never by carry-over.
 
+#### Round 30 - the sync bench: the verdict on M2 Air (written 2026-12-10T14:45:09Z)
+
+Every number below is read from the device's own job log (`record/results/fleet-r30-m2air-rerun.json`); the rule is Part A "Round 30", applied as written. `main` = main as it stands (skippy `db181d1a`, llama.cpp pin `918fe468`, main's queue); `main + ported` = the same plus the fourteen campaign queue entries and the fourteen portable patches (bundle `e2416e016c21`).
+
+| device (job) | main (`old`) | main + ported (`sync`) | `sync` against `main`: paired mean, se, pairs in favour, robust gain | one ids value (draft n / accepted) | the node when the timed phase began | decision |
+|---|---:|---:|---|---|---|---|
+| M2 Air (`job_9gc43gyzqj41gxf`) | 15.853 | 15.330 | -2.960 %, se 2.652 %, 2 of 6, -0.873 % | 280359ac9279c7e0 (55/55) | the settle gave up, 1-min load 2.04 | **UNDECIDED** - lower bound (node busy) |
+
+- *M2 Air, decision by the registered rule:* UNDECIDED. `sync` against `main` -2.960 % (se 2.652 %, 2 of 6 pairs in favour, robust gain -0.873 %). Invalid in both jobs: V4 spread (the first job `job_nap455jbe5y0r9v`, its re-run `job_9gc43gyzqj41gxf`). Label: "lower bound (node busy)".
+- *H0, the main references on the new pin (no threshold):* none is established here - an invalid job establishes no main reference. For the record only, from the invalid re-run: the M2 Air reads `main` 15.853 and `main + ported` 15.330, its re-run labelled "lower bound (node busy)" - not a main reference and not a decision; the cross-pin difference is not read for an invalid job.
+- *What follows:* M2 Air: UNDECIDED: the job and its one re-run are both invalid; nothing is kept and nothing is reverted on this device.
+- The standing numbers of the lab table do not change in this round; the main-pin block of the table (`main` = the `old` mean, `main + ported` = the `sync` mean, read from the result file named above) carries one row per device of this entry. Nothing is merged and no pull request is opened by this.
+
+#### Round 29 — step 1, the sweep on the M1 Ultra: G1 CLOSED (written 2026-12-10T14:51:40Z; job `job_wq1wqszk9vg3kdd`; queued 2026-12-10T11:16:46Z behind the round-30 job on its node, started 14:30:43.675Z, ended 14:38:35.507Z; first job; log copied and reduced to `fleet-r29-tune-m1ultra.json`; MLflow run `4a2ad5a4b759413f9e0a86874cc4b801`, 59 runs)
+
+| device (job) | GPU family | table at the fleet point | cell KV 3072, batch 8 | cell KV 8192, batch 8 | gate G1 | next |
+|---|---|---|---|---|---|---|
+| M1 Ultra (`job_wq1wqszk9vg3kdd`) | 7 (`GGML_METAL_DEVICE_M1_ULTRA`) | (1, 4) | best (2, 4): 376.7 us - 4.247 % faster than the table (1, 4) at 392.7 us; noise 0.1 % | best (2, 4): 818.9 us - 37.526 % faster than the table (1, 4) at 1126.2 us; noise 0.0 % | G1_CLOSED | nothing is built for this generation; the lever is closed, as registered |
+
+- *measured*: KV 3072, batch 8: (2, 4) 376.7 us; the next is the table configuration (1, 4) at 392.7 us, then (2, 2) 482.9 and
+  (1, 2) 549.2; the slowest is (4, 1) at 1118.2. KV 8192, batch 8: (2, 4) 818.9 us; the next is (2, 2) at 1046.0 us (27.7 % more
+  time), then the table configuration (1, 4) at 1126.2 and (1, 1) 1486.9; the slowest is (4, 1) at 2845.2.
+- *measured*: the other cells at batch 8: KV 2048 best (1, 4) 287.7 us - the table configuration; KV 32768 best (2, 4) 2853.6 us
+  against the table's 3786.5 us (32.7 % faster). 36 cells, 36 noise lines, 0 dropped, no configuration at 0, `favec rc=0`; build
+  34 s, sweep 332 s on a Mac13,2 (Apple M1 Ultra, 128 GB, 48 GPU cores); the stack check carried 20 patches on tree `a084485add`.
+  The one-minute load was 1.11 when the job started, 6.98 right after the build, 3.84 when the sweep began and 0.66 at its end; no
+  thermal or throttling record. The largest noise spread outside the gate is 6.8 % (KV 32768, batch 3); the two gate cells carry
+  0.1 % and 0.0 %.
+- the rows the tuner itself emitted for this machine (5): `{ GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, -1, 0 }, { 1, 4 }`,
+  `{ … -1, 1 }, { 2, 4 }`, `{ … 1, 1 }, { 1, 4 }`, `{ … 1, 2 }, { 1, 4 }` and `{ … 1, 4 }, { 1, 4 }`.
+- *decision by the registered rule* (read on the first job; no re-run): the sweep is a clean measurement - a GPU family is named, both
+  gate cells have their cell line, a noise spread of 0.1 % and 0.0 %, nothing dropped and no configuration at 0. It fails G1: the gate
+  asks that in EACH of the two cells the fastest configuration is at least 15 % faster than the table configuration of the fleet
+  point; the KV 8192 cell clears it (37.5 %), the KV 3072 cell - the kernel shape of the fleet point - does not (4.2 %). As
+  registered, a clean sweep that fails the gate closes the lever for that generation: nothing is built for the M1 Ultra.
+- The standing M1 Ultra number (71.73 tok/s) does not change: this step measured a kernel cell, not the model.
+- Where round 29 step 1 stands after this sweep - the last of the six: the lever is closed on three generations (family 7 M1 Ultra,
+  family 8 M2 Air, family 9 M3 Ultra) and passed the gate on two (family 10 M5 Pro, family 11 M6 b); step 2 is closed on the three
+  devices that passed (M5 Pro A and M5 Pro B REJECTED, M6 b KEPT). No job of round 29 is in flight.
+- For the operator, a fact and not a decision: on this generation the (2, 4) shape is 37.5 % faster than the table row in the KV 8192
+  cell and 4.2 % in the fleet-point cell; the gate as written needs both.
+
+#### Round 30 — the close-out tool printed a blank H0 sentence for an entry without a valid device; fixed before the write, and disclosed (written 2026-12-10T14:51:40Z)
+
+- *What happened:* the dry run of `tools/r30_closeout.py m2air m1ultra` (read 14:33Z, before any write, as the rule asks) showed for the
+  M2 Air - whose job and re-run are both invalid, UNDECIDED - an H0 line with blank fragments: "*H0, the main references on the new pin
+  (no threshold):* . Against the standing numbers ... the difference is  - a cross-pin difference, never a lever." The same text
+  builder would have printed the blank difference fragment for a valid device without a standing number; and it gave an UNDECIDED
+  device a main reference - the `old` mean of an invalid job - in `record/verdicts.json` and in the main-pin block of the lab table.
+  Nothing was written from the faulty text: the M2 Air entry was written only after the fix (14:45:09Z).
+- *Cause:* both lists of the H0 line kept the valid devices only (`if o['valid']`), while the sentence around them was built
+  unconditionally; the reference arm of a device was `sync` for KEPT and `old` for every other decision, UNDECIDED included.
+- *Fix (`tools/r30_closeout.py`, `tools/table.py`):* the H0 line is built by `h0_text`. For a device whose job and re-run are both
+  invalid it says that no main reference is established, quotes the means of the invalid re-run "for the record only ... not a main
+  reference and not a decision", and reads no cross-pin difference; an entry with no valid device says so; a valid device without a
+  standing number gets an explicit sentence instead of a blank. An UNDECIDED device now carries `reference_arm: null` in
+  `verdicts.json`, and the lab table prints `none (invalid job)` in the column "Main reference on the new pin"; its note says that the
+  RE-RUN carries the label. The means in the entry's table are printed with three decimals. The decision logic is not touched: the
+  verdicts still come from `tools/r30_verdict.py` as written; the three devices recorded earlier (M5 Pro A, M5 Pro B, M6 b) are
+  unchanged.
+- *Proof that the check fails on the old version:* the self-test first gained its new checks with the old text builders
+  (`recovery-src/r30-closeout-selftest-before-fix.txt`: 6 FAIL - the blank fragments, the missing sentence, the main reference given to
+  the UNDECIDED device, the label note), and passed only after the fix (`recovery-src/r30-closeout-selftest-after-fix.txt`: 18 checks
+  and the untouched check, PASSED; the real record, ledger, verdicts.json and lab table are hashed before and after). The self-test
+  has six built cases now; the sixth is an invalid re-run (UNDECIDED), and the write path records an entry of UNDECIDED devices only -
+  the case of this pass - and an entry of valid devices.
+- *What does NOT change:* no verdict, no number, no standing arm. The M2 Air stays UNDECIDED by the rule as written.
+
+#### Round 30 — the M1 Ultra's first job is INVALID by the rule as written (proof; V4 spread): the one allowed re-run is issued, and a registration fault is flagged for the operator (written 2026-12-10T14:51:40Z)
+
+- *The job:* `job_mprpaa8cjysfs9a` on `macstudio-2l0352`, 13:42:37Z to 14:30:13Z (log `job-logs/job_mprpaa8cjysfs9a.log`, sha256
+  `3015e509…`; reduced to `record/results/fleet-r30-m1ultra.json` at 14:31Z; MLflow run `1480b8890d6342f9a05c680ff10025f4`;
+  `tools/r30_verdict.py m1ultra`, read at 14:31Z on the first job).
+- *INVALID on the first job, for two reasons as written:*
+  1. *proof.* The rule asks that every `sync` run prints both tuning lines, `IQ2XXS_MV_TUNING` and `MUL_MV_ID_TUNING`. On this device
+     each of the 6 `sync` runs prints one line only, `IQ2XXS_MV_TUNING variant=off smem=2176 selected=0`, and no `MUL_MV_ID_TUNING`
+     line appears in any run (0 of 6 `sync` runs with the pair; the 6 `old` runs print none, as they should). The ported code prints
+     `MUL_MV_ID_TUNING` only where it selects a non-default thread shape for that kernel (bundle `e2416e016c21`,
+     `0098-metal-mul-mv-id-tuning-knobs.patch`: `if (suffix_buf[0] != 0 || getenv("GGML_METAL_MUL_MV_ID_NSG"))`); on the M1
+     generation the knobs select the default kernel, so the line is not printed there, while it is printed in every `sync` run of the
+     M5 Pro and M6 jobs. The proof clause as registered therefore cannot be met on this generation by these binaries: a registration
+     fault, not a sign that the ported code is missing - the `IQ2XXS_MV_TUNING variant=off` line is itself printed by a ported patch
+     (`dspark-iq2xxs-m1-default.patch`).
+  2. *V4 spread.* The `old` arm's spread is 39.03 % against the limit of 12 %: run 5 (`old-d7-r5`) reads 37.721 tok/s - its three
+     repetitions run from 8.96 to 49.67 - where the other five read 58.667 to 59.432; the `sync` arm's spread is 2.12 %.
+  V1 holds (`ab rc=0`, failed arms 0, the binaries differ, one record per run, 12 timed records) and V2 holds (ids
+  `280359ac9279c7e0`, 55 of 55 accepted, in every run); the node settled after 1502 s (one-minute load 1.31; loads 1.31 1.43 1.89 at
+  the start and 0.98 1.25 1.53 at the end; no thermal record).
+- *What the job shows - not a decision, no main reference, no standing change:* `main` (`old`) 55.630 tok/s (robust mean 59.211) and
+  `main + ported` (`sync`) 69.224; the pairs 16.589, 17.169, 15.771, 16.976, 85.878, 16.538 % - a paired mean of +28.154 %, se
+  11.546 %, 6 of 6 pairs in favour, robust gain +16.911 %. The fifth pair stands against the dipped run. Against the standing number
+  on the old base (71.732) the `old` mean differs by -22.447 % - a cross-pin difference, never a lever, and not read for an invalid job.
+- *What was done, by the rule as written:* the ONE allowed re-run was issued at 14:47:49Z - `jy rerun job_mprpaa8cjysfs9a` =
+  `job_ae3d13dz9g5a31g`, queued; never a second. It rebuilds the same binaries, so by the rule as written it is INVALID
+  again by the proof clause unless the operator corrects or waives that clause; a clean log without a dipped run would then let the
+  device be read from existing logs without a third job. If the re-run is invalid, the device is UNDECIDED. Nothing is recorded in
+  `verdicts.json` or in the lab table for this device until then.
+- *FLAGGED for the operator - not acted on:* (a) let the re-run run and read it under the clause as written (the device becomes
+  UNDECIDED); (b) cancel it and treat the device as UNDECIDED now; (c) pre-register, before the re-run ends, a corrected proof clause
+  for the M1 generation - for example the `IQ2XXS_MV_TUNING` line alone, or "the tuning lines the ported code prints on this
+  generation" - with every other rule unchanged, so that the re-run needs no third job unless it is invalid for another reason. Also
+  for the operator: the single-run dips of this node recur (the round-24 control, the round-27 control, and now run 5 of the `old`
+  arm) although its load and thermal records are clean.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)

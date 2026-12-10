@@ -13,6 +13,9 @@ Every step is idempotent: a device that already has its entry, its ledger line o
 MLflow (tools/mlflow_export.py --write <file>) runs right after reduce.py in the same step, never here; the gbrain fact
 is written by the pass. An INVALID first job is not a decision: the tool prints the one allowed `jy rerun` and records
 nothing; an invalid re-run is UNDECIDED. The standing numbers do not change in this round, as registered.
+UNDECIDED establishes no main reference for the device: verdicts.json carries reference_arm null, the lab table prints 'none (invalid job)', and the
+entry quotes the means of the invalid jobs for the record only (H0 line; fixed 2026-12-10T14:45Z - the first version printed a blank H0 sentence
+for an entry without a valid device; self-test, whose new checks fail on that version: recovery-src/r30-closeout-selftest-before-fix.txt).
 """
 import json
 import os
@@ -87,6 +90,43 @@ def gather(want):
     return outs, pending, invalid_first, already
 
 
+def f3(x):
+    return 'n/a' if x is None else '%.3f' % float(x)
+
+
+def invalid_note(o, verd):
+    """"For the record only": the means of a device whose job and its re-run are both invalid."""
+    s = 'the %s reads `main` %s and `main + ported` %s' % (verd[o['dev']]['label'], f3(o['means']['old']), f3(o['means']['sync']))
+    if o.get('label'):
+        s += ', its re-run labelled "%s"' % o['label']
+    return s
+
+
+def h0_text(outs, verd):
+    """The H0 line. A main reference is established by a VALID job only. Where the job and its re-run of a device are both
+    invalid (UNDECIDED) the line says so, quotes the means for the record only and reads no cross-pin difference; the line
+    never carries a blank fragment when the entry has no valid device or no standing number."""
+    good = [o for o in outs if o['valid']]
+    bad = [o for o in outs if not o['valid']]
+    s = '- *H0, the main references on the new pin (no threshold):* '
+    if good:
+        s += '; '.join('%s %s' % (verd[o['dev']]['label'], r3(o['h0']['main_reference'])) for o in good)
+        diffs = [(o, o['h0']['cross_pin_difference_pct']) for o in good]
+        s += '. Against the standing numbers, taken on the old base (skippy `ebd048c8`, pin `5bacb7c8`, the full stack), the difference is '
+        if any(d is not None for _, d in diffs):
+            s += '; '.join('%s %+.3f %%' % (verd[o['dev']]['label'], d) for o, d in diffs if d is not None) + ' - a cross-pin difference, never a lever.'
+        else:
+            s += 'not read (no standing number with a result file).'
+    else:
+        s += 'none is established here - an invalid job establishes no main reference.'
+    if bad:
+        if good:
+            s += ' No main reference is established on %s: the job and its one re-run are both invalid.' % ' and '.join('the %s' % verd[o['dev']]['label'] for o in bad)
+        s += (' For the record only, from the invalid re-run%s: %s - not a main reference and not a decision; the cross-pin difference '
+              'is not read for an invalid job.') % ('s' if len(bad) > 1 else '', '; '.join(invalid_note(o, verd) for o in bad))
+    return s
+
+
 def entry_text(outs):
     verd = verdicts()
     names = ', '.join(verd[o['dev']]['label'] for o in outs)
@@ -103,7 +143,7 @@ def entry_text(outs):
         node = ('settled after %s s, 1-min load %s' % (v3['settled_after_s'], v3['load_at_start'])) if v3['settled_after_s'] is not None \
             else ('the settle gave up, 1-min load %s' % (v3['load_at_start'],))
         L.append('| %s (`%s`) | %s | %s | %+.3f %%, se %s %%, %d of %d, %+.3f %% | %s (%s) | %s | **%s**%s |' % (
-            verd[o['dev']]['label'], o['job'], r3(o['means']['old']), r3(o['means']['sync']), h['mean_gain_pct'],
+            verd[o['dev']]['label'], o['job'], f3(o['means']['old']), f3(o['means']['sync']), h['mean_gain_pct'],
             'n/a' if h['se_pct'] is None else '%.3f' % h['se_pct'], h['pairs_in_favour'], len(h['pairs']), h['robust_gain_pct'],
             ', '.join(o['v2']['ids']), ' / '.join('%s/%s' % a for a in acc) or '-', node, decision_of(o),
             (' - ' + o['label']) if o.get('label') else ''))
@@ -129,14 +169,10 @@ def entry_text(outs):
                      'arm spreads %s %% (`old`) and %s %% (`sync`); the proof lines (`IQ2XXS_MV_TUNING`, `MUL_MV_ID_TUNING`) in all 6 `sync` runs and in no `old` run.' % (
                          '' if o['v2']['equals_the_old_base_reference'] else ' - a value new on this pin, which V2 does not count a failure',
                          o['v4']['spread_pct']['old'], o['v4']['spread_pct']['sync']))
-    L.append('- *H0, the main references on the new pin (no threshold):* ' + '; '.join(
-        '%s %s' % (verd[o['dev']]['label'], r3(o['h0']['main_reference'])) for o in outs if o['valid']) + '. Against the standing numbers, taken on the old base '
-        '(skippy `ebd048c8`, pin `5bacb7c8`, the full stack), the difference is ' + '; '.join(
-        '%s %+.3f %%' % (verd[o['dev']]['label'], o['h0']['cross_pin_difference_pct']) for o in outs if o['valid'] and o['h0']['cross_pin_difference_pct'] is not None)
-        + ' - a cross-pin difference, never a lever.')
+    L.append(h0_text(outs, verd))
     L.append('- *What follows:* ' + ' '.join('%s: %s' % (verd[o['dev']]['label'], WHAT_FOLLOWS[decision_of(o)]) for o in outs))
-    L.append('- The standing numbers of the lab table do not change in this round; the table gains the main-pin block (`main` = the `old` mean, `main + ported` = '
-             'the `sync` mean). Nothing is merged and no pull request is opened by this.')
+    L.append('- The standing numbers of the lab table do not change in this round; the main-pin block of the table (`main` = the `old` mean, `main + ported` = the '
+             '`sync` mean, read from the result file named above) carries one row per device of this entry. Nothing is merged and no pull request is opened by this.')
     return '\n'.join(L)
 
 
@@ -155,7 +191,7 @@ def note_for(o, d):
         body += ('; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %%) while the paired mean is positive on %d of 6 pairs - '
                  'the rule as written, flagged to the operator' % h['pairs_in_favour'])
     if o.get('label'):
-        body += '; the job is labelled "%s"' % o['label']
+        body += '; the %s is labelled "%s"' % ('re-run' if d == 'UNDECIDED' else 'job', o['label'])
     return body
 
 
@@ -164,7 +200,8 @@ def changes_for(outs):
     out = {}
     for o in outs:
         d = decision_of(o)
-        out[o['dev']] = {'file': o['file'], 'job': o['job'], 'decision': d, 'reference_arm': 'sync' if d == 'KEPT' else 'old',
+        # reference_arm is null for UNDECIDED: an invalid job establishes no main reference (the lab table prints 'none (invalid job)')
+        out[o['dev']] = {'file': o['file'], 'job': o['job'], 'decision': d, 'reference_arm': {'KEPT': 'sync', 'NEUTRAL': 'old', 'REVERT': 'old'}.get(d),
                          'label': verd[o['dev']]['label'], 'label_note': o.get('label'), 'note': note_for(o, d)}
     return out
 
@@ -219,7 +256,8 @@ def record(outs, changes, run_table=True):
     if new:
         mp.update(new)
         verd['_main_pin'] = ('Round 30, the sync bench (llama.cpp pin 918fe468): per device the result file, the decision by the rule as written, and '
-                             'which arm is the main reference on the new pin (sync when KEPT, else old). tools/table.py reads the numbers from the '
+                             'which arm is the main reference on the new pin (sync when KEPT, old when NEUTRAL or REVERT, null when UNDECIDED: an invalid job establishes no main '
+                             'reference). tools/table.py reads the numbers from the '
                              'result files; the standing numbers of the first block do not change in this round.')
         dump_verdicts(verd)
         done.append('verdicts.json main_pin: ' + ', '.join('%s=%s' % (k, v['decision']) for k, v in sorted(new.items())))
@@ -290,51 +328,94 @@ def selftest():
         fx = {}
         for name, kw in (('kept', dict(mode='const_gain', gain=2.0)), ('neutral', dict(mode='const_gain', gain=0.2)),
                          ('revert', dict(mode='const_gain', gain=-1.0)), ('busy', dict(mode='const_gain', gain=0.2, busy=True)),
-                         ('revert_pos', dict(mode='gains', gain=[16.3, 18.3, 13.7, 13.7, 13.8, 13.9]))):
+                         ('revert_pos', dict(mode='gains', gain=[16.3, 18.3, 13.7, 13.7, 13.8, 13.9])),
+                         ('undecided', dict(mode='const_gain', gain=0.2, break_spread=True, busy=True))):
             d = os.path.join(tmp, name)
             os.makedirs(d)
             fx[name] = V.fixture(d, head, raw, tags, arms['old'], arms['stock'], ab, tags['warmup-stock'], **kw)
         # the result files stand where the real ones do (record/results/fleet-r30-<device>.json): tools/table.py reads them from there by name
         plan = {}
-        for dev, name in (('m5pro-a', 'kept'), ('m5pro-b', 'neutral'), ('m6b', 'revert'), ('m2air', 'busy'), ('m3ultra', 'revert_pos')):
+        for dev, name in (('m5pro-a', 'kept'), ('m5pro-b', 'neutral'), ('m6b', 'revert'), ('m2air', 'busy'), ('m3ultra', 'revert_pos'),
+                          ('m1ultra', 'undecided')):
             res_p = tmp + '/record/results/fleet-r30-%s.json' % dev
             shutil.copy(fx[name][0], res_p)
             plan[dev] = (res_p, fx[name][1])
-        V.jobs_for = lambda dev: ({'id': 'job_fix_' + dev, 'name': V.NAME % dev}, 'job_first_' + dev, False)
+        # the M1 Ultra case is the invalid RE-RUN of its first job: by the rule as written that is UNDECIDED (never a second re-run)
+        V.jobs_for = lambda dev: ({'id': 'job_fix_' + dev, 'name': V.NAME % dev}, 'job_first_' + dev, dev == 'm1ultra')
         V.result_path = lambda j: plan[j['id'][len('job_fix_'):]][0]
         V.L = tmp + '/L/'
         os.makedirs(V.L)
         for dev, (res_p, log_p) in plan.items():
             shutil.copy(log_p, V.L + 'job_fix_%s.log' % dev)
         V.standing_number = lambda dev: 100.0
-        print('the write path on five built cases (KEPT, NEUTRAL, REVERT, a busy node, and a wide-standard-error REVERT on a positive mean), in a temporary copy:')
+        print('the write path on six built cases (KEPT, NEUTRAL, REVERT, a busy node, a wide-standard-error REVERT on a positive mean, and an invalid re-run = UNDECIDED), in a temporary copy:')
         outs, pending, invalid_first, already = gather(list(plan))
-        chk('five decisions gathered, none pending', len(outs) == 5 and not pending and not invalid_first and not already)
-        chk('decisions KEPT / NEUTRAL / REVERT / NEUTRAL / REVERT', [decision_of(o) for o in outs] == ['KEPT', 'NEUTRAL', 'REVERT', 'NEUTRAL', 'REVERT'])
+        chk('six decisions gathered, none pending, none an invalid first job', len(outs) == 6 and not pending and not invalid_first and not already)
+        chk('decisions KEPT / NEUTRAL / REVERT / NEUTRAL / REVERT / UNDECIDED',
+            [decision_of(o) for o in outs] == ['KEPT', 'NEUTRAL', 'REVERT', 'NEUTRAL', 'REVERT', 'UNDECIDED'])
+        und = outs[5]
+        chk('the UNDECIDED case is an invalid re-run (V4 spread) labelled "lower bound (node busy)"',
+            (not und['valid']) and und['is_rerun'] and und['invalid_because'] == ['V4 spread'] and und['label'] == 'lower bound (node busy)', und)
+        h0 = lambda t: next(l for l in t.split('\n') if l.startswith('- *H0'))
+        blank = lambda t: re.search(r':\* \. |is +- a |; \. |\. \.|\(\)|` `', t)
+        tu = entry_text([und])
+        hu = h0(tu)
+        chk('an entry of UNDECIDED devices only: H0 says that no main reference is established, quotes the means for the record, reads no cross-pin difference',
+            'none is established here - an invalid job establishes no main reference' in hu
+            and 'For the record only, from the invalid re-run: the M1 Ultra reads `main` 101.922 and `main + ported` ' in hu
+            and 'its re-run labelled "lower bound (node busy)"' in hu and 'the cross-pin difference is not read for an invalid job.' in hu, hu)
+        chk('the all-UNDECIDED entry carries no blank fragment', not blank(tu), blank(tu) and blank(tu).group(0))
         text = entry_text(outs)
-        chk('the Part B entry carries every number and the decisions', all(k in text for k in ('**KEPT**', '**NEUTRAL**', '**REVERT**', 'lower bound (node busy)', '+2.000 %', '-1.000 %', '(55/55)', '+14.950 %')))
+        hh = h0(text)
+        chk('a mixed entry: H0 keeps the five valid references and differences, then the explicit sentence for the UNDECIDED device',
+            hh.count(' - a cross-pin difference, never a lever.') == 1 and hh.count('+1.922 %') == 5 and hh.count('101.922') == 6
+            and 'No main reference is established on the M1 Ultra: the job and its one re-run are both invalid.' in hh
+            and 'For the record only, from the invalid re-run: the M1 Ultra reads' in hh, hh)
+        chk('the mixed entry carries every number and the decisions', all(k in text for k in ('**KEPT**', '**NEUTRAL**', '**REVERT**', '**UNDECIDED**',
+            'lower bound (node busy)', '+2.000 %', '-1.000 %', '(55/55)', '+14.950 %')) and not blank(text))
         chk('the standard-error note stands on the positive-mean REVERT only (once)', text.count('this REVERT rests on the standard-error clause alone') == 1)
+        import copy
+        o0 = copy.deepcopy(outs[0])
+        o0['h0']['cross_pin_difference_pct'] = None
+        hn = h0(entry_text([o0]))
+        chk('a valid device without a standing number: no blank difference fragment',
+            'is not read (no standing number with a result file).' in hn and not blank(hn), hn)
         n_ledger = len(open(LEDGER).read().splitlines())
-        done = record(outs, changes_for(outs))
+        done_u = record([und], changes_for([und]))       # the case of the pass of 14:30Z: an entry of UNDECIDED devices only
+        chk('the all-UNDECIDED entry is recorded in four steps (entry, ledger, verdicts, table)', len(done_u) == 4)
+        done = record(outs[:5], changes_for(outs[:5]))   # an entry of valid devices only
         chk('four steps done (entry, ledger, verdicts, table)', len(done) == 4)
-        names = ', '.join(json.load(open(VERDICTS))[d]['label'] for d in plan)   # the devices in the order they were asked for
-        m = re.search(re.escape('#### Round 30 - the sync bench: the verdict on %s (written ' % names) +
-                     r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\)', open(FLEET).read())
+        rec = open(FLEET).read()
         import calendar
-        chk('the Part B entry is in the record with a real timestamp, its devices in the asked order', bool(m) and
-            abs(time.time() - calendar.timegm(time.strptime(m.group(1), '%Y-%m-%dT%H:%M:%SZ'))) < 60, m.group(0) if m else open(FLEET).read()[-900:])
+
+        def stamped(names):
+            m = re.search(re.escape('#### Round 30 - the sync bench: the verdict on %s (written ' % names) +
+                         r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\)', rec)
+            return bool(m) and abs(time.time() - calendar.timegm(time.strptime(m.group(1), '%Y-%m-%dT%H:%M:%SZ'))) < 60
+        names = ', '.join(json.load(open(VERDICTS))[d]['label'] for d in list(plan)[:5])   # the devices in the order they were asked for
+        chk('both Part B entries are in the record with real timestamps, their devices in the asked order', stamped('M1 Ultra') and stamped(names), rec[-1800:])
         lines = [json.loads(x) for x in open(LEDGER).read().splitlines()[n_ledger:]]
-        chk('five ledger lines, one per device, sorted keys, statuses right', len(lines) == 5 and sorted(x['status'] for x in lines) ==
-            ['ROUND_30_KEPT', 'ROUND_30_NEUTRAL', 'ROUND_30_NEUTRAL', 'ROUND_30_REVERT', 'ROUND_30_REVERT'] and all(x['id'] == 'fleet-r30' for x in lines))
+        und_line = next((x for x in lines if x['device'] == 'm1ultra'), {})
+        chk('six ledger lines, one per device, sorted keys, statuses right, the re-run named', len(lines) == 6 and sorted(x['status'] for x in lines) ==
+            ['ROUND_30_KEPT', 'ROUND_30_NEUTRAL', 'ROUND_30_NEUTRAL', 'ROUND_30_REVERT', 'ROUND_30_REVERT', 'ROUND_30_UNDECIDED'] and all(x['id'] == 'fleet-r30' for x in lines)
+            and 'job_fix_m1ultra is the jy rerun of job_first_m1ultra' in und_line.get('context', ''))
         mp = json.load(open(VERDICTS))['main_pin']
-        chk('verdicts.json main_pin: reference_arm sync only for the KEPT device', mp['m5pro-a']['reference_arm'] == 'sync' and all(
-            mp[d]['reference_arm'] == 'old' for d in ('m5pro-b', 'm6b', 'm2air', 'm3ultra')) and 'standard-error clause alone' in mp['m3ultra']['note'] and 'standard-error clause alone' not in mp['m6b']['note'])
+        chk('verdicts.json main_pin: reference_arm sync only for the KEPT device, none for the UNDECIDED device', mp['m5pro-a']['reference_arm'] == 'sync' and all(
+            mp[d]['reference_arm'] == 'old' for d in ('m5pro-b', 'm6b', 'm2air', 'm3ultra')) and mp['m1ultra']['reference_arm'] is None
+            and mp['m1ultra']['decision'] == 'UNDECIDED' and 'both invalid (V4 spread)' in mp['m1ultra']['note']
+            and 'the re-run is labelled "lower bound (node busy)"' in mp['m1ultra']['note']
+            and 'standard-error clause alone' in mp['m3ultra']['note'] and 'standard-error clause alone' not in mp['m6b']['note'])
         chk('the standing block of verdicts.json is untouched', all(mp[d] for d in plan) and '_main_pin' in json.load(open(VERDICTS)))
         tab = open(tmp + '/record/LAB-TABLE.md').read()
         chk('the lab table keeps its standing block and gains the main-pin block', '| M1 Ultra | 68.83 | 71.73 |' in tab and "Main's pin - the sync bench (round 30)" in tab and tab.count('| **') == 0 and all(
             k in tab for k in ('| KEPT |', '| NEUTRAL |', '| REVERT |', 'lower bound (node busy)')))
+        rows = [l for l in tab.split('\n') if l.startswith('| ') and ' | UNDECIDED | ' in l]
+        chk('the lab table gives the UNDECIDED device no main reference, and every decided device a numeric one', len(rows) == 1 and rows[0].startswith('| M1 Ultra | 101.922 | ')
+            and ' | none (invalid job) | UNDECIDED | lower bound (node busy) |' in rows[0] and all(
+                re.search(r'\| [0-9.]+ \| (?:KEPT|NEUTRAL|REVERT) \|', l) for l in tab.split('\n') if re.search(r'\| [0-9.]+ \| (?:KEPT|NEUTRAL|REVERT) \|', l) or
+                re.search(r'\| (?:KEPT|NEUTRAL|REVERT) \|', l)), tab[-1500:])
         outs2, pending2, invalid2, already2 = gather(list(plan))
-        chk('a second run finds all five recorded and writes nothing', already2 == list(plan) and not outs2 and not pending2 and not invalid2)
+        chk('a second run finds all six recorded and writes nothing', already2 == list(plan) and not outs2 and not pending2 and not invalid2)
         return 0 if ok else 1
     except BaseException as e:   # a crash is a failed self-test, never a passed one
         ok = False

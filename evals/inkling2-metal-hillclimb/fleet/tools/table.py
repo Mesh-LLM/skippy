@@ -5,7 +5,8 @@ usage: table.py [--write]        --write also stores it as record/LAB-TABLE.md
 Start = round 18 depth-7 robust mean; current = the arm named in record/verdicts.json; ceilings = Table A of the
 recovered record text (round 20). No number is typed into this file.
 Second block (round 30, the sync bench): verdicts.json['main_pin'][device] = {file, decision, reference_arm
-('sync' or 'old'), label, note}; its numbers are read from that result file.
+('sync' or 'old'; null when the decision is UNDECIDED - an invalid job establishes no
+main reference and the table prints 'none (invalid job)'), label, note}; its numbers are read from that result file.
 """
 import json
 import os
@@ -69,11 +70,13 @@ def main():
             ab = load(e['file'])['ab']
             old, new = ab['arms']['old'], ab['arms'].get(e.get('ported_arm', 'sync'))
             pr = ab['pairs'].get('vs_old', {}).get(e.get('ported_arm', 'sync'), {})
-            ref = new if e.get('reference_arm') == 'sync' else old
-            out.append('| %s | %.3f | %.3f | %+.3f %% (se %s %%, %s of %s) | %.3f | %s | %s |' % (
+            # reference_arm null (UNDECIDED: the job and its re-run both invalid) establishes no main reference
+            ref = ('%.3f' % new['mean_tps']) if e.get('reference_arm') == 'sync' else ('%.3f' % old['mean_tps']) if e.get('reference_arm') == 'old' \
+                else 'none (invalid job)'
+            out.append('| %s | %.3f | %.3f | %+.3f %% (se %s %%, %s of %s) | %s | %s | %s |' % (
                 e.get('label', dev), old['mean_tps'], new['mean_tps'], pr.get('mean_gain_pct', 0.0),
                 'n/a' if pr.get('se_pct') is None else '%.3f' % pr['se_pct'], pr.get('pairs_positive', 'n/a'), pr.get('n', 'n/a'),
-                ref['mean_tps'], e['decision'], e.get('label_note') or '-'))
+                ref, e['decision'], e.get('label_note') or '-'))
         out += ['', 'Notes of the main-pin block (one per device):', '']
         out += ['- **%s:** %s' % (e.get('label', dev), e['note']) for dev, e in mp]
     text = '\n'.join(out) + '\n'

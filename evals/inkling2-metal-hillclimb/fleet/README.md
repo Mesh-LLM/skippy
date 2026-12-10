@@ -75,18 +75,19 @@ written before the jobs. The committed merged queue plus the bundle patches and
 main's prepared tree plus the same entries applied by the harness give the identical
 tree (`07e94090`; `tools/make_sync_bench.py` asserts it).
 
-Round 30 so far - three of six devices decided, their jobs valid; verdicts of
-2026-12-10T11:45:15Z by the rule as written (`record/LAB-TABLE.md`, second block;
-`record/FLEET.md`, Part B):
+Round 30 so far - four of six devices read by the rule as written: three decided on
+valid jobs (verdicts of 2026-12-10T11:45:15Z), one UNDECIDED (2026-12-10T14:45:09Z)
+(`record/LAB-TABLE.md`, second block; `record/FLEET.md`, Part B):
 
 | Device | main (tok/s) | main + ported (tok/s) | ported against main (paired mean, se, pairs) | Decision by the rule as written |
 |---|---:|---:|---|---|
 | M5 Pro A | 82.783 | 95.151 | +14.945 % (se 0.788 %, 6 of 6) | REVERT - on the standard-error clause alone |
 | M5 Pro B | 82.257 | 95.659 | +16.294 % (se 0.721 %, 6 of 6) | REVERT - on the standard-error clause alone |
 | M6 b | 57.574 | 61.848 | +7.425 % (se 0.060 %, 6 of 6) | KEPT |
+| M2 Air | 15.853 | 15.330 | -2.960 % (se 2.652 %, 2 of 6) | UNDECIDED - the job and its one re-run are both invalid (the `main` arm's spread 20.33 % and 19.15 % against a limit of 12 %, on a node that did not settle); a lower bound, no main reference |
 
-Two facts for a reviewer. First, the ported set is faster than main as it stands on
-every pair measured so far (the smallest pair of the three jobs is +12.97 %). The
+Two facts for a reviewer. First, on the three valid jobs the ported set is faster than
+main as it stands on every pair (the smallest pair is +12.97 %). The
 REVERT label on the two M5 Pro nodes comes from the registered clause "standard error
 at most 0.3 %", which an effect of 15-16 % does not meet; the label is recorded as the
 rule gives it, and whether it is re-read is the operator's decision, not this branch's.
@@ -94,19 +95,28 @@ Second, main is the slower base today: against the campaign's numbers on the old
 with its full stack (105.938, 105.453 and 72.278 tok/s), main as it stands is 20-22 %
 slower, and main plus the ported set is still 9-14 % slower. The pin itself and the
 patches not ported yet are both candidates for that difference; neither is measured
-separately. The M2 Air's first job was invalid by the rule (the `main` arm's spread
-20.33 % against a limit of 12 %, on a node that did not settle) and is re-run once
-(the re-run was running when this was written); the M1 Ultra and M3 Ultra jobs were
-still queued when this was written.
+separately. The M2 Air is UNDECIDED: its job and its one re-run are both invalid by
+the rule (the `main` arm's spread 20.33 % and 19.15 % against a limit of 12 %, on a
+node that did not settle in either); its means are a lower bound of a busy node and
+establish no main reference. The M1 Ultra's first job is invalid for two reasons: one
+`main` run dipped to 37.7 tok/s against about 59 (a spread of 39 %), and its
+`main + ported` binary prints only one of the two tuning lines the rule asks for as
+proof - the second is printed only where the ported knobs select a non-default thread
+shape, which the M1 generation does not, so the proof clause as registered cannot be
+met on that generation (flagged for the operator, `record/FLEET.md` Part B, 14:51:40Z).
+For the record only, that invalid job reads `main` 55.630 and `main + ported` 69.224
+tok/s. Its one re-run and the M3 Ultra job were queued when this was written.
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 
 Step 1 swept that setting on the attention kernel alone, per GPU generation, under a
 gate written before any result (`record/results/fleet-r29-tune-*.json`). The M6 b
 (family 11) and both M5 Pros (family 10) pass: the setting their table uses today is
-not the fastest. The M3 Ultra (family 9) and the M2 Air (family 8) are closed: theirs
-already is the fastest, so nothing is built for them. The M1 Ultra sweep was still
-queued when this was written.
+not the fastest. The M3 Ultra (family 9), the M2 Air (family 8) and the M1 Ultra
+(family 7) are closed, so nothing is built for them: on the first two the table's
+setting already is the fastest; on the M1 Ultra the (2, 4) setting is 37.5 % faster in
+the KV 8192 cell but only 4.2 % in the fleet-point cell (KV 3072), and the gate asks
+for 15 % in each cell. All six sweeps are read (`fleet-r29-tune-*.json`).
 
 Step 2 (registered 2026-12-10T12:29:41Z, Part A) measures the row in the full model,
 on the old base plus the kept stack: `old`, `defaults` (the new row), `table` (the row
