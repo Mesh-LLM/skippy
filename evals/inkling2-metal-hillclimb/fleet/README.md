@@ -112,14 +112,30 @@ Step 2 (registered 2026-12-10T12:29:41Z, Part A) measures the row in the full mo
 on the old base plus the kept stack: `old`, `defaults` (the new row), `table` (the row
 before the round, selected through a measurement switch) and `alt`, six pairs per job,
 one job each on the M5 Pro A, the M5 Pro B and the M6 b, submitted once at 12:49Z
-(`bundles/b4c2f1b83a40/`). No verdict at the time of writing. The verdicts are taken by
-`tools/r29_verdict.py` and recorded by `tools/r29_closeout.py`, which was written and
-self-tested before any of the three jobs ended (Part B, 13:18:42Z): a kept row changes a
-standing number, `record/verdicts.json`, the lab table and - on the M6 b - the decision
-trail through that one write path. One point is flagged for the operator in Part A: the
-registered validity sentence names `old` against `defaults`, where `defaults` is the
+(`bundles/b4c2f1b83a40/`). The verdicts are taken by `tools/r29_verdict.py` and recorded
+by `tools/r29_closeout.py`, which was written and self-tested before any of the three
+jobs ended (Part B, 13:18:42Z): a kept row changes a standing number,
+`record/verdicts.json`, the lab table and - on the M6 b - the decision trail through
+that one write path.
+
+Step 2 so far - both M5 Pro jobs valid, both REJECTED by the rule as written (verdicts
+of 2026-12-10T13:33:58Z; `record/FLEET.md`, Part B):
+
+| Device | table (1, 4), tok/s | defaults (2, 4), tok/s | defaults against table (paired mean, se, pairs) | Decision by the rule as written |
+|---|---:|---:|---|---|
+| M5 Pro A | 105.513 | 106.451 | +0.888 % (se 0.110 %, 6 of 6) | REJECTED - below the +1.0 % bar; the lever is closed for this generation |
+| M5 Pro B | 103.894 | 104.745 | +0.821 % (se 0.158 %, 6 of 6) | REJECTED - below the +1.0 % bar; the lever is closed for this generation |
+
+For a reviewer: the gain is consistent (six of six pairs on each node, the mean several
+times its standard error) but under the +1.0 % the rule asks for, so nothing is built
+for the M5 Pros and their standing numbers stay. The setting was 26-29 % faster on the
+attention kernel alone (step 1); the round 18 command profile puts attention at about a
+tenth of a step on the M5 Pro, so the whole-model gain is under 1 %. The M6 b job was
+still running when this was written. One point is flagged for the operator in Part A:
+the registered validity sentence names `old` against `defaults`, where `defaults` is the
 candidate, so the reference pair is read on `table` against `old`. That reading was
-fixed before any measurement; both readings come from the same logs.
+fixed before any measurement; both readings come from the same logs, and both jobs are
+valid under either.
 
 Each ported group enters the queue as a claimed gain only with a measured verdict on
 the new pin. Nothing is merged to main by this branch.

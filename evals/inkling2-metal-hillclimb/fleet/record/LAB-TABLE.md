@@ -1,4 +1,4 @@
-**Lab performance table** (rebuilt 2026-12-10T11:45:15Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
+**Lab performance table** (rebuilt 2026-12-10T13:33:58Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
 
 | Device | Start (round 18) | Now | Change | Share of ceiling | One third of ceiling | Status |
 |---|---:|---:|---:|---:|---:|---|

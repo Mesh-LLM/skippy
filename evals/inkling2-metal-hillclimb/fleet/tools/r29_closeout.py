@@ -183,7 +183,7 @@ def entry_text(outs):
         elif d == 'KEPT':
             line += ' H1 holds on a valid job.'
         elif d == 'REJECTED':
-            line += ' The candidate is not +1.0 %% faster than the table configuration on a valid job: the lever is closed for this generation.'
+            line += ' The candidate is not +1.0 % faster than the table configuration on a valid job: the lever is closed for this generation.'
         elif o['valid']:
             line += ' Valid at +1.0 %% or more, missed: %s.' % ', '.join(k for k, v in h['conditions'].items() if not v)
         else:
@@ -382,6 +382,8 @@ def selftest():
         a = next(o for o in outs if o['dev'] == 'm5pro-a')
         chk('the Part B entry carries the decisions and the numbers', all(k in text for k in (
             '**KEPT**', '**REJECTED**', '**UNDECIDED**', '%+.3f %%' % a['h1']['mean_gain_pct'], 'reported only', 'FLAGGED to the operator', '280359ac9279c7e0')))
+        chk('no doubled percent sign in the entry text (the REJECTED sentence printed "+1.0 %%" in a dry run at 13:33Z, before the fix)',
+            '%%' not in text and 'not +1.0 % faster' in text, [l[:160] for l in text.split('\n') if '%%' in l])
         fl = family_flag(changes_for(outs))
         chk('the family flag names both nodes of family 10 (KEPT on A, REJECTED on B) and stands in the entry', len(fl) == 1 and 'family 10' in fl[0] and
             'm5pro-a KEPT' in fl[0] and 'm5pro-b REJECTED' in fl[0] and fl[0] in text, fl)
@@ -399,6 +401,8 @@ def selftest():
         chk('three ledger lines, one per device, sorted keys, statuses right', len(lines) == 3 and sorted(x['status'] for x in lines) ==
             ['ROUND_29_STEP2_KEPT', 'ROUND_29_STEP2_REJECTED', 'ROUND_29_STEP2_UNDECIDED'] and all(x['id'] == 'fleet-r29' for x in lines)
             and {x['device'] for x in lines} == set(plan))
+        chk('no doubled percent sign in the ledger contexts', all('%%' not in x['context'] for x in lines),
+            [x['context'][:160] for x in lines if '%%' in x['context']])
         v1 = verdicts()
         blk = v1[BLOCK]
         chk('verdicts.json round29_step2 holds the three decisions with file and job', sorted(blk) == sorted(plan) and
@@ -436,6 +440,7 @@ def selftest():
             c.get('label') == 'kept with the reference arm disturbed in both jobs' and c.get('file') == 'fleet-r29-m6b-rerun.json' and c.get('is_rerun'), c)
         text = entry_text(outs)
         chk('the entry names both jobs and the label', 'job_first_m6b' in text and 'job_rerun_m6b' in text and 'kept with the reference arm disturbed in both jobs' in text)
+        chk('no doubled percent sign in the entry text of the re-run scenario', '%%' not in text, [l[:160] for l in text.split('\n') if '%%' in l])
         n_trail = len([x for x in open(TRAIL).read().split('\n') if x.strip()])
         n_ledger = len(open(LEDGER).read().splitlines())
         done = record(outs, changes_for(outs))

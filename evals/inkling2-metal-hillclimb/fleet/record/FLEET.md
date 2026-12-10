@@ -657,6 +657,36 @@ Every number below is read from the device's own job log (`record/results/fleet-
 - **No verdict is written by this entry.** State read 13:16:09Z: no step-2 job had ended (M5 Pro A `job_wc0j6qrwhvg361r`, M5 Pro B
   `job_pcgbr895yd7a0yg`, M6 b `job_xjjsta353h4x60f`, running since 12:49Z).
 
+#### Round 29 — step 2: the verdict on M5 Pro A, M5 Pro B (written 2026-12-10T13:33:58Z)
+
+Every number below is read from the device's own job log (`record/results/fleet-r29-m5pro-a.json`, `record/results/fleet-r29-m5pro-b.json`); the rule is Part A "Round 29 — step 2", applied as written. `old` = the kept stack (skippy `ebd048c8`, llama.cpp pin `5bacb7c8`, the 21 patches); `defaults` = the same plus `dspark-favec-fleet-rows.patch`, no knob (bundle `b4c2f1b83a40`); `table` = the candidate binary with the switch set to the configuration before the round ((1, 4) on the M5 Pros, (1, 1) on the M6 b); `alt` = the candidate binary with (4, 4). Tokens per second, mean of 6 interleaved runs per arm.
+
+| device (job) | old | defaults | table | alt | `defaults` against `table`: paired mean, se, pairs positive, robust gain | V2, `table` against `old`: paired mean, se (the device's reference) | one ids value | the node when the timed phase began | decision |
+|---|---:|---:|---:|---:|---|---|---|---|---|
+| M5 Pro A (`job_wc0j6qrwhvg361r`) | 103.553 | 106.451 | 105.513 | 105.69 | +0.888 %, se 0.110 %, 6 of 6, +0.889 % | 1.895 %, se 0.185 % (ref 1.848 %) | 280359ac9279c7e0 | settled after 1513 s, 1-min load 1.38 1.22 1.25 | **REJECTED** |
+| M5 Pro B (`job_pcgbr895yd7a0yg`) | 102.151 | 104.745 | 103.894 | 104.276 | +0.821 %, se 0.158 %, 6 of 6, +0.819 % | 1.704 %, se 0.204 % (ref 1.31 %) | 280359ac9279c7e0 | settled after 1514 s, 1-min load 1.17 1.20 1.28 | **REJECTED** |
+
+- *M5 Pro A, decision by the registered rule:* **REJECTED**. `defaults` against `table` +0.888 % (se 0.110 %, 6 of 6 pairs positive, robust gain +0.889 %). The candidate is not +1.0 % faster than the table configuration on a valid job: the lever is closed for this generation. H2, `alt` (4, 4) against `table`: 0.168 % (se 0.077 %) - recorded only, and it ranks as in the sweep cell.
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run (24 timed + 3 warm-up); ids 280359ac9279c7e0 in every run; V2 holds - `table` against `old` 1.895 % against the reference 1.848 % (se 0.185 %); arm spreads 2.63 % (`old`), 2.05 % (`defaults`), 1.46 % (`table`), 1.98 % (`alt`); the proof lines: `FA_VEC_CFG` in every `table` and `alt` run, none in a `defaults` run, and the fleet key's pick line `q=2 ne=4 src=row` in all 6 `defaults` runs.
+  The V2 reading fixed before measurement and FLAGGED to the operator (the reference pair is `table` against `old`): the literal pair of the registered sentence, `defaults` against `old`, is 2.800 % (se 0.151 %) - reported only.
+- *M5 Pro B, decision by the registered rule:* **REJECTED**. `defaults` against `table` +0.821 % (se 0.158 %, 6 of 6 pairs positive, robust gain +0.819 %). The candidate is not +1.0 % faster than the table configuration on a valid job: the lever is closed for this generation. H2, `alt` (4, 4) against `table`: 0.369 % (se 0.172 %) - recorded only, and it ranks as in the sweep cell.
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run (24 timed + 3 warm-up); ids 280359ac9279c7e0 in every run; V2 holds - `table` against `old` 1.704 % against the reference 1.31 % (se 0.204 %); arm spreads 2.32 % (`old`), 3.51 % (`defaults`), 3.61 % (`table`), 3.62 % (`alt`); the proof lines: `FA_VEC_CFG` in every `table` and `alt` run, none in a `defaults` run, and the fleet key's pick line `q=2 ne=4 src=row` in all 6 `defaults` runs.
+  The V2 reading fixed before measurement and FLAGGED to the operator (the reference pair is `table` against `old`): the literal pair of the registered sentence, `defaults` against `old`, is 2.538 % (se 0.212 %) - reported only.
+- *What follows:* M5 Pro A: the candidate is not +1.0 % faster than the table configuration on a valid job: the lever is closed for this generation and the pipeline is unchanged. M5 Pro B: the candidate is not +1.0 % faster than the table configuration on a valid job: the lever is closed for this generation and the pipeline is unchanged.
+- The standing numbers of the lab table change only where KEPT (the job's `defaults` mean, read by `tools/table.py` from the result file); every other number of the table stays. Nothing is merged and no pull request is opened by this.
+
+#### Round 29 — step 2: a fault of the close-out tool, caught by its dry run before any write (written 2026-12-10T13:34:48Z)
+
+- At 13:33Z the dry run of `tools/r29_closeout.py m5pro-a m5pro-b` - the first real use of the tool - printed the REJECTED sentence with a
+  doubled percent sign ("not +1.0 %% faster"). The cause: one plain string literal of the entry text was written with `%%`, as the
+  %-formatted lines beside it must be, although that literal is never formatted. Nothing was written at that point: the tool is a dry run by
+  default, and the verdicts of the two devices were recorded only after the fix (13:33:58Z).
+- **The fix:** that one literal carries a single `%`. The self-test gains three checks - no doubled percent sign in the entry text of each of
+  its two scenarios and in the ledger contexts - and the new check was run against the faulty version first, where it FAILS. The fixed tool:
+  `SELFTEST PASSED`, 26 checks; the real record, ledger, `verdicts.json`, lab table and decision trail hashed before and after - unchanged.
+- The self-test had passed at 13:11Z and 13:18Z with the fault present, because it looked for the decision words and the numbers in the entry
+  text and not at the form of every sentence. A self-test proves what it checks; a dry run read before the write stays part of the procedure.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
