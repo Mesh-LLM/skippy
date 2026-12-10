@@ -1,0 +1,98 @@
+From 4e3aa6a8c0ab7e814e02317a2665a2dfca96556f Mon Sep 17 00:00:00 2001
+From: Skippy <build@skippy.local>
+Date: Thu, 10 Dec 2026 14:34:18 +0000
+Subject: [PATCH] models: register inkling2 recurrent state effects for
+ resident checkpoints
+
+Inkling 2 built its shortconv history through a single unnamed rs input
+without a per-layer recurrent_conv state effect, so the resident
+checkpoint writer saved and restored no per-layer conv state and the
+KV-cache reuse round-trip lost inkling 2's recurrent state.
+
+- convolve takes the layer index and hands it to build_conv_state_store
+- build_rs registers the conv history with skippy_state_kind::recurrent_conv
+  and the layer index
+- all four convolve call sites (attention K and V, attention post, FFN
+  post) pass their layer
+
+No graph changes: the same nodes are built in the same order.
+---
+ src/models/inkling2.cpp | 15 ++++++++-------
+ src/models/models.h     |  3 ++-
+ 2 files changed, 10 insertions(+), 8 deletions(-)
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 927efc1..5085d44 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -214,7 +214,8 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
+         ggml_tensor * state,
+         ggml_tensor * history,
+         llm_graph_input_rs * inp,
+-        int64_t offset) {
++        int64_t offset,
++        int il) {
+     const int64_t n_conv       = hparams.n_shortconv_l_cache;
+     const int64_t n_channels   = cur->ne[0];
+     const int64_t n_seq_tokens = ubatch.n_seq_tokens;
+@@ -230,7 +231,7 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
+     ggml_tensor * x = ggml_transpose(ctx0, ggml_reshape_3d(ctx0, cur, n_channels, n_seq_tokens, n_seqs));
+     x = ggml_concat(ctx0, past, x, 0);
+ 
+-    build_conv_state_store(inp, state, x, n_conv - 1, offset*(n_conv - 1)*ggml_element_size(state));
++    build_conv_state_store(inp, state, x, n_conv - 1, offset*(n_conv - 1)*ggml_element_size(state), il);
+ 
+     ggml_tensor * out = ggml_ssm_conv(ctx0, x, weight);
+     out = ggml_reshape_2d(ctx0, out, n_channels, n_tokens);
+@@ -303,7 +304,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+     };
+ 
+     ggml_tensor * state   = recr->mctx->get_r_l(il);
+-    ggml_tensor * history = build_rs(recr, state, hparams.n_embd_r(), ubatch.n_seqs);
++    ggml_tensor * history = build_rs(recr, state, hparams.n_embd_r(), ubatch.n_seqs, skippy_state_kind::recurrent_conv, il);
+     history = ggml_reshape_3d(ctx0, history, hparams.n_shortconv_l_cache - 1, hparams.n_sconv_channels, ubatch.n_seqs);
+ 
+     ggml_tensor * inpSA = cur;
+@@ -341,9 +342,9 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+     {
+         ggml_tensor * Qcur = build_lora_mm(layer.wq, inputs[0]);
+         ggml_tensor * Kcur = convolve(build_lora_mm(layer.wk, inputs[1]), layer.attn_k_conv,
+-                is_swa ? nullptr : build_lora_mm(layer.attn_k_conv_proj, inputs[1]), state, history, recr, 0);
++                is_swa ? nullptr : build_lora_mm(layer.attn_k_conv_proj, inputs[1]), state, history, recr, 0, il);
+         ggml_tensor * Vcur = convolve(build_lora_mm(layer.wv, inputs[2]), layer.attn_v_conv,
+-                is_swa ? nullptr : build_lora_mm(layer.attn_v_conv_proj, inputs[2]), state, history, recr, n_embd_k_gqa);
++                is_swa ? nullptr : build_lora_mm(layer.attn_v_conv_proj, inputs[2]), state, history, recr, n_embd_k_gqa, il);
+         ggml_tensor * Rcur = build_lora_mm(layer.attn_rel, inputs[0]);
+ 
+         Qcur = clip(ggml_reshape_3d(ctx0, Qcur, n_embd_head, n_head,    n_tokens), layer.attn_q_clip, hparams.f_qk_clip);
+@@ -380,7 +381,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+                 Qcur, Kcur, Vcur, table, sinks, 1.0f/sqrtf(n_embd_head), il);
+ 
+         cur = ggml_mul(ctx0, cur, ggml_sigmoid(ctx0, build_lora_mm(layer.wqkv_gate, inputs[0])));
+-        cur = convolve(build_lora_mm(layer.wo, cur), layer.attn_post_conv, nullptr, state, history, recr, 2*n_embd_k_gqa);
++        cur = convolve(build_lora_mm(layer.wo, cur), layer.attn_post_conv, nullptr, state, history, recr, 2*n_embd_k_gqa, il);
+         cb(cur, "attn_out", il);
+     }
+ 
+@@ -417,7 +418,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+             nullptr,
+             layer.ffn_gate_up_exps);
+ 
+-    cur = convolve(cur, layer.ffn_post_conv, nullptr, state, history, recr, 2*n_embd_k_gqa + n_embd);
++    cur = convolve(cur, layer.ffn_post_conv, nullptr, state, history, recr, 2*n_embd_k_gqa + n_embd, il);
+     cb(cur, "ffn_out", il);
+ 
+     cur = ggml_add(ctx0, ffn_inp, cur);
+diff --git a/src/models/models.h b/src/models/models.h
+index c33f18e..0aa5e51 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2863,7 +2863,8 @@ struct llama_model_inkling2 : public llama_model_base {
+                 ggml_tensor * state,
+                 ggml_tensor * history,
+                 llm_graph_input_rs * inp,
+-                int64_t offset);
++                int64_t offset,
++                int il);
+         ggml_tensor * control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl);
+ 
+     protected:
