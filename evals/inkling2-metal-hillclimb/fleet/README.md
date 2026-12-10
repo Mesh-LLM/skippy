@@ -46,8 +46,8 @@ a measurement only when it comes from a job log.
   measures the round-30 stack (`sync`) against the same plus the seven (`full`). See "Round 31"
   below.
 - `local-checks/`: the local build and correctness runs that gate a submit
-  (`r29-local/`, `sync-local/`, `r31-local/gate/`): the runner and its logs. Local tokens
-  per second never count.
+  (`r29-local/`, `sync-local/`, `r31-local/gate/`, `r33-local/gate/`): the runner, its harness derivation
+  and its logs. Local tokens per second never count.
 
 ## State of the port to main's pin (2026-12-10, corrected after the first test)
 
@@ -150,6 +150,26 @@ arm, the proof lines in the `full` server log only); local numbers never count. 
 when this was written, so `record/` holds no round-31 measurement yet; the verdicts are taken by
 the rule as written, per device, when the jobs end (`record/FLEET.md`, Part B,
 2026-12-10T21:56:44Z and 22:00:56Z).
+
+## Round 33 (registered 2026-12-10T23:11:08Z, no job yet): the PR table bench, main against this change with and without speculation
+
+The performance table of PR #404 has four cells per device: main without and with speculation, this change
+without and with speculation. Only "main, with speculation" was measured before this round (round 30), and
+the fourteen entries of this branch alone were never measured: round 30's "main + ported" arm also carried
+fourteen bundle patches that are not part of the PR. Round 33 measures the fourteen entries alone. It is a
+measurement: no hypothesis, no keep or revert decision (Part A "Round 33" of `record/FLEET.md`, registered
+before any spec and before any submit; the harness, the local gate and the tools were built first, from
+22:38Z, and the entry says so).
+
+One job per measurable device (M1 Ultra, M2 Air, M3 Ultra, M5 Pro A, M5 Pro B, M6 b) builds both servers
+from its own checkout of this branch: main's queue, derived from the checkout by removing the fourteen
+entries (source tree `24461fae`), and this branch's queue as committed (tree `30f38176`). Four arms run
+interleaved, six runs each: main with speculation, this change with speculation, this change without
+speculation (target only), main without speculation. The harness applies no bundle patch and sets no
+environment variable (`run_ab_prbench.sh`, the round-30 harness plus the two-tree build). The registered
+local gate passed on the M5 Max (`local-checks/r33-local/gate/`: both trees as recorded, the binaries
+differ, the same 64 tokens in all eight runs of both binaries at depth 0 and depth 7); local numbers never
+count. No job had been submitted when this was written, so `record/` holds no round-33 measurement yet.
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 

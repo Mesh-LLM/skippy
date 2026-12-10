@@ -161,5 +161,93 @@
    "note": "round 29 step 2: KEPT - defaults against table +2.118 % (se 0.118 %, 6 of 6 pairs positive, robust +2.118 %); table against old 1.939 % (se 0.065 %); the family's row (2, 4) at the fleet point becomes a patch of the kept stack; the standing number is this job's defaults mean"
   }
  },
- "_round29_step2": "Round 29 step 2 (the flash-attention vec row (2, 4) at the fleet point, in the full model, on the old base plus the kept stack): per device the result file, the job, the decision by the rule as written and its note. The standing arm of a device changes only on KEPT (arm defaults, the number read by tools/table.py from that result file)."
+ "_round29_step2": "Round 29 step 2 (the flash-attention vec row (2, 4) at the fleet point, in the full model, on the old base plus the kept stack): per device the result file, the job, the decision by the rule as written and its note. The standing arm of a device changes only on KEPT (arm defaults, the number read by tools/table.py from that result file).",
+ "round31": {
+  "m5pro-a": {
+   "file": "fleet-r31-m5pro-a.json",
+   "job": "job_cm1jbc7zzh222rk",
+   "decision": "KEPT",
+   "paired": {
+    "mean_gain_pct": 5.435,
+    "se_pct": 0.186,
+    "se_limit_pct": 1.087,
+    "pairs_in_favour": 6,
+    "pairs": 6,
+    "robust_gain_pct": 5.436,
+    "excluded_run_and_pair": null
+   },
+   "label": "M5 Pro A",
+   "label_note": null,
+   "note": "round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +5.435 % (se 0.186 %, 6 of 6 pairs, robust +5.436 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight"
+  },
+  "m5pro-b": {
+   "file": "fleet-r31-m5pro-b.json",
+   "job": "job_q1h18src5zgzjcc",
+   "decision": "KEPT",
+   "paired": {
+    "mean_gain_pct": 5.454,
+    "se_pct": 0.138,
+    "se_limit_pct": 1.091,
+    "pairs_in_favour": 6,
+    "pairs": 6,
+    "robust_gain_pct": 5.453,
+    "excluded_run_and_pair": null
+   },
+   "label": "M5 Pro B",
+   "label_note": null,
+   "note": "round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +5.454 % (se 0.138 %, 6 of 6 pairs, robust +5.453 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight"
+  },
+  "m1ultra": {
+   "file": "fleet-r31-m1ultra.json",
+   "job": "job_bfcyxvbaavsyfpb",
+   "decision": "KEPT",
+   "paired": {
+    "mean_gain_pct": 7.986,
+    "se_pct": 0.132,
+    "se_limit_pct": 1.597,
+    "pairs_in_favour": 6,
+    "pairs": 6,
+    "robust_gain_pct": 7.986,
+    "excluded_run_and_pair": null
+   },
+   "label": "M1 Ultra",
+   "label_note": null,
+   "note": "round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +7.986 % (se 0.132 %, 6 of 6 pairs, robust +7.986 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight"
+  },
+  "m3ultra": {
+   "file": "fleet-r31-m3ultra.json",
+   "job": "job_9es6h602gy5nh41",
+   "decision": "KEPT",
+   "paired": {
+    "mean_gain_pct": 12.174,
+    "se_pct": 0.295,
+    "se_limit_pct": 2.435,
+    "pairs_in_favour": 6,
+    "pairs": 6,
+    "robust_gain_pct": 12.172,
+    "excluded_run_and_pair": null
+   },
+   "label": "M3 Ultra",
+   "label_note": null,
+   "note": "round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +12.174 % (se 0.295 %, 6 of 6 pairs, robust +12.172 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight"
+  },
+  "m6b": {
+   "file": "fleet-r31-m6b.json",
+   "job": "job_vxe1fmtzjcaqhq5",
+   "decision": "KEPT",
+   "paired": {
+    "mean_gain_pct": 4.664,
+    "se_pct": 0.11,
+    "se_limit_pct": 0.933,
+    "pairs_in_favour": 6,
+    "pairs": 6,
+    "robust_gain_pct": 4.664,
+    "excluded_run_and_pair": null
+   },
+   "label": "M6 b",
+   "label_note": null,
+   "note": "round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +4.664 % (se 0.110 %, 6 of 6 pairs, robust +4.664 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight"
+  }
+ },
+ "_round31": "Round 31, the remaining port (review branch b47d9179, llama.cpp pin 918fe468): per device the result file, the job, the decision by the rule as written and `paired`, the statistics the rule read (one dipped run excluded with its pair where it says so; null when the decision is UNDECIDED - the job and its re-run are both invalid, nothing is read). tools/table.py reads the means (old = sync, full = full) from the result files and the standing number from the first block; the standing numbers do not change in this round."
 }

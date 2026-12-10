@@ -183,23 +183,47 @@ Not rebuilt: the old helper scripts. They are rewritten only when needed, under 
 
 ## 5. Jobs (state read 2026-12-10T22:23:46Z)
 
-In flight (read 2026-12-10T22:23:20Z; status only, never a wait): SIX - the round-31 jobs, all RUNNING on their nodes; 68 jobs, 62
-succeeded, 6 running, 0 UNKNOWN. Round 30 is CLOSED on all six devices. Heartbeat `b3fa46af` fleet-watch-20 drives the passes (item 8).
-- **Round 31 - the remaining port, SUBMITTED once each at 21:57:36-21:57:48Z (section 8, item 4):** M5 Pro A `job_cm1jbc7zzh222rk`
+In flight (read 2026-12-10T22:52:36Z; status only, never a wait): ONE - the round-31 job on the M2 Air `job_0e166htbzcmazs6`, RUNNING
+on its node; 68 jobs, 67 succeeded, 1 running, 0 UNKNOWN. Round 31 is CLOSED on five devices (all KEPT, 22:53:56Z); round 30 is CLOSED
+on all six. Heartbeat `b3fa46af` fleet-watch-20 drives the passes (item 8).
+- **Round 31 - the remaining port: FIVE OF SIX CLOSED at 22:53:56Z (all KEPT - the first bullet under "Closed"); IN FLIGHT: only the M2 Air
+  `job_0e166htbzcmazs6`. Submitted once each at 21:57:36-21:57:48Z (section 8, item 4):** M5 Pro A `job_cm1jbc7zzh222rk`
   (`macmini-g2hg9f`), M5 Pro B `job_q1h18src5zgzjcc` (`macmini-hk732f`), M1 Ultra `job_bfcyxvbaavsyfpb` (`macstudio-2l0352`), M2 Air
   `job_0e166htbzcmazs6` (`macbookair-jxgfd4`), M3 Ultra `job_9es6h602gy5nh41` (`macstudio-4f19n3`), M6 b `job_vxe1fmtzjcaqhq5`
-  (`macmini-2x4jx1`); bundle `ea305f2f17bf`, skippy `b47d9179`; about 60-100 min each; result files to come: `fleet-r31-<device>.json`.
+  (`macmini-2x4jx1`); bundle `ea305f2f17bf`, skippy `b47d9179`; 35-43 min each on the five nodes that finished; result file still to come: `fleet-r31-m2air.json` (the five others were reduced at 22:53:14Z).
   WHEN ONE ENDS: jobs_status.py -> `bash tools/save_logs.sh fleet-jobs-all.json` -> `reduce.py --write <job id>` +
   `mlflow_export.py --write fleet-r31-<device>.json` (the same step) -> `/usr/bin/python3 tools/r31_verdict.py <device>` (prints;
   the rule AS WRITTEN) -> `tools/r31_closeout.py <device>` (dry run, read it, then `--write`) -> gbrain -> state file + pass note ->
-  sync refresh + push ->
-  PR #404's body: add the round-31 block to `recovery-src/pr-body-fleet-sync.md` and `gh pr edit 404 --body-file` it (item 0).
+  sync refresh + push. (Since the body rewrite of 22:33Z PR #404 gets NO round-31 block: its description is that of a clean change and
+  the seven ported patches are not in the PR; whether they join this PR or a follow-up is the operator's decision - FLAGGED.)
   INVALID on the first job: the close-out tool prints the ONE allowed `jy rerun <job id>` and records nothing;
   invalid twice -> UNDECIDED (never a second re-run, never a second submit). First look, status only (M5 Pro A, 21:58-22:00Z): the bundle
   was read, the harness started 21:57:47Z, the checkout's queue was prepared by 22:00:22Z, the fourteen base patches applied and the
   OLD build's source tree is `07e94090b239...` = the registered `sync` tree, on the lab node.
 
 Closed since the previous table:
+- **Round 31, five devices: all VALID, KEPT at 22:53:56Z by the rule AS WRITTEN** (`tools/r31_closeout.py --write`: Part B 'Round 31 - the
+  remaining port: the verdict on M5 Pro A, M5 Pro B, M1 Ultra, M3 Ultra, M6 b', ledger lines 126-130, `verdicts.json` round31, the third
+  block of the lab table; gbrain #1406). `full` (the round-30 stack + the seven ported patches) against `sync` (the round-30 stack), six
+  interleaved pairs each, 6 of 6 in favour, the same tokens `280359ac9279c7e0` (55/55; on the M6 b draft n 58, accepted 54), clean load
+  and thermal records, no dipped run:
+  M5 Pro A `job_cm1jbc7zzh222rk` (ended 22:32:54Z): 97.125 -> 102.405, **+5.435 %** (se 0.186 %, robust +5.436 %; spread sync 2.01 %,
+  full 3.07 %; settled after 1512 s);
+  M5 Pro B `job_q1h18src5zgzjcc` (22:32:47Z): 96.345 -> 101.599, **+5.454 %** (se 0.138 %, robust +5.453 %; spread sync 3.68 %,
+  full 3.43 %; 1513 s);
+  M1 Ultra `job_bfcyxvbaavsyfpb` (22:40:37Z): 69.271 -> 74.803, **+7.986 %** (se 0.132 %, robust +7.986 %; spread sync 0.32 %,
+  full 0.67 %; 1501 s);
+  M3 Ultra `job_9es6h602gy5nh41` (22:31:58Z): 132.816 -> 148.983, **+12.174 %** (se 0.295 %, robust +12.172 %; spread sync 0.83 %,
+  full 1.61 %; 1652 s);
+  M6 b `job_vxe1fmtzjcaqhq5` (22:35:14Z): 61.948 -> 64.837, **+4.664 %** (se 0.110 %, robust +4.664 %; spread sync 0.85 %,
+  full 1.11 %; 1514 s).
+  Result files `fleet-r31-<device>.json` (reduced 22:53:14Z, MLflow in the same step): runs `e38c0bc573ce418496dc6a07502454a5` (M5 Pro A),
+  `48368a42d05b42b686b9bfa2752d1ac7` (M5 Pro B), `069dec8a87c34efba3232aae61026834` (M1 Ultra), `b29ce3763a244d39b798df3c0e767118`
+  (M3 Ultra), `2af28788d93b412d8fa47e9c6c613d76` (M6 b). WHAT FOLLOWS by the rule: the seven ported patches are PROPOSED for
+  `llama_cpp/patches` after the twenty-eight on these five generations - nothing enters the queue without the operator's word (join
+  PR #404 or a follow-up: FLAGGED). H0 (cross-pin differences, never a lever; `full` against the standing numbers on the old base):
+  -3.335 % (A), -3.655 % (B), +4.281 % (M1 Ultra), -2.617 % (M3 Ultra), -12.275 % (M6 b: 64.837 against the standing 73.909).
+  The M2 Air is still running: when it ends, the WHEN ONE ENDS order of the round-31 bullet above.
 - **Round 30, the M3 Ultra: KEPT at 20:50:27Z by the rule AS WRITTEN** (`job_8zgegqrdxas5g8m`, started 19:59:34Z after 9 h 03 min in
   the queue, ended 20:44:43Z; VALID: `ab rc=0`, failed arms 0, the binaries differ, one ids value `280359ac9279c7e0` (55/55), the proof
   lines in all 6 `sync` runs and in no `old` run, arm spreads 0.70 % (`old`) and 0.78 % (`sync`), the node settled after 2154 s, 1-min
@@ -485,7 +509,9 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
 ## 8. Plan, in order
 
 0. ACTIVE - operator directive 2026-12-10T10:19Z "Sync everything with main and bench on all rows" (after "Do it" at 10:18Z).
-   - SYNC (pushed; tip `f120c684` at 22:10:30Z - round 31 submitted: the Part B entries of 21:56:44Z and 22:00:56Z, the
+   - SYNC (pushed; tip `a4d99e85` at 22:23:56Z - PR #404 opened and #362 closed: the Part B entry of 22:22:49Z, ledger lines 123-125,
+     `tools/branch_checks.py`, the state file - 4 files, one new, no job log, no build input change; PR #404's head is `a4d99e85`; ledger
+     line 125 and the state-file edits since are carried by the next refresh; before it `f120c684` at 22:10:30Z - round 31 submitted: the Part B entries of 21:56:44Z and 22:00:56Z, the
      heartbeat entry of 22:01:56Z, ledger lines 120-122, the bundle `ea305f2f17bf` (21 patches, the harness and its
      collectors), the round-31 gate files under `local-checks/r31-local/gate/`, the round-31 tools with their self-tests,
      the README round-31 section, the state file - 51 files, 45 new, no build input change; the credential scan's four soft
@@ -537,6 +563,37 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
      `gh pr edit 404 --body-file /Users/jdumay/skippy-fleet-hillclimb/recovery-src/pr-body-fleet-sync.md` (the body names the head its
      checks ran at; a queue change would need the checks again - `tools/branch_checks.py`). Part B 'Pull request opened: #404', ledger
      line 124.
+   - OPERATOR WORD 22:26-22:27Z (after the PR was opened): (1) "Please rewrite the request description as if this was a clean
+     change" - DONE 22:33:26Z: PR #404's body v2 = `recovery-src/pr-body-fleet-sync.md` (no history: problem, the fourteen entries,
+     performance, diagnostics, fix, usage, architecture, compatibility, validation; v1 kept as `pr-body-fleet-sync-v1.md`), and its title
+     is now "Inkling 2 Mini on Metal: fourteen Metal kernel-fusion, expert-GEMV and batched-projection queue entries". (2) "We also need
+     numbers of main than this change without speculation and then with speculation" / "So we can see main, no speculation, with
+     speculation." -> the PR table now has FOUR columns (main no speculation | main with speculation | this change no speculation | this
+     change with speculation); only 'main, with speculation' is measured today (four valid devices) -> ROUND 33 = THE PR TABLE BENCH,
+     IN PREPARATION in the pass that writes this: six jobs, one per device, two prepared trees from one checkout (main = the queue without
+     the fourteen entries, tip 9c7bb40d, tree 24461fae...; this change = the queue as committed, tip 41900c97, tree 30f38176...), four interleaved arms (old-d7,
+     new-change-d7, old-d0, new-change-d0), six runs each; a measurement, no decision; Part A registration BEFORE any submit; the cells
+     are filled and the PR body updated as the jobs end. A heartbeat pass that reads this while the bench is only 'in preparation': do
+     not touch `r33-*`, `tools/make_prbench.py` or `tools/submit_prbench.py`; continue the round-31 close-outs only.
+     PROGRESS 22:38-22:55Z (the same pass; ROUND 33 BUILT, NOTHING SUBMITTED): the harness `r33-local/gate/run_ab_prbench.sh` is derived
+     by `r33-local/gate/make_harness.py` from the round-30 harness (632 lines; five anchored differences; `bash -n` passes); the local
+     gate `r33-local/gate/run.sh` PASSED at 22:49:43Z on the M5 Max (log `r33-local/gate/correctness.log`; checkout `a4d99e85`; this
+     change: tip `41900c97`, tree `30f38176...`; main: tip `9c7bb40d`, tree `24461fae...` - the prepared commits are deterministic; the
+     binaries differ; the four arms and four warm-ups, one repetition each, all eight with ids `280359ac9279c7e0`, depth 0 included on
+     both binaries; failed arms 0; rc 0). `tools/make_prbench.py` (modelled on `make_r31.py`; checks 1-6; `--write` needs the FINAL REV)
+     dry run OK: bundle would be `717266a92ae1` (6 files: the harness + the collectors + the fixture, NO patches; 3 chunks); the queue the
+     harness derives for main equals `llama_cpp/` of main `3cd73430` file for file (207 files). `tools/reduce.py` gained `arms_d0` /
+     `pairs_d0` / `ids_d0` (keys ending `_d0`; the 62 earlier jobs reduce to the same bytes - checked). The first gate run reset
+     `sync-main/.deps/llama.cpp` to the clean prepared tip `41900c97` (the 33 modified files were the round-31 gate's leftovers).
+     ROUND 33 REGISTERED 2026-12-10T23:11:08Z (Part A 'Round 33 - the PR table bench', ledger line 131, source
+     `recovery-src/partA-r33.md`; written before any spec and before any submit; the entry states that the harness, the gate and the
+     tools were built first, 22:38-23:10Z). `tools/r33_report.py --selftest` PASSED 23:10Z (the record untouched); reduce -> report
+     checked end to end on the gate log in a patched copy under /tmp. README section and the BUNDLES ('717266a92ae1', copied once
+     its directory exists) + LOCAL_CHECKS ('r33-local/gate') entries are written.
+     NEXT, in order: refresh + push (= the REV) -> `tools/make_prbench.py --write --rev <REV>` -> `--check` ->
+     `tools/submit_prbench.py --selftest`, dry run, `--write` (six jobs ONCE each; record `recovery-src/r33-submit.json`) ->
+     heartbeat fleet-watch-21 (rounds 31 + 33 + PR body), then delete `b3fa46af` -> Part B entry, ledger line, gbrain, pass note,
+     refresh + push -> as the jobs end: reduce + MLflow (same step) -> `r33_report.py <device>` -> the four cells of the PR table.
      History - until then "NOTHING merged, NO PR opened": PR #362 (the parity branch `bc348d14`, 96 commits, CONFLICTING with main, it
      deletes main's skills) stayed the operator's review; only fourteen of its fifteen queue entries (not the docs-gate entry) and the two
      lab scripts (`job/read_bundle.sh`, `scripts/bootstrap_tools.sh`) were carried.

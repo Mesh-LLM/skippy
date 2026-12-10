@@ -1,4 +1,4 @@
-**Lab performance table** (rebuilt 2026-12-10T20:50:27Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
+**Lab performance table** (rebuilt 2026-12-10T22:53:56Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
 
 | Device | Start (round 18) | Now | Change | Share of ceiling | One third of ceiling | Status |
 |---|---:|---:|---:|---:|---:|---|
@@ -39,3 +39,21 @@ Notes of the main-pin block (one per device):
 - **M5 Pro A:** round 30: REVERT - sync against main +14.945 % (se 0.788 %, 6 of 6 pairs, robust +14.940 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %) while the paired mean is positive on 6 of 6 pairs - the rule as written, flagged to the operator; OPERATOR DECISION 2026-12-10T20:12Z ("2 - yes"): as the operator's own decision, not a rule outcome, the ported set IS proposed for the M5 Pro A generation (GPU family 10); the decision field stays REVERT as the rule gives it
 - **M5 Pro B:** round 30: REVERT - sync against main +16.294 % (se 0.721 %, 6 of 6 pairs, robust +16.293 %); the ported set is not proposed for this generation; the next round splits it; the main reference is the old mean; NOTE: the REVERT rests on the standard-error clause alone (se above 0.3 %) while the paired mean is positive on 6 of 6 pairs - the rule as written, flagged to the operator; OPERATOR DECISION 2026-12-10T20:12Z ("2 - yes"): as the operator's own decision, not a rule outcome, the ported set IS proposed for the M5 Pro B generation (GPU family 10); the decision field stays REVERT as the rule gives it
 - **M6 b:** round 30: KEPT - sync against main +7.425 % (se 0.060 %, 6 of 6 pairs, robust +7.423 %); the 28 entries are proposed for llama_cpp/patches for this generation; the main reference is the sync mean
+
+**The remaining port (round 31)** (llama.cpp `918fe468`, skippy `b47d9179`: `sync` = the round-30 stack, the checkout's queue with the fourteen campaign entries plus the fourteen portable patches; `full` = the same plus the seven ported patches; one job per device, a rule written before the jobs; the standing numbers above do not change this round)
+
+| Device | sync | full | full against sync (paired mean, se, pairs) | Against the standing number: sync, full | Decision | Label |
+|---|---:|---:|---|---|---|---|
+| M1 Ultra | 69.271 | 74.803 | +7.986 % (se 0.132 %, 6 of 6) | -3.431 %, +4.281 % | KEPT | - |
+| M3 Ultra | 132.816 | 148.983 | +12.174 % (se 0.295 %, 6 of 6) | -13.185 %, -2.617 % | KEPT | - |
+| M5 Pro A | 97.125 | 102.405 | +5.435 % (se 0.186 %, 6 of 6) | -8.319 %, -3.335 % | KEPT | - |
+| M5 Pro B | 96.345 | 101.599 | +5.454 % (se 0.138 %, 6 of 6) | -8.637 %, -3.655 % | KEPT | - |
+| M6 b | 61.948 | 64.837 | +4.664 % (se 0.110 %, 6 of 6) | -16.183 %, -12.275 % | KEPT | - |
+
+Notes of the remaining-port block (one per device):
+
+- **M1 Ultra:** round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +7.986 % (se 0.132 %, 6 of 6 pairs, robust +7.986 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight
+- **M3 Ultra:** round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +12.174 % (se 0.295 %, 6 of 6 pairs, robust +12.172 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight
+- **M5 Pro A:** round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +5.435 % (se 0.186 %, 6 of 6 pairs, robust +5.436 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight
+- **M5 Pro B:** round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +5.454 % (se 0.138 %, 6 of 6 pairs, robust +5.453 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight
+- **M6 b:** round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +4.664 % (se 0.110 %, 6 of 6 pairs, robust +4.664 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight

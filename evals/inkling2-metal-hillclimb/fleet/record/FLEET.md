@@ -1213,6 +1213,32 @@ checked: all 21 commits of the branch are authored by the operator, who ordered 
 criterion rests on the checks of step 2, the `prepare-llama.sh pinned` run at the queue commit (`62804a28`, patched tip `41900c97`) and the
 local correctness gates; the Rust checks are explained as not applying.
 
+#### Round 31 - the remaining port: the verdict on M5 Pro A, M5 Pro B, M1 Ultra, M3 Ultra, M6 b (written 2026-12-10T22:53:56Z)
+
+Every number below is read from the device's own job log (`record/results/fleet-r31-m5pro-a.json`, `record/results/fleet-r31-m5pro-b.json`, `record/results/fleet-r31-m1ultra.json`, `record/results/fleet-r31-m3ultra.json`, `record/results/fleet-r31-m6b.json`); the rule is Part A "Round 31", applied as written. `sync` = the round-30 stack on the review branch (skippy `b47d9179`, llama.cpp pin `918fe468`: the checkout's queue with the fourteen campaign entries, plus the fourteen portable patches); `full` = the same plus the seven ported patches (bundle `ea305f2f17bf`).
+
+| device (job) | sync (`old`) | full | full against sync: paired mean, se, pairs in favour, robust gain | one ids value in each arm (sync / full; draft n / accepted) | the node when the timed phase began | decision |
+|---|---:|---:|---|---|---|---|
+| M5 Pro A (`job_cm1jbc7zzh222rk`) | 97.125 | 102.405 | +5.435 %, se 0.186 %, 6 of 6, +5.436 % | 280359ac9279c7e0 / 280359ac9279c7e0 (55/55) | settled after 1512 s, 1-min load 1.12 | **KEPT** |
+| M5 Pro B (`job_q1h18src5zgzjcc`) | 96.345 | 101.599 | +5.454 %, se 0.138 %, 6 of 6, +5.453 % | 280359ac9279c7e0 / 280359ac9279c7e0 (55/55) | settled after 1513 s, 1-min load 0.98 | **KEPT** |
+| M1 Ultra (`job_bfcyxvbaavsyfpb`) | 69.271 | 74.803 | +7.986 %, se 0.132 %, 6 of 6, +7.986 % | 280359ac9279c7e0 / 280359ac9279c7e0 (55/55) | settled after 1501 s, 1-min load 1.47 | **KEPT** |
+| M3 Ultra (`job_9es6h602gy5nh41`) | 132.816 | 148.983 | +12.174 %, se 0.295 %, 6 of 6, +12.172 % | 280359ac9279c7e0 / 280359ac9279c7e0 (55/55) | settled after 1652 s, 1-min load 1.47 | **KEPT** |
+| M6 b (`job_vxe1fmtzjcaqhq5`) | 61.948 | 64.837 | +4.664 %, se 0.110 %, 6 of 6, +4.664 % | 280359ac9279c7e0 / 280359ac9279c7e0 (58/54) | settled after 1514 s, 1-min load 1.11 | **KEPT** |
+
+- *M5 Pro A, decision by the registered rule:* KEPT. `full` against `sync` +5.435 % (se 0.186 %, 6 of 6 pairs in favour, robust gain +5.436 %). H1 holds (the standard-error limit is 1.087 %); H2 holds.
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run, 12 timed records; one ids value in each arm; arm spreads 2.01 % (`sync`) and 3.07 % (`full`); the two proof lines (`inkling2 widths:`, `spec draft-dspark: no-logits default active`) in all 6 `full` runs and in no `sync` run.
+- *M5 Pro B, decision by the registered rule:* KEPT. `full` against `sync` +5.454 % (se 0.138 %, 6 of 6 pairs in favour, robust gain +5.453 %). H1 holds (the standard-error limit is 1.091 %); H2 holds.
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run, 12 timed records; one ids value in each arm; arm spreads 3.68 % (`sync`) and 3.43 % (`full`); the two proof lines (`inkling2 widths:`, `spec draft-dspark: no-logits default active`) in all 6 `full` runs and in no `sync` run.
+- *M1 Ultra, decision by the registered rule:* KEPT. `full` against `sync` +7.986 % (se 0.132 %, 6 of 6 pairs in favour, robust gain +7.986 %). H1 holds (the standard-error limit is 1.597 %); H2 holds.
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run, 12 timed records; one ids value in each arm; arm spreads 0.32 % (`sync`) and 0.67 % (`full`); the two proof lines (`inkling2 widths:`, `spec draft-dspark: no-logits default active`) in all 6 `full` runs and in no `sync` run.
+- *M3 Ultra, decision by the registered rule:* KEPT. `full` against `sync` +12.174 % (se 0.295 %, 6 of 6 pairs in favour, robust gain +12.172 %). H1 holds (the standard-error limit is 2.435 %); H2 holds.
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run, 12 timed records; one ids value in each arm; arm spreads 0.83 % (`sync`) and 1.61 % (`full`); the two proof lines (`inkling2 widths:`, `spec draft-dspark: no-logits default active`) in all 6 `full` runs and in no `sync` run.
+- *M6 b, decision by the registered rule:* KEPT. `full` against `sync` +4.664 % (se 0.110 %, 6 of 6 pairs in favour, robust gain +4.664 %). H1 holds (the standard-error limit is 0.933 %); H2 holds.
+  Validity: `ab rc=0`; the candidate binaries differ; one record per run, 12 timed records; one ids value in each arm; arm spreads 0.85 % (`sync`) and 1.11 % (`full`); the two proof lines (`inkling2 widths:`, `spec draft-dspark: no-logits default active`) in all 6 `full` runs and in no `sync` run.
+- *H0, where the two stacks stand against the standing numbers (no threshold; cross-pin differences, never levers):* M5 Pro A `sync` 97.125, `full` 102.405 (-8.319 % and -3.335 % against the standing 105.938); M5 Pro B `sync` 96.345, `full` 101.599 (-8.637 % and -3.655 % against the standing 105.453); M1 Ultra `sync` 69.271, `full` 74.803 (-3.431 % and +4.281 % against the standing 71.732); M3 Ultra `sync` 132.816, `full` 148.983 (-13.185 % and -2.617 % against the standing 152.987); M6 b `sync` 61.948, `full` 64.837 (-16.183 % and -12.275 % against the standing 73.909).
+- *What follows:* M5 Pro A: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight. M5 Pro B: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight. M1 Ultra: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight. M3 Ultra: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight. M6 b: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight.
+- The standing numbers of the lab table do not change in this round; the third block of the table (`sync` = the `old` mean, `full` = the `full` mean, read from the result file named above, with the paired statistics the rule read) carries one row per device of this entry. Nothing is merged and no pull request is opened by this.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
@@ -3053,6 +3079,110 @@ submitted before (2) passes.
 
 **Scheduling.** Six jobs, one per device, one submit each, after the M3 Ultra round-30 job has ended. About 60 to 75 minutes per job
 including the settle; the M3 Ultra node held the round-30 job in its queue for 9 h 03 min.
+
+## Round 33 — the PR table bench: main against this change, without and with speculation, on every measurable row (registered before any submit, written 2026-12-10T23:11:08Z)
+
+**Why this round.** Operator word (2026-12-10T22:27Z: "We also need numbers of main than this change without speculation and then with
+speculation" ... "So we can see main, no speculation, with speculation."): the performance table of PR #404 needs four cells per device -
+main without speculation, main with speculation, this change without speculation, this change with speculation. Before this round only
+"main, with speculation" is measured (round 30: `job_8zgegqrdxas5g8m`, `job_n4n2yjk1ntsr73v`, `job_cqd59r32ehwxtpm`,
+`job_pqsfb18khtaszzr`), and the fourteen entries of the review branch ALONE were never measured: round 30's "main + ported" arm carried
+the fourteen entries together with fourteen further bundle patches that are not part of the PR (+23.7 % M3 Ultra, +14.9 % M5 Pro A,
++16.3 % M5 Pro B, +7.4 % M6 b against main). This round is a MEASUREMENT: it has no hypothesis and takes no keep or revert decision.
+
+**What is compared.** Both binaries are built inside the job from ONE checkout of the review branch `inkling2-fleet-sync` (the commit
+is `JIANYANG_COMMIT` of each spec and the `skippy checkout:` line of the job log):
+- `bin-old` = main: the pin `918fe468` prepared with main's queue. The job derives main's queue from the checkout's own `llama_cpp/`:
+  a copy without the fourteen entries (core 0089-0099, model_support 0033-0035), each checked by its sha256 before it is removed, and
+  without their three lines of `model_support/series`; the counts must be 88 core, 32 model_support and 81 generated. Prepared tip
+  `9c7bb40d`, source tree `24461fae` - the tree main's own queue gives.
+- `bin-new` = this change: the checkout's `llama_cpp/` as committed, prepared by `scripts/prepare-llama.sh pinned` with no override:
+  prepared tip `41900c97`, source tree `30f38176`, 215 entries on the pin (99 + 35 + 81).
+- The harness stops (FATAL) when `INKLING2_PATCHES` or `INKLING2_BASE_PATCHES` is set or `INKLING2_AB_ENV_ONLY=1`, writes both tips and
+  trees into the log, and stops unless the two queues build different binaries. No bundle patch and no environment variable: the
+  bundle carries the harness and its collectors only.
+
+**Arms.** The fixed protocol is unchanged: archive prompt, context 4096, `-np 1 -fa on`, KV cache q4_0, 64 greedy tokens, REPS 3 (the
+median of three repetitions per run), 6 interleaved repetitions. Four timed arms per job, in this order per repetition, after four
+warm-ups (both binaries at both depths) and the settle (at least 1500 s after the build, 1-min load below 1.5, at most 2400 s):
+`old-d7` (bin-old, depth 7: main, with speculation) | `new-change-d7` (bin-new, depth 7: this change, with speculation) |
+`new-change-d0` (bin-new, target only: this change, no speculation) | `old-d0` (bin-old, target only: main, no speculation).
+Depth 7 is the `dspark-Inkling-2-Mini-Q8_0.gguf` draft at depth 7; depth 0 omits the draft options.
+
+| device (node) | arms | cells of the PR table |
+|---|---|---|
+| M1 Ultra (`macstudio-2l0352`) | `old-d7` \| `new-change-d7` \| `new-change-d0` \| `old-d0` | the four |
+| M2 Air (`macbookair-jxgfd4`) | `old-d7` \| `new-change-d7` \| `new-change-d0` \| `old-d0` | the four (labelled by load) |
+| M3 Ultra (`macstudio-4f19n3`) | `old-d7` \| `new-change-d7` \| `new-change-d0` \| `old-d0` | the four |
+| M5 Pro A (`macmini-g2hg9f`) | `old-d7` \| `new-change-d7` \| `new-change-d0` \| `old-d0` | the four |
+| M5 Pro B (`macmini-hk732f`) | `old-d7` \| `new-change-d7` \| `new-change-d0` \| `old-d0` | the four |
+| M6 b (`macmini-2x4jx1`) | `old-d7` \| `new-change-d7` \| `new-change-d0` \| `old-d0` | the four |
+
+Every measurable row, as in rounds 30 and 31; the M6 a stays out (the co-tenant rule). No guard runs on the M2 Air; whether that node
+was quiet is read from its load record, not assumed.
+
+**What is reported.** Per device: the four means (the mean of the kept runs of each arm), this change's paired gain against main at
+depth 7 and at depth 0 (pairs 1-6: mean, standard error, pairs in favour), each arm's spread, the settle and thermal record, the ids
+values and the draft acceptance of the depth-7 arms. A row of the PR table is filled from ONE job, its four cells measured interleaved.
+Round 30's "main, with speculation" mean on the same pin (the same source: main's queue on `918fe468`) is printed beside the new one
+as a repeat measurement; it is not averaged with it. A device without a valid job keeps empty cells with the reason.
+
+**Validity (pre-registered).**
+- V1: `ab rc=0`; `done (failed arms: 0)`; no FATAL line; the two tree lines once each (this change: tip `41900c97`, tree `30f38176`;
+  main: tip `9c7bb40d`, tree `24461fae`); "the binaries differ"; 24 timed records (6 per arm); 3 repetitions per run; every run was
+  served by its own binary at its depth (the harness's `bench` lines).
+- V2 (tokens): one ids value within each arm; both depth-7 arms carry `280359ac9279c7e0`. The depth-0 values are recorded, and the two
+  binaries' depth-0 values are compared: a difference is reported with the row as "tokens differ at depth 0" and does not invalidate
+  the speed measurement (each depth-0 run generates the same 64 tokens step by step). On the M5 Max both binaries gave the reference
+  at depth 0 as well.
+- V3 (load): the settle record and the loads at both ends are part of the result; a job whose settle gave up without reaching the load
+  limit is labelled "lower bound (node busy)" and its cells are read with that label.
+- V4 (spread): each of the four arms' spread (slowest against fastest run, over the mean) is at most 12 %; otherwise the job is
+  invalid. ONE dipped run per job is tolerated, as in rounds 30 and 31: a run more than 25 % below its arm's median, when the arm's
+  other five runs lie within 12 % of each other and the node's load and thermal records are clean, is excluded WITH ITS WHOLE
+  REPETITION - the same repetition of all four arms, so the four cells stay paired - and each spread is read on the five. A second
+  dipped run, in any arm, or a dipped run on unclean records -> invalid.
+- An invalid job: one re-run (`jy rerun`), never a second; the re-run is read by the same rules. Invalid twice -> **NOT MEASURED** on
+  that device: the four cells stay empty with the reason.
+
+**Order of writing, plainly.** The operator's word came at 22:27Z. The harness, the registered local gate and the tools were built and
+run first (22:38Z to 23:10Z), so that this registration states build facts that were checked and not assumptions. No spec was written
+and no job was submitted before this entry. This entry is written before any submit.
+
+**The harness.** `run_ab_prbench.sh` (632 lines; the round-30 harness `e2416e016c21/run_ab_sync.sh` plus five anchored differences,
+derived by `make_harness.py` and compared against that derivation by `tools/make_prbench.py` before every write): (1) the header;
+(2) `WITH_D0=1`, so the depth-0 arms always run; (3) a clean build tree of its own for each binary; (4) the build section prepares the
+two queues from the checkout as described above, checks both trees against constants written in the harness and stops on identical
+binaries; (5) one candidate arm named `change`, no environment variable, and the three further warm-ups. The collectors are those of
+round 30, unchanged.
+
+**The local gate, passed before this registration** (`r33-local/gate/run.sh` on the M5 Max, 22:46:16Z to 22:49:43Z, checkout
+`a4d99e85`): this change tip `41900c97`, tree `30f38176`; main tip `9c7bb40d`, tree `24461fae` - the trees the two queues gave in the
+earlier local runs, so the prepared commits are deterministic; the binaries differ; the four arms and the four warm-ups, one repetition
+each, all eight with ids `280359ac9279c7e0`, depth 0 included on both binaries; `failed arms: 0`; rc 0. The queue the harness derives
+for main equals `llama_cpp/` of main `3cd73430` file for file (207 files). Local tokens per second never count.
+
+**The bundle and the specs.** `tools/make_prbench.py` builds bundle `717266a92ae1` (six files: the harness, the four
+collectors `bench_dspark.py`, `timeline_collect.py`, `class_collect.py`, `cmd_collect.py` and the fixture `archive.txt`; no patch;
+three chunks) and six specs from the round-30 spec of each node. Five command lines differ
+(`INKLING2_CANDIDATE=fleet-r33-<device>`, `INKLING2_PATCHES` empty, `INKLING2_NEW_ENV=change:`, `INKLING2_AB_D0=1`, the harness
+name) and five environment values (`INKLING2_CANDIDATE`, `INKLING2_PATCHES`, `INKLING2_NEW_ENV`, `INKLING2_AB_D0`,
+`JIANYANG_COMMIT`); the flags' `ref` is `branch:inkling2-fleet-sync`. `JIANYANG_COMMIT` is the tip of the review branch at the
+submit - the commit that carries this registration. Before it writes, the tool checks: the branch's `llama_cpp/` is main's plus exactly
+the fourteen entries; `llama_cpp/upstream.txt` and `scripts/prepare-llama.sh` equal main's; the build inputs are unchanged since
+`62804a28`; the commit is on the review branch; the harness equals its derivation and passes `bash -n`; the gate log reads as passed.
+Job names `skippy-inkling2-ab15-fleet-r33-prbench-<device>-717266a92ae1`; result files `record/results/fleet-r33-<device>.json`.
+
+**Tools, written and self-tested before any submit.** `tools/make_prbench.py` (the bundle and the specs, with the checks above),
+`tools/submit_prbench.py` (one job per device, never twice), `tools/reduce.py` (the 62 earlier jobs reduce to the same bytes; the
+depth-0 arms are reduced apart: `arms_d0`, `pairs_d0`, `ids_d0`), `tools/r33_report.py` (the validity above as written, the four cells,
+the paired gains and the table row; it prints and writes nothing).
+
+**Scheduling.** Six jobs, one per device, one submit each. The round-31 jobs took 34 to 43 minutes with one build; this job builds
+twice and runs twelve more depth-0 runs. The M2 Air took 97 minutes for its round-30 job.
+
+**Numbering.** This round takes the number 33. The number 32 stays with the operator's chosen lever (the shared-read expert kernel
+for the batch-8 verify on the M6 b; operator word 2026-12-10T20:12Z, "5 - yes"), whose registration comes in a pass of its own.
 
 ## Correction to the round-18 reading (written after round 19)
 

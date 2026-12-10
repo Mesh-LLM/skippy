@@ -83,10 +83,53 @@ def pair_stats(new, name, ref):
 ref_runs = {}
 
 
+def arm_entry(g, st, obj):
+    """One arm of the collector's `stats` (key <old|new_label>_<depth>): its runs, the harness mean and the robust mean."""
+    parts = g.split('_')
+    runs = dict(obj['samples'].get(g, {}))
+    vals = [v for k in sorted(runs) for v in [runs[k]]]
+    med = statistics.median(vals)
+    return {'depth': parts[-1], 'n': st['n'], 'mean_tps': st['mean'], 'best_tps': st['best'],
+            'worst_tps': st['worst'], 'spread_rel': st['spread_rel'], 'runs': runs,
+            'robust_mean_tps': r3(robust(vals)), 'outlier_runs': [k for k in sorted(runs) if abs(runs[k] / med - 1.0) > 0.10]}
+
+
+def pair_stats_ref(new, name, ref_name, ref):
+    """Paired per-run gains of arm `name` against the runs of arm `ref_name` given in `ref` (run rK against run rK)."""
+    pre = 'old-' if ref_name == 'old' else 'new-%s-' % ref_name
+    gains = [100.0 * (v / ref[pre + suffix(k, name)] - 1.0)
+             for k, v in sorted(new.items()) if pre + suffix(k, name) in ref]
+    assert gains, ('no paired run', name, ref_name)
+    return {'n': len(gains), 'gain_pct': [r3(x) for x in gains], 'mean_gain_pct': r3(statistics.mean(gains)),
+            'se_pct': r3(statistics.stdev(gains) / len(gains) ** 0.5) if len(gains) > 1 else None,
+            'pairs_positive': sum(1 for x in gains if x > 0)}
+
+
+def reduce_d0(obj):
+    """The target-only arms (keys ending `_d0`, round 33 on): `arms_d0` by name and the paired gains against `old` (`pairs_d0`)."""
+    stats = {g: st for g, st in obj['stats'].items() if g.endswith('_d0')}
+    arms = {}
+    for g, st in sorted(stats.items()):
+        name = 'old' if g.split('_')[0] == 'old' else g.split('_')[1]
+        arms[name] = arm_entry(g, st, obj)
+    assert 'old' in arms, 'no old_d0 arm'
+    pairs = {'vs_old': {}}
+    for name, a in arms.items():
+        if name == 'old':
+            continue
+        e = pair_stats_ref(a['runs'], name, 'old', arms['old']['runs'])
+        e['mean_gain_vs_ref_mean_pct'] = r3(100.0 * (a['mean_tps'] / arms['old']['mean_tps'] - 1.0))
+        e['robust_gain_vs_ref_robust_pct'] = r3(100.0 * (a['robust_mean_tps'] / arms['old']['robust_mean_tps'] - 1.0))
+        pairs['vs_old'][name] = e
+    return arms, pairs
+
+
 def reduce_ab(obj, ls):
     global ref_runs
     arms = {}
     for g, st in sorted(obj['stats'].items()):
+        if g.endswith('_d0'):      # the target-only arms are reduced apart (arms_d0): a file without them is unchanged
+            continue
         parts = g.split('_')
         name = 'old' if parts[0] == 'old' else parts[1]
         runs = dict(obj['samples'].get(g, {}))
@@ -126,11 +169,20 @@ def reduce_ab(obj, ls):
         m = KNOBPROOF.match(s)
         if m:
             proof[m.group(1)] = [x.strip() for x in m.group(2).split(' ; ') if x.strip()]
-    return {'candidate': obj.get('candidate'), 'node': obj.get('node'), 'ids_identical': obj.get('ids_identical'), 'ids': ids,
-            'arms': {k: arms[k] for k in order}, 'pairs': pairs, 'markers': markers, 'knobproof': proof,
-            'compare_new_minus_old': obj.get('compare_new_minus_old'), 'warmup_tps': obj.get('warmup_tps'),
-            'ab_rc': rc[-1] if rc else None, 'done_line': done[-1] if done else None,
-            'mean_rule': 'mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run'}
+    out = {'candidate': obj.get('candidate'), 'node': obj.get('node'), 'ids_identical': obj.get('ids_identical'), 'ids': ids,
+           'arms': {k: arms[k] for k in order}, 'pairs': pairs, 'markers': markers, 'knobproof': proof,
+           'compare_new_minus_old': obj.get('compare_new_minus_old'), 'warmup_tps': obj.get('warmup_tps'),
+           'ab_rc': rc[-1] if rc else None, 'done_line': done[-1] if done else None,
+           'mean_rule': 'mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run'}
+    if any(g.endswith('_d0') for g in obj['stats']):
+        out['arms_d0'], out['pairs_d0'] = reduce_d0(obj)
+        out['ids_d0'] = {}
+        for t in sorted(obj.get('ids_sha', {})):
+            if t.endswith('d0') or '-d0' in t:
+                k = ','.join(obj['ids_sha'][t])
+                out['ids_d0'][k] = out['ids_d0'].get(k, 0) + 1
+        out['reps_per_run'] = obj.get('reps_per_run')          # the round-33 reading (tools/r33_report.py) needs it per tag
+    return out
 
 
 # ---------------------------------------------------------------- round 18 (depth sweep, RAWRESULT lines)
@@ -316,7 +368,10 @@ def brief(o):
         a = o['ab']
         parts = ['%s %.3f' % (n, v['mean_tps']) for n, v in a['arms'].items()]
         pr = ['%s %+.2f%% se %s %d/%d' % (n, v['mean_gain_pct'], v['se_pct'], v['pairs_positive'], v['n']) for ref in a['pairs'] for n, v in a['pairs'][ref].items()]
-        return 'ids %s %s | %s | %s' % (a['ids_identical'], sorted(a['ids'])[:2], ' ; '.join(parts), ' ; '.join(pr))
+        s = 'ids %s %s | %s | %s' % (a['ids_identical'], sorted(a['ids'])[:2], ' ; '.join(parts), ' ; '.join(pr))
+        if 'arms_d0' in a:
+            s += ' | d0: %s | ids_d0 %s' % (' ; '.join('%s %.3f' % (n, v['mean_tps']) for n, v in a['arms_d0'].items()), sorted(a['ids_d0']))
+        return s
     if k == 'depth-sweep':
         return ' '.join('d%s %s (out %s)' % (d, v['robust_mean_tps'], ','.join(v['outlier_runs']) or '-') for d, v in o['depths'].items())
     if k == 'favec-sweep':
