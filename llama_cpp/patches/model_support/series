@@ -31,3 +31,4 @@
 0031-skippy-export-resident-kv-in-bounded-slices.patch
 0032-skippy-bump-abi-for-resident-cache-slices.patch
 0033-llama-metal-fast-async-host-input-device-ordered-rec.patch
+0034-llama-cuda-igpu-async-host-input-staging.patch
