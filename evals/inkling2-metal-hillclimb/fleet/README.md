@@ -45,6 +45,9 @@ a measurement only when it comes from a job log.
   the seven ported graph-level patches as the candidate, with `run_ab_r31.sh`, the harness that
   measures the round-30 stack (`sync`) against the same plus the seven (`full`). See "Round 31"
   below.
+- `bundles/717266a92ae1/`: the round-33 bundle: the harness and its collectors only, no patch. The job
+  prepares main's queue and this branch's queue from its own checkout and measures the four cells of the
+  PR table. See "Round 33" below.
 - `local-checks/`: the local build and correctness runs that gate a submit
   (`r29-local/`, `sync-local/`, `r31-local/gate/`, `r33-local/gate/`): the runner, its harness derivation
   and its logs. Local tokens per second never count.
@@ -151,7 +154,7 @@ when this was written, so `record/` holds no round-31 measurement yet; the verdi
 the rule as written, per device, when the jobs end (`record/FLEET.md`, Part B,
 2026-12-10T21:56:44Z and 22:00:56Z).
 
-## Round 33 (registered 2026-12-10T23:11:08Z, no job yet): the PR table bench, main against this change with and without speculation
+## Round 33 (registered 2026-12-10T23:11:08Z; six jobs submitted 2026-12-10T23:14Z, no verdict yet): the PR table bench, main against this change with and without speculation
 
 The performance table of PR #404 has four cells per device: main without and with speculation, this change
 without and with speculation. Only "main, with speculation" was measured before this round (round 30), and
@@ -169,7 +172,14 @@ speculation (target only), main without speculation. The harness applies no bund
 environment variable (`run_ab_prbench.sh`, the round-30 harness plus the two-tree build). The registered
 local gate passed on the M5 Max (`local-checks/r33-local/gate/`: both trees as recorded, the binaries
 differ, the same 64 tokens in all eight runs of both binaries at depth 0 and depth 7); local numbers never
-count. No job had been submitted when this was written, so `record/` holds no round-33 measurement yet.
+count.
+
+Six jobs were submitted once each at 2026-12-10T23:14:31-23:14:43Z, one per measurable device, from
+`bundles/717266a92ae1/` at commit `ac10ed37` (the commit that carries the registration): M1 Ultra
+`job_9fpnhm181ahda6b`, M2 Air `job_j5wwajpn9dnrb7t`, M3 Ultra `job_ftm24dads9qkv57`, M5 Pro A
+`job_7ed8zgwwkw3vbhg`, M5 Pro B `job_brb8a6xpphjnaq6`, M6 b `job_e888x4dgeekxzb3`. No job had ended when
+this was written, so `record/` holds no round-33 measurement yet; each job is read by the validity as
+written (`tools/r33_report.py`) when it ends (`record/FLEET.md`, Part B).
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 

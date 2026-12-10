@@ -1239,6 +1239,48 @@ Every number below is read from the device's own job log (`record/results/fleet-
 - *What follows:* M5 Pro A: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight. M5 Pro B: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight. M1 Ultra: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight. M3 Ultra: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight. M6 b: KEPT on this device: the seven ported patches are proposed for `llama_cpp/patches` for this generation after the twenty-eight.
 - The standing numbers of the lab table do not change in this round; the third block of the table (`sync` = the `old` mean, `full` = the `full` mean, read from the result file named above, with the paired statistics the rule read) carries one row per device of this entry. Nothing is merged and no pull request is opened by this.
 
+## Round 33 submitted: six jobs for the four cells of the PR table, main against this change with and without speculation (written 2026-12-10T23:18:28Z)
+
+**The operator's word, executed.** 2026-12-10T22:26-22:27Z: "Please rewrite the request description as if this was a clean change" -
+done at 22:33:26Z: PR #404's body is now `recovery-src/pr-body-fleet-sync.md` (problem, the fourteen entries, performance,
+diagnostics, fix, usage, architecture, compatibility, validation; no campaign history), its table has four columns (main without
+speculation | main with speculation | this change without speculation | this change with speculation), and its title is "Inkling 2 Mini
+on Metal: fourteen Metal kernel-fusion, expert-GEMV and batched-projection queue entries". "We also need numbers of main than this
+change without speculation and then with speculation" / "So we can see main, no speculation, with speculation." - that is round 33.
+The description carries no round-31 block: the seven ported patches of round 31 are not part of the PR. Whether they join this PR or a
+follow-up is the operator's decision (flagged); nothing is added to the queue without their word.
+
+**What was submitted, and when.** Registered in Part A at 23:11:08Z, before any spec and before any submit. The review branch was
+refreshed and pushed first (`ac10ed37`, 23:13:08Z - the commit every job checks out). Then `tools/make_prbench.py --write --rev
+ac10ed37` (its checks 1-6 pass at that commit; bundle `717266a92ae1`: the harness and its collectors, no patch; six specs), `--check`
+OK, `tools/submit_prbench.py --selftest` PASSED (a fake `jy` in a temporary directory; the real record and the real id list untouched),
+the dry run, then `--write`, 23:14:31Z-23:14:43Z: one submit per device, each answered with a job id. The record
+`recovery-src/r33-submit.json` (mode 600) carries the ids, and the tool submits none of these specs again.
+
+| device | node | job | state at the read of 23:16Z |
+|---|---|---|---|
+| M1 Ultra | `macstudio-2l0352` | `job_9fpnhm181ahda6b` | running (created 23:14:32Z) |
+| M2 Air | `macbookair-jxgfd4` | `job_j5wwajpn9dnrb7t` | queued behind the round-31 M2 Air job (created 23:14:34Z) |
+| M3 Ultra | `macstudio-4f19n3` | `job_ftm24dads9qkv57` | running (created 23:14:36Z) |
+| M5 Pro A | `macmini-g2hg9f` | `job_7ed8zgwwkw3vbhg` | running (created 23:14:38Z) |
+| M5 Pro B | `macmini-hk732f` | `job_brb8a6xpphjnaq6` | running (created 23:14:41Z) |
+| M6 b | `macmini-2x4jx1` | `job_e888x4dgeekxzb3` | running (created 23:14:43Z) |
+
+**A first look, status only (23:17Z, the M5 Pro A job's log as it grows):** the bundle was read and the harness started at 23:14:46Z;
+`skippy checkout: ac10ed375d586ca50cf7124375cdebf49a86ba2a` - the registered commit, on the lab node; the checkout's queue was being
+prepared. No verdict is read from a running job.
+
+**What follows.** Each job is read when it ends, by the validity as written (`tools/reduce.py`, then `tools/r33_report.py`); a valid job
+fills the four cells of its row in the PR table from that one job; an invalid first job gets one `jy rerun`, invalid twice is NOT
+MEASURED. The lab holds 74 jobs at the read of 23:16Z: 67 succeeded, 6 running (five of
+round 33 and the round-31 M2 Air job `job_0e166htbzcmazs6`, running since 21:57Z) and 1 queued (the round-33 M2 Air job). Nothing is
+merged by this.
+
+**Heartbeat.** `fleet-watch-21` (id `55458ae7`), created 23:15:51Z under a new name because lab jobs are in flight: cron `*/15` UTC, at
+most 14 runs, expires 2026-12-11T05:15:51Z; prompt `recovery-src/heartbeat-fleet-watch-21-prompt.txt` (the round-33 close-outs with the
+PR table, and the round-31 M2 Air close-out). `fleet-watch-20` (`b3fa46af`) was deleted at 23:16Z, once the successor was read back.
+When no lab job is in flight, no successor is created (operator directive 20:05Z).
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
