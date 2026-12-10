@@ -1,0 +1,623 @@
+{
+ "ab": {
+  "ab_rc": "ab rc=0",
+  "arms": {
+   "alt": {
+    "best_tps": 73.936,
+    "depth": "d7",
+    "mean_tps": 73.589,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 73.589,
+    "runs": {
+     "new-alt-d7": 73.92891089806025,
+     "new-alt-d7-r2": 73.93637247031984,
+     "new-alt-d7-r3": 73.70170929472143,
+     "new-alt-d7-r4": 73.40082325431288,
+     "new-alt-d7-r5": 73.25666577518344,
+     "new-alt-d7-r6": 73.31182077470812
+    },
+    "spread_rel": 0.0092,
+    "worst_tps": 73.257
+   },
+   "defaults": {
+    "best_tps": 74.378,
+    "depth": "d7",
+    "mean_tps": 73.909,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 73.909,
+    "runs": {
+     "new-defaults-d7": 74.37796995366135,
+     "new-defaults-d7-r2": 74.29841072161446,
+     "new-defaults-d7-r3": 74.02202801557517,
+     "new-defaults-d7-r4": 73.96032908824525,
+     "new-defaults-d7-r5": 73.18212125929006,
+     "new-defaults-d7-r6": 73.61120198913827
+    },
+    "spread_rel": 0.0162,
+    "worst_tps": 73.182
+   },
+   "old": {
+    "best_tps": 71.411,
+    "depth": "d7",
+    "mean_tps": 70.999,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 70.999,
+    "runs": {
+     "old-d7": 71.41100205504995,
+     "old-d7-r2": 71.32611090417733,
+     "old-d7-r3": 71.1097867383634,
+     "old-d7-r4": 70.98175656186905,
+     "old-d7-r5": 70.4869867596349,
+     "old-d7-r6": 70.6790687864404
+    },
+    "spread_rel": 0.013,
+    "worst_tps": 70.487
+   },
+   "table": {
+    "best_tps": 72.792,
+    "depth": "d7",
+    "mean_tps": 72.376,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 72.376,
+    "runs": {
+     "new-table-d7": 72.79197670656745,
+     "new-table-d7-r2": 72.64282675147044,
+     "new-table-d7-r3": 72.4285285627076,
+     "new-table-d7-r4": 72.3325644649629,
+     "new-table-d7-r5": 72.07586499618456,
+     "new-table-d7-r6": 71.98190169328855
+    },
+    "spread_rel": 0.0112,
+    "worst_tps": 71.982
+   }
+  },
+  "candidate": "fleet-r29-favec-m6b",
+  "compare_new_minus_old": {
+   "new_alt": {
+    "d7": {
+     "delta_best_tps": 2.525,
+     "delta_mean_rel": 0.0365,
+     "delta_mean_tps": 2.59,
+     "delta_ms_per_step": 3.966,
+     "largest_within_arm_spread_rel": 0.013,
+     "new_best_tps": 73.936,
+     "new_mean_tps": 73.589,
+     "new_ms_per_step": 108.712,
+     "old_best_tps": 71.411,
+     "old_mean_tps": 70.999,
+     "old_ms_per_step": 112.678,
+     "resolves_above_arm_spread": true
+    }
+   },
+   "new_defaults": {
+    "d7": {
+     "delta_best_tps": 2.967,
+     "delta_mean_rel": 0.041,
+     "delta_mean_tps": 2.91,
+     "delta_ms_per_step": 4.437,
+     "largest_within_arm_spread_rel": 0.0162,
+     "new_best_tps": 74.378,
+     "new_mean_tps": 73.909,
+     "new_ms_per_step": 108.241,
+     "old_best_tps": 71.411,
+     "old_mean_tps": 70.999,
+     "old_ms_per_step": 112.678,
+     "resolves_above_arm_spread": true
+    }
+   },
+   "new_table": {
+    "d7": {
+     "delta_best_tps": 1.381,
+     "delta_mean_rel": 0.0194,
+     "delta_mean_tps": 1.377,
+     "delta_ms_per_step": 2.144,
+     "largest_within_arm_spread_rel": 0.013,
+     "new_best_tps": 72.792,
+     "new_mean_tps": 72.376,
+     "new_ms_per_step": 110.534,
+     "old_best_tps": 71.411,
+     "old_mean_tps": 70.999,
+     "old_ms_per_step": 112.678,
+     "resolves_above_arm_spread": true
+    }
+   }
+  },
+  "done_line": "[13:37:12] done (failed arms: 0)",
+  "ids": {
+   "280359ac9279c7e0": 27
+  },
+  "ids_identical": true,
+  "knobproof": {
+   "new-alt-d7": [
+    "FA_VEC_CFG q=4 ne=4",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=4 ne=4 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-alt-d7-r2": [
+    "FA_VEC_CFG q=4 ne=4",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=4 ne=4 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-alt-d7-r3": [
+    "FA_VEC_CFG q=4 ne=4",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=4 ne=4 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-alt-d7-r4": [
+    "FA_VEC_CFG q=4 ne=4",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=4 ne=4 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-alt-d7-r5": [
+    "FA_VEC_CFG q=4 ne=4",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=4 ne=4 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-alt-d7-r6": [
+    "FA_VEC_CFG q=4 ne=4",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=4 ne=4 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-defaults-d7": [
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=2 ne=4 src=row",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-defaults-d7-r2": [
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=2 ne=4 src=row",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-defaults-d7-r3": [
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=2 ne=4 src=row",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-defaults-d7-r4": [
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=2 ne=4 src=row",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-defaults-d7-r5": [
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=2 ne=4 src=row",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-defaults-d7-r6": [
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=2 ne=4 src=row",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-table-d7": [
+    "FA_VEC_CFG q=1 ne=1",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=1 ne=1 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-table-d7-r2": [
+    "FA_VEC_CFG q=1 ne=1",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=1 ne=1 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-table-d7-r3": [
+    "FA_VEC_CFG q=1 ne=1",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=1 ne=1 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-table-d7-r4": [
+    "FA_VEC_CFG q=1 ne=1",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=1 ne=1 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-table-d7-r5": [
+    "FA_VEC_CFG q=1 ne=1",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=1 ne=1 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "new-table-d7-r6": [
+    "FA_VEC_CFG q=1 ne=1",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=1 ne=1 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "old-d7": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "old-d7-r2": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "old-d7-r3": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "old-d7-r4": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "old-d7-r5": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "old-d7-r6": [
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "warmup-alt": [
+    "FA_VEC_CFG q=4 ne=4",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=4 ne=4 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "warmup-defaults": [
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=2 ne=4 src=row",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ],
+   "warmup-table": [
+    "FA_VEC_CFG q=1 ne=1",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=0 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=0 qb=1 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=1 qb=4 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=3 q=1 ne=1 src=baseline",
+    "FA_VEC_PICK fam=11 type=q4_0 dk=128 dv=128 kvb=2 qb=4 q=1 ne=1 src=switch",
+    "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+   ]
+  },
+  "markers": {
+   "new-alt-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-alt-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-alt-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-alt-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-alt-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-alt-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-table-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-table-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-table-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-table-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-table-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-table-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-alt": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-defaults": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-table": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   }
+  },
+  "mean_rule": "mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run",
+  "node": {
+   "brand": "Apple M6",
+   "host": "labD70BB7A2699B",
+   "mem_gb": 24,
+   "model": "Mac18,5"
+  },
+  "pairs": {
+   "vs_old": {
+    "alt": {
+     "gain_pct": [
+      3.526,
+      3.66,
+      3.645,
+      3.408,
+      3.929,
+      3.725
+     ],
+     "mean_gain_pct": 3.649,
+     "mean_gain_vs_ref_mean_pct": 3.648,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 3.648,
+     "se_pct": 0.073
+    },
+    "defaults": {
+     "gain_pct": [
+      4.155,
+      4.167,
+      4.095,
+      4.196,
+      3.824,
+      4.149
+     ],
+     "mean_gain_pct": 4.098,
+     "mean_gain_vs_ref_mean_pct": 4.099,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 4.099,
+     "se_pct": 0.056
+    },
+    "table": {
+     "gain_pct": [
+      1.934,
+      1.846,
+      1.855,
+      1.903,
+      2.254,
+      1.843
+     ],
+     "mean_gain_pct": 1.939,
+     "mean_gain_vs_ref_mean_pct": 1.939,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 1.939,
+     "se_pct": 0.065
+    }
+   },
+   "vs_table": {
+    "alt": {
+     "gain_pct": [
+      1.562,
+      1.781,
+      1.758,
+      1.477,
+      1.638,
+      1.848
+     ],
+     "mean_gain_pct": 1.677,
+     "mean_gain_vs_ref_mean_pct": 1.676,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 1.676,
+     "se_pct": 0.058
+    },
+    "defaults": {
+     "gain_pct": [
+      2.179,
+      2.279,
+      2.2,
+      2.25,
+      1.535,
+      2.263
+     ],
+     "mean_gain_pct": 2.118,
+     "mean_gain_vs_ref_mean_pct": 2.118,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 2.118,
+     "se_pct": 0.118
+    },
+    "old": {
+     "gain_pct": [
+      -1.897,
+      -1.813,
+      -1.821,
+      -1.867,
+      -2.204,
+      -1.81
+     ],
+     "mean_gain_pct": -1.902,
+     "mean_gain_vs_ref_mean_pct": -1.903,
+     "n": 6,
+     "pairs_positive": 0,
+     "robust_gain_vs_ref_robust_pct": -1.903,
+     "se_pct": 0.062
+    }
+   }
+  },
+  "warmup_tps": {
+   "warmup-alt": 74.24149934832461,
+   "warmup-defaults": 74.19498441905327,
+   "warmup-table": 72.82428770910974
+  }
+ },
+ "created_at": "2026-12-10T12:49:24.618Z",
+ "ended_at": "2026-12-10T13:37:14.247Z",
+ "job": "job_xjjsta353h4x60f",
+ "job_name": "skippy-inkling2-ab15-fleet-r29-favec-m6b-b4c2f1b83a40",
+ "kind": "ab",
+ "last_line": "ab rc=0",
+ "log_bytes": 70329,
+ "log_sha256": "1d63bb258b01954c6a46c3421814fca7aad137c36ed1ecb35f3f4233dba08d48",
+ "machine": "macmini-2x4jx1",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T13:48:30Z",
+ "rerun_of": null,
+ "result_file": "fleet-r29-m6b.json",
+ "source_log": "job-logs/job_xjjsta353h4x60f.log",
+ "started_at": "2026-12-10T12:49:26.534Z"
+}

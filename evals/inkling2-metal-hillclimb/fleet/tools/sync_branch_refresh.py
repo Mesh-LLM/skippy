@@ -25,8 +25,11 @@ BRANCH = 'inkling2-fleet-sync'
 BUNDLES = ['8f4a1385f678', 'e2416e016c21', 'a92194836670', 'b4c2f1b83a40']   # round 27, round 30, the round-29 sweep, round 29 step 2
 # <directory> -> the files of the local correctness check that are carried: the runner and its logs
 LOCAL_CHECKS = {'r29-local': ('run.sh', 'correctness1.log', 'correctness2.log',
-                              'correctness1-failed-launch.log', 'correctness1-failed-launch2.log'),
+                              'correctness1-failed-launch.log', 'correctness1-failed-launch2.log',
+                              'correctness3-kept.log'),   # run 3 = the kept-file check of 2026-12-10T14:05Z
                 'sync-local': ('run.sh', 'correctness.log')}
+# the KEPT file of round 29 step 2 (the patch, its sha256 note and the two sources; no job definition, no environment)
+KEPT_FILE = 'r29-kept'
 PATTERNS = [
     ('aws access key', re.compile(r'AKIA[0-9A-Z]{16}')),
     ('github token', re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}')),
@@ -84,6 +87,9 @@ def main():
         shutil.copy2(SRC + '/RECOVERY-STATE.md', '%s/%s/RECOVERY-STATE.md' % (DST, SUB))
         n += 1
     n += copy_tree(SRC + '/job-logs', '%s/%s/job-logs' % (DST, SUB), only=lambda name, p: name.endswith('.log'))
+    if os.path.isdir('%s/recovery-src/%s' % (SRC, KEPT_FILE)):
+        n += copy_tree('%s/recovery-src/%s' % (SRC, KEPT_FILE), '%s/%s/kept-file' % (DST, SUB),
+                       only=lambda name, p: name.endswith(('.patch', '.cpp', '.sha256')))
     for d, names in sorted(LOCAL_CHECKS.items()):
         os.makedirs('%s/%s/local-checks/%s' % (DST, SUB, d), exist_ok=True)
         for name in names:

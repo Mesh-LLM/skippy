@@ -54,10 +54,10 @@
  },
  "m6b": {
   "label": "M6 b",
-  "file": "fleet-r28-m6b.json",
+  "file": "fleet-r29-m6b.json",
   "arm": "defaults",
-  "status": "small gain kept",
-  "note": "round 22 kept the fleet kernel as the default; round 28: no exact gate_up kernel reaches +1.0 %"
+  "status": "gain kept (round 29)",
+  "note": "round 29 step 2: KEPT - defaults against table +2.118 % (se 0.118 %, 6 of 6 pairs positive, robust +2.118 %); table against old 1.939 % (se 0.065 %); the family's row (2, 4) at the fleet point becomes a patch of the kept stack; the standing number is this job's defaults mean"
  },
  "main_pin": {
   "m5pro-a": {
@@ -103,6 +103,13 @@
    "decision": "REJECTED",
    "label_note": null,
    "note": "round 29 step 2: REJECTED - defaults against table +0.821 % (se 0.158 %, 6 of 6 pairs positive, robust +0.819 %); table against old 1.704 % (se 0.204 %); the lever is closed for this generation; the pipeline is unchanged"
+  },
+  "m6b": {
+   "file": "fleet-r29-m6b.json",
+   "job": "job_xjjsta353h4x60f",
+   "decision": "KEPT",
+   "label_note": null,
+   "note": "round 29 step 2: KEPT - defaults against table +2.118 % (se 0.118 %, 6 of 6 pairs positive, robust +2.118 %); table against old 1.939 % (se 0.065 %); the family's row (2, 4) at the fleet point becomes a patch of the kept stack; the standing number is this job's defaults mean"
   }
  },
  "_round29_step2": "Round 29 step 2 (the flash-attention vec row (2, 4) at the fleet point, in the full model, on the old base plus the kept stack): per device the result file, the job, the decision by the rule as written and its note. The standing arm of a device changes only on KEPT (arm defaults, the number read by tools/table.py from that result file)."

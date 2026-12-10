@@ -4,6 +4,7 @@
 # Build and correctness only - the local tokens/s never count (the campaign's standing rule).
 # The patch list, the arms, the harness name and the proof grep are read from the real spec (never retyped).
 # usage: [R29_LOCAL_SPEC=<device>] run.sh [<bundle id> [<run number>]]      default spec: m5pro-a; bundle b4c2f1b83a40; run 1
+#        [R29_LOCAL_BUNDLE_DIR=<directory>] [R29_LOCAL_CANDIDATE_PATCH=<file name>]      the kept-file check (see below)
 # Log: r29-local/correctness<run>.log (this script's output and the harness log); arms old | defaults | table | alt,
 # one repetition each, settle skipped. LOCALRESULT lines are complete summaries (never cut): tag, tps, draft,
 # accepted, ids.
@@ -12,7 +13,11 @@ S=/Users/jdumay/skippy-fleet-hillclimb
 L="$S/r29-local"
 BID="${1:-b4c2f1b83a40}"
 RUN="${2:-1}"
-B="$S/recovery-src/bundles/$BID"
+# Optional, for the kept-file check after the step-2 verdicts (unset = the recorded behaviour of runs 1 and 2): a bundle
+# directory outside recovery-src/bundles/ (the files of the measured bundle plus the kept patch), and another name for
+# the LAST patch of the spec's list - the candidate's place.
+B="${R29_LOCAL_BUNDLE_DIR:-$S/recovery-src/bundles/$BID}"
+KEEP="${R29_LOCAL_CANDIDATE_PATCH:-}"
 DEV="${R29_LOCAL_SPEC:-m5pro-a}"
 SPEC="$S/recovery-src/specs/r29-favec-$DEV.json"
 [[ -f "$SPEC" ]] || { echo "FATAL: no spec for '$DEV'"; exit 90; }
@@ -33,6 +38,17 @@ print(h[0], e["INKLING2_NEW_ENV"], g.group(1), e["INKLING2_PATCHES"])
 PY
 )"
 read -r HARNESS ARMS PROOF PATCHES <<< "$LINE"
+if [[ -n "$KEEP" ]]; then
+    PATCHES="$(/usr/bin/python3 - "$PATCHES" "$KEEP" <<'PY'
+import sys
+names = sys.argv[1].split()
+assert len(names) == 5 and names[-1] == 'dspark-favec-fleet-rows.patch', names
+sys.stdout.write(' '.join(names[:4] + [sys.argv[2]]))
+PY
+    )" || { echo "FATAL: the last patch of the spec is not the candidate, or the list is not five names"; exit 90; }
+    [[ -f "$B/$KEEP" ]] || { echo "FATAL: the kept patch '$KEEP' is not a file of $B"; exit 90; }
+    echo "r29-local: bundle directory $B (the files of $BID plus the kept patch $KEEP in the candidate's place)"
+fi
 # the harness must be the shell script of the bundle, never a patch file
 [[ "$HARNESS" == *.sh && -f "$L/work/$HARNESS" ]] || { echo "FATAL: harness '$HARNESS' is not a file of the bundle"; exit 90; }
 head -1 "$L/work/$HARNESS" | grep -q 'bash' || { echo "FATAL: $HARNESS is not a bash script"; exit 90; }

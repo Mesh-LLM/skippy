@@ -99,7 +99,7 @@ separately. The M2 Air's first job was invalid by the rule (the `main` arm's spr
 (the re-run was running when this was written); the M1 Ultra and M3 Ultra jobs were
 still queued when this was written.
 
-## Round 29: the flash-attention vec row at the fleet point (in flight)
+## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 
 Step 1 swept that setting on the attention kernel alone, per GPU generation, under a
 gate written before any result (`record/results/fleet-r29-tune-*.json`). The M6 b
@@ -118,24 +118,41 @@ jobs ended (Part B, 13:18:42Z): a kept row changes a standing number,
 `record/verdicts.json`, the lab table and - on the M6 b - the decision trail through
 that one write path.
 
-Step 2 so far - both M5 Pro jobs valid, both REJECTED by the rule as written (verdicts
-of 2026-12-10T13:33:58Z; `record/FLEET.md`, Part B):
+Step 2 - all three jobs valid, the verdicts by the rule as written (2026-12-10T13:33:58Z for
+the M5 Pros, 13:49:43Z for the M6 b; `record/FLEET.md`, Part B). `table` is the row before
+the round: (1, 4) on the M5 Pros, (1, 1) on the M6 b.
 
-| Device | table (1, 4), tok/s | defaults (2, 4), tok/s | defaults against table (paired mean, se, pairs) | Decision by the rule as written |
+| Device | table row, tok/s | new row (2, 4), tok/s | new row against table (paired mean, se, pairs) | Decision by the rule as written |
 |---|---:|---:|---|---|
 | M5 Pro A | 105.513 | 106.451 | +0.888 % (se 0.110 %, 6 of 6) | REJECTED - below the +1.0 % bar; the lever is closed for this generation |
 | M5 Pro B | 103.894 | 104.745 | +0.821 % (se 0.158 %, 6 of 6) | REJECTED - below the +1.0 % bar; the lever is closed for this generation |
+| M6 b | 72.376 | 73.909 | +2.118 % (se 0.118 %, 6 of 6) | KEPT - the row for GPU family 11 becomes a patch of the kept stack; the M6 b standing number is 73.909 |
 
 For a reviewer: the gain is consistent (six of six pairs on each node, the mean several
 times its standard error) but under the +1.0 % the rule asks for, so nothing is built
 for the M5 Pros and their standing numbers stay. The setting was 26-29 % faster on the
 attention kernel alone (step 1); the round 18 command profile puts attention at about a
-tenth of a step on the M5 Pro, so the whole-model gain is under 1 %. The M6 b job was
-still running when this was written. One point is flagged for the operator in Part A:
-the registered validity sentence names `old` against `defaults`, where `defaults` is the
-candidate, so the reference pair is read on `table` against `old`. That reading was
-fixed before any measurement; both readings come from the same logs, and both jobs are
-valid under either.
+tenth of a step on the M5 Pro, so the whole-model gain is under 1 %.
+
+On the M6 b the same step-1 gain (+81 % on the attention kernel) is +2.1 % in the full
+model, above the bar: the row is kept and the M6 b standing number moves from 72.278 to
+73.909 tok/s (60.1 % of its measured ceiling; +35.3 % still to the 100 tok/s target).
+Because the two families of the one candidate file got different verdicts, the kept file
+carries only the row that was kept: `dspark-favec-m6-row.patch` (sha256 `611cfc49…` in
+`kept-file/`, built by `tools/make_r29_kept_patch.py` from the measured candidate with
+family 10's row left at `(1, 4)`). A device of family 11 never matches that row, so the
+M6 b cannot tell the kept binary from the one it measured. As the registration asks, the
+file is checked by a local build and correctness run and not by a new measurement: run 3
+passed at 14:06:49Z on the M5 Max (harness rc=0, the ids in all seven runs, and with the
+kept file a family-10 device picks `(1, 4)` from the row where the candidate gave
+`(2, 4)`; `local-checks/r29-local/correctness3-kept.log`). The kept stack for the M6 b is
+the 21 patches plus this file; nothing is committed or pushed to main by it.
+
+One point is flagged for the operator in Part A: the registered validity sentence names
+`old` against `defaults`, where `defaults` is the candidate, so the reference pair is read
+on `table` against `old`. That reading was fixed before any measurement; both readings
+come from the same logs, and all three jobs are valid under either (the M6 b: +1.939 % on
+the fixed reading, +4.098 % on the literal pair).
 
 Each ported group enters the queue as a claimed gain only with a measured verdict on
 the new pin. Nothing is merged to main by this branch.

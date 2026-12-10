@@ -1,4 +1,4 @@
-**Lab performance table** (rebuilt 2026-12-10T13:33:58Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
+**Lab performance table** (rebuilt 2026-12-10T13:49:43Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
 
 | Device | Start (round 18) | Now | Change | Share of ceiling | One third of ceiling | Status |
 |---|---:|---:|---:|---:|---:|---|
@@ -8,7 +8,7 @@
 | M5 Pro A | 106.11 | 105.94 | -0.2 % | 47.9 % | ≥ 74 | flat |
 | M5 Pro B | 105.49 | 105.45 | -0.0 % | 47.7 % | ≥ 74 | flat |
 | M6 a | 71.74 | – | – | 58 % | ≥ 41 | not measured since the start |
-| M6 b | 71.88 | 72.28 | +0.5 % | 58.8 % | ≥ 41 | small gain kept |
+| M6 b | 71.88 | 73.91 | +2.8 % | 60.1 % | ≥ 41 | gain kept (round 29) |
 
 Notes (one per device, from the recovered record):
 
@@ -18,7 +18,7 @@ Notes (one per device, from the recovered record):
 - **M5 Pro A:** the candidate measured +1.99 % in round 24 (rejected as not proven) and +1.952 % (se 0.113 %, 6 of 6) on this node in round 27; round 27 is REVERTED by the rule as written because node B's standard error (0.448 %) exceeded the pre-registered 0.3 %; the pipeline is unchanged
 - **M5 Pro B:** the candidate measured +2.16 % in round 24 and +2.163 % in round 27 (6 of 6 pairs in favour) with a standard error of 0.448 %, above the pre-registered 0.3 %: round 27 is REVERTED by the rule as written; the pipeline is unchanged
 - **M6 a:** left alone as agreed (a co-tenant runs on it)
-- **M6 b:** round 22 kept the fleet kernel as the default; round 28: no exact gate_up kernel reaches +1.0 %
+- **M6 b:** round 29 step 2: KEPT - defaults against table +2.118 % (se 0.118 %, 6 of 6 pairs positive, robust +2.118 %); table against old 1.939 % (se 0.065 %); the family's row (2, 4) at the fleet point becomes a patch of the kept stack; the standing number is this job's defaults mean
 
 **Main's pin - the sync bench (round 30)** (llama.cpp `918fe468`, skippy `db181d1a`: `main` = main as it stands, `main + ported` = the same plus the fourteen campaign queue entries and the fourteen portable patches; one job per device, a rule written before the jobs; the standing numbers above are the full stack on the old base and do not change this round)
 
