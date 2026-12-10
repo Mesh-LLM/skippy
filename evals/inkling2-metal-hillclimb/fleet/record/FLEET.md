@@ -1179,6 +1179,40 @@ and no pull request is opened by this.
   creates no successor (the directive of 20:05Z). A fire that lands while a pass is running is recorded as a failed run and counts against
   maxRuns: the successor rule of the state file (item 8) applies from 7 of 12 runs.
 
+## Pull request opened: #404 from the review branch supersedes #362, on the operator's word (written 2026-12-10T22:22:49Z)
+
+**The word.** 2026-12-10T22:13Z: "Create a new PR and close the old one." and "new pr should have new performance table results".
+
+**What was done, in order.**
+
+1. The body was written to `recovery-src/pr-body-fleet-sync.md` on the repository's template (`.github/PULL_REQUEST_TEMPLATE.md`):
+   original problem, performance results, diagnostics, fix, usage, architecture, compatibility, validation, the two standard acceptance
+   criteria; the workflow-diagram section is removed because the branch changes no workflow and no composite action. Its performance tables
+   are those of `record/LAB-TABLE.md`: main's pin (round 30 - the four decided rows and the two UNDECIDED rows, with the job ids) and the
+   campaign's standing numbers on the old base, labelled as a tree this branch does not build. The body states in place that `main + ported`
+   is the fourteen queue entries of the PR plus fourteen further patches of the fleet bundle, and that the queue entries alone are not
+   measured in isolation.
+2. The build-free checks of the review branch, `tools/branch_checks.py`, at head `f120c684` against main `3cd73430`, all PASS: queue numbering
+   (core 0001-0099, model_support 0001-0035, generated 0001-0081), `bash -n` on 14 shell files, the syntax of 48 Python files, 70 JSON and
+   JSONL files, and the scope (434 files under `evals/inkling2-metal-hillclimb/`, 15 under `llama_cpp/patches/`, the two lab scripts;
+   nothing under `.github/`, `crates/`, `skippy-api-rs/`, `skippy_api/`).
+3. The repository's own acceptance validator (`.github/scripts/pr-acceptance.cjs`) on the body: OK.
+4. `gh pr create --base main --head inkling2-fleet-sync` at 22:21:18Z: https://github.com/Mesh-LLM/skippy/pull/404 (head `f120c684`, not a
+   draft).
+5. `gh pr close 362 --comment ...` at 22:21:29Z: PR #362 CLOSED at 22:21:31Z with a pointer to #404. No branch was deleted:
+   `inkling2-dspark-parity` is still at `bc348d14` on the remote.
+
+**What is not claimed.** Nothing is merged. CI on the head of #404 had not concluded at the write time and is not monitored by the agent
+(standing directive: "You don't monitor ci. Move on."). The six round-31 jobs are in flight and are not evidence yet; each close-out pass adds
+their block to the PR body (`gh pr edit 404 --body-file recovery-src/pr-body-fleet-sync.md`). Of the fifteen queue entries of #362 fourteen
+are on the branch: the docs-gate entry (`0096-docs-drop-the-upstream-agent-confirmation-gate.patch`) is not carried, and the DSpark drafter
+series was never in the queue.
+
+**Stated in the PR on the maintainer's behalf.** The template's second standard criterion (the Apache License, Version 2.0 statement) is
+checked: all 21 commits of the branch are authored by the operator, who ordered the PR; the same criterion is checked on #362. The first
+criterion rests on the checks of step 2, the `prepare-llama.sh pinned` run at the queue commit (`62804a28`, patched tip `41900c97`) and the
+local correctness gates; the Rust checks are explained as not applying.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)

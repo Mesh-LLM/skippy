@@ -102,6 +102,12 @@ Not rebuilt: the old helper scripts. They are rewritten only when needed, under 
   `tools/table.py`). Reading of 'clean load and thermal records' (fixed before any submit, Part B 21:56:44Z): the settle reached its
   limit, the end-of-phase 1-min load is below it, every thermal clause starts with 'No '. `sync_branch_refresh.py` now copies the bundle
   `ea305f2f17bf` and the gate files (BUNDLES, LOCAL_CHECKS).
+- PR TOOLS: `branch_checks.py [<base>=origin/main]` - the build-free checks of the review branch, read from HEAD of `sync-main/` (never
+  its working tree): queue numbering (core contiguous, the model_support and generated series each exactly covering their directory),
+  `bash -n` on the changed shell files, the syntax of the changed Python files, the changed JSON and JSONL files, and the scope (nothing
+  outside `evals/inkling2-metal-hillclimb/`, `llama_cpp/patches/` and the two lab scripts). PASSED at `f120c684` (Part B 'Pull request
+  opened: #404'). Never run `scripts/prepare-llama.sh pinned` in `sync-main/` without looking first: its `.deps/llama.cpp` carries 33
+  modified files (read 22:16Z) and the script resets that tree.
 - `r30_verdict.py`: `--selftest` passed 11:43Z with a further case (pairs +13.7 ... +18.3 %: valid, REVERT by the standard-error clause
   alone - the rule as written).
 - `table.py`: since 11:31Z prints a second block, "Main's pin - the sync bench (round 30)", from `verdicts.json['main_pin']`; the
@@ -175,9 +181,9 @@ Not rebuilt: the old helper scripts. They are rewritten only when needed, under 
   of Part B, and the check reads the last heading of a name. PASSED 20:19:40Z (`recovery-src/r30-closeout-selftest-after-repair.txt`); the
   real record, ledger, `verdicts.json` and lab table hashed before and after - untouched. The decision logic is not touched.
 
-## 5. Jobs (state read 2026-12-10T22:09:12Z)
+## 5. Jobs (state read 2026-12-10T22:23:46Z)
 
-In flight (read 2026-12-10T22:07:17Z; status only, never a wait): SIX - the round-31 jobs, all RUNNING on their nodes; 68 jobs, 62
+In flight (read 2026-12-10T22:23:20Z; status only, never a wait): SIX - the round-31 jobs, all RUNNING on their nodes; 68 jobs, 62
 succeeded, 6 running, 0 UNKNOWN. Round 30 is CLOSED on all six devices. Heartbeat `b3fa46af` fleet-watch-20 drives the passes (item 8).
 - **Round 31 - the remaining port, SUBMITTED once each at 21:57:36-21:57:48Z (section 8, item 4):** M5 Pro A `job_cm1jbc7zzh222rk`
   (`macmini-g2hg9f`), M5 Pro B `job_q1h18src5zgzjcc` (`macmini-hk732f`), M1 Ultra `job_bfcyxvbaavsyfpb` (`macstudio-2l0352`), M2 Air
@@ -186,7 +192,9 @@ succeeded, 6 running, 0 UNKNOWN. Round 30 is CLOSED on all six devices. Heartbea
   WHEN ONE ENDS: jobs_status.py -> `bash tools/save_logs.sh fleet-jobs-all.json` -> `reduce.py --write <job id>` +
   `mlflow_export.py --write fleet-r31-<device>.json` (the same step) -> `/usr/bin/python3 tools/r31_verdict.py <device>` (prints;
   the rule AS WRITTEN) -> `tools/r31_closeout.py <device>` (dry run, read it, then `--write`) -> gbrain -> state file + pass note ->
-  sync refresh + push. INVALID on the first job: the close-out tool prints the ONE allowed `jy rerun <job id>` and records nothing;
+  sync refresh + push ->
+  PR #404's body: add the round-31 block to `recovery-src/pr-body-fleet-sync.md` and `gh pr edit 404 --body-file` it (item 0).
+  INVALID on the first job: the close-out tool prints the ONE allowed `jy rerun <job id>` and records nothing;
   invalid twice -> UNDECIDED (never a second re-run, never a second submit). First look, status only (M5 Pro A, 21:58-22:00Z): the bundle
   was read, the harness started 21:57:47Z, the checkout's queue was prepared by 22:00:22Z, the fourteen base patches applied and the
   OLD build's source tree is `07e94090b239...` = the registered `sync` tree, on the lab node.
@@ -477,10 +485,16 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
 ## 8. Plan, in order
 
 0. ACTIVE - operator directive 2026-12-10T10:19Z "Sync everything with main and bench on all rows" (after "Do it" at 10:18Z).
-   - SYNC (pushed; tip `b47d9179` at 21:13:47Z - the port of the seven fleet patches verified and corrected before any job:
+   - SYNC (pushed; tip `f120c684` at 22:10:30Z - round 31 submitted: the Part B entries of 21:56:44Z and 22:00:56Z, the
+     heartbeat entry of 22:01:56Z, ledger lines 120-122, the bundle `ea305f2f17bf` (21 patches, the harness and its
+     collectors), the round-31 gate files under `local-checks/r31-local/gate/`, the round-31 tools with their self-tests,
+     the README round-31 section, the state file - 51 files, 45 new, no build input change; the credential scan's four soft
+     hits are C++ assignments inside the ported patches (names and value shapes only: code, not credentials); ledger line 123
+     and the state-file edits since are carried by the next refresh; before it `b47d9179` at 21:13:47Z - the port of the seven
+     fleet patches verified and corrected before any job:
      the Part B entry of 21:10:17Z, ledger lines 118-120, the README section 'Round 31 (in preparation, no job yet)', the
-     state file - 4 files, no new file, no build input change; ledger line 120 and the state-file edits since are carried by
-     the next refresh; before it `b40c623a` at 20:54:24Z - the close-out of round 30 on the M3 Ultra: the verdict entry of 20:50:27Z, ledger line
+     state file - 4 files, no new file, no build input change; (its ledger line 120 and the state-file edits up to 22:10Z were
+     carried by `f120c684`); before it `b40c623a` at 20:54:24Z - the close-out of round 30 on the M3 Ultra: the verdict entry of 20:50:27Z, ledger line
      117, `fleet-r30-m3ultra.json`, the job log, `verdicts.json`, the lab table row, the README, the state file - no build input change;
      (its ledger line 118 and the state-file edits up to 21:13Z were carried by `b47d9179`); before it `d4deab00` at 20:30:50Z - the refresh after
      the round-31 registration: the Part A rule as written, ledger lines 114-115, the self-test output of the close-out tool repair, the state file - no verdict, no build input change; before it `7edadb73` at
@@ -513,9 +527,19 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
      `97c21743` (the pass of 16:30Z: the heartbeat succession record, ledger lines 105-106, the state file) - the record only, no build
      input change. Not on the branch: job definitions, submit
      records (they carry an environment), `fleet-jobs-all.json`, binaries and server logs.
-   - NOTHING merged, NO PR opened. PR #362 (the parity branch `bc348d14`, 96 commits, CONFLICTING with main, it deletes main's skills)
-     stays the operator's review; only its fourteen queue entries and the two lab scripts (`job/read_bundle.sh`,
-     `scripts/bootstrap_tools.sh`) were carried.
+   - NOTHING merged. PR #404 IS OPEN (https://github.com/Mesh-LLM/skippy/pull/404) - opened 2026-12-10T22:21:18Z from
+     `inkling2-fleet-sync` (`f120c684`) on the operator's word of 22:13Z ("Create a new PR and close the old one." "new pr should have
+     new performance table results"): base main, not a draft, body = `recovery-src/pr-body-fleet-sync.md` (the template's sections;
+     the performance tables of `record/LAB-TABLE.md` - main's pin, round 30, and the standing numbers on the old base). PR #362 was
+     CLOSED at 22:21:31Z with a pointer to #404; its branch `inkling2-dspark-parity` (`bc348d14`) is untouched. CI on #404 is NOT
+     monitored ("You don't monitor ci. Move on."); nothing is merged without the operator's word.
+     KEEP THE BODY CURRENT: each round-31 close-out adds its block to `recovery-src/pr-body-fleet-sync.md`, then
+     `gh pr edit 404 --body-file /Users/jdumay/skippy-fleet-hillclimb/recovery-src/pr-body-fleet-sync.md` (the body names the head its
+     checks ran at; a queue change would need the checks again - `tools/branch_checks.py`). Part B 'Pull request opened: #404', ledger
+     line 124.
+     History - until then "NOTHING merged, NO PR opened": PR #362 (the parity branch `bc348d14`, 96 commits, CONFLICTING with main, it
+     deletes main's skills) stayed the operator's review; only fourteen of its fifteen queue entries (not the docs-gate entry) and the two
+     lab scripts (`job/read_bundle.sh`, `scripts/bootstrap_tools.sh`) were carried.
    - KEY FINDING: every fleet number stands on skippy `ebd048c8` (branch `inkling2-dspark-parity`, llama.cpp pin `5bacb7c8`, the
      campaign queue), which is NOT an ancestor of main. Main's pin is `918fe468` (201 upstream commits further, with upstream's own
      Inkling 2 DSpark support #32218 = `33aeb17f8`, fewer ops in mix()/control() = `abca69200`, etc.); main also gained 28 queue entries
@@ -775,14 +799,15 @@ standing number becomes 73.909 tok/s - the job's `defaults` mean (the inference 
 9. After each close-out: refresh the review branch (copy record/, tools/, RECOVERY-STATE.md, the new job logs and the README into
    `sync-main/evals/inkling2-metal-hillclimb/fleet/`, scan the added files for credentials - names only -, commit, push
    `origin inkling2-fleet-sync`). The pull request only on the operator's word.
-   - PULL REQUEST - the operator's question of 20:12Z ("3 - reuse same PR? Why a new one?") ANSWERED with the facts (gh, read
-     20:13Z; ledger line 113; gbrain #1393): a pull request is tied to its head branch. PR #362 ("Run Inkling 2 Mini at 106 tok/s on
+   - PULL REQUEST - DONE 2026-12-10T22:21Z on the operator's word of 22:13Z: PR #404 opened from `inkling2-fleet-sync` and #362 closed
+     with a pointer (item 0; Part B 'Pull request opened: #404'). The operator's question of 20:12Z ("3 - reuse same PR? Why a new one?")
+     was ANSWERED with the facts (gh, read 20:13Z; ledger line 113; gbrain #1393): a pull request is tied to its head branch. PR #362 ("Run Inkling 2 Mini at 106 tok/s on
      Metal with DSpark speculative decoding"; base main; open, not a draft) has the head branch `inkling2-dspark-parity` (`bc348d14`),
      which CONFLICTS with main (mergeable CONFLICTING, mergeStateStatus DIRTY; 96 commits, 187 files); the review branch
      `inkling2-fleet-sync` carries the same fourteen queue entries rebuilt on current main. Reuse = force-push the sync commits onto
      #362's head branch (rewrites the PR's history; its review comments go to outdated revisions); or a NEW PR from
      `inkling2-fleet-sync` that supersedes #362 (closed with a pointer) - recommended. NO PR is opened or altered, and #362's branch is
-     not touched, until the operator's explicit word.
+     not touched until the operator's explicit word - which came at 22:13Z; #362's branch is still not touched.
 10. ROUND 31 GROUNDWORK - DONE 15:24:36Z (Part B 'Round 31 groundwork - the candidate levers for the M6 climb', ledger line 101, gbrain
     #1380): nothing measured, nothing registered, no job submitted. The M6 b needs +35.3 % (73.909 toward 100). The candidates, as read
     from the record:
@@ -890,3 +915,4 @@ Reading the raw `jy job` record - selected keys only, never `spec`, `key`, `idem
 - 2026-12-10T20:56:22Z ROUND 30 CLOSED - THE M3 ULTRA KEPT by the rule AS WRITTEN at 20:50:27Z (job_8zgegqrdxas5g8m ended 20:44:43Z after 9 h 03 min in the queue; VALID; main 106.904, main + ported 132.262 tok/s, +23.721 %, se 0.139 %, 6 of 6, robust +23.720 %; main reference on the new pin 132.262; cross-pin against the standing 152.987: main -30.122 %, main + ported -13.547 %). Part B entry, ledger line 117, verdicts.json main_pin m3ultra = KEPT, the lab table row; fleet-r30-m3ultra.json; MLflow 7acec2b8aa9347e9bd454871c5244160; gbrain #1397. SIX OF SIX DEVICES READ: KEPT M6 b, M3 Ultra; REVERT by the rule + PROPOSED by the operator M5 Pro A, B; UNDECIDED M1 Ultra, M2 Air. Review branch pushed b40c623a at 20:54:24Z (ledger line 118; gbrain #1398). NO lab job in flight (status read 20:48:56Z: 62 jobs, 62 succeeded). HEARTBEAT 26af6598 DELETED at 20:55Z per the operator's directive of 20:05Z, no successor until round-31 jobs are in flight. The port agent 3e4f23be FINISHED about 20:42Z reporting all seven patches ported (r31-port tree 3ae4b68c); it flagged a positional off-by-one in the old devtokens initializer (its port follows the field comments = a behaviour change against the old binary) - the verification and that decision are IN PROGRESS in this turn.
 - 2026-12-10T21:26:38Z ROUND 31 - THE PORT VERIFIED AND CORRECTED (Part B 21:10:17Z, ledger line 119, gbrain #1399; final tree 7a8e2fde; the old stack's effective option slots kept on the Inkling2 path; the labelled variant kept unmeasured on branch r31-port-labelled) and THE REGISTERED LOCAL GATE PASSED at 21:23:48Z on the M5 Max (harness rc 0; both arms build and the binaries differ; source trees 07e94090 = arm sync, 7a8e2fde = arm full; ids 280359ac9279c7e0 on both arms; the two proof lines in the full arm's server log only; failed arms 0). Review branch pushed b47d9179 at 21:13:47Z (ledger line 120; gbrain #1400). NO lab job in flight; heartbeat NONE. The operator asked 'Status?' at 21:14Z and was answered at 21:24Z (round 30 closed, the port, the gate, the flags). NEXT: tools/make_r31.py (bundle + six specs), the round-31 tools with self-tests, the Part B submission entry, six jobs ONCE each, heartbeat fleet-watch-20.
 - 2026-12-10T22:09:12Z ROUND 31 SUBMITTED - six jobs, ONCE each, at 21:57:36-21:57:48Z (bundle `ea305f2f17bf`, skippy `b47d9179`: M5 Pro A `job_cm1jbc7zzh222rk`, M5 Pro B `job_q1h18src5zgzjcc`, M1 Ultra `job_bfcyxvbaavsyfpb`, M2 Air `job_0e166htbzcmazs6`, M3 Ultra `job_9es6h602gy5nh41`, M6 b `job_vxe1fmtzjcaqhq5`; `tools/submit_r31.py --write`, rc 0; the Part B disclosures of 21:56:44Z BEFORE the submits - base = the fourteen portable patches, the KNOBPROOF grep change, the reading of 'clean load and thermal records', the devtokens off-by-one correction with the labelled variant kept unmeasured, the make_r31 first-write incident; ids entry 22:00:56Z; ledger line 121; gbrain #1401). Before it in the same pass: THE REGISTERED LOCAL GATE PASSED TWICE on the M5 Max (21:23:48Z on main's own queue; 21:33:44Z in the job's configuration; `r31-local/gate/` - never re-run run.sh, it deletes the evidence) and the round-31 tools are written and self-tested (`make_r31.py`, `r31_verdict.py` 23 checks, `r31_closeout.py` 21 checks, `submit_r31.py` 13 checks, the third block of `table.py`, `sync_branch_refresh.py` extended to the bundle and the gate files). Heartbeat fleet-watch-20 `b3fa46af` created 22:01:22Z (cron */15 UTC, maxRuns 12, expires 2026-12-11T01:01:22Z; Part B 22:01:56Z; ledger line 122; gbrain #1402). Status read 22:07Z: 68 jobs, 62 succeeded, 6 RUNNING (the six round-31 jobs on their nodes), 0 UNKNOWN; nothing ended, no close-out this pass. First verdicts expected from about 23:00Z. Open for the operator's word: 'new PR' or 'force #362'; the labelled variant of the DSpark options; the never-taken backend_greedy lines.
+- 2026-12-10T22:23:46Z OPERATOR WORD 22:13Z EXECUTED ("Create a new PR and close the old one." "new pr should have new performance table results"): PR #404 OPENED at 22:21:18Z from `inkling2-fleet-sync` (`f120c684`) into main - https://github.com/Mesh-LLM/skippy/pull/404 (not a draft; body = `recovery-src/pr-body-fleet-sync.md` on the repository's template, with the performance tables of `record/LAB-TABLE.md`: main's pin, round 30, and the standing numbers on the old base; the body states that `main + ported` is the fourteen queue entries plus fourteen bundle patches and that the entries alone are not measured in isolation). Before it: `tools/branch_checks.py` PASSED at `f120c684` against main `3cd73430` (queue numbering, `bash -n` on 14 shell files, the syntax of 48 Python files, 70 JSON/JSONL files, the scope) and the repository's acceptance validator returned OK on the body. PR #362 CLOSED at 22:21:31Z with a pointer to #404; its branch `inkling2-dspark-parity` (`bc348d14`) is untouched. Part B 'Pull request opened: #404' at 22:22:49Z; ledger line 124. CI on #404 is NOT monitored ("You don't monitor ci. Move on."); nothing is merged. Status read 22:23:20Z: 68 jobs, 62 succeeded, the six round-31 jobs still RUNNING; no close-out this pass. From here each round-31 close-out also adds its block to the PR body (section 5).
