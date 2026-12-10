@@ -430,13 +430,28 @@ def native_plan():
     return plan
 
 
+def _require_model_memory(plan, entry, host, key):
+    available = entry["free_memory"](host)
+    required = sum(file["size"] for file in fixture(key)["files"]) + entry["reserve_gib"] * 1024**3
+    if available < required:
+        raise ValueError(
+            f"{key}: insufficient {plan['backend']} free memory for weights and reserve "
+            f"(available {available / 1024**3:.1f} GiB, required {required / 1024**3:.1f} GiB)"
+        )
+
+
 def toolcheck():
-    """The backend's tool check, before any build spends an hour on a host without its tools."""
-    check = BACKENDS[native_plan()["backend"]]["tool_check"]
+    """The backend's tool check and memory check, before any build spends an hour on an unsuitable host."""
+    plan = native_plan()
+    entry = BACKENDS[plan["backend"]]
+    check = entry["tool_check"]
     if callable(check):
         check()
     else:
         command(check, timeout=120, capture_stdout=True)
+    host = entry["facts"]()
+    for key in plan["models"]:
+        _require_model_memory(plan, entry, host, key)
 
 
 def build_arm(label):
@@ -599,9 +614,7 @@ def prepare_model(key):
     record = None if worker else read_json(artifacts() / RECORD)
     host = read_json(HOST_FACTS) if worker else record["host"]
     inputs = fixture(key)
-    available = entry["free_memory"](host)
-    if available < sum(file["size"] for file in inputs["files"]) + entry["reserve_gib"] * 1024**3:
-        raise ValueError(f"{key}: insufficient {plan['backend']} free memory for weights and reserve")
+    _require_model_memory(plan, entry, host, key)
     model = admit_model(key, inputs)
     # the plan was checked against trained_context; verify weights against gguf_context_length when pinned
     expected_context = inputs.get("gguf_context_length", inputs["trained_context"])

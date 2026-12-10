@@ -9,7 +9,7 @@ from runpy import run_path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-from lib import performance_arms, performance_backends, performance_plan
+from lib import performance_arms, performance_backends, performance_load, performance_plan
 from lib.gguf_header import trained_context
 from lib.inference_checks import memory_figures
 from lib.inference_nightly_metrics import contract
@@ -525,6 +525,52 @@ class PlanTests(unittest.TestCase):
             performance_plan.models(["qwen35-4b", "qwen35-4b"])
         with self.assertRaises(ValueError):
             performance_plan.models(["llama-70b"])
+
+    def test_aiperf_pin_matches_requirements_and_lockfile(self):
+        in_text = (performance_plan.ROOT / "ci/aiperf-requirements.in").read_text(encoding="utf-8")
+        lock_text = (performance_plan.ROOT / "ci/aiperf-requirements.lock").read_text(encoding="utf-8")
+        self.assertIn(f"aiperf=={performance_load.AIPERF_VERSION}", in_text.splitlines())
+        self.assertRegex(lock_text, rf"(?m)^aiperf=={re.escape(performance_load.AIPERF_VERSION)}\b")
+        self.assertIn(f"aiperf=={performance_load.AIPERF_VERSION}", performance_load.AIPERF)
+        arm_list = performance_plan.arms(self.candidate, self.baseline, self.pin)
+        spec = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, None, "any")
+        self.assertEqual(spec["harness"]["version"], f"aiperf-{performance_load.AIPERF_VERSION}")
+
+    def test_metal_selector_includes_working_set_headroom(self):
+        arm_list = performance_plan.arms(self.candidate, self.baseline, self.pin)
+        mins = {
+            model: performance_plan.job_spec("d" * 40, arm_list, [model], 3, None, "any")["target"]["selector"][
+                "memory"]["system_gib"]["min"]
+            for model in ("qwen35-4b", "qwen3-coder-30b-a3b", "qwen36-35b-a3b", "qwen38-flash-next")
+        }
+        self.assertGreater(mins["qwen35-4b"], 24)
+        self.assertLessEqual(mins["qwen3-coder-30b-a3b"], 48)
+        self.assertGreater(mins["qwen36-35b-a3b"], 48)
+        self.assertLessEqual(mins["qwen38-flash-next"], 128)
+        cuda_spec = performance_plan.job_spec("d" * 40, arm_list, ["qwen35-4b"], 3, None, "any", backend="cuda")
+        self.assertEqual(cuda_spec["target"]["selector"]["memory"]["system_gib"]["min"], 19)
+
+    def test_toolcheck_fails_before_builds_when_host_lacks_memory(self):
+        perf = run_path(str(performance_plan.ROOT / "scripts/inference-performance.py"))
+        plan = {
+            "harness": "d" * 40,
+            "backend": "metal",
+            "arms": performance_plan.arms(self.candidate, self.baseline, self.pin),
+            "models": ["qwen35-4b"],
+            "rounds": 3,
+            "trace": False,
+        }
+        fake_metal = {
+            **performance_backends.BACKENDS["metal"],
+            "tool_check": lambda: None,
+            "facts": lambda: {"chip": "Apple M6", "metal_working_set_bytes": 16 * 1024**3},
+            "free_memory": lambda host: 10 * 1024**3,
+        }
+        with patch.dict("os.environ", SKIPPY_PERFORMANCE_PLAN=json.dumps(plan)), \
+                patch.dict(perf["native_plan"].__globals__, capture=lambda _: "d" * 40), \
+                patch.dict(perf["BACKENDS"], {"metal": fake_metal}):
+            with self.assertRaisesRegex(ValueError, "insufficient metal free memory for weights and reserve"):
+                perf["toolcheck"]()
 
 
 class CleanupTests(unittest.TestCase):
