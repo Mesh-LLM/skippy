@@ -29,19 +29,44 @@ a measurement only when it comes from a job log.
   `port_test.sh` applies the 21 patches in harness order on the prepared tree and
   `PORT-TEST.txt` / `PORT-CONFLICTS.txt` record the result.
 
-## State of the port to main's pin (2026-12-10)
+- `bundles/e2416e016c21/`: the round-30 bundle: the fourteen campaign queue entries
+  main lacks (byte-identical to `bc348d14`), the fourteen portable bundle patches,
+  and `run_ab_sync.sh`, the harness that measures main as it stands (`old`) against
+  main plus the ported work (`sync`).
+- `port-to-main/`: the port test of that stack, twice. `port_test.sh` applies the 21
+  patches in harness order on main's queue alone (`PORT-TEST.txt`,
+  `PORT-CONFLICTS.txt`); `port_test_parity.sh` applies them on the campaign queue's
+  tree (`PORT-TEST-PARITY.txt`).
 
-The kept stack is not yet in `llama_cpp/patches`. On `918fe468` with main's queue:
+## State of the port to main's pin (2026-12-10, corrected after the first test)
 
-- 9 of 21 patches apply cleanly: `opprofile`, `fusionstats`, `chunking`, `unfused`,
-  `classrun`, `widebin`, `iq2kernel-cgoh`, `iq2xxs-m1-default`, `iq2xxs-m2-default`.
-- `dspark-series` (20 conflict hunks), `slotorder` (13) and `fusion3d` (5) conflict:
-  upstream landed its own Inkling 2 DSpark support (`33aeb17f8`), rebuilt the
-  Inkling 2 graph with fewer ops in `mix()` and `control()` (`abca69200`) and the
-  clip as `ggml_l2_norm` (`e683365a7`), so the fusions pattern-match a graph shape
-  that no longer exists and must be re-derived against the new graph.
-- `ctltanh`, `relbias`, `mixtail`, `convstore` and the four drafter patches depend
-  on the patches above and cannot be evaluated until those land.
+The kept stack is not yet a claimed gain in `llama_cpp/patches`. Every fleet number
+stands on a queue main did not build: the fleet jobs ran skippy `ebd048c8` (llama.cpp
+pin `5bacb7c8`), whose queue carries fourteen entries main lacks. The second commit
+of this branch adds them, renumbered past main's queue (core `0089`-`0099`,
+model_support `0033`-`0035`).
 
-Each ported group enters the queue only with a measured verdict on the new pin,
-taken by a rule written before its job (`record/FLEET.md`, Part A).
+- On the campaign queue's own tree (pin `918fe468` + those fourteen entries,
+  prepared tip `82835d3e`), 14 of the 21 bundle patches apply cleanly: `opprofile`,
+  `fusionstats`, `chunking`, `unfused`, `classrun`, `fusion3d`, `widebin`, `ctltanh`,
+  `relbias`, `mixtail`, `convstore`, `iq2kernel-cgoh`, `iq2xxs-m1-default`,
+  `iq2xxs-m2-default` (`port-to-main/PORT-TEST-PARITY.txt`).
+- `dspark-series` (20 conflict hunks), `slotorder` (13) and `widthlog` (1) conflict:
+  upstream landed its own Inkling 2 DSpark support (`33aeb17f8`), rebuilt the Inkling 2
+  graph with fewer ops in `mix()` and `control()` (`abca69200`) and the clip as
+  `ggml_l2_norm` (`e683365a7`). The fleet's draft graph is a separate file,
+  `src/models/inkling2-dspark.cpp`, against upstream's design.
+- The four drafter patches (`devtokens`, `devtokens-default`, `nologits`,
+  `nologits-default`) need that file, so they wait for the `dspark-series` port.
+- Main's queue alone is not enough: on it only 9 patches apply, and `iq2kernel-cgoh`
+  and the two defaults do not compile (`suffix_buf` in `mul_mv_id` comes from the
+  `0098` tuning-knobs entry). That is why the fourteen entries come first.
+
+Round 30 (`record/FLEET.md`, Part A) measures main as it stands against main plus
+the fourteen entries and the fourteen portable patches, one job per device, by a rule
+written before the jobs. The committed merged queue plus the bundle patches and
+main's prepared tree plus the same entries applied by the harness give the identical
+tree (`07e94090`; `tools/make_sync_bench.py` asserts it).
+
+Each ported group enters the queue as a claimed gain only with a measured verdict on
+the new pin. Nothing is merged to main by this branch.
