@@ -12,6 +12,26 @@ pub(super) fn record_restored_session_token_count(
     session_token_counts.insert(session_id.to_string(), token_count);
 }
 
+fn export_resident_full_state_with_session<R>(
+    session: &mut skippy_runtime::StageSession,
+    sequence: i32,
+    tokens: &[i32],
+    layers: (i32, i32),
+    reserve: impl FnOnce(u64) -> Option<R>,
+) -> Result<Option<(Vec<u8>, R)>> {
+    let bytes = session.resident_full_state_bytes(sequence, tokens, layers)?;
+    if bytes == 0 {
+        return Ok(None);
+    }
+    let Some(reservation) = reserve(u64::try_from(bytes)?) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        session.export_resident_full_state(sequence, tokens, layers, bytes)?,
+        reservation,
+    )))
+}
+
 impl RuntimeState {
     /// Complete an exact-state restore with the tokens belonging to its prefix.
     pub fn restore_token_history(&mut self, session_id: &str, tokens: &[i32]) -> Result<()> {
@@ -61,11 +81,9 @@ impl RuntimeState {
         import_result
     }
 
-    /// Whole state of resident prefix `sequence`, exported through a lane that
-    /// holds a copy of it: the runtime exports whole state for a lane only. The
-    /// copy shares the prefix's cells and is dropped with the lane. `reserve`
-    /// admits the bytes before they are copied; `None` when it declines or
-    /// every lane is busy.
+    /// Whole state of resident prefix `sequence`, exported directly without
+    /// borrowing or clearing an execution lane when the runtime supports it.
+    /// Falls back to borrowing a clean lane on older runtime bundles.
     pub(crate) fn export_resident_full_state<R>(
         &mut self,
         sequence: i32,
@@ -76,19 +94,40 @@ impl RuntimeState {
             i32::try_from(self.model_layer_start())?,
             i32::try_from(self.model_layer_end())?,
         );
-        let exported = self.with_resident_prefix_copy(sequence, tokens, |lane| {
-            let bytes = lane.full_state_size(layers.0, layers.1)?;
-            if bytes == 0 {
-                return Ok(None);
+        let exported = if skippy_runtime::supports_resident_full_state_export() {
+            if let Some(lane) = self
+                .sessions
+                .values_mut()
+                .next()
+                .or_else(|| self.idle_sessions.first_mut())
+            {
+                export_resident_full_state_with_session(
+                    &mut lane.session,
+                    sequence,
+                    tokens,
+                    layers,
+                    reserve,
+                )
+            } else {
+                self.with_clean_lane(|lane| {
+                    export_resident_full_state_with_session(lane, sequence, tokens, layers, reserve)
+                })
             }
-            let Some(reservation) = reserve(bytes) else {
-                return Ok(None);
-            };
-            Ok(Some((
-                lane.export_full_state(layers.0, layers.1)?,
-                reservation,
-            )))
-        });
+        } else {
+            self.with_resident_prefix_copy(sequence, tokens, |lane| {
+                let bytes = lane.full_state_size(layers.0, layers.1)?;
+                if bytes == 0 {
+                    return Ok(None);
+                }
+                let Some(reservation) = reserve(bytes) else {
+                    return Ok(None);
+                };
+                Ok(Some((
+                    lane.export_full_state(layers.0, layers.1)?,
+                    reservation,
+                )))
+            })
+        };
         self.notify_export_outcome(&exported);
         exported
     }

@@ -361,7 +361,7 @@ impl RuntimeState {
 
     /// Runs `work` on a clean lane and parks the lane again once it is reset.
     /// `None` when every lane is busy.
-    fn with_clean_lane<T>(
+    pub(super) fn with_clean_lane<T>(
         &mut self,
         work: impl FnOnce(&mut StageSession) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
