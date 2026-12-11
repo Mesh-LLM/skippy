@@ -891,9 +891,9 @@ fn auto_step_cap_clamps_to_decode_multiple_and_snaps_whole_offers() {
         (q38_trace, 2_048, 5, 524, 524),
         // > ubatch (524 > 512)
         (q38_trace, 512, 5, 524, 256),
-        // > 2*min_chunk + grid (580 > 576)
-        (q38_trace, 2_048, 5, 580, 256),
-        // > max_step_cap (750 ms): 256 fits under C_step(6)=459 ms, 524 (803.7 ms) is rejected.
+        // > 2*min_chunk + grid (580 > 576): rejected from unpaced snap; defers 256 sliver to pace whole 580.
+        (q38_trace, 2_048, 5, 580, 0),
+        // > max_step_cap (750 ms): 524 (803.7 ms) is not snapped unpaced; defers 256 sliver to pace whole 524.
         (
             StepCostTerms {
                 per_prompt_token: 1.35,
@@ -902,7 +902,7 @@ fn auto_step_cap_clamps_to_decode_multiple_and_snaps_whole_offers() {
             2_048,
             6,
             524,
-            256,
+            0,
         ),
         // ms_per_tok(524) / ms_per_tok(256) > 0.90
         (
@@ -1100,4 +1100,165 @@ fn auto_stall_cap_enforces_required_decodes_on_infeasible_min_chunk() {
     let fired = policy.plan(&view, &slow_cost).unwrap();
     assert_eq!(fired.class, StepClass::Separate);
     assert!(fired.plan.prompt_tokens() >= MinChunk::DEFAULT.get());
+}
+
+#[test]
+fn prefers_paced_microbatch_guards_sub_microbatch_separate_slivers() {
+    let q38_trace = StepCostTerms {
+        fixed: 24.0,
+        per_decode_row: 8.75,
+        per_prompt_token: 1.06,
+        per_prompt: 72.3,
+        mixed: 37.0,
+        mixed_per_decode_row: 6.0,
+        mixed_per_prompt_token: 0.0,
+        depth_per_decode_row: 0.0,
+        depth_per_prompt_token: 0.0,
+        per_ubatch: 0.0,
+    };
+    let cost_2048 = FixedStepCost::linear(q38_trace, Ubatch::new(n(2_048)));
+    let gens = generating(5, 0);
+
+    // 1. Slow model + 4096 prompt: pred(256)=367.7 <= C_step(5)=406.5 < pred(2048)=2267.2,
+    //    and ms/tok(2048) <= 0.90 * ms/tok(256); refuses Separate(256) and paces Separate(2048).
+    let waiting_long = [prompt(0, 4_096, 2_048)];
+    let view_long = StepView::new(&gens, &waiting_long, limits()).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    for step in 0..6 {
+        let decision = policy.plan(&view_long, &cost_2048).unwrap();
+        assert_eq!(decision.class, StepClass::DecodeOnly, "step {step}");
+    }
+    let fired = policy.plan(&view_long, &cost_2048).unwrap();
+    assert_eq!(fired.class, StepClass::Separate);
+    assert_eq!(fired.plan.prompt_tokens(), 2_048);
+
+    // 2. Finishing Separate chunks (whole 256 offer or 517 setup_snap) are NOT deferred.
+    for offer_tokens in [256, 517] {
+        let waiting = [prompt(0, offer_tokens, offer_tokens)];
+        let view = StepView::new(&gens, &waiting, limits()).unwrap();
+        let decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+            .plan(&view, &cost_2048)
+            .unwrap();
+        assert_eq!(decision.class, StepClass::Separate, "offer={offer_tokens}");
+        assert_eq!(
+            decision.plan.prompt_tokens(),
+            offer_tokens,
+            "offer={offer_tokens}"
+        );
+    }
+
+    // 3. Fast/linear slope where ms/tok(ubatch) > 0.90 * ms/tok(256) still takes Separate(256).
+    let shallow_slope = FixedStepCost::linear(
+        StepCostTerms {
+            fixed: 25.0,
+            per_decode_row: 7.4,
+            per_prompt: 10.0,
+            per_prompt_token: 1.25,
+            mixed: 200.0,
+            mixed_per_decode_row: 0.0,
+            ..q38_trace
+        },
+        Ubatch::new(n(2_048)),
+    );
+    let d_shallow = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&view_long, &shallow_slope)
+        .unwrap();
+    assert_eq!(d_shallow.class, StepClass::Separate);
+    assert_eq!(d_shallow.plan.prompt_tokens(), 256);
+
+    // 4. CoFinish barrier: younger finishing prompt is held behind older 4096 prompt,
+    //    and older prompt refuses Separate(256) and paces Separate(2048) instead of starving.
+    let cf_wait = [prompt(0, 4_096, 2_048), prompt(1, 256, 256)];
+    let cf_view = StepView::new(&gens, &cf_wait, limits()).unwrap();
+    let mut cf_policy = SetupAwarePartition::new(PartitionParams::co_finish());
+    for step in 0..6 {
+        let decision = cf_policy.plan(&cf_view, &cost_2048).unwrap();
+        assert_eq!(decision.class, StepClass::DecodeOnly, "cf step {step}");
+    }
+    let cf_fired = cf_policy.plan(&cf_view, &cost_2048).unwrap();
+    assert_eq!(cf_fired.class, StepClass::Separate);
+    assert_eq!(cf_fired.plan.chunks()[0].prompt, 0);
+    assert_eq!(cf_fired.plan.prompt_tokens(), 2_048);
+
+    // 5. Mixed steps under cap are NOT deferred by the Separate guard.
+    let cheap_mix = FixedStepCost::linear(
+        StepCostTerms {
+            mixed: 0.0,
+            mixed_per_decode_row: 0.0,
+            ..q38_trace
+        },
+        Ubatch::new(n(2_048)),
+    );
+    let d_mixed = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&view_long, &cheap_mix)
+        .unwrap();
+    assert_eq!(d_mixed.class, StepClass::Mixed);
+    assert_eq!(d_mixed.plan.prompt_tokens(), 256);
+}
+
+#[test]
+fn progress_step_prefers_whole_microbatch_separate_over_sub_microbatch_mixed() {
+    let cost = FixedStepCost::linear(
+        StepCostTerms {
+            fixed: 45.0,
+            per_decode_row: 0.0,
+            per_prompt: 33.0,
+            per_prompt_token: 0.90,
+            mixed: 20.0,
+            mixed_per_decode_row: 2.0,
+            mixed_per_prompt_token: 0.08,
+            depth_per_decode_row: 0.0,
+            depth_per_prompt_token: 0.0,
+            per_ubatch: 15.0,
+        },
+        Ubatch::new(n(2_048)),
+    );
+    let gens = generating(1, 0);
+
+    // Non-finishing 4096 prompt: mixing_pays(1, 256) is true and both 256 chunks exceed C_step(1)=270 ms,
+    // so progress_step paces and fires Separate(2048) instead of Mixed(256).
+    let long = [prompt(0, 4_096, 2_048)];
+    let long_view = StepView::new(&gens, &long, limits()).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    for step in 0..8 {
+        let decision = policy.plan(&long_view, &cost).unwrap();
+        assert_eq!(decision.class, StepClass::DecodeOnly, "step {step}");
+    }
+    let fired = policy.plan(&long_view, &cost).unwrap();
+    assert_eq!(fired.class, StepClass::Separate);
+    assert_eq!(fired.plan.prompt_tokens(), 2_048);
+
+    // Finishing 7-token suffix still uses Mixed immediately.
+    let tail = [prompt(0, 7, 7)];
+    let tail_view = StepView::new(&gens, &tail, limits()).unwrap();
+    let d_tail = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&tail_view, &cost)
+        .unwrap();
+    assert_eq!(d_tail.class, StepClass::Mixed);
+    assert_eq!(d_tail.plan.prompt_tokens(), 7);
+}
+
+#[test]
+fn auto_stall_cap_holds_min_cap_until_online_model_observes_decode() {
+    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::new(n(2_048)));
+    for (tokens, ms) in [(2_048, 1_852), (2_048, 1_875), (517, 634), (7, 48)] {
+        online.observe(
+            &StepShape::prompt_only(tokens, 1, 4_620),
+            Duration::from_millis(ms),
+        );
+    }
+    assert_eq!(online.decode_observed(), 0);
+    assert!(online.terms().fixed > 50.0, "{:?}", online.terms());
+
+    let gens = generating(1, 4_620);
+    let waiting = [prompt(0, 4_620, 2_048)];
+    let view = StepView::new(&gens, &waiting, limits()).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    policy.plan(&view, &online).unwrap();
+    assert_eq!(telemetry_value(&policy, "effective_stall_cap_ms"), 250.0);
+
+    online.observe(&StepShape::decode_only(1, 4_620), Duration::from_millis(80));
+    assert_eq!(online.decode_observed(), 1);
+    policy.plan(&view, &online).unwrap();
+    assert!(telemetry_value(&policy, "effective_stall_cap_ms") > 250.0);
 }

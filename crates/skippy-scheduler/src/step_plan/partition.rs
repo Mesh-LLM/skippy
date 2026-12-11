@@ -607,6 +607,11 @@ impl<'v, 'c> Planner<'v, 'c> {
         match self.params.stall_cap {
             StallCap::Fixed(cap) => Duration::from_millis(cap.get() as u64),
             StallCap::Auto(cfg) => {
+                // Before observing a real decode-only step, `PromptOnly` residuals can inflate
+                // `fixed`, so do not extrapolate `6 * d(g)` from an unanchored intercept.
+                if self.cost.decode_observed() == Some(0) {
+                    return cfg.min_step_cap;
+                }
                 let min_ms = Self::millis(cfg.min_step_cap);
                 let max_ms = Self::millis(cfg.max_step_cap);
                 let raw_ms = cfg.step_decode_multiple * self.decode_step(g);
@@ -826,6 +831,39 @@ impl<'v, 'c> Planner<'v, 'c> {
         }
     }
 
+    /// Defers non-finishing sub-microbatch `Separate` chunks when `fallback_progress`
+    /// can pace and fire a whole microbatch at `>= 10%` lower cost per token.
+    fn prefers_paced_microbatch(
+        &self,
+        chunks: &[PlannedChunk],
+        room_tokens: usize,
+        pricing: StallPricing,
+    ) -> bool {
+        let g = self.generating();
+        if g == 0 || pricing != StallPricing::Separate || chunks.is_empty() {
+            return false;
+        }
+        if chunks.iter().any(|chunk| {
+            let prompt = self.prompt(chunk.prompt);
+            let tokens = chunk.tokens.get();
+            prompt.finishes_with(tokens)
+                || prompt.offer.is_some_and(|offer| tokens >= offer.tokens())
+        }) {
+            return false;
+        }
+        let chosen_tokens: usize = chunks.iter().map(|chunk| chunk.tokens.get()).sum();
+        let Some(ubatch_tokens) = self
+            .separate_progress_chunk(chunks[0].prompt, room_tokens)
+            .filter(|&tokens| tokens > chosen_tokens)
+        else {
+            return false;
+        };
+        self.prompt_ms_per_token(ubatch_tokens)
+            <= WHOLE_MICROBATCH_SAVING * self.prompt_ms_per_token(chosen_tokens)
+            && self.stall(StallPricing::Separate, &self.price(g, ubatch_tokens, 1))
+                > self.step_cap_for(g)
+    }
+
     /// The largest step of `order`'s offers within `room` whose stall keeps
     /// under the cap, scanning down the grid from the room the step has.
     fn capped_take_in(
@@ -907,6 +945,9 @@ impl<'v, 'c> Planner<'v, 'c> {
             if let Some(captured) = NonZeroUsize::new(captured) {
                 chosen[0].tokens = captured;
             }
+        }
+        if self.prefers_paced_microbatch(&chosen, tokens, pricing) {
+            return Vec::new();
         }
         chosen
     }
@@ -1034,6 +1075,24 @@ impl<'v, 'c> Planner<'v, 'c> {
             && let Some(chunk) = pick_in(self.room(g), false)
             && self.mixing_pays(&self.price(g, chunk.tokens.get(), 1))
         {
+            let sep_chunk = (!self.prompt(chunk.prompt).finishes_with(chunk.tokens.get()))
+                .then(|| pick_in(self.room(0), true))
+                .flatten()
+                .filter(|sep| {
+                    let mixed_tokens = chunk.tokens.get();
+                    let sep_tokens = sep.tokens.get();
+                    if sep_tokens <= mixed_tokens {
+                        return false;
+                    }
+                    let mixed_stall_per_tok = Self::millis(
+                        self.stall(StallPricing::Mixed, &self.price(g, mixed_tokens, 1)),
+                    ) / mixed_tokens as f64;
+                    self.prompt_ms_per_token(sep_tokens)
+                        <= WHOLE_MICROBATCH_SAVING * mixed_stall_per_tok
+                });
+            if let Some(sep) = sep_chunk {
+                return Some((vec![sep], StallPricing::Separate));
+            }
             return Some((vec![chunk], StallPricing::Mixed));
         }
         pick_in(self.room(0), true).map(|chunk| (vec![chunk], StallPricing::Separate))
