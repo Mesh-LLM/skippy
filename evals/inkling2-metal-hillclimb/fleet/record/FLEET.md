@@ -1550,6 +1550,79 @@ Every number below is read from the device's own job log (`record/results/fleet-
 - **Not changed:** PR #404's body and code (the M1 Ultra row stays empty with its reason), the rule, the other five rows, the climb of round 34
   (its job c1 was still queued at the status read of 06:30:33Z).
 
+#### Heartbeat succession: fleet-watch-26 `a3c97f28` -> fleet-watch-27 `57e6746a` (written 2026-12-11T07:19:47Z)
+
+- At its 07:15Z fire fleet-watch-26 had used 8 of its 14 runs (the threshold of the state file, item 8: the successor is created at 8, at the latest
+  by the tenth). The successor was created first and verified; the old one was deleted last.
+- `57e6746a` fleet-watch-27, "fleet-watch-27 (round 34 c1 on the M3 Ultra; round 35 the M1 Ultra row re-run; in flight)", created
+  2026-12-11T07:18:02Z under a NEW name: cron `*/15 * * * *` UTC, maxRuns 14, expiring 2026-12-11T13:18:02Z, next fire 07:30Z. Its prompt is
+  `recovery-src/heartbeat-fleet-watch-27-prompt.txt` (16004 bytes, sha256 fbb7a5cbbcbf3c61b32a74cc37a113088eaa0ba1e7259668694311c6ee20df59; mode
+  600), built from the verified prompt of fleet-watch-26 by seven asserted replacements: the title; the in-flight paragraph - round 35's first job
+  is INVALID by V4 and its ONE re-run `job_myqy4q571e5kbrb` is the only re-run the rule allows (never another); its result file is
+  `fleet-r35-m1ultra-rerun.json`; both MLflow export commands name the python of `.venv-mlflow` (the system python has no mlflow module); the
+  c1 job is still waiting for its node, which another workstream's job holds - never touch it; flag (3) reads answered, with the re-run in
+  flight; step (8) names fleet-watch-27 and its successor fleet-watch-28; a parenthetical of the c1 order moved outside its code span.
+- Verification at 07:18:13Z, selected keys only: id, name, cadence, maxRuns, expiry, status active, next run 07:30:00Z, the prompt equal to the
+  file, the target agent - all hold; no run used.
+- Deleted last: `a3c97f28` fleet-watch-26 (created 05:20:29Z; 8 of 14 runs used - its 07:15:00Z fire is the pass that wrote this entry).
+  `paseo delete_heartbeat` returned success; the file is confirmed gone from `~/.paseo/schedules/` at 07:18:52Z. ONE heartbeat remains.
+- It stays alive only while a lab job is in flight or something the operator ordered is due; when nothing is, no successor is created and it is
+  deleted (operator directive 2026-12-10T20:05Z).
+- Not changed by this pass: no lab job ended (status read 07:15:36Z: 79 jobs, 77 succeeded, 1 running - the round-35 re-run on
+  `macstudio-2l0352` since 06:32:27Z - and 1 queued - the climb's round c1, waiting for `macstudio-4f19n3` since 05:00:50Z); no result file; PR
+  #404 unchanged. This entry, the state file and the ledger travel with the next close-out's record refresh (no push in this pass).
+
+#### Round 35 — the M1 Ultra's re-run is INVALID by the spread rule again: NOT MEASURED a second time, the row stays empty (written 2026-12-11T07:52:53Z; jobs `job_ykyf72c7cfawh3p`, `job_myqy4q571e5kbrb`)
+
+- **The re-run ended 07:36:47Z** (status succeeded; started 06:32:27Z - 64 minutes). Its log is copied (`job-logs/job_myqy4q571e5kbrb.log`, 52551 bytes,
+  07:46:01Z), reduced to `record/results/fleet-r35-m1ultra-rerun.json` (07:46:07Z) and logged to MLflow as run
+  `771d57e0ff1e4247914f36f328d6b579` (07:46:11Z; `record/mlflow-runs.json`, 77 result files mapped) - reduced and exported in ONE step, the export with the
+  python of `.venv-mlflow`.
+- **The reading** (`tools/r35_report.py`, the rule of round 33 as written): **INVALID (V4 spread) - NOT MEASURED (invalid twice)**.
+  - V1 holds, nine of nine (`ab rc=0`; done, failed arms: 0; no FATAL line; both prepared trees the recorded ones; the binaries differ; 24 timed
+    records, 6 per arm; 3 repetitions per run; every run served by its binary at its depth). V2 holds: one ids value per arm, the reference
+    `280359ac9279c7e0` in all four arms; depth 0 the same in both binaries; the depth-7 counts accepted in both arms. V3: the records are CLEAN - the
+    settle reached 1652 s after the build with a 1-min load of 1.46 (limit 1.5), the 1-min load at the end 1.02, no thermal, performance or power
+    warning at either end. No "lower bound" label applies.
+  - V4 fails in three of the four arms, against the 12 % limit:
+
+| Cell | The six runs (tok/s) | Spread |
+|---|---|---:|
+| main, no speculation | 13.53, 19.72, 21.79, 22.21, 22.89, 23.00 | 46.1 % |
+| main, with speculation | 59.38, 57.72, 42.70, 45.23, 46.41, 48.10 | 33.4 % |
+| this change, no speculation | 25.11, 24.05, 23.99, 23.25, 23.71, 23.08 | 8.5 % |
+| this change, with speculation | 55.60, 54.63, 46.73, 44.47, 43.04, 42.78 | 26.8 % |
+
+  - No dipped run qualifies for the tolerated exclusion: nothing was excluded.
+- **For the record only** (an invalid reading never fills the PR table): means main 20.522 / 49.923, this change 23.864 / 47.879 (no / with
+  speculation). The paired gain of this change: depth 7 -3.707 % (se 2.908 %, 1 of 6 pairs), depth 0 +21.043 % (se 13.273 %, 6 of 6) - neither
+  resolves.
+- **What was seen (measured).** This time the cell "this change, no speculation" is tight (23.08 to 25.11) and all six pairs favour this change at
+  depth 0, but main's first run without speculation is low (13.53; its five others 19.72 to 23.00), and both cells with speculation are high in
+  their first two runs (main 59.38 and 57.72, this change 55.60 and 54.63) and lower from the third (42.70 to 48.10; 42.78 to 46.73). The settle
+  record is clean and shows no load. This is the fourth job on this node with a moving decode rate inside the hour.
+- **The four jobs run for this row** (measured, from the four result files; all on clean records, all INVALID by V4, nothing excludable in any):
+
+| Job | main, no spec. | main, with spec. | this change, no spec. | this change, with spec. |
+|---|---:|---:|---:|---:|
+| round 33, `job_9fpnhm181ahda6b` | 8.6 % | 20.4 % | 5.8 % | 27.4 % |
+| round 33 re-run, `job_p579depjn4t7w2z` | 10.8 % | 33.2 % | 33.9 % | 32.0 % |
+| round 35, `job_ykyf72c7cfawh3p` | 26.1 % | 45.4 % | 22.7 % | 33.4 % |
+| round 35 re-run, `job_myqy4q571e5kbrb` | 46.1 % | 33.4 % | 8.5 % | 26.8 % |
+
+  In all four the last run of each cell with speculation is 15 % to 26 % below its first.
+- **The decision, by the rule as written: invalid twice -> NOT MEASURED a second time.** The M1 Ultra row of PR #404 stays empty with its reason. No
+  third job runs without the operator's word. Nothing is relaxed to get a row, and no old job is re-read under another rule to produce one.
+- **PR #404:** the paragraph on the M1 Ultra row of the body now names the four jobs (edited 2026-12-11T07:52:00Z with
+  `gh pr edit 404 --body-file recovery-src/pr-body-fleet-sync.md`, the body only; read back equal to the file; the head is unchanged at `7e1dbec8`;
+  the row's four cells and the sentence "The M1 Ultra row is not measured (see Performance results)" are unchanged).
+- **Flagged to the operator - a decision, never acted on without a word:** whether the row is wanted again, and under which rule. For that decision
+  (measured, not acted on): the rule as written needs EVERY arm within 12 %, the two with speculation included, and those two are over the limit in
+  all four jobs; in round 33's first job the two cells without speculation were within the limit (8.6 % and 5.8 %) while its cells with speculation
+  were not.
+- **Not changed:** the rule, the other five rows, the code of PR #404, the climb of round 34 (its job c1 was still queued at the status read of
+  07:45:30Z - 165 minutes, no node assigned).
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
