@@ -1,0 +1,165 @@
+#!/usr/bin/python3
+"""sync_branch_refresh.py - copy the campaign's record into the review worktree, scan it, commit and push.
+
+usage: sync_branch_refresh.py "<commit message>" [--no-push]
+Copies into sync-main/evals/inkling2-metal-hillclimb/fleet/ (the git worktree on the review branch `inkling2-fleet-sync`):
+  record/ (the record, the ledger, the result files, verdicts.json, the lab table), tools/ (*.py, *.sh), RECOVERY-STATE.md,
+  job-logs/*.log, recovery-src/bundles/<id>/ of the bundles named in BUNDLES (patch files and harness scripts), and the local
+  correctness checks named in LOCAL_CHECKS (the runner and its logs - never a binary, a server log or a build directory) under
+  local-checks/.
+NEVER copied: job definitions and submit records (a spec carries its environment), fleet-jobs-*.json, *.err files.
+Every added or changed file is scanned for credential patterns; the output is NAMES ONLY (file, pattern, number of hits).
+Any hit stops before the commit. This is the only push the campaign makes: `origin`, the review branch, nothing else.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+SRC = '/Users/jdumay/skippy-fleet-hillclimb'
+DST = SRC + '/sync-main'
+SUB = 'evals/inkling2-metal-hillclimb/fleet'
+BRANCH = 'inkling2-fleet-sync'
+BUNDLES = ['8f4a1385f678', 'e2416e016c21', 'a92194836670', 'b4c2f1b83a40', 'ea305f2f17bf', '717266a92ae1',
+               'e56817b4c437']   # round 27, round 30, the round-29 sweep, round 29 step 2, round 31, round 33 (copied once its directory exists); round 34 c2 (the depth-0 profile job)
+# <directory> -> the files of the local correctness check that are carried: the runner and its logs
+LOCAL_CHECKS = {'r29-local': ('run.sh', 'correctness1.log', 'correctness2.log',
+                              'correctness1-failed-launch.log', 'correctness1-failed-launch2.log',
+                              'correctness3-kept.log'),   # run 3 = the kept-file check of 2026-12-10T14:05Z
+                'sync-local': ('run.sh', 'correctness.log'),
+                # the round-31 gate (the job's configuration: the checkout's own queue + the fourteen portable patches + the seven ported):
+                # the runner, the harness derivation, the two passing logs, the two failed attempts and the digest files (no server log, no build)
+                'r31-local/gate': ('run.sh', 'make_harness.py', 'correctness-mainq.log', 'correctness-repo.log', 'failed-repo-17base.log',
+                                  'failed-repo-dry.log', 'applied-mainq.sha256', 'applied-repo.sha256', 'port-out.sha256',
+                                  'repo-queue.sha256'),
+                # the round-33 gate (the PR table bench: two queues prepared from the checkout, four arms at depth 0 and 7): the runner,
+                # the harness derivation, the harness and the passing log (no build directory, no server log)
+                'r33-local/gate': ('run.sh', 'make_harness.py', 'run_ab_prbench.sh', 'correctness.log'),
+                # the round-34 c2 gate (the profile job's configuration: the checkout's own queue + the fourteen kept patches, the depth
+                # sweep at depth 0 with the instrumented arms): the runner, the derived harness, the passing log and the failed setup run
+                'r34-local/gate': ('run.sh', 'run_ab_sync.sh', 'correctness.log', 'correctness-run1-failed-setup.log'),
+                # the self-test outputs of the r30_closeout H0 fix of 2026-12-10T14:45Z: the new checks FAIL on the old text builders, PASS after
+                # ... and of the self-test repair of 2026-12-10T20:19Z (the stale check; the write path unchanged)
+                'recovery-src': ('r30-closeout-selftest-before-fix.txt', 'r30-closeout-selftest-after-fix.txt',
+                                 'r30-closeout-selftest-after-repair.txt')}
+# the KEPT file of round 29 step 2 (the patch, its sha256 note and the two sources; no job definition, no environment)
+KEPT_FILE = 'r29-kept'
+PATTERNS = [
+    ('aws access key', re.compile(r'AKIA[0-9A-Z]{16}')),
+    ('github token', re.compile(r'gh[pousr]_[A-Za-z0-9]{30,}')),
+    ('github fine-grained token', re.compile(r'github_pat_[A-Za-z0-9_]{30,}')),
+    ('slack token', re.compile(r'xox[baprs]-[A-Za-z0-9-]{10,}')),
+    ('openai-style key', re.compile(r'\bsk-[A-Za-z0-9]{20,}')),
+    ('private key block', re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----')),
+    ('jwt', re.compile(r'eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.')),
+    ('bearer', re.compile(r'Bearer\s+[A-Za-z0-9._~+/-]{24,}')),
+    ('mlflow / databricks secret-ish value', re.compile(r'dapi[0-9a-f]{32}')),
+    ('url with credentials', re.compile(r'[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s:@]{6,}@')),
+    ('assigned secret (name only)', re.compile(r"(?i)(?:^|[^a-z0-9])(api[_-]?key|secret|secret[_-]?key|password|passwd|access[_-]?token|auth[_-]?token|[a-z0-9]+_token|[a-z0-9]+_key)\w*\s*[\"']?\s*[:=]\s*[\"']?[^\s\"'&,;)]{8,}")),
+]
+
+
+def git(*a, **kw):
+    return subprocess.run(['git', '-C', DST] + list(a), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+
+
+def copy_tree(src, dst, only=None):
+    n = 0
+    for name in sorted(os.listdir(src)):
+        p = os.path.join(src, name)
+        if only and not only(name, p):
+            continue
+        q = os.path.join(dst, name)
+        if os.path.isdir(p):
+            n += copy_tree(p, q, only)
+        else:
+            if not (os.path.exists(q) and open(p, 'rb').read() == open(q, 'rb').read()):
+                os.makedirs(dst, exist_ok=True)
+                shutil.copy2(p, q)
+                n += 1
+    return n
+
+
+def main():
+    args = [a for a in sys.argv[1:]]
+    push = '--no-push' not in args
+    msg = [a for a in args if not a.startswith('--')]
+    assert len(msg) == 1, 'one commit message in quotes'
+    br = git('rev-parse', '--abbrev-ref', 'HEAD').stdout.strip()
+    assert br == BRANCH, ('the worktree is not on the review branch', br)
+    top = git('rev-parse', '--show-toplevel').stdout.strip()
+    assert top == DST, ('unexpected worktree root', top)
+    for d in ('', '/record', '/record/results', '/tools', '/job-logs', '/bundles'):
+        os.makedirs('%s/%s/%s' % (DST, SUB, d) if d else '%s/%s' % (DST, SUB), exist_ok=True)
+    n = 0
+    n += copy_tree(SRC + '/record', '%s/%s/record' % (DST, SUB))
+    n += copy_tree(SRC + '/tools', '%s/%s/tools' % (DST, SUB), only=lambda name, p: name.endswith(('.py', '.sh')) and '__pycache__' not in p)
+    for b in BUNDLES:
+        if os.path.isdir('%s/recovery-src/bundles/%s' % (SRC, b)):
+            n += copy_tree('%s/recovery-src/bundles/%s' % (SRC, b), '%s/%s/bundles/%s' % (DST, SUB, b))
+    if open(SRC + '/RECOVERY-STATE.md', 'rb').read() != open('%s/%s/RECOVERY-STATE.md' % (DST, SUB), 'rb').read():
+        shutil.copy2(SRC + '/RECOVERY-STATE.md', '%s/%s/RECOVERY-STATE.md' % (DST, SUB))
+        n += 1
+    n += copy_tree(SRC + '/job-logs', '%s/%s/job-logs' % (DST, SUB), only=lambda name, p: name.endswith('.log'))
+    if os.path.isdir('%s/recovery-src/%s' % (SRC, KEPT_FILE)):
+        n += copy_tree('%s/recovery-src/%s' % (SRC, KEPT_FILE), '%s/%s/kept-file' % (DST, SUB),
+                       only=lambda name, p: name.endswith(('.patch', '.cpp', '.sha256')))
+    for d, names in sorted(LOCAL_CHECKS.items()):
+        os.makedirs('%s/%s/local-checks/%s' % (DST, SUB, d), exist_ok=True)
+        for name in names:
+            p = '%s/%s/%s' % (SRC, d, name)
+            q = '%s/%s/local-checks/%s/%s' % (DST, SUB, d, name)
+            if os.path.exists(p) and not (os.path.exists(q) and open(p, 'rb').read() == open(q, 'rb').read()):
+                shutil.copy2(p, q)
+                n += 1
+    print('%d file(s) copied into the review worktree' % n)
+    r = git('add', '-A', '--', SUB)
+    assert r.returncode == 0, r.stdout
+    staged = [x for x in git('diff', '--cached', '--name-only', '--', SUB).stdout.split('\n') if x]
+    if not staged:
+        print('nothing to commit: the review branch already carries this state')
+        return 0
+    hits = []
+    for f in staged:
+        p = '%s/%s' % (DST, f)
+        if not os.path.exists(p):
+            continue   # a deletion
+        text = open(p, 'rb').read().decode(errors='replace')
+        for name, rx in PATTERNS:
+            k = len(rx.findall(text))
+            if k:
+                hits.append((f.replace(SUB + '/', ''), name, k))
+    kinds = {}
+    for f, name, k in hits:
+        kinds.setdefault(name, []).append(f)
+    for name, fs in sorted(kinds.items()):
+        print('SCAN %-34s %d file(s): %s' % (name, len(fs), ', '.join(fs[:12]) + (' ...' if len(fs) > 12 else '')))
+    hard = [h for h in hits if not h[1].startswith('assigned secret')]
+    if hard:
+        print('STOP: a credential pattern matched; nothing is committed (names above, values never printed)')
+        return 4
+    by = {}
+    for f in staged:
+        parts = f.replace(SUB + '/', '').split('/')
+        by[parts[0] if len(parts) > 1 else parts[0]] = by.get(parts[0] if len(parts) > 1 else parts[0], 0) + 1
+    print('staged: %d file(s) - %s' % (len(staged), ', '.join('%s %d' % kv for kv in sorted(by.items()))))
+    new = [x for x in git('diff', '--cached', '--name-status', '--', SUB).stdout.split('\n') if x.startswith('A')]
+    print('new files: %d' % len(new))
+    r = git('commit', '-q', '-m', msg[0])
+    assert r.returncode == 0, r.stdout
+    tip = git('log', '--oneline', '-1').stdout.strip()
+    print('committed: %s' % tip[:100])
+    left = git('status', '--short', '--', SUB).stdout.strip()
+    assert not left, ('files of the fleet directory left unstaged', left)
+    if push:
+        r = git('push', 'origin', 'HEAD:refs/heads/%s' % BRANCH)
+        out = [x for x in r.stdout.split('\n') if x.strip() and not x.lower().startswith(('remote:', 'to '))]
+        assert r.returncode == 0, (r.returncode, r.stdout[-400:])
+        print('pushed to origin/%s (rc 0)' % BRANCH)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

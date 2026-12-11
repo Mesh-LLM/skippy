@@ -1,0 +1,199 @@
+[out] Turn off this advice by setting config variable advice.detachedHead to false
+[out] 
+[out] TNFORK_NOTE fork_head=036fa842fe7f9c04c4fae99b5bce8cfa0c3beb24 expected=036fa842fe7f9c04c4fae99b5bce8cfa0c3beb24
+[err] WARNING: terminal is not fully functional
+[out] -- Configuring done (4.6s)
+[out] -- Generating done (0.1s)
+[out] -- Build files have been written to: /Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/workspace/tnllama/build
+[out] [284/287] Linking CXX shared library bin/libllama-server-impl.dylib
+[out] [285/287] Linking CXX executable bin/llama-server
+[out] [286/287] Linking CXX shared library bin/libllama-cli-impl.dylib
+[out] [287/287] Linking CXX executable bin/llama-cli
+[out] libggml-base.1.0.0.dylib
+[out] libggml-base.1.dylib
+[out] libggml-base.dylib
+[out] libggml-blas.1.0.0.dylib
+[out] libggml-blas.1.dylib
+[out] libggml-blas.dylib
+[out] libggml-cpu.1.0.0.dylib
+[out] libggml-cpu.1.dylib
+[out] === workspace ===
+[out] /Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/workspace
+[out] TNFORK_NOTE fork 036fa842fe7f9c04c4fae99b5bce8cfa0c3beb24 Fri Dec 4 16:19:33 2026 +1100 Merge pull request #3 from TernaryNet/inkling-usage
+[out] TNFORK_NOTE scripts: ffeb2ec6de3a /Users/gi/Library/Application 8729b25abed3 /Users/gi/Library/Application 2b5c4ee176bd /Users/gi/Library/Application 
+[out] TNFORK_NOTE node=lab29B8C0006608 hub=/Users/Shared/jianyang/model-store/huggingface/hub endpoint= token_set=yes
+[out] === ternary file not needed for the ablation ===
+[out] === connectivity: redirect chain for Inkling-2-Mini-IQ4_NL.gguf ===
+[out] HTTP/2 302 
+[out] content-length: 1090
+[out] location: https://us.aws.cdn.hf.co/xet-bridge-us/6b004c2f9f0c7580a416f940/2f6a4375b521134eeb152561d3d71c76f53682fcee7c6e87f67943df2a7377d9?response-content-disposition=inline%3B+filename*%3DUTF-8%27%2
+[out] x-linked-size: 17627940768
+[out] x-linked-etag: "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4"
+[out] HTTP/2 200 
+[out] etag: "2f6a4375b521134eeb152561d3d71c76f53682fcee7c6e87f67943df2a7377d9"
+[out] content-length: 17627940768
+[out] already staged: /Users/Shared/jianyang/model-store/huggingface/hub/models--ggml-org--Inkling-2-Mini-GGUF/snapshots/0bdc580634ceac4c4d921f452777bf44228de9af/Inkling-2-Mini-IQ4_NL.gguf
+[out] TNFORK_NOTE model Inkling-2-Mini-IQ4_NL.gguf bytes=17627940768 sha256=cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4 expected=cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4 match=yes
+[out] TNFORK_NOTE ablation model=/Users/Shared/jianyang/model-store/huggingface/hub/models--ggml-org--Inkling-2-Mini-GGUF/snapshots/0bdc580634ceac4c4d921f452777bf44228de9af/Inkling-2-Mini-IQ4_NL.gguf
+[out] version: 1.0.0-dev (build 1, commit 036fa84)
+[out] built with AppleClang 21.0.0.21000334 for Darwin arm64
+[out] === ablation R0_lm_auto [default]  ===
+[out] INKLING2_RESULT abl_R0_lm_auto {"rc": 1, "secs": 3, "env": "", "args": "", "pp512": null, "tg128": null, "tail": "attern>=<buffer type>;...\n  --override-kv KEY=TYPE:VALUE                      model metadata override for every test (repeatable)\n                                                    (default: disabled)\n  -nopo, --no-op-offload <0|1>                      (default: 0)\n  --no-host <0|1>                                   (default: 0)\n  --repack <0|1>                                    (default: 1)\n\nMultiple values can be given for each parameter by separating them with ','\nor by specifying the parameter multiple times. Ranges can be given as\n'first-last' or 'first-last+step' or 'first-last*mult'.\n"}
+[out] === ablation R1_lm_none [default] -lm none ===
+[out] INKLING2_RESULT abl_R1_lm_none {"rc": 1, "secs": 0, "env": "", "args": "-lm none", "pp512": null, "tg128": null, "tail": "attern>=<buffer type>;...\n  --override-kv KEY=TYPE:VALUE                      model metadata override for every test (repeatable)\n                                                    (default: disabled)\n  -nopo, --no-op-offload <0|1>                      (default: 0)\n  --no-host <0|1>                                   (default: 0)\n  --repack <0|1>                                    (default: 1)\n\nMultiple values can be given for each parameter by separating them with ','\nor by specifying the parameter multiple times. Ranges can be given as\n'first-last' or 'first-last+step' or 'first-last*mult'.\n"}
+[out] TNFORK_NOTE load mode for the remaining runs: 'auto' (tg128 auto=0 none=0)
+[out] === ablation A01_cum_REL_BIAS_MASK [LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1159.05 ± 2.79 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         53.21 ± 0.94 |
+[out] INKLING2_RESULT abl_A01_cum_REL_BIAS_MASK {"rc": 0, "secs": 16, "env": "LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": [1159.05, 2.79], "tg128": [53.21, 0.94], "tail": ""}
+[out] === ablation A02_cum_SHORT_CONV [LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1113.02 ± 4.38 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         43.88 ± 0.30 |
+[out] INKLING2_RESULT abl_A02_cum_SHORT_CONV {"rc": 0, "secs": 18, "env": "LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": [1113.02, 4.38], "tg128": [43.88, 0.3], "tail": ""}
+[out] === ablation A03_cum_DEPTH_MIX [LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |        993.06 ± 0.90 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         37.86 ± 0.32 |
+[out] INKLING2_RESULT abl_A03_cum_DEPTH_MIX {"rc": 0, "secs": 21, "env": "LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": [993.06, 0.9], "tg128": [37.86, 0.32], "tail": ""}
+[out] === ablation A04_cum_SITU [LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |        965.74 ± 1.74 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         35.91 ± 0.30 |
+[out] INKLING2_RESULT abl_A04_cum_SITU {"rc": 0, "secs": 22, "env": "LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": [965.74, 1.74], "tg128": [35.91, 0.3], "tail": ""}
+[out] === ablation A05_cum_CLIP_ROWS [LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |        936.83 ± 3.29 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         31.15 ± 0.18 |
+[out] INKLING2_RESULT abl_A05_cum_CLIP_ROWS {"rc": 0, "secs": 25, "env": "LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": [936.83, 3.29], "tg128": [31.15, 0.18], "tail": ""}
+[out] === ablation A06_cum_GATED_UPDATE [LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |        928.61 ± 3.96 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         30.11 ± 0.11 |
+[out] INKLING2_RESULT abl_A06_cum_GATED_UPDATE {"rc": 0, "secs": 26, "env": "LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": [928.61, 3.96], "tg128": [30.11, 0.11], "tail": ""}
+[out] === ablation A07_cum_RMS_NORM_CAT [LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |        924.71 ± 3.02 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         29.61 ± 0.09 |
+[out] INKLING2_RESULT abl_A07_cum_RMS_NORM_CAT {"rc": 0, "secs": 26, "env": "LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": [924.71, 3.02], "tg128": [29.61, 0.09], "tail": ""}
+[out] === ablation A08_cum_MIX_VIEWS [LLAMA_MIX_VIEWS_DISABLE=1 LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |        900.21 ± 2.67 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         29.03 ± 0.41 |
+[out] INKLING2_RESULT abl_A08_cum_MIX_VIEWS {"rc": 0, "secs": 27, "env": "LLAMA_MIX_VIEWS_DISABLE=1 LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": [900.21, 2.67], "tg128": [29.03, 0.41], "tail": ""}
+[out] === ablation A09_cum_SHARED_ZERO_SINK [LLAMA_SHARED_ZERO_SINK_DISABLE=1 LLAMA_MIX_VIEWS_DISABLE=1 LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |        894.51 ± 4.74 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         28.84 ± 0.08 |
+[out] INKLING2_RESULT abl_A09_cum_SHARED_ZERO_SINK {"rc": 0, "secs": 26, "env": "LLAMA_SHARED_ZERO_SINK_DISABLE=1 LLAMA_MIX_VIEWS_DISABLE=1 LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": [894.51, 4.74], "tg128": [28.84, 0.08], "tail": ""}
+[out] === ablation S1_no_stacked_attn [LLAMA_STACKED_ATTN_DISABLE=1] -lm none ===
+[out] INKLING2_RESULT abl_S1_no_stacked_attn {"rc": 1, "secs": 1, "env": "LLAMA_STACKED_ATTN_DISABLE=1", "args": "-lm none", "pp512": null, "tg128": null, "tail": "attern>=<buffer type>;...\n  --override-kv KEY=TYPE:VALUE                      model metadata override for every test (repeatable)\n                                                    (default: disabled)\n  -nopo, --no-op-offload <0|1>                      (default: 0)\n  --no-host <0|1>                                   (default: 0)\n  --repack <0|1>                                    (default: 1)\n\nMultiple values can be given for each parameter by separating them with ','\nor by specifying the parameter multiple times. Ranges can be given as\n'first-last' or 'first-last+step' or 'first-last*mult'.\n"}
+[out] === ablation S2_no_ctrl_batch [LLAMA_LOOP_CTRL_BATCH_DISABLE=1] -lm none ===
+[out] INKLING2_RESULT abl_S2_no_ctrl_batch {"rc": 1, "secs": 0, "env": "LLAMA_LOOP_CTRL_BATCH_DISABLE=1", "args": "-lm none", "pp512": null, "tg128": null, "tail": "attern>=<buffer type>;...\n  --override-kv KEY=TYPE:VALUE                      model metadata override for every test (repeatable)\n                                                    (default: disabled)\n  -nopo, --no-op-offload <0|1>                      (default: 0)\n  --no-host <0|1>                                   (default: 0)\n  --repack <0|1>                                    (default: 1)\n\nMultiple values can be given for each parameter by separating them with ','\nor by specifying the parameter multiple times. Ranges can be given as\n'first-last' or 'first-last+step' or 'first-last*mult'.\n"}
+[out] === ablation S3_no_merged_ctrl [LLAMA_MERGED_CTRL_DISABLE=1] -lm none ===
+[out] INKLING2_RESULT abl_S3_no_merged_ctrl {"rc": 1, "secs": 0, "env": "LLAMA_MERGED_CTRL_DISABLE=1", "args": "-lm none", "pp512": null, "tg128": null, "tail": "attern>=<buffer type>;...\n  --override-kv KEY=TYPE:VALUE                      model metadata override for every test (repeatable)\n                                                    (default: disabled)\n  -nopo, --no-op-offload <0|1>                      (default: 0)\n  --no-host <0|1>                                   (default: 0)\n  --repack <0|1>                                    (default: 1)\n\nMultiple values can be given for each parameter by separating them with ','\nor by specifying the parameter multiple times. Ranges can be given as\n'first-last' or 'first-last+step' or 'first-last*mult'.\n"}
+[out] === ablation S4_stacks_all_off [LLAMA_STACKED_ATTN_DISABLE=1 LLAMA_LOOP_CTRL_BATCH_DISABLE=1 LLAMA_MERGED_CTRL_DISABLE=1] -lm none ===
+[out] INKLING2_RESULT abl_S4_stacks_all_off {"rc": 1, "secs": 0, "env": "LLAMA_STACKED_ATTN_DISABLE=1 LLAMA_LOOP_CTRL_BATCH_DISABLE=1 LLAMA_MERGED_CTRL_DISABLE=1", "args": "-lm none", "pp512": null, "tg128": null, "tail": "attern>=<buffer type>;...\n  --override-kv KEY=TYPE:VALUE                      model metadata override for every test (repeatable)\n                                                    (default: disabled)\n  -nopo, --no-op-offload <0|1>                      (default: 0)\n  --no-host <0|1>                                   (default: 0)\n  --repack <0|1>                                    (default: 1)\n\nMultiple values can be given for each parameter by separating them with ','\nor by specifying the parameter multiple times. Ranges can be given as\n'first-last' or 'first-last+step' or 'first-last*mult'.\n"}
+[out] === ablation S5_kv_pair_two_mv [LLAMA_STACKED_ATTN_KV_PAIR=0] -lm none ===
+[out] INKLING2_RESULT abl_S5_kv_pair_two_mv {"rc": 1, "secs": 0, "env": "LLAMA_STACKED_ATTN_KV_PAIR=0", "args": "-lm none", "pp512": null, "tg128": null, "tail": "attern>=<buffer type>;...\n  --override-kv KEY=TYPE:VALUE                      model metadata override for every test (repeatable)\n                                                    (default: disabled)\n  -nopo, --no-op-offload <0|1>                      (default: 0)\n  --no-host <0|1>                                   (default: 0)\n  --repack <0|1>                                    (default: 1)\n\nMultiple values can be given for each parameter by separating them with ','\nor by specifying the parameter multiple times. Ranges can be given as\n'first-last' or 'first-last+step' or 'first-last*mult'.\n"}
+[out] === ablation S6_ctrl_batch_tokens1 [LLAMA_LOOP_CTRL_BATCH_TOKENS=1] -lm none ===
+[out] INKLING2_RESULT abl_S6_ctrl_batch_tokens1 {"rc": 1, "secs": 0, "env": "LLAMA_LOOP_CTRL_BATCH_TOKENS=1", "args": "-lm none", "pp512": null, "tg128": null, "tail": "attern>=<buffer type>;...\n  --override-kv KEY=TYPE:VALUE                      model metadata override for every test (repeatable)\n                                                    (default: disabled)\n  -nopo, --no-op-offload <0|1>                      (default: 0)\n  --no-host <0|1>                                   (default: 0)\n  --repack <0|1>                                    (default: 1)\n\nMultiple values can be given for each parameter by separating them with ','\nor by specifying the parameter multiple times. Ranges can be given as\n'first-last' or 'first-last+step' or 'first-last*mult'.\n"}
+[out] === ablation K1_fused_kernels_off [GGML_METAL_TOP_K1_ARGMAX=0 GGML_METAL_BIN_SPLIT=0 GGML_METAL_DEPTH_MIX_1P=0 GGML_METAL_REL_BIAS_HEADS_Z=0 GGML_METAL_SHORT_CONV_STATE_FUSE_DISABLE=1]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1469.98 ± 2.82 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         54.29 ± 0.90 |
+[out] INKLING2_RESULT abl_K1_fused_kernels_off {"rc": 0, "secs": 15, "env": "GGML_METAL_TOP_K1_ARGMAX=0 GGML_METAL_BIN_SPLIT=0 GGML_METAL_DEPTH_MIX_1P=0 GGML_METAL_REL_BIAS_HEADS_Z=0 GGML_METAL_SHORT_CONV_STATE_FUSE_DISABLE=1", "args": "", "pp512": [1469.98, 2.82], "tg128": [54.29, 0.9], "tail": ""}
+[out] === ablation K2_quant_kernels_off [GGML_METAL_Q5_0_WB=0 GGML_METAL_Q8_0_SHORTK=0 GGML_METAL_MV_THIN=0 GGML_METAL_MV_SMALLK=0]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1408.97 ± 2.78 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         57.20 ± 1.08 |
+[out] INKLING2_RESULT abl_K2_quant_kernels_off {"rc": 0, "secs": 15, "env": "GGML_METAL_Q5_0_WB=0 GGML_METAL_Q8_0_SHORTK=0 GGML_METAL_MV_THIN=0 GGML_METAL_MV_SMALLK=0", "args": "", "pp512": [1408.97, 2.78], "tg128": [57.2, 1.08], "tail": ""}
+[out] === ablation C1_cb_seq2 [GGML_METAL_CB_SEQ=2]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1491.10 ± 1.43 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         57.62 ± 0.22 |
+[out] INKLING2_RESULT abl_C1_cb_seq2 {"rc": 0, "secs": 14, "env": "GGML_METAL_CB_SEQ=2", "args": "", "pp512": [1491.1, 1.43], "tg128": [57.62, 0.22], "tail": ""}
+[out] === ablation C2_cb_seq4 [GGML_METAL_CB_SEQ=4]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1493.56 ± 5.50 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         61.08 ± 0.83 |
+[out] INKLING2_RESULT abl_C2_cb_seq4 {"rc": 0, "secs": 13, "env": "GGML_METAL_CB_SEQ=4", "args": "", "pp512": [1493.56, 5.5], "tg128": [61.08, 0.83], "tail": ""}
+[out] === ablation C3_cb_seq8 [GGML_METAL_CB_SEQ=8]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1487.72 ± 3.93 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         63.25 ± 0.47 |
+[out] INKLING2_RESULT abl_C3_cb_seq8 {"rc": 0, "secs": 14, "env": "GGML_METAL_CB_SEQ=8", "args": "", "pp512": [1487.72, 3.93], "tg128": [63.25, 0.47], "tail": ""}
+[out] === ablation C4_sched_slots_1 [LLAMA_SCHED_SLOTS=1]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1485.76 ± 4.67 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         59.88 ± 0.92 |
+[out] INKLING2_RESULT abl_C4_sched_slots_1 {"rc": 0, "secs": 13, "env": "LLAMA_SCHED_SLOTS=1", "args": "", "pp512": [1485.76, 4.67], "tg128": [59.88, 0.92], "tail": ""}
+[out] === ablation C5_rel_bias_unpadded [LLAMA_REL_BIAS_UNPADDED=1]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1487.29 ± 3.25 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         58.99 ± 0.41 |
+[out] INKLING2_RESULT abl_C5_rel_bias_unpadded {"rc": 0, "secs": 13, "env": "LLAMA_REL_BIAS_UNPADDED=1", "args": "", "pp512": [1487.29, 3.25], "tg128": [58.99, 0.41], "tail": ""}
+[out] === ablation C6_rel_bias_sink_off [LLAMA_REL_BIAS_SINK_DISABLE=1]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1474.15 ± 6.62 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         56.66 ± 0.92 |
+[out] INKLING2_RESULT abl_C6_rel_bias_sink_off {"rc": 0, "secs": 14, "env": "LLAMA_REL_BIAS_SINK_DISABLE=1", "args": "", "pp512": [1474.15, 6.62], "tg128": [56.66, 0.92], "tail": ""}
+[out] === ablation C7_graph_reuse_off [LLAMA_GRAPH_REUSE_DISABLE=1]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1475.51 ± 4.77 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         54.94 ± 0.79 |
+[out] INKLING2_RESULT abl_C7_graph_reuse_off {"rc": 0, "secs": 15, "env": "LLAMA_GRAPH_REUSE_DISABLE=1", "args": "", "pp512": [1475.51, 4.77], "tg128": [54.94, 0.79], "tail": ""}
+[out] === ablation C8_attn_rot_off [LLAMA_ATTN_ROT_DISABLE=1]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1487.66 ± 4.36 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         58.56 ± 1.04 |
+[out] INKLING2_RESULT abl_C8_attn_rot_off {"rc": 0, "secs": 14, "env": "LLAMA_ATTN_ROT_DISABLE=1", "args": "", "pp512": [1487.66, 4.36], "tg128": [58.56, 1.04], "tail": ""}
+[out] === ablation T1_q8_nr0_4 [GGML_METAL_Q8_0_NR0=4]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1490.27 ± 5.94 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         57.43 ± 1.32 |
+[out] INKLING2_RESULT abl_T1_q8_nr0_4 {"rc": 0, "secs": 14, "env": "GGML_METAL_Q8_0_NR0=4", "args": "", "pp512": [1490.27, 5.94], "tg128": [57.43, 1.32], "tail": ""}
+[out] === ablation T2_q8_nsg_2 [GGML_METAL_Q8_0_NSG=2]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1489.55 ± 4.58 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         57.60 ± 1.14 |
+[out] INKLING2_RESULT abl_T2_q8_nsg_2 {"rc": 0, "secs": 14, "env": "GGML_METAL_Q8_0_NSG=2", "args": "", "pp512": [1489.55, 4.58], "tg128": [57.6, 1.14], "tail": ""}
+[out] === ablation T3_mma_rows_min_64 [GGML_METAL_MMA_ROWS_MIN=64]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1487.05 ± 6.47 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         57.87 ± 0.67 |
+[out] INKLING2_RESULT abl_T3_mma_rows_min_64 {"rc": 0, "secs": 15, "env": "GGML_METAL_MMA_ROWS_MIN=64", "args": "", "pp512": [1487.05, 6.47], "tg128": [57.87, 0.67], "tail": ""}
+[out] === ablation T4_mma_max_rows_64 [GGML_METAL_MMA_MAX_ROWS=64]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1487.29 ± 2.73 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         58.32 ± 1.21 |
+[out] INKLING2_RESULT abl_T4_mma_max_rows_64 {"rc": 0, "secs": 14, "env": "GGML_METAL_MMA_MAX_ROWS=64", "args": "", "pp512": [1487.29, 2.73], "tg128": [58.32, 1.21], "tail": ""}
+[out] === ablation T5_mma_nsg_few_8 [GGML_METAL_MMA_NSG_FEW=8]  ===
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           pp512 |       1487.70 ± 3.50 |
+[out] | inkling2_loop ?B IQ4_NL - 4.5 bpw |  16.41 GiB |    26.07 B | MTL,BLAS   |      24 |   1 |           tg128 |         59.18 ± 0.94 |
+[out] INKLING2_RESULT abl_T5_mma_nsg_few_8 {"rc": 0, "secs": 14, "env": "GGML_METAL_MMA_NSG_FEW=8", "args": "", "pp512": [1487.7, 3.5], "tg128": [59.18, 0.94], "tail": ""}
+[out] === ablation P1_profile_base [GGML_METAL_PROFILE=1 GGML_METAL_PROFILE_OUT=/Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/prof_base]  ===
+[out] INKLING2_RESULT abl_P1_profile_base {"rc": 127, "secs": 0, "env": "GGML_METAL_PROFILE=1 GGML_METAL_PROFILE_OUT=/Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/prof_base", "args": "", "pp512": null, "tg128": null, "tail": "env: Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/prof_base: No such file or directory\n"}
+[out] === ablation P2_profile_allops_off [GGML_METAL_PROFILE=1 GGML_METAL_PROFILE_OUT=/Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/prof_alloff LLAMA_SHARED_ZERO_SINK_DISABLE=1 LLAMA_MIX_VIEWS_DISABLE=1 LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ]  ===
+[out] INKLING2_RESULT abl_P2_profile_allops_off {"rc": 127, "secs": 0, "env": "GGML_METAL_PROFILE=1 GGML_METAL_PROFILE_OUT=/Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/prof_alloff LLAMA_SHARED_ZERO_SINK_DISABLE=1 LLAMA_MIX_VIEWS_DISABLE=1 LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "", "pp512": null, "tg128": null, "tail": "env: Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/prof_alloff: No such file or directory\n"}
+[out] === ablation P3_nodes_base [GGML_METAL_PROFILE=3 GGML_METAL_PROFILE_OUT=/Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/nodes_base] -p 0 -n 8 -r 1 ===
+[out] INKLING2_RESULT abl_P3_nodes_base {"rc": 127, "secs": 0, "env": "GGML_METAL_PROFILE=3 GGML_METAL_PROFILE_OUT=/Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/nodes_base", "args": "-p 0 -n 8 -r 1", "pp512": null, "tg128": null, "tail": "env: Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/nodes_base: No such file or directory\n"}
+[out] === ablation P4_nodes_allops_off [GGML_METAL_PROFILE=3 GGML_METAL_PROFILE_OUT=/Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/nodes_alloff LLAMA_SHARED_ZERO_SINK_DISABLE=1 LLAMA_MIX_VIEWS_DISABLE=1 LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ] -p 0 -n 8 -r 1 ===
+[out] INKLING2_RESULT abl_P4_nodes_allops_off {"rc": 127, "secs": 0, "env": "GGML_METAL_PROFILE=3 GGML_METAL_PROFILE_OUT=/Users/gi/Library/Application Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/nodes_alloff LLAMA_SHARED_ZERO_SINK_DISABLE=1 LLAMA_MIX_VIEWS_DISABLE=1 LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ", "args": "-p 0 -n 8 -r 1", "pp512": null, "tg128": null, "tail": "env: Support/jianyang/work/run_c0933q0q8bh2t81/artifacts/abl/nodes_alloff: No such file or directory\n"}
+[out] === ablation R9_lm_auto_repeat [default]  ===
+[out] INKLING2_RESULT abl_R9_lm_auto_repeat {"rc": 1, "secs": 0, "env": "", "args": "", "pp512": null, "tg128": null, "tail": "attern>=<buffer type>;...\n  --override-kv KEY=TYPE:VALUE                      model metadata override for every test (repeatable)\n                                                    (default: disabled)\n  -nopo, --no-op-offload <0|1>                      (default: 0)\n  --no-host <0|1>                                   (default: 0)\n  --repack <0|1>                                    (default: 1)\n\nMultiple values can be given for each parameter by separating them with ','\nor by specifying the parameter multiple times. Ranges can be given as\n'first-last' or 'first-last+step' or 'first-last*mult'.\n"}
+[out] === server sanity base [default] auto ===
+[out] 0.00.060.901 I srv    load_model: loading model '/Users/Shared/jianyang/model-store/huggingface/hub/models--ggml-org--Inkling-2-Mini-GGUF/snapshots/0bdc580634ceac4c4d921f452777bf44228de9af/Inkling-2-Mini-IQ4_NL.gguf'
+[out] 0.01.144.924 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 12288, kv_unified = 'true'
+[out] 12:27:16 prompt calibration: 61 sentences -> 972 tokens (target 967)
+[out] 12:27:34 sanity: decode 57.41 tok/s prefill 1161.1 tok/s over 976 prompt tokens
+[out] INKLING2_RESULT abl_srv_base {"tag":"abl_srv_base","name":"abl_srv_base","quant":"abl_base","engine":"ternarynet-fork/llama-server","time":"2026-12-09T12:27:14","time_ns":1796779634848997000,"flags":[],"sanity":{"status":200,"prompt_n":976,"completion_tokens":1000,"finish_reason":"length","prompt_ms":840.564,"predicted_ms":17418.205,"decode_tps":57.41,"chars":1810,"distinct_4gram_ratio":1.0,"looping":false,"first_200_chars":"This looks like a set of notes about LLM inference systems \u2014 many sentences repeat, so I've deduplicated and grouped them by theme. If you had a specific task in mind (e.g., summarizing, checking for ","last_200_chars":"cheduling / serving**\n- The scheduler groups requests by their prefix before it reserves memory for the batch.\n- Chunked prefill trades a little throughput for shorter stalls between decode steps.\n- A","prefill_tps":1161.1},"peak_rss_bytes":20169211904,"rss_samples":58}
+[out] TNFORK_NOTE fork_bench base rc=0
+[out] === server sanity base_lm_none [default] --load-mode none ===
+[out] 0.00.050.539 I srv    load_model: loading model '/Users/Shared/jianyang/model-store/huggingface/hub/models--ggml-org--Inkling-2-Mini-GGUF/snapshots/0bdc580634ceac4c4d921f452777bf44228de9af/Inkling-2-Mini-IQ4_NL.gguf'
+[out] 0.03.899.473 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 12288, kv_unified = 'true'
+[out] 12:27:46 prompt calibration: 61 sentences -> 972 tokens (target 967)
+[out] 12:28:03 sanity: decode 63.97 tok/s prefill 1149.6 tok/s over 976 prompt tokens
+[out] INKLING2_RESULT abl_srv_base_lm_none {"tag":"abl_srv_base_lm_none","name":"abl_srv_base_lm_none","quant":"abl_base_lm_none","engine":"ternarynet-fork/llama-server","time":"2026-12-09T12:27:45","time_ns":1796779665238256000,"flags":[],"sanity":{"status":200,"prompt_n":976,"completion_tokens":1000,"finish_reason":"length","prompt_ms":848.966,"predicted_ms":15632.968,"decode_tps":63.97,"chars":1882,"distinct_4gram_ratio":1.0,"looping":false,"first_200_chars":"This looks like a set of notes about LLM inference systems, with many repeated lines. Here's a deduplicated, organized summary of the unique points:\n\n**Compute / kernels**\n- The compiler fuses normali","last_200_chars":"ing-window layers bound the attention read to the window size.\n\n**Serving / observability**\n- Each worker keeps a local copy of the weights and reports its queue depth every second.\n- The router falls","prefill_tps":1149.6},"peak_rss_bytes":20108181504,"rss_samples":54}
+[out] TNFORK_NOTE fork_bench base_lm_none rc=0
+[out] === server sanity allops_off [LLAMA_SHARED_ZERO_SINK_DISABLE=1 LLAMA_MIX_VIEWS_DISABLE=1 LLAMA_RMS_NORM_CAT_DISABLE=1 LLAMA_GATED_UPDATE_DISABLE=1 LLAMA_CLIP_ROWS_DISABLE=1 LLAMA_SITU_DISABLE=1 LLAMA_DEPTH_MIX_DISABLE=1 LLAMA_SHORT_CONV_DISABLE=1 LLAMA_REL_BIAS_MASK_DISABLE=1 ] auto ===
+[out] 0.00.049.924 I srv    load_model: loading model '/Users/Shared/jianyang/model-store/huggingface/hub/models--ggml-org--Inkling-2-Mini-GGUF/snapshots/0bdc580634ceac4c4d921f452777bf44228de9af/Inkling-2-Mini-IQ4_NL.gguf'
+[out] 0.01.239.397 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 12288, kv_unified = 'true'
+[out] 12:28:16 prompt calibration: 61 sentences -> 972 tokens (target 967)
+[out] 12:28:52 sanity: decode 28.77 tok/s prefill 681.7 tok/s over 976 prompt tokens
+[out] INKLING2_RESULT abl_srv_allops_off {"tag":"abl_srv_allops_off","name":"abl_srv_allops_off","quant":"abl_allops_off","engine":"ternarynet-fork/llama-server","time":"2026-12-09T12:28:13","time_ns":1796779693943900000,"flags":[],"sanity":{"status":200,"prompt_n":976,"completion_tokens":1000,"finish_reason":"length","prompt_ms":1431.717,"predicted_ms":34761.3,"decode_tps":28.77,"chars":0,"distinct_4gram_ratio":null,"looping":false,"first_200_chars":"","last_200_chars":"","prefill_tps":681.7},"peak_rss_bytes":20209975296,"rss_samples":114}
+[out] TNFORK_NOTE fork_bench allops_off rc=0
+[out] === ablation driver done ===
+[out] TNFORK_NOTE driver_rc 0
+[out] === thermal timeline: first 3 samples, then every 10th ===
+[out] T 1796779199 free_pages=12899647 |  | "Tiler Utilization %"=0;"Renderer Utilization %"=0;"Device Utilization %"=0;"In use system memory"=949551104;
+[out] T 1796779214 free_pages=12832470 |  | "Tiler Utilization %"=59;"Renderer Utilization %"=59;"Device Utilization %"=96;"In use system memory"=18817761280;
+[out] T 1796779230 free_pages=12832938 |  | "Tiler Utilization %"=44;"Renderer Utilization %"=44;"Device Utilization %"=94;"In use system memory"=18822463488;
+[out] T 1796779336 free_pages=12833972 |  | "Tiler Utilization %"=19;"Renderer Utilization %"=19;"Device Utilization %"=93;"In use system memory"=18832801792;
+[out] T 1796779488 free_pages=12776539 |  | "Tiler Utilization %"=100;"Renderer Utilization %"=100;"Device Utilization %"=100;"In use system memory"=19478822912;
+[out] T 1796779639 free_pages=12683434 |  | "Tiler Utilization %"=15;"Renderer Utilization %"=15;"Device Utilization %"=93;"In use system memory"=20301971456;
+[out] === samples with a CPU speed/scheduler limit or a thermal warning (empty = none) ===
+[out] === peak GPU utilisation and in-use GPU memory seen by the sampler ===
+[out] 100
+[out] peak in-use GPU system memory: 19.78 GiB
+[out] Note: No thermal warning level has been recorded Note: No performance warning level has been recorded Note: No CPU power status has been recorded 
+[out] === end ===
+[err] Press RETURN to continue 

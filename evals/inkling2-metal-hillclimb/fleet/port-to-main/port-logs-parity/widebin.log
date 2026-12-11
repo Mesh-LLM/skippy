@@ -1,0 +1,4 @@
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-device.cpp' cleanly.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-impl.h' cleanly.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-ops.cpp' cleanly.
+Applied patch to 'ggml/src/ggml-metal/kernels/binbcast.metal' cleanly.

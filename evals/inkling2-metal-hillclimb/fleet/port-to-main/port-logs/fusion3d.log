@@ -1,0 +1,8 @@
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-fusion.cpp' with conflicts.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-impl.h' with conflicts.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-ops.cpp' with conflicts.
+Applied patch to 'ggml/src/ggml-metal/kernels/misc.metal' with conflicts.
+U ggml/src/ggml-metal/ggml-metal-fusion.cpp
+U ggml/src/ggml-metal/ggml-metal-impl.h
+U ggml/src/ggml-metal/ggml-metal-ops.cpp
+U ggml/src/ggml-metal/kernels/misc.metal

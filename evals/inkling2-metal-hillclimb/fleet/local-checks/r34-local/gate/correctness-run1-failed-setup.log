@@ -1,0 +1,9 @@
+r34-c2-local-gate: start 2026-12-11T15:01:44Z checkout 134b4ab487550b326a0c98cf1f66b8469c3afd15, harness bb206545ee64b985498ca7364d2d69aadcd20ac986d05e133366752c13e921f3, depth sweep 0 + instrumented arms cls and pipe at depth 0, one repetition
+[15:01:44] preparing the pinned llama.cpp tree
+[15:01:46] OLD = the repository's own queue at the pinned revision (no bundle patches in the base)
+[15:01:46] building the kept-stack server
+[15:02:07] rpath check bin-old: dyld[62465]: <7FA69D41-9BCD-32FE-A0A9-13FD49628D4D> /Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/out/bin-old/libggml-metal.1.dylib
+[15:02:07] applying the candidate patch dspark-opprofile.patch
+error: can't open patch '/Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/work/dspark-opprofile.patch': No such file or directory
+[15:02:07] FATAL: dspark-opprofile.patch (candidate) does not apply
+r34-c2-local-gate: harness rc=1 end 2026-12-11T15:02:07Z

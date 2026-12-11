@@ -1,0 +1,26 @@
+Applied patch to 'common/speculative.cpp' with conflicts.
+Applied patch to 'include/llama.h' cleanly.
+Applied patch to 'src/llama-arch.cpp' with conflicts.
+Applied patch to 'src/llama-arch.h' with conflicts.
+Applied patch to 'src/llama-batch.cpp' with conflicts.
+Applied patch to 'src/llama-context.cpp' with conflicts.
+Applied patch to 'src/llama-context.h' cleanly.
+Applied patch to 'src/llama-graph.cpp' cleanly.
+Applied patch to 'src/llama-graph.h' cleanly.
+Applied patch to 'src/llama-hparams.h' with conflicts.
+Applied patch to 'src/llama-model.cpp' cleanly.
+Applied patch to 'src/llama-model.h' with conflicts.
+Applied patch to 'src/models/dflash.cpp' cleanly.
+Falling back to direct application...
+Applied patch to 'src/models/inkling2-loop.cpp' with conflicts.
+Applied patch to 'src/models/inkling2.cpp' cleanly.
+Applied patch to 'src/models/models.h' cleanly.
+Applied patch to 'tools/server/server-context.cpp' cleanly.
+U common/speculative.cpp
+U src/llama-arch.cpp
+U src/llama-arch.h
+U src/llama-batch.cpp
+U src/llama-context.cpp
+U src/llama-hparams.h
+U src/llama-model.h
+U src/models/inkling2-loop.cpp

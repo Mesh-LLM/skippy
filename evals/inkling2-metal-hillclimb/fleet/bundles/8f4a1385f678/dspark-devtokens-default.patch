@@ -1,0 +1,18 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1469,8 +1469,12 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+         // first maximum of every drafted row on the device; SKIPPY_DSPARK_DEVICE_TOKENS=1 gives the block
+         // a backend sampler slot so those tokens are read back instead of the host scanning the vocabulary
+         // once per drafted position
+-        device_tokens = getenv("SKIPPY_DSPARK_DEVICE_TOKENS") != nullptr &&
+-            std::strcmp(getenv("SKIPPY_DSPARK_DEVICE_TOKENS"), "1") == 0;
++        // M5 Pro climb round 13 verification: the device tokens are the default; SKIPPY_DSPARK_DEVICE_TOKENS=0
++        // restores the host sampling of the block's logits. An anchor-first draft samples row 0 from the
++        // logits on the device, so that mode keeps the knob opt-in.
++        const char * device_tokens_env = getenv("SKIPPY_DSPARK_DEVICE_TOKENS");
++        device_tokens = !sample_from_anchor ? (device_tokens_env == nullptr || std::strcmp(device_tokens_env, "0") != 0)
++                                            : (device_tokens_env != nullptr && std::strcmp(device_tokens_env, "1") == 0);
+         init({
+             /* .n_draft_max      = */ sample_from_anchor ? block_size : block_size - 1,
+             /* .backend_sampling = */ !has_rnn_context || device_tokens,

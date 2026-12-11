@@ -1,0 +1,38 @@
+{
+ "bundle": "a92194836670",
+ "job": "job_pcya51xp41nqvwr",
+ "job_name": "skippy-inkling2-favec-m6b-a92194836670",
+ "id_check": [
+  "sha256_b64"
+ ],
+ "digests": {
+  "sha256_b64": "a92194836670cca6a20a2206fe294522d30e300c48965a26450349b3c306d8ac",
+  "sha1_b64": "3792912fe29ffa4104ca7803770d4eb94147fdd0",
+  "sha256_xz": "26f440e2370b667c79d9c0235925b6d7cba524f976a34fe07736b3977140b0c0",
+  "sha1_xz": "bbd53a3b3e176eddbf7390e069ad1c78e349092b"
+ },
+ "files": [
+  "dspark-series.patch",
+  "dspark-widthlog.patch",
+  "dspark-opprofile.patch",
+  "dspark-fusionstats.patch",
+  "dspark-chunking.patch",
+  "dspark-unfused.patch",
+  "dspark-classrun.patch",
+  "dspark-fusion3d.patch",
+  "dspark-widebin.patch",
+  "dspark-slotorder.patch",
+  "dspark-ctltanh.patch",
+  "dspark-relbias.patch",
+  "dspark-mixtail.patch",
+  "dspark-convstore.patch",
+  "dspark-iq2kernel-cgoh.patch",
+  "dspark-iq2xxs-m1-default.patch",
+  "dspark-devtokens.patch",
+  "dspark-devtokens-default.patch",
+  "dspark-nologits.patch",
+  "dspark-nologits-default.patch",
+  "run_favec.sh"
+ ],
+ "recovered_utc": "2026-12-10T03:38:36Z"
+}

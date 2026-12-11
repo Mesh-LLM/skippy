@@ -1,0 +1,201 @@
+{
+ "ab": {
+  "ab_rc": "ab rc=0",
+  "arms": {
+   "full": {
+    "best_tps": 103.985,
+    "depth": "d7",
+    "mean_tps": 102.405,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 102.405,
+    "runs": {
+     "new-full-d7": 103.98476210597204,
+     "new-full-d7-r2": 103.51524631699327,
+     "new-full-d7-r3": 102.35747128304278,
+     "new-full-d7-r4": 101.95676062332802,
+     "new-full-d7-r5": 101.77426468093768,
+     "new-full-d7-r6": 100.84195025130455
+    },
+    "spread_rel": 0.0307,
+    "worst_tps": 100.842
+   },
+   "old": {
+    "best_tps": 97.994,
+    "depth": "d7",
+    "mean_tps": 97.125,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 97.125,
+    "runs": {
+     "old-d7": 97.99407680246883,
+     "old-d7-r2": 97.918988356966,
+     "old-d7-r3": 97.59014308573836,
+     "old-d7-r4": 96.7095719450137,
+     "old-d7-r5": 96.49050257767485,
+     "old-d7-r6": 96.04463788884739
+    },
+    "spread_rel": 0.0201,
+    "worst_tps": 96.045
+   }
+  },
+  "candidate": "fleet-r31-full-m5pro-a",
+  "compare_new_minus_old": {
+   "new_full": {
+    "d7": {
+     "delta_best_tps": 5.991,
+     "delta_mean_rel": 0.0544,
+     "delta_mean_tps": 5.28,
+     "delta_ms_per_step": 4.247,
+     "largest_within_arm_spread_rel": 0.0307,
+     "new_best_tps": 103.985,
+     "new_mean_tps": 102.405,
+     "new_ms_per_step": 78.121,
+     "old_best_tps": 97.994,
+     "old_mean_tps": 97.125,
+     "old_ms_per_step": 82.368,
+     "resolves_above_arm_spread": true
+    }
+   }
+  },
+  "done_line": "[22:32:52] done (failed arms: 0)",
+  "ids": {
+   "280359ac9279c7e0": 13
+  },
+  "ids_identical": true,
+  "knobproof": {
+   "new-full-d7": [
+    "0.00.677.456 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.00.677.465 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r2": [
+    "0.00.678.335 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.00.678.345 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r3": [
+    "0.00.675.456 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.00.675.466 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r4": [
+    "0.00.678.291 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.00.678.301 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r5": [
+    "0.00.680.515 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.00.680.524 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r6": [
+    "0.00.678.987 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.00.678.995 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "old-d7": [],
+   "old-d7-r2": [],
+   "old-d7-r3": [],
+   "old-d7-r4": [],
+   "old-d7-r5": [],
+   "old-d7-r6": [],
+   "warmup-full": [
+    "0.04.595.169 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.04.595.196 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ]
+  },
+  "markers": {
+   "new-full-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-full": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   }
+  },
+  "mean_rule": "mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run",
+  "node": {
+   "brand": "Apple M5 Pro",
+   "host": "lab50B18D9F03E1",
+   "mem_gb": 48,
+   "model": "Mac17,16"
+  },
+  "pairs": {
+   "vs_old": {
+    "full": {
+     "gain_pct": [
+      6.113,
+      5.715,
+      4.885,
+      5.426,
+      5.476,
+      4.995
+     ],
+     "mean_gain_pct": 5.435,
+     "mean_gain_vs_ref_mean_pct": 5.436,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 5.436,
+     "se_pct": 0.186
+    }
+   }
+  },
+  "warmup_tps": {
+   "warmup-full": 103.84952039654031
+  }
+ },
+ "created_at": "2026-12-10T21:57:36.978Z",
+ "ended_at": "2026-12-10T22:32:54.662Z",
+ "job": "job_cm1jbc7zzh222rk",
+ "job_name": "skippy-inkling2-ab15-fleet-r31-full-m5pro-a-ea305f2f17bf",
+ "kind": "ab",
+ "last_line": "ab rc=0",
+ "log_bytes": 31506,
+ "log_sha256": "1a8e2650e069d74cd69da2fe6fc2725d7e024d9bb2d04825330fac1f8821c2c1",
+ "machine": "macmini-g2hg9f",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T22:53:14Z",
+ "rerun_of": null,
+ "result_file": "fleet-r31-m5pro-a.json",
+ "source_log": "job-logs/job_cm1jbc7zzh222rk.log",
+ "started_at": "2026-12-10T21:57:45.985Z"
+}

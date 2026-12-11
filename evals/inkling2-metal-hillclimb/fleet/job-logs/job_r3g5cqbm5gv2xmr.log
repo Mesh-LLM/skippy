@@ -1,0 +1,884 @@
+[out] bootstrap: just present (/opt/homebrew/bin/just)
+[out] bootstrap: cmake present (/opt/homebrew/bin/cmake)
+[out] bootstrap: ninja present (/opt/homebrew/bin/ninja)
+[err] info: using existing install for 1.99.1-aarch64-apple-darwin
+[err] info: the active toolchain `1.99.1-aarch64-apple-darwin` has been installed
+[err] info: it's active because: overridden by '/Users/gi/Library/Application Support/jianyang/work/run_ngpx3cgwcct1grj/workspace/skippy/rust-toolchain.toml'
+[out] cargo 1.99.1 (5f94df478 2026-08-27)
+[out] rustc 1.99.1 (58cf8f9c3 2026-10-13)
+[out] just 1.59.0
+[out] cmake version 4.5.0
+[out] Xcode 27.1
+[out] Build version 27A9275
+[out] [06:43:40] node: Mac18,5 Apple M6 load: 1.14 1.09 1.09
+[out] [06:43:40] mem: 25769803776 bytes
+[out] [06:43:40] gpu: Total Number of Cores: 12
+[out] [06:43:40] thermal record at start: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] [06:43:40] preparing the pinned llama.cpp tree
+[out] [06:44:16] applying the 15 backend patches of the kept stack
+[out] [06:44:27] built libggml
+[out] [06:44:29] rpath check mmbench-sweep: dyld[38254]: <9C74BCA8-98A8-3828-8DE5-4BDB3DA88DDC> /Users/gi/Library/Application Support/jianyang/work/run_ngpx3cgwcct1grj/artifacts/llama-build/bin/libggml-metal.1.0.0.dylib
+[out] [06:44:29] knobs present in the tree: GGML_METAL_IQ2XXS_MV, GGML_METAL_MUL_MV_ID_NSG / _NR0 / _SEL
+[out] [06:44:29] settings: 58 (gate_up 40, iq4_nl down 18); tokens 8, 300 timed computes, 64 distinct experts
+[out] [06:44:29] cooling down 120s after the build (load 3.08 1.64 1.29)
+[out] [06:46:29] pass 1: load 1.27 1.41 1.24; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] KNOB pass=1 set=ref-start shape=mmid_gate_up_iq2xxs,mmid_down_q2_0,mmid_down_iq4_nl,mm_q8_0_2304x3480,mm_q6_K_vocab knob=[]
+[out] KNOBPROOF pass=1 set=ref-start IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=ref-start backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=ref-start MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1025.8 us  gpu    841.9 us  enc   14.2 us  rec/iter 2.00  read   87.59 MB     104 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-start MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall    549.2 us  gpu    378.9 us  enc    5.5 us  rec/iter 2.00  read   47.78 MB     126 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-start MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    835.3 us  gpu    651.3 us  enc    6.7 us  rec/iter 2.00  read   95.55 MB     147 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-start MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    348.8 us  gpu     92.7 us  enc   11.3 us  rec/iter 2.00  read    8.52 MB      92 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-start MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   3014.7 us  gpu   2832.8 us  enc    7.8 us  rec/iter 2.00  read  379.94 MB     134 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-start MMBENCH floor_add_1024  wall    146.6 us  gpu    1.7 us  enc    3.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=ref-start MMBENCH done fail=0
+[out] KNOBRC pass=1 set=ref-start rc=0
+[out] KNOB pass=1 set=iq2-default shape=mmid_gate_up_iq2xxs knob=[]
+[out] KNOBPROOF pass=1 set=iq2-default IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-default backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-default MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    941.7 us  gpu    737.9 us  enc   20.4 us  rec/iter 2.00  read   87.59 MB     119 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-default MMBENCH floor_add_1024  wall    173.3 us  gpu    1.7 us  enc    3.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-default MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-default rc=0
+[out] KNOB pass=1 set=iq2-off shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=off]
+[out] KNOBPROOF pass=1 set=iq2-off 
+[out] MMSWEEP pass=1 set=iq2-off backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-off MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1049.4 us  gpu    866.3 us  enc    7.2 us  rec/iter 2.00  read   87.59 MB     101 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-off MMBENCH floor_add_1024  wall    195.5 us  gpu    1.5 us  enc    4.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-off MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-off rc=0
+[out] KNOB pass=1 set=iq2-v1 shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=v1]
+[out] KNOBPROOF pass=1 set=iq2-v1 IQ2XXS_MV_TUNING variant=v1 smem=12288 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v1 nsg=2 nr0=4 smem=12288 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v1 nsg=2 nr0=4 smem=12288 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v1 nsg=2 nr0=4 smem=12288 
+[out] MMSWEEP pass=1 set=iq2-v1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-v1 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1719.0 us  gpu   1542.7 us  enc   12.9 us  rec/iter 2.00  read   87.59 MB      57 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-v1 MMBENCH floor_add_1024  wall    217.0 us  gpu    1.6 us  enc   10.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-v1 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-v1 rc=0
+[out] KNOB pass=1 set=iq2-r8 shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=r8]
+[out] KNOBPROOF pass=1 set=iq2-r8 IQ2XXS_MV_TUNING variant=r8 smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_r8 nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_r8 nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_r8 nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-r8 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1123.8 us  gpu    925.2 us  enc   19.6 us  rec/iter 2.00  read   87.59 MB      95 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-r8 MMBENCH floor_add_1024  wall    187.9 us  gpu    1.4 us  enc    5.7 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-r8 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-r8 rc=0
+[out] KNOB pass=1 set=iq2-ref shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ref]
+[out] KNOBPROOF pass=1 set=iq2-ref IQ2XXS_MV_TUNING variant=ref smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-ref backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ref MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1074.3 us  gpu    883.0 us  enc   15.1 us  rec/iter 2.00  read   87.59 MB      99 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ref MMBENCH floor_add_1024  wall    245.3 us  gpu    2.8 us  enc    9.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ref MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ref rc=0
+[out] KNOB pass=1 set=iq2-ref-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ref_bal]
+[out] KNOBPROOF pass=1 set=iq2-ref-bal IQ2XXS_MV_TUNING variant=ref_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=1 set=iq2-ref-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ref-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1347.0 us  gpu   1154.8 us  enc   18.8 us  rec/iter 2.00  read   87.59 MB      76 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ref-bal MMBENCH floor_add_1024  wall    138.1 us  gpu    1.4 us  enc    3.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ref-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ref-bal rc=0
+[out] KNOB pass=1 set=iq2-ns shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ns]
+[out] KNOBPROOF pass=1 set=iq2-ns IQ2XXS_MV_TUNING variant=ns smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-ns backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ns MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    891.2 us  gpu    696.5 us  enc   14.0 us  rec/iter 2.00  read   87.59 MB     126 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ns MMBENCH floor_add_1024  wall    294.5 us  gpu    8.5 us  enc   11.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ns MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ns rc=0
+[out] KNOB pass=1 set=iq2-ns-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ns_bal]
+[out] KNOBPROOF pass=1 set=iq2-ns-bal IQ2XXS_MV_TUNING variant=ns_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=1 set=iq2-ns-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ns-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1218.4 us  gpu   1045.3 us  enc   12.4 us  rec/iter 2.00  read   87.59 MB      84 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ns-bal MMBENCH floor_add_1024  wall    183.5 us  gpu    1.9 us  enc    6.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ns-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ns-bal rc=0
+[out] KNOB pass=1 set=iq2-ng shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ng]
+[out] KNOBPROOF pass=1 set=iq2-ng IQ2XXS_MV_TUNING variant=ng smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-ng backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ng MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    961.9 us  gpu    774.5 us  enc   14.3 us  rec/iter 2.00  read   87.59 MB     113 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ng MMBENCH floor_add_1024  wall    148.2 us  gpu    1.7 us  enc    3.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ng MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ng rc=0
+[out] KNOB pass=1 set=iq2-ng-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ng_bal]
+[out] KNOBPROOF pass=1 set=iq2-ng-bal IQ2XXS_MV_TUNING variant=ng_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=1 set=iq2-ng-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ng-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1161.7 us  gpu    960.2 us  enc   19.9 us  rec/iter 2.00  read   87.59 MB      91 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ng-bal MMBENCH floor_add_1024  wall    212.2 us  gpu    1.7 us  enc   10.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ng-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ng-bal rc=0
+[out] KNOB pass=1 set=iq2-bare shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=bare]
+[out] KNOBPROOF pass=1 set=iq2-bare IQ2XXS_MV_TUNING variant=bare smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-bare backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-bare MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    940.2 us  gpu    740.8 us  enc   14.7 us  rec/iter 2.00  read   87.59 MB     118 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-bare MMBENCH floor_add_1024  wall    135.3 us  gpu    1.4 us  enc    3.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-bare MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-bare rc=0
+[out] KNOB pass=1 set=iq2-bare-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=bare_bal]
+[out] KNOBPROOF pass=1 set=iq2-bare-bal IQ2XXS_MV_TUNING variant=bare_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=1 set=iq2-bare-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-bare-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1083.5 us  gpu    883.4 us  enc   20.1 us  rec/iter 2.00  read   87.59 MB      99 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-bare-bal MMBENCH floor_add_1024  wall    130.7 us  gpu    1.3 us  enc    3.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-bare-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-bare-bal rc=0
+[out] KNOB pass=1 set=iq2-cg shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=cg]
+[out] KNOBPROOF pass=1 set=iq2-cg IQ2XXS_MV_TUNING variant=cg smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-cg backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-cg MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1008.2 us  gpu    814.9 us  enc   14.1 us  rec/iter 2.00  read   87.59 MB     107 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-cg MMBENCH floor_add_1024  wall    248.6 us  gpu    2.2 us  enc    9.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-cg MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-cg rc=0
+[out] KNOB pass=1 set=iq2-cg-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=cg_bal]
+[out] KNOBPROOF pass=1 set=iq2-cg-bal IQ2XXS_MV_TUNING variant=cg_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=1 set=iq2-cg-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-cg-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1242.7 us  gpu   1055.9 us  enc   17.0 us  rec/iter 2.00  read   87.59 MB      83 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-cg-bal MMBENCH floor_add_1024  wall    189.0 us  gpu    1.7 us  enc    4.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-cg-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-cg-bal rc=0
+[out] KNOB pass=1 set=iq2-f16t shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f16t]
+[out] KNOBPROOF pass=1 set=iq2-f16t IQ2XXS_MV_TUNING variant=f16t smem=16384 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_nobal nsg=2 nr0=4 smem=16384 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_nobal nsg=2 nr0=4 smem=16384 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_nobal nsg=2 nr0=4 smem=16384 
+[out] MMSWEEP pass=1 set=iq2-f16t backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-f16t MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   2798.1 us  gpu   2602.1 us  enc   18.0 us  rec/iter 2.00  read   87.59 MB      34 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-f16t MMBENCH floor_add_1024  wall    205.1 us  gpu    1.8 us  enc    9.4 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-f16t MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-f16t rc=0
+[out] KNOB pass=1 set=iq2-f16t-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f16t_bal]
+[out] KNOBPROOF pass=1 set=iq2-f16t-bal IQ2XXS_MV_TUNING variant=f16t_bal smem=20992 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_bal nsg=2 nr0=4 smem=20992 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_bal nsg=2 nr0=4 smem=20992 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_bal nsg=2 nr0=4 smem=20992 
+[out] MMSWEEP pass=1 set=iq2-f16t-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-f16t-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3942.2 us  gpu   3754.2 us  enc   15.9 us  rec/iter 2.00  read   87.59 MB      23 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-f16t-bal MMBENCH floor_add_1024  wall    199.6 us  gpu    1.4 us  enc    4.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-f16t-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-f16t-bal rc=0
+[out] KNOB pass=1 set=iq2-f16c shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f16c]
+[out] KNOBPROOF pass=1 set=iq2-f16c IQ2XXS_MV_TUNING variant=f16c smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-f16c backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-f16c MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   2278.2 us  gpu   2089.4 us  enc   13.8 us  rec/iter 2.00  read   87.59 MB      42 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-f16c MMBENCH floor_add_1024  wall    222.1 us  gpu    1.7 us  enc   10.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-f16c MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-f16c rc=0
+[out] KNOB pass=1 set=iq2-f16c-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f16c_bal]
+[out] KNOBPROOF pass=1 set=iq2-f16c-bal IQ2XXS_MV_TUNING variant=f16c_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=1 set=iq2-f16c-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-f16c-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   2654.7 us  gpu   2458.3 us  enc   15.9 us  rec/iter 2.00  read   87.59 MB      36 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-f16c-bal MMBENCH floor_add_1024  wall    193.8 us  gpu    1.8 us  enc    4.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-f16c-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-f16c-bal rc=0
+[out] KNOB pass=1 set=iq2-mk shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=mk]
+[out] KNOBPROOF pass=1 set=iq2-mk IQ2XXS_MV_TUNING variant=mk smem=16384 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_nobal nsg=2 nr0=4 smem=16384 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_nobal nsg=2 nr0=4 smem=16384 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_nobal nsg=2 nr0=4 smem=16384 
+[out] MMSWEEP pass=1 set=iq2-mk backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-mk MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   2235.5 us  gpu   2051.7 us  enc   12.8 us  rec/iter 2.00  read   87.59 MB      43 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-mk MMBENCH floor_add_1024  wall    221.0 us  gpu    1.9 us  enc   10.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-mk MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-mk rc=0
+[out] KNOB pass=1 set=iq2-mk-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=mk_bal]
+[out] KNOBPROOF pass=1 set=iq2-mk-bal IQ2XXS_MV_TUNING variant=mk_bal smem=20992 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_bal nsg=2 nr0=4 smem=20992 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_bal nsg=2 nr0=4 smem=20992 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_bal nsg=2 nr0=4 smem=20992 
+[out] MMSWEEP pass=1 set=iq2-mk-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-mk-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3024.0 us  gpu   2827.6 us  enc   16.0 us  rec/iter 2.00  read   87.59 MB      31 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-mk-bal MMBENCH floor_add_1024  wall    223.1 us  gpu    1.5 us  enc   10.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-mk-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-mk-bal rc=0
+[out] KNOB pass=1 set=iq2-mkc shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=mkc]
+[out] KNOBPROOF pass=1 set=iq2-mkc IQ2XXS_MV_TUNING variant=mkc smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-mkc backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-mkc MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1435.1 us  gpu   1242.6 us  enc   18.2 us  rec/iter 2.00  read   87.59 MB      70 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-mkc MMBENCH floor_add_1024  wall    223.9 us  gpu    2.2 us  enc    9.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-mkc MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-mkc rc=0
+[out] KNOB pass=1 set=iq2-mkc-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=mkc_bal]
+[out] KNOBPROOF pass=1 set=iq2-mkc-bal IQ2XXS_MV_TUNING variant=mkc_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=1 set=iq2-mkc-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-mkc-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1782.0 us  gpu   1598.7 us  enc   14.3 us  rec/iter 2.00  read   87.59 MB      55 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-mkc-bal MMBENCH floor_add_1024  wall    217.7 us  gpu    1.5 us  enc    9.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-mkc-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-mkc-bal rc=0
+[out] KNOB pass=1 set=iq2-ru shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ru]
+[out] KNOBPROOF pass=1 set=iq2-ru IQ2XXS_MV_TUNING variant=ru smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-ru backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ru MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1059.0 us  gpu    868.2 us  enc   14.4 us  rec/iter 2.00  read   87.59 MB     101 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ru MMBENCH floor_add_1024  wall    288.7 us  gpu    4.4 us  enc   11.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ru MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ru rc=0
+[out] KNOB pass=1 set=iq2-ru-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ru_bal]
+[out] KNOBPROOF pass=1 set=iq2-ru-bal IQ2XXS_MV_TUNING variant=ru_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=1 set=iq2-ru-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ru-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1281.7 us  gpu   1100.5 us  enc   13.5 us  rec/iter 2.00  read   87.59 MB      80 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ru-bal MMBENCH floor_add_1024  wall    147.6 us  gpu    1.4 us  enc    3.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ru-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ru-bal rc=0
+[out] KNOB pass=1 set=iq2-rm shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=rm]
+[out] KNOBPROOF pass=1 set=iq2-rm IQ2XXS_MV_TUNING variant=rm smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-rm backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-rm MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1297.7 us  gpu   1107.7 us  enc   17.8 us  rec/iter 2.00  read   87.59 MB      79 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-rm MMBENCH floor_add_1024  wall    215.7 us  gpu    1.7 us  enc    9.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-rm MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-rm rc=0
+[out] KNOB pass=1 set=iq2-rm-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=rm_bal]
+[out] KNOBPROOF pass=1 set=iq2-rm-bal IQ2XXS_MV_TUNING variant=rm_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=1 set=iq2-rm-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-rm-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1287.0 us  gpu   1109.2 us  enc   13.4 us  rec/iter 2.00  read   87.59 MB      79 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-rm-bal MMBENCH floor_add_1024  wall    156.4 us  gpu    1.7 us  enc    3.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-rm-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-rm-bal rc=0
+[out] KNOB pass=1 set=iq2-f4t shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4t]
+[out] KNOBPROOF pass=1 set=iq2-f4t IQ2XXS_MV_TUNING variant=f4t smem=8192 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_nobal nsg=2 nr0=4 smem=8192 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_nobal nsg=2 nr0=4 smem=8192 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_nobal nsg=2 nr0=4 smem=8192 
+[out] MMSWEEP pass=1 set=iq2-f4t backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-f4t MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1162.7 us  gpu    976.3 us  enc   14.1 us  rec/iter 2.00  read   87.59 MB      90 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-f4t MMBENCH floor_add_1024  wall    217.5 us  gpu    1.5 us  enc   10.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-f4t MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-f4t rc=0
+[out] KNOB pass=1 set=iq2-f4t-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4t_bal]
+[out] KNOBPROOF pass=1 set=iq2-f4t-bal IQ2XXS_MV_TUNING variant=f4t_bal smem=12800 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_bal nsg=2 nr0=4 smem=12800 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_bal nsg=2 nr0=4 smem=12800 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_bal nsg=2 nr0=4 smem=12800 
+[out] MMSWEEP pass=1 set=iq2-f4t-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-f4t-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1749.1 us  gpu   1563.2 us  enc   17.3 us  rec/iter 2.00  read   87.59 MB      56 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-f4t-bal MMBENCH floor_add_1024  wall    192.4 us  gpu    1.6 us  enc    4.4 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-f4t-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-f4t-bal rc=0
+[out] KNOB pass=1 set=iq2-f4c shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4c]
+[out] KNOBPROOF pass=1 set=iq2-f4c IQ2XXS_MV_TUNING variant=f4c smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-f4c backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-f4c MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1092.5 us  gpu    901.7 us  enc   14.1 us  rec/iter 2.00  read   87.59 MB      97 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-f4c MMBENCH floor_add_1024  wall    227.4 us  gpu    1.9 us  enc    9.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-f4c MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-f4c rc=0
+[out] KNOB pass=1 set=iq2-f4c-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4c_bal]
+[out] KNOBPROOF pass=1 set=iq2-f4c-bal IQ2XXS_MV_TUNING variant=f4c_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=1 set=iq2-f4c-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-f4c-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1462.0 us  gpu   1279.2 us  enc   13.9 us  rec/iter 2.00  read   87.59 MB      68 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-f4c-bal MMBENCH floor_add_1024  wall    155.0 us  gpu    1.6 us  enc    3.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-f4c-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-f4c-bal rc=0
+[out] KNOB pass=1 set=iq2-g64 shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64]
+[out] KNOBPROOF pass=1 set=iq2-g64 IQ2XXS_MV_TUNING variant=g64 smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-g64 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-g64 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1087.6 us  gpu    896.5 us  enc   14.8 us  rec/iter 2.00  read   87.59 MB      98 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-g64 MMBENCH floor_add_1024  wall    222.8 us  gpu    1.7 us  enc    9.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-g64 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-g64 rc=0
+[out] KNOB pass=1 set=iq2-g64-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64_bal]
+[out] KNOBPROOF pass=1 set=iq2-g64-bal IQ2XXS_MV_TUNING variant=g64_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=1 set=iq2-g64-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-g64-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1238.0 us  gpu   1058.8 us  enc   11.7 us  rec/iter 2.00  read   87.59 MB      83 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-g64-bal MMBENCH floor_add_1024  wall    134.8 us  gpu    1.4 us  enc    3.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-g64-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-g64-bal rc=0
+[out] KNOB pass=1 set=iq2-g64m shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64m]
+[out] KNOBPROOF pass=1 set=iq2-g64m IQ2XXS_MV_TUNING variant=g64m smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-g64m backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-g64m MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1229.9 us  gpu   1049.2 us  enc   13.5 us  rec/iter 2.00  read   87.59 MB      83 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-g64m MMBENCH floor_add_1024  wall    188.8 us  gpu    1.7 us  enc    6.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-g64m MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-g64m rc=0
+[out] KNOB pass=1 set=iq2-g64m-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64m_bal]
+[out] KNOBPROOF pass=1 set=iq2-g64m-bal IQ2XXS_MV_TUNING variant=g64m_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=1 set=iq2-g64m-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-g64m-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1198.1 us  gpu   1019.9 us  enc   12.4 us  rec/iter 2.00  read   87.59 MB      86 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-g64m-bal MMBENCH floor_add_1024  wall    215.0 us  gpu    1.8 us  enc   10.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-g64m-bal MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-g64m-bal rc=0
+[out] KNOB pass=1 set=iq2-ref-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ref_oh]
+[out] KNOBPROOF pass=1 set=iq2-ref-oh IQ2XXS_MV_TUNING variant=ref_oh smem=2560 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_oh nsg=2 nr0=4 smem=2560 
+[out] MMSWEEP pass=1 set=iq2-ref-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ref-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1058.5 us  gpu    868.0 us  enc   14.6 us  rec/iter 2.00  read   87.59 MB     101 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ref-oh MMBENCH floor_add_1024  wall    161.2 us  gpu    1.4 us  enc    3.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ref-oh MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ref-oh rc=0
+[out] KNOB pass=1 set=iq2-cg-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=cg_oh]
+[out] KNOBPROOF pass=1 set=iq2-cg-oh IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-cg-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-cg-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1030.3 us  gpu    842.7 us  enc   14.1 us  rec/iter 2.00  read   87.59 MB     104 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-cg-oh MMBENCH floor_add_1024  wall    192.7 us  gpu    1.5 us  enc    4.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-cg-oh MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-cg-oh rc=0
+[out] KNOB pass=1 set=iq2-ru-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ru_oh]
+[out] KNOBPROOF pass=1 set=iq2-ru-oh IQ2XXS_MV_TUNING variant=ru_oh smem=2560 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh nsg=2 nr0=4 smem=2560 
+[out] MMSWEEP pass=1 set=iq2-ru-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-ru-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1030.6 us  gpu    842.0 us  enc   14.9 us  rec/iter 2.00  read   87.59 MB     104 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-ru-oh MMBENCH floor_add_1024  wall    139.3 us  gpu    1.3 us  enc    3.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-ru-oh MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-ru-oh rc=0
+[out] KNOB pass=1 set=iq2-rm-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=rm_oh]
+[out] KNOBPROOF pass=1 set=iq2-rm-oh IQ2XXS_MV_TUNING variant=rm_oh smem=2560 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_oh nsg=2 nr0=4 smem=2560 
+[out] MMSWEEP pass=1 set=iq2-rm-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-rm-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1192.3 us  gpu   1018.9 us  enc   12.0 us  rec/iter 2.00  read   87.59 MB      86 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-rm-oh MMBENCH floor_add_1024  wall    144.9 us  gpu    1.7 us  enc    3.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-rm-oh MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-rm-oh rc=0
+[out] KNOB pass=1 set=iq2-g64m-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64m_oh]
+[out] KNOBPROOF pass=1 set=iq2-g64m-oh IQ2XXS_MV_TUNING variant=g64m_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-g64m-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-g64m-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1168.4 us  gpu    988.4 us  enc   11.5 us  rec/iter 2.00  read   87.59 MB      89 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-g64m-oh MMBENCH floor_add_1024  wall    138.3 us  gpu    1.4 us  enc    3.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-g64m-oh MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-g64m-oh rc=0
+[out] KNOB pass=1 set=iq2-f4c-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4c_oh]
+[out] KNOBPROOF pass=1 set=iq2-f4c-oh IQ2XXS_MV_TUNING variant=f4c_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=iq2-f4c-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq2-f4c-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1094.0 us  gpu    900.6 us  enc   14.9 us  rec/iter 2.00  read   87.59 MB      97 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq2-f4c-oh MMBENCH floor_add_1024  wall    247.1 us  gpu    2.0 us  enc   10.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq2-f4c-oh MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq2-f4c-oh rc=0
+[out] KNOB pass=1 set=iq4-default shape=mmid_down_iq4_nl knob=[]
+[out] KNOBPROOF pass=1 set=iq4-default 
+[out] MMSWEEP pass=1 set=iq4-default backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-default MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    908.7 us  gpu    725.0 us  enc    7.1 us  rec/iter 2.00  read   95.55 MB     132 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-default MMBENCH floor_add_1024  wall    278.0 us  gpu    4.6 us  enc   11.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-default MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-default rc=0
+[out] KNOB pass=1 set=iq4-s1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=1]
+[out] KNOBPROOF pass=1 set=iq4-s1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=1 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=1 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=1 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=1 nr0=2 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    941.1 us  gpu    752.5 us  enc   13.6 us  rec/iter 2.00  read   95.55 MB     127 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s1 MMBENCH floor_add_1024  wall    159.7 us  gpu    1.4 us  enc    3.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s1 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s1 rc=0
+[out] KNOB pass=1 set=iq4-s2 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=2]
+[out] KNOBPROOF pass=1 set=iq4-s2 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s2 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s2 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    906.3 us  gpu    717.2 us  enc   13.5 us  rec/iter 2.00  read   95.55 MB     133 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s2 MMBENCH floor_add_1024  wall    289.4 us  gpu    8.2 us  enc   11.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s2 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s2 rc=0
+[out] KNOB pass=1 set=iq4-s4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=4]
+[out] KNOBPROOF pass=1 set=iq4-s4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=4 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=4 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=4 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=4 nr0=2 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    921.3 us  gpu    733.6 us  enc   13.4 us  rec/iter 2.00  read   95.55 MB     130 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s4 MMBENCH floor_add_1024  wall    140.9 us  gpu    1.4 us  enc    3.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s4 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s4 rc=0
+[out] KNOB pass=1 set=iq4-s8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=8]
+[out] KNOBPROOF pass=1 set=iq4-s8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=8 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=8 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=8 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=8 nr0=2 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    973.3 us  gpu    770.7 us  enc   19.6 us  rec/iter 2.00  read   95.55 MB     124 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s8 MMBENCH floor_add_1024  wall    141.6 us  gpu    1.5 us  enc    3.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s8 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s8 rc=0
+[out] KNOB pass=1 set=iq4-r1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NR0=1]
+[out] KNOBPROOF pass=1 set=iq4-r1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=2 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=2 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=2 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=2 nr0=1 smem=128 
+[out] MMSWEEP pass=1 set=iq4-r1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-r1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1091.2 us  gpu    892.6 us  enc   18.7 us  rec/iter 2.00  read   95.55 MB     107 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-r1 MMBENCH floor_add_1024  wall    202.3 us  gpu    1.8 us  enc    8.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-r1 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-r1 rc=0
+[out] KNOB pass=1 set=iq4-r4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NR0=4]
+[out] KNOBPROOF pass=1 set=iq4-r4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=2 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=2 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=2 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=2 nr0=4 smem=128 
+[out] MMSWEEP pass=1 set=iq4-r4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-r4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1007.5 us  gpu    795.8 us  enc   14.9 us  rec/iter 2.00  read   95.55 MB     120 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-r4 MMBENCH floor_add_1024  wall    162.8 us  gpu    1.4 us  enc    3.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-r4 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-r4 rc=0
+[out] KNOB pass=1 set=iq4-r8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NR0=8]
+[out] KNOBPROOF pass=1 set=iq4-r8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128 
+[out] MMSWEEP pass=1 set=iq4-r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-r8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    935.6 us  gpu    743.1 us  enc   13.2 us  rec/iter 2.00  read   95.55 MB     129 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-r8 MMBENCH floor_add_1024  wall    148.3 us  gpu    1.6 us  enc    3.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-r8 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-r8 rc=0
+[out] KNOB pass=1 set=iq4-s1r1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=1 GGML_METAL_MUL_MV_ID_NR0=1]
+[out] KNOBPROOF pass=1 set=iq4-s1r1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=1 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=1 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=1 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=1 nr0=1 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s1r1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s1r1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1059.4 us  gpu    878.9 us  enc   12.9 us  rec/iter 2.00  read   95.55 MB     109 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s1r1 MMBENCH floor_add_1024  wall    152.4 us  gpu    1.3 us  enc    3.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s1r1 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s1r1 rc=0
+[out] KNOB pass=1 set=iq4-s1r4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=1 GGML_METAL_MUL_MV_ID_NR0=4]
+[out] KNOBPROOF pass=1 set=iq4-s1r4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=1 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=1 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=1 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=1 nr0=4 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s1r4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s1r4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    961.3 us  gpu    768.1 us  enc   14.4 us  rec/iter 2.00  read   95.55 MB     124 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s1r4 MMBENCH floor_add_1024  wall    187.1 us  gpu    1.7 us  enc    4.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s1r4 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s1r4 rc=0
+[out] KNOB pass=1 set=iq4-s1r8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=1 GGML_METAL_MUL_MV_ID_NR0=8]
+[out] KNOBPROOF pass=1 set=iq4-s1r8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s1r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s1r8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    971.7 us  gpu    772.4 us  enc   14.2 us  rec/iter 2.00  read   95.55 MB     124 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s1r8 MMBENCH floor_add_1024  wall    188.2 us  gpu    1.8 us  enc    5.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s1r8 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s1r8 rc=0
+[out] KNOB pass=1 set=iq4-s4r1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=4 GGML_METAL_MUL_MV_ID_NR0=1]
+[out] KNOBPROOF pass=1 set=iq4-s4r1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=4 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=4 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=4 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=4 nr0=1 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s4r1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s4r1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1042.5 us  gpu    854.1 us  enc   14.4 us  rec/iter 2.00  read   95.55 MB     112 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s4r1 MMBENCH floor_add_1024  wall    261.3 us  gpu    2.8 us  enc   10.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s4r1 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s4r1 rc=0
+[out] KNOB pass=1 set=iq4-s4r4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=4 GGML_METAL_MUL_MV_ID_NR0=4]
+[out] KNOBPROOF pass=1 set=iq4-s4r4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=4 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=4 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=4 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=4 nr0=4 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s4r4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s4r4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    948.1 us  gpu    745.0 us  enc   14.7 us  rec/iter 2.00  read   95.55 MB     128 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s4r4 MMBENCH floor_add_1024  wall    291.2 us  gpu    5.8 us  enc   11.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s4r4 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s4r4 rc=0
+[out] KNOB pass=1 set=iq4-s4r8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=4 GGML_METAL_MUL_MV_ID_NR0=8]
+[out] KNOBPROOF pass=1 set=iq4-s4r8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=4 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=4 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=4 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=4 nr0=8 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s4r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s4r8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1015.9 us  gpu    803.9 us  enc   18.6 us  rec/iter 2.00  read   95.55 MB     119 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s4r8 MMBENCH floor_add_1024  wall    195.2 us  gpu    1.7 us  enc    4.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s4r8 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s4r8 rc=0
+[out] KNOB pass=1 set=iq4-s8r1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=8 GGML_METAL_MUL_MV_ID_NR0=1]
+[out] KNOBPROOF pass=1 set=iq4-s8r1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=8 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=8 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=8 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=8 nr0=1 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s8r1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s8r1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1047.9 us  gpu    863.2 us  enc   13.9 us  rec/iter 2.00  read   95.55 MB     111 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s8r1 MMBENCH floor_add_1024  wall    209.3 us  gpu    1.5 us  enc    9.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s8r1 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s8r1 rc=0
+[out] KNOB pass=1 set=iq4-s8r4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=8 GGML_METAL_MUL_MV_ID_NR0=4]
+[out] KNOBPROOF pass=1 set=iq4-s8r4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=8 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=8 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=8 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=8 nr0=4 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s8r4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s8r4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1007.0 us  gpu    800.8 us  enc   18.5 us  rec/iter 2.00  read   95.55 MB     119 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s8r4 MMBENCH floor_add_1024  wall    275.3 us  gpu    3.7 us  enc   10.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s8r4 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s8r4 rc=0
+[out] KNOB pass=1 set=iq4-s8r8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=8 GGML_METAL_MUL_MV_ID_NR0=8]
+[out] KNOBPROOF pass=1 set=iq4-s8r8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=8 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=8 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=8 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=8 nr0=8 smem=128 
+[out] MMSWEEP pass=1 set=iq4-s8r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-s8r8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    991.7 us  gpu    779.8 us  enc   18.4 us  rec/iter 2.00  read   95.55 MB     123 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-s8r8 MMBENCH floor_add_1024  wall    202.8 us  gpu    1.7 us  enc    4.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-s8r8 MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-s8r8 rc=0
+[out] KNOB pass=1 set=iq4-sel shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_SEL=1]
+[out] KNOBPROOF pass=1 set=iq4-sel MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_sel nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_sel nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_sel nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_sel nsg=2 nr0=2 smem=128 
+[out] MMSWEEP pass=1 set=iq4-sel backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=iq4-sel MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   2622.9 us  gpu   2427.9 us  enc   14.7 us  rec/iter 2.00  read   95.55 MB      39 GB/s on gpu time
+[out] MMSWEEP pass=1 set=iq4-sel MMBENCH floor_add_1024  wall    181.2 us  gpu    1.7 us  enc    4.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=iq4-sel MMBENCH done fail=0
+[out] KNOBRC pass=1 set=iq4-sel rc=0
+[out] KNOB pass=1 set=ref-end shape=mmid_gate_up_iq2xxs,mmid_down_q2_0,mmid_down_iq4_nl,mm_q8_0_2304x3480,mm_q6_K_vocab knob=[]
+[out] KNOBPROOF pass=1 set=ref-end IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=1 set=ref-end backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=1 set=ref-end MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1029.7 us  gpu    829.8 us  enc   18.6 us  rec/iter 2.00  read   87.59 MB     106 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-end MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall    536.8 us  gpu    383.0 us  enc    4.0 us  rec/iter 2.00  read   47.78 MB     125 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-end MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    844.6 us  gpu    658.0 us  enc    6.5 us  rec/iter 2.00  read   95.55 MB     145 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-end MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    198.8 us  gpu     39.3 us  enc    3.2 us  rec/iter 2.00  read    8.52 MB     217 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-end MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   2969.7 us  gpu   2785.8 us  enc    8.1 us  rec/iter 2.00  read  379.94 MB     136 GB/s on gpu time
+[out] MMSWEEP pass=1 set=ref-end MMBENCH floor_add_1024  wall    189.4 us  gpu    1.8 us  enc    5.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=1 set=ref-end MMBENCH done fail=0
+[out] KNOBRC pass=1 set=ref-end rc=0
+[out] [06:47:24] pass 2: load 1.43 1.44 1.26; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] KNOB pass=2 set=ref-start shape=mmid_gate_up_iq2xxs,mmid_down_q2_0,mmid_down_iq4_nl,mm_q8_0_2304x3480,mm_q6_K_vocab knob=[]
+[out] KNOBPROOF pass=2 set=ref-start IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=ref-start backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=ref-start MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    945.3 us  gpu    752.4 us  enc   14.0 us  rec/iter 2.00  read   87.59 MB     116 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-start MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall    615.2 us  gpu    425.0 us  enc    9.4 us  rec/iter 2.00  read   47.78 MB     112 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-start MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    842.3 us  gpu    657.0 us  enc    6.7 us  rec/iter 2.00  read   95.55 MB     145 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-start MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    360.0 us  gpu     90.0 us  enc   10.5 us  rec/iter 2.00  read    8.52 MB      95 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-start MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   2953.3 us  gpu   2769.0 us  enc    7.7 us  rec/iter 2.00  read  379.94 MB     137 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-start MMBENCH floor_add_1024  wall    194.3 us  gpu    1.5 us  enc    6.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=ref-start MMBENCH done fail=0
+[out] KNOBRC pass=2 set=ref-start rc=0
+[out] KNOB pass=2 set=iq4-sel shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_SEL=1]
+[out] KNOBPROOF pass=2 set=iq4-sel MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_sel nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_sel nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_sel nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_sel nsg=2 nr0=2 smem=128 
+[out] MMSWEEP pass=2 set=iq4-sel backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-sel MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   2631.8 us  gpu   2426.9 us  enc   23.4 us  rec/iter 2.00  read   95.55 MB      39 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-sel MMBENCH floor_add_1024  wall    220.9 us  gpu    1.6 us  enc    9.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-sel MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-sel rc=0
+[out] KNOB pass=2 set=iq4-s8r8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=8 GGML_METAL_MUL_MV_ID_NR0=8]
+[out] KNOBPROOF pass=2 set=iq4-s8r8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=8 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=8 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=8 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=8 nr0=8 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s8r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s8r8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    983.4 us  gpu    790.8 us  enc   14.2 us  rec/iter 2.00  read   95.55 MB     121 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s8r8 MMBENCH floor_add_1024  wall    167.5 us  gpu    1.5 us  enc    4.4 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s8r8 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s8r8 rc=0
+[out] KNOB pass=2 set=iq4-s8r4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=8 GGML_METAL_MUL_MV_ID_NR0=4]
+[out] KNOBPROOF pass=2 set=iq4-s8r4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=8 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=8 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=8 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=8 nr0=4 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s8r4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s8r4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    963.4 us  gpu    778.4 us  enc   13.8 us  rec/iter 2.00  read   95.55 MB     123 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s8r4 MMBENCH floor_add_1024  wall    184.1 us  gpu    1.5 us  enc    5.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s8r4 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s8r4 rc=0
+[out] KNOB pass=2 set=iq4-s8r1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=8 GGML_METAL_MUL_MV_ID_NR0=1]
+[out] KNOBPROOF pass=2 set=iq4-s8r1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=8 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=8 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=8 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=8 nr0=1 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s8r1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s8r1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1103.7 us  gpu    908.1 us  enc   16.5 us  rec/iter 2.00  read   95.55 MB     105 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s8r1 MMBENCH floor_add_1024  wall    228.5 us  gpu    2.0 us  enc    9.7 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s8r1 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s8r1 rc=0
+[out] KNOB pass=2 set=iq4-s4r8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=4 GGML_METAL_MUL_MV_ID_NR0=8]
+[out] KNOBPROOF pass=2 set=iq4-s4r8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=4 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=4 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=4 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=4 nr0=8 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s4r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s4r8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1008.3 us  gpu    795.7 us  enc   19.1 us  rec/iter 2.00  read   95.55 MB     120 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s4r8 MMBENCH floor_add_1024  wall    303.7 us  gpu    7.6 us  enc   12.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s4r8 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s4r8 rc=0
+[out] KNOB pass=2 set=iq4-s4r4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=4 GGML_METAL_MUL_MV_ID_NR0=4]
+[out] KNOBPROOF pass=2 set=iq4-s4r4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=4 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=4 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=4 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=4 nr0=4 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s4r4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s4r4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    940.4 us  gpu    743.2 us  enc   13.8 us  rec/iter 2.00  read   95.55 MB     129 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s4r4 MMBENCH floor_add_1024  wall    156.1 us  gpu    1.4 us  enc    3.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s4r4 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s4r4 rc=0
+[out] KNOB pass=2 set=iq4-s4r1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=4 GGML_METAL_MUL_MV_ID_NR0=1]
+[out] KNOBPROOF pass=2 set=iq4-s4r1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=4 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=4 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=4 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=4 nr0=1 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s4r1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s4r1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1051.4 us  gpu    867.7 us  enc   14.0 us  rec/iter 2.00  read   95.55 MB     110 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s4r1 MMBENCH floor_add_1024  wall    253.5 us  gpu    2.1 us  enc   10.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s4r1 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s4r1 rc=0
+[out] KNOB pass=2 set=iq4-s1r8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=1 GGML_METAL_MUL_MV_ID_NR0=8]
+[out] KNOBPROOF pass=2 set=iq4-s1r8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=1 nr0=8 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s1r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s1r8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    953.0 us  gpu    761.9 us  enc   13.0 us  rec/iter 2.00  read   95.55 MB     125 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s1r8 MMBENCH floor_add_1024  wall    262.6 us  gpu    4.0 us  enc   10.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s1r8 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s1r8 rc=0
+[out] KNOB pass=2 set=iq4-s1r4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=1 GGML_METAL_MUL_MV_ID_NR0=4]
+[out] KNOBPROOF pass=2 set=iq4-s1r4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=1 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=1 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=1 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=1 nr0=4 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s1r4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s1r4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    907.1 us  gpu    718.6 us  enc   13.4 us  rec/iter 2.00  read   95.55 MB     133 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s1r4 MMBENCH floor_add_1024  wall    295.5 us  gpu    5.0 us  enc   12.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s1r4 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s1r4 rc=0
+[out] KNOB pass=2 set=iq4-s1r1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=1 GGML_METAL_MUL_MV_ID_NR0=1]
+[out] KNOBPROOF pass=2 set=iq4-s1r1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=1 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=1 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=1 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=1 nr0=1 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s1r1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s1r1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1100.8 us  gpu    898.7 us  enc   19.0 us  rec/iter 2.00  read   95.55 MB     106 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s1r1 MMBENCH floor_add_1024  wall    174.5 us  gpu    1.5 us  enc    3.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s1r1 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s1r1 rc=0
+[out] KNOB pass=2 set=iq4-r8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NR0=8]
+[out] KNOBPROOF pass=2 set=iq4-r8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128 
+[out] MMSWEEP pass=2 set=iq4-r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-r8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1011.2 us  gpu    800.6 us  enc   18.2 us  rec/iter 2.00  read   95.55 MB     119 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-r8 MMBENCH floor_add_1024  wall    295.2 us  gpu    5.3 us  enc   11.7 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-r8 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-r8 rc=0
+[out] KNOB pass=2 set=iq4-r4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NR0=4]
+[out] KNOBPROOF pass=2 set=iq4-r4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=2 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=2 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=2 nr0=4 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r4 nsg=2 nr0=4 smem=128 
+[out] MMSWEEP pass=2 set=iq4-r4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-r4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    951.1 us  gpu    752.9 us  enc   14.5 us  rec/iter 2.00  read   95.55 MB     127 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-r4 MMBENCH floor_add_1024  wall    288.2 us  gpu    8.1 us  enc   10.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-r4 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-r4 rc=0
+[out] KNOB pass=2 set=iq4-r1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NR0=1]
+[out] KNOBPROOF pass=2 set=iq4-r1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=2 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=2 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=2 nr0=1 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r1 nsg=2 nr0=1 smem=128 
+[out] MMSWEEP pass=2 set=iq4-r1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-r1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   1045.0 us  gpu    847.7 us  enc   28.1 us  rec/iter 2.00  read   95.55 MB     113 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-r1 MMBENCH floor_add_1024  wall    255.4 us  gpu    2.3 us  enc    9.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-r1 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-r1 rc=0
+[out] KNOB pass=2 set=iq4-s8 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=8]
+[out] KNOBPROOF pass=2 set=iq4-s8 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=8 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=8 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=8 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=8 nr0=2 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    969.5 us  gpu    773.4 us  enc   15.9 us  rec/iter 2.00  read   95.55 MB     124 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s8 MMBENCH floor_add_1024  wall    271.7 us  gpu    2.9 us  enc   11.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s8 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s8 rc=0
+[out] KNOB pass=2 set=iq4-s4 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=4]
+[out] KNOBPROOF pass=2 set=iq4-s4 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=4 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=4 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=4 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=4 nr0=2 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s4 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s4 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    926.2 us  gpu    736.1 us  enc   13.3 us  rec/iter 2.00  read   95.55 MB     130 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s4 MMBENCH floor_add_1024  wall    135.4 us  gpu    1.4 us  enc    3.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s4 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s4 rc=0
+[out] KNOB pass=2 set=iq4-s2 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=2]
+[out] KNOBPROOF pass=2 set=iq4-s2 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s2 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s2 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    958.7 us  gpu    766.7 us  enc   13.3 us  rec/iter 2.00  read   95.55 MB     125 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s2 MMBENCH floor_add_1024  wall    179.4 us  gpu    1.5 us  enc    5.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s2 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s2 rc=0
+[out] KNOB pass=2 set=iq4-s1 shape=mmid_down_iq4_nl knob=[GGML_METAL_MUL_MV_ID_NSG=1]
+[out] KNOBPROOF pass=2 set=iq4-s1 MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=1 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=1 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=1 nr0=2 smem=128 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=1 nr0=2 smem=128 
+[out] MMSWEEP pass=2 set=iq4-s1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-s1 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    913.5 us  gpu    729.7 us  enc   13.2 us  rec/iter 2.00  read   95.55 MB     131 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-s1 MMBENCH floor_add_1024  wall    142.2 us  gpu    1.4 us  enc    3.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-s1 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-s1 rc=0
+[out] KNOB pass=2 set=iq4-default shape=mmid_down_iq4_nl knob=[]
+[out] KNOBPROOF pass=2 set=iq4-default 
+[out] MMSWEEP pass=2 set=iq4-default backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq4-default MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    900.2 us  gpu    720.9 us  enc    6.8 us  rec/iter 2.00  read   95.55 MB     133 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq4-default MMBENCH floor_add_1024  wall    231.0 us  gpu    2.0 us  enc    9.4 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq4-default MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq4-default rc=0
+[out] KNOB pass=2 set=iq2-f4c-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4c_oh]
+[out] KNOBPROOF pass=2 set=iq2-f4c-oh IQ2XXS_MV_TUNING variant=f4c_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-f4c-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-f4c-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1153.4 us  gpu    950.7 us  enc   19.4 us  rec/iter 2.00  read   87.59 MB      92 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-f4c-oh MMBENCH floor_add_1024  wall    270.9 us  gpu    2.5 us  enc   10.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-f4c-oh MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-f4c-oh rc=0
+[out] KNOB pass=2 set=iq2-g64m-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64m_oh]
+[out] KNOBPROOF pass=2 set=iq2-g64m-oh IQ2XXS_MV_TUNING variant=g64m_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-g64m-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-g64m-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1202.5 us  gpu   1026.2 us  enc   11.8 us  rec/iter 2.00  read   87.59 MB      85 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-g64m-oh MMBENCH floor_add_1024  wall    215.7 us  gpu    1.5 us  enc    9.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-g64m-oh MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-g64m-oh rc=0
+[out] KNOB pass=2 set=iq2-rm-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=rm_oh]
+[out] KNOBPROOF pass=2 set=iq2-rm-oh IQ2XXS_MV_TUNING variant=rm_oh smem=2560 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_oh nsg=2 nr0=4 smem=2560 
+[out] MMSWEEP pass=2 set=iq2-rm-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-rm-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1156.8 us  gpu    990.2 us  enc   10.7 us  rec/iter 2.00  read   87.59 MB      88 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-rm-oh MMBENCH floor_add_1024  wall    145.2 us  gpu    1.4 us  enc    3.4 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-rm-oh MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-rm-oh rc=0
+[out] KNOB pass=2 set=iq2-ru-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ru_oh]
+[out] KNOBPROOF pass=2 set=iq2-ru-oh IQ2XXS_MV_TUNING variant=ru_oh smem=2560 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_oh nsg=2 nr0=4 smem=2560 
+[out] MMSWEEP pass=2 set=iq2-ru-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ru-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1031.5 us  gpu    840.1 us  enc   15.7 us  rec/iter 2.00  read   87.59 MB     104 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ru-oh MMBENCH floor_add_1024  wall    182.0 us  gpu    1.7 us  enc    5.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ru-oh MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ru-oh rc=0
+[out] KNOB pass=2 set=iq2-cg-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=cg_oh]
+[out] KNOBPROOF pass=2 set=iq2-cg-oh IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-cg-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-cg-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1068.2 us  gpu    869.7 us  enc   18.8 us  rec/iter 2.00  read   87.59 MB     101 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-cg-oh MMBENCH floor_add_1024  wall    246.5 us  gpu    2.4 us  enc   10.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-cg-oh MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-cg-oh rc=0
+[out] KNOB pass=2 set=iq2-ref-oh shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ref_oh]
+[out] KNOBPROOF pass=2 set=iq2-ref-oh IQ2XXS_MV_TUNING variant=ref_oh smem=2560 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_oh nsg=2 nr0=4 smem=2560 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_oh nsg=2 nr0=4 smem=2560 
+[out] MMSWEEP pass=2 set=iq2-ref-oh backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ref-oh MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1014.3 us  gpu    825.2 us  enc   14.3 us  rec/iter 2.00  read   87.59 MB     106 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ref-oh MMBENCH floor_add_1024  wall    136.7 us  gpu    1.5 us  enc    3.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ref-oh MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ref-oh rc=0
+[out] KNOB pass=2 set=iq2-g64m-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64m_bal]
+[out] KNOBPROOF pass=2 set=iq2-g64m-bal IQ2XXS_MV_TUNING variant=g64m_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=2 set=iq2-g64m-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-g64m-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1196.3 us  gpu   1014.7 us  enc   13.3 us  rec/iter 2.00  read   87.59 MB      86 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-g64m-bal MMBENCH floor_add_1024  wall    221.9 us  gpu    1.6 us  enc   10.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-g64m-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-g64m-bal rc=0
+[out] KNOB pass=2 set=iq2-g64m shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64m]
+[out] KNOBPROOF pass=2 set=iq2-g64m IQ2XXS_MV_TUNING variant=g64m smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64m_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-g64m backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-g64m MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1302.2 us  gpu   1111.6 us  enc   18.3 us  rec/iter 2.00  read   87.59 MB      79 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-g64m MMBENCH floor_add_1024  wall    173.7 us  gpu    1.5 us  enc    5.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-g64m MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-g64m rc=0
+[out] KNOB pass=2 set=iq2-g64-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64_bal]
+[out] KNOBPROOF pass=2 set=iq2-g64-bal IQ2XXS_MV_TUNING variant=g64_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=2 set=iq2-g64-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-g64-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1175.8 us  gpu    997.6 us  enc   12.8 us  rec/iter 2.00  read   87.59 MB      88 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-g64-bal MMBENCH floor_add_1024  wall    156.8 us  gpu    1.6 us  enc    3.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-g64-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-g64-bal rc=0
+[out] KNOB pass=2 set=iq2-g64 shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=g64]
+[out] KNOBPROOF pass=2 set=iq2-g64 IQ2XXS_MV_TUNING variant=g64 smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2g64_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-g64 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-g64 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1068.5 us  gpu    870.3 us  enc   15.1 us  rec/iter 2.00  read   87.59 MB     101 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-g64 MMBENCH floor_add_1024  wall    143.9 us  gpu    1.4 us  enc    3.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-g64 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-g64 rc=0
+[out] KNOB pass=2 set=iq2-f4c-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4c_bal]
+[out] KNOBPROOF pass=2 set=iq2-f4c-bal IQ2XXS_MV_TUNING variant=f4c_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=2 set=iq2-f4c-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-f4c-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1535.7 us  gpu   1347.5 us  enc   17.1 us  rec/iter 2.00  read   87.59 MB      65 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-f4c-bal MMBENCH floor_add_1024  wall    149.9 us  gpu    1.7 us  enc    3.4 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-f4c-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-f4c-bal rc=0
+[out] KNOB pass=2 set=iq2-f4c shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4c]
+[out] KNOBPROOF pass=2 set=iq2-f4c IQ2XXS_MV_TUNING variant=f4c smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4c_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-f4c backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-f4c MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1152.9 us  gpu    949.2 us  enc   20.1 us  rec/iter 2.00  read   87.59 MB      92 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-f4c MMBENCH floor_add_1024  wall    161.8 us  gpu    1.4 us  enc    3.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-f4c MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-f4c rc=0
+[out] KNOB pass=2 set=iq2-f4t-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4t_bal]
+[out] KNOBPROOF pass=2 set=iq2-f4t-bal IQ2XXS_MV_TUNING variant=f4t_bal smem=12800 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_bal nsg=2 nr0=4 smem=12800 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_bal nsg=2 nr0=4 smem=12800 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_bal nsg=2 nr0=4 smem=12800 
+[out] MMSWEEP pass=2 set=iq2-f4t-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-f4t-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1696.4 us  gpu   1519.4 us  enc   14.0 us  rec/iter 2.00  read   87.59 MB      58 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-f4t-bal MMBENCH floor_add_1024  wall    223.3 us  gpu    1.9 us  enc    9.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-f4t-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-f4t-bal rc=0
+[out] KNOB pass=2 set=iq2-f4t shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f4t]
+[out] KNOBPROOF pass=2 set=iq2-f4t IQ2XXS_MV_TUNING variant=f4t smem=8192 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_nobal nsg=2 nr0=4 smem=8192 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_nobal nsg=2 nr0=4 smem=8192 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f4t_nobal nsg=2 nr0=4 smem=8192 
+[out] MMSWEEP pass=2 set=iq2-f4t backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-f4t MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1228.4 us  gpu   1041.8 us  enc   15.9 us  rec/iter 2.00  read   87.59 MB      84 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-f4t MMBENCH floor_add_1024  wall    223.7 us  gpu    1.6 us  enc    9.7 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-f4t MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-f4t rc=0
+[out] KNOB pass=2 set=iq2-rm-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=rm_bal]
+[out] KNOBPROOF pass=2 set=iq2-rm-bal IQ2XXS_MV_TUNING variant=rm_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=2 set=iq2-rm-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-rm-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1350.4 us  gpu   1157.2 us  enc   18.5 us  rec/iter 2.00  read   87.59 MB      76 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-rm-bal MMBENCH floor_add_1024  wall    186.5 us  gpu    1.4 us  enc    4.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-rm-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-rm-bal rc=0
+[out] KNOB pass=2 set=iq2-rm shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=rm]
+[out] KNOBPROOF pass=2 set=iq2-rm IQ2XXS_MV_TUNING variant=rm smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2rm_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-rm backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-rm MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1297.2 us  gpu   1106.0 us  enc   18.0 us  rec/iter 2.00  read   87.59 MB      79 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-rm MMBENCH floor_add_1024  wall    183.6 us  gpu    1.4 us  enc    4.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-rm MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-rm rc=0
+[out] KNOB pass=2 set=iq2-ru-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ru_bal]
+[out] KNOBPROOF pass=2 set=iq2-ru-bal IQ2XXS_MV_TUNING variant=ru_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=2 set=iq2-ru-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ru-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1278.7 us  gpu   1097.3 us  enc   13.5 us  rec/iter 2.00  read   87.59 MB      80 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ru-bal MMBENCH floor_add_1024  wall    189.9 us  gpu    1.4 us  enc    4.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ru-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ru-bal rc=0
+[out] KNOB pass=2 set=iq2-ru shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ru]
+[out] KNOBPROOF pass=2 set=iq2-ru IQ2XXS_MV_TUNING variant=ru smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ru_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-ru backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ru MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1118.9 us  gpu    917.0 us  enc   20.1 us  rec/iter 2.00  read   87.59 MB      96 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ru MMBENCH floor_add_1024  wall    240.1 us  gpu    2.1 us  enc    9.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ru MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ru rc=0
+[out] KNOB pass=2 set=iq2-mkc-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=mkc_bal]
+[out] KNOBPROOF pass=2 set=iq2-mkc-bal IQ2XXS_MV_TUNING variant=mkc_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=2 set=iq2-mkc-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-mkc-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1761.7 us  gpu   1579.1 us  enc   13.6 us  rec/iter 2.00  read   87.59 MB      55 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-mkc-bal MMBENCH floor_add_1024  wall    212.0 us  gpu    1.5 us  enc    9.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-mkc-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-mkc-bal rc=0
+[out] KNOB pass=2 set=iq2-mkc shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=mkc]
+[out] KNOBPROOF pass=2 set=iq2-mkc IQ2XXS_MV_TUNING variant=mkc smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mkc_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-mkc backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-mkc MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1363.3 us  gpu   1179.4 us  enc   14.2 us  rec/iter 2.00  read   87.59 MB      74 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-mkc MMBENCH floor_add_1024  wall    223.5 us  gpu    1.6 us  enc    9.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-mkc MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-mkc rc=0
+[out] KNOB pass=2 set=iq2-mk-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=mk_bal]
+[out] KNOBPROOF pass=2 set=iq2-mk-bal IQ2XXS_MV_TUNING variant=mk_bal smem=20992 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_bal nsg=2 nr0=4 smem=20992 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_bal nsg=2 nr0=4 smem=20992 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_bal nsg=2 nr0=4 smem=20992 
+[out] MMSWEEP pass=2 set=iq2-mk-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-mk-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3024.4 us  gpu   2831.6 us  enc   17.3 us  rec/iter 2.00  read   87.59 MB      31 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-mk-bal MMBENCH floor_add_1024  wall    182.4 us  gpu    1.4 us  enc    3.7 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-mk-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-mk-bal rc=0
+[out] KNOB pass=2 set=iq2-mk shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=mk]
+[out] KNOBPROOF pass=2 set=iq2-mk IQ2XXS_MV_TUNING variant=mk smem=16384 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_nobal nsg=2 nr0=4 smem=16384 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_nobal nsg=2 nr0=4 smem=16384 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2mk_nobal nsg=2 nr0=4 smem=16384 
+[out] MMSWEEP pass=2 set=iq2-mk backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-mk MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   2243.9 us  gpu   2052.3 us  enc   15.1 us  rec/iter 2.00  read   87.59 MB      43 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-mk MMBENCH floor_add_1024  wall    154.8 us  gpu    1.7 us  enc    3.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-mk MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-mk rc=0
+[out] KNOB pass=2 set=iq2-f16c-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f16c_bal]
+[out] KNOBPROOF pass=2 set=iq2-f16c-bal IQ2XXS_MV_TUNING variant=f16c_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=2 set=iq2-f16c-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-f16c-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   2653.8 us  gpu   2458.6 us  enc   15.2 us  rec/iter 2.00  read   87.59 MB      36 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-f16c-bal MMBENCH floor_add_1024  wall    223.4 us  gpu    1.7 us  enc   10.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-f16c-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-f16c-bal rc=0
+[out] KNOB pass=2 set=iq2-f16c shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f16c]
+[out] KNOBPROOF pass=2 set=iq2-f16c IQ2XXS_MV_TUNING variant=f16c smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16c_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-f16c backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-f16c MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   2282.8 us  gpu   2097.4 us  enc   13.5 us  rec/iter 2.00  read   87.59 MB      42 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-f16c MMBENCH floor_add_1024  wall    142.0 us  gpu    1.5 us  enc    3.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-f16c MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-f16c rc=0
+[out] KNOB pass=2 set=iq2-f16t-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f16t_bal]
+[out] KNOBPROOF pass=2 set=iq2-f16t-bal IQ2XXS_MV_TUNING variant=f16t_bal smem=20992 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_bal nsg=2 nr0=4 smem=20992 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_bal nsg=2 nr0=4 smem=20992 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_bal nsg=2 nr0=4 smem=20992 
+[out] MMSWEEP pass=2 set=iq2-f16t-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-f16t-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3940.2 us  gpu   3752.4 us  enc   15.9 us  rec/iter 2.00  read   87.59 MB      23 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-f16t-bal MMBENCH floor_add_1024  wall    173.3 us  gpu    1.5 us  enc    3.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-f16t-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-f16t-bal rc=0
+[out] KNOB pass=2 set=iq2-f16t shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=f16t]
+[out] KNOBPROOF pass=2 set=iq2-f16t IQ2XXS_MV_TUNING variant=f16t smem=16384 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_nobal nsg=2 nr0=4 smem=16384 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_nobal nsg=2 nr0=4 smem=16384 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2f16t_nobal nsg=2 nr0=4 smem=16384 
+[out] MMSWEEP pass=2 set=iq2-f16t backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-f16t MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   2786.6 us  gpu   2591.3 us  enc   15.4 us  rec/iter 2.00  read   87.59 MB      34 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-f16t MMBENCH floor_add_1024  wall    146.3 us  gpu    1.4 us  enc    3.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-f16t MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-f16t rc=0
+[out] KNOB pass=2 set=iq2-cg-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=cg_bal]
+[out] KNOBPROOF pass=2 set=iq2-cg-bal IQ2XXS_MV_TUNING variant=cg_bal smem=4608 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_bal nsg=2 nr0=4 smem=4608 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_bal nsg=2 nr0=4 smem=4608 
+[out] MMSWEEP pass=2 set=iq2-cg-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-cg-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1129.2 us  gpu    952.1 us  enc   11.4 us  rec/iter 2.00  read   87.59 MB      92 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-cg-bal MMBENCH floor_add_1024  wall    187.2 us  gpu    1.7 us  enc    4.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-cg-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-cg-bal rc=0
+[out] KNOB pass=2 set=iq2-cg shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=cg]
+[out] KNOBPROOF pass=2 set=iq2-cg IQ2XXS_MV_TUNING variant=cg smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-cg backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-cg MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1092.5 us  gpu    892.2 us  enc   19.7 us  rec/iter 2.00  read   87.59 MB      98 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-cg MMBENCH floor_add_1024  wall    247.0 us  gpu    1.9 us  enc    9.7 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-cg MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-cg rc=0
+[out] KNOB pass=2 set=iq2-bare-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=bare_bal]
+[out] KNOBPROOF pass=2 set=iq2-bare-bal IQ2XXS_MV_TUNING variant=bare_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=2 set=iq2-bare-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-bare-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1078.5 us  gpu    886.6 us  enc   16.7 us  rec/iter 2.00  read   87.59 MB      99 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-bare-bal MMBENCH floor_add_1024  wall    251.9 us  gpu    2.2 us  enc    9.7 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-bare-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-bare-bal rc=0
+[out] KNOB pass=2 set=iq2-bare shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=bare]
+[out] KNOBPROOF pass=2 set=iq2-bare IQ2XXS_MV_TUNING variant=bare smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2bare_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-bare backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-bare MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    911.8 us  gpu    718.0 us  enc   14.0 us  rec/iter 2.00  read   87.59 MB     122 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-bare MMBENCH floor_add_1024  wall    161.5 us  gpu    1.6 us  enc    4.5 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-bare MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-bare rc=0
+[out] KNOB pass=2 set=iq2-ng-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ng_bal]
+[out] KNOBPROOF pass=2 set=iq2-ng-bal IQ2XXS_MV_TUNING variant=ng_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=2 set=iq2-ng-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ng-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1142.3 us  gpu    939.6 us  enc   19.7 us  rec/iter 2.00  read   87.59 MB      93 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ng-bal MMBENCH floor_add_1024  wall    211.6 us  gpu    2.3 us  enc    5.4 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ng-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ng-bal rc=0
+[out] KNOB pass=2 set=iq2-ng shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ng]
+[out] KNOBPROOF pass=2 set=iq2-ng IQ2XXS_MV_TUNING variant=ng smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ng_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-ng backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ng MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1012.9 us  gpu    810.4 us  enc   19.1 us  rec/iter 2.00  read   87.59 MB     108 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ng MMBENCH floor_add_1024  wall    178.6 us  gpu    1.5 us  enc    4.1 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ng MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ng rc=0
+[out] KNOB pass=2 set=iq2-ns-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ns_bal]
+[out] KNOBPROOF pass=2 set=iq2-ns-bal IQ2XXS_MV_TUNING variant=ns_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=2 set=iq2-ns-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ns-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1296.4 us  gpu   1108.9 us  enc   17.1 us  rec/iter 2.00  read   87.59 MB      79 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ns-bal MMBENCH floor_add_1024  wall    214.0 us  gpu    1.7 us  enc    9.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ns-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ns-bal rc=0
+[out] KNOB pass=2 set=iq2-ns shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ns]
+[out] KNOBPROOF pass=2 set=iq2-ns IQ2XXS_MV_TUNING variant=ns smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ns_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-ns backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ns MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    932.5 us  gpu    741.2 us  enc   15.2 us  rec/iter 2.00  read   87.59 MB     118 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ns MMBENCH floor_add_1024  wall    244.5 us  gpu    2.0 us  enc   10.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ns MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ns rc=0
+[out] KNOB pass=2 set=iq2-ref-bal shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ref_bal]
+[out] KNOBPROOF pass=2 set=iq2-ref-bal IQ2XXS_MV_TUNING variant=ref_bal smem=6784 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_bal nsg=2 nr0=4 smem=6784 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_bal nsg=2 nr0=4 smem=6784 
+[out] MMSWEEP pass=2 set=iq2-ref-bal backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ref-bal MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1296.5 us  gpu   1110.9 us  enc   15.8 us  rec/iter 2.00  read   87.59 MB      79 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ref-bal MMBENCH floor_add_1024  wall    178.9 us  gpu    1.5 us  enc    4.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ref-bal MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ref-bal rc=0
+[out] KNOB pass=2 set=iq2-ref shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=ref]
+[out] KNOBPROOF pass=2 set=iq2-ref IQ2XXS_MV_TUNING variant=ref smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_nobal nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2ref_nobal nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-ref backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-ref MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1111.5 us  gpu    909.6 us  enc   19.3 us  rec/iter 2.00  read   87.59 MB      96 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-ref MMBENCH floor_add_1024  wall    129.5 us  gpu    1.6 us  enc    2.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-ref MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-ref rc=0
+[out] KNOB pass=2 set=iq2-r8 shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=r8]
+[out] KNOBPROOF pass=2 set=iq2-r8 IQ2XXS_MV_TUNING variant=r8 smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_r8 nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_r8 nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_r8 nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-r8 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-r8 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1035.9 us  gpu    845.7 us  enc   14.3 us  rec/iter 2.00  read   87.59 MB     104 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-r8 MMBENCH floor_add_1024  wall    237.1 us  gpu    1.7 us  enc    9.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-r8 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-r8 rc=0
+[out] KNOB pass=2 set=iq2-v1 shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=v1]
+[out] KNOBPROOF pass=2 set=iq2-v1 IQ2XXS_MV_TUNING variant=v1 smem=12288 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v1 nsg=2 nr0=4 smem=12288 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v1 nsg=2 nr0=4 smem=12288 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v1 nsg=2 nr0=4 smem=12288 
+[out] MMSWEEP pass=2 set=iq2-v1 backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-v1 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1775.7 us  gpu   1590.6 us  enc   14.9 us  rec/iter 2.00  read   87.59 MB      55 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-v1 MMBENCH floor_add_1024  wall    140.0 us  gpu    1.4 us  enc    3.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-v1 MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-v1 rc=0
+[out] KNOB pass=2 set=iq2-off shape=mmid_gate_up_iq2xxs knob=[GGML_METAL_IQ2XXS_MV=off]
+[out] KNOBPROOF pass=2 set=iq2-off 
+[out] MMSWEEP pass=2 set=iq2-off backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-off MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1027.4 us  gpu    834.8 us  enc    7.6 us  rec/iter 2.00  read   87.59 MB     105 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-off MMBENCH floor_add_1024  wall    252.6 us  gpu    2.2 us  enc   10.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-off MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-off rc=0
+[out] KNOB pass=2 set=iq2-default shape=mmid_gate_up_iq2xxs knob=[]
+[out] KNOBPROOF pass=2 set=iq2-default IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=iq2-default backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=iq2-default MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    998.6 us  gpu    812.2 us  enc   14.2 us  rec/iter 2.00  read   87.59 MB     108 GB/s on gpu time
+[out] MMSWEEP pass=2 set=iq2-default MMBENCH floor_add_1024  wall    275.6 us  gpu    2.7 us  enc   12.2 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=iq2-default MMBENCH done fail=0
+[out] KNOBRC pass=2 set=iq2-default rc=0
+[out] KNOB pass=2 set=ref-end shape=mmid_gate_up_iq2xxs,mmid_down_q2_0,mmid_down_iq4_nl,mm_q8_0_2304x3480,mm_q6_K_vocab knob=[]
+[out] KNOBPROOF pass=2 set=ref-end IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 
+[out] MMSWEEP pass=2 set=ref-end backend: MTL0  n_tok=8 iters=300 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP pass=2 set=ref-end MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   1033.8 us  gpu    838.9 us  enc   20.7 us  rec/iter 2.00  read   87.59 MB     104 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-end MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall    542.9 us  gpu    386.5 us  enc    4.1 us  rec/iter 2.00  read   47.78 MB     124 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-end MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    966.4 us  gpu    770.9 us  enc    9.2 us  rec/iter 2.00  read   95.55 MB     124 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-end MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    420.3 us  gpu    131.1 us  enc   10.5 us  rec/iter 2.00  read    8.52 MB      65 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-end MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   2958.2 us  gpu   2771.0 us  enc    9.0 us  rec/iter 2.00  read  379.94 MB     137 GB/s on gpu time
+[out] MMSWEEP pass=2 set=ref-end MMBENCH floor_add_1024  wall    222.4 us  gpu    2.0 us  enc   10.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP pass=2 set=ref-end MMBENCH done fail=0
+[out] KNOBRC pass=2 set=ref-end rc=0
+[out] [06:48:20] end: load 1.42 1.42 1.26; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] [06:48:20] done fail=0 (0 of 4 reference runs failed; failed settings are recorded in KNOBRC lines)
+[out] knobs rc=0

@@ -1,0 +1,161 @@
+#!/usr/bin/python3
+"""mlflow_export.py - log every rebuilt fleet result file into the lab's MLflow (dry run by default).
+
+usage: mlflow_export.py [--write] [<result file name> ...]
+One MLflow run per fleet job: tags (job id, round, device, kind, machine), params (protocol, node, candidate),
+metrics (per-arm tokens per second and robust means, paired gains and standard errors, round-18 depth means,
+round-20 bandwidth, round-29 gate) and two artifacts (the result file and the job log).
+The tracking URI and credentials come from the environment; this script never prints them.
+"""
+import json
+import os
+import sys
+import time
+
+D = '/Users/jdumay/skippy-fleet-hillclimb'
+R = D + '/record/results/'
+EXP = 'skippy-inkling2-fleet-hillclimb'
+os.environ['MLFLOW_DISABLE_AGENT_HINT'] = '1'
+
+
+def rounds(o):
+    k = o['kind']
+    m = {}
+    if k == 'ab':
+        a = o['ab']
+        for name, arm in a['arms'].items():
+            m['tps/' + name] = arm['mean_tps']
+            m['tps_robust/' + name] = arm['robust_mean_tps']
+        for ref, d in a['pairs'].items():
+            for name, e in d.items():
+                m['gain_pct/%s/%s' % (ref, name)] = e['mean_gain_pct']
+                m['se_pct/%s/%s' % (ref, name)] = e['se_pct'] or 0.0
+                m['pairs_positive/%s/%s' % (ref, name)] = e['pairs_positive']
+                m['n_pairs/%s/%s' % (ref, name)] = e['n']
+        m['ids_identical'] = 1.0 if a['ids_identical'] else 0.0
+        m['n_ids_distinct'] = len(a['ids'])
+    elif k == 'depth-sweep':
+        for dep, d in o['depths'].items():
+            m['d%s/robust_tps' % dep] = d['robust_mean_tps']
+            m['d%s/mean_tps' % dep] = d['mean_all_tps']
+            m['d%s/n_outliers' % dep] = len(d['outlier_runs'])
+    elif k == 'floors':
+        for b in o['membench']:
+            for buf in b['buffers']:
+                m['membench/pass%d_p50_gbps' % b['pass']] = buf['p50_gbps']
+                m['membench/pass%d_noise_pct' % b['pass']] = buf['noise_pct']
+        m['shapes/measured'] = len(o['shapes'])
+    elif k == 'knobs':
+        m['knobs/sets'] = len(o['knob_sets'])
+        m['shapes/measured'] = len(o['shapes'])
+    elif k == 'm3uns-profile':
+        # round 34 c2: the depth-0 profile job of the M3 Ultra climb (tools/m3uns_profile.py writes the file)
+        f = lambda x: 0.0 if x is None else float(x)      # noqa: E731
+        m['d0/mean_tps'] = f((o.get('tok_s') or {}).get('uninstrumented_mean'))
+        m['d0/T_ms_per_token'] = f(o.get('T_ms_per_token'))
+        m['profile/E_ms'] = f(o.get('E_ms'))
+        m['profile/K_ms'] = f(o.get('K_ms'))
+        m['profile/E_over_T'] = f(o.get('E_over_T'))
+        m['profile/wall_ms'] = f((o.get('pipe') or {}).get('wall_ms'))
+        m['profile/tok_s_max'] = f((o.get('bounds') or {}).get('tok_s_max'))
+        m['valid'] = 1.0 if o.get('valid') else 0.0
+        for c, v in sorted((o.get('class_table') or {}).items()):
+            m['profile/exec_ms/' + c] = f(v.get('exec_ms_per_compute'))
+    elif k == 'favec-sweep':
+        m['gate/gpu_family'] = o['gpu_family']
+        m['gate/g1_pass'] = 1.0 if o['gate_g1'] == 'PASS' else 0.0
+        m['gate/g1_closed'] = 1.0 if o['gate_g1'] == 'CLOSED' else 0.0
+        for label, g in o['gate'].items():
+            if g.get('gain_vs_table_pct') is not None:
+                m['gate/%s_gain_pct' % label] = g['gain_vs_table_pct']
+            if g.get('noise_pct') is not None:
+                m['gate/%s_noise_pct' % label] = g['noise_pct']
+        if o['candidate']:
+            m['gate/candidate_q'] = o['candidate'][0]
+            m['gate/candidate_ne'] = o['candidate'][1]
+        m['gate/table_q'] = o['table_cfg_at_fleet_point'][0]
+        m['gate/table_ne'] = o['table_cfg_at_fleet_point'][1]
+        m['gate/n_cells'] = o['n_cells']
+    return m
+
+
+def parse_time(s):
+    if not s:
+        return None
+    try:
+        return int(time.mktime(time.strptime(s[:19], '%Y-%m-%dT%H:%M:%S'))) * 1000
+    except ValueError:
+        return None
+
+
+def plan(files):
+    out = []
+    for f in files:
+        o = json.load(open(R + f))
+        j = json.load(open(D + '/fleet-jobs-all.json'))
+        job = next((x for x in j if x['id'] == o['job']), {})
+        node = (o.get('ab') or {}).get('node') or o.get('node') or {}        # an A/B file carries it under `ab`; a profile file at the top
+        tags = {'fleet.job_id': o['job'], 'fleet.job_name': o['job_name'], 'fleet.result_file': f,
+                'fleet.kind': o['kind'], 'fleet.machine': str(job.get('machine') or ''), 'fleet.rerun_of': str(o.get('rerun_of') or ''),
+                'mlflow.runName': f.replace('.json', '')}
+        params = {'candidate': str(o.get('candidate') or ''), 'node_model': str(node.get('model', '')),
+                  'node_brand': str(node.get('brand', '')), 'node_mem_gb': str(node.get('mem_gb', '')),
+                  'protocol': ('ctx 4096, 64 greedy tokens, depth 0 (no speculation), reps 3, 6 un-instrumented runs + 2 per '
+                               'instrumented arm, ids 280359ac9279c7e0' if o['kind'] == 'm3uns-profile' else
+                               'ctx 4096, 64 greedy tokens, depth 7, reps 3, arms x 6, ids 280359ac9279c7e0'),
+                  'rebuilt_from': 'the job log copied from the lab control plane', 'log_sha256': o['log_sha256']}
+        out.append({'file': f, 'tags': tags, 'params': params, 'metrics': rounds(o),
+                    'start_time': parse_time(o.get('ended_at') or o.get('created_at')),
+                    'log': os.path.exists('%s/%s.log' % (D + '/job-logs', o['job']))})
+    return out
+
+
+def main():
+    write = '--write' in sys.argv
+    want = [a for a in sys.argv[1:] if a.endswith('.json')]
+    files = sorted(want or (f for f in os.listdir(R) if f.endswith('.json')))
+    jobs = plan(files)
+    jobs = [x for x in jobs if x['metrics'] or '--all' in sys.argv]
+    for x in jobs:
+        print('%-38s %3d metrics  artifacts %s' % (x['file'][:38], len(x['metrics']), 'result.json + job.log' if x['log'] else 'result.json'))
+    print('experiment %s | %d runs planned | tracking URI set: %s' % (EXP, len(jobs), bool(os.environ.get('MLFLOW_TRACKING_URI'))))
+    if not write:
+        return
+    from mlflow.tracking import MlflowClient
+    mlflow = __import__('mlflow')
+    mlflow.set_tracking_uri(os.environ['MLFLOW_TRACKING_URI'])
+    client = MlflowClient()
+    exp = client.get_experiment_by_name(EXP)
+    exp_id = exp.experiment_id if exp else client.create_experiment(EXP)
+    ts = lambda: int(time.time() * 1000)
+    for x in jobs:
+        rid = client.create_run(exp_id, start_time=x['start_time'] or ts(), tags=x['tags'])
+        for k, v in x['params'].items():
+            if v:
+                client.log_param(rid.info.run_id, k, v)
+        for k, v in x['metrics'].items():
+            client.log_metric(rid.info.run_id, k, float(v), timestamp=x['start_time'] or ts())
+        client.log_artifact(rid.info.run_id, R + x['file'], artifact_path='result')
+        if x['log']:
+            client.log_artifact(rid.info.run_id, '%s/%s.log' % (D + '/job-logs', json.load(open(R + x['file']))['job']), artifact_path='log')
+        client.set_terminated(rid.info.run_id, 'FINISHED')
+        x['run_id'] = rid.info.run_id
+        print('logged', x['file'][:38], x['run_id'])
+    # record/mlflow-runs.json is the complete map {result file: run id}: earlier writes are kept (it used to hold only the last write's)
+    p = D + '/record/mlflow-runs.json'
+    runs_of = json.load(open(p)) if os.path.exists(p) else {}
+    runs_of.update({x['file']: x['run_id'] for x in jobs})
+    json.dump(runs_of, open(p, 'w'), indent=1)
+    runs = client.search_runs([exp_id], filter_string="tags.fleet.kind ILIKE ''", max_results=500) or client.search_runs([exp_id], max_results=500)
+    print('read back: %d runs in the experiment %s' % (len(runs), exp_id))
+    spot = [x for x in jobs if x['file'] == 'fleet-r25-m1ultra.json']
+    if spot:
+        r = client.get_run(spot[0]['run_id'])
+        v = r.data.metrics.get('tps/defaults')
+        want_v = spot[0]['metrics']['tps/defaults']
+        print('spot check fleet-r25-m1ultra tps/defaults: logged %.3f, read back %s' % (want_v, v))
+        assert v is not None and abs(v - want_v) < 0.01, 'spot check mismatch'
+
+
+if __name__ == '__main__':
+    main()

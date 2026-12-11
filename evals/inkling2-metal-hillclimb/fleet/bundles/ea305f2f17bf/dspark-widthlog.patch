@@ -1,0 +1,15 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 9e11e351f..c23e5ba49 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1430,6 +1430,10 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+             if (n_embd_tgt != n_embd_dec || target_layer_ids[target_layer_ids_n - 1] != llama_model_n_layer(model_tgt)) {
+                 throw std::runtime_error("DSpark target feature dimensions do not match");
+             }
++            LOG_INF("%s: - inkling2 widths: dec=%d tgt=%d enc=%d nlayer_ids=%u block=%d dft(n_embd=%d out=%d) tgt(n_embd=%d out=%d)\n", __func__,
++                    n_embd_dec, n_embd_tgt, n_embd_enc, target_layer_ids_n, block_size,
++                    llama_model_n_embd(model_dft), llama_model_n_embd_out(model_dft),
++                    llama_model_n_embd(model_tgt), llama_model_n_embd_out(model_tgt));
+             if (sample_from_anchor || causal_attn) {
+                 throw std::runtime_error("Inkling2 DSpark requires a noncausal block with an anchor");
+             }
