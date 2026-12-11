@@ -228,7 +228,7 @@ Ultra, and a loss on the M2 Air; without speculation +0.609 % to +4.564 % on all
 M1 Ultra not measured. The loss on the M2 Air is flagged for a decision (a confirmation on a quiet node, or a bisect with the three switches the
 branch carries, each a new registration); nothing further is submitted for round 33.
 
-## Round 35 (registered 2026-12-11T05:18:29Z; the job submitted 2026-12-11T05:18:56Z; in flight): the M1 Ultra row of PR #404
+## Round 35 (registered 2026-12-11T05:18:29Z; the job submitted 2026-12-11T05:18:56Z and INVALID by V4; the re-run issued 2026-12-11T06:32:16Z; in flight): the M1 Ultra row of PR #404
 
 Operator word (2026-12-11): "fire off a jy job to get one". The M1 Ultra has no row in PR #404 because both jobs of round 33 for
 it were INVALID by the spread rule. This round is a measurement: no hypothesis, no keep or revert decision. The rule is Part A
@@ -243,6 +243,10 @@ it were INVALID by the spread rule. This round is a measurement: no hypothesis, 
   `record/results/fleet-r35-m1ultra.json`.
 - Known risk, measured: on this node the decode rate fell over the timed phase in both earlier jobs; the same job under the
   same rule can be invalid again.
+- The first job `job_ykyf72c7cfawh3p` (ended 2026-12-11T06:21:10Z) is INVALID by V4: the spreads are 26.1 %, 45.4 %, 22.7 % and
+  33.4 % against the 12 % limit, on clean records - the third job on this node with a falling decode rate. Its numbers are for
+  the record only. The rule's one re-run is `job_myqy4q571e5kbrb` (result file `record/results/fleet-r35-m1ultra-rerun.json`);
+  invalid again means the row stays empty and the operator is told.
 
 Tools: `r35_report.py` (the reading; self-test), `make_r35.py` (the spec, with its checks), `submit_r35.py` (one submit).
 

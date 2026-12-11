@@ -1513,6 +1513,43 @@ Every number below is read from the device's own job log (`record/results/fleet-
 - Not changed by this pass: the code of the review branch and PR #404's body - only the record travels on the review branch.
   Round 32 stays HELD.
 
+#### Round 35 — the M1 Ultra's job is INVALID by the spread rule: the one allowed re-run is issued (written 2026-12-11T06:34:01Z; jobs `job_ykyf72c7cfawh3p`, `job_myqy4q571e5kbrb`)
+
+- **The job ended 06:21:10Z** (status succeeded; started 05:19:04Z - 62 minutes). Its log is copied (`job-logs/job_ykyf72c7cfawh3p.log`, 06:30:49Z),
+  reduced to `record/results/fleet-r35-m1ultra.json` (06:30:56Z) and logged to MLflow as run `3dc35c9029b54da7b7f94d6b361a2cc7` (06:31:26Z;
+  `record/mlflow-runs.json`). One slip, disclosed: the first export call used the system python and stopped with `ModuleNotFoundError: No module
+  named 'mlflow'` before any MLflow call - it logged nothing; the export was run again with the python of `.venv-mlflow`, which logged the run.
+- **The reading** (`tools/r35_report.py`, the rule of round 33 as written): **INVALID (V4 spread) - the ONE allowed re-run**.
+  - V1 holds, nine of nine (`ab rc=0`; done, failed arms: 0; no FATAL line; both prepared trees the recorded ones; the binaries differ; 24 timed
+    records, 6 per arm; 3 repetitions per run; every run served by its binary at its depth). V2 holds: one ids value per arm, the reference
+    `280359ac9279c7e0` in all four arms. V3: the records are CLEAN - the settle reached 1502 s after the build with a 1-min load of 1.31 (limit
+    1.5), the 1-min load at the end 0.82, no thermal, performance or power warning at either end. No "lower bound" label applies.
+  - V4 fails in all four arms, against the 12 % limit:
+
+| Cell | The six runs (tok/s) | Spread |
+|---|---|---:|
+| main, no speculation | 24.30, 18.83, 19.43, 19.33, 22.33, 21.56 | 26.1 % |
+| main, with speculation | 59.40, 49.73, 37.85, 45.41, 45.52, 47.15 | 45.4 % |
+| this change, no speculation | 25.38, 23.83, 21.10, 20.29, 21.12, 22.81 | 22.7 % |
+| this change, with speculation | 55.60, 54.21, 44.60, 40.12, 41.27, 41.92 | 33.4 % |
+
+  - No dipped run qualifies for the tolerated exclusion (more than one run is off in each arm): nothing was excluded.
+- **For the record only** (an invalid reading never fills the PR table): means main 20.964 / 47.510, this change 22.423 / 46.287 (no / with
+  speculation). The paired gain of this change: depth 7 -1.936 % (se 5.046 %, 2 of 6 pairs), depth 0 +7.490 % (se 4.278 %, 5 of 6) - neither
+  resolves.
+- **What was seen (measured).** The same fall as in both jobs of round 33, now also without speculation: with speculation both binaries drop
+  from the first to the third run (main 59.4 to 37.9, this change 55.6 to 40.1) and recover only partly; without speculation main drops in its
+  second run (24.3 to 18.8) and this change falls over its first four runs (25.4 to 20.3). In the first job of round 33 the two cells without
+  speculation were still tight (8.6 % and 5.8 %). The settle record is clean and shows no load, so the fall is not explained by it. This is the
+  third job on this node with the pattern: the known risk of the registration is confirmed.
+- **The decision, by the rule as written: INVALID -> the ONE re-run.** Issued once by hand at 2026-12-11T06:32:16Z: `jy rerun
+  job_ykyf72c7cfawh3p` -> `job_myqy4q571e5kbrb` (created from the same immutable spec; RUNNING on `macstudio-2l0352` at 06:32:41Z; its
+  result file will be `fleet-r35-m1ultra-rerun.json`; record `recovery-src/r35-rerun.json`; the id list has 79 ids). Valid -> the row is filled
+  from that ONE job. Invalid again -> NOT MEASURED a second time: the row stays empty with the reason, the operator is told, and no third job
+  runs without their word. Nothing is relaxed to get a row.
+- **Not changed:** PR #404's body and code (the M1 Ultra row stays empty with its reason), the rule, the other five rows, the climb of round 34
+  (its job c1 was still queued at the status read of 06:30:33Z).
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
