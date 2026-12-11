@@ -1,4 +1,4 @@
-From 4fe4735053162b25c6b771932088a7b33c9bd42b Mon Sep 17 00:00:00 2001
+From 841eed7d891884b6c26795d2a7bdccf6fa4f817c Mon Sep 17 00:00:00 2001
 From: Daniel Winter <danielwinterw@gmail.com>
 Date: Sat, 10 Oct 2026 18:34:14 +0100
 Subject: [PATCH] fix(skippy): stop re-attaching backend samplers between
