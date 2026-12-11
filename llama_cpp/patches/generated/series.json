@@ -1,5 +1,5 @@
 {
-  "full_patch_sha256": "198c067b8a089acc80dc544a46a31fabefbc86c309af439273d767b4446cba12",
+  "full_patch_sha256": "70eb3baaed3e078c60d3e58b954fb4c81aeb7dd273cc18076edd2631bc27dfde",
   "generator_version": "0.5.0",
   "schema_version": 1,
   "shards": [
@@ -742,7 +742,7 @@
         "qwen4exp"
       ],
       "file": "0073-family-qwen4exp.patch",
-      "sha256": "04975cf92b742f2d60cc27056e659323bd1dc30dae3cda2f1c9adbdecd3bdc68",
+      "sha256": "fa3008e3b1bb987dfbb842f9709f728d42bee2259bb1e8f0f493bbe8c05d91a2",
       "sources": [
         "src/models/qwen4exp.cpp"
       ]
@@ -821,7 +821,7 @@
     {
       "families": [],
       "file": "0081-family-unmapped.patch",
-      "sha256": "6e85d9f88f14863ff10a97bb341cec8da96bc79f9606c6c907daf01110af07e3",
+      "sha256": "bcd57e95eac80d82b1863599abdaf0636f8eb046f901c2ee6521f6d4bce4c505",
       "sources": [
         "src/models/arctic.cpp",
         "src/models/baichuan.cpp",

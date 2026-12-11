@@ -563,10 +563,10 @@ index 3dcc4d9c992fab4bfa47568e362036d474114993..b2fc17c805719d61f89450080e284432
  
      cur = build_norm(inpL, model.output_norm, nullptr, LLM_NORM_RMS, -1);
 diff --git a/src/models/glm5-next.cpp b/src/models/glm5-next.cpp
-index c2b4081518fe8102223e04afff80ae82d6c5adeb..a5984e6376af15340fb0e4c929e67c693d204f21 100644
+index 449cf40ea63b34901db63b3e64f720a7b15bd683..418fc2a70ab8a139e7e19dc9814e1c58bd002cb7 100644
 --- a/src/models/glm5-next.cpp
 +++ b/src/models/glm5-next.cpp
-@@ -712,6 +712,8 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
+@@ -711,6 +711,8 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
      ggml_tensor * prev_sel = nullptr;
  
      for (int il = 0; il < n_layer; ++il) {
@@ -575,7 +575,7 @@ index c2b4081518fe8102223e04afff80ae82d6c5adeb..a5984e6376af15340fb0e4c929e67c69
          // Speculative drafters (DFlash, EAGLE3) read the stream-mean residual entering each layer.
          if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
              res->t_layer_inp[il] = build_hc_mean(inpL);
-@@ -785,6 +787,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
+@@ -784,6 +786,7 @@ llama_model_glm5_next::graph::graph(const llm_graph_params & params) :
          inpL = build_hc_post(cur, residual, ffn_hc.post, ffn_hc.comb, il);
          inpL = build_cvec(inpL, il);
          cb(inpL, "l_out", il);
