@@ -35,6 +35,17 @@ Fork PRs may enter native execution after maintainer workflow approval through
 the protected approved-fork controller; other untrusted work remains isolated.
 See the CI skill for admission and cleanup requirements.
 
+Write commit subjects in Conventional Commits v1.0.0
+(`fix(serving): clamp prefill chunks to the admitted batch`). The repository
+squash-merges, so the pull request title becomes the release entry and its
+type decides the release-notes section; the `Check commit convention` CI job
+enforces the title. Add a `Release-Notes: <Section>` trailer in the PR body
+when the type cannot express the section, or `BREAKING CHANGE: <what>` for a
+breaking change. `just check-commits` validates a range before you push. Run
+`just hooks-install` once per clone so commits are
+checked locally before CI sees them; see
+`.agents/skills/release-notes/SKILL.md`.
+
 Default tests are offline and use isolated temporary state. Model and hardware
 qualification is explicit and cannot pass through missing-fixture/device skips.
 Keep all third-party licenses and preserve wire/hash compatibility deliberately.
