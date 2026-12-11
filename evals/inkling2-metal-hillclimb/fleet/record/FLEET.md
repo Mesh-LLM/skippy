@@ -1319,6 +1319,39 @@ When no lab job is in flight, no successor is created (operator directive 20:05Z
 - **The M1 Ultra - INVALID (V4), one re-run.** `job_9fpnhm181ahda6b` ended 00:12:45Z (status succeeded, `ab rc=0`, "done (failed arms: 0)"); its log is copied, reduced to `record/results/fleet-r33-m1ultra.json` and logged to MLflow in the same step (run `70ba118b9cea4c71b494c889d8e05298`). V1 and V2 hold. V4 fails: the spread of main with speculation is 20.4 % (59.39, 59.47, 59.63, 50.57, 54.25, 48.37) and of this change with speculation 27.4 % (55.64, 56.02, 55.66, 42.11, 48.17, 47.52) - both arms drift down over the phase; the depth-0 arms are within the limit (8.6 % and 5.8 %); no run is a dipped run under the rule; the settle was clean (1622 s, one-minute load 1.35; 1.04 at the end; thermal record clean), so there is no label. For the record only, NOT a table number: main 23.473 / 55.278, this change 24.441 / 50.852; paired -8.079 % with speculation (se 2.121 %, 0 of 6 pairs: -6.307, -5.797, -6.656, -16.737, -11.209, -1.767) and +4.217 % without. The first three pairs, before the drift, read -6.7 % to -5.8 %. `draft_n_accepted` per timed run reads 55 for main and 54 for this change, in all six runs of each (55 in every run of both arms on each of the four other devices), with the same output tokens. The one allowed re-run was issued at 00:17:06Z: `jy rerun job_9fpnhm181ahda6b` -> `job_p579depjn4t7w2z`, queued at the read of 00:20:03Z. Its result file will be `fleet-r33-m1ultra-rerun.json`, read by the same rules; an invalid re-run is NOT MEASURED (the row stays empty with the reason). There is no second submit. Nothing is recorded for the device. FLAGGED to the operator: a loss with speculation on this generation is suggested by the invalid job (-6.7 % to -5.8 % in its first three pairs, against +4 % without speculation) and is neither established nor dismissed; this node has dipped over a phase before.
 - **Still in flight at 00:20:03Z:** the M2 Air `job_j5wwajpn9dnrb7t` (running on `macbookair-jxgfd4`), the round-31 M2 Air re-run `job_7y937mapj3qddjk` (queued) and the M1 Ultra re-run `job_p579depjn4t7w2z` (queued). When all six rows are measured or NOT MEASURED, round 33 is closed.
 
+#### Heartbeat created: fleet-watch-22 `6bc0d955` (written 2026-12-11T01:32:03Z)
+
+- `6bc0d955` "fleet-watch-22 (rounds 33 + 31 - the PR table bench: the M1 Ultra re-run and the M2 Air)" was created at 2026-12-11T01:31:16Z by the
+  01:30Z pass of `55458ae7` (fleet-watch-21), at its 8th run of 14, while three lab jobs are in flight (the round-33 M2 Air job
+  `job_j5wwajpn9dnrb7t`, running since 23:25:58Z; the round-33 M1 Ultra re-run `job_p579depjn4t7w2z`, running since 00:35:25Z; the round-31
+  M2 Air re-run `job_7y937mapj3qddjk`, queued). Cron `*/15 * * * *` UTC, maxRuns 14, expires 2026-12-11T07:31:16Z, next fire 01:45Z.
+- Its prompt is `recovery-src/heartbeat-fleet-watch-22-prompt.txt` (written 01:17Z; derived from the verified prompt of `55458ae7`). Verification at
+  01:31:32Z, selected keys only: id, name, cadence, maxRuns, expiry, status, next run, the prompt equal to the file ignoring the trailing
+  newline, the target agent equal to that of `55458ae7`, no run yet - ten of ten hold. The prompt names the three jobs, their result files and the
+  four closed rows of the PR table, and states that the M1 Ultra's re-run is not a first job (never a second re-run).
+- `55458ae7` (fleet-watch-21) is deleted as the last step of the same pass, after this verification (8 of its 14 runs used).
+
+#### Round 33 — the M1 Ultra is NOT MEASURED: its re-run is INVALID by the rule as written (written 2026-12-11T01:49:40Z; jobs `job_p579depjn4t7w2z`, `job_9fpnhm181ahda6b`)
+
+- **The re-run ended 01:37:47Z** (status succeeded; started 00:35:25Z, 62 minutes). Its log is copied (`job-logs/job_p579depjn4t7w2z.log`), reduced to `record/results/fleet-r33-m1ultra-rerun.json` and logged to MLflow in the same step (01:46Z; run `7a17951111d140c29b17764aac59dfc5`; the experiment holds 73 runs for 74 result files). Read by `tools/r33_report.py m1ultra`, the registered rule as written: INVALID (V4 spread) - NOT MEASURED, because the first job was invalid too. Never a second re-run. Ledger line 145.
+- **V1, V2, V3 hold.** V1: nine of nine (`ab rc=0`, "done (failed arms: 0)", no FATAL line, both prepared trees as recorded, "the binaries differ", 24 timed records, 3 repetitions per run, every run served by its binary at its depth), checkout `ac10ed37`. V2: one `ids` value per arm, `280359ac9279c7e0`, in every record at both depths, the same in both binaries; `draft_n_accepted` 55 in every run for main and 54 to 58 for this change. V3: the settle is clean (1501 s after the build, one-minute load 1.49 against the limit 1.5; 0.82 at the end of the timed phase; thermal record clean at both ends) - no label.
+- **V4 fails: the spread of three of the four cells.**
+
+| Job | Cell | The six runs (tok/s) | Spread |
+|---|---|---|---:|
+| first `job_9fpnhm181ahda6b` | main, with speculation | 59.39, 59.47, 59.63, 50.57, 54.25, 48.37 | 20.4 % |
+| first | this change, with speculation | 55.64, 56.02, 55.66, 42.11, 48.17, 47.52 | 27.4 % |
+| first | main, no speculation | 24.34, 22.69, 24.35, 24.11, 22.33, 23.02 | 8.6 % |
+| first | this change, no speculation | 25.04, 25.06, 24.90, 23.88, 23.63, 24.14 | 5.8 % |
+| re-run `job_p579depjn4t7w2z` | main, with speculation | 59.54, 57.31, 47.09, 44.37, 43.15, 44.52 | 33.2 % |
+| re-run | this change, with speculation | 56.15, 48.70, 44.26, 44.95, 41.36, 41.79 | 32.0 % |
+| re-run | main, no speculation | 22.53, 20.61, 20.22, 21.45, 20.88, 22.19 | 10.8 % |
+| re-run | this change, no speculation | 25.16, 17.80, 21.68, 22.37, 22.06, 21.45 | 33.9 % |
+
+- **What the node does.** In both jobs the decode rate falls over the timed phase in both cells with speculation: main 59.39 -> 48.37 and 59.54 -> 44.52; this change 55.64 -> 47.52 and 56.15 -> 41.79. In the re-run the cell "this change, no speculation" also exceeds the limit (33.9 %): a high first run (25.16) and a low second run (17.80) around a level of 21.5 to 22.4. Each arm has several low runs, so the rule's one dipped run does not apply, and no exclusion is possible. The settle record is clean each time, so the label "lower bound (node busy)" does not apply either. The rule as written cannot read this node today; the row is NOT MEASURED.
+- **For the record only - NOT a table number.** First job: main 23.473 / 55.278, this change 24.441 / 50.852 (no / with speculation); paired -8.079 % with speculation (se 2.121 %, 0 of 6 pairs: -6.307, -5.797, -6.656, -16.737, -11.209, -1.767) and +4.217 % without (se 1.569 %, 5 of 6: +2.896, +10.419, +2.241, -0.954, +5.829, +4.873). Re-run: main 21.315 / 49.331, this change 21.753 / 46.201; paired -5.955 % with speculation (se 2.146 %, 1 of 6: -5.698, -15.011, -6.024, +1.309, -4.155, -6.149) and +1.970 % without (se 3.707 %, 4 of 6: +11.700, -13.633, +7.185, +4.249, +5.652, -3.335). Across the two jobs this change reads slower with speculation on 11 of 12 pairs and faster without on 9 of 12; neither reading is valid.
+- **What follows.** PR #404: the M1 Ultra row stays empty and the text under the table states the reason (edited this pass). Round 33 stays open on the M2 Air only (`job_j5wwajpn9dnrb7t`, running). FLAGGED to the operator, never acted on by the agent: the M1 Ultra row needs a new registration whose rule reads a node whose rate falls over the phase - the operator's word (an older open flag); and the two invalid readings agree in sign with speculation (slower) and without (faster).
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)

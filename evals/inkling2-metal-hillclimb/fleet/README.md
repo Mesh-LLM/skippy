@@ -154,7 +154,7 @@ when this was written, so `record/` holds no round-31 measurement yet; the verdi
 the rule as written, per device, when the jobs end (`record/FLEET.md`, Part B,
 2026-12-10T21:56:44Z and 22:00:56Z).
 
-## Round 33 (registered 2026-12-10T23:11:08Z; six jobs submitted 2026-12-10T23:14Z; four rows measured 2026-12-11T00:27Z, two open): the PR table bench, main against this change with and without speculation
+## Round 33 (registered 2026-12-10T23:11:08Z; six jobs submitted 2026-12-10T23:14Z; four rows measured 2026-12-11T00:27Z; the M1 Ultra not measured 2026-12-11T01:49Z; the M2 Air open): the PR table bench, main against this change with and without speculation
 
 The performance table of PR #404 has four cells per device: main without and with speculation, this change
 without and with speculation. Only "main, with speculation" was measured before this round (round 30), and
@@ -197,10 +197,13 @@ stopped waiting after 2410 s at a one-minute load of 2.01 against the limit of 1
 (interleaved, they compare with each other). On the M5 Pro B the node drifted in the last two repetitions, main more than this
 change; the first three pairs read +1.4 % to +1.5 %, and the row keeps its measured mean by the rule as written.
 
-The M1 Ultra's first job `job_9fpnhm181ahda6b` is INVALID by the rule as written (V4: both cells with speculation scatter by more
-than 12 % as the node drifts down over the phase), so nothing is recorded for the device and its one re-run `job_p579depjn4t7w2z`
-was issued at 00:17:06Z. The M2 Air job `job_j5wwajpn9dnrb7t` was still running at 00:20Z. Their rows stay empty until their jobs
-are read.
+**The M1 Ultra is not measured (Part B, 2026-12-11T01:49:40Z).** Its first job `job_9fpnhm181ahda6b` is INVALID by the rule as written
+(V4: both cells with speculation scatter by more than 12 % as the node drifts down over the phase), and so is its one re-run
+`job_p579depjn4t7w2z` (ended 01:37:47Z; the spreads of its four cells are 33.2 %, 32.0 %, 33.9 % and 10.8 % for main with
+speculation, this change with, this change without, main without): on that node the decode rate falls over the timed phase in both jobs,
+the settle and thermal records are clean, and no single run accounts for it. The row stays empty and the PR body states the reason;
+never a second re-run. For the record only, not a table number: the re-run reads main 21.315 / 49.331, this change 21.753 / 46.201. The M2 Air
+job `job_j5wwajpn9dnrb7t` was still running at 01:45Z; its row stays empty until the job is read.
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 
