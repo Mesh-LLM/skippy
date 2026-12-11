@@ -31,3 +31,4 @@
 0031-skippy-export-resident-kv-in-bounded-slices.patch
 0032-skippy-bump-abi-for-resident-cache-slices.patch
 0033-models-register-inkling2-recurrent-state-effects.patch
+0034-models-add-inkling2-synthetic-graph-contracts.patch

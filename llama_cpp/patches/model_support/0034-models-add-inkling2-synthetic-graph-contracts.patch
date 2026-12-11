@@ -1,0 +1,333 @@
+From 6d1a30f0f0b6f5c2f3f5b7e9d1c3a5b7f9e1d3c5 Mon Sep 17 00:00:00 2001
+From: Skippy <build@skippy.local>
+Date: Fri, 11 Dec 2026 10:40:00 +1100
+Subject: [PATCH] models: add inkling2 synthetic graph contracts
+
+Inkling 2 had no graph contract, so the stage planner never saw its
+attention shape and two gaps went unnoticed: the relative position bias
+gathers read request inputs that no request binding named, which made
+the planner reject every inkling2 graph, and nothing recorded that a
+looped trunk cannot be sliced.
+
+- test-llama-archs: --graph-contract gives inkling2 and inkling2_loop the
+  production geometry of Inkling 2 Mini (24 heads of 128 with 8 KV heads,
+  128 experts with 8 active, relative extent 1024, attention blocks of
+  six, three passes over the middle twelve layers); the block size key
+  stays in the shared metadata block, so every family that reads it
+  (kimi-k3, kimi-k31, inkling2) still gets it
+- test-graph-contract-fixture and graph_contract_models: a looped trunk
+  reports one cache slot per extra core visit
+- llama-graph: register the two relative position inputs of the hybrid
+  ISWA relative attention bundle
+- block_boundaries: name a re-entry from an earlier block exit as a
+  looped trunk
+- graph_contract_cases: inkling2 runs the full contract, inkling2_loop
+  pins the rejection
+
+No node changes: the same graph is built in the same order.
+---
+ src/llama-graph.cpp                         |  4 ++
+ src/skippy/block_boundaries.cpp             | 10 ++++-
+ src/skippy/tests/graph_contract_cases.cmake | 28 ++++++++++++
+ src/skippy/tests/graph_contract_models.cpp  | 29 ++++++++++++-
+ src/skippy/tests/noalloc_graph_planning.cpp | 15 +++++++
+ tests/test-graph-contract-fixture.h         | 11 ++++-
+ tests/test-llama-archs.cpp                  | 67 +++++++++++++++++++++++------
+ 7 files changed, 148 insertions(+), 16 deletions(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 8d502e907..d08b33f1f 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -5520,6 +5520,10 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
+     ggml_set_input(inp->self_rel_pos_swa);
+     ggml_set_name(inp->self_rel_pos_swa, "attn_inp_rel_pos_swa");
+ 
++    // the bias gather reads the position of each cell of the K/V view, like the cell indices above
++    request_input(inp->self_rel_pos, "attention.base.relative_positions");
++    request_input(inp->self_rel_pos_swa, "attention.swa.relative_positions");
++
+     return (llm_graph_input_mem_hybrid_iswa_rel *) res->add_input(std::move(inp));
+ }
+ 
+diff --git a/src/skippy/block_boundaries.cpp b/src/skippy/block_boundaries.cpp
+index e72a49b0c..12bd49ffe 100644
+--- a/src/skippy/block_boundaries.cpp
++++ b/src/skippy/block_boundaries.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "ggml.h"
+ 
++#include <algorithm>
+ #include <cinttypes>
+ #include <cstdio>
+ 
+@@ -54,7 +55,14 @@ bool skippy_validate_block_boundaries(
+             return false;
+         }
+         if (prev_exit != nullptr && entry.tensor != prev_exit) {
+-            error = boundary_error("layer %" PRId32 " entry does not chain from the previous exit", layer);
++            // a looped trunk restarts from the output of a block before the previous one
++            const bool reenters = std::any_of(boundaries.begin(), boundaries.begin() + (index - 2),
++                    [&](const skippy_block_boundary & earlier) {
++                        return earlier.kind == skippy_block_boundary_kind::exit && earlier.tensor == entry.tensor;
++                    });
++            error = reenters
++                    ? boundary_error("layer %" PRId32 " entry re-enters an earlier block exit; a looped trunk is not a linear block chain", layer)
++                    : boundary_error("layer %" PRId32 " entry does not chain from the previous exit", layer);
+             return false;
+         }
+         prev_exit = exit.tensor;
+diff --git a/src/skippy/tests/graph_contract_cases.cmake b/src/skippy/tests/graph_contract_cases.cmake
+index 725b75ad2..ee5f27b10 100644
+--- a/src/skippy/tests/graph_contract_cases.cmake
++++ b/src/skippy/tests/graph_contract_cases.cmake
+@@ -181,3 +181,31 @@ add_test(NAME skippy_laguna_stage_layer_inputs COMMAND skippy-graph-build-inputs
+     "${SKIPPY_MODEL_FIXTURE_DIR}/contract-laguna/graph-contract.gguf" 2,14,26,34,40)
+ set_tests_properties(skippy_laguna_stage_layer_inputs PROPERTIES
+     FIXTURES_REQUIRED contract-laguna TIMEOUT 900)
++
++# Inkling 2 Mini has no registry-backed family row: its weights are far too
++# large for the fixture battery. Keep the production trunk depth, width, head
++# geometry, expert count and attention blocks of inkling2 in one synthetic lane
++# and the looped trunk of inkling2_loop, the architecture of the released
++# model, in another, so neither can be mistaken for a real-artifact
++# certification. Every pass of a looped trunk restarts from the prelude output,
++# so the stage planner has no linear block chain through it: that lane pins the
++# rejection instead of a split contract.
++set(inkling2_contract_dir "${SKIPPY_MODEL_FIXTURE_DIR}/contract-inkling2-synthetic")
++file(MAKE_DIRECTORY "${inkling2_contract_dir}")
++add_test(NAME skippy_generate_contract_inkling2_synthetic COMMAND skippy-model-fixture-generator
++    --arch inkling2 --graph-contract 24 2304 --contract-mtp 0 --out "${inkling2_contract_dir}")
++set_tests_properties(skippy_generate_contract_inkling2_synthetic PROPERTIES FIXTURES_SETUP contract-inkling2-synthetic)
++add_test(NAME skippy_graph_contract_inkling2_synthetic COMMAND skippy-graph-contract-models
++    "${inkling2_contract_dir}/graph-contract.gguf" causal)
++set_tests_properties(skippy_graph_contract_inkling2_synthetic PROPERTIES
++    FIXTURES_REQUIRED contract-inkling2-synthetic TIMEOUT 900)
++
++set(inkling2_mini_contract_dir "${SKIPPY_MODEL_FIXTURE_DIR}/contract-inkling2-mini-synthetic")
++file(MAKE_DIRECTORY "${inkling2_mini_contract_dir}")
++add_test(NAME skippy_generate_contract_inkling2_mini_synthetic COMMAND skippy-model-fixture-generator
++    --arch inkling2_loop --graph-contract 24 2304 --contract-mtp 0 --out "${inkling2_mini_contract_dir}")
++set_tests_properties(skippy_generate_contract_inkling2_mini_synthetic PROPERTIES FIXTURES_SETUP contract-inkling2-mini-synthetic)
++add_test(NAME skippy_graph_contract_inkling2_mini_synthetic COMMAND skippy-graph-contract-models
++    "${inkling2_mini_contract_dir}/graph-contract.gguf" looped-trunk-rejection)
++set_tests_properties(skippy_graph_contract_inkling2_mini_synthetic PROPERTIES
++    FIXTURES_REQUIRED contract-inkling2-mini-synthetic TIMEOUT 900)
+diff --git a/src/skippy/tests/graph_contract_models.cpp b/src/skippy/tests/graph_contract_models.cpp
+index 5dd31d608..072509f14 100644
+--- a/src/skippy/tests/graph_contract_models.cpp
++++ b/src/skippy/tests/graph_contract_models.cpp
+@@ -33,7 +33,16 @@ static int run_contract(int argc, char ** argv) {
+     const std::string mtp_key = std::string(arch) + ".nextn_predict_layers";
+     const int64_t mtp_index = gguf_find_key(metadata.get(), mtp_key.c_str());
+     const int32_t mtp_layers = mtp_index < 0 ? 0 : gguf_get_val_u32(metadata.get(), mtp_index);
+-    const int32_t layers = gguf_get_val_u32(metadata.get(), gguf_find_key(metadata.get(), layers_key.c_str())) - mtp_layers;
++    int32_t layers = gguf_get_val_u32(metadata.get(), gguf_find_key(metadata.get(), layers_key.c_str())) - mtp_layers;
++    // a looped trunk visits its core several times, and the loader adds one cache slot per extra visit
++    const auto loop_value = [&](const char * key) -> int64_t {
++        const int64_t index = gguf_find_key(metadata.get(), (std::string(arch) + "." + key).c_str());
++        return index < 0 ? -1 : gguf_get_val_u32(metadata.get(), index);
++    };
++    const int64_t loop_start = loop_value("loop.start"), loop_end = loop_value("loop.end"), loop_count = loop_value("loop.count");
++    if (loop_start >= 0 && loop_end >= 0 && loop_count >= 0) {
++        layers += (loop_count - 1) * (loop_end - loop_start);
++    }
+     const std::string mode = argc == 3 ? argv[2] : "causal";
+     const int32_t shared_tail = mode == "shared-kv-18" ? 18 : mode == "shared-kv-22" ? 22 : layers;
+     std::vector<skippy_stage_planner_tensor_v1> tensors;
+@@ -75,6 +84,24 @@ static int run_contract(int argc, char ** argv) {
+         return 1;
+     }
+     check_invalid_contract_requests(planner, config, layers);
++    if (mode == "looped-trunk-rejection") {
++        // every pass of a looped trunk restarts from the prelude output, so no range of it is a linear block chain
++        for (int32_t start = 0; start < layers; ++start) {
++            for (const int32_t end : { start + 1, layers }) {
++                skippy_stage_plan * rejected = nullptr;
++                status = skippy_stage_planner_realize_v1(planner, start, end, &rejected, &error);
++                if (status != SKIPPY_STATUS_UNSUPPORTED || rejected != nullptr || error == nullptr ||
++                        std::string(error->message).find("a looped trunk is not a linear block chain") == std::string::npos) {
++                    skippy_stage_plan_free(rejected);
++                    skippy_error_free(error);
++                    throw std::runtime_error("looped trunk must be rejected as a non-linear block chain");
++                }
++                skippy_error_free(error);
++                error = nullptr;
++            }
++        }
++        return 0;
++    }
+     if (mode == "encoder-decoder-rejection") {
+         for (int32_t start = 0; start < layers; ++start) {
+             skippy_stage_plan * rejected = nullptr;
+diff --git a/src/skippy/tests/noalloc_graph_planning.cpp b/src/skippy/tests/noalloc_graph_planning.cpp
+index 19c998e6a..d9960454a 100644
+--- a/src/skippy/tests/noalloc_graph_planning.cpp
++++ b/src/skippy/tests/noalloc_graph_planning.cpp
+@@ -1004,6 +1004,21 @@ static bool check_boundary_validation_rejects() {
+             return false;
+         }
+     }
++    // a looped trunk re-enters from an earlier block exit instead of the previous one
++    const std::vector<skippy_block_boundary> looped = {
++        {skippy_block_boundary_kind::entry, 0, &a},
++        {skippy_block_boundary_kind::exit,  0, &b},
++        {skippy_block_boundary_kind::entry, 1, &b},
++        {skippy_block_boundary_kind::exit,  1, &c},
++        {skippy_block_boundary_kind::entry, 2, &b},
++        {skippy_block_boundary_kind::exit,  2, &a},
++    };
++    error.clear();
++    if (skippy_validate_block_boundaries(looped, 0, 3, error) ||
++            error != "layer 2 entry re-enters an earlier block exit; a looped trunk is not a linear block chain") {
++        std::fprintf(stderr, "looped trunk boundary chain was not rejected for its re-entry: %s\n", error.c_str());
++        return false;
++    }
+     return true;
+ }
+ 
+diff --git a/tests/test-graph-contract-fixture.h b/tests/test-graph-contract-fixture.h
+index 252811ec1..a1203f841 100644
+--- a/tests/test-graph-contract-fixture.h
++++ b/tests/test-graph-contract-fixture.h
+@@ -117,7 +117,16 @@ static int save_graph_contract_fixture(llm_arch arch, const std::string & out, u
+     }
+     const uint32_t runtime_width = arch == LLM_ARCH_DEEPSEEK4
+             ? model->hparams.n_embd : model->hparams.n_embd_out();
+-    if (model->hparams.n_layer() != layers || (model->hparams.router_layer >= 0 ? 0 : model->hparams.n_layer_nextn) != mtp_layers ||
++    // a looped trunk visits its core several times, and the loader adds one cache slot per extra visit
++    uint32_t slots = layers;
++    const int32_t loop_start = gguf_find_key(metadata.get(), llama_arch_kv_name(arch, LLM_KV_LOOP_START).c_str());
++    const int32_t loop_end   = gguf_find_key(metadata.get(), llama_arch_kv_name(arch, LLM_KV_LOOP_END).c_str());
++    const int32_t loop_count = gguf_find_key(metadata.get(), llama_arch_kv_name(arch, LLM_KV_LOOP_COUNT).c_str());
++    if (loop_start >= 0 && loop_end >= 0 && loop_count >= 0) {
++        slots += (gguf_get_val_u32(metadata.get(), loop_count) - 1) *
++                (gguf_get_val_u32(metadata.get(), loop_end) - gguf_get_val_u32(metadata.get(), loop_start));
++    }
++    if (model->hparams.n_layer() != slots || (model->hparams.router_layer >= 0 ? 0 : model->hparams.n_layer_nextn) != mtp_layers ||
+             runtime_width != width) {
+         throw std::runtime_error("synthetic runtime dimensions differ from canary registry");
+     }
+diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
+index a66d76a91..b428f464d 100644
+--- a/tests/test-llama-archs.cpp
++++ b/tests/test-llama-archs.cpp
+@@ -301,6 +301,10 @@ static gguf_context_ptr get_gguf_ctx(
+     uint32_t n_head  = 2;
+     uint32_t n_ff    = 384;
+     uint32_t n_layer = 2;
++    // Inkling 2 Mini's production geometry. A contract fixture keeps the trunk
++    // depth and width it is given and takes the model's heads, experts, loop core
++    // and attention shapes; without a contract the small toy shape stays.
++    const bool inkling2_contract = contract_layers != 0 && (arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP);
+     if (arch == LLM_ARCH_LLAMA4) {
+         n_layer = 4; // hparams.n_no_rope_layer_step is hard-coded to 4
+     } else if (arch == LLM_ARCH_MAION_CODER) {
+@@ -380,6 +384,10 @@ static gguf_context_ptr get_gguf_ctx(
+         n_head  = 4;
+         n_ff    = 24;
+         n_layer = 3;
++        if (inkling2_contract) {
++            n_head = 24; // 128-wide heads
++            n_ff   = 1152;
++        }
+     }
+ 
+     if (arch == LLM_ARCH_GLM_DSA) {
+@@ -407,6 +415,9 @@ static gguf_context_ptr get_gguf_ctx(
+         n_head = n_embd / 128;
+         n_head_kv = 2;
+     }
++    if (inkling2_contract) {
++        n_head_kv = 8;
++    }
+     if (arch == LLM_ARCH_BEAM) {
+         n_head    = 4;
+         n_head_kv = 2;
+@@ -882,19 +893,42 @@ static gguf_context_ptr get_gguf_ctx(
+ 
+     if (arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP) {
+         const bool loop = arch == LLM_ARCH_INKLING2_LOOP;
+-        ms.add_kv(LLM_KV_ATTENTION_RELATIVE_LENGTH,   uint32_t(4));
+-        ms.add_kv(LLM_KV_ATTENTION_RELATIVE_EXTENT,   uint32_t(16));
+-        ms.add_kv(LLM_KV_ATTENTION_QK_CLIP,           0.25f);
+-        ms.add_kv(LLM_KV_ATTENTION_RELATIVE_CLIP,     0.1f);
+-        ms.add_kv(LLM_KV_ATTENTION_LOG_SCALE_FLOOR,   uint32_t(4));
++        // the inkling2_loop core boundaries must be multiples of the block size
++        const uint32_t block = inkling2_contract ? 6 : loop ? 1 : 12;
++        ms.add_kv(LLM_KV_ATTENTION_RELATIVE_LENGTH,   uint32_t(inkling2_contract ? 16 : 4));
++        ms.add_kv(LLM_KV_ATTENTION_RELATIVE_EXTENT,   uint32_t(inkling2_contract ? 1024 : 16));
++        ms.add_kv(LLM_KV_ATTENTION_QK_CLIP,           inkling2_contract ? 22.627416610717773f : 0.25f);
++        ms.add_kv(LLM_KV_ATTENTION_RELATIVE_CLIP,     inkling2_contract ? 8.0f : 0.1f);
++        ms.add_kv(LLM_KV_ATTENTION_LOG_SCALE_FLOOR,   uint32_t(inkling2_contract ? 8192 : 4));
+         ms.add_kv(LLM_KV_ATTENTION_LOG_SCALE_ALPHA,   0.1f);
+-        ms.add_kv(LLM_KV_ATTN_RES_BLOCK_SIZE,         uint32_t(2));
++        if (inkling2_contract) {
++            // the attention projections are not square: 24 heads and 8 KV heads of 128
++            const uint32_t head = 128;
++            ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH,       head);
++            ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH,     head);
++            ms.add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW,   uint32_t(1024));
++            ms.add_kv(LLM_KV_ATTENTION_KEY_LENGTH_SWA,   head);
++            ms.add_kv(LLM_KV_ATTENTION_VALUE_LENGTH_SWA, head);
++        }
+         if (loop) {
+-            // prelude 0, core 1, coda 2; the loader adds slot 3 for the second pass over the core
+-            ms.add_kv(LLM_KV_LOOP_START,     uint32_t(1));
+-            ms.add_kv(LLM_KV_LOOP_END,       uint32_t(2));
+-            ms.add_kv(LLM_KV_LOOP_COUNT,     uint32_t(2));
+-            ms.add_kv(LLM_KV_LOOP_GATE_RANK, uint32_t(8));
++            if (inkling2_contract) {
++                // Inkling 2 Mini: three passes over the middle half of the trunk
++                const uint32_t core  = (contract_layers / 2) / block * block;
++                const uint32_t start = core == 0 ? 0 : (contract_layers - core) / 2 / block * block;
++                if (core == 0 || start == 0) {
++                    throw std::runtime_error("inkling2_loop graph contract needs at least four attention blocks of layers");
++                }
++                ms.add_kv(LLM_KV_LOOP_START,     start);
++                ms.add_kv(LLM_KV_LOOP_END,       start + core);
++                ms.add_kv(LLM_KV_LOOP_COUNT,     uint32_t(3));
++                ms.add_kv(LLM_KV_LOOP_GATE_RANK, uint32_t(64));
++            } else {
++                // prelude 0, core 1, coda 2; the loader adds slot 3 for the second pass over the core
++                ms.add_kv(LLM_KV_LOOP_START,     uint32_t(1));
++                ms.add_kv(LLM_KV_LOOP_END,       uint32_t(2));
++                ms.add_kv(LLM_KV_LOOP_COUNT,     uint32_t(2));
++                ms.add_kv(LLM_KV_LOOP_GATE_RANK, uint32_t(8));
++            }
+             ms.add_kv(LLM_KV_LOOP_VARYING,   false);
+         }
+         ms.add_kv(LLM_KV_SHORTCONV_L_CACHE,           uint32_t(4));
+@@ -908,7 +942,8 @@ static gguf_context_ptr get_gguf_ctx(
+         ms.add_kv(LLM_KV_EXPERT_USED_COUNT,           uint32_t(2));
+         std::vector<bool> pattern(n_layer);
+         for (uint32_t i = 0; i < n_layer; ++i) {
+-            pattern[i] = i % 2 == 0;
++            // the contract shape: the last layer of every attention block attends in full
++            pattern[i] = inkling2_contract ? (i + 1) % block != 0 : i % 2 == 0;
+         }
+         std::vector<uint8_t> values(pattern.begin(), pattern.end());
+         gguf_set_arr_data(ret.get(), llama_arch_kv_name(arch, LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN).c_str(), GGUF_TYPE_BOOL, values.data(), values.size());
+@@ -966,6 +1001,12 @@ static gguf_context_ptr get_gguf_ctx(
+         }
+     }
+ 
++    if (inkling2_contract) {
++        // the production expert count; the generic MoE shape above is the small toy one
++        ms.add_kv(LLM_KV_EXPERT_COUNT,      uint32_t(128));
++        ms.add_kv(LLM_KV_EXPERT_USED_COUNT, uint32_t(8));
++    }
++
+     if (arch == LLM_ARCH_BEAM) {
+         ms.add_kv(LLM_KV_EXPERT_COUNT,            uint32_t(8));
+         ms.add_kv(LLM_KV_EXPERT_GROUP_COUNT,      uint32_t(4));
+@@ -1025,7 +1066,7 @@ static gguf_context_ptr get_gguf_ctx(
+     ms.add_kv(LLM_KV_SHORTCONV_L_CACHE,           uint32_t(3));
+     ms.add_kv(LLM_KV_RESIDUAL_SCALE,              3.5565588200778455f);
+     // the inkling2_loop core boundaries must be multiples of the block size
+-    ms.add_kv(LLM_KV_ATTN_RES_BLOCK_SIZE,         uint32_t(arch == LLM_ARCH_INKLING2_LOOP ? 1 : 12));
++    ms.add_kv(LLM_KV_ATTN_RES_BLOCK_SIZE,         uint32_t(inkling2_contract ? 6 : arch == LLM_ARCH_INKLING2_LOOP ? 1 : 12));
+     ms.add_kv(LLM_KV_ACTIVATION_SITU_BETA,        4.0f);
+     ms.add_kv(LLM_KV_ACTIVATION_SITU_LINEAR_BETA, 25.0f);
+     ms.add_kv(LLM_KV_KDA_GATE_LOWER_BOUND,        -5.0f);
