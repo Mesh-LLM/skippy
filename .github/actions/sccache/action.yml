@@ -135,7 +135,22 @@ runs:
           findmnt --noheadings --output TARGET --mountpoint /home/runner/.cache/sccache
         fi
         "$sccache_path" --stop-server >/dev/null 2>&1 || true
-        "$sccache_path" --start-server
+        started=false
+        for delay in 1 2 4 ""; do
+          if "$sccache_path" --start-server; then
+            started=true
+            break
+          fi
+          "$sccache_path" --stop-server >/dev/null 2>&1 || true
+          if [[ -n "$delay" ]]; then
+            echo "::warning::sccache --start-server failed; retrying in ${delay}s" >&2
+            sleep "$delay"
+          fi
+        done
+        if [[ "$started" != true ]]; then
+          echo "::error::sccache --start-server failed after 4 attempts."
+          exit 1
+        fi
         "$sccache_path" --zero-stats
         {
           if [[ -z "$NATIVE_WINDOWS_CUDA_NAMESPACE" ]]; then
