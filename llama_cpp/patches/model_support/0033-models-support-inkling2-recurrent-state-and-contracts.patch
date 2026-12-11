@@ -26,21 +26,21 @@ The whole inkling2 family support in one model-support patch:
 Consolidates the former 0033, 0034 and 0035 model-support patches. The
 loop graph's block boundaries stay in the generated family shard 0081,
 where the rewriter emits them.
-
 ---
- src/CMakeLists.txt                          | 16 ++++-
- src/llama-graph.cpp                         |  4 ++
- src/models/inkling2.cpp                     | 15 ++---
- src/models/models.h                         |  3 +-
- src/skippy/block_boundaries.cpp             | 10 +++-
- src/skippy/state_memory.cpp                 |  3 +
- src/skippy/tests/graph_contract_cases.cmake | 28 +++++++++
- src/skippy/tests/graph_contract_models.cpp  | 29 ++++++++-
- src/skippy/tests/noalloc_graph_planning.cpp | 15 +++++
- src/skippy/tests/recurrent_retention.cpp    | 93 +++++++++++++++++++++++++----
- tests/test-graph-contract-fixture.h         | 11 +++-
- tests/test-llama-archs.cpp                  | 67 +++++++++++++++++----
- 12 files changed, 257 insertions(+), 37 deletions(-)
+ src/CMakeLists.txt                          |  16 ++-
+ src/llama-graph.cpp                         |   4 +
+ src/models/inkling2.cpp                     |  15 +--
+ src/models/models.h                         |   3 +-
+ src/skippy/block_boundaries.cpp             |  10 +-
+ src/skippy/state_memory.cpp                 |   3 +
+ src/skippy/tests/graph_contract_cases.cmake |  28 +++++
+ src/skippy/tests/graph_contract_models.cpp  |  29 +++++-
+ src/skippy/tests/noalloc_graph_planning.cpp |  15 +++
+ src/skippy/tests/recurrent_retention.cpp    | 109 +++++++++++++++++---
+ tests/test-graph-contract-fixture.h         |  11 +-
+ tests/test-llama-archs.cpp                  |  67 +++++++++---
+ 12 files changed, 271 insertions(+), 39 deletions(-)
+
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
 index 32db33f3c..b76652826 100644
 --- a/src/CMakeLists.txt
@@ -323,7 +323,7 @@ index 19c998e6a..d9960454a 100644
  }
  
 diff --git a/src/skippy/tests/recurrent_retention.cpp b/src/skippy/tests/recurrent_retention.cpp
-index fa982d575..f95837f98 100644
+index fa982d575..0f2927903 100644
 --- a/src/skippy/tests/recurrent_retention.cpp
 +++ b/src/skippy/tests/recurrent_retention.cpp
 @@ -158,7 +158,7 @@ Trace teacher_trace(skippy_session * session) {
@@ -416,16 +416,19 @@ index fa982d575..f95837f98 100644
      fresh_context_restore(path, config, saved, reference);
      return reference;
  }
-@@ -343,6 +380,8 @@ Trace decode_rows(skippy_model * model, const std::vector<llama_seq_id> & seqs,
+@@ -343,6 +380,11 @@ Trace decode_rows(skippy_model * model, const std::vector<llama_seq_id> & seqs,
  
  // A batch of other rows takes other kernels than a batch of one sequence on some GPU backends,
  // so this compares as live_graph_reference.h compares logits across graph shapes: 1e-5 relative.
-+// A model can amplify that arithmetic past 1e-5, so the budget grows with the error of listing the
-+// sequences of the same batches in another order, where no grouping or rollback decision differs.
++// A model can amplify that arithmetic past 1e-5, so each execution's budget grows with the other
++// execution's error against the apart rows arranged in its own listing order. The reordered
++// execution's listing decides no grouping or rollback, so its error against those rows is the
++// model's cross-shape arithmetic — and the reordered execution is judged under a budget grown the
++// same way, so a wrong row can never enlarge the tolerance it is judged under.
  constexpr float batch_shape_limit = 1e-5f;
  
  float row_difference(const std::vector<float> & reference, const std::vector<float> & candidate) {
-@@ -371,32 +410,59 @@ void set_grouped_replay_environment(const char * value) {
+@@ -371,54 +413,93 @@ void set_grouped_replay_environment(const char * value) {
  // itself. The reference decodes the same tokens one sequence per batch: the rows, the rollbacks
  // each memory accepts and what the next step replays must all match. With rs_replay the steps
  // group only when LLAMA_GROUPED_UBATCH_REPLAY is set, and split as before when it is not.
@@ -470,24 +473,36 @@ index fa982d575..f95837f98 100644
          CHECK(grouped || equal_step ? ubatches == 1 : ubatches > 1);
 +        split_ubatches += ubatches;
 +        const Trace shuffled = decode_rows(reordered.value, reversed, past, step.take);
-+        std::array<size_t, mixed_lanes> shuffled_row{};
-+        size_t row = 0;
-+        for (const auto seq : reversed) {
-+            shuffled_row[seq] = row;
-+            row += step.take[seq];
-+        }
-+        row = 0;
++        std::array<Trace, mixed_lanes> apart_rows;
 +        for (const auto seq : seqs) {
-+            for (size_t token = 0; token < step.take[seq]; ++token) {
-+                order_noise = std::max(order_noise,
-+                        row_difference(mixed[row + token], shuffled[shuffled_row[seq] + token]));
-+            }
-+            row += step.take[seq];
++            apart_rows[seq] = decode_rows(apart.value, {seq}, past, step.take);
 +        }
          Trace reference;
          for (const auto seq : seqs) {
-             const Trace rows = decode_rows(apart.value, {seq}, past, step.take);
-@@ -411,14 +477,17 @@ void mixed_steps_match_apart(const char * path, uint32_t retention, bool grouped
+-            const Trace rows = decode_rows(apart.value, {seq}, past, step.take);
+-            reference.insert(reference.end(), rows.begin(), rows.end());
++            reference.insert(reference.end(), apart_rows[seq].begin(), apart_rows[seq].end());
+         }
+         CHECK(reference.size() == mixed.size());
+         maximum = std::transform_reduce(reference.begin(), reference.end(), mixed.begin(), maximum,
+                 [](float a, float b) { return std::max(a, b); }, row_difference);
++        // The reordered execution is judged against the apart rows arranged in its own listing
++        // order — the same reference the grouped execution is judged by, never the other
++        // candidate: a candidate-vs-candidate difference would let one execution's wrong rows
++        // enlarge the very budget both are judged under.
++        Trace reference_shuffled;
++        reference_shuffled.reserve(reference.size());
++        for (const auto seq : reversed) {
++            reference_shuffled.insert(reference_shuffled.end(), apart_rows[seq].begin(),
++                    apart_rows[seq].end());
++        }
++        CHECK(reference_shuffled.size() == shuffled.size());
++        order_noise = std::transform_reduce(reference_shuffled.begin(), reference_shuffled.end(),
++                shuffled.begin(), order_noise,
++                [](float a, float b) { return std::max(a, b); }, row_difference);
+         for (const auto seq : seqs) {
+             past[seq] += static_cast<llama_pos>(step.take[seq]);
+             if (step.reject[seq] == 0) { continue; }
              const llama_pos kept = past[seq] - static_cast<llama_pos>(step.reject[seq]);
              const bool rejected = llama_memory_seq_rm(llama_get_memory(together.value->ctx), seq, kept, -1);
              CHECK(rejected == llama_memory_seq_rm(llama_get_memory(apart.value->ctx), seq, kept, -1));
@@ -500,11 +515,17 @@ index fa982d575..f95837f98 100644
 -    std::fprintf(stderr, "MIXED_STEPS retention=%u grouped=%d steps=%zu max_rel=%.9g limit=%.9g\n",
 -            retention, grouped ? 1 : 0, mixed_steps.size(), maximum, batch_shape_limit);
 -    CHECK(maximum <= batch_shape_limit);
++    // Each budget grows with the other execution's reference-anchored error — the model's
++    // measured cross-shape arithmetic for a listing this comparison does not decide. A wrong
++    // grouped row no longer enlarges the tolerance it is judged under, and a wrong reordered row
++    // is rejected outright under the same rule.
 +    const float limit = batch_shape_limit + recompute_factor * order_noise;
++    const float reordered_limit = batch_shape_limit + recompute_factor * maximum;
 +    std::fprintf(stderr, "MIXED_STEPS retention=%u grouped=%d steps=%zu ubatches=%zu max_rel=%.9g "
 +            "order=%.9g limit=%.9g\n",
 +            retention, grouped ? 1 : 0, mixed_steps.size(), split_ubatches, maximum, order_noise, limit);
 +    CHECK(maximum <= limit);
++    CHECK(order_noise <= reordered_limit);
  }
  
  void defaults(const char * path) {
@@ -652,3 +673,6 @@ index a66d76a91..b428f464d 100644
      ms.add_kv(LLM_KV_ACTIVATION_SITU_BETA,        4.0f);
      ms.add_kv(LLM_KV_ACTIVATION_SITU_LINEAR_BETA, 25.0f);
      ms.add_kv(LLM_KV_KDA_GATE_LOWER_BOUND,        -5.0f);
+-- 
+2.56.1
+

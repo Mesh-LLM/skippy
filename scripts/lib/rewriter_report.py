@@ -35,9 +35,10 @@ def load(path, idempotence=False):
             # rewriter must prove it: no exemption file admits a builder the
             # rewriter could not, because a builder shipped without the block
             # boundaries it needs fails silently at run time.
-            proof = builder.get("proof") or {}
-            evidence = proof.get("scope_evidence")
-            if (proof.get("execution_scope") != "multiple_sequential_layer_domains"
+            proof = builder.get("proof")
+            evidence = proof.get("scope_evidence") if isinstance(proof, dict) else None
+            if (not isinstance(proof, dict)
+                    or proof.get("execution_scope") != "multiple_sequential_layer_domains"
                     or not isinstance(evidence, list)
                     or not any(isinstance(item, str) and item.strip() for item in evidence)):
                 raise ValueError(

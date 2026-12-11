@@ -225,11 +225,11 @@ int main(int argc, char **argv) {
           "cannot prove the delegated visit counter for layer domains: model.n_layers_per_stack");
     // Delegated domains that provably cannot chain are whole-model: the
     // stack is re-entered on a tensor mixed after the previous exit, or the
-    // loop's back edge rebinds the carrier through a memory read.
+    // loop's back edge rebinds the carrier through a distinct replacement.
     for (const auto &entry :
          {std::pair{"delegated-mixed.cpp",
                     "intervened_domain_activation: model_delegated_mixed::graph::build_stack is re-entered with ggml_add(zH, zL) instead of the previous domain's exit"},
-          std::pair{"delegated-rebound.cpp",
+          std::pair{"delegated-rebound-write.cpp",
                     "intervened_domain_activation: inpL is rebound between model_delegated_rebound::graph::build_pass invocations: ggml_tensor *retrieved = read_back(&inpL);"}}) {
       auto report = invoke(tool, root, temp / (std::string(entry.first) + ".json"), entry.first);
       const auto &record = builder(report);
@@ -241,6 +241,11 @@ int main(int argc, char **argv) {
               std::string(entry.first) + ": whole-model proof mismatch");
       std::cout << "PASS " << entry.first << '\n';
     }
+    // A pointer parameter whose body never replaces the pointee (`*x = *x`)
+    // is not rebind evidence: the domains chain, the intervention proof
+    // finds nothing, and the visit counter refuses the plan.
+    check(tool, root, temp, "delegated-rebound.cpp", "unsupported_shape", {},
+          "cannot prove the delegated visit counter for layer domains: model.n_layers_per_stack");
     auto delegatedVisits = invoke(tool, root, temp / "delegated-visits.json", "delegated-visits.cpp");
     const auto &delegatedVisitsRecord = builder(delegatedVisits);
     auto delegatedVisitsKinds = editKinds(delegatedVisitsRecord);
@@ -257,10 +262,35 @@ int main(int argc, char **argv) {
     for (auto expected : {"begin_block(cur, visit);\n    t_layer_inp[visit++]",
                           "end_block(cur, visit - 1);\n      continue;"})
       require(delegatedVisitsSource.find(expected) != std::string::npos, "missing delegated visit transformation");
+    // The ordinal on every terminal exit matters as much as the pair count:
+    // a generator that emitted `end_block(cur, visit)` at all three loop
+    // tails would pass the checks above, so count each domain's pair and
+    // reject any exit that carries the post-increment ordinal instead of
+    // the slot the domain covered.
+    const auto occurrences = [](const std::string &haystack,
+                                const std::string &needle) {
+      size_t count = 0;
+      for (size_t at = haystack.find(needle); at != std::string::npos;
+           at = haystack.find(needle, at + needle.size())) {
+        count += 1;
+      }
+      return count;
+    };
+    require(occurrences(delegatedVisitsSource, "begin_block(cur, visit);") == 3,
+            "delegated visits begin ordinal count");
+    require(occurrences(delegatedVisitsSource, "end_block(cur, visit - 1);") == 4,
+            "delegated visits exit ordinal count (three terminals plus the continue)");
+    require(delegatedVisitsSource.find("end_block(cur, visit);") == std::string::npos,
+            "delegated visits unshifted terminal exit ordinal");
     auto delegatedVisitsSecond = invoke(tool, root, temp / "delegated-visits-second.json", "delegated-visits.cpp");
     require(text(builder(delegatedVisitsSecond), "verdict") == "already_transformed" &&
                 editKinds(builder(delegatedVisitsSecond)).empty(), "delegated visits second pass must have zero edits");
     std::cout << "PASS delegated-visits.cpp apply and idempotence\n";
+    // A half-applied delegated transform (constructor pairs without the
+    // helper pairs) must refuse instead of reporting already_transformed
+    // from constructor markers alone.
+    check(tool, root, temp, "delegated-visits-partial.cpp", "unsupported_shape", {},
+          "partial block-boundary annotation");
     check(tool, root, temp, "delegated-visits-noassert.cpp", "unsupported_shape", {},
           "cannot prove the delegated visit counter for layer domains: model.core_start + model.n_layer_core");
     // A delegated layer domain that snapshots through a computed index

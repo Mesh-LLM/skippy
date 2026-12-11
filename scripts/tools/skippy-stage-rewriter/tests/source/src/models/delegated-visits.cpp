@@ -58,6 +58,7 @@ model_delegated_visits::graph::graph(const model_type &model) : model(model) {
     t_layer_inp[visit++] = cur;
     cur = build_layer(cur, il, il);
   }
-  const bool covered = visit == n_layer;
-  (void)covered;
+  if (visit != n_layer) {
+    return;
+  }
 }
