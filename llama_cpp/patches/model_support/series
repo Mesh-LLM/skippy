@@ -36,3 +36,4 @@
 0036-skippy-use-f32-tile-attention-for-rocm-receipts.patch
 0037-skippy-cell-auxiliary-and-hybrid-resident.patch
 0038-skippy-export-resident-full-state-without-lane-borrow.patch
+0039-skippy-log-null-sampled-token-diagnostic.patch
