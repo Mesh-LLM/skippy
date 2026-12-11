@@ -228,6 +228,29 @@ Ultra, and a loss on the M2 Air; without speculation +0.609 % to +4.564 % on all
 M1 Ultra not measured. The loss on the M2 Air is flagged for a decision (a confirmation on a quiet node, or a bisect with the three switches the
 branch carries, each a new registration); nothing further is submitted for round 33.
 
+## Round 34 (registered 2026-12-11T04:59:47Z; climb round c1 submitted 2026-12-11T05:00:50Z; in flight): the M3 Ultra no-speculation climb, M3U-NS
+
+Operator request (2026-12-11, with the hillclimb skill): "we should climb on the m3 ultra with TPS +50%". It is read on the
+no-speculation column the directive of 2026-12-11 sets: decode tokens per second at depth 0 of the fixed protocol on
+`macstudio-4f19n3`. The rule is Part A "Round 34" of `record/FLEET.md`; the trail is `record/decision-trail-m3ultra-nospec.tsv`.
+
+- Baseline: the review branch at `c1d8ffcd` (main's pin + the fourteen entries) - the `old-d0` arm of every job, rebuilt in
+  each one. Round zero is that arm of the first job; the same code has the prior reading 36.698 tok/s (round 33, a lower
+  bound). Target: +50 %, 1.5 x the round-0 value.
+- One hypothesis per round, stated in Part A before the round's spec. The candidate is always `c1d8ffcd` + the patches kept
+  so far + the round's own patch, measured interleaved against the baseline arm in one job and decided at depth 0 only
+  (KEPT / REVERT / NEUTRAL by the registered thresholds; different tokens reject the candidate). The with-speculation gain
+  is reported with every round and never decided on.
+- Round c1: the fourteen Metal-side bundle patches of the round-30 arm - the tree rounds 30 and 31 measured at depth 7 -
+  against the fourteen queue entries alone. Prediction +15 % to +19 % (inferred). Job `job_c7w6qrgfxf5bk3q`,
+  `skippy-inkling2-m3uns-c1-m3ultra-e2416e016c21` (the round-30 harness unchanged, `INKLING2_AB_D0=1`); result file
+  `record/results/m3uns-c1-m3ultra-e2416e016c21.json`.
+- A kept round becomes one commit on a climb branch of its own. Nothing of the climb enters this branch's code or PR #404
+  without the operator's word, and the kept set is measured at depth 0 on the other five measurable devices first.
+
+Tools: `m3uns_report.py` (the rule as written; self-test), `make_m3uns_c1.py` (the spec, with its checks), `submit_m3uns.py`
+(one submit).
+
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 
 Step 1 swept that setting on the attention kernel alone, per GPU generation, under a

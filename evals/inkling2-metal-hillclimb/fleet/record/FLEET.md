@@ -1437,6 +1437,36 @@ Every number below is read from the device's own job log (`record/results/fleet-
 - No heartbeat remains and nothing is polled (operator directive 2026-12-10T20:05Z). A heartbeat is created again only when the operator has
   chosen the next round on the no-speculation column and its jobs are in flight.
 
+#### Round 34 opened: the M3 Ultra no-speculation climb (M3U-NS) is registered and its first job is in flight (written 2026-12-11T05:06:37Z)
+
+- The operator asked for a climb on the M3 Ultra with the hillclimb skill on 2026-12-11 ("we should climb on the m3 ultra with TPS +50%"). It is read on the
+  NO-speculation column - depth 0 of the fixed protocol - the column the directive of 03:36:05Z sets; the reading is stated to the operator in the reply
+  of this pass, so that it can be redirected.
+- Registered in Part A before any spec and before the submit: '## Round 34 — the M3 Ultra no-speculation climb (M3U-NS) ...' at 2026-12-11T04:59:47Z. In
+  it: the metric and the baseline command; the baseline value (round zero = the `old-d0` arm of the first job - the same code has the prior reading 36.698
+  from round 33, a lower bound); the target (+50 % = 1.5 x; 55.047 tok/s on the prior reading); the hard limits; V1-V4; the decision rule (KEPT / REVERT /
+  NEUTRAL at depth 0 only; REJECT on different tokens; the depth-7 gain reported, never decided on); what a kept round becomes (one commit per win on a
+  climb branch of its own); and round c1's hypothesis.
+- Round c1, the hypothesis: the fourteen Metal-side bundle patches of the round-30 arm cut the per-step cost that dominates the depth-0 step. Prediction
+  +15 % to +19 % at depth 0 (inferred from the set's depth-7 share of about +18.7 %, round 30 against round 33). Candidate = the review branch at `c1d8ffcd`
+  + the fourteen patches in harness order = the tree `07e94090` that rounds 30 and 31 measured as the sync arm at depth 7 (checked by
+  `tools/make_m3uns_c1.py` in a scratch worktree of the local clone before the spec was written); baseline = the review branch at `c1d8ffcd` (`old-d0`).
+- The job: `job_c7w6qrgfxf5bk3q`, name `skippy-inkling2-m3uns-c1-m3ultra-e2416e016c21`, queued 2026-12-11T05:00:50Z on `macstudio-4f19n3` (spec
+  `recovery-src/specs/m3uns-c1-m3ultra.json`, mode 600; bundle `e2416e016c21` unchanged: the round-30 harness `run_ab_sync.sh` with `INKLING2_AB_D0=1`;
+  four export lines, five environment values, two flags, the name and the revision differ from the round-30 spec of the node; one submit,
+  `tools/submit_m3uns.py`; record `recovery-src/m3uns-c1-m3ultra-submit.json`). Arms per repetition: `old-d7` | `new-metal-d7` | `new-metal-d0` | `old-d0`.
+  Result file: `record/results/m3uns-c1-m3ultra-e2416e016c21.json`. Before the submit the status read of 05:00:39Z showed 76 jobs, all succeeded, none
+  running. The harness's depth-0 switch runs on the lab for the first time inside the round-30 harness itself: a job that fails there is invalid by
+  construction and is re-run once.
+- Tools, written and self-tested before the submit: `tools/m3uns_report.py` (self-test: 19 built cases; on the round-33 job of this node it reads the
+  same depth-0 gain as `tools/r33_report.py`: +4.564 %, se 0.088 %, 6 of 6), `tools/make_m3uns_c1.py`, `tools/submit_m3uns.py`.
+- The trail: `record/decision-trail-m3ultra-nospec.tsv` (rows c0, target, c1 - one row per round, appended, never rewritten). It lives in the record because
+  the skill's `.omc/state/` path is inside the main checkout, which this campaign never writes to.
+- One heartbeat for the in-flight job: `eacc8d26` fleet-watch-25, created 2026-12-11T05:03:31Z (cron */15 UTC, maxRuns 14, expiring 2026-12-11T11:03:31Z; prompt recovery-src/heartbeat-fleet-watch-25-prompt.txt, 12831 bytes, sha256 c7b2923cf3f22600e1b66b0e6455ac82e506476bdc0fb09497f54f25656c70a5; verified 05:03:41Z). It carries the operator's request and directive and the order of a pass (read the job when it ends; reduce and
+  log to MLflow in one step; the verdict by `tools/m3uns_report.py 1`; the recording; the next round's hypothesis registered before its spec); it is
+  deleted when no job is in flight and nothing is due.
+- Not changed by this pass: the review branch's code and PR #404 - only the record travels on the review branch. Round 32 stays HELD.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
@@ -3381,6 +3411,120 @@ twice and runs twelve more depth-0 runs. The M2 Air took 97 minutes for its roun
 
 **Numbering.** This round takes the number 33. The number 32 stays with the operator's chosen lever (the shared-read expert kernel
 for the batch-8 verify on the M6 b; operator word 2026-12-10T20:12Z, "5 - yes"), whose registration comes in a pass of its own.
+
+## Round 34 — the M3 Ultra no-speculation climb (M3U-NS): decode tokens per second without speculation on `macstudio-4f19n3`, +50 % over the baseline (registered before any spec and before any submit, written 2026-12-11T04:59:47Z)
+
+**Why this climb.** Operator word (2026-12-11, with the hillclimb skill: "we should climb on the m3 ultra with TPS +50%"), read together
+with the directive of 03:36:05Z ("We need to stop optimizing for speculation columns") on the NO-speculation column: depth 0 of the
+fixed protocol on the M3 Ultra. The reading is stated to the operator with the first reply, so that it can be redirected; a different
+column restarts the climb. This is a climb and not a measurement: every round is ONE hypothesis, measured against a baseline that
+never moves, and decided - kept, reverted or neutral - by the rule written below.
+
+**Metric and baseline command.** The metric is decode tokens per second of the target alone (no draft): the fixed protocol - archive
+prompt, context 4096, `-np 1 -fa on`, KV cache q4_0, 64 greedy tokens, REPS 3 (the median of three repetitions per run), 6 interleaved
+repetitions - at depth 0, read as the mean of the kept runs of an arm. The baseline command is the lab job
+`skippy-inkling2-m3uns-c<round>-m3ultra-e2416e016c21` from `recovery-src/specs/m3uns-c<round>-m3ultra.json`: bundle `e2416e016c21`
+unchanged (the round-30 harness `run_ab_sync.sh`, its collectors and its fourteen Metal-side patches), ONE checkout of the review
+branch at `c1d8ffcd` for every round of the climb, `INKLING2_AB_D0=1`. Per repetition, after one warm-up at depth 7 on the candidate
+binary and the settle (at least 1500 s after the build, 1-min load below 1.5, at most 2400 s):
+`old-d7` (bin-old, depth 7) | `new-<label>-d7` (bin-new, depth 7) | `new-<label>-d0` (bin-new, depth 0) | `old-d0` (bin-old, depth 0).
+- `bin-old` = the baseline, rebuilt in every job from `c1d8ffcd`: main's pin `918fe468` + the review branch's queue, which is main's
+  queue + the fourteen entries (prepared tip `41900c97`, source tree `30f38176`) - the code round 33 measured as "this change".
+- `bin-new` = the same tree + `INKLING2_PATCHES` in harness order: in round c1 the fourteen Metal-side bundle patches; in a later round
+  the patches kept so far + that round's own patch. So each round's paired gain IS the gain from the original baseline.
+- The harness is the round-30 one, unchanged. Its depth-0 switch has run on the lab only inside round 33's derived harness, which
+  warms both depths; here the first depth-0 run of each binary is its first depth-0 execution. Measured at depth 7 in round 30 (the
+  `old` arm is never warmed up there either): its first run reads -0.33 % against the median of the other five. Inferred: within the
+  run-to-run spread at depth 0 as well (the median of three repetitions absorbs a first-repetition cost); V4 reads it in any case.
+
+**Baseline value (round zero) and target.** The same code has one prior reading: 36.698 tok/s (round 33, `job_ftm24dads9qkv57`, arm
+`new-change-d0`, "lower bound (node busy)"; a different job, which warmed both depths). The climb's round zero is the `old-d0` arm of
+job c1 - six runs by the baseline command; its mean is written in the trail as the round-0 value and is the baseline from there on.
+Target: **+50 % over it**, 1.5 x the baseline (55.047 tok/s if the round-0 value confirms 36.698; about 55.0 tok/s). A round reaches
+the target when its candidate's paired gain against the baseline arm is at least +50 % and resolves by the rule below. The target is
+fixed with the round-0 value and is never moved. Bound, inferred from measured numbers: the M3 Ultra's streaming ceiling is about
+619 tok/s (round 20: about 1.6 ms per token of weights), so a 27.2 ms depth-0 step is not bound by reading the weights once - its
+cost is per-step work and overhead, and +50 % (9.1 ms of 27.2 ms removed) is not excluded by the bandwidth bound. How much of the step
+is removable is not known: it is measured, not assumed, from round c2 on.
+
+**Hard limits (a candidate that breaks one is rejected whatever its speed).**
+1. Correctness of the output: the ids value `280359ac9279c7e0` in every arm, depth 0 included; a different token stream is REJECT.
+2. The protocol unchanged (prompt, context, cache type, tokens, repetitions, interleaving).
+3. Nothing outside the inference path: a kept change is a patch of the model's inference path under the bundle's patch list - never
+   the harness, the bench, a collector, the protocol or a reading tool.
+4. Budget: one job per round (4 h budget) and at most ONE re-run.
+5. The with-speculation arm is reported with every round and never decided on.
+
+**Round c1 - hypothesis one (stated before any spec was written).** The fourteen Metal-side bundle patches of the round-30 arm cut
+the per-step cost that dominates the depth-0 step, so they raise depth-0 tokens/s without speculation. Candidate = `c1d8ffcd` + the
+fourteen patches in harness order (`INKLING2_PATCHES`, `INKLING2_NEW_ENV=metal:`), the tree rounds 30 and 31 measured as the `sync`
+arm at depth 7 (`07e94090`). Work it should save: the per-step cost of the single-token path. Observation that would confirm it: the
+`new-metal-d0` arm's paired gain. End-to-end metric that should move: depth-0 tokens/s. Prediction, inferred: at depth 7 the set is
+worth about +18.7 % (round 30 against round 33: 1.23721 / 1.04199); **+15 % to +19 % at depth 0** if it cuts the depth-0 step by the
+fraction it cuts the depth-7 step. More would mean it hits the single-token path harder than the batched one; less would mean the
+depth-0 step is dominated by work the set does not touch. A gain that does not reach +1.0 % rules the hypothesis out. Round 31's
+seven drafter-side patches are not part of the candidate (they act only with a draft; round 32 stays HELD).
+
+**Decision rule of a round (pre-registered; depth 0 only).** The paired gain is the candidate arm against the baseline arm,
+repetition by repetition, over the kept runs.
+- **KEPT**: paired mean >= +1.0 %; standard error <= max(0.3 %, mean / 5); at least 5 of 6 pairs in favour (4 of 5 after an
+  exclusion); robust gain >= +1.0 %.
+- **REVERT**: the tokens differ, or a resolving loss: mean <= -1.0 %, standard error <= max(0.3 %, |mean| / 5), at most one pair in
+  favour.
+- **NEUTRAL**: anything else - neither kept nor a loss; recorded with what was learned.
+- NOT MEASURED: the job is invalid twice; the round has no reading and no decision, and the operator is told.
+- A kept round whose depth-7 gain is a resolving loss is flagged to the operator with the verdict; it is not a reason to drop it.
+
+**What a kept round becomes.** One commit per verified win, on a climb branch of its own (`inkling2-m3ultra-nospec`, from `c1d8ffcd`,
+in a worktree of its own): the round's patch as an entry of the branch's patch queue, made with the repository's own entry tooling so
+that the recipe identity, the bindings and the generated documentation stay consistent, and committed only after the round's verdict -
+never before. If that conversion is not mechanical, the work stops there and the operator is asked. The climb touches neither the
+review branch nor PR #404. Nothing is merged without the operator's word, and the kept set is proposed for PR #404 only after it is
+measured at depth 0 on the other five measurable devices (each a registered job of its own).
+
+**Validity (pre-registered).**
+- V1: `ab rc=0`; `done (failed arms: 0)`; no FATAL line; "candidate binaries differ from the fixed stack"; 24 timed records (6 per
+  arm); 3 repetitions per run; every run was served by its binary at its depth (the harness's `bench` lines).
+- V2 (tokens): the ids value `280359ac9279c7e0` in all four arms. Otherwise the candidate is REJECT ("tokens differ") - whichever arm
+  lost the reference, nothing is kept on such a job.
+- V3 (load): the settle record and the load at the end are part of the result; a settle that gave up labels the reading
+  "lower bound (node busy)". The records are clean when the settle reached its load limit, the end-of-phase 1-min load is below it and
+  every thermal clause starts with "No ".
+- V4 (spread): each of the four arms' spread (slowest against fastest run, over the mean) is at most 12 %. ONE dipped run per job is
+  tolerated on clean records: a run more than 25 % below its arm's median when the arm's other five runs lie within 12 % of each other;
+  it is excluded WITH ITS WHOLE REPETITION (all four arms) and each spread is read on the five. A second dipped run, or a dipped run on
+  unclean records -> invalid.
+- An invalid job: one re-run (`jy rerun`), never a second; the re-run is read by the same rules.
+
+**The trail.** `record/decision-trail-m3ultra-nospec.tsv` in the durable location - one row per round: the time, the round, the
+hypothesis or event, the evidence (measured, from result files), the decision, the standing depth-0 tokens/s. The skill's
+`.omc/state/` path is not used: it lies in the main checkout, which this campaign never writes to.
+
+**Order of writing, plainly.** The reading tool came first and was self-tested on built cases and on a real job; this entry comes
+next; then the trail, the spec and the single submit. No spec was written and no job was submitted before this entry.
+
+**The bundle and the spec.** Bundle `e2416e016c21` is used as it is (no new harness, no local gate needed: its `run_ab_sync.sh` is
+the file of rounds 30 and 31). `tools/make_m3uns_c1.py` derives `recovery-src/specs/m3uns-c1-m3ultra.json` from the round-30 spec of
+the node and checks, before it writes: the bundle dir is byte-identical to its tar (34 files) and holds the fourteen patches and the
+harness (`bash -n` passes; the depth-0 switch and the depth-0 arms are present once each); at `c1d8ffcd` the checkout is main plus
+the fourteen entries, with the build inputs unchanged since round 33 (`tools/make_prbench.py`'s own checks); `c1d8ffcd` is the head of
+the review branch; the prepared tip `41900c97` + the fourteen patches applied in order is the tree `07e94090` (checked in a scratch
+worktree of the local clone, removed again). Four export lines of the command differ (`INKLING2_CANDIDATE=m3uns-c1-m3ultra`,
+`INKLING2_PATCHES` = the fourteen, `INKLING2_NEW_ENV=metal:`, `INKLING2_AB_D0=1`), five environment values, two flags (`candidate`,
+`ref` = `branch:inkling2-fleet-sync`), the name and the revision - nothing else. Job `skippy-inkling2-m3uns-c1-m3ultra-e2416e016c21`;
+result file `record/results/m3uns-c1-m3ultra-e2416e016c21.json`.
+
+**Tools, written and self-tested before any submit.** `tools/m3uns_report.py` (the validity above as written, the four means, the
+paired gains at depth 0 and depth 7, the decision of the round; self-test: 19 built cases; it prints and writes nothing), reduced by
+the unchanged `tools/reduce.py` (the depth-0 arms: `arms_d0`, `pairs_d0`) and logged by the unchanged `tools/mlflow_export.py`;
+`tools/make_m3uns_c1.py` (the spec, with the checks above); `tools/submit_m3uns.py` (one submit, never twice).
+
+**Scheduling.** One job on `macstudio-4f19n3`. Round 33's job on this node, with two builds, four warm-ups and 24 runs, took 55
+minutes; this job has two builds, one warm-up and 24 runs: about an hour, inside the 4 h budget.
+
+**Numbering.** The climb takes the fleet record number 34; its rounds are numbered c1, c2, ... . The number 32 stays HELD. Round c2
+is stated in its own entry before its own spec: a depth-0 profile of the standing configuration (where the step's time goes), unless
+c1's reading says otherwise.
 
 ## Correction to the round-18 reading (written after round 19)
 

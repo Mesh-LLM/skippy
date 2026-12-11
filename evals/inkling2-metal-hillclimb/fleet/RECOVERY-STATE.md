@@ -25,6 +25,11 @@ batch-8 verify of the speculative decoder) is HELD - not registered, nothing sub
 with a draft and do not enter PR #404 on the new target without the operator's word; the measured loss with speculation on the M2 Air is a
 reported fact, not a blocker (Part B 'Operator directive: the climb is decided on the no-speculation column from here', 03:42:35Z; ledger
 line 150; gbrain #1432).
+The operator has set a second target (2026-12-11, with the hillclimb skill: **"we should climb on the m3 ultra with TPS +50%"**): **the M3 Ultra
+climb is +50 % in decode tokens/s WITHOUT speculation** (depth 0 of the fixed protocol; `macstudio-4f19n3`; 1.5 x the round-0 value - 55.047 tok/s
+on the prior reading 36.698). It is ROUND 34, the climb M3U-NS: registered in Part A of record/FLEET.md at 2026-12-11T04:59:47Z, trail
+`record/decision-trail-m3ultra-nospec.tsv`, plan in section 8 item 10. The reading (no speculation) is stated to the operator; a different column
+restarts the climb.
 
 ## 2. What happened on 2026-12-10
 
@@ -190,10 +195,12 @@ Not rebuilt: the old helper scripts. They are rewritten only when needed, under 
   of Part B, and the check reads the last heading of a name. PASSED 20:19:40Z (`recovery-src/r30-closeout-selftest-after-repair.txt`); the
   real record, ledger, `verdicts.json` and lab table hashed before and after - untouched. The decision logic is not touched.
 
-## 5. Jobs (state read 2026-12-11T03:18:29Z)
+## 5. Jobs (state read 2026-12-11T03:52:47Z)
 
-In flight (read 2026-12-11T03:45:33Z; status only, never a wait): NONE - 76 jobs, 76 succeeded, 0 running, 0 queued, 0 UNKNOWN. NOTHING IS
-DUE (round 32 is HELD: operator directive of 2026-12-11, section 8 item 0) and NO HEARTBEAT EXISTS (item 8). ROUND 33 IS CLOSED
+In flight (read 2026-12-11T05:00:39Z; status only, never a wait): ONE job - ROUND 34 climb round c1 `job_c7w6qrgfxf5bk3q`
+(skippy-inkling2-m3uns-c1-m3ultra-e2416e016c21), queued 05:00:50Z on macstudio-4f19n3, about an hour (item 10; result file
+m3uns-c1-m3ultra-e2416e016c21.json) - 76 jobs before it, 76 succeeded, 0 running, 0 queued, 0 UNKNOWN. ONE HEARTBEAT EXISTS: `eacc8d26`
+fleet-watch-25 (item 8), for this job only. Round 32 is HELD (operator directive of 2026-12-11, section 8 item 0). ROUND 33 IS CLOSED
 (2026-12-11T02:19:10Z): FIVE ROWS MEASURED AND FILLED (M5 Pro A, M5 Pro B, M6 b, M3 Ultra - Part B 00:27:46Z, ledger lines 138-141; M2 Air -
 Part B 02:19:10Z, ledger line 147; the PR #404 body 02:17:58Z), the M1 Ultra NOT MEASURED (both of its jobs INVALID by V4; Part B 01:49:40Z,
 ledger line 145; its row stays empty with the reason under the table). Round 31 is CLOSED on all six (five KEPT at 22:53:56Z; the M2 Air UNDECIDED at 2026-12-11T03:46:27Z - its re-run `job_7y937mapj3qddjk`
@@ -586,7 +593,10 @@ measured: both of its jobs are invalid by the spread rule and there is no second
 ## 8. Plan, in order
 
 0. ACTIVE - operator directive 2026-12-10T10:19Z "Sync everything with main and bench on all rows" (after "Do it" at 10:18Z).
-   - OPERATOR DIRECTIVE 2026-12-11 (read 03:36:05Z) - THE NEWEST WORD; it supersedes every older line of this file that schedules the
+   - NEWEST WORD (2026-12-11, with the hillclimb skill): "we should climb on the m3 ultra with TPS +50%" -> ROUND 34, the M3 Ultra
+     no-speculation climb (M3U-NS), item 10 - ACTIVE: it answers the "next round" flag; it is read on the no-speculation column the
+     directive below sets (stated to the operator; a different column restarts the climb). Part A 'Round 34' 04:59:47Z.
+   - OPERATOR DIRECTIVE 2026-12-11 (read 03:36:05Z) - it governs the climb of item 10; it supersedes every older line of this file that schedules the
      round-32 registration or decides anything on a with-speculation number: "We need to stop optimizing for speculation columns." -> THE
      TARGET COLUMN IS NO SPECULATION (depth 0) from here: a round is chosen, kept and dropped on the no-speculation column only; the
      with-speculation numbers stay measured and reported (PR #404 keeps its four columns), never optimised. Part B 'Operator directive: the
@@ -606,6 +616,12 @@ measured: both of its jobs are invalid by the spread rule and there is no second
        at depth 0 of the round-30 arm against its `old` arm, before any new code; (ii) the M6 target of 100 tok/s (2026-12-10T05:12Z) was
        read with speculation (M6 b 57.658; 30.803 without) - on which column it is read now; (iii) whether a new round keeps a depth-7 arm
        as a reported guard (the default until a word: yes, the protocol is unchanged).
+   - SYNC (pushed; tip `c1d8ffcd` at 03:51:30Z - round 31 CLOSED on all six (five KEPT at depth 7; the M2 Air UNDECIDED) and the operator
+     directive of 2026-12-11 (THE TARGET COLUMN IS NO SPECULATION; round 32 HELD): the job log and the result file of the round-31 M2 Air re-run,
+     the MLflow run map, Part B 03:42:35Z (the directive), 03:46:27Z (round 31, the M2 Air) and 03:50:55Z (the heartbeats), ledger lines
+     150-153, `verdicts.json`, the lab table, the state file, the README (the Round 31 section closed); `tools/branch_checks.py` PASSED - 493
+     files against origin/main `4df3530e`, 2 new; PR #404's head is `c1d8ffcd` and its body is unchanged (02:17:58Z); origin/main is unchanged at
+     `4df3530e`; nothing rebased, nothing merged); ledger line 153; gbrain #1436. NOTHING IS IN FLIGHT and NO HEARTBEAT EXISTS (item 8).
    - SYNC (pushed; tip `99e3b79a` at 02:22:04Z - round 33 CLOSED: the M2 Air measured (a loss with speculation on a busy node), five rows filled, the M1
      Ultra not measured: the job log and the result file of the M2 Air, the MLflow run map, Part B 01:49:40Z and 02:19:10Z, ledger lines 145-147, the state file, the
      README; `tools/branch_checks.py` PASSED - 491 files against origin/main `4df3530e`, 2 new; nothing under llama_cpp/, scripts/ or .github/ changed since
@@ -937,11 +953,18 @@ measured: both of its jobs are invalid by the spread rule and there is no second
    `4a2ad5a4b759413f9e0a86874cc4b801`; gbrain #1376). The gate is read on the six devices: G1_PASS on families 10 and 11,
    G1_CLOSED on 7, 8 and 9; no job of round 29 is in flight; nothing is built for the M1 Ultra.
 7. Mirror every result to gbrain (entity `projects/skippy-inkling2-apple-silicon-performance`).
-8. Heartbeat: NONE after the pass of 2026-12-11T03:50Z - NO HEARTBEAT EXISTS, NOTHING IS POLLED (operator directive 20:05Z, 'Stop checking if
-   there's nothing going on.'): no lab job is in flight (status read 03:45:33Z: 76 jobs, 76 succeeded, 0 running, 0 queued, 0 UNKNOWN) and nothing
-   is due (round 32 is HELD - item 0, the operator directive of 2026-12-11; rounds 33 and 31 are closed). A heartbeat is created again - under a
-   NEW name, its prompt text written to `recovery-src/` first, the operator directive of 2026-12-11 carried in its text - only when the operator
-   has chosen the next round on the NO-SPECULATION column and its jobs are in flight. Everything below this bullet is HISTORY, as written.
+8. Heartbeat: ONE - `eacc8d26` fleet-watch-25 "fleet-watch-25 (round 34 - the M3 Ultra no-speculation climb, round c1 in flight)", created
+   2026-12-11T05:03:31Z for the in-flight job of ROUND 34 (item 10): `job_c7w6qrgfxf5bk3q`. Cron `*/15 * * * *` UTC, maxRuns 14, expiring
+   2026-12-11T11:03:31Z; first fire 05:15Z. Its prompt is `recovery-src/heartbeat-fleet-watch-25-prompt.txt` (12831 bytes, sha256
+   c7b2923cf3f22600e1b66b0e6455ac82e506476bdc0fb09497f54f25656c70a5), verified 05:03:41Z (selected keys only: id, name, cadence, maxRuns,
+   expiresAt, status, nextRunAt, the prompt equal to the file, the target agent, runs). It carries the operator's request and directive and the
+   order of a pass: read the job when it ends, reduce + MLflow in one step, the verdict by `tools/m3uns_report.py 1`, the recording (Part B,
+   trail, ledger, gbrain, this file, README, refresh + push), the next round's hypothesis registered BEFORE its spec, one job per round. Keep it
+   alive ONLY while a lab job is in flight or something the operator ordered is due: the successor is `fleet-watch-26` (a NEW name), created at
+   8 of its 14 runs at the latest by the tenth, verified, the old one deleted last (operator directive 20:05Z, 'Stop checking if there's nothing
+   going on.'); when no lab job is in flight and nothing is due, create no successor and delete it.
+   - HISTORY: no heartbeat existed after the pass of 2026-12-11T03:50Z until the climb's job was submitted (status read 03:45:33Z: 76 jobs, 76
+     succeeded, 0 running, 0 queued, 0 UNKNOWN; nothing was due: round 32 HELD - item 0; rounds 33 and 31 closed). Everything below this bullet is HISTORY, as written.
    - DELETED as the last step of that pass (operator-driven; it began with the directive, read 03:36:05Z), after the round-31 close-out was
      recorded (03:46:27Z): `6bc0d955` fleet-watch-22 (8 of 14 runs used; its 03:45Z fire fell inside the pass); `d3df422e` fleet-watch-23
      (created 03:31:26Z, verified 03:31:37Z, Part B 03:32:19Z, ledger line 149, gbrain #1431; 1 run used, the 03:45Z fire inside the pass; its
@@ -1087,6 +1110,54 @@ Closed, for the facts they carry:
   then the candidate; a bundle needs `archive.txt` beside `bench_dspark.py` (bench_dspark.py reads the prompt from
   `$WORK/archive.txt`).
 
+10. ROUND 34 - THE M3 ULTRA NO-SPECULATION CLIMB (M3U-NS) - ACTIVE (operator request 2026-12-11, with the hillclimb skill: "we should climb on
+    the m3 ultra with TPS +50%"; read on the NO-speculation column the directive of item 0 sets - stated to the operator; a different column restarts
+    the climb). Registered in Part A '## Round 34 — the M3 Ultra no-speculation climb (M3U-NS) ...' at 2026-12-11T04:59:47Z, BEFORE any spec and
+    before the submit (Part B 'Round 34 opened: ...'; ledger line 154; gbrain #1438). The full rule is the Part A entry: apply it as written.
+    - Metric: decode tok/s at depth 0 of the fixed protocol (no speculation), the mean of the kept runs of an arm. Baseline command: the lab job
+      `skippy-inkling2-m3uns-c<round>-m3ultra-<bundle>` (spec `recovery-src/specs/m3uns-c<round>-m3ultra.json`, mode 600; bundle e2416e016c21 = the
+      round-30 harness `run_ab_sync.sh` unchanged with `INKLING2_AB_D0=1`; ONE checkout at `c1d8ffcd` for every round; arms per repetition `old-d7` |
+      `new-<label>-d7` | `new-<label>-d0` | `old-d0`). The baseline command never changes mid-climb.
+    - Baseline = `old-d0`: the review branch at `c1d8ffcd` (main's pin + the fourteen entries), rebuilt in every job. Round zero = the `old-d0` arm of
+      job c1 (its mean is the round-0 value; written as a NEW trail row that completes c0). Prior reading of the same code: 36.698 (round 33,
+      job_ftm24dads9qkv57, arm new-change-d0, lower bound (node busy)).
+    - Target: +50 % over the round-0 value = 1.5 x (55.047 tok/s on the prior reading). Reached when a round's paired gain against the baseline arm is
+      at least +50 % and resolves. Never moved.
+    - Hard limits: the reference ids 280359ac9279c7e0 in all four arms (else REJECT 'tokens differ'); the protocol unchanged; a kept change is a patch
+      of the inference path only (never the harness, the bench, a collector or a reading tool); one job per round + ONE re-run; the depth-7 gain is
+      reported and never decided on.
+    - Decision of a round (depth 0 only; `/usr/bin/python3 tools/m3uns_report.py <round>` prints STATE): KEPT = paired mean >= +1.0 %, se <= max(0.3 %,
+      mean/5), >= 5 of 6 pairs in favour, robust gain >= +1.0 %; REVERT = tokens differ, or a resolving loss <= -1.0 % with at most one pair in
+      favour; NEUTRAL = anything else; INVALID (V1-V4 as registered) -> ONE `jy rerun`, invalid twice -> NOT MEASURED (tell the operator, STOP).
+    - KEPT = one commit per win on the climb branch `inkling2-m3ultra-nospec` (from c1d8ffcd, a worktree of its own, pushed under its own name; each
+      patch a queue entry made with the repository's own entry tooling; never the review branch, never PR #404). If the conversion is not mechanical
+      or needs a choice: STOP and flag it to the operator.
+    - c1 - SUBMITTED 2026-12-11T05:00:50Z: `job_c7w6qrgfxf5bk3q` (skippy-inkling2-m3uns-c1-m3ultra-e2416e016c21; node macstudio-4f19n3; about an hour;
+      spec written by `tools/make_m3uns_c1.py`, submitted once by `tools/submit_m3uns.py`; record recovery-src/m3uns-c1-m3ultra-submit.json). Hypothesis:
+      the fourteen Metal-side bundle patches of the round-30 arm cut the per-step cost that dominates the depth-0 step. Candidate = c1d8ffcd + the
+      fourteen in harness order = tree 07e94090 (the sync arm of rounds 30 and 31); prediction +15 % to +19 % at depth 0 (inferred). Result file
+      `record/results/m3uns-c1-m3ultra-e2416e016c21.json`.
+    - The order when the c1 job ENDS: (a) `bash tools/save_logs.sh fleet-jobs-all.json`; (b) in ONE step `tools/reduce.py --write job_c7w6qrgfxf5bk3q &&
+      tools/mlflow_export.py --write m3uns-c1-m3ultra-e2416e016c21.json` (the MLflow mirror in the same step that reduces; explicit file name only;
+      never print the tracking URI); (c) `/usr/bin/python3 tools/m3uns_report.py 1` -> STATE; (d) INVALID -> the ONE `jy rerun job_c7w6qrgfxf5bk3q`,
+      recorded (Part B, trail, ledger, gbrain, this file), the heartbeat stays for the re-run; invalid twice -> NOT MEASURED: tell the operator, STOP;
+      (e) REJECT / REVERT / NEUTRAL -> record (Part B via tools/record_entry.py, the trail row c1 with the evidence from the result file,
+      `tools/ledger_line.py m3uns ROUND_34_C1_<DECISION> m3ultra <job id> '<context>' --write`, gbrain, this file items 5 and 10, the README's Round 34
+      section, a note on the M3 Ultra row of record/LAB-TABLE.md), nothing committed; (f) KEPT -> the same recording + the round-0 value row + the
+      commit on the climb branch as above; (g) then the next round: state c2's ONE hypothesis in Part A BEFORE its spec (the registered plan: a depth-0
+      profile of the standing configuration with the bundle's OPPROFILE instrumentation - dspark-opprofile.patch - and the bound of each candidate
+      computed from that profile before any code), build what it needs (a new bundle for any new harness; a harness change gets a local gate first;
+      `bash -n` always), write the spec with a maker that checks what make_m3uns_c1.py checks, submit ONE job, append the trail row; (h) refresh +
+      push, the pass note, a short reply.
+    - In every later round the candidate = c1d8ffcd + the patches kept so far + that round's own patch; the baseline arm is always rebuilt from
+      c1d8ffcd, so each round's paired gain is the gain from the original baseline. Never stack two hypotheses; never move the baseline; never relax
+      the check; never cherry-pick a run; label every number measured, inferred or guess.
+    - When the target is reached or the hypothesis space is exhausted: report (the rounds run, the wins kept, the measured delta from the original
+      baseline, what was tried and rejected) and flag that the kept set needs its depth-0 qualification on the other five measurable devices (each a
+      registered job) before anything is proposed for PR #404.
+    - Trail: `record/decision-trail-m3ultra-nospec.tsv` (append rows; never rewrite one). Tools: `tools/m3uns_report.py` (self-test: 19 checks),
+      `tools/make_m3uns_c1.py`, `tools/submit_m3uns.py <round>`.
+
 ## 9. Standing rules
 
 Never submit a job twice. Never wait for a job in a sleep loop. Nothing is merged to main and no PR is opened without the
@@ -1099,7 +1170,8 @@ print a spec's env or any key. No guard runs on the M2 Air. The M6 a co-tenant i
 "You don't monitor ci. Move on." Record timestamps equal the real write time. A pre-registered rule is applied as
 written. A measured number comes only from a job log. End every pass with "next: X - continuing unless redirected" and
 never ask whether to continue. Say "reduce the log to a result file", not "distil". Since the operator directive of 2026-12-11 (read 03:36:05Z) the climb is decided on the no-speculation column only: no
-round is chosen, kept or dropped on a with-speculation number; those stay measured and reported (section 8 item 0).
+round is chosen, kept or dropped on a with-speculation number; those stay measured and reported (section 8 item 0). The climb of round 34 (section 8 item 10) is decided at depth 0 only; its code goes to
+the climb branch `inkling2-m3ultra-nospec` only - only its record travels on the review branch.
 
 The lab session (`jy`) expires after 48 hours (next expiry 2026-12-12T13:47:20Z). After a failed status read - `fleet-jobs-all.json`
 holding UNKNOWN entries - no verdict tool runs and no `jy rerun` is issued until the table has been re-read clean. If the session has
@@ -1180,3 +1252,4 @@ Reading the raw `jy job` record - selected keys only, never `spec`, `key`, `idem
 - 2026-12-11T02:45:46Z STATUS ONLY - nothing ended (read 02:45:33Z: 76 jobs, 75 succeeded, 1 running, 0 queued, 0 UNKNOWN): the round-31 M2 Air RE-RUN job_7y937mapj3qddjk is RUNNING on macbookair-jxgfd4 (since 02:10:58Z - 35 minutes at the read; its result file will be fleet-r31-m2air-rerun.json); it is the ONLY job in flight. Round 33 is CLOSED (five rows measured, the M1 Ultra not measured; the 02:15Z pass). No close-out, no record write, no push this pass; the PR table is unchanged. HEARTBEAT: fleet-watch-22 = `6bc0d955`, 5 of 14 runs used at 02:45Z (next fire 03:00Z); its successor fleet-watch-23 is created at the 8th run (03:30Z at the earliest), by the tenth (04:00Z) at the latest, only while a lab job is in flight; if this re-run ends before then and nothing else is in flight, no successor is created and this schedule expires. Not on the review branch yet: the item 0 tip bullet, ledger line 148 and the pass lines of the 02:15Z, 02:30Z and 02:45Z passes (carried by the next refresh, item 9). Three decisions wait for the operator: the M2 Air loss with speculation on PR #404 as it stands (a quiet-node confirmation or a bisect with the three disable switches, each a new registration), which patches the PR carries beyond its fourteen queue entries, and a new registration for the M1 Ultra. Nothing merged.
 - 2026-12-11T03:00:49Z STATUS ONLY - nothing ended (read 03:00:35Z: 76 jobs, 75 succeeded, 1 running, 0 queued, 0 UNKNOWN): the round-31 M2 Air RE-RUN job_7y937mapj3qddjk is RUNNING on macbookair-jxgfd4 (since 02:10:58Z - 50 minutes at the read; its result file will be fleet-r31-m2air-rerun.json); it is the ONLY job in flight. Round 33 is CLOSED (five rows measured, the M1 Ultra not measured; the 02:15Z pass). No close-out, no record write, no push this pass; the PR table is unchanged. HEARTBEAT: fleet-watch-22 = `6bc0d955`, 6 of 14 runs used at 03:00Z (next fire 03:15Z); its successor fleet-watch-23 is created at the 8th run (03:30Z at the earliest), by the tenth (04:00Z) at the latest, only while a lab job is in flight; if this re-run ends before then and nothing else is in flight, no successor is created and this schedule expires. Not on the review branch yet: the item 0 tip bullet, ledger line 148 and the pass lines of the 02:15Z, 02:30Z, 02:45Z and 03:00Z passes (carried by the next refresh, item 9). Three decisions wait for the operator: the M2 Air loss with speculation on PR #404 as it stands (a quiet-node confirmation or a bisect with the three disable switches, each a new registration), which patches the PR carries beyond its fourteen queue entries, and a new registration for the M1 Ultra. Nothing merged.
 - 2026-12-11T03:18:29Z STATUS ONLY - nothing ended (read 03:15:33Z: 76 jobs, 75 succeeded, 1 running, 0 queued, 0 UNKNOWN): the round-31 M2 Air RE-RUN job_7y937mapj3qddjk is RUNNING on macbookair-jxgfd4 (since 02:10:58Z - 65 minutes at the read; its result file will be fleet-r31-m2air-rerun.json); it is the ONLY job in flight. Round 33 is CLOSED (five rows measured, the M1 Ultra not measured; the 02:15Z pass). No close-out, no record write, no push this pass; the PR table is unchanged. HEARTBEAT UPKEEP: fleet-watch-22 = `6bc0d955`, 7 of 14 runs used at 03:15Z (next fire 03:30Z = the 8th run); the prompt text of the successor fleet-watch-23 is WRITTEN to recovery-src/heartbeat-fleet-watch-23-prompt.txt at 03:17:32Z (derived from the verified 22 prompt: the in-flight paragraph as written 03:15Z - ONE job in flight, round 33 CLOSED, five rows filled, the M1 Ultra NOT MEASURED, the flags including the M2 Air loss; step (2) round 33 closed; step (7) the Part A registration of round 32 in the pass AFTER the round-31 close-out, submit nothing); the 03:30Z pass (the 8th run) re-reads that paragraph against its status read, creates fleet-watch-23, verifies selected keys, and deletes 6bc0d955 LAST - while the re-run is in flight or the round-32 registration is still due. Not on the review branch yet: the item 0 tip bullet, ledger line 148, the state-file edits and the pass lines since the push of 99e3b79a (carried by the next refresh, item 9). Three decisions wait for the operator: the M2 Air loss with speculation on PR #404 as it stands (a quiet-node confirmation or a bisect with the three disable switches, each a new registration), which patches the PR carries beyond its fourteen queue entries, and a new registration for the M1 Ultra. Nothing merged.
+- 2026-12-11T03:52:47Z OPERATOR DIRECTIVE (read 03:36:05Z) "We need to stop optimizing for speculation columns" RECORDED AND APPLIED (operator-driven pass; Part B 03:42:35Z; ledger line 150; gbrain #1432; state file sections 1, 8 item 0, 9): THE TARGET COLUMN IS NO SPECULATION (depth 0) from here; with-speculation numbers stay measured and reported; ROUND 32 (the batch-8 verify kernel) is HELD - not registered; ROUND 31 CLOSED ON ALL SIX (status read 03:45:33Z: 76 jobs, 76 succeeded - the M2 Air re-run job_7y937mapj3qddjk had ended; reduced to fleet-r31-m2air-rerun.json + MLflow run b3cbb7a8cfff4db28cfc779dd3d286f3 at 03:46Z; INVALID by V4 (spread 52.08 % / 49.13 %) -> UNDECIDED, Part B 03:46:27Z, ledger line 151; the round is record only on the new target); heartbeat fleet-watch-24 14a553b4 created 03:45:33Z (its prompt carries the directive; verified 03:45:58Z; never fired), then 6bc0d955, d3df422e and 14a553b4 DELETED (files gone 03:50:21Z; Part B 03:50:55Z; ledger line 152; gbrain #1435) - NO HEARTBEAT REMAINS, nothing is polled; refresh + push c1d8ffcd at 03:51:30Z (branch checks PASSED, 493 files; ledger line 153; gbrain #1436, #1434). Not on the review branch yet: ledger line 153, the item 0 tip bullet and this pass line (carried by the next refresh).
