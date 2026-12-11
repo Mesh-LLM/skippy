@@ -239,6 +239,39 @@ SDK can point at the member. A request over the summed token cap carries
 `code: "max_tokens_per_request"`. `encoding_format` accepts `float` (default)
 and `base64`.
 
+### Dimensions
+
+`dimensions` asks for a shorter vector. OpenAI returns one only for a model
+trained with Matryoshka Representation Learning (MRL), so Skippy requires the
+model to declare that training before it shortens anything. A declaring model
+returns the leading `dimensions` components, renormalized to unit length.
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"nomic-embed","input":"A short sentence.","dimensions":256}' |
+  jq '.data[0].embedding | length'
+```
+
+Illustrative output: `256`.
+
+| Request | Result |
+| --- | --- |
+| `dimensions` equals the model width | The native vector, unchanged |
+| `dimensions` below the width, model declares MRL | Truncated and renormalized vector |
+| `dimensions` below the width, model does not declare MRL | `400`, `param: "dimensions"` |
+| `dimensions` above the width, or `0` | `400`, `param: "dimensions"` |
+
+A model declares MRL in its GGUF metadata as `skippy.embedding.mrl = true`, or
+an operator sets `SKIPPY_EMBEDDING_MRL=1` for the process. Without a
+declaration, shortening is refused rather than approximated, because truncating
+a vector that was not trained for it changes similarity rankings. The ONNX
+adapter does not declare MRL and keeps its graph width.
+
+`GET /v1/models` reports the native width in `metadata.embedding_dimensions` and
+sets `metadata.supports_embedding_dimensions` for a model that may be
+shortened, so a client can discover the capability without a probe request.
+
 ## Audio
 
 ### Transcribe audio

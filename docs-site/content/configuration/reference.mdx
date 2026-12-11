@@ -184,6 +184,12 @@ and tensor closure remain owned by the generated stage plan.
 Native runtime bundle roots, cache location, release selection, and selection
 policy.
 
+| Environment variable | Purpose |
+| --- | --- |
+| `SKIPPY_EMBEDDING_MRL=1` | Declare that the loaded embedding model was trained with Matryoshka Representation Learning, so `POST /v1/embeddings` may return a shorter, renormalized vector. Absent, a model declares this itself with GGUF metadata `skippy.embedding.mrl = true`. |
+
+[Embedding dimensions](/http-api/#dimensions)
+
 ## `[diagnostics]`
 
 Human/JSON output, debug logs, metrics export, and telemetry level.

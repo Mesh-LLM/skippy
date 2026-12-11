@@ -228,6 +228,58 @@ impl EmbeddingsRequest {
     }
 }
 
+/// Resolve the width the response must carry.
+///
+/// OpenAI returns a shortened vector only for a model trained with Matryoshka
+/// Representation Learning. A model that has not declared that training keeps
+/// its native width, and asking for any other width is a 400 that gives the
+/// width, rather than silently truncating.
+pub fn resolve_embedding_dimensions(
+    requested: Option<usize>,
+    native_width: usize,
+    supports_mrl: bool,
+) -> InferenceResult<usize> {
+    let Some(requested) = requested else {
+        return Ok(native_width);
+    };
+    if requested > native_width {
+        return Err(InferenceError::invalid_request(format!(
+            "Invalid value for 'dimensions' = {requested}. Must be less than or equal to {native_width}."
+        ))
+        .with_param("dimensions"));
+    }
+    if requested == native_width {
+        return Ok(native_width);
+    }
+    if !supports_mrl {
+        return Err(InferenceError::invalid_request(format!(
+            "This model does not support specifying dimensions; omit 'dimensions' to receive its {native_width}-dimension vectors."
+        ))
+        .with_param("dimensions"));
+    }
+    Ok(requested)
+}
+
+/// Shorten an L2-normalized embedding the way an MRL model does: keep the
+/// leading components and renormalize so the result is still a unit vector.
+pub fn truncate_and_renormalize(mut values: Vec<f32>, dimensions: usize) -> Vec<f32> {
+    if values.len() <= dimensions {
+        return values;
+    }
+    values.truncate(dimensions);
+    let squared_norm = values
+        .iter()
+        .map(|value| f64::from(*value) * f64::from(*value))
+        .sum::<f64>();
+    if squared_norm > 0.0 {
+        let scale = (1.0 / squared_norm.sqrt()) as f32;
+        for value in &mut values {
+            *value *= scale;
+        }
+    }
+    values
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Embedding {
     pub values: Vec<f32>,
@@ -398,6 +450,59 @@ mod tests {
         .expect_err("mixed input must not deserialize");
         assert!(error.to_string().contains("array of strings"), "{error}");
         assert!(!error.to_string().contains("untagged"));
+    }
+
+    #[test]
+    /// A model that did not declare MRL keeps its width, and the error names
+    /// the width so the client does not have to probe.
+    fn dimensions_below_width_require_a_declared_mrl_model() {
+        let error = resolve_embedding_dimensions(Some(256), 1536, false)
+            .expect_err("undeclared models cannot be shortened");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert!(error.body().error.message.contains("1536"));
+        assert_eq!(error.body().error.param.as_deref(), Some("dimensions"));
+    }
+
+    #[test]
+    /// A declared MRL model may return any smaller width, up to its own.
+    fn dimensions_below_width_are_served_for_a_declared_mrl_model() {
+        assert_eq!(
+            resolve_embedding_dimensions(Some(256), 1536, true).unwrap(),
+            256
+        );
+        assert_eq!(
+            resolve_embedding_dimensions(Some(1536), 1536, true).unwrap(),
+            1536
+        );
+        assert_eq!(
+            resolve_embedding_dimensions(None, 1536, true).unwrap(),
+            1536
+        );
+    }
+
+    #[test]
+    /// A width above the model's own is refused with OpenAI's message shape.
+    fn dimensions_above_width_are_refused() {
+        let error = resolve_embedding_dimensions(Some(1537), 1536, true)
+            .expect_err("a width above the model must be refused");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert!(
+            error
+                .body()
+                .error
+                .message
+                .contains("Must be less than or equal to 1536")
+        );
+    }
+
+    #[test]
+    /// Shortening is truncate-then-renormalize, so the result stays a unit
+    /// vector and keeps the leading components.
+    fn shortening_truncates_and_renormalizes() {
+        let shortened = truncate_and_renormalize(vec![3.0, 4.0, 12.0], 2);
+        assert_eq!(shortened, vec![0.6, 0.8]);
+        let unchanged = truncate_and_renormalize(vec![0.6, 0.8], 2);
+        assert_eq!(unchanged, vec![0.6, 0.8]);
     }
 
     #[test]
