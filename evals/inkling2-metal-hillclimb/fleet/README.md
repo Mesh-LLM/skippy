@@ -48,6 +48,9 @@ a measurement only when it comes from a job log.
 - `bundles/717266a92ae1/`: the round-33 bundle: the harness and its collectors only, no patch. The job
   prepares main's queue and this branch's queue from its own checkout and measures the four cells of the
   PR table. See "Round 33" below.
+- `bundles/0695fccd2497/`: the round-36 round-zero bundle: the round-30 files with only `run_ab_sync.sh` replaced - the
+  same harness plus `INKLING2_WARMUP_MIN` (sustained decode load before the timed phase) and a `state` line before and
+  after every run. No patch: the job is a NULL A/B that builds the M1 Ultra measurement. See "Round 36" below.
 - `local-checks/`: the local build and correctness runs that gate a submit
   (`r29-local/`, `sync-local/`, `r31-local/gate/`, `r33-local/gate/`): the runner, its harness derivation
   and its logs. Local tokens per second never count.
@@ -269,6 +272,13 @@ no-speculation column the directive of 2026-12-11 sets: decode tokens per second
   cell "this change, no speculation" of the PR table on the M3 Ultra - the kept set's depth-0 decode rate (2.725 x the prior
   reading 36.698; arithmetic on a measured number). The +50 % of the opening request is the first milestone: it is reported and
   the climb continues to 100 tok/s or until the hypothesis space is exhausted. Part A "Round 34, addendum".
+- Target, superseded in part (operator, 2026-12-11: "The hilclimb should include m1 ultra. Same % goal.", with the hillclimb skill's
+  arguments "m1 ultra and m3 studio TPS target is 50%"; Part A "Round 34, second addendum", 2026-12-11T18:55:28Z): **the target is
+  +50 % on round zero = 55.044 tok/s** (1.5 x 36.696). The climb stops when a KEPT round's paired gain resolves at +50 % or more
+  against the baseline arm - report, and flag that the kept set needs its depth-0 qualification on the other five measurable devices
+  before anything is proposed for PR #404 - and when its hypothesis space is exhausted. The 100 tok/s number is no longer a
+  stopping condition; the "first milestone" wording above is the one of 14:33Z. Nothing already done changes: c1 is KEPT at
+  +10.189 % and c2 is a profile round in flight. The M1 Ultra gets a climb of its own under the same target: Round 36, below.
 - One hypothesis per round, stated in Part A before the round's spec. The candidate is always `c1d8ffcd` + the patches kept
   so far + the round's own patch, measured interleaved against the baseline arm in one job and decided at depth 0 only
   (KEPT / REVERT / NEUTRAL by the registered thresholds; different tokens reject the candidate). The with-speculation gain
@@ -304,6 +314,49 @@ no-speculation column the directive of 2026-12-11 sets: decode tokens per second
 Tools: `m3uns_report.py` (the rule as written; self-test), `make_m3uns_c1.py` and `make_m3uns_c2.py` (the specs, with their
 checks), `submit_m3uns.py` (one submit per round), `c2_harness.py` (derives the c2 harness from the round-30 one),
 `m3uns_profile.py` (reads the c2 job log).
+
+## Round 36 (registered 2026-12-11T18:56:16Z; the round-zero job submitted 2026-12-11T19:02:54Z; in flight): the M1 Ultra no-speculation climb, M1U-NS
+
+Operator word (2026-12-11): "The hilclimb should include m1 ultra. Same % goal." - with the hillclimb skill's arguments "m1 ultra and
+m3 studio TPS target is 50%". The M1 Ultra (`macstudio-2l0352`) gets a climb of its own on the no-speculation column: depth-0
+decode tokens per second of the fixed protocol, +50 % over its round zero. The rule is Part A "Round 36" of `record/FLEET.md`;
+the trail is `record/decision-trail-m1ultra-nospec.tsv`.
+
+- Why round zero builds the measurement (measured): the node has no valid depth-0 reading. Six of its last seven jobs are invalid
+  by V4 or by proof (rounds 30, 33 and 35, two each); the seventh (round 31, depth 7 only) was valid and clean (paired se 0.132 %).
+  The node can measure cleanly - its instability is intermittent - and the cause of the dips is not identified (round 35 at depth 0,
+  on clean records: arm spreads of 22.7 %, 26.1 %, 8.5 % and 46.1 %; one run took 190 s where a run takes about 50 s). A plain
+  submit of the climb's A/B is expected to fail V4 (inferred).
+- The round-zero job is a NULL A/B - one binary (`c1d8ffcd`, `INKLING2_AB_ENV_ONLY=1`, no patch), twelve repetitions
+  (`INKLING2_ARM_REPS=12`), ten minutes of sustained decode load before the timed phase (`INKLING2_WARMUP_MIN=10`), and a `state`
+  line before and after every run (the load averages, the thermal limits macOS reports, the three processes with the highest CPU
+  use - name and per cent). Per repetition `old-d7` | `new-null-d7` | `new-null-d0` | `old-d0`. Nothing is kept or reverted by it:
+  every per-pair difference is measurement, never code.
+- The harness is the round-30 `run_ab_sync.sh` plus those two changes, written as asserted edits by `tools/m1u_harness.py`; the arms,
+  their order, the settle, the bench and the collectors are the round-30 ones. The local gate (`r36-local/gate`) ran it in the job's
+  configuration with one repetition: rc=0, thirteen runs with the reference ids. (Its log is not carried here: its `state` lines
+  name the processes of the local machine.)
+- The rule that adopts or refuses the procedure (written before the job; never relaxed): (a) the job is valid and the depth-0 null
+  mean is within +-1.0 % with a standard error <= 2.0 % - this procedure is the baseline command of every round from c1 on;
+  (b) anything else - not a measurement procedure for this node: the state lines of the dipped runs are read for the cause, a
+  cause a procedure can avoid becomes a new round zero (registered before any submit), and no cause found - or a second round zero
+  failing the same way - is reported to the operator as NOT MEASURABLE.
+- Rounds c1+ (nothing is submitted before (a)): the baseline is the review branch at `c1d8ffcd` (`bin-old`, rebuilt in every job);
+  round zero is its `old-d0` arm of job c1; a round is KEPT / REVERT / NEUTRAL at depth 0 by the registered thresholds (KEPT: paired
+  mean >= +1.0 %, se <= max(0.3 %, mean/5), >= 10 of 12 pairs in favour, robust gain >= +1.0 %); the depth-7 gain is reported and
+  never decided on. First hypothesis (round c1): the fourteen Metal-side bundle patches kept on the M3 Ultra raise depth-0 tok/s on
+  the M1 Ultra by at least +1 %.
+- The job: `job_spv190m41ewarjz`, `skippy-inkling2-m1uns-r0-m1ultra-0695fccd2497`, running on `macstudio-2l0352` since
+  2026-12-11T19:03:08Z (about 100 minutes once started - inferred). The result file, once read: `record/results/m1uns-r0-m1ultra-0695fccd2497.json`.
+- Two climbs, one kept set at the end: a patch is kept on a device by that device's own job, so the kept lists of the two climbs may
+  differ; whatever is later proposed for PR #404 must carry every kept patch either gated to its device inside the patch, or with a
+  measured no-loss at depth 0 on the other device. The commit of a kept win stays flagged to the operator (no branch, no push of
+  code without that word).
+- Round 35 stays closed and the PR's M1 Ultra row stays empty: its cells are the round-33 bench (main against this change), a
+  different job. A reading of this climb is never copied into it.
+
+Tools: `m1u_harness.py` (the harness), `make_m1uns_r0.py` (the bundle and the spec, with their checks), `submit_m1uns.py` (one submit
+per round), `m1uns_report.py` (reads the round-zero job log: the rule as written).
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 

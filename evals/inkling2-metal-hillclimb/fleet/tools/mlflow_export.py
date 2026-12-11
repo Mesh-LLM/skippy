@@ -61,6 +61,20 @@ def rounds(o):
         m['valid'] = 1.0 if o.get('valid') else 0.0
         for c, v in sorted((o.get('class_table') or {}).items()):
             m['profile/exec_ms/' + c] = f(v.get('exec_ms_per_compute'))
+    elif k == 'm1u-null':
+        # round 36 r0: the M1 Ultra round-zero job, a NULL A/B that builds the measurement (tools/m1uns_report.py writes the file)
+        f = lambda x: 0.0 if x is None else float(x)      # noqa: E731
+        for a, v in sorted((o.get('means') or {}).items()):
+            m['tps/' + a.replace('-', '_')] = f(v)
+            m['spread_pct/' + a.replace('-', '_')] = f(((o.get('v4') or {}).get('spread_pct') or {}).get(a))
+        for dep in ('0', '7'):
+            g = o.get('null_d' + dep) or {}
+            m['null_gain_pct/d' + dep] = f(g.get('mean_pct'))
+            m['null_se_pct/d' + dep] = f(g.get('se_pct'))
+            m['null_pairs/d' + dep] = len(g.get('pair_gains_pct') or [])
+        m['valid'] = 1.0 if o.get('valid') else 0.0
+        m['procedure_adopted'] = 1.0 if (o.get('rule') or {}).get('outcome') == 'a' else 0.0
+        m['records_clean'] = 1.0 if (o.get('v3') or {}).get('records_clean') else 0.0
     elif k == 'favec-sweep':
         m['gate/gpu_family'] = o['gpu_family']
         m['gate/g1_pass'] = 1.0 if o['gate_g1'] == 'PASS' else 0.0
@@ -77,6 +91,13 @@ def rounds(o):
         m['gate/table_ne'] = o['table_cfg_at_fleet_point'][1]
         m['gate/n_cells'] = o['n_cells']
     return m
+
+
+PROTOCOL = {'ab': 'ctx 4096, 64 greedy tokens, depth 7, reps 3, arms x 6, ids 280359ac9279c7e0',
+             'm3uns-profile': 'ctx 4096, 64 greedy tokens, depth 0 (no speculation), reps 3, 6 un-instrumented runs + 2 per '
+                              'instrumented arm, ids 280359ac9279c7e0',
+             'm1u-null': 'ctx 4096, 64 greedy tokens, depth 0 (no speculation; depth 7 reported only), reps 3, a NULL A/B (one '
+                         'binary, no patch) x 12 after a 10-minute sustained warm-up, ids 280359ac9279c7e0'}
 
 
 def parse_time(s):
@@ -100,9 +121,7 @@ def plan(files):
                 'mlflow.runName': f.replace('.json', '')}
         params = {'candidate': str(o.get('candidate') or ''), 'node_model': str(node.get('model', '')),
                   'node_brand': str(node.get('brand', '')), 'node_mem_gb': str(node.get('mem_gb', '')),
-                  'protocol': ('ctx 4096, 64 greedy tokens, depth 0 (no speculation), reps 3, 6 un-instrumented runs + 2 per '
-                               'instrumented arm, ids 280359ac9279c7e0' if o['kind'] == 'm3uns-profile' else
-                               'ctx 4096, 64 greedy tokens, depth 7, reps 3, arms x 6, ids 280359ac9279c7e0'),
+                  'protocol': PROTOCOL.get(o['kind'], PROTOCOL['ab']),
                   'rebuilt_from': 'the job log copied from the lab control plane', 'log_sha256': o['log_sha256']}
         out.append({'file': f, 'tags': tags, 'params': params, 'metrics': rounds(o),
                     'start_time': parse_time(o.get('ended_at') or o.get('created_at')),

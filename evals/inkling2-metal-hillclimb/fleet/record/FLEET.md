@@ -1843,6 +1843,142 @@ Every number below is read from the device's own job log (`record/results/fleet-
   the job ends: `save_logs`, then the reading tool (it writes the result file; the MLflow export in the same step), Part B with the profile and
   the hypothesis check, the candidate list with their bounds (each a later round's own Part A entry), the trail row, the ledger line.
 
+#### The 14:30Z pass of fleet-watch-31 finished: the c1 close-out is pushed and the heartbeat prompt was renewed in place - same id `f1ea73c5`, same (stale) name, the text now describes round c2 (verified 2026-12-11T15:42:30Z) (written 2026-12-11T15:44:43Z)
+
+- **What was renewed and how.** A `create_heartbeat` call under the SAME name at 2026-12-11T15:38:57Z (the schedule's `updatedAt` is 2026-12-11T15:38:57.850Z):
+  cron `*/15 * * * *` UTC, maxRuns 14, expiresIn 6h. Unchanged: the id `f1ea73c5`, the name "fleet-watch-31 (round 34 c1 on the M3 Ultra; round 35
+  closed, not measured twice; c1 in flight)" - still STALE in its title - and `createdAt` 2026-12-11T14:02:23.428Z. A same-name call does not reset the run
+  count: 2 of 14 recorded at the read (14:15Z succeeded; the 14:30Z run = the pass that renewed it - the fires of 14:45Z to 15:30Z arrived while that
+  pass ran and did not register as runs). `expiresAt` is now 2026-12-11T21:38:57.846Z (was 20:02:23Z).
+- **Verified on disk at 15:42:30Z (selected keys only).** The stored prompt equals the file `recovery-src/heartbeat-fleet-watch-31-prompt-renewed-1537Z.txt`
+  (16428 chars / 16430 bytes, sha256 90f6ffa3dd43657598a18cf11cf72fe6556fb8ef901677000a45ad5a1461d907) except the file's trailing newline (16427 chars
+  stored; one non-equal opcode, the trailing newline) - the same rendering loss seen at every succession. `cadence`, `maxRuns` 14, `status` active, the
+  target agent 7e5e6443-9613-475f-9c82-2a5b40706a9f and `nextRunAt` 15:45:00Z all read as intended.
+- **One slip of the check, none of the schedule.** A first verification script was started in the same tool batch as the renewal call and ran at
+  15:38:54Z - three seconds BEFORE the update - so it compared against the OLD prompt (15179 chars, "DIFFERENT", the old expiry) and then crashed on a
+  difflib unpack error (opcodes have five fields, not two). It changed nothing. Lesson: read `updatedAt` first and verify only after it.
+- **What the renewed prompt now orders.** The in-flight paragraph names ONE job - the climb round c2 `job_yay05byk7p911yc` - with the c1 result (KEPT, standing
+  40.432 tok/s at depth 0) and the commit FLAG; the pass steps are the c2 order (`save_logs`; ONE step `tools/m3uns_profile.py 2 --write && .venv-mlflow/bin/python
+  tools/mlflow_export.py --write m3uns-c2-m3ultra-e56817b4c437.json`; INVALID -> the ONE re-run; valid -> Part B, the trail row, the ledger line, then round c3
+  with ONE hypothesis and its bound registered before its spec); flags (7) OPEN, (8), (9) are listed; step (8) says this schedule is fleet-watch-31, renewed in
+  place, and the state file is authoritative.
+- **The rest of that pass, for the record (each step has its own entry above):** c1 read KEPT (14:33:51Z), the climb-branch commit FLAGGED (14:54:20Z), c2 registered,
+  built, gated locally, submitted and recorded (15:00:03Z-15:09:01Z); `tools/m3uns_profile.py` written (self-test: 41 checks); `tools/mlflow_export.py` logs the
+  'm3uns-profile' kind; `tools/sync_branch_refresh.py` carries bundle `e56817b4c437` and the r34 gate files; the README's Round 34 section and the LAB-TABLE note
+  written; the record refreshed and pushed (tip `d051442a`, about 15:34Z; BRANCH CHECKS PASSED; ledger line 171). NOT yet on the branch, carried by the next
+  refresh: ledger line 171, this entry, the renewal's ledger line and the state file edits after 15:33Z; the renewed prompt file lives under `recovery-src/` only
+  (the refresh tool never copies prompt files) - its sha256 is the durable identity.
+- **Status at the end of the pass (read 2026-12-11T15:43:01Z; status only):** 80 jobs, 79 succeeded, 0 running, 1 queued (c2 `job_yay05byk7p911yc`, queued since
+  15:08:10Z), 0 UNKNOWN. Nothing is due for round 35 (closed); round 32 stays HELD.
+- **Heartbeat from here:** the successor `fleet-watch-32` (a NEW name) is created at the 8th run of `f1ea73c5` at the latest by the tenth, built from the VERIFIED
+  RENEWED file with asserted replacements; when no lab job is in flight and nothing is due, no successor is created and the schedule is deleted (operator
+  directive 20:05Z of 2026-12-10).
+
+#### Heartbeat succession: fleet-watch-31 `f1ea73c5` -> fleet-watch-32 `63e33f28` (at the 8th run of its predecessor - the registered threshold) (written 2026-12-11T17:18:54Z)
+
+- **What was created.** `63e33f28` = fleet-watch-32, name "fleet-watch-32 (round 34 c2 - the depth-0 profile job on the M3 Ultra - in flight; c1 KEPT, standing
+  40.432 tok/s at depth 0; round 35 closed, not measured twice)", created 2026-12-11T17:17:00.389Z under a NEW name (so: a new id and a fresh run count): cron
+  `*/15 * * * *` UTC, maxRuns 14, expiring 2026-12-11T23:17:00.386Z (6 h), first fire 17:30Z, target agent 7e5e6443-9613-475f-9c82-2a5b40706a9f.
+- **The prompt, from the verified file.** `recovery-src/heartbeat-fleet-watch-32-prompt.txt` (mode 600; 16623 chars / 16625 bytes; sha256
+  e44bdf07b0f41af05ae09c1692e3742b673d0dc4755b89118604d9a214941403; as written 17:15:46Z) = the renewed fleet-watch-31 file (sha256 90f6ffa3...) with FOUR asserted
+  replacements and nothing else: the title names fleet-watch-32; the in-flight paragraph is brought up to date (as written 17:15:46Z: c2 `job_yay05byk7p911yc` still
+  queued at the 17:15Z read, 127 minutes - the node is held by another workstream's job and two more of its jobs are queued ahead of c2, so the start is not near,
+  inferred); step (8) says this schedule is fleet-watch-32, created at the 8th run of fleet-watch-31, and names fleet-watch-33 as the successor. The text was typed
+  into the create call from the PRINTED FILE, never from a rendered message.
+- **Verified at 17:17:07Z - after the update time 17:17:00.389Z (selected keys only):** the stored prompt equals the file except the file's trailing newline (16622
+  chars stored; one non-equal opcode - the same rendering loss as at every succession before); id, name, cadence, maxRuns 14, status active, the target agent, runs 0,
+  createdAt and expiresAt = createdAt + 6.0 h, nextRunAt 17:30Z - all as intended. NO slip.
+- **The predecessor.** `f1ea73c5` fleet-watch-31 had 8 runs (14:15Z, 14:30Z, 16:00Z, 16:15Z, 16:30Z, 16:45Z, 17:00Z and the 17:15Z run = this pass); the fires of
+  14:45Z-15:45Z arrived while the 14:30Z pass ran and never registered. Its prompt had been renewed in place at 15:38:57Z (the entry of 15:44:43Z). It was deleted
+  ONLY after the successor was verified: `paseo delete_heartbeat` returned success between 17:17:08Z and 17:17:33Z; `~/.paseo/schedules/f1ea73c5.json` is gone
+  (checked 17:17:33Z). ONE active fleet-watch schedule remains: `63e33f28` (the two files of the completed fleet-watch-7 and its neighbour are history, not active).
+- **What the pass did besides:** status only for the climb (read 17:15:34Z: 80 jobs, 79 succeeded, 0 running, 1 queued = c2, 0 UNKNOWN); nothing ended; no record push
+  this pass. The successor `fleet-watch-33` (a NEW name) is due at the 8th run of `63e33f28` at the latest by the tenth - counting RUNS, never fires; when no lab job
+  is in flight and nothing is due, no successor is created and the schedule is deleted (operator directive 20:05Z of 2026-12-10).
+- **Not yet on the review branch (carried by the next refresh):** ledger lines 171-173, the Part B entries of 15:44:43Z and this one, the state file edits after
+  15:33Z. The prompt files live under `recovery-src/` only (the refresh tool never copies them) - their sha256 values are the durable identities.
+
+#### Round 36 opened: the M1 Ultra joins the climb (M1U-NS), the target of both climbs is +50 %, and the round-zero job `job_spv190m41ewarjz` is SUBMITTED (written 2026-12-11T19:05:53Z)
+
+- **The operator's words (2026-12-11).** "The hilclimb should include m1 ultra. Same % goal." (18:42Z) and, with the hillclimb skill loaded again
+  (18:47Z), its arguments: "m1 ultra and m3 studio TPS target is 50%".
+- **The readings, registered in Part A BEFORE anything was built.** 'Round 34, second addendum' (18:55:28Z): the target of the M3 Ultra climb is
+  **+50 % on its round zero** = 55.044 tok/s at depth 0; the climb stops when a KEPT round resolves a paired gain of +50 % or more; the 100 tok/s
+  of the first addendum is no longer a stopping condition (nothing already done changes: c1 is KEPT at +10.189 %, c2 is a profile in flight).
+  'Round 36' (18:56:16Z): the M1 Ultra gets a climb of its own on the no-speculation column with the same target and the same thresholds
+  (twelve repetitions: >= 10 of 12 pairs in favour), and round zero comes first. Both readings are INFERRED from the two messages and are
+  stated to the operator with the reply, so that they can be redirected.
+- **Why round zero is a measurement-building job and not the first A/B (MEASURED).** The M1 Ultra (`macstudio-2l0352`) has no valid depth-0
+  reading: six of its last seven jobs (both jobs of each of rounds 30, 33 and 35) are invalid - by V4 or by proof - and the seventh, round 31's
+  job of 2026-12-10T21:58Z (depth 7 only), was valid and clean (paired se 0.132 %): the node CAN measure cleanly; its instability is
+  intermittent. Round 35's two jobs are clean records, so nothing is
+  excludable there: at depth 0 the arms read 18.8-25.4 tok/s with spreads of 22.7 / 26.1 % (first job) and 8.5 / 46.1 % (re-run; its `old-d0`
+  first run 13.529 took 190 s where a run takes about 50 s); at depth 7 the first repetition reads 55.6-59.4 tok/s in all four arms and the
+  sixth 41.9-48.1. The 1-min load stayed below 1.7 at every run start and macOS recorded no thermal warning: the cause is NOT identified.
+  INFERRED: a plain submit of the climb's A/B on this node is a job that is expected to fail V4.
+- **The harness** (`tools/m1u_harness.py`: the round-30 `run_ab_sync.sh` plus two asserted edits; sha256
+  `9ec90f941ad0e1a0aaf037a410f3d0a12bada0b06e718a430c9385d8cb172a40`, 599 lines): `INKLING2_WARMUP_MIN` (a sustained warm-up right before the
+  timed phase - bin-old and bin-new alternating at depth 0 and 7; default 0 = the round-30 behaviour) and a `state` log line before and after
+  every run (the load averages, the limits macOS reports, the three processes with the highest CPU use - name and per cent only - and the
+  run's wall time). The arms, their order, the settle, the bench and the collectors are the round-30 ones.
+- **The local gate** (`r36-local/gate/run.sh`, the job's configuration with one repetition, no settle and a one-minute sustained warm-up, in
+  sync-main at `d051442a`): 18:57:44Z-19:00:17Z, rc=0, `done (failed arms: 0)`, no FATAL, one build, `new server` = `old server`, 13 runs
+  (the warm-up, two sustained rounds, the four arms) each with the reference ids and a state line before and after it. Local tokens/s never count.
+- **The bundle and the spec.** Bundle `0695fccd2497` (the round-30 file order, every file byte-identical except the harness; 11 chunks;
+  MANIFEST with the harness sha256 and the gate log). Spec `recovery-src/specs/m1uns-r0-m1ultra.json` (mode 600), written by
+  `tools/make_m1uns_r0.py` at 19:02Z: the M3 Ultra c1 spec with the name, the node (`macstudio-2l0352`, `node_hw` `M1Ultra-128GB`), six export
+  lines, six env values, three flags and the bundle changed - nothing else; checkout `c1d8ffcd`; `INKLING2_AB_ENV_ONLY=1`, no patch,
+  `INKLING2_NEW_ENV="null:INKLING2_NULL=1"`, `INKLING2_AB_D0=1`, `INKLING2_ARM_REPS=12`, `INKLING2_WARMUP_MIN=10`; budget 14400 s.
+- **The job.** `job_spv190m41ewarjz` (skippy-inkling2-m1uns-r0-m1ultra-0695fccd2497), status queued at 19:02:54Z on `macstudio-2l0352` - ONE
+  submit by `tools/submit_m1uns.py 0 --write` (record `recovery-src/m1uns-r0-m1ultra-submit.json`; the id list 80 -> 81). It is a NULL A/B: both
+  arms run the baseline binary, so every per-pair "gain" is measurement, never code. About 100 minutes once started (INFERRED). At the 18:48Z
+  lab view (read-only) no job was running or queued on that node: the start should be near (INFERRED). Other workstreams' jobs are never touched.
+- **The order when it ends.** `bash tools/save_logs.sh fleet-jobs-all.json`; ONE step `tools/m1uns_report.py 0 --write` (to be written and
+  self-tested before the job ends) and the MLflow export (once); the validity of Part A; then rule (a) - the procedure is adopted and round c1 is
+  registered with its ONE hypothesis - or rule (b) - the state lines of the dipped runs are read for the cause, and either a new round zero is
+  registered or the M1 Ultra is reported NOT MEASURABLE to the operator with the evidence. The check is never relaxed.
+- **Trails and ledger.** New `record/decision-trail-m1ultra-nospec.tsv` (rows c0, target, r0); the M3 Ultra trail gets its row 'target' of
+  18:55Z; ledger line `m1uns ROUND_36_R0_SUBMITTED`.
+- **Not changed.** Round 35 stays CLOSED and the M1 Ultra row of PR #404 stays empty (a different job; a reading of this climb is never copied
+  into it). M3U round c2 `job_yay05byk7p911yc` is still queued (18:29Z read, 201 minutes). Flags (1), (2), (4), (7), (8), (9) wait for the
+  operator as before; round 32 stays HELD.
+- **A correction, disclosed.** The 'Round 36' registration first said "its last six jobs ... are all invalid", which omitted round 31's valid
+  job on this node; the bullet was corrected in place in Part A at 19:05:44Z (the correction is dated in the text; the rule is not affected).
+- **One slip, disclosed.** The heading of the second addendum was first written with "; registered" inside one parenthesis, so
+  `tools/record_part_a.py` wrote the entry (once, at its real time 18:55:28Z) but could not locate it for its closing line. The heading was put
+  into the record's usual form - a "(registered ...)" parenthesis - in place: that one line changed, and the source file and the record were kept
+  equal. No other byte of the record moved.
+
+#### Round 36: the reading tool is written and self-tested, the round-zero job is RUNNING, and the state file carries the new target (written 2026-12-11T19:24:55Z)
+
+- **The reading tool** `tools/m1uns_report.py` (written 2026-12-11T19:22Z, before the job ends): reads the job log itself - the `bench`,
+  `state before` / `state after` and `RAWRESULT` lines, the settle and end records, the two server lines - and prints per run the start, the
+  wall time, the median / smallest / largest tok/s of its three repetitions and the two state lines; per arm the mean and the spread; the runs
+  more than 12 % below their arm's mean; the twelve null pairs per depth (mean, standard error, smallest, largest); validity V1 (ab rc=0; done
+  (failed arms: 0); no FATAL; no differing-binary line; the new server IS the old server; 48 timed records; 3 repetitions per run; every run
+  served by `bin-old` at its depth in the registered order; the reference ids in every run; a state line before and after every run), V3 and V4
+  as registered; and rule (a) or (b) as written. With `--write` it writes `record/results/m1uns-r0-m1ultra-0695fccd2497.json` ONCE and refuses
+  to overwrite it. `--selftest`: 32 checks on built logs (the clean null, a null mean outside +-1.0 %, a standard error above 2 %, one dipped
+  run on clean and on unclean records, two dipped runs, a ramp, a failed arm, rc, two binaries, a foreign id, a missing repetition, a wrong
+  order, FATAL, a differing-binary line, missing state lines, no end record, a thermal clause) and a format check of the real local gate log.
+  `--gate` reads that gate log with one repetition as a FORMAT CHECK ONLY - the local tokens/s never count.
+- **Tested off the record, in a temporary directory:** the write path (the result file written once; a second write refused) and the MLflow plan
+  of the new `m1u-null` branch of `tools/mlflow_export.py` (17 metrics; the protocol text of the round-zero job). Nothing was written to the
+  record, nothing exported.
+- **The job** `job_spv190m41ewarjz` is RUNNING on `macstudio-2l0352` since 2026-12-11T19:03:08Z. Its log was looked at once, read-only, at
+  19:26Z (MEASURED, the first lines of the job): the build ended 19:05:24Z, `old server` and `new server` are the same binary, the models are
+  verified, 48 GPU cores; no timed run yet (the job is in its settle). INFERRED: with a settle of at least 25 minutes the timed phase ends about
+  20:30Z at the earliest; the reading waits for the job's end.
+- **The status-pass tool** `tools/status_pass4.py` replaces `status_pass3.py`: two in-flight jobs (the round-zero job and the c2 profile job),
+  81 or more jobs, the pass line and the note generated from the data (no base text); it refuses when either job has left the active list.
+- **The heartbeat** `63e33f28` (fleet-watch-32): its fires of 18:45Z, 19:00Z and 19:15Z are registered as runs with the status `failed` - they
+  arrived while this pass was running, so no pass ran for them. The run count is 8: the succession to fleet-watch-33 is due in this pass, with a
+  prompt that names BOTH jobs and the +50 % target (the 32 prompt predates Round 36).
+- **The record of this pass.** Part A 'Round 34, second addendum' (18:55:28Z) and 'Round 36' (18:56:16Z); the state file (section 1, item 10
+  READ FIRST, item 12, the notes of items 8 and 11); the README of the review branch (the target bullet of Round 34, a Round 36 section, the
+  bundle entry). A disclosure: the 'Round 36' bullet about the node's jobs was corrected in place at 19:05:44Z (the entry above), and the
+  registration tool refused the second addendum's first heading form (registered once, heading corrected in place in the record and the source).
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
@@ -4070,6 +4206,116 @@ chunks' digest is the bundle id. Job `skippy-inkling2-ab15-fleet-r35-m1ultra-717
 **Scheduling.** One job on `macstudio-2l0352`. Round 33's jobs on this node took 58 and 62 minutes of run time.
 
 **Numbering.** This round takes the number 35. Round 34 is the M3 Ultra climb; the number 32 stays HELD.
+
+## Round 34, second addendum - the target of the climb is +50 % on the M3 Ultra AND on the M1 Ultra - operator, 2026-12-11: "The hilclimb should include m1 ultra. Same % goal." and the hillclimb skill's arguments "m1 ultra and m3 studio TPS target is 50%" (registered before any further submit, written 2026-12-11T18:55:28Z)
+
+**What the operator said (2026-12-11, 18:42Z and 18:47Z).** "The hilclimb should include m1 ultra. Same % goal." - and, with the hillclimb skill
+loaded again a few minutes later, its arguments: "m1 ultra and m3 studio TPS target is 50%".
+
+**Reading (INFERRED from the two messages; stated to the operator with the reply, so that it can be redirected).**
+- The target of the M3 Ultra climb (M3U-NS) is **+50 % on its round zero**: 1.5 x 36.696 = 55.044 tok/s at depth 0. Reached when a KEPT round's
+  paired gain resolves at +50 % or more against the baseline arm. The climb STOPS there: report, and flag that the kept set needs its depth-0
+  qualification on the other five measurable devices before anything is proposed for PR #404.
+- Until now the 100 tok/s of the first addendum (05:18:29Z) was the target and the +50 % the first milestone. From here the +50 % is the target
+  on both devices; 100 tok/s is no longer a stopping condition (it stays in the record as the number it was). Nothing already done changes:
+  rounds c1 and c2 were run under the earlier rule - c1 is KEPT at +10.189 %, c2 is a profile round in flight.
+- "Same % goal" for the M1 Ultra: a climb of its own (Round 36, registered next), with the same target: +50 % on its own round zero.
+- The column does not change: no speculation (depth 0), by the directive of 03:36:05Z. The with-speculation numbers stay measured and
+  reported, never decided on.
+
+**What does not change.** The metric, the baseline command, V1-V4 and the decision thresholds of M3U-NS; the standing number 40.432 tok/s
+(+10.189 % on round zero; the target 55.044 is 1.364 x away); round c2 in flight; flag (9) (the climb-branch commit waits for the operator's word).
+
+## Round 36 - the M1 Ultra no-speculation climb (M1U-NS): decode tokens per second without speculation on `macstudio-2l0352`, +50 % over the baseline; round zero builds the measurement - operator word 2026-12-11 "The hilclimb should include m1 ultra. Same % goal." (registered before any harness change and before the spec, written 2026-12-11T18:56:16Z)
+
+**Why this climb.** Operator word of 2026-12-11: "The hilclimb should include m1 ultra. Same % goal.", with the hillclimb skill's arguments "m1 ultra
+and m3 studio TPS target is 50%" (the Round 34 second addendum, registered just before this entry). The M1 Ultra (Mac13,2, 128 GB, node
+`macstudio-2l0352`) gets a climb of its own on the NO-speculation column (depth 0 of the fixed protocol, the directive of 03:36:05Z), with the
+same target: +50 % on its own round zero.
+
+**What is known about this node (MEASURED - every number from a job log / result file of the record).**
+- No valid depth-0 reading of the M1 Ultra exists under any rule of this campaign. Six of its last seven jobs are invalid - both jobs of each
+  of rounds 30, 33 and 35, by V4 (an arm's spread above 12 %) or by proof. The seventh, round 31's job of 2026-12-10T21:58Z (depth 7 only),
+  was valid and clean (paired se 0.132 %, 6 of 6 pairs): the node CAN measure cleanly - its instability is intermittent. Round 35's two jobs
+  are clean records (the settle reached its load limit, the end load below it, no thermal warning), so nothing is excludable there.
+  (Corrected in place at 2026-12-11T19:05:44Z: this bullet first read "its last six jobs ... are all invalid", which omitted round 31's valid job.
+  The rule below is not affected.)
+- Round 35 at depth 0, six runs per arm, tok/s. First job `job_ykyf72c7cfawh3p`: this change 25.381 / 23.832 / 21.096 / 20.292 / 21.122 / 22.812
+  (spread 22.7 %); main 24.301 / 18.832 / 19.432 / 19.330 / 22.328 / 21.559 (26.1 %). Re-run `job_myqy4q571e5kbrb`: this change 25.106 /
+  24.046 / 23.985 / 23.249 / 23.715 / 23.081 (8.5 %); main 13.529 / 19.716 / 21.786 / 22.212 / 22.892 / 22.997 (46.1 %). The 13.529 run took
+  190 s where a run takes about 50 s, and the arm then climbs over four runs to 22.997.
+- Round 35 at depth 7 (reported only): the first repetition reads 55.6-59.4 tok/s in all four arms of the two jobs, the sixth 41.9-48.1.
+- The 1-min load was below 1.7 at the start of every run of both jobs; macOS recorded no thermal warning at either end. The cause of the dips is
+  NOT identified. INFERRED: a 1-min load below 1.5 does not exclude one competing process on a 20-core node, and the load is read only when a
+  run starts.
+- Round 30 (depth 7) had one dipped run in the FIFTH pair of both of its jobs on this node.
+
+**Metric.** As M3U-NS: decode tokens per second of the target alone (no draft), depth 0 of the fixed protocol - archive prompt, context 4096,
+`-np 1 -fa on`, KV cache q4_0, 64 greedy tokens, REPS 3 (the median of three repetitions per run) - read as the mean of the kept runs of an arm.
+
+**Round zero builds the measurement (this job; no hypothesis, no verdict, nothing kept or reverted).** The hillclimb skill: "no measurable
+baseline exists yet - build the measurement first (that is round zero, not skippable)". The climb's A/B procedure has not run on this node;
+the nearest jobs (round 35: the same interleaving, with a harness that warms both depths) were both invalid by V4, so a plain submit of the
+climb's A/B is a job that is expected to fail V4 (INFERRED). Round zero is therefore a job that measures the node and carries the means to
+read the cause.
+- **The harness** = the round-30 `run_ab_sync.sh` plus two changes (written by `tools/m1u_harness.py` as asserted edits of the round-30 text; a
+  local gate on this machine runs it in the job's configuration before the bundle is made):
+  1. `INKLING2_WARMUP_MIN` (minutes; default 0 = the round-30 behaviour, nothing changes). When set, the node is kept under continuous decode
+     load right after the warm-up and before the timed phase, for at least that long: bin-old and bin-new alternating, depth 0 then depth 7,
+     tags `warmup-sustain-<arm>-d<depth>-<n>` (warm-ups: never arms). So the timed runs begin from the sustained state of the node.
+  2. A `state` log line before and after every run of the job (warm-ups included): the three load averages, the limits macOS reports
+     (`pmset -g therm`: nothing when it reports none) and the three processes with the highest CPU use at that moment - name and per cent only,
+     never a command line - plus the run's wall time after it. These names go into the job log, hence into the record and the review branch
+     (a private repository): the price of reading what runs next to a dipped run.
+  Nothing else changes: the arms and their order, the settle, the bench, the collectors and the raw dump are the round-30 ones.
+- **The job** `skippy-inkling2-m1uns-r0-m1ultra-<bundle>` (spec `recovery-src/specs/m1uns-r0-m1ultra.json`): node `macstudio-2l0352`, ONE
+  checkout at `c1d8ffcd` (as every round of both climbs), `INKLING2_AB_ENV_ONLY=1` with no patch (ONE binary: the log's `new server` IS its
+  `old server`), `INKLING2_NEW_ENV="null:INKLING2_NULL=1"` (a variable nothing reads), `INKLING2_AB_D0=1`, `INKLING2_ARM_REPS=12`,
+  `INKLING2_WARMUP_MIN=10`. Both arms run the baseline binary: the job is a NULL comparison - every per-pair "gain" is measurement, never code.
+  Per repetition after the settle, the warm-up and the sustained phase: `old-d7` | `new-null-d7` | `new-null-d0` | `old-d0`, twelve times.
+  About 100 minutes once started (INFERRED: 48 runs of about 55 s, 10 minutes of sustained load, the settle, the build).
+- **What it reads (MEASURED; all from the job log):** per run - start time, wall time, median / smallest / largest tok/s of its three
+  repetitions, the two state lines; per arm - mean and spread; the dipped runs (more than 12 % below the arm's mean) with their state lines;
+  per depth - the twelve null pairs `new / old - 1`: mean, standard error, smallest, largest.
+- **Validity.** V1: ab rc=0; done (failed arms: 0); no FATAL; `new server` = `old server`; 48 timed records (12 per arm); 12 repetitions; every
+  run served by its binary at its depth with the reference ids 280359ac9279c7e0. V3 and V4 as M3U-NS: a clean record (the settle reached its
+  load limit, the end 1-min load below it, every thermal clause starts with "No "); each arm's spread <= 12 %, ONE dipped run tolerated on
+  clean records. A job that fails V1/V2 (a failed arm, a FATAL, a missing record): ONE `jy rerun`; failed twice: round zero is NOT MEASURED -
+  tell the operator.
+- **The rule that adopts - or refuses - the procedure (written before the job):**
+  - (a) the job is VALID and the depth-0 null mean is within +-1.0 % with a standard error <= 2.0 %: this procedure (this harness,
+    `INKLING2_ARM_REPS=12`, `INKLING2_WARMUP_MIN=10`) is the baseline command of every M1U-NS round from c1 on.
+  - (b) anything else: it is NOT a measurement procedure for this node under the rule as written. The state lines of the dipped runs are read
+    for the cause. A cause that a procedure can avoid is registered as a NEW round zero before anything is submitted. No cause found, or a
+    second round zero that fails the same way: the M1 Ultra is reported NOT MEASURABLE under the rule to the operator, with the evidence.
+  - **The check is never relaxed** to make the node pass.
+
+**The rule of the rounds c1+ (fixed now, before any result; applied as written).**
+- **Baseline command:** the lab job `skippy-inkling2-m1uns-c<round>-m1ultra-<bundle>` = the round-zero procedure once adopted by (a) (until
+  then nothing is submitted), with `INKLING2_AB_ENV_ONLY=0` and the candidate's patches. It never changes mid-climb.
+- **Arms:** `bin-old` = the baseline: the review branch at `c1d8ffcd`, rebuilt in every job. `bin-new` = the same tree + the patches kept on
+  the M1 Ultra so far + the round's own patch (`INKLING2_PATCHES`, harness order). Per repetition `old-d7` | `new-<label>-d7` |
+  `new-<label>-d0` | `old-d0`, twelve times. Each round's paired gain IS the gain from the original baseline.
+- **Baseline value (round zero)** = the `old-d0` arm of job c1. The round-zero job's `old-d0` mean is a prior reading of the same code.
+- **Target: +50 % on the round zero** (the operator: "Same % goal", "TPS target is 50%"). Reached when a KEPT round's candidate arm resolves a
+  paired gain of +50 % or more against the baseline arm: stop, report (the rounds run, the wins kept, the measured delta from the original
+  baseline, what was tried and rejected), and flag that the kept set needs its depth-0 qualification on the other five measurable devices
+  before anything is proposed for PR #404. Also stop when the hypothesis space is exhausted: report the plateau with its evidence.
+- **One hypothesis per round**, stated in Part A before the round's spec. The first (round c1, to be registered with its spec): the fourteen
+  Metal-side bundle patches kept on the M3 Ultra raise depth-0 decode tok/s on the M1 Ultra by at least +1 %.
+- **Decision of a round (depth 0 only):** KEPT = paired mean >= +1.0 %, se <= max(0.3 %, mean/5), >= 10 of 12 pairs in favour, robust gain
+  >= +1.0 %; REVERT = the tokens differ (the reference ids in every run, else REJECT), or a resolving loss <= -1.0 % with at most 2 pairs in
+  favour; NEUTRAL = anything else; INVALID (V1-V4) -> ONE `jy rerun`, invalid twice -> NOT MEASURED (tell the operator, STOP). The depth-7
+  gain is reported and never decided on.
+- **Hard limits:** the protocol unchanged; a kept change is a patch of the inference path only (never the harness, the bench, a collector or a
+  reading tool); one job per round and ONE re-run; never two hypotheses in one round; never move the baseline; never cherry-pick a run.
+- **Two climbs, one kept set at the end.** A patch is kept on a device by that device's own job only, so the kept lists of M3U-NS and M1U-NS
+  may differ. Whatever is later proposed for PR #404 must carry every kept patch either gated to its device inside the patch itself, or with
+  a measured no-loss at depth 0 on the other device (a registered job). The commit of a kept win on the climb branch stays under flag (9): no
+  commit, no branch, no push of code without the operator's word.
+- **Trail:** `record/decision-trail-m1ultra-nospec.tsv` (one row per round; append, never rewrite a row).
+- **Relation to round 35 and PR #404:** round 35 stays CLOSED and the PR's M1 Ultra row stays empty: its four cells are the round-33 bench (main
+  against the PR head, with and without speculation), a different job. A reading of this climb is never copied into that row.
 
 ## Correction to the round-18 reading (written after round 19)
 
