@@ -1467,6 +1467,52 @@ Every number below is read from the device's own job log (`record/results/fleet-
   deleted when no job is in flight and nothing is due.
 - Not changed by this pass: the review branch's code and PR #404 - only the record travels on the review branch. Round 32 stays HELD.
 
+#### The operator's three answers are recorded: the climb's target is 100 tok/s on the M3 Ultra without speculation, +50 % is the first milestone, and the M1 Ultra row has its job (written 2026-12-11T05:24:10Z)
+
+- The operator's answers, as written, to the three flags put with the opening of round 34: (1) the column the M3 Ultra climb is
+  read on - "no speculation"; (2) the column the 100 tok/s target is read on - "M3 Ultra, this change, no speculation";
+  (3) the M1 Ultra, the row PR #404 lacks - "fire off a jy job to get one".
+- (1) confirms the reading the climb was opened with: depth 0 of the fixed protocol, the NO-speculation column. Nothing changes.
+- (2) sets the target. It is read on the M3 Ultra, in the column "this change, no speculation" of PR #404's table - the climb's
+  standing number, the depth-0 decode rate of the kept set. Today that cell reads 36.698 tok/s (round 33, a lower bound).
+  Target: **100 tok/s** = 2.725 x = +172.5 % (arithmetic on a measured number, not a measurement). The +50 % of the opening
+  request is the **first milestone**: it is reported as a milestone and the climb continues. The climb stops at the target or
+  when the hypothesis space is exhausted. The baseline, the baseline command, the decision rule, the hard limits and V1-V4
+  are unchanged. No numeric target is acted on for the M6 b from this answer.
+- Registered in Part A before any further submit: '## Round 34, addendum - the target of the M3 Ultra climb is 100 tok/s
+  without speculation; +50 % is the first milestone' at 2026-12-11T05:18:29Z. The trail
+  `record/decision-trail-m3ultra-nospec.tsv` has a second 'target' row (100 tok/s; milestone +50 %; standing 36.698); rows are
+  appended, never rewritten.
+- (3) is ROUND 35, a measurement with no hypothesis and no keep or revert decision: round 33's job for the M1 Ultra under a
+  new name, with the rule of round 33 as written - nothing relaxed to get a row. Registered in Part A, '## Round 35 - the M1
+  Ultra row of PR #404', at 2026-12-11T05:18:29Z, before the spec and before the submit.
+  - What is compared: bundle `717266a92ae1`, one checkout at `ac10ed37` (the commit round 33 measured; its build inputs equal
+    those of the PR head); main's queue against the review branch's queue (the fourteen entries); arms `old-d7` |
+    `new-change-d7` | `new-change-d0` | `old-d0`. Only four leaves differ from the round-33 spec of the node: the name, the
+    command's `INKLING2_CANDIDATE` line, the same environment value, the flag (checked by `tools/make_r35.py`).
+  - Validity: V1-V4 of round 33, read by `tools/r35_report.py` (self-test: 8 checks - it reads the six recorded round-33 jobs
+    exactly as `tools/r33_report.py` does). ONE job; INVALID -> the rule's ONE re-run; invalid twice -> NOT MEASURED again, the
+    row stays empty and the operator is told.
+  - The job: `job_ykyf72c7cfawh3p`, name `skippy-inkling2-ab15-fleet-r35-m1ultra-717266a92ae1`, queued 2026-12-11T05:18:56Z
+    on `macstudio-2l0352` (spec `recovery-src/specs/r35-m1ultra.json`, mode 600; one submit, `tools/submit_r35.py`; record
+    `recovery-src/r35-submit.json`; the id list has 78 ids). Result file: `record/results/fleet-r35-m1ultra.json`.
+  - Known risk, measured: this node's decode rate fell in both round-33 jobs (arm spreads of up to 34 %). The same job under
+    the same rule can be invalid again.
+  - When the row is filled: the PR body (`gh pr edit 404 --body-file recovery-src/pr-body-fleet-sync.md` - the four cells,
+    the job id, the not-measured paragraph replaced), then Part B, the ledger, `record/LAB-TABLE.md`, the README, the state file.
+- The heartbeat. `eacc8d26` (fleet-watch-25) had a prompt written for ONE job and for the +50 % target; it would have closed
+  out the round-35 job with no order to follow. It is replaced: `a3c97f28` fleet-watch-26, created 2026-12-11T05:20:29Z (cron
+  `*/15 * * * *` UTC, maxRuns 14, expiring 2026-12-11T11:20:29Z; prompt `recovery-src/heartbeat-fleet-watch-26-prompt.txt`,
+  15590 bytes, sha256 `806a00fbffb06503a9d59f6a4700bb94f122659f4c71d08cbdbd10f5e547dba1`, built from the verified prompt of
+  fleet-watch-25 by asserted replacements). Verified at 05:22:46Z, selected keys only: id, name, cadence, maxRuns, expiry,
+  status active, next run 05:30:00Z, prompt equal to the file, the agent id - all hold; no run used. `eacc8d26` (one run
+  used, its 05:15:00Z fire) is deleted: `paseo delete_heartbeat` returned success and the file is confirmed gone from
+  `~/.paseo/schedules/` at 05:22:56Z. ONE heartbeat remains.
+- In flight after this pass: `job_c7w6qrgfxf5bk3q` (climb round c1, the M3 Ultra, queued 05:00:50Z) and `job_ykyf72c7cfawh3p`
+  (round 35, the M1 Ultra, queued 05:18:56Z); the lab was busy at both submits.
+- Not changed by this pass: the code of the review branch and PR #404's body - only the record travels on the review branch.
+  Round 32 stays HELD.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
@@ -3525,6 +3571,107 @@ minutes; this job has two builds, one warm-up and 24 runs: about an hour, inside
 **Numbering.** The climb takes the fleet record number 34; its rounds are numbered c1, c2, ... . The number 32 stays HELD. Round c2
 is stated in its own entry before its own spec: a depth-0 profile of the standing configuration (where the step's time goes), unless
 c1's reading says otherwise.
+
+## Round 34, addendum — the target of the M3 Ultra climb is 100 tok/s without speculation; +50 % is the first milestone (operator answers of 2026-12-11, registered before any further submit, written 2026-12-11T05:18:29Z)
+
+**The operator's answers.** With the opening of the climb three flags were put to the operator (the reply of 2026-12-11T05:10Z).
+The answers, as written: (1) the column the M3 Ultra climb is read on - "no speculation"; (2) the column the 100 tok/s target
+is read on - "M3 Ultra, this change, no speculation"; (3) the M1 Ultra, which has no valid row in PR #404 - "fire off a jy
+job to get one" (round 35, the next entry).
+
+**What (1) confirms.** The climb is read on the NO-speculation column: depth 0 of the fixed protocol. The reading the climb
+was opened with stands; nothing changes.
+
+**What (2) sets.** The 100 tok/s target is read on the M3 Ultra, in the column "this change, no speculation" of PR #404's
+performance table - the climb's standing number: the depth-0 decode tokens per second of the kept set (the mean of the kept
+runs of the candidate arm of a valid job). Today that cell reads 36.698 (round 33, `job_ftm24dads9qkv57`, a lower bound).
+- Target: **100 tok/s** = 2.725 x the prior reading = **+172.5 %** (arithmetic on a measured number, not a measurement).
+- The +50 % of the opening request (55.047 tok/s on the prior reading) is the **first milestone**: reaching it is reported as
+  a milestone and the climb continues.
+- A round reaches the target when its candidate arm's mean of the kept runs is at least 100.000 tok/s in a valid job and its
+  paired gain against the baseline arm resolves by the round's rule.
+- The M6 b: the answer names the M3 Ultra. No numeric target is acted on for the M6 b from this word.
+
+**What does not change.** The baseline (the `old-d0` arm of `c1d8ffcd`; round zero is the `old-d0` arm of job c1), the baseline
+command, the decision rule of a round, the hard limits, V1-V4, one job per round. The target is fixed here and is not moved.
+
+**Bound, inferred from measured numbers.** 100 tok/s at depth 0 is a 10.0 ms step against 27.2 ms today. The weights of one
+token cost about 1.6 ms on this node (round 20), so the bandwidth bound does not exclude the target. How much of the step's
+remaining time is removable is not known; it is measured from round c2 on (the depth-0 profile of the standing configuration).
+The climb stops at the target or when the hypothesis space is exhausted - then the plateau is reported with its evidence,
+labelled as such.
+
+**Order of writing, plainly.** This entry is written after the operator's answers and before the submit of any further job:
+the climb's job c1 was submitted at 05:00:50Z under the entry above; round 35's job is submitted after its own entry.
+
+## Round 35 — the M1 Ultra row of PR #404: the round-33 bench once more, under a new name (operator word 2026-12-11 "fire off a jy job to get one"; registered before any submit, written 2026-12-11T05:18:29Z)
+
+**Why this round.** The performance table of PR #404 has no M1 Ultra row: both jobs round 33 ran for it are INVALID by the
+spread rule (`job_9fpnhm181ahda6b` and its re-run `job_p579depjn4t7w2z`; result files `fleet-r33-m1ultra.json` and
+`fleet-r33-m1ultra-rerun.json`). On that node the decode rate fell over the timed phase in both cells with speculation - the
+last run 15 % to 26 % below the first - and in the second job the cell "this change, no speculation" scattered 34 %; no
+single run accounts for it, so nothing was dropped and no number was reported. The rule of round 33 allows no further
+re-run, so a new job needed the operator's word: given on 2026-12-11 ("3. fire off a jy job to get one"). This round is a
+MEASUREMENT: no hypothesis, no keep or revert decision.
+
+**What is compared.** Round 33's job for the M1 Ultra, unchanged: bundle `717266a92ae1` (the harness `run_ab_prbench.sh`, the
+four collectors and the fixture; three chunks), ONE checkout at `ac10ed37` - the commit round 33 measured, whose build inputs
+are byte-identical to the PR head `fcf59f7d` (checked by `tools/make_r35.py` before the spec is written).
+- `bin-old` = main: the pin `918fe468` prepared with main's queue (prepared tip `9c7bb40d`, source tree `24461fae`).
+- `bin-new` = this change: the pin + the review branch's queue = main's queue + the fourteen entries (prepared tip `41900c97`,
+  source tree `30f38176`).
+Only the name and the candidate label differ from the round-33 spec of the node: the name, the command's `INKLING2_CANDIDATE`
+line, the same environment value and the flag - four leaves; nothing else.
+
+**Arms.** The fixed protocol is unchanged: archive prompt, context 4096, `-np 1 -fa on`, KV cache q4_0, 64 greedy tokens, REPS 3
+(the median of three repetitions per run), 6 interleaved repetitions. Four timed arms after four warm-ups (both binaries at
+both depths) and the settle (at least 1500 s after the build, 1-min load below 1.5, at most 2400 s), in this order per
+repetition: `old-d7` | `new-change-d7` | `new-change-d0` | `old-d0`.
+
+| device (node) | arms | cells of the PR table |
+|---|---|---|
+| M1 Ultra (`macstudio-2l0352`) | `old-d7` \| `new-change-d7` \| `new-change-d0` \| `old-d0` | the four |
+
+**What is reported.** The four cells of the row - main without speculation, main with speculation, this change without
+speculation, this change with speculation - from ONE job, this change's paired gains against main at depth 7 and at depth 0
+(mean, standard error, pairs in favour), each arm's spread, the settle and thermal record, the ids values. The row is filled
+only from a valid job; otherwise it stays empty with the reason.
+
+**Validity (pre-registered).** V1-V4 of round 33, as written there and as `tools/r33_report.py` applies them: the structure
+lines and the trees, the binaries differing, 24 timed records, 3 repetitions per run, every run on its binary at its depth;
+one ids value within each arm and the reference `280359ac9279c7e0` in both depth-7 arms; the settle record, with the label
+"lower bound (node busy)" when it gave up; each arm's spread at most 12 %, ONE dipped run tolerated on clean records and
+excluded with its whole repetition. `tools/r35_report.py` is that reading under the new job name; its self-test shows the
+two tools read the six recorded round-33 jobs identically.
+
+**Jobs.** ONE job, one submit. If it is INVALID: the rule's ONE re-run (`jy rerun`), never a second. Invalid twice -> **NOT
+MEASURED** again: the row stays empty with the reason and the operator is told. Nothing is relaxed to get a row.
+
+**Known risk, measured.** The same node showed a falling decode rate in both earlier jobs. The same job under the same rule
+can be invalid again. Nothing is changed to avoid it - no guard, no longer settle, no other rule: each would be a new
+registration.
+
+**When the row is filled.** The PR body (`recovery-src/pr-body-fleet-sync.md`, then `gh pr edit 404 --body-file`): the row's
+four cells, the job id in the list under the table, and the paragraph "The M1 Ultra row is not measured" replaced by what the
+job measured (its label and caveats included). Then Part B, a ledger line, `record/LAB-TABLE.md`, the README and the state
+file.
+
+**Order of writing, plainly.** The operator's word came on 2026-12-11. The reading tool was written and self-tested first;
+this entry is written before the spec and before the submit.
+
+**The bundle and the spec.** Bundle `717266a92ae1` is used as it is. `tools/make_r35.py` derives
+`recovery-src/specs/r35-m1ultra.json` from the round-33 spec of the node and checks, before it writes: at `ac10ed37` the
+checkout is main plus the fourteen entries and the registered local gate passed with these files (`tools/make_prbench.py`'s
+own checks); the build inputs at `ac10ed37` equal those of the review branch's head; the four changed leaves; the three
+chunks' digest is the bundle id. Job `skippy-inkling2-ab15-fleet-r35-m1ultra-717266a92ae1`; result file
+`record/results/fleet-r35-m1ultra.json` (`-rerun` for the re-run).
+
+**Tools, written and self-tested before any submit.** `tools/r35_report.py` (the reading; self-test: 8 checks),
+`tools/make_r35.py` (the spec, with the checks above), `tools/submit_r35.py` (one submit, never twice).
+
+**Scheduling.** One job on `macstudio-2l0352`. Round 33's jobs on this node took 58 and 62 minutes of run time.
+
+**Numbering.** This round takes the number 35. Round 34 is the M3 Ultra climb; the number 32 stays HELD.
 
 ## Correction to the round-18 reading (written after round 19)
 

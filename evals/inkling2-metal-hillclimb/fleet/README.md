@@ -228,6 +228,24 @@ Ultra, and a loss on the M2 Air; without speculation +0.609 % to +4.564 % on all
 M1 Ultra not measured. The loss on the M2 Air is flagged for a decision (a confirmation on a quiet node, or a bisect with the three switches the
 branch carries, each a new registration); nothing further is submitted for round 33.
 
+## Round 35 (registered 2026-12-11T05:18:29Z; the job submitted 2026-12-11T05:18:56Z; in flight): the M1 Ultra row of PR #404
+
+Operator word (2026-12-11): "fire off a jy job to get one". The M1 Ultra has no row in PR #404 because both jobs of round 33 for
+it were INVALID by the spread rule. This round is a measurement: no hypothesis, no keep or revert decision. The rule is Part A
+"Round 35" of `record/FLEET.md`.
+
+- What is compared: round 33's job for the node under a new name - bundle `717266a92ae1`, one checkout at `ac10ed37` (its build
+  inputs equal those of the PR head), main's queue against the review branch's queue (the fourteen entries); arms `old-d7` |
+  `new-change-d7` | `new-change-d0` | `old-d0`. Only the name and the candidate label differ from the round-33 spec of the node.
+- Validity: V1-V4 of round 33 as written, read by `r35_report.py`. One job; INVALID -> the rule's one re-run; invalid twice ->
+  not measured again - the row stays empty and the operator is told. Nothing is relaxed to get a row.
+- Job `job_ykyf72c7cfawh3p`, `skippy-inkling2-ab15-fleet-r35-m1ultra-717266a92ae1` (node `macstudio-2l0352`); result file
+  `record/results/fleet-r35-m1ultra.json`.
+- Known risk, measured: on this node the decode rate fell over the timed phase in both earlier jobs; the same job under the
+  same rule can be invalid again.
+
+Tools: `r35_report.py` (the reading; self-test), `make_r35.py` (the spec, with its checks), `submit_r35.py` (one submit).
+
 ## Round 34 (registered 2026-12-11T04:59:47Z; climb round c1 submitted 2026-12-11T05:00:50Z; in flight): the M3 Ultra no-speculation climb, M3U-NS
 
 Operator request (2026-12-11, with the hillclimb skill): "we should climb on the m3 ultra with TPS +50%". It is read on the
@@ -236,7 +254,11 @@ no-speculation column the directive of 2026-12-11 sets: decode tokens per second
 
 - Baseline: the review branch at `c1d8ffcd` (main's pin + the fourteen entries) - the `old-d0` arm of every job, rebuilt in
   each one. Round zero is that arm of the first job; the same code has the prior reading 36.698 tok/s (round 33, a lower
-  bound). Target: +50 %, 1.5 x the round-0 value.
+  bound).
+- Target (the operator's answers of 2026-12-11: "no speculation"; "M3 Ultra, this change, no speculation"): 100 tok/s in the
+  cell "this change, no speculation" of the PR table on the M3 Ultra - the kept set's depth-0 decode rate (2.725 x the prior
+  reading 36.698; arithmetic on a measured number). The +50 % of the opening request is the first milestone: it is reported and
+  the climb continues to 100 tok/s or until the hypothesis space is exhausted. Part A "Round 34, addendum".
 - One hypothesis per round, stated in Part A before the round's spec. The candidate is always `c1d8ffcd` + the patches kept
   so far + the round's own patch, measured interleaved against the baseline arm in one job and decided at depth 0 only
   (KEPT / REVERT / NEUTRAL by the registered thresholds; different tokens reject the candidate). The with-speculation gain
