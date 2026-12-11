@@ -48,6 +48,19 @@ def rounds(o):
     elif k == 'knobs':
         m['knobs/sets'] = len(o['knob_sets'])
         m['shapes/measured'] = len(o['shapes'])
+    elif k == 'm3uns-profile':
+        # round 34 c2: the depth-0 profile job of the M3 Ultra climb (tools/m3uns_profile.py writes the file)
+        f = lambda x: 0.0 if x is None else float(x)      # noqa: E731
+        m['d0/mean_tps'] = f((o.get('tok_s') or {}).get('uninstrumented_mean'))
+        m['d0/T_ms_per_token'] = f(o.get('T_ms_per_token'))
+        m['profile/E_ms'] = f(o.get('E_ms'))
+        m['profile/K_ms'] = f(o.get('K_ms'))
+        m['profile/E_over_T'] = f(o.get('E_over_T'))
+        m['profile/wall_ms'] = f((o.get('pipe') or {}).get('wall_ms'))
+        m['profile/tok_s_max'] = f((o.get('bounds') or {}).get('tok_s_max'))
+        m['valid'] = 1.0 if o.get('valid') else 0.0
+        for c, v in sorted((o.get('class_table') or {}).items()):
+            m['profile/exec_ms/' + c] = f(v.get('exec_ms_per_compute'))
     elif k == 'favec-sweep':
         m['gate/gpu_family'] = o['gpu_family']
         m['gate/g1_pass'] = 1.0 if o['gate_g1'] == 'PASS' else 0.0
@@ -81,12 +94,15 @@ def plan(files):
         o = json.load(open(R + f))
         j = json.load(open(D + '/fleet-jobs-all.json'))
         job = next((x for x in j if x['id'] == o['job']), {})
+        node = (o.get('ab') or {}).get('node') or o.get('node') or {}        # an A/B file carries it under `ab`; a profile file at the top
         tags = {'fleet.job_id': o['job'], 'fleet.job_name': o['job_name'], 'fleet.result_file': f,
                 'fleet.kind': o['kind'], 'fleet.machine': str(job.get('machine') or ''), 'fleet.rerun_of': str(o.get('rerun_of') or ''),
                 'mlflow.runName': f.replace('.json', '')}
-        params = {'candidate': str(o.get('candidate') or ''), 'node_model': str((o.get('ab') or {}).get('node', {}).get('model', '')),
-                  'node_brand': str((o.get('ab') or {}).get('node', {}).get('brand', '')), 'node_mem_gb': str((o.get('ab') or {}).get('node', {}).get('mem_gb', '')),
-                  'protocol': 'ctx 4096, 64 greedy tokens, depth 7, reps 3, arms x 6, ids 280359ac9279c7e0',
+        params = {'candidate': str(o.get('candidate') or ''), 'node_model': str(node.get('model', '')),
+                  'node_brand': str(node.get('brand', '')), 'node_mem_gb': str(node.get('mem_gb', '')),
+                  'protocol': ('ctx 4096, 64 greedy tokens, depth 0 (no speculation), reps 3, 6 un-instrumented runs + 2 per '
+                               'instrumented arm, ids 280359ac9279c7e0' if o['kind'] == 'm3uns-profile' else
+                               'ctx 4096, 64 greedy tokens, depth 7, reps 3, arms x 6, ids 280359ac9279c7e0'),
                   'rebuilt_from': 'the job log copied from the lab control plane', 'log_sha256': o['log_sha256']}
         out.append({'file': f, 'tags': tags, 'params': params, 'metrics': rounds(o),
                     'start_time': parse_time(o.get('ended_at') or o.get('created_at')),

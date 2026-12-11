@@ -256,7 +256,7 @@ it were INVALID by the spread rule. This round is a measurement: no hypothesis, 
 
 Tools: `r35_report.py` (the reading; self-test), `make_r35.py` (the spec, with its checks), `submit_r35.py` (one submit).
 
-## Round 34 (registered 2026-12-11T04:59:47Z; climb round c1 submitted 2026-12-11T05:00:50Z; in flight): the M3 Ultra no-speculation climb, M3U-NS
+## Round 34 (registered 2026-12-11T04:59:47Z; climb round c1 KEPT 2026-12-11T14:33:51Z; the climb-branch commit flagged, not made; climb round c2 submitted 2026-12-11T15:08:11Z; in flight): the M3 Ultra no-speculation climb, M3U-NS
 
 Operator request (2026-12-11, with the hillclimb skill): "we should climb on the m3 ultra with TPS +50%". It is read on the
 no-speculation column the directive of 2026-12-11 sets: decode tokens per second at depth 0 of the fixed protocol on
@@ -277,11 +277,33 @@ no-speculation column the directive of 2026-12-11 sets: decode tokens per second
   against the fourteen queue entries alone. Prediction +15 % to +19 % (inferred). Job `job_c7w6qrgfxf5bk3q`,
   `skippy-inkling2-m3uns-c1-m3ultra-e2416e016c21` (the round-30 harness unchanged, `INKLING2_AB_D0=1`); result file
   `record/results/m3uns-c1-m3ultra-e2416e016c21.json`.
+- Round c1 - RESULT (measured; the job ended 2026-12-11T14:17:31Z): **KEPT by the rule as written**. Depth 0: baseline
+  (`old-d0`) 36.696 -> candidate (`new-metal-d0`) 40.432 tok/s, paired gain +10.189 % (se 0.599 %, limit 2.038 %; 6 of 6
+  pairs; robust +10.183 % by the reading tool, +10.181 % in the result file) - 27.250 -> 24.733 ms per token. Depth 7,
+  reported and never decided on: 111.037 -> 132.228 tok/s, paired gain +19.085 % (se 0.163 %). Spreads 0.5 / 0.8 / 2.4 /
+  1.6 %; a clean settle; V1-V4 hold. The prediction (+15 % to +19 %) was too high by about a third.
+- Round zero is fixed at 36.696 tok/s (the `old-d0` arm; the prior reading 36.698 agrees within 0.01 %). **The standing
+  number is 40.432 tok/s** (this change, no speculation, M3 Ultra) = +10.189 % on round zero; the first milestone (55.044
+  tok/s) and the target (100 tok/s = 2.473 x the standing number) are not reached.
+- The commit of the kept set on the climb branch is FLAGGED to the operator, not made: the fourteen bundle patches are bare
+  diffs and the patch queue takes `git am` mail entries, so the messages, the placement in the queue, the two
+  server-instrumentation patches and the recipe identity file each need a choice (Part B "Round 34 c1 - the
+  climb-branch commit is FLAGGED, not made", 2026-12-11T14:54:20Z). Nothing is committed, branched or pushed of the climb's
+  code until that word. The flag does not gate a profile round.
+- Round c2 - a profile round, submitted 2026-12-11T15:08:11Z (Part A "Round 34, climb round c2", registered 15:00:03Z
+  before the harness change): no A/B arm, no verdict; the standing number stays 40.432. Hypothesis (inferred): the token's
+  time is mostly GPU execution of op classes running well below the bandwidth ceiling (serialized GPU execute time per
+  compute at least 60 % of the un-instrumented token time). Job `job_yay05byk7p911yc`,
+  `skippy-inkling2-m3uns-c2-m3ultra-e56817b4c437` (bundle `e56817b4c437` = the round-30 files with a harness that adds
+  `INKLING2_SWEEP_EXTRA_DEPTH`, so the instrumented arms run at depth 0; the local gate `r34-local/gate` passed); six
+  un-instrumented runs, then two per instrumented arm (`cls`: `SKIPPY_OPPROFILE=1 GGML_METAL_OP_PROFILE=1`; `pipe`:
+  `SKIPPY_PIPELAT=1`). The bounds of the later candidates are computed from it before any code.
 - A kept round becomes one commit on a climb branch of its own. Nothing of the climb enters this branch's code or PR #404
   without the operator's word, and the kept set is measured at depth 0 on the other five measurable devices first.
 
-Tools: `m3uns_report.py` (the rule as written; self-test), `make_m3uns_c1.py` (the spec, with its checks), `submit_m3uns.py`
-(one submit).
+Tools: `m3uns_report.py` (the rule as written; self-test), `make_m3uns_c1.py` and `make_m3uns_c2.py` (the specs, with their
+checks), `submit_m3uns.py` (one submit per round), `c2_harness.py` (derives the c2 harness from the round-30 one),
+`m3uns_profile.py` (reads the c2 job log).
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 

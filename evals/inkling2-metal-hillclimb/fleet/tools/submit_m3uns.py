@@ -22,6 +22,15 @@ IDS = os.path.join(ROOT, 'recovery-src/job-ids-from-page.json')
 NODE = 'macstudio-4f19n3'
 LINE = re.compile(r'^job\s+(job_[a-z0-9]+)\s*$', re.M)          # `jy submit` prints the id and the status on two lines
 STATUS = re.compile(r'^status\s+(\w+)\s*$', re.M)
+# the environment each climb round's job was registered with (Part A of record/FLEET.md): round 1 = the A/B against the baseline
+# arm with the candidate variant `metal:`; round 2 = the depth-0 profile (depth-sweep mode, no A/B arms, two instrumented arms)
+EXPECT = {
+    1: {'INKLING2_NEW_ENV': 'metal:', 'INKLING2_AB_D0': '1', 'INKLING2_AB_ENV_ONLY': '0', 'INKLING2_SWEEP': '0'},
+    2: {'INKLING2_NEW_ENV': '', 'INKLING2_AB_D0': '1', 'INKLING2_AB_ENV_ONLY': '0', 'INKLING2_SWEEP': '0',
+        'INKLING2_DEPTH_SWEEP': '0',
+        'INKLING2_SWEEP_EXTRA': 'cls:SKIPPY_OPPROFILE=1 GGML_METAL_OP_PROFILE=1;pipe:SKIPPY_PIPELAT=1',
+        'INKLING2_SWEEP_EXTRA_DEPTH': '0'},
+}
 
 
 def main():
@@ -40,8 +49,9 @@ def main():
     assert re.fullmatch(r'[0-9a-f]{40}', rev) and env['JIANYANG_COMMIT'] == rev, 'revision'
     patches = env['INKLING2_PATCHES'].split()
     assert patches and len(set(patches)) == len(patches) and all(p.endswith('.patch') for p in patches), 'patch list'
-    assert env['INKLING2_NEW_ENV'] == 'metal:' and env['INKLING2_CANDIDATE'] == cand and s['runtime']['flags']['candidate'] == cand
-    assert env['INKLING2_AB_D0'] == '1' and env['INKLING2_AB_ENV_ONLY'] == '0' and env['INKLING2_SWEEP'] == '0'
+    assert n in EXPECT, 'no climb round %d is registered' % n
+    assert {k: env[k] for k in EXPECT[n]} == EXPECT[n], 'the environment is not the registered one'
+    assert env['INKLING2_CANDIDATE'] == cand and s['runtime']['flags']['candidate'] == cand
     assert env['INKLING2_ARM_REPS'] == '6' and env['INKLING2_REPS'] == '3' and env['INKLING2_CTX'] == '4096', 'protocol'
     chunks = sorted((int(k[7:]), v) for k, v in env.items() if k.startswith('BUNDLE_'))
     assert [i for i, _ in chunks] == list(range(1, len(chunks) + 1)) and all(v for _, v in chunks), 'bundle chunks'

@@ -1623,6 +1623,226 @@ Every number below is read from the device's own job log (`record/results/fleet-
 - **Not changed:** the rule, the other five rows, the code of PR #404, the climb of round 34 (its job c1 was still queued at the status read of
   07:45:30Z - 165 minutes, no node assigned).
 
+#### Heartbeat succession: fleet-watch-27 `57e6746a` -> fleet-watch-28 `b64a603d` (before its 8th run - the 27 prompt still carried the order of the closed round 35) (written 2026-12-11T08:06:34Z)
+
+- **Why before the 8th run.** Round 35 closed at 07:52:53Z (NOT MEASURED a second time) while the prompt of fleet-watch-27 still carried the order for its
+  re-run: save, reduce, MLflow export, reading. Followed by a fire that ignored the state file, that order would log a SECOND MLflow run for
+  `fleet-r35-m1ultra-rerun.json` (`tools/mlflow_export.py --write` has no already-logged guard). The state file said in four places that nothing is left to
+  do for round 35; the prompt was replaced anyway so that the instruction and the in-flight set match again (the precedent is fleet-watch-25 -> 26,
+  2026-12-11T05:20Z).
+- **The new prompt.** `recovery-src/heartbeat-fleet-watch-28-prompt.txt` was built from the verified 27 prompt (sha256 `fbb7a5cb...`) by asserted
+  replacements, each anchor unique before anything was written: the title; the in-flight paragraph (ONE lab job - round 35 CLOSED with its facts and
+  "THERE IS NOTHING LEFT TO DO FOR ROUND 35"; the c1 job still waiting at 08:00Z: other workstreams' jobs hold `macstudio-4f19n3` (two running) and
+  one older job is queued ahead of it); round 35 added to the CLOSED list; flag (3) closed out; step (2) ("If the c1 job has not ended"); step (8)
+  (THIS schedule is fleet-watch-28; the successor is fleet-watch-29).
+- **One slip, disclosed.** The prompt passed to `create_heartbeat` differed from the built file at ONE place: the standing rule "never wait for a job in
+  a sleep loop" was transmitted as "never wait in a sleep loop" (eleven characters dropped in the last line - the same rule, the same meaning; the
+  verification, prompt against file, found it and every other character equal). The FILE was then rewritten from the schedule's prompt, so that file and
+  prompt are equal; that shorter wording is the one the file carries. Step (2) of the pass keeps the full sentence.
+- **Created and verified.** `b64a603d` fleet-watch-28 "round 34 c1 on the M3 Ultra; round 35 closed, not measured twice; c1 in flight": created
+  2026-12-11T08:04:44Z, cron `*/15 * * * *` UTC, maxRuns 14, expiring 2026-12-11T14:04:44Z, next fire 08:15Z; verified 08:05:36Z (selected keys only:
+  id, name, cadence, maxRuns, expiresAt, status, nextRunAt, the prompt equal to the file ignoring the trailing newline, the target agent
+  `7e5e6443-9613-475f-9c82-2a5b40706a9f`, runs - none used). The file: 15049 chars / 15051 bytes, sha256
+  `78531013bee20baf111f3b5abef94cdd702b04e1e6fc87b5c06746c8bf7ee804`, mode 600.
+- **The old one deleted last.** `paseo delete_heartbeat 57e6746a` returned success; the file is confirmed gone from `~/.paseo/schedules/` at
+  08:05:52Z. fleet-watch-27 had three fires (07:30Z, 07:45Z, 08:00Z - the third is this pass). Exactly ONE schedule is active for this agent: `b64a603d`.
+- **Not changed:** no lab job was touched (the c1 job `job_c7w6qrgfxf5bk3q` was still queued at the status read of 08:00:35Z - 180 minutes, no node);
+  round 35 stays closed; PR #404 is untouched; no push this pass (this record travels with the next close-out's refresh; the review branch's head is
+  `134b4ab4`).
+
+#### Heartbeat succession: fleet-watch-28 `b64a603d` -> fleet-watch-29 `84a82843` (at the 8th run of its predecessor - the registered threshold) (written 2026-12-11T10:07:58Z)
+
+- **Why at the 8th run.** The registered rule (state file item 8): the successor is created at 8 of its 14 runs, at the latest by the tenth. fleet-watch-28 had
+  its eighth fire at 10:00Z with ONE lab job still in flight (the climb round c1 `job_c7w6qrgfxf5bk3q`, queued since 05:00:50Z - 299 minutes, no node,
+  at the status read of 10:00:42Z; the lab view of 10:01Z shows another workstream's job `job_d22g588anb7grzz` running on `macstudio-4f19n3`).
+- **The new prompt.** `recovery-src/heartbeat-fleet-watch-29-prompt.txt` was built from the verified 28 prompt (sha256 `78531013...`) by asserted
+  replacements, each anchor unique before anything was written: the title; the in-flight paragraph's "as written" time (10:02Z); part (A) - the c1 job
+  still waiting for its node at 10:00Z, another workstream's job now holding `macstudio-4f19n3` (the older job that was queued ahead of it started
+  between 09:49Z and 10:01Z); step (8) (THIS schedule is fleet-watch-29; the successor is fleet-watch-30). Nothing else differs from the 28 prompt:
+  15092 chars / 15094 bytes, sha256 `1577816340139501364b45fe99d3b96bc8308456f2e2433c16dfa1aa28f5def5`, mode 600.
+- **One slip, corrected in place.** The prompt of the first `create_heartbeat` call differed from the built file at ONE place: the standing rule "record
+  timestamps equal the real write time" was transmitted as "record timestamps equal the real real time" (in the last line). The verification (stored prompt
+  against file, character by character) found it and every other character equal. MCP has no heartbeat update tool, so a SECOND `create_heartbeat` call
+  was made under the SAME name with the file's text: it renewed the SAME schedule - id, createdAt and run count unchanged, the prompt replaced, the
+  expiry moved from 2026-12-11T16:02:54.125Z to 2026-12-11T16:05:56.333Z. The stored prompt equals the file; the file was not rewritten. This is the
+  second succession in a row with one slip in a hand-copied 15000-character prompt (27 -> 28: eleven characters dropped from a standing rule): a
+  same-name call is the way to correct a prompt without a new name.
+- **Created and verified.** `84a82843` fleet-watch-29 "round 34 c1 on the M3 Ultra; round 35 closed, not measured twice; c1 in flight": created
+  2026-12-11T10:02:54Z, renewed 10:05:56Z, cron `*/15 * * * *` UTC, maxRuns 14, expiring 2026-12-11T16:05:56Z, next fire 10:15Z; verified 10:06:14Z
+  (selected keys only: id, name, cadence, maxRuns, expiresAt, status, nextRunAt, the prompt equal to the file ignoring the trailing newline, the target
+  agent `7e5e6443-9613-475f-9c82-2a5b40706a9f`, runs - none used).
+- **The old one deleted last.** `paseo delete_heartbeat b64a603d` returned success; the file is confirmed gone from `~/.paseo/schedules/` at
+  10:06:30Z. fleet-watch-28 had eight fires (08:15Z to 10:00Z - the eighth is this pass). Exactly ONE schedule is active for this agent: `84a82843`.
+- **Not changed:** no lab job was touched (the c1 job `job_c7w6qrgfxf5bk3q` was still queued at the status read of 10:00:42Z - 299 minutes, no node);
+  round 35 stays closed; PR #404 is untouched; no push this pass (this record travels with the next close-out's refresh; the review branch's head is
+  `134b4ab4`).
+
+#### Heartbeat succession: fleet-watch-29 `84a82843` -> fleet-watch-30 `b8217e7b` (at the 8th run of its predecessor - the registered threshold) (written 2026-12-11T12:02:56Z)
+
+- **Why at the 8th run.** The registered rule (state file item 8): the successor is created at 8 of its 14 runs, at the latest by the tenth. fleet-watch-29 had
+  its eighth fire at 12:00Z with ONE lab job still in flight (the climb round c1 `job_c7w6qrgfxf5bk3q`, queued since 05:00:50Z - 419 minutes, no node,
+  at the status read of 12:00:35Z; the lab view of 12:00Z shows another workstream's job `job_d22g588anb7grzz` running on `macstudio-4f19n3` and four
+  newer jobs of that workstream queued behind c1).
+- **The new prompt.** `recovery-src/heartbeat-fleet-watch-30-prompt.txt` was built from the verified 29 prompt (sha256 `15778163...`) by asserted
+  replacements, each anchor unique before anything was written: the title; the in-flight paragraph's "as written" time (12:01Z); part (A) - the c1 job
+  still waiting for its node at 12:00Z, another workstream's job still holding `macstudio-4f19n3`, four newer jobs of that workstream queued behind it;
+  step (8) (THIS schedule is fleet-watch-30; the successor is fleet-watch-31). Nothing else differs from the 29 prompt: 15126 chars / 15128 bytes,
+  sha256 `ed78404c7d71210a0b6d44a02ba492cf7c29d2a1b8e7bf4f56b07b7da4d42f5f`, mode 600.
+- **No slip this time.** The prompt passed to `create_heartbeat` equals the built file character for character (verified 12:02:03Z, stored prompt against
+  file, ignoring the trailing newline). The two earlier successions each carried one slip in the last line; the final line was transcribed with that
+  in mind and nothing else was changed in the method.
+- **Created and verified.** `b8217e7b` fleet-watch-30 "round 34 c1 on the M3 Ultra; round 35 closed, not measured twice; c1 in flight": created
+  2026-12-11T12:01:53Z, cron `*/15 * * * *` UTC, maxRuns 14, expiring 2026-12-11T18:01:53Z, next fire 12:15Z; verified 12:02:03Z (selected keys only:
+  id, name, cadence, maxRuns, expiresAt, status, nextRunAt, the prompt equal to the file ignoring the trailing newline, the target agent
+  `7e5e6443-9613-475f-9c82-2a5b40706a9f`, runs - none used).
+- **The old one deleted last.** `paseo delete_heartbeat 84a82843` returned success; the file is confirmed gone from `~/.paseo/schedules/` at
+  12:02:18Z. fleet-watch-29 had eight fires (10:15Z to 12:00Z - the eighth is this pass). Exactly ONE schedule is active for this agent: `b8217e7b`.
+- **Not changed:** no lab job was touched (the c1 job `job_c7w6qrgfxf5bk3q` was still queued at the status read of 12:00:35Z - 419 minutes, no node);
+  round 35 stays closed; PR #404 is untouched; no push this pass (this record travels with the next close-out's refresh; the review branch's head is
+  `134b4ab4`).
+
+#### Heartbeat succession: fleet-watch-30 `b8217e7b` -> fleet-watch-31 `f1ea73c5` (at the 8th run of its predecessor - the registered threshold) (written 2026-12-11T14:04:03Z)
+
+- **Why at the 8th run.** The registered rule (state file item 8): the successor is created at 8 of its 14 runs, at the latest by the tenth. fleet-watch-30 had
+  its eighth fire at 14:00Z with ONE lab job still in flight (the climb round c1 `job_c7w6qrgfxf5bk3q` RUNNING on `macstudio-4f19n3` at the status read of
+  14:00:44Z - 79 jobs, 78 succeeded, 1 running, 0 queued; queued 05:00:50Z, seen queued at the 13:30Z read and running at the 13:45Z read; its start, about
+  13:38Z, is INFERRED from the job record's last update; about an hour once started, so an end near 14:40Z is inferred).
+- **The new prompt.** `recovery-src/heartbeat-fleet-watch-31-prompt.txt` was built from the verified 30 prompt (sha256 `ed78404c...`) by asserted
+  replacements, each expected mention counted in the source BEFORE any edit and each anchor asserted unique before anything was written: the title; the
+  in-flight paragraph's "as written" time (14:01Z); part (A) - the c1 job RUNNING on `macstudio-4f19n3` since about 13:38Z, its start and its expected end
+  labelled inferred, four newer jobs of another workstream queued behind it (the job `job_d22g588anb7grzz` that held the node has left it and is no longer
+  named); step (8) (THIS schedule is fleet-watch-31; the successor is fleet-watch-32). Nothing else differs from the 30 prompt: 15180 chars / 15182 bytes,
+  sha256 `fe5819cecbfad46fb766ccda3f88660bb63df853683740eff8900ee42c4b5631`, mode 600.
+- **No slip.** The prompt passed to `create_heartbeat` equals the built file character for character (verified 14:02:40Z, stored prompt against file,
+  ignoring the trailing newline) - the second succession in a row without one.
+- **Created and verified.** `f1ea73c5` fleet-watch-31 "round 34 c1 on the M3 Ultra; round 35 closed, not measured twice; c1 in flight": created
+  2026-12-11T14:02:23Z, cron `*/15 * * * *` UTC, maxRuns 14, expiring 2026-12-11T20:02:23Z, next fire 14:15Z; verified 14:02:40Z (selected keys only:
+  id, name, cadence, maxRuns, expiresAt, status, nextRunAt, the prompt equal to the file ignoring the trailing newline, the target agent
+  `7e5e6443-9613-475f-9c82-2a5b40706a9f`, runs - none used).
+- **The old one deleted last.** `paseo delete_heartbeat b8217e7b` returned success; the file is confirmed gone from `~/.paseo/schedules/` at
+  14:03:04Z. fleet-watch-30 had eight fires (12:15Z to 14:00Z - the eighth is this pass). Exactly ONE schedule is active for this agent: `f1ea73c5`.
+  Its successor fleet-watch-32 is due at its 8th run (computed from the creation time 14:02:23Z and the cadence: the 16:00Z fire if every fire is used;
+  at the latest by the tenth, the 16:30Z fire).
+- **Not changed:** no lab job was touched (the c1 job `job_c7w6qrgfxf5bk3q` was running at the status read of 14:00:44Z); round 35 stays closed;
+  PR #404 is untouched; no push this pass (this record travels with the next close-out's refresh; the review branch's head is `134b4ab4`).
+
+#### Round 34 c1 - KEPT: the fourteen Metal-side bundle patches cut the depth-0 step on the M3 Ultra (measured paired gain +10.189 %; standing 36.696 -> 40.432 tok/s) (written 2026-12-11T14:33:51Z)
+
+- **The STATE line of `tools/m3uns_report.py 1` (the pre-registered rule as written; every number below is MEASURED and comes from the result file
+  `record/results/m3uns-c1-m3ultra-e2416e016c21.json` and the job log `job-logs/job_c7w6qrgfxf5bk3q.log`):** `STATE: KEPT` - depth 0: baseline 36.696 |
+  candidate 40.432 | paired gain 10.189 % (se 0.599, limit 2.038; 6 of 6 pairs in favour; robust 10.183 % by the tool's print - the result file's
+  `robust_gain_vs_ref_robust_pct` is 10.181 %); depth 7: baseline 111.037 | candidate 132.228 | paired gain 19.085 % (se 0.163, limit 3.817; 6 of 6 pairs in
+  favour; robust 19.085 %). The rule at depth 0: mean >= +1.0 %, se <= max(0.3 %, mean/5), >= 5 of 6 pairs, robust >= +1.0 % - all four hold.
+- **The four means (tok/s, 6 kept runs each):** old-d7 111.037 | new-metal-d7 132.228 | new-metal-d0 40.432 | old-d0 36.696. Depth 0 per pair: 10.631, 10.074, 12.452, 7.956, 9.574, 10.450 %.
+  The step time at depth 0: 218.007 -> 197.863 ms per step (20.144 ms less, -9.2 % - the result file's `delta_ms_per_step`).
+- **The depth-7 gain is reported and never decided on:** +19.085 % (se 0.163 %; per pair 19.018, 19.620, 19.226, 18.388, 19.142, 19.119 %). It is a gain, so nothing is flagged for depth 7.
+- **Validity as written:** V1 all ok (ab rc=0; done with 0 failed arms; no FATAL line; the candidate binaries differ from the fixed stack; 24 timed
+  records, 6 per arm; 3 repetitions per run; every run served by its binary at its depth). V2: ids `280359ac9279c7e0` in all four arms (25 records
+  at depth 7 including the warm-up, 12 at depth 0). V3 CLEAN: `[14:09:19] settle: 1653s after the build (>= 1500s, 1-min load 1.49 < 1.5)`, every thermal
+  clause of the settle record and of the end-of-phase record starts with 'No '; the 1-min load at the end of the timed phase is 1.03. V4: spreads
+  old_d7 0.5 %, metal_d7 0.8 %, metal_d0 2.4 %, old_d0 1.6 % (limit 12 %); no dipped run; nothing excluded.
+- **Round zero is fixed by this job (a new trail row completes c0; no row was rewritten):** the old-d0 arm - the review branch at c1d8ffcd, rebuilt in
+  the job - reads 36.696 tok/s. The prior reading of the same code was 36.698 ('lower bound (node busy)', round 33); the two agree within 0.01 %.
+  The baseline of every later round stays this arm, rebuilt from c1d8ffcd in every job; it is never moved.
+- **Against the prediction:** the hypothesis (the fourteen Metal-side patches cut the per-step cost that dominates the depth-0 step) holds in sign and
+  resolves, but the measured depth-0 gain, +10.189 %, is below the predicted +15 % to +19 % (that prediction was inferred from the depth-7 gain and was
+  too high by about a third). At depth 7 the measured +19.085 % sits at the top of that range.
+- **The standing number of the climb (this change, no speculation, M3 Ultra): 40.432 tok/s** - +10.189 % on the round-0 value by the paired gain (+10.181 % as
+  the ratio of the means; +10.175 % on the prior reading 36.698 - arithmetic on measured numbers). NOT REACHED: the first milestone, +50 % = 55.044 tok/s
+  on the round-0 value, and the target, 100 tok/s (the standing number is 40.4 % of it; 100 / 36.696 = 2.725 x, arithmetic). The climb continues.
+- **What the candidate ran (the result file's knobproof; an INFERRED lead for round c2, not a measurement):** every candidate run and the warm-up print
+  `IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1` and `MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176`; the
+  old arms print nothing of the kind. The depth-0 step is therefore served through the IQ2_XXS matrix-vector kernel these patches select - where the
+  rest of the step's time goes is what the round-c2 profile will measure.
+- **The job:** `job_c7w6qrgfxf5bk3q` (skippy-inkling2-m3uns-c1-m3ultra-e2416e016c21), node macstudio-4f19n3 (Apple M3 Ultra, 256 GB): queued
+  2026-12-11T05:00:50Z, started 13:38:29Z (8 h 37 min in the queue - another workstream's job held the node; nothing of theirs was touched), ended
+  14:17:31Z (39 min). Log 48059 bytes, sha256 `bf282994...`. Saved 14:30:47Z; reduced and logged to MLflow in one step 14:30:56Z-14:31:00Z
+  (run `7421837110aa4547baaa6d36978ca4aa`, experiment skippy-inkling2-fleet-hillclimb).
+- **What a KEPT round becomes:** the kept set is c1d8ffcd + the fourteen Metal-side bundle patches (in harness order: dspark-opprofile,
+  dspark-fusionstats, dspark-chunking, dspark-unfused, dspark-classrun, dspark-fusion3d, dspark-widebin, dspark-ctltanh, dspark-relbias,
+  dspark-mixtail, dspark-convstore, dspark-iq2kernel-cgoh, dspark-iq2xxs-m1-default, dspark-iq2xxs-m2-default). The commit on the climb branch
+  `inkling2-m3ultra-nospec` is recorded in its own entry. The kept set is NOT in PR #404 and nothing is proposed there: it needs its depth-0
+  qualification on the other five measurable devices first, and the operator's word.
+
+#### Round 34 c1 - the climb-branch commit is FLAGGED, not made: turning the fourteen Metal-side patches into queue entries is not mechanical (nothing created, committed or pushed; written 2026-12-11T14:54:20Z)
+
+- **The registered step and why it stops here.** Part A of round 34: a KEPT round becomes ONE commit on the climb branch `inkling2-m3ultra-nospec` (from
+  `c1d8ffcd`), "each patch a queue entry made with the repository's own entry tooling so that the recipe identity, the bindings and the generated
+  documentation stay consistent"; "if that conversion is not mechanical, or anything about it needs a choice: STOP and flag it". The conversion was
+  examined read-only in the review branch's checkout (`sync-main` at `134b4ab4`); it needs choices, so the step is flagged (flag (9)) and nothing was
+  improvised: no branch `inkling2-m3ultra-nospec` exists, no worktree was created, the main checkout was only read.
+- **What the repository's queue is (read, not inferred):** `scripts/prepare-llama.sh pinned` applies three ordered queues with `git am` - core
+  (`llama_cpp/patches/NNNN-<slug>.patch`, four-digit and contiguous), `model_support/` (order from its `series` file), `generated/` (its `series`) - and
+  nothing else. An entry is a mail patch: `From <sha> Mon Sep 17 00:00:00 2001`, `From: Skippy CI <ci@skippy.local>`, a `Date:`, a `Subject:`
+  (`metal: fuse the row L2-clip chains` in 0089) and a message body. The fourteen campaign entries were added by commit `62804a28` as fourteen such files
+  plus one line-set in `model_support/series` - "byte-identical to `inkling2-dspark-parity` at `bc348d14` and renumbered past main's queue": entries that
+  already existed as commits with their messages. No tool that AUTHORS a queue entry was found under `scripts/` (`prepare-llama.sh` validates and
+  applies; `generate-skippy-family-patch.py` writes the generated family queue; the recipe identity is written by the upgrade flow,
+  `scripts/lib/native_recipe.py::write_native_recipe`).
+- **What the fourteen Metal-side bundle patches are (read):** bare `git diff` files (first line `diff --git a/... b/...`) with no message. Twelve touch
+  `ggml/src/ggml-metal/` sources (device, fusion, ops, `ggml-metal-impl.h`, `kernels/*.metal`); two touch only `tools/server/server.cpp`
+  (`dspark-opprofile`, `dspark-fusionstats` - instrumentation); four also change `tests/test-backend-ops.cpp` (`ctltanh`, `relbias`, `mixtail`,
+  `convstore`); `dspark-convstore` also changes `src/models/inkling2.cpp`. No file under `include/` or `ggml/include/` is touched (what the generated bindings read from was not examined).
+- **The choices the conversion needs (the flag):**
+  - (a) fourteen `Subject:` lines, message bodies and file slugs have to be written - the patches carry none (wording and naming);
+  - (b) placement and order: the harness applied the fourteen AFTER the whole queue, `model_support/0033-0035` included, and those three entries change
+    `src/models/inkling2.cpp`, which `dspark-convstore` changes too; as core entries `0100-0113` they would be applied BEFORE `model_support`. Whether
+    they apply there and still give tree `07e94090` was NOT tested (it needs a scratch `git am` run of the whole queue);
+  - (c) whether the two server-instrumentation patches belong to "a patch of the inference path only" (the climb's hard limit) - they are part of the
+    set as measured, and the round-c2 profile needs the OPPROFILE one;
+  - (d) the recipe identity: `crates/skippy-api/src/native-recipe.json` holds a digest of the queue; on the review branch the file's digest
+    (`00d51a9d...`) does not equal the digest of the branch's own queue computed locally with `write_native_recipe`'s method (`367d271b...`), so the
+    fourteen campaign entries did not rewrite it (its last change is main's `9406491e`). Rewriting it changes a Rust crate and brings the crate's checks;
+  - (e) the four `tests/test-backend-ops.cpp` changes would be built and run by the branch's CI - never built or run in this stack.
+- **What stands, unchanged:** the kept set of c1 = `c1d8ffcd` + the fourteen Metal-side bundle patches in harness order (tree `07e94090`), MEASURED at
+  depth 0 as +10.189 % and standing at 40.432 tok/s. The flag is about how that set is represented on the climb branch; it does not change the measured
+  verdict and it does not gate round c2, which is a profile job (no code, no commit). The climb continues.
+- **FLAG (9) for the operator:** how the kept set is to be committed - (1) fourteen core entries `0100-0113` in harness order with messages written by
+  the agent (which wording, which author), the instrumented-server entries included or left out, the recipe file rewritten or left as main's entries left
+  it; or (2) one squashed commit of the fourteen files as they were measured; or (3) no commit until the climb ends. Until the word: no commit, no branch,
+  no push of code.
+
+#### Round 34 c2 - SUBMITTED: the depth-0 profile job of the standing configuration (job_yay05byk7p911yc, queued 2026-12-11T15:08:11Z; a derived harness with one new variable, gated locally first) (written 2026-12-11T15:09:01Z)
+
+- **Correction of the c1 entry's "ms per step".** The c1 entry quotes the result file's `delta_ms_per_step` as "218.007 -> 197.863 ms per step".
+  That field is the harness's 8000 / tok/s - the time per EIGHT tokens, the depth-7 step. At depth 0 one step is one token: 1000 / 36.696 =
+  27.250 ms -> 1000 / 40.432 = 24.733 ms per token (arithmetic on the measured means). Every bound of the climb is written per token from here.
+- **Registered first:** Part A 'Round 34, climb round c2' at 2026-12-11T15:00:03Z - the hypothesis (INFERRED: the token's time is mostly GPU
+  execution of classes running well below the bandwidth ceiling; checked as E >= 60 % of T; falsified below 40 %), the job, the reading, the
+  bound arithmetic and the validity - before the harness was written and before the spec.
+- **The harness change (the only one):** `INKLING2_SWEEP_EXTRA_DEPTH` sets the depth of the depth sweep's instrumented arms (default 7 = round 17's
+  behaviour; the harness stops if it is not a number). `tools/c2_harness.py` derives the file from the round-30 `run_ab_sync.sh` by three asserted
+  edits (2 lines removed, 7 added, 571 lines; a second derivation equal; `bash -n` passes; sha256 `bb206545ee64b985498ca7364d2d69aadcd20ac986d05e133366752c13e921f3`).
+- **The local gate (`r34-local/gate`, this M5 Max - build and correctness only; its tokens/s never count).** A first run (15:01:44Z-15:02:07Z)
+  stopped with rc=1: the gate script had not copied the fourteen candidate patches into its work directory - `FATAL: dspark-opprofile.patch
+  (candidate) does not apply`. A gate-setup error, not a harness fault; the script was corrected (one `cp` line) and the log kept as
+  `r34-local/gate/correctness-run1-failed-setup.log`. The second run (15:02:39Z-15:03:52Z, checkout `134b4ab4`, the same harness file) PASSED:
+  `done (failed arms: 0)`, rc=0, no FATAL; six runs at one repetition - `warmup-sweep`, `sweep-d0`, `sweep-x-cls-d0`, `sweep-x-pipe-d0` and
+  the two `-r2` - each with ids `280359ac9279c7e0`; the candidate binaries differ from the fixed stack; records per cls run 346 `OPPROFILE` and
+  182 / 186 `OPPROFILE_LAYER` lines, per pipe run 70 `OPPIPE` lines; two CLASS summaries with a target context. `tools/make_m3uns_c2.py` reads
+  the log and refuses the spec unless every one of these facts is in it.
+- **What the gate showed locally (an M5 Max under a load of about 5, one repetition: NOT a measurement of this climb, quoted only to show the
+  instrument reads):** per compute of the target context - matmul 10.47 ms (share 51.8 %, 1073 nodes, 893 commands), other 6.95 ms (34.4 %,
+  5650 nodes, 1112 commands), attention 1.39 ms (6.9 %), recurrent 0.90 ms, kv_write 0.50 ms; serialized sum 20.21 ms. The M3 Ultra's profile is
+  the job's to measure.
+- **The bundle and the spec.** Bundle `e56817b4c437` (the round-30 file order, 34 files; every file byte-identical to `e2416e016c21` except
+  `run_ab_sync.sh`; tar.xz 82344 B; 10 chunks; round-trip verified). Spec `recovery-src/specs/m3uns-c2-m3ultra.json` (mode 600) = the c1 spec with
+  the name, the bundle, the candidate label, `INKLING2_NEW_ENV=""` and three export lines changed (`INKLING2_DEPTH_SWEEP="0"`,
+  `INKLING2_SWEEP_EXTRA="cls:SKIPPY_OPPROFILE=1 GGML_METAL_OP_PROFILE=1;pipe:SKIPPY_PIPELAT=1"`, `INKLING2_SWEEP_EXTRA_DEPTH="0"`) - nine
+  leaves and the bundle chunks, nothing else; checkout `c1d8ffcd`; the fourteen patches of c1. `make_m3uns_c2.py` also checked: at `c1d8ffcd`
+  the checkout is main plus the fourteen entries (round 33's checks); `c1d8ffcd` is an ANCESTOR of the review branch's head and of sync-main; the
+  registered diff (`llama_cpp`, `scripts`, `evals/inkling2-metal-hillclimb/job`) from `c1d8ffcd` to the head is empty; prepared tip `41900c97` +
+  the fourteen patches = tree `07e94090`.
+- **The job:** `job_yay05byk7p911yc` (skippy-inkling2-m3uns-c2-m3ultra-e56817b4c437), node macstudio-4f19n3, queued 2026-12-11T15:08:11Z, ONE
+  submit by `tools/submit_m3uns.py 2 --write` (the expected environment per round; round 1's checks unchanged); record
+  `recovery-src/m3uns-c2-m3ultra-submit.json`; the id is the 80th in `job-ids-from-page.json`. No A/B arm and no baseline arm run: nothing is
+  kept or reverted by this round; the standing number stays 40.432 tok/s.
+- **Order of writing, plainly.** Part A (15:00:03Z) -> the harness (15:01:38Z) -> the gate (failed setup 15:01:44Z, passed 15:02:39Z-15:03:52Z)
+  -> the bundle and the spec (15:07:34Z) -> the submit (15:08:11Z) -> this entry -> the trail row.
+- **To write before the job is read:** `tools/m3uns_profile.py 2` (the reading as registered; self-tested on the gate's log shape first). When
+  the job ends: `save_logs`, then the reading tool (it writes the result file; the MLflow export in the same step), Part B with the profile and
+  the hypothesis check, the candidate list with their bounds (each a later round's own Part A entry), the trail row, the ledger line.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
@@ -3713,6 +3933,74 @@ labelled as such.
 
 **Order of writing, plainly.** This entry is written after the operator's answers and before the submit of any further job:
 the climb's job c1 was submitted at 05:00:50Z under the entry above; round 35's job is submitted after its own entry.
+
+## Round 34, climb round c2 — a depth-0 profile of the standing configuration: where the token's time goes, and the bound of every later candidate computed from it (registered before any harness change and before the spec, written 2026-12-11T15:00:03Z)
+
+**Why this round.** c1 is KEPT and the standing number is 40.432 tok/s = 24.733 ms per token (1000 / 40.432; at depth 0 one step is one
+token - the correction of the c1 entry's "ms per step" is in Part B). Round 20 measured on this node about 1.6 ms per token of weights at the
+membench p50 of 811 GB/s (`record/results/fleet-r20-m3ultra.json`; the 619 tok/s ceiling): about 23 ms of the token is spent elsewhere. No
+candidate for round c3 or later can be bounded before it is known where that time goes. This is the plan Part A of round 34 registered for c2: a
+depth-0 profile of the standing configuration with the instrumentation the stack already carries - before any code.
+
+**Hypothesis (the one statement this round tests; INFERRED, not a measurement).** The token's time is mostly GPU execution time of op classes that
+run well below the node's bandwidth ceiling - not time between kernels. Checked as: on the target context, the serialized GPU execute time per
+compute (E, below) is at least 60 % of the un-instrumented token time T. Falsified if E is below 40 %: the larger part is then outside GPU
+execution (host encode, gaps between command buffers) and the candidates from c3 on address that. Between 40 % and 60 % the reading is "mixed"
+and the next hypothesis names the larger part. The profile is read whichever way it comes out.
+
+**The job.** `skippy-inkling2-m3uns-c2-m3ultra-<bundle>` on `macstudio-4f19n3`, one checkout at `c1d8ffcd`, the candidate binary of c1 (bin-new:
+`c1d8ffcd` + the fourteen Metal-side bundle patches, tree `07e94090`). The protocol is unchanged (archive prompt, context 4096, NPRED 64, REPS 3,
+KV cache q4_0, `-np 1 -fa on`, the settle of c1). The harness runs its depth-sweep mode (`INKLING2_DEPTH_SWEEP=0`): no A/B arms and no baseline
+arm - this is NOT a baseline-command job and it produces no verdict. Arms: one warm-up at depth 7, the settle, then 6 runs `sweep-d0` of the
+candidate binary un-instrumented; then two runs each of the instrumented arms `sweep-x-cls-d0` (`SKIPPY_OPPROFILE=1 GGML_METAL_OP_PROFILE=1`:
+`OPPROFILE` per context and class and `OPPROFILE_LAYER`, summarised in-job by `class_collect.py`) and `sweep-x-pipe-d0` (`SKIPPY_PIPELAT=1`: one
+`OPPIPE` line per graph compute). The harness prints the instrumented arms' records into the job log between `RECORDS_BEGIN` / `RECORDS_END`
+markers (its round-17 code path, unchanged).
+
+**The harness change - the only one.** In the round-30 harness the instrumented arms of the depth sweep run at depth 7 only (round 17). A new
+variable `INKLING2_SWEEP_EXTRA_DEPTH` (default 7 = the round-17 behaviour; the harness stops if it is not a number) sets their depth; c2 sets 0.
+The file is derived from the round-30 `run_ab_sync.sh` by asserted replacements and checked against a second derivation (`bash -n` always). It
+gets a local gate first, on this machine, in the job's configuration with one repetition and no settle (`r34-local/gate`), which must read: rc=0,
+`done (failed arms: 0)`, the three depth-0 arms each with ids `280359ac9279c7e0`, `OPPROFILE` records and a CLASS summary with a target context for
+the cls arm, `OPPIPE` records for the pipe arm. The gate's tokens/s never count. A new bundle carries the harness (its id is the digest of its
+tar, as every bundle); the fourteen patches, the bench and the collectors in it are byte-identical to round 30's.
+
+**Reading (fixed now).** `tools/m3uns_profile.py 2` (written and self-tested before the job is read) prints, all from the job log:
+- T = 1000 / (mean of the kept `sweep-d0` runs' median tok/s), ms per token, MEASURED in this job; reported next to c1's 24.733 ms for drift
+  (a different job: it decides nothing and never moves the baseline). The instrumented arms' own tok/s are printed beside it - the cost of the
+  instrumentation.
+- The class table of the cls arm (`class_collect.py`, its window of 8 computes, target context): per class `exec_ms_per_compute`,
+  `bytes_per_compute_MB`, `gbs`, `nodes_per_compute`, `commands_per_compute`, `share_pct`; E = `_sum_serialized_ms_per_compute`; K = the growth of
+  the classes' `encode_ms` over the same window divided by the computes advanced (host encode per token); the `OPPROFILE_LAYER` rows of the last
+  dump (top 8).
+- The timeline of the pipe arm, from its last computes: per compute the span from the first buffer's encode start to the last buffer's GPU end,
+  the GPU busy time (the sum of the buffers' GPU spans), the idle gaps between buffers, and the host-side times the line carries
+  (`since_wake` = wake to the compute's start; `wake` = the compute's start to the host waking after the GPU finished): the token's wall time per
+  compute is wake_n + since_wake of the next compute. This stack's `OPPIPE` line has no absolute time stamp.
+- The hypothesis check: E / T from the cls arm, cross-checked by the pipe arm's GPU busy share of its period.
+
+**Bounds (the arithmetic, fixed now; every bound derived this way is labelled INFERRED).** C = 811 GB/s (round 20's membench p50 on this node,
+measured then). For class i: floor_i = bytes_i / C and headroom_i = exec_i - floor_i. If every class ran at the ceiling and nothing else changed,
+T_min = T - the sum of the headrooms, and tok/s_max = 1000 / T_min. A candidate that cuts class i's execute time by a fraction f is bounded by
+f x exec_i per token; a candidate whose mechanism is host-side is bounded by f x (T - E). No candidate is proposed in this entry: each later round
+states its own ONE hypothesis and its bound in its own Part A entry before its own spec and before any code.
+
+**Validity (as written).** V1: ab rc=0; `done (failed arms: 0)`; no FATAL line. V2: ids `280359ac9279c7e0` in every run (6 + 2 + 2 timed runs and
+the warm-up); the `RECORDS` section names both instrumented arms; the count of `OPPROFILE ctx=` lines is above zero for the cls arm and the count of
+`OPPIPE ` lines is above zero for the pipe arm; the CLASS summary holds a target context; the `KNOBPROOF` lines of the candidate runs show the cg_oh
+kernel lines c1 saw. V3: the settle record and the load at the end of the timed phase are reported as in c1. A job that fails V1 or V2 is INVALID:
+ONE `jy rerun`; invalid twice -> NOT MEASURED: tell the operator and STOP. Whatever the profile says, this round keeps nothing and reverts
+nothing: the standing number stays 40.432 tok/s.
+
+**Tools, before the submit.** `tools/make_m3uns_c2.py` (the checks, the bundle and the spec: the round-30 bundle dir is its tar; the derived
+harness equals its second derivation and passes `bash -n`; the local gate log reads as passed on the same harness; at `c1d8ffcd` the checkout is
+main plus the fourteen entries and `c1d8ffcd` is an ANCESTOR of the review branch's head, with the build inputs unchanged; the prepared tip
+`41900c97` + the fourteen patches in order is the tree `07e94090`; the spec is the c1 spec with the name, the bundle, the candidate label, the
+environment of the candidate's server (none) and three export lines changed - nothing else); `tools/submit_m3uns.py 2` (one submit; the expected
+environment per round - round 1's checks unchanged); `tools/m3uns_profile.py 2` (the reading above).
+
+**Scheduling.** About c1's duration: two builds, the settle, one warm-up and ten runs - under an hour, inside the 4 h budget. The climb's
+baseline command, its rule and its standing number are untouched by this round.
 
 ## Round 35 — the M1 Ultra row of PR #404: the round-33 bench once more, under a new name (operator word 2026-12-11 "fire off a jy job to get one"; registered before any submit, written 2026-12-11T05:18:29Z)
 

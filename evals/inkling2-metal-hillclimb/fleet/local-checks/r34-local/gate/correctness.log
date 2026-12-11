@@ -1,0 +1,1422 @@
+r34-c2-local-gate: start 2026-12-11T15:02:39Z checkout 134b4ab487550b326a0c98cf1f66b8469c3afd15, harness bb206545ee64b985498ca7364d2d69aadcd20ac986d05e133366752c13e921f3, depth sweep 0 + instrumented arms cls and pipe at depth 0, one repetition
+[15:02:39] preparing the pinned llama.cpp tree
+[15:02:41] OLD = the repository's own queue at the pinned revision (no bundle patches in the base)
+[15:02:41] building the kept-stack server
+[15:02:48] rpath check bin-old: dyld[67552]: <7FA69D41-9BCD-32FE-A0A9-13FD49628D4D> /Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/out/bin-old/libggml-metal.1.dylib
+[15:02:48] applying the candidate patch dspark-opprofile.patch
+[15:02:48] applying the candidate patch dspark-fusionstats.patch
+[15:02:48] applying the candidate patch dspark-chunking.patch
+[15:02:48] applying the candidate patch dspark-unfused.patch
+[15:02:48] applying the candidate patch dspark-classrun.patch
+[15:02:48] applying the candidate patch dspark-fusion3d.patch
+[15:02:48] applying the candidate patch dspark-widebin.patch
+[15:02:48] applying the candidate patch dspark-ctltanh.patch
+[15:02:48] applying the candidate patch dspark-relbias.patch
+[15:02:48] applying the candidate patch dspark-mixtail.patch
+[15:02:48] applying the candidate patch dspark-convstore.patch
+[15:02:48] applying the candidate patch dspark-iq2kernel-cgoh.patch
+[15:02:48] applying the candidate patch dspark-iq2xxs-m1-default.patch
+[15:02:48] applying the candidate patch dspark-iq2xxs-m2-default.patch
+[15:02:48] building the candidate server (incremental: same build tree)
+[15:02:54] rpath check bin-new: dyld[70915]: <3CBA7A79-CDFA-33B5-96AB-9AB77E20A253> /Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/out/bin-new/libggml-metal.1.dylib
+[15:02:54] candidate binaries differ from the fixed stack
+[15:02:54] old server: /Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/out/bin-old/llama-server
+[15:02:54] new server: /Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/out/bin-new/llama-server (env: none)
+[15:03:10] models verified
+[15:03:11] gpu: Total Number of Cores: 40
+[15:03:11] settle: stopped waiting after 0s (1-min load 5.70, limit 1.5); thermal record: No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;
+[15:03:11] node: Mac17,7 Apple M5 Max 128 GB  load: 5.70 3.41 2.41
+[15:03:11] bench warmup-sweep (bin-new depth 7) load: 5.70 3.41 2.41
+[15:03:20] bench sweep-d0 (bin-new depth 0) load: 5.14 3.36 2.41
+[15:03:27] bench sweep-x-cls-d0 (bin-new depth 0 env SKIPPY_OPPROFILE=1 GGML_METAL_OP_PROFILE=1) load: 4.51 3.28 2.39
+[15:03:33] bench sweep-x-pipe-d0 (bin-new depth 0 env SKIPPY_PIPELAT=1) load: 4.30 3.26 2.39
+[15:03:39] bench sweep-x-cls-d0-r2 (bin-new depth 0 env SKIPPY_OPPROFILE=1 GGML_METAL_OP_PROFILE=1) load: 4.04 3.22 2.38
+[15:03:45] bench sweep-x-pipe-d0-r2 (bin-new depth 0 env SKIPPY_PIPELAT=1) load: 3.88 3.20 2.38
+RECORDS server-sweep-x-cls-d0-r2 OPPROFILE ctx= count=346
+RECORDS server-sweep-x-cls-d0-r2 OPFUSION  count=71
+RECORDS server-sweep-x-cls-d0-r2 OPPIPE count=0
+RECORDS server-sweep-x-cls-d0-r2 HOSTMARK count=0
+RECORDS server-sweep-x-cls-d0-r2 OPCMD  count=0
+RECORDS_BEGIN server-sweep-x-cls-d0-r2 OPPROFILE ctx=
+OPPROFILE ctx=1 computes=1 class=other commands=1 nodes=5 bytes=135168 exec_ms=0.030 exec_ms_per_compute=0.0301 encode_ms=0.365 gbs=4.49
+OPPROFILE ctx=1 computes=2 class=attention commands=48 nodes=48 bytes=15340032 exec_ms=1.730 exec_ms_per_compute=0.8652 encode_ms=0.420 gbs=8.86
+OPPROFILE ctx=1 computes=2 class=matmul commands=893 nodes=1073 bytes=16230754192 exec_ms=13.928 exec_ms_per_compute=6.9641 encode_ms=5.870 gbs=1165.31
+OPPROFILE ctx=1 computes=2 class=recurrent commands=286 nodes=528 bytes=30670272 exec_ms=1.984 exec_ms_per_compute=0.9921 encode_ms=1.978 gbs=15.46
+OPPROFILE ctx=1 computes=2 class=kv_write commands=75 nodes=96 bytes=393984 exec_ms=0.655 exec_ms_per_compute=0.3275 encode_ms=0.373 gbs=0.60
+OPPROFILE ctx=1 computes=2 class=other commands=1113 nodes=5655 bytes=147200248 exec_ms=9.813 exec_ms_per_compute=4.9063 encode_ms=8.952 gbs=15.00
+OPPROFILE ctx=1 computes=3 class=attention commands=96 nodes=96 bytes=31859712 exec_ms=3.008 exec_ms_per_compute=1.0028 encode_ms=0.678 gbs=10.59
+OPPROFILE ctx=1 computes=3 class=matmul commands=1786 nodes=2146 bytes=32479082544 exec_ms=27.321 exec_ms_per_compute=9.1072 encode_ms=11.116 gbs=1188.78
+OPPROFILE ctx=1 computes=3 class=recurrent commands=572 nodes=1056 bytes=63895680 exec_ms=3.301 exec_ms_per_compute=1.1003 encode_ms=3.437 gbs=19.36
+OPPROFILE ctx=1 computes=3 class=kv_write commands=150 nodes=192 bytes=1181952 exec_ms=1.137 exec_ms_per_compute=0.3788 encode_ms=0.698 gbs=1.04
+OPPROFILE ctx=1 computes=3 class=other commands=2225 nodes=11425 bytes=492487388 exec_ms=17.480 exec_ms_per_compute=5.8266 encode_ms=15.664 gbs=28.17
+OPPROFILE ctx=1 computes=4 class=attention commands=144 nodes=144 bytes=3108386304 exec_ms=29.341 exec_ms_per_compute=7.3352 encode_ms=1.500 gbs=105.94
+OPPROFILE ctx=1 computes=4 class=matmul commands=2679 nodes=3219 bytes=66688193200 exec_ms=404.315 exec_ms_per_compute=101.0788 encode_ms=18.588 gbs=164.94
+OPPROFILE ctx=1 computes=4 class=recurrent commands=858 nodes=1584 bytes=2708470080 exec_ms=12.640 exec_ms_per_compute=3.1599 encode_ms=5.713 gbs=214.29
+OPPROFILE ctx=1 computes=4 class=kv_write commands=225 nodes=288 bytes=404621568 exec_ms=2.600 exec_ms_per_compute=0.6500 encode_ms=1.307 gbs=155.62
+OPPROFILE ctx=1 computes=4 class=other commands=3337 nodes=17195 bytes=187038153212 exec_ms=571.352 exec_ms_per_compute=142.8379 encode_ms=25.928 gbs=327.36
+OPPROFILE ctx=1 computes=5 class=attention commands=192 nodes=192 bytes=8657455104 exec_ms=80.485 exec_ms_per_compute=16.0971 encode_ms=1.853 gbs=107.57
+OPPROFILE ctx=1 computes=5 class=matmul commands=3572 nodes=4292 bytes=100897303856 exec_ms=817.371 exec_ms_per_compute=163.4741 encode_ms=23.554 gbs=123.44
+OPPROFILE ctx=1 computes=5 class=recurrent commands=1144 nodes=2112 bytes=5341542720 exec_ms=22.095 exec_ms_per_compute=4.4189 encode_ms=7.394 gbs=241.76
+OPPROFILE ctx=1 computes=5 class=kv_write commands=300 nodes=384 bytes=808061184 exec_ms=4.122 exec_ms_per_compute=0.8244 encode_ms=1.826 gbs=196.04
+OPPROFILE ctx=1 computes=5 class=other commands=4449 nodes=22965 bytes=405688117532 exec_ms=969.209 exec_ms_per_compute=193.8418 encode_ms=34.352 gbs=418.58
+OPPROFILE ctx=1 computes=6 class=attention commands=240 nodes=240 bytes=14071257600 exec_ms=134.749 exec_ms_per_compute=22.4581 encode_ms=2.165 gbs=104.43
+OPPROFILE ctx=1 computes=6 class=matmul commands=4465 nodes=5365 bytes=133419295152 exec_ms=1206.196 exec_ms_per_compute=201.0327 encode_ms=29.336 gbs=110.61
+OPPROFILE ctx=1 computes=6 class=recurrent commands=1430 nodes=2640 bytes=7729322304 exec_ms=30.940 exec_ms_per_compute=5.1566 encode_ms=9.182 gbs=249.82
+OPPROFILE ctx=1 computes=6 class=kv_write commands=375 nodes=480 bytes=1173678336 exec_ms=5.598 exec_ms_per_compute=0.9331 encode_ms=2.356 gbs=209.64
+OPPROFILE ctx=1 computes=6 class=other commands=5561 nodes=28735 bytes=608694861756 exec_ms=1386.268 exec_ms_per_compute=231.0447 encode_ms=42.799 gbs=439.09
+OPPROFILE ctx=1 computes=7 class=attention commands=288 nodes=288 bytes=20420127744 exec_ms=207.826 exec_ms_per_compute=29.6895 encode_ms=2.530 gbs=98.26
+OPPROFILE ctx=1 computes=7 class=matmul commands=5358 nodes=6438 bytes=167558109168 exec_ms=1648.323 exec_ms_per_compute=235.4748 encode_ms=35.509 gbs=101.65
+OPPROFILE ctx=1 computes=7 class=recurrent commands=1716 nodes=3168 bytes=10352174400 exec_ms=40.592 exec_ms_per_compute=5.7989 encode_ms=11.218 gbs=255.03
+OPPROFILE ctx=1 computes=7 class=kv_write commands=450 nodes=576 bytes=1575542016 exec_ms=7.219 exec_ms_per_compute=1.0313 encode_ms=2.931 gbs=218.25
+OPPROFILE ctx=1 computes=7 class=other commands=6673 nodes=34505 bytes=837118782252 exec_ms=1890.999 exec_ms_per_compute=270.1427 encode_ms=52.415 gbs=442.69
+OPPROFILE ctx=1 computes=8 class=attention commands=336 nodes=336 bytes=20576632320 exec_ms=210.854 exec_ms_per_compute=26.3568 encode_ms=3.013 gbs=97.59
+OPPROFILE ctx=1 computes=8 class=matmul commands=6251 nodes=7511 bytes=183841585840 exec_ms=1668.751 exec_ms_per_compute=208.5939 encode_ms=39.834 gbs=110.17
+OPPROFILE ctx=1 computes=8 class=recurrent commands=2002 nodes=3696 bytes=10379008320 exec_ms=41.782 exec_ms_per_compute=5.2228 encode_ms=12.309 gbs=248.41
+OPPROFILE ctx=1 computes=8 class=kv_write commands=525 nodes=672 bytes=1577117952 exec_ms=7.754 exec_ms_per_compute=0.9692 encode_ms=3.225 gbs=203.40
+OPPROFILE ctx=1 computes=8 class=other commands=7785 nodes=40275 bytes=838001108712 exec_ms=1899.813 exec_ms_per_compute=237.4766 encode_ms=57.907 gbs=441.10
+OPPROFILE ctx=1 computes=9 class=attention commands=384 nodes=384 bytes=20714852352 exec_ms=212.384 exec_ms_per_compute=23.5983 encode_ms=3.688 gbs=97.53
+OPPROFILE ctx=1 computes=9 class=matmul commands=7144 nodes=8584 bytes=200072340032 exec_ms=1679.858 exec_ms_per_compute=186.6509 encode_ms=43.767 gbs=119.10
+OPPROFILE ctx=1 computes=9 class=recurrent commands=2288 nodes=4224 bytes=10398176832 exec_ms=42.738 exec_ms_per_compute=4.7487 encode_ms=13.529 gbs=243.30
+OPPROFILE ctx=1 computes=9 class=kv_write commands=600 nodes=768 bytes=1577511936 exec_ms=8.281 exec_ms_per_compute=0.9202 encode_ms=3.551 gbs=190.49
+OPPROFILE ctx=1 computes=9 class=other commands=8897 nodes=45925 bytes=838209634272 exec_ms=1907.266 exec_ms_per_compute=211.9184 encode_ms=63.749 gbs=439.48
+OPPROFILE ctx=1 computes=10 class=attention commands=432 nodes=432 bytes=20853072384 exec_ms=213.874 exec_ms_per_compute=21.3874 encode_ms=3.998 gbs=97.50
+OPPROFILE ctx=1 computes=10 class=matmul commands=8037 nodes=9657 bytes=216303094224 exec_ms=1690.788 exec_ms_per_compute=169.0788 encode_ms=47.662 gbs=127.93
+OPPROFILE ctx=1 computes=10 class=recurrent commands=2574 nodes=4752 bytes=10417345344 exec_ms=43.670 exec_ms_per_compute=4.3670 encode_ms=14.654 gbs=238.55
+OPPROFILE ctx=1 computes=10 class=kv_write commands=675 nodes=864 bytes=1577905920 exec_ms=8.796 exec_ms_per_compute=0.8796 encode_ms=3.857 gbs=179.39
+OPPROFILE ctx=1 computes=10 class=other commands=10009 nodes=51575 bytes=838418159832 exec_ms=1914.594 exec_ms_per_compute=191.4594 encode_ms=69.392 gbs=437.91
+OPPROFILE ctx=1 computes=11 class=attention commands=480 nodes=480 bytes=20991292416 exec_ms=215.351 exec_ms_per_compute=19.5773 encode_ms=4.338 gbs=97.47
+OPPROFILE ctx=1 computes=11 class=matmul commands=8930 nodes=10730 bytes=232533848416 exec_ms=1701.670 exec_ms_per_compute=154.6972 encode_ms=52.112 gbs=136.65
+OPPROFILE ctx=1 computes=11 class=recurrent commands=2860 nodes=5280 bytes=10436513856 exec_ms=44.598 exec_ms_per_compute=4.0544 encode_ms=16.052 gbs=234.01
+OPPROFILE ctx=1 computes=11 class=kv_write commands=750 nodes=960 bytes=1578299904 exec_ms=9.307 exec_ms_per_compute=0.8461 encode_ms=4.219 gbs=169.58
+OPPROFILE ctx=1 computes=11 class=other commands=11121 nodes=57225 bytes=838626685392 exec_ms=1921.897 exec_ms_per_compute=174.7179 encode_ms=76.150 gbs=436.35
+OPPROFILE ctx=1 computes=12 class=attention commands=528 nodes=528 bytes=21129512448 exec_ms=216.812 exec_ms_per_compute=18.0676 encode_ms=4.634 gbs=97.46
+OPPROFILE ctx=1 computes=12 class=matmul commands=9823 nodes=11803 bytes=248764602608 exec_ms=1712.470 exec_ms_per_compute=142.7058 encode_ms=56.264 gbs=145.27
+OPPROFILE ctx=1 computes=12 class=recurrent commands=3146 nodes=5808 bytes=10455682368 exec_ms=45.514 exec_ms_per_compute=3.7928 encode_ms=17.323 gbs=229.73
+OPPROFILE ctx=1 computes=12 class=kv_write commands=825 nodes=1056 bytes=1578693888 exec_ms=9.813 exec_ms_per_compute=0.8178 encode_ms=4.525 gbs=160.87
+OPPROFILE ctx=1 computes=12 class=other commands=12233 nodes=62875 bytes=838835210952 exec_ms=1929.129 exec_ms_per_compute=160.7608 encode_ms=82.243 gbs=434.83
+OPPROFILE ctx=1 computes=13 class=attention commands=576 nodes=576 bytes=21267732480 exec_ms=218.270 exec_ms_per_compute=16.7900 encode_ms=4.918 gbs=97.44
+OPPROFILE ctx=1 computes=13 class=matmul commands=10716 nodes=12876 bytes=264995356800 exec_ms=1723.215 exec_ms_per_compute=132.5550 encode_ms=60.239 gbs=153.78
+OPPROFILE ctx=1 computes=13 class=recurrent commands=3432 nodes=6336 bytes=10474850880 exec_ms=46.427 exec_ms_per_compute=3.5713 encode_ms=18.488 gbs=225.62
+OPPROFILE ctx=1 computes=13 class=kv_write commands=900 nodes=1152 bytes=1579087872 exec_ms=10.314 exec_ms_per_compute=0.7934 encode_ms=4.845 gbs=153.10
+OPPROFILE ctx=1 computes=13 class=other commands=13345 nodes=68525 bytes=839043736512 exec_ms=1936.284 exec_ms_per_compute=148.9449 encode_ms=88.187 gbs=433.33
+OPPROFILE ctx=1 computes=14 class=attention commands=624 nodes=624 bytes=21405952512 exec_ms=219.723 exec_ms_per_compute=15.6945 encode_ms=5.203 gbs=97.42
+OPPROFILE ctx=1 computes=14 class=matmul commands=11609 nodes=13949 bytes=281226110992 exec_ms=1733.980 exec_ms_per_compute=123.8557 encode_ms=64.330 gbs=162.19
+OPPROFILE ctx=1 computes=14 class=recurrent commands=3718 nodes=6864 bytes=10494019392 exec_ms=47.331 exec_ms_per_compute=3.3808 encode_ms=19.727 gbs=221.72
+OPPROFILE ctx=1 computes=14 class=kv_write commands=975 nodes=1248 bytes=1579481856 exec_ms=10.815 exec_ms_per_compute=0.7725 encode_ms=5.166 gbs=146.05
+OPPROFILE ctx=1 computes=14 class=other commands=14457 nodes=74175 bytes=839252262072 exec_ms=1943.434 exec_ms_per_compute=138.8167 encode_ms=94.398 gbs=431.84
+OPPROFILE ctx=1 computes=15 class=attention commands=672 nodes=672 bytes=21544172544 exec_ms=221.173 exec_ms_per_compute=14.7448 encode_ms=5.503 gbs=97.41
+OPPROFILE ctx=1 computes=15 class=matmul commands=12502 nodes=15022 bytes=297456865184 exec_ms=1744.630 exec_ms_per_compute=116.3086 encode_ms=68.490 gbs=170.50
+OPPROFILE ctx=1 computes=15 class=recurrent commands=4004 nodes=7392 bytes=10513187904 exec_ms=48.228 exec_ms_per_compute=3.2152 encode_ms=20.994 gbs=217.99
+OPPROFILE ctx=1 computes=15 class=kv_write commands=1050 nodes=1344 bytes=1579875840 exec_ms=11.308 exec_ms_per_compute=0.7539 encode_ms=5.521 gbs=139.71
+OPPROFILE ctx=1 computes=15 class=other commands=15569 nodes=79825 bytes=839460787632 exec_ms=1950.512 exec_ms_per_compute=130.0341 encode_ms=100.491 gbs=430.38
+OPPROFILE ctx=1 computes=16 class=attention commands=720 nodes=720 bytes=21682392576 exec_ms=222.581 exec_ms_per_compute=13.9113 encode_ms=5.798 gbs=97.41
+OPPROFILE ctx=1 computes=16 class=matmul commands=13395 nodes=16095 bytes=313687619376 exec_ms=1755.231 exec_ms_per_compute=109.7020 encode_ms=72.646 gbs=178.72
+OPPROFILE ctx=1 computes=16 class=recurrent commands=4290 nodes=7920 bytes=10532356416 exec_ms=49.110 exec_ms_per_compute=3.0694 encode_ms=22.234 gbs=214.46
+OPPROFILE ctx=1 computes=16 class=kv_write commands=1125 nodes=1440 bytes=1580269824 exec_ms=11.800 exec_ms_per_compute=0.7375 encode_ms=5.841 gbs=133.92
+OPPROFILE ctx=1 computes=16 class=other commands=16681 nodes=85475 bytes=839669313192 exec_ms=1957.498 exec_ms_per_compute=122.3436 encode_ms=106.622 gbs=428.95
+OPPROFILE ctx=1 computes=17 class=attention commands=768 nodes=768 bytes=21820612608 exec_ms=223.984 exec_ms_per_compute=13.1756 encode_ms=6.082 gbs=97.42
+OPPROFILE ctx=1 computes=17 class=matmul commands=14288 nodes=17168 bytes=329918373568 exec_ms=1765.751 exec_ms_per_compute=103.8677 encode_ms=76.885 gbs=186.84
+OPPROFILE ctx=1 computes=17 class=recurrent commands=4576 nodes=8448 bytes=10551524928 exec_ms=49.989 exec_ms_per_compute=2.9406 encode_ms=23.524 gbs=211.07
+OPPROFILE ctx=1 computes=17 class=kv_write commands=1200 nodes=1536 bytes=1580663808 exec_ms=12.292 exec_ms_per_compute=0.7230 encode_ms=6.193 gbs=128.60
+OPPROFILE ctx=1 computes=17 class=other commands=17793 nodes=91125 bytes=839877838752 exec_ms=1964.473 exec_ms_per_compute=115.5572 encode_ms=112.893 gbs=427.53
+OPPROFILE ctx=1 computes=18 class=attention commands=816 nodes=816 bytes=21958832640 exec_ms=225.393 exec_ms_per_compute=12.5218 encode_ms=6.363 gbs=97.42
+OPPROFILE ctx=1 computes=18 class=matmul commands=15181 nodes=18241 bytes=346149127760 exec_ms=1776.274 exec_ms_per_compute=98.6819 encode_ms=81.023 gbs=194.87
+OPPROFILE ctx=1 computes=18 class=recurrent commands=4862 nodes=8976 bytes=10570693440 exec_ms=50.877 exec_ms_per_compute=2.8265 encode_ms=24.787 gbs=207.77
+OPPROFILE ctx=1 computes=18 class=kv_write commands=1275 nodes=1632 bytes=1581057792 exec_ms=12.784 exec_ms_per_compute=0.7102 encode_ms=6.520 gbs=123.68
+OPPROFILE ctx=1 computes=18 class=other commands=18905 nodes=96775 bytes=840086364312 exec_ms=1971.433 exec_ms_per_compute=109.5240 encode_ms=119.094 gbs=426.13
+OPPROFILE ctx=1 computes=19 class=attention commands=864 nodes=864 bytes=22097052672 exec_ms=226.792 exec_ms_per_compute=11.9364 encode_ms=6.657 gbs=97.43
+OPPROFILE ctx=1 computes=19 class=matmul commands=16074 nodes=19314 bytes=362379881952 exec_ms=1786.717 exec_ms_per_compute=94.0377 encode_ms=85.111 gbs=202.82
+OPPROFILE ctx=1 computes=19 class=recurrent commands=5148 nodes=9504 bytes=10589861952 exec_ms=51.751 exec_ms_per_compute=2.7237 encode_ms=26.017 gbs=204.63
+OPPROFILE ctx=1 computes=19 class=kv_write commands=1350 nodes=1728 bytes=1581451776 exec_ms=13.270 exec_ms_per_compute=0.6984 encode_ms=6.818 gbs=119.17
+OPPROFILE ctx=1 computes=19 class=other commands=20017 nodes=102425 bytes=840294889872 exec_ms=1978.352 exec_ms_per_compute=104.1238 encode_ms=125.221 gbs=424.74
+OPPROFILE ctx=1 computes=20 class=attention commands=912 nodes=912 bytes=22235272704 exec_ms=228.184 exec_ms_per_compute=11.4092 encode_ms=6.928 gbs=97.44
+OPPROFILE ctx=1 computes=20 class=matmul commands=16967 nodes=20387 bytes=378610636144 exec_ms=1797.169 exec_ms_per_compute=89.8584 encode_ms=89.052 gbs=210.67
+OPPROFILE ctx=1 computes=20 class=recurrent commands=5434 nodes=10032 bytes=10609030464 exec_ms=52.618 exec_ms_per_compute=2.6309 encode_ms=27.179 gbs=201.62
+OPPROFILE ctx=1 computes=20 class=kv_write commands=1425 nodes=1824 bytes=1581845760 exec_ms=13.754 exec_ms_per_compute=0.6877 encode_ms=7.131 gbs=115.01
+OPPROFILE ctx=1 computes=20 class=other commands=21129 nodes=108075 bytes=840503415432 exec_ms=1985.269 exec_ms_per_compute=99.2635 encode_ms=131.027 gbs=423.37
+OPPROFILE ctx=1 computes=21 class=attention commands=960 nodes=960 bytes=22373492736 exec_ms=229.584 exec_ms_per_compute=10.9326 encode_ms=7.231 gbs=97.45
+OPPROFILE ctx=1 computes=21 class=matmul commands=17860 nodes=21460 bytes=394841390336 exec_ms=1808.091 exec_ms_per_compute=86.0996 encode_ms=93.314 gbs=218.37
+OPPROFILE ctx=1 computes=21 class=recurrent commands=5720 nodes=10560 bytes=10628198976 exec_ms=53.485 exec_ms_per_compute=2.5469 encode_ms=28.465 gbs=198.71
+OPPROFILE ctx=1 computes=21 class=kv_write commands=1500 nodes=1920 bytes=1582239744 exec_ms=14.239 exec_ms_per_compute=0.6780 encode_ms=7.473 gbs=111.12
+OPPROFILE ctx=1 computes=21 class=other commands=22241 nodes=113725 bytes=840711940992 exec_ms=1992.242 exec_ms_per_compute=94.8687 encode_ms=137.486 gbs=421.99
+OPPROFILE ctx=1 computes=22 class=attention commands=1008 nodes=1008 bytes=22511712768 exec_ms=230.988 exec_ms_per_compute=10.4994 encode_ms=7.522 gbs=97.46
+OPPROFILE ctx=1 computes=22 class=matmul commands=18753 nodes=22533 bytes=411072144528 exec_ms=1818.795 exec_ms_per_compute=82.6725 encode_ms=97.601 gbs=226.01
+OPPROFILE ctx=1 computes=22 class=recurrent commands=6006 nodes=11088 bytes=10647367488 exec_ms=54.416 exec_ms_per_compute=2.4734 encode_ms=29.753 gbs=195.67
+OPPROFILE ctx=1 computes=22 class=kv_write commands=1575 nodes=2016 bytes=1582633728 exec_ms=14.729 exec_ms_per_compute=0.6695 encode_ms=7.804 gbs=107.45
+OPPROFILE ctx=1 computes=22 class=other commands=23353 nodes=119375 bytes=840920466552 exec_ms=1999.556 exec_ms_per_compute=90.8889 encode_ms=143.758 gbs=420.55
+OPPROFILE ctx=1 computes=23 class=attention commands=1056 nodes=1056 bytes=22649932800 exec_ms=232.402 exec_ms_per_compute=10.1044 encode_ms=7.883 gbs=97.46
+OPPROFILE ctx=1 computes=23 class=matmul commands=19646 nodes=23606 bytes=427302898720 exec_ms=1829.763 exec_ms_per_compute=79.5549 encode_ms=102.158 gbs=233.53
+OPPROFILE ctx=1 computes=23 class=recurrent commands=6292 nodes=11616 bytes=10666536000 exec_ms=55.283 exec_ms_per_compute=2.4036 encode_ms=31.149 gbs=192.94
+OPPROFILE ctx=1 computes=23 class=kv_write commands=1650 nodes=2112 bytes=1583027712 exec_ms=15.214 exec_ms_per_compute=0.6615 encode_ms=8.136 gbs=104.05
+OPPROFILE ctx=1 computes=23 class=other commands=24465 nodes=125025 bytes=841128992112 exec_ms=2006.476 exec_ms_per_compute=87.2381 encode_ms=150.571 gbs=419.21
+OPPROFILE ctx=1 computes=24 class=attention commands=1104 nodes=1104 bytes=22788152832 exec_ms=233.801 exec_ms_per_compute=9.7417 encode_ms=8.211 gbs=97.47
+OPPROFILE ctx=1 computes=24 class=matmul commands=20539 nodes=24679 bytes=443533652912 exec_ms=1840.478 exec_ms_per_compute=76.6866 encode_ms=106.669 gbs=240.99
+OPPROFILE ctx=1 computes=24 class=recurrent commands=6578 nodes=12144 bytes=10685704512 exec_ms=56.285 exec_ms_per_compute=2.3452 encode_ms=32.521 gbs=189.85
+OPPROFILE ctx=1 computes=24 class=kv_write commands=1725 nodes=2208 bytes=1583421696 exec_ms=15.703 exec_ms_per_compute=0.6543 encode_ms=8.487 gbs=100.83
+OPPROFILE ctx=1 computes=24 class=other commands=25577 nodes=130675 bytes=841337517672 exec_ms=2013.530 exec_ms_per_compute=83.8971 encode_ms=157.340 gbs=417.84
+OPPROFILE ctx=1 computes=25 class=attention commands=1152 nodes=1152 bytes=22926372864 exec_ms=235.192 exec_ms_per_compute=9.4077 encode_ms=8.501 gbs=97.48
+OPPROFILE ctx=1 computes=25 class=matmul commands=21432 nodes=25752 bytes=459764407104 exec_ms=1851.064 exec_ms_per_compute=74.0425 encode_ms=123.167 gbs=248.38
+OPPROFILE ctx=1 computes=25 class=recurrent commands=6864 nodes=12672 bytes=10704873024 exec_ms=57.155 exec_ms_per_compute=2.2862 encode_ms=33.767 gbs=187.30
+OPPROFILE ctx=1 computes=25 class=kv_write commands=1800 nodes=2304 bytes=1583815680 exec_ms=16.192 exec_ms_per_compute=0.6477 encode_ms=8.874 gbs=97.81
+OPPROFILE ctx=1 computes=25 class=other commands=26689 nodes=136325 bytes=841546043232 exec_ms=2020.444 exec_ms_per_compute=80.8177 encode_ms=163.344 gbs=416.52
+OPPROFILE ctx=1 computes=26 class=attention commands=1200 nodes=1200 bytes=23064592896 exec_ms=236.585 exec_ms_per_compute=9.0994 encode_ms=8.789 gbs=97.49
+OPPROFILE ctx=1 computes=26 class=matmul commands=22325 nodes=26825 bytes=475995161296 exec_ms=1861.624 exec_ms_per_compute=71.6009 encode_ms=127.043 gbs=255.69
+OPPROFILE ctx=1 computes=26 class=recurrent commands=7150 nodes=13200 bytes=10724041536 exec_ms=58.022 exec_ms_per_compute=2.2316 encode_ms=34.921 gbs=184.83
+OPPROFILE ctx=1 computes=26 class=kv_write commands=1875 nodes=2400 bytes=1584209664 exec_ms=16.673 exec_ms_per_compute=0.6413 encode_ms=9.174 gbs=95.02
+OPPROFILE ctx=1 computes=26 class=other commands=27801 nodes=141975 bytes=841754568792 exec_ms=2027.419 exec_ms_per_compute=77.9777 encode_ms=169.052 gbs=415.19
+OPPROFILE ctx=1 computes=27 class=attention commands=1248 nodes=1248 bytes=23202812928 exec_ms=237.961 exec_ms_per_compute=8.8134 encode_ms=9.131 gbs=97.51
+OPPROFILE ctx=1 computes=27 class=matmul commands=23218 nodes=27898 bytes=492225915488 exec_ms=1872.009 exec_ms_per_compute=69.3337 encode_ms=131.863 gbs=262.94
+OPPROFILE ctx=1 computes=27 class=recurrent commands=7436 nodes=13728 bytes=10743210048 exec_ms=59.092 exec_ms_per_compute=2.1886 encode_ms=36.386 gbs=181.81
+OPPROFILE ctx=1 computes=27 class=kv_write commands=1950 nodes=2496 bytes=1584603648 exec_ms=17.152 exec_ms_per_compute=0.6353 encode_ms=9.554 gbs=92.38
+OPPROFILE ctx=1 computes=27 class=other commands=28913 nodes=147625 bytes=841963094352 exec_ms=2034.279 exec_ms_per_compute=75.3437 encode_ms=176.468 gbs=413.89
+OPPROFILE ctx=1 computes=28 class=attention commands=1296 nodes=1296 bytes=23341032960 exec_ms=239.340 exec_ms_per_compute=8.5479 encode_ms=9.454 gbs=97.52
+OPPROFILE ctx=1 computes=28 class=matmul commands=24111 nodes=28971 bytes=508456669680 exec_ms=1882.426 exec_ms_per_compute=67.2295 encode_ms=136.453 gbs=270.11
+OPPROFILE ctx=1 computes=28 class=recurrent commands=7722 nodes=14256 bytes=10762378560 exec_ms=59.961 exec_ms_per_compute=2.1415 encode_ms=37.790 gbs=179.49
+OPPROFILE ctx=1 computes=28 class=kv_write commands=2025 nodes=2592 bytes=1584997632 exec_ms=17.640 exec_ms_per_compute=0.6300 encode_ms=9.906 gbs=89.85
+OPPROFILE ctx=1 computes=28 class=other commands=30025 nodes=153275 bytes=842171619912 exec_ms=2041.175 exec_ms_per_compute=72.8991 encode_ms=183.352 gbs=412.59
+OPPROFILE ctx=1 computes=29 class=attention commands=1344 nodes=1344 bytes=23479252992 exec_ms=240.727 exec_ms_per_compute=8.3009 encode_ms=9.779 gbs=97.53
+OPPROFILE ctx=1 computes=29 class=matmul commands=25004 nodes=30044 bytes=524687423872 exec_ms=1892.902 exec_ms_per_compute=65.2725 encode_ms=140.960 gbs=277.19
+OPPROFILE ctx=1 computes=29 class=recurrent commands=8008 nodes=14784 bytes=10781547072 exec_ms=60.829 exec_ms_per_compute=2.0975 encode_ms=39.109 gbs=177.24
+OPPROFILE ctx=1 computes=29 class=kv_write commands=2100 nodes=2688 bytes=1585391616 exec_ms=18.127 exec_ms_per_compute=0.6251 encode_ms=10.234 gbs=87.46
+OPPROFILE ctx=1 computes=29 class=other commands=31137 nodes=158925 bytes=842380145472 exec_ms=2048.160 exec_ms_per_compute=70.6262 encode_ms=189.861 gbs=411.29
+OPPROFILE ctx=1 computes=30 class=attention commands=1392 nodes=1392 bytes=23617473024 exec_ms=242.112 exec_ms_per_compute=8.0704 encode_ms=10.105 gbs=97.55
+OPPROFILE ctx=1 computes=30 class=matmul commands=25897 nodes=31117 bytes=540918178064 exec_ms=1903.374 exec_ms_per_compute=63.4458 encode_ms=145.548 gbs=284.19
+OPPROFILE ctx=1 computes=30 class=recurrent commands=8294 nodes=15312 bytes=10800715584 exec_ms=61.693 exec_ms_per_compute=2.0564 encode_ms=40.489 gbs=175.07
+OPPROFILE ctx=1 computes=30 class=kv_write commands=2175 nodes=2784 bytes=1585785600 exec_ms=18.611 exec_ms_per_compute=0.6204 encode_ms=10.578 gbs=85.21
+OPPROFILE ctx=1 computes=30 class=other commands=32249 nodes=164575 bytes=842588671032 exec_ms=2055.062 exec_ms_per_compute=68.5021 encode_ms=196.668 gbs=410.01
+OPPROFILE ctx=1 computes=31 class=attention commands=1440 nodes=1440 bytes=23755693056 exec_ms=243.497 exec_ms_per_compute=7.8547 encode_ms=10.416 gbs=97.56
+OPPROFILE ctx=1 computes=31 class=matmul commands=26790 nodes=32190 bytes=557148932256 exec_ms=1913.847 exec_ms_per_compute=61.7370 encode_ms=149.872 gbs=291.11
+OPPROFILE ctx=1 computes=31 class=recurrent commands=8580 nodes=15840 bytes=10819884096 exec_ms=62.584 exec_ms_per_compute=2.0188 encode_ms=41.794 gbs=172.89
+OPPROFILE ctx=1 computes=31 class=kv_write commands=2250 nodes=2880 bytes=1586179584 exec_ms=19.096 exec_ms_per_compute=0.6160 encode_ms=10.915 gbs=83.06
+OPPROFILE ctx=1 computes=31 class=other commands=33361 nodes=170225 bytes=842797196592 exec_ms=2062.020 exec_ms_per_compute=66.5168 encode_ms=203.028 gbs=408.72
+OPPROFILE ctx=1 computes=32 class=attention commands=1488 nodes=1488 bytes=23893913088 exec_ms=244.877 exec_ms_per_compute=7.6524 encode_ms=10.721 gbs=97.58
+OPPROFILE ctx=1 computes=32 class=matmul commands=27683 nodes=33263 bytes=573379686448 exec_ms=1924.281 exec_ms_per_compute=60.1338 encode_ms=154.297 gbs=297.97
+OPPROFILE ctx=1 computes=32 class=recurrent commands=8866 nodes=16368 bytes=10839052608 exec_ms=63.456 exec_ms_per_compute=1.9830 encode_ms=43.140 gbs=170.81
+OPPROFILE ctx=1 computes=32 class=kv_write commands=2325 nodes=2976 bytes=1586573568 exec_ms=19.582 exec_ms_per_compute=0.6119 encode_ms=11.259 gbs=81.02
+OPPROFILE ctx=1 computes=32 class=other commands=34473 nodes=175875 bytes=843005722152 exec_ms=2068.935 exec_ms_per_compute=64.6542 encode_ms=209.680 gbs=407.46
+OPPROFILE ctx=1 computes=33 class=attention commands=1536 nodes=1536 bytes=24032133120 exec_ms=246.253 exec_ms_per_compute=7.4622 encode_ms=11.029 gbs=97.59
+OPPROFILE ctx=1 computes=33 class=matmul commands=28576 nodes=34336 bytes=589610440640 exec_ms=1934.756 exec_ms_per_compute=58.6290 encode_ms=158.556 gbs=304.75
+OPPROFILE ctx=1 computes=33 class=recurrent commands=9152 nodes=16896 bytes=10858221120 exec_ms=64.341 exec_ms_per_compute=1.9497 encode_ms=44.444 gbs=168.76
+OPPROFILE ctx=1 computes=33 class=kv_write commands=2400 nodes=3072 bytes=1586967552 exec_ms=20.069 exec_ms_per_compute=0.6081 encode_ms=11.601 gbs=79.08
+OPPROFILE ctx=1 computes=33 class=other commands=35585 nodes=181525 bytes=843214247712 exec_ms=2075.918 exec_ms_per_compute=62.9066 encode_ms=216.084 gbs=406.19
+OPPROFILE ctx=1 computes=34 class=attention commands=1584 nodes=1584 bytes=24170353152 exec_ms=247.621 exec_ms_per_compute=7.2830 encode_ms=11.359 gbs=97.61
+OPPROFILE ctx=1 computes=34 class=matmul commands=29469 nodes=35409 bytes=605841194832 exec_ms=1945.150 exec_ms_per_compute=57.2103 encode_ms=163.087 gbs=311.46
+OPPROFILE ctx=1 computes=34 class=recurrent commands=9438 nodes=17424 bytes=10877389632 exec_ms=65.206 exec_ms_per_compute=1.9178 encode_ms=45.798 gbs=166.82
+OPPROFILE ctx=1 computes=34 class=kv_write commands=2475 nodes=3168 bytes=1587361536 exec_ms=20.552 exec_ms_per_compute=0.6045 encode_ms=11.948 gbs=77.24
+OPPROFILE ctx=1 computes=34 class=other commands=36697 nodes=187175 bytes=843422773272 exec_ms=2082.791 exec_ms_per_compute=61.2586 encode_ms=222.667 gbs=404.95
+OPPROFILE ctx=1 computes=35 class=attention commands=1632 nodes=1632 bytes=24308573184 exec_ms=249.005 exec_ms_per_compute=7.1144 encode_ms=11.653 gbs=97.62
+OPPROFILE ctx=1 computes=35 class=matmul commands=30362 nodes=36482 bytes=622071949024 exec_ms=1955.632 exec_ms_per_compute=55.8752 encode_ms=167.293 gbs=318.09
+OPPROFILE ctx=1 computes=35 class=recurrent commands=9724 nodes=17952 bytes=10896558144 exec_ms=66.077 exec_ms_per_compute=1.8879 encode_ms=47.082 gbs=164.91
+OPPROFILE ctx=1 computes=35 class=kv_write commands=2550 nodes=3264 bytes=1587755520 exec_ms=21.088 exec_ms_per_compute=0.6025 encode_ms=12.298 gbs=75.29
+OPPROFILE ctx=1 computes=35 class=other commands=37809 nodes=192825 bytes=843631298832 exec_ms=2089.752 exec_ms_per_compute=59.7072 encode_ms=228.989 gbs=403.70
+OPPROFILE ctx=1 computes=36 class=attention commands=1680 nodes=1680 bytes=24446793216 exec_ms=250.384 exec_ms_per_compute=6.9551 encode_ms=11.943 gbs=97.64
+OPPROFILE ctx=1 computes=36 class=matmul commands=31255 nodes=37555 bytes=638302703216 exec_ms=1966.099 exec_ms_per_compute=54.6139 encode_ms=171.379 gbs=324.65
+OPPROFILE ctx=1 computes=36 class=recurrent commands=10010 nodes=18480 bytes=10915726656 exec_ms=67.005 exec_ms_per_compute=1.8613 encode_ms=48.332 gbs=162.91
+OPPROFILE ctx=1 computes=36 class=kv_write commands=2625 nodes=3360 bytes=1588149504 exec_ms=21.574 exec_ms_per_compute=0.5993 encode_ms=12.632 gbs=73.61
+OPPROFILE ctx=1 computes=36 class=other commands=38921 nodes=198475 bytes=843839824392 exec_ms=2096.776 exec_ms_per_compute=58.2438 encode_ms=235.061 gbs=402.45
+OPPROFILE ctx=1 computes=37 class=attention commands=1728 nodes=1728 bytes=24585013248 exec_ms=251.772 exec_ms_per_compute=6.8047 encode_ms=12.224 gbs=97.65
+OPPROFILE ctx=1 computes=37 class=matmul commands=32148 nodes=38628 bytes=654533457408 exec_ms=1976.500 exec_ms_per_compute=53.4189 encode_ms=175.605 gbs=331.16
+OPPROFILE ctx=1 computes=37 class=recurrent commands=10296 nodes=19008 bytes=10934895168 exec_ms=67.920 exec_ms_per_compute=1.8357 encode_ms=49.628 gbs=161.00
+OPPROFILE ctx=1 computes=37 class=kv_write commands=2700 nodes=3456 bytes=1588543488 exec_ms=22.060 exec_ms_per_compute=0.5962 encode_ms=12.962 gbs=72.01
+OPPROFILE ctx=1 computes=37 class=other commands=40033 nodes=204125 bytes=844048349952 exec_ms=2103.701 exec_ms_per_compute=56.8568 encode_ms=241.287 gbs=401.22
+OPPROFILE ctx=1 computes=38 class=attention commands=1776 nodes=1776 bytes=24723233280 exec_ms=253.151 exec_ms_per_compute=6.6619 encode_ms=12.552 gbs=97.66
+OPPROFILE ctx=1 computes=38 class=matmul commands=33041 nodes=39701 bytes=670764211600 exec_ms=1986.894 exec_ms_per_compute=52.2867 encode_ms=180.096 gbs=337.59
+OPPROFILE ctx=1 computes=38 class=recurrent commands=10582 nodes=19536 bytes=10954063680 exec_ms=68.786 exec_ms_per_compute=1.8102 encode_ms=50.953 gbs=159.25
+OPPROFILE ctx=1 computes=38 class=kv_write commands=2775 nodes=3552 bytes=1588937472 exec_ms=22.544 exec_ms_per_compute=0.5933 encode_ms=13.314 gbs=70.48
+OPPROFILE ctx=1 computes=38 class=other commands=41145 nodes=209775 bytes=844256875512 exec_ms=2110.566 exec_ms_per_compute=55.5412 encode_ms=247.900 gbs=400.01
+OPPROFILE ctx=1 computes=39 class=attention commands=1824 nodes=1824 bytes=24861453312 exec_ms=254.518 exec_ms_per_compute=6.5261 encode_ms=12.843 gbs=97.68
+OPPROFILE ctx=1 computes=39 class=matmul commands=33934 nodes=40774 bytes=686994965792 exec_ms=1997.349 exec_ms_per_compute=51.2141 encode_ms=184.256 gbs=343.95
+OPPROFILE ctx=1 computes=39 class=recurrent commands=10868 nodes=20064 bytes=10973232192 exec_ms=69.666 exec_ms_per_compute=1.7863 encode_ms=52.278 gbs=157.51
+OPPROFILE ctx=1 computes=39 class=kv_write commands=2850 nodes=3648 bytes=1589331456 exec_ms=23.030 exec_ms_per_compute=0.5905 encode_ms=13.653 gbs=69.01
+OPPROFILE ctx=1 computes=39 class=other commands=42257 nodes=215425 bytes=844465401072 exec_ms=2117.463 exec_ms_per_compute=54.2939 encode_ms=254.084 gbs=398.81
+OPPROFILE ctx=1 computes=40 class=attention commands=1872 nodes=1872 bytes=24999673344 exec_ms=255.716 exec_ms_per_compute=6.3929 encode_ms=13.127 gbs=97.76
+OPPROFILE ctx=1 computes=40 class=matmul commands=34827 nodes=41847 bytes=703225719984 exec_ms=2007.779 exec_ms_per_compute=50.1945 encode_ms=188.413 gbs=350.25
+OPPROFILE ctx=1 computes=40 class=recurrent commands=11154 nodes=20592 bytes=10992400704 exec_ms=70.536 exec_ms_per_compute=1.7634 encode_ms=53.513 gbs=155.84
+OPPROFILE ctx=1 computes=40 class=kv_write commands=2925 nodes=3744 bytes=1589725440 exec_ms=23.519 exec_ms_per_compute=0.5880 encode_ms=13.980 gbs=67.59
+OPPROFILE ctx=1 computes=40 class=other commands=43369 nodes=221075 bytes=844673926632 exec_ms=2124.368 exec_ms_per_compute=53.1092 encode_ms=260.329 gbs=397.61
+OPPROFILE ctx=1 computes=41 class=attention commands=1920 nodes=1920 bytes=25137893376 exec_ms=257.110 exec_ms_per_compute=6.2710 encode_ms=13.430 gbs=97.77
+OPPROFILE ctx=1 computes=41 class=matmul commands=35720 nodes=42920 bytes=719456474176 exec_ms=2018.254 exec_ms_per_compute=49.2257 encode_ms=192.488 gbs=356.47
+OPPROFILE ctx=1 computes=41 class=recurrent commands=11440 nodes=21120 bytes=11011569216 exec_ms=71.427 exec_ms_per_compute=1.7421 encode_ms=54.749 gbs=154.17
+OPPROFILE ctx=1 computes=41 class=kv_write commands=3000 nodes=3840 bytes=1590119424 exec_ms=24.010 exec_ms_per_compute=0.5856 encode_ms=14.326 gbs=66.23
+OPPROFILE ctx=1 computes=41 class=other commands=44481 nodes=226725 bytes=844882452192 exec_ms=2131.406 exec_ms_per_compute=51.9855 encode_ms=266.437 gbs=396.40
+OPPROFILE ctx=1 computes=42 class=attention commands=1968 nodes=1968 bytes=25276113408 exec_ms=258.500 exec_ms_per_compute=6.1548 encode_ms=13.730 gbs=97.78
+OPPROFILE ctx=1 computes=42 class=matmul commands=36613 nodes=43993 bytes=735687228368 exec_ms=2028.724 exec_ms_per_compute=48.3029 encode_ms=196.628 gbs=362.64
+OPPROFILE ctx=1 computes=42 class=recurrent commands=11726 nodes=21648 bytes=11030737728 exec_ms=72.337 exec_ms_per_compute=1.7223 encode_ms=56.008 gbs=152.49
+OPPROFILE ctx=1 computes=42 class=kv_write commands=3075 nodes=3936 bytes=1590513408 exec_ms=24.496 exec_ms_per_compute=0.5832 encode_ms=14.678 gbs=64.93
+OPPROFILE ctx=1 computes=42 class=other commands=45593 nodes=232375 bytes=845090977752 exec_ms=2138.403 exec_ms_per_compute=50.9144 encode_ms=272.615 gbs=395.20
+OPPROFILE ctx=1 computes=43 class=attention commands=2016 nodes=2016 bytes=25414333440 exec_ms=259.887 exec_ms_per_compute=6.0439 encode_ms=14.036 gbs=97.79
+OPPROFILE ctx=1 computes=43 class=matmul commands=37506 nodes=45066 bytes=751917982560 exec_ms=2039.241 exec_ms_per_compute=47.4242 encode_ms=200.941 gbs=368.72
+OPPROFILE ctx=1 computes=43 class=recurrent commands=12012 nodes=22176 bytes=11049906240 exec_ms=73.337 exec_ms_per_compute=1.7055 encode_ms=57.355 gbs=150.67
+OPPROFILE ctx=1 computes=43 class=kv_write commands=3150 nodes=4032 bytes=1590907392 exec_ms=24.984 exec_ms_per_compute=0.5810 encode_ms=15.026 gbs=63.68
+OPPROFILE ctx=1 computes=43 class=other commands=46705 nodes=238025 bytes=845299503312 exec_ms=2145.372 exec_ms_per_compute=49.8924 encode_ms=279.244 gbs=394.01
+OPPROFILE ctx=1 computes=44 class=attention commands=2064 nodes=2064 bytes=25552553472 exec_ms=261.270 exec_ms_per_compute=5.9380 encode_ms=14.355 gbs=97.80
+OPPROFILE ctx=1 computes=44 class=matmul commands=38399 nodes=46139 bytes=768148736752 exec_ms=2049.673 exec_ms_per_compute=46.5835 encode_ms=205.271 gbs=374.77
+OPPROFILE ctx=1 computes=44 class=recurrent commands=12298 nodes=22704 bytes=11069074752 exec_ms=74.235 exec_ms_per_compute=1.6872 encode_ms=58.677 gbs=149.11
+OPPROFILE ctx=1 computes=44 class=kv_write commands=3225 nodes=4128 bytes=1591301376 exec_ms=25.468 exec_ms_per_compute=0.5788 encode_ms=15.363 gbs=62.48
+OPPROFILE ctx=1 computes=44 class=other commands=47817 nodes=243675 bytes=845508028872 exec_ms=2152.373 exec_ms_per_compute=48.9176 encode_ms=285.708 gbs=392.83
+OPPROFILE ctx=1 computes=45 class=attention commands=2112 nodes=2112 bytes=25690773504 exec_ms=262.652 exec_ms_per_compute=5.8367 encode_ms=14.689 gbs=97.81
+OPPROFILE ctx=1 computes=45 class=matmul commands=39292 nodes=47212 bytes=784379490944 exec_ms=2060.065 exec_ms_per_compute=45.7792 encode_ms=209.806 gbs=380.75
+OPPROFILE ctx=1 computes=45 class=recurrent commands=12584 nodes=23232 bytes=11088243264 exec_ms=75.099 exec_ms_per_compute=1.6689 encode_ms=60.008 gbs=147.65
+OPPROFILE ctx=1 computes=45 class=kv_write commands=3300 nodes=4224 bytes=1591695360 exec_ms=25.958 exec_ms_per_compute=0.5768 encode_ms=15.695 gbs=61.32
+OPPROFILE ctx=1 computes=45 class=other commands=48929 nodes=249325 bytes=845716554432 exec_ms=2159.276 exec_ms_per_compute=47.9839 encode_ms=292.434 gbs=391.67
+OPPROFILE ctx=1 computes=46 class=attention commands=2160 nodes=2160 bytes=25828993536 exec_ms=264.047 exec_ms_per_compute=5.7402 encode_ms=14.986 gbs=97.82
+OPPROFILE ctx=1 computes=46 class=matmul commands=40185 nodes=48285 bytes=800610245136 exec_ms=2070.546 exec_ms_per_compute=45.0119 encode_ms=213.987 gbs=386.67
+OPPROFILE ctx=1 computes=46 class=recurrent commands=12870 nodes=23760 bytes=11107411776 exec_ms=76.000 exec_ms_per_compute=1.6522 encode_ms=61.284 gbs=146.15
+OPPROFILE ctx=1 computes=46 class=kv_write commands=3375 nodes=4320 bytes=1592089344 exec_ms=26.446 exec_ms_per_compute=0.5749 encode_ms=16.041 gbs=60.20
+OPPROFILE ctx=1 computes=46 class=other commands=50041 nodes=254975 bytes=845925079992 exec_ms=2166.223 exec_ms_per_compute=47.0918 encode_ms=298.639 gbs=390.51
+OPPROFILE ctx=1 computes=47 class=attention commands=2208 nodes=2208 bytes=25967213568 exec_ms=265.428 exec_ms_per_compute=5.6474 encode_ms=15.331 gbs=97.83
+OPPROFILE ctx=1 computes=47 class=matmul commands=41078 nodes=49358 bytes=816840999328 exec_ms=2080.926 exec_ms_per_compute=44.2750 encode_ms=218.407 gbs=392.54
+OPPROFILE ctx=1 computes=47 class=recurrent commands=13156 nodes=24288 bytes=11126580288 exec_ms=76.872 exec_ms_per_compute=1.6356 encode_ms=62.597 gbs=144.74
+OPPROFILE ctx=1 computes=47 class=kv_write commands=3450 nodes=4416 bytes=1592483328 exec_ms=26.926 exec_ms_per_compute=0.5729 encode_ms=16.374 gbs=59.14
+OPPROFILE ctx=1 computes=47 class=other commands=51153 nodes=260625 bytes=846133605552 exec_ms=2173.065 exec_ms_per_compute=46.2354 encode_ms=305.251 gbs=389.37
+OPPROFILE ctx=1 computes=48 class=attention commands=2256 nodes=2256 bytes=26105433600 exec_ms=266.812 exec_ms_per_compute=5.5586 encode_ms=15.658 gbs=97.84
+OPPROFILE ctx=1 computes=48 class=matmul commands=41971 nodes=50431 bytes=833071753520 exec_ms=2091.343 exec_ms_per_compute=43.5696 encode_ms=223.012 gbs=398.34
+OPPROFILE ctx=1 computes=48 class=recurrent commands=13442 nodes=24816 bytes=11145748800 exec_ms=77.759 exec_ms_per_compute=1.6200 encode_ms=64.040 gbs=143.34
+OPPROFILE ctx=1 computes=48 class=kv_write commands=3525 nodes=4512 bytes=1592877312 exec_ms=27.416 exec_ms_per_compute=0.5712 encode_ms=16.745 gbs=58.10
+OPPROFILE ctx=1 computes=48 class=other commands=52265 nodes=266275 bytes=846342131112 exec_ms=2179.948 exec_ms_per_compute=45.4156 encode_ms=312.271 gbs=388.24
+OPPROFILE ctx=1 computes=49 class=attention commands=2304 nodes=2304 bytes=26243653632 exec_ms=268.197 exec_ms_per_compute=5.4734 encode_ms=15.963 gbs=97.85
+OPPROFILE ctx=1 computes=49 class=matmul commands=42864 nodes=51504 bytes=849302507712 exec_ms=2101.823 exec_ms_per_compute=42.8943 encode_ms=227.228 gbs=404.08
+OPPROFILE ctx=1 computes=49 class=recurrent commands=13728 nodes=25344 bytes=11164917312 exec_ms=78.736 exec_ms_per_compute=1.6068 encode_ms=65.321 gbs=141.80
+OPPROFILE ctx=1 computes=49 class=kv_write commands=3600 nodes=4608 bytes=1593271296 exec_ms=27.900 exec_ms_per_compute=0.5694 encode_ms=17.088 gbs=57.11
+OPPROFILE ctx=1 computes=49 class=other commands=53377 nodes=271925 bytes=846550656672 exec_ms=2186.941 exec_ms_per_compute=44.6314 encode_ms=318.536 gbs=387.09
+OPPROFILE ctx=1 computes=50 class=attention commands=2352 nodes=2352 bytes=26381873664 exec_ms=269.571 exec_ms_per_compute=5.3914 encode_ms=16.269 gbs=97.87
+OPPROFILE ctx=1 computes=50 class=matmul commands=43757 nodes=52577 bytes=865533261904 exec_ms=2112.240 exec_ms_per_compute=42.2448 encode_ms=231.537 gbs=409.77
+OPPROFILE ctx=1 computes=50 class=recurrent commands=14014 nodes=25872 bytes=11184085824 exec_ms=79.602 exec_ms_per_compute=1.5920 encode_ms=66.590 gbs=140.50
+OPPROFILE ctx=1 computes=50 class=kv_write commands=3675 nodes=4704 bytes=1593665280 exec_ms=28.392 exec_ms_per_compute=0.5678 encode_ms=17.431 gbs=56.13
+OPPROFILE ctx=1 computes=50 class=other commands=54489 nodes=277575 bytes=846759182232 exec_ms=2193.888 exec_ms_per_compute=43.8778 encode_ms=325.039 gbs=385.96
+OPPROFILE ctx=1 computes=51 class=attention commands=2400 nodes=2400 bytes=26520093696 exec_ms=270.952 exec_ms_per_compute=5.3128 encode_ms=16.592 gbs=97.88
+OPPROFILE ctx=1 computes=51 class=matmul commands=44650 nodes=53650 bytes=881764016096 exec_ms=2122.763 exec_ms_per_compute=41.6228 encode_ms=235.829 gbs=415.39
+OPPROFILE ctx=1 computes=51 class=recurrent commands=14300 nodes=26400 bytes=11203254336 exec_ms=80.489 exec_ms_per_compute=1.5782 encode_ms=67.913 gbs=139.19
+OPPROFILE ctx=1 computes=51 class=kv_write commands=3750 nodes=4800 bytes=1594059264 exec_ms=28.878 exec_ms_per_compute=0.5662 encode_ms=17.763 gbs=55.20
+OPPROFILE ctx=1 computes=51 class=other commands=55601 nodes=283225 bytes=846967707792 exec_ms=2200.799 exec_ms_per_compute=43.1529 encode_ms=331.399 gbs=384.85
+OPPROFILE ctx=1 computes=52 class=attention commands=2448 nodes=2448 bytes=26658313728 exec_ms=272.337 exec_ms_per_compute=5.2372 encode_ms=16.883 gbs=97.89
+OPPROFILE ctx=1 computes=52 class=matmul commands=45543 nodes=54723 bytes=897994770288 exec_ms=2133.171 exec_ms_per_compute=41.0225 encode_ms=240.020 gbs=420.97
+OPPROFILE ctx=1 computes=52 class=recurrent commands=14586 nodes=26928 bytes=11222422848 exec_ms=81.431 exec_ms_per_compute=1.5660 encode_ms=69.172 gbs=137.81
+OPPROFILE ctx=1 computes=52 class=kv_write commands=3825 nodes=4896 bytes=1594453248 exec_ms=29.362 exec_ms_per_compute=0.5646 encode_ms=18.113 gbs=54.30
+OPPROFILE ctx=1 computes=52 class=other commands=56713 nodes=288875 bytes=847176233352 exec_ms=2207.670 exec_ms_per_compute=42.4552 encode_ms=337.656 gbs=383.74
+OPPROFILE ctx=1 computes=53 class=attention commands=2496 nodes=2496 bytes=26796533760 exec_ms=273.717 exec_ms_per_compute=5.1645 encode_ms=17.174 gbs=97.90
+OPPROFILE ctx=1 computes=53 class=matmul commands=46436 nodes=55796 bytes=914225524480 exec_ms=2143.676 exec_ms_per_compute=40.4467 encode_ms=244.148 gbs=426.48
+OPPROFILE ctx=1 computes=53 class=recurrent commands=14872 nodes=27456 bytes=11241591360 exec_ms=82.383 exec_ms_per_compute=1.5544 encode_ms=70.445 gbs=136.45
+OPPROFILE ctx=1 computes=53 class=kv_write commands=3900 nodes=4992 bytes=1594847232 exec_ms=29.845 exec_ms_per_compute=0.5631 encode_ms=18.464 gbs=53.44
+OPPROFILE ctx=1 computes=53 class=other commands=57825 nodes=294525 bytes=847384758912 exec_ms=2214.664 exec_ms_per_compute=41.7861 encode_ms=343.761 gbs=382.62
+OPPROFILE ctx=1 computes=54 class=attention commands=2544 nodes=2544 bytes=26934753792 exec_ms=275.110 exec_ms_per_compute=5.0946 encode_ms=17.469 gbs=97.91
+OPPROFILE ctx=1 computes=54 class=matmul commands=47329 nodes=56869 bytes=930456278672 exec_ms=2154.185 exec_ms_per_compute=39.8923 encode_ms=248.402 gbs=431.93
+OPPROFILE ctx=1 computes=54 class=recurrent commands=15158 nodes=27984 bytes=11260759872 exec_ms=83.365 exec_ms_per_compute=1.5438 encode_ms=71.754 gbs=135.08
+OPPROFILE ctx=1 computes=54 class=kv_write commands=3975 nodes=5088 bytes=1595241216 exec_ms=30.348 exec_ms_per_compute=0.5620 encode_ms=18.808 gbs=52.57
+OPPROFILE ctx=1 computes=54 class=other commands=58937 nodes=300175 bytes=847593284472 exec_ms=2221.671 exec_ms_per_compute=41.1420 encode_ms=350.274 gbs=381.51
+OPPROFILE ctx=1 computes=55 class=attention commands=2592 nodes=2592 bytes=27072973824 exec_ms=276.489 exec_ms_per_compute=5.0271 encode_ms=17.765 gbs=97.92
+OPPROFILE ctx=1 computes=55 class=matmul commands=48222 nodes=57942 bytes=946687032864 exec_ms=2164.622 exec_ms_per_compute=39.3568 encode_ms=252.704 gbs=437.35
+OPPROFILE ctx=1 computes=55 class=recurrent commands=15444 nodes=28512 bytes=11279928384 exec_ms=84.254 exec_ms_per_compute=1.5319 encode_ms=73.116 gbs=133.88
+OPPROFILE ctx=1 computes=55 class=kv_write commands=4050 nodes=5184 bytes=1595635200 exec_ms=30.831 exec_ms_per_compute=0.5606 encode_ms=19.142 gbs=51.75
+OPPROFILE ctx=1 computes=55 class=other commands=60049 nodes=305825 bytes=847801810032 exec_ms=2228.531 exec_ms_per_compute=40.5187 encode_ms=356.721 gbs=380.43
+OPPROFILE ctx=1 computes=56 class=attention commands=2640 nodes=2640 bytes=27211193856 exec_ms=277.882 exec_ms_per_compute=4.9622 encode_ms=18.045 gbs=97.92
+OPPROFILE ctx=1 computes=56 class=matmul commands=49115 nodes=59015 bytes=962917787056 exec_ms=2175.138 exec_ms_per_compute=38.8418 encode_ms=256.822 gbs=442.69
+OPPROFILE ctx=1 computes=56 class=recurrent commands=15730 nodes=29040 bytes=11299096896 exec_ms=85.138 exec_ms_per_compute=1.5203 encode_ms=74.369 gbs=132.71
+OPPROFILE ctx=1 computes=56 class=kv_write commands=4125 nodes=5280 bytes=1596029184 exec_ms=31.320 exec_ms_per_compute=0.5593 encode_ms=19.475 gbs=50.96
+OPPROFILE ctx=1 computes=56 class=other commands=61161 nodes=311475 bytes=848010335592 exec_ms=2235.535 exec_ms_per_compute=39.9203 encode_ms=362.872 gbs=379.33
+OPPROFILE ctx=1 computes=57 class=attention commands=2688 nodes=2688 bytes=27349413888 exec_ms=279.272 exec_ms_per_compute=4.8995 encode_ms=18.351 gbs=97.93
+OPPROFILE ctx=1 computes=57 class=matmul commands=50008 nodes=60088 bytes=979148541248 exec_ms=2185.566 exec_ms_per_compute=38.3433 encode_ms=261.119 gbs=448.01
+OPPROFILE ctx=1 computes=57 class=recurrent commands=16016 nodes=29568 bytes=11318265408 exec_ms=86.009 exec_ms_per_compute=1.5089 encode_ms=75.699 gbs=131.59
+OPPROFILE ctx=1 computes=57 class=kv_write commands=4200 nodes=5376 bytes=1596423168 exec_ms=31.808 exec_ms_per_compute=0.5580 encode_ms=19.816 gbs=50.19
+OPPROFILE ctx=1 computes=57 class=other commands=62273 nodes=317125 bytes=848218861152 exec_ms=2242.449 exec_ms_per_compute=39.3412 encode_ms=369.418 gbs=378.26
+OPPROFILE ctx=1 computes=58 class=attention commands=2736 nodes=2736 bytes=27487633920 exec_ms=280.634 exec_ms_per_compute=4.8385 encode_ms=18.688 gbs=97.95
+OPPROFILE ctx=1 computes=58 class=matmul commands=50901 nodes=61161 bytes=995379295440 exec_ms=2195.952 exec_ms_per_compute=37.8612 encode_ms=265.506 gbs=453.28
+OPPROFILE ctx=1 computes=58 class=recurrent commands=16302 nodes=30096 bytes=11337433920 exec_ms=86.875 exec_ms_per_compute=1.4978 encode_ms=77.014 gbs=130.50
+OPPROFILE ctx=1 computes=58 class=kv_write commands=4275 nodes=5472 bytes=1596817152 exec_ms=32.296 exec_ms_per_compute=0.5568 encode_ms=20.156 gbs=49.44
+OPPROFILE ctx=1 computes=58 class=other commands=63385 nodes=322775 bytes=848427386712 exec_ms=2249.312 exec_ms_per_compute=38.7812 encode_ms=376.050 gbs=377.19
+OPPROFILE ctx=1 computes=59 class=attention commands=2784 nodes=2784 bytes=27625853952 exec_ms=282.023 exec_ms_per_compute=4.7801 encode_ms=19.025 gbs=97.96
+OPPROFILE ctx=1 computes=59 class=matmul commands=51794 nodes=62234 bytes=1011610049632 exec_ms=2206.360 exec_ms_per_compute=37.3959 encode_ms=269.718 gbs=458.50
+OPPROFILE ctx=1 computes=59 class=recurrent commands=16588 nodes=30624 bytes=11356602432 exec_ms=87.816 exec_ms_per_compute=1.4884 encode_ms=78.321 gbs=129.32
+OPPROFILE ctx=1 computes=59 class=kv_write commands=4350 nodes=5568 bytes=1597211136 exec_ms=32.783 exec_ms_per_compute=0.5556 encode_ms=20.487 gbs=48.72
+OPPROFILE ctx=1 computes=59 class=other commands=64497 nodes=328425 bytes=848635912272 exec_ms=2256.269 exec_ms_per_compute=38.2419 encode_ms=382.549 gbs=376.12
+OPPROFILE ctx=1 computes=60 class=attention commands=2832 nodes=2832 bytes=27764073984 exec_ms=283.420 exec_ms_per_compute=4.7237 encode_ms=19.331 gbs=97.96
+OPPROFILE ctx=1 computes=60 class=matmul commands=52687 nodes=63307 bytes=1027840803824 exec_ms=2216.910 exec_ms_per_compute=36.9485 encode_ms=274.207 gbs=463.64
+OPPROFILE ctx=1 computes=60 class=recurrent commands=16874 nodes=31152 bytes=11375770944 exec_ms=88.716 exec_ms_per_compute=1.4786 encode_ms=79.715 gbs=128.23
+OPPROFILE ctx=1 computes=60 class=kv_write commands=4425 nodes=5664 bytes=1597605120 exec_ms=33.275 exec_ms_per_compute=0.5546 encode_ms=20.832 gbs=48.01
+OPPROFILE ctx=1 computes=60 class=other commands=65609 nodes=334075 bytes=848844437832 exec_ms=2263.199 exec_ms_per_compute=37.7200 encode_ms=389.698 gbs=375.06
+OPPROFILE ctx=1 computes=61 class=attention commands=2880 nodes=2880 bytes=27902294016 exec_ms=284.813 exec_ms_per_compute=4.6691 encode_ms=19.679 gbs=97.97
+OPPROFILE ctx=1 computes=61 class=matmul commands=53580 nodes=64380 bytes=1044071558016 exec_ms=2227.478 exec_ms_per_compute=36.5160 encode_ms=279.019 gbs=468.72
+OPPROFILE ctx=1 computes=61 class=recurrent commands=17160 nodes=31680 bytes=11394939456 exec_ms=89.711 exec_ms_per_compute=1.4707 encode_ms=81.239 gbs=127.02
+OPPROFILE ctx=1 computes=61 class=kv_write commands=4500 nodes=5760 bytes=1597999104 exec_ms=33.764 exec_ms_per_compute=0.5535 encode_ms=21.258 gbs=47.33
+OPPROFILE ctx=1 computes=61 class=other commands=66721 nodes=339725 bytes=849052963392 exec_ms=2270.227 exec_ms_per_compute=37.2168 encode_ms=397.244 gbs=373.99
+OPPROFILE ctx=1 computes=62 class=attention commands=2928 nodes=2928 bytes=28040514048 exec_ms=286.203 exec_ms_per_compute=4.6162 encode_ms=19.999 gbs=97.97
+OPPROFILE ctx=1 computes=62 class=matmul commands=54473 nodes=65453 bytes=1060302312208 exec_ms=2237.907 exec_ms_per_compute=36.0953 encode_ms=283.722 gbs=473.79
+OPPROFILE ctx=1 computes=62 class=recurrent commands=17446 nodes=32208 bytes=11414107968 exec_ms=90.580 exec_ms_per_compute=1.4610 encode_ms=82.628 gbs=126.01
+OPPROFILE ctx=1 computes=62 class=kv_write commands=4575 nodes=5856 bytes=1598393088 exec_ms=34.252 exec_ms_per_compute=0.5525 encode_ms=21.638 gbs=46.67
+OPPROFILE ctx=1 computes=62 class=other commands=67833 nodes=345375 bytes=849261488952 exec_ms=2277.120 exec_ms_per_compute=36.7277 encode_ms=404.171 gbs=372.95
+OPPROFILE ctx=1 computes=63 class=attention commands=2976 nodes=2976 bytes=28178734080 exec_ms=287.590 exec_ms_per_compute=4.5649 encode_ms=20.319 gbs=97.98
+OPPROFILE ctx=1 computes=63 class=matmul commands=55366 nodes=66526 bytes=1076533066400 exec_ms=2248.466 exec_ms_per_compute=35.6899 encode_ms=288.179 gbs=478.79
+OPPROFILE ctx=1 computes=63 class=recurrent commands=17732 nodes=32736 bytes=11433276480 exec_ms=91.461 exec_ms_per_compute=1.4518 encode_ms=83.949 gbs=125.01
+OPPROFILE ctx=1 computes=63 class=kv_write commands=4650 nodes=5952 bytes=1598787072 exec_ms=34.839 exec_ms_per_compute=0.5530 encode_ms=22.002 gbs=45.89
+OPPROFILE ctx=1 computes=63 class=other commands=68945 nodes=351025 bytes=849470014512 exec_ms=2284.104 exec_ms_per_compute=36.2556 encode_ms=410.986 gbs=371.91
+OPPROFILE ctx=1 computes=64 class=attention commands=3024 nodes=3024 bytes=28316954112 exec_ms=288.977 exec_ms_per_compute=4.5153 encode_ms=20.634 gbs=97.99
+OPPROFILE ctx=1 computes=64 class=matmul commands=56259 nodes=67599 bytes=1092763820592 exec_ms=2258.881 exec_ms_per_compute=35.2950 encode_ms=292.569 gbs=483.76
+OPPROFILE ctx=1 computes=64 class=recurrent commands=18018 nodes=33264 bytes=11452444992 exec_ms=92.330 exec_ms_per_compute=1.4426 encode_ms=85.239 gbs=124.04
+OPPROFILE ctx=1 computes=64 class=kv_write commands=4725 nodes=6048 bytes=1599181056 exec_ms=35.325 exec_ms_per_compute=0.5520 encode_ms=22.328 gbs=45.27
+OPPROFILE ctx=1 computes=64 class=other commands=70057 nodes=356675 bytes=849678540072 exec_ms=2291.003 exec_ms_per_compute=35.7969 encode_ms=417.427 gbs=370.88
+OPPROFILE ctx=1 computes=65 class=attention commands=3072 nodes=3072 bytes=28455174144 exec_ms=290.356 exec_ms_per_compute=4.4670 encode_ms=20.951 gbs=98.00
+OPPROFILE ctx=1 computes=65 class=matmul commands=57152 nodes=68672 bytes=1108994574784 exec_ms=2269.326 exec_ms_per_compute=34.9127 encode_ms=296.962 gbs=488.69
+OPPROFILE ctx=1 computes=65 class=recurrent commands=18304 nodes=33792 bytes=11471613504 exec_ms=93.201 exec_ms_per_compute=1.4339 encode_ms=86.586 gbs=123.09
+OPPROFILE ctx=1 computes=65 class=kv_write commands=4800 nodes=6144 bytes=1599575040 exec_ms=35.814 exec_ms_per_compute=0.5510 encode_ms=22.686 gbs=44.66
+OPPROFILE ctx=1 computes=65 class=other commands=71169 nodes=362325 bytes=849887065632 exec_ms=2298.025 exec_ms_per_compute=35.3542 encode_ms=424.045 gbs=369.83
+OPPROFILE ctx=1 computes=66 class=attention commands=3120 nodes=3120 bytes=28593394176 exec_ms=291.748 exec_ms_per_compute=4.4204 encode_ms=21.270 gbs=98.01
+OPPROFILE ctx=1 computes=66 class=matmul commands=58045 nodes=69745 bytes=1125225328976 exec_ms=2279.801 exec_ms_per_compute=34.5424 encode_ms=301.608 gbs=493.56
+OPPROFILE ctx=1 computes=66 class=recurrent commands=18590 nodes=34320 bytes=11490782016 exec_ms=94.087 exec_ms_per_compute=1.4256 encode_ms=87.986 gbs=122.13
+OPPROFILE ctx=1 computes=66 class=kv_write commands=4875 nodes=6240 bytes=1599969024 exec_ms=36.299 exec_ms_per_compute=0.5500 encode_ms=23.022 gbs=44.08
+OPPROFILE ctx=1 computes=66 class=other commands=72281 nodes=367975 bytes=850095591192 exec_ms=2304.911 exec_ms_per_compute=34.9229 encode_ms=431.001 gbs=368.82
+OPPROFILE ctx=1 computes=67 class=attention commands=3168 nodes=3168 bytes=28731614208 exec_ms=293.134 exec_ms_per_compute=4.3751 encode_ms=21.599 gbs=98.02
+OPPROFILE ctx=1 computes=67 class=matmul commands=58938 nodes=70818 bytes=1141456083168 exec_ms=2290.312 exec_ms_per_compute=34.1838 encode_ms=305.876 gbs=498.38
+OPPROFILE ctx=1 computes=67 class=recurrent commands=18876 nodes=34848 bytes=11509950528 exec_ms=95.113 exec_ms_per_compute=1.4196 encode_ms=89.379 gbs=121.01
+OPPROFILE ctx=1 computes=67 class=kv_write commands=4950 nodes=6336 bytes=1600363008 exec_ms=36.789 exec_ms_per_compute=0.5491 encode_ms=23.370 gbs=43.50
+OPPROFILE ctx=1 computes=67 class=other commands=73393 nodes=373625 bytes=850304116752 exec_ms=2311.890 exec_ms_per_compute=34.5058 encode_ms=437.530 gbs=367.80
+OPPROFILE ctx=1 computes=68 class=attention commands=3216 nodes=3216 bytes=28869834240 exec_ms=294.516 exec_ms_per_compute=4.3311 encode_ms=21.901 gbs=98.02
+OPPROFILE ctx=1 computes=68 class=matmul commands=59831 nodes=71891 bytes=1157686837360 exec_ms=2300.780 exec_ms_per_compute=33.8350 encode_ms=310.000 gbs=503.17
+OPPROFILE ctx=1 computes=68 class=recurrent commands=19162 nodes=35376 bytes=11529119040 exec_ms=96.002 exec_ms_per_compute=1.4118 encode_ms=90.662 gbs=120.09
+OPPROFILE ctx=1 computes=68 class=kv_write commands=5025 nodes=6432 bytes=1600756992 exec_ms=37.278 exec_ms_per_compute=0.5482 encode_ms=23.693 gbs=42.94
+OPPROFILE ctx=1 computes=68 class=other commands=74505 nodes=379275 bytes=850512642312 exec_ms=2318.854 exec_ms_per_compute=34.1008 encode_ms=443.791 gbs=366.78
+OPPROFILE ctx=1 computes=69 class=attention commands=3264 nodes=3264 bytes=29008054272 exec_ms=295.896 exec_ms_per_compute=4.2884 encode_ms=22.202 gbs=98.03
+OPPROFILE ctx=1 computes=69 class=matmul commands=60724 nodes=72964 bytes=1173917591552 exec_ms=2311.234 exec_ms_per_compute=33.4961 encode_ms=314.343 gbs=507.92
+OPPROFILE ctx=1 computes=69 class=recurrent commands=19448 nodes=35904 bytes=11548287552 exec_ms=96.876 exec_ms_per_compute=1.4040 encode_ms=92.005 gbs=119.21
+OPPROFILE ctx=1 computes=69 class=kv_write commands=5100 nodes=6528 bytes=1601150976 exec_ms=37.766 exec_ms_per_compute=0.5473 encode_ms=24.016 gbs=42.40
+OPPROFILE ctx=1 computes=69 class=other commands=75617 nodes=384925 bytes=850721167872 exec_ms=2325.779 exec_ms_per_compute=33.7069 encode_ms=450.414 gbs=365.78
+OPPROFILE ctx=1 computes=70 class=attention commands=3312 nodes=3312 bytes=29146274304 exec_ms=297.283 exec_ms_per_compute=4.2469 encode_ms=22.519 gbs=98.04
+OPPROFILE ctx=1 computes=70 class=matmul commands=61617 nodes=74037 bytes=1190148345744 exec_ms=2321.705 exec_ms_per_compute=33.1672 encode_ms=318.906 gbs=512.62
+OPPROFILE ctx=1 computes=70 class=recurrent commands=19734 nodes=36432 bytes=11567456064 exec_ms=97.744 exec_ms_per_compute=1.3963 encode_ms=93.360 gbs=118.34
+OPPROFILE ctx=1 computes=70 class=kv_write commands=5175 nodes=6624 bytes=1601544960 exec_ms=38.254 exec_ms_per_compute=0.5465 encode_ms=24.374 gbs=41.87
+OPPROFILE ctx=1 computes=70 class=other commands=76729 nodes=390575 bytes=850929693432 exec_ms=2332.728 exec_ms_per_compute=33.3247 encode_ms=457.173 gbs=364.78
+RECORDS_END server-sweep-x-cls-d0-r2 OPPROFILE ctx=
+RECORDS_BEGIN server-sweep-x-cls-d0-r2 OPFUSION 
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+47
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+49
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+47
+OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+49
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+RECORDS_END server-sweep-x-cls-d0-r2 OPFUSION 
+RECORDS_BEGIN server-sweep-x-cls-d0-r2 OPPIPE 
+RECORDS_END server-sweep-x-cls-d0-r2 OPPIPE 
+RECORDS_BEGIN server-sweep-x-cls-d0-r2 HOSTMARK 
+RECORDS_END server-sweep-x-cls-d0-r2 HOSTMARK 
+RECORDS_BEGIN server-sweep-x-cls-d0-r2 OPCMD 
+RECORDS_END server-sweep-x-cls-d0-r2 OPCMD 
+CLASS_BEGIN
+{
+ "log": "/Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/out/server-sweep-x-cls-d0-r2.log",
+ "window": 8,
+ "contexts": {
+  "target": {
+   "attention": {
+    "exec_ms_per_compute": 1.385,
+    "bytes_per_compute_MB": 138.22,
+    "gbs": 99.8,
+    "nodes_per_compute": 48.0,
+    "commands_per_compute": 48.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 6.9
+   },
+   "kv_write": {
+    "exec_ms_per_compute": 0.5002,
+    "bytes_per_compute_MB": 0.39,
+    "gbs": 0.8,
+    "nodes_per_compute": 96.0,
+    "commands_per_compute": 75.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 2.5
+   },
+   "matmul": {
+    "exec_ms_per_compute": 10.4747,
+    "bytes_per_compute_MB": 16230.75,
+    "gbs": 1549.5,
+    "nodes_per_compute": 1073.0,
+    "commands_per_compute": 893.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 51.8
+   },
+   "other": {
+    "exec_ms_per_compute": 6.951,
+    "bytes_per_compute_MB": 208.53,
+    "gbs": 30.0,
+    "nodes_per_compute": 5650.0,
+    "commands_per_compute": 1112.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 34.4
+   },
+   "recurrent": {
+    "exec_ms_per_compute": 0.8955,
+    "bytes_per_compute_MB": 19.17,
+    "gbs": 21.4,
+    "nodes_per_compute": 528.0,
+    "commands_per_compute": 286.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 4.4
+   },
+   "_sum_serialized_ms_per_compute": 20.206
+  }
+ },
+ "fusion_lines": 71,
+ "fusion_last": {
+  "install": "status=1 patterns=70 fusion_disable_env=unset",
+  "RMS_NORM+MUL+154": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "RMS_NORM+MUL+156": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+49 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+98 ADD+SCALE+196 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+49 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+2 UNARY+MUL+50",
+  "RMS_NORM+MUL+153": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "RMS_NORM+MUL+155": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+49",
+  "RMS_NORM+MUL+152": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+47 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+94 ADD+SCALE+189 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+47 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+39 CONT+ADD+CPY+6 UNARY+MUL+47"
+ },
+ "fusion_tail": [
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+47",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+49",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+47",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+49",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+47",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+49",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48"
+ ]
+}
+CLASS_END
+RECORDS server-sweep-x-cls-d0 OPPROFILE ctx= count=346
+RECORDS server-sweep-x-cls-d0 OPFUSION  count=71
+RECORDS server-sweep-x-cls-d0 OPPIPE count=0
+RECORDS server-sweep-x-cls-d0 HOSTMARK count=0
+RECORDS server-sweep-x-cls-d0 OPCMD  count=0
+RECORDS_BEGIN server-sweep-x-cls-d0 OPPROFILE ctx=
+OPPROFILE ctx=1 computes=1 class=other commands=1 nodes=5 bytes=135168 exec_ms=0.030 exec_ms_per_compute=0.0299 encode_ms=0.335 gbs=4.52
+OPPROFILE ctx=1 computes=2 class=attention commands=48 nodes=48 bytes=15340032 exec_ms=1.677 exec_ms_per_compute=0.8386 encode_ms=0.382 gbs=9.15
+OPPROFILE ctx=1 computes=2 class=matmul commands=893 nodes=1073 bytes=16230754192 exec_ms=13.845 exec_ms_per_compute=6.9226 encode_ms=5.100 gbs=1172.30
+OPPROFILE ctx=1 computes=2 class=recurrent commands=286 nodes=528 bytes=30670272 exec_ms=1.951 exec_ms_per_compute=0.9756 encode_ms=1.678 gbs=15.72
+OPPROFILE ctx=1 computes=2 class=kv_write commands=75 nodes=96 bytes=393984 exec_ms=0.637 exec_ms_per_compute=0.3184 encode_ms=0.365 gbs=0.62
+OPPROFILE ctx=1 computes=2 class=other commands=1113 nodes=5655 bytes=147200248 exec_ms=9.827 exec_ms_per_compute=4.9136 encode_ms=8.145 gbs=14.98
+OPPROFILE ctx=1 computes=3 class=attention commands=96 nodes=96 bytes=31859712 exec_ms=2.936 exec_ms_per_compute=0.9786 encode_ms=0.621 gbs=10.85
+OPPROFILE ctx=1 computes=3 class=matmul commands=1786 nodes=2146 bytes=32479082544 exec_ms=26.988 exec_ms_per_compute=8.9960 encode_ms=9.759 gbs=1203.46
+OPPROFILE ctx=1 computes=3 class=recurrent commands=572 nodes=1056 bytes=63895680 exec_ms=3.259 exec_ms_per_compute=1.0864 encode_ms=2.951 gbs=19.60
+OPPROFILE ctx=1 computes=3 class=kv_write commands=150 nodes=192 bytes=1181952 exec_ms=1.113 exec_ms_per_compute=0.3710 encode_ms=0.671 gbs=1.06
+OPPROFILE ctx=1 computes=3 class=other commands=2225 nodes=11425 bytes=492487388 exec_ms=17.652 exec_ms_per_compute=5.8841 encode_ms=14.029 gbs=27.90
+OPPROFILE ctx=1 computes=4 class=attention commands=144 nodes=144 bytes=3108386304 exec_ms=29.068 exec_ms_per_compute=7.2670 encode_ms=1.217 gbs=106.93
+OPPROFILE ctx=1 computes=4 class=matmul commands=2679 nodes=3219 bytes=66688193200 exec_ms=398.025 exec_ms_per_compute=99.5062 encode_ms=16.070 gbs=167.55
+OPPROFILE ctx=1 computes=4 class=recurrent commands=858 nodes=1584 bytes=2708470080 exec_ms=12.541 exec_ms_per_compute=3.1353 encode_ms=5.094 gbs=215.97
+OPPROFILE ctx=1 computes=4 class=kv_write commands=225 nodes=288 bytes=404621568 exec_ms=2.563 exec_ms_per_compute=0.6409 encode_ms=1.181 gbs=157.84
+OPPROFILE ctx=1 computes=4 class=other commands=3337 nodes=17195 bytes=187038153212 exec_ms=565.797 exec_ms_per_compute=141.4494 encode_ms=23.240 gbs=330.57
+OPPROFILE ctx=1 computes=5 class=attention commands=192 nodes=192 bytes=8657455104 exec_ms=79.254 exec_ms_per_compute=15.8508 encode_ms=1.571 gbs=109.24
+OPPROFILE ctx=1 computes=5 class=matmul commands=3572 nodes=4292 bytes=100897303856 exec_ms=785.909 exec_ms_per_compute=157.1817 encode_ms=20.992 gbs=128.38
+OPPROFILE ctx=1 computes=5 class=recurrent commands=1144 nodes=2112 bytes=5341542720 exec_ms=20.999 exec_ms_per_compute=4.1998 encode_ms=6.871 gbs=254.37
+OPPROFILE ctx=1 computes=5 class=kv_write commands=300 nodes=384 bytes=808061184 exec_ms=4.009 exec_ms_per_compute=0.8018 encode_ms=1.629 gbs=201.56
+OPPROFILE ctx=1 computes=5 class=other commands=4449 nodes=22965 bytes=405688117532 exec_ms=943.915 exec_ms_per_compute=188.7830 encode_ms=31.819 gbs=429.79
+OPPROFILE ctx=1 computes=6 class=attention commands=240 nodes=240 bytes=14071257600 exec_ms=130.148 exec_ms_per_compute=21.6913 encode_ms=1.878 gbs=108.12
+OPPROFILE ctx=1 computes=6 class=matmul commands=4465 nodes=5365 bytes=133419295152 exec_ms=1142.559 exec_ms_per_compute=190.4265 encode_ms=26.167 gbs=116.77
+OPPROFILE ctx=1 computes=6 class=recurrent commands=1430 nodes=2640 bytes=7729322304 exec_ms=28.789 exec_ms_per_compute=4.7982 encode_ms=8.477 gbs=268.48
+OPPROFILE ctx=1 computes=6 class=kv_write commands=375 nodes=480 bytes=1173678336 exec_ms=5.413 exec_ms_per_compute=0.9021 encode_ms=2.091 gbs=216.83
+OPPROFILE ctx=1 computes=6 class=other commands=5561 nodes=28735 bytes=608694861756 exec_ms=1336.156 exec_ms_per_compute=222.6927 encode_ms=39.504 gbs=455.56
+OPPROFILE ctx=1 computes=7 class=attention commands=288 nodes=288 bytes=20420127744 exec_ms=195.914 exec_ms_per_compute=27.9877 encode_ms=2.224 gbs=104.23
+OPPROFILE ctx=1 computes=7 class=matmul commands=5358 nodes=6438 bytes=167558109168 exec_ms=1533.355 exec_ms_per_compute=219.0507 encode_ms=31.567 gbs=109.28
+OPPROFILE ctx=1 computes=7 class=recurrent commands=1716 nodes=3168 bytes=10352174400 exec_ms=37.216 exec_ms_per_compute=5.3166 encode_ms=10.156 gbs=278.16
+OPPROFILE ctx=1 computes=7 class=kv_write commands=450 nodes=576 bytes=1575542016 exec_ms=6.874 exec_ms_per_compute=0.9821 encode_ms=2.578 gbs=229.19
+OPPROFILE ctx=1 computes=7 class=other commands=6673 nodes=34505 bytes=837118782252 exec_ms=1793.150 exec_ms_per_compute=256.1643 encode_ms=48.115 gbs=466.84
+OPPROFILE ctx=1 computes=8 class=attention commands=336 nodes=336 bytes=20576632320 exec_ms=198.579 exec_ms_per_compute=24.8224 encode_ms=2.684 gbs=103.62
+OPPROFILE ctx=1 computes=8 class=matmul commands=6251 nodes=7511 bytes=183841585840 exec_ms=1551.678 exec_ms_per_compute=193.9598 encode_ms=35.762 gbs=118.48
+OPPROFILE ctx=1 computes=8 class=recurrent commands=2002 nodes=3696 bytes=10379008320 exec_ms=38.301 exec_ms_per_compute=4.7876 encode_ms=11.216 gbs=270.98
+OPPROFILE ctx=1 computes=8 class=kv_write commands=525 nodes=672 bytes=1577117952 exec_ms=7.360 exec_ms_per_compute=0.9200 encode_ms=2.864 gbs=214.28
+OPPROFILE ctx=1 computes=8 class=other commands=7785 nodes=40275 bytes=838001108712 exec_ms=1801.085 exec_ms_per_compute=225.1357 encode_ms=53.711 gbs=465.28
+OPPROFILE ctx=1 computes=9 class=attention commands=384 nodes=384 bytes=20714852352 exec_ms=199.943 exec_ms_per_compute=22.2159 encode_ms=3.373 gbs=103.60
+OPPROFILE ctx=1 computes=9 class=matmul commands=7144 nodes=8584 bytes=200072340032 exec_ms=1562.046 exec_ms_per_compute=173.5607 encode_ms=39.975 gbs=128.08
+OPPROFILE ctx=1 computes=9 class=recurrent commands=2288 nodes=4224 bytes=10398176832 exec_ms=39.168 exec_ms_per_compute=4.3519 encode_ms=12.437 gbs=265.48
+OPPROFILE ctx=1 computes=9 class=kv_write commands=600 nodes=768 bytes=1577511936 exec_ms=7.836 exec_ms_per_compute=0.8706 encode_ms=3.201 gbs=201.33
+OPPROFILE ctx=1 computes=9 class=other commands=8897 nodes=45925 bytes=838209634272 exec_ms=1807.881 exec_ms_per_compute=200.8756 encode_ms=60.063 gbs=463.64
+OPPROFILE ctx=1 computes=10 class=attention commands=432 nodes=432 bytes=20853072384 exec_ms=201.310 exec_ms_per_compute=20.1310 encode_ms=3.648 gbs=103.59
+OPPROFILE ctx=1 computes=10 class=matmul commands=8037 nodes=9657 bytes=216303094224 exec_ms=1572.386 exec_ms_per_compute=157.2386 encode_ms=43.938 gbs=137.56
+OPPROFILE ctx=1 computes=10 class=recurrent commands=2574 nodes=4752 bytes=10417345344 exec_ms=40.032 exec_ms_per_compute=4.0032 encode_ms=13.570 gbs=260.22
+OPPROFILE ctx=1 computes=10 class=kv_write commands=675 nodes=864 bytes=1577905920 exec_ms=8.307 exec_ms_per_compute=0.8307 encode_ms=3.523 gbs=189.96
+OPPROFILE ctx=1 computes=10 class=other commands=10009 nodes=51575 bytes=838418159832 exec_ms=1814.688 exec_ms_per_compute=181.4688 encode_ms=65.984 gbs=462.02
+OPPROFILE ctx=1 computes=11 class=attention commands=480 nodes=480 bytes=20991292416 exec_ms=202.679 exec_ms_per_compute=18.4254 encode_ms=3.922 gbs=103.57
+OPPROFILE ctx=1 computes=11 class=matmul commands=8930 nodes=10730 bytes=232533848416 exec_ms=1582.735 exec_ms_per_compute=143.8850 encode_ms=47.902 gbs=146.92
+OPPROFILE ctx=1 computes=11 class=recurrent commands=2860 nodes=5280 bytes=10436513856 exec_ms=40.897 exec_ms_per_compute=3.7179 encode_ms=14.707 gbs=255.19
+OPPROFILE ctx=1 computes=11 class=kv_write commands=750 nodes=960 bytes=1578299904 exec_ms=8.781 exec_ms_per_compute=0.7982 encode_ms=3.818 gbs=179.75
+OPPROFILE ctx=1 computes=11 class=other commands=11121 nodes=57225 bytes=838626685392 exec_ms=1821.507 exec_ms_per_compute=165.5916 encode_ms=71.960 gbs=460.40
+OPPROFILE ctx=1 computes=12 class=attention commands=528 nodes=528 bytes=21129512448 exec_ms=204.043 exec_ms_per_compute=17.0036 encode_ms=4.206 gbs=103.55
+OPPROFILE ctx=1 computes=12 class=matmul commands=9823 nodes=11803 bytes=248764602608 exec_ms=1593.099 exec_ms_per_compute=132.7583 encode_ms=51.670 gbs=156.15
+OPPROFILE ctx=1 computes=12 class=recurrent commands=3146 nodes=5808 bytes=10455682368 exec_ms=41.771 exec_ms_per_compute=3.4809 encode_ms=15.824 gbs=250.31
+OPPROFILE ctx=1 computes=12 class=kv_write commands=825 nodes=1056 bytes=1578693888 exec_ms=9.251 exec_ms_per_compute=0.7709 encode_ms=4.122 gbs=170.65
+OPPROFILE ctx=1 computes=12 class=other commands=12233 nodes=62875 bytes=838835210952 exec_ms=1828.355 exec_ms_per_compute=152.3629 encode_ms=77.643 gbs=458.79
+OPPROFILE ctx=1 computes=13 class=attention commands=576 nodes=576 bytes=21267732480 exec_ms=205.409 exec_ms_per_compute=15.8007 encode_ms=4.502 gbs=103.54
+OPPROFILE ctx=1 computes=13 class=matmul commands=10716 nodes=12876 bytes=264995356800 exec_ms=1603.442 exec_ms_per_compute=123.3417 encode_ms=55.721 gbs=165.27
+OPPROFILE ctx=1 computes=13 class=recurrent commands=3432 nodes=6336 bytes=10474850880 exec_ms=42.636 exec_ms_per_compute=3.2797 encode_ms=17.022 gbs=245.68
+OPPROFILE ctx=1 computes=13 class=kv_write commands=900 nodes=1152 bytes=1579087872 exec_ms=9.720 exec_ms_per_compute=0.7477 encode_ms=4.453 gbs=162.46
+OPPROFILE ctx=1 computes=13 class=other commands=13345 nodes=68525 bytes=839043736512 exec_ms=1835.149 exec_ms_per_compute=141.1653 encode_ms=83.814 gbs=457.21
+OPPROFILE ctx=1 computes=14 class=attention commands=624 nodes=624 bytes=21405952512 exec_ms=206.775 exec_ms_per_compute=14.7697 encode_ms=4.760 gbs=103.52
+OPPROFILE ctx=1 computes=14 class=matmul commands=11609 nodes=13949 bytes=281226110992 exec_ms=1613.784 exec_ms_per_compute=115.2703 encode_ms=59.539 gbs=174.27
+OPPROFILE ctx=1 computes=14 class=recurrent commands=3718 nodes=6864 bytes=10494019392 exec_ms=43.496 exec_ms_per_compute=3.1068 encode_ms=18.130 gbs=241.26
+OPPROFILE ctx=1 computes=14 class=kv_write commands=975 nodes=1248 bytes=1579481856 exec_ms=10.203 exec_ms_per_compute=0.7288 encode_ms=4.752 gbs=154.81
+OPPROFILE ctx=1 computes=14 class=other commands=14457 nodes=74175 bytes=839252262072 exec_ms=1841.945 exec_ms_per_compute=131.5675 encode_ms=89.331 gbs=455.63
+OPPROFILE ctx=1 computes=15 class=attention commands=672 nodes=672 bytes=21544172544 exec_ms=208.150 exec_ms_per_compute=13.8767 encode_ms=5.064 gbs=103.50
+OPPROFILE ctx=1 computes=15 class=matmul commands=12502 nodes=15022 bytes=297456865184 exec_ms=1624.164 exec_ms_per_compute=108.2776 encode_ms=63.430 gbs=183.14
+OPPROFILE ctx=1 computes=15 class=recurrent commands=4004 nodes=7392 bytes=10513187904 exec_ms=44.359 exec_ms_per_compute=2.9573 encode_ms=19.306 gbs=237.00
+OPPROFILE ctx=1 computes=15 class=kv_write commands=1050 nodes=1344 bytes=1579875840 exec_ms=10.669 exec_ms_per_compute=0.7112 encode_ms=5.048 gbs=148.09
+OPPROFILE ctx=1 computes=15 class=other commands=15569 nodes=79825 bytes=839460787632 exec_ms=1848.733 exec_ms_per_compute=123.2489 encode_ms=95.195 gbs=454.07
+OPPROFILE ctx=1 computes=16 class=attention commands=720 nodes=720 bytes=21682392576 exec_ms=209.528 exec_ms_per_compute=13.0955 encode_ms=5.363 gbs=103.48
+OPPROFILE ctx=1 computes=16 class=matmul commands=13395 nodes=16095 bytes=313687619376 exec_ms=1634.529 exec_ms_per_compute=102.1580 encode_ms=67.696 gbs=191.91
+OPPROFILE ctx=1 computes=16 class=recurrent commands=4290 nodes=7920 bytes=10532356416 exec_ms=45.224 exec_ms_per_compute=2.8265 encode_ms=20.552 gbs=232.89
+OPPROFILE ctx=1 computes=16 class=kv_write commands=1125 nodes=1440 bytes=1580269824 exec_ms=11.136 exec_ms_per_compute=0.6960 encode_ms=5.350 gbs=141.90
+OPPROFILE ctx=1 computes=16 class=other commands=16681 nodes=85475 bytes=839669313192 exec_ms=1855.551 exec_ms_per_compute=115.9719 encode_ms=101.533 gbs=452.52
+OPPROFILE ctx=1 computes=17 class=attention commands=768 nodes=768 bytes=21820612608 exec_ms=210.908 exec_ms_per_compute=12.4064 encode_ms=5.644 gbs=103.46
+OPPROFILE ctx=1 computes=17 class=matmul commands=14288 nodes=17168 bytes=329918373568 exec_ms=1644.955 exec_ms_per_compute=96.7620 encode_ms=71.467 gbs=200.56
+OPPROFILE ctx=1 computes=17 class=recurrent commands=4576 nodes=8448 bytes=10551524928 exec_ms=46.089 exec_ms_per_compute=2.7111 encode_ms=21.705 gbs=228.94
+OPPROFILE ctx=1 computes=17 class=kv_write commands=1200 nodes=1536 bytes=1580663808 exec_ms=11.608 exec_ms_per_compute=0.6828 encode_ms=5.664 gbs=136.17
+OPPROFILE ctx=1 computes=17 class=other commands=17793 nodes=91125 bytes=839877838752 exec_ms=1862.352 exec_ms_per_compute=109.5501 encode_ms=107.224 gbs=450.98
+OPPROFILE ctx=1 computes=18 class=attention commands=816 nodes=816 bytes=21958832640 exec_ms=212.277 exec_ms_per_compute=11.7932 encode_ms=5.930 gbs=103.44
+OPPROFILE ctx=1 computes=18 class=matmul commands=15181 nodes=18241 bytes=346149127760 exec_ms=1655.315 exec_ms_per_compute=91.9620 encode_ms=75.450 gbs=209.11
+OPPROFILE ctx=1 computes=18 class=recurrent commands=4862 nodes=8976 bytes=10570693440 exec_ms=46.955 exec_ms_per_compute=2.6086 encode_ms=22.877 gbs=225.12
+OPPROFILE ctx=1 computes=18 class=kv_write commands=1275 nodes=1632 bytes=1581057792 exec_ms=12.077 exec_ms_per_compute=0.6709 encode_ms=5.991 gbs=130.92
+OPPROFILE ctx=1 computes=18 class=other commands=18905 nodes=96775 bytes=840086364312 exec_ms=1869.172 exec_ms_per_compute=103.8429 encode_ms=113.290 gbs=449.44
+OPPROFILE ctx=1 computes=19 class=attention commands=864 nodes=864 bytes=22097052672 exec_ms=213.633 exec_ms_per_compute=11.2438 encode_ms=6.207 gbs=103.43
+OPPROFILE ctx=1 computes=19 class=matmul commands=16074 nodes=19314 bytes=362379881952 exec_ms=1665.694 exec_ms_per_compute=87.6681 encode_ms=79.218 gbs=217.55
+OPPROFILE ctx=1 computes=19 class=recurrent commands=5148 nodes=9504 bytes=10589861952 exec_ms=47.816 exec_ms_per_compute=2.5166 encode_ms=23.994 gbs=221.47
+OPPROFILE ctx=1 computes=19 class=kv_write commands=1350 nodes=1728 bytes=1581451776 exec_ms=12.548 exec_ms_per_compute=0.6604 encode_ms=6.283 gbs=126.03
+OPPROFILE ctx=1 computes=19 class=other commands=20017 nodes=102425 bytes=840294889872 exec_ms=1875.970 exec_ms_per_compute=98.7353 encode_ms=118.900 gbs=447.93
+OPPROFILE ctx=1 computes=20 class=attention commands=912 nodes=912 bytes=22235272704 exec_ms=214.993 exec_ms_per_compute=10.7497 encode_ms=6.481 gbs=103.42
+OPPROFILE ctx=1 computes=20 class=matmul commands=16967 nodes=20387 bytes=378610636144 exec_ms=1676.040 exec_ms_per_compute=83.8020 encode_ms=83.147 gbs=225.90
+OPPROFILE ctx=1 computes=20 class=recurrent commands=5434 nodes=10032 bytes=10609030464 exec_ms=48.686 exec_ms_per_compute=2.4343 encode_ms=25.195 gbs=217.91
+OPPROFILE ctx=1 computes=20 class=kv_write commands=1425 nodes=1824 bytes=1581845760 exec_ms=13.012 exec_ms_per_compute=0.6506 encode_ms=6.590 gbs=121.57
+OPPROFILE ctx=1 computes=20 class=other commands=21129 nodes=108075 bytes=840503415432 exec_ms=1882.758 exec_ms_per_compute=94.1379 encode_ms=124.802 gbs=446.42
+OPPROFILE ctx=1 computes=21 class=attention commands=960 nodes=960 bytes=22373492736 exec_ms=216.366 exec_ms_per_compute=10.3031 encode_ms=6.774 gbs=103.41
+OPPROFILE ctx=1 computes=21 class=matmul commands=17860 nodes=21460 bytes=394841390336 exec_ms=1686.447 exec_ms_per_compute=80.3070 encode_ms=86.991 gbs=234.13
+OPPROFILE ctx=1 computes=21 class=recurrent commands=5720 nodes=10560 bytes=10628198976 exec_ms=49.552 exec_ms_per_compute=2.3596 encode_ms=26.358 gbs=214.49
+OPPROFILE ctx=1 computes=21 class=kv_write commands=1500 nodes=1920 bytes=1582239744 exec_ms=13.479 exec_ms_per_compute=0.6418 encode_ms=6.893 gbs=117.39
+OPPROFILE ctx=1 computes=21 class=other commands=22241 nodes=113725 bytes=840711940992 exec_ms=1889.586 exec_ms_per_compute=89.9803 encode_ms=130.661 gbs=444.92
+OPPROFILE ctx=1 computes=22 class=attention commands=1008 nodes=1008 bytes=22511712768 exec_ms=217.722 exec_ms_per_compute=9.8965 encode_ms=7.051 gbs=103.40
+OPPROFILE ctx=1 computes=22 class=matmul commands=18753 nodes=22533 bytes=411072144528 exec_ms=1696.865 exec_ms_per_compute=77.1302 encode_ms=91.022 gbs=242.25
+OPPROFILE ctx=1 computes=22 class=recurrent commands=6006 nodes=11088 bytes=10647367488 exec_ms=50.417 exec_ms_per_compute=2.2917 encode_ms=27.551 gbs=211.19
+OPPROFILE ctx=1 computes=22 class=kv_write commands=1575 nodes=2016 bytes=1582633728 exec_ms=13.946 exec_ms_per_compute=0.6339 encode_ms=7.215 gbs=113.48
+OPPROFILE ctx=1 computes=22 class=other commands=23353 nodes=119375 bytes=840920466552 exec_ms=1896.369 exec_ms_per_compute=86.1986 encode_ms=136.840 gbs=443.44
+OPPROFILE ctx=1 computes=23 class=attention commands=1056 nodes=1056 bytes=22649932800 exec_ms=219.096 exec_ms_per_compute=9.5259 encode_ms=7.330 gbs=103.38
+OPPROFILE ctx=1 computes=23 class=matmul commands=19646 nodes=23606 bytes=427302898720 exec_ms=1707.207 exec_ms_per_compute=74.2264 encode_ms=94.938 gbs=250.29
+OPPROFILE ctx=1 computes=23 class=recurrent commands=6292 nodes=11616 bytes=10666536000 exec_ms=51.284 exec_ms_per_compute=2.2297 encode_ms=28.681 gbs=207.99
+OPPROFILE ctx=1 computes=23 class=kv_write commands=1650 nodes=2112 bytes=1583027712 exec_ms=14.415 exec_ms_per_compute=0.6268 encode_ms=7.518 gbs=109.82
+OPPROFILE ctx=1 computes=23 class=other commands=24465 nodes=125025 bytes=841128992112 exec_ms=1903.190 exec_ms_per_compute=82.7474 encode_ms=142.758 gbs=441.96
+OPPROFILE ctx=1 computes=24 class=attention commands=1104 nodes=1104 bytes=22788152832 exec_ms=220.461 exec_ms_per_compute=9.1859 encode_ms=7.609 gbs=103.37
+OPPROFILE ctx=1 computes=24 class=matmul commands=20539 nodes=24679 bytes=443533652912 exec_ms=1717.595 exec_ms_per_compute=71.5664 encode_ms=98.736 gbs=258.23
+OPPROFILE ctx=1 computes=24 class=recurrent commands=6578 nodes=12144 bytes=10685704512 exec_ms=52.147 exec_ms_per_compute=2.1728 encode_ms=29.791 gbs=204.91
+OPPROFILE ctx=1 computes=24 class=kv_write commands=1725 nodes=2208 bytes=1583421696 exec_ms=14.880 exec_ms_per_compute=0.6200 encode_ms=7.803 gbs=106.41
+OPPROFILE ctx=1 computes=24 class=other commands=25577 nodes=130675 bytes=841337517672 exec_ms=1910.020 exec_ms_per_compute=79.5842 encode_ms=148.445 gbs=440.49
+OPPROFILE ctx=1 computes=25 class=attention commands=1152 nodes=1152 bytes=22926372864 exec_ms=221.834 exec_ms_per_compute=8.8734 encode_ms=7.898 gbs=103.35
+OPPROFILE ctx=1 computes=25 class=matmul commands=21432 nodes=25752 bytes=459764407104 exec_ms=1727.978 exec_ms_per_compute=69.1191 encode_ms=102.709 gbs=266.07
+OPPROFILE ctx=1 computes=25 class=recurrent commands=6864 nodes=12672 bytes=10704873024 exec_ms=53.026 exec_ms_per_compute=2.1210 encode_ms=30.939 gbs=201.88
+OPPROFILE ctx=1 computes=25 class=kv_write commands=1800 nodes=2304 bytes=1583815680 exec_ms=15.343 exec_ms_per_compute=0.6137 encode_ms=8.091 gbs=103.23
+OPPROFILE ctx=1 computes=25 class=other commands=26689 nodes=136325 bytes=841546043232 exec_ms=1916.851 exec_ms_per_compute=76.6740 encode_ms=154.141 gbs=439.03
+OPPROFILE ctx=1 computes=26 class=attention commands=1200 nodes=1200 bytes=23064592896 exec_ms=223.201 exec_ms_per_compute=8.5846 encode_ms=8.192 gbs=103.34
+OPPROFILE ctx=1 computes=26 class=matmul commands=22325 nodes=26825 bytes=475995161296 exec_ms=1738.314 exec_ms_per_compute=66.8582 encode_ms=106.683 gbs=273.83
+OPPROFILE ctx=1 computes=26 class=recurrent commands=7150 nodes=13200 bytes=10724041536 exec_ms=53.893 exec_ms_per_compute=2.0728 encode_ms=32.143 gbs=198.99
+OPPROFILE ctx=1 computes=26 class=kv_write commands=1875 nodes=2400 bytes=1584209664 exec_ms=15.810 exec_ms_per_compute=0.6081 encode_ms=8.403 gbs=100.20
+OPPROFILE ctx=1 computes=26 class=other commands=27801 nodes=141975 bytes=841754568792 exec_ms=1923.659 exec_ms_per_compute=73.9869 encode_ms=160.272 gbs=437.58
+OPPROFILE ctx=1 computes=27 class=attention commands=1248 nodes=1248 bytes=23202812928 exec_ms=224.558 exec_ms_per_compute=8.3170 encode_ms=8.461 gbs=103.33
+OPPROFILE ctx=1 computes=27 class=matmul commands=23218 nodes=27898 bytes=492225915488 exec_ms=1748.645 exec_ms_per_compute=64.7646 encode_ms=110.457 gbs=281.49
+OPPROFILE ctx=1 computes=27 class=recurrent commands=7436 nodes=13728 bytes=10743210048 exec_ms=54.757 exec_ms_per_compute=2.0280 encode_ms=33.274 gbs=196.20
+OPPROFILE ctx=1 computes=27 class=kv_write commands=1950 nodes=2496 bytes=1584603648 exec_ms=16.278 exec_ms_per_compute=0.6029 encode_ms=8.685 gbs=97.34
+OPPROFILE ctx=1 computes=27 class=other commands=28913 nodes=147625 bytes=841963094352 exec_ms=1930.446 exec_ms_per_compute=71.4980 encode_ms=165.979 gbs=436.15
+OPPROFILE ctx=1 computes=28 class=attention commands=1296 nodes=1296 bytes=23341032960 exec_ms=225.932 exec_ms_per_compute=8.0690 encode_ms=8.733 gbs=103.31
+OPPROFILE ctx=1 computes=28 class=matmul commands=24111 nodes=28971 bytes=508456669680 exec_ms=1759.030 exec_ms_per_compute=62.8225 encode_ms=114.533 gbs=289.06
+OPPROFILE ctx=1 computes=28 class=recurrent commands=7722 nodes=14256 bytes=10762378560 exec_ms=55.629 exec_ms_per_compute=1.9868 encode_ms=34.418 gbs=193.47
+OPPROFILE ctx=1 computes=28 class=kv_write commands=2025 nodes=2592 bytes=1584997632 exec_ms=16.746 exec_ms_per_compute=0.5981 encode_ms=9.000 gbs=94.65
+OPPROFILE ctx=1 computes=28 class=other commands=30025 nodes=153275 bytes=842171619912 exec_ms=1937.264 exec_ms_per_compute=69.1880 encode_ms=172.190 gbs=434.72
+OPPROFILE ctx=1 computes=29 class=attention commands=1344 nodes=1344 bytes=23479252992 exec_ms=227.298 exec_ms_per_compute=7.8379 encode_ms=8.994 gbs=103.30
+OPPROFILE ctx=1 computes=29 class=matmul commands=25004 nodes=30044 bytes=524687423872 exec_ms=1769.401 exec_ms_per_compute=61.0138 encode_ms=118.490 gbs=296.53
+OPPROFILE ctx=1 computes=29 class=recurrent commands=8008 nodes=14784 bytes=10781547072 exec_ms=56.496 exec_ms_per_compute=1.9481 encode_ms=35.667 gbs=190.84
+OPPROFILE ctx=1 computes=29 class=kv_write commands=2100 nodes=2688 bytes=1585391616 exec_ms=17.219 exec_ms_per_compute=0.5938 encode_ms=9.298 gbs=92.07
+OPPROFILE ctx=1 computes=29 class=other commands=31137 nodes=158925 bytes=842380145472 exec_ms=1944.084 exec_ms_per_compute=67.0374 encode_ms=178.335 gbs=433.30
+OPPROFILE ctx=1 computes=30 class=attention commands=1392 nodes=1392 bytes=23617473024 exec_ms=228.657 exec_ms_per_compute=7.6219 encode_ms=9.254 gbs=103.29
+OPPROFILE ctx=1 computes=30 class=matmul commands=25897 nodes=31117 bytes=540918178064 exec_ms=1779.751 exec_ms_per_compute=59.3250 encode_ms=122.068 gbs=303.93
+OPPROFILE ctx=1 computes=30 class=recurrent commands=8294 nodes=15312 bytes=10800715584 exec_ms=57.361 exec_ms_per_compute=1.9120 encode_ms=36.778 gbs=188.29
+OPPROFILE ctx=1 computes=30 class=kv_write commands=2175 nodes=2784 bytes=1585785600 exec_ms=17.689 exec_ms_per_compute=0.5896 encode_ms=9.578 gbs=89.65
+OPPROFILE ctx=1 computes=30 class=other commands=32249 nodes=164575 bytes=842588671032 exec_ms=1950.899 exec_ms_per_compute=65.0300 encode_ms=183.823 gbs=431.90
+OPPROFILE ctx=1 computes=31 class=attention commands=1440 nodes=1440 bytes=23755693056 exec_ms=230.011 exec_ms_per_compute=7.4197 encode_ms=9.548 gbs=103.28
+OPPROFILE ctx=1 computes=31 class=matmul commands=26790 nodes=32190 bytes=557148932256 exec_ms=1790.105 exec_ms_per_compute=57.7453 encode_ms=126.132 gbs=311.24
+OPPROFILE ctx=1 computes=31 class=recurrent commands=8580 nodes=15840 bytes=10819884096 exec_ms=58.229 exec_ms_per_compute=1.8784 encode_ms=37.972 gbs=185.82
+OPPROFILE ctx=1 computes=31 class=kv_write commands=2250 nodes=2880 bytes=1586179584 exec_ms=18.158 exec_ms_per_compute=0.5857 encode_ms=9.900 gbs=87.36
+OPPROFILE ctx=1 computes=31 class=other commands=33361 nodes=170225 bytes=842797196592 exec_ms=1957.714 exec_ms_per_compute=63.1521 encode_ms=189.952 gbs=430.50
+OPPROFILE ctx=1 computes=32 class=attention commands=1488 nodes=1488 bytes=23893913088 exec_ms=231.378 exec_ms_per_compute=7.2306 encode_ms=9.831 gbs=103.27
+OPPROFILE ctx=1 computes=32 class=matmul commands=27683 nodes=33263 bytes=573379686448 exec_ms=1800.455 exec_ms_per_compute=56.2642 encode_ms=129.875 gbs=318.46
+OPPROFILE ctx=1 computes=32 class=recurrent commands=8866 nodes=16368 bytes=10839052608 exec_ms=59.095 exec_ms_per_compute=1.8467 encode_ms=39.089 gbs=183.42
+OPPROFILE ctx=1 computes=32 class=kv_write commands=2325 nodes=2976 bytes=1586573568 exec_ms=18.627 exec_ms_per_compute=0.5821 encode_ms=10.190 gbs=85.18
+OPPROFILE ctx=1 computes=32 class=other commands=34473 nodes=175875 bytes=843005722152 exec_ms=1964.599 exec_ms_per_compute=61.3937 encode_ms=195.633 gbs=429.10
+OPPROFILE ctx=1 computes=33 class=attention commands=1536 nodes=1536 bytes=24032133120 exec_ms=232.749 exec_ms_per_compute=7.0530 encode_ms=10.097 gbs=103.25
+OPPROFILE ctx=1 computes=33 class=matmul commands=28576 nodes=34336 bytes=589610440640 exec_ms=1810.831 exec_ms_per_compute=54.8737 encode_ms=133.568 gbs=325.60
+OPPROFILE ctx=1 computes=33 class=recurrent commands=9152 nodes=16896 bytes=10858221120 exec_ms=59.964 exec_ms_per_compute=1.8171 encode_ms=40.185 gbs=181.08
+OPPROFILE ctx=1 computes=33 class=kv_write commands=2400 nodes=3072 bytes=1586967552 exec_ms=19.097 exec_ms_per_compute=0.5787 encode_ms=10.502 gbs=83.10
+OPPROFILE ctx=1 computes=33 class=other commands=35585 nodes=181525 bytes=843214247712 exec_ms=1971.435 exec_ms_per_compute=59.7404 encode_ms=201.171 gbs=427.72
+OPPROFILE ctx=1 computes=34 class=attention commands=1584 nodes=1584 bytes=24170353152 exec_ms=234.127 exec_ms_per_compute=6.8861 encode_ms=10.365 gbs=103.24
+OPPROFILE ctx=1 computes=34 class=matmul commands=29469 nodes=35409 bytes=605841194832 exec_ms=1821.186 exec_ms_per_compute=53.5643 encode_ms=137.237 gbs=332.66
+OPPROFILE ctx=1 computes=34 class=recurrent commands=9438 nodes=17424 bytes=10877389632 exec_ms=60.826 exec_ms_per_compute=1.7890 encode_ms=41.300 gbs=178.83
+OPPROFILE ctx=1 computes=34 class=kv_write commands=2475 nodes=3168 bytes=1587361536 exec_ms=19.564 exec_ms_per_compute=0.5754 encode_ms=10.806 gbs=81.14
+OPPROFILE ctx=1 computes=34 class=other commands=36697 nodes=187175 bytes=843422773272 exec_ms=1978.220 exec_ms_per_compute=58.1829 encode_ms=206.789 gbs=426.35
+OPPROFILE ctx=1 computes=35 class=attention commands=1632 nodes=1632 bytes=24308573184 exec_ms=235.492 exec_ms_per_compute=6.7284 encode_ms=10.645 gbs=103.22
+OPPROFILE ctx=1 computes=35 class=matmul commands=30362 nodes=36482 bytes=622071949024 exec_ms=1831.515 exec_ms_per_compute=52.3290 encode_ms=141.240 gbs=339.65
+OPPROFILE ctx=1 computes=35 class=recurrent commands=9724 nodes=17952 bytes=10896558144 exec_ms=61.693 exec_ms_per_compute=1.7627 encode_ms=42.459 gbs=176.63
+OPPROFILE ctx=1 computes=35 class=kv_write commands=2550 nodes=3264 bytes=1587755520 exec_ms=20.035 exec_ms_per_compute=0.5724 encode_ms=11.123 gbs=79.25
+OPPROFILE ctx=1 computes=35 class=other commands=37809 nodes=192825 bytes=843631298832 exec_ms=1985.005 exec_ms_per_compute=56.7144 encode_ms=212.820 gbs=425.00
+OPPROFILE ctx=1 computes=36 class=attention commands=1680 nodes=1680 bytes=24446793216 exec_ms=236.856 exec_ms_per_compute=6.5793 encode_ms=10.924 gbs=103.21
+OPPROFILE ctx=1 computes=36 class=matmul commands=31255 nodes=37555 bytes=638302703216 exec_ms=1841.951 exec_ms_per_compute=51.1653 encode_ms=144.901 gbs=346.54
+OPPROFILE ctx=1 computes=36 class=recurrent commands=10010 nodes=18480 bytes=10915726656 exec_ms=62.556 exec_ms_per_compute=1.7377 encode_ms=43.540 gbs=174.50
+OPPROFILE ctx=1 computes=36 class=kv_write commands=2625 nodes=3360 bytes=1588149504 exec_ms=20.506 exec_ms_per_compute=0.5696 encode_ms=11.398 gbs=77.45
+OPPROFILE ctx=1 computes=36 class=other commands=38921 nodes=198475 bytes=843839824392 exec_ms=1991.801 exec_ms_per_compute=55.3278 encode_ms=218.410 gbs=423.66
+OPPROFILE ctx=1 computes=37 class=attention commands=1728 nodes=1728 bytes=24585013248 exec_ms=238.214 exec_ms_per_compute=6.4382 encode_ms=11.209 gbs=103.21
+OPPROFILE ctx=1 computes=37 class=matmul commands=32148 nodes=38628 bytes=654533457408 exec_ms=1852.294 exec_ms_per_compute=50.0620 encode_ms=148.777 gbs=353.36
+OPPROFILE ctx=1 computes=37 class=recurrent commands=10296 nodes=19008 bytes=10934895168 exec_ms=63.419 exec_ms_per_compute=1.7140 encode_ms=44.665 gbs=172.42
+OPPROFILE ctx=1 computes=37 class=kv_write commands=2700 nodes=3456 bytes=1588543488 exec_ms=20.977 exec_ms_per_compute=0.5670 encode_ms=11.698 gbs=75.73
+OPPROFILE ctx=1 computes=37 class=other commands=40033 nodes=204125 bytes=844048349952 exec_ms=1998.585 exec_ms_per_compute=54.0158 encode_ms=224.149 gbs=422.32
+OPPROFILE ctx=1 computes=38 class=attention commands=1776 nodes=1776 bytes=24723233280 exec_ms=239.572 exec_ms_per_compute=6.3045 encode_ms=11.474 gbs=103.20
+OPPROFILE ctx=1 computes=38 class=matmul commands=33041 nodes=39701 bytes=670764211600 exec_ms=1862.647 exec_ms_per_compute=49.0170 encode_ms=152.715 gbs=360.11
+OPPROFILE ctx=1 computes=38 class=recurrent commands=10582 nodes=19536 bytes=10954063680 exec_ms=64.299 exec_ms_per_compute=1.6921 encode_ms=45.842 gbs=170.36
+OPPROFILE ctx=1 computes=38 class=kv_write commands=2775 nodes=3552 bytes=1588937472 exec_ms=21.443 exec_ms_per_compute=0.5643 encode_ms=11.988 gbs=74.10
+OPPROFILE ctx=1 computes=38 class=other commands=41145 nodes=209775 bytes=844256875512 exec_ms=2005.425 exec_ms_per_compute=52.7743 encode_ms=230.010 gbs=420.99
+OPPROFILE ctx=1 computes=39 class=attention commands=1824 nodes=1824 bytes=24861453312 exec_ms=240.965 exec_ms_per_compute=6.1786 encode_ms=11.758 gbs=103.17
+OPPROFILE ctx=1 computes=39 class=matmul commands=33934 nodes=40774 bytes=686994965792 exec_ms=1873.043 exec_ms_per_compute=48.0267 encode_ms=156.352 gbs=366.78
+OPPROFILE ctx=1 computes=39 class=recurrent commands=10868 nodes=20064 bytes=10973232192 exec_ms=65.165 exec_ms_per_compute=1.6709 encode_ms=46.979 gbs=168.39
+OPPROFILE ctx=1 computes=39 class=kv_write commands=2850 nodes=3648 bytes=1589331456 exec_ms=21.912 exec_ms_per_compute=0.5619 encode_ms=12.278 gbs=72.53
+OPPROFILE ctx=1 computes=39 class=other commands=42257 nodes=215425 bytes=844465401072 exec_ms=2012.267 exec_ms_per_compute=51.5966 encode_ms=235.621 gbs=419.66
+OPPROFILE ctx=1 computes=40 class=attention commands=1872 nodes=1872 bytes=24999673344 exec_ms=242.127 exec_ms_per_compute=6.0532 encode_ms=12.071 gbs=103.25
+OPPROFILE ctx=1 computes=40 class=matmul commands=34827 nodes=41847 bytes=703225719984 exec_ms=1883.382 exec_ms_per_compute=47.0845 encode_ms=160.500 gbs=373.38
+OPPROFILE ctx=1 computes=40 class=recurrent commands=11154 nodes=20592 bytes=10992400704 exec_ms=66.026 exec_ms_per_compute=1.6507 encode_ms=48.168 gbs=166.48
+OPPROFILE ctx=1 computes=40 class=kv_write commands=2925 nodes=3744 bytes=1589725440 exec_ms=22.378 exec_ms_per_compute=0.5594 encode_ms=12.616 gbs=71.04
+OPPROFILE ctx=1 computes=40 class=other commands=43369 nodes=221075 bytes=844673926632 exec_ms=2019.055 exec_ms_per_compute=50.4764 encode_ms=241.878 gbs=418.35
+OPPROFILE ctx=1 computes=41 class=attention commands=1920 nodes=1920 bytes=25137893376 exec_ms=243.511 exec_ms_per_compute=5.9393 encode_ms=12.348 gbs=103.23
+OPPROFILE ctx=1 computes=41 class=matmul commands=35720 nodes=42920 bytes=719456474176 exec_ms=1893.806 exec_ms_per_compute=46.1904 encode_ms=164.336 gbs=379.90
+OPPROFILE ctx=1 computes=41 class=recurrent commands=11440 nodes=21120 bytes=11011569216 exec_ms=66.903 exec_ms_per_compute=1.6318 encode_ms=49.285 gbs=164.59
+OPPROFILE ctx=1 computes=41 class=kv_write commands=3000 nodes=3840 bytes=1590119424 exec_ms=22.854 exec_ms_per_compute=0.5574 encode_ms=12.913 gbs=69.58
+OPPROFILE ctx=1 computes=41 class=other commands=44481 nodes=226725 bytes=844882452192 exec_ms=2025.895 exec_ms_per_compute=49.4121 encode_ms=247.591 gbs=417.04
+OPPROFILE ctx=1 computes=42 class=attention commands=1968 nodes=1968 bytes=25276113408 exec_ms=244.878 exec_ms_per_compute=5.8304 encode_ms=12.608 gbs=103.22
+OPPROFILE ctx=1 computes=42 class=matmul commands=36613 nodes=43993 bytes=735687228368 exec_ms=1904.165 exec_ms_per_compute=45.3373 encode_ms=168.287 gbs=386.36
+OPPROFILE ctx=1 computes=42 class=recurrent commands=11726 nodes=21648 bytes=11030737728 exec_ms=67.767 exec_ms_per_compute=1.6135 encode_ms=50.473 gbs=162.77
+OPPROFILE ctx=1 computes=42 class=kv_write commands=3075 nodes=3936 bytes=1590513408 exec_ms=23.323 exec_ms_per_compute=0.5553 encode_ms=13.209 gbs=68.20
+OPPROFILE ctx=1 computes=42 class=other commands=45593 nodes=232375 bytes=845090977752 exec_ms=2032.676 exec_ms_per_compute=48.3971 encode_ms=253.441 gbs=415.75
+OPPROFILE ctx=1 computes=43 class=attention commands=2016 nodes=2016 bytes=25414333440 exec_ms=246.260 exec_ms_per_compute=5.7270 encode_ms=12.885 gbs=103.20
+OPPROFILE ctx=1 computes=43 class=matmul commands=37506 nodes=45066 bytes=751917982560 exec_ms=1914.610 exec_ms_per_compute=44.5258 encode_ms=172.006 gbs=392.73
+OPPROFILE ctx=1 computes=43 class=recurrent commands=12012 nodes=22176 bytes=11049906240 exec_ms=68.634 exec_ms_per_compute=1.5961 encode_ms=51.576 gbs=161.00
+OPPROFILE ctx=1 computes=43 class=kv_write commands=3150 nodes=4032 bytes=1590907392 exec_ms=23.799 exec_ms_per_compute=0.5535 encode_ms=13.507 gbs=66.85
+OPPROFILE ctx=1 computes=43 class=other commands=46705 nodes=238025 bytes=845299503312 exec_ms=2039.523 exec_ms_per_compute=47.4308 encode_ms=259.002 gbs=414.46
+OPPROFILE ctx=1 computes=44 class=attention commands=2064 nodes=2064 bytes=25552553472 exec_ms=247.622 exec_ms_per_compute=5.6278 encode_ms=13.186 gbs=103.19
+OPPROFILE ctx=1 computes=44 class=matmul commands=38399 nodes=46139 bytes=768148736752 exec_ms=1924.935 exec_ms_per_compute=43.7485 encode_ms=176.170 gbs=399.05
+OPPROFILE ctx=1 computes=44 class=recurrent commands=12298 nodes=22704 bytes=11069074752 exec_ms=69.499 exec_ms_per_compute=1.5795 encode_ms=52.811 gbs=159.27
+OPPROFILE ctx=1 computes=44 class=kv_write commands=3225 nodes=4128 bytes=1591301376 exec_ms=24.266 exec_ms_per_compute=0.5515 encode_ms=13.837 gbs=65.58
+OPPROFILE ctx=1 computes=44 class=other commands=47817 nodes=243675 bytes=845508028872 exec_ms=2046.305 exec_ms_per_compute=46.5069 encode_ms=265.462 gbs=413.19
+OPPROFILE ctx=1 computes=45 class=attention commands=2112 nodes=2112 bytes=25690773504 exec_ms=249.001 exec_ms_per_compute=5.5333 encode_ms=13.499 gbs=103.18
+OPPROFILE ctx=1 computes=45 class=matmul commands=39292 nodes=47212 bytes=784379490944 exec_ms=1935.269 exec_ms_per_compute=43.0060 encode_ms=180.173 gbs=405.31
+OPPROFILE ctx=1 computes=45 class=recurrent commands=12584 nodes=23232 bytes=11088243264 exec_ms=70.367 exec_ms_per_compute=1.5637 encode_ms=53.967 gbs=157.58
+OPPROFILE ctx=1 computes=45 class=kv_write commands=3300 nodes=4224 bytes=1591695360 exec_ms=24.735 exec_ms_per_compute=0.5497 encode_ms=14.129 gbs=64.35
+OPPROFILE ctx=1 computes=45 class=other commands=48929 nodes=249325 bytes=845716554432 exec_ms=2053.114 exec_ms_per_compute=45.6248 encode_ms=271.331 gbs=411.92
+OPPROFILE ctx=1 computes=46 class=attention commands=2160 nodes=2160 bytes=25828993536 exec_ms=250.375 exec_ms_per_compute=5.4429 encode_ms=13.766 gbs=103.16
+OPPROFILE ctx=1 computes=46 class=matmul commands=40185 nodes=48285 bytes=800610245136 exec_ms=1945.631 exec_ms_per_compute=42.2963 encode_ms=183.985 gbs=411.49
+OPPROFILE ctx=1 computes=46 class=recurrent commands=12870 nodes=23760 bytes=11107411776 exec_ms=71.233 exec_ms_per_compute=1.5485 encode_ms=55.077 gbs=155.93
+OPPROFILE ctx=1 computes=46 class=kv_write commands=3375 nodes=4320 bytes=1592089344 exec_ms=25.210 exec_ms_per_compute=0.5480 encode_ms=14.432 gbs=63.15
+OPPROFILE ctx=1 computes=46 class=other commands=50041 nodes=254975 bytes=845925079992 exec_ms=2059.938 exec_ms_per_compute=44.7813 encode_ms=277.015 gbs=410.66
+OPPROFILE ctx=1 computes=47 class=attention commands=2208 nodes=2208 bytes=25967213568 exec_ms=251.757 exec_ms_per_compute=5.3565 encode_ms=14.066 gbs=103.14
+OPPROFILE ctx=1 computes=47 class=matmul commands=41078 nodes=49358 bytes=816840999328 exec_ms=1955.999 exec_ms_per_compute=41.6170 encode_ms=188.045 gbs=417.61
+OPPROFILE ctx=1 computes=47 class=recurrent commands=13156 nodes=24288 bytes=11126580288 exec_ms=72.108 exec_ms_per_compute=1.5342 encode_ms=56.318 gbs=154.30
+OPPROFILE ctx=1 computes=47 class=kv_write commands=3450 nodes=4416 bytes=1592483328 exec_ms=25.672 exec_ms_per_compute=0.5462 encode_ms=14.750 gbs=62.03
+OPPROFILE ctx=1 computes=47 class=other commands=51153 nodes=260625 bytes=846133605552 exec_ms=2066.806 exec_ms_per_compute=43.9746 encode_ms=282.999 gbs=409.39
+OPPROFILE ctx=1 computes=48 class=attention commands=2256 nodes=2256 bytes=26105433600 exec_ms=253.123 exec_ms_per_compute=5.2734 encode_ms=14.333 gbs=103.13
+OPPROFILE ctx=1 computes=48 class=matmul commands=41971 nodes=50431 bytes=833071753520 exec_ms=1966.375 exec_ms_per_compute=40.9661 encode_ms=191.565 gbs=423.66
+OPPROFILE ctx=1 computes=48 class=recurrent commands=13442 nodes=24816 bytes=11145748800 exec_ms=72.975 exec_ms_per_compute=1.5203 encode_ms=57.371 gbs=152.73
+OPPROFILE ctx=1 computes=48 class=kv_write commands=3525 nodes=4512 bytes=1592877312 exec_ms=26.138 exec_ms_per_compute=0.5445 encode_ms=15.026 gbs=60.94
+OPPROFILE ctx=1 computes=48 class=other commands=52265 nodes=266275 bytes=846342131112 exec_ms=2073.598 exec_ms_per_compute=43.2000 encode_ms=288.331 gbs=408.15
+OPPROFILE ctx=1 computes=49 class=attention commands=2304 nodes=2304 bytes=26243653632 exec_ms=254.488 exec_ms_per_compute=5.1936 encode_ms=14.578 gbs=103.12
+OPPROFILE ctx=1 computes=49 class=matmul commands=42864 nodes=51504 bytes=849302507712 exec_ms=1976.714 exec_ms_per_compute=40.3411 encode_ms=195.078 gbs=429.65
+OPPROFILE ctx=1 computes=49 class=recurrent commands=13728 nodes=25344 bytes=11164917312 exec_ms=73.837 exec_ms_per_compute=1.5069 encode_ms=58.444 gbs=151.21
+OPPROFILE ctx=1 computes=49 class=kv_write commands=3600 nodes=4608 bytes=1593271296 exec_ms=26.603 exec_ms_per_compute=0.5429 encode_ms=15.313 gbs=59.89
+OPPROFILE ctx=1 computes=49 class=other commands=53377 nodes=271925 bytes=846550656672 exec_ms=2080.382 exec_ms_per_compute=42.4568 encode_ms=293.614 gbs=406.92
+OPPROFILE ctx=1 computes=50 class=attention commands=2352 nodes=2352 bytes=26381873664 exec_ms=255.852 exec_ms_per_compute=5.1170 encode_ms=14.825 gbs=103.11
+OPPROFILE ctx=1 computes=50 class=matmul commands=43757 nodes=52577 bytes=865533261904 exec_ms=1987.033 exec_ms_per_compute=39.7407 encode_ms=198.601 gbs=435.59
+OPPROFILE ctx=1 computes=50 class=recurrent commands=14014 nodes=25872 bytes=11184085824 exec_ms=74.702 exec_ms_per_compute=1.4940 encode_ms=59.489 gbs=149.72
+OPPROFILE ctx=1 computes=50 class=kv_write commands=3675 nodes=4704 bytes=1593665280 exec_ms=27.066 exec_ms_per_compute=0.5413 encode_ms=15.595 gbs=58.88
+OPPROFILE ctx=1 computes=50 class=other commands=54489 nodes=277575 bytes=846759182232 exec_ms=2087.165 exec_ms_per_compute=41.7433 encode_ms=298.903 gbs=405.70
+OPPROFILE ctx=1 computes=51 class=attention commands=2400 nodes=2400 bytes=26520093696 exec_ms=257.208 exec_ms_per_compute=5.0433 encode_ms=15.076 gbs=103.11
+OPPROFILE ctx=1 computes=51 class=matmul commands=44650 nodes=53650 bytes=881764016096 exec_ms=1997.394 exec_ms_per_compute=39.1646 encode_ms=202.237 gbs=441.46
+OPPROFILE ctx=1 computes=51 class=recurrent commands=14300 nodes=26400 bytes=11203254336 exec_ms=75.570 exec_ms_per_compute=1.4818 encode_ms=60.553 gbs=148.25
+OPPROFILE ctx=1 computes=51 class=kv_write commands=3750 nodes=4800 bytes=1594059264 exec_ms=27.533 exec_ms_per_compute=0.5399 encode_ms=15.876 gbs=57.90
+OPPROFILE ctx=1 computes=51 class=other commands=55601 nodes=283225 bytes=846967707792 exec_ms=2093.956 exec_ms_per_compute=41.0580 encode_ms=304.206 gbs=404.48
+OPPROFILE ctx=1 computes=52 class=attention commands=2448 nodes=2448 bytes=26658313728 exec_ms=258.581 exec_ms_per_compute=4.9727 encode_ms=15.323 gbs=103.09
+OPPROFILE ctx=1 computes=52 class=matmul commands=45543 nodes=54723 bytes=897994770288 exec_ms=2007.782 exec_ms_per_compute=38.6112 encode_ms=205.832 gbs=447.26
+OPPROFILE ctx=1 computes=52 class=recurrent commands=14586 nodes=26928 bytes=11222422848 exec_ms=76.433 exec_ms_per_compute=1.4699 encode_ms=61.618 gbs=146.83
+OPPROFILE ctx=1 computes=52 class=kv_write commands=3825 nodes=4896 bytes=1594453248 exec_ms=27.999 exec_ms_per_compute=0.5384 encode_ms=16.150 gbs=56.95
+OPPROFILE ctx=1 computes=52 class=other commands=56713 nodes=288875 bytes=847176233352 exec_ms=2100.788 exec_ms_per_compute=40.3998 encode_ms=309.484 gbs=403.27
+OPPROFILE ctx=1 computes=53 class=attention commands=2496 nodes=2496 bytes=26796533760 exec_ms=259.946 exec_ms_per_compute=4.9046 encode_ms=15.592 gbs=103.09
+OPPROFILE ctx=1 computes=53 class=matmul commands=46436 nodes=55796 bytes=914225524480 exec_ms=2018.104 exec_ms_per_compute=38.0774 encode_ms=209.973 gbs=453.01
+OPPROFILE ctx=1 computes=53 class=recurrent commands=14872 nodes=27456 bytes=11241591360 exec_ms=77.298 exec_ms_per_compute=1.4585 encode_ms=62.809 gbs=145.43
+OPPROFILE ctx=1 computes=53 class=kv_write commands=3900 nodes=4992 bytes=1594847232 exec_ms=28.468 exec_ms_per_compute=0.5371 encode_ms=16.470 gbs=56.02
+OPPROFILE ctx=1 computes=53 class=other commands=57825 nodes=294525 bytes=847384758912 exec_ms=2107.578 exec_ms_per_compute=39.7656 encode_ms=315.716 gbs=402.07
+OPPROFILE ctx=1 computes=54 class=attention commands=2544 nodes=2544 bytes=26934753792 exec_ms=261.300 exec_ms_per_compute=4.8389 encode_ms=15.851 gbs=103.08
+OPPROFILE ctx=1 computes=54 class=matmul commands=47329 nodes=56869 bytes=930456278672 exec_ms=2028.422 exec_ms_per_compute=37.5634 encode_ms=214.080 gbs=458.71
+OPPROFILE ctx=1 computes=54 class=recurrent commands=15158 nodes=27984 bytes=11260759872 exec_ms=78.170 exec_ms_per_compute=1.4476 encode_ms=63.979 gbs=144.05
+OPPROFILE ctx=1 computes=54 class=kv_write commands=3975 nodes=5088 bytes=1595241216 exec_ms=28.936 exec_ms_per_compute=0.5359 encode_ms=16.761 gbs=55.13
+OPPROFILE ctx=1 computes=54 class=other commands=58937 nodes=300175 bytes=847593284472 exec_ms=2114.363 exec_ms_per_compute=39.1549 encode_ms=321.751 gbs=400.87
+OPPROFILE ctx=1 computes=55 class=attention commands=2592 nodes=2592 bytes=27072973824 exec_ms=262.670 exec_ms_per_compute=4.7758 encode_ms=16.141 gbs=103.07
+OPPROFILE ctx=1 computes=55 class=matmul commands=48222 nodes=57942 bytes=946687032864 exec_ms=2038.754 exec_ms_per_compute=37.0682 encode_ms=217.908 gbs=464.35
+OPPROFILE ctx=1 computes=55 class=recurrent commands=15444 nodes=28512 bytes=11279928384 exec_ms=79.034 exec_ms_per_compute=1.4370 encode_ms=65.150 gbs=142.72
+OPPROFILE ctx=1 computes=55 class=kv_write commands=4050 nodes=5184 bytes=1595635200 exec_ms=29.398 exec_ms_per_compute=0.5345 encode_ms=17.056 gbs=54.28
+OPPROFILE ctx=1 computes=55 class=other commands=60049 nodes=305825 bytes=847801810032 exec_ms=2121.162 exec_ms_per_compute=38.5666 encode_ms=327.507 gbs=399.69
+OPPROFILE ctx=1 computes=56 class=attention commands=2640 nodes=2640 bytes=27211193856 exec_ms=264.069 exec_ms_per_compute=4.7155 encode_ms=16.398 gbs=103.05
+OPPROFILE ctx=1 computes=56 class=matmul commands=49115 nodes=59015 bytes=962917787056 exec_ms=2049.124 exec_ms_per_compute=36.5915 encode_ms=221.718 gbs=469.92
+OPPROFILE ctx=1 computes=56 class=recurrent commands=15730 nodes=29040 bytes=11299096896 exec_ms=79.909 exec_ms_per_compute=1.4269 encode_ms=66.263 gbs=141.40
+OPPROFILE ctx=1 computes=56 class=kv_write commands=4125 nodes=5280 bytes=1596029184 exec_ms=29.865 exec_ms_per_compute=0.5333 encode_ms=17.384 gbs=53.44
+OPPROFILE ctx=1 computes=56 class=other commands=61161 nodes=311475 bytes=848010335592 exec_ms=2128.000 exec_ms_per_compute=38.0000 encode_ms=333.176 gbs=398.50
+OPPROFILE ctx=1 computes=57 class=attention commands=2688 nodes=2688 bytes=27349413888 exec_ms=265.431 exec_ms_per_compute=4.6567 encode_ms=16.675 gbs=103.04
+OPPROFILE ctx=1 computes=57 class=matmul commands=50008 nodes=60088 bytes=979148541248 exec_ms=2059.462 exec_ms_per_compute=36.1309 encode_ms=225.619 gbs=475.44
+OPPROFILE ctx=1 computes=57 class=recurrent commands=16016 nodes=29568 bytes=11318265408 exec_ms=80.773 exec_ms_per_compute=1.4171 encode_ms=67.420 gbs=140.12
+OPPROFILE ctx=1 computes=57 class=kv_write commands=4200 nodes=5376 bytes=1596423168 exec_ms=30.336 exec_ms_per_compute=0.5322 encode_ms=17.684 gbs=52.63
+OPPROFILE ctx=1 computes=57 class=other commands=62273 nodes=317125 bytes=848218861152 exec_ms=2134.790 exec_ms_per_compute=37.4524 encode_ms=339.059 gbs=397.33
+OPPROFILE ctx=1 computes=58 class=attention commands=2736 nodes=2736 bytes=27487633920 exec_ms=266.799 exec_ms_per_compute=4.6000 encode_ms=16.974 gbs=103.03
+OPPROFILE ctx=1 computes=58 class=matmul commands=50901 nodes=61161 bytes=995379295440 exec_ms=2069.824 exec_ms_per_compute=35.6866 encode_ms=229.567 gbs=480.90
+OPPROFILE ctx=1 computes=58 class=recurrent commands=16302 nodes=30096 bytes=11337433920 exec_ms=81.639 exec_ms_per_compute=1.4076 encode_ms=68.585 gbs=138.87
+OPPROFILE ctx=1 computes=58 class=kv_write commands=4275 nodes=5472 bytes=1596817152 exec_ms=30.806 exec_ms_per_compute=0.5311 encode_ms=18.013 gbs=51.83
+OPPROFILE ctx=1 computes=58 class=other commands=63385 nodes=322775 bytes=848427386712 exec_ms=2141.610 exec_ms_per_compute=36.9243 encode_ms=345.055 gbs=396.16
+OPPROFILE ctx=1 computes=59 class=attention commands=2784 nodes=2784 bytes=27625853952 exec_ms=268.165 exec_ms_per_compute=4.5452 encode_ms=17.243 gbs=103.02
+OPPROFILE ctx=1 computes=59 class=matmul commands=51794 nodes=62234 bytes=1011610049632 exec_ms=2080.209 exec_ms_per_compute=35.2578 encode_ms=233.349 gbs=486.30
+OPPROFILE ctx=1 computes=59 class=recurrent commands=16588 nodes=30624 bytes=11356602432 exec_ms=82.507 exec_ms_per_compute=1.3984 encode_ms=69.680 gbs=137.64
+OPPROFILE ctx=1 computes=59 class=kv_write commands=4350 nodes=5568 bytes=1597211136 exec_ms=31.274 exec_ms_per_compute=0.5301 encode_ms=18.325 gbs=51.07
+OPPROFILE ctx=1 computes=59 class=other commands=64497 nodes=328425 bytes=848635912272 exec_ms=2148.433 exec_ms_per_compute=36.4141 encode_ms=350.701 gbs=395.00
+OPPROFILE ctx=1 computes=60 class=attention commands=2832 nodes=2832 bytes=27764073984 exec_ms=269.532 exec_ms_per_compute=4.4922 encode_ms=17.538 gbs=103.01
+OPPROFILE ctx=1 computes=60 class=matmul commands=52687 nodes=63307 bytes=1027840803824 exec_ms=2090.547 exec_ms_per_compute=34.8424 encode_ms=237.384 gbs=491.66
+OPPROFILE ctx=1 computes=60 class=recurrent commands=16874 nodes=31152 bytes=11375770944 exec_ms=83.420 exec_ms_per_compute=1.3903 encode_ms=70.887 gbs=136.37
+OPPROFILE ctx=1 computes=60 class=kv_write commands=4425 nodes=5664 bytes=1597605120 exec_ms=31.741 exec_ms_per_compute=0.5290 encode_ms=18.636 gbs=50.33
+OPPROFILE ctx=1 computes=60 class=other commands=65609 nodes=334075 bytes=848844437832 exec_ms=2155.227 exec_ms_per_compute=35.9204 encode_ms=356.875 gbs=393.85
+OPPROFILE ctx=1 computes=61 class=attention commands=2880 nodes=2880 bytes=27902294016 exec_ms=270.907 exec_ms_per_compute=4.4411 encode_ms=17.791 gbs=103.00
+OPPROFILE ctx=1 computes=61 class=matmul commands=53580 nodes=64380 bytes=1044071558016 exec_ms=2100.949 exec_ms_per_compute=34.4418 encode_ms=241.090 gbs=496.95
+OPPROFILE ctx=1 computes=61 class=recurrent commands=17160 nodes=31680 bytes=11394939456 exec_ms=84.296 exec_ms_per_compute=1.3819 encode_ms=72.038 gbs=135.18
+OPPROFILE ctx=1 computes=61 class=kv_write commands=4500 nodes=5760 bytes=1597999104 exec_ms=32.208 exec_ms_per_compute=0.5280 encode_ms=18.919 gbs=49.62
+OPPROFILE ctx=1 computes=61 class=other commands=66721 nodes=339725 bytes=849052963392 exec_ms=2162.042 exec_ms_per_compute=35.4433 encode_ms=362.500 gbs=392.71
+OPPROFILE ctx=1 computes=62 class=attention commands=2928 nodes=2928 bytes=28040514048 exec_ms=272.282 exec_ms_per_compute=4.3916 encode_ms=18.059 gbs=102.98
+OPPROFILE ctx=1 computes=62 class=matmul commands=54473 nodes=65453 bytes=1060302312208 exec_ms=2111.266 exec_ms_per_compute=34.0527 encode_ms=245.258 gbs=502.21
+OPPROFILE ctx=1 computes=62 class=recurrent commands=17446 nodes=32208 bytes=11414107968 exec_ms=85.160 exec_ms_per_compute=1.3736 encode_ms=73.277 gbs=134.03
+OPPROFILE ctx=1 computes=62 class=kv_write commands=4575 nodes=5856 bytes=1598393088 exec_ms=32.673 exec_ms_per_compute=0.5270 encode_ms=19.244 gbs=48.92
+OPPROFILE ctx=1 computes=62 class=other commands=67833 nodes=345375 bytes=849261488952 exec_ms=2168.826 exec_ms_per_compute=34.9811 encode_ms=368.789 gbs=391.58
+OPPROFILE ctx=1 computes=63 class=attention commands=2976 nodes=2976 bytes=28178734080 exec_ms=273.645 exec_ms_per_compute=4.3436 encode_ms=18.314 gbs=102.98
+OPPROFILE ctx=1 computes=63 class=matmul commands=55366 nodes=66526 bytes=1076533066400 exec_ms=2121.608 exec_ms_per_compute=33.6763 encode_ms=249.241 gbs=507.41
+OPPROFILE ctx=1 computes=63 class=recurrent commands=17732 nodes=32736 bytes=11433276480 exec_ms=86.029 exec_ms_per_compute=1.3655 encode_ms=74.428 gbs=132.90
+OPPROFILE ctx=1 computes=63 class=kv_write commands=4650 nodes=5952 bytes=1598787072 exec_ms=33.143 exec_ms_per_compute=0.5261 encode_ms=19.544 gbs=48.24
+OPPROFILE ctx=1 computes=63 class=other commands=68945 nodes=351025 bytes=849470014512 exec_ms=2175.626 exec_ms_per_compute=34.5337 encode_ms=374.957 gbs=390.45
+OPPROFILE ctx=1 computes=64 class=attention commands=3024 nodes=3024 bytes=28316954112 exec_ms=275.010 exec_ms_per_compute=4.2970 encode_ms=18.611 gbs=102.97
+OPPROFILE ctx=1 computes=64 class=matmul commands=56259 nodes=67599 bytes=1092763820592 exec_ms=2131.967 exec_ms_per_compute=33.3120 encode_ms=253.244 gbs=512.56
+OPPROFILE ctx=1 computes=64 class=recurrent commands=18018 nodes=33264 bytes=11452444992 exec_ms=86.896 exec_ms_per_compute=1.3578 encode_ms=75.619 gbs=131.79
+OPPROFILE ctx=1 computes=64 class=kv_write commands=4725 nodes=6048 bytes=1599181056 exec_ms=33.612 exec_ms_per_compute=0.5252 encode_ms=19.887 gbs=47.58
+OPPROFILE ctx=1 computes=64 class=other commands=70057 nodes=356675 bytes=849678540072 exec_ms=2182.441 exec_ms_per_compute=34.1006 encode_ms=381.162 gbs=389.32
+OPPROFILE ctx=1 computes=65 class=attention commands=3072 nodes=3072 bytes=28455174144 exec_ms=276.393 exec_ms_per_compute=4.2522 encode_ms=18.889 gbs=102.95
+OPPROFILE ctx=1 computes=65 class=matmul commands=57152 nodes=68672 bytes=1108994574784 exec_ms=2142.377 exec_ms_per_compute=32.9597 encode_ms=257.014 gbs=517.65
+OPPROFILE ctx=1 computes=65 class=recurrent commands=18304 nodes=33792 bytes=11471613504 exec_ms=87.783 exec_ms_per_compute=1.3505 encode_ms=76.777 gbs=130.68
+OPPROFILE ctx=1 computes=65 class=kv_write commands=4800 nodes=6144 bytes=1599575040 exec_ms=34.078 exec_ms_per_compute=0.5243 encode_ms=20.201 gbs=46.94
+OPPROFILE ctx=1 computes=65 class=other commands=71169 nodes=362325 bytes=849887065632 exec_ms=2189.231 exec_ms_per_compute=33.6805 encode_ms=386.964 gbs=388.21
+OPPROFILE ctx=1 computes=66 class=attention commands=3120 nodes=3120 bytes=28593394176 exec_ms=277.761 exec_ms_per_compute=4.2085 encode_ms=19.171 gbs=102.94
+OPPROFILE ctx=1 computes=66 class=matmul commands=58045 nodes=69745 bytes=1125225328976 exec_ms=2152.723 exec_ms_per_compute=32.6170 encode_ms=260.969 gbs=522.70
+OPPROFILE ctx=1 computes=66 class=recurrent commands=18590 nodes=34320 bytes=11490782016 exec_ms=88.650 exec_ms_per_compute=1.3432 encode_ms=77.938 gbs=129.62
+OPPROFILE ctx=1 computes=66 class=kv_write commands=4875 nodes=6240 bytes=1599969024 exec_ms=34.549 exec_ms_per_compute=0.5235 encode_ms=20.516 gbs=46.31
+OPPROFILE ctx=1 computes=66 class=other commands=72281 nodes=367975 bytes=850095591192 exec_ms=2196.025 exec_ms_per_compute=33.2731 encode_ms=393.002 gbs=387.11
+OPPROFILE ctx=1 computes=67 class=attention commands=3168 nodes=3168 bytes=28731614208 exec_ms=279.143 exec_ms_per_compute=4.1663 encode_ms=19.446 gbs=102.93
+OPPROFILE ctx=1 computes=67 class=matmul commands=58938 nodes=70818 bytes=1141456083168 exec_ms=2163.072 exec_ms_per_compute=32.2847 encode_ms=264.771 gbs=527.70
+OPPROFILE ctx=1 computes=67 class=recurrent commands=18876 nodes=34848 bytes=11509950528 exec_ms=89.525 exec_ms_per_compute=1.3362 encode_ms=79.060 gbs=128.57
+OPPROFILE ctx=1 computes=67 class=kv_write commands=4950 nodes=6336 bytes=1600363008 exec_ms=35.016 exec_ms_per_compute=0.5226 encode_ms=20.803 gbs=45.70
+OPPROFILE ctx=1 computes=67 class=other commands=73393 nodes=373625 bytes=850304116752 exec_ms=2202.805 exec_ms_per_compute=32.8777 encode_ms=398.848 gbs=386.01
+OPPROFILE ctx=1 computes=68 class=attention commands=3216 nodes=3216 bytes=28869834240 exec_ms=280.531 exec_ms_per_compute=4.1255 encode_ms=19.745 gbs=102.91
+OPPROFILE ctx=1 computes=68 class=matmul commands=59831 nodes=71891 bytes=1157686837360 exec_ms=2173.454 exec_ms_per_compute=31.9626 encode_ms=268.672 gbs=532.65
+OPPROFILE ctx=1 computes=68 class=recurrent commands=19162 nodes=35376 bytes=11529119040 exec_ms=90.391 exec_ms_per_compute=1.3293 encode_ms=80.196 gbs=127.55
+OPPROFILE ctx=1 computes=68 class=kv_write commands=5025 nodes=6432 bytes=1600756992 exec_ms=35.484 exec_ms_per_compute=0.5218 encode_ms=21.101 gbs=45.11
+OPPROFILE ctx=1 computes=68 class=other commands=74505 nodes=379275 bytes=850512642312 exec_ms=2209.670 exec_ms_per_compute=32.4951 encode_ms=404.685 gbs=384.90
+OPPROFILE ctx=1 computes=69 class=attention commands=3264 nodes=3264 bytes=29008054272 exec_ms=281.893 exec_ms_per_compute=4.0854 encode_ms=20.013 gbs=102.90
+OPPROFILE ctx=1 computes=69 class=matmul commands=60724 nodes=72964 bytes=1173917591552 exec_ms=2183.873 exec_ms_per_compute=31.6503 encode_ms=272.502 gbs=537.54
+OPPROFILE ctx=1 computes=69 class=recurrent commands=19448 nodes=35904 bytes=11548287552 exec_ms=91.256 exec_ms_per_compute=1.3225 encode_ms=81.417 gbs=126.55
+OPPROFILE ctx=1 computes=69 class=kv_write commands=5100 nodes=6528 bytes=1601150976 exec_ms=35.952 exec_ms_per_compute=0.5210 encode_ms=21.419 gbs=44.54
+OPPROFILE ctx=1 computes=69 class=other commands=75617 nodes=384925 bytes=850721167872 exec_ms=2216.464 exec_ms_per_compute=32.1227 encode_ms=410.361 gbs=383.82
+OPPROFILE ctx=1 computes=70 class=attention commands=3312 nodes=3312 bytes=29146274304 exec_ms=283.255 exec_ms_per_compute=4.0465 encode_ms=20.286 gbs=102.90
+OPPROFILE ctx=1 computes=70 class=matmul commands=61617 nodes=74037 bytes=1190148345744 exec_ms=2194.223 exec_ms_per_compute=31.3460 encode_ms=276.375 gbs=542.40
+OPPROFILE ctx=1 computes=70 class=recurrent commands=19734 nodes=36432 bytes=11567456064 exec_ms=92.119 exec_ms_per_compute=1.3160 encode_ms=82.548 gbs=125.57
+OPPROFILE ctx=1 computes=70 class=kv_write commands=5175 nodes=6624 bytes=1601544960 exec_ms=36.419 exec_ms_per_compute=0.5203 encode_ms=21.729 gbs=43.98
+OPPROFILE ctx=1 computes=70 class=other commands=76729 nodes=390575 bytes=850929693432 exec_ms=2223.261 exec_ms_per_compute=31.7609 encode_ms=416.128 gbs=382.74
+RECORDS_END server-sweep-x-cls-d0 OPPROFILE ctx=
+RECORDS_BEGIN server-sweep-x-cls-d0 OPFUSION 
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+49 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+49 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+47 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+47 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+47
+OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+49
+OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48
+RECORDS_END server-sweep-x-cls-d0 OPFUSION 
+RECORDS_BEGIN server-sweep-x-cls-d0 OPPIPE 
+RECORDS_END server-sweep-x-cls-d0 OPPIPE 
+RECORDS_BEGIN server-sweep-x-cls-d0 HOSTMARK 
+RECORDS_END server-sweep-x-cls-d0 HOSTMARK 
+RECORDS_BEGIN server-sweep-x-cls-d0 OPCMD 
+RECORDS_END server-sweep-x-cls-d0 OPCMD 
+CLASS_BEGIN
+{
+ "log": "/Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/out/server-sweep-x-cls-d0.log",
+ "window": 8,
+ "contexts": {
+  "target": {
+   "attention": {
+    "exec_ms_per_compute": 1.3716,
+    "bytes_per_compute_MB": 138.22,
+    "gbs": 100.8,
+    "nodes_per_compute": 48.0,
+    "commands_per_compute": 48.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 6.9
+   },
+   "kv_write": {
+    "exec_ms_per_compute": 0.4682,
+    "bytes_per_compute_MB": 0.39,
+    "gbs": 0.8,
+    "nodes_per_compute": 96.0,
+    "commands_per_compute": 75.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 2.4
+   },
+   "matmul": {
+    "exec_ms_per_compute": 10.3696,
+    "bytes_per_compute_MB": 16230.75,
+    "gbs": 1565.2,
+    "nodes_per_compute": 1073.0,
+    "commands_per_compute": 893.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 52.2
+   },
+   "other": {
+    "exec_ms_per_compute": 6.8044,
+    "bytes_per_compute_MB": 208.53,
+    "gbs": 30.6,
+    "nodes_per_compute": 5650.0,
+    "commands_per_compute": 1112.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 34.2
+   },
+   "recurrent": {
+    "exec_ms_per_compute": 0.8699,
+    "bytes_per_compute_MB": 19.17,
+    "gbs": 22.0,
+    "nodes_per_compute": 528.0,
+    "commands_per_compute": 286.0,
+    "window_computes": 8,
+    "computes_total": 70,
+    "share_pct": 4.4
+   },
+   "_sum_serialized_ms_per_compute": 19.884
+  }
+ },
+ "fusion_lines": 71,
+ "fusion_last": {
+  "install": "status=1 patterns=70 fusion_disable_env=unset",
+  "RMS_NORM+MUL+2": "ADD+SCALE+1",
+  "RMS_NORM+MUL+154": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "RMS_NORM+MUL+156": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+49 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+98 ADD+SCALE+196 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+49 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+2 UNARY+MUL+50",
+  "RMS_NORM+MUL+153": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "RMS_NORM+MUL+155": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+49"
+ },
+ "fusion_tail": [
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+49 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+49 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+47 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+47 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+191 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+47",
+  "OPFUSION RMS_NORM+MUL+155 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+193 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+49",
+  "OPFUSION RMS_NORM+MUL+153 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+  "OPFUSION RMS_NORM+MUL+154 UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48"
+ ]
+}
+CLASS_END
+RECORDS server-sweep-x-pipe-d0-r2 OPPROFILE ctx= count=0
+RECORDS server-sweep-x-pipe-d0-r2 OPFUSION  count=0
+RECORDS server-sweep-x-pipe-d0-r2 OPPIPE count=70
+RECORDS server-sweep-x-pipe-d0-r2 HOSTMARK count=0
+RECORDS server-sweep-x-pipe-d0-r2 OPCMD  count=0
+RECORDS_BEGIN server-sweep-x-pipe-d0-r2 OPPROFILE ctx=
+RECORDS_END server-sweep-x-pipe-d0-r2 OPPROFILE ctx=
+RECORDS_BEGIN server-sweep-x-pipe-d0-r2 OPFUSION 
+RECORDS_END server-sweep-x-pipe-d0-r2 OPFUSION 
+RECORDS_BEGIN server-sweep-x-pipe-d0-r2 OPPIPE 
+OPPIPE ctx=1 compute=1 n_cb=1 nodes=11473 since_wake=-1.000 | wake=28.666
+OPPIPE ctx=1 compute=2 n_cb=1 nodes=11593 since_wake=15.635 | wake=22.851
+OPPIPE ctx=1 compute=3 n_cb=1 nodes=11593 since_wake=491.313 | wake=1013.473
+OPPIPE ctx=1 compute=4 n_cb=1 nodes=11593 since_wake=21.469 | wake=909.856
+OPPIPE ctx=1 compute=5 n_cb=1 nodes=11593 since_wake=15.853 | wake=903.536
+OPPIPE ctx=1 compute=6 n_cb=1 nodes=11593 since_wake=48.642 | wake=1044.360
+OPPIPE ctx=1 compute=7 n_cb=1 nodes=11593 since_wake=10.130 | wake=34.231
+OPPIPE ctx=1 compute=8 n_cb=1 nodes=11473 since_wake=5.264 | wake=21.813
+OPPIPE ctx=1 compute=9 n_cb=1 nodes=11473 since_wake=0.157 | wake=21.770
+OPPIPE ctx=1 compute=10 n_cb=1 nodes=11473 since_wake=0.147 | wake=21.218
+OPPIPE ctx=1 compute=11 n_cb=1 nodes=11473 since_wake=0.135 | wake=21.029
+OPPIPE ctx=1 compute=12 n_cb=1 nodes=11473 since_wake=0.120 | wake=20.245
+OPPIPE ctx=1 compute=13 n_cb=1 nodes=11473 since_wake=0.129 | wake=19.751
+OPPIPE ctx=1 compute=14 n_cb=1 nodes=11473 since_wake=0.123 | wake=19.305
+OPPIPE ctx=1 compute=15 n_cb=1 nodes=11473 since_wake=0.136 | wake=20.050
+OPPIPE ctx=1 compute=16 n_cb=1 nodes=11473 since_wake=0.138 | wake=20.825
+OPPIPE ctx=1 compute=17 n_cb=1 nodes=11473 since_wake=0.149 | wake=20.021
+OPPIPE ctx=1 compute=18 n_cb=1 nodes=11473 since_wake=0.165 | wake=19.947
+OPPIPE ctx=1 compute=19 n_cb=1 nodes=11473 since_wake=0.152 | wake=20.014
+OPPIPE ctx=1 compute=20 n_cb=1 nodes=11473 since_wake=0.151 | wake=19.890
+OPPIPE ctx=1 compute=21 n_cb=1 nodes=11473 since_wake=0.127 | wake=19.423
+OPPIPE ctx=1 compute=22 n_cb=1 nodes=11473 since_wake=0.112 | wake=19.393
+OPPIPE ctx=1 compute=23 n_cb=1 nodes=11473 since_wake=0.139 | wake=18.746
+OPPIPE ctx=1 compute=24 n_cb=1 nodes=11473 since_wake=0.188 | wake=18.410
+OPPIPE ctx=1 compute=25 n_cb=1 nodes=11473 since_wake=0.185 | wake=18.323
+OPPIPE ctx=1 compute=26 n_cb=1 nodes=11473 since_wake=0.136 | wake=18.042
+OPPIPE ctx=1 compute=27 n_cb=1 nodes=11473 since_wake=0.118 | wake=17.857
+OPPIPE ctx=1 compute=28 n_cb=1 nodes=11473 since_wake=0.124 | wake=18.114
+OPPIPE ctx=1 compute=29 n_cb=1 nodes=11473 since_wake=0.135 | wake=18.130
+OPPIPE ctx=1 compute=30 n_cb=1 nodes=11473 since_wake=0.129 | wake=18.071
+OPPIPE ctx=1 compute=31 n_cb=1 nodes=11473 since_wake=0.137 | wake=17.915
+OPPIPE ctx=1 compute=32 n_cb=1 nodes=11473 since_wake=0.123 | wake=18.090
+OPPIPE ctx=1 compute=33 n_cb=1 nodes=11473 since_wake=0.126 | wake=17.983
+OPPIPE ctx=1 compute=34 n_cb=1 nodes=11473 since_wake=0.133 | wake=17.992
+OPPIPE ctx=1 compute=35 n_cb=1 nodes=11473 since_wake=0.131 | wake=17.909
+OPPIPE ctx=1 compute=36 n_cb=1 nodes=11473 since_wake=0.121 | wake=17.903
+OPPIPE ctx=1 compute=37 n_cb=1 nodes=11473 since_wake=0.140 | wake=18.019
+OPPIPE ctx=1 compute=38 n_cb=1 nodes=11473 since_wake=0.119 | wake=17.973
+OPPIPE ctx=1 compute=39 n_cb=1 nodes=11473 since_wake=0.118 | wake=17.711
+OPPIPE ctx=1 compute=40 n_cb=1 nodes=11473 since_wake=0.176 | wake=17.935
+OPPIPE ctx=1 compute=41 n_cb=1 nodes=11473 since_wake=0.158 | wake=18.062
+OPPIPE ctx=1 compute=42 n_cb=1 nodes=11473 since_wake=0.158 | wake=17.957
+OPPIPE ctx=1 compute=43 n_cb=1 nodes=11473 since_wake=0.156 | wake=18.021
+OPPIPE ctx=1 compute=44 n_cb=1 nodes=11473 since_wake=0.149 | wake=17.963
+OPPIPE ctx=1 compute=45 n_cb=1 nodes=11473 since_wake=0.134 | wake=17.893
+OPPIPE ctx=1 compute=46 n_cb=1 nodes=11473 since_wake=0.134 | wake=17.916
+OPPIPE ctx=1 compute=47 n_cb=1 nodes=11473 since_wake=0.152 | wake=17.931
+OPPIPE ctx=1 compute=48 n_cb=1 nodes=11473 since_wake=0.143 | wake=17.899
+OPPIPE ctx=1 compute=49 n_cb=1 nodes=11473 since_wake=0.122 | wake=17.945
+OPPIPE ctx=1 compute=50 n_cb=1 nodes=11473 since_wake=0.129 | wake=17.919
+OPPIPE ctx=1 compute=51 n_cb=1 nodes=11473 since_wake=0.127 | wake=17.898
+OPPIPE ctx=1 compute=52 n_cb=1 nodes=11473 since_wake=0.143 | wake=17.924
+OPPIPE ctx=1 compute=53 n_cb=1 nodes=11473 since_wake=0.125 | wake=17.939
+OPPIPE ctx=1 compute=54 n_cb=1 nodes=11473 since_wake=0.116 | wake=17.946
+OPPIPE ctx=1 compute=55 n_cb=1 nodes=11473 since_wake=0.132 | wake=17.924
+OPPIPE ctx=1 compute=56 n_cb=1 nodes=11473 since_wake=0.140 | wake=17.877
+OPPIPE ctx=1 compute=57 n_cb=1 nodes=11473 since_wake=0.120 | wake=17.950
+OPPIPE ctx=1 compute=58 n_cb=1 nodes=11473 since_wake=0.139 | wake=17.894
+OPPIPE ctx=1 compute=59 n_cb=1 nodes=11473 since_wake=0.112 | wake=17.954
+OPPIPE ctx=1 compute=60 n_cb=1 nodes=11473 since_wake=0.144 | wake=17.951
+OPPIPE ctx=1 compute=61 n_cb=1 nodes=11473 since_wake=0.119 | wake=17.914
+OPPIPE ctx=1 compute=62 n_cb=1 nodes=11473 since_wake=0.128 | wake=18.341
+OPPIPE ctx=1 compute=63 n_cb=1 nodes=11473 since_wake=0.120 | wake=17.935
+OPPIPE ctx=1 compute=64 n_cb=1 nodes=11473 since_wake=0.122 | wake=17.877
+OPPIPE ctx=1 compute=65 n_cb=1 nodes=11473 since_wake=0.111 | wake=17.950
+OPPIPE ctx=1 compute=66 n_cb=1 nodes=11473 since_wake=0.133 | wake=17.923
+OPPIPE ctx=1 compute=67 n_cb=1 nodes=11473 since_wake=0.127 | wake=17.966
+OPPIPE ctx=1 compute=68 n_cb=1 nodes=11473 since_wake=0.153 | wake=18.005
+OPPIPE ctx=1 compute=69 n_cb=1 nodes=11473 since_wake=0.129 | wake=17.901
+OPPIPE ctx=1 compute=70 n_cb=1 nodes=11473 since_wake=0.129 | wake=17.898
+RECORDS_END server-sweep-x-pipe-d0-r2 OPPIPE 
+RECORDS_BEGIN server-sweep-x-pipe-d0-r2 HOSTMARK 
+RECORDS_END server-sweep-x-pipe-d0-r2 HOSTMARK 
+RECORDS_BEGIN server-sweep-x-pipe-d0-r2 OPCMD 
+RECORDS_END server-sweep-x-pipe-d0-r2 OPCMD 
+TIMELINE_BEGIN
+{
+ "log": "/Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/out/server-sweep-x-pipe-d0-r2.log",
+ "steps_parsed": 0,
+ "steps_regular": 0,
+ "steps_used": 0,
+ "avg": {
+  "step_ms": null,
+  "verify_wake_ms": null,
+  "verify_gpu_busy_ms": null,
+  "verify_first_gpu_start_ms": null,
+  "verify_host_encode_ms": null,
+  "verify_since_wake_ms": null,
+  "h0_verify_wake_to_inject_t0": null,
+  "small_wake_ms": null,
+  "small_gpu_busy_ms": null,
+  "small_first_gpu_start_ms": null,
+  "g1_inject_wake_to_draft_t0": null,
+  "draft_wake_ms": null,
+  "draft_gpu_busy_ms": null,
+  "draft_first_gpu_start_ms": null,
+  "h1_draft_wake_to_next_verify_t0": null,
+  "draft_nodes": null,
+  "small_nodes": null,
+  "draft_n_buf": null
+ },
+ "last_step": null,
+ "split_avg_ms": {},
+ "last_step_marks_ms": null
+}
+TIMELINE_END
+RECORDS server-sweep-x-pipe-d0 OPPROFILE ctx= count=0
+RECORDS server-sweep-x-pipe-d0 OPFUSION  count=0
+RECORDS server-sweep-x-pipe-d0 OPPIPE count=70
+RECORDS server-sweep-x-pipe-d0 HOSTMARK count=0
+RECORDS server-sweep-x-pipe-d0 OPCMD  count=0
+RECORDS_BEGIN server-sweep-x-pipe-d0 OPPROFILE ctx=
+RECORDS_END server-sweep-x-pipe-d0 OPPROFILE ctx=
+RECORDS_BEGIN server-sweep-x-pipe-d0 OPFUSION 
+RECORDS_END server-sweep-x-pipe-d0 OPFUSION 
+RECORDS_BEGIN server-sweep-x-pipe-d0 OPPIPE 
+OPPIPE ctx=1 compute=1 n_cb=1 nodes=11473 since_wake=-1.000 | wake=28.827
+OPPIPE ctx=1 compute=2 n_cb=1 nodes=11593 since_wake=13.266 | wake=22.753
+OPPIPE ctx=1 compute=3 n_cb=1 nodes=11593 since_wake=529.804 | wake=950.641
+OPPIPE ctx=1 compute=4 n_cb=1 nodes=11593 since_wake=15.217 | wake=826.987
+OPPIPE ctx=1 compute=5 n_cb=1 nodes=11593 since_wake=13.015 | wake=816.292
+OPPIPE ctx=1 compute=6 n_cb=1 nodes=11593 since_wake=44.269 | wake=943.905
+OPPIPE ctx=1 compute=7 n_cb=1 nodes=11593 since_wake=9.083 | wake=30.829
+OPPIPE ctx=1 compute=8 n_cb=1 nodes=11473 since_wake=5.171 | wake=18.573
+OPPIPE ctx=1 compute=9 n_cb=1 nodes=11473 since_wake=0.142 | wake=18.023
+OPPIPE ctx=1 compute=10 n_cb=1 nodes=11473 since_wake=0.131 | wake=17.802
+OPPIPE ctx=1 compute=11 n_cb=1 nodes=11473 since_wake=0.132 | wake=17.912
+OPPIPE ctx=1 compute=12 n_cb=1 nodes=11473 since_wake=0.123 | wake=17.805
+OPPIPE ctx=1 compute=13 n_cb=1 nodes=11473 since_wake=0.127 | wake=17.908
+OPPIPE ctx=1 compute=14 n_cb=1 nodes=11473 since_wake=0.121 | wake=17.893
+OPPIPE ctx=1 compute=15 n_cb=1 nodes=11473 since_wake=0.145 | wake=17.896
+OPPIPE ctx=1 compute=16 n_cb=1 nodes=11473 since_wake=0.154 | wake=17.977
+OPPIPE ctx=1 compute=17 n_cb=1 nodes=11473 since_wake=0.144 | wake=17.854
+OPPIPE ctx=1 compute=18 n_cb=1 nodes=11473 since_wake=0.146 | wake=17.883
+OPPIPE ctx=1 compute=19 n_cb=1 nodes=11473 since_wake=0.149 | wake=17.919
+OPPIPE ctx=1 compute=20 n_cb=1 nodes=11473 since_wake=0.157 | wake=17.879
+OPPIPE ctx=1 compute=21 n_cb=1 nodes=11473 since_wake=0.153 | wake=17.897
+OPPIPE ctx=1 compute=22 n_cb=1 nodes=11473 since_wake=0.121 | wake=17.826
+OPPIPE ctx=1 compute=23 n_cb=1 nodes=11473 since_wake=0.141 | wake=17.862
+OPPIPE ctx=1 compute=24 n_cb=1 nodes=11473 since_wake=0.131 | wake=17.885
+OPPIPE ctx=1 compute=25 n_cb=1 nodes=11473 since_wake=0.142 | wake=17.828
+OPPIPE ctx=1 compute=26 n_cb=1 nodes=11473 since_wake=0.138 | wake=17.833
+OPPIPE ctx=1 compute=27 n_cb=1 nodes=11473 since_wake=0.135 | wake=17.889
+OPPIPE ctx=1 compute=28 n_cb=1 nodes=11473 since_wake=0.124 | wake=17.835
+OPPIPE ctx=1 compute=29 n_cb=1 nodes=11473 since_wake=0.130 | wake=17.932
+OPPIPE ctx=1 compute=30 n_cb=1 nodes=11473 since_wake=0.120 | wake=17.836
+OPPIPE ctx=1 compute=31 n_cb=1 nodes=11473 since_wake=0.142 | wake=17.948
+OPPIPE ctx=1 compute=32 n_cb=1 nodes=11473 since_wake=0.131 | wake=17.929
+OPPIPE ctx=1 compute=33 n_cb=1 nodes=11473 since_wake=0.136 | wake=17.859
+OPPIPE ctx=1 compute=34 n_cb=1 nodes=11473 since_wake=0.142 | wake=17.777
+OPPIPE ctx=1 compute=35 n_cb=1 nodes=11473 since_wake=0.117 | wake=17.883
+OPPIPE ctx=1 compute=36 n_cb=1 nodes=11473 since_wake=0.137 | wake=17.874
+OPPIPE ctx=1 compute=37 n_cb=1 nodes=11473 since_wake=0.162 | wake=17.870
+OPPIPE ctx=1 compute=38 n_cb=1 nodes=11473 since_wake=0.126 | wake=17.863
+OPPIPE ctx=1 compute=39 n_cb=1 nodes=11473 since_wake=0.132 | wake=17.710
+OPPIPE ctx=1 compute=40 n_cb=1 nodes=11473 since_wake=0.184 | wake=17.844
+OPPIPE ctx=1 compute=41 n_cb=1 nodes=11473 since_wake=0.135 | wake=17.930
+OPPIPE ctx=1 compute=42 n_cb=1 nodes=11473 since_wake=0.116 | wake=17.817
+OPPIPE ctx=1 compute=43 n_cb=1 nodes=11473 since_wake=0.122 | wake=17.821
+OPPIPE ctx=1 compute=44 n_cb=1 nodes=11473 since_wake=0.105 | wake=17.859
+OPPIPE ctx=1 compute=45 n_cb=1 nodes=11473 since_wake=0.130 | wake=17.917
+OPPIPE ctx=1 compute=46 n_cb=1 nodes=11473 since_wake=0.134 | wake=17.874
+OPPIPE ctx=1 compute=47 n_cb=1 nodes=11473 since_wake=0.119 | wake=17.796
+OPPIPE ctx=1 compute=48 n_cb=1 nodes=11473 since_wake=0.118 | wake=17.868
+OPPIPE ctx=1 compute=49 n_cb=1 nodes=11473 since_wake=0.127 | wake=17.842
+OPPIPE ctx=1 compute=50 n_cb=1 nodes=11473 since_wake=0.115 | wake=17.906
+OPPIPE ctx=1 compute=51 n_cb=1 nodes=11473 since_wake=0.135 | wake=17.794
+OPPIPE ctx=1 compute=52 n_cb=1 nodes=11473 since_wake=0.115 | wake=17.873
+OPPIPE ctx=1 compute=53 n_cb=1 nodes=11473 since_wake=0.136 | wake=17.859
+OPPIPE ctx=1 compute=54 n_cb=1 nodes=11473 since_wake=0.130 | wake=17.819
+OPPIPE ctx=1 compute=55 n_cb=1 nodes=11473 since_wake=0.145 | wake=17.878
+OPPIPE ctx=1 compute=56 n_cb=1 nodes=11473 since_wake=0.136 | wake=17.957
+OPPIPE ctx=1 compute=57 n_cb=1 nodes=11473 since_wake=0.171 | wake=17.958
+OPPIPE ctx=1 compute=58 n_cb=1 nodes=11473 since_wake=0.147 | wake=17.933
+OPPIPE ctx=1 compute=59 n_cb=1 nodes=11473 since_wake=0.144 | wake=17.884
+OPPIPE ctx=1 compute=60 n_cb=1 nodes=11473 since_wake=0.167 | wake=17.877
+OPPIPE ctx=1 compute=61 n_cb=1 nodes=11473 since_wake=0.128 | wake=17.845
+OPPIPE ctx=1 compute=62 n_cb=1 nodes=11473 since_wake=0.125 | wake=17.855
+OPPIPE ctx=1 compute=63 n_cb=1 nodes=11473 since_wake=0.113 | wake=17.932
+OPPIPE ctx=1 compute=64 n_cb=1 nodes=11473 since_wake=0.130 | wake=17.826
+OPPIPE ctx=1 compute=65 n_cb=1 nodes=11473 since_wake=0.126 | wake=17.918
+OPPIPE ctx=1 compute=66 n_cb=1 nodes=11473 since_wake=0.126 | wake=17.825
+OPPIPE ctx=1 compute=67 n_cb=1 nodes=11473 since_wake=0.125 | wake=17.875
+OPPIPE ctx=1 compute=68 n_cb=1 nodes=11473 since_wake=0.130 | wake=17.798
+OPPIPE ctx=1 compute=69 n_cb=1 nodes=11473 since_wake=0.113 | wake=17.906
+OPPIPE ctx=1 compute=70 n_cb=1 nodes=11473 since_wake=0.170 | wake=17.772
+RECORDS_END server-sweep-x-pipe-d0 OPPIPE 
+RECORDS_BEGIN server-sweep-x-pipe-d0 HOSTMARK 
+RECORDS_END server-sweep-x-pipe-d0 HOSTMARK 
+RECORDS_BEGIN server-sweep-x-pipe-d0 OPCMD 
+RECORDS_END server-sweep-x-pipe-d0 OPCMD 
+TIMELINE_BEGIN
+{
+ "log": "/Users/jdumay/skippy-fleet-hillclimb/r34-local/gate/out/server-sweep-x-pipe-d0.log",
+ "steps_parsed": 0,
+ "steps_regular": 0,
+ "steps_used": 0,
+ "avg": {
+  "step_ms": null,
+  "verify_wake_ms": null,
+  "verify_gpu_busy_ms": null,
+  "verify_first_gpu_start_ms": null,
+  "verify_host_encode_ms": null,
+  "verify_since_wake_ms": null,
+  "h0_verify_wake_to_inject_t0": null,
+  "small_wake_ms": null,
+  "small_gpu_busy_ms": null,
+  "small_first_gpu_start_ms": null,
+  "g1_inject_wake_to_draft_t0": null,
+  "draft_wake_ms": null,
+  "draft_gpu_busy_ms": null,
+  "draft_first_gpu_start_ms": null,
+  "h1_draft_wake_to_next_verify_t0": null,
+  "draft_nodes": null,
+  "small_nodes": null,
+  "draft_n_buf": null
+ },
+ "last_step": null,
+ "split_avg_ms": {},
+ "last_step_marks_ms": null
+}
+TIMELINE_END
+[15:03:52] end of the timed phase: load: 3.59 3.16 2.37; thermal record: No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;
+[15:03:52] dumping raw results into the job log
+RAWRESULT result-sweep-d0 INKLING2_RESULT {"tag": "sweep-d0", "depth": "0", "reps": 1, "median_tps": 55.03606172425361, "min_tps": 55.03606172425361, "max_tps": 55.03606172425361, "median_ttft": 3.7746577499999994, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+RAWRESULT result-sweep-x-cls-d0-r2 INKLING2_RESULT {"tag": "sweep-x-cls-d0-r2", "depth": "0", "reps": 1, "median_tps": 39.73048854626773, "min_tps": 39.73048854626773, "max_tps": 39.73048854626773, "median_ttft": 3.910357625, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+RAWRESULT result-sweep-x-cls-d0 INKLING2_RESULT {"tag": "sweep-x-cls-d0", "depth": "0", "reps": 1, "median_tps": 43.81148820671233, "min_tps": 43.81148820671233, "max_tps": 43.81148820671233, "median_ttft": 3.666678875, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+RAWRESULT result-sweep-x-pipe-d0-r2 INKLING2_RESULT {"tag": "sweep-x-pipe-d0-r2", "depth": "0", "reps": 1, "median_tps": 53.29971784990631, "min_tps": 53.29971784990631, "max_tps": 53.29971784990631, "median_ttft": 4.0267965420000005, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+RAWRESULT result-sweep-x-pipe-d0 INKLING2_RESULT {"tag": "sweep-x-pipe-d0", "depth": "0", "reps": 1, "median_tps": 55.26213990794907, "min_tps": 55.26213990794907, "max_tps": 55.26213990794907, "median_ttft": 3.6735609159999996, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+RAWRESULT result-warmup-sweep INKLING2_RESULT {"tag": "warmup-sweep", "depth": "7", "reps": 1, "median_tps": 144.2149214372047, "min_tps": 144.2149214372047, "max_tps": 144.2149214372047, "median_ttft": 3.416479667, "draft_n": 55, "draft_n_accepted": 55, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.04.016.208 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.04.016.208 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.04.016.762 I init: DFlash target features via device buffer"]}
+[15:03:52] collecting results
+NLMARK sweep-d0 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+NLMARK sweep-x-cls-d0 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+NLMARK sweep-x-cls-d0-r2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+NLMARK sweep-x-pipe-d0 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+NLMARK sweep-x-pipe-d0-r2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+NLMARK warmup-sweep {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+{
+ "candidate": "m3uns-c2-local-gate",
+ "node": {
+  "model": "Mac17,7",
+  "brand": "Apple M5 Max",
+  "mem_gb": 128,
+  "host": "carbon.lan"
+ },
+ "samples": {},
+ "stats": {},
+ "min_max": {
+  "sweep-d0": [
+   55.03606172425361,
+   55.03606172425361
+  ],
+  "sweep-x-cls-d0-r2": [
+   39.73048854626773,
+   39.73048854626773
+  ],
+  "sweep-x-cls-d0": [
+   43.81148820671233,
+   43.81148820671233
+  ],
+  "sweep-x-pipe-d0-r2": [
+   53.29971784990631,
+   53.29971784990631
+  ],
+  "sweep-x-pipe-d0": [
+   55.26213990794907,
+   55.26213990794907
+  ],
+  "warmup-sweep": [
+   144.2149214372047,
+   144.2149214372047
+  ]
+ },
+ "compare_new_minus_old": {},
+ "ids_sha": {
+  "sweep-d0": [
+   "280359ac9279c7e0"
+  ],
+  "sweep-x-cls-d0-r2": [
+   "280359ac9279c7e0"
+  ],
+  "sweep-x-cls-d0": [
+   "280359ac9279c7e0"
+  ],
+  "sweep-x-pipe-d0-r2": [
+   "280359ac9279c7e0"
+  ],
+  "sweep-x-pipe-d0": [
+   "280359ac9279c7e0"
+  ],
+  "warmup-sweep": [
+   "280359ac9279c7e0"
+  ]
+ },
+ "ids_identical": true,
+ "reps_per_run": {
+  "sweep-d0": 1,
+  "sweep-x-cls-d0-r2": 1,
+  "sweep-x-cls-d0": 1,
+  "sweep-x-pipe-d0-r2": 1,
+  "sweep-x-pipe-d0": 1,
+  "warmup-sweep": 1
+ },
+ "accepted": {},
+ "ttft": {
+  "sweep-d0": 3.7746577499999994,
+  "sweep-x-cls-d0-r2": 3.910357625,
+  "sweep-x-cls-d0": 3.666678875,
+  "sweep-x-pipe-d0-r2": 4.0267965420000005,
+  "sweep-x-pipe-d0": 3.6735609159999996,
+  "warmup-sweep": 3.416479667
+ },
+ "warmup_tps": {
+  "warmup-sweep": 144.2149214372047
+ },
+ "markers": {
+  "sweep-d0": {
+   "no_logits_graph": 0,
+   "no_logits_default": 0,
+   "logits_restored": 0,
+   "no_logits_ignored": 0
+  },
+  "sweep-x-cls-d0-r2": {
+   "no_logits_graph": 0,
+   "no_logits_default": 0,
+   "logits_restored": 0,
+   "no_logits_ignored": 0
+  },
+  "sweep-x-cls-d0": {
+   "no_logits_graph": 0,
+   "no_logits_default": 0,
+   "logits_restored": 0,
+   "no_logits_ignored": 0
+  },
+  "sweep-x-pipe-d0-r2": {
+   "no_logits_graph": 0,
+   "no_logits_default": 0,
+   "logits_restored": 0,
+   "no_logits_ignored": 0
+  },
+  "sweep-x-pipe-d0": {
+   "no_logits_graph": 0,
+   "no_logits_default": 0,
+   "logits_restored": 0,
+   "no_logits_ignored": 0
+  },
+  "warmup-sweep": {
+   "no_logits_graph": 0,
+   "no_logits_default": 0,
+   "logits_restored": 0,
+   "no_logits_ignored": 0
+  }
+ }
+}
+[15:03:52] done (failed arms: 0)
+GATE_RECORDS server-sweep-x-cls-d0-r2 OPPROFILE ctx= count=346
+GATE_RECORDS server-sweep-x-cls-d0-r2 OPPROFILE_LAYER  count=186
+GATE_RECORDS server-sweep-x-cls-d0-r2 OPPIPE  count=0
+GATE_RECORDS server-sweep-x-cls-d0-r2 OPFUSION  count=71
+GATE_RECORDS server-sweep-x-cls-d0 OPPROFILE ctx= count=346
+GATE_RECORDS server-sweep-x-cls-d0 OPPROFILE_LAYER  count=182
+GATE_RECORDS server-sweep-x-cls-d0 OPPIPE  count=0
+GATE_RECORDS server-sweep-x-cls-d0 OPFUSION  count=71
+GATE_RECORDS server-sweep-x-pipe-d0-r2 OPPROFILE ctx= count=0
+GATE_RECORDS server-sweep-x-pipe-d0-r2 OPPROFILE_LAYER  count=0
+GATE_RECORDS server-sweep-x-pipe-d0-r2 OPPIPE  count=70
+GATE_RECORDS server-sweep-x-pipe-d0-r2 OPFUSION  count=0
+GATE_RECORDS server-sweep-x-pipe-d0 OPPROFILE ctx= count=0
+GATE_RECORDS server-sweep-x-pipe-d0 OPPROFILE_LAYER  count=0
+GATE_RECORDS server-sweep-x-pipe-d0 OPPIPE  count=70
+GATE_RECORDS server-sweep-x-pipe-d0 OPFUSION  count=0
+r34-c2-local-gate: harness rc=0 end 2026-12-11T15:03:52Z

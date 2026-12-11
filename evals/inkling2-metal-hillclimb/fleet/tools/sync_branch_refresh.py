@@ -22,7 +22,8 @@ SRC = '/Users/jdumay/skippy-fleet-hillclimb'
 DST = SRC + '/sync-main'
 SUB = 'evals/inkling2-metal-hillclimb/fleet'
 BRANCH = 'inkling2-fleet-sync'
-BUNDLES = ['8f4a1385f678', 'e2416e016c21', 'a92194836670', 'b4c2f1b83a40', 'ea305f2f17bf', '717266a92ae1']   # round 27, round 30, the round-29 sweep, round 29 step 2, round 31, round 33 (copied once its directory exists)
+BUNDLES = ['8f4a1385f678', 'e2416e016c21', 'a92194836670', 'b4c2f1b83a40', 'ea305f2f17bf', '717266a92ae1',
+               'e56817b4c437']   # round 27, round 30, the round-29 sweep, round 29 step 2, round 31, round 33 (copied once its directory exists); round 34 c2 (the depth-0 profile job)
 # <directory> -> the files of the local correctness check that are carried: the runner and its logs
 LOCAL_CHECKS = {'r29-local': ('run.sh', 'correctness1.log', 'correctness2.log',
                               'correctness1-failed-launch.log', 'correctness1-failed-launch2.log',
@@ -36,6 +37,9 @@ LOCAL_CHECKS = {'r29-local': ('run.sh', 'correctness1.log', 'correctness2.log',
                 # the round-33 gate (the PR table bench: two queues prepared from the checkout, four arms at depth 0 and 7): the runner,
                 # the harness derivation, the harness and the passing log (no build directory, no server log)
                 'r33-local/gate': ('run.sh', 'make_harness.py', 'run_ab_prbench.sh', 'correctness.log'),
+                # the round-34 c2 gate (the profile job's configuration: the checkout's own queue + the fourteen kept patches, the depth
+                # sweep at depth 0 with the instrumented arms): the runner, the derived harness, the passing log and the failed setup run
+                'r34-local/gate': ('run.sh', 'run_ab_sync.sh', 'correctness.log', 'correctness-run1-failed-setup.log'),
                 # the self-test outputs of the r30_closeout H0 fix of 2026-12-10T14:45Z: the new checks FAIL on the old text builders, PASS after
                 # ... and of the self-test repair of 2026-12-10T20:19Z (the stale check; the write path unchanged)
                 'recovery-src': ('r30-closeout-selftest-before-fix.txt', 'r30-closeout-selftest-after-fix.txt',
