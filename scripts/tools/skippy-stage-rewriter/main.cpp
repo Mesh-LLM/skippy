@@ -256,7 +256,9 @@ bool isLayerDomainLoop(const ForStmt *loop) {
   if (containsLayerBound(condition->getRHS())) {
     return true;
   }
-  const auto *body = llvm::dyn_cast_or_null<CompoundStmt>(loop->getBody());
+  // The body is checked directly: an unbraced loop body is still a domain
+  // the visit plan must recognize, so it refuses rather than skips it.
+  const Stmt *body = loop->getBody();
   return body != nullptr && containsName(body, "layers");
 }
 
@@ -1037,7 +1039,13 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
         : counter_(counter), sm_(sm), lang_(lang) {}
     bool VisitVarDecl(VarDecl *decl) {
       if (decl == counter_ && decl->hasInit()) {
-        zero_local_ =
+        // Automatic local only: a function-local static survives the first
+        // construction, so the next graph's ordinals would start past zero.
+        // The initializer must therefore run once per graph construction.
+        const bool per_construction =
+            decl->isLocalVarDecl() && decl->hasLocalStorage() &&
+            decl->getStorageClass() != clang::SC_Static;
+        zero_local_ = per_construction &&
             sourceText(decl->getInit()->getSourceRange(), sm_, lang_) == "0";
       }
       return true;
@@ -1131,24 +1139,58 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
       };
       if ((is_counter(operation->getLHS()) && names_layers(operation->getRHS())) ||
           (is_counter(operation->getRHS()) && names_layers(operation->getLHS()))) {
-        // A comparison proves the visit space only when its result governs
-        // control flow: a conditional, a loop condition, a switch case, or
-        // a returned value (an assertion's failure path). A discarded
-        // comparison proves nothing about the visit count, and the stage
-        // validator backstop must not be what catches the proof's own gap.
-        reaches_ = enforced(operation);
+        // A comparison proves the visit space only when a mismatch cannot
+        // proceed: it must either return the verdict (assertion style) or
+        // govern an `if` whose mismatch branch does not fall through. A
+        // comparison that merely reports a mismatch, or that is discarded,
+        // proves nothing about the visit count.
+        reaches_ = reaches_ || enforced(operation);
       }
       return true;
     }
     bool found() const { return reaches_; }
 
   private:
-    // Whether the comparison's result reaches a control-flow decision
-    // between the comparison and the statement that governs it: an
-    // if/while/do/for/switch condition (possibly under `!`, a paren, an
-    // implicit cast, or `&&`/`||`), a conditional's condition, or a
-    // returned value.
+    // A statement sequence that cannot fall through normally: a return, a
+    // throw, or an abort/trap call, possibly behind a block whose last
+    // statement has that effect. A `continue` or `break` only leaves the
+    // enclosing loop, so the construction would still finish with the
+    // mismatch unproven and neither counts.
+    static bool terminates(const Stmt *statement) {
+      if (statement == nullptr) {
+        return false;
+      }
+      if (const auto *body = llvm::dyn_cast<CompoundStmt>(statement)) {
+        const Stmt *last = nullptr;
+        for (const Stmt *child : body->body()) {
+          last = child;
+        }
+        return last != nullptr && terminates(last);
+      }
+      if (llvm::isa<clang::ReturnStmt, clang::CXXThrowExpr>(statement)) {
+        return true;
+      }
+      const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+      if (expression == nullptr) {
+        return false;
+      }
+      const auto *call = llvm::dyn_cast<CallExpr>(
+          expression->IgnoreParenImpCasts());
+      if (call == nullptr) {
+        return false;
+      }
+      const FunctionDecl *callee = call->getDirectCallee();
+      return callee != nullptr &&
+             llvm::StringRef(callee->getNameAsString()).ends_with("abort");
+    }
+
+    // Whether a mismatch of this comparison provably stops the construction.
+    // The comparison must govern an `if` and the branch reached on mismatch
+    // must not fall through, or the comparison must be returned so a false
+    // verdict rejects the count. `!` flips which branch is the failure path;
+    // `&&`/`||` leave the polarity unknowable and are refused.
     bool enforced(const BinaryOperator *operation) const {
+      bool negated = false;
       const Stmt *current = operation;
       for (unsigned depth = 0; depth < 32; ++depth) {
         const auto parents = context_.getParents(*current);
@@ -1159,23 +1201,15 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
         if (parent.get<clang::ReturnStmt>() != nullptr) {
           return true;
         }
-        if (const auto *expression = parent.get<clang::ConditionalOperator>()) {
-          return expression->getCond() == current;
-        }
         if (const auto *statement = parent.get<IfStmt>()) {
-          return statement->getCond() == current;
-        }
-        if (const auto *statement = parent.get<clang::WhileStmt>()) {
-          return statement->getCond() == current;
-        }
-        if (const auto *statement = parent.get<clang::DoStmt>()) {
-          return statement->getCond() == current;
-        }
-        if (const auto *statement = parent.get<clang::ForStmt>()) {
-          return statement->getCond() == current;
-        }
-        if (const auto *statement = parent.get<clang::SwitchStmt>()) {
-          return statement->getCond() == current;
+          if (statement->getCond() != current) {
+            return false;
+          }
+          const bool mismatch_is_then =
+              operation->getOpcode() == clang::BO_NE ? !negated : negated;
+          const Stmt *failure =
+              mismatch_is_then ? statement->getThen() : statement->getElse();
+          return terminates(failure);
         }
         const Expr *expression = parent.get<Expr>();
         if (expression == nullptr) {
@@ -1185,12 +1219,7 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
           if (unary->getOpcode() != clang::UO_LNot) {
             return false;
           }
-        } else if (const auto *binary =
-                       llvm::dyn_cast<BinaryOperator>(expression)) {
-          if (binary->getOpcode() != clang::BO_LAnd &&
-              binary->getOpcode() != clang::BO_LOr) {
-            return false;
-          }
+          negated = !negated;
         } else if (!llvm::isa<clang::ImplicitCastExpr, clang::ParenExpr,
                               clang::FullExpr>(expression)) {
           return false;
@@ -1215,12 +1244,13 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
   // inside another loop, which would repeat one slot's work per iteration.
   //
   // Every path to a `continue` must have executed the domain's snapshot and,
-  // after it, a rebuild of the carried activation. Source offsets cannot
-  // prove that: a rebuild placed inside a conditional can carry a lower
-  // offset than a `continue` that skips the very branch holding it. Walk the
-  // body branch by branch instead, tracking what each path has executed,
-  // and intersect the branches of a conditional so only facts that hold on
-  // every path satisfy a `continue`.
+  // after it, a rebuild of the carried activation, and a path that falls out
+  // of the body must have done the same so the next domain entry starts from
+  // this slot's output. Source offsets cannot prove that: a rebuild placed
+  // inside a conditional can carry a lower offset than a `continue` that
+  // skips the very branch holding it. Walk the body branch by branch instead,
+  // tracking what each path has executed, and intersect the branches of a
+  // conditional so only facts that hold on every path satisfy a `continue`.
   class ContinuePaths final {
   public:
     struct path_state {
@@ -1231,13 +1261,18 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
     ContinuePaths(const CompoundStmt *body, llvm::StringRef carried,
                   const BinaryOperator *snapshot, ASTContext &context)
         : carried_(carried), snapshot_(snapshot), context_(context) {
-      walk(body, {});
+      // Walk once, after every flag is initialized: the walk records the
+      // exit state and may set `refused_`.
+      exit_ = walk(body, {});
     }
 
     bool refused() const { return refused_; }
     const std::vector<const ContinueStmt *> &observed() const {
       return observed_;
     }
+    // State of the path that falls out of the body; nullopt when every path
+    // jumps (a `continue` or a proven nonlocal exit).
+    const std::optional<path_state> &exit_state() const { return exit_; }
 
   private:
     static void merge(path_state &into, const path_state &branch) {
@@ -1300,9 +1335,12 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
           }
           return taken ? *taken : *skipped;
         }
-        merge(state, *taken);
-        merge(state, *skipped);
-        return state;
+        // Join the two arm exits directly: the entry state must not widen
+        // the intersection, or an arm-only rebuild would be erased by the
+        // pre-snapshot entry and a later `continue` wrongly refused.
+        path_state joined = *taken;
+        merge(joined, *skipped);
+        return joined;
       }
       if (llvm::isa<clang::ForStmt, clang::WhileStmt, clang::DoStmt>(
               statement)) {
@@ -1338,33 +1376,11 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
     const BinaryOperator *snapshot_ = nullptr;
     ASTContext &context_;
     std::vector<const ContinueStmt *> observed_;
+    std::optional<path_state> exit_;
     bool refused_ = false;
   };
   for (const delegated_visit_domain &domain : domains) {
     const auto *body = llvm::cast<CompoundStmt>(domain.loop->getBody());
-    const auto snapshot_offset = fileOffset(domain.snapshot->getBeginLoc(), sm);
-    bool rebuilt_at_end = false;
-    for (const Stmt *statement : body->body()) {
-      const auto *rebuild = llvm::dyn_cast<BinaryOperator>(statement);
-      if (rebuild == nullptr || rebuild->getOpcode() != clang::BO_Assign) {
-        continue;
-      }
-      const auto *target = llvm::dyn_cast<DeclRefExpr>(
-          rebuild->getLHS()->IgnoreParenImpCasts());
-      if (target == nullptr ||
-          target->getDecl()->getNameAsString() != carried ||
-          llvm::dyn_cast<CallExpr>(rebuild->getRHS()->IgnoreParenImpCasts()) ==
-              nullptr) {
-        continue;
-      }
-      const auto offset = fileOffset(rebuild->getBeginLoc(), sm);
-      if (offset && snapshot_offset && *offset > *snapshot_offset) {
-        rebuilt_at_end = true;
-      }
-    }
-    if (!rebuilt_at_end) {
-        return std::nullopt;
-    }
     ExitVisitor exits(context, domain.loop);
     exits.TraverseStmt(const_cast<CompoundStmt *>(body));
     if (!exits.exits.empty()) {
@@ -1377,6 +1393,67 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
       // switch) cannot be proven to snapshot and rebuild on its path, and a
       // walk that missed one proves nothing about the ones it did see.
       return std::nullopt;
+    }
+    if (paths.exit_state() &&
+        !(paths.exit_state()->snapshot_seen && paths.exit_state()->rebuilt)) {
+      // The path that falls out of the body carries this slot's output into
+      // the next domain entry, so it must have snapshotted and rebuilt too.
+      return std::nullopt;
+    }
+    // Every emitted marker names the counter and the carried activation by
+    // identifier. A local with either name declared between the domain loop
+    // body and a `continue` would capture that call and record the wrong
+    // ordinal, so the plan refuses instead of emitting an ambiguous name.
+    const auto declares_name = [](const Stmt *statement, llvm::StringRef name) {
+      const auto *declaration = llvm::dyn_cast<DeclStmt>(statement);
+      if (declaration == nullptr) {
+        return false;
+      }
+      return std::any_of(
+          declaration->decls().begin(), declaration->decls().end(),
+          [name](const clang::Decl *decl) {
+            const auto *variable = llvm::dyn_cast<VarDecl>(decl);
+            return variable != nullptr &&
+                   variable->getNameAsString() == name;
+          });
+    };
+    const std::string counter_name = domain.counter->getNameAsString();
+    const auto shadowed_at = [&](const Stmt *point, llvm::StringRef name) {
+      const Stmt *current = point;
+      for (unsigned depth = 0; depth < 64; ++depth) {
+        const auto parents = context.getParents(*current);
+        if (parents.empty()) {
+          return false;
+        }
+        const Stmt *parent = parents[0].get<Stmt>();
+        if (parent == nullptr || parent == body) {
+          return false;
+        }
+        if (const auto *compound = llvm::dyn_cast<CompoundStmt>(parent)) {
+          for (const Stmt *statement : compound->body()) {
+            if (statement == current) {
+              break;
+            }
+            if (declares_name(statement, name)) {
+              return true;
+            }
+          }
+        }
+        if (const auto *loop = llvm::dyn_cast<ForStmt>(parent)) {
+          if (loop->getInit() != nullptr &&
+              declares_name(loop->getInit(), name)) {
+            return true;
+          }
+        }
+        current = parent;
+      }
+      return false;
+    };
+    for (const ContinueStmt *statement : paths.observed()) {
+      if (shadowed_at(statement, counter_name) ||
+          shadowed_at(statement, carried)) {
+        return std::nullopt;
+      }
     }
   }
 
@@ -1882,8 +1959,75 @@ std::optional<std::string> delegatedDomainIntervention(
         // intervention on it.
         const Stmt *handoffs[2] = {enclosingBlockStatement(previous, context),
                                    enclosingBlockStatement(next, context)};
+        // A write behind a constant-false condition never executes, so it
+        // cannot change the handoff and is not intervention evidence.
+        const auto constant_false = [](const Expr *condition) {
+          if (condition == nullptr) {
+            return false;
+          }
+          const Expr *normalized = condition->IgnoreParenImpCasts();
+          if (const auto *boolean =
+                  llvm::dyn_cast<clang::CXXBoolLiteralExpr>(normalized)) {
+            return !boolean->getValue();
+          }
+          if (const auto *integer =
+                  llvm::dyn_cast<clang::IntegerLiteral>(normalized)) {
+            return integer->getValue().isZero();
+          }
+          return false;
+        };
+        const auto dead_branch = [&context, &constant_false](const Stmt *node) {
+          const Stmt *current = node;
+          for (unsigned depth = 0; depth < 64; ++depth) {
+            const auto parents = context.getParents(*current);
+            if (parents.empty()) {
+              return false;
+            }
+            const Stmt *parent = parents[0].get<Stmt>();
+            if (parent == nullptr) {
+              return false;
+            }
+            if (const auto *conditional = llvm::dyn_cast<IfStmt>(parent)) {
+              if (current == conditional->getThen() &&
+                  constant_false(conditional->getCond())) {
+                return true;
+              }
+              if (current == conditional->getElse()) {
+                const Expr *condition =
+                    conditional->getCond()->IgnoreParenImpCasts();
+                if (const auto *boolean =
+                        llvm::dyn_cast<clang::CXXBoolLiteralExpr>(condition)) {
+                  if (boolean->getValue()) {
+                    return true;
+                  }
+                }
+                if (const auto *integer =
+                        llvm::dyn_cast<clang::IntegerLiteral>(condition)) {
+                  if (!integer->getValue().isZero()) {
+                    return true;
+                  }
+                }
+              }
+            }
+            if (const auto *loop = llvm::dyn_cast<ForStmt>(parent)) {
+              if (current == loop->getBody() &&
+                  constant_false(loop->getCond())) {
+                return true;
+              }
+            }
+            if (const auto *loop = llvm::dyn_cast<clang::WhileStmt>(parent)) {
+              if (current == loop->getBody() &&
+                  constant_false(loop->getCond())) {
+                return true;
+              }
+            }
+            current = parent;
+          }
+          return false;
+        };
         for (const carrier_intervention &intervention : interventions.found) {
-          if (intervention.variable != carrier) {
+          if (intervention.variable != carrier ||
+              dead_branch(intervention.node)) {
             continue;
           }
           const Stmt *statement =
@@ -1912,44 +2056,37 @@ std::optional<std::string> delegatedDomainIntervention(
   return std::nullopt;
 }
 
-// Whether every delegated visit domain carries both block-boundary markers.
-// One transform annotates the constructor's domains and the helper bodies
-// those domains call, so constructor markers alone do not prove
-// idempotence: a half-applied transform (constructor pairs without the
-// helper pairs) would pass, and its helper would then emit duplicate or
-// missing ordinals the stage validator rejects. Every delegated domain —
-// a layer-domain loop with a visit snapshot, in the constructor or in a
-// helper body its layer loops call — must hold its own marker pair.
+// Whether every delegated visit domain carries block-boundary markers in
+// the positions the generator emits: a begin marker immediately before the
+// domain's snapshot, a terminal end marker as the loop body's last
+// statement, and an end marker immediately before every loop-level
+// `continue`. One transform annotates the constructor's domains and the
+// helper bodies those domains call, so constructor markers alone do not
+// prove idempotence: a half-applied transform (constructor pairs without
+// the helper pairs) would pass, and its helper would then emit duplicate or
+// missing ordinals the stage validator rejects. A marker that merely exists
+// somewhere in the body proves nothing about the ordinal each exit records,
+// so a missing or displaced marker refuses instead.
 bool delegatedDomainsAnnotated(const CompoundStmt *constructor_body,
-                               const SourceManager &sm) {
+                               const SourceManager &sm, ASTContext &context) {
   if (constructor_body == nullptr) {
     return true;
   }
   const delegated_helpers helpers =
       delegatedHelperFunctions(constructor_body, sm);
-  class DomainMarkers final : public RecursiveASTVisitor<DomainMarkers> {
-  public:
-    bool VisitCallExpr(CallExpr *call) {
-      const auto *callee =
-          llvm::dyn_cast_or_null<FunctionDecl>(call->getDirectCallee());
-      if (callee == nullptr) {
-        return true;
-      }
-      const auto name = callee->getNameAsString();
-      if (name == "begin_block") {
-        begins = true;
-      } else if (name == "end_block") {
-        ends = true;
-      }
-      return true;
+  const auto marker_call = [](const Stmt *statement, llvm::StringRef name) {
+    const auto *expression = llvm::dyn_cast<clang::Expr>(statement);
+    if (expression == nullptr) {
+      return false;
     }
-    bool begins = false;
-    bool ends = false;
-  };
-  const auto domain_annotated = [](const CompoundStmt *body) {
-    DomainMarkers markers;
-    markers.TraverseStmt(const_cast<CompoundStmt *>(body));
-    return markers.begins && markers.ends;
+    const auto *call = llvm::dyn_cast<CallExpr>(
+        expression->IgnoreParenImpCasts());
+    if (call == nullptr) {
+      return false;
+    }
+    const auto *callee =
+        llvm::dyn_cast_or_null<FunctionDecl>(call->getDirectCallee());
+    return callee != nullptr && callee->getNameAsString() == name;
   };
   const auto collect = [&](const Stmt *scope) {
     for (const ForStmt *loop : visitCandidateLoops(scope)) {
@@ -1960,16 +2097,48 @@ bool delegatedDomainsAnnotated(const CompoundStmt *constructor_body,
       const VarDecl *counter = nullptr;
       const DeclRefExpr *activation = nullptr;
       const UnaryOperator *increment = nullptr;
-      bool snapshots = false;
+      const Stmt *snapshot = nullptr;
       for (const Stmt *statement : body->body()) {
         if (visitSnapshotAssignment(statement, &counter, &activation,
                                     &increment) != nullptr) {
-          snapshots = true;
+          snapshot = statement;
           break;
         }
       }
-      if (snapshots && !domain_annotated(body)) {
+      if (snapshot == nullptr) {
+        continue;
+      }
+      const auto &statements = body->body();
+      const auto at = std::find(statements.begin(), statements.end(), snapshot);
+      if (at == statements.begin() || !marker_call(*(at - 1), "begin_block")) {
         return false;
+      }
+      const Stmt *last_statement = nullptr;
+      for (const Stmt *statement : statements) {
+        last_statement = statement;
+      }
+      if (last_statement == nullptr ||
+          !marker_call(last_statement, "end_block")) {
+        return false;
+      }
+      ExitVisitor exits(context, loop);
+      exits.TraverseStmt(const_cast<CompoundStmt *>(body));
+      for (const ContinueStmt *statement : exits.continues) {
+        const auto parents = context.getParents(*statement);
+        if (parents.size() != 1) {
+          return false;
+        }
+        const auto *compound = parents[0].get<CompoundStmt>();
+        if (compound == nullptr) {
+          return false;
+        }
+        const auto &siblings = compound->body();
+        const auto position =
+            std::find(siblings.begin(), siblings.end(), statement);
+        if (position == siblings.begin() ||
+            !marker_call(*(position - 1), "end_block")) {
+          return false;
+        }
       }
     }
     return true;
@@ -2972,7 +3141,7 @@ public:
       // idempotence: a half-applied transform (constructor pairs without
       // the helper pairs) would pass here and its helper would emit
       // duplicate or missing ordinals at run time.
-      if (!delegatedDomainsAnnotated(constructor_body, sm)) {
+      if (!delegatedDomainsAnnotated(constructor_body, sm, context)) {
         refuse(report, "partial block-boundary annotation");
         reports_.push_back(std::move(report));
         return;

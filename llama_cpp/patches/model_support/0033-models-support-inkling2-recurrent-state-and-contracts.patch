@@ -34,12 +34,12 @@ where the rewriter emits them.
  src/skippy/block_boundaries.cpp             |  10 +-
  src/skippy/state_memory.cpp                 |   3 +
  src/skippy/tests/graph_contract_cases.cmake |  28 +++++
- src/skippy/tests/graph_contract_models.cpp  |  29 +++++-
+ src/skippy/tests/graph_contract_models.cpp  |  29 ++++-
  src/skippy/tests/noalloc_graph_planning.cpp |  15 +++
- src/skippy/tests/recurrent_retention.cpp    | 109 +++++++++++++++++---
+ src/skippy/tests/recurrent_retention.cpp    | 125 +++++++++++++++++---
  tests/test-graph-contract-fixture.h         |  11 +-
- tests/test-llama-archs.cpp                  |  67 +++++++++---
- 12 files changed, 271 insertions(+), 39 deletions(-)
+ tests/test-llama-archs.cpp                  |  67 +++++++++--
+ 12 files changed, 287 insertions(+), 39 deletions(-)
 
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
 index 32db33f3c..b76652826 100644
@@ -323,7 +323,7 @@ index 19c998e6a..d9960454a 100644
  }
  
 diff --git a/src/skippy/tests/recurrent_retention.cpp b/src/skippy/tests/recurrent_retention.cpp
-index fa982d575..0f2927903 100644
+index fa982d575..5ac556099 100644
 --- a/src/skippy/tests/recurrent_retention.cpp
 +++ b/src/skippy/tests/recurrent_retention.cpp
 @@ -158,7 +158,7 @@ Trace teacher_trace(skippy_session * session) {
@@ -416,19 +416,38 @@ index fa982d575..0f2927903 100644
      fresh_context_restore(path, config, saved, reference);
      return reference;
  }
-@@ -343,6 +380,11 @@ Trace decode_rows(skippy_model * model, const std::vector<llama_seq_id> & seqs,
+@@ -343,8 +380,30 @@ Trace decode_rows(skippy_model * model, const std::vector<llama_seq_id> & seqs,
  
  // A batch of other rows takes other kernels than a batch of one sequence on some GPU backends,
  // so this compares as live_graph_reference.h compares logits across graph shapes: 1e-5 relative.
-+// A model can amplify that arithmetic past 1e-5, so each execution's budget grows with the other
-+// execution's error against the apart rows arranged in its own listing order. The reordered
-+// execution's listing decides no grouping or rollback, so its error against those rows is the
-+// model's cross-shape arithmetic — and the reordered execution is judged under a budget grown the
-+// same way, so a wrong row can never enlarge the tolerance it is judged under.
++// That limit is qualified on its own — measured against the apart rows and never derived from the
++// executions under test — because a budget grown from either candidate lets two executions that
++// drift the same way both pass: each error enlarges the other's tolerance. The fixture models
++// measure 1.3e-6 (gemma), 1.4e-6 (qwen35) and 4.0e-6 (inkling2) against it.
  constexpr float batch_shape_limit = 1e-5f;
  
++// Both executions are judged against the apart rows, so one shared absolute budget qualifies
++// them independently. Kept as a function so the regression below can drive it with synthetic
++// deltas instead of a live decode.
++bool within_batch_shape_budget(float maximum, float order_noise) {
++    return maximum <= batch_shape_limit && order_noise <= batch_shape_limit;
++}
++
++// The earlier rule gave each execution a budget grown from the other execution's error, so a
++// correlated drift of 1e-3 in both runs raised both limits to about 4e-3 and both passed. That
++// shape must fail now, while a delta inside the qualified floor must still pass.
++void batch_shape_budget_regression() {
++    const float correlated = 1e-3f;
++    CHECK(!within_batch_shape_budget(correlated, correlated));
++    CHECK(!within_batch_shape_budget(batch_shape_limit * 4, batch_shape_limit / 2));
++    CHECK(!within_batch_shape_budget(batch_shape_limit / 2, batch_shape_limit * 4));
++    CHECK(within_batch_shape_budget(batch_shape_limit / 2, batch_shape_limit / 2));
++}
++
  float row_difference(const std::vector<float> & reference, const std::vector<float> & candidate) {
-@@ -371,54 +413,93 @@ void set_grouped_replay_environment(const char * value) {
+     CHECK(reference.size() == candidate.size());
+     return std::transform_reduce(reference.begin(), reference.end(), candidate.begin(), 0.0f,
+@@ -371,54 +430,91 @@ void set_grouped_replay_environment(const char * value) {
  // itself. The reference decodes the same tokens one sequence per batch: the rows, the rollbacks
  // each memory accepts and what the next step replays must all match. With rs_replay the steps
  // group only when LLAMA_GROUPED_UBATCH_REPLAY is set, and split as before when it is not.
@@ -515,20 +534,26 @@ index fa982d575..0f2927903 100644
 -    std::fprintf(stderr, "MIXED_STEPS retention=%u grouped=%d steps=%zu max_rel=%.9g limit=%.9g\n",
 -            retention, grouped ? 1 : 0, mixed_steps.size(), maximum, batch_shape_limit);
 -    CHECK(maximum <= batch_shape_limit);
-+    // Each budget grows with the other execution's reference-anchored error — the model's
-+    // measured cross-shape arithmetic for a listing this comparison does not decide. A wrong
-+    // grouped row no longer enlarges the tolerance it is judged under, and a wrong reordered row
-+    // is rejected outright under the same rule.
-+    const float limit = batch_shape_limit + recompute_factor * order_noise;
-+    const float reordered_limit = batch_shape_limit + recompute_factor * maximum;
++    // Both executions are judged against the apart rows under one absolute, independently
++    // qualified budget. Neither candidate's own error can enlarge the tolerance it is judged
++    // under, so a wrong grouped row and a wrong reordered row are both rejected outright, even
++    // when the two executions drift the same way.
 +    std::fprintf(stderr, "MIXED_STEPS retention=%u grouped=%d steps=%zu ubatches=%zu max_rel=%.9g "
 +            "order=%.9g limit=%.9g\n",
-+            retention, grouped ? 1 : 0, mixed_steps.size(), split_ubatches, maximum, order_noise, limit);
-+    CHECK(maximum <= limit);
-+    CHECK(order_noise <= reordered_limit);
++            retention, grouped ? 1 : 0, mixed_steps.size(), split_ubatches, maximum, order_noise,
++            batch_shape_limit);
++    CHECK(within_batch_shape_budget(maximum, order_noise));
  }
  
  void defaults(const char * path) {
+@@ -455,6 +551,7 @@ int main(int argc, char ** argv) {
+         test_backend = ggml_backend_dev_name(device);
+     }
+     std::fprintf(stderr, "TEST_BACKEND name=%s gpu=%d\n", test_backend, test_gpu);
++    batch_shape_budget_regression();
+     const char * override_depth = std::getenv("SKIPPY_RS_SEQ");
+     CHECK(override_depth == nullptr || override_depth[0] == '\0');
+     defaults(argv[1]);
 diff --git a/tests/test-graph-contract-fixture.h b/tests/test-graph-contract-fixture.h
 index 252811ec1..a1203f841 100644
 --- a/tests/test-graph-contract-fixture.h
