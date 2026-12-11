@@ -272,18 +272,23 @@ pub async fn resolve_model_artifact_with_budget(
         Some(selector) => Some(select_primary_file(selector, &repo_files)?),
         None => selection::select_default_gguf_file(&repo_files, available_bytes),
     };
-    let (format, primary_file, files, distribution_id) = if let Some(selector) = speech_selector
-    {
+    let (format, primary_file, files, distribution_id) = if let Some(selector) = speech_selector {
         let primary = select_speech_file(selector, &repo_files).ok_or_else(|| {
             anyhow::anyhow!(
                 "no speech model file '{selector}' found in {}@{source_revision}; whisper.cpp repositories publish files such as ggml-base.en.bin",
                 model_ref.repo
             )
         })?;
-        let distribution_id = normalize_speech_distribution_id(&primary.path)
-            .ok_or_else(|| anyhow::anyhow!("invalid speech artifact file name: {}", primary.path))?;
+        let distribution_id = normalize_speech_distribution_id(&primary.path).ok_or_else(|| {
+            anyhow::anyhow!("invalid speech artifact file name: {}", primary.path)
+        })?;
         let files = artifact_file_set(&primary.path, &repo_files);
-        (ModelFormat::SpeechGgml, primary.path, files, distribution_id)
+        (
+            ModelFormat::SpeechGgml,
+            primary.path,
+            files,
+            distribution_id,
+        )
     } else if let Some(gguf) = gguf {
         let distribution_id = normalize_gguf_distribution_id(&gguf.path)
             .ok_or_else(|| anyhow::anyhow!("invalid GGUF artifact file name: {}", gguf.path))?;
