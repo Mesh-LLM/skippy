@@ -530,13 +530,14 @@ impl InferenceBackend for StageOpenAiBackend {
         let model = request.model.clone();
         let encoding_format = request.encoding_format.clone();
         let backend = self.clone();
-        let token_inputs = run_blocking_generation_worker((), context.clone(), move |_| {
-            backend.prepare_embedding_inputs(request)
-        })
-        .await
-        .map_err(|error| {
-            InferenceError::backend(format!("embedding tokenization task failed: {error}"))
-        })??;
+        let (token_inputs, batched) =
+            run_blocking_generation_worker((), context.clone(), move |_| {
+                backend.prepare_embedding_inputs(request)
+            })
+            .await
+            .map_err(|error| {
+                InferenceError::backend(format!("embedding tokenization task failed: {error}"))
+            })??;
         let prompt_tokens = token_inputs.iter().map(Vec::len).sum::<usize>();
         let max_input_tokens = token_inputs.iter().map(Vec::len).max().unwrap_or_default();
         let ids = generation_ids(InferenceCacheHints::default(), None, &context);
@@ -547,6 +548,22 @@ impl InferenceBackend for StageOpenAiBackend {
                 ids,
                 max_input_tokens,
                 move |runtime, session_id| {
+                    // Validate the whole batch against the session's real batch
+                    // capacity before the first decode, so a request that will
+                    // be refused never embeds and then discards earlier inputs.
+                    let input_limit =
+                        runtime
+                            .admit_session_batch_size(session_id)
+                            .map_err(|error| {
+                                InferenceError::backend(format!(
+                                    "read embedding batch capacity: {error:#}"
+                                ))
+                            })?;
+                    non_chat::validate_embedding_token_capacity(
+                        &token_inputs,
+                        input_limit,
+                        batched,
+                    )?;
                     non_chat::collect_workload_batch(
                         token_inputs.iter().enumerate(),
                         &cancellation,

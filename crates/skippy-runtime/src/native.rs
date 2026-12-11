@@ -1190,6 +1190,14 @@ impl StageModelReader {
         unsafe { skippy_ffi::skippy_model_supports_causal_readout(self.inner.raw) }
     }
 
+    /// Number of tokens in the model vocabulary; valid ids are `0..size`.
+    ///
+    /// Callers that accept caller-supplied token ids use this to refuse ids the
+    /// native token lookup cannot index instead of passing them to a decode.
+    pub fn vocabulary_size(&self) -> Result<usize> {
+        vocabulary_size(self.inner.raw)
+    }
+
     pub fn tokenize(&self, text: &str, add_special: bool) -> Result<Vec<i32>> {
         tokenize(self.inner.raw, text, add_special)
     }

@@ -1,5 +1,69 @@
 use super::*;
 use crate::runtime_state::panic_recovery::lock_runtime;
+use skippy_inference_api::{MAX_EMBEDDING_REQUEST_TOKENS, embedding_input_error};
+
+/// Refuse token ids the native vocabulary lookup cannot index, and bound the
+/// whole request, before any decode runs.
+///
+/// Callers may supply token ids directly, so this is the only place that
+/// separates a client mistake (400) from a backend fault (502). The native
+/// decoder is only reached once every id is inside the vocabulary.
+pub(super) fn validate_embedding_tokens(
+    inputs: &[Vec<i32>],
+    vocabulary_size: usize,
+    batched: bool,
+) -> InferenceResult<()> {
+    let mut total = 0usize;
+    for (index, tokens) in inputs.iter().enumerate() {
+        let member = batched.then_some(index);
+        if tokens.is_empty() {
+            return Err(embedding_input_error(
+                member,
+                "array tokens cannot be empty",
+            ));
+        }
+        if let Some(token) = tokens
+            .iter()
+            .copied()
+            .find(|token| usize::try_from(*token).map_or(true, |token| token >= vocabulary_size))
+        {
+            return Err(embedding_input_error(
+                member,
+                format!("token id {token} is outside the vocabulary of {vocabulary_size} tokens"),
+            ));
+        }
+        total = total.saturating_add(tokens.len());
+    }
+    if total > MAX_EMBEDDING_REQUEST_TOKENS {
+        return Err(InferenceError::invalid_request(format!(
+            "Requested {total} tokens, max {MAX_EMBEDDING_REQUEST_TOKENS} tokens per request"
+        ))
+        .with_code("max_tokens_per_request")
+        .with_param("input"));
+    }
+    Ok(())
+}
+
+/// Refuse an input longer than the batch the model can decode in one pass, and
+/// state the limit so the client need not probe for it.
+pub(super) fn validate_embedding_token_capacity(
+    inputs: &[Vec<i32>],
+    input_limit: usize,
+    batched: bool,
+) -> InferenceResult<()> {
+    for (index, tokens) in inputs.iter().enumerate() {
+        if tokens.len() > input_limit {
+            return Err(embedding_input_error(
+                batched.then_some(index),
+                format!(
+                    "maximum input length is {input_limit} tokens; this input has {}",
+                    tokens.len()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Reject an invalid model descriptor before allocating any embedding sessions.
 pub(super) fn embedding_output_dimensions(dimensions: u32) -> InferenceResult<usize> {
@@ -197,28 +261,40 @@ impl StageOpenAiBackend {
         Ok(info)
     }
 
-    /// Tokenize text batches with the loaded vocabulary, preserving supplied token IDs.
+    /// Tokenize text batches with the loaded vocabulary, preserving supplied
+    /// token IDs. Returns the inputs and whether they came from a batch, so a
+    /// refusal can name the member only when there is more than one.
     pub(super) fn prepare_embedding_inputs(
         &self,
         request: EmbeddingsRequest,
-    ) -> InferenceResult<Vec<Vec<i32>>> {
+    ) -> InferenceResult<(Vec<Vec<i32>>, bool)> {
         let reader = lock_runtime(&self.runtime).model.reader();
-        match request.input {
-            EmbeddingInput::Text(text) => reader
-                .tokenize(&text, true)
-                .map(|tokens| vec![tokens])
-                .map_err(|error| InferenceError::backend(format!("tokenize embedding: {error:#}"))),
-            EmbeddingInput::Texts(texts) => texts
-                .into_iter()
-                .map(|text| {
-                    reader.tokenize(&text, true).map_err(|error| {
-                        InferenceError::backend(format!("tokenize embedding: {error:#}"))
+        let (inputs, batched) = match request.input {
+            EmbeddingInput::Text(text) => (
+                vec![reader.tokenize(&text, true).map_err(|error| {
+                    InferenceError::backend(format!("tokenize embedding: {error:#}"))
+                })?],
+                false,
+            ),
+            EmbeddingInput::Texts(texts) => (
+                texts
+                    .into_iter()
+                    .map(|text| {
+                        reader.tokenize(&text, true).map_err(|error| {
+                            InferenceError::backend(format!("tokenize embedding: {error:#}"))
+                        })
                     })
-                })
-                .collect(),
-            EmbeddingInput::Tokens(tokens) => Ok(vec![tokens]),
-            EmbeddingInput::TokenArrays(tokens) => Ok(tokens),
-        }
+                    .collect::<InferenceResult<Vec<_>>>()?,
+                true,
+            ),
+            EmbeddingInput::Tokens(tokens) => (vec![tokens], false),
+            EmbeddingInput::TokenArrays(tokens) => (tokens, true),
+        };
+        let vocabulary_size = reader.vocabulary_size().map_err(|error| {
+            InferenceError::backend(format!("read embedding vocabulary: {error:#}"))
+        })?;
+        validate_embedding_tokens(&inputs, vocabulary_size, batched)?;
+        Ok((inputs, batched))
     }
 
     /// Execute admitted blocking work with cancellation, slot ownership, and cleanup.
@@ -494,6 +570,57 @@ mod tests {
             workload_error(error).body().error.code.as_deref(),
             Some("request_cancelled")
         );
+    }
+
+    #[test]
+    /// Refuse an id the native lookup cannot index, naming the member.
+    fn embedding_tokens_are_validated_against_the_vocabulary_before_decode() {
+        super::validate_embedding_tokens(&[vec![0, 31], vec![31]], 32, true)
+            .expect("ids below the vocabulary size are valid");
+        for (inputs, location) in [
+            (vec![vec![1], vec![0, 32]], "input[1]"),
+            (vec![vec![-1]], "input[0]"),
+        ] {
+            let error = super::validate_embedding_tokens(&inputs, 32, true)
+                .expect_err("out-of-vocabulary ids must be refused");
+            assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+            assert!(error.body().error.message.contains(location));
+            assert_eq!(error.body().error.param.as_deref(), Some(location));
+        }
+    }
+
+    #[test]
+    /// Refuse a request whose inputs sum past OpenAI's per-request token cap.
+    fn embedding_request_rejects_more_than_the_total_token_cap() {
+        let tokens = vec![0; 300_001];
+        let error = super::validate_embedding_tokens(&[tokens], 32, false)
+            .expect_err("oversized request must be refused");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            error.body().error.code.as_deref(),
+            Some("max_tokens_per_request")
+        );
+    }
+
+    #[test]
+    /// Refuse an input longer than the decode capacity, and state the limit.
+    fn embedding_token_capacity_names_the_input_and_the_limit() {
+        super::validate_embedding_token_capacity(&[vec![0; 8]], 8, false)
+            .expect("an input at the limit is admitted");
+        let error = super::validate_embedding_token_capacity(&[vec![0; 9]], 8, false)
+            .expect_err("an input over the limit must be refused");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert!(
+            error
+                .body()
+                .error
+                .message
+                .contains("maximum input length is 8")
+        );
+        assert_eq!(error.body().error.param.as_deref(), Some("input"));
+        let batched = super::validate_embedding_token_capacity(&[vec![0; 8], vec![0; 9]], 8, true)
+            .expect_err("the second member exceeds the limit");
+        assert!(batched.body().error.message.contains("input[1]"));
     }
 
     #[test]
