@@ -1,4 +1,4 @@
-**Lab performance table** (rebuilt 2026-12-10T22:53:56Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
+**Lab performance table** (rebuilt 2026-12-11T03:46:27Z from `record/results/*.json`; tokens per second on the fixed test at draft depth 7; start = round 18 robust mean, now = mean of 6 runs of the standing arm; ceiling = the streaming ceiling measured in round 20; one third of the ceiling = the proposed goal, not set by the operator)
 
 | Device | Start (round 18) | Now | Change | Share of ceiling | One third of ceiling | Status |
 |---|---:|---:|---:|---:|---:|---|
@@ -45,6 +45,7 @@ Notes of the main-pin block (one per device):
 | Device | sync | full | full against sync (paired mean, se, pairs) | Against the standing number: sync, full | Decision | Label |
 |---|---:|---:|---|---|---|---|
 | M1 Ultra | 69.271 | 74.803 | +7.986 % (se 0.132 %, 6 of 6) | -3.431 %, +4.281 % | KEPT | - |
+| M2 Air | 17.516 (invalid job) | 18.748 (invalid job) | not read (invalid job) | not read (invalid job) | UNDECIDED | lower bound (node busy) |
 | M3 Ultra | 132.816 | 148.983 | +12.174 % (se 0.295 %, 6 of 6) | -13.185 %, -2.617 % | KEPT | - |
 | M5 Pro A | 97.125 | 102.405 | +5.435 % (se 0.186 %, 6 of 6) | -8.319 %, -3.335 % | KEPT | - |
 | M5 Pro B | 96.345 | 101.599 | +5.454 % (se 0.138 %, 6 of 6) | -8.637 %, -3.655 % | KEPT | - |
@@ -53,6 +54,7 @@ Notes of the main-pin block (one per device):
 Notes of the remaining-port block (one per device):
 
 - **M1 Ultra:** round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +7.986 % (se 0.132 %, 6 of 6 pairs, robust +7.986 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight
+- **M2 Air:** round 31: UNDECIDED - the job and its one re-run are both invalid (V4 spread); nothing is kept or reverted; the re-run is labelled "lower bound (node busy)"
 - **M3 Ultra:** round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +12.174 % (se 0.295 %, 6 of 6 pairs, robust +12.172 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight
 - **M5 Pro A:** round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +5.435 % (se 0.186 %, 6 of 6 pairs, robust +5.436 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight
 - **M5 Pro B:** round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +5.454 % (se 0.138 %, 6 of 6 pairs, robust +5.453 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight

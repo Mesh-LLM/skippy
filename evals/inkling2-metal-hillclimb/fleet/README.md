@@ -132,7 +132,7 @@ The M3 Ultra (2026-12-10T20:50:27Z) is KEPT: a valid job - arm spreads 0.70 % an
 106.904 and `main + ported` 132.262 tok/s, +23.721 % (se 0.139 %, 6 of 6 pairs); its
 main reference on the new pin is the `main + ported` mean.
 
-## Round 31 (six jobs submitted 2026-12-10T21:57Z, no verdict yet): the remaining port of the fleet's graph-level ops
+## Round 31 (six jobs submitted 2026-12-10T21:57Z; five devices KEPT 2026-12-10T22:53:56Z; the M2 Air UNDECIDED 2026-12-11T03:46:27Z; closed - measured at draft depth 7 only): the remaining port of the fleet's graph-level ops
 
 The seven patches of the campaign's stack that do not apply on main's pin are ported onto the
 round-30 tree and verified (`r31-local/` in the campaign workspace, branch `r31-port`, final tree
@@ -153,6 +153,19 @@ arm, the proof lines in the `full` server log only); local numbers never count. 
 when this was written, so `record/` holds no round-31 measurement yet; the verdicts are taken by
 the rule as written, per device, when the jobs end (`record/FLEET.md`, Part B,
 2026-12-10T21:56:44Z and 22:00:56Z).
+
+**The round is closed (Part B, 2026-12-10T22:53:56Z and 2026-12-11T03:46:27Z).** Read by the rule as written, per
+device, at draft depth 7 (`full` against `sync`, paired, six pairs of six on each): KEPT on the M3 Ultra (+12.174 %,
+se 0.295 %), the M1 Ultra (+7.986 %, se 0.132 %), the M5 Pro B (+5.454 %, se 0.138 %), the M5 Pro A (+5.435 %, se
+0.186 %) and the M6 b (+4.664 %, se 0.11 %). UNDECIDED on the M2 Air: its job and its one re-run are both invalid
+by the spread rule (the re-run's two arms spread 52.08 % and 49.13 % against a limit of 12 %, on a node that did
+not settle; `record/FLEET.md`, Part B, 2026-12-11T03:46:27Z).
+
+**On the no-speculation column this round measures nothing.** The seven ported patches are drafter-side: they change
+the draft graph, which runs only with a draft, and both arms of the round ran at depth 7 only (as did both arms of
+round 30). On 2026-12-11 the operator directed that the climb be decided on the no-speculation column; the seven
+patches are not carried by this change, and the only no-speculation measurement in the record is the round-33 table
+(main against this change).
 
 ## Round 33 (registered 2026-12-10T23:11:08Z; six jobs submitted 2026-12-10T23:14Z; four rows measured 2026-12-11T00:27Z; the M1 Ultra not measured 2026-12-11T01:49Z; the M2 Air measured 2026-12-11T02:19Z - five rows measured, one not measured; closed): the PR table bench, main against this change with and without speculation
 

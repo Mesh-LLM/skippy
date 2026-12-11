@@ -17,6 +17,15 @@ The operator has set one numeric target (2026-12-10T05:12Z): **the M6 target is 
 trail `record/decision-trail-m6-100tps.tsv`. The other devices keep no numeric target (one third of each ceiling remains a
 proposal only).
 
+OPERATOR DIRECTIVE 2026-12-11 (read 03:36:05Z): **"We need to stop optimizing for speculation columns."** From here on the climb is decided
+on the no-speculation column only - depth 0 of the fixed protocol (PR table: `main no speculation` against `this change no speculation`; a
+round: its two arms at depth 0). The with-speculation numbers stay measured and reported as they are; no round is chosen, kept or dropped
+on them. The fixed protocol keeps both depths until the operator's word. Consequences, in section 8 item 0: round 32 (a kernel for the
+batch-8 verify of the speculative decoder) is HELD - not registered, nothing submitted; the seven drafter-side patches of round 31 act only
+with a draft and do not enter PR #404 on the new target without the operator's word; the measured loss with speculation on the M2 Air is a
+reported fact, not a blocker (Part B 'Operator directive: the climb is decided on the no-speculation column from here', 03:42:35Z; ledger
+line 150; gbrain #1432).
+
 ## 2. What happened on 2026-12-10
 
 - About 02:57Z this Mac restarted (cause not known; the agent did not restart it) and macOS emptied /private/tmp.
@@ -181,15 +190,15 @@ Not rebuilt: the old helper scripts. They are rewritten only when needed, under 
   of Part B, and the check reads the last heading of a name. PASSED 20:19:40Z (`recovery-src/r30-closeout-selftest-after-repair.txt`); the
   real record, ledger, `verdicts.json` and lab table hashed before and after - untouched. The decision logic is not touched.
 
-## 5. Jobs (state read 2026-12-11T02:00:48Z)
+## 5. Jobs (state read 2026-12-11T03:18:29Z)
 
-In flight (read 2026-12-11T02:15:30Z; status only, never a wait): ONE - the round-31 M2 Air RE-RUN `job_7y937mapj3qddjk` (of
-`job_0e166htbzcmazs6`; running on `macbookair-jxgfd4` since 02:10:58Z; result file `fleet-r31-m2air-rerun.json`). ROUND 33 IS CLOSED
+In flight (read 2026-12-11T03:45:33Z; status only, never a wait): NONE - 76 jobs, 76 succeeded, 0 running, 0 queued, 0 UNKNOWN. NOTHING IS
+DUE (round 32 is HELD: operator directive of 2026-12-11, section 8 item 0) and NO HEARTBEAT EXISTS (item 8). ROUND 33 IS CLOSED
 (2026-12-11T02:19:10Z): FIVE ROWS MEASURED AND FILLED (M5 Pro A, M5 Pro B, M6 b, M3 Ultra - Part B 00:27:46Z, ledger lines 138-141; M2 Air -
 Part B 02:19:10Z, ledger line 147; the PR #404 body 02:17:58Z), the M1 Ultra NOT MEASURED (both of its jobs INVALID by V4; Part B 01:49:40Z,
-ledger line 145; its row stays empty with the reason under the table). 76 jobs at the read of 02:15:30Z: 75 succeeded, 1 running, 0 queued, 0
-UNKNOWN. Round 31 is CLOSED on five devices (all KEPT, 22:53:56Z) and open on the M2 Air; round 30 is CLOSED on all
-six. Heartbeat `6bc0d955` fleet-watch-22 drives the passes (item 8; created 01:31:16Z; `55458ae7` fleet-watch-21 was deleted at 01:38Z).
+ledger line 145; its row stays empty with the reason under the table). Round 31 is CLOSED on all six (five KEPT at 22:53:56Z; the M2 Air UNDECIDED at 2026-12-11T03:46:27Z - its re-run `job_7y937mapj3qddjk`
+is INVALID by V4; Part B 'Round 31 - the remaining port: the verdict on M2 Air', ledger line 151; on the no-speculation target the round is record
+only); round 30 is CLOSED on all six. THE TARGET COLUMN IS NO SPECULATION from 2026-12-11 (operator directive, section 8 item 0).
 - **Round 33 - THE ROWS (four measured 2026-12-11T00:27:46Z, the M2 Air 02:19:10Z; Part B 'Round 33 — four rows measured; the M1 Ultra's first job is INVALID by the rule as
   written: one re-run'; ledger lines 138-142; gbrain #1414-#1415; the four rows of PR #404 filled 00:23:31Z, body read back equal; the summary sentence
   'Users on Apple Silicon get faster decode' replaced by 'The effect on decode speed is measured on the six lab devices below' (reworded again 01:51:58Z, with the M1 Ultra close-out: 'measured device by device in the table below'); the M3 Ultra label and
@@ -222,9 +231,13 @@ six. Heartbeat `6bc0d955` fleet-watch-22 drives the passes (item 8; created 01:3
   pairs and faster without on 9 of 12.
   ROUND 33 IS CLOSED (02:19:10Z): five rows measured, the M1 Ultra not measured; nothing further is submitted for it (section 8, item 0).
 - **Round 31, the M2 Air: the first job `job_0e166htbzcmazs6` is INVALID (V4 spread; the node busy; Part B 23:32:25Z, ledger line 136);
-  its ONE re-run `job_7y937mapj3qddjk` is IN FLIGHT.** WHEN IT ENDS: the round-31 order below (the result file is
-  `fleet-r31-m2air-rerun.json`); `r31_closeout.py m2air` then records KEPT / NEUTRAL / REVERT; INVALID again -> UNDECIDED (the
-  tool records it with `--write`). Never a second re-run, never a second submit.
+  its ONE re-run `job_7y937mapj3qddjk` (ended before 03:45:33Z) is INVALID by V4 too.** CLOSED - UNDECIDED at 2026-12-11T03:46:27Z: spread `sync`
+  52.08 %, `full` 49.13 % (limit 12 %); the settle gave up, 1-min load 2.07; 'lower bound (node busy)'. The log is copied, reduced to
+  `fleet-r31-m2air-rerun.json` and logged to MLflow in the same step (03:46Z; run `b3cbb7a8cfff4db28cfc779dd3d286f3`); `r31_verdict.py m2air` ->
+  INVALID; `r31_closeout.py m2air --write` records UNDECIDED (Part B 'Round 31 - the remaining port: the verdict on M2 Air', ledger line 151,
+  `verdicts.json` round31 m2air, the third block of the lab table). For the record only, from the invalid re-run: `sync` 17.516, `full` 18.748
+  (paired +7.145 %, se 1.143 %, 6 of 6 - not a reading). From `verdicts.json`, the five KEPT devices (depth 7 only): M6 b +4.664 %,
+  M5 Pro A +5.435 %, M5 Pro B +5.454 %, M1 Ultra +7.986 %, M3 Ultra +12.174 %. Never a second re-run, never a second submit.
 - **Round 33 - the PR table bench: CLOSED 2026-12-11T02:19:10Z - five rows measured, the M1 Ultra NOT MEASURED (the first bullet of this section); the order that was applied to each job (section 8, item 0, the OPERATOR WORD 22:26-22:27Z sub-bullet; Part A registered
   23:11:08Z; Part B 23:18:28Z; ledger lines 131, 133).** WHEN ONE ENDS: jobs_status.py -> `bash tools/save_logs.sh
   fleet-jobs-all.json` -> `reduce.py --write <job id>` + `mlflow_export.py --write fleet-r33-<device>.json` (the same step) ->
@@ -235,8 +248,8 @@ six. Heartbeat `6bc0d955` fleet-watch-22 drives the passes (item 8; created 01:3
   INVALID on the first job: the tool prints the ONE allowed `jy rerun <job id>`; record nothing; invalid twice -> NOT MEASURED
   (ledger `ROUND_33_NOT_MEASURED`; the cells stay empty with the reason). A row with 'tokens differ at depth 0' states it next to
   the table and is FLAGGED to the operator. Never a second re-run, never a second submit, never `submit_prbench.py --write` again.
-- **Round 31 - the remaining port: FIVE OF SIX CLOSED at 22:53:56Z (all KEPT - the first bullet under "Closed"); the M2 Air: first job INVALID (V4 spread, node busy),
-  its ONE re-run `job_7y937mapj3qddjk` IN FLIGHT (the second bullet of this section). Submitted once each at 21:57:36-21:57:48Z (section 8, item 4):** M5 Pro A `job_cm1jbc7zzh222rk`
+- **Round 31 - the remaining port: CLOSED ON ALL SIX 2026-12-11T03:46:27Z (five KEPT at 22:53:56Z - the first bullet under "Closed"; the M2 Air UNDECIDED - the second
+  bullet of this section). Submitted once each at 21:57:36-21:57:48Z (section 8, item 4):** M5 Pro A `job_cm1jbc7zzh222rk`
   (`macmini-g2hg9f`), M5 Pro B `job_q1h18src5zgzjcc` (`macmini-hk732f`), M1 Ultra `job_bfcyxvbaavsyfpb` (`macstudio-2l0352`), M2 Air
   `job_0e166htbzcmazs6` (`macbookair-jxgfd4`), M3 Ultra `job_9es6h602gy5nh41` (`macstudio-4f19n3`), M6 b `job_vxe1fmtzjcaqhq5`
   (`macmini-2x4jx1`); bundle `ea305f2f17bf`, skippy `b47d9179`; 35-43 min each on the five nodes that finished; `fleet-r31-m2air.json` is the INVALID first job (for the record only); still to come: `fleet-r31-m2air-rerun.json` (the five others
@@ -273,7 +286,7 @@ Closed since the previous table:
   `llama_cpp/patches` after the twenty-eight on these five generations - nothing enters the queue without the operator's word (join
   PR #404 or a follow-up: FLAGGED). H0 (cross-pin differences, never a lever; `full` against the standing numbers on the old base):
   -3.335 % (A), -3.655 % (B), +4.281 % (M1 Ultra), -2.617 % (M3 Ultra), -12.275 % (M6 b: 64.837 against the standing 73.909).
-  The M2 Air is still running: when it ends, the WHEN ONE ENDS order of the round-31 bullet above.
+  The M2 Air ended: UNDECIDED at 2026-12-11T03:46:27Z (the round-31 bullet above).
 - **Round 30, the M3 Ultra: KEPT at 20:50:27Z by the rule AS WRITTEN** (`job_8zgegqrdxas5g8m`, started 19:59:34Z after 9 h 03 min in
   the queue, ended 20:44:43Z; VALID: `ab rc=0`, failed arms 0, the binaries differ, one ids value `280359ac9279c7e0` (55/55), the proof
   lines in all 6 `sync` runs and in no `old` run, arm spreads 0.70 % (`old`) and 0.78 % (`sync`), the node settled after 2154 s, 1-min
@@ -573,6 +586,31 @@ measured: both of its jobs are invalid by the spread rule and there is no second
 ## 8. Plan, in order
 
 0. ACTIVE - operator directive 2026-12-10T10:19Z "Sync everything with main and bench on all rows" (after "Do it" at 10:18Z).
+   - OPERATOR DIRECTIVE 2026-12-11 (read 03:36:05Z) - THE NEWEST WORD; it supersedes every older line of this file that schedules the
+     round-32 registration or decides anything on a with-speculation number: "We need to stop optimizing for speculation columns." -> THE
+     TARGET COLUMN IS NO SPECULATION (depth 0) from here: a round is chosen, kept and dropped on the no-speculation column only; the
+     with-speculation numbers stay measured and reported (PR #404 keeps its four columns), never optimised. Part B 'Operator directive: the
+     climb is decided on the no-speculation column from here' 03:42:35Z; ledger line 150 (fleet-watch OPERATOR_DIRECTIVE); gbrain #1432.
+     - What it changes: (a) ROUND 32 (the shared-read expert kernel for the batch-8 verify on the M6 b, item 4) is HELD - nothing
+       registered, built or submitted without the operator's word; (b) ROUND 31's seven drafter-side patches act only with a draft: the
+       round is recorded by the rule as written when its M2 Air re-run ends (H1 on the depth-7 runs; record only) and nothing of it enters
+       PR #404 on the new target without the operator's word; (c) the measured loss with speculation on the M2 Air (-9.631 %) is reported,
+       not a blocker: at depth 0 the M2 Air reads +1.733 %.
+     - Where the new target stands (round 33, read from the result files by `tools/r33_report.py` at 03:41Z; this change = the fourteen
+       PR entries against main, depth 0, paired): M3 Ultra +4.564 % (se 0.088 %, 6 of 6; lower bound, node busy); M5 Pro A +1.896 % (se
+       0.139 %, 6 of 6); M2 Air +1.733 % (se 0.707 %, 6 of 6; lower bound, node busy); M6 b +1.026 % (se 0.063 %, 6 of 6); M5 Pro B
+       +0.609 % (se 0.953 %, 4 of 6); the M1 Ultra not measured. NEVER MEASURED WITHOUT SPECULATION: the round-30 arm (bundle
+       `e2416e016c21`, its Metal-side patches: +7.4 %, +14.9 %, +16.3 %, +23.7 % with speculation in round 30) and the seven drafter-side
+       patches - the fourteen result files of rounds 30 and 31 hold depth-7 arms only.
+     - FLAGGED TO THE OPERATOR (never acted on): (i) the next round on the no-speculation column - recommended: a registered measurement
+       at depth 0 of the round-30 arm against its `old` arm, before any new code; (ii) the M6 target of 100 tok/s (2026-12-10T05:12Z) was
+       read with speculation (M6 b 57.658; 30.803 without) - on which column it is read now; (iii) whether a new round keeps a depth-7 arm
+       as a reported guard (the default until a word: yes, the protocol is unchanged).
+   - SYNC (pushed; tip `99e3b79a` at 02:22:04Z - round 33 CLOSED: the M2 Air measured (a loss with speculation on a busy node), five rows filled, the M1
+     Ultra not measured: the job log and the result file of the M2 Air, the MLflow run map, Part B 01:49:40Z and 02:19:10Z, ledger lines 145-147, the state file, the
+     README; `tools/branch_checks.py` PASSED - 491 files against origin/main `4df3530e`, 2 new; nothing under llama_cpp/, scripts/ or .github/ changed since
+     `ac10ed37` - the jobs' commit; PR #404's head is `99e3b79a` and its body was edited at 02:17:58Z (the M2 Air row filled, the summary states the measured
+     effect; read back equal); origin/main is unchanged at `4df3530e`; nothing rebased, nothing merged); ledger line 148; gbrain #1426.
    - SYNC (pushed; tip `2a16551b` at 01:55:41Z - round 33, the M1 Ultra NOT MEASURED: the log and the result file of its re-run, the MLflow
      run map, Part B 01:32:03Z and 01:49:40Z, ledger lines 144-145, the state file, the README; `tools/branch_checks.py` PASSED - 489 files
      against origin/main `4df3530e`, 2 new; nothing under llama_cpp/, scripts/ or .github/ changed since `ac10ed37` - the jobs' commit; PR #404's
@@ -706,7 +744,8 @@ measured: both of its jobs are invalid by the spread rule and there is no second
      job is HELD for the operator's quiet-window decision) or bisect with `INKLING2_MIX_PREP_DISABLE`, `INKLING2_CTRL_GF_DISABLE`,
      `INKLING2_ATTN_BAT_DISABLE`, each a new registration and the operator's word; plus which patches the PR carries and the M1 Ultra's new
      registration. Nothing further is submitted for round 33. NEXT OPEN ITEM: the round-31 M2 Air re-run `job_7y937mapj3qddjk` (running since
-     02:10:58Z) - the round-31 order when it ends; then the Part A registration of round 32 in a pass of its own (item 4; the operator's '5 - yes').
+     02:10:58Z) - the round-31 order when it ends; then the Part A registration of round 32 in a pass of its own (item 4; the operator's '5 - yes'). [SUPERSEDED 2026-12-11T03:36Z: the round-32 registration is HELD by the operator directive - item 0; after the close-out the heartbeat is deleted and no successor is created].
+     [DONE 2026-12-11T03:46:27Z: the re-run is INVALID by V4 -> UNDECIDED; round 31 is CLOSED on all six; no heartbeat remains - item 8].
      History - until then "NOTHING merged, NO PR opened": PR #362 (the parity branch `bc348d14`, 96 commits, CONFLICTING with main, it
      deletes main's skills) stayed the operator's review; only fourteen of its fifteen queue entries (not the docs-gate entry) and the two
      lab scripts (`job/read_bundle.sh`, `scripts/bootstrap_tools.sh`) were carried.
@@ -817,7 +856,8 @@ measured: both of its jobs are invalid by the spread rule and there is no second
      build + correctness run on the M5 Max (the real patch list; local tokens/s never count; never a self-test of a writing tool
      against the real record); (4) the specs and the jobs, submitted ONCE each; (5) a heartbeat under a new name once its jobs are in
      flight. THEN ROUND 32 (operator "5 - yes"): the shared-read expert kernel for the batch-8 verify on the M6 b (inferred upper bound
-     about +12.5 %), Part A registration first.
+     about +12.5 %), Part A registration first. HELD since 2026-12-11 (operator directive, item 0: 'We need to stop optimizing for speculation columns' - the kernel serves the
+     batch-8 verify of the speculative decoder): NOT registered, nothing submitted, until the operator's word.
    - ROUND 31 REGISTERED in Part A at 2026-12-10T20:30:15Z (`record/FLEET.md`, after the round-30 registration; source copy
      `recovery-src/part-a-r31-registered.md`; ledger line 115; gbrain #1395) BEFORE any code: arms `sync` (the round-30 stack, tree
      `07e94090`) | `full` (the same + the seven ported patches applied after the fourteen: series, widthlog, slotorder, devtokens,
@@ -886,7 +926,9 @@ measured: both of its jobs are invalid by the spread rule and there is no second
      submit whose output carries no job line stops every further submit); (d) the Part B disclosures; (e) the six jobs; (f) the
      heartbeat `b3fa46af` (item 8).
      NEXT: read each job by the rule AS WRITTEN when it ends (section 5); when all six are read, round 31 is CLOSED (the third block of
-     the lab table) - then the Part A registration of ROUND 32 in a pass of its own (operator "5 - yes"), never between two job reads.
+     the lab table) - then the Part A registration of ROUND 32 in a pass of its own (operator "5 - yes"), never between two job reads. [HELD 2026-12-11T03:36Z - item 0: not written]. DONE 2026-12-11T03:46:27Z: the M2 Air is UNDECIDED (both of its jobs INVALID by V4); round 31 is
+     CLOSED on all six - five KEPT, one UNDECIDED. On the no-speculation target (operator directive, item 0) the round is record only: the seven
+     drafter-side patches do not enter PR #404 without the operator's word.
 5. DONE - the round-27 control `job_nd8g9yykmr8d65w` (M1 Ultra) ended 13:41:38Z: reduced to `fleet-r27-m1ultra.json`; `tools/r27_verdict.py`:
    valid, H2 and H3 do not hold; recorded as EVIDENCE ONLY at 14:03:41Z (Part B + ledger line 92 + gbrain #1371; the round stays REVERTED).
    Nothing remains here. How a control on that node survives single-run dips is a question for a later registration (not decided).
@@ -895,16 +937,35 @@ measured: both of its jobs are invalid by the spread rule and there is no second
    `4a2ad5a4b759413f9e0a86874cc4b801`; gbrain #1376). The gate is read on the six devices: G1_PASS on families 10 and 11,
    G1_CLOSED on 7, 8 and 9; no job of round 29 is in flight; nothing is built for the M1 Ultra.
 7. Mirror every result to gbrain (entity `projects/skippy-inkling2-apple-silicon-performance`).
-8. Heartbeat: ACTIVE - `6bc0d955` "fleet-watch-22 (rounds 33 + 31 - the PR table bench: the M1 Ultra re-run and the M2 Air)", created
+8. Heartbeat: NONE after the pass of 2026-12-11T03:50Z - NO HEARTBEAT EXISTS, NOTHING IS POLLED (operator directive 20:05Z, 'Stop checking if
+   there's nothing going on.'): no lab job is in flight (status read 03:45:33Z: 76 jobs, 76 succeeded, 0 running, 0 queued, 0 UNKNOWN) and nothing
+   is due (round 32 is HELD - item 0, the operator directive of 2026-12-11; rounds 33 and 31 are closed). A heartbeat is created again - under a
+   NEW name, its prompt text written to `recovery-src/` first, the operator directive of 2026-12-11 carried in its text - only when the operator
+   has chosen the next round on the NO-SPECULATION column and its jobs are in flight. Everything below this bullet is HISTORY, as written.
+   - DELETED as the last step of that pass (operator-driven; it began with the directive, read 03:36:05Z), after the round-31 close-out was
+     recorded (03:46:27Z): `6bc0d955` fleet-watch-22 (8 of 14 runs used; its 03:45Z fire fell inside the pass); `d3df422e` fleet-watch-23
+     (created 03:31:26Z, verified 03:31:37Z, Part B 03:32:19Z, ledger line 149, gbrain #1431; 1 run used, the 03:45Z fire inside the pass; its
+     prompt ordered the round-32 registration, which the operator directive holds); `14a553b4` fleet-watch-24 (created 03:45:33Z by the same
+     pass, in the same minute as the status read that showed the last job had ended; name 'fleet-watch-24 (round 31 - the M2 Air re-run; round 32
+     HELD by the operator's directive)'; cron `*/15 * * * *` UTC, maxRuns 14, expiring 09:45:33Z; never fired; prompt
+     `recovery-src/heartbeat-fleet-watch-24-prompt.txt` - 8843 bytes, sha256 `d2222e68983dc26c60dea2cd80a1c6a0ef2ef03eace2a0d77c6548c0cafe7556`,
+     verified 03:45:58Z, ten of ten selected keys). Deletion: `paseo delete_heartbeat` returned success for the three between 03:49:36Z and 03:50:21Z; the three files are confirmed gone from
+     `~/.paseo/schedules/` at 03:50:21Z (no active fleet-watch schedule remains; the two schedule files left for this agent are completed ones:
+     `894d39eb` fleet-watch-7 and `4cf83a56`).
+   History - `6bc0d955` "fleet-watch-22 (rounds 33 + 31 - the PR table bench: the M1 Ultra re-run and the M2 Air)", created
    2026-12-11T01:31:16Z under a NEW name by the 01:30Z pass of `55458ae7` (fleet-watch-21, at its 8th run of 14) because three lab jobs are in
    flight: cron `*/15 * * * *` UTC, maxRuns 14, expires 2026-12-11T07:31:16Z; its prompt is `recovery-src/heartbeat-fleet-watch-22-prompt.txt`
    (read back equal; it names this file first); the ONLY heartbeat (Part B 'Heartbeat created: fleet-watch-22', 01:32:03Z; ledger line 144;
    gbrain #1422; verified 01:31:32Z: ten of ten selected keys hold - id, name, cadence, maxRuns, expiry, status, next run, the prompt equal to
    the file ignoring the trailing newline, the target agent, no run yet). The threshold below applies to it (a successor under a NEW name -
-   `fleet-watch-23` - at 8 of 14 runs, at the latest by the tenth; a fire that lands while a pass runs is a FAILED run). RUNS USED: 3 of 14
-   at 02:20Z (the 01:45Z, 02:00Z and 02:15Z fires; next fire 02:30Z; re-read the count from `~/.paseo/schedules/6bc0d955.json` at every pass). Its successor is created
-   at the 8th run (03:30Z at the earliest) and by the tenth (04:00Z) at the latest WHILE A LAB JOB IS IN FLIGHT: its prompt text is written to
-   recovery-src/ first (derived from the 22 file; the in-flight paragraph brought up to date against the status read), then
+   `fleet-watch-23` - at 8 of 14 runs, at the latest by the tenth; a fire that lands while a pass runs is a FAILED run). RUNS USED: 7 of 14
+   at 03:15Z (read 03:15:33Z: the 01:45Z to 03:15Z fires; next fire 03:30Z = the 8th; re-read the count from `~/.paseo/schedules/6bc0d955.json` at every pass). THE SUCCESSOR'S PROMPT TEXT IS
+   WRITTEN: `recovery-src/heartbeat-fleet-watch-23-prompt.txt` (written 03:17:32Z by the 03:15Z pass, the 7th run; 7272 bytes; sha256 `636e18ca6acd0194ccd694f0b27819b47777bbfc8d249aaf78566425d8e10755`;
+   derived from the verified 22 file: the in-flight paragraph as written 03:15Z - ONE job in flight, round 33 CLOSED with five rows filled and the M1 Ultra NOT
+   MEASURED, the flags including the M2 Air loss; step (2) = round 33 is closed, nothing to read; step (7) = the Part A registration of round 32 in the pass AFTER the
+   round-31 close-out, submit nothing). Its successor is created
+   at the 8th run (03:30Z at the earliest) and by the tenth (04:00Z) at the latest WHILE A LAB JOB IS IN FLIGHT or something is due (the round-32 registration):
+   re-read the 23 file's in-flight paragraph against the status read first (bring it up to date in the file if it is stale), then
    `paseo create_heartbeat` (cron `*/15 * * * *`, UTC, maxRuns 14, expiresIn 6h, prompt = the file's text), VERIFY selected keys only in
    `~/.paseo/schedules/<id>.json` (id, name, cadence, maxRuns, expiry, status, next run, the prompt equal to the file ignoring the trailing
    newline, the target agentId equal to that of `6bc0d955`), then `paseo delete_heartbeat 6bc0d955` as the LAST step of the pass (ledger line
@@ -1037,7 +1098,8 @@ Never pipe `scripts/prepare-llama.sh` into `head` (SIGPIPE leaves the bare pin; 
 print a spec's env or any key. No guard runs on the M2 Air. The M6 a co-tenant is not touched and the M6 a is not used for measurement.
 "You don't monitor ci. Move on." Record timestamps equal the real write time. A pre-registered rule is applied as
 written. A measured number comes only from a job log. End every pass with "next: X - continuing unless redirected" and
-never ask whether to continue. Say "reduce the log to a result file", not "distil".
+never ask whether to continue. Say "reduce the log to a result file", not "distil". Since the operator directive of 2026-12-11 (read 03:36:05Z) the climb is decided on the no-speculation column only: no
+round is chosen, kept or dropped on a with-speculation number; those stay measured and reported (section 8 item 0).
 
 The lab session (`jy`) expires after 48 hours (next expiry 2026-12-12T13:47:20Z). After a failed status read - `fleet-jobs-all.json`
 holding UNKNOWN entries - no verdict tool runs and no `jy rerun` is issued until the table has been re-read clean. If the session has
@@ -1113,3 +1175,8 @@ Reading the raw `jy job` record - selected keys only, never `spec`, `key`, `idem
 - 2026-12-11T01:39:40Z STATUS ONLY - nothing ended (read 01:30:31Z: 76 jobs, 73 succeeded, 2 running, 1 queued, 0 UNKNOWN): the round-33 M2 Air job job_j5wwajpn9dnrb7t still RUNNING on macbookair-jxgfd4 (since 23:25:58Z - 125 minutes at the read); the round-33 M1 Ultra RE-RUN job_p579depjn4t7w2z RUNNING on macstudio-2l0352 (since 00:35:25Z; expected to end about 01:33Z-01:45Z); the round-31 M2 Air re-run job_7y937mapj3qddjk still queued. No close-out, no record write, no push this pass; the PR table is unchanged (four rows filled, the M1 Ultra and the M2 Air open). HEARTBEAT UPKEEP: fleet-watch-22 = `6bc0d955` CREATED 01:31:16Z (cron */15 UTC, 14 runs, expires 07:31:16Z, next fire 01:45Z = its first), verified 01:31:32Z and again between 01:37:37Z and 01:38:20Z (selected keys incl. target.agentId 7e5e6443; its prompt equals recovery-src/heartbeat-fleet-watch-22-prompt.txt ignoring the trailing newline; target agent 7e5e6443); fleet-watch-21 = `55458ae7` DELETED at 01:38Z (8 of its 14 runs used; its file is gone from ~/.paseo/schedules/, confirmed 01:38:38Z; the state file item 8 deletion time corrected from the anticipated 01:33Z to 01:38Z). Recorded before the deletion: Part B 'Heartbeat created: fleet-watch-22' at 01:32:03Z, ledger line 144, gbrain #1422. OPERATOR QUESTION 'I thought the previous pr had a huge win' (01:34Z) ANSWERED from PR #362's own evidence table (target-only 33.31 / 33.64 tok/s, stock build anchor 33.3, DSpark depth 7 106.30 median on the M3 Ultra, at the pre-merge revs on the campaign's OLD base): that 3.2x was speculative decoding itself, which main on its new pin already carries (main with speculation reads 106.516 on the M3 Ultra in round 33); the +7 % to +24 % of round 30 belongs to an arm carrying fourteen Metal-side patches that are NOT in PR #404, whose fourteen queue entries alone read +0.657 % to +4.728 % with speculation. The patch decision stays OPEN (flagged again). Not on the review branch yet: the state-file edits and pass lines since the push of 3a416642, Part B 'Heartbeat created: fleet-watch-22', ledger line 144 (carried by the next refresh, item 9). Nothing merged.
 - 2026-12-11T01:56:48Z ROUND 33 - THE M1 ULTRA NOT MEASURED (the 01:45Z pass of fleet-watch-22, its run 1 of 14): the re-run job_p579depjn4t7w2z ended 01:37:47Z and is INVALID by the rule as written (V4 spread: main with speculation 33.2 %, this change with 32.0 %, this change without 33.9 %, main without 10.8 %; the rate falls over the phase; settle and thermal records clean, no label) -> invalid twice -> NOT MEASURED, never a second re-run: its log copied, reduced to fleet-r33-m1ultra-rerun.json and logged to MLflow in the same step (01:46Z); ledger line 145; Part B 01:49:40Z; gbrain #1423; the PR #404 body edited 01:51:58Z (the row stays empty with the reason under the table; the summary reads 'measured device by device'; read back equal); the README section; state file sections 5, 6, 8; refresh + push 2a16551b at 01:55:41Z (branch checks PASSED: 489 files against origin/main 4df3530e; nothing outside the fleet directory); ledger line 146; gbrain #1424. FLAGGED TO THE OPERATOR: (1) the M1 Ultra row can be measured only through a NEW registration whose rule reads a node whose rate falls over the phase - the operator's word, nothing submitted; (2) for the record only, NOT a table number: both invalid jobs read this change slower with speculation (-8.079 % and -5.955 %; 11 of 12 pairs) and faster without (+4.217 % and +1.970 %; 9 of 12). Still in flight at 01:45:31Z: the round-33 M2 Air job job_j5wwajpn9dnrb7t (running since 23:25:58Z; 140 minutes at the read) and the round-31 M2 Air re-run job_7y937mapj3qddjk (queued). Not on the review branch yet: the item 0 tip bullet and the pass lines of this pass (carried by the next refresh, item 9). Nothing merged.
 - 2026-12-11T02:00:48Z STATUS ONLY - nothing ended (read 02:00:32Z: 76 jobs, 74 succeeded, 1 running, 1 queued, 0 UNKNOWN): the round-33 M2 Air job job_j5wwajpn9dnrb7t still RUNNING on macbookair-jxgfd4 (since 23:25:58Z - 154 minutes at the read; it runs four arms where the earlier two-arm M2 Air jobs took 87-92 minutes); the round-31 M2 Air re-run job_7y937mapj3qddjk still queued behind it. The M1 Ultra is closed (NOT MEASURED, the 01:45Z pass; ledger line 145). No close-out, no record write, no push this pass; the PR table is unchanged (four rows filled, the M1 Ultra not measured with the reason under the table, the M2 Air open). HEARTBEAT: fleet-watch-22 = `6bc0d955`, 2 of 14 runs used at 02:00Z (next fire 02:15Z); its successor fleet-watch-23 is created at the 8th run (03:30Z at the earliest), by the tenth (04:00Z) at the latest, only while a lab job is in flight. Not on the review branch yet: the item 0 tip bullet and the pass lines of the 01:45Z and 02:00Z passes (carried by the next refresh, item 9). The two decisions still wait for the operator: which patches the PR carries beyond its fourteen queue entries, and whether the M1 Ultra gets a new registration. Nothing merged.
+- 2026-12-11T02:22:49Z ROUND 33 CLOSED (the 02:15Z pass of fleet-watch-22, its run 3 of 14): the M2 Air job job_j5wwajpn9dnrb7t ended 02:09:43Z and is VALID - 'lower bound (node busy)': main 9.959 / 14.159, this change 10.129 / 12.792 (no / with speculation); paired -9.631 % with speculation (se 0.943 %, 0 of 6 pairs; it resolves above the arms' spread) and +1.733 % without (se 0.707 %, 6 of 6; it does not resolve); its log copied, reduced to fleet-r33-m2air.json and logged to MLflow in the same step (02:15Z); ledger line 147 (its V3 clause carries a doubled phrase, 'stopped waiting after ...' - cosmetic, left as written); Part B 02:19:10Z; gbrain #1425; the PR #404 body edited 02:17:58Z (the M2 Air row filled; the summary sentence states the measured effect; read back equal); the README section; state file sections 5, 6, 8; refresh + push 99e3b79a at 02:22:04Z (branch checks PASSED: 491 files against origin/main 4df3530e; nothing outside the fleet directory); ledger line 148; gbrain #1426. ROUND 33 IS CLOSED: five rows measured, the M1 Ultra NOT MEASURED. FLAGGED TO THE OPERATOR: PR #404 as it stands carries a measured loss with speculation on the M2 Air (-9.6 %, every pair, on a node under background load) - a confirmation on a quiet node or a bisect with the three disable switches needs a new registration and the operator's word; the other open decisions: which patches the PR carries, and the M1 Ultra's new registration. Still in flight at 02:15:30Z (76 jobs: 75 succeeded, 1 running): the round-31 M2 Air re-run job_7y937mapj3qddjk (running since 02:10:58Z; its result file will be fleet-r31-m2air-rerun.json). Heartbeat 6bc0d955: 3 of 14 runs used, next fire 02:30Z; its successor fleet-watch-23 at the 8th run at the earliest. The pass lines of the 01:45Z and 02:00Z passes went to the review branch with this refresh. Not on the review branch yet: the item 0 tip bullet, ledger line 148 and this pass line (carried by the next refresh, item 9). Nothing merged.
+- 2026-12-11T02:30:45Z STATUS ONLY - nothing ended (read 02:30:32Z: 76 jobs, 75 succeeded, 1 running, 0 queued, 0 UNKNOWN): the round-31 M2 Air RE-RUN job_7y937mapj3qddjk is RUNNING on macbookair-jxgfd4 (since 02:10:58Z - 20 minutes at the read; its result file will be fleet-r31-m2air-rerun.json); it is the ONLY job in flight. Round 33 is CLOSED (five rows measured, the M1 Ultra not measured; the 02:15Z pass). No close-out, no record write, no push this pass; the PR table is unchanged. HEARTBEAT: fleet-watch-22 = `6bc0d955`, 4 of 14 runs used at 02:30Z (next fire 02:45Z); its successor fleet-watch-23 is created at the 8th run (03:30Z at the earliest), by the tenth (04:00Z) at the latest, only while a lab job is in flight; if this re-run ends before then and nothing else is in flight, no successor is created and this schedule expires. Not on the review branch yet: the item 0 tip bullet, ledger line 148 and the pass lines of the 02:15Z and 02:30Z passes (carried by the next refresh, item 9). Three decisions wait for the operator: the M2 Air loss with speculation on PR #404 as it stands (a quiet-node confirmation or a bisect with the three disable switches, each a new registration), which patches the PR carries beyond its fourteen queue entries, and a new registration for the M1 Ultra. Nothing merged.
+- 2026-12-11T02:45:46Z STATUS ONLY - nothing ended (read 02:45:33Z: 76 jobs, 75 succeeded, 1 running, 0 queued, 0 UNKNOWN): the round-31 M2 Air RE-RUN job_7y937mapj3qddjk is RUNNING on macbookair-jxgfd4 (since 02:10:58Z - 35 minutes at the read; its result file will be fleet-r31-m2air-rerun.json); it is the ONLY job in flight. Round 33 is CLOSED (five rows measured, the M1 Ultra not measured; the 02:15Z pass). No close-out, no record write, no push this pass; the PR table is unchanged. HEARTBEAT: fleet-watch-22 = `6bc0d955`, 5 of 14 runs used at 02:45Z (next fire 03:00Z); its successor fleet-watch-23 is created at the 8th run (03:30Z at the earliest), by the tenth (04:00Z) at the latest, only while a lab job is in flight; if this re-run ends before then and nothing else is in flight, no successor is created and this schedule expires. Not on the review branch yet: the item 0 tip bullet, ledger line 148 and the pass lines of the 02:15Z, 02:30Z and 02:45Z passes (carried by the next refresh, item 9). Three decisions wait for the operator: the M2 Air loss with speculation on PR #404 as it stands (a quiet-node confirmation or a bisect with the three disable switches, each a new registration), which patches the PR carries beyond its fourteen queue entries, and a new registration for the M1 Ultra. Nothing merged.
+- 2026-12-11T03:00:49Z STATUS ONLY - nothing ended (read 03:00:35Z: 76 jobs, 75 succeeded, 1 running, 0 queued, 0 UNKNOWN): the round-31 M2 Air RE-RUN job_7y937mapj3qddjk is RUNNING on macbookair-jxgfd4 (since 02:10:58Z - 50 minutes at the read; its result file will be fleet-r31-m2air-rerun.json); it is the ONLY job in flight. Round 33 is CLOSED (five rows measured, the M1 Ultra not measured; the 02:15Z pass). No close-out, no record write, no push this pass; the PR table is unchanged. HEARTBEAT: fleet-watch-22 = `6bc0d955`, 6 of 14 runs used at 03:00Z (next fire 03:15Z); its successor fleet-watch-23 is created at the 8th run (03:30Z at the earliest), by the tenth (04:00Z) at the latest, only while a lab job is in flight; if this re-run ends before then and nothing else is in flight, no successor is created and this schedule expires. Not on the review branch yet: the item 0 tip bullet, ledger line 148 and the pass lines of the 02:15Z, 02:30Z, 02:45Z and 03:00Z passes (carried by the next refresh, item 9). Three decisions wait for the operator: the M2 Air loss with speculation on PR #404 as it stands (a quiet-node confirmation or a bisect with the three disable switches, each a new registration), which patches the PR carries beyond its fourteen queue entries, and a new registration for the M1 Ultra. Nothing merged.
+- 2026-12-11T03:18:29Z STATUS ONLY - nothing ended (read 03:15:33Z: 76 jobs, 75 succeeded, 1 running, 0 queued, 0 UNKNOWN): the round-31 M2 Air RE-RUN job_7y937mapj3qddjk is RUNNING on macbookair-jxgfd4 (since 02:10:58Z - 65 minutes at the read; its result file will be fleet-r31-m2air-rerun.json); it is the ONLY job in flight. Round 33 is CLOSED (five rows measured, the M1 Ultra not measured; the 02:15Z pass). No close-out, no record write, no push this pass; the PR table is unchanged. HEARTBEAT UPKEEP: fleet-watch-22 = `6bc0d955`, 7 of 14 runs used at 03:15Z (next fire 03:30Z = the 8th run); the prompt text of the successor fleet-watch-23 is WRITTEN to recovery-src/heartbeat-fleet-watch-23-prompt.txt at 03:17:32Z (derived from the verified 22 prompt: the in-flight paragraph as written 03:15Z - ONE job in flight, round 33 CLOSED, five rows filled, the M1 Ultra NOT MEASURED, the flags including the M2 Air loss; step (2) round 33 closed; step (7) the Part A registration of round 32 in the pass AFTER the round-31 close-out, submit nothing); the 03:30Z pass (the 8th run) re-reads that paragraph against its status read, creates fleet-watch-23, verifies selected keys, and deletes 6bc0d955 LAST - while the re-run is in flight or the round-32 registration is still due. Not on the review branch yet: the item 0 tip bullet, ledger line 148, the state-file edits and the pass lines since the push of 99e3b79a (carried by the next refresh, item 9). Three decisions wait for the operator: the M2 Air loss with speculation on PR #404 as it stands (a quiet-node confirmation or a bisect with the three disable switches, each a new registration), which patches the PR carries beyond its fourteen queue entries, and a new registration for the M1 Ultra. Nothing merged.

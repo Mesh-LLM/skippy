@@ -247,6 +247,15 @@
    "label": "M6 b",
    "label_note": null,
    "note": "round 31: KEPT - full (the round-30 stack + the seven ported patches) against sync +4.664 % (se 0.110 %, 6 of 6 pairs, robust +4.664 %); the seven patches are proposed for llama_cpp/patches for this generation after the twenty-eight"
+  },
+  "m2air": {
+   "file": "fleet-r31-m2air-rerun.json",
+   "job": "job_7y937mapj3qddjk",
+   "decision": "UNDECIDED",
+   "paired": null,
+   "label": "M2 Air",
+   "label_note": "lower bound (node busy)",
+   "note": "round 31: UNDECIDED - the job and its one re-run are both invalid (V4 spread); nothing is kept or reverted; the re-run is labelled \"lower bound (node busy)\""
   }
  },
  "_round31": "Round 31, the remaining port (review branch b47d9179, llama.cpp pin 918fe468): per device the result file, the job, the decision by the rule as written and `paired`, the statistics the rule read (one dipped run excluded with its pair where it says so; null when the decision is UNDECIDED - the job and its re-run are both invalid, nothing is read). tools/table.py reads the means (old = sync, full = full) from the result files and the standing number from the first block; the standing numbers do not change in this round."
