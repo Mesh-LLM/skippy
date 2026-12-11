@@ -34,3 +34,4 @@
 0034-skippy-pack-embedding-inputs-into-one-native-decode.patch
 0035-skippy-use-f32-matmuls-for-rocm-receipts.patch
 0036-skippy-use-f32-tile-attention-for-rocm-receipts.patch
+0037-skippy-cell-auxiliary-and-hybrid-resident.patch
