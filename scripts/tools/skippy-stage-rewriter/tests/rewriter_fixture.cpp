@@ -364,6 +364,42 @@ int main(int argc, char **argv) {
     // refuses exactly like the self-assigning variant next to it.
     check(tool, root, temp, "delegated-rebound-dead.cpp", "unsupported_shape", {},
           "cannot prove the delegated visit counter for layer domains: model.n_layers_per_stack");
+    // The equality must decide the completed count: a check inside a domain
+    // loop orders a prefix of the visit space, so it is not proof even though
+    // its mismatch branch aborts.
+    check(tool, root, temp, "delegated-visits-early.cpp", "unsupported_shape", {},
+          "cannot prove the delegated visit counter for layer domains: model.core_start + model.n_layer_core");
+    // The counter's completion point is defined by the writes the constructor
+    // itself performs. A helper defined after the constructor contributes
+    // writes with larger source offsets that still execute inside the domain
+    // loop the comparison follows, so ordering by offsets across functions
+    // would read that legitimate claim as a prefix check. The upstream assert
+    // reaches its comparison through a single-iteration do/while, which is
+    // not a loop either.
+    for (const char *name : {"delegated-visits-helper-after.cpp",
+                             "delegated-visits-assert-macro.cpp"}) {
+      auto report = invoke(tool, root, temp / (std::string(name) + ".json"), name);
+      const auto &record = builder(report);
+      require(text(record, "verdict") == "transformable" &&
+                  editKinds(record).size() == 7 &&
+                  contains(array(object(field(record, "proof")), "scope_evidence"), "visit_equals_n_layer"),
+              std::string(name) + ": delegated visit proof rejected");
+      std::cout << "PASS " << name << '\n';
+    }
+    // A rebuild of a local that shares the carried activation's name leaves
+    // the outer activation untouched, and a counter declared at loop-body
+    // level captures the terminal marker. Neither can stand in for the real
+    // binding.
+    check(tool, root, temp, "delegated-visits-arm-shadow.cpp", "unsupported_shape", {},
+          "cannot prove the delegated visit counter for layer domains: model.core_start + model.n_layer_core");
+    check(tool, root, temp, "delegated-visits-body-shadow.cpp", "unsupported_shape", {},
+          "cannot prove the delegated visit counter for layer domains: model.core_start + model.n_layer_core");
+    // Current output must stay current: the ordinary layer-loop generator
+    // emits its begin marker at body entry, ahead of the declarations the body
+    // opens with, and the delegated generator emits it before the snapshot.
+    // Both placements are accepted, so a second pass reports no edits.
+    check(tool, root, temp, "delegated-visits-annotated-prelude.cpp",
+          "already_transformed");
     // A generator that dropped one exit marker still holds the terminal
     // markers, so presence alone would call the file done: the missing
     // `end_block` before a `continue` must refuse as a partial annotation.

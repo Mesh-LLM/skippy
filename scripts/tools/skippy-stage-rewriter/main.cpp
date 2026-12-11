@@ -426,6 +426,22 @@ std::optional<uint64_t> fileOffset(SourceLocation location,
   return sm.getFileOffset(location);
 }
 
+// Ordering by source offset only needs to know where the construct sits in the
+// main file. A statement that expands from a macro - GGML_ASSERT wraps its
+// comparison in a do/while - has only a macro location, so use the expansion
+// site where fileOffset deliberately gives up on the spelling.
+std::optional<uint64_t> expansionOffset(SourceLocation location,
+                                        const SourceManager &sm) {
+  if (location.isInvalid()) {
+    return std::nullopt;
+  }
+  location = sm.getExpansionLoc(location);
+  if (!location.isValid() || !sm.isWrittenInMainFile(location)) {
+    return std::nullopt;
+  }
+  return sm.getFileOffset(location);
+}
+
 std::optional<std::pair<uint64_t, uint64_t>>
 tokenRange(clang::SourceRange range, const SourceManager &sm,
            const clang::LangOptions &lang) {
@@ -1072,7 +1088,7 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
         const auto *reference = llvm::dyn_cast<DeclRefExpr>(
             operation->getSubExpr()->IgnoreParenImpCasts());
         if (reference != nullptr && is_counter_(llvm::dyn_cast<VarDecl>(reference->getDecl()))) {
-          writes.push_back(operation);
+          record(operation);
         }
       }
       return true;
@@ -1083,19 +1099,33 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
         const auto *reference = llvm::dyn_cast<DeclRefExpr>(
             operation->getLHS()->IgnoreParenImpCasts());
         if (reference != nullptr && is_counter_(llvm::dyn_cast<VarDecl>(reference->getDecl()))) {
-          writes.push_back(operation);
+          record(operation);
         }
       }
       return true;
     }
     std::vector<const Stmt *> writes;
+    // Writes the constructor's own body performs. A delegated helper is
+    // defined elsewhere in the file, so its offset says nothing about when the
+    // constructor's count is complete: it runs inside the domain loop that the
+    // closing comparison follows.
+    std::vector<const Stmt *> constructor_writes;
+    bool in_constructor = true;
 
   private:
+    void record(const Stmt *write) {
+      writes.push_back(write);
+      if (in_constructor) {
+        constructor_writes.push_back(write);
+      }
+    }
+
     // Stored by value: binding the lambda's implicit conversion by
     // reference dangles the temporary before the second traversal.
     const std::function<bool(const VarDecl *)> is_counter_;
   } counter_writes(counter_decls);
   counter_writes.TraverseStmt(const_cast<CompoundStmt *>(constructor_body));
+  counter_writes.in_constructor = false;
   for (const auto &[helper_body, helper_function] : helper_functions) {
     (void)helper_function;
     counter_writes.TraverseStmt(const_cast<CompoundStmt *>(helper_body));
@@ -1107,12 +1137,36 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
     }
   }
 
+  // The last counter write bounds which comparisons can decide the completed
+  // visit count: a check placed before a later visit orders only a prefix.
+  // A delegated helper writes at its call site, so that call site bounds the
+  // comparison too; the helper's own definition may sit anywhere in the file.
+  std::optional<uint64_t> last_write_offset;
+  const auto include_write = [&last_write_offset, &sm](const SourceLocation location) {
+    const auto offset = expansionOffset(location, sm);
+    if (offset && (!last_write_offset || *last_write_offset < *offset)) {
+      last_write_offset = offset;
+    }
+  };
+  for (const Stmt *write : counter_writes.constructor_writes) {
+    include_write(write->getBeginLoc());
+  }
+  for (const auto &[helper_function, call] : helpers.calls) {
+    (void)helper_function;
+    include_write(call->getBeginLoc());
+  }
+  if (!last_write_offset) {
+    return std::nullopt;
+  }
+
   // The closing assertion ties the visit space to the model's cache-slot
   // space, so emitted boundary pairs cover exactly one slot per visit.
   class CounterEquality final : public RecursiveASTVisitor<CounterEquality> {
   public:
-    CounterEquality(const VarDecl *counter, ASTContext &context)
-        : counter_(counter), context_(context) {}
+    CounterEquality(const VarDecl *counter, ASTContext &context,
+                    const SourceManager &sm, uint64_t last_write_offset)
+        : counter_(counter), context_(context), sm_(sm),
+          last_write_offset_(last_write_offset) {}
     bool VisitBinaryOperator(BinaryOperator *operation) {
       if (operation->getOpcode() != clang::BO_EQ &&
           operation->getOpcode() != clang::BO_NE) {
@@ -1143,14 +1197,49 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
         // proceed: it must either return the verdict (assertion style) or
         // govern an `if` whose mismatch branch does not fall through. A
         // comparison that merely reports a mismatch, or that is discarded,
-        // proves nothing about the visit count.
-        reaches_ = reaches_ || enforced(operation);
+        // proves nothing about the visit count. It must also decide the
+        // completed count rather than a prefix, so it has to follow the last
+        // counter write and sit outside every loop: a check inside a domain
+        // loop judges the count of an iteration that has not finished.
+        const auto offset = expansionOffset(operation->getBeginLoc(), sm_);
+        if (offset && last_write_offset_ < *offset && !inside_loop(operation)) {
+          reaches_ = reaches_ || enforced(operation);
+        }
       }
       return true;
     }
     bool found() const { return reaches_; }
 
   private:
+    bool inside_loop(const Stmt *statement) const {
+      const Stmt *current = statement;
+      for (unsigned depth = 0; depth < 32; ++depth) {
+        const auto parents = context_.getParents(*current);
+        if (parents.empty()) {
+          return false;
+        }
+        const Stmt *parent = parents[0].get<Stmt>();
+        if (parent == nullptr) {
+          return false;
+        }
+        // GGML_ASSERT expands to `do { ... } while (0)`: its body runs once,
+        // so a comparison inside it still decides the completed count.
+        if (const auto *do_statement = llvm::dyn_cast<clang::DoStmt>(parent)) {
+          Expr::EvalResult condition;
+          const bool runs_once =
+              do_statement->getCond()->EvaluateAsInt(condition, context_) &&
+              condition.Val.isInt() && condition.Val.getInt().isZero();
+          if (!runs_once) {
+            return true;
+          }
+        } else if (llvm::isa<ForStmt, clang::WhileStmt,
+                            clang::CXXForRangeStmt>(parent)) {
+          return true;
+        }
+        current = parent;
+      }
+      return false;
+    }
     // A statement sequence that cannot fall through normally: a return, a
     // throw, or an abort/trap call, possibly behind a block whose last
     // statement has that effect. A `continue` or `break` only leaves the
@@ -1231,8 +1320,10 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
 
     const VarDecl *counter_;
     ASTContext &context_;
+    const SourceManager &sm_;
+    uint64_t last_write_offset_;
     bool reaches_ = false;
-  } counter_equality(canonical_counter, context);
+  } counter_equality(canonical_counter, context, sm, *last_write_offset);
   counter_equality.TraverseStmt(const_cast<CompoundStmt *>(constructor_body));
   if (!counter_equality.found()) {
     return std::nullopt;
@@ -1258,7 +1349,7 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
       bool rebuilt = false;
     };
 
-    ContinuePaths(const CompoundStmt *body, llvm::StringRef carried,
+    ContinuePaths(const CompoundStmt *body, const VarDecl *carried,
                   const BinaryOperator *snapshot, ASTContext &context)
         : carried_(carried), snapshot_(snapshot), context_(context) {
       // Walk once, after every flag is initialized: the walk records the
@@ -1285,10 +1376,13 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
       if (operation == nullptr || operation->getOpcode() != clang::BO_Assign) {
         return nullptr;
       }
+      // The assignment must target the very declaration the snapshot read,
+      // not any local that shares its name: a rebuild of a shadowing local
+      // leaves the carried activation untouched, and the exit boundary would
+      // then record the slot's input as if it were its output.
       const auto *target = llvm::dyn_cast<DeclRefExpr>(
           operation->getLHS()->IgnoreParenImpCasts());
-      if (target == nullptr ||
-          target->getDecl()->getNameAsString() != carried_ ||
+      if (target == nullptr || target->getDecl() != carried_ ||
           llvm::dyn_cast<CallExpr>(operation->getRHS()->IgnoreParenImpCasts()) ==
               nullptr) {
         return nullptr;
@@ -1372,7 +1466,7 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
       return state;
     }
 
-    llvm::StringRef carried_;
+    const VarDecl *carried_ = nullptr;
     const BinaryOperator *snapshot_ = nullptr;
     ASTContext &context_;
     std::vector<const ContinueStmt *> observed_;
@@ -1386,7 +1480,18 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
     if (!exits.exits.empty()) {
       return std::nullopt;
     }
-    const ContinuePaths paths(body, carried, domain.snapshot, context);
+    // The activation the domain snapshot carries is the declaration every
+    // rebuild on this body must assign.
+    const auto *snapshot_source = llvm::dyn_cast<DeclRefExpr>(
+        domain.snapshot->getRHS()->IgnoreParenImpCasts());
+    const auto *carried_decl =
+        snapshot_source == nullptr
+            ? nullptr
+            : llvm::dyn_cast<VarDecl>(snapshot_source->getDecl());
+    if (carried_decl == nullptr) {
+      return std::nullopt;
+    }
+    const ContinuePaths paths(body, carried_decl, domain.snapshot, context);
     if (paths.refused() ||
         paths.observed().size() != exits.continues.size()) {
       // A `continue` the walk could not model (for example inside a nested
@@ -1452,6 +1557,15 @@ delegatedVisitPlan(const CompoundStmt *constructor_body,
     for (const ContinueStmt *statement : paths.observed()) {
       if (shadowed_at(statement, counter_name) ||
           shadowed_at(statement, carried)) {
+        return std::nullopt;
+      }
+    }
+    // The terminal marker is emitted as the body's last statement, so a
+    // declaration at any position in the body shadows the names it uses — the
+    // walk above only sees declarations that precede a `continue`.
+    for (const Stmt *statement : body->body()) {
+      if (declares_name(statement, counter_name) ||
+          declares_name(statement, carried)) {
         return std::nullopt;
       }
     }
@@ -2110,7 +2224,16 @@ bool delegatedDomainsAnnotated(const CompoundStmt *constructor_body,
       }
       const auto &statements = body->body();
       const auto at = std::find(statements.begin(), statements.end(), snapshot);
-      if (at == statements.begin() || !marker_call(*(at - 1), "begin_block")) {
+      // The delegated generator emits the begin marker immediately before the
+      // domain's snapshot; the ordinary layer-loop generator emits it at body
+      // entry, ahead of any declaration the body opens with. Either placement
+      // belongs to this domain, so both are current; a marker after the
+      // snapshot, or a body with neither, is a displaced or missing pair.
+      const bool begins_here =
+          at != statements.begin() && marker_call(*(at - 1), "begin_block");
+      const bool begins_at_entry =
+          marker_call(*statements.begin(), "begin_block");
+      if (!begins_here && !begins_at_entry) {
         return false;
       }
       const Stmt *last_statement = nullptr;
