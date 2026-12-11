@@ -92,6 +92,10 @@ pub trait StepCostModel: Send {
     fn mixed_observed(&self) -> Option<u64> {
         None
     }
+    /// How many decode-only steps it has learned from, when it learns from them.
+    fn decode_observed(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The cost of a step whose generating rows share it with prompt chunks,
@@ -404,6 +408,7 @@ pub struct OnlineStepCost {
     forgetting: f64,
     observed: u64,
     mixed_observed: u64,
+    decode_observed: u64,
     ubatch: Ubatch,
 }
 
@@ -460,6 +465,7 @@ impl OnlineStepCost {
             forgetting: Self::FORGETTING,
             observed: 0,
             mixed_observed: 0,
+            decode_observed: 0,
             ubatch,
         }
     }
@@ -500,6 +506,10 @@ impl OnlineStepCost {
 
     pub fn mixed_observed(&self) -> u64 {
         self.mixed_observed
+    }
+
+    pub fn decode_observed(&self) -> u64 {
+        self.decode_observed
     }
 }
 
@@ -569,6 +579,7 @@ impl StepCostModel for OnlineStepCost {
         });
         self.observed += 1;
         self.mixed_observed += u64::from(shape.is_mixed());
+        self.decode_observed += u64::from(shape.decode_rows > 0 && shape.prompts == 0);
     }
 
     fn terms(&self) -> Option<StepCostTerms> {
@@ -591,6 +602,10 @@ impl StepCostModel for OnlineStepCost {
 
     fn mixed_observed(&self) -> Option<u64> {
         Some(self.mixed_observed)
+    }
+
+    fn decode_observed(&self) -> Option<u64> {
+        Some(self.decode_observed)
     }
 }
 

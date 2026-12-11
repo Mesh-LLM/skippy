@@ -945,8 +945,16 @@ fn separate_step_mixing_forbids_mixed_steps_and_rejects_mixed_plans() {
 
 #[test]
 fn overdue_prefix_held_prompt_never_errors_and_cadence_defers_to_waited_decode() {
+    let fixed_cf = PartitionParams {
+        stall_cap: StallCap::FIXED_DEFAULT,
+        ..PartitionParams::co_finish()
+    };
+    let fixed_sf = PartitionParams {
+        stall_cap: StallCap::FIXED_DEFAULT,
+        ..PartitionParams::shortest_first()
+    };
     // Regression 1: CoFinish overdue prompt with awaitable prefix must not trigger HeldAndPlanned.
-    let mut cf = SetupAwarePartition::new(PartitionParams::co_finish());
+    let mut cf = SetupAwarePartition::new(fixed_cf);
     let gens = generating(15, 4_700);
     let step1 = [
         WaitingPrompt {
@@ -985,7 +993,7 @@ fn overdue_prefix_held_prompt_never_errors_and_cadence_defers_to_waited_decode()
 
     // Regression 2: cadence never emits Separate behind a decode that already waited a step.
     let cost = qwen38_flash_next_cost();
-    let mut sp = SetupAwarePartition::new(PartitionParams::shortest_first());
+    let mut sp = SetupAwarePartition::new(fixed_sf);
     let fresh_gens = generating(3, 600);
     let waiting = [prompt(0, 524, 2_048)];
     let fresh_view = StepView::new(&fresh_gens, &waiting, limits()).unwrap();
@@ -1051,7 +1059,11 @@ fn a_separate_progress_step_takes_a_whole_microbatch_only_when_it_is_cheaper_per
         }];
         let gens = generating(3, 600);
         let view = StepView::new(&gens, &waiting, limits()).unwrap();
-        let decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        let fixed_sf = PartitionParams {
+            stall_cap: StallCap::FIXED_DEFAULT,
+            ..PartitionParams::shortest_first()
+        };
+        let decision = SetupAwarePartition::new(fixed_sf)
             .plan(&view, &cost)
             .unwrap();
         assert_eq!(decision.class, StepClass::Separate, "{:?}", cost.terms);
@@ -1077,7 +1089,11 @@ fn a_mixed_step_does_not_spill_a_grid_step_into_a_second_microbatch() {
         );
         let (gens, waiting) = (generating(4, 0), [prompt(0, 510, 2_048)]);
         let view = StepView::new(&gens, &waiting, limits()).unwrap();
-        let decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        let fixed_sf = PartitionParams {
+            stall_cap: StallCap::FIXED_DEFAULT,
+            ..PartitionParams::shortest_first()
+        };
+        let decision = SetupAwarePartition::new(fixed_sf)
             .plan(&view, &cost)
             .unwrap();
         assert_eq!(decision.class, StepClass::Mixed, "{per_ubatch}");
