@@ -6,7 +6,7 @@
 
 pub const SKIPPY_ABI_VERSION_MAJOR: u32 = 0;
 pub const SKIPPY_ABI_VERSION_MINOR: u32 = 1;
-pub const SKIPPY_ABI_VERSION_PATCH: u32 = 92;
+pub const SKIPPY_ABI_VERSION_PATCH: u32 = 93;
 pub const SKIPPY_ACTIVATION_FRAME_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_IDENTITY_BYTES: u32 = 32;
@@ -1761,6 +1761,21 @@ unsafe extern "C" {
         offset: usize,
         output: *mut ::std::os::raw::c_void,
         bytes: usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
+    #[doc = " @brief Exports full sequence state for a resident prefix without borrowing or modifying an execution lane."]
+    pub fn skippy_session_export_resident_full_state(
+        session: *mut skippy_session,
+        cache_seq_id: i32,
+        token_ids: *const llama_token,
+        token_count: usize,
+        layer_start: i32,
+        layer_end: i32,
+        output: *mut ::std::os::raw::c_void,
+        output_capacity: usize,
+        out_bytes: *mut usize,
         out_error: *mut *mut skippy_error,
     ) -> skippy_status;
 }

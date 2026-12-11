@@ -12,8 +12,8 @@ use crate::{Error, Model, Opaque, RuntimeConfig, SkippyRuntimeEventReporterV1, S
 #[cfg(not(feature = "dynamic-runtime"))]
 use crate::{
     LlamaPerfContextData, LlamaPerfContextFn, SkippyDecodeStepSampledMtpFn,
-    SkippyModelAttachMtpDraftModelFn, SkippySetGpuCommandTimingCallbackFn,
-    SkippySetNativeSpanCallbackFn, SkippySetTraceTagFn,
+    SkippyModelAttachMtpDraftModelFn, SkippySessionExportResidentFullStateFn,
+    SkippySetGpuCommandTimingCallbackFn, SkippySetNativeSpanCallbackFn, SkippySetTraceTagFn,
 };
 
 #[cfg(not(feature = "dynamic-runtime"))]
@@ -338,6 +338,12 @@ pub fn skippy_model_attach_mtp_draft_model_fn() -> Option<SkippyModelAttachMtpDr
 #[cfg(not(feature = "dynamic-runtime"))]
 pub fn skippy_decode_step_sampled_mtp_fn() -> Option<SkippyDecodeStepSampledMtpFn> {
     Some(static_bindings::skippy_decode_step_sampled_mtp)
+}
+
+#[cfg(not(feature = "dynamic-runtime"))]
+pub fn skippy_session_export_resident_full_state_fn()
+-> Option<SkippySessionExportResidentFullStateFn> {
+    Some(static_bindings::skippy_session_export_resident_full_state)
 }
 
 pub(crate) type SkippyModelOpenWithEventsFn = unsafe extern "C" fn(

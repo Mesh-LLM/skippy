@@ -5,7 +5,7 @@ mod dynamic_library;
 // without compiling the crate to determine native-runtime compatibility.
 pub const ABI_VERSION_MAJOR: u32 = 0;
 pub const ABI_VERSION_MINOR: u32 = 1;
-pub const ABI_VERSION_PATCH: u32 = 92;
+pub const ABI_VERSION_PATCH: u32 = 93;
 
 // The facade constants are parsed without compiling; tie them to the generated
 // bindings' view of the native ABI version at compile time so a common.h bump
@@ -66,10 +66,11 @@ pub use abi::{
     SkippyNativeSpanCallback, SkippyNativeSpanV1, SkippyRuntimeEventCallback,
     SkippyRuntimeEventCategory, SkippyRuntimeEventEmitterKind, SkippyRuntimeEventFailureCode,
     SkippyRuntimeEventKind, SkippyRuntimeEventProgressUnit, SkippyRuntimeEventReporterV1,
-    SkippyRuntimeEventV1, SkippySetGpuCommandTimingCallbackFn, SkippySetNativeSpanCallbackFn,
-    SkippySetTraceTagFn, Status, SystemOneSlot, TRISTATE_AUTO, TRISTATE_FALSE, TRISTATE_TRUE,
-    TensorRole, TokenScoreRequest, WORKLOAD_INFO_V1_ABI_VERSION, WorkloadInfoV1, WorkloadKind,
-    WorkloadPooling, runtime_abi_supported, status_from_raw,
+    SkippyRuntimeEventV1, SkippySessionExportResidentFullStateFn,
+    SkippySetGpuCommandTimingCallbackFn, SkippySetNativeSpanCallbackFn, SkippySetTraceTagFn,
+    Status, SystemOneSlot, TRISTATE_AUTO, TRISTATE_FALSE, TRISTATE_TRUE, TensorRole,
+    TokenScoreRequest, WORKLOAD_INFO_V1_ABI_VERSION, WorkloadInfoV1, WorkloadKind, WorkloadPooling,
+    runtime_abi_supported, status_from_raw,
 };
 pub use abi::{
     RUNTIME_EVENT_CATEGORY_BACKEND, RUNTIME_EVENT_CATEGORY_DEVICE,
@@ -155,8 +156,9 @@ pub use runtime::{
     native_runtime_loaded, skippy_clear_runtime_event_reporter_fn,
     skippy_decode_step_sampled_mtp_fn, skippy_model_attach_mtp_draft_model_fn,
     skippy_model_open_from_parts_with_events_fn, skippy_model_open_with_events_fn,
-    skippy_set_gpu_command_timing_callback_fn, skippy_set_native_span_callback_fn,
-    skippy_set_runtime_event_reporter_fn, skippy_set_trace_tag_fn,
+    skippy_session_export_resident_full_state_fn, skippy_set_gpu_command_timing_callback_fn,
+    skippy_set_native_span_callback_fn, skippy_set_runtime_event_reporter_fn,
+    skippy_set_trace_tag_fn,
 };
 
 #[cfg(feature = "dynamic-runtime")]
@@ -221,9 +223,10 @@ pub use dynamic::{
     skippy_session_copy_output_activation_frame, skippy_session_copy_resident_recurrent_range,
     skippy_session_create, skippy_session_create_from_resident_prefix,
     skippy_session_drop_sequence, skippy_session_embed, skippy_session_encode_prompt,
-    skippy_session_end_external_decode, skippy_session_export_resident_kv_component,
-    skippy_session_export_resident_kv_page, skippy_session_export_resident_recurrent_state,
-    skippy_session_free, skippy_session_last_token_signal, skippy_session_llama_context,
+    skippy_session_end_external_decode, skippy_session_export_resident_full_state,
+    skippy_session_export_resident_kv_component, skippy_session_export_resident_kv_page,
+    skippy_session_export_resident_recurrent_state, skippy_session_free,
+    skippy_session_last_token_signal, skippy_session_llama_context,
     skippy_session_memory_used_cells, skippy_session_position, skippy_session_rerank,
     skippy_session_reset, skippy_session_resident_prefix_bytes, skippy_session_restore_prefix,
     skippy_session_restore_token_history, skippy_session_sample_current,
@@ -242,9 +245,9 @@ pub use dynamic::{
 
 #[cfg(feature = "dynamic-runtime")]
 pub use dynamic::{
-    skippy_clear_runtime_event_reporter_fn, skippy_set_gpu_command_timing_callback_fn,
-    skippy_set_native_span_callback_fn, skippy_set_runtime_event_reporter_fn,
-    skippy_set_trace_tag_fn, symbol_present,
+    skippy_clear_runtime_event_reporter_fn, skippy_session_export_resident_full_state_fn,
+    skippy_set_gpu_command_timing_callback_fn, skippy_set_native_span_callback_fn,
+    skippy_set_runtime_event_reporter_fn, skippy_set_trace_tag_fn, symbol_present,
 };
 
 #[cfg(not(feature = "dynamic-runtime"))]
@@ -304,9 +307,10 @@ pub use static_bindings::{
     skippy_session_copy_output_activation_frame, skippy_session_copy_resident_recurrent_range,
     skippy_session_create, skippy_session_create_from_resident_prefix,
     skippy_session_drop_sequence, skippy_session_embed, skippy_session_encode_prompt,
-    skippy_session_end_external_decode, skippy_session_export_resident_kv_component,
-    skippy_session_export_resident_kv_page, skippy_session_export_resident_recurrent_state,
-    skippy_session_free, skippy_session_last_token_signal, skippy_session_llama_context,
+    skippy_session_end_external_decode, skippy_session_export_resident_full_state,
+    skippy_session_export_resident_kv_component, skippy_session_export_resident_kv_page,
+    skippy_session_export_resident_recurrent_state, skippy_session_free,
+    skippy_session_last_token_signal, skippy_session_llama_context,
     skippy_session_memory_used_cells, skippy_session_position, skippy_session_rerank,
     skippy_session_reset, skippy_session_resident_prefix_bytes, skippy_session_restore_prefix,
     skippy_session_restore_token_history, skippy_session_sample_current,
