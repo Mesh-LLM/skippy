@@ -188,7 +188,7 @@ else:
     old = os.path.expanduser('~/.paseo/schedules/{}.json'.format(OLD32))
     succ = 'created {} at a run of fleet-watch-32 `{}`; ITS successor is fleet-watch-{} (a NEW name), due at the 8th RUN at the latest by the tenth'.format(
         sch['createdAt'][:19] + 'Z', OLD32, num + 1)
-    note_hb = ('THIS schedule is fleet-watch-{} (created {} after the 8th run of fleet-watch-32 `{}`, {}); ITS successor is fleet-watch-{}, a NEW name, '
+    note_hb = ('THIS schedule is fleet-watch-{} (created {} after its predecessor fleet-watch-32 `{}` had passed the 8th-run threshold, {}); ITS successor is fleet-watch-{}, a NEW name, '
                'created at the 8th RUN at the latest by the tenth from the verified file - count the runs in ~/.paseo/schedules/{}.json, never the '
                'fires; the old one deleted last'.format(num, sch['createdAt'][:19] + 'Z', OLD32,
                                                        'deleted - its schedule file is gone' if not os.path.exists(old) else 'WHOSE SCHEDULE FILE STILL EXISTS - check before any deletion',
@@ -235,7 +235,7 @@ if not para_only:
       ' STANDING on the M3 Ultra 40.432 tok/s at depth 0 (round zero 36.696; c1 KEPT by the rule as written, +10.189 %; the climb-branch commit '
       'FLAGGED, not made - flag (9)); TARGET of both climbs +50 % on each device\'s round zero (the M3 Ultra\'s is 55.044 tok/s - not reached; the 100 '
       'tok/s number is no longer a stopping condition).',
-      ' HEARTBEAT: ONE - `{}` fleet-watch-{}: {} of 14 runs used at {} ({}), next fire {}, expiring {};{}.'.format(
+      ' HEARTBEAT: ONE - `{}` fleet-watch-{}: {} of 14 runs used at {} ({}), next fire {}, expiring {}; {}.'.format(
           sid, num, nruns, hm, ', '.join(x for x, _ in runs), nxt, exp, succ),
       ' ROUND 35 stays CLOSED (NOT MEASURED a second time; awaiting the operator\'s word on flag (7)). ROUND 32 STAYS HELD.',
       ' ' + tail.format(tip=tip)])
@@ -268,8 +268,8 @@ if not para_only:
       'caveats, the candidate list for c3), the trail row c2 \'measured\', the ledger line, gbrain, state file items 5 and 10, the README; then round c3 '
       '(ONE hypothesis and its bound in Part A BEFORE its spec; candidate = c1d8ffcd + the fourteen kept patches + c3\'s own patch; the baseline arm '
       'rebuilt from c1d8ffcd); refresh + push; the pass note.'.format(C2, C2_NAME, c2_line[len('is '):], C2),
-      ' ONE heartbeat: {} fleet-watch-{} (prompt file under recovery-src/; {} of 14 runs used at {}; next fire {}; expires {};{}).'.format(
-          sid, num, nruns, hm, nxt, exp, note_hb[:-1] + '; when no lab job is in flight and nothing is due: no successor, DELETE it)'),
+      ' ONE heartbeat: {} fleet-watch-{} (prompt file under recovery-src/; {} of 14 runs used at {}; next fire {}; expires {}; {}).'.format(
+          sid, num, nruns, hm, nxt, exp, note_hb + '; when no lab job is in flight and nothing is due: no successor, DELETE it)'),
       ' Round 32 stays HELD. The depth-7 gain is reported and never decided on. PR #404\'s code is untouched; nothing is merged without the operator\'s '
       'word. A reading of the M1 Ultra climb is never copied into PR #404\'s M1 Ultra row.'])
   for x in (line, note, para):

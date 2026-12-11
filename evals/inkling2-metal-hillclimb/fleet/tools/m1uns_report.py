@@ -62,6 +62,11 @@ def thermal_clean(text):
     return bool(clauses) and all(c.startswith('No ') for c in clauses)
 
 
+def same_binary(x):
+    """The log's `new server` line names the `old server` path; both lines were read (never None == None)."""
+    return bool(x.get('old_server')) and x.get('old_server') == x.get('new_server')
+
+
 def split_state(text):
     """'load a b c | therm X | top p1 n1; p2 n2; p3 n3; ' -> (loads, therm, [(name, pct)])."""
     loads, therm, top = None, '', []
@@ -113,10 +118,10 @@ def parse(ls, reps):
         m = re.search(r'ab rc=(\d+)\s*$', s)
         if m and s.strip() == m.group(0):
             p['rc'] = int(m.group(1))
-        m = re.search(r'\] old server: (\S+)\s*$', s)
+        m = re.search(r'\] old server: (.+?)\s*$', s)        # a path may contain spaces (the lab node: 'Application Support')
         if m:
             p['old_server'] = m.group(1)
-        m = re.search(r'\] new server: (\S+)(?: \(env: (.*)\))?\s*$', s)
+        m = re.search(r'\] new server: (.+?)(?: \(env: (.*)\))?\s*$', s)
         if m:
             p['new_server'], p['new_env'] = m.group(1), m.group(2)
         m = SETTLE_OK.search(s)
@@ -169,7 +174,7 @@ def report_for(p, jid=None, is_rerun=False, node_name=None):
           ('done (failed arms: 0)', p['done'] == 0),
           ('no FATAL line', not p['fatal']),
           ('no "candidate binaries differ" line', not p['differ']),
-          ('the new server IS the old server (one binary)', bool(p['old_server']) and p['old_server'] == p['new_server']),
+          ('the new server IS the old server (one binary)', same_binary(p)),
           ('%d timed records, %d per arm' % (4 * reps, reps), sorted(runs) == sorted(tags) and all(runs[t]['has_raw'] for t in tags)),
           ('3 repetitions per run', all(runs[t]['reps'] == 3 for t in tags if t in runs)),
           ('every run was served by its binary at its depth, in the registered order',
@@ -250,6 +255,16 @@ def report_for(p, jid=None, is_rerun=False, node_name=None):
     return out
 
 
+FAILED_JOB = ('ab rc=0', 'done (failed arms: 0)', 'no FATAL line')
+
+
+def failed_job(o):
+    """A job that failed V1/V2 as registered (a failed arm, a FATAL, a missing record): the ONE case that gets a `jy rerun`.
+    Never a spread (that is rule (b)) and never a harness mismatch (two binaries, ids, order, state lines)."""
+    bad = [n for n, k in o['v1'] if not k]
+    return any(n in FAILED_JOB or n.endswith(' per arm') for n in bad)
+
+
 def state(o):
     if o['rule'] is None:
         return 'FORMAT CHECK ONLY (the local gate log, %d repetition: local tokens/s never count)' % o['reps']
@@ -257,8 +272,14 @@ def state(o):
         s = 'INVALID (%s)' % ', '.join(o['invalid_because'])
         if o['v3']['label_note']:
             s += ' - ' + o['v3']['label_note']
-        if o['job']:
+        if o['job'] and failed_job(o):
             s += (' - a failed job gets ONE re-run: `jy rerun %s`' % o['job']) if not o['is_rerun'] else ' - NOT MEASURED (failed twice): tell the operator, STOP'
+        elif all(k for _, k in o['v1']):
+            s += (' - the job itself did not fail: RULE (b) - NOT a measurement procedure for this node under the rule as written; the state lines '
+                  'of the low runs are read for the cause (a cause a procedure can avoid -> a NEW round zero registered first; none -> the M1 Ultra '
+                  'is reported NOT MEASURABLE)')
+        elif o['job']:
+            s += ' - a harness mismatch, not a failed job: no re-run - tell the operator'
         return s
     s = 'VALID'
     if o['v4']['excluded_repetition']:
@@ -282,7 +303,7 @@ def state(o):
 def render(o):
     f = lambda x: '-' if x is None else '%.3f' % x      # noqa: E731
     print('M1U-NS round zero - job %s%s - node %s - a NULL A/B: the new server IS the old server (%s)' % (
-        o['job'], ' (the re-run)' if o['is_rerun'] else '', o['node_name'], 'yes' if o['old_server'] == o['new_server'] else 'NO'))
+        o['job'], ' (the re-run)' if o['is_rerun'] else '', o['node_name'], 'yes' if same_binary(o) else 'NO'))
     print('sustained warm-up: %s' % ((o['sustained_warmup'] or {}).get('line') or 'none'))
     print('STATE: ' + state(o))
     print('%-16s %-9s %6s %9s %-19s %-15s %s' % ('run', 'start', 'wall s', 'tok/s', 'min / max', 'load 1-min', 'top CPU before -> after'))
@@ -371,7 +392,7 @@ def write_result(first, j, o, lp):
 
 # ---------------------------------------------------------------- self-test (built cases only)
 def fixture(null=0.0, null7=0.0, noise=(), noise_old=(), dips=(), busy=False, failed=0, rc=0, ids=None, reps=12, two_bin=False,
-            order=False, fatal=False, differ=False, missing=0, ramp=0.0, state_lines=True, no_end=False, therm=''):
+            order=False, fatal=False, differ=False, missing=0, ramp=0.0, state_lines=True, no_end=False, therm='', space=False):
     """A built job log in the harness's format."""
     sfx = suffixes(reps)
     offs = [1.0 + ramp * (i - (reps - 1) / 2.0) for i in range(reps)]
@@ -383,7 +404,7 @@ def fixture(null=0.0, null7=0.0, noise=(), noise_old=(), dips=(), busy=False, fa
     for a, s in dips:
         vals[a][sfx.index(s)] *= 0.70
     th = (therm or 'No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;')
-    old = '/x/artifacts/bin-old/llama-server'
+    old = '/x/artifacts/app support/bin-old/llama-server' if space else '/x/artifacts/bin-old/llama-server'
     ls = ['[01:00:00] old server: ' + old,
           '[01:00:00] new server: ' + ('/x/artifacts/bin-new/llama-server' if two_bin else old) + ' (env: null:INKLING2_NULL=1)']
     ls.append('[01:00:00] settle: stopped waiting after 2400s (1-min load 1.97, limit 1.5); thermal record: ' + th if busy
@@ -469,11 +490,23 @@ def selftest():
        and len(o['below_mean_gt12']['old-d0']) == 2, 'a 33 % ramp without a single V4 dip is invalid and lists its low runs')
     o = rd(failed=1)
     ok(not o['valid'] and 'done (failed arms: 0)' in o['invalid_because'] and 'jy rerun job_x' in state(o), 'a failed arm is invalid and names the ONE re-run')
+    o = rd(ramp=0.02)
+    ok(not o['valid'] and 'V4 spread' in o['invalid_because'] and not failed_job(o) and 'RULE (b)' in state(o) and 'jy rerun' not in state(o),
+       'an invalid job by spread alone is rule (b), never a blind re-run')
+    ok('RULE (b)' in state(report_for(parse(fixture(ramp=0.02), 12), jid='job_x', is_rerun=True)), 'a second round zero failing by spread is rule (b) again')
     ok('NOT MEASURED' in state(report_for(parse(fixture(failed=1), 12), jid='job_x', is_rerun=True)), 'an invalid re-run is NOT MEASURED')
     o = rd(rc=1)
     ok(not o['valid'] and 'ab rc=0' in o['invalid_because'], 'a non-zero rc is invalid')
+    o = rd(space=True)
+    ok(o['valid'] and o['old_server'] == '/x/artifacts/app support/bin-old/llama-server' and o['new_server'] == o['old_server']
+       and all(k for _, k in o['v1']), 'server paths that contain a space are read as one binary')
+    ok(not same_binary({'old_server': None, 'new_server': None}), 'two unread server lines never read as one binary')
+    o = rd(space=True, two_bin=True)
+    ok(not o['valid'] and 'the new server IS the old server (one binary)' in o['invalid_because'] and o['new_server'] != o['old_server'],
+       'two different paths with spaces: not the null A/B')
     o = rd(two_bin=True)
     ok(not o['valid'] and 'the new server IS the old server (one binary)' in o['invalid_because'], 'two binaries is not the null A/B')
+    ok('harness mismatch' in state(o) and 'jy rerun' not in state(o), 'two binaries never get a re-run')
     o = rd(ids={'new-null-d0-r3': 'deadbeef00000000'})
     ok(not o['valid'] and 'the reference ids in every timed run' in o['invalid_because'], 'a different id in one run is invalid')
     o = rd(missing=1)

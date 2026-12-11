@@ -1,0 +1,1576 @@
+{
+ "below_mean_gt12": {
+  "new-null-d0": [],
+  "new-null-d7": [],
+  "old-d0": [],
+  "old-d7": []
+ },
+ "candidate": "null A/B (one binary, no patch)",
+ "climb": "M1U-NS",
+ "created_at": "2026-12-11T20:46:09Z",
+ "ended_at": "2026-12-11T20:40:11.177Z",
+ "invalid_because": [
+  "the new server IS the old server (one binary)",
+  "V4 spread"
+ ],
+ "job": "job_spv190m41ewarjz",
+ "job_name": "skippy-inkling2-m1uns-r0-m1ultra-0695fccd2497",
+ "kept": {
+  "new-null-d0": {
+   "": 22.97022511914437,
+   "-r10": 21.617110869700976,
+   "-r11": 21.70340743496729,
+   "-r12": 24.10714593203392,
+   "-r2": 23.567692210428817,
+   "-r3": 22.738207081543905,
+   "-r4": 22.644919396667458,
+   "-r5": 22.097819681791396,
+   "-r6": 22.63413961168439,
+   "-r7": 21.96956065063377,
+   "-r8": 21.033085042772278,
+   "-r9": 22.164952987431068
+  },
+  "new-null-d7": {
+   "": 45.04684872267158,
+   "-r10": 42.69698559281715,
+   "-r11": 42.864578549340195,
+   "-r12": 42.241933634569726,
+   "-r2": 40.54291467518368,
+   "-r3": 39.9437237314539,
+   "-r4": 45.29864751181001,
+   "-r5": 45.7264960366741,
+   "-r6": 43.15641941463455,
+   "-r7": 41.960752709299236,
+   "-r8": 42.05806817279056,
+   "-r9": 42.235023829268606
+  },
+  "old-d0": {
+   "": 21.561615396225488,
+   "-r10": 21.554091017794445,
+   "-r11": 22.144338202392923,
+   "-r12": 23.72160326409261,
+   "-r2": 23.044694270064795,
+   "-r3": 22.70055126306948,
+   "-r4": 19.879078405925103,
+   "-r5": 20.343876089648678,
+   "-r6": 21.196819534988883,
+   "-r7": 21.329375323537846,
+   "-r8": 22.00439039979882,
+   "-r9": 22.302132296248782
+  },
+  "old-d7": {
+   "": 42.97721593595167,
+   "-r10": 41.930869972372214,
+   "-r11": 40.96473911313291,
+   "-r12": 39.91532881677661,
+   "-r2": 37.99382931965716,
+   "-r3": 41.91326747849783,
+   "-r4": 41.84267155495338,
+   "-r5": 43.42129476787182,
+   "-r6": 40.23515211122784,
+   "-r7": 39.93291270665283,
+   "-r8": 41.4129030773731,
+   "-r9": 43.401820947509975
+  }
+ },
+ "kind": "m1u-null",
+ "log_bytes": 122284,
+ "log_sha256": "9716ee1eb2eb25438375f3d9b42b3b153608cbbc605d7924c7eaf1b8a820b351",
+ "machine": "macstudio-2l0352",
+ "means": {
+  "new-null-d0": 22.437,
+  "new-null-d7": 42.814,
+  "old-d0": 21.815,
+  "old-d7": 41.329
+ },
+ "n_kept": {
+  "new-null-d0": 12,
+  "new-null-d7": 12,
+  "old-d0": 12,
+  "old-d7": 12
+ },
+ "new_server": null,
+ "node": {
+  "brand": "Apple M1 Ultra",
+  "mem_gb": 128,
+  "model": "Mac13,2"
+ },
+ "null_ab": true,
+ "null_d0": {
+  "max_pct": 13.913,
+  "mean_pct": 3.015,
+  "min_pct": -4.414,
+  "n": 12,
+  "pair_gains_pct": [
+   6.533,
+   2.269,
+   0.166,
+   13.913,
+   8.621,
+   6.781,
+   3.001,
+   -4.414,
+   -0.615,
+   0.292,
+   -1.991,
+   1.625
+  ],
+  "pairs_positive": 9,
+  "se_pct": 1.478
+ },
+ "null_d7": {
+  "max_pct": 8.259,
+  "mean_pct": 3.658,
+  "min_pct": -4.699,
+  "n": 12,
+  "pair_gains_pct": [
+   4.816,
+   6.709,
+   -4.699,
+   8.259,
+   5.309,
+   7.26,
+   5.078,
+   1.558,
+   -2.688,
+   1.827,
+   4.638,
+   5.829
+  ],
+  "pairs_positive": 10,
+  "se_pct": 1.145
+ },
+ "old_server": null,
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-11T20:46:09Z",
+ "reps": 12,
+ "rerun_of": null,
+ "result_file": "m1uns-r0-m1ultra-0695fccd2497.json",
+ "round": "r0",
+ "rule": {
+  "null_mean_pct": 3.015,
+  "null_se_pct": 1.478,
+  "outcome": "b",
+  "se_le_2pct": true,
+  "within_1pct": false
+ },
+ "runs": {
+  "new-null-d0": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "2.14 1.27 1.24",
+   "max_tps": 23.29789464692041,
+   "median_tps": 22.97022511914437,
+   "min_tps": 22.615029733379572,
+   "reps": 3,
+   "start": "19:46:43",
+   "state_after": "load 1.10 1.14 1.19 | therm  | top 4.0 WindowServer; 0.6 notifyd; 0.4  bash; ",
+   "state_before": "load 2.14 1.27 1.24 | therm  | top 4.1 WindowServer; 0.9 notifyd; 0.7 opendirectoryd; ",
+   "ttft_s": 18.640598916914314,
+   "wall_s": 66
+  },
+  "new-null-d0-r10": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.85 0.84 0.84",
+   "max_tps": 23.15422255838723,
+   "median_tps": 21.617110869700976,
+   "min_tps": 21.47799272816532,
+   "reps": 3,
+   "start": "20:28:37",
+   "state_after": "load 1.26 0.89 0.86 | therm  | top 3.6 WindowServer; 0.3 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; ",
+   "state_before": "load 0.85 0.84 0.84 | therm  | top 4.6 WindowServer; 1.5 notifyd; 1.2 opendirectoryd; ",
+   "ttft_s": 19.837461791932583,
+   "wall_s": 71
+  },
+  "new-null-d0-r11": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.76 0.74 0.79",
+   "max_tps": 21.717712483685858,
+   "median_tps": 21.70340743496729,
+   "min_tps": 21.651099068212304,
+   "reps": 3,
+   "start": "20:33:17",
+   "state_after": "load 0.81 0.74 0.78 | therm  | top 3.9 WindowServer; 0.9 notifyd; 0.6 opendirectoryd; ",
+   "state_before": "load 0.76 0.74 0.79 | therm  | top 4.2 WindowServer; 0.7 notifyd; 0.6  bash; ",
+   "ttft_s": 21.382165000075474,
+   "wall_s": 74
+  },
+  "new-null-d0-r12": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.85 0.88 0.84",
+   "max_tps": 24.277840227918823,
+   "median_tps": 24.10714593203392,
+   "min_tps": 23.854519238669766,
+   "reps": 3,
+   "start": "20:38:02",
+   "state_after": "load 1.56 1.06 0.90 | therm  | top 4.0 WindowServer; 0.7 opendirectoryd; 0.4 launchd; ",
+   "state_before": "load 0.85 0.88 0.84 | therm  | top 5.0 WindowServer; 1.4 loginwindow; 1.0 notifyd; ",
+   "ttft_s": 17.400736042065546,
+   "wall_s": 61
+  },
+  "new-null-d0-r2": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.88 0.88 1.06",
+   "max_tps": 23.743238359123637,
+   "median_tps": 23.567692210428817,
+   "min_tps": 23.48893447482098,
+   "reps": 3,
+   "start": "19:51:26",
+   "state_after": "load 2.08 1.16 1.14 | therm  | top 4.3 WindowServer; 0.8 notifyd; 0.5  bash; ",
+   "state_before": "load 0.88 0.88 1.06 | therm  | top 13.0 system_profiler; 6.1 colima; 4.4 WindowServer; ",
+   "ttft_s": 18.295187833020464,
+   "wall_s": 65
+  },
+  "new-null-d0-r3": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.86 0.97 1.06",
+   "max_tps": 22.923295016257345,
+   "median_tps": 22.738207081543905,
+   "min_tps": 21.73436807324827,
+   "reps": 3,
+   "start": "19:55:54",
+   "state_after": "load 0.78 0.92 1.03 | therm  | top 4.1 WindowServer; 3.3 colima; 1.2 opendirectoryd; ",
+   "state_before": "load 0.86 0.97 1.06 | therm  | top 4.4 WindowServer; 2.2 notifyd; 2.1 opendirectoryd; ",
+   "ttft_s": 19.994454291881993,
+   "wall_s": 70
+  },
+  "new-null-d0-r4": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.39 0.71 0.92",
+   "max_tps": 22.817951860640992,
+   "median_tps": 22.644919396667458,
+   "min_tps": 21.393250735010973,
+   "reps": 3,
+   "start": "20:00:25",
+   "state_after": "load 0.95 0.78 0.93 | therm  | top 3.6 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.39 0.71 0.92 | therm  | top 4.0 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.7 notifyd; ",
+   "ttft_s": 19.54888058407232,
+   "wall_s": 68
+  },
+  "new-null-d0-r5": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.73 0.80 0.90",
+   "max_tps": 22.474804139216786,
+   "median_tps": 22.097819681791396,
+   "min_tps": 21.884855784011062,
+   "reps": 3,
+   "start": "20:05:07",
+   "state_after": "load 1.10 0.91 0.93 | therm  | top 4.1 com.apple.Virtualization.VirtualMachine; 3.4 WindowServer; 0.4 distnoted; ",
+   "state_before": "load 0.73 0.80 0.90 | therm  | top 4.5 WindowServer; 1.8 colima; 1.7  (system_profiler); ",
+   "ttft_s": 20.040747749852017,
+   "wall_s": 70
+  },
+  "new-null-d0-r6": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.55 0.77 0.87",
+   "max_tps": 22.659172594917656,
+   "median_tps": 22.63413961168439,
+   "min_tps": 21.662347950948195,
+   "reps": 3,
+   "start": "20:09:55",
+   "state_after": "load 0.63 0.75 0.85 | therm  | top 4.5 WindowServer; 0.9 jy; 0.5 runningboardd; ",
+   "state_before": "load 0.55 0.77 0.87 | therm  | top 4.1 WindowServer; 1.5 notifyd; 1.3 opendirectoryd; ",
+   "ttft_s": 19.65557170799002,
+   "wall_s": 68
+  },
+  "new-null-d0-r7": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.89 0.79 0.83",
+   "max_tps": 21.986528191091544,
+   "median_tps": 21.96956065063377,
+   "min_tps": 21.747955692164936,
+   "reps": 3,
+   "start": "20:14:41",
+   "state_after": "load 0.55 0.71 0.80 | therm  | top 4.1 WindowServer; 2.5 com.apple.Virtualization.VirtualMachine; 1.8 notifyd; ",
+   "state_before": "load 0.89 0.79 0.83 | therm  | top 4.5 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.4 notifyd; ",
+   "ttft_s": 20.53178579104133,
+   "wall_s": 72
+  },
+  "new-null-d0-r8": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.63 0.78 0.81",
+   "max_tps": 22.494416564459893,
+   "median_tps": 21.033085042772278,
+   "min_tps": 20.837405723142318,
+   "reps": 3,
+   "start": "20:19:25",
+   "state_after": "load 1.08 0.95 0.88 | therm  | top 5.5 com.apple.Virtualization.VirtualMachine; 3.7 WindowServer; 0.2 WallpaperAerialsExtension; ",
+   "state_before": "load 0.63 0.78 0.81 | therm  | top 4.3 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.7 notifyd; ",
+   "ttft_s": 20.94870708300732,
+   "wall_s": 73
+  },
+  "new-null-d0-r9": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.03 0.98 0.90",
+   "max_tps": 22.359891323829785,
+   "median_tps": 22.164952987431068,
+   "min_tps": 21.216500240622054,
+   "reps": 3,
+   "start": "20:24:02",
+   "state_after": "load 1.01 0.95 0.90 | therm  | top 6.1 jy; 4.1 WindowServer; 2.3  system_profiler; ",
+   "state_before": "load 1.03 0.98 0.90 | therm  | top 11.8 jy; 8.7 system_profiler; 6.1 colima; ",
+   "ttft_s": 20.753001334145665,
+   "wall_s": 72
+  },
+  "new-null-d7": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.58 0.82 1.10",
+   "max_tps": 45.47091629670423,
+   "median_tps": 45.04684872267158,
+   "min_tps": 44.5665268598213,
+   "reps": 3,
+   "start": "19:45:41",
+   "state_after": "load 2.14 1.27 1.24 | therm  | top 4.2 WindowServer; 0.2 WallpaperAerialsExtension; 0.2 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.58 0.82 1.10 | therm  | top 4.2 WindowServer; 0.7 notifyd; 0.6 secd; ",
+   "ttft_s": 18.671350208111107,
+   "wall_s": 62
+  },
+  "new-null-d7-r10": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.57 0.76 0.82",
+   "max_tps": 43.07194587428871,
+   "median_tps": 42.69698559281715,
+   "min_tps": 41.716080357089645,
+   "reps": 3,
+   "start": "20:27:30",
+   "state_after": "load 0.85 0.84 0.84 | therm  | top 4.5 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.4 bluetoothd; ",
+   "state_before": "load 0.57 0.76 0.82 | therm  | top 6.0 WindowServer; 5.8 jy; 2.0 com.apple.Virtualization.VirtualMachine; ",
+   "ttft_s": 19.99345862492919,
+   "wall_s": 67
+  },
+  "new-null-d7-r11": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.52 0.73 0.80",
+   "max_tps": 43.0912131544478,
+   "median_tps": 42.864578549340195,
+   "min_tps": 42.529147655125065,
+   "reps": 3,
+   "start": "20:32:12",
+   "state_after": "load 0.76 0.74 0.79 | therm  | top 4.1 WindowServer; 0.7 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; ",
+   "state_before": "load 0.52 0.73 0.80 | therm  | top 4.2 WindowServer; 3.6 limactl; 1.0 notifyd; ",
+   "ttft_s": 19.719010582892224,
+   "wall_s": 65
+  },
+  "new-null-d7-r12": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.14 0.94 0.86",
+   "max_tps": 45.37388077760748,
+   "median_tps": 42.241933634569726,
+   "min_tps": 41.63821939111705,
+   "reps": 3,
+   "start": "20:36:55",
+   "state_after": "load 0.85 0.88 0.84 | therm  | top 5.7 WindowServer; 2.3 loginwindow; 0.8 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 1.14 0.94 0.86 | therm  | top 4.5 WindowServer; 0.5 jy; 0.3 notifyd; ",
+   "ttft_s": 19.97659929213114,
+   "wall_s": 67
+  },
+  "new-null-d7-r2": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.64 0.87 1.07",
+   "max_tps": 42.932874110590994,
+   "median_tps": 40.54291467518368,
+   "min_tps": 40.1030202030104,
+   "reps": 3,
+   "start": "19:50:15",
+   "state_after": "load 0.88 0.88 1.06 | therm  | top 7.6 colima; 3.9 WindowServer; 2.5 jy; ",
+   "state_before": "load 0.64 0.87 1.07 | therm  | top 4.7 WindowServer; 1.8 jy; 0.6 notifyd; ",
+   "ttft_s": 21.241901875007898,
+   "wall_s": 71
+  },
+  "new-null-d7-r3": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.91 1.02 1.09",
+   "max_tps": 40.39559470009797,
+   "median_tps": 39.9437237314539,
+   "min_tps": 38.849200353959375,
+   "reps": 3,
+   "start": "19:54:42",
+   "state_after": "load 0.86 0.97 1.06 | therm  | top 4.5 WindowServer; 1.3 opendirectoryd; 1.2 notifyd; ",
+   "state_before": "load 0.91 1.02 1.09 | therm  | top 4.7 WindowServer; 1.0 notifyd; 0.8 opendirectoryd; ",
+   "ttft_s": 21.83741741697304,
+   "wall_s": 72
+  },
+  "new-null-d7-r4": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.51 0.78 0.96",
+   "max_tps": 46.00998489703988,
+   "median_tps": 45.29864751181001,
+   "min_tps": 42.55184063727798,
+   "reps": 3,
+   "start": "19:59:21",
+   "state_after": "load 0.39 0.71 0.92 | therm  | top 3.9 WindowServer; 0.5 secd; 0.4 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.51 0.78 0.96 | therm  | top 4.2 WindowServer; 2.2 orbit; 0.7 backgroundtaskmanagementd; ",
+   "ttft_s": 19.205803083023056,
+   "wall_s": 64
+  },
+  "new-null-d7-r5": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.20 0.87 0.93",
+   "max_tps": 46.454832629874446,
+   "median_tps": 45.7264960366741,
+   "min_tps": 44.303766312400626,
+   "reps": 3,
+   "start": "20:04:06",
+   "state_after": "load 0.73 0.80 0.90 | therm  | top 4.5 WindowServer; 1.8 colima; 1.7  system_profiler; ",
+   "state_before": "load 1.20 0.87 0.93 | therm  | top 9.4 orbit; 5.9 launchd; 4.5 WindowServer; ",
+   "ttft_s": 18.07465049996972,
+   "wall_s": 61
+  },
+  "new-null-d7-r6": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.79 0.85 0.90",
+   "max_tps": 43.35197468244678,
+   "median_tps": 43.15641941463455,
+   "min_tps": 42.744321111623734,
+   "reps": 3,
+   "start": "20:08:50",
+   "state_after": "load 0.55 0.77 0.87 | therm  | top 4.2 WindowServer; 0.4 com.apple.Virtualization.VirtualMachine; 0.3 WallpaperAerialsExtension; ",
+   "state_before": "load 0.79 0.85 0.90 | therm  | top 4.3 WindowServer; 0.9 notifyd; 0.7 opendirectoryd; ",
+   "ttft_s": 19.247111583827063,
+   "wall_s": 65
+  },
+  "new-null-d7-r7": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.19 0.79 0.84",
+   "max_tps": 43.25850527444774,
+   "median_tps": 41.960752709299236,
+   "min_tps": 39.047707000881985,
+   "reps": 3,
+   "start": "20:13:30",
+   "state_after": "load 0.89 0.79 0.83 | therm  | top 4.5 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.4 notifyd; ",
+   "state_before": "load 1.19 0.79 0.84 | therm  | top 4.4 WindowServer; 1.2 jy; 1.1 secd; ",
+   "ttft_s": 21.365861708065495,
+   "wall_s": 71
+  },
+  "new-null-d7-r8": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.19 0.88 0.85",
+   "max_tps": 44.4334418778842,
+   "median_tps": 42.05806817279056,
+   "min_tps": 40.463675180737745,
+   "reps": 3,
+   "start": "20:18:17",
+   "state_after": "load 0.63 0.78 0.81 | therm  | top 4.1 WindowServer; 1.3 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; ",
+   "state_before": "load 1.19 0.88 0.85 | therm  | top 4.9 WindowServer; 2.4 com.apple.Virtualization.VirtualMachine; 0.3 WallpaperAerialsExtension; ",
+   "ttft_s": 19.9050433752127,
+   "wall_s": 68
+  },
+  "new-null-d7-r9": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.98 0.97 0.89",
+   "max_tps": 42.86157480229249,
+   "median_tps": 42.235023829268606,
+   "min_tps": 40.641438010195195,
+   "reps": 3,
+   "start": "20:22:55",
+   "state_after": "load 1.03 0.98 0.90 | therm  | top 5.0 WindowServer; 2.3 loginwindow; 0.8 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.98 0.97 0.89 | therm  | top 4.2 WindowServer; 0.7 backgroundtaskmanagementd; 0.7 notifyd; ",
+   "ttft_s": 19.90070899995044,
+   "wall_s": 67
+  },
+  "old-d0": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.10 1.14 1.19",
+   "max_tps": 21.795318434791696,
+   "median_tps": 21.561615396225488,
+   "min_tps": 21.216578836765702,
+   "reps": 3,
+   "start": "19:47:49",
+   "state_after": "load 0.53 0.94 1.11 | therm  | top 15.7 loginwindow; 12.1 WindowServer; 0.4 WallpaperAerialsExtension; ",
+   "state_before": "load 1.10 1.14 1.19 | therm  | top 4.0 WindowServer; 0.6 notifyd; 0.3 opendirectoryd; ",
+   "ttft_s": 20.967502875020728,
+   "wall_s": 72
+  },
+  "old-d0-r10": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.26 0.89 0.86",
+   "max_tps": 22.023243960911888,
+   "median_tps": 21.554091017794445,
+   "min_tps": 21.241824005081853,
+   "reps": 3,
+   "start": "20:29:48",
+   "state_after": "load 0.73 0.80 0.82 | therm  | top 6.9 loginwindow; 6.6 WindowServer; 2.4 colima; ",
+   "state_before": "load 1.26 0.89 0.86 | therm  | top 4.0 WindowServer; 1.5 notifyd; 1.1 opendirectoryd; ",
+   "ttft_s": 21.224568125093356,
+   "wall_s": 74
+  },
+  "old-d0-r11": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.81 0.74 0.78",
+   "max_tps": 22.810516299743217,
+   "median_tps": 22.144338202392923,
+   "min_tps": 21.804664813847,
+   "reps": 3,
+   "start": "20:34:31",
+   "state_after": "load 1.20 0.87 0.83 | therm  | top 3.6 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.81 0.74 0.78 | therm  | top 3.9 WindowServer; 0.9 notifyd; 0.6 opendirectoryd; ",
+   "ttft_s": 20.53391774999909,
+   "wall_s": 71
+  },
+  "old-d0-r12": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.56 1.06 0.90",
+   "max_tps": 23.786420596774864,
+   "median_tps": 23.72160326409261,
+   "min_tps": 22.637579891792367,
+   "reps": 3,
+   "start": "20:39:03",
+   "state_after": "load 1.73 1.27 1.00 | therm  | top 4.8 WindowServer; 3.2 backgroundtaskmanagementd; 1.7 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 1.56 1.06 0.90 | therm  | top 4.4 WindowServer; 1.0 notifyd; 0.7 opendirectoryd; ",
+   "ttft_s": 18.107439584098756,
+   "wall_s": 64
+  },
+  "old-d0-r2": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "2.08 1.16 1.14",
+   "max_tps": 23.15445232553396,
+   "median_tps": 23.044694270064795,
+   "min_tps": 22.68261938888703,
+   "reps": 3,
+   "start": "19:52:31",
+   "state_after": "load 1.42 1.14 1.14 | therm  | top 3.8 WindowServer; 0.2 WallpaperAerialsExtension; 0.2 notifyd; ",
+   "state_before": "load 2.08 1.16 1.14 | therm  | top 4.3 WindowServer; 0.8 notifyd; 0.4 opendirectoryd; ",
+   "ttft_s": 17.518002500059083,
+   "wall_s": 63
+  },
+  "old-d0-r3": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.78 0.92 1.03",
+   "max_tps": 22.741449215095123,
+   "median_tps": 22.70055126306948,
+   "min_tps": 22.160134761759203,
+   "reps": 3,
+   "start": "19:57:04",
+   "state_after": "load 0.90 0.89 1.01 | therm  | top 3.6 WindowServer; 0.7 notifyd; 0.7 opendirectoryd; ",
+   "state_before": "load 0.78 0.92 1.03 | therm  | top 4.3 WindowServer; 2.1 colima; 1.6 opendirectoryd; ",
+   "ttft_s": 20.03909824998118,
+   "wall_s": 69
+  },
+  "old-d0-r4": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.95 0.78 0.93",
+   "max_tps": 20.10209952070851,
+   "median_tps": 19.879078405925103,
+   "min_tps": 19.53278205414797,
+   "reps": 3,
+   "start": "20:01:33",
+   "state_after": "load 0.65 0.73 0.89 | therm  | top 3.5 WindowServer; 3.3 backgroundtaskmanagementd; 1.2 fleet-desktop; ",
+   "state_before": "load 0.95 0.78 0.93 | therm  | top 3.6 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 com.apple.Virtualization.VirtualMachine; ",
+   "ttft_s": 24.634648790815845,
+   "wall_s": 84
+  },
+  "old-d0-r5": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.10 0.91 0.93",
+   "max_tps": 20.446930964345423,
+   "median_tps": 20.343876089648678,
+   "min_tps": 20.098527447888983,
+   "reps": 3,
+   "start": "20:06:17",
+   "state_after": "load 0.76 0.87 0.91 | therm  | top 5.8 dasd; 5.2 WindowServer; 2.1 runningboardd; ",
+   "state_before": "load 1.10 0.91 0.93 | therm  | top 4.1 com.apple.Virtualization.VirtualMachine; 3.9 WindowServer; 1.5 notifyd; ",
+   "ttft_s": 23.51131833321415,
+   "wall_s": 81
+  },
+  "old-d0-r6": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.63 0.75 0.85",
+   "max_tps": 21.861670453709475,
+   "median_tps": 21.196819534988883,
+   "min_tps": 20.8576879948114,
+   "reps": 3,
+   "start": "20:11:03",
+   "state_after": "load 0.52 0.70 0.82 | therm  | top 3.0 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.63 0.75 0.85 | therm  | top 4.5 WindowServer; 1.2 notifyd; 0.9 opendirectoryd; ",
+   "ttft_s": 21.34304300020449,
+   "wall_s": 76
+  },
+  "old-d0-r7": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.55 0.71 0.80",
+   "max_tps": 21.823495036194096,
+   "median_tps": 21.329375323537846,
+   "min_tps": 20.977602912623624,
+   "reps": 3,
+   "start": "20:15:53",
+   "state_after": "load 0.82 0.74 0.80 | therm  | top 3.9 WindowServer; 0.8 notifyd; 0.6  bash; ",
+   "state_before": "load 0.55 0.71 0.80 | therm  | top 4.1 WindowServer; 2.5 com.apple.Virtualization.VirtualMachine; 1.8 notifyd; ",
+   "ttft_s": 21.94134220900014,
+   "wall_s": 75
+  },
+  "old-d0-r8": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.08 0.95 0.88",
+   "max_tps": 23.377247926475217,
+   "median_tps": 22.00439039979882,
+   "min_tps": 21.15068452679708,
+   "reps": 3,
+   "start": "20:20:38",
+   "state_after": "load 1.09 0.99 0.89 | therm  | top 6.1 orbit; 4.3 WindowServer; 0.8 opendirectoryd; ",
+   "state_before": "load 1.08 0.95 0.88 | therm  | top 5.5 com.apple.Virtualization.VirtualMachine; 3.7 WindowServer; 0.2 WallpaperAerialsExtension; ",
+   "ttft_s": 21.185588165884838,
+   "wall_s": 73
+  },
+  "old-d0-r9": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.01 0.95 0.90",
+   "max_tps": 22.737025369106732,
+   "median_tps": 22.302132296248782,
+   "min_tps": 21.42416271481549,
+   "reps": 3,
+   "start": "20:25:14",
+   "state_after": "load 0.70 0.84 0.86 | therm  | top 4.2 WindowServer; 0.8 notifyd; 0.5 opendirectoryd; ",
+   "state_before": "load 1.01 0.95 0.90 | therm  | top 6.1 jy; 4.1 WindowServer; 2.3  system_profiler; ",
+   "ttft_s": 19.990174499806017,
+   "wall_s": 70
+  },
+  "old-d7": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.90 0.93 1.16",
+   "max_tps": 45.218859278909925,
+   "median_tps": 42.97721593595167,
+   "min_tps": 39.948637466114995,
+   "reps": 3,
+   "start": "19:44:34",
+   "state_after": "load 0.58 0.82 1.10 | therm  | top 4.5 WindowServer; 1.1 secd; 0.7 backgroundtaskmanagementd; ",
+   "state_before": "load 0.90 0.93 1.16 | therm  | top 4.6 WindowServer; 1.2  bash; 1.0 notifyd; ",
+   "ttft_s": 20.64342191698961,
+   "wall_s": 67
+  },
+  "old-d7-r10": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.70 0.84 0.86",
+   "max_tps": 42.7435380929733,
+   "median_tps": 41.930869972372214,
+   "min_tps": 40.64961963570198,
+   "reps": 3,
+   "start": "20:26:24",
+   "state_after": "load 0.57 0.76 0.82 | therm  | top 9.4 jy; 6.0 WindowServer; 2.0 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.70 0.84 0.86 | therm  | top 4.2 WindowServer; 0.8 notifyd; 0.5 opendirectoryd; ",
+   "ttft_s": 19.96350820781663,
+   "wall_s": 66
+  },
+  "old-d7-r11": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.73 0.80 0.82",
+   "max_tps": 40.98038080531002,
+   "median_tps": 40.96473911313291,
+   "min_tps": 39.89839209479858,
+   "reps": 3,
+   "start": "20:31:02",
+   "state_after": "load 0.52 0.73 0.80 | therm  | top 4.2 WindowServer; 1.2 PerfPowerServices; 0.4 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.73 0.80 0.82 | therm  | top 5.8 WindowServer; 4.4 loginwindow; 2.2 notifyd; ",
+   "ttft_s": 21.06529258401133,
+   "wall_s": 70
+  },
+  "old-d7-r12": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.20 0.87 0.83",
+   "max_tps": 41.537055668885046,
+   "median_tps": 39.91532881677661,
+   "min_tps": 36.46745019588231,
+   "reps": 3,
+   "start": "20:35:43",
+   "state_after": "load 1.14 0.94 0.86 | therm  | top 4.5 WindowServer; 0.5 jy; 0.3 notifyd; ",
+   "state_before": "load 1.20 0.87 0.83 | therm  | top 4.2 WindowServer; 1.0 notifyd; 0.9  bash; ",
+   "ttft_s": 22.260031207930297,
+   "wall_s": 72
+  },
+  "old-d7-r2": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.53 0.94 1.11",
+   "max_tps": 39.677166420521274,
+   "median_tps": 37.99382931965716,
+   "min_tps": 37.518625317568365,
+   "reps": 3,
+   "start": "19:49:01",
+   "state_after": "load 0.64 0.87 1.07 | therm  | top 4.7 WindowServer; 1.8 jy; 0.6 notifyd; ",
+   "state_before": "load 0.53 0.94 1.11 | therm  | top 16.3 loginwindow; 11.1 WindowServer; 1.5 notifyd; ",
+   "ttft_s": 22.162728916853666,
+   "wall_s": 74
+  },
+  "old-d7-r3": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.42 1.14 1.14",
+   "max_tps": 42.019328891289994,
+   "median_tps": 41.91326747849783,
+   "min_tps": 41.89517826398352,
+   "reps": 3,
+   "start": "19:53:34",
+   "state_after": "load 0.91 1.02 1.09 | therm  | top 5.0 WindowServer; 0.3 notifyd; 0.3 WallpaperAerialsExtension; ",
+   "state_before": "load 1.42 1.14 1.14 | therm  | top 3.8 WindowServer; 0.2 WallpaperAerialsExtension; 0.2 notifyd; ",
+   "ttft_s": 20.88664820813574,
+   "wall_s": 68
+  },
+  "old-d7-r4": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.90 0.89 1.01",
+   "max_tps": 42.77970286440667,
+   "median_tps": 41.84267155495338,
+   "min_tps": 39.67169468663769,
+   "reps": 3,
+   "start": "19:58:13",
+   "state_after": "load 0.51 0.78 0.96 | therm  | top 4.2 WindowServer; 3.9 orbit; 1.3 backgroundtaskmanagementd; ",
+   "state_before": "load 0.90 0.89 1.01 | therm  | top 3.6 WindowServer; 0.7 notifyd; 0.7 opendirectoryd; ",
+   "ttft_s": 20.754990375135094,
+   "wall_s": 68
+  },
+  "old-d7-r5": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.65 0.73 0.89",
+   "max_tps": 44.70066518847007,
+   "median_tps": 43.42129476787182,
+   "min_tps": 39.12185713318757,
+   "reps": 3,
+   "start": "20:02:57",
+   "state_after": "load 1.20 0.87 0.93 | therm  | top 8.2 launchd; 4.8 WindowServer; 3.0 colima; ",
+   "state_before": "load 0.65 0.73 0.89 | therm  | top 4.1 WindowServer; 3.3 backgroundtaskmanagementd; 1.5 notifyd; ",
+   "ttft_s": 20.837657207855955,
+   "wall_s": 69
+  },
+  "old-d7-r6": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.76 0.87 0.91",
+   "max_tps": 41.85226151684554,
+   "median_tps": 40.23515211122784,
+   "min_tps": 38.206594579515205,
+   "reps": 3,
+   "start": "20:07:38",
+   "state_after": "load 0.79 0.85 0.90 | therm  | top 4.2 WindowServer; 0.7 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; ",
+   "state_before": "load 0.76 0.87 0.91 | therm  | top 4.8 WindowServer; 3.4 dasd; 1.3 runningboardd; ",
+   "ttft_s": 21.64575166697614,
+   "wall_s": 72
+  },
+  "old-d7-r7": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.52 0.70 0.82",
+   "max_tps": 40.252710349163515,
+   "median_tps": 39.93291270665283,
+   "min_tps": 38.8981091814356,
+   "reps": 3,
+   "start": "20:12:19",
+   "state_after": "load 1.19 0.79 0.84 | therm  | top 4.5 WindowServer; 0.9 jy; 0.2 WallpaperAerialsExtension; ",
+   "state_before": "load 0.52 0.70 0.82 | therm  | top 3.7 WindowServer; 1.5 notifyd; 1.3 opendirectoryd; ",
+   "ttft_s": 21.39552512508817,
+   "wall_s": 71
+  },
+  "old-d7-r8": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.82 0.74 0.80",
+   "max_tps": 42.285880744419444,
+   "median_tps": 41.4129030773731,
+   "min_tps": 40.21781457672346,
+   "reps": 3,
+   "start": "20:17:08",
+   "state_after": "load 1.19 0.88 0.85 | therm  | top 4.9 WindowServer; 2.4 com.apple.Virtualization.VirtualMachine; 0.3 WallpaperAerialsExtension; ",
+   "state_before": "load 0.82 0.74 0.80 | therm  | top 3.9 WindowServer; 0.8 notifyd; 0.4 logd; ",
+   "ttft_s": 20.52515554218553,
+   "wall_s": 69
+  },
+  "old-d7-r9": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.09 0.99 0.89",
+   "max_tps": 44.90675433225439,
+   "median_tps": 43.401820947509975,
+   "min_tps": 42.81851880548566,
+   "reps": 3,
+   "start": "20:21:51",
+   "state_after": "load 0.98 0.97 0.89 | therm  | top 4.2 WindowServer; 1.2 backgroundtaskmanagementd; 0.7 notifyd; ",
+   "state_before": "load 1.09 0.99 0.89 | therm  | top 7.6 orbit; 4.4 WindowServer; 1.9 notifyd; ",
+   "ttft_s": 19.242312459042296,
+   "wall_s": 64
+  }
+ },
+ "source_log": "job-logs/job_spv190m41ewarjz.log",
+ "started_at": "2026-12-11T19:03:08.047Z",
+ "state": "INVALID (the new server IS the old server (one binary), V4 spread) - a failed job gets ONE re-run: `jy rerun job_spv190m41ewarjz`",
+ "sustained_warmup": {
+  "line": "[19:44:34] sustained warm-up: 763 s over 3 rounds (>= 10 min)",
+  "rounds": 3,
+  "seconds": 763
+ },
+ "v1": [
+  [
+   "ab rc=0",
+   true
+  ],
+  [
+   "done (failed arms: 0)",
+   true
+  ],
+  [
+   "no FATAL line",
+   true
+  ],
+  [
+   "no \"candidate binaries differ\" line",
+   true
+  ],
+  [
+   "the new server IS the old server (one binary)",
+   false
+  ],
+  [
+   "48 timed records, 12 per arm",
+   true
+  ],
+  [
+   "3 repetitions per run",
+   true
+  ],
+  [
+   "every run was served by its binary at its depth, in the registered order",
+   true
+  ],
+  [
+   "the reference ids in every timed run",
+   true
+  ],
+  [
+   "a state line before and after every timed run",
+   true
+  ]
+ ],
+ "v3": {
+  "gave_up": false,
+  "label_note": null,
+  "load_at_end": 1.73,
+  "load_limit": 1.5,
+  "records_clean": false,
+  "settle": "[19:30:56] settle: 1502s after the build (>= 1500s, 1-min load 1.41 < 1.5); thermal record: No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;",
+  "settled_after_s": 1502
+ },
+ "v4": {
+  "dipped_runs": {
+   "new-null-d0": [],
+   "new-null-d7": [],
+   "old-d0": [],
+   "old-d7": []
+  },
+  "excluded_repetition": null,
+  "ok": false,
+  "spread_after_exclusion_pct": null,
+  "spread_pct": {
+   "new-null-d0": 13.7,
+   "new-null-d7": 13.5,
+   "old-d0": 17.6,
+   "old-d7": 13.1
+  }
+ },
+ "valid": false,
+ "values": {
+  "new-null-d0": {
+   "": 22.97022511914437,
+   "-r10": 21.617110869700976,
+   "-r11": 21.70340743496729,
+   "-r12": 24.10714593203392,
+   "-r2": 23.567692210428817,
+   "-r3": 22.738207081543905,
+   "-r4": 22.644919396667458,
+   "-r5": 22.097819681791396,
+   "-r6": 22.63413961168439,
+   "-r7": 21.96956065063377,
+   "-r8": 21.033085042772278,
+   "-r9": 22.164952987431068
+  },
+  "new-null-d7": {
+   "": 45.04684872267158,
+   "-r10": 42.69698559281715,
+   "-r11": 42.864578549340195,
+   "-r12": 42.241933634569726,
+   "-r2": 40.54291467518368,
+   "-r3": 39.9437237314539,
+   "-r4": 45.29864751181001,
+   "-r5": 45.7264960366741,
+   "-r6": 43.15641941463455,
+   "-r7": 41.960752709299236,
+   "-r8": 42.05806817279056,
+   "-r9": 42.235023829268606
+  },
+  "old-d0": {
+   "": 21.561615396225488,
+   "-r10": 21.554091017794445,
+   "-r11": 22.144338202392923,
+   "-r12": 23.72160326409261,
+   "-r2": 23.044694270064795,
+   "-r3": 22.70055126306948,
+   "-r4": 19.879078405925103,
+   "-r5": 20.343876089648678,
+   "-r6": 21.196819534988883,
+   "-r7": 21.329375323537846,
+   "-r8": 22.00439039979882,
+   "-r9": 22.302132296248782
+  },
+  "old-d7": {
+   "": 42.97721593595167,
+   "-r10": 41.930869972372214,
+   "-r11": 40.96473911313291,
+   "-r12": 39.91532881677661,
+   "-r2": 37.99382931965716,
+   "-r3": 41.91326747849783,
+   "-r4": 41.84267155495338,
+   "-r5": 43.42129476787182,
+   "-r6": 40.23515211122784,
+   "-r7": 39.93291270665283,
+   "-r8": 41.4129030773731,
+   "-r9": 43.401820947509975
+  }
+ },
+ "warmup_runs": {
+  "warmup-null": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.41 1.40 1.61",
+   "max_tps": 55.88425749336929,
+   "median_tps": 55.79398381443098,
+   "min_tps": 53.998966305502144,
+   "reps": 3,
+   "start": "19:30:56",
+   "state_after": "load 1.05 1.32 1.57 | therm  | top 3.9 WindowServer; 0.2 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; ",
+   "state_before": "load 1.41 1.40 1.61 | therm  | top 5.1 com.apple.Virtualization.VirtualMachine; 4.9 WindowServer; 1.8  bash; ",
+   "ttft_s": 13.389895625179633,
+   "wall_s": 55
+  },
+  "warmup-sustain-null-d0-1": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.38 1.35 1.56",
+   "max_tps": 25.200110880487873,
+   "median_tps": 25.103292077600255,
+   "min_tps": 24.58811012663267,
+   "reps": 3,
+   "start": "19:32:40",
+   "state_after": "load 1.21 1.30 1.53 | therm  | top 10.6 jy; 4.8 WindowServer; 2.9 mDNSResponder; ",
+   "state_before": "load 1.38 1.35 1.56 | therm  | top 4.7 WindowServer; 4.2 colima; 2.7 notifyd; ",
+   "ttft_s": 13.31241683405824,
+   "wall_s": 49
+  },
+  "warmup-sustain-null-d0-2": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.74 1.09 1.41",
+   "max_tps": 25.126008928906156,
+   "median_tps": 25.089046202075938,
+   "min_tps": 25.088866357582454,
+   "reps": 3,
+   "start": "19:35:51",
+   "state_after": "load 0.82 1.06 1.38 | therm  | top 3.4 WindowServer; 0.7 notifyd; 0.6 opendirectoryd; ",
+   "state_before": "load 0.74 1.09 1.41 | therm  | top 4.4 WindowServer; 1.3 logd; 1.2 notifyd; ",
+   "ttft_s": 13.304308082908392,
+   "wall_s": 49
+  },
+  "warmup-sustain-null-d0-3": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.73 0.85 1.19",
+   "max_tps": 26.53203553776646,
+   "median_tps": 25.522037063669384,
+   "min_tps": 24.59171891431074,
+   "reps": 3,
+   "start": "19:41:15",
+   "state_after": "load 1.24 0.96 1.21 | therm  | top 3.3 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 locationd; ",
+   "state_before": "load 0.73 0.85 1.19 | therm  | top 4.5 WindowServer; 2.7 jy; 0.9 notifyd; ",
+   "ttft_s": 14.143583833938465,
+   "wall_s": 52
+  },
+  "warmup-sustain-null-d7-1": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.15 1.29 1.52",
+   "max_tps": 56.28276460939761,
+   "median_tps": 55.94832861028792,
+   "min_tps": 55.69961814817336,
+   "reps": 3,
+   "start": "19:34:15",
+   "state_after": "load 0.70 1.14 1.45 | therm  | top 8.3 loginwindow; 7.7 WindowServer; 6.5 colima; ",
+   "state_before": "load 1.15 1.29 1.52 | therm  | top 4.9 com.apple.Virtualization.VirtualMachine; 4.3 WindowServer; 2.0 jy; ",
+   "ttft_s": 13.399366583907977,
+   "wall_s": 47
+  },
+  "warmup-sustain-null-d7-2": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.10 1.09 1.37",
+   "max_tps": 45.63937504482439,
+   "median_tps": 27.094618277685434,
+   "min_tps": 6.536908005159799,
+   "reps": 3,
+   "start": "19:37:26",
+   "state_after": "load 0.58 0.87 1.23 | therm  | top 7.1 orbit; 4.8 WindowServer; 0.4 distnoted; ",
+   "state_before": "load 1.10 1.09 1.37 | therm  | top 4.7 WindowServer; 3.1 colima; 1.2 com.apple.Virtualization.VirtualMachine; ",
+   "ttft_s": 24.4730944999028,
+   "wall_s": 175
+  },
+  "warmup-sustain-null-d7-3": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": "INKLING2_NULL=1",
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.92 0.94 1.18",
+   "max_tps": 39.31987844540435,
+   "median_tps": 34.67246082011928,
+   "min_tps": 32.11652486966044,
+   "reps": 3,
+   "start": "19:43:11",
+   "state_after": "load 0.90 0.93 1.16 | therm  | top 4.8 WindowServer; 0.5 secd; 0.4 WiFiAgent; ",
+   "state_before": "load 0.92 0.94 1.18 | therm  | top 4.1 WindowServer; 1.2 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; ",
+   "ttft_s": 24.15005254209973,
+   "wall_s": 83
+  },
+  "warmup-sustain-old-d0-1": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.05 1.32 1.57",
+   "max_tps": 25.509708266117276,
+   "median_tps": 25.378798712690646,
+   "min_tps": 25.110486139011652,
+   "reps": 3,
+   "start": "19:31:51",
+   "state_after": "load 1.38 1.35 1.56 | therm  | top 4.7 WindowServer; 2.2 colima; 1.3 notifyd; ",
+   "state_before": "load 1.05 1.32 1.57 | therm  | top 3.9 WindowServer; 0.2 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; ",
+   "ttft_s": 13.304974084021524,
+   "wall_s": 49
+  },
+  "warmup-sustain-old-d0-2": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.70 1.14 1.45",
+   "max_tps": 25.51643440636016,
+   "median_tps": 25.274793167942576,
+   "min_tps": 24.505437484295125,
+   "reps": 3,
+   "start": "19:35:02",
+   "state_after": "load 0.74 1.09 1.41 | therm  | top 4.4 WindowServer; 0.3 WallpaperAerialsExtension; 0.3 jy; ",
+   "state_before": "load 0.70 1.14 1.45 | therm  | top 8.3 loginwindow; 7.7 WindowServer; 4.0 colima; ",
+   "ttft_s": 13.308024792000651,
+   "wall_s": 49
+  },
+  "warmup-sustain-old-d0-3": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "0",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.58 0.87 1.23",
+   "max_tps": 25.366577239415793,
+   "median_tps": 24.98167019516236,
+   "min_tps": 24.9669089381534,
+   "reps": 3,
+   "start": "19:40:21",
+   "state_after": "load 0.73 0.85 1.19 | therm  | top 4.5 WindowServer; 3.7 jy; 1.2 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.58 0.87 1.23 | therm  | top 7.1 orbit; 4.8 WindowServer; 0.4 distnoted; ",
+   "ttft_s": 14.944996957900003,
+   "wall_s": 54
+  },
+  "warmup-sustain-old-d7-1": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.21 1.30 1.53",
+   "max_tps": 56.282060673848136,
+   "median_tps": 55.95319825816806,
+   "min_tps": 55.607239886102256,
+   "reps": 3,
+   "start": "19:33:29",
+   "state_after": "load 1.15 1.29 1.52 | therm  | top 4.3 WindowServer; 2.6 jy; 1.9 backgroundtaskmanagementd; ",
+   "state_before": "load 1.21 1.30 1.53 | therm  | top 10.6 jy; 4.8 WindowServer; 2.9 mDNSResponder; ",
+   "ttft_s": 13.397547125117853,
+   "wall_s": 46
+  },
+  "warmup-sustain-old-d7-2": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "0.82 1.06 1.38",
+   "max_tps": 56.21010086590322,
+   "median_tps": 55.77792947013623,
+   "min_tps": 55.703459538510096,
+   "reps": 3,
+   "start": "19:36:40",
+   "state_after": "load 1.10 1.09 1.37 | therm  | top 4.7 WindowServer; 3.1 colima; 1.2 com.apple.Virtualization.VirtualMachine; ",
+   "state_before": "load 0.82 1.06 1.38 | therm  | top 3.4 WindowServer; 0.7 notifyd; 0.6 opendirectoryd; ",
+   "ttft_s": 13.408770665992051,
+   "wall_s": 46
+  },
+  "warmup-sustain-old-d7-3": {
+   "bad_json": false,
+   "bin": "bin-old",
+   "depth": "7",
+   "env": null,
+   "has_bench": true,
+   "has_raw": true,
+   "ids_sha": [
+    "280359ac9279c7e0"
+   ],
+   "load_at_start": "1.24 0.96 1.21",
+   "max_tps": 47.018469302536985,
+   "median_tps": 40.44523137882288,
+   "min_tps": 38.55868846599461,
+   "reps": 3,
+   "start": "19:42:07",
+   "state_after": "load 0.92 0.94 1.18 | therm  | top 4.1 WindowServer; 1.2 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; ",
+   "state_before": "load 1.24 0.96 1.21 | therm  | top 3.6 WindowServer; 0.8 notifyd; 0.8 clocksyncd; ",
+   "ttft_s": 19.175057790940627,
+   "wall_s": 64
+  }
+ }
+}

@@ -315,7 +315,8 @@ Tools: `m3uns_report.py` (the rule as written; self-test), `make_m3uns_c1.py` an
 checks), `submit_m3uns.py` (one submit per round), `c2_harness.py` (derives the c2 harness from the round-30 one),
 `m3uns_profile.py` (reads the c2 job log).
 
-## Round 36 (registered 2026-12-11T18:56:16Z; the round-zero job submitted 2026-12-11T19:02:54Z; in flight): the M1 Ultra no-speculation climb, M1U-NS
+## Round 36 (registered 2026-12-11T18:56:16Z; the round-zero job submitted 2026-12-11T19:02:54Z, ended 2026-12-11T20:40:11Z and is INVALID by V4 - the M1 Ultra
+NOT MEASURABLE under the rule as written; the climb stopped 2026-12-11T20:54:50Z, pending the operator's word): the M1 Ultra no-speculation climb, M1U-NS
 
 Operator word (2026-12-11): "The hilclimb should include m1 ultra. Same % goal." - with the hillclimb skill's arguments "m1 ultra and
 m3 studio TPS target is 50%". The M1 Ultra (`macstudio-2l0352`) gets a climb of its own on the no-speculation column: depth-0
@@ -346,8 +347,37 @@ the trail is `record/decision-trail-m1ultra-nospec.tsv`.
   mean >= +1.0 %, se <= max(0.3 %, mean/5), >= 10 of 12 pairs in favour, robust gain >= +1.0 %); the depth-7 gain is reported and
   never decided on. First hypothesis (round c1): the fourteen Metal-side bundle patches kept on the M3 Ultra raise depth-0 tok/s on
   the M1 Ultra by at least +1 %.
-- The job: `job_spv190m41ewarjz`, `skippy-inkling2-m1uns-r0-m1ultra-0695fccd2497`, running on `macstudio-2l0352` since
-  2026-12-11T19:03:08Z (about 100 minutes once started - inferred). The result file, once read: `record/results/m1uns-r0-m1ultra-0695fccd2497.json`.
+- Result (measured; Part B "Round 36 round zero: INVALID by spread - the M1 Ultra is NOT MEASURABLE under the rule as written; the climb
+  stops pending the operator's word", written 2026-12-11T20:54:50Z; ledger line 177): the job `job_spv190m41ewarjz`
+  (`skippy-inkling2-m1uns-r0-m1ultra-0695fccd2497`) ran 19:03:08Z-20:40:11Z on `macstudio-2l0352` (ab rc=0, no failed arm) and is
+  INVALID by V4: every arm's spread is above 12 %. Result file: `record/results/m1uns-r0-m1ultra-0695fccd2497.json`; job log:
+  `job-logs/job_spv190m41ewarjz.log`.
+
+  | arm (12 runs) | mean tok/s | spread (max-min)/mean |
+  |---|---|---|
+  | old-d7 | 41.329 | 13.1 % |
+  | new-null-d7 | 42.814 | 13.5 % |
+  | new-null-d0 | 22.437 | 13.7 % |
+  | old-d0 | 21.815 | 17.6 % |
+
+  Null pairs (new arm over old arm - 1): depth 0 mean +3.015 %, standard error 1.478 %, from -4.414 % to +13.913 %, 9 of 12 above
+  zero; depth 7 mean +3.658 %, standard error 1.145 %, from -4.699 % to +8.259 %, 10 of 12. V3: the settle is clean (1502 s) and no
+  thermal limit was recorded; the end 1-min load was 1.73 against the limit 1.5. V1 holds: one binary (the log's `new server` line
+  names the `old server` path).
+- The decision, by the rule as written: the job itself did not fail, so it gets no re-run (the registered re-run is for a failed job).
+  Rule (b) then applies: the state lines of the five lowest runs were read. Each of them started on a 1-min load of 1.10 or less and
+  the three runs that started at or above 1.5 read high, so the load limit does not predict a slow run. The node is shared -
+  WindowServer is in 95 of the 96 top-3 lists, with a virtual machine and the lab's agents - and a burst inside the roughly
+  nine-second decode cannot be seen by snapshots taken before and after a run (inferred). No cause a procedure can avoid was found,
+  so the M1 Ultra is reported NOT MEASURABLE under the rule as written and the climb stops, pending the operator's word: round zero
+  is not fixed, no procedure was adopted, round c1 is not registered, nothing was submitted. The check was not relaxed. The
+  operator's options, flagged and not acted on: a quiet node and a new round zero under the same rule; another rule for this node;
+  or the M1 Ultra left out of the climb.
+- A defect of the reading tool, found on this job and disclosed: the stored result file keeps one false V1 item ("the new server IS
+  the old server") and null server fields - its patterns stopped a server path at a space and the lab node's path contains one. The
+  tool was fixed after the reading (the patterns take a path with a space; its STATE text now offers a re-run only for a failed job);
+  the corrected reading of the same log is in Part B. The result file and its MLflow run (logged once) were not rewritten: the
+  metrics do not depend on the server fields.
 - Two climbs, one kept set at the end: a patch is kept on a device by that device's own job, so the kept lists of the two climbs may
   differ; whatever is later proposed for PR #404 must carry every kept patch either gated to its device inside the patch, or with a
   measured no-loss at depth 0 on the other device. The commit of a kept win stays flagged to the operator (no branch, no push of
@@ -356,7 +386,8 @@ the trail is `record/decision-trail-m1ultra-nospec.tsv`.
   different job. A reading of this climb is never copied into it.
 
 Tools: `m1u_harness.py` (the harness), `make_m1uns_r0.py` (the bundle and the spec, with their checks), `submit_m1uns.py` (one submit
-per round), `m1uns_report.py` (reads the round-zero job log: the rule as written).
+per round), `m1uns_report.py` (reads the round-zero job log: the rule as written; fixed after the job - server paths with a space, the re-run offered
+only for a failed job).
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 
