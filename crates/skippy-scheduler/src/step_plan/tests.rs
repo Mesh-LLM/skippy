@@ -13,6 +13,7 @@ fn limits() -> StepLimits {
         grid: ChunkGrid::DEFAULT,
         min_chunk: MinChunk::DEFAULT,
         pool_room_tokens: None,
+        max_prompts: None,
     }
 }
 
@@ -438,6 +439,58 @@ fn full_step_slow_prompts_do_not_inflate_per_ubatch_into_stall_cap() {
     );
 }
 
+#[test]
+fn a_two_microbatch_mixed_outlier_neither_locks_mixing_out_nor_leaves_the_fit_prone() {
+    let truth = FixedStepCost::linear(
+        StepCostTerms {
+            per_ubatch: 13.5,
+            ..StepCostTerms::GB10_QWEN35_4B
+        },
+        Ubatch::DEFAULT,
+    );
+    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+    let cliff = StepShape {
+        decode_rows: 4,
+        prompt_tokens: 512,
+        prompts: 1,
+        deepest_context: 4_620,
+    };
+    let single = StepShape {
+        decode_rows: 4,
+        prompt_tokens: 448,
+        prompts: 1,
+        deepest_context: 4_620,
+    };
+    let decode = StepShape::decode_only(4, 4_620);
+    let separate = StepShape::prompt_only(512, 1, 4_620);
+    // What one single-microbatch mixed step saves over the two steps it replaces.
+    let saving = |online: &OnlineStepCost| {
+        let price = MixOrSplit::price(online, 4, 448, 1, 4_620);
+        (price.prompt_step + price.decode_step).saturating_sub(price.mixed)
+    };
+    online.observe(&cliff, truth.predict(&cliff) + Duration::from_millis(50));
+    assert!(
+        saving(&online) > Duration::from_millis(5),
+        "{:?}",
+        online.terms()
+    );
+    (0..200).for_each(|_| {
+        online.observe(&single, truth.predict(&single));
+        assert!(saving(&online) > Duration::ZERO, "{:?}", online.terms());
+        online.observe(&decode, truth.predict(&decode));
+    });
+    assert_eq!(online.mixed_observed(), 201);
+    (0..1_000).for_each(|_| online.observe(&separate, truth.predict(&separate)));
+    let before = online.terms();
+    assert!(before.per_ubatch >= 0.0, "{before:?}");
+    online.observe(&single, truth.predict(&single) + Duration::from_millis(20));
+    let after = online.terms();
+    assert!(
+        (after.mixed - before.mixed).abs() < 5.0,
+        "one mixed step moved its terms far: {before:?} -> {after:?}"
+    );
+}
+
 fn qwen38_flash_next_cost() -> FixedStepCost {
     FixedStepCost::linear(
         StepCostTerms {
@@ -456,27 +509,27 @@ fn qwen38_flash_next_cost() -> FixedStepCost {
     )
 }
 
-#[test]
-fn qwen38_flash_next_paces_min_chunk_without_starvation_mixing_or_d1_stranding() {
-    let cost = qwen38_flash_next_cost();
-    let limits_4 = StepLimits {
-        lanes: n(4),
-        step_tokens: StepTokens::new(n(2_048)),
-        grid: ChunkGrid::DEFAULT,
-        min_chunk: MinChunk::DEFAULT,
-        pool_room_tokens: None,
-    };
+#[derive(Debug)]
+struct PrefillStep {
+    class: StepClass,
+    prompt_tokens: usize,
+    started: Duration,
+}
 
-    // Part A: 3 generating lanes + arriving 524-token Prompt #4.
+/// The steps in which one 524-token prompt prefills behind three generating
+/// requests, and the prompt steps the policy fired behind the stall cap.
+fn prefill_steps(cost: &dyn StepCostModel, aged: bool) -> (Vec<PrefillStep>, u64) {
+    let limits = StepLimits {
+        lanes: n(4),
+        ..limits()
+    };
     let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
     let mut now = Duration::ZERO;
     let mut last_token = Duration::ZERO;
-    let mut done = 0usize;
-    let mut remaining = 524usize;
-    let mut first_chunk_at = None;
-    let mut non_final_chunks = Vec::new();
-    for _ in 0..32 {
-        let gens: Vec<GeneratingRequest> = (0..3)
+    let (mut done, mut remaining) = (0, 524);
+    let mut steps = Vec::new();
+    while remaining > 0 && steps.len() < 32 {
+        let gens: Vec<_> = (0..3)
             .map(|_| GeneratingRequest {
                 produced: 8,
                 since_last_token: now.saturating_sub(last_token),
@@ -488,86 +541,91 @@ fn qwen38_flash_next_paces_min_chunk_without_starvation_mixing_or_d1_stranding()
             order: 4,
             remaining: n(remaining),
             done,
-            waited: now,
+            waited: if aged {
+                PartitionParams::AGE + now
+            } else {
+                now
+            },
             offer: Some(ChunkOffer::whole_or_part(n(remaining))),
             capture: CaptureMode::Split,
             output_bound: NonZeroU32::new(128),
             prefix: None,
             next_checkpoint: None,
         }];
-        let view = StepView::new(&gens, &waiting, limits_4).unwrap();
-        let decision = policy.plan(&view, &cost).unwrap();
-        assert_ne!(
-            decision.class,
-            StepClass::Mixed,
-            "recurrent model with mixing_pays() == false must never emit Mixed"
-        );
+        let view = StepView::new(&gens, &waiting, limits).unwrap();
+        let decision = policy.plan(&view, cost).unwrap();
         let decode_rows = match decision.plan.decode() {
             DecodeRows::All => gens.len(),
             DecodeRows::None => 0,
         };
-        let shape = StepShape {
+        let took = cost.predict(&StepShape {
             decode_rows,
             prompt_tokens: decision.plan.prompt_tokens(),
             prompts: decision.plan.chunks().len(),
             deepest_context: view.deepest_context(),
-        };
-        let took = cost.predict(&shape);
-        if let Some(chunk) = decision.plan.chunks().first() {
-            first_chunk_at.get_or_insert(now);
-            let taken = chunk.tokens.get();
-            if taken < remaining {
-                non_final_chunks.push(taken);
-            }
-            done += taken;
-            remaining -= taken;
-        }
-        now += took;
+        });
         if decode_rows > 0 {
-            last_token = now;
+            last_token = now + took;
         }
-        if remaining == 0 {
-            break;
-        }
+        done += decision.plan.prompt_tokens();
+        remaining -= decision.plan.prompt_tokens();
+        steps.push(PrefillStep {
+            class: decision.class,
+            prompt_tokens: decision.plan.prompt_tokens(),
+            started: now,
+        });
+        now += took;
     }
-    assert_eq!(remaining, 0);
-    let wait = first_chunk_at.expect("Prompt #4 ran a prefill chunk");
-    assert!(
-        wait < Duration::from_millis(300),
-        "Prompt #4 waited {wait:?} before first chunk (expected < 300 ms, not 4,000 ms)"
-    );
-    assert!(!non_final_chunks.is_empty());
-    assert!(
-        non_final_chunks
-            .iter()
-            .all(|&tokens| tokens == MinChunk::DEFAULT.get()),
-        "intermediate chunks must stay at MinChunk=256: {non_final_chunks:?}"
-    );
+    assert_eq!(remaining, 0, "the prompt never finished: {steps:?}");
     let cadence_steps = policy
         .telemetry()
         .into_iter()
-        .find_map(|(k, v)| (k == "cadence_steps").then_some(v))
+        .find_map(|(name, value)| (name == "cadence_steps").then_some(value))
         .unwrap();
+    (steps, cadence_steps as u64)
+}
+
+#[test]
+fn qwen38_flash_next_paces_min_chunk_without_starvation_mixing_or_d1_stranding() {
+    let cost = qwen38_flash_next_cost();
+
+    // Part A: 3 generating lanes + arriving 524-token Prompt #4.
+    let (steps, cadence_steps) = prefill_steps(&cost, false);
     assert!(
-        cadence_steps >= 2.0,
+        steps.iter().all(|step| step.class != StepClass::Mixed),
+        "recurrent model with mixing_pays() == false must never emit Mixed: {steps:?}"
+    );
+    let first = steps
+        .iter()
+        .find(|step| step.prompt_tokens > 0)
+        .expect("Prompt #4 ran a prefill chunk");
+    assert!(
+        first.started < Duration::from_millis(300),
+        "Prompt #4 waited {:?} before first chunk (expected < 300 ms, not 4,000 ms)",
+        first.started
+    );
+    let chunks: Vec<usize> = steps
+        .iter()
+        .map(|step| step.prompt_tokens)
+        .filter(|&tokens| tokens > 0)
+        .collect();
+    assert!(
+        chunks.len() > 1
+            && chunks[..chunks.len() - 1]
+                .iter()
+                .all(|&tokens| tokens == MinChunk::DEFAULT.get()),
+        "intermediate chunks must stay at MinChunk=256: {chunks:?}"
+    );
+    assert!(
+        cadence_steps >= 2,
         "expected cadence_steps >= 2, got {cadence_steps}"
     );
 
-    // Aged prompt with waited_a_step == true still emits Separate when !mixing_pays().
-    let mut waited_gens = generating(3, 600);
-    waited_gens[0].since_last_token = Duration::from_millis(200);
-    let aged = [WaitingPrompt {
-        waited: PartitionParams::AGE + Duration::from_millis(10),
-        ..prompt(9, 524, 2_048)
-    }];
-    let aged_view = StepView::new(&waited_gens, &aged, limits_4).unwrap();
-    let aged_decision = SetupAwarePartition::new(PartitionParams::shortest_first())
-        .plan(&aged_view, &cost)
-        .unwrap();
-    assert_eq!(aged_decision.class, StepClass::Separate);
-    assert_eq!(aged_decision.plan.decode(), DecodeRows::None);
-
     // Part B: 4-lane closed-loop 2-wave burst (8 x 524-tok prompts, 128 output tokens).
+    let limits_4 = StepLimits {
+        lanes: n(4),
+        ..limits()
+    };
     #[derive(Clone)]
     enum LaneState {
         Prefill {
@@ -947,4 +1005,204 @@ fn overdue_prefix_held_prompt_never_errors_and_cadence_defers_to_waited_decode()
     let d = sp.plan(&stalled_view, &cost).unwrap();
     assert_eq!(d.class, StepClass::DecodeOnly);
     assert_eq!(d.plan.decode(), DecodeRows::All);
+}
+
+#[test]
+fn an_aged_prompt_over_the_stall_cap_alternates_with_the_decodes() {
+    // A 256-token chunk (343 ms) is over the 250 ms cap, so no prompt step
+    // mixes; each one has to let the decodes it held back run first.
+    let (steps, _) = prefill_steps(&qwen38_flash_next_cost(), true);
+    let classes: Vec<StepClass> = steps.iter().map(|step| step.class).collect();
+    assert!(classes.contains(&StepClass::Separate), "{classes:?}");
+    assert!(
+        classes.iter().all(|&class| class != StepClass::Mixed),
+        "{classes:?}"
+    );
+    assert!(
+        classes
+            .windows(2)
+            .all(|pair| pair[0] != StepClass::Separate || pair[1] != StepClass::Separate),
+        "decodes must run between prompt steps: {classes:?}"
+    );
+}
+
+#[test]
+fn a_separate_progress_step_takes_a_whole_microbatch_only_when_it_is_cheaper_per_token() {
+    let weight_bound = FixedStepCost::linear(
+        StepCostTerms {
+            fixed: 80.0,
+            per_prompt_token: 1.18,
+            per_prompt: 20.0,
+            mixed: 90.0,
+            per_decode_row: 0.0,
+            mixed_per_decode_row: 0.0,
+            mixed_per_prompt_token: 0.0,
+            depth_per_decode_row: 0.0,
+            depth_per_prompt_token: 0.0,
+            per_ubatch: 0.0,
+        },
+        Ubatch::DEFAULT,
+    );
+    let cases = [(weight_bound, 512), (qwen38_flash_next_cost(), 256)];
+    cases.iter().for_each(|&(cost, expected)| {
+        let waiting = [WaitingPrompt {
+            waited: PartitionParams::AGE + Duration::from_millis(1),
+            ..prompt(0, 4_620, 2_048)
+        }];
+        let gens = generating(3, 600);
+        let view = StepView::new(&gens, &waiting, limits()).unwrap();
+        let decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+            .plan(&view, &cost)
+            .unwrap();
+        assert_eq!(decision.class, StepClass::Separate, "{:?}", cost.terms);
+        assert_eq!(
+            decision.plan.chunks()[0].tokens.get(),
+            expected,
+            "{:?}",
+            cost.terms
+        );
+    });
+}
+
+#[test]
+fn a_mixed_step_does_not_spill_a_grid_step_into_a_second_microbatch() {
+    let cases = [(13.5, 448), (0.0, 510)];
+    cases.iter().for_each(|&(per_ubatch, expected)| {
+        let cost = FixedStepCost::linear(
+            StepCostTerms {
+                per_ubatch,
+                ..StepCostTerms::GB10_QWEN35_4B
+            },
+            Ubatch::DEFAULT,
+        );
+        let (gens, waiting) = (generating(4, 0), [prompt(0, 510, 2_048)]);
+        let view = StepView::new(&gens, &waiting, limits()).unwrap();
+        let decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+            .plan(&view, &cost)
+            .unwrap();
+        assert_eq!(decision.class, StepClass::Mixed, "{per_ubatch}");
+        assert_eq!(decision.plan.prompt_tokens(), expected, "{per_ubatch}");
+    });
+}
+
+#[test]
+fn max_prompts_caps_the_prompt_chunks_of_a_step() {
+    let waiting: Vec<_> = (0..4).map(|order| prompt(order, 133, 2_048)).collect();
+    let capped = StepLimits {
+        max_prompts: Some(n(2)),
+        ..limits()
+    };
+    let view = StepView::new(&[], &waiting, capped).unwrap();
+    let decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&view, &FixedStepCost::GB10_QWEN35_4B)
+        .unwrap();
+    let taken: Vec<usize> = decision
+        .plan
+        .chunks()
+        .iter()
+        .map(|chunk| chunk.prompt)
+        .collect();
+    assert_eq!(taken, [0, 1]);
+    assert_eq!(decision.plan.held().len(), 2);
+}
+
+#[test]
+fn a_learning_model_runs_four_mixed_steps_before_its_mixing_price_is_believed() {
+    let mut online = OnlineStepCost::seeded(
+        StepCostTerms {
+            mixed: 40.0,
+            ..StepCostTerms::GB10_QWEN35_4B
+        },
+        Ubatch::DEFAULT,
+    );
+    let (gens, waiting) = (generating(4, 0), [prompt(0, 524, 2_048)]);
+    let view = StepView::new(&gens, &waiting, limits()).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams::shortest_first());
+    let class = |policy: &mut SetupAwarePartition, online: &mut OnlineStepCost| {
+        policy.plan(&view, online).unwrap().class
+    };
+    assert_eq!(class(&mut policy, &mut online), StepClass::Mixed);
+    let mixed = StepShape {
+        decode_rows: 4,
+        prompt_tokens: 524,
+        prompts: 1,
+        deepest_context: 524,
+    };
+    (0..4).for_each(|_| online.observe(&mixed, online.predict(&mixed)));
+    assert_eq!(class(&mut policy, &mut online), StepClass::Separate);
+}
+
+#[test]
+fn large_chunk_mixing_overhead_attributes_to_tokens_without_locking_out_small_suffixes() {
+    let q38 = qwen38_flash_next_cost();
+    let observe_q38 = |online: &mut OnlineStepCost, shape: StepShape| {
+        online.observe(&shape, q38.predict(&shape));
+    };
+
+    let mut q38_online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+    observe_q38(&mut q38_online, StepShape::prompt_only(782, 1, 782));
+    observe_q38(&mut q38_online, StepShape::decode_only(3, 512));
+    (0..4).for_each(|_| {
+        observe_q38(
+            &mut q38_online,
+            StepShape {
+                decode_rows: 3,
+                prompt_tokens: 256,
+                prompts: 1,
+                deepest_context: 512,
+            },
+        );
+    });
+    observe_q38(&mut q38_online, StepShape::prompt_only(256, 1, 512));
+
+    let q38_terms = q38_online.terms();
+    assert!(q38_terms.fixed < 60.0, "{q38_terms:?}");
+    assert!(q38_terms.per_decode_row > 0.0, "{q38_terms:?}");
+    assert!(!MixOrSplit::price(&q38_online, 3, 256, 1, 512).mixing_pays());
+    let q38_gens = generating(3, 512);
+    let q38_waiting = [WaitingPrompt {
+        waited: PartitionParams::AGE + Duration::from_millis(1),
+        ..prompt(0, 524, 2_048)
+    }];
+    let q38_view = StepView::new(&q38_gens, &q38_waiting, limits()).unwrap();
+    let q38_decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&q38_view, &q38_online)
+        .unwrap();
+    assert_eq!(q38_decision.class, StepClass::Separate);
+    assert_eq!(q38_decision.plan.prompt_tokens(), 256);
+
+    let mut split_online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+    [
+        (StepShape::decode_only(16, 512), 140),
+        (StepShape::prompt_only(256, 1, 512), 350),
+        (StepShape::prompt_only(7, 1, 512), 60),
+    ]
+    .into_iter()
+    .chain((0..4).map(|_| {
+        (
+            StepShape {
+                decode_rows: 16,
+                prompt_tokens: 256,
+                prompts: 1,
+                deepest_context: 512,
+            },
+            515,
+        )
+    }))
+    .for_each(|(shape, millis)| split_online.observe(&shape, Duration::from_millis(millis)));
+
+    assert!(!MixOrSplit::price(&split_online, 16, 256, 1, 512).mixing_pays());
+    assert!(MixOrSplit::price(&split_online, 16, 7, 1, 512).mixing_pays());
+    let suffix_limits = StepLimits {
+        lanes: n(32),
+        ..limits()
+    };
+    let suffix_gens = generating(16, 512);
+    let suffix_waiting = [prompt(0, 7, 2_048)];
+    let suffix_view = StepView::new(&suffix_gens, &suffix_waiting, suffix_limits).unwrap();
+    let suffix_decision = SetupAwarePartition::new(PartitionParams::shortest_first())
+        .plan(&suffix_view, &split_online)
+        .unwrap();
+    assert_eq!(suffix_decision.class, StepClass::Mixed);
+    assert_eq!(suffix_decision.plan.prompt_tokens(), 7);
 }

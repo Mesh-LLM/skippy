@@ -14,6 +14,7 @@ fn limits() -> StepLimits {
         grid: ChunkGrid::DEFAULT,
         min_chunk: MinChunk::DEFAULT,
         pool_room_tokens: None,
+        max_prompts: None,
     }
 }
 
@@ -202,12 +203,14 @@ fn every_plan_is_valid_and_keeps_under_the_stall_cap() {
                 };
                 if decision.predicted_stall > params.stall_cap.get() {
                     // Only the single-chunk aged-prompt liveness fallback may exceed stall_cap.
+                    // It takes a minimum chunk, or at most one microbatch.
                     assert_eq!(plan.chunks().len(), 1, "{decision:?}");
                     let chosen = &waiting[plan.chunks()[0].prompt];
                     assert!(chosen.waited > params.age, "{decision:?}");
+                    let tokens = plan.chunks()[0].tokens.get();
                     assert!(
-                        plan.chunks()[0].tokens.get()
-                            <= limits().min_chunk.get() + limits().grid.get(),
+                        tokens <= limits().min_chunk.get() + limits().grid.get()
+                            || tokens <= Ubatch::DEFAULT.get(),
                         "{decision:?}"
                     );
                 } else {
@@ -279,7 +282,7 @@ fn the_partition_is_the_cheapest_over_every_grouping_of_small_cases() {
         ]
         .iter()
         .for_each(|&params| {
-            let probe = Probe::new(params, &view, &FixedStepCost::GB10_QWEN35_4B);
+            let probe = Probe::new(params, &view, &FixedStepCost::GB10_QWEN35_4B, 0);
             let (order, aged) = probe.candidates();
             if order.is_empty() || order.len() > 6 {
                 return;
@@ -642,7 +645,26 @@ fn aged_prompts_never_starve_across_slow_cost_models() {
         }
         for cost in &costs {
             for &params in &policies {
-                let decision = SetupAwarePartition::new(params).plan(&view, cost).unwrap();
+                let mut policy = SetupAwarePartition::new(params);
+                let mut decision = policy.plan(&view, cost).unwrap();
+                let rested: Vec<_> = gens
+                    .iter()
+                    .copied()
+                    .map(|request| GeneratingRequest {
+                        since_last_token: Duration::ZERO,
+                        ..request
+                    })
+                    .collect();
+                let rested_view = StepView::new(&rested, &waiting, step_limits).unwrap();
+                let planned_on = if decision.plan.chunks().is_empty() {
+                    // The decodes that waited out a step run first; the aged
+                    // prompt goes on the very next step.
+                    assert_eq!(decision.class, StepClass::DecodeOnly, "{decision:?}");
+                    decision = policy.plan(&rested_view, cost).unwrap();
+                    &rested_view
+                } else {
+                    &view
+                };
                 assert!(
                     !decision.plan.chunks().is_empty(),
                     "aged prompt starved under {} with {:?}: {:?}",
@@ -651,7 +673,7 @@ fn aged_prompts_never_starve_across_slow_cost_models() {
                     decision
                 );
                 let rebuilt = StepPlan::new(
-                    &view,
+                    planned_on,
                     decision.plan.decode(),
                     decision.plan.chunks().to_vec(),
                     decision.plan.held().to_vec(),
@@ -662,4 +684,51 @@ fn aged_prompts_never_starve_across_slow_cost_models() {
         }
     });
     assert!(checked > 1_000, "only checked {checked} cases");
+}
+
+#[test]
+fn a_learning_model_is_asked_to_mix_while_warm_and_once_every_sixty_four_prompt_steps() {
+    let (gens, waiting) = (generating(4, 0), [prompt(0, 524, 2_048)]);
+    let view = StepView::new(&gens, &waiting, limits()).unwrap();
+    // A mixed term 14.4 ms short of paying is within the re-probe's tolerance;
+    // one 49.4 ms short is not.
+    let near = StepCostTerms {
+        mixed: 25.0,
+        ..StepCostTerms::GB10_QWEN35_4B
+    };
+    let far = StepCostTerms {
+        mixed: 60.0,
+        ..StepCostTerms::GB10_QWEN35_4B
+    };
+    let cases = [
+        (0, 0, far, true),
+        (4, 0, far, false),
+        (4, 64, near, true),
+        (4, 63, near, false),
+        (4, 64, far, false),
+    ];
+    cases
+        .into_iter()
+        .for_each(|(mixed_observed, cadence_steps, terms, expected)| {
+            let mut online = OnlineStepCost::seeded(terms, Ubatch::DEFAULT);
+            let mixed = StepShape {
+                decode_rows: 4,
+                prompt_tokens: 524,
+                prompts: 1,
+                deepest_context: 524,
+            };
+            (0..mixed_observed).for_each(|_| online.observe(&mixed, online.predict(&mixed)));
+            let probe = Probe::new(
+                PartitionParams::shortest_first(),
+                &view,
+                &online,
+                cadence_steps,
+            );
+            assert_eq!(
+                probe.mixing_pays(4, 524, 1),
+                expected,
+                "{mixed_observed} mixed steps, {cadence_steps} prompt steps, mixed term {}",
+                terms.mixed
+            );
+        });
 }
