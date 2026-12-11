@@ -46,6 +46,16 @@ pub struct ChatCompletionRequest {
     pub extra: BTreeMap<String, Value>,
 }
 
+pub(crate) fn validate_chat_thinking(thinking: Option<&Value>) -> Result<(), InferenceError> {
+    if thinking.is_some_and(|value| !value.is_null()) {
+        return Err(InferenceError::invalid_request(
+            "thinking is not a Chat Completions reasoning control; use reasoning_effort",
+        )
+        .with_param("thinking"));
+    }
+    Ok(())
+}
+
 impl ChatCompletionRequest {
     #[must_use]
     pub fn agent_session(&self) -> Option<&str> {

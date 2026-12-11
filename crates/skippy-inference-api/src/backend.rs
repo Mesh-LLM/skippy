@@ -218,6 +218,19 @@ pub trait InferenceBackend: Send + Sync + 'static {
     fn http_exchange_policy(&self) -> Option<Arc<dyn crate::http_exchange::HttpExchangePolicy>> {
         None
     }
+
+    /// The identity of the one model this backend serves, when it serves one.
+    ///
+    /// The frontend resolves a System One request that omits `model` to this
+    /// identity: Strands Decider and other Jev-shape clients may leave the
+    /// field out, and an omitted model means "the model this server serves".
+    /// A backend without a single served model leaves the default `None`, and
+    /// an omitted model then reaches it unchanged. Transparent wrappers
+    /// delegate this to the backend they wrap.
+    fn served_model_id(&self) -> Option<&str> {
+        None
+    }
+
     async fn models(&self) -> InferenceResult<Vec<ModelObject>>;
 
     /// Effective token capacity for a single loaded model, when known.

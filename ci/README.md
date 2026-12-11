@@ -804,6 +804,16 @@ temporary candidate and runs the full package, device, inference and docs
 matrix. It leaves `main`, version tags, GitHub releases and deployed docs
 untouched.
 
+Stable releases draft with GitHub-generated notes against the newest stable tag
+(`release_notes_base`, selected in admission) and the **release_notes** job
+regroups the flat `## What's Changed` list into Keep a Changelog sections after
+publication. Its gates never change the set of referenced pull requests or the
+` by @<author>` credit. Pull request titles must satisfy Conventional Commits
+because the repository squash-merges and the title becomes the commit subject
+the classifier reads: the `Check commit convention` job in CI enforces the
+title, `just check-commits` validates a local range, and `just hooks-install`
+enables the local hook. See `.agents/skills/release-notes/SKILL.md`.
+
 The workflow creates one version commit from the dispatched main SHA. The
 commit updates workspace crate versions, internal path dependency pins and
 `Cargo.lock`. The candidate ref under `release-candidates/` lets native
