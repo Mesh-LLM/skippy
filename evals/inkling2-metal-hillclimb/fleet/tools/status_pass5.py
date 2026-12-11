@@ -30,6 +30,9 @@ R0_NAME = 'skippy-inkling2-m1uns-r0-m1ultra-0695fccd2497'
 NODE_C2 = 'macstudio-4f19n3'
 AGENT = '7e5e6443-9613-475f-9c82-2a5b40706a9f'
 WAVE = ['job_bwt8yakjjhd41te', 'job_kyr32k0nxaqevjp', 'job_03ch138cmv6e0r5']   # the other workstream's jobs that were queued ahead of c2
+PREV = {'34': '74365f09'}   # the predecessor schedule id by fleet-watch number (34 was created at the 8th run of 33)
+CLI = ('create it through the paseo CLI - paseo heartbeat create --cron "*/15 * * * *" --timezone UTC --name ... --max-runs 14 --expires-in 6h '
+       '--json "$(cat <the verified prompt file>)" - so the prompt is read from the file, never typed; then tools/verify_hb.py <id> <file> <agent> <predecessor id>')
 argv = sys.argv[1:]
 opts = {}
 pos = []
@@ -154,13 +157,24 @@ nruns = len(runs)
 nxt = sch['nextRunAt'][11:16] + 'Z'
 exp = sch['expiresAt'][:10] + 'T' + sch['expiresAt'][11:19] + 'Z'
 assert sch.get('maxRuns') == 14 and (sch.get('target') or {}).get('agentId') == AGENT, 'schedule keys'
-succ = ('ITS successor is fleet-watch-{} (a NEW name; its prompt written to recovery-src/ first with the in-flight paragraph = ONE job, c2, and the '
-        'Round 36 outcome), due at the 8th RUN at the latest by the tenth'.format(num + 1))
-note_hb = ('THIS schedule is fleet-watch-{} (created {}; its prompt still names TWO jobs - the Round 36 r0 job ENDED 2026-12-11T20:40:11Z: stale there, '
-           'the state file is authoritative, and its status_pass4 step is replaced by tools/status_pass5.py); ITS successor is fleet-watch-{}, a NEW name, '
-           'created at the 8th RUN at the latest by the tenth from the verified file - count the runs in ~/.paseo/schedules/{}.json, never the fires; '
-           'when no lab job is in flight and nothing is due: no successor, DELETE it (operator directive 20:05Z Dec 10); the old one deleted last'.format(
-               num, sch['createdAt'][:19] + 'Z', num + 1, sid))
+if str(num) in PREV:
+    old = os.path.expanduser('~/.paseo/schedules/{}.json'.format(PREV[str(num)]))
+    succ = ('ITS successor is fleet-watch-{} (a NEW name; its prompt written to recovery-src/ first with the in-flight paragraph brought up to date), '
+            'due at the 8th RUN at the latest by the tenth'.format(num + 1))
+    note_hb = ('THIS schedule is fleet-watch-{} (created {} at the 8th run of its predecessor fleet-watch-{} `{}`, {}); ITS successor is fleet-watch-{}, '
+               'a NEW name, created at the 8th RUN at the latest by the tenth from the verified file - count the runs in ~/.paseo/schedules/{}.json, never '
+               'the fires ({}); when no lab job is in flight and nothing is due: no successor, DELETE it (operator directive 20:05Z Dec 10); the old one '
+               'deleted last'.format(num, sch['createdAt'][:19] + 'Z', num - 1, PREV[str(num)],
+                                     'deleted - its schedule file is gone' if not os.path.exists(old) else 'WHOSE SCHEDULE FILE STILL EXISTS - check before any deletion',
+                                     num + 1, sid, CLI))
+else:
+    succ = ('ITS successor is fleet-watch-{} (a NEW name; its prompt written to recovery-src/ first with the in-flight paragraph = ONE job, c2, and the '
+            'Round 36 outcome), due at the 8th RUN at the latest by the tenth'.format(num + 1))
+    note_hb = ('THIS schedule is fleet-watch-{} (created {}; its prompt still names TWO jobs - the Round 36 r0 job ENDED 2026-12-11T20:40:11Z: stale there, '
+               'the state file is authoritative, and its status_pass4 step is replaced by tools/status_pass5.py); ITS successor is fleet-watch-{}, a NEW name, '
+               'created at the 8th RUN at the latest by the tenth from the verified file - count the runs in ~/.paseo/schedules/{}.json, never the fires; '
+               'when no lab job is in flight and nothing is due: no successor, DELETE it (operator directive 20:05Z Dec 10); the old one deleted last'.format(
+                   num, sch['createdAt'][:19] + 'Z', num + 1, sid))
 due = nruns >= 8
 print('SCHEDULE {}: {} runs {} next {} exp {} | {}'.format(sid, sch['name'][:40], runs, nxt, exp, 'SUCCESSION DUE' if due else 'succession not due'))
 
