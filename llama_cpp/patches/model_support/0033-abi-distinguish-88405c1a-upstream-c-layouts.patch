@@ -1,0 +1,22 @@
+From 7fbf487709748fd227e0b5bd2f9153aa89a3e6dc Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 11 Dec 2026 09:40:00 +0000
+Subject: [PATCH] abi: distinguish 88405c1a upstream C layouts
+
+---
+ include/skippy/common.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/include/skippy/common.h b/include/skippy/common.h
+index 465c7bf45e5bd3b0354977a3b6c735d58d12f927..f3887a80e1b3ba7f1d57610a80fe6870e21b9085 100644
+--- a/include/skippy/common.h
++++ b/include/skippy/common.h
+@@ -46,7 +46,7 @@ extern "C" {
+ 
+ #define SKIPPY_ABI_VERSION_MAJOR 0
+ #define SKIPPY_ABI_VERSION_MINOR 1
+-#define SKIPPY_ABI_VERSION_PATCH 92
++#define SKIPPY_ABI_VERSION_PATCH 93
+ 
+ #if defined(_MSC_VER)
+ #define SKIPPY_DEPRECATED(message) __declspec(deprecated(message))

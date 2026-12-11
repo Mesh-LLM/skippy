@@ -30,3 +30,5 @@
 0030-skippy-batch-native-kv-page-reads.patch
 0031-skippy-export-resident-kv-in-bounded-slices.patch
 0032-skippy-bump-abi-for-resident-cache-slices.patch
+0033-abi-distinguish-88405c1a-upstream-c-layouts.patch
+0034-models-keep-deepseek41-s-prune-skip-local-for-stage.patch

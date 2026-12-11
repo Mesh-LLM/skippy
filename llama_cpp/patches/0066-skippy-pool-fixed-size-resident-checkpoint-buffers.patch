@@ -1,4 +1,4 @@
-From aa45286380532f6b88fc1c89af77e1c3acd467bd Mon Sep 17 00:00:00 2001
+From 2e0187e4b03aa67f69afde1082882d8e79f8631c Mon Sep 17 00:00:00 2001
 From: Jared Wyles <jared.wyles@gmail.com>
 Date: Wed, 2 Dec 2026 18:43:58 +1100
 Subject: [PATCH] skippy: pool fixed-size resident checkpoint buffers
@@ -158,7 +158,7 @@ index 956abcd060670f701a00c855b85ef97d9754fb51..e5e4955135728469013b50cf29444061
      uint32_t head = 0; // the location where the batch will be placed in the cache (see find_slot())
 diff --git a/src/skippy/checkpoint_pool.h b/src/skippy/checkpoint_pool.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f7d6443e99c1ebcefb82c3bfbd8042b7a1c492b4
+index 0000000000000000000000000000000000000000..0429fc2bb2510d4307d9d9820da87ef1018ff85c
 --- /dev/null
 +++ b/src/skippy/checkpoint_pool.h
 @@ -0,0 +1,184 @@

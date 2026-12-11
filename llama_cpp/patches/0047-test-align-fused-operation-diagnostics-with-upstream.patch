@@ -1,4 +1,4 @@
-From 993302ec6d0676abe353bf51835e13f1395b192b Mon Sep 17 00:00:00 2001
+From c69c14dd292daad26ea65eb6af84383a64e17ff7 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 25 Nov 2026 07:18:03 +1100
 Subject: [PATCH] test: align fused operation diagnostics with upstream
