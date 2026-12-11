@@ -24,7 +24,8 @@ use crate::generation::{
 
 /// Anthropic stop reasons. `refusal` maps from the OpenAI content-filter
 /// finish reason; the `error` stop reason is produced only by in-band
-/// streaming failures, matching the shape-honest failure semantics of #1905.
+/// streaming failures, matching the shape-honest failure semantics of
+/// Mesh-LLM/mesh-llm#1905.
 pub const STOP_REASON_END_TURN: &str = "end_turn";
 pub const STOP_REASON_MAX_TOKENS: &str = "max_tokens";
 pub const STOP_REASON_TOOL_USE: &str = "tool_use";
