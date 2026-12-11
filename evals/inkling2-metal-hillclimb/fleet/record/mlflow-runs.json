@@ -65,5 +65,10 @@
  "fleet-r31-m1ultra.json": "069dec8a87c34efba3232aae61026834",
  "fleet-r31-m3ultra.json": "b29ce3763a244d39b798df3c0e767118",
  "fleet-r31-m6b.json": "2af28788d93b412d8fa47e9c6c613d76",
- "fleet-r31-m2air.json": "72b5da00efeb4806ab0ca9c4ba6bb3c1"
+ "fleet-r31-m2air.json": "72b5da00efeb4806ab0ca9c4ba6bb3c1",
+ "fleet-r33-m5pro-a.json": "550e89a4b1e1460abcf548bed70c287d",
+ "fleet-r33-m5pro-b.json": "67760ab0f29241b392ff9e041617b90a",
+ "fleet-r33-m6b.json": "6ad45285881f463f83b092547ac9da93",
+ "fleet-r33-m3ultra.json": "92f02634bff14f878e9054437537f69c",
+ "fleet-r33-m1ultra.json": "70ba118b9cea4c71b494c889d8e05298"
 }

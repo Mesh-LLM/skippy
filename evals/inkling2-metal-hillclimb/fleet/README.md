@@ -154,7 +154,7 @@ when this was written, so `record/` holds no round-31 measurement yet; the verdi
 the rule as written, per device, when the jobs end (`record/FLEET.md`, Part B,
 2026-12-10T21:56:44Z and 22:00:56Z).
 
-## Round 33 (registered 2026-12-10T23:11:08Z; six jobs submitted 2026-12-10T23:14Z, no verdict yet): the PR table bench, main against this change with and without speculation
+## Round 33 (registered 2026-12-10T23:11:08Z; six jobs submitted 2026-12-10T23:14Z; four rows measured 2026-12-11T00:27Z, two open): the PR table bench, main against this change with and without speculation
 
 The performance table of PR #404 has four cells per device: main without and with speculation, this change
 without and with speculation. Only "main, with speculation" was measured before this round (round 30), and
@@ -180,6 +180,27 @@ Six jobs were submitted once each at 2026-12-10T23:14:31-23:14:43Z, one per meas
 `job_7ed8zgwwkw3vbhg`, M5 Pro B `job_brb8a6xpphjnaq6`, M6 b `job_e888x4dgeekxzb3`. No job had ended when
 this was written, so `record/` holds no round-33 measurement yet; each job is read by the validity as
 written (`tools/r33_report.py`) when it ends (`record/FLEET.md`, Part B).
+
+**Four rows measured (Part B, 2026-12-11T00:27:46Z).** Five jobs ended between 00:02:30Z and 00:12:45Z; four are valid by the
+rule as written and fill their rows of the PR table (`tools/r33_report.py`, one job per row):
+
+| Device (node) | main, no speculation | main, with speculation | this change, no speculation | this change, with speculation |
+|---|---:|---:|---:|---:|
+| M3 Ultra (macstudio-4f19n3) | 35.096 | 106.516 | 36.698 | 110.988 |
+| M5 Pro A (macmini-g2hg9f) | 38.352 | 82.817 | 39.079 | 84.167 |
+| M5 Pro B (macmini-hk732f) | 38.238 | 79.064 | 38.471 | 82.646 |
+| M6 b (macmini-2x4jx1) | 30.490 | 57.282 | 30.803 | 57.658 |
+
+Paired repetition by repetition, this change reads +0.657 %, +1.631 %, +4.199 % and +4.728 % with speculation (M6 b, M5 Pro A, M3
+Ultra, M5 Pro B) and +0.609 % to +4.564 % without. The M3 Ultra row carries the label "lower bound (node busy)": its settle
+stopped waiting after 2410 s at a one-minute load of 2.01 against the limit of 1.5, so all four cells were measured under load
+(interleaved, they compare with each other). On the M5 Pro B the node drifted in the last two repetitions, main more than this
+change; the first three pairs read +1.4 % to +1.5 %, and the row keeps its measured mean by the rule as written.
+
+The M1 Ultra's first job `job_9fpnhm181ahda6b` is INVALID by the rule as written (V4: both cells with speculation scatter by more
+than 12 % as the node drifts down over the phase), so nothing is recorded for the device and its one re-run `job_p579depjn4t7w2z`
+was issued at 00:17:06Z. The M2 Air job `job_j5wwajpn9dnrb7t` was still running at 00:20Z. Their rows stay empty until their jobs
+are read.
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 
