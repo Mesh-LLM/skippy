@@ -344,6 +344,13 @@ release-select tag index:
 release-upload-plan directory remote:
     @"{{ automation_python }}" scripts/ci-release.py upload-plan "$@"
 
+# The stable tag GitHub-generated release notes (and the regrouping job's
+# commit range) compare against.
+release-notes-base tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git tag --list 'v*' | {{ automation_python }} scripts/release-notes-base.py "{{ tag }}"
+
 inference-admit:
     @"{{ automation_python }}" scripts/inference-plan.py admit
 
