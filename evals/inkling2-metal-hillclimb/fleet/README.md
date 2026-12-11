@@ -154,7 +154,7 @@ when this was written, so `record/` holds no round-31 measurement yet; the verdi
 the rule as written, per device, when the jobs end (`record/FLEET.md`, Part B,
 2026-12-10T21:56:44Z and 22:00:56Z).
 
-## Round 33 (registered 2026-12-10T23:11:08Z; six jobs submitted 2026-12-10T23:14Z; four rows measured 2026-12-11T00:27Z; the M1 Ultra not measured 2026-12-11T01:49Z; the M2 Air open): the PR table bench, main against this change with and without speculation
+## Round 33 (registered 2026-12-10T23:11:08Z; six jobs submitted 2026-12-10T23:14Z; four rows measured 2026-12-11T00:27Z; the M1 Ultra not measured 2026-12-11T01:49Z; the M2 Air measured 2026-12-11T02:19Z - five rows measured, one not measured; closed): the PR table bench, main against this change with and without speculation
 
 The performance table of PR #404 has four cells per device: main without and with speculation, this change
 without and with speculation. Only "main, with speculation" was measured before this round (round 30), and
@@ -181,8 +181,9 @@ Six jobs were submitted once each at 2026-12-10T23:14:31-23:14:43Z, one per meas
 this was written, so `record/` holds no round-33 measurement yet; each job is read by the validity as
 written (`tools/r33_report.py`) when it ends (`record/FLEET.md`, Part B).
 
-**Four rows measured (Part B, 2026-12-11T00:27:46Z).** Five jobs ended between 00:02:30Z and 00:12:45Z; four are valid by the
-rule as written and fill their rows of the PR table (`tools/r33_report.py`, one job per row):
+**The rows (Part B 2026-12-11T00:27:46Z for four of them, 02:19:10Z for the M2 Air).** Five jobs ended between 00:02:30Z and
+00:12:45Z; four are valid by the rule as written and fill their rows of the PR table; the M2 Air's job ended 02:09:43Z and is
+valid with the label "lower bound (node busy)" (`tools/r33_report.py`, one job per row):
 
 | Device (node) | main, no speculation | main, with speculation | this change, no speculation | this change, with speculation |
 |---|---:|---:|---:|---:|
@@ -190,6 +191,7 @@ rule as written and fill their rows of the PR table (`tools/r33_report.py`, one 
 | M5 Pro A (macmini-g2hg9f) | 38.352 | 82.817 | 39.079 | 84.167 |
 | M5 Pro B (macmini-hk732f) | 38.238 | 79.064 | 38.471 | 82.646 |
 | M6 b (macmini-2x4jx1) | 30.490 | 57.282 | 30.803 | 57.658 |
+| M2 Air (macbookair-jxgfd4) | 9.959 | 14.159 | 10.129 | 12.792 |
 
 Paired repetition by repetition, this change reads +0.657 %, +1.631 %, +4.199 % and +4.728 % with speculation (M6 b, M5 Pro A, M3
 Ultra, M5 Pro B) and +0.609 % to +4.564 % without. The M3 Ultra row carries the label "lower bound (node busy)": its settle
@@ -202,8 +204,16 @@ change; the first three pairs read +1.4 % to +1.5 %, and the row keeps its measu
 `job_p579depjn4t7w2z` (ended 01:37:47Z; the spreads of its four cells are 33.2 %, 32.0 %, 33.9 % and 10.8 % for main with
 speculation, this change with, this change without, main without): on that node the decode rate falls over the timed phase in both jobs,
 the settle and thermal records are clean, and no single run accounts for it. The row stays empty and the PR body states the reason;
-never a second re-run. For the record only, not a table number: the re-run reads main 21.315 / 49.331, this change 21.753 / 46.201. The M2 Air
-job `job_j5wwajpn9dnrb7t` was still running at 01:45Z; its row stays empty until the job is read.
+never a second re-run. For the record only, not a table number: the re-run reads main 21.315 / 49.331, this change 21.753 / 46.201.
+
+**The M2 Air, and the round is closed (Part B, 2026-12-11T02:19:10Z).** `job_j5wwajpn9dnrb7t` (ended 02:09:43Z) is valid with the label "lower
+bound (node busy)": the settle stopped waiting after 2411 s at a one-minute load of 1.97 against the limit of 1.5, and the load was 1.82 at the
+end of the timed phase; the four cells ran interleaved under it. Paired repetition by repetition, this change reads -9.631 % with speculation
+(se 0.943 %, 0 of 6 pairs; the loss is larger than either cell's own spread, 7.0 % and 6.7 %) and +1.733 % without (se 0.707 %, 6 of 6;
+smaller than the cells' spread). So the fourteen entries alone give, with speculation, +0.657 % to +4.728 % on the M6 b, the two M5 Pros and the M3
+Ultra, and a loss on the M2 Air; without speculation +0.609 % to +4.564 % on all five measured devices. Round 33 is closed: five rows measured, the
+M1 Ultra not measured. The loss on the M2 Air is flagged for a decision (a confirmation on a quiet node, or a bisect with the three switches the
+branch carries, each a new registration); nothing further is submitted for round 33.
 
 ## Round 29: the flash-attention vec row at the fleet point (decided on all three devices)
 
