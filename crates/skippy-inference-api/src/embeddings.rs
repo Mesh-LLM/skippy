@@ -9,6 +9,9 @@ const DEFAULT_ENCODING_FORMAT: &str = "float";
 pub const MAX_EMBEDDING_INPUTS: usize = 2048;
 /// OpenAI rejects a request whose inputs sum to more than this many tokens.
 pub const MAX_EMBEDDING_REQUEST_TOKENS: usize = 300_000;
+/// OpenAI documents this many tokens for one input, and refuses a longer one.
+/// A model whose context is shorter bounds its own inputs below this.
+pub const MAX_EMBEDDING_INPUT_TOKENS: usize = 8192;
 /// Shape of `input` accepted by the endpoint; also the deserialization message.
 const INPUT_SHAPE: &str =
     "a string, an array of strings, an array of integers, or an array of token arrays";
@@ -133,6 +136,23 @@ impl EmbeddingInput {
         }
     }
 
+    /// The first member longer than OpenAI's documented per-input limit, with
+    /// its index when it is a batch. Only pre-tokenized input has a length
+    /// here; text is measured against the same limit after tokenization, where
+    /// the tokenizer's output length is known.
+    fn over_long_member(&self) -> Option<(Option<usize>, usize)> {
+        let too_long =
+            |tokens: &Vec<i32>| (tokens.len() > MAX_EMBEDDING_INPUT_TOKENS).then_some(tokens.len());
+        match self {
+            Self::Text(_) | Self::Texts(_) => None,
+            Self::Tokens(tokens) => too_long(tokens).map(|length| (None, length)),
+            Self::TokenArrays(inputs) => inputs
+                .iter()
+                .enumerate()
+                .find_map(|(index, tokens)| too_long(tokens).map(|length| (Some(index), length))),
+        }
+    }
+
     /// The first negative token id, with its member index when it is a batch.
     /// Out-of-vocabulary ids are rejected later, where the vocabulary size is
     /// known.
@@ -200,6 +220,14 @@ impl EmbeddingsRequest {
             return Err(embedding_input_error(
                 index,
                 format!("token id {token} must be non-negative"),
+            ));
+        }
+        if let Some((index, length)) = self.input.over_long_member() {
+            return Err(embedding_input_error(
+                index,
+                format!(
+                    "maximum input length is {MAX_EMBEDDING_INPUT_TOKENS} tokens; this input has {length}"
+                ),
             ));
         }
         if self.input.len() > MAX_EMBEDDING_INPUTS {
@@ -438,6 +466,40 @@ mod tests {
         let error = request.validate().expect_err("oversized batch must fail");
         assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
         assert!(error.body().error.message.contains("2048"));
+    }
+
+    #[test]
+    /// Enforce OpenAI's 8192-token per-input limit before any work is admitted.
+    fn request_rejects_an_input_over_openai_per_input_limit() {
+        let accepted = EmbeddingsRequest {
+            model: "embed".into(),
+            input: EmbeddingInput::Tokens(vec![1; MAX_EMBEDDING_INPUT_TOKENS]),
+            encoding_format: "float".into(),
+            dimensions: None,
+            user: None,
+        };
+        accepted
+            .validate()
+            .expect("an input at the documented limit is admitted");
+
+        let request = EmbeddingsRequest {
+            model: "embed".into(),
+            input: EmbeddingInput::TokenArrays(vec![
+                vec![1; 4],
+                vec![1; MAX_EMBEDDING_INPUT_TOKENS + 1],
+            ]),
+            encoding_format: "float".into(),
+            dimensions: None,
+            user: None,
+        };
+        let error = request.validate().expect_err("oversized input must fail");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        let body = error.body();
+        assert_eq!(
+            body.error.message,
+            "Invalid 'input[1]': maximum input length is 8192 tokens; this input has 8193"
+        );
+        assert_eq!(body.error.param.as_deref(), Some("input[1]"));
     }
 
     #[test]

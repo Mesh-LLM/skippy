@@ -1,6 +1,8 @@
 use super::*;
 use crate::runtime_state::panic_recovery::lock_runtime;
-use skippy_inference_api::{MAX_EMBEDDING_REQUEST_TOKENS, embedding_input_error};
+use skippy_inference_api::{
+    MAX_EMBEDDING_INPUT_TOKENS, MAX_EMBEDDING_REQUEST_TOKENS, embedding_input_error,
+};
 
 /// Refuse token ids the native vocabulary lookup cannot index, and bound the
 /// whole request, before any decode runs.
@@ -44,19 +46,24 @@ pub(super) fn validate_embedding_tokens(
     Ok(())
 }
 
-/// Refuse an input longer than the batch the model can decode in one pass, and
-/// state the limit so the client need not probe for it.
+/// Refuse an input longer than the batch the model can decode in one pass or
+/// OpenAI's documented per-input length, and state whichever limit applies so
+/// the client need not probe for it.
 pub(super) fn validate_embedding_token_capacity(
     inputs: &[Vec<i32>],
     input_limit: usize,
     batched: bool,
 ) -> InferenceResult<()> {
+    // Text is measured here, after tokenization. A model whose decode batch is
+    // shorter than OpenAI's documented limit bounds the request itself; the
+    // documented limit bounds a request whose model could take more.
+    let limit = input_limit.min(MAX_EMBEDDING_INPUT_TOKENS);
     for (index, tokens) in inputs.iter().enumerate() {
-        if tokens.len() > input_limit {
+        if tokens.len() > limit {
             return Err(embedding_input_error(
                 batched.then_some(index),
                 format!(
-                    "maximum input length is {input_limit} tokens; this input has {}",
+                    "maximum input length is {limit} tokens; this input has {}",
                     tokens.len()
                 ),
             ));
@@ -621,6 +628,33 @@ mod tests {
         let batched = super::validate_embedding_token_capacity(&[vec![0; 8], vec![0; 9]], 8, true)
             .expect_err("the second member exceeds the limit");
         assert!(batched.body().error.message.contains("input[1]"));
+    }
+
+    #[test]
+    /// A model whose batch could take more than OpenAI documents still stops at
+    /// the documented per-input length, and says so.
+    fn embedding_token_capacity_stops_at_the_documented_input_limit() {
+        use skippy_inference_api::MAX_EMBEDDING_INPUT_TOKENS;
+        super::validate_embedding_token_capacity(
+            &[vec![0; MAX_EMBEDDING_INPUT_TOKENS]],
+            MAX_EMBEDDING_INPUT_TOKENS * 2,
+            false,
+        )
+        .expect("an input at the documented limit is admitted");
+        let error = super::validate_embedding_token_capacity(
+            &[vec![0; MAX_EMBEDDING_INPUT_TOKENS + 1]],
+            MAX_EMBEDDING_INPUT_TOKENS * 2,
+            false,
+        )
+        .expect_err("an input over the documented limit must be refused");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            error.body().error.message,
+            format!(
+                "Invalid 'input': maximum input length is {MAX_EMBEDDING_INPUT_TOKENS} tokens; this input has {}",
+                MAX_EMBEDDING_INPUT_TOKENS + 1
+            )
+        );
     }
 
     #[test]

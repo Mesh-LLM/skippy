@@ -58,7 +58,7 @@ on runtime allocations.
 | `gpu_id` | Pin a local model to a stable GPU ID. Requires GPU offload and conflicts with `device` and prepared stage configs. |
 | `onnx_device` | Select `auto` (default), `cpu`, or `ane` for a local ONNX bundle. Auto selects ANE on Apple silicon with Core ML available and CPU otherwise. |
 | `threads`, `threads_batch` | Set CPU threads for generation and prompt processing |
-| `batch_size`, `microbatch_size` | Set native batch token limits. Local preparation defaults to 2048 and 512, respectively. |
+| `batch_size`, `microbatch_size` | Set native batch token limits. Local preparation defaults to 2048 and 512, respectively. An embedding or rerank stage reserves `min(ctx_size, 8192)` tokens of batch so a full OpenAI-length embedding input is admitted in one pass, and honors a larger `batch_size`; set `ctx_size` to bound that reservation. |
 | `split_mode`, `main_gpu` | Configure supported multi-GPU placement |
 | `on_demand` | Defer native loading until the first inference request. Defaults to `false` (eager loading). |
 | `idle_evict_secs` | Release the model after 1–86,400 idle seconds. Omit to disable idle eviction. |
