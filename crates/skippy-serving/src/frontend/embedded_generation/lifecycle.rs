@@ -546,7 +546,12 @@ impl StageOpenAiBackend {
             self.drop_embedded_runtime_session(request, session_key, SessionEnd::Failed);
             let lane_id = lane.id;
             drop(lane);
-            lane_pool.replace_lane(lane_id);
+            // The request's error is returned once this does: replace the
+            // lane off that path when the pool can be shared with a thread.
+            match request.lane_pool.as_ref() {
+                Some(pool) => pool.replace_lane_in_background(lane_id),
+                None => lane_pool.replace_lane(lane_id),
+            }
             return Ok(());
         }
 
