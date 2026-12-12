@@ -324,6 +324,23 @@ adapter does not declare MRL and keeps its graph width.
 sets `metadata.supports_embedding_dimensions` for a model that may be
 shortened, so a client can discover the capability without a probe request.
 
+### Batched decoding
+
+Skippy tokenizes the whole request first, then decodes several inputs in one
+native decode. A pack holds at most `256 / lanes` inputs (256 for a single lane)
+and at most 2,048 tokens. The token bound is a throughput choice, not a capacity
+limit: an input longer than 2,048 tokens decodes alone, and `usage.prompt_tokens`
+always reports the request's exact token count.
+
+Packing does not change any vector. Each input of a pack decodes under its own
+sequence id starting at position zero, and pooling runs per sequence, so a
+packed input returns the same vector as the same input sent alone.
+
+An embedding stage therefore runs a unified KV cache: one attention pool holds
+the sequence ids a pack needs, and a configuration that forces a split cache is
+refused at load. The pool is sized by `ctx_size`, not by the number of inputs, so
+batching does not multiply KV memory.
+
 ## Audio
 
 ### Transcribe audio

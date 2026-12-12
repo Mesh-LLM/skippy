@@ -551,9 +551,10 @@ impl InferenceBackend for StageOpenAiBackend {
                 ids,
                 max_input_tokens,
                 move |runtime, session_id| {
-                    // Validate the whole batch against the session's real batch
-                    // capacity before the first decode, so a request that will
-                    // be refused never embeds and then discards earlier inputs.
+                    // Validate the whole batch against the session's packed
+                    // decode capacity before the first decode, so a request
+                    // that will be refused never embeds and then discards
+                    // earlier inputs.
                     let input_limit =
                         runtime
                             .admit_session_batch_size(session_id)
@@ -567,19 +568,38 @@ impl InferenceBackend for StageOpenAiBackend {
                         input_limit,
                         batched,
                     )?;
-                    non_chat::collect_workload_batch(
-                        token_inputs.iter().enumerate(),
+                    let (max_inputs, pack_tokens) =
+                        runtime.embed_batch_limits(session_id).map_err(|error| {
+                            InferenceError::backend(format!(
+                                "read packed embedding capacity: {error:#}"
+                            ))
+                        })?;
+                    non_chat::collect_packed_embeddings(
+                        &token_inputs,
+                        max_inputs,
+                        pack_tokens,
                         &cancellation,
-                        |(index, tokens)| {
-                            runtime
-                                .embed(session_id, tokens, native_width)
-                                .map(|values| Embedding {
-                                    values: skippy_inference_api::truncate_and_renormalize(
+                        &mut |work| {
+                            // Decode natively at the model width, then shorten
+                            // each vector the way an MRL model does, so a packed
+                            // batch and a lone input answer identically.
+                            let values = match work {
+                                non_chat::EmbeddingRun::Pack(pack) => {
+                                    runtime.embed_batch(session_id, pack, native_width)?
+                                }
+                                non_chat::EmbeddingRun::Single(tokens) => {
+                                    vec![runtime.embed(session_id, tokens, native_width)?]
+                                }
+                            };
+                            Ok(values
+                                .into_iter()
+                                .map(|values| {
+                                    skippy_inference_api::truncate_and_renormalize(
                                         values,
                                         output_dimensions,
-                                    ),
-                                    index,
+                                    )
                                 })
+                                .collect())
                         },
                     )
                 },
