@@ -30,7 +30,7 @@ R0_NAME = 'skippy-inkling2-m1uns-r0-m1ultra-0695fccd2497'
 NODE_C2 = 'macstudio-4f19n3'
 AGENT = '7e5e6443-9613-475f-9c82-2a5b40706a9f'
 WAVE = ['job_bwt8yakjjhd41te', 'job_kyr32k0nxaqevjp', 'job_03ch138cmv6e0r5']   # the other workstream's jobs that were queued ahead of c2
-PREV = {'34': '74365f09'}   # the predecessor schedule id by fleet-watch number (34 was created at the 8th run of 33)
+PREV = {'34': ('74365f09', 8), '35': ('6e526006', 9)}   # the predecessor schedule id and the run it was created at, by fleet-watch number
 CLI = ('create it through the paseo CLI - paseo heartbeat create --cron "*/15 * * * *" --timezone UTC --name ... --max-runs 14 --expires-in 6h '
        '--json "$(cat <the verified prompt file>)" - so the prompt is read from the file, never typed; then tools/verify_hb.py <id> <file> <agent> <predecessor id>')
 argv = sys.argv[1:]
@@ -86,41 +86,60 @@ mins_c2 = int((t(read) - t('2026-12-11T15:08:10Z')) // 60)
 
 # 2. the lab view (read-only; parsed, never printed raw)
 assert time.time() - os.stat(lv_path).st_mtime < 900, 'the lab view is older than 15 minutes'
-js = json.load(open(lv_path)).get('jobs') or []
+lj = json.load(open(lv_path))
+js = lj.get('jobs') or []
+assert not lj.get('next_cursor') and len(js) == (lj.get('total') or len(js)), \
+    'the lab view is a truncated page (the listing is paginated at 25 rows): read it with --limit 100'
 lv_time = time.strftime('%H:%M', time.gmtime(os.stat(lv_path).st_mtime)) + 'Z'
 n_act = len(js)
 n_run = sum(1 for j in js if j.get('status') == 'running')
 n_q = sum(1 for j in js if j.get('status') == 'queued')
 byid = {j.get('id'): j for j in js}
+mins_q = (int((t((byid[C2].get('started_at') or '2026-12-11T15:08:10')[:19] + 'Z') - t('2026-12-11T15:08:10Z')) // 60) if C2 in byid else 0)
 assert C2 in byid, 'c2 left the active list: this tool is not for that case'
 mine = byid[C2]
 assert mine.get('status') == st[C2], 'status file and lab view disagree'
-assert R0 not in js, 'the r0 job is in the active list again: this tool is not for that case'
+assert R0 not in byid, 'the r0 job is in the active list again: this tool is not for that case'
 
 on_node = sorted((j for j in js if j.get('machine') == NODE_C2), key=lambda j: j.get('created_at') or '')
-node_running = [j for j in on_node if j.get('status') == 'running']
+node_running = [j for j in on_node if j.get('status') == 'running' and j['id'] != C2]   # c2 itself is not a co-tenant
+if mine.get('status') == 'running':
+    assert not [w for w in WAVE if w in byid], 'a job that was queued ahead of c2 is active again while c2 runs - describe it by hand'
 wave_ahead = [w for w in WAVE if w in byid and byid[w].get('status') == 'queued' and not byid[w].get('machine')
               and (byid[w].get('created_at') or '') < (mine.get('created_at') or '')]
 other_ahead = [j['id'] for j in js if j.get('status') == 'queued' and not j.get('machine') and j.get('kind') == 'job'
                and j['id'] not in WAVE and (j.get('created_at') or '') < (mine.get('created_at') or '')]
 gone = [w for w in WAVE if w not in byid]
-if node_running:
+if mine.get('status') == 'running':
+    part1 = ('c2 has the node {} to itself in this view'.format(NODE_C2) if not node_running else
+             'c2 SHARES the node {} with {} other running job{}: {}'.format(
+                 NODE_C2, len(node_running), '' if len(node_running) == 1 else 's', ', '.join(
+                     'the {} `{}` (started {}Z{})'.format(
+                         'CI job' if j.get('kind') == 'ci' else 'job', j['id'], (j.get('started_at') or '')[11:16],
+                         '' if not j.get('started_at') or not mine.get('started_at') else ', {} seconds {} c2'.format(
+                             abs(int(t(j['started_at']) - t(mine['started_at']))), 'before' if t(j['started_at']) < t(mine['started_at']) else 'after'))
+                     for j in node_running)))
+elif node_running:
     nr = len(node_running)
     part1 = ('on {} now runs another workstream\'s job {} ({})'.format(NODE_C2, node_running[0]['id'], 'since ' + (node_running[0].get('started_at') or '')[11:16] + 'Z') if nr == 1
              else 'on {} now run {} jobs ({})'.format(NODE_C2, nr, ', '.join(j['id'] for j in node_running)))
 else:
     part1 = '{} shows no running job in this view'.format(NODE_C2)
-if wave_ahead:
+if mine.get('status') == 'running':
+    part2 = 'the node\'s former holder and every job that was queued ahead of c2 ({}) left the active list'.format(
+        ', '.join('`{}`'.format(w) for w in WAVE))
+elif wave_ahead:
     part2 = '{} more job{} of that workstream ({}) {} queued AHEAD of c2 at the same priority'.format(
         len(wave_ahead), '' if len(wave_ahead) == 1 else 's', ', '.join('`{}`'.format(w) for w in wave_ahead), 'is' if len(wave_ahead) == 1 else 'are')
 else:
     part2 = 'NO job of that workstream is queued ahead of c2 any more'
-if gone:
+if gone and mine.get('status') != 'running':
     part2 += ' ({} {} left the active list)'.format(', '.join('`{}`'.format(g) for g in gone), 'has' if len(gone) == 1 else 'have')
-others = ('' if not other_ahead else '; {} other queued job{} without a node, created earlier (other workstreams\' jobs - not on this node\'s queue)'.format(
+others = ('' if not other_ahead or mine.get('status') == 'running' else '; {} other queued job{} without a node, created earlier (other workstreams\' jobs - not on this node\'s queue)'.format(
     len(other_ahead), '' if len(other_ahead) == 1 else 's'))
-if mine.get('status') != 'queued':
-    concl = 'about 40 minutes once started - inferred from c1'
+if mine.get('status') == 'running':
+    concl = ('about 40 minutes once started - inferred from c1' + ('; whether a co-tenant disturbs the profile is for the reading tool\'s validity '
+              'lines to say when the job ends - INFERRED' if node_running else ''))
 elif node_running and wave_ahead:
     concl = 'so the start of c2 is not near - INFERRED'
 elif node_running:
@@ -129,10 +148,10 @@ else:
     concl = 'so c2 is next in this node\'s queue and its start should be near - INFERRED'
 sent = '{}; {}; none touched{}; {}.'.format(part1, part2, others, concl)
 c2_line = ('is QUEUED (since 15:08:10Z - {} minutes at the read, no node assigned at the read; read-only lab view at {}: {}; the lab lists {} active '
-           'jobs at the {} view ({} running, {} queued); {})'.format(mins_c2, lv_time, sent[:-2].rsplit('; ' + concl, 1)[0], n_act, lv_time, n_run, n_q, concl)
+           'jobs at the {} view ({} running, {} queued); {})'.format(mins_c2, lv_time, sent[:-1].rsplit('; ' + concl, 1)[0], n_act, lv_time, n_run, n_q, concl)
            if st[C2] == 'queued' else
-           'is RUNNING on {} since {} ({} minutes since its queue time; about 40 minutes once started - inferred from c1)'.format(
-               NODE_C2, (mine.get('started_at') or '')[11:16] + 'Z', mins_c2))
+           'is RUNNING on {} since {} ({} minutes in the node\'s queue before that; read-only lab view at {}: {}; {})'.format(
+               NODE_C2, (mine.get('started_at') or '')[11:16] + 'Z', mins_q, lv_time, sent[:-1].rsplit('; ' + concl, 1)[0], concl))
 print('lab view {}: active {} ({} running, {} queued) | c2 node: {} | wave ahead {}, gone {} | other ahead {}'.format(
     lv_time, n_act, n_run, n_q, [(j['id'], j['status']) for j in on_node], wave_ahead, gone, len(other_ahead)))
 
@@ -158,13 +177,14 @@ nxt = sch['nextRunAt'][11:16] + 'Z'
 exp = sch['expiresAt'][:10] + 'T' + sch['expiresAt'][11:19] + 'Z'
 assert sch.get('maxRuns') == 14 and (sch.get('target') or {}).get('agentId') == AGENT, 'schedule keys'
 if str(num) in PREV:
-    old = os.path.expanduser('~/.paseo/schedules/{}.json'.format(PREV[str(num)]))
+    pid, prun = PREV[str(num)]
+    old = os.path.expanduser('~/.paseo/schedules/{}.json'.format(pid))
     succ = ('ITS successor is fleet-watch-{} (a NEW name; its prompt written to recovery-src/ first with the in-flight paragraph brought up to date), '
             'due at the 8th RUN at the latest by the tenth'.format(num + 1))
-    note_hb = ('THIS schedule is fleet-watch-{} (created {} at the 8th run of its predecessor fleet-watch-{} `{}`, {}); ITS successor is fleet-watch-{}, '
+    note_hb = ('THIS schedule is fleet-watch-{} (created {} at run {} of its predecessor fleet-watch-{} `{}`, {}); ITS successor is fleet-watch-{}, '
                'a NEW name, created at the 8th RUN at the latest by the tenth from the verified file - count the runs in ~/.paseo/schedules/{}.json, never '
                'the fires ({}); when no lab job is in flight and nothing is due: no successor, DELETE it (operator directive 20:05Z Dec 10); the old one '
-               'deleted last'.format(num, sch['createdAt'][:19] + 'Z', num - 1, PREV[str(num)],
+               'deleted last'.format(num, sch['createdAt'][:19] + 'Z', prun, num - 1, pid,
                                      'deleted - its schedule file is gone' if not os.path.exists(old) else 'WHOSE SCHEDULE FILE STILL EXISTS - check before any deletion',
                                      num + 1, sid, CLI))
 else:
@@ -189,9 +209,9 @@ R0_DONE = ('ENDED AND DECIDED: the ROUND 36 round-zero job `{}` (the M1 Ultra no
            'by V4 - every arm\'s spread is above 12 %; the job itself did not fail, so NO re-run; rule (b): no cause a procedure can avoid -> the M1 '
            'Ultra is NOT MEASURABLE under the rule as written; the climb STOPS pending the operator\'s word - flag (10); nothing is submitted for it '
            'without a word (Part B 20:54:50Z; ledger line 177; trail row r0; item 12). The climb round c1'.format(R0))
-c2_queued_txt = 'STILL QUEUED at {}, {} minutes: at the read-only lab view of {} {}; about 40 minutes once started - inferred from c1'.format(rhm, mins_c2, lv_time, sent[:-2])
-c2_run_txt = 'RUNNING at {}, {} minutes since its queue time: at the read-only lab view of {} {}; {}'.format(
-    rhm, mins_c2, lv_time, sent[:-2].rsplit('; ' + concl, 1)[0], concl)
+c2_queued_txt = 'STILL QUEUED at {}, {} minutes: at the read-only lab view of {} {}; about 40 minutes once started - inferred from c1'.format(rhm, mins_c2, lv_time, sent[:-1])
+c2_run_txt = 'RUNNING at {} (started {}Z, {} minutes in the node\'s queue): at the read-only lab view of {} {}; {}'.format(
+    rhm, (mine.get('started_at') or '')[11:16], mins_q, lv_time, sent[:-1].rsplit('; ' + concl, 1)[0], concl)
 para = fill('In flight (read {}; status only, never a wait): ONE job - ROUND 34 climb round c2, the depth-0 PROFILE job `{}` ({}), queued '
             '2026-12-11T15:08:11Z ({}; no A/B arm and no baseline arm, so nothing is kept or reverted by it; read with `tools/m3uns_profile.py 2`, '
             'WRITTEN and self-tested at 2026-12-11T15:33:23Z (`tools/m3uns_profile.py --selftest`: 41 checks); item 10). {}'.format(
