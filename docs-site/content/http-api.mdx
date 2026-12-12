@@ -277,12 +277,18 @@ the member to fix, in the same shape as OpenAI:
 | --- | --- |
 | Inputs per request | 2048 |
 | Tokens summed over all inputs | 300,000 |
-| Tokens in one input | The session batch capacity, reported in the error |
+| Tokens in one input | 8,192, or the stage's decode batch when that is smaller (reported in the error) |
 
 A refusal reads `Invalid 'input[1]': ...` and sets `param` to `input[1]`, so an
 SDK can point at the member. A request over the summed token cap carries
 `code: "max_tokens_per_request"`. `encoding_format` accepts `float` (default)
 and `base64`.
+
+An embedding stage reserves decode batch room for a full documented input, so a
+single input up to `min(ctx_size, 8192)` tokens is admitted without any batch
+configuration; a larger `n_batch` raises the per-input limit, and a smaller
+`ctx_size` bounds it. An input longer than the limit is refused rather than
+silently truncated.
 
 ### Dimensions
 
