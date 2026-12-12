@@ -727,6 +727,44 @@ fn assembler_streams_thinking_before_text_when_requested() {
 }
 
 #[test]
+fn assembler_reopens_text_after_reasoning_follows_text() {
+    let mut assembler = MessagesStreamAssembler::with_thinking(true);
+    let mut events = assembler.absorb(&delta_chunk(Some("before"), None));
+    events.extend(assembler.absorb(&reasoning_chunk("between")));
+    events.extend(assembler.absorb(&delta_chunk(Some("after"), None)));
+    events.extend(assembler.finish(Some(FinishReason::Stop)));
+    assert_eq!(
+        event_kinds(&events),
+        [
+            "content_block_start:text",
+            "content_block_delta:text_delta",
+            "content_block_stop:",
+            "content_block_start:thinking",
+            "content_block_delta:thinking_delta",
+            "content_block_delta:signature_delta",
+            "content_block_stop:",
+            "content_block_start:text",
+            "content_block_delta:text_delta",
+            "content_block_stop:",
+            "message_delta:",
+            "message_stop:",
+        ],
+        "text stops before reasoning and reopens with its own index"
+    );
+    let indices: Vec<u64> = events
+        .iter()
+        .filter_map(|event| {
+            let value = serde_json::to_value(event).expect("serializes");
+            match value["type"].as_str() {
+                Some("content_block_start") => Some(value["index"].as_u64().expect("index")),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(indices, [0, 1, 2]);
+}
+
+#[test]
 fn assembler_drops_thinking_unless_requested() {
     let mut assembler = MessagesStreamAssembler::default();
     let mut events = assembler.absorb(&reasoning_chunk("hidden"));

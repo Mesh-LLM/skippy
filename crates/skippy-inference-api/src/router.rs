@@ -420,13 +420,49 @@ async fn models(
     State(state): State<FrontendState>,
     Extension(context): Extension<InferenceLifecycleContext>,
     headers: HeaderMap,
-) -> Result<Response, InferenceError> {
-    let Json(mut response) = skippy_models(State(state), Extension(context)).await?;
+    uri: Uri,
+) -> Result<Response, Response> {
+    let anthropic = crate::anthropic::models::wants_anthropic_shape(&headers);
+    // Pick the error envelope before the backend call so a backend or
+    // lifecycle failure reaches Anthropic clients as an Anthropic error.
+    let reject = |error: InferenceError| {
+        if anthropic {
+            crate::anthropic::AnthropicRejection::from(error).into_response()
+        } else {
+            error.into_response()
+        }
+    };
+    let query = if anthropic {
+        let query = axum::extract::Query::<crate::anthropic::models::ListQuery>::try_from_uri(&uri)
+            .map_err(|_| {
+                reject(InferenceError::invalid_request(
+                    "invalid query parameters for GET /v1/models",
+                ))
+            })?
+            .0;
+        Some(query)
+    } else {
+        None
+    };
+    let Json(mut response) = skippy_models(State(state), Extension(context))
+        .await
+        .map_err(reject)?;
     response.data.retain(|model| model.task.is_none());
-    if crate::anthropic::models::wants_anthropic_shape(&headers) {
-        return Ok(Json(crate::anthropic::models::list_value(&response.data)).into_response());
-    }
-    Ok(Json(response).into_response())
+    let Some(query) = query else {
+        return Ok(Json(response).into_response());
+    };
+    let (page, has_more) =
+        crate::anthropic::models::page(&response.data, &query).map_err(|error| {
+            reject(match error {
+                crate::anthropic::models::PageError::InvalidRequest(message) => {
+                    InferenceError::invalid_request(message)
+                }
+                crate::anthropic::models::PageError::UnknownCursor(id) => {
+                    InferenceError::model_not_found(id)
+                }
+            })
+        })?;
+    Ok(Json(crate::anthropic::models::list_value(&page, has_more)).into_response())
 }
 
 /// `GET /v1/models/{id}` — OpenAI's model retrieve, or an Anthropic model

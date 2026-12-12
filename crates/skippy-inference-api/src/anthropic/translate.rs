@@ -931,6 +931,13 @@ impl MessagesStreamAssembler {
 
     fn absorb_thinking(&mut self, thinking: &str, events: &mut Vec<AnthropicMessagesStreamEvent>) {
         if !self.thinking_block_open {
+            // Reasoning can follow emitted text. Close that block first so the
+            // thinking block gets its own index and later text opens a new
+            // block instead of appending to a block that already stopped.
+            if self.text_block_open {
+                events.push(content_block_stop(self.text_index));
+                self.text_block_open = false;
+            }
             self.thinking_index = self.next_index;
             self.next_index += 1;
             events.push(AnthropicMessagesStreamEvent::ContentBlockStart {

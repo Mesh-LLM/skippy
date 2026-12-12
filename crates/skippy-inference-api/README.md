@@ -174,7 +174,7 @@ existing callers. Send flat `reasoning_effort` in new Chat Completions clients.
 | `POST /v1/responses/compact` | Supported subset | Produces process-local, model-bound encrypted compaction items for a later Responses request. |
 | `POST /v1/messages` | Supported | Translates Anthropic Messages requests through the shared generation backend and returns Anthropic JSON or SSE. |
 | `POST /v1/messages/count_tokens` | Supported | Uses the shared backend token counting operation. |
-| `GET /v1/models/{id}` | Supported | One model object, or 404. Both model routes use the Anthropic shape (`type`, `display_name`, `created_at`, `has_more`) when the request carries `anthropic-version`. |
+| `GET /v1/models/{id}` | Supported | One model object, or 404. Both model routes use the Anthropic shape (`type`, `display_name`, `created_at`, `has_more`) when the request carries `anthropic-version`; the Anthropic list also honours `limit` (1–1000, default 20), `after_id` and `before_id`. |
 | `POST /v1/decisions` | Backend-gated | Scores text against predicate, choice, and score questions through the selected model's `system_one` operation. |
 | `POST /v1/systemone` (canonical; legacy alias `POST /systemone`) | Backend-gated | Dispatches to the backend's `system_one` operation; the default implementation reports unsupported. |
 | `POST /v1/embeddings` | Supported | String and token inputs, float or base64 vectors, usage accounting. Runtime support is model-gated. |
