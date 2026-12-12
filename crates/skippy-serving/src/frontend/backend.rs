@@ -1293,15 +1293,11 @@ impl StageOpenAiBackend {
                         finish_reason,
                         output.receipt.take(),
                     )));
-                    if should_emit_stream_usage(include_usage, &context)
-                        && sender
-                            .send_terminal(Ok(GenerationStreamEvent::Usage(
-                                output.usage(),
-                                output.timings(),
-                            )))
-                            .is_err()
-                    {
-                        return;
+                    if should_emit_stream_usage(include_usage, &context) {
+                        let _ = sender.send_terminal(Ok(GenerationStreamEvent::Usage(
+                            output.usage(),
+                            output.timings(),
+                        )));
                     }
                 }
                 Err(error) => {
