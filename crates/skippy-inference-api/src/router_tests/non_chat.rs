@@ -157,10 +157,12 @@ async fn embeddings_route_enforces_openai_request_bounds() {
 }
 
 #[tokio::test]
-/// A malformed member answers with OpenAI's parse-failure text and no
-/// untagged-enum detail. The accepted shapes stay documented on
-/// `EmbeddingInput`'s own deserialization, which the route does not forward.
-async fn embeddings_route_answers_a_malformed_input_array_with_the_parse_error() {
+/// A body that parses but names a member in the wrong shape keeps the accepted
+/// shapes from `EmbeddingInput`'s deserialization, so the caller can fix the
+/// request, and no untagged-enum detail. A body that is not JSON at all still
+/// gets OpenAI's parse-failure text, which
+/// `broken_json_body_uses_the_openai_parse_failure_message` pins.
+async fn embeddings_route_explains_a_malformed_input_array() {
     let response = post_json(
         "/v1/embeddings",
         json!({ "model": "embed-model", "input": ["text", [1, 2]] }),
@@ -169,10 +171,8 @@ async fn embeddings_route_answers_a_malformed_input_array_with_the_parse_error()
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = response_body_json(response).await;
     let message = body["error"]["message"].as_str().unwrap_or_default();
-    assert_eq!(
-        message, "We could not parse the JSON body of your request.",
-        "{body}"
-    );
+    assert!(message.contains("input"), "{body}");
+    assert!(message.contains("array of strings"), "{body}");
     assert!(!message.contains("untagged"), "{body}");
 }
 

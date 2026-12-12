@@ -82,9 +82,10 @@ input except as noted. Checked against the recorded OpenAI reference
   (prompt counted once) and the first backend call's envelope fields.
 - `empty-messages` changes to the OpenAI error shape: code `empty_array`, param
   `messages`, OpenAI's message text.
-- `messages-missing-limit` (malformed JSON body) changes to the OpenAI parse
-  error text "We could not parse the JSON body of your request." without a
-  machine-readable code.
+- `messages-missing-limit` (body parses but omits `max_tokens`) changes to
+  "invalid request body: missing field `max_tokens`" without a
+  machine-readable code. A body that is not JSON still answers with the OpenAI
+  parse error text "We could not parse the JSON body of your request."
 - `responses-stream` drops the trailing `data: [DONE]` sentinel; OpenAI's
   Responses SSE does not send one.
 - The legacy Completions envelope deliberately keeps its shape: OpenAI's
