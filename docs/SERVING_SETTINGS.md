@@ -686,7 +686,10 @@ ubatch, `llama.process_ubatch` (detail `build` or `reuse`, for graph reuse)
 holding `llama.memory_apply`, `llama.graph_build`, `llama.graph_alloc`,
 `llama.set_inputs` and `llama.graph_compute` (encoding and submitting the
 graph), then `llama.output_extract` and, for recurrent and hybrid models,
-`llama.recurrent_sync`. `llama.synchronize` is the host waiting for the
+`llama.recurrent_sync` after an ubatch with outputs, after the last ubatch, and
+after every ubatch when the scheduler cannot order the next ubatch's inputs
+behind the running graph (several devices, or one that reads host inputs in
+place). `llama.synchronize` is the host waiting for the
 device, and `skippy.sample` and `skippy.token_logprobs` follow. Phase spans
 carry `skippy.native.detail` and one measured value such as
 `skippy.native.tokens` or `skippy.native.nodes`. Compilation appears where it

@@ -34,3 +34,5 @@
 0034-skippy-cell-auxiliary-and-hybrid-resident.patch
 0035-skippy-export-resident-full-state-without-lane-borrow.patch
 0036-skippy-log-null-sampled-token-diagnostic.patch
+0037-llama-metal-fast-async-host-input-device-ordered-rec.patch
+0038-llama-cuda-igpu-async-host-input-staging.patch
