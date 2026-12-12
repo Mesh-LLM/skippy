@@ -718,14 +718,13 @@ mod tests {
         )
         .unwrap();
         let (mut downstream, _downstream_peer) = tcp_pair();
-        let reply =
-            receive_embedded_stage_reply_one_of(
-                &mut downstream,
-                Some(&receiver),
-                expected_replies,
-                None,
-            )
-                .unwrap();
+        let reply = receive_embedded_stage_reply_one_of(
+            &mut downstream,
+            Some(&receiver),
+            expected_replies,
+            None,
+        )
+        .unwrap();
         drop(direct_client);
         hub_thread.join().unwrap().unwrap();
         reply.kind
@@ -937,7 +936,10 @@ mod tests {
         let elapsed = started.elapsed();
         canceller.join().unwrap();
 
-        assert_eq!(error.kind(), skippy_inference_api::InferenceErrorKind::Cancelled);
+        assert_eq!(
+            error.kind(),
+            skippy_inference_api::InferenceErrorKind::Cancelled
+        );
         assert!(
             elapsed < Duration::from_secs(5),
             "a cancelled request waited {elapsed:?} for a stage reply"
