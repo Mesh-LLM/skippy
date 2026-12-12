@@ -460,3 +460,54 @@ fn cached_metadata_cannot_escape_through_an_artifact_or_parent_symlink() {
         .unwrap_err();
     assert!(format!("{error:#}").contains("file escapes"), "{error:#}");
 }
+
+fn payload_admission(manifest: &PackageManifest) -> StageAdmissionDescriptor {
+    StageAdmissionDescriptor {
+        package_id: manifest.package_id.clone(),
+        resident_tensor_ids: vec![TENSOR.into()],
+        sidecars: Vec::new(),
+    }
+}
+
+#[test]
+fn stage_load_refuses_a_cached_payload_that_fails_its_digest() {
+    let cache = tempfile::tempdir().unwrap();
+    let (manifest, files) = v2_files();
+    let mut cached = files.clone();
+    cached.insert(PAYLOAD.into(), vec![0; files[PAYLOAD].len()]);
+    cache_ref(cache.path(), COMMIT, &cached);
+    let server = PackageServer::new(files);
+    let (acquisition, _) = counted_acquisition(cache.path(), &server);
+    let error = acquisition
+        .resolve_package_v2_stage_to_local(
+            &format!("{REFERENCE}@{COMMIT}"),
+            &payload_admission(&manifest),
+        )
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("SHA-256 differs"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn stage_load_rejects_a_downloaded_payload_that_fails_its_digest() {
+    let cache = tempfile::tempdir().unwrap();
+    let (manifest, mut files) = v2_files();
+    let mut cached = files.clone();
+    cached.remove(PAYLOAD);
+    cache_ref(cache.path(), COMMIT, &cached);
+    files.get_mut(PAYLOAD).unwrap()[0] = 0;
+    let server = PackageServer::new(files);
+    let (acquisition, _) = counted_acquisition(cache.path(), &server);
+    let error = acquisition
+        .resolve_package_v2_stage_to_local(
+            &format!("{REFERENCE}@{COMMIT}"),
+            &payload_admission(&manifest),
+        )
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("SHA-256 differs"),
+        "{error:#}"
+    );
+}
