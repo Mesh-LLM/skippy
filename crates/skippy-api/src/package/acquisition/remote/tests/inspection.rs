@@ -511,3 +511,27 @@ fn stage_load_rejects_a_downloaded_payload_that_fails_its_digest() {
         "{error:#}"
     );
 }
+
+#[test]
+fn cached_stage_load_hashes_each_required_artifact_once() {
+    let cache = tempfile::tempdir().unwrap();
+    let (manifest, files) = v2_files();
+    cache_ref(cache.path(), COMMIT, &files);
+    let server = PackageServer::new(files);
+    let (acquisition, _) = counted_acquisition(cache.path(), &server);
+    crate::materialization::ARTIFACT_VERIFICATIONS.with(|count| count.set(0));
+    let (_, parts, _) = acquisition
+        .resolve_package_v2_stage_to_local(
+            &format!("{REFERENCE}@{COMMIT}"),
+            &payload_admission(&manifest),
+        )
+        .unwrap();
+    // Resolving the package checks its metadata carrier once, then the stage
+    // hashes each required artifact (carrier and layer) once. Hashing the
+    // required artifacts twice would make this 5.
+    assert_eq!(parts.len(), 2);
+    assert_eq!(
+        crate::materialization::ARTIFACT_VERIFICATIONS.with(std::cell::Cell::get),
+        3
+    );
+}

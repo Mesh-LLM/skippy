@@ -32,7 +32,17 @@ pub fn ensure_package_manifest_sha(package_ref: &str, expected_sha256: &str) -> 
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Calls to [`verify_package_v2_artifact`] on this thread, so tests can pin
+    /// how many hash passes a resolution does.
+    pub(crate) static ARTIFACT_VERIFICATIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 pub fn verify_package_v2_artifact(package_dir: &Path, artifact: &PackageV2Artifact) -> Result<()> {
+    #[cfg(test)]
+    ARTIFACT_VERIFICATIONS.with(|count| count.set(count.get() + 1));
     let relative = safe_manifest_file_path(&artifact.path)?;
     let path = package_dir.join(&relative);
     let metadata = fs::metadata(&path)
