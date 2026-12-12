@@ -264,7 +264,7 @@ fn embedded_openai_backend_with_state_kind(
     }
     // Admission is measured against the loaded runtime, not the configured
     // `lane_count`: an encoder-decoder model serves one lane however many the
-    // stage config asks for (#1954).
+    // stage config asks for.
     let admission_lane_count = generation_admission_lane_count(&args.runtime);
     ensure_generation_concurrency_fits_lanes(
         args.generation_concurrency,
