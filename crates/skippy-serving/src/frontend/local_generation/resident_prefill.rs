@@ -1,3 +1,4 @@
+use super::cache_deadline::PrefillDeadline;
 use crate::frontend::generation::StageOpenAiBackend;
 use crate::frontend::iteration_scheduler::DirectSession;
 use crate::frontend::iteration_scheduler::iteration_work::{IterationWork, PromptStart};
@@ -65,7 +66,7 @@ impl PrefillChunking {
 pub(super) struct PromptPrefill<'a> {
     session_id: &'a str,
     start: PromptStart,
-    deadline: Instant,
+    deadline: PrefillDeadline,
     cancellation: Option<&'a CancellationToken>,
     /// Counts the prompt among the sessions the scheduler waits for, across
     /// its checkpoint boundaries too.
@@ -76,7 +77,7 @@ pub(super) struct PromptPrefill<'a> {
 impl<'a> PromptPrefill<'a> {
     pub(super) fn begin(
         session_id: &'a str,
-        deadline: Instant,
+        deadline: PrefillDeadline,
         cancellation: Option<&'a CancellationToken>,
         prefilling: DirectSession,
     ) -> Self {
@@ -104,7 +105,7 @@ impl<'a> PromptPrefill<'a> {
                 "request cancelled during deferred suffix prefill",
             ));
         }
-        if Instant::now() >= self.deadline {
+        if self.deadline.is_expired_at(Instant::now()) {
             return Err(InferenceError::timeout(
                 "generation deadline exceeded during prompt prefill",
             ));
@@ -167,7 +168,7 @@ impl StageOpenAiBackend {
                 sampling,
                 should_sample,
                 IterationWork::Prompt(prompt.start),
-                Some(prompt.deadline),
+                Some(prompt.deadline.next_chunk(chunk.len())),
                 prompt.cancellation,
             )?;
             chunk_count = chunk_count.saturating_add(1);

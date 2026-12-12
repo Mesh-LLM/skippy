@@ -581,6 +581,30 @@ test('every candidate checkout opts in to fork code only for the approved-fork c
 });
 
 
+test('the quality canary flags unused dependencies before it builds', () => {
+  const body = workflow.split('\n  quality:\n')[1].split('\n  native_contracts:\n')[0];
+  const steps = body.split('\n      - ');
+  const step = steps.find(entry => entry.startsWith('name: Flag unused dependencies'));
+  assert.ok(step, 'quality must run the unused dependency check');
+  // Cheap verification of the admitted candidate source, so it must precede
+  // the caches and the native build rather than trailing the canary.
+  const checkIndex = steps.indexOf(step);
+  const sourceIndex = steps.findIndex(entry => entry.includes('uses: ./.github/actions/source'));
+  assert.equal(checkIndex, sourceIndex + 1);
+  for (const later of ['uses: ./.github/actions/cache', 'uses: ./.github/actions/native-source', 'run: just lint', 'run: just test']) {
+    const index = steps.findIndex(entry => entry.includes(later));
+    assert.ok(index > checkIndex, `${later} must follow the unused dependency check`);
+  }
+  assert.match(step, /version: 0\.9\.2\n/);
+  assert.match(step, /checksum: [0-9a-f]{64}\n/);
+  assert.match(step, /artifact-file\.sh sha256/);
+  assert.match(step, /"\$install_dir\/cargo-machete"$/);
+  // A manifest-only scan needs no toolchain, so there is no separate job and
+  // nothing extra for the gate to require.
+  assert.ok(!workflow.includes('\n  cargo_machete:\n'));
+  assert.ok(!/^      \w.*cargo_machete/m.test(workflow));
+});
+
 test('full CI requires both Windows GPU results and PR checks skip them', () => {
   for (const release of [false, true]) {
     const full = results({ full: true, release });
