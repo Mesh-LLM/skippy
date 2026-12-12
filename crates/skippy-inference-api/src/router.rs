@@ -347,6 +347,7 @@ pub fn router_for_with_config(
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/v1/models", get(models))
+        .route("/v1/models/{*id}", get(model_by_id))
         .route("/skippy/v1/models", get(skippy_models))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/rerank", post(rerank))
@@ -414,10 +415,45 @@ async fn ready(
 async fn models(
     State(state): State<FrontendState>,
     Extension(context): Extension<InferenceLifecycleContext>,
-) -> Result<Json<ModelsResponse>, InferenceError> {
+    headers: HeaderMap,
+) -> Result<Response, InferenceError> {
     let Json(mut response) = skippy_models(State(state), Extension(context)).await?;
     response.data.retain(|model| model.task.is_none());
-    Ok(Json(response))
+    if crate::anthropic::models::wants_anthropic_shape(&headers) {
+        return Ok(Json(crate::anthropic::models::list_value(&response.data)).into_response());
+    }
+    Ok(Json(response).into_response())
+}
+
+/// `GET /v1/models/{id}`; ids such as `org/repo:Q4_K_M` contain slashes.
+async fn model_by_id(
+    State(state): State<FrontendState>,
+    Extension(context): Extension<InferenceLifecycleContext>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Response, Response> {
+    let anthropic = crate::anthropic::models::wants_anthropic_shape(&headers);
+    let reject = |error: InferenceError| {
+        if anthropic {
+            crate::anthropic::AnthropicRejection::from(error).into_response()
+        } else {
+            error.into_response()
+        }
+    };
+    let Json(response) = skippy_models(State(state), Extension(context))
+        .await
+        .map_err(reject)?;
+    let Some(model) = response
+        .data
+        .into_iter()
+        .find(|model| model.task.is_none() && model.id == id)
+    else {
+        return Err(reject(InferenceError::model_not_found(id)));
+    };
+    if anthropic {
+        return Ok(Json(crate::anthropic::models::model_value(&model)).into_response());
+    }
+    Ok(Json(model).into_response())
 }
 
 async fn skippy_models(
@@ -1049,6 +1085,7 @@ fn lifecycle_route(uri: &Uri) -> InferenceFrontendRoute {
         "/healthz" => InferenceFrontendRoute::Healthz,
         "/readyz" => InferenceFrontendRoute::Readyz,
         "/v1/models" | "/skippy/v1/models" => InferenceFrontendRoute::Models,
+        path if path.starts_with("/v1/models/") => InferenceFrontendRoute::Models,
         "/v1/embeddings" => InferenceFrontendRoute::Embeddings,
         "/v1/rerank" => InferenceFrontendRoute::Rerank,
         "/v1/audio/speech" => InferenceFrontendRoute::AudioSpeech,

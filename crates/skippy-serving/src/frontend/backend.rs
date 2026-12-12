@@ -1296,9 +1296,14 @@ impl StageOpenAiBackend {
                     {
                         return;
                     }
+                    let stop_sequence = output
+                        .stop_sequence
+                        .take()
+                        .filter(|_| finish_reason == skippy_inference_api::FinishReason::Stop);
                     let _ = sender.send_terminal(Ok(GenerationStreamEvent::Done(
                         finish_reason,
                         output.receipt.take(),
+                        stop_sequence,
                     )));
                 }
                 Err(error) => {
