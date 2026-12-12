@@ -197,8 +197,10 @@ pub struct AnthropicMetadata {
 pub struct AnthropicUsage {
     pub input_tokens: u32,
     pub output_tokens: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache_read_input_tokens: Option<u32>,
+    /// Always present, as on the reference API. Skippy never writes a cache
+    /// entry billed as creation, so this stays zero.
+    pub cache_creation_input_tokens: u32,
+    pub cache_read_input_tokens: u32,
 }
 
 /// A block in a non-streaming response's `content` array.
@@ -266,7 +268,6 @@ pub struct AnthropicMessageStart {
     pub role: &'static str,
     pub model: String,
     pub content: Vec<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_reason: Option<&'static str>,
     pub stop_sequence: Option<Value>,
     pub usage: AnthropicUsage,

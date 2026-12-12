@@ -738,7 +738,8 @@ fn anthropic_usage(usage: &Usage) -> AnthropicUsage {
         .as_ref()
         .map(|details| details.cached_tokens.min(usage.prompt_tokens));
     AnthropicUsage {
-        cache_read_input_tokens: cached,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: cached.unwrap_or(0),
         input_tokens: usage.prompt_tokens.saturating_sub(cached.unwrap_or(0)),
         output_tokens: usage.completion_tokens,
     }
@@ -757,7 +758,8 @@ pub fn message_start_event(id: &str, model: &str) -> AnthropicMessagesStreamEven
             stop_reason: None,
             stop_sequence: None,
             usage: AnthropicUsage {
-                cache_read_input_tokens: None,
+                cache_creation_input_tokens: 0,
+                cache_read_input_tokens: 0,
                 input_tokens: 0,
                 output_tokens: 0,
             },

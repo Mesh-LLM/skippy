@@ -305,6 +305,54 @@ fn tool_choice_tool_requires_name() {
     assert!(error.to_string().contains("tool_choice.name"));
 }
 
+fn translate_error(value: serde_json::Value) -> String {
+    messages_request_to_generation(serde_json::from_value(value).expect("parses"))
+        .expect_err("request rejected")
+        .to_string()
+}
+
+#[test]
+fn forced_tool_choice_must_target_a_declared_tool() {
+    let weather = json!([{"name": "get_weather", "input_schema": {"type": "object"}}]);
+    let without_tools = translate_error(json!({
+        "model": "m", "max_tokens": 4,
+        "messages": [{"role": "user", "content": "x"}],
+        "tool_choice": {"type": "any"}
+    }));
+    assert!(without_tools.contains("requires tools"), "{without_tools}");
+    let unknown = translate_error(json!({
+        "model": "m", "max_tokens": 4,
+        "messages": [{"role": "user", "content": "x"}],
+        "tools": weather,
+        "tool_choice": {"type": "tool", "name": "nope"}
+    }));
+    assert!(unknown.contains("does not match any tool"), "{unknown}");
+    chat_request_from(json!({
+        "model": "m", "max_tokens": 4,
+        "messages": [{"role": "user", "content": "x"}],
+        "tools": weather,
+        "tool_choice": {"type": "tool", "name": "get_weather"}
+    }));
+}
+
+#[test]
+fn temperature_above_one_is_rejected() {
+    let error = translate_error(json!({
+        "model": "m", "max_tokens": 4, "temperature": 1.5,
+        "messages": [{"role": "user", "content": "x"}]
+    }));
+    assert!(error.contains("between 0 and 1"), "{error}");
+}
+
+#[test]
+fn usage_always_reports_both_cache_counters() {
+    let value = serde_json::to_value(message_start_event("id", "m")).expect("serializes");
+    let message = &value["message"];
+    assert_eq!(message["stop_reason"], json!(null));
+    assert_eq!(message["usage"]["cache_creation_input_tokens"], json!(0));
+    assert_eq!(message["usage"]["cache_read_input_tokens"], json!(0));
+}
+
 #[test]
 fn empty_messages_rejected() {
     let result = messages_request_to_generation(

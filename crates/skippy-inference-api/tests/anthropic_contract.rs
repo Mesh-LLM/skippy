@@ -774,7 +774,7 @@ fn translated_cached_usage_preserves_prompt_token_accounting() {
     let usage = serde_json::to_value(translated.usage).unwrap();
     assert_eq!(
         usage,
-        json!({"input_tokens":8,"cache_read_input_tokens":12,"output_tokens":5})
+        json!({"input_tokens":8,"cache_creation_input_tokens":0,"cache_read_input_tokens":12,"output_tokens":5})
     );
 }
 
