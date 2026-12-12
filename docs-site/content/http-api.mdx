@@ -286,9 +286,10 @@ and `base64`.
 
 An embedding stage reserves decode batch room for a full documented input, so a
 single input up to `min(ctx_size, 8192)` tokens is admitted without any batch
-configuration; a larger `n_batch` raises the per-input limit, and a smaller
-`ctx_size` bounds it. An input longer than the limit is refused rather than
-silently truncated.
+configuration. A larger `n_batch` raises that reservation, but the per-input
+limit still stops at OpenAI's documented 8192 tokens, and a smaller `ctx_size`
+bounds it. An input longer than the limit is refused rather than silently
+truncated.
 
 ### Dimensions
 
