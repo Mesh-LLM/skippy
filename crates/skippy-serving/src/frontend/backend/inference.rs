@@ -19,11 +19,13 @@ impl InferenceBackend for StageOpenAiBackend {
     }
 
     async fn models(&self) -> InferenceResult<Vec<ModelObject>> {
-        Ok(vec![
-            ModelObject::new(self.model_id.clone())
-                .with_thinking(self.thinking.clone())
-                .with_context_window_tokens(self.context_window_tokens()),
-        ])
+        let mut model = ModelObject::new(self.model_id.clone())
+            .with_thinking(self.thinking.clone())
+            .with_context_window_tokens(self.context_window_tokens());
+        if let Some(metadata) = embedding_model_metadata(self) {
+            model = model.with_metadata(metadata);
+        }
+        Ok(vec![model])
     }
 
     fn context_window_tokens(&self) -> Option<std::num::NonZeroUsize> {
@@ -517,15 +519,16 @@ impl InferenceBackend for StageOpenAiBackend {
     ) -> InferenceResult<EmbeddingResponse> {
         self.ensure_model(&request.model)?;
         let info = self.ensure_local_workload(ModelWorkload::Embedding)?;
-        let expected_dimensions = non_chat::embedding_output_dimensions(info.output_dimensions)?;
-        if request
-            .dimensions
-            .is_some_and(|requested| requested != expected_dimensions)
-        {
-            return Err(InferenceError::unsupported(format!(
-                "model exposes {expected_dimensions} embedding dimensions; dimensionality reduction is not supported"
-            )));
-        }
+        let native_width = non_chat::embedding_output_dimensions(info.output_dimensions)?;
+        let supports_mrl = lock_runtime(&self.runtime)
+            .model
+            .reader()
+            .embedding_supports_mrl();
+        let output_dimensions = skippy_inference_api::resolve_embedding_dimensions(
+            request.dimensions,
+            native_width,
+            supports_mrl,
+        )?;
 
         let model = request.model.clone();
         let encoding_format = request.encoding_format.clone();
@@ -569,8 +572,14 @@ impl InferenceBackend for StageOpenAiBackend {
                         &cancellation,
                         |(index, tokens)| {
                             runtime
-                                .embed(session_id, tokens, expected_dimensions)
-                                .map(|values| Embedding { values, index })
+                                .embed(session_id, tokens, native_width)
+                                .map(|values| Embedding {
+                                    values: skippy_inference_api::truncate_and_renormalize(
+                                        values,
+                                        output_dimensions,
+                                    ),
+                                    index,
+                                })
                         },
                     )
                 },
@@ -721,4 +730,22 @@ impl InferenceBackend for StageOpenAiBackend {
     ) -> InferenceResult<AudioTranscriptionResponse> {
         self.audio_to_text(request, true, context).await
     }
+}
+
+/// Advertise the embedding width and whether it can be shortened, so a client
+/// need not discover either by sending a request that may be refused.
+fn embedding_model_metadata(
+    backend: &StageOpenAiBackend,
+) -> Option<skippy_inference_api::ModelMetadata> {
+    let runtime = lock_runtime(&backend.runtime);
+    let info = runtime.workload_info().ok()?;
+    if info.kind != ModelWorkload::Embedding {
+        return None;
+    }
+    Some(skippy_inference_api::ModelMetadata {
+        workload_class: Some("embedding".to_string()),
+        embedding_dimensions: Some(info.output_dimensions),
+        supports_embedding_dimensions: runtime.model.reader().embedding_supports_mrl(),
+        ..skippy_inference_api::ModelMetadata::default()
+    })
 }
