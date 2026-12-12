@@ -141,16 +141,25 @@ impl KvStageIntegration {
         identity: &PrefillKvIdentity,
     ) -> Result<bool> {
         let mut capture = None;
-        const SESSION: &str = "test-durable-prefix-capture";
-        runtime.ensure_session_active(SESSION)?;
+        const IDLE_SESSION: &str = "test-durable-prefix-capture";
+        let active = runtime.active_session_id();
+        let session = match active.as_deref() {
+            Some(session) => session,
+            None => {
+                runtime.ensure_session_active(IDLE_SESSION)?;
+                IDLE_SESSION
+            }
+        };
         let result = loop {
-            match self.advance_prefix_capture(runtime, SESSION, identity, &mut capture) {
+            match self.advance_prefix_capture(runtime, session, identity, &mut capture) {
                 Ok(std::ops::ControlFlow::Continue(())) => {}
                 Ok(std::ops::ControlFlow::Break(committed)) => break Ok(committed),
                 Err(error) => break Err(error),
             }
         };
-        runtime.drop_session_timed(SESSION)?;
+        if active.is_none() {
+            runtime.drop_session_timed(IDLE_SESSION)?;
+        }
         result
     }
 }

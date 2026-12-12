@@ -370,6 +370,11 @@ impl RuntimeState {
     }
 
     #[cfg(test)]
+    pub(crate) fn active_session_id(&self) -> Option<String> {
+        self.sessions.keys().next().cloned()
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_modelless_for_test(&self) -> bool {
         self.modelless_for_test
     }
