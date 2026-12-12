@@ -2032,6 +2032,38 @@ Every number below is read from the device's own job log (`record/results/fleet-
 - **Deletion.** `6e526006` is deleted as the LAST step of this pass, only because the successor is verified; the time goes to the state file item 8 and to the pass line.
 - **Still open.** The long prompt stays: a shorter prompt that defers to the state file is flag (8), waiting for the operator's word.
 
+#### Round 34 c2 - MEASURED: the depth-0 profile of the standing configuration (job_yay05byk7p911yc, ended 2026-12-12T00:17:09Z) - the token is GPU-bound; 'other' and matmul each take about 40 % of the GPU execute time, and 'other' runs 11.7 ms above its bandwidth floor (written 2026-12-12T00:33:34Z)
+
+- **The job (MEASURED, from the job log `job-logs/job_yay05byk7p911yc.log`: 1906 lines, 241029 bytes, sha256 `bf7f020bad49667eb12e4f87a1641f6773b65b96e9d49a7618bd7ad96dc8054b`).** `job_yay05byk7p911yc` (skippy-inkling2-m3uns-c2-m3ultra-e56817b4c437) was queued 2026-12-11T15:08:10Z, started 23:35:15Z and ended 2026-12-12T00:17:09Z on macstudio-4f19n3 - 41 minutes 54 seconds. `ab rc=0`; `done (failed arms: 0)`; no FATAL line. A CI job of the repository (`job_ssvxkyr31a1wwmw`) ran on the SAME node from 23:35:12Z to 00:25:12Z - the whole of this job; never touched.
+- **Validity as registered.** V1 holds (three items). V2 holds (eight items: the reference ids in every run, three repetitions per run, the candidate binary at its depth, OPPROFILE > 0 in each cls run, OPPIPE > 0 in each pipe run, a CLASS summary with a target context per cls run, the KNOBPROOF cg_oh lines). V3: the record is CLEAN - the settle 2032 s after the build with the 1-min load 1.49, the load at the end 1.46, no thermal or performance warning. STATE: MEASURED. A PROFILE round: no A/B arm, no verdict - the standing number stays 40.432. The result file `record/results/m3uns-c2-m3ultra-e56817b4c437.json` was written ONCE at 00:31:08Z; its MLflow run `629b01780e464eebacb2d4059ff2f38c` was logged ONCE in the same step.
+- **The un-instrumented token (MEASURED).** Six runs: 40.226, 40.163, 40.399, 40.372, 41.022, 40.401 tok/s - mean 40.430 tok/s (spread 2.126 %), so T = 24.734 ms per token. This is the kept set of c1 read again: c1 read 40.432; the two agree within 0.002 tok/s.
+- **The hypothesis check (MEASURED under instrumentation).** E = 29.439 ms of serialized GPU execute per compute (the decode tail, 63 computes, the mean of the two cls runs) = 1.190 x T - the hypothesis HOLDS (E >= 60 % of T). The pipe runs carry no measurable cost (40.369 and 40.655 tok/s): the compute call is 24.651 ms of a 24.947 ms wall step; the host spends 0.297 ms (1.2 %) of a step outside computes. The token's time is GPU execution. A host-side candidate is bounded at 0 %.
+- **Where the GPU execute time goes (MEASURED under instrumentation; per compute, the mean of the cls runs).** K = 11.656 ms of encode per compute (host, largely overlapped).
+
+| class | exec ms | share % | commands | nodes | bytes MB | GB/s | encode ms | floor ms (811 GB/s) | headroom ms |
+|---|---|---|---|---|---|---|---|---|---|
+| other | 11.971 | 40.664 | 1112 | 5652 | 219.220 | 18.35 | 6.032 | 0.270 | 11.701 |
+| matmul | 11.881 | 40.358 | 893 | 1073 | 16231.590 | 1366.20 | 3.902 | 20.014 | 0.000 |
+| recurrent | 3.018 | 10.252 | 286 | 528 | 19.290 | 6.40 | 1.134 | 0.024 | 2.994 |
+| attention | 1.793 | 6.091 | 48 | 48 | 138.510 | 77.25 | 0.291 | 0.171 | 1.622 |
+| kv_write | 0.776 | 2.636 | 75 | 96 | 0.410 | 0.50 | 0.297 | 0.001 | 0.775 |
+
+  The five execute times sum to E = 29.439 ms and the five encode times to K = 11.656 ms. (The tool prints the encode column under the label "encode share %"; the file's key is `encode_ms_per_compute` and the values are milliseconds - a label defect of the print, not of the file.)
+- **Caveats (INFERRED).** (1) The cls instrumentation slows the step: 29.2 ms per step against 24.7 ms un-instrumented (the cls runs read 20.291 and 20.449 tok/s), so every class time and share above is the instrumented one. (2) The byte count of matmul (16231.59 MB per compute) at 1366 GB/s is above the 811 GB/s constant: the count is an upper bound (bytes counted more than once or not streamed from memory), so the matmul floor is NOT a floor. (3) E by window is stable over the decode tail (tail 29.284 / 29.594 ms; w8 29.314 / 28.866; w32 29.151 / 29.413); the w64 window (45.193 / 45.496 ms) holds the big computes after the prompt and is not decode.
+- **The bounds (INFERRED by the tool: floor_i = bytes_i / 811 GB/s).** host 0 + floors 20.480 ms = T_min 20.480 ms -> 48.828 tok/s - valid only if the matmul byte count stood; by caveat (2) it is not used to call the target unreachable. The target 55.044 tok/s = 18.167 ms per token: 6.567 ms (26.5 %) below T, a gain of +36.1 % on the standing number.
+- **The candidate list for round c3 and later (INFERRED bounds: the tok/s gain for a cut of 10 / 25 / 50 / 100 % of a class's execute time).**
+
+| class | exec ms | cut 10 % | cut 25 % | cut 50 % | cut 100 % |
+|---|---|---|---|---|---|
+| other | 11.971 | +5.086 % | +13.765 % | +31.925 % | +93.796 % |
+| matmul | 11.881 | +5.046 % | +13.648 % | +31.610 % | +92.439 % |
+| recurrent | 3.018 | +1.235 % | +3.146 % | +6.497 % | +13.898 % |
+| attention | 1.793 | +0.730 % | +1.846 % | +3.761 % | +7.816 % |
+| kv_write | 0.776 | +0.315 % | +0.791 % | +1.594 % | +3.239 % |
+| host | 0.297 | 0 | 0 | 0 | 0 |
+
+  Reading (INFERRED): the target needs +36.1 % from here, and no class reaches it alone below a cut of about half; 'other' and matmul are the two that can. 'other' - 1112 commands and 5652 nodes per compute at 18 GB/s, 11.7 ms above its bandwidth floor - is bound by kernel count and launch latency, not by bandwidth; matmul is at the top of its bandwidth. What 'other' is made of op by op is NOT in the result file (the tool aggregates five classes): that reading, from this same job log, precedes the registration of round c3 in Part A.
+
 ---
 
 # Part A: recovered text (the gbrain mirror page, fetched 2026-12-10T03:16Z)
@@ -4278,6 +4310,70 @@ loaded again a few minutes later, its arguments: "m1 ultra and m3 studio TPS tar
 
 **What does not change.** The metric, the baseline command, V1-V4 and the decision thresholds of M3U-NS; the standing number 40.432 tok/s
 (+10.189 % on round zero; the target 55.044 is 1.364 x away); round c2 in flight; flag (9) (the climb-branch commit waits for the operator's word).
+
+## Round 34, climb round c3 - an op-level depth-0 profile of the standing configuration on the M3 Ultra: which ops the token's time goes to, and the bound of every later candidate measured on the node (registered before any harness change, before the diagnostic patch is finalised and before the spec, written 2026-12-12T00:57:38Z)
+
+**Why this round.** Round c2 is MEASURED (Part B 2026-12-12T00:33:34Z): T = 24.734 ms per token, the serialized GPU execute time per compute E = 29.439 ms
+under the class instrumentation = 1.190 x T, so the token is GPU-bound; per compute `other` 11.971 ms (1112 commands, 5652 nodes), `matmul` 11.881 ms,
+`recurrent` 3.018 ms, `attention` 1.793 ms, `kv_write` 0.776 ms. The class table cannot say which ops `other` holds: the class of a node is the backend's
+(patch 0022 - attention, recurrent, matmul, a cache copy, and `other` for everything else) and the job log carries class records only. A candidate must
+name its ops and its bound from a measurement on the node before any code is written for it.
+
+**What was read before this entry - LOCAL, never a lab number.** On the local gate host (an M5 Max; its tokens/s never count) the kept set was run at depth 0
+with a throw-away diagnostic that encodes one GPU command buffer per fusion group (`r34-local/nodeprof/`, 2026-12-12T00:46Z-00:47Z; the diagnostic is
+not part of any job). The STRUCTURE it shows is a property of the graph, not of the device: one decode compute = 11473 nodes = 8342 fusion groups, of
+which 4078 are views, reshapes, transposes and permutes (no GPU work in the normal path) - 4264 GPU dispatches per token, 88.8 per layer over 48 layers;
+the 7395 classified nodes equal the lab profile's count (5652 + 1073 + 528 + 48 + 96). Groups per compute by op: MUL_MAT 977, CONT 384, ADD 344, CPY 337,
+RMS_NORM 303, CONCAT 413, UNARY 193, SCALE 197, MUL 224, SOFT_MAX 120, SSM_CONV 192, L2_NORM 144, MUL_MAT_ID 96, SET_ROWS 96, FLASH_ATTN_EXT 48, SUB 48,
+FILL 49, GET_ROWS 49, PAD 48. A layer holds about a dozen large kernels (the MoE expert products, the three dense projections, attention) and about 80
+small ones (copies, concatenations, norms, element-wise ops, the small projections). The local TIMES are not used here.
+
+**Hypothesis (the one statement this round tests; INFERRED, not a measurement).** On the M3 Ultra the step is bound by the number of small dispatches, not by
+bandwidth: the SMALL groups - those whose kernel reads under 1 MB of sources per token, in the node arm's table - take at least 50 % of the serialized GPU
+time of that arm. Falsified below 30 %: the large kernels then hold the larger part and the candidates from c4 on address them. Between 30 % and 50 % the
+reading is "mixed" and c4 names the larger part. The 1 MB line is fixed here, before the result.
+
+**The job.** `skippy-inkling2-m3uns-c3-m3ultra-<bundle>` on `macstudio-4f19n3`, one checkout at `c1d8ffcd`; the candidate binary = the tree of c1 (`c1d8ffcd`
++ the fourteen `dspark-*.patch` files in harness order, tree `07e94090`) + ONE diagnostic patch, `dspark-nodeprof.patch` (local to
+`ggml-metal-context.m`; inactive unless `GGML_METAL_NODE_PROFILE` is set in the server's environment). With it a graph compute is encoded as one command
+buffer per fusion group and the backend keeps, per distinct group kind (op, group size, shape, types, the first source's op) and per node count, the count,
+the summed and the maximum GPU time and the summed source bytes; every 8 computes it prints the node count seen most often as `NODEPROF_DUMP ...` followed
+by one cumulative `NODEPROF ...` line per kind. The protocol is unchanged (archive prompt, context 4096, NPRED 64, REPS 3, KV cache q4_0, `-np 1 -fa on`,
+the settle of c1). The harness runs its depth-sweep mode (`INKLING2_DEPTH_SWEEP=0`): no A/B arm and no baseline arm - this is NOT a baseline-command job and it
+produces no verdict. Arms: one warm-up at depth 7, the settle, then 6 runs `sweep-d0` of the candidate binary un-instrumented; then 2 runs
+`sweep-x-node-d0` (`GGML_METAL_NODE_PROFILE=8`).
+
+**The harness change - the only one.** The c2 harness plus the NODEPROF record: a `RECORDS ... NODEPROF  count=` line and `dump_tail 'NODEPROF ' 700` (the last
+700 `NODEPROF` lines of the server log, between `RECORDS_BEGIN` / `RECORDS_END`). Derived from the c2 harness by asserted replacements
+(`tools/nodeprof_harness.py`; a second derivation equal; `bash -n`), and gated locally first in the job's configuration with one repetition and no settle
+(`r34-local/gate-nodeprof`), which must read: rc=0, `done (failed arms: 0)`, every run with ids `280359ac9279c7e0`, `NODEPROF` lines above zero for the node
+arm, a `NODEPROF_DUMP` header inside the dumped block. The gate's tokens/s never count. A new bundle carries the harness and the diagnostic patch (its id is
+the digest of its tar); the fourteen patches, the bench and the collectors in it are byte-identical to round 30's.
+
+**Reading (fixed now).** `tools/m3uns_nodeprof.py 3` (written and self-tested before the job is read) prints, all from the job log:
+- T = 1000 / (mean of the six `sweep-d0` runs' median tok/s), ms per token, MEASURED in this job; printed next to c1's 24.733 ms and c2's 24.734 ms for
+  drift only (it decides nothing and never moves the baseline). The node arm's own tok/s is printed beside it - the cost of the instrumentation.
+- The table of the node arm (the last dumped block of each run): per group kind `n_per_compute`, `mean_us`, `max_us`, `MB_per_compute`, the sample name;
+  the rollup per op; the split at 1 MB: the small share of the arm's GPU time (raw), and c0 = the mean GPU time of the kinds that dispatch no kernel
+  (views, reshapes, transposes, permutes) - the command buffer's own cost under this instrumentation, INFERRED - with the corrected small share
+  (each kind's time less c0 per group, not below zero).
+- The hypothesis check on the RAW small share: holds at 50 % or more, falsified below 30 %, mixed between; the corrected share is printed beside it.
+- The bounds (INFERRED): a candidate that removes a fraction f of a kind's groups is bounded by f x its corrected time per token; the kinds are ranked by
+  that bound; the sum over the small kinds is the bound of "every small op gone" - the ceiling of the dispatch-count family.
+
+**Validity (as written).** V1: ab rc=0; `done (failed arms: 0)`; no FATAL line. V2: ids `280359ac9279c7e0` in every run (6 + 2 timed runs and the warm-up);
+the `RECORDS` section names the node arm with a `NODEPROF ` count above zero; the dumped block holds a `NODEPROF_DUMP` header and at least 200 `NODEPROF `
+lines whose counts divide by the header's computes; the `KNOBPROOF` lines of the candidate runs show the cg_oh kernel lines c1 saw. V3: the settle record and
+the load at the end of the timed phase are reported as in c1. A job that fails V1 or V2 is INVALID: ONE `jy rerun`; invalid twice -> NOT MEASURED: tell the
+operator and STOP. Whatever the profile says, this round keeps nothing and reverts nothing: the standing number stays 40.432 tok/s.
+
+**Caveats, written before the result (INFERRED).** The node instrumentation slows the step (8342 command buffers per token), so every group time is an
+instrumented time and includes the command buffer's own cost; the normal path runs about 4264 dispatches per token. The split by source bytes at 1 MB is a
+convention fixed above. A group kind's time is not additive evidence against the un-instrumented T.
+
+**What this round produces.** No kept patch, no commit: a measured, ranked list of candidates for c4 and later, each with its bound in ms on the node. The
+candidate of c4 is developed on the local gate host with local runs (never counted) and goes to the lab only as an A/B job of the baseline command, with its
+ONE hypothesis and its bound in its own Part A entry before its spec and before any code.
 
 ## Round 36 - the M1 Ultra no-speculation climb (M1U-NS): decode tokens per second without speculation on `macstudio-2l0352`, +50 % over the baseline; round zero builds the measurement - operator word 2026-12-11 "The hilclimb should include m1 ultra. Same % goal." (registered before any harness change and before the spec, written 2026-12-11T18:56:16Z)
 
