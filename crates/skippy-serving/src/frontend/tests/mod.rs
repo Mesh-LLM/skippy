@@ -64,6 +64,7 @@ mod prefix_cache;
 mod prefix_cache_lifecycle;
 mod prompting;
 mod request;
+mod stage_sessions;
 mod support;
 mod tts_oracle;
 mod wire_messages;

@@ -34,7 +34,8 @@ impl InferenceBackend for StageOpenAiBackend {
 
     /// Serve System One requests through the backend's selected execution path.
     async fn system_one(&self, request: SystemOneRequest) -> InferenceResult<SystemOneResponse> {
-        self.serve_system_one(request, Default::default()).await
+        self.system_one_with_context(request, InferenceRequestContext::new())
+            .await
     }
 
     /// Serve System One at the request's tier and in its cache partition.
@@ -43,8 +44,7 @@ impl InferenceBackend for StageOpenAiBackend {
         request: SystemOneRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<SystemOneResponse> {
-        self.serve_system_one(request, context.request_class())
-            .await
+        self.serve_system_one(request, &context).await
     }
 
     async fn chat_completion(
