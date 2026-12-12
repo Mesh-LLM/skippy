@@ -2,7 +2,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::{InferenceError, InferenceResult, Usage};
+use crate::{InferenceError, InferenceResult};
 
 const DEFAULT_ENCODING_FORMAT: &str = "float";
 /// OpenAI rejects an `input` array longer than this.
@@ -328,12 +328,22 @@ pub struct EmbeddingObject {
     pub index: usize,
 }
 
+/// Token accounting for an embedding request. An embedding request generates
+/// no tokens, so OpenAI reports the prompt count twice and has no completion
+/// count; this type keeps that shape instead of reusing the chat usage object,
+/// which would serialize a `completion_tokens` member.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct EmbeddingUsage {
+    pub prompt_tokens: u32,
+    pub total_tokens: u32,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct EmbeddingResponse {
     pub object: &'static str,
     pub data: Vec<EmbeddingObject>,
     pub model: String,
-    pub usage: Usage,
+    pub usage: EmbeddingUsage,
 }
 
 impl EmbeddingResponse {
@@ -361,11 +371,9 @@ impl EmbeddingResponse {
             object: "list",
             data,
             model,
-            usage: Usage {
+            usage: EmbeddingUsage {
                 prompt_tokens,
-                completion_tokens: 0,
                 total_tokens: prompt_tokens,
-                ..Usage::default()
             },
         }
     }
@@ -576,5 +584,25 @@ mod tests {
         assert_eq!(request.input, EmbeddingInput::Texts(Vec::new()));
         let error = request.validate().expect_err("empty batch must fail");
         assert!(error.body().error.message.contains("empty array"));
+    }
+
+    #[test]
+    /// OpenAI reports the prompt count twice and has no completion count,
+    /// because an embedding request generates no tokens.
+    fn usage_reports_only_prompt_and_total_tokens() {
+        let response = EmbeddingResponse::from_embeddings(
+            "embed".into(),
+            vec![Embedding {
+                values: vec![1.0, 0.0],
+                index: 0,
+            }],
+            3,
+            "float",
+        );
+        let body = serde_json::to_value(&response).expect("serialize embedding response");
+        assert_eq!(
+            body["usage"],
+            serde_json::json!({ "prompt_tokens": 3, "total_tokens": 3 })
+        );
     }
 }
