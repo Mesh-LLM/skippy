@@ -363,6 +363,7 @@ fn tool_call_chunk(
             },
             logprobs: None,
             finish_reason: None,
+            stop_sequence: None,
         }],
         usage: None,
         timings: None,
@@ -774,7 +775,7 @@ fn translated_cached_usage_preserves_prompt_token_accounting() {
     let usage = serde_json::to_value(translated.usage).unwrap();
     assert_eq!(
         usage,
-        json!({"input_tokens":8,"cache_read_input_tokens":12,"output_tokens":5})
+        json!({"input_tokens":8,"cache_creation_input_tokens":0,"cache_read_input_tokens":12,"output_tokens":5})
     );
 }
 
@@ -815,4 +816,56 @@ async fn omitted_thinking_keeps_raw_reasoning_out_of_messages_streams() {
     assert!(wire.contains("answer"), "{wire}");
     assert!(!wire.contains("private trace"), "{wire}");
     assert!(wire.contains("event: message_stop"), "{wire}");
+}
+
+async fn get_models(uri: &str, anthropic: bool) -> (StatusCode, Value) {
+    let mut request = Request::builder().method("GET").uri(uri);
+    if anthropic {
+        request = request.header("anthropic-version", "2023-06-01");
+    }
+    let response = app()
+        .oneshot(request.body(Body::empty()).expect("request builds"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn models_use_anthropic_shape_only_for_anthropic_clients() {
+    let (status, openai) = get_models("/v1/models", false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(openai["object"], json!("list"));
+    let (status, list) = get_models("/v1/models", true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["has_more"], json!(false));
+    assert_eq!(list["first_id"], json!(MODEL_ID));
+    assert_eq!(list["data"][0]["type"], json!("model"));
+    assert_eq!(list["data"][0]["display_name"], json!(MODEL_ID));
+    assert!(
+        list["data"][0]["created_at"]
+            .as_str()
+            .unwrap()
+            .ends_with('Z')
+    );
+
+    let (status, one) = get_models(&format!("/v1/models/{MODEL_ID}"), true).await;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(one["id"], json!(MODEL_ID));
+    let (status, one) = get_models(&format!("/v1/models/{MODEL_ID}"), false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(one["object"], json!("model"));
+    let (status, missing) = get_models("/v1/models/nope", true).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["type"], json!("error"));
+    assert_eq!(missing["error"]["type"], json!("not_found_error"));
 }

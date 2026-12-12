@@ -102,6 +102,7 @@ impl From<ChatCompletionChoice> for GenerationChoice {
             message: value.message.into(),
             logprobs: value.logprobs,
             finish_reason: value.finish_reason,
+            stop_sequence: None,
         }
     }
 }
@@ -179,6 +180,7 @@ impl From<ChatCompletionChunkChoice> for GenerationEventChoice {
             delta: value.delta.into(),
             logprobs: value.logprobs,
             finish_reason: value.finish_reason,
+            stop_sequence: None,
         }
     }
 }
