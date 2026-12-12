@@ -236,6 +236,8 @@ dynamic_symbols! {
     skippy_session_sample_current(session: *mut Session, sampling: *const SamplingConfig, out_predicted_token: *mut i32, out_error: *mut *mut Error) -> Status;
     skippy_session_configure_chat_sampling(session: *mut Session, sampling: *const SamplingConfig, metadata_json: *const c_char, prompt_token_count: u64, out_error: *mut *mut Error) -> Status;
     skippy_session_embed(session: *mut Session, token_ids: *const i32, token_count: usize, output: *mut f32, output_capacity: usize, out_dimensions: *mut usize, out_error: *mut *mut Error) -> Status;
+    skippy_session_embed_batch_capacity(session: *mut Session, out_max_inputs: *mut usize, out_max_tokens: *mut usize, out_error: *mut *mut Error) -> Status;
+    skippy_session_embed_batch(session: *mut Session, token_ids: *const i32, token_counts: *const usize, input_count: usize, output: *mut f32, output_capacity: usize, out_dimensions: *mut usize, out_vectors: *mut usize, out_error: *mut *mut Error) -> Status;
     skippy_session_rerank(session: *mut Session, query: *const c_char, document: *const c_char, out_score: *mut f32, out_token_count: *mut usize, out_error: *mut *mut Error) -> Status;
     skippy_session_encode_prompt(session: *mut Session, token_ids: *const i32, token_count: usize, out_decoder_start_token: *mut i32, out_error: *mut *mut Error) -> Status;
     skippy_session_reset(session: *mut Session, out_error: *mut *mut Error) -> Status;

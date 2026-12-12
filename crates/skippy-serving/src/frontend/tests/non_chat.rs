@@ -330,6 +330,35 @@ async fn certify_embedding(backend: &StageOpenAiBackend, ctx_size: u32) -> Resul
         assert_eq!(error.body().error.param.as_deref(), Some("dimensions"));
     }
     certify_documented_input_length(backend, ctx_size, info.output_dimensions).await?;
+    certify_packed_embedding(backend, info.output_dimensions)?;
+    Ok(())
+}
+
+/// One packed decode must return what decoding each input alone returns.
+///
+/// Packing changes how the work is scheduled, never the vector: a packed
+/// sequence may not read another sequence's tokens.
+fn certify_packed_embedding(backend: &StageOpenAiBackend, output_dimensions: u32) -> Result<()> {
+    const SESSION: &str = "packed-embedding-certification";
+    let dimensions = usize::try_from(output_dimensions)?;
+    let mut runtime = backend.runtime.lock().expect("runtime mutex poisoned");
+    runtime.admit_session_batch_size(SESSION)?;
+    let (max_inputs, max_tokens) = runtime.embed_batch_limits(SESSION)?;
+    assert!(max_inputs >= 3, "packed decode admits {max_inputs} inputs");
+    let inputs = [vec![3_i32, 4, 5], vec![6, 7], vec![8, 9, 10, 11]];
+    let token_total = inputs.iter().map(Vec::len).sum::<usize>();
+    assert!(
+        token_total <= max_tokens,
+        "{token_total} tokens over {max_tokens}"
+    );
+    let pack: Vec<&[i32]> = inputs.iter().map(Vec::as_slice).collect();
+    let packed = runtime.embed_batch(SESSION, &pack, dimensions)?;
+    assert_eq!(packed.len(), inputs.len());
+    for (index, tokens) in inputs.iter().enumerate() {
+        assert_eq!(packed[index].len(), dimensions);
+        let single = runtime.embed(SESSION, tokens, dimensions)?;
+        assert_vectors_close(&single, &packed[index]);
+    }
     Ok(())
 }
 

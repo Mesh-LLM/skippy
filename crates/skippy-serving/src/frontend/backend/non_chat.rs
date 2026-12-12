@@ -119,6 +119,78 @@ where
     Ok(results)
 }
 
+/// One unit of embedding work handed to the runner.
+pub(super) enum EmbeddingRun<'a> {
+    /// Inputs decoded together under one native packed decode.
+    Pack(&'a [&'a [i32]]),
+    /// One input too long for the pack budget, decoded on its own.
+    Single(&'a [i32]),
+}
+
+/// Decode embedding inputs in packed batches, stopping between decodes when the
+/// request is cancelled.
+///
+/// A pack carries at most `max_inputs` inputs and `pack_tokens` tokens, which is
+/// what one native packed decode admits. An input longer than that decodes on
+/// its own, because a batch cannot share its mask. Inputs keep their request
+/// index, so the response order does not depend on how the batches fell. One
+/// runner closure handles both shapes, so the caller keeps a single mutable
+/// borrow of the runtime across the whole request.
+pub(super) fn collect_packed_embeddings(
+    inputs: &[Vec<i32>],
+    max_inputs: usize,
+    pack_tokens: usize,
+    cancellation: &skippy_inference_api::CancellationToken,
+    run: &mut dyn FnMut(EmbeddingRun<'_>) -> anyhow::Result<Vec<Vec<f32>>>,
+) -> anyhow::Result<Vec<Embedding>> {
+    let mut embeddings = Vec::with_capacity(inputs.len());
+    let mut at = 0usize;
+    while at < inputs.len() {
+        // Native calls cannot be interrupted mid-decode; stop before the next
+        // one so a disconnected client does not hold the runtime for a batch.
+        if cancellation.is_cancelled() {
+            return Err(request_cancelled_error().into());
+        }
+        let end;
+        let vectors = if inputs[at].len() > pack_tokens {
+            // The pack budget trades attention work for fewer native decodes;
+            // it is not a capacity limit, so a longer input decodes alone and
+            // is bounded only by what the lane itself admits.
+            end = at + 1;
+            run(EmbeddingRun::Single(&inputs[at]))?
+        } else {
+            let mut stop = at;
+            let mut tokens = 0usize;
+            while stop < inputs.len() && stop - at < max_inputs {
+                let next = tokens + inputs[stop].len();
+                if next > pack_tokens {
+                    break;
+                }
+                tokens = next;
+                stop += 1;
+            }
+            end = stop;
+            let pack: Vec<&[i32]> = inputs[at..end].iter().map(Vec::as_slice).collect();
+            run(EmbeddingRun::Pack(&pack))?
+        };
+        if vectors.len() != end - at {
+            anyhow::bail!(
+                "native embedding decode returned {} vectors for {} inputs",
+                vectors.len(),
+                end - at
+            );
+        }
+        for (offset, values) in vectors.into_iter().enumerate() {
+            embeddings.push(Embedding {
+                values,
+                index: at + offset,
+            });
+        }
+        at = end;
+    }
+    Ok(embeddings)
+}
+
 /// Preserve structured frontend errors while adding context to native failures.
 fn workload_error(error: anyhow::Error) -> InferenceError {
     if let Some(openai_error) = error.downcast_ref::<InferenceError>() {
@@ -456,10 +528,94 @@ mod tests {
     }
 
     use super::{
-        audio_text_instruction, audio_text_user_message, audio_transcript_text,
-        collect_workload_batch, validate_speech_voice, workload_error,
+        EmbeddingRun, audio_text_instruction, audio_text_user_message, audio_transcript_text,
+        collect_packed_embeddings, collect_workload_batch, validate_speech_voice, workload_error,
     };
-    use skippy_inference_api::{AudioTranscriptionRequest, MessageContent};
+    use skippy_inference_api::{AudioTranscriptionRequest, CancellationToken, MessageContent};
+
+    #[test]
+    /// A request longer than one packed decode splits into packs that respect
+    /// both limits and keeps every input at its request index.
+    fn packed_embeddings_respect_both_limits_and_keep_request_order() {
+        let inputs = vec![vec![1_i32, 2, 3], vec![4, 5, 6], vec![7, 8], vec![9]];
+        let mut packs = Vec::new();
+        let embeddings =
+            collect_packed_embeddings(&inputs, 2, 6, &CancellationToken::new(), &mut |work| {
+                let EmbeddingRun::Pack(pack) = work else {
+                    unreachable!("no input exceeds the pack budget")
+                };
+                packs.push(pack.iter().map(|input| input.to_vec()).collect::<Vec<_>>());
+                Ok(pack.iter().map(|input| vec![input.len() as f32]).collect())
+            })
+            .unwrap();
+        assert_eq!(
+            packs,
+            vec![
+                vec![vec![1, 2, 3], vec![4, 5, 6]],
+                vec![vec![7, 8], vec![9]],
+            ]
+        );
+        let indexes: Vec<usize> = embeddings.iter().map(|embedding| embedding.index).collect();
+        assert_eq!(indexes, vec![0, 1, 2, 3]);
+        assert_eq!(embeddings[3].values, vec![1.0]);
+    }
+
+    #[test]
+    /// A cancelled request must not decode another pack.
+    fn packed_embeddings_stop_between_packs_when_cancelled() {
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let calls = std::cell::Cell::new(0_usize);
+        let error = collect_packed_embeddings(&[vec![1_i32]], 1, 4, &cancellation, &mut |_| {
+            calls.set(calls.get() + 1);
+            Ok(vec![vec![1.0]])
+        })
+        .unwrap_err();
+        assert_eq!(calls.get(), 0);
+        assert!(error.to_string().contains("cancelled"));
+    }
+
+    #[test]
+    /// An input longer than a pack decodes alone and keeps its request index.
+    fn packed_embeddings_decode_an_input_over_the_pack_budget_alone() {
+        let inputs = vec![vec![1_i32, 2, 3], vec![4, 5], vec![6, 7]];
+        let mut singles = Vec::new();
+        let embeddings =
+            collect_packed_embeddings(&inputs, 4, 2, &CancellationToken::new(), &mut |work| {
+                match work {
+                    EmbeddingRun::Pack(pack) => {
+                        Ok(pack.iter().map(|input| vec![input.len() as f32]).collect())
+                    }
+                    EmbeddingRun::Single(tokens) => {
+                        singles.push(tokens.to_vec());
+                        Ok(vec![vec![99.0]])
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(singles, vec![vec![1, 2, 3]]);
+        let indexes: Vec<usize> = embeddings.iter().map(|embedding| embedding.index).collect();
+        assert_eq!(indexes, vec![0, 1, 2]);
+        assert_eq!(embeddings[0].values, vec![99.0]);
+        assert_eq!(embeddings[2].values, vec![2.0]);
+    }
+
+    #[test]
+    /// A native decode that answers the wrong number of vectors is a hard error.
+    fn packed_embeddings_reject_a_short_native_result() {
+        let error = collect_packed_embeddings(
+            &[vec![1_i32], vec![2]],
+            4,
+            8,
+            &CancellationToken::new(),
+            &mut |_| Ok(Vec::new()),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("0 vectors for 2 inputs"),
+            "{error}"
+        );
+    }
 
     /// Construct a bounded transcription request for prompt and normalization tests.
     fn audio_request() -> AudioTranscriptionRequest {
