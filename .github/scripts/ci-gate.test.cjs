@@ -22,7 +22,7 @@ function results({ automation = true, code = true, packages = false, native = fa
   const required = ['changes'];
   if (automation) required.push('automation');
   if (selected) required.push('plan');
-  if (code) required.push('quality', 'cargo_machete');
+  if (code) required.push('quality');
   if (full) required.push('native_contracts', 'smoke_linux_x86_64_vulkan_nvidia', 'smoke_linux_x86_64_vulkan_amd', ...packageJobs, ...windowsSmokes);
   else if (packages) required.push(...prPackages);
   if (native) required.push('native_contracts', ...nativePackages);
@@ -575,32 +575,34 @@ test('main can reuse only a receipt for the exact release dispatch and candidate
 
 test('every candidate checkout opts in to fork code only for the approved-fork controller (real #222 context)', () => {
   const refs = workflow.match(/^ +ref: \$\{\{ env\.SKIPPY_CI_SOURCE_REF \}\}\n.*$/gm);
-  assert.equal(refs.length, 28);
+  assert.equal(refs.length, 27);
   for (const ref of refs) assert.match(ref, /\n +allow-unsafe-pr-checkout: \$\{\{ inputs\.approved_fork_pr != '' \}\}$/);
   assert.equal(workflow.match(/allow-unsafe-pr-checkout:/g).length, refs.length);
 });
 
 
-test('the cargo-machete gate requirement fails in both directions', () => {
-  const code = results({ code: true });
-  code.cargo_machete.result = 'failure';
-  assert.throws(() => gate(code), /cargo_machete must be success/);
-  const packagesOnly = results({ code: false, packages: true });
-  packagesOnly.cargo_machete.result = 'success';
-  assert.throws(() => gate(packagesOnly), /cargo_machete must be skipped/);
-});
-
-test('the cargo-machete job gates on the code route and the plan result', () => {
-  const body = workflow.split('\n  cargo_machete:\n')[1].split('\n  gate:\n')[0];
-  const condition = body.match(/^    if: >-\n([\s\S]+?)\n    runs-on/m)[1].replace('!cancelled()', 'true').replace(/\s+/g, ' ');
-  const shouldRun = new Function('needs', `return (${condition})`);
-  const changes = { result: 'success', outputs: { code: 'true' } };
-  assert.equal(shouldRun({ changes, plan: { result: 'success' } }), true);
-  assert.equal(shouldRun({ changes: { result: 'success', outputs: { code: 'false' } }, plan: { result: 'success' } }), false);
-  assert.equal(shouldRun({ changes: { result: 'skipped' }, plan: { result: 'success' } }), false);
-  assert.equal(shouldRun({ changes, plan: { result: 'skipped' } }), false);
-  assert.match(body, /uses: \.\/\.github\/actions\/source\n/);
-  assert.match(body, /skippy-ci-cpu@\$\{\{ needs\.plan\.outputs\.cpu_digest \}\}/);
+test('the quality canary flags unused dependencies before it builds', () => {
+  const body = workflow.split('\n  quality:\n')[1].split('\n  native_contracts:\n')[0];
+  const steps = body.split('\n      - ');
+  const step = steps.find(entry => entry.startsWith('name: Flag unused dependencies'));
+  assert.ok(step, 'quality must run the unused dependency check');
+  // Cheap verification of the admitted candidate source, so it must precede
+  // the caches and the native build rather than trailing the canary.
+  const checkIndex = steps.indexOf(step);
+  const sourceIndex = steps.findIndex(entry => entry.includes('uses: ./.github/actions/source'));
+  assert.equal(checkIndex, sourceIndex + 1);
+  for (const later of ['uses: ./.github/actions/cache', 'uses: ./.github/actions/native-source', 'run: just lint', 'run: just test']) {
+    const index = steps.findIndex(entry => entry.includes(later));
+    assert.ok(index > checkIndex, `${later} must follow the unused dependency check`);
+  }
+  assert.match(step, /version: 0\.9\.2\n/);
+  assert.match(step, /checksum: [0-9a-f]{64}\n/);
+  assert.match(step, /artifact-file\.sh sha256/);
+  assert.match(step, /"\$install_dir\/cargo-machete"$/);
+  // A manifest-only scan needs no toolchain, so there is no separate job and
+  // nothing extra for the gate to require.
+  assert.ok(!workflow.includes('\n  cargo_machete:\n'));
+  assert.ok(!/^      \w.*cargo_machete/m.test(workflow));
 });
 
 test('full CI requires both Windows GPU results and PR checks skip them', () => {
