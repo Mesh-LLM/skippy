@@ -13,10 +13,13 @@ Use a [catalog](https://huggingface.co/datasets/meshllm/catalog) name for the
 shortest supported path, a Hugging Face reference when you need a particular
 repository and quantization, and a local path for models you already manage.
 
-For classification, routing, or scoring, see the
-[supported decision models and examples](/running-models/decision-models/).
-For transcription, embeddings, document OCR, and image tasks, see
-[ONNX models](/running-models/onnx/).
+- [LLMs](#choose-a-model-source) use GGUF weights for text generation.
+  See [decision models](/running-models/decision-models/) for classification,
+  routing, and scoring.
+- [Native Whisper](/embedding/#embed-native-whisper) provides speech recognition
+  in a Rust host.
+- [ONNX models](/running-models/onnx/) provide transcription, embeddings,
+  document OCR, and image inference.
 
 ## Choose a model source
 
