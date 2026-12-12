@@ -338,12 +338,19 @@ the member to fix, in the same shape as OpenAI:
 | --- | --- |
 | Inputs per request | 2048 |
 | Tokens summed over all inputs | 300,000 |
-| Tokens in one input | The session batch capacity, reported in the error |
+| Tokens in one input | 8,192, or the stage's decode batch when that is smaller (reported in the error) |
 
 A refusal reads `Invalid 'input[1]': ...` and sets `param` to `input[1]`, so an
 SDK can point at the member. A request over the summed token cap carries
 `code: "max_tokens_per_request"`. `encoding_format` accepts `float` (default)
 and `base64`.
+
+An embedding stage reserves decode batch room for a full documented input, so a
+single input up to `min(ctx_size, 8192)` tokens is admitted without any batch
+configuration. A larger `n_batch` raises that reservation, but the per-input
+limit still stops at OpenAI's documented 8192 tokens, and a smaller `ctx_size`
+bounds it. An input longer than the limit is refused rather than silently
+truncated.
 
 ### Dimensions
 
@@ -377,6 +384,23 @@ adapter does not declare MRL and keeps its graph width.
 `GET /v1/models` reports the native width in `metadata.embedding_dimensions` and
 sets `metadata.supports_embedding_dimensions` for a model that may be
 shortened, so a client can discover the capability without a probe request.
+
+### Batched decoding
+
+Skippy tokenizes the whole request first, then decodes several inputs in one
+native decode. A pack holds at most `256 / lanes` inputs (256 for a single lane)
+and at most 2,048 tokens. The token bound is a throughput choice, not a capacity
+limit: an input longer than 2,048 tokens decodes alone, and `usage.prompt_tokens`
+always reports the request's exact token count.
+
+Packing does not change any vector. Each input of a pack decodes under its own
+sequence id starting at position zero, and pooling runs per sequence, so a
+packed input returns the same vector as the same input sent alone.
+
+An embedding stage therefore runs a unified KV cache: one attention pool holds
+the sequence ids a pack needs, and a configuration that forces a split cache is
+refused at load. The pool is sized by `ctx_size`, not by the number of inputs, so
+batching does not multiply KV memory.
 
 ## Documents and images
 

@@ -3,7 +3,7 @@ use skippy_inference_api::chat::ChatCompletionRequest;
 
 use skippy_inference_api::{
     AudioFormat, AudioSpeechRequest, AudioTranscriptionRequest, EmbeddingInput, EmbeddingOutput,
-    EmbeddingsRequest, RerankDocument, RerankRequest, RerankResult,
+    EmbeddingsRequest, MAX_EMBEDDING_INPUT_TOKENS, RerankDocument, RerankRequest, RerankResult,
 };
 use skippy_runtime::ModelWorkload;
 
@@ -248,7 +248,7 @@ fn rerank_certification_rejects_degenerate_or_misordered_results() {
 }
 
 /// Check native vector shape, determinism and semantic separation for pinned inputs.
-async fn certify_embedding(backend: &StageOpenAiBackend) -> Result<()> {
+async fn certify_embedding(backend: &StageOpenAiBackend, ctx_size: u32) -> Result<()> {
     let info = backend.ensure_local_workload(ModelWorkload::Embedding)?;
     assert!(info.output_dimensions > 0);
     let request = EmbeddingsRequest {
@@ -329,7 +329,70 @@ async fn certify_embedding(backend: &StageOpenAiBackend) -> Result<()> {
         assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
         assert_eq!(error.body().error.param.as_deref(), Some("dimensions"));
     }
+    certify_documented_input_length(backend, ctx_size, info.output_dimensions).await?;
+    certify_packed_embedding(backend, info.output_dimensions)?;
+    Ok(())
+}
 
+/// One packed decode must return what decoding each input alone returns.
+///
+/// Packing changes how the work is scheduled, never the vector: a packed
+/// sequence may not read another sequence's tokens.
+fn certify_packed_embedding(backend: &StageOpenAiBackend, output_dimensions: u32) -> Result<()> {
+    const SESSION: &str = "packed-embedding-certification";
+    let dimensions = usize::try_from(output_dimensions)?;
+    let mut runtime = backend.runtime.lock().expect("runtime mutex poisoned");
+    runtime.admit_session_batch_size(SESSION)?;
+    let (max_inputs, max_tokens) = runtime.embed_batch_limits(SESSION)?;
+    assert!(max_inputs >= 3, "packed decode admits {max_inputs} inputs");
+    let inputs = [vec![3_i32, 4, 5], vec![6, 7], vec![8, 9, 10, 11]];
+    let token_total = inputs.iter().map(Vec::len).sum::<usize>();
+    assert!(
+        token_total <= max_tokens,
+        "{token_total} tokens over {max_tokens}"
+    );
+    let pack: Vec<&[i32]> = inputs.iter().map(Vec::as_slice).collect();
+    let packed = runtime.embed_batch(SESSION, &pack, dimensions)?;
+    assert_eq!(packed.len(), inputs.len());
+    for (index, tokens) in inputs.iter().enumerate() {
+        assert_eq!(packed[index].len(), dimensions);
+        let single = runtime.embed(SESSION, tokens, dimensions)?;
+        assert_vectors_close(&single, &packed[index]);
+    }
+    Ok(())
+}
+
+/// OpenAI serves one input of up to 8192 tokens, so an embedding stage reserves
+/// batch room for that length instead of rejecting it at its preparation batch.
+/// Prove the reservation on the fixture's context: a full documented-length
+/// input must decode in one pass and report its tokens.
+async fn certify_documented_input_length(
+    backend: &StageOpenAiBackend,
+    ctx_size: u32,
+    output_dimensions: u32,
+) -> Result<()> {
+    let limit = ctx_size.min(u32::try_from(MAX_EMBEDDING_INPUT_TOKENS)?);
+    if limit == 0 {
+        return Ok(());
+    }
+    let output = backend
+        .embeddings(
+            EmbeddingsRequest {
+                model: backend.model_id.clone(),
+                input: EmbeddingInput::Tokens(vec![1; limit as usize]),
+                encoding_format: "float".to_string(),
+                dimensions: None,
+                user: None,
+            },
+            InferenceRequestContext::new(),
+        )
+        .await?;
+    assert_eq!(output.usage.prompt_tokens, limit);
+    let EmbeddingOutput::Float(values) = &output.data[0].embedding else {
+        bail!("float embedding request returned a non-float payload");
+    };
+    assert_eq!(values.len(), output_dimensions as usize);
+    assert!(values.iter().all(|value| value.is_finite()));
     Ok(())
 }
 
@@ -579,7 +642,7 @@ async fn real_non_chat_class_smoke_when_fixture_is_set() -> Result<()> {
         assert_eq!(runtime.warmup_generation_graph()?, expects_decoder_warmup);
     }
     match fixture.class {
-        CertifiedWorkloadClass::Embedding => certify_embedding(&backend).await?,
+        CertifiedWorkloadClass::Embedding => certify_embedding(&backend, fixture.ctx_size).await?,
         CertifiedWorkloadClass::Rerank => certify_rerank(&backend).await?,
         CertifiedWorkloadClass::EncoderDecoder => {
             certify_encoder_decoder(&backend, fixture.max_tokens).await?

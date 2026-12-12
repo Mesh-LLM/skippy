@@ -5,8 +5,8 @@
 #![allow(unpredictable_function_pointer_comparisons)]
 
 pub const SKIPPY_ABI_VERSION_MAJOR: u32 = 0;
-pub const SKIPPY_ABI_VERSION_MINOR: u32 = 1;
-pub const SKIPPY_ABI_VERSION_PATCH: u32 = 92;
+pub const SKIPPY_ABI_VERSION_MINOR: u32 = 2;
+pub const SKIPPY_ABI_VERSION_PATCH: u32 = 0;
 pub const SKIPPY_ACTIVATION_FRAME_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_IDENTITY_BYTES: u32 = 32;
@@ -2521,6 +2521,29 @@ unsafe extern "C" {
         output: *mut f32,
         output_capacity: usize,
         out_dimensions: *mut usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
+    #[doc = " @brief Reports how many inputs one packed embedding decode accepts.\n\n A caller splits a request into calls that satisfy both limits. max_inputs is\n the number of sequence IDs a lane may pack into one decode; max_tokens is the\n largest token sum across those inputs."]
+    pub fn skippy_session_embed_batch_capacity(
+        session: *mut skippy_session,
+        out_max_inputs: *mut usize,
+        out_max_tokens: *mut usize,
+        out_error: *mut *mut skippy_error,
+    ) -> skippy_status;
+}
+unsafe extern "C" {
+    #[doc = " @brief Computes one normalized embedding per tokenized input in one decode.\n\n token_ids holds the concatenated inputs and token_counts holds their\n lengths, both in input order. Each input gets its own sequence ID and starts\n at position zero, so no input sees another input's tokens. The context is\n cleared before the decode and holds no state afterwards.\n\n On success out_vectors equals input_count, and output holds input_count\n contiguous rows of out_dimensions floats in input order. The call must\n satisfy skippy_session_embed_batch_capacity."]
+    pub fn skippy_session_embed_batch(
+        session: *mut skippy_session,
+        token_ids: *const llama_token,
+        token_counts: *const usize,
+        input_count: usize,
+        output: *mut f32,
+        output_capacity: usize,
+        out_dimensions: *mut usize,
+        out_vectors: *mut usize,
         out_error: *mut *mut skippy_error,
     ) -> skippy_status;
 }
