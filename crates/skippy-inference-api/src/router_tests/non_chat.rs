@@ -87,6 +87,9 @@ async fn embeddings_route_preserves_batch_order_and_usage() {
     assert_eq!(body["data"][1]["embedding"], json!([2.0, -0.5]));
     assert_eq!(body["usage"]["prompt_tokens"], 7);
     assert_eq!(body["usage"]["total_tokens"], 7);
+    // OpenAI's embedding usage has no completion count; an embedding request
+    // generates no tokens.
+    assert!(body["usage"].get("completion_tokens").is_none());
 }
 
 #[tokio::test]

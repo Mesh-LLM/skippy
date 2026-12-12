@@ -551,12 +551,10 @@ async fn embeddings(
         state.backend.embeddings(request, backend_context.clone()),
     )
     .await?;
-    state.response_completed(
-        &context,
-        InferenceBackendOperation::Embeddings,
-        &response.usage,
-    );
-    let usage = response.usage.clone();
+    // Telemetry still wants the chat-shaped usage; the response body must not
+    // carry a completion count that never existed.
+    let usage = Usage::new(response.usage.prompt_tokens, 0);
+    state.response_completed(&context, InferenceBackendOperation::Embeddings, &usage);
     Ok(json_response_with_usage(response, &usage))
 }
 
