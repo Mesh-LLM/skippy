@@ -26,6 +26,7 @@ use crate::kv_integration::KvStageIntegration;
 use crate::kv_integration::proactive_eviction_attrs;
 use crate::kv_integration::proactive_eviction_error_kind;
 use crate::runtime_state::panic_recovery::lock_runtime;
+use crate::stage_session::StageWork;
 use anyhow::Context;
 use serde_json::Value;
 use serde_json::json;
@@ -1035,6 +1036,7 @@ impl StageOpenAiBackend {
         let native_mtp_enabled = request.native_mtp_enabled;
         let native_mtp_max_tokens = request.speculative.native_mtp.max_draft_tokens;
         let scheduler_decode_message = decode_message.clone();
+        let step = request.execution.reserve(StageWork::Decode(1))?;
         let outcome = self.iteration_scheduler.execute_runtime_timed(
             "embedded-fused-prefix-decode",
             move |runtime| {
@@ -1091,6 +1093,7 @@ impl StageOpenAiBackend {
         let Some((restored_token_count, output)) = outcome.value else {
             return Ok(None);
         };
+        step.complete();
         reply_stats.kv_lookup_hits += 1;
         reply_stats.kv_imported_pages += 1;
         reply_stats.kv_imported_tokens += restored_token_count as i64;
