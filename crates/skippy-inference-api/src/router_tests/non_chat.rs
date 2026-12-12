@@ -397,3 +397,27 @@ async fn duplicate_audio_model_field_is_rejected() {
         );
     }
 }
+
+#[tokio::test]
+/// A syntactically broken body gets OpenAI's parse-failure message; the
+/// framework's own deserialize detail stays out of it.
+async fn broken_json_body_uses_the_openai_parse_failure_message() {
+    let response = router_for(Arc::new(FakeBackend))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/embeddings")
+                .header("content-type", "application/json")
+                .body(Body::from("{\"model\":"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body = response_body_json(response).await;
+    assert_eq!(
+        body["error"]["message"],
+        "We could not parse the JSON body of your request."
+    );
+}

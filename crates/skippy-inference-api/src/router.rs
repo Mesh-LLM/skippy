@@ -1198,9 +1198,25 @@ pub(crate) fn json_payload<T>(
                 "request body too large: {rejection}"
             ));
         }
-        // OpenAI answers malformed bodies with a parse-failure message and no
-        // machine-readable `code`; the axum rejection detail stays out of the
-        // client-facing message.
+        // A body that is valid JSON but does not match the request shape keeps
+        // the endpoint's explanation, so the caller learns what to send; an
+        // endpoint can name the accepted shapes itself. A malformed body gets
+        // OpenAI's parse-failure message, without the framework's detail, and no
+        // machine-readable `code`.
+        if matches!(rejection, JsonRejection::JsonDataError(_)) {
+            let detail = rejection.to_string();
+            let detail = detail
+                .strip_prefix("Failed to deserialize the JSON body into the target type: ")
+                .unwrap_or(&detail);
+            // Drop serde_json's byte position: the member that failed is the
+            // part the caller can act on, and the position would change with a
+            // harmless reformat of the same request.
+            let detail = detail
+                .rsplit_once(" at line ")
+                .map_or(detail, |(message, _)| message);
+            return InferenceError::invalid_request(format!("invalid request body: {detail}"))
+                .without_code();
+        }
         InferenceError::invalid_request("We could not parse the JSON body of your request.")
             .without_code()
     })
