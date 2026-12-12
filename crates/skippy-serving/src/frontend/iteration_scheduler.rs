@@ -41,6 +41,7 @@ use crate::frontend::util::openai_backend_error;
 use crate::kv_integration::scheduling::CacheSchedulingPolicy;
 use crate::runtime_state::panic_recovery::lock_runtime;
 use crate::runtime_state::{RuntimeIterationBatchRequest, RuntimeSessionAlignStats, RuntimeState};
+use crate::stage_session::StageReservation;
 use crate::telemetry::Telemetry;
 use crate::telemetry::active_span::{ActiveSpan, SpanLevel};
 use crate::telemetry::resource_metrics;
@@ -178,10 +179,18 @@ struct DirectIteration {
     cancellation: Option<skippy_inference_api::CancellationToken>,
     before_execute: Option<DirectBeforeExecute>,
     enqueued_at: Instant,
+    // Drop before the fallback reply even when the worker unwinds.
+    reservation: Option<StageReservation>,
     reply: DirectReply,
 }
 
 impl DirectIteration {
+    fn fail(self, error: InferenceError) {
+        // The caller can close the attempt as soon as it receives the reply.
+        drop(self.reservation);
+        self.reply.send(Err(error));
+    }
+
     fn ensure_active(&self) -> InferenceResult<()> {
         ensure_direct_iteration_active(self.deadline, self.cancellation.as_ref())
     }
@@ -889,6 +898,7 @@ impl IterationScheduler {
             deadline,
             cancellation,
             before_execute,
+            None,
         )
     }
 
@@ -902,6 +912,7 @@ impl IterationScheduler {
         sampling: Option<&SamplingConfig>,
         input: Option<ActivationFrame>,
         sample_last: bool,
+        reservation: Option<StageReservation>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
         let channel = self.direct_iteration_channel();
         self.execute_direct_iteration(
@@ -917,6 +928,7 @@ impl IterationScheduler {
             None,
             None,
             None,
+            reservation,
         )
     }
 
@@ -936,6 +948,7 @@ impl IterationScheduler {
         deadline: Option<Instant>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
         before_execute: Option<DirectBeforeExecute>,
+        reservation: Option<StageReservation>,
     ) -> InferenceResult<SchedulerIterationOutcome> {
         validate_direct_iteration(
             token_ids,
@@ -959,6 +972,7 @@ impl IterationScheduler {
                 cancellation: cancellation.cloned(),
                 before_execute,
                 enqueued_at: Instant::now(),
+                reservation,
                 reply: channel.reply.clone().into(),
             })),
             WhenQueueFull::Wait {
@@ -1691,7 +1705,7 @@ impl SchedulerWorker {
             }
         }
         for request in self.direct_iterations.drain(..) {
-            request.reply.send(Err(error.clone()));
+            request.fail(error.clone());
         }
     }
 

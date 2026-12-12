@@ -124,9 +124,16 @@ binds the model revision and layer assignment to an attempt, and returns a
 shared `StageSession` for that attempt. Wire request and session IDs correlate
 frames within a loaded stage. They carry no authorization by themselves.
 
+Installing a coordinator on an unsplit model fails at load time. Metered
+split requests currently accept text only. Multimodal prompts are rejected
+before media projection because the position count is unknown at admission.
+
 The coordinator authorizes a cumulative position count before dispatch.
 Each runtime independently reserves its queued and running positions, then
 counts successful prefill, decode and verification work before forwarding.
+If a batch fails partway through, each completed request keeps its charge.
+The failed and unstarted requests release their reservations. A cached
+prediction requires an open, positive grant but consumes no positions.
 The host closes the allowance and awaits `drained()` for final counters, even
 on cancellation or a downstream failure. Pricing, authorization transport
 and settlement belong to the embedding application. The existing entrypoints

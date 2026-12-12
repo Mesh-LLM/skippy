@@ -153,6 +153,7 @@ async fn metered_completion(chain: Arc<MeteredChain>) -> Result<(StatusCode, Val
             "model": config.model_id,
             "prompt": "Count from one to ten in English. One, two, three,",
             "max_tokens": 4,
+            "ignore_eos": true,
             "temperature": 0
         }),
     )
@@ -174,7 +175,8 @@ async fn metered_split_completion_accounts_for_both_stages() -> Result<()> {
     let decode = usage["completion_tokens"]
         .as_u64()
         .context("completion tokens")?;
-    assert!(prompt > 1 && decode > 0, "{response}");
+    assert!(prompt > 1, "{response}");
+    assert_eq!(decode, 4, "{response}");
     chain.assert_completed(StageUsage {
         prefill: prompt - 1,
         decode,

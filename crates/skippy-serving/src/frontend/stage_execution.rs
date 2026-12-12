@@ -24,6 +24,7 @@ fn authorization_error(_: anyhow::Error) -> InferenceError {
 #[derive(Default)]
 pub(super) struct StageExecution {
     attempt: Option<Box<dyn CoordinatedAttempt>>,
+    session: Option<Arc<StageSession>>,
     cancellation: Option<CancellationToken>,
     positions: Cell<u64>,
     outcome: Option<StageOutcome>,
@@ -47,15 +48,16 @@ impl StageExecution {
                 ids.frontend_request_id,
             )
             .map_err(authorization_error)?;
-        let execution = Self {
+        let mut execution = Self {
             attempt: Some(attempt),
+            session: None,
             cancellation: cancellation.cloned(),
             positions: Cell::new(0),
             outcome: None,
         };
         // Install the drop guard before opening the chain. A partial admission
         // must be closed even when the very first authorization is refused.
-        drop(execution.authorize(0)?);
+        execution.session = execution.authorize(0)?;
         Ok(execution)
     }
 
@@ -81,8 +83,20 @@ impl StageExecution {
         Ok(Some(session))
     }
 
-    /// Reserve before enqueue. The caller holds the guard until the synchronous
-    /// scheduler reply, then records local success before attempting any I/O.
+    /// Cached predictions need an open grant even when no positions run.
+    /// The coordinator extends the same allowance throughout this attempt.
+    pub(super) fn ensure_cached_admission(&self) -> InferenceResult<()> {
+        if self.cancelled() {
+            return Err(InferenceError::cancelled("stage request cancelled"));
+        }
+        if let Some(session) = &self.session {
+            session.ensure_admitted().map_err(authorization_error)?;
+        }
+        Ok(())
+    }
+
+    /// Reserve before enqueue. Batched work transfers the guard to the
+    /// scheduler, which knows which requests completed before a batch error.
     pub(super) fn reserve(&self, work: StageWork) -> InferenceResult<StageStep<'_>> {
         let next = self
             .positions
@@ -132,6 +146,17 @@ pub(super) struct StageStep<'a> {
 }
 
 impl StageStep<'_> {
+    /// The scheduler settles local usage even on partial failure. Only a
+    /// successful reply lets the caller dispatch the next step.
+    pub(super) fn run_batched<T>(
+        self,
+        run: impl FnOnce(Option<StageReservation>) -> InferenceResult<T>,
+    ) -> InferenceResult<T> {
+        let output = run(self.reservation)?;
+        self.positions.set(self.next);
+        Ok(output)
+    }
+
     pub(super) fn complete(self) {
         self.positions.set(self.next);
         if let Some(reservation) = self.reservation {

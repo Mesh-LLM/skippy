@@ -1007,6 +1007,7 @@ impl StageOpenAiBackend {
                     request.sampling.enabled.then_some(&request.sampling),
                     None,
                     true,
+                    None,
                 )?;
                 if let Some(alignment) = batch_outcome.session_alignment {
                     let mut attrs = self.openai_attrs(&request.ids);

@@ -598,6 +598,7 @@ fn handle_binary_connection_messages(
                             sampling.as_ref(),
                             input,
                             true,
+                            reservation,
                         )
                         .map_err(|error| anyhow::anyhow!(format!("{error:#}")))
                         .context("execute batched binary decode frame")?;
@@ -744,6 +745,9 @@ fn handle_binary_connection_messages(
                         })
                         .map_err(|error| anyhow::anyhow!(format!("{error:#}")))
                         .with_context(|| execute_context)?;
+                    if let Some(reservation) = reservation {
+                        reservation.complete();
+                    }
                     runtime_lock_wait_ms = outcome.runtime_lock_wait_ms;
                     runtime_lock_hold_ms = outcome.runtime_lock_hold_ms;
                     runtime_lock_acquires = 1;
@@ -768,9 +772,6 @@ fn handle_binary_connection_messages(
                     proactive_eviction = eviction;
                     result
                 };
-                if let Some(reservation) = reservation {
-                    reservation.complete();
-                }
                 let compute_ms = elapsed_ms(compute_started);
                 compute_end_unix_nanos = now_unix_nanos() as u64;
                 (result.0, result.1, result.2, result.3, compute_ms)

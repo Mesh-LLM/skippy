@@ -855,6 +855,7 @@ impl StageOpenAiBackend {
                 self.drop_embedded_split_restore(request, session_key, downstream);
                 continue;
             }
+            request.execution.ensure_cached_admission()?;
             let replay = replay_tokens[..replay_len].to_vec();
             let mut attrs = self.openai_attrs(request.ids);
             attrs.insert(
@@ -954,6 +955,7 @@ impl StageOpenAiBackend {
             self.drop_embedded_split_restore(request, session_key, downstream);
             return Ok(None);
         }
+        request.execution.ensure_cached_admission()?;
         let mut attrs = self.openai_attrs(request.ids);
         attrs.insert(
             "skippy.kv.decision".to_string(),

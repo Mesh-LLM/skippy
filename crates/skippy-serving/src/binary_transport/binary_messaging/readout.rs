@@ -68,15 +68,13 @@ impl ReadoutStage<'_> {
                 tokens: &message.tokens,
                 selected_tokens: &message.readout_tokens,
                 input,
+                reservation,
                 cancellation: None,
             }])
             .map_err(|error| anyhow::anyhow!("decision readout: {error}"))?;
         let outcome = outcomes
             .pop()
             .context("missing decision iteration output")?;
-        if let Some(reservation) = reservation {
-            reservation.complete();
-        }
         let record = self.record_prefix(message, session)?;
         add_binary_record_stats(&mut stats, self.config, &record);
         if let Some(downstream) = self.downstream.as_mut() {

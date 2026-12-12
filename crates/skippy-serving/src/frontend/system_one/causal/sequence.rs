@@ -143,7 +143,7 @@ impl<'a> DecisionSequence<'a> {
         let step = self
             .execution
             .reserve(StageWork::Prefill(tokens.len() as u64))?;
-        let mut outputs =
+        let mut outputs = step.run_batched(|reservation| {
             self.backend
                 .iteration_scheduler
                 .execute_readout_wave(vec![ReadoutIteration {
@@ -153,13 +153,13 @@ impl<'a> DecisionSequence<'a> {
                     tokens,
                     selected_tokens: selected,
                     input: None,
+                    reservation,
                     cancellation: Some(self.cancellation.clone()),
-                }])?;
+                }])
+        })?;
         let output = outputs
             .pop()
             .ok_or_else(|| InferenceError::backend("missing decision iteration"))?;
-        // The local evaluation completed even if forwarding or validation fails.
-        step.complete();
         self.evaluated += tokens.len();
         ensure_readout_active(self.cancellation)?;
         let scores = if self.lane.is_some() {

@@ -130,6 +130,52 @@ fn ids() -> InferenceGenerationIds {
 }
 
 #[test]
+fn cached_predictions_require_a_positive_open_grant() -> InferenceResult<()> {
+    StageExecution::default().ensure_cached_admission()?;
+    let chain = MeteredChain::new(None);
+    let execution = StageExecution::begin(Some(&chain), &ids(), None)?;
+    let denied = execution.ensure_cached_admission().unwrap_err();
+    assert_eq!(denied.message(), "split stage authorization failed");
+    chain.local.extend(1).unwrap();
+    execution.ensure_cached_admission()?;
+    assert_eq!(chain.local.close(), StageUsage::default());
+    assert!(execution.ensure_cached_admission().is_err());
+    drop(execution);
+    let trace = chain.trace.lock().unwrap();
+    assert_eq!(trace.authorizations, [0]);
+    assert_eq!(
+        trace.finished,
+        [(
+            StageOutcome::Failed,
+            StageUsage::default(),
+            StageUsage::default()
+        )]
+    );
+    Ok(())
+}
+
+#[test]
+fn cached_predictions_need_no_remaining_credit_or_extension() -> InferenceResult<()> {
+    let chain = MeteredChain::new(None);
+    let mut execution = StageExecution::begin(Some(&chain), &ids(), None)?;
+    execution.reserve(StageWork::Decode(1))?.complete();
+    execution.ensure_cached_admission()?;
+    execution.record_result(&Ok(()));
+    drop(execution);
+    let trace = chain.trace.lock().unwrap();
+    assert_eq!(trace.authorizations, [0, 1]);
+    let usage = StageUsage {
+        decode: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        trace.finished,
+        [(StageOutcome::Completed, usage, StageUsage::default())]
+    );
+    Ok(())
+}
+
+#[test]
 fn cached_frames_advance_limits_and_verify_counts_all_inputs() -> InferenceResult<()> {
     let chain = MeteredChain::new(None);
     let ids = ids();

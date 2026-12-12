@@ -1986,18 +1986,20 @@ impl StageOpenAiBackend {
                 };
                 let stage0_timer = PhaseTimer::start();
                 let step = request.execution.reserve(StageWork::Decode(1))?;
-                let batch_outcome = self.iteration_scheduler.execute_frame_iteration(
-                    &session_key,
-                    u64::try_from(message.pos_start).map_err(|_| {
-                        InferenceError::backend("negative authoritative decode position")
-                    })?,
-                    &[current],
-                    &[],
-                    request.sampling.enabled.then_some(request.sampling),
-                    None,
-                    true,
-                )?;
-                step.complete();
+                let batch_outcome = step.run_batched(|reservation| {
+                    self.iteration_scheduler.execute_frame_iteration(
+                        &session_key,
+                        u64::try_from(message.pos_start).map_err(|_| {
+                            InferenceError::backend("negative authoritative decode position")
+                        })?,
+                        &[current],
+                        &[],
+                        request.sampling.enabled.then_some(request.sampling),
+                        None,
+                        true,
+                        reservation,
+                    )
+                })?;
                 if let Some(align) = batch_outcome.session_alignment {
                     let mut attrs = self.openai_attrs(request.ids);
                     attrs.insert(
