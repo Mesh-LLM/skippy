@@ -208,6 +208,37 @@ Example response after projection.
 }
 ```
 
+### Accepted input
+
+`input` takes any of the four OpenAI shapes:
+
+| Shape | Example | Inputs |
+| --- | --- | --- |
+| string | `"a sentence"` | 1 |
+| array of strings | `["first", "second"]` | one per string |
+| array of integers | `[101, 2023, 2001]` | 1, already tokenized |
+| array of token arrays | `[[101, 2023], [2001]]` | one per array |
+
+Token input is embedded exactly as given: Skippy does not add or remove special
+tokens, so the caller controls the boundaries. Every input must contain at least
+one token, and every token id must be inside the model vocabulary.
+
+### Limits and refusals
+
+Skippy enforces the OpenAI request bounds and reports each as a `400` that names
+the member to fix, in the same shape as OpenAI:
+
+| Bound | Limit |
+| --- | --- |
+| Inputs per request | 2048 |
+| Tokens summed over all inputs | 300,000 |
+| Tokens in one input | The session batch capacity, reported in the error |
+
+A refusal reads `Invalid 'input[1]': ...` and sets `param` to `input[1]`, so an
+SDK can point at the member. A request over the summed token cap carries
+`code: "max_tokens_per_request"`. `encoding_format` accepts `float` (default)
+and `base64`.
+
 ## Audio
 
 ### Transcribe audio

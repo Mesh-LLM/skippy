@@ -1,19 +1,90 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::{InferenceError, InferenceResult, Usage};
 
 const DEFAULT_ENCODING_FORMAT: &str = "float";
+/// OpenAI rejects an `input` array longer than this.
+pub const MAX_EMBEDDING_INPUTS: usize = 2048;
+/// OpenAI rejects a request whose inputs sum to more than this many tokens.
+pub const MAX_EMBEDDING_REQUEST_TOKENS: usize = 300_000;
+/// Shape of `input` accepted by the endpoint; also the deserialization message.
+const INPUT_SHAPE: &str =
+    "a string, an array of strings, an array of integers, or an array of token arrays";
 
 /// OpenAI-compatible embedding input. Token arrays are preserved so clients
 /// can avoid a second tokenizer pass when they already own tokenization.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EmbeddingInput {
     Text(String),
     Texts(Vec<String>),
     Tokens(Vec<i32>),
     TokenArrays(Vec<Vec<i32>>),
+}
+
+impl<'de> Deserialize<'de> for EmbeddingInput {
+    /// Name the accepted shapes instead of letting an untagged enum reduce a
+    /// malformed member to "data did not match any variant".
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        Self::from_value(value).map_err(serde::de::Error::custom)
+    }
+}
+
+impl EmbeddingInput {
+    fn from_value(value: Value) -> Result<Self, String> {
+        let Value::Array(items) = value else {
+            if let Value::String(text) = value {
+                return Ok(Self::Text(text));
+            }
+            return Err(format!("expected {INPUT_SHAPE}"));
+        };
+        // An empty array is a valid request shape; validation reports it as an
+        // empty batch rather than as a deserialization failure.
+        if items.is_empty() {
+            return Ok(Self::Texts(Vec::new()));
+        }
+        if items.iter().all(Value::is_string) {
+            let texts = items
+                .into_iter()
+                .map(|item| item.as_str().expect("checked string").to_string())
+                .collect();
+            return Ok(Self::Texts(texts));
+        }
+        if items.iter().all(Value::is_i64) {
+            return Ok(Self::Tokens(integer_array(items)?));
+        }
+        if items.iter().all(Value::is_array) {
+            let mut inputs = Vec::with_capacity(items.len());
+            for item in items {
+                let Value::Array(tokens) = item else {
+                    unreachable!("checked array");
+                };
+                if !tokens.iter().all(Value::is_i64) {
+                    return Err("each token array must contain only integers".to_string());
+                }
+                inputs.push(integer_array(tokens)?);
+            }
+            return Ok(Self::TokenArrays(inputs));
+        }
+        Err(format!("expected {INPUT_SHAPE}"))
+    }
+}
+
+/// Convert JSON integers to token ids, rejecting values outside `i32`.
+fn integer_array(items: Vec<Value>) -> Result<Vec<i32>, String> {
+    items
+        .into_iter()
+        .map(|item| {
+            let value = item.as_i64().expect("checked integer");
+            i32::try_from(value)
+                .map_err(|_| format!("token id {value} does not fit in a signed 32-bit integer"))
+        })
+        .collect()
 }
 
 impl EmbeddingInput {
@@ -36,14 +107,63 @@ impl EmbeddingInput {
         }
     }
 
-    /// Detect negative token IDs without applying tokenizer rules to text input.
-    fn contains_invalid_token(&self) -> bool {
+    /// The first empty member, with its index in `input` when it is a batch.
+    fn empty_member(&self) -> Option<(Option<usize>, &'static str)> {
         match self {
-            Self::Text(_) | Self::Texts(_) => false,
-            Self::Tokens(tokens) => tokens.iter().any(|token| *token < 0),
-            Self::TokenArrays(inputs) => inputs.iter().flatten().any(|token| *token < 0),
+            Self::Text(value) => value
+                .is_empty()
+                .then_some((None, "input cannot be an empty string")),
+            Self::Tokens(values) => values
+                .is_empty()
+                .then_some((None, "input cannot be an empty array")),
+            Self::Texts(values) if values.is_empty() => {
+                Some((None, "input cannot be an empty array"))
+            }
+            Self::Texts(values) => values
+                .iter()
+                .position(String::is_empty)
+                .map(|index| (Some(index), "input cannot be an empty string")),
+            Self::TokenArrays(values) if values.is_empty() => {
+                Some((None, "input cannot be an empty array"))
+            }
+            Self::TokenArrays(values) => values
+                .iter()
+                .position(Vec::is_empty)
+                .map(|index| (Some(index), "array tokens cannot be empty")),
         }
     }
+
+    /// The first negative token id, with its member index when it is a batch.
+    /// Out-of-vocabulary ids are rejected later, where the vocabulary size is
+    /// known.
+    fn invalid_token(&self) -> Option<(Option<usize>, i32)> {
+        match self {
+            Self::Text(_) | Self::Texts(_) => None,
+            Self::Tokens(tokens) => tokens
+                .iter()
+                .copied()
+                .find(|token| *token < 0)
+                .map(|token| (None, token)),
+            Self::TokenArrays(inputs) => inputs.iter().enumerate().find_map(|(index, tokens)| {
+                tokens
+                    .iter()
+                    .copied()
+                    .find(|token| *token < 0)
+                    .map(|token| (Some(index), token))
+            }),
+        }
+    }
+}
+
+/// Build a 400 that names the offending member, matching OpenAI's
+/// `Invalid 'input[i]': ...` message shape. `param` carries the same location so
+/// an SDK can point the caller at the member.
+pub fn embedding_input_error(
+    index: Option<usize>,
+    message: impl std::fmt::Display,
+) -> InferenceError {
+    let location = index.map_or_else(|| "input".to_string(), |index| format!("input[{index}]"));
+    InferenceError::invalid_request(format!("Invalid '{location}': {message}")).with_param(location)
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -64,30 +184,45 @@ fn default_encoding_format() -> String {
 }
 
 impl EmbeddingsRequest {
-    /// Validate batch content, output encoding, and optional positive dimensions.
+    /// Validate batch content, output encoding, and optional positive
+    /// dimensions. Every refusal is deterministic for the request, so it is a
+    /// 400 that names the member the client has to fix.
     pub fn validate(&self) -> InferenceResult<()> {
         if self.model.trim().is_empty() {
-            return Err(InferenceError::invalid_request("model must not be empty"));
+            return Err(
+                InferenceError::invalid_request("model must not be empty").with_param("model")
+            );
         }
-        if self.input.is_empty() {
-            return Err(InferenceError::invalid_request(
-                "embedding input must contain at least one non-empty item",
+        if let Some((index, message)) = self.input.empty_member() {
+            return Err(embedding_input_error(index, message));
+        }
+        if let Some((index, token)) = self.input.invalid_token() {
+            return Err(embedding_input_error(
+                index,
+                format!("token id {token} must be non-negative"),
             ));
         }
-        if self.input.contains_invalid_token() {
-            return Err(InferenceError::invalid_request(
-                "embedding token IDs must be non-negative",
+        if self.input.len() > MAX_EMBEDDING_INPUTS {
+            return Err(embedding_input_error(
+                None,
+                format!(
+                    "array length must be {MAX_EMBEDDING_INPUTS} or less; this request has {}",
+                    self.input.len()
+                ),
             ));
         }
         if !matches!(self.encoding_format.as_str(), "float" | "base64") {
-            return Err(InferenceError::invalid_request(
-                "encoding_format must be 'float' or 'base64'",
-            ));
+            return Err(InferenceError::invalid_request(format!(
+                "Invalid value for 'encoding_format' = {}. Supported values: ['float', 'base64']",
+                self.encoding_format
+            ))
+            .with_param("encoding_format"));
         }
         if self.dimensions == Some(0) {
             return Err(InferenceError::invalid_request(
-                "dimensions must be greater than zero",
-            ));
+                "Invalid value for 'dimensions' = 0. Must be greater than 0.",
+            )
+            .with_param("dimensions"));
         }
         Ok(())
     }
@@ -204,6 +339,75 @@ mod tests {
 
         let error = request.validate().expect_err("negative IDs must fail");
         assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
-        assert!(error.body().error.message.contains("non-negative"));
+        let body = error.body();
+        assert!(body.error.message.contains("non-negative"));
+        // The member index is part of the message, as OpenAI writes
+        // `Invalid 'input[1]': ...`, and `param` points at the same member.
+        assert!(body.error.message.contains("input[1]"));
+        assert_eq!(body.error.param.as_deref(), Some("input[1]"));
+    }
+
+    #[test]
+    /// Name the empty member instead of failing the whole batch anonymously.
+    fn request_names_the_empty_member() {
+        for (input, location) in [
+            (
+                EmbeddingInput::Texts(vec!["ok".into(), String::new()]),
+                "input[1]",
+            ),
+            (
+                EmbeddingInput::TokenArrays(vec![vec![1], Vec::new()]),
+                "input[1]",
+            ),
+        ] {
+            let request = EmbeddingsRequest {
+                model: "embed".into(),
+                input,
+                encoding_format: "float".into(),
+                dimensions: None,
+                user: None,
+            };
+            let error = request.validate().expect_err("empty member must fail");
+            assert!(error.body().error.message.contains(location));
+            assert_eq!(error.body().error.param.as_deref(), Some(location));
+        }
+    }
+
+    #[test]
+    /// Enforce OpenAI's 2048-input limit before any work is admitted.
+    fn request_rejects_batches_over_openai_input_limit() {
+        let request = EmbeddingsRequest {
+            model: "embed".into(),
+            input: EmbeddingInput::Texts(vec!["x".into(); MAX_EMBEDDING_INPUTS + 1]),
+            encoding_format: "float".into(),
+            dimensions: None,
+            user: None,
+        };
+        let error = request.validate().expect_err("oversized batch must fail");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert!(error.body().error.message.contains("2048"));
+    }
+
+    #[test]
+    /// A malformed member says which shapes are accepted, not that an untagged
+    /// enum did not match.
+    fn input_deserialization_names_the_accepted_shapes() {
+        let error = serde_json::from_str::<EmbeddingsRequest>(
+            r#"{"model":"embed","input":["text",[1,2]]}"#,
+        )
+        .expect_err("mixed input must not deserialize");
+        assert!(error.to_string().contains("array of strings"), "{error}");
+        assert!(!error.to_string().contains("untagged"));
+    }
+
+    #[test]
+    /// An empty array is a request-shape error, not a parse error, so the client
+    /// gets OpenAI's empty-array message.
+    fn empty_input_array_parses_as_an_empty_batch() {
+        let request: EmbeddingsRequest =
+            serde_json::from_str(r#"{"model":"embed","input":[]}"#).expect("valid JSON shape");
+        assert_eq!(request.input, EmbeddingInput::Texts(Vec::new()));
+        let error = request.validate().expect_err("empty batch must fail");
+        assert!(error.body().error.message.contains("empty array"));
     }
 }
