@@ -265,7 +265,7 @@ async fn certify_embedding(backend: &StageOpenAiBackend) -> Result<()> {
         .embeddings(request.clone(), InferenceRequestContext::new())
         .await?;
     let second = backend
-        .embeddings(request, InferenceRequestContext::new())
+        .embeddings(request.clone(), InferenceRequestContext::new())
         .await?;
     assert_eq!(first.object, "list");
     assert_eq!(first.data.len(), 2);
@@ -284,6 +284,52 @@ async fn certify_embedding(backend: &StageOpenAiBackend) -> Result<()> {
     }
     require_distinct_embeddings(&first.data[0].embedding, &first.data[1].embedding)?;
     require_distinct_embeddings(&second.data[0].embedding, &second.data[1].embedding)?;
+
+    // Shortening follows the model's declaration: a declaring model returns a
+    // shorter unit vector that keeps the leading components, and a model
+    // without the declaration is refused instead of silently truncated.
+    let width = info.output_dimensions as usize;
+    let shortened = backend
+        .embeddings(
+            EmbeddingsRequest {
+                dimensions: Some(width - 1),
+                ..request
+            },
+            InferenceRequestContext::new(),
+        )
+        .await;
+    let supports_mrl = crate::runtime_state::panic_recovery::lock_runtime(&backend.runtime)
+        .model
+        .reader()
+        .embedding_supports_mrl();
+    if supports_mrl {
+        let shortened = shortened?;
+        for (entry, full) in shortened.data.iter().zip(&first.data) {
+            let (EmbeddingOutput::Float(values), EmbeddingOutput::Float(full)) =
+                (&entry.embedding, &full.embedding)
+            else {
+                bail!("float embedding request returned a non-float payload");
+            };
+            assert_eq!(values.len(), width - 1);
+            let norm = values.iter().map(|value| value * value).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() <= 1e-4, "shortened norm {norm}");
+            // Truncating a unit vector then renormalizing keeps the direction of
+            // the leading components, so a shorter vector stays comparable.
+            let scale = full[..width - 1]
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+                .sqrt();
+            for (short, long) in values.iter().zip(full) {
+                assert!((short - long / scale).abs() <= 1e-4);
+            }
+        }
+    } else {
+        let error = shortened.expect_err("an undeclared model must refuse dimensions");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(error.body().error.param.as_deref(), Some("dimensions"));
+    }
+
     Ok(())
 }
 

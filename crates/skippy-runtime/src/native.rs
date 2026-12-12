@@ -1198,6 +1198,23 @@ impl StageModelReader {
         vocabulary_size(self.inner.raw)
     }
 
+    /// Whether this model may return shortened embeddings.
+    ///
+    /// A shorter vector is only meaningful for a model trained with Matryoshka
+    /// Representation Learning. That fact is not part of llama.cpp's model
+    /// schema, so a model declares it in GGUF metadata as
+    /// `skippy.embedding.mrl = true`, or an operator enables it for the process
+    /// with `SKIPPY_EMBEDDING_MRL=1`.
+    pub fn embedding_supports_mrl(&self) -> bool {
+        static ENV_OVERRIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENV_OVERRIDE.get_or_init(|| {
+            matches!(
+                std::env::var("SKIPPY_EMBEDDING_MRL").as_deref(),
+                Ok("1" | "true" | "TRUE" | "yes" | "YES")
+            )
+        }) || gguf_flag(self.inner.raw, "skippy.embedding.mrl").unwrap_or(false)
+    }
+
     pub fn tokenize(&self, text: &str, add_special: bool) -> Result<Vec<i32>> {
         tokenize(self.inner.raw, text, add_special)
     }
@@ -1237,6 +1254,29 @@ impl StageModelReader {
     pub fn token_is_eog(&self, token: i32) -> Result<bool> {
         token_is_eog(self.inner.raw, token)
     }
+}
+
+/// Read a boolean-valued GGUF metadata key. `None` when the model or the key
+/// is absent, or the value is not a recognized boolean.
+fn gguf_flag(raw: *mut RawModel, key: &str) -> Option<bool> {
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: `raw` is a live Skippy model; the llama model it returns is owned
+    // by it and only read here for its immutable metadata.
+    let model: *const skippy_ffi::Opaque =
+        unsafe { skippy_ffi::skippy_model_llama_model(raw) }.cast();
+    if model.is_null() {
+        return None;
+    }
+    // SAFETY: `model` is the live llama model checked above.
+    unsafe { skippy_ffi::llama_model_meta_val_str(model, key) }.and_then(|value| {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" => Some(true),
+            "0" | "false" | "no" => Some(false),
+            _ => None,
+        }
+    })
 }
 
 fn detokenize_bytes(raw: *mut RawModel, tokens: &[i32]) -> Result<Vec<u8>> {
