@@ -1132,6 +1132,7 @@ impl StageOpenAiBackend {
             downstream,
             request.prediction_return.as_ref(),
             &[WireReplyKind::PredictedToken, WireReplyKind::Ack],
+            request.cancellation,
         )?;
         let downstream_wait_ms = wait_timer.elapsed_ms();
         let downstream_missed = downstream_reply.kind != WireReplyKind::PredictedToken

@@ -1042,6 +1042,7 @@ impl StageOpenAiBackend {
                     &mut lane.stream,
                     request.prediction_return.as_ref(),
                     WireReplyKind::PredictedToken,
+                    request.cancellation,
                 )?;
                 let downstream_wait_ms = wait_timer.elapsed_ms();
                 decode_downstream_wait_ms += downstream_wait_ms;

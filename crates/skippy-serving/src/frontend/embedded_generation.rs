@@ -2050,6 +2050,7 @@ impl StageOpenAiBackend {
                     downstream,
                     request.prediction_return.as_ref(),
                     WireReplyKind::PredictedToken,
+                    request.cancellation,
                 )?;
                 request.observe_reply_stats(&reply.stats);
                 let downstream_wait_ms = wait_timer.elapsed_ms();
