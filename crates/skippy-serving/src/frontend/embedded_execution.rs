@@ -17,6 +17,7 @@ use crate::frontend::util::ms_to_us;
 use crate::frontend::util::openai_backend_error;
 use crate::frontend::util::openai_io_error;
 use crate::frontend::wire_messages::{discard_stale_windows_message, retire_verify_window_message};
+use crate::stage_session::StageWork;
 use crate::telemetry::now_unix_nanos;
 use serde_json::json;
 use skippy_inference_api::InferenceError;
@@ -185,6 +186,9 @@ impl StageOpenAiBackend {
         let scheduler_token_ids = token_ids.to_vec();
         let native_mtp_enabled = request.native_mtp_enabled;
         let native_mtp_max_tokens = request.speculative.native_mtp.max_draft_tokens;
+        let step = request
+            .execution
+            .reserve(StageWork::Verify(token_ids.len() as u64))?;
         let scheduler_outcome = self.iteration_scheduler.execute_runtime_timed(
             "embedded-stage-execute",
             move |runtime| {
@@ -226,6 +230,7 @@ impl StageOpenAiBackend {
                 Ok((align, output))
             },
         )?;
+        step.complete();
         let (align, stage_output) = scheduler_outcome.value;
         if let Some(align) = align {
             let mut attrs = self.openai_attrs(request.ids);

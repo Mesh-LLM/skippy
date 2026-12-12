@@ -198,6 +198,16 @@ impl StageOpenAiBackend {
     ) -> InferenceResult<GeneratedText> {
         match self.mode.clone() {
             InferenceBackendMode::EmbeddedStageZero {
+                stage_coordinator: Some(_),
+                ..
+            } => {
+                // Projected positions are only known after native media prefill.
+                // Without an upfront bound, the first iteration cannot be admitted.
+                return Err(InferenceError::unsupported(
+                    "stage authorization requires a text-only prompt",
+                ));
+            }
+            InferenceBackendMode::EmbeddedStageZero {
                 config,
                 activation_width,
                 downstream_wire_condition,

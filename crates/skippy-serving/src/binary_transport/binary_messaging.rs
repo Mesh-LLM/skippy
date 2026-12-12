@@ -56,6 +56,8 @@ mod session_tracker;
 mod stale_discard;
 mod summary;
 mod telemetry;
+#[cfg(test)]
+mod work_admission_tests;
 
 use self::connection::handle_binary_connection;
 use self::idle::{IdleDeadlines, first_message_prefix};
@@ -418,6 +420,7 @@ fn finish_connection_workers(
 
 fn run_binary_stage(
     options: BinaryStageOptions,
+    sessions: Option<Arc<dyn crate::stage_session::StageSessions>>,
     shutdown: Arc<AtomicBool>,
     boundary_observer: impl FnOnce(
         Option<ActivationBoundaryDesc>,
@@ -715,6 +718,7 @@ fn run_binary_stage(
             let prediction_return_sinks = prediction_return_sinks.clone();
             let receipts_runtime = runtime.clone();
             let session_ownership = session_ownership.clone();
+            let sessions = sessions.clone();
             let worker_control = Arc::new(ConnectionWorkerControl::default());
             worker_control
                 .track(&upstream)
@@ -786,6 +790,7 @@ fn run_binary_stage(
                     }
                     handle_binary_connection(
                         &config,
+                        sessions.as_deref(),
                         topology.as_ref(),
                         &iteration_scheduler,
                         kv.as_ref(),

@@ -389,6 +389,7 @@ pub(super) fn hooks_test_backend(
 /// Construct a stage-zero embedded topology for non-chat admission tests.
 fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> InferenceBackendMode {
     InferenceBackendMode::EmbeddedStageZero {
+        stage_coordinator: None,
         config,
         prefill_chunk_policy: PrefillChunkPolicy::Fixed { chunk_size: 64 },
         activation_width: 0,
