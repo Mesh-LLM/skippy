@@ -82,6 +82,18 @@ For `text_embedding` and `transcription`, see [Embed text](#embed-text) and
 [Transcribe audio](#transcribe-audio). The [document and image table](#documents-and-images)
 maps the other task names to their endpoints.
 
+To retrieve one model by id, call `GET /v1/models/{id}`:
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/models/chat
+```
+
+A `200 OK` returns the single model object (`"object": "model"`). An unknown id
+returns `404` with the standard error envelope and `"code": "model_not_found"`.
+The path matches ids that contain `/`, so `org/repo:Q4_K_M` is retrievable as
+`GET /v1/models/org/repo:Q4_K_M`. Task models (embeddings, transcription) stay
+hidden behind the `/skippy/v1/models` listing exactly as before.
+
 ## Health and readiness
 
 | Method and path | Successful response |
@@ -125,6 +137,39 @@ Chat text is in `choices[0].message.content`. Text completion output is in
 `choices[0].text`. Streaming chat chunks carry changes in `choices[0].delta`.
 Use `curl -N` to print SSE as events arrive. Set
 `stream_options.include_usage` to receive usage in a final chunk.
+
+### Multiple choices and prompt arrays
+
+Set `n` to request several choices for one Chat Completions request, or send an
+array of prompts to Completions. Skippy answers each choice sequentially on the
+same stream or response object.
+
+```console
+curl -fsS http://127.0.0.1:9337/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chat","messages":[{"role":"user","content":"Reply with OK."}],"n":2}'
+```
+
+The response carries two indexed `choices`. Usage reports `prompt_tokens`
+once and sums `completion_tokens` over the choices. On a streamed request,
+the role chunk repeats once per choice before its deltas, every chunk keeps
+its choice `index`, and one aggregated usage chunk closes the stream when
+`stream_options.include_usage` is set. `n` accepts 1 through 128. Completions
+assigns array choices prompt-major: for a two-prompt array with `n: 2`, the
+indexes are 0, 1 (first prompt) and 2, 3 (second prompt).
+
+### Streaming shape details
+
+Chat SSE matches the OpenAI stream shape. Every chunk carries the same `id`
+and `created` across the whole stream, each choice carries a `logprobs` field
+(null unless logprobs were requested), and `service_tier` is always
+`"default"`. With `stream_options.include_usage`, every chunk carries
+`"usage": null` and the final chunk carries the usage totals; without it the
+`usage` key is absent. The finish chunk arrives before the usage chunk, and
+the stream ends with `data: [DONE]`. Responses SSE has no `[DONE]` sentinel,
+matching OpenAI. Chat chunk payloads are padded to a 256-byte obfuscation
+profile by default; `stream_options.include_obfuscation: false` disables the
+padding. `stream_options` rejects unknown members and requires `stream: true`.
 
 ### Responses and compaction
 
@@ -410,3 +455,28 @@ Inference errors use the selected API's JSON error envelope. For a streaming
 request, also handle the protocol's error or failure event after the response
 has started. The local `skippy manage` commands use a separate Unix socket
 for loading, draining, and unloading models.
+
+### Validation errors
+
+Field validation follows the OpenAI envelopes. Common rejections:
+
+| Trigger | Status | `code` | `param` |
+| --- | --- | --- | --- |
+| Missing or blank `model` | `400` | (absent) | (absent) |
+| Missing `messages` | `400` | `missing_required_parameter` | `messages` |
+| Empty `messages` array | `400` | `empty_array` | `messages` |
+| `temperature` outside 0–2 | `400` | `decimal_above_max_value` / `decimal_below_min_value` | `temperature` |
+| `top_p` outside 0–1 | `400` | `decimal_above_max_value` / `decimal_below_min_value` | `top_p` |
+| `presence_penalty` / `frequency_penalty` outside -2–2 | `400` | `decimal_above_max_value` / `decimal_below_min_value` | the field |
+| `stream_options` without `stream: true` | `400` | (absent) | `stream_options` |
+| Unknown `stream_options` member | `400` | `unknown_parameter` | `stream_options.<member>` |
+| `metadata` with explicit `store: false` | `400` | (absent) | `metadata` |
+| `n` above 128 | `400` | (absent) | `n` |
+| Malformed JSON body | `400` | (absent) | (absent) |
+| Unknown model id | `404` | `model_not_found` | (absent) |
+
+Requests carrying `metadata` must leave `store` absent (or `true`); Skippy has
+no completion store, so an explicit `store: false` with `metadata` is rejected
+the same way OpenAI rejects it. Unknown top-level fields (for example
+`top_k`, `min_p`, `grammar`, `thinking`) are accepted as Skippy extensions and
+forwarded to the runtime.

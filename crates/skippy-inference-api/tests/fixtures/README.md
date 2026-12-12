@@ -1,7 +1,7 @@
 # Generation wire characterization
 
 `generation-wire-main.json` was captured before the generation-boundary migration
-on main `3947de0cbc73fe5cbcaae548b297f03a401532d7`. Its 38 cases exercise the real
+on main `3947de0cbc73fe5cbcaae548b297f03a401532d7`. Its 39 cases exercise the real
 HTTP router with a deterministic recording backend: Chat Completions, Anthropic
 Messages and token counting, Responses, and the separate SystemOne operation.
 
@@ -57,3 +57,36 @@ JSON payload length is a multiple of 256 bytes. Only that validated profile
 must not contain the field. This is the provider's padding profile, not a
 specification-mandated algorithm or a privacy guarantee; dedicated stream tests
 also cover disabling padding, byte-budget admission, and randomness failures.
+
+The OpenAI compatibility alignment deliberately changes the wire shape of 15
+cases and adds one new case (`missing-messages`, absent `messages` →
+`missing_required_parameter`); no other case gained or lost a scripted backend
+input except as noted. Checked against the recorded OpenAI reference
+(chat.completions) capture in the compatibility report:
+
+- Every Chat Completions envelope now carries `service_tier: "default"`, every
+  choice/message carries `logprobs: null`, and every assistant message carries
+  `annotations: []` plus `refusal: null` (absent before). Usage gains
+  `prompt_tokens_details` and `completion_tokens_details`.
+- Streaming chunks now carry the same choice fields, share one
+  frontend-minted id/created across the prelude, deltas, finish and usage
+  chunks (scripted backend ids/timestamps were previously echoed verbatim),
+  and the role prelude delta is `{content: "", refusal: null, role:
+  "assistant"}`. With `stream_options.include_usage`, every chunk including
+  the role prelude emits `"usage": null` and one terminal usage chunk carries
+  the detailed usage; without it the `usage` key is absent. Chat chunks are
+  padded to the obfuscation profile by default (validated then stripped by
+  the test); mid-stream chat error events stay unpadded.
+- `many-choices` (`n: 2`) changes from 400 to 200: the fan-out returns two
+  re-indexed choices from two sequential backend calls, with usage merged
+  (prompt counted once) and the first backend call's envelope fields.
+- `empty-messages` changes to the OpenAI error shape: code `empty_array`, param
+  `messages`, OpenAI's message text.
+- `messages-missing-limit` (malformed JSON body) changes to the OpenAI parse
+  error text "We could not parse the JSON body of your request." without a
+  machine-readable code.
+- `responses-stream` drops the trailing `data: [DONE]` sentinel; OpenAI's
+  Responses SSE does not send one.
+- The legacy Completions envelope deliberately keeps its shape: OpenAI's
+  `/v1/completions` cannot be probed with a chat model, so no verified change
+  is recorded here beyond fan-out support.
