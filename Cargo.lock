@@ -3966,14 +3966,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "onnx-protobuf"
-version = "0.2.3"
-dependencies = [
- "protobuf",
- "protobuf-codegen",
-]
-
-[[package]]
 name = "openssl"
 version = "0.10.82"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6202,7 +6194,6 @@ dependencies = [
  "objc2",
  "objc2-core-ml",
  "objc2-foundation",
- "onnx-protobuf",
  "ort",
  "pdfium-render",
  "protobuf",
@@ -6214,6 +6205,7 @@ dependencies = [
  "sha2 0.11.3",
  "skippy-inference-api",
  "skippy-model-artifact",
+ "skippy-onnx-protobuf",
  "tempfile",
  "tokenizers 0.22.2",
  "tokio",
@@ -6222,6 +6214,14 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "unicode-width",
+]
+
+[[package]]
+name = "skippy-onnx-protobuf"
+version = "0.80.0"
+dependencies = [
+ "protobuf",
+ "protobuf-codegen",
 ]
 
 [[package]]
