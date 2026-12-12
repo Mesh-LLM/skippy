@@ -529,7 +529,7 @@ impl StageOpenAiBackend {
     pub(super) fn finish_embedded_generation_session(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        lane_pool: &PersistentStageLanePool,
+        lane_pool: &Arc<PersistentStageLanePool>,
         mut lane: PersistentStageLane,
         result: &InferenceResult<()>,
         session_key: &str,
@@ -547,11 +547,8 @@ impl StageOpenAiBackend {
             let lane_id = lane.id;
             drop(lane);
             // The request's error is returned once this does: replace the
-            // lane off that path when the pool can be shared with a thread.
-            match request.lane_pool.as_ref() {
-                Some(pool) => pool.replace_lane_in_background(lane_id),
-                None => lane_pool.replace_lane(lane_id),
-            }
+            // lane off that path.
+            lane_pool.replace_lane_in_background(lane_id);
             return Ok(());
         }
 
@@ -561,22 +558,15 @@ impl StageOpenAiBackend {
             // draft and stops the session in the background, and goes back to
             // the pool only if that exchange completes.
             self.drop_embedded_runtime_session(request, session_key, SessionEnd::Completed);
-            match request.lane_pool.clone() {
-                Some(pool) => settle_lane_in_background(
-                    pool,
-                    lane,
-                    stop_message(
-                        request.ids.request_id,
-                        request.ids.session_id,
-                        request.ids.request_class(),
-                    ),
+            settle_lane_in_background(
+                Arc::clone(lane_pool),
+                lane,
+                stop_message(
+                    request.ids.request_id,
+                    request.ids.session_id,
+                    request.ids.request_class(),
                 ),
-                None => {
-                    let lane_id = lane.id;
-                    drop(lane);
-                    lane_pool.replace_lane(lane_id);
-                }
-            }
+            );
             return Ok(());
         }
 
