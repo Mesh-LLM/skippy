@@ -92,7 +92,7 @@ Manifest: row `0003 B stage_open_encoder blocked-upstream`.
 ### Deferred `skippy-api` batch: Metal hardware profile & typed chunk-policy surface (Layer 3)
 
 Status: **queued for upcoming `skippy-api` batch** (native Layers 1–2 landed in
-`llama_cpp/patches/0090`–`0092`).
+`llama_cpp/patches/0090`–`0093`).
 
 What the native `ggml-metal` C ABI (`ggml/include/ggml-metal.h`) now exposes:
 
