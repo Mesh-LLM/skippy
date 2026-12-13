@@ -183,6 +183,16 @@ capability comes from `nvidia-smi`), a CUDA runtime that lists any is not
 selected; `SKIPPY_CUDA_GPU_ARCHES` (comma-separated, for example `87`)
 supplies them by hand.
 
+### Vulkan
+
+A Vulkan runtime is only selected when `vulkaninfo --summary` runs, so the
+host needs `vulkaninfo` on `PATH` (the `vulkan-tools` package on most Linux
+distributions). Without it, an installed Vulkan runtime is skipped and the CPU
+runtime is selected; `skippy doctor` then lists no `vulkan` flavor. On Linux,
+Intel GPUs are only found this way. `SKIPPY_VULKAN_AVAILABLE=1` declares
+Vulkan available without the tool. Packages that ship a Vulkan runtime should
+depend on `vulkan-tools` or set that variable.
+
 ### CUDA toolkit vs driver
 
 `toolkit_majors` and `driver_max_major` are deliberately separate:
