@@ -189,7 +189,7 @@ A Vulkan runtime is only selected when `vulkaninfo --summary` runs, so the
 host needs `vulkaninfo` on `PATH` (the `vulkan-tools` package on most Linux
 distributions). Without it, an installed Vulkan runtime is skipped and the CPU
 runtime is selected; `skippy doctor` then lists no `vulkan` flavor. On Linux,
-Intel GPUs are only found this way. `SKIPPY_VULKAN_AVAILABLE=1` declares
+most Intel GPUs are only found this way. `SKIPPY_VULKAN_AVAILABLE=1` declares
 Vulkan available without the tool. Packages that ship a Vulkan runtime should
 depend on `vulkan-tools` or set that variable.
 

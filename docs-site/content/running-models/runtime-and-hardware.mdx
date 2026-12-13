@@ -28,9 +28,9 @@ skippy runtime install metal
 ```
 
 Skippy offers a Vulkan runtime only when `vulkaninfo --summary` runs. Install
-`vulkan-tools` (or set `SKIPPY_VULKAN_AVAILABLE=1`), otherwise Vulkan GPUs,
-including every Intel GPU on Linux, fall back to the CPU runtime without a
-warning.
+`vulkan-tools` (or set `SKIPPY_VULKAN_AVAILABLE=1`), otherwise an installed
+Vulkan runtime is skipped for the CPU runtime. Intel GPUs on Linux then run on
+the CPU without a warning.
 
 Skippy release lanes cover CPU, Metal, CUDA, ROCm, and Vulkan variants where
 published for the target. A backend build is not evidence that the model fits:
