@@ -743,6 +743,41 @@ fn silence_without_turn_detection_is_bounded_and_never_transcribed() {
 }
 
 #[test]
+fn a_silent_full_window_can_still_be_committed() {
+    let mut stream = SpeechStream::new_without_segment_times(SpeechStreamConfig {
+        max_buffer_ms: 100,
+        ..manual()
+    });
+    let mut transcribe = |_: &[f32], _: &TranscriptionOptions| {
+        panic!("silence must not reach the transcriber");
+    };
+    assert!(stream.commit(&mut transcribe).unwrap().is_empty());
+
+    assert!(
+        stream
+            .push(&quiet(100), &mut transcribe)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(stream.buffer.is_empty(), "the full window was reset");
+    assert!(stream.has_pending_audio());
+    assert_eq!(
+        stream.commit(&mut transcribe).unwrap(),
+        [SpeechStreamEvent::Completed {
+            turn: 0,
+            transcript: String::new()
+        }]
+    );
+    assert_eq!(stream.current_turn(), 1);
+    assert!(!stream.has_pending_audio());
+
+    stream.push(&quiet(100), &mut transcribe).unwrap();
+    stream.clear();
+    assert!(!stream.has_pending_audio());
+    assert!(stream.commit(&mut transcribe).unwrap().is_empty());
+}
+
+#[test]
 fn turn_detection_can_be_switched_off_mid_turn() {
     let mut script = Script::new(vec![vec![(400, " Hold")]]);
     let mut transcribe = |s: &[f32], o: &TranscriptionOptions| script.transcribe(s, o);

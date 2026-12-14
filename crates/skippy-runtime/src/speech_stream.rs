@@ -248,10 +248,10 @@ impl SpeechStream {
         events
     }
 
-    /// Whether a turn is open with audio or confirmed words that its
-    /// `Completed` has not reported yet.
+    /// Whether audio opened a turn that has yet to complete or be cleared.
+    /// A turn remains open when its buffered audio rolls out of the window.
     pub fn has_pending_audio(&self) -> bool {
-        self.in_turn && (!self.buffer.is_empty() || !self.confirmed.is_empty())
+        self.in_turn
     }
 
     /// The turn the next events belong to.
