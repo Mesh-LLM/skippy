@@ -126,6 +126,30 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(read_run(dataset.directory / "runs/36/1.parquet")["configurations"][12]["metrics"][0]["verdict"],
                              "noise")
 
+    def test_a_retried_nightly_publishes_each_attempt_without_confirming_itself(self):
+        publish = run_path(str(PR_PATH))["publish"]
+        with TemporaryDirectory() as directory, patch("lib.inference_nightly_results.print", create=True):
+            root = Path(directory)
+            dataset = Dataset(root)
+            evidence = root / "evidence"
+            for number, value, attempt in [*((n, 100, "1") for n in range(1, 15)), (15, 80, "1"), (15, 80, "2")]:
+                if attempt == "1":
+                    smoke_receipt(evidence, f"{number:040x}", str(30 + number), value=value)
+                else:
+                    for receipt in evidence.glob(f"*-{30 + number}-1"):
+                        receipt.rename(receipt.with_name(receipt.name.removesuffix("-1") + f"-{attempt}"))
+                run = publish(dataset, dataset.download, dict, dict, evidence,
+                              (f"{number:040x}", str(30 + number), attempt, number,
+                               f"2026-11-{number:02d}T14:00:00Z", False))
+            prefill = next(row for config in run["configurations"] for row in config["metrics"]
+                           if config["outcome"] == "passed" and row["metric"] == "prefill_tok_s")
+            self.assertEqual(run["id"], "45-2")
+            self.assertEqual(prefill["verdict"], "unconfirmed")
+            self.assertEqual(prefill["noise_band"]["changes"], 13)
+            history = read_json(dataset.directory / "baselines.json")["history"]
+            self.assertEqual(history[:3], ["runs/45/2.parquet", "runs/45/1.parquet", "runs/44/1.parquet"])
+            self.assertTrue((dataset.directory / "runs/45/1.parquet").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

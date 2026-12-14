@@ -305,11 +305,14 @@ The tolerance is 5% per performance metric. Nightly comparisons also apply a
 per-series noise band from `scripts/lib/inference_noise_band.py`: the larger of
 the tolerance and three robust standard deviations (1.4826 × median absolute
 change) of the configuration, workload and metric's night-to-night changes
-across the last 14 published runs. Only consecutive measurements with the same
-workload fingerprint form a change. Changes beyond 5% but inside the band are
+across the last 14 earlier scheduled runs, using the latest published attempt of
+each. Only consecutive measurements with the same workload fingerprint form a
+change. Changes beyond 5% but inside the band are
 published as `noise` ("Within noise"). A regression beyond the band is
-`unconfirmed` until the previous published run also exceeded the band against
-the current baseline; only then does it fail. Series with fewer than four changes
+`unconfirmed` until the latest attempt of the previous scheduled run also
+exceeded the band against the current baseline; only then does it fail. Another
+attempt of the same run never confirms it. Every attempt still publishes its
+own results. Series with fewer than four changes
 report regressions as `inconclusive` without failing. The band appears in the
 Actions summary and the dataset card; Parquet keeps the verdict, and the band
 can be recomputed from the published history. PR comparisons without history

@@ -61,6 +61,7 @@ def apply_baselines(run, baselines, history=None):
     active = baseline_index(deepcopy(baselines))
     changes = previous = None
     if history is not None:
+        history = noise.earlier_runs(history, result["id"])
         changes = noise.nightly_changes(history, DIRECTION)
         previous = noise.latest_measurements(history, DIRECTION)
     regression = False

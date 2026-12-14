@@ -13,9 +13,9 @@ CONTRACT = "c" * 64
 WORKLOAD = "DGX Spark warm probe v2"
 
 
-def night(number, value, *, contract=CONTRACT, outcome="passed", metric="prefill_tok_s"):
+def night(number, value, *, contract=CONTRACT, outcome="passed", metric="prefill_tok_s", attempt=1):
     return {
-        "id": f"{number}-1", "profile": "nightly", "source_sha": f"{number:040x}",
+        "id": f"{number}-{attempt}", "profile": "nightly", "source_sha": f"{number:040x}",
         "started_at": f"2026-11-{number:02d}T14:00:00Z", "outcome": "passed", "published": True,
         "configurations": [{"id": "example", "workload": WORKLOAD, "outcome": outcome, "metrics": [
             {"workload": WORKLOAD, "metric": metric, "contract_sha256": contract,
@@ -115,6 +115,29 @@ class NoiseBandTests(unittest.TestCase):
         published[0]["configurations"][0]["metrics"][0]["contract_sha256"] = "d" * 64
         result, _ = apply_baselines(night(6, 90), baseline(100), published)
         self.assertEqual(row(result)["verdict"], "unconfirmed")
+
+    def test_an_earlier_attempt_of_the_same_run_does_not_confirm_a_regression(self):
+        published = history(*[100] * 14)
+        first, saved = apply_baselines(night(15, 80), baseline(100), published)
+        self.assertEqual(row(first)["verdict"], "unconfirmed")
+        retry, _ = apply_baselines(night(15, 80, attempt=2), saved, [first, *published])
+        self.assertEqual(row(retry)["verdict"], "unconfirmed")
+        self.assertEqual(retry["outcome"], "passed")
+        self.assertEqual(row(retry)["noise_band"]["changes"], 13)
+        confirmed, _ = apply_baselines(night(16, 80), saved, [retry, first, *published])
+        self.assertEqual(row(confirmed)["verdict"], "regressed")
+        self.assertEqual(confirmed["outcome"], "failed")
+
+    def test_the_noise_window_holds_the_latest_attempt_of_each_earlier_run(self):
+        published = history(100, 101, 100, 101, 100)
+        retried = [night(6, 80, attempt=2), night(6, 60), *published]
+        self.assertEqual([run["id"] for run in noise.earlier_runs(retried, "7-1")],
+                         ["6-2", "5-1", "4-1", "3-1", "2-1", "1-1"])
+        self.assertEqual([run["id"] for run in noise.earlier_runs(retried, "6-3")],
+                         ["5-1", "4-1", "3-1", "2-1", "1-1"])
+        duplicated = [night(5, 100, attempt=attempt) for attempt in (4, 3, 2)] + published
+        result, _ = apply_baselines(night(6, 100), baseline(100), duplicated)
+        self.assertEqual(row(result)["noise_band"]["changes"], 4)
 
     def test_too_little_history_reports_without_failing(self):
         result, saved = apply_baselines(night(3, 80), baseline(100), history(100, 100))
