@@ -61,6 +61,8 @@ async fn text_only_worker_keeps_session_open_until_cancelled_pass_exits() {
     let context = InferenceRequestContext::new();
     let mut config = RealtimeTranscriptionConfig::new("speech");
     config.turn_detection = None;
+    config.input_sample_rate = 16_000;
+    config.step_ms = Some(500);
     let mut session = backend.start(config, context.clone());
     tokio::time::timeout(Duration::from_secs(5), async {
         session
