@@ -6225,6 +6225,8 @@ dependencies = [
  "skippy-inference-api",
  "skippy-model-artifact",
  "skippy-onnx-protobuf",
+ "skippy-runtime",
+ "skippy-serving",
  "tempfile",
  "tokenizers 0.22.2",
  "tokio",

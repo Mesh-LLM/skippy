@@ -10,7 +10,7 @@ readme = "README.md"
 
 [features]
 default = []
-onnx = ["dep:skippy-onnx", "dep:axum", "dep:async-trait"]
+onnx = ["dep:skippy-onnx", "dep:axum", "dep:async-trait", "skippy-onnx/live-transcription"]
 onnx-coreml = ["onnx", "skippy-onnx/coreml"]
 dynamic-native-runtime = ["skippy-runtime/dynamic-native-runtime", "skippy-serving/dynamic-native-runtime"]
 

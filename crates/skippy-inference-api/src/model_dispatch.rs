@@ -262,7 +262,7 @@ impl<L: ModelLookup> InferenceBackend for ModelDispatcher<L> {
         let lease = self.0.acquire(&request.model, Some(&context)).await?;
         let session = lease
             .backend
-            .realtime_transcription(request, context)
+            .realtime_transcription(request, context.with_backend_lease(lease.clone()))
             .await?;
         Ok(retain_realtime(session, lease))
     }
