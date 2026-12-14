@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize},
@@ -29,6 +30,7 @@ mod cache_payload;
 mod config;
 mod exact_state;
 pub(crate) mod scheduling;
+pub use scheduling::{PREFILL_ADMISSION_ENV, prefill_admission_override};
 mod snapshot_validation;
 pub(crate) use exact_state::PreparedExactStateRestore;
 pub(crate) use exact_state::{CaptureAdmission, ExactStateKvExport, SessionEndCapture};
@@ -159,13 +161,14 @@ pub enum StageKvMode {
 pub(crate) struct ExactStateByteLimits {
     pub(crate) soft_bytes: u64,
     pub(crate) hard_bytes: u64,
+    /// The hard limit came from an operator budget rather than the
+    /// attention-derived estimate, so it is a strict ceiling.
+    pub(crate) hard_is_explicit: bool,
 }
 
 #[derive(Clone)]
 pub struct KvStageIntegration {
     pub(crate) mode: StageKvMode,
-    pub(crate) loaded_model_content:
-        Option<Arc<crate::runtime_state::model_content::VerifiedModelContent>>,
     /// The in-process cache representation. Dense models keep native resident
     /// KV here even when a durable tier is configured, so enabling disk does
     /// not replace the fast warm path with serialized state import.
@@ -179,6 +182,9 @@ pub struct KvStageIntegration {
     pub(crate) correctness_mode: bool,
     pub(crate) trust_local_writes: bool,
     pub(crate) checkpoint_policy: SparseCheckpointPolicy,
+    /// The grid the shared-prefix checkpoint moves down to; one token leaves it
+    /// on the stride grid.
+    pub(crate) shared_checkpoint_align: NonZeroU64,
     pub(crate) prefill_admission: scheduling::CacheSchedulingPolicy,
     pub(crate) inflight_records: Arc<Mutex<BTreeSet<String>>>,
     pub(crate) resident_config: ResidentCacheConfig,
@@ -285,6 +291,9 @@ pub(crate) struct PendingExactStateRecord {
     pub(crate) payload: ExactStatePayload,
     pub(crate) extra: ExactStateExtra,
     pub(crate) namespace: String,
+    /// Eviction order: lower values are evicted first. See
+    /// [`PrefillKvIdentity::retention_priority`].
+    pub(crate) retention_priority: u64,
     pub(crate) token_ids: Vec<i32>,
     /// When this record re-warms the radix after an L3 fill, the fill's
     /// claim key. The worker releases it only once the radix insert lands,
@@ -315,6 +324,9 @@ pub(crate) struct RadixResidentEntry {
     /// Deterministic first-order estimate of work needed to recreate this
     /// entry: cached tokens multiplied by stage-local layer count.
     pub(crate) recompute_cost: u64,
+    /// Eviction order: entries with a lower value are evicted first. See
+    /// [`PrefillKvIdentity::retention_priority`].
+    pub(crate) retention_priority: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -324,6 +336,8 @@ pub(crate) struct RadixExactEntry {
     pub(crate) extra: ExactStateExtra,
     /// Whether a later resident hit may promote this entry into durable L3.
     pub(crate) l3_promotion_eligible: bool,
+    /// Eviction order; see [`RadixResidentEntry::retention_priority`].
+    retention_priority: u64,
 }
 
 impl RadixExactEntry {
@@ -338,7 +352,19 @@ impl RadixExactEntry {
             payload,
             extra,
             l3_promotion_eligible,
+            retention_priority: skippy_inference_api::InferenceRequestTier::Local.priority(),
         }
+    }
+
+    /// Record the tier priority of the request that produced this state.
+    pub(crate) fn with_retention_priority(mut self, retention_priority: u64) -> Self {
+        self.retention_priority = retention_priority;
+        self
+    }
+
+    /// Eviction order: lower values are evicted first.
+    pub(crate) fn retention_priority(&self) -> u64 {
+        self.retention_priority
     }
 }
 
@@ -623,16 +649,6 @@ fn verify_resident_ownership(
 }
 
 impl KvStageIntegration {
-    pub(crate) fn cache_enabled_for_stage(config: &skippy_protocol::StageConfig) -> bool {
-        config::effective_cache_config(config).is_some_and(|cache| {
-            matches!(
-                cache.mode,
-                skippy_protocol::StageKvCacheMode::Record
-                    | skippy_protocol::StageKvCacheMode::LookupRecord
-            )
-        })
-    }
-
     /// Attaches an optional resident-prefix cache lifecycle observer.
     /// Never required; a stage with no observer behaves identically.
     #[must_use]
@@ -660,6 +676,13 @@ impl KvStageIntegration {
     /// of any serialized exact-state payload used by durable tiers.
     pub(crate) fn records_resident_prefixes(&self) -> bool {
         self.payload == StagePrefixCachePayload::ResidentKv
+    }
+
+    /// Checkpoint bytes the native pool may keep for later saves; none unless
+    /// this tier records resident prefixes.
+    pub(crate) fn resident_checkpoint_reservation(&self) -> Option<u64> {
+        self.records_resident_prefixes()
+            .then_some(self.resident_checkpoint_max_bytes)
     }
 
     pub(crate) fn exact_state_payload(&self) -> Option<StagePrefixCachePayload> {
@@ -1443,6 +1466,7 @@ mod exact_state_record_queue_tests {
             payload: ExactStatePayload::full_state(vec![1]),
             extra: ExactStateExtra::default(),
             namespace: "test".to_string(),
+            retention_priority: 0,
             token_ids: vec![1],
             l3_fill_claim: None,
             write_through_l3: true,

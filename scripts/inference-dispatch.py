@@ -2,6 +2,7 @@
 """Dispatch source-pinned inference qualification and retain native job evidence."""
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -14,6 +15,7 @@ from urllib.error import URLError
 
 from lib.ci_artifacts import read_json, write_json
 from lib.ci_process import cancel_on_signal
+from lib.inference_host import HOST_UNAVAILABLE_EXIT
 from lib.inference_ladder import plan
 from lib.inference_logs import NativeLogs
 from lib.inference_outcome import PASSED, InfrastructureError, classify, record as record_outcome
@@ -27,7 +29,8 @@ FAILURE = TERMINAL - {"succeeded"}
 # A job JY blocks (for example on an unlinked Hugging Face token) never starts
 # on its own. Allow a short grace for the block to clear, then stop waiting.
 BLOCKED_GRACE = 600
-UNREADABLE = (ConnectionError, TimeoutError, URLError, IncompleteRead, PilotHTTPError)
+UNREADABLE = (ConnectionError, TimeoutError, URLError, IncompleteRead, PilotHTTPError,
+              json.JSONDecodeError)
 
 
 def unjudged(job):
@@ -38,7 +41,30 @@ def unjudged(job):
     which a hanging candidate also causes, so that remains a failure.
     """
     status = job["status"]
-    return status == "cancelled" or (status == "expired" and not job.get("attempts"))
+    return (status == "cancelled" or (status == "expired" and not job.get("attempts"))
+            or (status == "failed" and host_unavailable(job)))
+
+
+def host_unavailable(job):
+    """Whether native execution reported the Spark itself was not ready."""
+    runs = job.get("runs") or []
+    last = runs[-1] if runs else {}
+    return (last.get("exit_code") == HOST_UNAVAILABLE_EXIT
+            or f"exited with code {HOST_UNAVAILABLE_EXIT}" in str(last.get("error") or ""))
+
+
+def unjudged_member(pilot, formation, deadline):
+    """A split formation failed because one member's Spark was not ready."""
+    for member in (formation or {}).get("members", []):
+        if member.get("status") not in FAILURE:
+            continue
+        try:
+            job = pilot.api("GET", f"/v1/jobs/{resource_id(member.get('job_id'))}", status_deadline=deadline)
+        except (ValueError, *UNREADABLE):
+            continue
+        if unjudged(job):
+            return member.get("role") or job.get("formation_role") or "member"
+    return None
 
 
 def resource_id(identifier):
@@ -104,7 +130,7 @@ def launch(pilot, path, body, deadline, split):
         try:
             # The idempotency key makes a resent launch return the same job.
             return pilot.api("POST", path, body, replayable=True)
-        except (RuntimeError, OSError) as error:
+        except (RuntimeError, OSError, json.JSONDecodeError) as error:
             resend = transient(error)
             if resend:
                 print(f"JY unavailable while launching; retrying: {error}", flush=True)
@@ -167,6 +193,10 @@ def wait(pilot, handle, row, sha, output, deadline, execution_seconds=None):
         logs.capture(job, formation, deadline, final=finished or status in FAILURE)
         if status in FAILURE and unjudged(job):
             raise InfrastructureError(f"{row} ended without a verdict: {status}")
+        if status in FAILURE or (formation or {}).get("status") in FAILURE:
+            member = unjudged_member(pilot, formation, deadline)
+            if member:
+                raise InfrastructureError(f"{row}: the split {member}'s Spark was not ready")
         if status in FAILURE:
             raise RuntimeError(f"{row} failed: {status}")
         if status == "succeeded":

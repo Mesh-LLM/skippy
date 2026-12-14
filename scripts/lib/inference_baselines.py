@@ -9,6 +9,7 @@ from . import inference_noise_band as noise
 
 TOLERANCE = Decimal("0.05")
 DIRECTION = {
+    "ttft_ms_p50": -1, "itl_ms_p50": -1,
     "prefill_tok_s": 1, "decode_tok_s": 1, "output_tok_s": 1,
     "ttft_p95_ms": -1, "itl_p95_ms": -1,
 }
@@ -33,12 +34,20 @@ def baseline_index(baselines):
     return result
 
 
-def classify(metric, measured, saved, band=TOLERANCE):
-    """Judge a change against the band; a None band means too little history."""
+FLAT = object()
+
+
+def classify(metric, measured, saved, band=FLAT, *, tolerance=TOLERANCE):
+    """Judge a change against the band; a None band means too little history.
+
+    Without a band the change is judged against the flat tolerance alone.
+    """
     current, baseline = Decimal(str(measured)), Decimal(str(saved))
     signed = DIRECTION[metric] * (current - baseline)
-    if abs(signed) <= baseline * TOLERANCE:
+    if abs(signed) <= baseline * tolerance:
         return "passed"
+    if band is FLAT:
+        return "improved" if signed > 0 else "regressed"
     if band is None:
         return "improved" if signed > 0 else "inconclusive"
     if abs(signed) <= baseline * Decimal(str(band)):

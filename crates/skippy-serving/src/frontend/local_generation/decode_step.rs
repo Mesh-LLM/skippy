@@ -7,6 +7,7 @@ use crate::frontend::generation::{
     GenerationCacheStats, LocalGeneration, PhaseTimer, StageOpenAiBackend, TokenControl,
     decode_token_phase,
 };
+use crate::frontend::iteration_scheduler::iteration_work::IterationWork;
 use crate::frontend::{NativeMtpDraft, NativeMtpDraftOrigin};
 
 use super::token_generation::{DecodeState, decode_native_mtp};
@@ -37,6 +38,7 @@ impl StageOpenAiBackend {
             .then(|| self.enter_openai_phase(&token_timer))
             .flatten();
         let decode_call_timer = PhaseTimer::start();
+        let before_decode = self.take_pending_decode_headroom(session_id, state);
         let (
             predicted,
             mut native_mtp_draft,
@@ -52,6 +54,9 @@ impl StageOpenAiBackend {
             let outcome = self.iteration_scheduler.execute_runtime_timed(
                 "native-mtp-decode",
                 move |runtime| {
+                    if let Some(before_decode) = before_decode {
+                        before_decode(runtime)?;
+                    }
                     decode_native_mtp(
                         runtime,
                         &session_id,
@@ -79,17 +84,20 @@ impl StageOpenAiBackend {
             let channel = state
                 .direct_iteration_channel
                 .get_or_insert_with(|| self.iteration_scheduler.direct_iteration_channel());
-            let outcome = self.iteration_scheduler.execute_iteration_on(
-                channel,
-                session_id,
-                &[state.current],
-                &[],
-                request.sampling.enabled.then_some(request.sampling),
-                true,
-                skippy_runtime::IterationBatchPhase::Decode,
-                None,
-                request.cancellation,
-            )?;
+            let outcome = self
+                .iteration_scheduler
+                .execute_iteration_on_with_before_execute(
+                    channel,
+                    session_id,
+                    &[state.current],
+                    &[],
+                    request.sampling.enabled.then_some(request.sampling),
+                    true,
+                    IterationWork::Generation,
+                    None,
+                    request.cancellation,
+                    before_decode,
+                )?;
             (
                 outcome.predicted,
                 None,

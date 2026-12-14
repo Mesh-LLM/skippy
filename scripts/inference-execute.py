@@ -23,6 +23,8 @@ from lib.inference_ladder import plan
 from lib.inference_admission import split_admissions_digest
 from lib.inference_probe import measure
 from lib.inference_failure import failure_diagnostics, record_failure
+from lib.inference_host import (HOST_UNAVAILABLE_EXIT, HostUnavailable, cuda_init_failed, reset_memory,
+                                wait_until_ready)
 from lib.inference_peer import PeerControl, port_available
 
 
@@ -36,15 +38,6 @@ def authority():
     if "GB10" not in gpu:
         raise ValueError("NVIDIA GB10 required")
     return sha, gpu
-
-
-def available_memory():
-    if os.geteuid() == 0:
-        raise ValueError("native inference must not execute as root")
-    for line in Path("/proc/meminfo").read_text().splitlines():
-        if line.startswith("MemAvailable:"):
-            return int(line.split()[1]) * 1024
-    raise ValueError("MemAvailable missing")
 
 
 def prepare_split(model, coordinate, profile, context, output, worker):
@@ -102,16 +95,28 @@ def execute(profile, key, mode):
     output.mkdir(parents=True, exist_ok=True)
     record(output, sha)
     inputs = fixture(key)
-    if available_memory() < sum(file["size"] for file in inputs["files"]) + 16 * 1024**3:
-        raise ValueError("insufficient free unified memory for weights and runtime reserve")
+    if os.geteuid() == 0:
+        raise ValueError("native inference must not execute as root")
+    # The previous job's processes may still be releasing unified memory.
+    # Start every leg from the same memory state: leftover page cache and
+    # fragmentation slow a large model by up to 12% on an identical Spark.
+    reset_memory()
+    wait_until_ready(sum(file["size"] for file in inputs["files"]) + 16 * 1024**3)
     peer_context = PeerControl.from_environment(sha, key, profile) if mode == "split" else nullcontext()
-    with peer_context as peer:
+    with (
+        peer_context as peer,
+        tempfile.TemporaryDirectory(prefix="skippy-inference-kv-", dir=Path.cwd()) as cache_dir,
+    ):
         if peer is not None:
             peer.phase = "preparing"
         model = admit(key, inputs)
         coordinate = f'{inputs["repo"]}@{inputs["revision"]}'
         context = 4096 if profile == "pr" else 65536
-        args = ["target/debug/skippy", "--debug", "serve", "--startup-timeout-secs", "300"]
+        # A persistent runner's default L3 can warm the next job's uncached probe.
+        args = [
+            "target/debug/skippy", "--debug", "serve", "--startup-timeout-secs", "300",
+            "--kv-cache-disk-dir", cache_dir,
+        ]
         if not worker:
             args += ["--speculative-strategy", "disabled", "--generation-concurrency", "1"]
         if mode == "split":
@@ -171,6 +176,9 @@ def execute(profile, key, mode):
                 })
             except (Exception, KeyboardInterrupt) as error:
                 record_failure(output, sha, f"{key}-{mode}", profile, error, server.pid)
+                if server.poll() is not None and cuda_init_failed(log):
+                    raise HostUnavailable("CUDA could not initialise: the Spark's memory was "
+                                          "already in use") from error
                 raise
             finally:
                 stop(server)
@@ -185,5 +193,8 @@ if __name__ == "__main__":
     try:
         with cancel_on_signal():
             execute(args.profile, args.model, args.mode)
+    except HostUnavailable as error:
+        print(f"Lab host unavailable: {error}", file=sys.stderr, flush=True)
+        sys.exit(HOST_UNAVAILABLE_EXIT)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         sys.exit(str(error))

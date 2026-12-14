@@ -276,6 +276,7 @@ pub fn local_openai_options(
         args.kv_cache_min_free.as_deref(),
     )?;
     args.settings.validate_cache_dependencies(&config)?;
+    args.settings.validate_prefill_chunking(&config)?;
     Ok(skippy_api::serving::LocalOpenAiOptions {
         tuning,
         config,

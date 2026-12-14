@@ -131,6 +131,11 @@ lint: llama-prepare
     @cargo fmt --manifest-path skippy-api-rs/Cargo.toml --all --check
     @cargo clippy --manifest-path skippy-api-rs/Cargo.toml --workspace --all-targets -- -D warnings
 
+# Dependency advisories for both workspaces (needs cargo-deny).
+deny:
+    @cargo deny check advisories
+    @cargo deny --manifest-path skippy-api-rs/Cargo.toml --config deny.toml check advisories
+
 test: skippy-api-test
     @cargo test --workspace --no-default-features
     @cargo test --manifest-path skippy-api-rs/Cargo.toml --workspace
@@ -194,6 +199,11 @@ ci-plan:
 
 process-supervision-test:
     @cargo test --locked -p skippy-subprocess
+
+# Memory-tier and prefill-compute benchmark (tools/tierbench) for one backend.
+[unix]
+tierbench backend="" cuda_arch="" rocm_arch="":
+    @scripts/build-tierbench.sh --backend "{{ backend }}" --cuda-arch "{{ cuda_arch }}" --rocm-arch "{{ rocm_arch }}"
 
 # Linux diagnostic: retain all MiMo2 graph assertions and report peak memory.
 native-contract-build: llama-prepare
@@ -333,6 +343,13 @@ release-select tag index:
 [positional-arguments]
 release-upload-plan directory remote:
     @"{{ automation_python }}" scripts/ci-release.py upload-plan "$@"
+
+# The stable tag GitHub-generated release notes (and the regrouping job's
+# commit range) compare against.
+release-notes-base tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git tag --list 'v*' | {{ automation_python }} scripts/release-notes-base.py "{{ tag }}"
 
 inference-admit:
     @"{{ automation_python }}" scripts/inference-plan.py admit
