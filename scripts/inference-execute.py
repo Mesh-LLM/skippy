@@ -21,6 +21,7 @@ from lib.inference_checks import ENDPOINT, numerical, offload, performance, resp
 from lib.inference_inputs import BIN_DIR, admit, fixture, input_hashes, record
 from lib.inference_ladder import plan
 from lib.inference_admission import split_admissions_digest
+from lib.inference_pr_trace import PR_TRACE_CONFIGURATION, PR_TRACE_CONCURRENCY, run_pr_trace
 from lib.inference_probe import measure
 from lib.inference_failure import failure_diagnostics, record_failure
 from lib.inference_host import (HOST_UNAVAILABLE_EXIT, HostUnavailable, cuda_init_failed, reset_memory,
@@ -81,6 +82,36 @@ def wait_for(server, url, seconds, poll, check):
             pass
         time.sleep(poll)
     raise RuntimeError("inference server or split leader timed out")
+
+
+def _run_pr_trace_server(model, coordinate, context, inputs, output, sha, configuration, profile):
+    """Run the 20-request concurrency-4 Mooncake micro-trace on an isolated server."""
+    trace_log = output / "pr-trace-server.log"
+    with (
+        tempfile.TemporaryDirectory(prefix="skippy-pr-trace-kv-", dir=Path.cwd()) as cache_dir,
+        trace_log.open("wb") as stream,
+    ):
+        args = [
+            str(BIN_DIR / "skippy"), "--debug", "serve", "--startup-timeout-secs", "300",
+            "--kv-cache-disk-dir", cache_dir, "--speculative-strategy", "disabled",
+            "--generation-concurrency", str(PR_TRACE_CONCURRENCY),
+            "--ctx-size", str(context), "--n-gpu-layers", "999", "--bind-addr", "127.0.0.1:9337",
+            "--model-path", str(model), "--model-id", coordinate,
+        ]
+        port_available("127.0.0.1", 9337)
+        server = start(args, stdin=subprocess.DEVNULL, stdout=stream, stderr=stream)
+        try:
+            wait_for(server, ENDPOINT + "/v1/models", 900, 2, lambda _body: True)
+            offload(trace_log)
+            run_pr_trace(coordinate, inputs, output, sha, configuration)
+        except (Exception, KeyboardInterrupt) as error:
+            record_failure(output, sha, configuration, profile, error, server.pid)
+            if server.poll() is not None and cuda_init_failed(trace_log):
+                raise HostUnavailable("CUDA could not initialise: the Spark's memory was "
+                                      "already in use") from error
+            raise
+        finally:
+            stop(server)
 
 
 def execute(profile, key, mode):
@@ -165,15 +196,6 @@ def execute(profile, key, mode):
                 if peer is not None:
                     peer.complete(server)
                     peer.save(output)
-                write_json(output / "qualification.json", {
-                    "source_sha": sha, "model": key, "mode": mode, "profile": profile, "status": "passed",
-                    "performance_claim": result["performance_claim"], "gpu": gpu, "layers": inputs["layers"],
-                    "artifact_manifest_sha256": input_hashes()["model_manifest_sha256"],
-                    "correctness_scope": scope,
-                    "split_peer": peer.proof() if peer is not None else None,
-                    "split_admissions_sha256": (split_admissions_digest(read_json(output / "split-admissions.json"))
-                                                 if mode == "split" else None),
-                })
             except (Exception, KeyboardInterrupt) as error:
                 record_failure(output, sha, f"{key}-{mode}", profile, error, server.pid)
                 if server.poll() is not None and cuda_init_failed(log):
@@ -182,6 +204,20 @@ def execute(profile, key, mode):
                 raise
             finally:
                 stop(server)
+            pr_trace_ran = profile == "pr" and not worker and f"{key}-{mode}" == PR_TRACE_CONFIGURATION
+            if pr_trace_ran:
+                _run_pr_trace_server(model, coordinate, context, inputs, output, sha, f"{key}-{mode}", profile)
+            if not worker:
+                write_json(output / "qualification.json", {
+                    "source_sha": sha, "model": key, "mode": mode, "profile": profile, "status": "passed",
+                    "performance_claim": result["performance_claim"], "gpu": gpu, "layers": inputs["layers"],
+                    "artifact_manifest_sha256": input_hashes()["model_manifest_sha256"],
+                    "correctness_scope": scope,
+                    "pr_trace": pr_trace_ran,
+                    "split_peer": peer.proof() if peer is not None else None,
+                    "split_admissions_sha256": (split_admissions_digest(read_json(output / "split-admissions.json"))
+                                                 if mode == "split" else None),
+                })
 
 
 if __name__ == "__main__":

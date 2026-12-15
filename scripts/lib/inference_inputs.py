@@ -17,6 +17,7 @@ INPUT_MANIFESTS = {
     "model_manifest_sha256": "ci/inference-artifacts.json",
     "client_lock_sha256": "ci/aiperf-requirements.lock",
     "corpus_manifest_sha256": "ci/inference-corpus.json",
+    "pr_trace_manifest_sha256": "ci/inference-pr-trace.jsonl",
 }
 BIN_DIR = Path("target/ci-perf")
 BUILD_IDENTITY = Path("target/inference-build.json")
