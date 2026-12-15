@@ -228,12 +228,17 @@ Rates describe the first response of each of the three scored quality cases at
 concurrency 1, excluding the deterministic repeats. They are total phase tokens
 divided by total server-reported phase seconds, rather than an average of request
 rates. Prefill counts prompt tokens minus cached tokens; decode counts generated
-tokens. These very short samples include startup/warmup effects and do not
-establish sustained throughput or a controlled speedup comparison.
+tokens. For `qwen35-4b-standalone`, PR qualification also runs a 20-request
+Mooncake multi-turn micro-trace (`ci/inference-pr-trace.jsonl`, concurrency 4,
+2 warmup requests, context 4096) via pinned AIPerf against the `ci-perf`-built
+server and renders `output_tok_s`, `ttft_ms_p50`, and `itl_ms_p50` in the PR
+comment. These short samples do not establish AgentX performance scores or a
+controlled same-host speedup comparison.
 
 The comment also shows each phase's percentage change and main TPS against the
 latest successful `main` inference workflow run, with its run, attempt and commit
-linked. It reuses the matching PR-profile smoke artifacts, including those
+linked, and flags regressions worse than 10% (`⚠️`) with an advisory warning
+pointing to `/perf` for a controlled same-host A/B run. It reuses the matching PR-profile smoke artifacts, including those
 produced alongside nightly AgentX by the nightly publisher. This is distinct
 from the saved performance baseline in the public dataset, which can be older.
 Comparison requires unchanged harness/model/template inputs, matching serving
