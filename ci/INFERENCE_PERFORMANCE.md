@@ -29,6 +29,14 @@ gh workflow run inference-performance.yml -f candidate=main \
 | `trace` | after the rounds, one diagnostic pass of the candidate with debug telemetry; default off |
 | `split` | run atomic two-Spark pipeline-split JY formations (`backend=cuda`, `reference=false`, and `leader:worker` pairs in `nodes`); default off |
 
+### Running from a pull request
+
+Repository collaborators with write access can trigger a full controlled A/B comparison on an open same-repository PR via comment (`.github/workflows/inference-performance-pr.yml`):
+
+- `/perf` or `/perf cuda` — Spark CUDA (`qwen35-9b` on `spark-001272`, 3 rounds, `reference=true`, against `main`)
+- `/perf metal` — Mac Studio Metal (`qwen36-35b-a3b` on `macstudio-2l0352`, 3 rounds, `reference=true`, against `main`)
+- Optional `key=value` overrides: `backend`, `models`, `nodes`, `servers`, `rounds` (`1..9`), `reference` (`true|false`), `trace` (`true|false`), `baseline` (`main`, 40-char SHA, `pr:N`, or `branch:NAME`)
+
 ## Split formations
 
 Setting `SPLIT=true` (with `BACKEND=cuda`, `REFERENCE=false`, and `NODES=leader:worker[,leader2:worker2]`)
