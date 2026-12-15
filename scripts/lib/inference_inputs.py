@@ -18,7 +18,7 @@ INPUT_MANIFESTS = {
     "client_lock_sha256": "ci/aiperf-requirements.lock",
     "corpus_manifest_sha256": "ci/inference-corpus.json",
 }
-DEBUG_DIR = Path("target/debug")
+BIN_DIR = Path("target/ci-perf")
 BUILD_IDENTITY = Path("target/inference-build.json")
 
 
@@ -42,7 +42,7 @@ def check_executables(directory, identity, sha):
 
 def record(output, sha):
     identity = read_json(BUILD_IDENTITY)
-    check_executables(DEBUG_DIR, identity, sha)
+    check_executables(BIN_DIR, identity, sha)
     identity.update(input_hashes(), harness="aiperf-0.14.0-python-3.12")
     write_json(output / "provenance.json", identity)
 
@@ -67,7 +67,7 @@ def identity(sha):
         "native_tree": capture(["git", "-C", ".deps/llama.cpp", "rev-parse", "HEAD^{tree}"]).strip(),
         "native_abi": abi, "harness": "aiperf-0.14.0-python-3.12",
         "cuda_compiler": capture([compiler, "--version"]), **input_hashes(),
-        **{field: digest(DEBUG_DIR / name) for name, field in BINARIES.items()},
+        **{field: digest(BIN_DIR / name) for name, field in BINARIES.items()},
     }
 
 

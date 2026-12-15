@@ -18,7 +18,7 @@ from lib.ci_artifacts import read_json, write_json
 from lib.ci_process import cancel_on_signal, capture, command, start, stop
 from lib.ci_smoke import curl
 from lib.inference_checks import ENDPOINT, numerical, offload, performance, responses, score, streaming
-from lib.inference_inputs import admit, fixture, input_hashes, record
+from lib.inference_inputs import BIN_DIR, admit, fixture, input_hashes, record
 from lib.inference_ladder import plan
 from lib.inference_admission import split_admissions_digest
 from lib.inference_probe import measure
@@ -53,7 +53,7 @@ def prepare_split(model, coordinate, profile, context, output, worker):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp) / "plan"
         args = [
-            "target/debug/skippy", "plan-split", "--model-path", str(model), "--model-id",
+            str(BIN_DIR / "skippy"), "plan-split", "--model-path", str(model), "--model-id",
             coordinate, "--worker", address(leader, 9400), "--worker", address(follower, 9401),
             "--ctx-size", str(context), "--n-gpu-layers", "999", "--output-dir", str(directory),
         ]
@@ -114,7 +114,7 @@ def execute(profile, key, mode):
         context = 4096 if profile == "pr" else 65536
         # A persistent runner's default L3 can warm the next job's uncached probe.
         args = [
-            "target/debug/skippy", "--debug", "serve", "--startup-timeout-secs", "300",
+            str(BIN_DIR / "skippy"), "--debug", "serve", "--startup-timeout-secs", "300",
             "--kv-cache-disk-dir", cache_dir,
         ]
         if not worker:

@@ -144,8 +144,12 @@ by toolchains, lockfile and build settings so dependency artifacts survive fresh
 checkouts. A separate bounded sccache stores compiler results across commits;
 its base directories are refreshed for each workspace. Model shards are copied once into host-local
 content-addressed storage, verified by SHA-256 on every admission, then hardlinked
-into each fresh job workspace. Hosted CI caches Cargo dependencies and debug
-build outputs per OS, architecture, job, matrix row and toolchain/lockfile.
+into each fresh job workspace. Native qualification builds `skippy` and
+`skippy-correctness` with the `ci-perf` Cargo profile (`opt-level = 2`, no LTO,
+16 codegen units) into `target/ci-perf` so PR smoke throughput reflects
+optimised Rust execution while preserving fast incremental compilation. Hosted
+CI caches Cargo dependencies and build outputs per OS, architecture, job,
+matrix row and toolchain/lockfile.
 Cache hits accelerate execution and never replace the required smoke evidence.
 Cold model startup has a separate five-minute allowance; scored PR requests have
 a 60-second deadline and 64-token output cap. Streaming remains capped at 16 tokens.

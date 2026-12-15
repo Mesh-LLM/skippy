@@ -191,7 +191,8 @@ and an older commit is never asked to run code it does not have.
 1. Builds each arm from its own checkout with release settings: `just
    llama-build` with the backend's build overrides, then `cargo build --release -p
    skippy-cli`; the reference builds `llama-server` with CMake. Qualification
-   uses debug builds; a comparison measures what ships.
+   uses the fast optimised `ci-perf` profile (`opt-level = 2`, no LTO,
+   16 codegen units); a comparison measures full `--release` LTO builds.
 2. Admits each model through the same hash-verified cache as qualification and
    checks the weights plus the backend's reserve against the backend's free memory:
    the lesser of free and inactive memory and Metal's working-set limit on `metal`,
