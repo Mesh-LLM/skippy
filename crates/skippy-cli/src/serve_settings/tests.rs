@@ -909,6 +909,51 @@ fn prefix_cache_record_format_defaults_to_delta_and_routes_through_the_persisten
 }
 
 #[test]
+fn shutdown_flush_settings_reach_the_stage_patch_and_config() {
+    let Command::Serve(args) = parse_test(&[
+        "skippy",
+        "serve",
+        "--model",
+        "missing.gguf",
+        "--prefix-cache",
+        "on",
+        "--prefix-cache-flush-on-shutdown=false",
+        "--prefix-cache-flush-budget",
+        "512MiB",
+        "--prefix-cache-flush-timeout",
+        "1500",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!()
+    };
+    let patch = args.public.settings.stage_patch().unwrap();
+    assert_eq!(
+        patch["kv_cache"]["flush_on_shutdown"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        patch["kv_cache"]["flush_budget_bytes"],
+        serde_json::json!(512 * 1024 * 1024)
+    );
+    assert_eq!(
+        patch["kv_cache"]["flush_timeout_ms"],
+        serde_json::json!(1500)
+    );
+    let mut stage: StageConfig = serde_json::from_value(skippy_config::example_config()).unwrap();
+    stage.kv_cache = None;
+    args.public.settings.apply_stage(&mut stage).unwrap();
+    let kv_cache = stage.kv_cache.as_ref().unwrap();
+    assert!(!kv_cache.flush_on_shutdown);
+    assert_eq!(
+        kv_cache.flush_budget_bytes,
+        std::num::NonZeroU64::new(512 * 1024 * 1024)
+    );
+    assert_eq!(kv_cache.flush_timeout_ms, std::num::NonZeroU64::new(1500));
+}
+
+#[test]
 fn checkpoint_ram_budget_does_not_require_disk() {
     let Command::Serve(args) = parse_test(&[
         "skippy",

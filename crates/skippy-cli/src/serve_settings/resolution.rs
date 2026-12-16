@@ -208,6 +208,11 @@ impl ServeSettings {
                             .is_some(),
                     "prefix-cache-disk-budget requires auto or a positive fixed IEC size"
                 );
+                anyhow::ensure!(
+                    spec.name != "prefix-cache-flush-budget"
+                        || budget.as_u64().is_some_and(|bytes| bytes > 0),
+                    "prefix-cache-flush-budget requires a positive fixed IEC budget"
+                );
                 budget
             } else if spec.name == "prefix-cache-record-format" {
                 let format = value
@@ -219,6 +224,12 @@ impl ServeSettings {
                         "prefix-cache-record-format must be append-only-delta or full-snapshot",
                     )?;
                 serde_json::to_value(format).expect("a record format serializes")
+            } else if spec.name == "prefix-cache-flush-timeout" {
+                anyhow::ensure!(
+                    value.as_u64().is_some_and(|ms| ms > 0),
+                    "prefix-cache-flush-timeout requires a positive number of milliseconds"
+                );
+                value.clone()
             } else if spec.name == "prefix-cache-retention-tokens" {
                 retention(value)?
             } else if spec.name == "batch-prefill-prompts" {

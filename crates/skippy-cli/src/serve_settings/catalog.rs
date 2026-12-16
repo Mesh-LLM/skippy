@@ -316,6 +316,27 @@ pub const OPTIONS: &[OptionSpec] = &[
         "Percent of --prefix-cache-disk-budget this model evicts its own records down to: 1-99 (default 75)",
     ),
     option(
+        "prefix-cache-flush-on-shutdown",
+        "cache",
+        "kv_cache.flush_on_shutdown",
+        Kind::Bool,
+        "Flush hot resident prefixes to the disk tier when the model unloads or the server stops (bounded)",
+    ),
+    option(
+        "prefix-cache-flush-budget",
+        "cache",
+        "kv_cache.flush_budget_bytes",
+        Kind::Bytes,
+        "Total capture bytes one shutdown flush may offer to the disk tier (default 1GiB)",
+    ),
+    option(
+        "prefix-cache-flush-timeout",
+        "cache",
+        "kv_cache.flush_timeout_ms",
+        Kind::Unsigned,
+        "Wall-clock limit of the shutdown flush's capture phase in milliseconds (default 5000)",
+    ),
+    option(
         "continuous-batching",
         "scheduling",
         "tuning.continuous_batching",
