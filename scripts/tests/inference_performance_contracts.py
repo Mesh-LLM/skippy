@@ -1304,7 +1304,7 @@ class CacheRunnerTests(unittest.TestCase):
             ["lanes4-pool32k-l3-disk-off", "lanes4-pool32k-l3-disk-auto"],
             ["lanes4-agentx-shared-disk-off", "lanes4-agentx-shared-disk-auto"],
             ["lanes4-pool32k-l3-disk-auto", "lanes4-pool32k-l3-disk-model-budget"],
-        ]
+            ["lanes4-pool32k-l3-disk-auto-flush-off", "lanes4-pool32k-l3-disk-auto"],        ]
         for group in groups:
             self.assertEqual(performance_plan.comparison(alone, group), "servers", group)
         # Default unnamed campaign remains untouched (all new servers are named-only).
