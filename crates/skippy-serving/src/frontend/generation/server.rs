@@ -458,7 +458,7 @@ fn embedded_openai_backend_with_state_kind(
         args.telemetry.emit("stage.kv_payload_selected", attrs);
     }
     let ctx_size = usize::try_from(args.config.ctx_size).unwrap_or(usize::MAX);
-    let (generation_token_budget, runtime_lane_admission) = {
+    let (generation_token_budget, runtime_lane_admission, local_stream_link) = {
         let mut runtime = crate::runtime_state::panic_recovery::lock_runtime(&args.runtime);
         (
             GenerationTokenBudget::shared_for_runtime(
@@ -467,6 +467,7 @@ fn embedded_openai_backend_with_state_kind(
                 args.local_kv_reserve_percent,
             ),
             runtime.lane_admission(),
+            runtime.local_stream_link.clone(),
         )
     };
     let iteration_scheduler = match iteration_scheduler {
@@ -504,6 +505,14 @@ fn embedded_openai_backend_with_state_kind(
         .flatten()
         .map(std::sync::Arc::new);
     let model = LoadedModel::from_runtime(&args.runtime);
+    let generation_queue_depth = Arc::new(AtomicUsize::new(0));
+    let generation_limit = match args.adaptive_generation_min_concurrency {
+        Some(initial_limit) => {
+            GenerationConcurrencyController::adaptive(args.generation_concurrency, initial_limit)
+        }
+        None => GenerationConcurrencyController::fixed(args.generation_concurrency),
+    }
+    .with_local_stream_observer(local_stream_link, generation_queue_depth.clone());
     let stage_backend = Arc::new(StageOpenAiBackend {
         runtime: args.runtime,
         model,
@@ -548,14 +557,8 @@ fn embedded_openai_backend_with_state_kind(
             ))
         }),
         speculative: args.speculative,
-        generation_limit: Arc::new(match args.adaptive_generation_min_concurrency {
-            Some(initial_limit) => GenerationConcurrencyController::adaptive(
-                args.generation_concurrency,
-                initial_limit,
-            ),
-            None => GenerationConcurrencyController::fixed(args.generation_concurrency),
-        }),
-        generation_queue_depth: Arc::new(AtomicUsize::new(0)),
+        generation_limit: Arc::new(generation_limit),
+        generation_queue_depth,
         generation_queue_limit: args.generation_queue_capacity,
         generation_admission_timeout: Duration::from_secs(args.generation_admission_timeout_secs),
         generation_service_estimator: Arc::new(GenerationServiceEstimator::new(

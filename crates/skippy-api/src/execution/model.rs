@@ -205,6 +205,7 @@ pub(super) fn model_request(
             telemetry_level: telemetry.level,
             session_lifecycle_observer: None,
             receipts: None,
+            local_stream_mode: skippy_inference_api::LocalStreamMode::Legacy,
         },
         openai,
         open_events: ModelOpenEvents::Disabled,

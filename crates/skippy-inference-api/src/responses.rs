@@ -22,7 +22,7 @@ mod tools;
 mod truncation_tests;
 mod turn;
 
-pub(crate) use stream::obfuscation::pad_to_profile;
+pub use stream::obfuscation::pad_to_profile;
 
 pub use compaction::install_compaction_key;
 pub use continuation::ResponseContinuation;

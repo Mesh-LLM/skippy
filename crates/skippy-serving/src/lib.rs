@@ -13,6 +13,7 @@ mod grammar_bounds;
 pub mod kv_integration;
 pub mod kv_proto;
 mod listener;
+pub mod local_stream_link;
 pub mod readiness;
 pub mod receipts;
 pub mod runtime_state;
@@ -73,5 +74,6 @@ pub use frontend::{
 };
 #[cfg(feature = "test-support")]
 pub use frontend::{RegisteredRequestDefaultsProbe, register_request_defaults_probe};
+pub use local_stream_link::LocalStreamLink;
 pub use skippy_protocol::StageConfig;
 pub use tokenizer::{MAX_TOKENIZE_TOKENS, TokenizerCapability, TokenizerCapabilityError};
