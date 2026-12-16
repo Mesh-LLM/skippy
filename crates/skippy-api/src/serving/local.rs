@@ -207,6 +207,7 @@ impl LocalOpenAiOptions {
                     mtp_source,
                     recurrent_rollback_tokens: 0,
                     metrics_otlp_grpc: self.metrics_otlp_grpc.clone(),
+                    trace: Default::default(),
                     telemetry_queue_capacity: self.telemetry_queue_capacity,
                     telemetry_level: self.telemetry_level,
                     session_lifecycle_observer: None,

@@ -136,6 +136,7 @@ pub fn binary_stage_options(args: ServeBinaryArgs) -> Result<BinaryStageOptions>
         topology,
         bind_addr,
         metrics_otlp_grpc: args.metrics_otlp_grpc,
+        trace: Default::default(),
         telemetry_queue_capacity: args.telemetry_queue_capacity,
         telemetry_level: args.telemetry_level.into(),
         max_inflight: args.max_inflight,

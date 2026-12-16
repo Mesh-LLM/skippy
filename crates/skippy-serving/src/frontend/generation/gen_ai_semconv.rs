@@ -6,13 +6,10 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use skippy_metrics::semconv;
+use skippy_trace::genai::{GenAiOperation as TraceGenAiOperation, ProviderName, semconv};
 
 use super::InferenceGenerationIds;
 use crate::generation_stats::RequestShape;
-
-/// No well-known `gen_ai.provider.name` covers a self-hosted server.
-const PROVIDER_NAME: &str = "skippy";
 
 /// The `gen_ai.operation.name` values the generation path serves.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,8 +29,8 @@ impl GenAiOperation {
 
     const fn as_str(self) -> &'static str {
         match self {
-            Self::Chat => "chat",
-            Self::TextCompletion => "text_completion",
+            Self::Chat => TraceGenAiOperation::Chat.as_str(),
+            Self::TextCompletion => TraceGenAiOperation::TextCompletion.as_str(),
         }
     }
 }
@@ -61,7 +58,7 @@ pub(in crate::frontend) fn gen_ai_attrs(
         ),
         (
             semconv::GEN_AI_PROVIDER_NAME.to_string(),
-            json!(PROVIDER_NAME),
+            json!(ProviderName::Skippy.as_str()),
         ),
         (semconv::GEN_AI_RESPONSE_MODEL.to_string(), json!(model_id)),
         (

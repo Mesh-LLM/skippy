@@ -437,6 +437,7 @@ fn run_binary_stage(
         topology,
         bind_addr,
         metrics_otlp_grpc,
+        trace,
         telemetry_queue_capacity,
         telemetry_level,
         max_inflight,
@@ -479,8 +480,12 @@ fn run_binary_stage(
         None => false,
     };
     validate_config(&config, topology.as_ref())?;
-    let telemetry = Telemetry::new(
-        metrics_otlp_grpc,
+    let telemetry = Telemetry::new_with_options(
+        crate::telemetry::TelemetryOptions {
+            metrics_otlp_grpc,
+            metrics_otlp_http: trace.otlp_http,
+            extra_trace_sinks: trace.extra_sinks,
+        },
         telemetry_queue_capacity,
         config.clone(),
         telemetry_level,
