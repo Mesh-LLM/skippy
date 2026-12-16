@@ -7,13 +7,30 @@ use std::fmt::Write as _;
 use std::{path::Path, time::Instant};
 
 fn backend_with_disk(root: &Path, disk_bytes: u64) -> Result<StageOpenAiBackend> {
-    backend_with_delta_capture(root, disk_bytes, true)
+    backend_with_disk_options(root, disk_bytes, true, None)
 }
 
 fn backend_with_delta_capture(
     root: &Path,
     disk_bytes: u64,
     delta_capture: bool,
+) -> Result<StageOpenAiBackend> {
+    backend_with_disk_options(root, disk_bytes, delta_capture, None)
+}
+
+fn backend_with_disk_and_observer(
+    root: &Path,
+    disk_bytes: u64,
+    observer: Option<Arc<dyn crate::kv_integration::KvLifecycleObserver>>,
+) -> Result<StageOpenAiBackend> {
+    backend_with_disk_options(root, disk_bytes, true, observer)
+}
+
+fn backend_with_disk_options(
+    root: &Path,
+    disk_bytes: u64,
+    delta_capture: bool,
+    observer: Option<Arc<dyn crate::kv_integration::KvLifecycleObserver>>,
 ) -> Result<StageOpenAiBackend> {
     let (mut backend, _) = recurrent_test_backend(
         "native-durable-prefix",
@@ -42,10 +59,122 @@ fn backend_with_delta_capture(
         &backend.config,
         &backend.runtime,
         Some(manager),
-        None,
+        observer,
     )?
     .map(Arc::new);
+    backend
+        .iteration_scheduler
+        .set_shutdown_flush(backend.kv.clone());
     Ok(backend)
+}
+
+#[derive(Default)]
+struct RecordingFlushObserver(Mutex<Vec<crate::kv_integration::KvLifecycleEvent>>);
+
+impl crate::kv_integration::KvLifecycleObserver for RecordingFlushObserver {
+    fn observe(&self, event: crate::kv_integration::KvLifecycleEvent) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+#[test]
+#[ignore = "requires SKIPPY_RECURRENT_CACHE_TEST_MODEL and _LAYERS; run explicitly with --ignored"]
+fn shutdown_flush_makes_hot_prefix_survive_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let tokens = [1, 2, 3, 4, 5, 6, 7, 8].repeat(8);
+    let inputs = [11, 12, 13, 14];
+    let observer = Arc::new(RecordingFlushObserver::default());
+    let stored = {
+        let backend = backend_with_disk_and_observer(root.path(), 1 << 30, Some(observer.clone()))?;
+        let kv = backend.kv.as_ref().expect("disk cache enabled").clone();
+        let stored = identity(&backend, &tokens);
+        let predictions;
+        {
+            let mut runtime = backend.runtime.lock().unwrap();
+            runtime.prefill("source", &tokens)?;
+            let record = kv
+                .record_resident_prefix_for_idle_capture(&mut runtime, "source", &stored, &tokens)?
+                .expect("native checkpoint captured");
+            assert!(record.stored);
+            // Keep the prefix hot for the flush instead of letting the idle
+            // capture persist it first.
+            runtime.cancel_prefix_captures();
+            predictions = inputs
+                .iter()
+                .map(|&token| runtime.decode("source", token))
+                .collect::<Result<Vec<_>>>()?;
+        }
+        drop(kv);
+        if backend
+            .kv
+            .as_ref()
+            .unwrap()
+            .l3
+            .as_ref()
+            .unwrap()
+            .locate_longest(&stored.namespace, &tokens, 1)?
+            .is_some()
+        {
+            eprintln!(
+                "SKIP: the idle capture already persisted the {}-token prefix before shutdown",
+                tokens.len()
+            );
+            return Ok(());
+        }
+        let stopped = Instant::now();
+        // Dropping the backend stops its scheduler, whose shutdown flush
+        // offers the hot prefix, then drains the durable writer.
+        drop(backend);
+        eprintln!("shutdown with flush took {:?}", stopped.elapsed());
+        predictions
+    };
+    let events = observer.0.lock().unwrap();
+    let [
+        crate::kv_integration::KvLifecycleEvent::ShutdownFlush {
+            captured,
+            skipped_durable,
+            skipped_min_tokens,
+            skipped_budget,
+            failed,
+            bytes,
+            elapsed_ms,
+        },
+    ] = events.as_slice()
+    else {
+        anyhow::bail!("expected one shutdown flush event, saw {events:?}");
+    };
+    eprintln!(
+        "shutdown flush: {captured} captured, {skipped_durable} durable, {skipped_min_tokens} short,          {skipped_budget} over budget, {failed} failed, {bytes} bytes in {elapsed_ms} ms"
+    );
+    assert_eq!(*captured, 1, "the hot prefix is offered to the writer");
+    assert_eq!(*failed, 0);
+    assert!(*bytes > 0);
+
+    let backend = backend_with_disk(root.path(), 1 << 30)?;
+    let restarted = identity(&backend, &tokens);
+    let kv = backend
+        .kv
+        .as_ref()
+        .expect("disk cache enabled after restart");
+    let mut runtime = backend.runtime.lock().unwrap();
+    let restored = kv
+        .restore_exact_state(&mut runtime, "restarted", &[restarted])?
+        .expect("fresh runtime must restore the flushed prefix from L3");
+    assert_eq!(restored.source, "l3");
+    assert_eq!(restored.token_count, tokens.len());
+    assert_eq!(
+        runtime.canonical_session_position("restarted")?,
+        tokens.len() as u64
+    );
+    let actual = inputs
+        .iter()
+        .map(|&token| runtime.decode("restarted", token))
+        .collect::<Result<Vec<_>>>()?;
+    assert_eq!(
+        actual, stored,
+        "fixed-input continuation changed after the shutdown flush and L3 restore"
+    );
+    Ok(())
 }
 
 fn identity(
