@@ -79,6 +79,7 @@ pub struct InferenceRequestContext {
     backend_lease: Option<crate::model_dispatch::BackendLease>,
     receipt: Option<crate::receipts::ReceiptRequest>,
     request_class: crate::InferenceRequestClass,
+    trace_context: Option<skippy_trace::SpanContext>,
 }
 
 impl InferenceRequestContext {
@@ -161,6 +162,17 @@ impl InferenceRequestContext {
         self.request_class
     }
 
+    /// Attach an inbound or caller-supplied W3C Trace Context for span parenting.
+    pub fn with_trace_context(mut self, trace_context: Option<skippy_trace::SpanContext>) -> Self {
+        self.trace_context = trace_context;
+        self
+    }
+
+    /// Return the W3C Trace Context associated with this request, if any.
+    pub fn trace_context(&self) -> Option<&skippy_trace::SpanContext> {
+        self.trace_context.as_ref()
+    }
+
     /// Return the frontend request identifier when the caller supplied one.
     pub fn request_id(&self) -> Option<RequestId> {
         self.request_id
@@ -208,6 +220,7 @@ impl Default for InferenceRequestContext {
             backend_lease: None,
             receipt: None,
             request_class: crate::InferenceRequestClass::default(),
+            trace_context: None,
         }
     }
 }

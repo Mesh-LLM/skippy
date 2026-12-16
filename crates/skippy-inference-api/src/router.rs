@@ -40,7 +40,7 @@ use crate::{
         InferenceFrontendRoute, InferenceLifecycleContext, InferenceLifecycleEvent,
         InferenceLifecycleObserver, InferenceRequestMethod, InferenceUsage,
         client_nonce_from_headers_or_generate, request_id_from_headers_or_generate,
-        request_id_response_header,
+        request_id_response_header, trace_context_from_headers,
     },
     models::ModelsResponse,
     request_lifecycle::RequestLifecycle,
@@ -1215,6 +1215,7 @@ pub(crate) fn plain_request_context(
 ) -> InferenceRequestContext {
     InferenceRequestContext::with_request_id(request_id)
         .with_request_class(crate::InferenceRequestClass::from_headers(headers))
+        .with_trace_context(trace_context_from_headers(headers))
 }
 
 pub(crate) fn request_context(
@@ -1225,7 +1226,8 @@ pub(crate) fn request_context(
 ) -> InferenceRequestContext {
     let mut context = InferenceRequestContext::with_request_id(lifecycle.request_id)
         .with_receipt(lifecycle.receipt)
-        .with_request_class(class);
+        .with_request_class(class)
+        .with_trace_context(lifecycle.trace_context.clone());
     if let Some(id) = crate::http_exchange::current_host_exchange_id() {
         context.publish_exchange_id(id);
     }
@@ -1331,7 +1333,8 @@ async fn frontend_lifecycle_middleware(
     )
     .with_receipt(crate::receipts::ReceiptRequest::from_headers(
         request.headers(),
-    ));
+    ))
+    .with_trace_context(trace_context_from_headers(request.headers()));
     request.extensions_mut().insert(request_id);
     request.extensions_mut().insert(context.clone());
     let mut lifecycle =

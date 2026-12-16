@@ -6160,6 +6160,7 @@ dependencies = [
  "sha2 0.10.9",
  "skippy-events",
  "skippy-guardrails",
+ "skippy-trace",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tower",
