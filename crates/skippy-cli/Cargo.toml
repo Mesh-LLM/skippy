@@ -54,3 +54,6 @@ skippy-api = { path = "../skippy-api", version = "0.80.0", features = ["onnx-cor
 [dev-dependencies]
 skippy-native-runtime = { path = "../skippy-native-runtime", version = "0.80.0" }
 serde_json.workspace = true
+
+[lints]
+workspace = true
