@@ -110,6 +110,14 @@ impl RuntimeState {
             })
     }
 
+    /// Drop every queued capture, started or not. A shutdown flush offers
+    /// the same prefixes itself and must not run a half-finished copy after
+    /// them.
+    pub(crate) fn cancel_prefix_captures(&mut self) {
+        self.prefix_capture = None;
+        self.next_prefix_capture = None;
+    }
+
     /// The pending capture as the step policy prices its next step: a request's
     /// prompt boundary is worth a turn's end, a grid boundary is background
     /// work. None while no capture may run or its next step is not laid out

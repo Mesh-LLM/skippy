@@ -40,6 +40,7 @@ use crate::frontend::admission::DECODE_BATCH_HEADROOM_TOKENS;
 use crate::frontend::generation::TokenControl;
 use crate::frontend::generation::generation_queue_full_error;
 use crate::frontend::util::openai_backend_error;
+use crate::kv_integration::KvStageIntegration;
 use crate::kv_integration::scheduling::CacheSchedulingPolicy;
 use crate::runtime_state::panic_recovery::lock_runtime;
 use crate::runtime_state::{RuntimeIterationBatchRequest, RuntimeSessionAlignStats, RuntimeState};
@@ -149,6 +150,9 @@ struct IterationSchedulerShared {
     direct_sessions: Arc<DirectSessions>,
     owner_count: AtomicUsize,
     worker: Mutex<Option<JoinHandle<()>>>,
+    /// Set by the backend once its KV integration exists; the worker takes it
+    /// at its first stop, so the flush runs once per worker.
+    shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>>,
 }
 
 struct ScheduledRequest {
@@ -453,6 +457,13 @@ struct SchedulerWorker {
     last_served_direct: bool,
     last_served_cache_runtime: bool,
     last_emitted_lifecycle_counters: (u64, u64, u64, u64),
+    /// The stage's KV integration while a shutdown flush is still owed. The
+    /// worker keeps its own reference because the backend that owns the
+    /// integration may drop it before this scheduler.
+    shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>>,
+    /// Shutdown began: a panic after this point must not restart the loop,
+    /// or the thread joining this worker would wait forever.
+    stopping: bool,
 }
 
 impl IterationScheduler {
@@ -633,6 +644,8 @@ impl IterationScheduler {
         let (commands, receiver) = std_mpsc::sync_channel(command_queue_capacity);
         let direct_sessions = Arc::new(DirectSessions::default());
         let worker_direct_sessions = Arc::clone(&direct_sessions);
+        let shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>> = Arc::default();
+        let worker_shutdown_flush = Arc::clone(&shutdown_flush);
         // The worker outlives whatever constructs it, so its span hangs off
         // the process root rather than the setup section that starts it.
         let scheduler_span = ActiveSpan::start_under_process(
@@ -673,6 +686,8 @@ impl IterationScheduler {
                     last_served_direct: false,
                     last_served_cache_runtime: false,
                     last_emitted_lifecycle_counters: (0, 0, 0, 0),
+                    shutdown_flush: worker_shutdown_flush,
+                    stopping: false,
                 }
                 .run();
             })
@@ -687,8 +702,60 @@ impl IterationScheduler {
                 direct_sessions,
                 owner_count: AtomicUsize::new(1),
                 worker: Mutex::new(Some(worker)),
+                shutdown_flush,
             }),
         })
+    }
+
+    /// Hand the worker the stage's KV integration for its shutdown flush.
+    /// Call it before the owner of the integration can go away; a worker
+    /// that already stopped keeps nothing from this call.
+    pub(crate) fn set_shutdown_flush(&self, kv: Option<Arc<KvStageIntegration>>) {
+        let mut slot = self
+            .shared
+            .shutdown_flush
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = kv;
+    }
+
+    /// Stop the worker and wait up to `timeout` for it to finish its shutdown
+    /// flush and exit. False when it is still running: the last scheduler
+    /// handle's drop then joins it without a bound.
+    pub(crate) fn shutdown_and_join(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.shared.commands.try_send(SchedulerCommand::Shutdown) {
+                // A disconnected queue means the worker already left its loop.
+                Ok(()) | Err(std_mpsc::TrySendError::Disconnected(_)) => break,
+                Err(std_mpsc::TrySendError::Full(_)) => {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+        let mut worker = self
+            .shared
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match worker.as_ref() {
+                None => return true,
+                Some(handle) if handle.is_finished() => {
+                    let _ = worker.take().map(JoinHandle::join);
+                    return true;
+                }
+                Some(_) => {
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
     }
 
     pub(super) fn generate(
@@ -1156,12 +1223,33 @@ impl Drop for IterationScheduler {
     }
 }
 
+/// The scheduler handle an unload stops through: it sends the shutdown the
+/// worker answers with its prefix flush, and waits for that worker.
+#[derive(Clone)]
+pub struct StageShutdown(IterationScheduler);
+
+impl StageShutdown {
+    pub(crate) fn new(scheduler: IterationScheduler) -> Self {
+        Self(scheduler)
+    }
+
+    /// Stop the worker and wait up to `timeout` for its shutdown flush and
+    /// exit. False when the worker is still running; the last handle's drop
+    /// then joins it without a bound. The wait must exceed the flush's own
+    /// deadline (`kv_cache.flush_timeout_ms`).
+    pub fn flush_and_join(&self, timeout: Duration) -> bool {
+        self.0.shutdown_and_join(timeout)
+    }
+}
+
 impl SchedulerWorker {
     fn run(mut self) {
         // A panic must not end the worker: every later request would find a
         // disconnected command channel and never reach the runtime lock's
         // recovery. Fail the work that was in flight, then keep serving the
-        // commands the panic never touched.
+        // commands the panic never touched. After a shutdown began there is
+        // nothing left to serve, and the thread joining this worker waits
+        // for it to leave.
         while catch_unwind(AssertUnwindSafe(|| self.run_loop())).is_err() {
             if let Some(telemetry) = self.telemetry.as_ref() {
                 telemetry.emit(
@@ -1176,7 +1264,32 @@ impl SchedulerWorker {
                 "iteration scheduler worker panicked",
             ));
             self.cache_runtime_queue.clear();
+            if self.stopping {
+                break;
+            }
         }
+    }
+
+    /// The stop every exit shares: flush the hot resident prefixes once, on
+    /// this thread, before the requests in flight are failed and the runtime
+    /// is released with them.
+    fn begin_shutdown(&mut self) {
+        self.stopping = true;
+        let kv = self
+            .shutdown_flush
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(kv) = kv else {
+            return;
+        };
+        let Some(limits) = kv.shutdown_flush_limits() else {
+            return;
+        };
+        let mut runtime = lock_runtime(&self.runtime);
+        // A queued capture would redo a copy this flush makes itself.
+        runtime.cancel_prefix_captures();
+        kv.flush_resident_prefixes(&mut runtime, limits);
     }
 
     fn run_loop(&mut self) {
@@ -1191,12 +1304,16 @@ impl SchedulerWorker {
             for _ in 0..self.max_commands_per_turn {
                 match self.commands.try_recv() {
                     Ok(SchedulerCommand::Shutdown) => {
+                        self.begin_shutdown();
                         self.fail_all(InferenceError::backend("iteration scheduler stopped"));
                         return;
                     }
                     Ok(command) => self.handle_command(command),
                     Err(std_mpsc::TryRecvError::Empty) => break,
-                    Err(std_mpsc::TryRecvError::Disconnected) => return,
+                    Err(std_mpsc::TryRecvError::Disconnected) => {
+                        self.begin_shutdown();
+                        return;
+                    }
                 }
             }
             if self.requests.is_empty()

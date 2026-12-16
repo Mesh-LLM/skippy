@@ -151,22 +151,41 @@ impl DurableSpillSender {
         }
     }
 
+    ///
+    /// `wait_until` bounds how long a full queue is retried. The idle capture
+    /// path passes `None` and drops the copy; a shutdown flush, which has
+    /// nowhere to try again, waits for the writer instead.
     pub(in crate::kv_integration) fn send_reserved(
         &self,
         pending: PendingDurableSpill,
         reservation: DurableSpillReservation,
         claim: super::super::resident_offload::NativeOffloadClaim,
+        wait_until: Option<std::time::Instant>,
     ) -> bool {
         if pending.payload.byte_len() > reservation.bytes {
             return false;
         }
-        self.tx
-            .try_send(QueuedDurableSpill {
-                pending,
-                _reservation: reservation,
-                _native_claim: Some(claim),
-            })
-            .is_ok()
+        let mut queued = QueuedDurableSpill {
+            pending,
+            _reservation: reservation,
+            _native_claim: Some(claim),
+        };
+        let Some(deadline) = wait_until else {
+            return self.tx.try_send(queued).is_ok();
+        };
+        loop {
+            match self.tx.try_send(queued) {
+                Ok(()) => return true,
+                Err(std::sync::mpsc::TrySendError::Full(back)) => {
+                    queued = back;
+                    if std::time::Instant::now() >= deadline {
+                        return false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
+            }
+        }
     }
 
     /// Queue one spill without ever blocking the serving worker.

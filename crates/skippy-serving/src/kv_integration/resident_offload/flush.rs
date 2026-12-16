@@ -1,0 +1,480 @@
+//! Bounded flush of the hottest resident prefixes to the durable tier when
+//! the stage stops serving. Shutdown is the last chance to keep a prefix, so
+//! the entries that cost the most to recompute go first and the flush stops
+//! at its byte budget or its deadline, whichever comes first.
+
+use std::time::{Duration, Instant};
+
+use super::*;
+
+/// Capture bytes one flush may offer when `flush_budget_bytes` is unset.
+pub(crate) const DEFAULT_FLUSH_BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
+/// Wall clock of one flush's capture phase when `flush_timeout_ms` is unset.
+/// The durable writer's drain follows it, so this stays well under the
+/// harness SIGTERM grace, which ends the process outright.
+pub(crate) const DEFAULT_FLUSH_TIMEOUT: Duration = Duration::from_millis(5_000);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FlushLimits {
+    pub(crate) budget_bytes: u64,
+    pub(crate) timeout: Duration,
+}
+
+impl FlushLimits {
+    /// `None` when the operator turned the flush off.
+    pub(crate) fn resolve(cache: &skippy_protocol::StageKvCacheConfig) -> Option<Self> {
+        cache.flush_on_shutdown.then_some(Self {
+            budget_bytes: cache
+                .flush_budget_bytes
+                .map_or(DEFAULT_FLUSH_BUDGET_BYTES, NonZeroU64::get),
+            timeout: cache
+                .flush_timeout_ms
+                .map_or(DEFAULT_FLUSH_TIMEOUT, |ms| Duration::from_millis(ms.get())),
+        })
+    }
+}
+
+/// One resident entry the flush may offer, copied out of the radix so the
+/// capture loop never holds the radix lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FlushCandidate {
+    pub(crate) namespace: String,
+    pub(crate) tokens: Vec<i32>,
+    pub(crate) token_count: u64,
+    pub(crate) logical_bytes: u64,
+    pub(crate) recompute_cost: u64,
+    pub(crate) last_used: u64,
+}
+
+impl From<&skippy_cache::RadixEvictionCandidate<RadixResidentEntry>> for FlushCandidate {
+    fn from(entry: &skippy_cache::RadixEvictionCandidate<RadixResidentEntry>) -> Self {
+        Self {
+            namespace: entry.namespace.clone(),
+            tokens: entry.tokens.clone(),
+            token_count: entry.value.token_count,
+            logical_bytes: entry.logical_bytes,
+            recompute_cost: entry.value.recompute_cost,
+            last_used: entry.last_used,
+        }
+    }
+}
+
+/// The entries a flush offers, in capture order, and why it left the rest.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShutdownFlushPlan {
+    pub(crate) captures: Vec<FlushCandidate>,
+    pub(crate) skipped_min_tokens: usize,
+    pub(crate) skipped_durable: usize,
+    pub(crate) skipped_budget: usize,
+}
+
+/// Order resident entries for a shutdown flush.
+///
+/// Entries are ordered by recompute cost, then token count, then recency,
+/// so the most expensive prefix to recreate is offered first. An entry is
+/// skipped when it is shorter than `min_tokens`, already durable
+/// (`durable_len` returns a recorded length covering it), or does not fit
+/// in `budget_bytes`; a smaller entry behind an oversize one still may.
+pub(crate) fn plan_shutdown_flush(
+    candidates: Vec<FlushCandidate>,
+    durable_len: impl Fn(&FlushCandidate) -> Option<u64>,
+    min_tokens: u64,
+    budget_bytes: u64,
+) -> ShutdownFlushPlan {
+    let mut ordered = candidates;
+    ordered.sort_by(|a, b| {
+        b.recompute_cost
+            .cmp(&a.recompute_cost)
+            .then_with(|| b.token_count.cmp(&a.token_count))
+            .then_with(|| b.last_used.cmp(&a.last_used))
+            .then_with(|| a.namespace.cmp(&b.namespace))
+            .then_with(|| a.tokens.cmp(&b.tokens))
+    });
+    let mut plan = ShutdownFlushPlan::default();
+    let mut offered_bytes = 0u64;
+    let mut seen = BTreeSet::new();
+    for candidate in ordered {
+        if !seen.insert((candidate.namespace.clone(), candidate.tokens.clone())) {
+            continue;
+        }
+        if candidate.token_count < min_tokens {
+            plan.skipped_min_tokens += 1;
+        } else if durable_len(&candidate).is_some_and(|len| len >= candidate.token_count) {
+            plan.skipped_durable += 1;
+        } else if offered_bytes.saturating_add(candidate.logical_bytes) > budget_bytes {
+            plan.skipped_budget += 1;
+        } else {
+            offered_bytes += candidate.logical_bytes;
+            plan.captures.push(candidate);
+        }
+    }
+    plan
+}
+
+/// How a flush ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShutdownFlushOutcome {
+    /// The stage keeps no resident prefixes, has no durable tier or writer,
+    /// or the flush is off; nothing was offered.
+    Disabled,
+    /// The deadline arrived with entries still to offer.
+    TimedOut,
+    /// Every planned entry was offered.
+    Complete,
+}
+
+/// Counters for one flush. `bytes` sums the logical bytes of the entries
+/// offered; the durable writer completes them after the capture phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShutdownFlushSummary {
+    pub(crate) outcome: ShutdownFlushOutcome,
+    pub(crate) captured: usize,
+    pub(crate) skipped_durable: usize,
+    pub(crate) skipped_min_tokens: usize,
+    pub(crate) skipped_budget: usize,
+    pub(crate) failed: usize,
+    pub(crate) bytes: u64,
+    pub(crate) elapsed_ms: u64,
+}
+
+impl ShutdownFlushSummary {
+    fn disabled() -> Self {
+        Self {
+            outcome: ShutdownFlushOutcome::Disabled,
+            captured: 0,
+            skipped_durable: 0,
+            skipped_min_tokens: 0,
+            skipped_budget: 0,
+            failed: 0,
+            bytes: 0,
+            elapsed_ms: 0,
+        }
+    }
+}
+
+/// What became of one offered entry.
+enum ShutdownCapture {
+    /// The copy reached the durable writer's queue.
+    Queued(u64),
+    /// A record already covers the prefix.
+    AlreadyDurable,
+    /// The prefix was not offered to the writer.
+    Failed,
+}
+
+impl KvStageIntegration {
+    /// Offer the hottest resident prefixes to the durable writer before the
+    /// stage stops. Runs on the thread that owns `runtime`; the durable
+    /// writer drains what was queued when the stage's record worker drops.
+    pub(crate) fn flush_resident_prefixes(
+        &self,
+        runtime: &mut RuntimeState,
+        limits: FlushLimits,
+    ) -> ShutdownFlushSummary {
+        if !self.records_resident_prefixes() || self.l3.is_none() || self.durable_sender().is_none()
+        {
+            return ShutdownFlushSummary::disabled();
+        }
+        let started = Instant::now();
+        let deadline = started + limits.timeout;
+        let expects_native_kv = self
+            .loaded_memory_cache
+            .is_some_and(|capabilities| capabilities.resident_attention);
+        let candidates = self
+            .radix
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resident_eviction_candidates();
+        let plan = plan_shutdown_flush(
+            candidates.iter().map(FlushCandidate::from).collect(),
+            |candidate| {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                self.durable_prefix_len(candidate, expects_native_kv)
+            },
+            self.checkpoint_policy.min_tokens,
+            limits.budget_bytes,
+        );
+        let mut summary = ShutdownFlushSummary {
+            outcome: ShutdownFlushOutcome::Complete,
+            captured: 0,
+            skipped_durable: plan.skipped_durable,
+            skipped_min_tokens: plan.skipped_min_tokens,
+            skipped_budget: plan.skipped_budget,
+            failed: 0,
+            bytes: 0,
+            elapsed_ms: 0,
+        };
+        for candidate in &plan.captures {
+            if Instant::now() >= deadline {
+                summary.outcome = ShutdownFlushOutcome::TimedOut;
+                break;
+            }
+            match self.capture_for_shutdown(runtime, candidate, deadline) {
+                ShutdownCapture::Queued(bytes) => {
+                    summary.captured += 1;
+                    summary.bytes += bytes;
+                }
+                ShutdownCapture::AlreadyDurable => summary.skipped_durable += 1,
+                ShutdownCapture::Failed => summary.failed += 1,
+            }
+        }
+        summary.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.notify_kv_lifecycle(KvLifecycleEvent::ShutdownFlush {
+            captured: summary.captured,
+            skipped_durable: summary.skipped_durable,
+            skipped_min_tokens: summary.skipped_min_tokens,
+            skipped_budget: summary.skipped_budget,
+            failed: summary.failed,
+            bytes: summary.bytes,
+            elapsed_ms: summary.elapsed_ms,
+        });
+        tracing::info!(
+            captured = summary.captured,
+            skipped_durable = summary.skipped_durable,
+            skipped_min_tokens = summary.skipped_min_tokens,
+            skipped_budget = summary.skipped_budget,
+            failed = summary.failed,
+            bytes = summary.bytes,
+            elapsed_ms = summary.elapsed_ms,
+            outcome = ?summary.outcome,
+            "resident prefix shutdown flush"
+        );
+        summary
+    }
+
+    /// The recorded length of the longest durable record covering this
+    /// prefix, probing the disk index once for its exact length.
+    fn durable_prefix_len(
+        &self,
+        candidate: &FlushCandidate,
+        expects_native_kv: bool,
+    ) -> Option<u64> {
+        if self
+            .durable_sender()?
+            .has_native_checkpoint(&candidate.namespace, &candidate.tokens)
+        {
+            return Some(candidate.token_count);
+        }
+        let location = self
+            .l3
+            .as_ref()?
+            .locate_longest(&candidate.namespace, &candidate.tokens, 1)
+            .ok()
+            .flatten()?;
+        let restorable =
+            !expects_native_kv || location.native_kv_passthrough || location.cachegen_kv;
+        (location.token_count >= candidate.token_count && restorable)
+            .then_some(location.token_count)
+    }
+
+    /// Copy one resident prefix to the durable writer, reusing the active
+    /// session's lane or the idle capture lane as the idle capture does.
+    fn capture_for_shutdown(
+        &self,
+        runtime: &mut RuntimeState,
+        candidate: &FlushCandidate,
+        deadline: Instant,
+    ) -> ShutdownCapture {
+        const IDLE_SESSION: &str = "native-prefix-durable-capture";
+        let mut capture = None;
+        let active = runtime.active_session_id();
+        let session = match active.as_deref() {
+            Some(session) => session,
+            None => {
+                if let Err(error) = runtime.ensure_session_active(IDLE_SESSION) {
+                    tracing::debug!(%error, "shutdown prefix flush could not acquire idle lane");
+                    return ShutdownCapture::Failed;
+                }
+                IDLE_SESSION
+            }
+        };
+        let mut queued = false;
+        loop {
+            match self.advance_prefix_capture(
+                runtime,
+                session,
+                &candidate.namespace,
+                &candidate.tokens,
+                &mut capture,
+                Some(deadline),
+            ) {
+                Ok(std::ops::ControlFlow::Continue(_)) => {}
+                Ok(std::ops::ControlFlow::Break(committed)) => {
+                    queued = committed;
+                    break;
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "shutdown prefix capture abandoned");
+                    break;
+                }
+            }
+        }
+        if active.is_none()
+            && let Err(error) = runtime.drop_session_timed(IDLE_SESSION)
+        {
+            tracing::debug!(%error, "shutdown prefix flush could not release idle lane");
+        }
+        if queued {
+            return ShutdownCapture::Queued(candidate.logical_bytes);
+        }
+        match self.durable_sender() {
+            Some(sender)
+                if sender.has_native_checkpoint(&candidate.namespace, &candidate.tokens) =>
+            {
+                ShutdownCapture::AlreadyDurable
+            }
+            _ => ShutdownCapture::Failed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skippy_protocol::{StageKvCacheConfig, StageKvCacheMode, StageKvRetention};
+
+    fn candidate(
+        namespace: &str,
+        tokens: &[i32],
+        bytes: u64,
+        cost: u64,
+        last_used: u64,
+    ) -> FlushCandidate {
+        FlushCandidate {
+            namespace: namespace.to_owned(),
+            tokens: tokens.to_vec(),
+            token_count: tokens.len() as u64,
+            logical_bytes: bytes,
+            recompute_cost: cost,
+            last_used,
+        }
+    }
+
+    fn offered(plan: &ShutdownFlushPlan) -> Vec<Vec<i32>> {
+        plan.captures
+            .iter()
+            .map(|entry| entry.tokens.clone())
+            .collect()
+    }
+
+    #[test]
+    fn shutdown_flush_offers_the_costliest_prefix_first() {
+        let plan = plan_shutdown_flush(
+            vec![
+                candidate("m", &[1, 1], 10, 5, 9),
+                candidate("m", &[2, 2], 10, 5, 3),
+                candidate("m", &[3, 3], 10, 5, 3),
+                candidate("m", &[4], 10, 5, 1),
+                candidate("m", &[5], 10, 2, 9),
+            ],
+            |_| None,
+            1,
+            u64::MAX,
+        );
+        // Equal cost and length order by recency, then by tokens.
+        assert_eq!(
+            offered(&plan),
+            [vec![1, 1], vec![2, 2], vec![3, 3], vec![4], vec![5]]
+        );
+        assert_eq!(
+            (
+                plan.skipped_min_tokens,
+                plan.skipped_durable,
+                plan.skipped_budget
+            ),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn shutdown_flush_keeps_one_entry_per_prefix() {
+        let plan = plan_shutdown_flush(
+            vec![
+                candidate("m", &[1], 10, 5, 1),
+                candidate("m", &[1], 10, 5, 1),
+            ],
+            |_| None,
+            1,
+            u64::MAX,
+        );
+        assert_eq!(offered(&plan), [vec![1]]);
+    }
+
+    #[test]
+    fn shutdown_flush_skips_short_and_durable_entries_before_the_budget() {
+        let plan = plan_shutdown_flush(
+            vec![
+                candidate("m", &[1, 1], 100, 9, 1),
+                candidate("m", &[2, 2, 2], 30, 8, 1),
+                candidate("m", &[3], 10, 7, 1),
+                candidate("m", &[4, 4], 30, 6, 1),
+                candidate("m", &[5, 5, 5], 30, 5, 1),
+            ],
+            |entry| (entry.tokens == [2, 2, 2]).then_some(3),
+            2,
+            60,
+        );
+        // [1 1] exceeds the budget on its own; [2 2 2] is already durable;
+        // [3] is too short; the smaller entries behind the oversize one fit.
+        assert_eq!(offered(&plan), [vec![4, 4], vec![5, 5, 5]]);
+        assert_eq!(plan.skipped_min_tokens, 1);
+        assert_eq!(plan.skipped_durable, 1);
+        assert_eq!(plan.skipped_budget, 1);
+    }
+
+    #[test]
+    fn a_durable_ancestor_shorter_than_the_entry_does_not_cover_it() {
+        let plan = plan_shutdown_flush(
+            vec![candidate("m", &[1, 2, 3], 10, 1, 1)],
+            |entry| Some(entry.token_count - 1),
+            1,
+            u64::MAX,
+        );
+        assert_eq!(offered(&plan), [vec![1, 2, 3]]);
+        assert_eq!(plan.skipped_durable, 0);
+    }
+
+    #[test]
+    fn flush_limits_resolve_the_documented_defaults() {
+        let mut cache = StageKvCacheConfig {
+            mode: StageKvCacheMode::LookupRecord,
+            max_entries: 0,
+            max_bytes: 0,
+            l2_max_bytes: 0,
+            l1_checkpoint_max_bytes: None,
+            exact_max_bytes: None,
+            codec: Default::default(),
+            min_tokens: 1,
+            shared_prefix_stride_tokens: 1,
+            shared_prefix_record_limit: 1,
+            prefill_admission: Default::default(),
+            retention: StageKvRetention::default(),
+            persistence: None,
+            flush_on_shutdown: true,
+            flush_budget_bytes: None,
+            flush_timeout_ms: None,
+        };
+        assert_eq!(
+            FlushLimits::resolve(&cache),
+            Some(FlushLimits {
+                budget_bytes: DEFAULT_FLUSH_BUDGET_BYTES,
+                timeout: DEFAULT_FLUSH_TIMEOUT,
+            })
+        );
+        assert_eq!(DEFAULT_FLUSH_BUDGET_BYTES, 1 << 30);
+        assert_eq!(DEFAULT_FLUSH_TIMEOUT, Duration::from_millis(5_000));
+        cache.flush_budget_bytes = NonZeroU64::new(64);
+        cache.flush_timeout_ms = NonZeroU64::new(250);
+        assert_eq!(
+            FlushLimits::resolve(&cache),
+            Some(FlushLimits {
+                budget_bytes: 64,
+                timeout: Duration::from_millis(250),
+            })
+        );
+        cache.flush_on_shutdown = false;
+        assert_eq!(FlushLimits::resolve(&cache), None);
+    }
+}

@@ -29,7 +29,7 @@ fn native_spill_queue_full_and_disconnect_release_bytes_and_claims() {
         let claim = NativeOffloadClaim::acquire(&claims, "native-test", &[token]).unwrap();
         let reservation = sender.try_reserve(16).unwrap();
         assert_eq!(
-            sender.send_reserved(pending(token, 16), reservation, claim),
+            sender.send_reserved(pending(token, 16), reservation, claim, None),
             accepted
         );
         assert_eq!(sender.held_bytes.load(Ordering::Acquire), 16);
@@ -41,7 +41,7 @@ fn native_spill_queue_full_and_disconnect_release_bytes_and_claims() {
     drop(active);
     drop(rx);
     let claim = NativeOffloadClaim::acquire(&claims, "native-test", &[1]).unwrap();
-    assert!(!sender.send_reserved(pending(1, 16), sender.try_reserve(16).unwrap(), claim));
+    assert!(!sender.send_reserved(pending(1, 16), sender.try_reserve(16).unwrap(), claim, None));
     assert_eq!(sender.held_bytes.load(Ordering::Acquire), 0);
     assert!(claims.lock().unwrap().is_empty());
     assert!(sender.try_reserve(64).is_some());
@@ -53,7 +53,7 @@ fn native_spill_underestimated_payload_releases_reservation_and_claim() {
     let sender = DurableSpillSender::new(tx, 64);
     let claims = Arc::new(Mutex::new(BTreeSet::new()));
     let claim = NativeOffloadClaim::acquire(&claims, "native-test", &[1]).unwrap();
-    assert!(!sender.send_reserved(pending(1, 17), sender.try_reserve(16).unwrap(), claim));
+    assert!(!sender.send_reserved(pending(1, 17), sender.try_reserve(16).unwrap(), claim, None));
     assert_eq!(sender.held_bytes.load(Ordering::Acquire), 0);
     assert!(claims.lock().unwrap().is_empty());
     assert!(matches!(
@@ -80,7 +80,7 @@ fn native_spill_blocked_and_refused_write_retains_then_releases_credits() {
     let sender = sender.unwrap();
     let claims = Arc::new(Mutex::new(BTreeSet::new()));
     let claim = NativeOffloadClaim::acquire(&claims, "native-test", &[1]).unwrap();
-    assert!(sender.send_reserved(pending(1, 64), sender.try_reserve(64).unwrap(), claim));
+    assert!(sender.send_reserved(pending(1, 64), sender.try_reserve(64).unwrap(), claim, None));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while received.load(Ordering::Acquire) == 0 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(2));

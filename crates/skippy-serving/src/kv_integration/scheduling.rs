@@ -127,6 +127,9 @@ mod tests {
                 prefill_admission: admission,
                 retention: Default::default(),
                 persistence: None,
+                flush_on_shutdown: true,
+                flush_budget_bytes: None,
+                flush_timeout_ms: None,
             }),
             ..StageConfig::default()
         };

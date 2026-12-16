@@ -935,6 +935,20 @@ pub struct StageKvCacheConfig {
     /// tiers are admitted, so unset does not keep prefixes in process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence: Option<CachePersistencePolicy>,
+    /// Whether a model unload or server stop copies hot resident prefixes to
+    /// the disk tier before the runtime goes away. The copy is bounded by
+    /// `flush_budget_bytes` and `flush_timeout_ms`. It costs nothing without
+    /// an active disk tier.
+    #[serde(default = "default_true")]
+    pub flush_on_shutdown: bool,
+    /// Capture bytes one shutdown flush may offer in total; None uses 1 GiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flush_budget_bytes: Option<NonZeroU64>,
+    /// Wall-clock limit of one shutdown flush's capture phase in
+    /// milliseconds; None uses 5 000. The record writer then drains what the
+    /// flush queued, within the same byte budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flush_timeout_ms: Option<NonZeroU64>,
 }
 
 impl StageKvCacheConfig {
@@ -1108,6 +1122,10 @@ fn default_kv_cache_shared_stride_tokens() -> u64 {
 
 fn default_kv_cache_shared_record_limit() -> u64 {
     2
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_ctx_size() -> u32 {

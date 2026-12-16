@@ -118,6 +118,9 @@ mod tests {
                 prefill_admission: Default::default(),
                 retention: Default::default(),
                 persistence: None,
+                flush_on_shutdown: true,
+                flush_budget_bytes: None,
+                flush_timeout_ms: None,
             }),
             native_mtp_enabled: true,
             load_mode: LoadMode::RuntimeSlice,
@@ -181,6 +184,9 @@ mod checkpoint_matching_tests {
                 prefill_admission: Default::default(),
                 retention: Default::default(),
                 persistence: None,
+                flush_on_shutdown: true,
+                flush_budget_bytes: None,
+                flush_timeout_ms: None,
             }),
             ..StageConfig::default()
         };

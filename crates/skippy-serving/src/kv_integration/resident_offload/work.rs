@@ -4,6 +4,7 @@
 
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::ControlFlow;
+use std::time::Instant;
 
 use anyhow::{Context, bail, ensure};
 use skippy_cache::{ChainRef, L3Location, L3Tier};
@@ -19,7 +20,7 @@ use crate::kv_integration::config::durable_spill::{
 use crate::kv_integration::config::{kv_page_geometry, kv_range_descriptor};
 
 const CAPTURE_STEP_BYTES: usize = 8 * 1024 * 1024;
-const MAX_CAPTURE_BYTES: u64 = 1024 * 1024 * 1024;
+pub(super) const MAX_CAPTURE_BYTES: u64 = 1024 * 1024 * 1024;
 
 pub(super) struct NativePrefixCapture {
     entry: RadixResidentEntry,
@@ -120,18 +121,27 @@ impl NativeCapturePayload {
     }
 }
 impl KvStageIntegration {
+    /// One capture step. `wait_until` bounds the capture and how long the
+    /// finished copy waits for room in the durable writer's queue; `None`
+    /// drops the copy when the queue is full, as the idle path does. The
+    /// deadline ends a probe as readily as a copy.
     pub(super) fn advance_prefix_capture(
         &self,
         runtime: &mut RuntimeState,
         session: &str,
-        identity: &PrefillKvIdentity,
+        namespace: &str,
+        token_ids: &[i32],
         state: &mut Option<PrefixCapture>,
+        wait_until: Option<Instant>,
     ) -> Result<ControlFlow<bool, CaptureProgress>> {
+        if wait_until.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok(ControlFlow::Break(false));
+        }
         let entry = self
             .radix
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .resident_exact(&identity.namespace, &identity.token_ids)
+            .resident_exact(namespace, token_ids)
             .map(|entry| entry.value);
         let Some(entry) = entry else {
             return Ok(ControlFlow::Break(false));
@@ -139,12 +149,14 @@ impl KvStageIntegration {
         match state.as_mut() {
             None => {
                 if self.durable_payload == Some(StagePrefixCachePayload::FullState) {
-                    return Ok(ControlFlow::Break(
-                        self.capture_resident_full_state(runtime, identity, entry)?,
-                    ));
+                    return Ok(ControlFlow::Break(self.capture_resident_full_state(
+                        runtime, namespace, token_ids, entry, wait_until,
+                    )?));
                 }
                 return Ok(
-                    match self.describe_prefix_capture(runtime, session, identity, entry)? {
+                    match self
+                        .describe_prefix_capture(runtime, session, namespace, token_ids, entry)?
+                    {
                         CaptureStart::Probing(probe) => {
                             *state = Some(PrefixCapture::Probing(probe));
                             nothing_copied()
@@ -183,7 +195,8 @@ impl KvStageIntegration {
                     match self.launch_prefix_capture(
                         runtime,
                         session,
-                        identity,
+                        namespace,
+                        token_ids,
                         probe.into(),
                         ancestor,
                     )? {
@@ -210,7 +223,7 @@ impl KvStageIntegration {
                 if capture.payload.step(runtime, session, entry.seq_id)? {
                     return Ok(ControlFlow::Continue(CaptureProgress {
                         copied: capture.payload.copied_bytes() - copied_before,
-                        next: capture.offer(identity.token_ids.len()),
+                        next: capture.offer(token_ids.len()),
                     }));
                 }
             }
@@ -236,33 +249,29 @@ impl KvStageIntegration {
                 extra: ExactStateExtra {
                     kv_desc: capture.full_desc,
                 },
-                namespace: identity.namespace.clone(),
-                token_ids: identity.token_ids.to_vec(),
+                namespace: namespace.to_owned(),
+                token_ids: token_ids.to_vec(),
                 l3_cost: None,
                 native_raw: true,
                 chain: capture.chain,
             },
             capture.reservation,
             capture.claim,
+            wait_until,
         )))
     }
 
     fn prepare_native_offload_target(
         &self,
-        identity: &PrefillKvIdentity,
+        namespace: &str,
+        token_ids: &[i32],
     ) -> Option<(MemoryCacheCapabilities, NativeOffloadClaim)> {
         let capabilities = self.loaded_memory_cache?;
         let sender = self.durable_spill_sender()?;
-        if self.l3.is_none()
-            || sender.has_native_checkpoint(&identity.namespace, &identity.token_ids)
-        {
+        if self.l3.is_none() || sender.has_native_checkpoint(namespace, token_ids) {
             return None;
         }
-        let claim = NativeOffloadClaim::acquire(
-            &self.inflight_records,
-            &identity.namespace,
-            &identity.token_ids,
-        )?;
+        let claim = NativeOffloadClaim::acquire(&self.inflight_records, namespace, token_ids)?;
         Some((capabilities, claim))
     }
 
@@ -281,19 +290,24 @@ impl KvStageIntegration {
     fn capture_resident_full_state(
         &self,
         runtime: &mut RuntimeState,
-        identity: &PrefillKvIdentity,
+        namespace: &str,
+        token_ids: &[i32],
         entry: RadixResidentEntry,
+        wait_until: Option<Instant>,
     ) -> Result<bool> {
+        if wait_until.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok(false);
+        }
         let Some(sender) = self.durable_spill_sender() else {
             return Ok(false);
         };
-        let Some((_, claim)) = self.prepare_native_offload_target(identity) else {
+        let Some((_, claim)) = self.prepare_native_offload_target(namespace, token_ids) else {
             return Ok(false);
         };
         // A page leaves out cell tiers beside the attention cells, so whole state is
         // the one complete export: a lane that borrows the prefix reads it.
         let Some((state, reservation)) =
-            runtime.export_resident_full_state(entry.seq_id, &identity.token_ids, |bytes| {
+            runtime.export_resident_full_state(entry.seq_id, token_ids, |bytes| {
                 sender.try_reserve(bytes)
             })?
         else {
@@ -304,14 +318,15 @@ impl KvStageIntegration {
                 page_id: entry.page_id,
                 payload: ExactStatePayload::full_state(state).into(),
                 extra: ExactStateExtra::default(),
-                namespace: identity.namespace.clone(),
-                token_ids: identity.token_ids.to_vec(),
+                namespace: namespace.to_owned(),
+                token_ids: token_ids.to_vec(),
                 l3_cost: None,
                 native_raw: true,
                 chain: None,
             },
             reservation,
             claim,
+            wait_until,
         ))
     }
 
@@ -323,10 +338,12 @@ impl KvStageIntegration {
         &self,
         runtime: &mut RuntimeState,
         session: &str,
-        identity: &PrefillKvIdentity,
+        namespace: &str,
+        token_ids: &[i32],
         entry: RadixResidentEntry,
     ) -> Result<CaptureStart> {
-        let Some((capabilities, claim)) = self.prepare_native_offload_target(identity) else {
+        let Some((capabilities, claim)) = self.prepare_native_offload_target(namespace, token_ids)
+        else {
             return Ok(CaptureStart::Stopped);
         };
         let sequence = entry.seq_id;
@@ -350,8 +367,8 @@ impl KvStageIntegration {
         {
             let probe = AncestorProbeJob {
                 l3: l3.clone(),
-                namespace: identity.namespace.clone(),
-                token_ids: identity.token_ids.to_vec(),
+                namespace: namespace.to_owned(),
+                token_ids: token_ids.to_vec(),
                 desc: desc.clone(),
                 min_tokens: self.checkpoint_policy.min_tokens,
                 window_rows: geometry.window_rows,
@@ -376,7 +393,8 @@ impl KvStageIntegration {
         self.launch_prefix_capture(
             runtime,
             session,
-            identity,
+            namespace,
+            token_ids,
             DescribedPrefix {
                 entry,
                 full_desc,
@@ -394,12 +412,13 @@ impl KvStageIntegration {
         &self,
         runtime: &mut RuntimeState,
         session: &str,
-        identity: &PrefillKvIdentity,
+        namespace: &str,
+        token_ids: &[i32],
         prefix: DescribedPrefix,
         ancestor: Ancestor,
     ) -> Result<CaptureStart> {
         let sequence = prefix.entry.seq_id;
-        let tokens = identity.token_ids.len() as u64;
+        let tokens = token_ids.len() as u64;
         let plan = match (ancestor, prefix.full_desc.as_ref()) {
             (Ancestor::Durable, _) => return Ok(CaptureStart::Durable),
             (Ancestor::None, _) => None,
@@ -418,7 +437,8 @@ impl KvStageIntegration {
                     Ok(range_desc) => range_desc,
                     Err(error) => {
                         tracing::debug!(%error, "durable capture range is not resident; capturing the whole prefix");
-                        return self.launch_whole_prefix(runtime, session, identity, prefix);
+                        return self
+                            .launch_whole_prefix(runtime, session, namespace, token_ids, prefix);
                     }
                 };
                 let expected = kv_range_descriptor(desc, from_token);
@@ -426,7 +446,8 @@ impl KvStageIntegration {
                     tracing::debug!(
                         "native KV layout changed during capture; capturing the whole prefix"
                     );
-                    return self.launch_whole_prefix(runtime, session, identity, prefix);
+                    return self
+                        .launch_whole_prefix(runtime, session, namespace, token_ids, prefix);
                 }
                 Some(DeltaCapturePlan {
                     from_token,
@@ -436,24 +457,26 @@ impl KvStageIntegration {
             }
             (Ancestor::Extend { .. }, None) => None,
         };
-        self.launch_with_plan(runtime, session, identity, prefix, plan)
+        self.launch_with_plan(runtime, session, namespace, token_ids, prefix, plan)
     }
 
     fn launch_whole_prefix(
         &self,
         runtime: &mut RuntimeState,
         session: &str,
-        identity: &PrefillKvIdentity,
+        namespace: &str,
+        token_ids: &[i32],
         prefix: DescribedPrefix,
     ) -> Result<CaptureStart> {
-        self.launch_with_plan(runtime, session, identity, prefix, None)
+        self.launch_with_plan(runtime, session, namespace, token_ids, prefix, None)
     }
 
     fn launch_with_plan(
         &self,
         _runtime: &mut RuntimeState,
         _session: &str,
-        _identity: &PrefillKvIdentity,
+        _namespace: &str,
+        _token_ids: &[i32],
         prefix: DescribedPrefix,
         plan: Option<DeltaCapturePlan>,
     ) -> Result<CaptureStart> {

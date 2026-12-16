@@ -196,6 +196,8 @@ pub struct KvStageIntegration {
     pub(crate) resident_config: ResidentCacheConfig,
     /// What finished requests may keep resident beyond the active sessions.
     pub(crate) retention: StageKvRetention,
+    /// Budget and deadline of the shutdown flush; `None` when it is off.
+    pub(crate) shutdown_flush_limits: Option<resident_offload::FlushLimits>,
     pub(crate) resident_capacity_reservations: resident_prefix::ResidentCapacityReservations,
     pub(crate) resident_sequences: Arc<Mutex<ResidentSequencePool>>,
     pub(crate) activations: Arc<Mutex<ResidentActivationCache<ActivationFrame>>>,
@@ -673,6 +675,24 @@ impl KvStageIntegration {
         if let Some(observer) = self.kv_lifecycle_observer.as_ref() {
             observer.observe(event);
         }
+    }
+
+    /// The shutdown flush's budget and deadline; `None` while it is off.
+    pub(crate) fn shutdown_flush_limits(&self) -> Option<resident_offload::FlushLimits> {
+        self.shutdown_flush_limits
+    }
+
+    /// The queue to the durable spill worker while that worker is alive.
+    /// A caller must not keep the clone: an owner held past the stage's
+    /// record worker keeps the spill thread from exiting.
+    pub(in crate::kv_integration) fn durable_sender(
+        &self,
+    ) -> Option<config::durable_spill::DurableSpillSender> {
+        self.exact_state_record_worker
+            .durable_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     pub fn mode(&self) -> StageKvMode {

@@ -998,6 +998,9 @@ fn saturated_command_queue_defers_decode_headroom_eviction_to_first_decode_on_ti
             prefill_admission: Default::default(),
             retention: Default::default(),
             persistence: None,
+            flush_on_shutdown: true,
+            flush_budget_bytes: None,
+            flush_timeout_ms: None,
         }),
         ..StageConfig::default()
     };
