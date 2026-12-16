@@ -6565,6 +6565,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "skippy-trace"
+version = "0.80.0"
+dependencies = [
+ "opentelemetry-proto",
+ "prost",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tonic",
+ "tracy-client",
+ "uuid",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
