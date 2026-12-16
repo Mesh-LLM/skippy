@@ -144,9 +144,21 @@ captured whole, because their rows do not stay position-stable. Set
 An L3 fill restores the complete state after a resident miss and can warm the
 native radix cache again. Completed durable records survive a process restart.
 Entries still held only in native memory, and writes interrupted before their
-manifest commits, do not. Model unload and shutdown do not promise to flush
-every hot prefix. A refused or failed best-effort offload becomes a cache miss
-and cold prefill, rather than an inference failure.
+manifest commits, do not. A refused or failed best-effort offload becomes a
+cache miss and cold prefill, rather than an inference failure.
+
+When the model unloads or the server stops, the scheduler flushes the retained
+prefixes that are still hot before it releases the runtime: ordered by
+recompute cost, then length, then recency, skipping prefixes a durable record
+already covers. The flush is bounded. It offers at most
+`prefix_cache_flush_budget` (default 1 GiB) of capture bytes and stops at
+`prefix_cache_flush_timeout` (default 5000 ms) of wall clock, counting what it
+captured, skipped as durable, too short, or over budget, and what failed. The
+durable writer then drains the queued records before the stage goes away, and
+a server stop waits for it; a process killed before that leaves only the
+records whose manifests committed. The flush is on by default and inert
+without the disk tier; `--prefix-cache-flush-on-shutdown=false` turns it off,
+and a prefix evicted or superseded before its turn is still a cache miss.
 
 Every model served from one cache root shares the node-wide
 `--kv-cache-disk` budget. `--prefix-cache-disk-budget` additionally caps what
