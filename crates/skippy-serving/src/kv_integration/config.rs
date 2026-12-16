@@ -968,6 +968,8 @@ pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCach
         prefill_admission: Default::default(),
         retention: Default::default(),
         persistence: None,
+        disk_budget_bytes: None,
+        disk_low_water_percent: None,
     })
 }
 
@@ -1686,6 +1688,8 @@ mod tests {
             prefill_admission: Default::default(),
             retention: Default::default(),
             persistence: None,
+            disk_budget_bytes: None,
+            disk_low_water_percent: None,
         });
         config
     }
@@ -1725,6 +1729,8 @@ mod reserved_admission_harness {
                 prefill_admission: Default::default(),
                 retention: Default::default(),
                 persistence: None,
+                disk_budget_bytes: None,
+                disk_low_water_percent: None,
             }),
             ..StageConfig::default()
         }

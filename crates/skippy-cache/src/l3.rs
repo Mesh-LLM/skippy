@@ -36,10 +36,13 @@ use serde::{Deserialize, Serialize};
 use crate::fsinfo;
 
 mod chain;
+mod model_budget;
 mod packed;
 mod pressure;
 use chain::load_chain_parent;
 pub use chain::{CHAIN_DIGEST_DOMAIN, HandoffChain, chained_payload_digest};
+use model_budget::ModelBudgetState;
+pub use model_budget::{ModelCharge, ModelLimits};
 use packed::{PACK_DIR, PACK_INDEX_DIR, PackedReadRequest, PackedSegmentStore};
 pub use pressure::StorePressure;
 
@@ -621,10 +624,21 @@ impl WriteRefusal {
 /// Capacity held for bytes that are being written but not yet committed.
 /// Counted against the budget for as long as it lives, so two concurrent
 /// writers cannot each pass an admission check and together overflow the cap.
+/// A write that names a model is charged to that model's cap as well.
 #[derive(Debug)]
 pub struct Reservation<'store> {
     store: &'store HandoffSegmentStore,
     bytes: u64,
+    model: Option<String>,
+}
+
+impl<'store> Reservation<'store> {
+    /// Keep the per-model charge past this reservation while releasing the
+    /// node-wide one: for bytes that stay on disk unattributed until a
+    /// manifest commits. The charge is `None` for a write that names no model.
+    fn into_model_charge(mut self) -> ModelCharge<'store> {
+        ModelCharge::new(self.store, self.model.take(), self.bytes)
+    }
 }
 
 impl Drop for Reservation<'_> {
@@ -632,6 +646,9 @@ impl Drop for Reservation<'_> {
         self.store
             .reserved_inflight
             .fetch_sub(self.bytes, Ordering::AcqRel);
+        if let Some(model) = &self.model {
+            self.store.release_model_inflight(model, self.bytes);
+        }
     }
 }
 
@@ -784,6 +801,11 @@ pub struct HandoffSegmentStore {
     /// them. Left unprotected this fails as "manifest references missing
     /// segment" under exactly the pressure the cache is for.
     inflight_segments: Mutex<std::collections::BTreeMap<String, usize>>,
+    /// Per-model caps and each model's share of the root; see
+    /// [`ModelLimits`]. Kept beside `limits` rather than inside it: a second
+    /// model joins this root only when the node-wide pair compares equal,
+    /// and each model registers its own cap after joining.
+    model_budget: ModelBudgetState,
     packed: PackedSegmentStore,
     eviction_ranker: Arc<dyn L3EvictionRanker>,
 }
@@ -912,6 +934,7 @@ impl HandoffSegmentStore {
             evicted_manifests: AtomicU64::new(0),
             quarantined_objects: AtomicU64::new(0),
             inflight_segments: Mutex::new(std::collections::BTreeMap::new()),
+            model_budget: ModelBudgetState::new(),
             packed,
             eviction_ranker: Arc::new(LruEvictionRanker),
         }))
@@ -1115,7 +1138,9 @@ impl HandoffSegmentStore {
                     }
                 })?;
         let growth_bytes = (bytes.len() as u64).saturating_sub(replaced_bytes);
-        let reservation = match self.reserve_write(bytes.len() as u64, growth_bytes)? {
+        // A prefix link belongs to no model's records: it is counted by the
+        // node-wide budget alone.
+        let reservation = match self.reserve_write(bytes.len() as u64, growth_bytes, None)? {
             Ok(reservation) => reservation,
             Err(refusal) => bail!("cannot store prefix link: {}", refusal.reason()),
         };
@@ -1249,6 +1274,7 @@ impl HandoffSegmentStore {
             // A failed cleanup or a permissions failure may leave physical
             // bytes behind. Force the next admission to reconcile with disk.
             self.invalidate_usage();
+            self.invalidate_model_usage();
             return Err(error);
         }
         self.add_usage_bytes(bytes.len() as u64);
@@ -1263,11 +1289,39 @@ impl HandoffSegmentStore {
         }))
     }
 
-    /// Store one spill's logical segments in one immutable physical pack.
+    /// Store one spill's logical segments in one immutable physical pack. The
+    /// bytes count against the node-wide budget only; a write made on a
+    /// model's behalf goes through [`Self::try_put_segments_for_model`] so
+    /// its own cap applies as well.
     pub fn try_put_segments<'store>(
         &'store self,
         segments: &[&[u8]],
     ) -> Result<Result<Vec<StoredSegment<'store>>, WriteRefusal>> {
+        Ok(self
+            .try_put_segments_scoped(segments, None)?
+            .map(|(stored, _charge)| stored))
+    }
+
+    /// As [`Self::try_put_segments`], on behalf of the model named by
+    /// `model_identity`: the pack is admitted against that model's cap as
+    /// well as the node-wide budget. Until the returned [`ModelCharge`] is
+    /// dropped — after the manifest that names the pack has committed — the
+    /// bytes stay charged to the model, so its concurrent writers cannot each
+    /// pass admission against the same free cap. A model without a budget is
+    /// charged but never refused.
+    pub fn try_put_segments_for_model<'store>(
+        &'store self,
+        segments: &[&[u8]],
+        model_identity: &str,
+    ) -> Result<Result<(Vec<StoredSegment<'store>>, ModelCharge<'store>), WriteRefusal>> {
+        self.try_put_segments_scoped(segments, Some(model_identity))
+    }
+
+    fn try_put_segments_scoped<'store>(
+        &'store self,
+        segments: &[&[u8]],
+        model: Option<&str>,
+    ) -> Result<Result<(Vec<StoredSegment<'store>>, ModelCharge<'store>), WriteRefusal>> {
         let digests = segments
             .iter()
             .map(|bytes| segment_digest(bytes))
@@ -1282,7 +1336,7 @@ impl HandoffSegmentStore {
             .map(|(digest, bytes)| (digest.as_str(), *bytes))
             .collect::<Vec<_>>();
         let estimated = self.packed.estimated_new_bytes(&inputs);
-        let reservation = match self.reserve(estimated)? {
+        let reservation = match self.reserve_write(estimated, estimated, model)? {
             Ok(reservation) => reservation,
             Err(refusal) => return Ok(Err(refusal)),
         };
@@ -1290,12 +1344,16 @@ impl HandoffSegmentStore {
             Ok(result) => result,
             Err(error) => {
                 self.invalidate_usage();
+                self.invalidate_model_usage();
                 return Err(error);
             }
         };
         self.add_usage_bytes(new_bytes);
-        drop(reservation);
-        Ok(Ok(digests
+        // No manifest attributes the pack to the model until the caller's
+        // commit, so the charge outlives the reservation rather than leaving
+        // the model's cap unguarded in between.
+        let charge = reservation.into_model_charge();
+        let stored = digests
             .into_iter()
             .zip(holds)
             .zip(packed)
@@ -1308,7 +1366,8 @@ impl HandoffSegmentStore {
                 },
                 _hold: hold,
             })
-            .collect()))
+            .collect();
+        Ok(Ok((stored, charge)))
     }
 
     pub fn has_segment(&self, digest: &str) -> bool {
@@ -1354,6 +1413,7 @@ impl HandoffSegmentStore {
     fn quarantine(&self, path: &Path) -> Result<()> {
         // Files are about to be removed or rewritten in bulk.
         self.invalidate_usage();
+        self.invalidate_model_usage();
         let directory = self.root.join(QUARANTINE_DIR);
         fs::create_dir_all(&directory).with_context(|| {
             format!(
@@ -1496,6 +1556,11 @@ impl HandoffSegmentStore {
         if limits.budget_bytes > 0 && manifest.total_bytes > limits.budget_bytes {
             return Ok(Err(WriteRefusal::SkippedOversize));
         }
+        if let Some(refusal) =
+            self.model_refuses_oversize(Some(&manifest.model_identity), manifest.total_bytes)
+        {
+            return Ok(Err(refusal));
+        }
         // Compact, not pretty: a 64-row window turns a long prefix into
         // thousands of segment refs, and eviction parses every manifest to
         // build its reference map. Indentation is pure cost on a file nobody
@@ -1532,7 +1597,7 @@ impl HandoffSegmentStore {
         let write_bytes = (serialized.len() as u64).saturating_add(index_bytes);
         let total_growth =
             growth_bytes.saturating_add(index_bytes.saturating_sub(replaced_index_bytes));
-        match self.reserve_write(write_bytes, total_growth)? {
+        match self.reserve_write(write_bytes, total_growth, Some(&manifest.model_identity))? {
             Ok(_reservation) => {
                 if let Some(index) = &packed_index {
                     self.packed
@@ -1546,6 +1611,8 @@ impl HandoffSegmentStore {
             }
             Err(refusal) => return Ok(Err(refusal)),
         }
+        // The manifest and its index are now the model's own bytes.
+        self.add_model_usage_bytes(&manifest.model_identity, total_growth);
         self.enforce_budget()?;
         Ok(Ok(()))
     }
@@ -1731,17 +1798,23 @@ impl HandoffSegmentStore {
     /// are mid-write. The returned guard releases the reservation on drop,
     /// including on the error paths.
     pub fn reserve(&self, bytes: u64) -> Result<Result<Reservation<'_>, WriteRefusal>> {
-        self.reserve_write(bytes, bytes)
+        self.reserve_write(bytes, bytes, None)
     }
 
     /// Reserve free space for the temporary write and budget capacity only
     /// for its projected net growth. Replacements need room for a complete
     /// temporary file, but charging their full size against the cache cap
     /// would evict healthy entries even when the final file has the same size.
+    ///
+    /// `model` names the model the bytes are written for, when the caller
+    /// knows it: the write is then admitted against that model's cap too,
+    /// evicting only that model's own records. A write that names no model is
+    /// subject to the node-wide budget alone.
     fn reserve_write(
         &self,
         write_bytes: u64,
         growth_bytes: u64,
+        model: Option<&str>,
     ) -> Result<Result<Reservation<'_>, WriteRefusal>> {
         let _admission = self
             .admission
@@ -1751,9 +1824,18 @@ impl HandoffSegmentStore {
         if limits.budget_bytes > 0 && growth_bytes > limits.budget_bytes {
             return Ok(Err(WriteRefusal::SkippedOversize));
         }
+        if let Some(refusal) = self.model_refuses_oversize(model, growth_bytes) {
+            return Ok(Err(refusal));
+        }
         let available = fsinfo::available_bytes(&self.root)?;
         if available.saturating_sub(write_bytes) < limits.minimum_free_bytes {
             return Ok(Err(WriteRefusal::ReadOnlyLowSpace));
+        }
+        // Before the node-wide pass, so a model over its own cap gives up its
+        // own least recently used records first and the others' only when the
+        // node as a whole is over budget.
+        if let Err(refusal) = self.admit_model_write(model, growth_bytes)? {
+            return Ok(Err(refusal));
         }
         if limits.budget_bytes > 0 {
             let used = self.managed_usage_bytes()?;
@@ -1778,9 +1860,14 @@ impl HandoffSegmentStore {
         }
         self.reserved_inflight
             .fetch_add(growth_bytes, Ordering::AcqRel);
+        let model = model.map(str::to_owned);
+        if let Some(model) = &model {
+            self.charge_model_inflight(model, growth_bytes);
+        }
         Ok(Ok(Reservation {
             store: self,
             bytes: growth_bytes,
+            model,
         }))
     }
 
@@ -1857,6 +1944,7 @@ impl HandoffSegmentStore {
             return Ok(Vec::new());
         }
         self.invalidate_usage();
+        self.invalidate_model_usage();
         let mut removed = Vec::new();
         for key in keys {
             if self
@@ -1960,6 +2048,10 @@ impl HandoffSegmentStore {
         if usage_before <= target_bytes {
             return Ok(0);
         }
+        // What this pass removes changes which objects each model alone
+        // occupies; the next model-capped write rescans.
+        self.invalidate_model_usage();
+        // Least-recently-used last, so eviction pops from the back.
         let keys = self.list_manifests()?;
         let mut manifests = Vec::with_capacity(keys.len());
         let mut reference_counts: std::collections::HashMap<String, (usize, u64)> =
@@ -2084,6 +2176,7 @@ impl HandoffSegmentStore {
     fn clear_model_inner(&self, model_identity: Option<&str>) -> Result<u64> {
         // Files are about to be removed or rewritten in bulk.
         self.invalidate_usage();
+        self.invalidate_model_usage();
         let before = self.managed_usage_bytes()?;
         for key in self.list_manifests()? {
             if self.is_pinned(&key) {

@@ -590,8 +590,14 @@ impl L3Tier {
         if !self.admit_benefit(benefit_key, &manifest, cost, wire.len() as u64)? {
             return Ok(None);
         }
-        let stored_segments = match self.store().try_put_segments(&segment_slices) {
-            Ok(Ok(stored)) => stored,
+        // The charge stays alive until the manifest has committed, like the
+        // holds below, so this model's other writers see the pack against
+        // its cap in the meantime.
+        let (stored_segments, _model_charge) = match self
+            .store()
+            .try_put_segments_for_model(&segment_slices, &self.model_identity)
+        {
+            Ok(Ok(split)) => split,
             Ok(Err(refusal)) => {
                 self.manager.record_write_refusal(refusal);
                 bail!("cannot store packed segments: {}", refusal.reason());
