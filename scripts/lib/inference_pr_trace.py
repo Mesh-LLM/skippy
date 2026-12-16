@@ -132,8 +132,7 @@ def run_pr_trace(coordinate, fixture_entry, output: Path, sha, configuration):
         "--use-server-token-count", "--concurrency", str(PR_TRACE_CONCURRENCY),
         "--custom-dataset-type", "mooncake_trace", "--input-file", str(PR_TRACE_PATH),
         "--request-count", str(PR_TRACE_REQUESTS), "--warmup-request-count", str(PR_TRACE_WARMUP),
-        "--extra-inputs", "ignore_eos:true", "--max-context-length", str(PR_TRACE_CONTEXT),
-        "--artifact-dir", str(directory),
+        "--extra-inputs", "ignore_eos:true", "--artifact-dir", str(directory),
     ]
     short_tmp = Path(tempfile.mkdtemp(prefix="aiperf-tmp-", dir="/tmp"))
     try:

@@ -167,6 +167,49 @@ class PRTraceManifestTests(unittest.TestCase):
         self.assertEqual(saved["run_id"], "run_test")
         self.assertEqual(saved["output_tok_s"], 180.5)
 
+    def test_run_pr_trace_omits_max_context_length_for_mooncake_trace(self):
+        sha = "a" * 40
+        inputs = fixture("qwen35-4b")
+        metrics = {
+            "output_tok_s": 180.5,
+            "ttft_ms_p50": 42.1,
+            "itl_ms_p50": 18.4,
+            "request_per_s": 1.4,
+        }
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tokenizer_dir = root / "tokenizer"
+            for name in inputs["tokenizer_files"]:
+                asset = tokenizer_dir / name
+                asset.parent.mkdir(parents=True, exist_ok=True)
+                asset.write_text("ok", encoding="utf-8")
+            output = root / "output"
+            output.mkdir()
+
+            with patch.object(pr_trace, "command", side_effect=[str(tokenizer_dir), ""]) as cmd, \
+                    patch.object(pr_trace, "downloaded_path", return_value=tokenizer_dir), \
+                    patch.object(pr_trace, "parse_pr_trace_exports", return_value=metrics):
+                receipt = pr_trace.run_pr_trace(
+                    "Qwen/Qwen3.5-4B", inputs, output, sha, pr_trace.PR_TRACE_CONFIGURATION
+                )
+
+        self.assertEqual(cmd.call_count, 2)
+        args = cmd.call_args_list[1].args[0]
+        self.assertNotIn("--max-context-length", args)
+        self.assertIn("--use-server-token-count", args)
+        self.assertEqual(
+            [args[args.index(flag) + 1] for flag in (
+                "--custom-dataset-type",
+                "--input-file",
+                "--request-count",
+                "--warmup-request-count",
+                "--concurrency",
+                "--extra-inputs",
+            )],
+            ["mooncake_trace", "ci/inference-pr-trace.jsonl", "20", "2", "4", "ignore_eos:true"],
+        )
+        self.assertEqual(receipt["output_tok_s"], 180.5)
+
 
 if __name__ == "__main__":
     unittest.main()
