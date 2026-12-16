@@ -204,7 +204,9 @@ impl SkippyRuntimeHandle {
         let telemetry = Telemetry::new_with_options(
             crate::telemetry::TelemetryOptions {
                 metrics_otlp_grpc: options.metrics_otlp_grpc,
+                #[cfg(feature = "trace")]
                 metrics_otlp_http: options.trace.otlp_http,
+                #[cfg(feature = "trace")]
                 extra_trace_sinks: options.trace.extra_sinks,
             },
             options.telemetry_queue_capacity,
@@ -262,7 +264,9 @@ impl SkippyRuntimeHandle {
         let telemetry = Telemetry::new_with_options(
             crate::telemetry::TelemetryOptions {
                 metrics_otlp_grpc: options.metrics_otlp_grpc,
+                #[cfg(feature = "trace")]
                 metrics_otlp_http: options.trace.otlp_http,
+                #[cfg(feature = "trace")]
                 extra_trace_sinks: options.trace.extra_sinks,
             },
             options.telemetry_queue_capacity,

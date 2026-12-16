@@ -52,6 +52,7 @@ pub struct InferenceLifecycleContext {
     /// ([`ReceiptRequest::from_headers`]).
     pub receipt: Option<ReceiptRequest>,
     /// Inbound W3C Trace Context extracted at HTTP ingress, if valid.
+    #[cfg(feature = "trace")]
     pub trace_context: Option<skippy_trace::SpanContext>,
 }
 
@@ -66,6 +67,7 @@ impl InferenceLifecycleContext {
             method,
             route,
             receipt: None,
+            #[cfg(feature = "trace")]
             trace_context: None,
         }
     }
@@ -75,6 +77,7 @@ impl InferenceLifecycleContext {
         self
     }
 
+    #[cfg(feature = "trace")]
     pub fn with_trace_context(mut self, trace_context: Option<skippy_trace::SpanContext>) -> Self {
         self.trace_context = trace_context;
         self
@@ -86,6 +89,7 @@ impl InferenceLifecycleContext {
 /// Missing, malformed, or duplicate `traceparent` headers return `None` without
 /// failing the request; oversized or invalid `tracestate` values are dropped
 /// while preserving a valid `traceparent`.
+#[cfg(feature = "trace")]
 pub fn trace_context_from_headers(headers: &HeaderMap) -> Option<skippy_trace::SpanContext> {
     let mut traceparents = headers.get_all(&TRACEPARENT_HEADER).iter();
     let traceparent = traceparents.next()?.to_str().ok()?;
@@ -97,6 +101,7 @@ pub fn trace_context_from_headers(headers: &HeaderMap) -> Option<skippy_trace::S
     skippy_trace::SpanContext::from_traceparent(traceparent, tracestate.as_deref()).ok()
 }
 
+#[cfg(feature = "trace")]
 fn collect_tracestate(headers: &HeaderMap) -> Option<String> {
     let mut parts = headers
         .get_all(&TRACESTATE_HEADER)
@@ -733,6 +738,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "trace")]
     #[test]
     fn trace_context_from_headers_parses_valid_and_ignores_invalid_or_duplicate() {
         let valid_tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";

@@ -2838,6 +2838,7 @@ async fn live_socket_compact_output_starts_a_genuine_new_responses_turn() {
     server.abort();
 }
 
+#[cfg(feature = "trace")]
 #[tokio::test]
 async fn router_extracts_traceparent_into_request_context_and_ignores_malformed() {
     use crate::lifecycle::{TRACEPARENT_HEADER, TRACESTATE_HEADER};

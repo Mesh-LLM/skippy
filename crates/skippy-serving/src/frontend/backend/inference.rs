@@ -44,7 +44,7 @@ impl InferenceBackend for StageOpenAiBackend {
         request: SystemOneRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<SystemOneResponse> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         run_with_direct_trace(&self.telemetry, remote, async move {
             self.serve_system_one(request, &context).await
         })
@@ -66,7 +66,7 @@ impl InferenceBackend for StageOpenAiBackend {
         mut request: GenerationRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationResponse> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         run_with_direct_trace(&self.telemetry, remote, async move {
             request.request_class = context.request_class();
             let ids = generation_ids(
@@ -234,7 +234,7 @@ impl InferenceBackend for StageOpenAiBackend {
         mut request: GenerationRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationEventStream> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         stream_with_direct_trace(&self.telemetry, remote, async move {
             request.request_class = context.request_class();
             let ids = generation_ids(
@@ -349,7 +349,7 @@ impl InferenceBackend for StageOpenAiBackend {
         mut request: CompletionRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<CompletionResponse> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         run_with_direct_trace(&self.telemetry, remote, async move {
             let ids = generation_ids(
                 InferenceCacheHints::from_completion_request(&request),
@@ -460,7 +460,7 @@ impl InferenceBackend for StageOpenAiBackend {
         mut request: CompletionRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<CompletionStream> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         stream_with_direct_trace(&self.telemetry, remote, async move {
             let ids = generation_ids(
                 InferenceCacheHints::from_completion_request(&request),
@@ -542,7 +542,7 @@ impl InferenceBackend for StageOpenAiBackend {
         request: EmbeddingsRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<EmbeddingResponse> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         run_with_direct_trace(&self.telemetry, remote, async move {
             self.ensure_model(&request.model)?;
             let info = self.ensure_local_workload(ModelWorkload::Embedding)?;
@@ -648,7 +648,7 @@ impl InferenceBackend for StageOpenAiBackend {
         request: RerankRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<RerankResponse> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         run_with_direct_trace(&self.telemetry, remote, async move {
             self.ensure_model(&request.model)?;
             self.ensure_local_workload(ModelWorkload::Rerank)?;
@@ -708,7 +708,7 @@ impl InferenceBackend for StageOpenAiBackend {
         request: AudioSpeechRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<AudioResponse> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         run_with_direct_trace(&self.telemetry, remote, async move {
             self.ensure_model(&request.model)?;
             if !self.has_unsplit_full_model_topology() {
@@ -777,7 +777,7 @@ impl InferenceBackend for StageOpenAiBackend {
         request: AudioTranscriptionRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<AudioTranscriptionResponse> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         run_with_direct_trace(&self.telemetry, remote, async move {
             self.audio_to_text(request, false, context).await
         })
@@ -790,7 +790,7 @@ impl InferenceBackend for StageOpenAiBackend {
         request: AudioTranscriptionRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<AudioTranscriptionResponse> {
-        let remote = context.trace_context().cloned();
+        let remote = context_trace(&context);
         run_with_direct_trace(&self.telemetry, remote, async move {
             self.audio_to_text(request, true, context).await
         })
@@ -816,11 +816,27 @@ fn embedding_model_metadata(
     })
 }
 
+fn context_trace(
+    context: &InferenceRequestContext,
+) -> Option<crate::telemetry::trace_context::SpanContext> {
+    #[cfg(feature = "trace")]
+    {
+        context.trace_context().cloned()
+    }
+    #[cfg(not(feature = "trace"))]
+    {
+        let _ = context;
+        None
+    }
+}
+
+#[cfg(feature = "trace")]
 struct TracedStream<S> {
     inner: S,
     span: crate::telemetry::active_span::ActiveSpan,
 }
 
+#[cfg(feature = "trace")]
 impl<S, Item> futures_util::Stream for TracedStream<S>
 where
     S: futures_util::Stream<Item = InferenceResult<Item>> + Unpin,
@@ -840,6 +856,7 @@ where
     }
 }
 
+#[cfg(feature = "trace")]
 fn direct_request_span(
     telemetry: &Telemetry,
     remote: Option<crate::telemetry::trace_context::SpanContext>,
@@ -869,15 +886,23 @@ async fn run_with_direct_trace<T, Fut>(
 where
     Fut: std::future::Future<Output = InferenceResult<T>>,
 {
-    let Some(mut span) = direct_request_span(telemetry, remote) else {
-        return fut.await;
-    };
-    let result = crate::telemetry::trace_context::in_task(span.frame().clone(), fut).await;
-    if let Err(ref error) = result {
-        span.fail(&error.to_string());
+    #[cfg(feature = "trace")]
+    {
+        let Some(mut span) = direct_request_span(telemetry, remote) else {
+            return fut.await;
+        };
+        let result = crate::telemetry::trace_context::in_task(span.frame().clone(), fut).await;
+        if let Err(ref error) = result {
+            span.fail(&error.to_string());
+        }
+        span.end();
+        result
     }
-    span.end();
-    result
+    #[cfg(not(feature = "trace"))]
+    {
+        let _ = (telemetry, remote);
+        fut.await
+    }
 }
 
 async fn stream_with_direct_trace<Item, Fut>(
@@ -897,21 +922,29 @@ where
             >,
         >,
 {
-    let Some(mut span) = direct_request_span(telemetry, remote) else {
-        return fut.await;
-    };
-    let result = crate::telemetry::trace_context::in_task(span.frame().clone(), fut).await;
-    match result {
-        Ok(inner) => Ok(Box::pin(TracedStream { inner, span })),
-        Err(error) => {
-            span.fail(&error.to_string());
-            span.end();
-            Err(error)
+    #[cfg(feature = "trace")]
+    {
+        let Some(mut span) = direct_request_span(telemetry, remote) else {
+            return fut.await;
+        };
+        let result = crate::telemetry::trace_context::in_task(span.frame().clone(), fut).await;
+        match result {
+            Ok(inner) => Ok(Box::pin(TracedStream { inner, span })),
+            Err(error) => {
+                span.fail(&error.to_string());
+                span.end();
+                Err(error)
+            }
         }
+    }
+    #[cfg(not(feature = "trace"))]
+    {
+        let _ = (telemetry, remote);
+        fut.await
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 mod tests {
     use super::*;
     use crate::telemetry::{

@@ -1426,11 +1426,14 @@ fn deferred_dflash_draft_reply(
 }
 
 struct RemoteWireTraceGuard {
+    #[cfg(feature = "trace")]
     _entered: crate::telemetry::trace_context::Entered,
+    #[cfg(feature = "trace")]
     _span: crate::telemetry::active_span::ActiveSpan,
 }
 
 impl RemoteWireTraceGuard {
+    #[cfg(feature = "trace")]
     fn enter(
         telemetry: &Telemetry,
         wire: Option<skippy_protocol::binary::StageTraceContext>,
@@ -1451,9 +1454,17 @@ impl RemoteWireTraceGuard {
             _span: span,
         })
     }
+
+    #[cfg(not(feature = "trace"))]
+    fn enter(
+        _telemetry: &Telemetry,
+        _wire: Option<skippy_protocol::binary::StageTraceContext>,
+    ) -> Option<Self> {
+        None
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 mod tests {
     use super::*;
     use crate::telemetry::{
@@ -1493,10 +1504,10 @@ mod tests {
         assert_eq!(server.event, "stage.binary_stage_message");
         assert_eq!(server.kind, SpanKind::Server);
         let (server_ctx, server_parent) = server.span.expect("server span");
-        assert_eq!(server_ctx.trace_id, wire.trace_id);
-        assert_eq!(server_parent, Some(wire.parent_span_id));
+        assert_eq!(server_ctx.trace_id, wire.trace_id());
+        assert_eq!(server_parent, Some(wire.parent_span_id()));
         let (child_ctx, child_parent) = child.span.expect("child span");
-        assert_eq!(child_ctx.trace_id, wire.trace_id);
+        assert_eq!(child_ctx.trace_id, wire.trace_id());
         assert_eq!(child_parent, Some(server_ctx.span_id));
     }
 

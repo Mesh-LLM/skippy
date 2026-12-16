@@ -1640,19 +1640,13 @@ mod tests {
 
     #[test]
     fn stage_message_round_trips_trace_context_and_rejects_zero_ids() {
-        let trace_id = skippy_trace::TraceId::new_random();
-        let parent_span_id = skippy_trace::SpanId::new_random();
         let mut message = StageWireMessage::stop_with_identity(7, 11);
         message.kind = WireMessageKind::DecodeEmbd;
         message.state = StageStateHeader::new(WireMessageKind::DecodeEmbd);
         message.state.source_stage_index = -1;
         message.token_count = 1;
         message.tokens = vec![42];
-        message.trace_context = Some(StageTraceContext {
-            trace_id,
-            parent_span_id,
-            trace_flags: skippy_trace::TraceFlags::SAMPLED,
-        });
+        message.trace_context = Some(StageTraceContext::new([0x4b; 16], [0x0f; 8], 0x01).unwrap());
 
         let mut bytes = Vec::new();
         write_stage_message(&mut bytes, &message).unwrap();

@@ -1,54 +1,101 @@
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 use std::sync::mpsc as std_mpsc;
+#[cfg(feature = "trace")]
+use std::sync::{Arc, OnceLock, atomic::Ordering};
+#[cfg(feature = "trace")]
+use std::time::Duration;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, OnceLock, atomic::Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(feature = "trace")]
 use opentelemetry_proto::tonic::metrics::v1::Metric;
 use serde::Serialize;
 use serde_json::{Value, json};
-use skippy_metrics::{attr, metric};
+use skippy_metrics::attr;
+#[cfg(feature = "trace")]
+use skippy_metrics::metric;
 use skippy_protocol::StageConfig;
+#[cfg(feature = "trace")]
 use skippy_trace::AttrValue;
+#[cfg(feature = "trace")]
 pub(crate) use skippy_trace::TelemetryCounters;
+#[cfg(feature = "trace")]
 pub use skippy_trace::TelemetryLevel;
 
+#[cfg(not(feature = "trace"))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TelemetryLevel {
+    #[default]
+    Off,
+    Summary,
+    Debug,
+}
+
+#[cfg(not(feature = "trace"))]
+mod disabled;
+#[cfg(not(feature = "trace"))]
+pub use disabled::*;
+
+#[cfg(feature = "trace")]
 pub(crate) mod active_span;
+#[cfg(feature = "trace")]
 mod gpu_commands;
+#[cfg(feature = "trace")]
 pub(crate) mod log_events;
+#[cfg(feature = "trace")]
 mod mooncake_file;
+#[cfg(feature = "trace")]
 pub(crate) mod mooncake_hash;
+#[cfg(feature = "trace")]
 mod native_calls;
+#[cfg(feature = "trace")]
 mod native_spans;
+#[cfg(feature = "trace")]
 mod otlp_collector;
+#[cfg(feature = "trace")]
 mod otlp_encoding;
+#[cfg(feature = "trace")]
 mod otlp_file;
+#[cfg(feature = "trace")]
 mod resource_attrs;
+#[cfg(feature = "trace")]
 pub(crate) mod resource_metrics;
+#[cfg(feature = "trace")]
 mod resource_usage;
+#[cfg(feature = "trace")]
 pub(crate) mod sink;
+#[cfg(feature = "trace")]
 mod span_components;
+#[cfg(feature = "trace")]
 mod stderr_sink;
+#[cfg(feature = "trace")]
 pub(crate) mod trace_context;
-#[cfg(feature = "tracy")]
+#[cfg(all(feature = "trace", feature = "tracy"))]
 mod tracy_sink;
 
+#[cfg(feature = "trace")]
 use mooncake_hash::PrefixBlockHasher;
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 pub(crate) use sink::CapturedEvent;
+#[cfg(feature = "trace")]
 use sink::{MooncakeRequestRecord, OpenSpans, SpanRecord, SpanStart, TraceSink};
+#[cfg(feature = "trace")]
 use trace_context::{Frame, SpanContext, SpanEvent};
 
 /// How long shutdown waits for queued spans to reach their sinks.
+#[cfg(feature = "trace")]
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bound on delivering a span that ends after the process span.
+#[cfg(feature = "trace")]
 const LATE_SPAN_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 /// Spans per exported request, for the collector and the file alike.
+#[cfg(feature = "trace")]
 const EXPORT_BATCH_MAX: usize = 128;
 
 /// Options controlling trace/metrics destinations for a [`Telemetry`] handle.
+#[cfg(feature = "trace")]
 #[derive(Clone, Default)]
 pub struct TelemetryOptions {
     pub metrics_otlp_grpc: Option<String>,
@@ -58,29 +105,58 @@ pub struct TelemetryOptions {
 
 #[derive(Clone, Default)]
 pub struct TraceOptions {
+    #[cfg(feature = "trace")]
     pub otlp_http: Option<skippy_trace::OtlpHttpConfig>,
+    #[cfg(feature = "trace")]
     pub extra_sinks: Vec<Arc<dyn skippy_trace::TraceSink>>,
 }
 
 impl TraceOptions {
+    #[cfg(feature = "trace")]
     pub fn with_otlp_http(mut self, config: skippy_trace::OtlpHttpConfig) -> Self {
         self.otlp_http = Some(config);
         self
     }
 
+    #[cfg(feature = "trace")]
     pub fn with_sink(mut self, sink: Arc<dyn skippy_trace::TraceSink>) -> Self {
         self.extra_sinks.push(sink);
         self
     }
+
+    pub fn with_otlp_http_endpoint(self, endpoint: impl Into<String>) -> Self {
+        #[cfg(feature = "trace")]
+        {
+            self.with_otlp_http(skippy_trace::OtlpHttpConfig::new(endpoint))
+        }
+        #[cfg(not(feature = "trace"))]
+        {
+            let _ = endpoint;
+            self
+        }
+    }
+
+    pub fn otlp_http_endpoint(&self) -> Option<&str> {
+        #[cfg(feature = "trace")]
+        {
+            self.otlp_http
+                .as_ref()
+                .map(|config| config.endpoint.as_str())
+        }
+        #[cfg(not(feature = "trace"))]
+        {
+            None
+        }
+    }
 }
 
 /// The Tracy sink, when this build carries it and the environment asks.
-#[cfg(feature = "tracy")]
+#[cfg(all(feature = "trace", feature = "tracy"))]
 fn tracy_sink() -> Option<Arc<dyn TraceSink>> {
     tracy_sink::TracySink::enabled().map(|sink| Arc::new(sink) as Arc<dyn TraceSink>)
 }
 
-#[cfg(not(feature = "tracy"))]
+#[cfg(all(feature = "trace", not(feature = "tracy")))]
 fn tracy_sink() -> Option<Arc<dyn TraceSink>> {
     None
 }
@@ -92,6 +168,7 @@ fn tracy_sink() -> Option<Arc<dyn TraceSink>> {
 ///
 /// Neither lowers an explicitly configured level, so a collector-backed
 /// `Summary` deployment is unaffected by the variable being set.
+#[cfg(feature = "trace")]
 fn effective_level(
     configured: TelemetryLevel,
     debug_local_sink: bool,
@@ -111,6 +188,7 @@ fn effective_level(
 /// What happened in this stage, told to every sink as it happens. Spans
 /// begin and end here; what each sink makes of them is its own business
 /// (see [`sink::TraceSink`]).
+#[cfg(feature = "trace")]
 #[derive(Clone)]
 pub struct Telemetry {
     sinks: Arc<[Arc<dyn TraceSink>]>,
@@ -130,16 +208,19 @@ pub struct TelemetryStats {
 
 /// The first handle with a sink, which ends the process span when the host
 /// exits. Like the resource sampler's, it outlives the stage it came from.
+#[cfg(feature = "trace")]
 static PROCESS_TELEMETRY: OnceLock<Telemetry> = OnceLock::new();
 
 /// End the process span and stop the resource sampler. The host calls this
 /// once, as it exits; unloading a model leaves both running for the others.
+#[cfg(feature = "trace")]
 pub fn finish_process_telemetry() {
     if let Some(telemetry) = PROCESS_TELEMETRY.get() {
         telemetry.finish_process();
     }
 }
 
+#[cfg(feature = "trace")]
 fn skippy_resolver(
     config: Arc<StageConfig>,
 ) -> Arc<skippy_trace::sinks::otlp_encoding::ResourceResolver> {
@@ -153,6 +234,7 @@ fn skippy_resolver(
     })
 }
 
+#[cfg(feature = "trace")]
 fn typed_attributes(attributes: BTreeMap<String, Value>) -> BTreeMap<String, AttrValue> {
     attributes
         .into_iter()
@@ -160,6 +242,7 @@ fn typed_attributes(attributes: BTreeMap<String, Value>) -> BTreeMap<String, Att
         .collect()
 }
 
+#[cfg(feature = "trace")]
 impl Telemetry {
     pub fn new(
         endpoint: Option<String>,
@@ -644,7 +727,7 @@ impl Telemetry {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 impl Telemetry {
     /// Test-only: wire a `Telemetry` to an in-process capture receiver.
     ///
@@ -670,7 +753,7 @@ impl Telemetry {
 }
 
 /// Test-only: the smallest stage config a captured `Telemetry` accepts.
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 pub(crate) fn capture_stage_config() -> StageConfig {
     serde_json::from_value(json!({
         "run_id": "run",
@@ -687,7 +770,7 @@ pub(crate) fn capture_stage_config() -> StageConfig {
     .expect("minimal stage config for telemetry capture")
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 mod capture_tests {
     use super::{BTreeMap, Telemetry, TelemetryLevel, capture_stage_config as capture_config};
     use serde_json::json;
@@ -750,7 +833,7 @@ pub fn now_unix_nanos() -> i64 {
         .as_nanos() as i64
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 mod tests {
     use super::{TelemetryLevel, effective_level};
     #[test]

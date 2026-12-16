@@ -167,8 +167,10 @@ pub(super) fn insert_kv_used_cells(attrs: &mut BTreeMap<String, Value>, used: Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "trace")]
     use crate::telemetry::TelemetryLevel;
 
+    #[cfg(feature = "trace")]
     fn stage_config() -> StageConfig {
         serde_json::from_value(json!({
             "run_id": "run",
@@ -185,6 +187,7 @@ mod tests {
         .expect("minimal stage config")
     }
 
+    #[cfg(feature = "trace")]
     fn worker_with(telemetry: Telemetry) -> SchedulerWorker {
         let (_commands, receiver) = std_mpsc::channel();
         SchedulerWorker {
@@ -214,6 +217,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "trace")]
     #[test]
     fn planned_iteration_is_a_span_over_the_whole_step() {
         let (telemetry, rx) = Telemetry::captured(stage_config(), TelemetryLevel::Debug);
@@ -241,6 +245,7 @@ mod tests {
         assert_eq!(event.attributes["skippy.kv.used_cells"], json!(512));
     }
 
+    #[cfg(feature = "trace")]
     #[test]
     fn idle_iterations_are_not_exported() {
         let (telemetry, rx) = Telemetry::captured(stage_config(), TelemetryLevel::Debug);
@@ -262,6 +267,7 @@ mod tests {
         assert_eq!(attrs["skippy.kv.used_cells"], json!(23_499));
     }
 
+    #[cfg(feature = "trace")]
     #[test]
     fn scheduler_iteration_links_preserve_distinct_remote_trace_ids() {
         let (telemetry, rx) = Telemetry::captured(stage_config(), TelemetryLevel::Debug);

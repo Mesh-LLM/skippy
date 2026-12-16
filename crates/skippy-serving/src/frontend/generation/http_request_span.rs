@@ -32,10 +32,19 @@ pub(crate) async fn openai_http_telemetry(
     if !telemetry.is_enabled() {
         return next.run(request).await;
     }
+    #[cfg(feature = "trace")]
     let remote = skippy_inference_api::lifecycle::trace_context_from_headers(request.headers());
+    #[cfg(feature = "trace")]
     let mut span = ActiveSpan::start_request(
         Some(&telemetry),
         remote,
+        "stage.openai_http_request",
+        SpanLevel::Summary,
+    )
+    .with_metrics();
+    #[cfg(not(feature = "trace"))]
+    let mut span = ActiveSpan::start(
+        Some(&telemetry),
         "stage.openai_http_request",
         SpanLevel::Summary,
     )
@@ -100,7 +109,7 @@ impl Stream for SpannedBody {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 mod tests {
     use axum::{Router, http::StatusCode, middleware, routing::get};
     use serde_json::json;

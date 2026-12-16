@@ -254,24 +254,68 @@ pub mod state_flags {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StageTraceContext {
-    pub trace_id: skippy_trace::TraceId,
-    pub parent_span_id: skippy_trace::SpanId,
-    pub trace_flags: skippy_trace::TraceFlags,
+    trace_id: [u8; 16],
+    parent_span_id: [u8; 8],
+    trace_flags: u8,
 }
 
+impl StageTraceContext {
+    pub const fn new(trace_id: [u8; 16], parent_span_id: [u8; 8], trace_flags: u8) -> Option<Self> {
+        if u128::from_be_bytes(trace_id) == 0 || u64::from_be_bytes(parent_span_id) == 0 {
+            return None;
+        }
+        Some(Self {
+            trace_id,
+            parent_span_id,
+            trace_flags,
+        })
+    }
+
+    pub const fn trace_id_bytes(&self) -> &[u8; 16] {
+        &self.trace_id
+    }
+
+    pub const fn parent_span_id_bytes(&self) -> &[u8; 8] {
+        &self.parent_span_id
+    }
+
+    pub const fn trace_flags_raw(&self) -> u8 {
+        self.trace_flags
+    }
+
+    #[cfg(feature = "trace")]
+    pub fn trace_id(&self) -> skippy_trace::TraceId {
+        skippy_trace::TraceId::try_from(self.trace_id)
+            .expect("StageTraceContext guarantees non-zero trace_id")
+    }
+
+    #[cfg(feature = "trace")]
+    pub fn parent_span_id(&self) -> skippy_trace::SpanId {
+        skippy_trace::SpanId::try_from(self.parent_span_id)
+            .expect("StageTraceContext guarantees non-zero parent_span_id")
+    }
+
+    #[cfg(feature = "trace")]
+    pub const fn trace_flags(&self) -> skippy_trace::TraceFlags {
+        skippy_trace::TraceFlags::from_u8(self.trace_flags)
+    }
+}
+
+#[cfg(feature = "trace")]
 impl From<&skippy_trace::SpanContext> for StageTraceContext {
     fn from(context: &skippy_trace::SpanContext) -> Self {
         Self {
-            trace_id: context.trace_id,
-            parent_span_id: context.span_id,
-            trace_flags: context.trace_flags,
+            trace_id: *context.trace_id.as_bytes(),
+            parent_span_id: *context.span_id.as_bytes(),
+            trace_flags: context.trace_flags.as_u8(),
         }
     }
 }
 
+#[cfg(feature = "trace")]
 impl From<StageTraceContext> for skippy_trace::SpanContext {
     fn from(wire: StageTraceContext) -> Self {
-        Self::new(wire.trace_id, wire.parent_span_id, wire.trace_flags)
+        Self::new(wire.trace_id(), wire.parent_span_id(), wire.trace_flags())
     }
 }
 

@@ -8,8 +8,15 @@ use skippy_protocol::binary::StageWireMessage;
 use skippy_protocol::binary::WireMessageKind;
 
 fn current_wire_trace_context() -> Option<skippy_protocol::binary::StageTraceContext> {
-    crate::telemetry::trace_context::current_frame()
-        .map(|frame| skippy_protocol::binary::StageTraceContext::from(frame.context()))
+    #[cfg(feature = "trace")]
+    {
+        crate::telemetry::trace_context::current_frame()
+            .map(|frame| skippy_protocol::binary::StageTraceContext::from(frame.context()))
+    }
+    #[cfg(not(feature = "trace"))]
+    {
+        None
+    }
 }
 
 pub(super) struct DecodeMessageArgs {
@@ -480,7 +487,7 @@ pub(super) fn multimodal_prefill_message(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "trace"))]
 mod tests {
     use super::*;
     use crate::telemetry::trace_context::{Frame, SpanContext};
