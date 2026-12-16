@@ -4,10 +4,10 @@ use crate::StageActivationCodec;
 
 use super::invalid_data;
 
-// v17 adds unsampled prefill readouts and bounded selected-score replies.
 // v18 adds the request tier and private-partition flags on stage messages.
+// v19 adds optional W3C trace context sideband gated by `state_flags::TRACE_CONTEXT`.
 // Stage peers must be upgraded together; the Mesh gossip envelope stays additive.
-pub const STAGE_STATE_VERSION: i32 = 18;
+pub const STAGE_STATE_VERSION: i32 = 19;
 pub const MAX_STAGE_LOGIT_BIAS: usize = 256;
 pub const MAX_STAGE_SAMPLERS: usize = 16;
 pub const MAX_STAGE_DRY_SEQUENCE_BREAKERS: usize = 8;
@@ -34,6 +34,8 @@ pub const STAGE_REPLY_STATS_FIELD_COUNT: usize = 34;
 pub const STAGE_REPLY_STATS_WIRE_BYTES: usize =
     STAGE_REPLY_STATS_FIELD_COUNT * std::mem::size_of::<i64>();
 pub const STAGE_WIRE_FIXED_HEADER_BYTES: usize = 6 * 4 + STAGE_STATE_HEADER_BYTES + 2 * 8;
+/// Wire bytes of the optional W3C trace context (`trace_id` + `parent_span_id` + `trace_flags`).
+pub const STAGE_TRACE_CONTEXT_WIRE_BYTES: usize = 16 + 8 + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -245,6 +247,32 @@ pub mod state_flags {
     pub const REQUEST_TIER_DEMOTION_MASK: i32 = 0x3 << REQUEST_TIER_DEMOTION_SHIFT;
     /// The request uses the private cache partition of its tier.
     pub const PRIVATE_CACHE_PARTITION: i32 = 1 << 19;
+    /// A 25-byte W3C trace context (`trace_id`, `parent_span_id`, `trace_flags`)
+    /// follows the optional chat sampling metadata.
+    pub const TRACE_CONTEXT: i32 = 1 << 20;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StageTraceContext {
+    pub trace_id: skippy_trace::TraceId,
+    pub parent_span_id: skippy_trace::SpanId,
+    pub trace_flags: skippy_trace::TraceFlags,
+}
+
+impl From<&skippy_trace::SpanContext> for StageTraceContext {
+    fn from(context: &skippy_trace::SpanContext) -> Self {
+        Self {
+            trace_id: context.trace_id,
+            parent_span_id: context.span_id,
+            trace_flags: context.trace_flags,
+        }
+    }
+}
+
+impl From<StageTraceContext> for skippy_trace::SpanContext {
+    fn from(wire: StageTraceContext) -> Self {
+        Self::new(wire.trace_id, wire.parent_span_id, wire.trace_flags)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -607,6 +635,7 @@ pub struct StageWireMessage {
     pub session_id: u64,
     pub sampling: Option<StageSamplingConfig>,
     pub chat_sampling_metadata: Option<String>,
+    pub trace_context: Option<StageTraceContext>,
     pub tokens: Vec<i32>,
     pub positions: Vec<i32>,
     pub activation: Vec<u8>,
@@ -661,9 +690,14 @@ impl StageWireMessage {
             .chat_sampling_metadata
             .as_ref()
             .map_or(0, |metadata| std::mem::size_of::<u32>() + metadata.len());
+        let trace_context_bytes = self
+            .trace_context
+            .as_ref()
+            .map_or(0, |_| STAGE_TRACE_CONTEXT_WIRE_BYTES);
         STAGE_WIRE_FIXED_HEADER_BYTES
             .saturating_add(sampling_bytes)
             .saturating_add(chat_metadata_bytes)
+            .saturating_add(trace_context_bytes)
             .saturating_add(self.payload_wire_bytes())
             .saturating_add(if self.kind == WireMessageKind::PrefillReadout {
                 4 + 4 * self.readout_tokens.len()
@@ -712,6 +746,7 @@ impl StageWireMessage {
             session_id,
             sampling: None,
             chat_sampling_metadata: None,
+            trace_context: None,
             tokens: Vec::new(),
             positions: Vec::new(),
             activation: Vec::new(),
@@ -739,6 +774,7 @@ impl StageWireMessage {
             session_id,
             sampling,
             chat_sampling_metadata,
+            trace_context: None,
             tokens: Vec::new(),
             positions: Vec::new(),
             activation: Vec::new(),

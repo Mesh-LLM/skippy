@@ -380,6 +380,8 @@ mod tests {
                     stage_id: Some("stage-0".to_string()),
                 },
             )),
+            traceparent: None,
+            tracestate: None,
         };
         validate_stage_control_request(&frame).unwrap();
 

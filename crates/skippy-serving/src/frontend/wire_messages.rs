@@ -87,6 +87,7 @@ impl ReusableDecodeMessage {
                 activation: Vec::new(),
                 readout_tokens: Vec::new(),
                 raw_bytes: Vec::new(),
+                trace_context: None,
             },
             base_pos_start: args.base_pos_start,
         })
@@ -192,6 +193,7 @@ pub(super) fn embedded_verify_window_message(
         activation: Vec::new(),
         readout_tokens: Vec::new(),
         raw_bytes: Vec::new(),
+        trace_context: None,
     })
 }
 
@@ -237,6 +239,7 @@ pub(super) fn discard_stale_windows_message(
         activation: Vec::new(),
         readout_tokens: Vec::new(),
         raw_bytes: Vec::new(),
+        trace_context: None,
     })
 }
 
@@ -264,6 +267,7 @@ pub(super) fn retire_verify_window_message(
         activation: Vec::new(),
         readout_tokens: Vec::new(),
         raw_bytes: Vec::new(),
+        trace_context: None,
     })
 }
 
@@ -326,6 +330,7 @@ pub(super) fn embedded_prefill_message(
         activation: Vec::new(),
         readout_tokens: Vec::new(),
         raw_bytes: Vec::new(),
+        trace_context: None,
     })
 }
 
@@ -358,6 +363,7 @@ pub(super) fn embedded_prefix_cache_message(
         activation: Vec::new(),
         readout_tokens: Vec::new(),
         raw_bytes: Vec::new(),
+        trace_context: None,
     })
 }
 
@@ -407,6 +413,7 @@ pub(super) fn embedded_restore_prefill_decode_message(
         activation: Vec::new(),
         readout_tokens: Vec::new(),
         raw_bytes: Vec::new(),
+        trace_context: None,
     })
 }
 
@@ -463,5 +470,6 @@ pub(super) fn multimodal_prefill_message(
         activation: Vec::new(),
         readout_tokens: Vec::new(),
         raw_bytes: Vec::new(),
+        trace_context: None,
     })
 }

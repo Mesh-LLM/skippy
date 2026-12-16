@@ -12,6 +12,7 @@ homepage = "https://github.com/Mesh-LLM/skippy"
 prost = "0.14"
 serde.workspace = true
 skippy-tokenizer = { path = "../skippy-tokenizer", version = "0.80.0" }
+skippy-trace = { path = "../skippy-trace", version = "0.80.0", default-features = false }
 
 [dev-dependencies]
 serde_json.workspace = true
