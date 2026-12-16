@@ -129,6 +129,16 @@ fn shutdown_flush_makes_hot_prefix_survive_restart() -> Result<()> {
         predictions
     };
     let events = observer.0.lock().unwrap();
+    // The observer also sees the events of opening the KV tiers.
+    let flushes = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                crate::kv_integration::KvLifecycleEvent::ShutdownFlush { .. }
+            )
+        })
+        .collect::<Vec<_>>();
     let [
         crate::kv_integration::KvLifecycleEvent::ShutdownFlush {
             captured,
@@ -139,12 +149,12 @@ fn shutdown_flush_makes_hot_prefix_survive_restart() -> Result<()> {
             bytes,
             elapsed_ms,
         },
-    ] = events.as_slice()
+    ] = flushes.as_slice()
     else {
         anyhow::bail!("expected one shutdown flush event, saw {events:?}");
     };
     eprintln!(
-        "shutdown flush: {captured} captured, {skipped_durable} durable, {skipped_min_tokens} short,          {skipped_budget} over budget, {failed} failed, {bytes} bytes in {elapsed_ms} ms"
+        "shutdown flush: {captured} captured, {skipped_durable} durable, {skipped_min_tokens} short, {skipped_budget} over budget, {failed} failed, {bytes} bytes in {elapsed_ms} ms"
     );
     assert_eq!(*captured, 1, "the hot prefix is offered to the writer");
     assert_eq!(*failed, 0);
