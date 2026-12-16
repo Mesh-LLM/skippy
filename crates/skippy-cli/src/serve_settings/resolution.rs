@@ -173,6 +173,13 @@ impl ServeSettings {
             if matches!(spec.kind, Kind::Bytes) && value.as_str() == Some("auto") {
                 continue;
             }
+            anyhow::ensure!(
+                spec.name != "prefix-cache-disk-low-water"
+                    || value
+                        .as_u64()
+                        .is_some_and(|percent| (1..=99).contains(&percent)),
+                "prefix-cache-disk-low-water must be a percentage from 1 to 99"
+            );
             let value = if matches!(spec.kind, Kind::Bytes) {
                 anyhow::ensure!(
                     spec.name != "prefix-cache-ram"
@@ -188,6 +195,11 @@ impl ServeSettings {
                     spec.name != "prefix-cache-checkpoint-ram"
                         || budget.as_u64().is_some_and(|bytes| bytes > 0),
                     "prefix-cache-checkpoint-ram requires auto or a positive fixed IEC budget"
+                );
+                anyhow::ensure!(
+                    spec.name != "prefix-cache-disk-budget"
+                        || budget.as_u64().is_some_and(|bytes| bytes > 0),
+                    "prefix-cache-disk-budget requires auto or a positive fixed IEC size"
                 );
                 budget
             } else if spec.name == "prefix-cache-record-format" {

@@ -952,6 +952,165 @@ fn checkpoint_ram_budget_does_not_require_disk() {
     );
 }
 
+#[test]
+fn disk_budget_and_low_water_reach_the_stage_patch() {
+    let Command::Serve(args) = parse_test(&[
+        "skippy",
+        "serve",
+        "--model",
+        "missing.gguf",
+        "--prefix-cache-disk-budget",
+        "1GiB",
+        "--prefix-cache-disk-low-water",
+        "50",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!()
+    };
+    let mut stage: StageConfig = serde_json::from_value(skippy_config::example_config()).unwrap();
+    args.public.settings.apply_stage(&mut stage).unwrap();
+    let cache = stage.kv_cache.as_ref().unwrap();
+    assert_eq!(
+        cache.disk_budget_bytes,
+        std::num::NonZeroU64::new(1024 * 1024 * 1024)
+    );
+    assert_eq!(cache.disk_low_water_percent, std::num::NonZeroU8::new(50));
+
+    // `auto` leaves the node-wide budget alone as the only cap.
+    let Command::Serve(args) = parse_test(&[
+        "skippy",
+        "serve",
+        "--model",
+        "missing.gguf",
+        "--prefix-cache-disk-budget",
+        "auto",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!()
+    };
+    let mut stage: StageConfig = serde_json::from_value(skippy_config::example_config()).unwrap();
+    args.public.settings.apply_stage(&mut stage).unwrap();
+    assert!(
+        stage
+            .kv_cache
+            .as_ref()
+            .is_none_or(|cache| cache.disk_budget_bytes.is_none())
+    );
+}
+
+#[test]
+fn disk_budget_flags_reject_values_that_cap_nothing() {
+    let refused = |flags: &[&str]| {
+        let args = [
+            ["skippy", "serve", "--model", "missing.gguf"].as_slice(),
+            flags,
+        ]
+        .concat();
+        let Command::Serve(args) = parse_test(&args).unwrap().command else {
+            panic!()
+        };
+        let mut stage: StageConfig =
+            serde_json::from_value(skippy_config::example_config()).unwrap();
+        args.public
+            .settings
+            .apply_stage(&mut stage)
+            .expect_err("a budget that caps nothing was accepted")
+            .to_string()
+    };
+    // A bare zero is not an IEC size at all; the others parse to "no cap".
+    let error = refused(&["--prefix-cache-disk-budget", "0"]);
+    assert!(error.contains("IEC suffix"), "{error}");
+    for budget in ["off", "unbounded"] {
+        let error = refused(&["--prefix-cache-disk-budget", budget]);
+        assert!(
+            error.contains("prefix-cache-disk-budget requires"),
+            "{budget}: {error}"
+        );
+    }
+    for percent in ["0", "100"] {
+        let error = refused(&["--prefix-cache-disk-low-water", percent]);
+        assert!(
+            error.contains("prefix-cache-disk-low-water must be a percentage"),
+            "{percent}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_per_model_disk_budget_reaches_the_disk_cache_only_with_the_disk_tier() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = stage_file(dir.path());
+    let Command::Serve(args) = parse_test(&[
+        "skippy",
+        "serve",
+        "--config",
+        path.to_str().unwrap(),
+        "--kv-cache-disk",
+        "8MiB",
+        "--kv-cache-disk-dir",
+        dir.path().to_str().unwrap(),
+        "--kv-cache-min-free",
+        "1GiB",
+        "--prefix-cache-disk-budget",
+        "1GiB",
+        "--prefix-cache-disk-low-water",
+        "70",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!()
+    };
+    let local = crate::conversion::local_openai_options(args.public).unwrap();
+    let model = local
+        .disk_cache
+        .as_ref()
+        .expect("the disk tier is on")
+        .model_limits
+        .as_ref()
+        .expect("the per-model budget did not reach the disk cache options");
+    assert_eq!(
+        model.model_identity,
+        skippy_cache::numerical_model_identity_for_stage(&local.config)
+    );
+    assert_eq!(
+        model.limits,
+        skippy_cache::ModelLimits {
+            budget_bytes: std::num::NonZeroU64::new(1024 * 1024 * 1024),
+            low_water_percent: std::num::NonZeroU8::new(70),
+        }
+    );
+
+    // Without the node-wide disk tier the per-model budget is inert: there
+    // is no manager to register it on.
+    let Command::Serve(args) = parse_test(&[
+        "skippy",
+        "serve",
+        "--config",
+        path.to_str().unwrap(),
+        "--kv-cache-disk",
+        "off",
+        "--prefix-cache-disk-budget",
+        "1GiB",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!()
+    };
+    let local = crate::conversion::local_openai_options(args.public).unwrap();
+    assert!(local.disk_cache.is_none());
+    assert_eq!(
+        local.config.kv_cache.as_ref().unwrap().disk_budget_bytes,
+        std::num::NonZeroU64::new(1024 * 1024 * 1024),
+        "the stage setting itself must survive so the serving layer can report it inert"
+    );
+}
+
 fn check_prefill_chunking(
     flags: &[&str],
     split: bool,
