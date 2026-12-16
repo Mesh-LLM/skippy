@@ -144,6 +144,20 @@ impl KvStageIntegration {
                 },
             );
         }
+        // The per-model budget caps a model's share of the L3 root; with no
+        // disk tier there is no root and nothing for it to bound.
+        if cache_config.disk_budget_bytes.is_some() && l3_manager.is_none() {
+            let _ = skippy_events::diagnostics::emit(
+                skippy_events::diagnostics::ServingDiagnostic::Warning {
+                    message: "Skippy per-model disk cache budget inert for this model stage"
+                        .to_string(),
+                    context: Some(format!(
+                        "stage_id={} model_id={} reason=the per-model disk budget requires the disk tier (--kv-cache-disk)",
+                        config.stage_id, config.model_id
+                    )),
+                },
+            );
+        }
         let durable_payload = l3_manager
             .as_ref()
             .and_then(|_| durable_cache_payload(admitted));
