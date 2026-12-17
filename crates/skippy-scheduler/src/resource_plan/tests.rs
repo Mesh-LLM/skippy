@@ -267,6 +267,44 @@ fn decision_emits_memory_components_and_decode_latency_cap_bounds_auto_context()
 }
 
 #[test]
+fn only_unverified_overrides_can_exceed_available_post_weight_memory() {
+    let shape = ResourceShape {
+        context_length: nz32(1_024),
+        lanes: nzus(1),
+    };
+    let view = ResourceView {
+        device_budget_bytes: nz64(1_024 * MIB),
+        model_bytes: 512 * MIB,
+        projector_bytes: 0,
+        draft: None,
+        native_context: None,
+        context: ContextConstraint::Exact(shape.context_length),
+        lanes: LaneConstraint::Exact(shape.lanes),
+        stage_layers: LayerSpan::Full,
+    };
+    let footprint = MemoryFootprint {
+        resident_bytes: 512 * MIB,
+        kv_bytes: 0,
+        recurrent_bytes: 0,
+        compute_bytes: 768 * MIB,
+        kv_bytes_per_token: 0,
+        authority: CostAuthority::StaticEstimate,
+    };
+    let decide = |verdict| ResourceDecision::new(&view, shape, footprint, 1_024 * MIB, verdict);
+    assert_eq!(
+        decide(FitVerdict::UnverifiedOverride).unwrap().verdict(),
+        FitVerdict::UnverifiedOverride
+    );
+    assert_eq!(
+        decide(FitVerdict::VerifiedFit),
+        Err(ResourcePlanError::PostWeightBudgetExceedsAvailable {
+            usable_post_weight_budget_bytes: 1_024 * MIB,
+            available_bytes: 512 * MIB,
+        })
+    );
+}
+
+#[test]
 fn validates_view_bounds_utilization_and_decision_invariants() {
     assert!(UtilizationTarget::new(0.0).is_none());
     assert!(UtilizationTarget::new(-0.1).is_none());

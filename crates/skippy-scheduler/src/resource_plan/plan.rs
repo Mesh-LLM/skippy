@@ -21,6 +21,13 @@ pub enum ResourcePlanError {
         device_budget_bytes: u64,
     },
     #[error(
+        "usable post-weight budget {usable_post_weight_budget_bytes} B exceeds available device memory {available_bytes} B"
+    )]
+    PostWeightBudgetExceedsAvailable {
+        usable_post_weight_budget_bytes: u64,
+        available_bytes: u64,
+    },
+    #[error(
         "shape ({}x{}) post-weight footprint exceeds usable budget {usable_post_weight_budget} B by {deficit_bytes} B",
         shape.context_length,
         shape.lanes
@@ -73,6 +80,13 @@ impl ResourceDecision {
             });
         }
         if verdict == FitVerdict::VerifiedFit {
+            let available_bytes = device_budget.saturating_sub(footprint.resident_bytes);
+            if usable_post_weight_budget > available_bytes {
+                return Err(ResourcePlanError::PostWeightBudgetExceedsAvailable {
+                    usable_post_weight_budget_bytes: usable_post_weight_budget,
+                    available_bytes,
+                });
+            }
             let post_weight = u128::from(footprint.kv_bytes)
                 + u128::from(footprint.recurrent_bytes)
                 + u128::from(footprint.compute_bytes);
