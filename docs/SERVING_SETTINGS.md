@@ -467,10 +467,11 @@ The three flush settings name one stage policy, `kv_cache.persistence.shutdown_f
 `--prefix-cache-flush-on-shutdown=false` is `{ mode = "disabled" }`, and any
 other flush setting is `{ mode = "bounded", budget_bytes, timeout_ms }` with
 the default above for a bound no setting gives. A model whose settings name no
-flush setting carries no policy in its stage config and flushes within those
-defaults whenever `--kv-cache-disk` is on. The policy's own default is
-`disabled`: a stage config written without the disk tier in mind never flushes
-unless the serving settings say so.
+flush setting flushes within those defaults whenever `--kv-cache-disk` is on:
+a stage config that already bounds its flush keeps its bounds, and one that
+says `{ mode = "disabled" }` is given the defaults too, so the flag is what
+turns the flush off. The policy's own default is `disabled`: outside these
+serving settings, a stage config flushes only when it says so.
 
 ### [scheduling]
 
