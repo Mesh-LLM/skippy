@@ -16,8 +16,9 @@ use super::{HandoffManifest, HandoffSegmentRef, HandoffSegmentStore, MANIFEST_VE
 
 /// Domain separator in front of a chained record's digest input. Everything
 /// after it is fixed-width (a 32-byte parent digest, an 8-byte token count,
-/// then 32 bytes per new segment), so no length prefixes are needed.
-pub const CHAIN_DIGEST_DOMAIN: &[u8] = b"skippy-l3-chain-v1";
+/// then 36 bytes per segment: position and raw digest), so no length
+/// prefixes are needed.
+pub const CHAIN_DIGEST_DOMAIN: &[u8] = b"skippy-l3-chain-v2";
 
 /// How a record extends the one before it in a chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,8 +31,8 @@ pub struct HandoffChain {
     /// were cut with.
     pub parent_version: u32,
     /// Positions in `segments` of the segments this record contributes. The
-    /// record's key is the chain digest of exactly these; every other ref is
-    /// inherited from the parent.
+    /// record's key chains every segment ref — these and the inherited ones —
+    /// so an inherited ref cannot be substituted without changing the key.
     pub new_segments: Vec<u32>,
     /// Records before this one in the chain; one for a record whose parent is
     /// a complete write. Observability only: loading a record never depends on
@@ -40,13 +41,16 @@ pub struct HandoffChain {
 }
 
 /// The key of a chained manifest: BLAKE3 of the domain, the parent's raw
-/// digest, the record's token count as little-endian `u64`, and the raw digest
-/// of every new segment in `new_segments` order. Inherited segments are not
-/// hashed again: they are the parent's, by content address.
+/// digest, the record's token count as little-endian `u64`, and then, for
+/// every segment in wire order, its position as little-endian `u32` followed
+/// by the raw digest. Every ref — inherited or new — is bound to the key, so
+/// the record authenticates the complete segment list without rehashing
+/// inherited payload bytes: assembly can verify a chained record against its
+/// key alone.
 pub fn chained_payload_digest<'a>(
     parent_payload_digest: &str,
     token_count: u64,
-    new_segment_digests: impl IntoIterator<Item = &'a str>,
+    segment_refs: impl IntoIterator<Item = (u32, &'a str)>,
 ) -> Result<String> {
     let parent = blake3::Hash::from_hex(parent_payload_digest)
         .context("chained record names a parent digest that is not BLAKE3 hex")?;
@@ -54,7 +58,8 @@ pub fn chained_payload_digest<'a>(
     hasher.update(CHAIN_DIGEST_DOMAIN);
     hasher.update(parent.as_bytes());
     hasher.update(&token_count.to_le_bytes());
-    for digest in new_segment_digests {
+    for (index, digest) in segment_refs {
+        hasher.update(&index.to_le_bytes());
         let raw = blake3::Hash::from_hex(digest)
             .with_context(|| format!("segment digest {digest} is not BLAKE3 hex"))?;
         hasher.update(raw.as_bytes());
@@ -89,8 +94,10 @@ impl HandoffManifest {
 
     /// Check a chained manifest against itself: the version that defines
     /// chains, the bounds of its new-segment list, and that its key is the
-    /// chain digest of its own new segments. Reads nothing from the store, so
-    /// every path that holds the manifest can afford it.
+    /// chain digest of its complete segment list — new and inherited refs
+    /// alike, so a swapped inherited ref breaks the key the same way a
+    /// swapped new one does. Reads nothing from the store, so every path
+    /// that holds the manifest can afford it.
     pub(crate) fn validate_chain(&self) -> Result<()> {
         let Some(chain) = &self.chain else {
             return Ok(());
@@ -138,14 +145,13 @@ impl HandoffManifest {
         let digest = chained_payload_digest(
             &chain.parent_payload_digest,
             self.token_count,
-            chain
-                .new_segments
+            self.segments
                 .iter()
-                .map(|&index| self.segments[index as usize].digest.as_str()),
+                .map(|segment| (segment.index, segment.digest.as_str())),
         )?;
         if digest != self.payload_digest {
             bail!(
-                "chained manifest {} is keyed {} but its new segments chain to {digest}",
+                "chained manifest {} is keyed {} but its segment list chains to {digest}",
                 self.payload_digest,
                 self.payload_digest
             );

@@ -612,6 +612,11 @@ impl L3Tier {
             }
             held.push(stored);
         }
+        // The manifest stays pinned until the prefix link is published: the
+        // link reservation can evict on a near-full store, and an eviction
+        // that removed the just-committed manifest in that gap would leave
+        // the link pointing at nothing.
+        let manifest_pin = self.store().pin(&manifest.payload_digest);
         self.commit_manifest(&manifest)?;
         if let Err(error) = self.store().link_prefix(
             &l3_namespace_key(namespace),
@@ -622,6 +627,7 @@ impl L3Tier {
             self.manager.record_storage_error();
             return Err(error);
         }
+        drop(manifest_pin);
         drop(held);
         drop(chained);
         self.manager
@@ -698,12 +704,10 @@ impl L3Tier {
             .benefit_prepare_write(benefit_key, write_bytes.saturating_add(exclusive_bytes))
     }
 
-    /// Pin the manifest, commit it, and record a refusal or a storage error
-    /// against the manager's effective state.
+    /// Commit the manifest, and record a refusal or a storage error against
+    /// the manager's effective state. The caller holds the pin that keeps the
+    /// manifest from being evicted while it lands and is linked.
     fn commit_manifest(&self, manifest: &HandoffManifest) -> Result<()> {
-        // Pin before publishing the manifest so another stage cannot evict
-        // it in the gap between commit and prefix-link publication.
-        let _manifest_pin = self.store().pin(&manifest.payload_digest);
         match self.store().try_commit(manifest) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(refusal)) => {

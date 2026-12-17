@@ -1381,6 +1381,39 @@ impl HandoffSegmentStore {
     /// As [`Self::commit`], preserving an admission refusal as structured
     /// state for the manager's effective-state contract.
     pub fn try_commit(&self, manifest: &HandoffManifest) -> Result<Result<(), WriteRefusal>> {
+        self.commit_inner(manifest, true)
+    }
+
+    /// Commit a manifest transferred from a peer. As [`Self::try_commit`],
+    /// except a chained record may land without its parent: the record is
+    /// complete — it names every segment — and its key binds the whole
+    /// segment list, so it loads without the parent, and the source may have
+    /// evicted that parent. A parent the destination does hold is still
+    /// verified against the chain.
+    pub fn try_commit_transferred(
+        &self,
+        manifest: &HandoffManifest,
+    ) -> Result<Result<(), WriteRefusal>> {
+        self.commit_inner(manifest, false)
+    }
+
+    /// Commit a fetched manifest, failing on an admission refusal.
+    pub fn commit_transferred(&self, manifest: &HandoffManifest) -> Result<()> {
+        match self.try_commit_transferred(manifest)? {
+            Ok(()) => Ok(()),
+            Err(refusal) => bail!(
+                "cannot commit manifest {}: {}",
+                manifest.payload_digest,
+                refusal.reason()
+            ),
+        }
+    }
+
+    fn commit_inner(
+        &self,
+        manifest: &HandoffManifest,
+        require_parent: bool,
+    ) -> Result<Result<(), WriteRefusal>> {
         // The manifest and its prefix index are new files on disk.
         self.invalidate_usage();
         if manifest.payload_digest.is_empty() {
@@ -1395,8 +1428,15 @@ impl HandoffSegmentStore {
         // would leave a window in which eviction removes it before the pin.
         let chained_parent = match manifest.chain.as_ref() {
             Some(chain) => {
-                let pin = self.pin(&chain.parent_payload_digest);
-                Some((load_chain_parent(self, manifest)?, pin))
+                let parent_stored = self.manifest_path(&chain.parent_payload_digest).exists();
+                if require_parent || parent_stored {
+                    let pin = self.pin(&chain.parent_payload_digest);
+                    Some((load_chain_parent(self, manifest)?, pin))
+                } else {
+                    // A transferred record may land without its parent; see
+                    // [`Self::try_commit_transferred`].
+                    None
+                }
             }
             None => None,
         };
@@ -1756,6 +1796,38 @@ impl HandoffSegmentStore {
             .is_some_and(|count| *count > 0)
     }
 
+    /// Remove one manifest unless it is pinned. The pin check and the file
+    /// removal share the pin map's lock, so a commit cannot pin the manifest
+    /// between the check and the unlink: a chained commit pins its parent for
+    /// its own write, and eviction that raced that pin would otherwise collect
+    /// the inherited segments the child is about to publish against. Returns
+    /// the manifest and packed-index bytes removed, or `None` for a pinned or
+    /// already-absent manifest.
+    fn remove_manifest_if_unpinned(&self, key: &str, context: &str) -> Result<Option<(u64, u64)>> {
+        let pins = self
+            .pins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pins.get(key).is_some_and(|count| *count > 0) {
+            return Ok(None);
+        }
+        let path = self.manifest_path(key);
+        let manifest_bytes = fs::metadata(&path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        self.invalidate_usage();
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("{context} {key}"));
+            }
+        }
+        let index_bytes = self.packed.remove_manifest_index(key)?;
+        self.evicted_manifests.fetch_add(1, Ordering::Relaxed);
+        Ok(Some((manifest_bytes, index_bytes)))
+    }
+
     /// Remove the requested inactive manifests and collect physical objects
     /// that become unreferenced. Missing and pinned keys are skipped. This is
     /// the commit side of an external eviction policy; the store's own LRU
@@ -1767,21 +1839,11 @@ impl HandoffSegmentStore {
         self.invalidate_usage();
         let mut removed = Vec::new();
         for key in keys {
-            if self.is_pinned(key) {
-                continue;
-            }
-            let path = self.manifest_path(key);
-            match fs::remove_file(&path) {
-                Ok(()) => {
-                    self.packed.remove_manifest_index(key)?;
-                    self.evicted_manifests.fetch_add(1, Ordering::Relaxed);
-                    removed.push(key.clone());
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error)
-                        .with_context(|| format!("failed to evict selected manifest {key}"));
-                }
+            if self
+                .remove_manifest_if_unpinned(key, "failed to evict selected manifest")?
+                .is_some()
+            {
+                removed.push(key.clone());
             }
         }
         if !removed.is_empty() {
@@ -1940,21 +2002,14 @@ impl HandoffSegmentStore {
             if freeable <= target_bytes {
                 break;
             }
-            if self.is_pinned(&digest) {
-                continue;
-            }
             let Some((evicted, locations)) = by_digest.remove(&digest) else {
                 continue;
             };
-            let manifest_path = self.manifest_path(&evicted.payload_digest);
-            let manifest_bytes = fs::metadata(&manifest_path)
-                .map(|metadata| metadata.len())
-                .unwrap_or(0);
-            self.invalidate_usage();
-            fs::remove_file(&manifest_path)
-                .with_context(|| format!("failed to evict manifest {}", evicted.payload_digest))?;
-            let index_bytes = self.packed.remove_manifest_index(&evicted.payload_digest)?;
-            self.evicted_manifests.fetch_add(1, Ordering::Relaxed);
+            let Some((manifest_bytes, index_bytes)) =
+                self.remove_manifest_if_unpinned(&digest, "failed to evict manifest")?
+            else {
+                continue;
+            };
             freeable = freeable
                 .saturating_sub(manifest_bytes)
                 .saturating_sub(index_bytes);
@@ -2022,15 +2077,7 @@ impl HandoffSegmentStore {
                     continue;
                 }
             }
-            let path = self.manifest_path(&key);
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(error).with_context(|| format!("failed to clear manifest {key}"));
-                }
-            }
-            self.packed.remove_manifest_index(&key)?;
+            self.remove_manifest_if_unpinned(&key, "failed to clear manifest")?;
         }
         self.remove_dangling_prefix_links()?;
         self.collect_unreferenced_segments()?;

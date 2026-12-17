@@ -211,9 +211,10 @@ impl<'store> ChainedSpill<'store> {
         child.payload_digest = chained_payload_digest(
             &self.parent.payload_digest,
             child.token_count,
-            new_segments
+            child
+                .segments
                 .iter()
-                .map(|&index| child.segments[index as usize].digest.as_str()),
+                .map(|segment| (segment.index, segment.digest.as_str())),
         )?;
         child.chain = Some(HandoffChain {
             parent_payload_digest: self.parent.payload_digest.clone(),

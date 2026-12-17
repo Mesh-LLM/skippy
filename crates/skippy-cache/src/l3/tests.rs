@@ -1426,9 +1426,10 @@ fn chained_child<'store>(
     child.payload_digest = chained_payload_digest(
         &parent.payload_digest,
         child.token_count,
-        new_segments
+        child
+            .segments
             .iter()
-            .map(|&index| child.segments[index as usize].digest.as_str()),
+            .map(|segment| (segment.index, segment.digest.as_str())),
     )
     .expect("chain digest");
     child.chain = Some(HandoffChain {
@@ -1456,33 +1457,41 @@ fn manifest_version_pins_the_chained_format_and_its_predecessors() {
 }
 
 #[test]
-fn chained_payload_digest_is_the_domain_parent_count_and_new_segments() {
+fn chained_payload_digest_is_the_domain_parent_count_and_every_segment_ref() {
     let parent = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let first = segment_digest(b"first");
     let second = segment_digest(b"second");
     let mut expected = blake3::Hasher::new();
-    expected.update(b"skippy-l3-chain-v1");
+    expected.update(b"skippy-l3-chain-v2");
     expected.update(blake3::Hash::from_hex(parent).unwrap().as_bytes());
     expected.update(&7u64.to_le_bytes());
-    expected.update(blake3::Hash::from_hex(&first).unwrap().as_bytes());
-    expected.update(blake3::Hash::from_hex(&second).unwrap().as_bytes());
+    for index in 0u32..2 {
+        let digest = [first.as_str(), second.as_str()][index as usize];
+        expected.update(&index.to_le_bytes());
+        expected.update(blake3::Hash::from_hex(digest).unwrap().as_bytes());
+    }
     let expected = expected.finalize().to_hex().to_string();
     assert_eq!(
-        chained_payload_digest(parent, 7, [first.as_str(), second.as_str()]).unwrap(),
+        chained_payload_digest(parent, 7, [(0, first.as_str()), (1, second.as_str())]).unwrap(),
         expected
     );
     assert_ne!(
-        chained_payload_digest(parent, 7, [second.as_str(), first.as_str()]).unwrap(),
+        chained_payload_digest(parent, 7, [(0, second.as_str()), (1, first.as_str())]).unwrap(),
         expected,
         "segment order is load-bearing"
     );
     assert_ne!(
-        chained_payload_digest(parent, 8, [first.as_str(), second.as_str()]).unwrap(),
+        chained_payload_digest(parent, 7, [(0, first.as_str()), (1, first.as_str())]).unwrap(),
+        expected,
+        "an inherited ref's digest is load-bearing"
+    );
+    assert_ne!(
+        chained_payload_digest(parent, 8, [(0, first.as_str()), (1, second.as_str())]).unwrap(),
         expected,
         "the token count is load-bearing"
     );
     assert!(
-        chained_payload_digest("not-hex", 7, [first.as_str()]).is_err(),
+        chained_payload_digest("not-hex", 7, [(0, first.as_str())]).is_err(),
         "a parent key must be BLAKE3 hex"
     );
 }
@@ -1595,9 +1604,20 @@ fn chained_record_fails_closed_when_its_parent_disagrees() {
     assert!(error.to_string().contains("as 1 tokens"), "{error}");
 
     // A ref the chain calls inherited must be the parent's, in its order.
+    // The swapped child is rekeyed to its own chain digest first, so the key
+    // check passes and the parent-order check is what refuses the commit.
     fs::write(&parent_path, &parent_bytes).unwrap();
     let mut swapped = child.clone();
     swapped.segments[0].digest = child.segments[3].digest.clone();
+    swapped.payload_digest = chained_payload_digest(
+        &parent.payload_digest,
+        swapped.token_count,
+        swapped
+            .segments
+            .iter()
+            .map(|segment| (segment.index, segment.digest.as_str())),
+    )
+    .expect("chain digest");
     let error = store
         .commit(&swapped)
         .expect_err("an inherited ref the parent does not hold must not commit");
@@ -1622,23 +1642,21 @@ fn tampered_new_segment_fails_chain_or_digest_verification() {
     let child_path = store.manifest_path(&child.payload_digest);
     let child_bytes = fs::read(&child_path).expect("read chained manifest");
 
-    // A ref swapped for another stored segment of the same size is still a
-    // present, digest-verified segment, but it no longer chains to the key.
-    let mut swapped: serde_json::Value = serde_json::from_slice(&child_bytes).unwrap();
-    swapped["segments"][2]["digest"] = serde_json::json!(parent.segments[1].digest);
-    fs::write(&child_path, serde_json::to_vec(&swapped).unwrap()).unwrap();
-    let error = store
-        .load_manifest(&child.payload_digest)
-        .expect_err("a swapped new segment must not load");
-    assert!(error.to_string().contains("chain to"), "{error}");
-
-    // Bytes that no longer match their ref fail the per-segment digest.
+    // Bytes that no longer match their ref fail the per-segment digest. A
+    // failed verification quarantines the corrupt bytes, so the restore
+    // writes a pristine copy back rather than re-reading the victim.
     fs::write(&child_path, &child_bytes).unwrap();
     let victim = store.segment_path(&child.segments[2].digest);
-    let mut bytes = fs::read(&victim).expect("read new segment");
+    let pristine = fs::read(&victim).expect("read new segment");
+    let mut bytes = pristine.clone();
     bytes[0] ^= 0xFF;
     fs::write(&victim, bytes).expect("corrupt new segment");
     assert!(store.assemble(&child).is_err());
+    fs::write(&victim, &pristine).expect("restore new segment");
+    assert!(
+        store.assemble(&child).is_ok(),
+        "the restored record must assemble before the inherited segment is corrupted"
+    );
 
     // An inherited ref is verified the same way, without reading the parent.
     let inherited = child.clone();
@@ -1647,6 +1665,28 @@ fn tampered_new_segment_fails_chain_or_digest_verification() {
     bytes[0] ^= 0xFF;
     fs::write(&victim, bytes).expect("corrupt inherited segment");
     assert!(store.assemble(&inherited).is_err());
+
+    // A ref swapped for another stored segment of the same size is still a
+    // present, digest-verified segment, but it no longer chains to the key.
+    // These cases run last so the assemble cases above see intact bytes.
+    let mut swapped: serde_json::Value = serde_json::from_slice(&child_bytes).unwrap();
+    swapped["segments"][2]["digest"] = serde_json::json!(parent.segments[1].digest);
+    fs::write(&child_path, serde_json::to_vec(&swapped).unwrap()).unwrap();
+    let error = store
+        .load_manifest(&child.payload_digest)
+        .expect_err("a swapped new segment must not load");
+    assert!(error.to_string().contains("chains to"), "{error}");
+
+    // An inherited ref swapped for another stored segment breaks the key the
+    // same way, before the parent is ever consulted: the key binds every ref.
+    fs::write(&child_path, &child_bytes).unwrap();
+    let mut swapped: serde_json::Value = serde_json::from_slice(&child_bytes).unwrap();
+    swapped["segments"][0]["digest"] = serde_json::json!(child.segments[3].digest);
+    fs::write(&child_path, serde_json::to_vec(&swapped).unwrap()).unwrap();
+    let error = store
+        .load_manifest(&child.payload_digest)
+        .expect_err("a swapped inherited ref must not load");
+    assert!(error.to_string().contains("chains to"), "{error}");
 }
 
 #[test]
