@@ -17,7 +17,7 @@ use skippy_cache::{
     SparseCheckpointPolicy, UnifiedRadixCache,
 };
 use skippy_metrics::attr as attr_key;
-use skippy_protocol::{L3RecordFormat, StageKvRetention};
+use skippy_protocol::{L3RecordFormat, StageKvRetention, TurnPersistenceTrigger};
 use skippy_runtime::{ActivationFrame, MemoryCacheCapabilities, ModelStateKind, RuntimeKvPageDesc};
 use skippy_scheduler::step_plan::CacheCaptureUrgency;
 
@@ -51,9 +51,10 @@ mod tier_metrics;
 use record_worker::ExactStateRecordWorker;
 pub(crate) use resident_offload::ShutdownFlush;
 mod resident_prefix;
+mod turn_persistence;
 
 pub use l3_eviction::SchedulerL3EvictionRanker;
-pub use lifecycle::{KvLifecycleEvent, KvLifecycleObserver};
+pub use lifecycle::{KvLifecycleEvent, KvLifecycleObserver, TurnPersistSkipReason};
 pub use records::{
     AttachedPage, ExactStateRecord, ExactStateRestore, ExactStateRetentionPriority,
     LookupBatchOutcome, PrefillKvIdentity, RecordPageOutcome, ResidentActivationRecord,
@@ -194,6 +195,10 @@ pub struct KvStageIntegration {
     pub(crate) prefill_admission: scheduling::CacheSchedulingPolicy,
     /// The format durable captures of this model's prefixes are written in.
     pub(crate) record_format: L3RecordFormat,
+    /// When finished requests' resident prefixes are captured into the disk
+    /// tier. `Off` refuses every capture offer, so the disk tier stays read
+    /// only for this model.
+    pub(crate) turn_persistence: TurnPersistenceTrigger,
     pub(crate) inflight_records: Arc<Mutex<BTreeSet<String>>>,
     pub(crate) resident_config: ResidentCacheConfig,
     /// What finished requests may keep resident beyond the active sessions.

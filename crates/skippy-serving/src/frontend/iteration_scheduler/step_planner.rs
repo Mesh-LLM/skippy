@@ -981,4 +981,23 @@ mod tests {
             "the capture step takes nothing from the queue"
         );
     }
+
+    #[test]
+    fn a_turn_end_capture_step_waits_for_a_waiting_prompt() {
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
+        let mut runtime = runtime_with_capture(1 << 20);
+        let empty = VecDeque::new();
+
+        // The first step lays the capture out while nothing waits.
+        assert!(planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)));
+        // A prompt with a chunk to prefill comes first: the turn-end capture
+        // is held, however long the finished turn's prefix has been queued.
+        let queued = VecDeque::from([prompt_iter("waiting", 1, 1024, 0, 0, false, true)]);
+        assert!(!planner.run_capture_step(&mut runtime, &queued, limits(4, 2048)));
+        assert_eq!(queued.len(), 1);
+        // Once the prompt is scheduled the priced step runs.
+        assert!(planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)));
+    }
 }

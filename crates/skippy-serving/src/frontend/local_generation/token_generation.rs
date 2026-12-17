@@ -53,6 +53,7 @@ use crate::kv_integration::ExactStateKvExport;
 // capture accounting through the real channel/command types.
 #[cfg(test)]
 pub(crate) use exact_state_recording::CaptureTaskOutstandingGuard;
+pub(in crate::frontend) use exact_state_recording::ExactStateCheckpoint;
 
 mod cache_prefill;
 #[cfg(test)]
@@ -995,7 +996,12 @@ impl StageOpenAiBackend {
             let model_generation_elapsed =
                 self.emit_decode_summary(request, &mut state, cache_stats, decode_timer)?;
             if state.generated_token_ids.len() > 1 {
-                let _ = self.record_post_decode_exact_state(request, session_id, &state);
+                // The scheduler ended this turn normally unless the client
+                // cancelled it meanwhile.
+                let completed = !request
+                    .cancellation
+                    .is_some_and(skippy_inference_api::CancellationToken::is_cancelled);
+                let _ = self.record_post_decode_exact_state(request, session_id, &state, completed);
             }
             return Ok(model_generation_elapsed);
         }
@@ -1061,7 +1067,7 @@ impl StageOpenAiBackend {
             let control = self.decode_one_token(request, session_id, &mut state, emit_token)?;
             if !first_post_decode_checkpoint_attempted && state.generated_token_ids.len() == 1 {
                 first_post_decode_checkpoint_attempted = true;
-                self.record_post_decode_exact_state(request, session_id, &state);
+                self.record_post_decode_exact_state(request, session_id, &state, false);
             }
             if state.linear_proposal_max_tokens > 0 {
                 state.pending_linear_proposal_tokens.push(state.current);
@@ -1075,9 +1081,16 @@ impl StageOpenAiBackend {
             self.emit_decode_summary(request, &mut state, cache_stats, decode_timer)?;
         // The first-token checkpoint names the prompt boundary. Avoid
         // exporting the same recurrent state twice for a one-token response;
-        // longer responses still get their final exact boundary recorded.
+        // longer responses still get their final exact boundary recorded. A
+        // turn the client cancelled records that state too, but it is not a
+        // turn end: nothing is captured for it at once.
         if state.generated_token_ids.len() > 1 {
-            let _ = self.record_post_decode_exact_state(request, session_id, &state);
+            let _ = self.record_post_decode_exact_state(
+                request,
+                session_id,
+                &state,
+                !*receipt_cancelled,
+            );
         }
         Ok(model_generation_elapsed)
     }
