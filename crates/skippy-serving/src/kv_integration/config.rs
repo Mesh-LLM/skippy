@@ -641,14 +641,25 @@ pub(super) fn kv_range_descriptor(
     if desc.token_count == 0 {
         return None;
     }
-    let bytes_per_token = desc.payload_bytes / desc.token_count;
     let mut range = desc.clone();
     range.token_start = desc.token_start.checked_add(from_token)?;
     range.token_count = desc.token_count.checked_sub(from_token)?;
-    range.payload_bytes = desc
-        .payload_bytes
-        .checked_sub(from_token.checked_mul(bytes_per_token)?)?;
+    range.payload_bytes =
+        token_share_bytes(desc.payload_bytes, desc.token_count, range.token_count)?;
     Some(range)
+}
+
+/// The bytes of `count` of a page's `tokens`: their share of `payload_bytes`,
+/// rounded to the nearest byte. A page whose bytes do not divide evenly by
+/// its tokens has no whole bytes per token, and truncating that ratio would
+/// under-count every range cut from it.
+fn token_share_bytes(payload_bytes: u64, tokens: u64, count: u64) -> Option<u64> {
+    if tokens == 0 || count > tokens {
+        return None;
+    }
+    let share = (u128::from(payload_bytes) * u128::from(count) + u128::from(tokens) / 2)
+        / u128::from(tokens);
+    u64::try_from(share).ok()
 }
 
 fn emit_cache_disabled_warning(config: &StageConfig, reason: &str) {
@@ -988,6 +999,43 @@ mod tests {
             hard_bytes,
             hard_is_explicit: false,
         }
+    }
+
+    #[test]
+    fn a_range_descriptor_takes_its_tokens_rounded_share_of_the_page_bytes() {
+        let mut page = skippy_runtime::RuntimeKvPageDesc {
+            version: 1,
+            layer_start: 0,
+            layer_end: 1,
+            token_start: 0,
+            token_count: 3,
+            layer_count: 1,
+            k_type: skippy_runtime::GGML_TYPE_F32,
+            v_type: skippy_runtime::GGML_TYPE_F32,
+            k_row_bytes: 16,
+            v_row_bytes: 16,
+            v_element_bytes: 4,
+            k_idx_row_bytes: 0,
+            payload_bytes: 100,
+            flags: 0,
+            codec: 0,
+            component_count: 0,
+            components: Default::default(),
+        };
+        let two_thirds = kv_range_descriptor(&page, 1).unwrap();
+        assert_eq!(two_thirds.token_start, 1);
+        assert_eq!(two_thirds.token_count, 2);
+        assert_eq!(
+            two_thirds.payload_bytes, 67,
+            "two of three tokens of 100 bytes round to 67"
+        );
+        assert_eq!(kv_range_descriptor(&page, 3).unwrap().payload_bytes, 0);
+        assert_eq!(kv_range_descriptor(&page, 4), None);
+        page.payload_bytes = 96;
+        let whole = kv_range_descriptor(&page, 2).unwrap();
+        assert_eq!(whole.payload_bytes, 32, "an even split stays exact");
+        page.token_count = 0;
+        assert_eq!(kv_range_descriptor(&page, 0), None);
     }
 
     /// A test-private observable budget: independent storage tests must never
