@@ -757,6 +757,8 @@ fn per_model_disk_budget_evicts_the_models_oldest_record_on_the_next_write() -> 
         rt.prefill(session, tokens)?;
         let page = rt.export_kv_page(session, 0, tokens.len() as u64)?;
         let recurrent = rt.export_recurrent_state(session)?;
+        // The fixture's single lane is released before the next export.
+        rt.drop_session_timed(session)?;
         Ok(skippy_cache::ExactStatePayload::kv_recurrent(
             page.payload,
             recurrent,
