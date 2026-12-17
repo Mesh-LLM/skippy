@@ -75,8 +75,7 @@ fn measured_four_lane_override_fails_with_measured_52_gib_compute_while_two_lane
     assert_eq!(decision.footprint().authority, CostAuthority::Measured);
 }
 
-#[test]
-fn sliding_window_override_is_unverified_under_static_and_verified_under_measured() {
+fn sliding_window_model() -> (ResourceView, StaticMemoryCost) {
     let window = nz32(4_096);
     let override_ctx = nz32(32_768);
     let view = ResourceView {
@@ -98,14 +97,30 @@ fn sliding_window_override_is_unverified_under_static_and_verified_under_measure
         logits_compute_floor_bytes: 512 * MIB,
     });
 
+    (view, static_cost)
+}
+
+fn two_lane_shape(context: u32) -> ResourceShape {
+    ResourceShape {
+        context_length: nz32(context),
+        lanes: nzus(2),
+    }
+}
+
+fn observed_kv(kv_bytes: u64) -> ObservedBuffers {
+    ObservedBuffers {
+        kv_bytes,
+        compute_bytes: 768 * MIB,
+        recurrent_bytes: 0,
+    }
+}
+
+#[test]
+fn sliding_window_override_is_unverified_under_static_and_verified_under_measured() {
+    let (view, static_cost) = sliding_window_model();
+    let shape = two_lane_shape(32_768);
     // Sliding-window KV is capped at min(ctx, window) * lanes rather than ctx * lanes.
-    let static_footprint = static_cost.price(
-        &view,
-        ResourceShape {
-            context_length: override_ctx,
-            lanes: nzus(2),
-        },
-    );
+    let static_footprint = static_cost.price(&view, shape);
     let expected_kv = (32_768 * 32_768 * 2) + (65_536 * 4_096 * 2);
     assert_eq!(static_footprint.kv_bytes, expected_kv);
 
@@ -113,20 +128,53 @@ fn sliding_window_override_is_unverified_under_static_and_verified_under_measure
     let static_decision = policy.plan(&view, &static_cost).unwrap();
     assert_eq!(static_decision.verdict(), FitVerdict::UnverifiedOverride);
 
-    let online_cost = OnlineMemoryCost::from_observation(
-        ResourceShape {
-            context_length: override_ctx,
-            lanes: nzus(2),
-        },
-        ObservedBuffers {
-            kv_bytes: expected_kv,
-            compute_bytes: 768 * MIB,
-            recurrent_bytes: 0,
-        },
-        512 * MIB,
-    );
+    let online_cost =
+        OnlineMemoryCost::from_observation(shape, observed_kv(expected_kv), 512 * MIB)
+            .with_sliding_window(nz32(4_096));
     let measured_decision = policy.plan(&view, &online_cost).unwrap();
     assert_eq!(measured_decision.verdict(), FitVerdict::VerifiedFit);
+}
+
+#[test]
+fn measured_sliding_window_preserves_observed_kv_at_smaller_contexts() {
+    let (view, static_cost) = sliding_window_model();
+    let large = two_lane_shape(32_768);
+    let small = two_lane_shape(4_096);
+    let observed = (32_768 * 32_768 * 2) + (65_536 * 4_096 * 2);
+    let cost = OnlineMemoryCost::from_observation(large, observed_kv(observed), 512 * MIB);
+    assert_eq!(cost.price(&view, small).kv_bytes, 320 * MIB);
+    let cost = cost.with_sliding_window(nz32(4_096));
+    let required = static_cost.price(&view, small).kv_bytes;
+    assert_eq!(required, 768 * MIB);
+    let priced = cost.price(&view, small);
+    assert_eq!(priced.kv_bytes, observed);
+    assert!(priced.kv_bytes >= required);
+    assert_eq!(priced.kv_bytes_per_token, 327_680);
+    assert_eq!(
+        cost.price(&view, two_lane_shape(65_536)).kv_bytes,
+        2 * observed
+    );
+    let uneven = cost.price(&view, two_lane_shape(3_000));
+    assert_eq!(uneven.kv_bytes_per_token, observed.div_ceil(6_000));
+}
+
+#[test]
+fn measured_sliding_window_caps_linear_observations_at_the_window() {
+    let (view, static_cost) = sliding_window_model();
+    let small = two_lane_shape(2_048);
+    let large = two_lane_shape(32_768);
+    let observed = observed_kv(static_cost.price(&view, small).kv_bytes);
+    let mut cost = OnlineMemoryCost::from_observation(small, observed, 512 * MIB)
+        .with_sliding_window(nz32(4_096));
+    let window_bytes = static_cost.price(&view, two_lane_shape(4_096)).kv_bytes;
+    assert_eq!(window_bytes, 768 * MIB);
+    let priced = cost.price(&view, large);
+    assert_eq!(priced.kv_bytes, window_bytes);
+    assert_eq!(priced.kv_bytes_per_token, 32_768 + 65_536);
+
+    let large_bytes = static_cost.price(&view, large).kv_bytes;
+    cost.observe(large, observed_kv(large_bytes));
+    assert_eq!(cost.price(&view, small).kv_bytes, large_bytes);
 }
 
 #[test]

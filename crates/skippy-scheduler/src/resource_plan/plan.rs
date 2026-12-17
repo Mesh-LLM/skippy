@@ -125,9 +125,9 @@ impl ResourceDecision {
         self.usable_post_weight_budget_bytes
     }
 
-    /// Export memory components for the admission pool. For sliding-window models,
-    /// `bytes_per_token` is the linear upper bound (`global + sliding`), which
-    /// conservatively over-accounts tokens beyond the window relative to `capacity_bytes`.
+    /// Export memory components for the admission pool. Static prices use
+    /// the sum of global and sliding rates. Measured prices charge at least
+    /// the average bytes per token of the priced shape, rounded up.
     pub fn to_memory_components(&self) -> Vec<MemoryComponent> {
         let mut components = Vec::with_capacity(2);
         components.push(MemoryComponent {
