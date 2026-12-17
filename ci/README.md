@@ -869,6 +869,13 @@ while its artifacts remain available. This reuses the same commit, tag and
 archives. Completed runs remove their temporary refs. Failed runs retain
 theirs for retry and diagnosis.
 
+Release qualification retries command-runner setup once before dispatching
+native jobs. The inference retry controller reruns failed jobs for up to three
+total attempts when only unjudged inference legs blocked the release and the
+original main revision is still current. Missing lab receipts count as
+infrastructure failures. Publication still requires complete, verified
+qualification and package evidence.
+
 ## Llama upgrades
 
 Issue [#12](https://github.com/Mesh-LLM/skippy/issues/12) tracks the simplified
