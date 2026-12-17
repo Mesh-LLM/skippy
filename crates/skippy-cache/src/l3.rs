@@ -542,14 +542,17 @@ impl PayloadGeometry {
     /// The window height, in rows, that [`Self::plan`] cuts a page to when
     /// `segment_bytes` is the largest segment a window may become: the
     /// largest power of two of at most [`Self::MAX_WINDOW_ROWS`] rows whose
-    /// widest row fits in one segment. The capture side sizes a delta with
-    /// the same function, so the range it re-exports ends exactly on a window
-    /// boundary of the full page.
+    /// widest row fits in one segment. Rows a segment cannot hold whole round
+    /// down to the power of two below, so a window never becomes longer than
+    /// its segment. The capture side sizes a delta with the same function, so
+    /// the range it re-exports ends exactly on a window boundary of the full
+    /// page.
     pub fn window_tokens(widest_row_bytes: u64, segment_bytes: u64) -> u64 {
-        (segment_bytes / widest_row_bytes.max(1))
-            .clamp(1, Self::MAX_WINDOW_ROWS)
-            .next_power_of_two()
-            .min(Self::MAX_WINDOW_ROWS)
+        let rows_that_fit =
+            (segment_bytes / widest_row_bytes.max(1)).clamp(1, Self::MAX_WINDOW_ROWS);
+        // The largest power of two that does not exceed `rows_that_fit`, and with it a
+        // window whose widest row still fits one segment.
+        1 << (u64::BITS - 1 - rows_that_fit.leading_zeros())
     }
 
     /// Bytes one token adds across every block: the sum of the row strides.

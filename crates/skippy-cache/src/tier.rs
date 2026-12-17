@@ -1920,6 +1920,12 @@ mod tests {
         assert_eq!(PayloadGeometry::window_tokens(16, 4096), 64);
         assert_eq!(PayloadGeometry::window_tokens(17, 4096), 64);
         assert_eq!(PayloadGeometry::window_tokens(1000, 4096), 4);
+        // Three rows of 1000 bytes fit 3000 bytes, but a four-row window needs 4000:
+        // the rows that fit round down to the power of two below, never up past the segment.
+        assert_eq!(PayloadGeometry::window_tokens(1000, 3000), 2);
+        assert_eq!(PayloadGeometry::window_tokens(1000, 2048), 2);
+        assert_eq!(PayloadGeometry::window_tokens(1000, 1023), 1);
+        assert_eq!(PayloadGeometry::window_tokens(1000, 1024), 1);
         assert_eq!(PayloadGeometry::window_tokens(5000, 4096), 1);
         assert_eq!(PayloadGeometry::window_tokens(0, 4096), 64);
         let tier = tier("window-tokens", "state");
