@@ -929,6 +929,8 @@ pub struct StageKvCacheConfig {
     /// What finished requests may keep resident in the KV pool for reuse.
     #[serde(default)]
     pub retention: StageKvRetention,
+    /// Reserved for L3 persistence. Serving rejects a configured policy at
+    /// cache admission until the runtime can enforce it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence: Option<CachePersistencePolicy>,
 }

@@ -125,6 +125,10 @@ impl KvStageIntegration {
         };
         let payload_selection_reason = "loaded_graph_and_memory";
         let dense_without_recurrent = admitted.resident && !admitted.resident_checkpoint;
+        anyhow::ensure!(
+            cache_config.persistence.is_none(),
+            "kv_cache.persistence must be unset because L3 persistence policies are not enforced yet"
+        );
         // Model resolution and package admission own content verification.
         // Reuse their identity instead of reopening model files in the cache.
         let l3_manager = if config.source_model_sha256.is_some() || config.manifest_sha256.is_some()
