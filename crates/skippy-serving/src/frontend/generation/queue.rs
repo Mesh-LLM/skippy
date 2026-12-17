@@ -658,7 +658,7 @@ use tokio::sync::TryAcquireError;
 
 pub(in crate::frontend) struct GenerationQueueReservation {
     pub(in crate::frontend) depth: Arc<AtomicUsize>,
-    pub(in crate::frontend) observer: Option<Arc<super::concurrency::LocalStreamObserver>>,
+    observer: Option<Arc<super::concurrency::LocalStreamObserver>>,
 }
 
 impl Drop for GenerationQueueReservation {
@@ -759,7 +759,7 @@ pub(in crate::frontend) fn reserve_generation_queue(
     reserve_generation_queue_with_observer(generation_queue_depth, generation_queue_limit, None)
 }
 
-pub(in crate::frontend) fn reserve_generation_queue_with_observer(
+fn reserve_generation_queue_with_observer(
     generation_queue_depth: Arc<AtomicUsize>,
     generation_queue_limit: usize,
     observer: Option<Arc<super::concurrency::LocalStreamObserver>>,

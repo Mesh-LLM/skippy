@@ -67,9 +67,6 @@ impl LocalStreamLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::EmbeddedRuntimeOptions;
-    use skippy_inference_api::LocalStreamMode;
-    use skippy_runtime::MtpSource;
 
     #[tokio::test]
     async fn subscribe_pressure_wakes_on_publish_with_monotonic_generation() {
@@ -93,27 +90,6 @@ mod tests {
         assert_eq!(second.active_lanes, 1);
         assert_eq!(second.queued_requests, 0);
         assert_eq!(second.captured_at_unix_nanos, 789_000);
-    }
-
-    #[test]
-    fn legacy_mode_produces_no_local_stream_link() {
-        let config: skippy_protocol::StageConfig =
-            serde_json::from_value(skippy_config::example_config()).expect("example config");
-        let opts = EmbeddedRuntimeOptions {
-            config,
-            topology: None,
-            n_threads: None,
-            n_threads_batch: None,
-            mtp_source: MtpSource::Disabled,
-            recurrent_rollback_tokens: 0,
-            metrics_otlp_grpc: None,
-            telemetry_queue_capacity: 0,
-            telemetry_level: crate::telemetry::TelemetryLevel::Off,
-            session_lifecycle_observer: None,
-            receipts: None,
-            local_stream_mode: LocalStreamMode::default(),
-        };
-        assert_eq!(opts.local_stream_mode, LocalStreamMode::Legacy);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

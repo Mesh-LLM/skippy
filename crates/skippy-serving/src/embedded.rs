@@ -1062,6 +1062,10 @@ mod tests {
     /// [`SkippyRuntimeHandle::ready`] rather than by hand, so these tests cover
     /// the real cache-priming path both loaders use.
     fn test_handle(lane_count: u32) -> SkippyRuntimeHandle {
+        test_handle_with_mode(lane_count, LocalStreamMode::Legacy)
+    }
+
+    fn test_handle_with_mode(lane_count: u32, mode: LocalStreamMode) -> SkippyRuntimeHandle {
         let config = StageConfig {
             run_id: "run".to_string(),
             topology_id: "topology".to_string(),
@@ -1113,13 +1117,7 @@ mod tests {
         };
         let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
         let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(lane_count)));
-        SkippyRuntimeHandle::ready(
-            config,
-            None,
-            runtime,
-            telemetry,
-            skippy_inference_api::LocalStreamMode::Legacy,
-        )
+        SkippyRuntimeHandle::ready(config, None, runtime, telemetry, mode)
     }
 
     #[test]
@@ -1314,25 +1312,15 @@ mod tests {
 
     #[test]
     fn local_stream_link_allocated_only_in_experimental_streaming_mode() {
-        let legacy = test_handle(2);
+        let legacy = test_handle_with_mode(2, LocalStreamMode::default());
         assert!(legacy.local_stream_link().is_none());
+        assert!(lock_runtime(&legacy.runtime).local_stream_link.is_none());
 
-        let experimental = SkippyRuntimeHandle::ready(
-            legacy.config().clone(),
-            None,
-            legacy.runtime(),
-            Telemetry::new(None, 1, legacy.config().clone(), TelemetryLevel::Off),
-            skippy_inference_api::LocalStreamMode::ExperimentalStreaming,
-        );
-        assert!(experimental.local_stream_link().is_some());
-        assert!(
-            experimental
-                .runtime()
-                .lock()
-                .unwrap()
-                .local_stream_link
-                .is_some()
-        );
+        let experimental = test_handle_with_mode(2, LocalStreamMode::ExperimentalStreaming);
+        let link = experimental.local_stream_link().expect("handle link");
+        let runtime = lock_runtime(&experimental.runtime);
+        let publisher = runtime.local_stream_link.as_ref().expect("runtime link");
+        assert!(Arc::ptr_eq(&link, publisher));
     }
 }
 

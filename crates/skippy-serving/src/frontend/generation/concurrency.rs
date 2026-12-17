@@ -140,7 +140,7 @@ struct PermitRetirement {
 
 pub(in crate::frontend) struct LocalStreamObserver {
     link: Arc<crate::local_stream_link::LocalStreamLink>,
-    active_lanes: Arc<AtomicUsize>,
+    active_lanes: AtomicUsize,
     queue_depth: Arc<AtomicUsize>,
 }
 
@@ -160,7 +160,6 @@ pub(in crate::frontend) struct GenerationConcurrencyPermit {
     permit: Option<OwnedSemaphorePermit>,
     retirement: Arc<PermitRetirement>,
     admission_queue: Arc<GenerationAdmissionQueue>,
-    active_lanes: Arc<AtomicUsize>,
     local_stream_observer: Option<Arc<LocalStreamObserver>>,
 }
 
@@ -169,6 +168,11 @@ impl Drop for GenerationConcurrencyPermit {
         let Some(permit) = self.permit.take() else {
             return;
         };
+        // A new owner can publish as soon as the semaphore permit is released.
+        // Stop counting this owner before that handoff.
+        if let Some(observer) = &self.local_stream_observer {
+            observer.active_lanes.fetch_sub(1, Ordering::AcqRel);
+        }
         let mut retirement = self
             .retirement
             .state
@@ -178,16 +182,10 @@ impl Drop for GenerationConcurrencyPermit {
             retirement.pending -= 1;
             permit.forget();
             drop(retirement);
-            self.active_lanes.fetch_sub(1, Ordering::AcqRel);
-            self.admission_queue.notify_lane_available();
-            if let Some(observer) = &self.local_stream_observer {
-                observer.publish();
-            }
-            return;
+        } else {
+            drop(retirement);
+            drop(permit);
         }
-        drop(retirement);
-        drop(permit);
-        self.active_lanes.fetch_sub(1, Ordering::AcqRel);
         self.admission_queue.notify_lane_available();
         if let Some(observer) = &self.local_stream_observer {
             observer.publish();
@@ -233,8 +231,7 @@ pub(in crate::frontend) struct GenerationConcurrencyController {
     retirement: Arc<PermitRetirement>,
     admission_queue: Arc<GenerationAdmissionQueue>,
     hard_limit: usize,
-    current_limit: Arc<AtomicUsize>,
-    active_lanes: Arc<AtomicUsize>,
+    current_limit: AtomicUsize,
     demand_epoch: AtomicU64,
     adaptive: Mutex<Option<AdaptiveGenerationConcurrencyState>>,
     local_stream_observer: Option<Arc<LocalStreamObserver>>,
@@ -258,8 +255,7 @@ impl GenerationConcurrencyController {
             retirement: Arc::new(PermitRetirement::default()),
             admission_queue: Arc::new(GenerationAdmissionQueue::new()),
             hard_limit,
-            current_limit: Arc::new(AtomicUsize::new(initial_limit)),
-            active_lanes: Arc::new(AtomicUsize::new(0)),
+            current_limit: AtomicUsize::new(initial_limit),
             demand_epoch: AtomicU64::new(0),
             adaptive: Mutex::new(
                 adaptive_enabled.then_some(AdaptiveGenerationConcurrencyState {
@@ -286,7 +282,7 @@ impl GenerationConcurrencyController {
         self.local_stream_observer = link.map(|link| {
             Arc::new(LocalStreamObserver {
                 link,
-                active_lanes: Arc::clone(&self.active_lanes),
+                active_lanes: AtomicUsize::new(0),
                 queue_depth,
             })
         });
@@ -317,15 +313,14 @@ impl GenerationConcurrencyController {
         &self,
         permit: OwnedSemaphorePermit,
     ) -> GenerationConcurrencyPermit {
-        self.active_lanes.fetch_add(1, Ordering::AcqRel);
         if let Some(observer) = &self.local_stream_observer {
+            observer.active_lanes.fetch_add(1, Ordering::AcqRel);
             observer.publish();
         }
         GenerationConcurrencyPermit {
             permit: Some(permit),
             retirement: Arc::clone(&self.retirement),
             admission_queue: Arc::clone(&self.admission_queue),
-            active_lanes: Arc::clone(&self.active_lanes),
             local_stream_observer: self.local_stream_observer.clone(),
         }
     }
@@ -994,6 +989,11 @@ mod tests {
 
     #[test]
     fn local_stream_observer_tracks_draining_lanes_and_queue_exit() {
+        use crate::frontend::admission::{GenerationTokenBudget, GenerationTokenBudgetRequest};
+        use crate::frontend::generation::queue::{
+            GenerationAdmissionClaim, GenerationAdmissionScheduling,
+        };
+
         let link = Arc::new(crate::local_stream_link::LocalStreamLink::new());
         let queue_depth = Arc::new(AtomicUsize::new(0));
         let controller = GenerationConcurrencyController::fixed(2)
@@ -1007,17 +1007,22 @@ mod tests {
         assert_eq!(controller.pending_retirements(), 1);
         assert_eq!(link.latest_pressure().active_lanes, 2);
 
-        let reservation =
-            crate::frontend::generation::queue::reserve_generation_queue_with_observer(
-                Arc::clone(&queue_depth),
+        let claim = controller
+            .admission_queue()
+            .claim_or_enqueue(
+                controller.semaphore(),
+                Arc::new(GenerationTokenBudget::new(128)),
+                GenerationTokenBudgetRequest::new(1, 1),
+                GenerationAdmissionScheduling::default(),
+                queue_depth,
                 4,
-                controller.local_stream_observer.clone(),
             )
             .expect("queue reservation");
+        assert!(matches!(claim, GenerationAdmissionClaim::Queued(_)));
         controller.note_queued_demand();
         assert_eq!(link.latest_pressure().queued_requests, 1);
 
-        drop(reservation);
+        drop(claim);
         assert_eq!(link.latest_pressure().queued_requests, 0);
 
         drop(p1);
