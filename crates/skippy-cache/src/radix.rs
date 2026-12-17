@@ -325,7 +325,7 @@ impl<R, E> UnifiedRadixCache<R, E> {
     }
 
     pub fn evict_lru_resident(&mut self) -> Option<RadixEviction<R>> {
-        let victim = self.lru_victim(ComponentKind::ResidentKv)?;
+        let victim = self.lru_resident_victim()?;
         self.evict_resident_candidate(&victim.namespace, &victim.tokens)
     }
 
@@ -474,14 +474,13 @@ impl<R, E> UnifiedRadixCache<R, E> {
         ensure_node(root, tokens, &mut self.splits)
     }
 
-    fn lru_victim(&self, component: ComponentKind) -> Option<Victim> {
+    fn lru_resident_victim(&self) -> Option<Victim> {
         let mut leaf_victim = None;
         let mut fallback_victim = None;
         for (namespace, root) in &self.roots {
-            collect_lru_victim(
+            collect_lru_resident_victim(
                 namespace,
                 root,
-                component,
                 &mut Vec::new(),
                 &mut leaf_victim,
                 &mut fallback_victim,
@@ -570,7 +569,7 @@ impl<R: Clone, E> UnifiedRadixCache<R, E> {
     }
 
     pub fn lru_resident_candidate(&self) -> Option<RadixEviction<R>> {
-        let victim = self.lru_victim(ComponentKind::ResidentKv)?;
+        let victim = self.lru_resident_victim()?;
         let root = self.roots.get(&victim.namespace)?;
         let value = node_at(root, &victim.tokens)?
             .components
@@ -686,7 +685,13 @@ impl<R, E: Clone> UnifiedRadixCache<R, E> {
     }
 
     pub fn lru_recurrent_candidate(&self) -> Option<RadixEviction<E>> {
-        let victim = self.lru_victim(ComponentKind::KvRecurrent)?;
+        let victim = self.ranked_victim(&|node| {
+            node.components
+                .recurrent
+                .as_ref()
+                .filter(|entry| entry.active_refs == 0)
+                .map(|entry| (0, entry.last_used, entry.logical_bytes))
+        })?;
         let root = self.roots.get(&victim.namespace)?;
         let value = node_at(root, &victim.tokens)?
             .components
@@ -1030,45 +1035,27 @@ fn collect_ranked_victim<R, E>(
     path.truncate(original_len);
 }
 
-fn collect_lru_victim<R, E>(
+fn collect_lru_resident_victim<R, E>(
     namespace: &str,
     node: &RadixNode<R, E>,
-    component: ComponentKind,
     path: &mut Vec<i32>,
     leaf_victim: &mut Option<Victim>,
     fallback_victim: &mut Option<Victim>,
 ) -> (bool, bool) {
     let original_len = path.len();
     path.extend_from_slice(&node.edge);
-    let (has_component, unref_entry) = match component {
-        ComponentKind::ResidentKv => (
-            node.components.resident.is_some(),
-            node.components
-                .resident
-                .as_ref()
-                .filter(|entry| entry.active_refs == 0)
-                .map(|entry| (entry.last_used, entry.logical_bytes)),
-        ),
-        ComponentKind::KvRecurrent => (
-            node.components.recurrent.is_some(),
-            node.components
-                .recurrent
-                .as_ref()
-                .filter(|entry| entry.active_refs == 0)
-                .map(|entry| (entry.last_used, entry.logical_bytes)),
-        ),
-    };
+    let has_component = node.components.resident.is_some();
+    let unref_entry = node
+        .components
+        .resident
+        .as_ref()
+        .filter(|entry| entry.active_refs == 0)
+        .map(|entry| (entry.last_used, entry.logical_bytes));
     let mut child_has_any = false;
     let mut child_has_unref = false;
     for child in node.children.values() {
-        let (any, unref) = collect_lru_victim(
-            namespace,
-            child,
-            component,
-            path,
-            leaf_victim,
-            fallback_victim,
-        );
+        let (any, unref) =
+            collect_lru_resident_victim(namespace, child, path, leaf_victim, fallback_victim);
         child_has_any |= any;
         child_has_unref |= unref;
     }
@@ -2110,5 +2097,21 @@ mod tests {
         assert_eq!(first.tokens, vec![1, 2, 3, 4]);
         let second = cache.evict_lru_resident().unwrap();
         assert_eq!(second.tokens, vec![1, 2]);
+    }
+
+    #[test]
+    fn lru_recurrent_candidate_matches_ranked_recurrent_eviction() {
+        let mut cache = UnifiedRadixCache::<(), &str>::new();
+        cache.insert_recurrent("ns", &[1, 2], 16, "older").unwrap();
+        cache
+            .insert_recurrent("ns", &[1, 2, 3], 16, "newer-leaf")
+            .unwrap();
+
+        let preview = cache.lru_recurrent_candidate().unwrap();
+        let evicted = cache.evict_lru_recurrent().unwrap();
+        assert_eq!(preview.tokens, vec![1, 2]);
+        assert_eq!(preview.value, "older");
+        assert_eq!(evicted.tokens, preview.tokens);
+        assert_eq!(evicted.value, preview.value);
     }
 }
