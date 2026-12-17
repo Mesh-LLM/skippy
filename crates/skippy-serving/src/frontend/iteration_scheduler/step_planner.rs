@@ -902,4 +902,32 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn a_shutdown_capture_step_runs_ahead_of_a_waiting_prompt() {
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
+        let mut runtime = RuntimeState::new_modelless_for_test(1);
+        runtime.insert_detached_lane_for_test("active");
+        runtime.offer_shutdown_prefix_capture(move |_, _| CaptureStep::Continue {
+            copied: 1 << 20,
+            next: Some(PrefixCaptureShape {
+                tokens: NonZeroUsize::new(512).unwrap(),
+                bytes: NonZeroU64::new(1 << 20).unwrap(),
+                parent_tokens: Some(NonZeroUsize::new(256).unwrap()),
+            }),
+        });
+        // A prompt is waiting and a session is active: either holds every
+        // other capture. The first step lays the capture out and the next
+        // one is priced; both run, and the prompt stays queued.
+        let queued = VecDeque::from([prompt_iter("waiting", 1, 1024, 0, 0, false, true)]);
+        assert!(planner.run_capture_step(&mut runtime, &queued, limits(4, 2048)));
+        assert!(planner.run_capture_step(&mut runtime, &queued, limits(4, 2048)));
+        assert_eq!(
+            queued.len(),
+            1,
+            "the capture step takes nothing from the queue"
+        );
+    }
 }

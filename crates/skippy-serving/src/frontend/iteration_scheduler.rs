@@ -23,6 +23,7 @@ use self::cache_runtime::{
     should_suppress_cache_runtime,
 };
 use self::command_queue::WhenQueueFull;
+use self::command_waits::step_prefix_capture;
 use self::direct_batch::{
     PIPELINE_DECODE_GROUPS_ENV, effective_scheduler_lane_count, pipeline_group_batch_size,
     resolve_pipeline_decode_groups, scheduler_safe_mode_from_value, should_serve_direct,
@@ -1375,7 +1376,19 @@ impl SchedulerWorker {
                 thread::sleep(SHUTDOWN_STEP_RETRY);
                 continue;
             };
-            let progressed = flush.step(&mut runtime);
+            flush.offer(&mut runtime);
+            // The flush's captures are shutdown captures: the step policy
+            // admits them over the prompts still waiting. When it forms no
+            // plan at all the step runs unpriced, as a stage without a step
+            // policy runs it, so the stop stays bounded either way.
+            let limits = self.batch_limits();
+            let ran = step_prefix_capture(
+                self.step_planner.as_mut(),
+                &mut runtime,
+                &self.direct_iterations,
+                limits,
+            ) || runtime.run_prefix_capture_step().is_some();
+            let progressed = ran && flush.resolve();
             drop(runtime);
             flush.resolve_stopped();
             // A step that copied nothing laid the capture out or found the
@@ -1383,6 +1396,11 @@ impl SchedulerWorker {
             if !progressed {
                 thread::sleep(SHUTDOWN_STEP_RETRY);
             }
+        }
+        if !flush.finished()
+            && let Some(mut runtime) = try_lock_runtime(&self.runtime)
+        {
+            runtime.cancel_prefix_captures();
         }
         flush.time_out();
         flush.finish();

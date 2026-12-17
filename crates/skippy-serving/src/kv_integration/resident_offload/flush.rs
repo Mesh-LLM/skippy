@@ -199,12 +199,37 @@ impl ShutdownFlushSummary {
     }
 }
 
+/// The lane a measurement runs under when no session is left: nothing is
+/// scheduled on it, and it is released before the lock is.
 const IDLE_SESSION: &str = "native-prefix-durable-capture";
 
+/// How the capture of one entry stands, shared between the flush and the
+/// capture job it installs in the runtime: the job reports each step back
+/// and the flush keeps its counters off that report.
+#[derive(Debug, Default)]
+struct ShutdownCapture {
+    /// Bytes the last step copied.
+    copied: u64,
+    /// Set once the capture ended.
+    outcome: Option<ShutdownCaptureOutcome>,
+}
+
+/// How a shutdown capture ended.
+#[derive(Debug, PartialEq, Eq)]
+enum ShutdownCaptureOutcome {
+    /// Handed to the durable writer.
+    Queued,
+    /// Stopped without reaching the writer.
+    Stopped,
+    Failed,
+}
+
 /// A shutdown flush in progress on the scheduler thread. The plan is made
-/// under one short hold of the runtime lock; each capture then advances one
-/// step per hold, so the lock is never kept across the durable tier's reads
-/// or across the pause before a refused step is tried again.
+/// under one short hold of the runtime lock; the flush then installs each
+/// entry's capture in the runtime as a shutdown capture and advances it one
+/// step per hold through the same step policy a request's capture goes
+/// through, so the lock is never kept across the durable tier's reads or
+/// across the pause before a refused step is tried again.
 pub(crate) struct ShutdownFlush {
     kv: Arc<KvStageIntegration>,
     started: Instant,
@@ -215,8 +240,10 @@ pub(crate) struct ShutdownFlush {
     /// and charged against the budget by [`Self::measure`], first to capture
     /// first.
     pending: VecDeque<FlushCandidate>,
-    /// The entry being captured and where its capture stands.
-    current: Option<(FlushCandidate, Option<PrefixCapture>)>,
+    /// The entry whose capture is installed in the runtime, and where that
+    /// capture reports its progress.
+    current: Option<FlushCandidate>,
+    progress: Option<Arc<Mutex<ShutdownCapture>>>,
     /// A capture that ended without reaching the writer, to classify once
     /// the runtime lock is released: that asks the durable tier.
     stopped: Option<FlushCandidate>,
@@ -245,6 +272,7 @@ impl ShutdownFlush {
             expects_native_kv,
             pending: VecDeque::new(),
             current: None,
+            progress: None,
             stopped: None,
             summary: ShutdownFlushSummary {
                 outcome: ShutdownFlushOutcome::Complete,
@@ -376,69 +404,104 @@ impl ShutdownFlush {
         self.pending.is_empty() && self.current.is_none()
     }
 
-    /// Advance the capture in progress by one step under the runtime lock:
-    /// at most one bounded copy, one ancestor-probe check, or one attempt to
-    /// hand a finished copy to the writer. Returns whether the step copied
-    /// or concluded something; a step that only laid the capture out or found
+    /// Install the next entry's capture in the runtime as a shutdown
+    /// capture, unless one is in progress there. The job copies through the
+    /// path a request's capture uses, under the step policy, and reports
+    /// each step back; the flush itself holds no state the lock guards.
+    pub(crate) fn offer(&mut self, runtime: &mut RuntimeState) {
+        if let Some(candidate) = self.current.take() {
+            if runtime.has_prefix_capture() {
+                self.current = Some(candidate);
+                return;
+            }
+            // The runtime dropped the job without a report: it could not get
+            // a lane for the step, and the entry is not retried.
+            tracing::debug!(
+                namespace = %candidate.namespace,
+                "shutdown flush lost the capture of a resident prefix"
+            );
+            self.summary.failed += 1;
+            self.progress = None;
+        }
+        let Some(candidate) = self.pending.pop_front() else {
+            return;
+        };
+        let kv = Arc::clone(&self.kv);
+        let progress = Arc::new(Mutex::new(ShutdownCapture::default()));
+        let namespace = candidate.namespace.clone();
+        let tokens = candidate.tokens.clone();
+        let deadline = self.deadline;
+        let reported = Arc::clone(&progress);
+        let mut capture: Option<PrefixCapture> = None;
+        runtime.offer_shutdown_prefix_capture(move |runtime, session| {
+            let step = kv.advance_prefix_capture(
+                runtime,
+                session,
+                &namespace,
+                &tokens,
+                &mut capture,
+                Some(deadline),
+            );
+            let mut reported = reported
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match step {
+                Ok(std::ops::ControlFlow::Continue(progress)) => {
+                    reported.copied = progress.copied;
+                    CaptureStep::Continue {
+                        copied: progress.copied,
+                        next: progress.next,
+                    }
+                }
+                Ok(std::ops::ControlFlow::Break(true)) => {
+                    reported.outcome = Some(ShutdownCaptureOutcome::Queued);
+                    CaptureStep::Break { copied: 0 }
+                }
+                Ok(std::ops::ControlFlow::Break(false)) => {
+                    // Whether a record covers it is the durable tier's
+                    // answer, not the runtime lock's.
+                    reported.outcome = Some(ShutdownCaptureOutcome::Stopped);
+                    CaptureStep::Break { copied: 0 }
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "shutdown prefix capture abandoned");
+                    reported.outcome = Some(ShutdownCaptureOutcome::Failed);
+                    CaptureStep::Break { copied: 0 }
+                }
+            }
+        });
+        self.current = Some(candidate);
+        self.progress = Some(progress);
+    }
+
+    /// Account for the step that ran: whether it copied anything or ended
+    /// the entry's capture. A step that only laid the capture out or found
     /// the writer's queue full returns false, and the caller waits before
     /// the next one rather than spinning on the lock.
-    pub(crate) fn step(&mut self, runtime: &mut RuntimeState) -> bool {
-        if self.current.is_none() {
-            let Some(candidate) = self.pending.pop_front() else {
-                return false;
-            };
-            self.current = Some((candidate, None));
-        }
-        let Some((candidate, mut capture)) = self.current.take() else {
-            unreachable!("the capture in progress was just installed");
+    pub(crate) fn resolve(&mut self) -> bool {
+        let Some(progress) = self.progress.clone() else {
+            return false;
         };
-        let active = runtime.active_session_id();
-        let session = match active.clone() {
-            Some(session) => session,
-            None => match runtime.ensure_session_active(IDLE_SESSION) {
-                Ok(()) => IDLE_SESSION.to_owned(),
-                Err(error) => {
-                    tracing::debug!(%error, "shutdown prefix flush could not acquire idle lane");
-                    self.summary.failed += 1;
-                    return true;
-                }
-            },
+        let mut progress = progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let copied = std::mem::take(&mut progress.copied);
+        let Some(outcome) = progress.outcome.take() else {
+            return copied > 0;
         };
-        let step = self.kv.advance_prefix_capture(
-            runtime,
-            &session,
-            &candidate.namespace,
-            &candidate.tokens,
-            &mut capture,
-            Some(self.deadline),
-        );
-        if active.is_none()
-            && let Err(error) = runtime.drop_session_timed(&session)
-        {
-            tracing::debug!(%error, "shutdown prefix flush could not release idle lane");
-        }
-        match step {
-            Ok(std::ops::ControlFlow::Continue(progress)) => {
-                self.current = Some((candidate, capture));
-                progress.copied > 0
-            }
-            Ok(std::ops::ControlFlow::Break(true)) => {
+        let Some(candidate) = self.current.take() else {
+            unreachable!("a reported capture belongs to an entry");
+        };
+        self.progress = None;
+        match outcome {
+            ShutdownCaptureOutcome::Queued => {
                 self.summary.captured += 1;
                 self.summary.bytes += candidate.export_bytes;
-                true
             }
-            Ok(std::ops::ControlFlow::Break(false)) => {
-                // Whether a record covers it is the durable tier's answer, not
-                // this lock's.
-                self.stopped = Some(candidate);
-                true
-            }
-            Err(error) => {
-                tracing::debug!(%error, "shutdown prefix capture abandoned");
-                self.summary.failed += 1;
-                true
-            }
+            ShutdownCaptureOutcome::Stopped => self.stopped = Some(candidate),
+            ShutdownCaptureOutcome::Failed => self.summary.failed += 1,
         }
+        true
     }
 
     /// Account for a capture that ended without reaching the writer. Asks

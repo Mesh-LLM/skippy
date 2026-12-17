@@ -18,7 +18,7 @@ const CAPTURE_STEP_WAIT: Duration = Duration::from_millis(25);
 /// plans steps, as before otherwise. `Some(bytes)` says a step ran and what
 /// it copied; `None` says nothing ran — the policy held the step, or no
 /// capture work remains.
-fn step_prefix_capture(
+pub(super) fn step_prefix_capture(
     planner: Option<&mut StepPlannerState>,
     runtime: &mut RuntimeState,
     queue: &VecDeque<DirectIteration>,
