@@ -282,6 +282,7 @@ impl KvStageIntegration {
                     DurableRestoreLookup {
                         started: lookup_started,
                         location,
+                        shape: candidate.shape,
                     },
                     cold_prefill_cost,
                 )? {
@@ -989,6 +990,7 @@ impl KvStageIntegration {
             lookup.started,
             l3,
             location,
+            lookup.shape,
             cold_prefill_cost,
         );
         // On success the claim travels with the re-warm record and the worker
@@ -1004,25 +1006,27 @@ impl KvStageIntegration {
         outcome
     }
 
-    /// Whether the record at `location` is worth restoring for this request,
-    /// by the scheduler's step cost model: a restore predicted slower than
+    /// Whether the record is worth restoring for this request, by the
+    /// scheduler's step cost model: a restore predicted slower than
     /// prefilling the tokens it covers is skipped, and the record stays in
     /// place for a request it does help. Every restore proceeds without a
     /// step policy, and the load below reports a missing or foreign manifest
-    /// as a miss.
+    /// as a miss. The record's shape is the one the prepare phase read off
+    /// the manifest, so this decision never reads the disk under the
+    /// runtime lock; a shape the prepare could not read restores anyway,
+    /// matching a shape load failure.
     fn restore_beats_prefill(
         &self,
-        l3: &skippy_cache::L3Tier,
-        location: &skippy_cache::L3Location,
-        identity: &PrefillKvIdentity,
+        shape: Option<skippy_cache::L3RestoreShape>,
+        prefill_tokens: usize,
+        prompt_tokens: usize,
     ) -> bool {
         let Some(published) = self.step_cost.get() else {
             return true;
         };
-        let Ok(shape) = l3.restore_shape(location) else {
+        let Some(shape) = shape else {
             return true;
         };
-        let prefill_tokens = usize::try_from(location.token_count).unwrap_or(usize::MAX);
         // One read per decision: the step policy rewrites the copy between
         // steps, on this same thread.
         let cost = published
@@ -1036,7 +1040,7 @@ impl KvStageIntegration {
                 chain_depth: shape.chain_depth,
             },
             prefill_tokens,
-            identity.token_ids.len(),
+            prompt_tokens,
         )
     }
 
@@ -1049,6 +1053,7 @@ impl KvStageIntegration {
         lookup_started: Instant,
         l3: &std::sync::Arc<skippy_cache::L3Tier>,
         location: &skippy_cache::L3Location,
+        shape: Option<skippy_cache::L3RestoreShape>,
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ExactStateRestore>> {
         // Native page capability is checked from manifest metadata before the
@@ -1058,7 +1063,8 @@ impl KvStageIntegration {
         let Ok(native_kv_desc) = preflight_l3_kv_location(location) else {
             return Ok(None);
         };
-        if !self.restore_beats_prefill(l3, location, identity) {
+        let prefill_tokens = usize::try_from(location.token_count).unwrap_or(usize::MAX);
+        if !self.restore_beats_prefill(shape, prefill_tokens, identity.token_ids.len()) {
             tracing::debug!(
                 namespace = %identity.namespace,
                 tokens = location.token_count,
