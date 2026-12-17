@@ -3,8 +3,10 @@
 //! the entries that cost the most to recompute go first and the flush stops
 //! at its byte budget or its deadline, whichever comes first.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use super::work::PrefixCapture;
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,75 +161,104 @@ impl ShutdownFlushSummary {
     }
 }
 
-/// What became of one offered entry.
-enum ShutdownCapture {
-    /// The copy reached the durable writer's queue.
-    Queued(u64),
-    /// A record already covers the prefix.
-    AlreadyDurable,
-    /// The prefix was not offered to the writer.
-    Failed,
-    /// The capture deadline arrived before the copy was offered.
-    TimedOut,
+const IDLE_SESSION: &str = "native-prefix-durable-capture";
+
+/// A shutdown flush in progress on the scheduler thread. The plan is made
+/// under one short hold of the runtime lock; each capture then advances one
+/// step per hold, so the lock is never kept across the durable tier's reads
+/// or across the pause before a refused step is tried again.
+pub(crate) struct ShutdownFlush {
+    kv: Arc<KvStageIntegration>,
+    started: Instant,
+    deadline: Instant,
+    expects_native_kv: bool,
+    /// The resident entries measured under the lock, not yet ordered.
+    measured: Vec<FlushCandidate>,
+    /// The planned entries still to capture, first to capture first.
+    pending: VecDeque<FlushCandidate>,
+    /// The entry being captured and where its capture stands.
+    current: Option<(FlushCandidate, Option<PrefixCapture>)>,
+    /// A capture that ended without reaching the writer, to classify once
+    /// the runtime lock is released: that asks the durable tier.
+    stopped: Option<FlushCandidate>,
+    summary: ShutdownFlushSummary,
 }
 
-impl KvStageIntegration {
-    /// Offer the hottest resident prefixes to the durable writer before the
-    /// stage stops. Runs on the thread that owns `runtime`; the durable
-    /// writer drains what was queued when the stage's record worker drops.
-    pub(crate) fn flush_resident_prefixes(
-        &self,
+impl ShutdownFlush {
+    /// Plan the flush while the runtime lock is held: drop the captures
+    /// already queued, which would redo a copy this flush makes itself, and
+    /// copy the resident entries out of the radix. Nothing here reads disk.
+    pub(crate) fn plan(
+        kv: Arc<KvStageIntegration>,
         runtime: &mut RuntimeState,
-        limits: FlushLimits,
-    ) -> ShutdownFlushSummary {
-        if !self.records_resident_prefixes() || self.l3.is_none() || self.durable_sender().is_none()
-        {
-            return ShutdownFlushSummary::disabled();
-        }
-        let started = Instant::now();
-        let deadline = started + limits.timeout;
-        let expects_native_kv = self
+        started: Instant,
+        deadline: Instant,
+    ) -> Self {
+        runtime.cancel_prefix_captures();
+        let expects_native_kv = kv
             .loaded_memory_cache
             .is_some_and(|capabilities| capabilities.resident_attention);
+        let mut flush = Self {
+            kv,
+            started,
+            deadline,
+            expects_native_kv,
+            measured: Vec::new(),
+            pending: VecDeque::new(),
+            current: None,
+            stopped: None,
+            summary: ShutdownFlushSummary {
+                outcome: ShutdownFlushOutcome::Complete,
+                captured: 0,
+                skipped_durable: 0,
+                skipped_min_tokens: 0,
+                skipped_budget: 0,
+                failed: 0,
+                bytes: 0,
+                elapsed_ms: 0,
+            },
+        };
+        if !flush.kv.records_resident_prefixes()
+            || flush.kv.l3.is_none()
+            || flush.kv.durable_sender().is_none()
+        {
+            flush.summary = ShutdownFlushSummary::disabled();
+            return flush;
+        }
+        flush.measured = flush.measure(runtime);
+        flush
+    }
+
+    /// Export bytes each resident entry's capture would allocate, measured
+    /// from the state selection the capture path uses. Runs under the lock
+    /// and reads nothing from disk; an entry that cannot be measured is
+    /// counted as failed.
+    fn measure(&mut self, runtime: &mut RuntimeState) -> Vec<FlushCandidate> {
         let radix_candidates = self
+            .kv
             .radix
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .resident_eviction_candidates();
-        let candidate_count = radix_candidates.len();
-        const IDLE_SESSION: &str = "native-prefix-durable-capture";
         let active = runtime.active_session_id();
-        let created_idle = active.is_none();
-        let session = match active {
+        let session = match active.clone() {
             Some(session) => session,
             None => match runtime.ensure_session_active(IDLE_SESSION) {
                 Ok(()) => IDLE_SESSION.to_owned(),
                 Err(error) => {
                     tracing::debug!(%error, "shutdown prefix flush could not acquire idle lane");
-                    let summary = ShutdownFlushSummary {
-                        outcome: ShutdownFlushOutcome::Complete,
-                        captured: 0,
-                        skipped_durable: 0,
-                        skipped_min_tokens: 0,
-                        skipped_budget: 0,
-                        failed: candidate_count,
-                        bytes: 0,
-                        elapsed_ms: 0,
-                    };
-                    return self.finish_shutdown_flush(summary, started);
+                    self.summary.failed = radix_candidates.len();
+                    return Vec::new();
                 }
             },
         };
-        let mut candidates = Vec::with_capacity(candidate_count);
-        let mut unmeasured = 0usize;
-        let mut timed_out_measuring = false;
+        let mut candidates = Vec::with_capacity(radix_candidates.len());
         for entry in radix_candidates {
-            if Instant::now() >= deadline {
-                timed_out_measuring = true;
-                break;
-            }
             let candidate = FlushCandidate::new(&entry);
-            match self.shutdown_export_bytes(runtime, &session, entry.value.seq_id, &candidate) {
+            match self
+                .kv
+                .shutdown_export_bytes(runtime, &session, entry.value.seq_id, &candidate)
+            {
                 Ok(Some(export_bytes)) => {
                     candidates.push(candidate.with_export_bytes(export_bytes));
                 }
@@ -236,95 +267,174 @@ impl KvStageIntegration {
                         namespace = %candidate.namespace,
                         "shutdown flush skipped a resident prefix with no exportable state"
                     );
-                    unmeasured += 1;
+                    self.summary.failed += 1;
                 }
                 Err(error) => {
                     tracing::debug!(%error, "shutdown flush could not measure a resident prefix");
-                    unmeasured += 1;
+                    self.summary.failed += 1;
                 }
             }
         }
-        let plan = plan_shutdown_flush(
-            candidates,
-            |candidate| self.durable_prefix_len(candidate, expects_native_kv),
-            self.checkpoint_policy.min_tokens,
-            limits.budget_bytes,
-        );
-        let mut summary = ShutdownFlushSummary {
-            outcome: if timed_out_measuring {
-                ShutdownFlushOutcome::TimedOut
-            } else {
-                ShutdownFlushOutcome::Complete
-            },
-            captured: 0,
-            skipped_durable: plan.skipped_durable,
-            skipped_min_tokens: plan.skipped_min_tokens,
-            skipped_budget: plan.skipped_budget,
-            failed: unmeasured,
-            bytes: 0,
-            elapsed_ms: 0,
-        };
-        if !timed_out_measuring {
-            for candidate in &plan.captures {
-                if Instant::now() >= deadline {
-                    summary.outcome = ShutdownFlushOutcome::TimedOut;
-                    break;
-                }
-                match self.capture_for_shutdown(
-                    runtime,
-                    &session,
-                    candidate,
-                    deadline,
-                    expects_native_kv,
-                ) {
-                    ShutdownCapture::Queued(bytes) => {
-                        summary.captured += 1;
-                        summary.bytes += bytes;
-                    }
-                    ShutdownCapture::AlreadyDurable => summary.skipped_durable += 1,
-                    ShutdownCapture::Failed => summary.failed += 1,
-                    ShutdownCapture::TimedOut => {
-                        summary.outcome = ShutdownFlushOutcome::TimedOut;
-                        break;
-                    }
-                }
-            }
-        }
-        if created_idle && let Err(error) = runtime.drop_session_timed(&session) {
+        if active.is_none()
+            && let Err(error) = runtime.drop_session_timed(&session)
+        {
             tracing::debug!(%error, "shutdown prefix flush could not release idle lane");
         }
-        self.finish_shutdown_flush(summary, started)
+        candidates
     }
 
-    fn finish_shutdown_flush(
-        &self,
-        mut summary: ShutdownFlushSummary,
-        started: Instant,
-    ) -> ShutdownFlushSummary {
-        summary.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.notify_kv_lifecycle(KvLifecycleEvent::ShutdownFlush {
-            captured: summary.captured,
-            skipped_durable: summary.skipped_durable,
-            skipped_min_tokens: summary.skipped_min_tokens,
-            skipped_budget: summary.skipped_budget,
-            failed: summary.failed,
-            bytes: summary.bytes,
-            elapsed_ms: summary.elapsed_ms,
-        });
+    /// Order the measured entries and drop the ones the flush will not
+    /// offer. Asks the durable tier which entries a record already covers,
+    /// so it runs once the runtime lock is released.
+    pub(crate) fn rank(&mut self) {
+        if self.summary.outcome == ShutdownFlushOutcome::Disabled {
+            return;
+        }
+        let expects_native_kv = self.expects_native_kv;
+        let plan = plan_shutdown_flush(
+            std::mem::take(&mut self.measured),
+            |candidate| self.kv.durable_prefix_len(candidate, expects_native_kv),
+            self.kv.checkpoint_policy.min_tokens,
+            self.kv
+                .shutdown_flush_limits
+                .map_or(0, |limits| limits.budget_bytes),
+        );
+        self.summary.skipped_durable = plan.skipped_durable;
+        self.summary.skipped_min_tokens = plan.skipped_min_tokens;
+        self.summary.skipped_budget = plan.skipped_budget;
+        self.pending = plan.captures.into();
+    }
+
+    /// Whether nothing is left to capture.
+    pub(crate) fn finished(&self) -> bool {
+        self.pending.is_empty() && self.current.is_none()
+    }
+
+    /// Advance the capture in progress by one step under the runtime lock:
+    /// at most one bounded copy, one ancestor-probe check, or one attempt to
+    /// hand a finished copy to the writer. Returns whether the step copied
+    /// or concluded something; a step that only laid the capture out or found
+    /// the writer's queue full returns false, and the caller waits before
+    /// the next one rather than spinning on the lock.
+    pub(crate) fn step(&mut self, runtime: &mut RuntimeState) -> bool {
+        if self.current.is_none() {
+            let Some(candidate) = self.pending.pop_front() else {
+                return false;
+            };
+            self.current = Some((candidate, None));
+        }
+        let Some((candidate, mut capture)) = self.current.take() else {
+            unreachable!("the capture in progress was just installed");
+        };
+        let active = runtime.active_session_id();
+        let session = match active.clone() {
+            Some(session) => session,
+            None => match runtime.ensure_session_active(IDLE_SESSION) {
+                Ok(()) => IDLE_SESSION.to_owned(),
+                Err(error) => {
+                    tracing::debug!(%error, "shutdown prefix flush could not acquire idle lane");
+                    self.summary.failed += 1;
+                    return true;
+                }
+            },
+        };
+        let step = self.kv.advance_prefix_capture(
+            runtime,
+            &session,
+            &candidate.namespace,
+            &candidate.tokens,
+            &mut capture,
+            Some(self.deadline),
+        );
+        if active.is_none()
+            && let Err(error) = runtime.drop_session_timed(&session)
+        {
+            tracing::debug!(%error, "shutdown prefix flush could not release idle lane");
+        }
+        match step {
+            Ok(std::ops::ControlFlow::Continue(progress)) => {
+                self.current = Some((candidate, capture));
+                progress.copied > 0
+            }
+            Ok(std::ops::ControlFlow::Break(true)) => {
+                self.summary.captured += 1;
+                self.summary.bytes += candidate.export_bytes;
+                true
+            }
+            Ok(std::ops::ControlFlow::Break(false)) => {
+                // Whether a record covers it is the durable tier's answer, not
+                // this lock's.
+                self.stopped = Some(candidate);
+                true
+            }
+            Err(error) => {
+                tracing::debug!(%error, "shutdown prefix capture abandoned");
+                self.summary.failed += 1;
+                true
+            }
+        }
+    }
+
+    /// Account for a capture that ended without reaching the writer. Asks
+    /// the durable tier; run it without the runtime lock.
+    pub(crate) fn resolve_stopped(&mut self) {
+        let Some(candidate) = self.stopped.take() else {
+            return;
+        };
+        if self
+            .kv
+            .durable_covering_len(
+                &candidate.namespace,
+                &candidate.tokens,
+                self.expects_native_kv,
+            )
+            .is_some_and(|len| len >= candidate.token_count)
+        {
+            self.summary.skipped_durable += 1;
+        } else if Instant::now() >= self.deadline {
+            self.summary.outcome = ShutdownFlushOutcome::TimedOut;
+        } else {
+            self.summary.failed += 1;
+        }
+    }
+
+    /// The flush's deadline arrived: nothing still pending is offered.
+    pub(crate) fn time_out(&mut self) {
+        if !self.finished() {
+            self.summary.outcome = ShutdownFlushOutcome::TimedOut;
+        }
+    }
+
+    /// Report the flush through the lifecycle observer and the log.
+    pub(crate) fn finish(mut self) -> ShutdownFlushSummary {
+        self.summary.elapsed_ms =
+            u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.kv
+            .notify_kv_lifecycle(KvLifecycleEvent::ShutdownFlush {
+                captured: self.summary.captured,
+                skipped_durable: self.summary.skipped_durable,
+                skipped_min_tokens: self.summary.skipped_min_tokens,
+                skipped_budget: self.summary.skipped_budget,
+                failed: self.summary.failed,
+                bytes: self.summary.bytes,
+                elapsed_ms: self.summary.elapsed_ms,
+            });
         tracing::info!(
-            captured = summary.captured,
-            skipped_durable = summary.skipped_durable,
-            skipped_min_tokens = summary.skipped_min_tokens,
-            skipped_budget = summary.skipped_budget,
-            failed = summary.failed,
-            bytes = summary.bytes,
-            elapsed_ms = summary.elapsed_ms,
-            outcome = ?summary.outcome,
+            captured = self.summary.captured,
+            skipped_durable = self.summary.skipped_durable,
+            skipped_min_tokens = self.summary.skipped_min_tokens,
+            skipped_budget = self.summary.skipped_budget,
+            failed = self.summary.failed,
+            bytes = self.summary.bytes,
+            elapsed_ms = self.summary.elapsed_ms,
+            outcome = ?self.summary.outcome,
             "resident prefix shutdown flush"
         );
-        summary
+        self.summary
     }
+}
 
+impl KvStageIntegration {
     /// Export bytes one planned capture will allocate, measured from the
     /// same state selection the capture path uses: the native record's
     /// attention page plus recurrent checkpoint, or the full-state export.
@@ -366,57 +476,6 @@ impl KvStageIntegration {
     ) -> Option<u64> {
         self.durable_covering_len(&candidate.namespace, &candidate.tokens, expects_native_kv)
             .filter(|len| *len >= candidate.token_count)
-    }
-
-    /// Copy one resident prefix to the durable writer using `session`, the
-    /// active lane or the flush's idle capture lane.
-    fn capture_for_shutdown(
-        &self,
-        runtime: &mut RuntimeState,
-        session: &str,
-        candidate: &FlushCandidate,
-        deadline: Instant,
-        expects_native_kv: bool,
-    ) -> ShutdownCapture {
-        let mut capture = None;
-        let mut queued = false;
-        loop {
-            if Instant::now() >= deadline {
-                drop(capture);
-                break;
-            }
-            match self.advance_prefix_capture(
-                runtime,
-                session,
-                &candidate.namespace,
-                &candidate.tokens,
-                &mut capture,
-                Some(deadline),
-            ) {
-                Ok(std::ops::ControlFlow::Continue(_)) => {}
-                Ok(std::ops::ControlFlow::Break(committed)) => {
-                    queued = committed;
-                    break;
-                }
-                Err(error) => {
-                    tracing::debug!(%error, "shutdown prefix capture abandoned");
-                    break;
-                }
-            }
-        }
-        if queued {
-            return ShutdownCapture::Queued(candidate.export_bytes);
-        }
-        if self
-            .durable_covering_len(&candidate.namespace, &candidate.tokens, expects_native_kv)
-            .is_some_and(|len| len >= candidate.token_count)
-        {
-            ShutdownCapture::AlreadyDurable
-        } else if Instant::now() >= deadline {
-            ShutdownCapture::TimedOut
-        } else {
-            ShutdownCapture::Failed
-        }
     }
 }
 

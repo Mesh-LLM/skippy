@@ -41,8 +41,9 @@ use crate::frontend::generation::TokenControl;
 use crate::frontend::generation::generation_queue_full_error;
 use crate::frontend::util::openai_backend_error;
 use crate::kv_integration::KvStageIntegration;
+use crate::kv_integration::ShutdownFlush;
 use crate::kv_integration::scheduling::CacheSchedulingPolicy;
-use crate::runtime_state::panic_recovery::lock_runtime;
+use crate::runtime_state::panic_recovery::{lock_runtime, try_lock_runtime};
 use crate::runtime_state::{RuntimeIterationBatchRequest, RuntimeSessionAlignStats, RuntimeState};
 use crate::stage_session::StageReservation;
 use crate::telemetry::Telemetry;
@@ -73,6 +74,10 @@ const MIN_COMMAND_QUEUE_CAPACITY: usize = 8;
 const MAX_COMMANDS_PER_TURN: usize = 64;
 const DIRECT_ITERATION_COALESCE_WINDOW: Duration = Duration::from_millis(2);
 const CACHE_AGING_COST_PER_TURN: u64 = 4_096;
+/// The pause between shutdown flush steps that copied nothing, and between
+/// attempts to take the runtime lock for one: long enough for the durable
+/// writer to make room or a request thread to finish its iteration.
+const SHUTDOWN_STEP_RETRY: Duration = Duration::from_millis(1);
 const SAFE_MODE_ENV: &str = "SKIPPY_ITERATION_SCHEDULER_SAFE_MODE";
 
 /// One planned iteration's native outputs and the pool occupancy observed
@@ -153,6 +158,10 @@ struct IterationSchedulerShared {
     /// Set by the backend once its KV integration exists; the worker takes it
     /// at its first stop, so the flush runs once per worker.
     shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>>,
+    /// When the stop in progress must be over, published by the worker as its
+    /// shutdown flush begins. Every wait for that worker is then bounded by
+    /// what remains of it instead of by a bound of its own.
+    shutdown_deadline: Arc<Mutex<Option<Instant>>>,
 }
 
 struct ScheduledRequest {
@@ -461,6 +470,9 @@ struct SchedulerWorker {
     /// worker keeps its own reference because the backend that owns the
     /// integration may drop it before this scheduler.
     shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>>,
+    /// When the stop in progress must be over; see the scheduler handle's
+    /// slot of the same name.
+    shutdown_deadline: Arc<Mutex<Option<Instant>>>,
     /// Shutdown began: a panic after this point must not restart the loop,
     /// or the thread joining this worker would wait forever.
     stopping: bool,
@@ -646,6 +658,8 @@ impl IterationScheduler {
         let worker_direct_sessions = Arc::clone(&direct_sessions);
         let shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>> = Arc::default();
         let worker_shutdown_flush = Arc::clone(&shutdown_flush);
+        let shutdown_deadline: Arc<Mutex<Option<Instant>>> = Arc::default();
+        let worker_shutdown_deadline = Arc::clone(&shutdown_deadline);
         // The worker outlives whatever constructs it, so its span hangs off
         // the process root rather than the setup section that starts it.
         let scheduler_span = ActiveSpan::start_under_process(
@@ -687,6 +701,7 @@ impl IterationScheduler {
                     last_served_cache_runtime: false,
                     last_emitted_lifecycle_counters: (0, 0, 0, 0),
                     shutdown_flush: worker_shutdown_flush,
+                    shutdown_deadline: worker_shutdown_deadline,
                     stopping: false,
                 }
                 .run();
@@ -703,6 +718,7 @@ impl IterationScheduler {
                 owner_count: AtomicUsize::new(1),
                 worker: Mutex::new(Some(worker)),
                 shutdown_flush,
+                shutdown_deadline,
             }),
         })
     }
@@ -720,8 +736,9 @@ impl IterationScheduler {
     }
 
     /// Stop the worker and wait up to `timeout` for it to finish its shutdown
-    /// flush and exit. False when it is still running: the last scheduler
-    /// handle's drop then joins it without a bound.
+    /// flush and exit. Once the worker publishes the stop's deadline the wait
+    /// ends there when that is sooner: the flush, the durable writer's drain
+    /// and this join share one budget. False when the worker is still running.
     pub(crate) fn shutdown_and_join(&self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
@@ -749,13 +766,23 @@ impl IterationScheduler {
                     return true;
                 }
                 Some(_) => {
-                    if Instant::now() >= deadline {
+                    if Instant::now() >= self.stop_deadline(deadline) {
                         return false;
                     }
                     thread::sleep(Duration::from_millis(5));
                 }
             }
         }
+    }
+
+    /// When a wait for the worker that began its stop must end: the sooner of
+    /// `outer` and the deadline the worker published for its shutdown flush.
+    fn stop_deadline(&self, outer: Instant) -> Instant {
+        self.shared
+            .shutdown_deadline
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map_or(outer, |published| outer.min(published))
     }
 
     pub(super) fn generate(
@@ -1217,8 +1244,31 @@ impl Drop for IterationScheduler {
             Ok(mut worker) => worker.take(),
             Err(poisoned) => poisoned.into_inner().take(),
         };
-        if let Some(worker) = worker {
-            let _ = worker.join();
+        let Some(worker) = worker else {
+            return;
+        };
+        // A worker that published its stop's deadline is waited for until
+        // then and no longer: past it the flush is over by its own bound, and
+        // the handle is dropped rather than joined. A worker that published
+        // none is joined as before.
+        loop {
+            if worker.is_finished() {
+                let _ = worker.join();
+                return;
+            }
+            let published = self
+                .shared
+                .shutdown_deadline
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some_and(|deadline| Instant::now() >= deadline);
+            if published {
+                tracing::warn!(
+                    "stage scheduler outlived its shutdown flush deadline; the worker is detached"
+                );
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -1234,9 +1284,12 @@ impl StageShutdown {
     }
 
     /// Stop the worker and wait up to `timeout` for its shutdown flush and
-    /// exit. False when the worker is still running; the last handle's drop
-    /// then joins it without a bound. The wait must exceed the flush's own
-    /// deadline (`kv_cache.flush_timeout_ms`).
+    /// exit. The wait ends sooner when the worker publishes the stop's
+    /// deadline (`kv_cache.persistence.shutdown_flush.timeout_ms`, 5 s by
+    /// default) and it arrives first, so the flush, the durable writer's
+    /// drain and this join share one budget. False when the worker is still
+    /// running: the last handle's drop then detaches it once that deadline
+    /// has passed, or joins it when it published none.
     pub fn flush_and_join(&self, timeout: Duration) -> bool {
         self.0.shutdown_and_join(timeout)
     }
@@ -1273,6 +1326,14 @@ impl SchedulerWorker {
     /// The stop every exit shares: flush the hot resident prefixes once, on
     /// this thread, before the requests in flight are failed and the runtime
     /// is released with them.
+    ///
+    /// One deadline bounds the whole stop. It is published here, before any
+    /// work, so the durable writer's drain and every join that follows wait
+    /// for what remains of it rather than for bounds of their own. The flush
+    /// holds the runtime lock only per step: the plan is copied out under one
+    /// short hold, and each capture then advances one bounded step per hold,
+    /// with the durable tier consulted and the pauses between refused steps
+    /// taken outside it.
     fn begin_shutdown(&mut self) {
         self.stopping = true;
         let kv = self
@@ -1286,10 +1347,35 @@ impl SchedulerWorker {
         let Some(limits) = kv.shutdown_flush_limits() else {
             return;
         };
-        let mut runtime = lock_runtime(&self.runtime);
-        // A queued capture would redo a copy this flush makes itself.
-        runtime.cancel_prefix_captures();
-        kv.flush_resident_prefixes(&mut runtime, limits);
+        let started = Instant::now();
+        let deadline = started + limits.timeout;
+        *self
+            .shutdown_deadline
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(deadline);
+        kv.set_shutdown_deadline(deadline);
+        let mut flush = {
+            let mut runtime = lock_runtime(&self.runtime);
+            ShutdownFlush::plan(kv, &mut runtime, started, deadline)
+        };
+        // Ordering the entries asks the durable tier which a record covers.
+        flush.rank();
+        while !flush.finished() && Instant::now() < deadline {
+            let Some(mut runtime) = try_lock_runtime(&self.runtime) else {
+                thread::sleep(SHUTDOWN_STEP_RETRY);
+                continue;
+            };
+            let progressed = flush.step(&mut runtime);
+            drop(runtime);
+            flush.resolve_stopped();
+            // A step that copied nothing laid the capture out or found the
+            // writer's queue full; the lock is free while the next one waits.
+            if !progressed {
+                thread::sleep(SHUTDOWN_STEP_RETRY);
+            }
+        }
+        flush.time_out();
+        flush.finish();
     }
 
     fn run_loop(&mut self) {

@@ -16,6 +16,7 @@ use super::kv_chunks::AttentionCapture;
 use super::*;
 use crate::kv_integration::config::durable_spill::{
     DurableSpillPayload, DurableSpillReservation, DurableSpillSender, PendingDurableSpill,
+    SpillOffer,
 };
 use crate::kv_integration::config::{kv_page_geometry, kv_range_descriptor};
 
@@ -121,10 +122,11 @@ impl NativeCapturePayload {
     }
 }
 impl KvStageIntegration {
-    /// One capture step. `wait_until` bounds the capture and how long the
-    /// finished copy waits for room in the durable writer's queue; `None`
-    /// drops the copy when the queue is full, as the idle path does. The
-    /// deadline ends a probe as readily as a copy.
+    /// One capture step. `wait_until` is the capture's deadline: an expired
+    /// one ends a probe as readily as a copy, and a finished copy whose queue
+    /// is full is kept for the next step while time remains. Without a
+    /// deadline the copy is dropped when the queue is full, as the idle path
+    /// wants: it never waits for the writer.
     pub(super) fn advance_prefix_capture(
         &self,
         runtime: &mut RuntimeState,
@@ -149,9 +151,12 @@ impl KvStageIntegration {
         match state.as_mut() {
             None => {
                 if self.durable_payload == Some(StagePrefixCachePayload::FullState) {
-                    return Ok(ControlFlow::Break(self.capture_resident_full_state(
-                        runtime, namespace, token_ids, entry, wait_until,
-                    )?));
+                    let Some(finished) =
+                        self.export_resident_full_state(runtime, namespace, token_ids, entry)?
+                    else {
+                        return Ok(ControlFlow::Break(false));
+                    };
+                    return Ok(self.offer_finished_capture(finished, state, wait_until));
                 }
                 return Ok(
                     match self
@@ -175,6 +180,12 @@ impl KvStageIntegration {
                         CaptureStart::Stopped => ControlFlow::Break(false),
                     },
                 );
+            }
+            Some(PrefixCapture::Pending(_)) => {
+                let Some(PrefixCapture::Pending(finished)) = state.take() else {
+                    bail!("pending durable prefix capture vanished");
+                };
+                return Ok(self.offer_finished_capture(*finished, state, wait_until));
             }
             Some(PrefixCapture::Probing(probe)) => {
                 if probe.entry.seq_id != entry.seq_id || probe.entry.page_id != entry.page_id {
@@ -231,34 +242,68 @@ impl KvStageIntegration {
         let Some(PrefixCapture::Running(capture)) = state.take() else {
             bail!("missing durable prefix capture");
         };
-        // A paused capture must not keep the spill channel open. The cache
-        // can lose its last owner on this scheduler thread, and its drop
-        // joins the spill worker before the paused captures are dropped.
-        let sender = self
-            .exact_state_record_worker
-            .durable_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(sender) = sender.as_ref() else {
-            return Ok(ControlFlow::Break(false));
-        };
-        Ok(ControlFlow::Break(sender.send_reserved(
-            PendingDurableSpill {
-                page_id: entry.page_id,
-                payload: DurableSpillPayload::Native(capture.payload),
-                extra: ExactStateExtra {
-                    kv_desc: capture.full_desc,
+        Ok(self.offer_finished_capture(
+            FinishedCapture {
+                pending: PendingDurableSpill {
+                    page_id: entry.page_id,
+                    payload: DurableSpillPayload::Native(capture.payload),
+                    extra: ExactStateExtra {
+                        kv_desc: capture.full_desc,
+                    },
+                    namespace: namespace.to_owned(),
+                    token_ids: token_ids.to_vec(),
+                    l3_cost: None,
+                    native_raw: true,
+                    chain: capture.chain,
                 },
-                namespace: namespace.to_owned(),
-                token_ids: token_ids.to_vec(),
-                l3_cost: None,
-                native_raw: true,
-                chain: capture.chain,
+                reservation: capture.reservation,
+                claim: Some(capture.claim),
             },
-            capture.reservation,
-            capture.claim,
+            state,
             wait_until,
-        )))
+        ))
+    }
+
+    /// Offer a finished copy to the durable writer once. The runtime lock is
+    /// held here, so a full queue is never waited for: with a deadline that
+    /// still has time the copy is kept as the capture's next step, otherwise
+    /// it is dropped and its reservation and claim released. The sender is
+    /// taken afresh and dropped at the end of the attempt: a paused capture
+    /// must not keep the spill channel open, because the cache can lose its
+    /// last owner on this scheduler thread and its drop joins the spill
+    /// worker before the paused captures are dropped.
+    fn offer_finished_capture(
+        &self,
+        finished: FinishedCapture,
+        state: &mut Option<PrefixCapture>,
+        wait_until: Option<Instant>,
+    ) -> ControlFlow<bool, CaptureProgress> {
+        let FinishedCapture {
+            pending,
+            reservation,
+            claim,
+        } = finished;
+        let offer = self
+            .durable_spill_sender()
+            .map_or(SpillOffer::Refused, |sender| {
+                sender.send_reserved(pending, reservation, claim)
+            });
+        match offer {
+            SpillOffer::Queued => ControlFlow::Break(true),
+            SpillOffer::Refused => ControlFlow::Break(false),
+            SpillOffer::Full(refused) => match wait_until {
+                None => ControlFlow::Break(false),
+                Some(deadline) if Instant::now() < deadline => {
+                    *state = Some(PrefixCapture::Pending(Box::new(FinishedCapture {
+                        pending: refused.pending,
+                        reservation: refused.reservation,
+                        claim: refused.claim,
+                    })));
+                    nothing_copied()
+                }
+                Some(_) => ControlFlow::Break(false),
+            },
+        }
     }
 
     fn prepare_native_offload_target(
@@ -316,22 +361,21 @@ impl KvStageIntegration {
             .then_some(location.token_count)
     }
 
-    fn capture_resident_full_state(
+    /// Export a prefix's whole state in one copy, ready to offer to the
+    /// writer. Nothing is exported without the writer's reservation and the
+    /// offload claim.
+    fn export_resident_full_state(
         &self,
         runtime: &mut RuntimeState,
         namespace: &str,
         token_ids: &[i32],
         entry: RadixResidentEntry,
-        wait_until: Option<Instant>,
-    ) -> Result<bool> {
-        if wait_until.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Ok(false);
-        }
+    ) -> Result<Option<FinishedCapture>> {
         let Some(sender) = self.durable_spill_sender() else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some((_, claim)) = self.prepare_native_offload_target(namespace, token_ids) else {
-            return Ok(false);
+            return Ok(None);
         };
         // A page leaves out cell tiers beside the attention cells, so whole state is
         // the one complete export: a lane that borrows the prefix reads it.
@@ -340,10 +384,10 @@ impl KvStageIntegration {
                 sender.try_reserve(bytes)
             })?
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        Ok(sender.send_reserved(
-            PendingDurableSpill {
+        Ok(Some(FinishedCapture {
+            pending: PendingDurableSpill {
                 page_id: entry.page_id,
                 payload: ExactStatePayload::full_state(state).into(),
                 extra: ExactStateExtra::default(),
@@ -354,9 +398,8 @@ impl KvStageIntegration {
                 chain: None,
             },
             reservation,
-            claim,
-            wait_until,
-        ))
+            claim: Some(claim),
+        }))
     }
 
     /// Describe the prefix under the runtime lock and, when the record format
@@ -588,10 +631,21 @@ fn nothing_copied() -> ControlFlow<bool, CaptureProgress> {
 }
 
 /// A durable capture in progress: the ancestor being located off the runtime
-/// lock, or the prefix being copied step by step.
+/// lock, the prefix being copied step by step, or the copy finished and
+/// waiting for room in the writer's queue.
 pub(super) enum PrefixCapture {
     Probing(Box<AncestorProbe>),
     Running(Box<NativePrefixCapture>),
+    Pending(Box<FinishedCapture>),
+}
+
+/// A copy the capture finished, with the credits it still holds. The writer
+/// takes them with the copy once it is queued; until then the capture keeps
+/// them so a later step can offer the copy again without exporting twice.
+pub(super) struct FinishedCapture {
+    pending: PendingDurableSpill,
+    reservation: DurableSpillReservation,
+    claim: Option<NativeOffloadClaim>,
 }
 
 impl NativePrefixCapture {

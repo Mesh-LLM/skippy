@@ -48,6 +48,7 @@ mod resident_offload;
 mod resident_prefill_tests;
 mod tier_metrics;
 use record_worker::ExactStateRecordWorker;
+pub(crate) use resident_offload::ShutdownFlush;
 mod resident_prefix;
 
 pub use l3_eviction::SchedulerL3EvictionRanker;
@@ -198,6 +199,10 @@ pub struct KvStageIntegration {
     pub(crate) retention: StageKvRetention,
     /// Budget and deadline of the shutdown flush; `None` when it is off.
     pub(crate) shutdown_flush_limits: Option<resident_offload::FlushLimits>,
+    /// When the stop in progress must be over, set once the scheduler's
+    /// shutdown flush begins and shared with the record worker, whose drain
+    /// then waits for what remains of it.
+    pub(crate) shutdown_deadline: Arc<Mutex<Option<std::time::Instant>>>,
     pub(crate) resident_capacity_reservations: resident_prefix::ResidentCapacityReservations,
     pub(crate) resident_sequences: Arc<Mutex<ResidentSequencePool>>,
     pub(crate) activations: Arc<Mutex<ResidentActivationCache<ActivationFrame>>>,
@@ -680,6 +685,15 @@ impl KvStageIntegration {
     /// The shutdown flush's budget and deadline; `None` while it is off.
     pub(crate) fn shutdown_flush_limits(&self) -> Option<resident_offload::FlushLimits> {
         self.shutdown_flush_limits
+    }
+
+    /// Record when the stop in progress must be over. The record worker's
+    /// drain is bounded by what remains of it.
+    pub(crate) fn set_shutdown_deadline(&self, deadline: std::time::Instant) {
+        *self
+            .shutdown_deadline
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(deadline);
     }
 
     /// The queue to the durable spill worker while that worker is alive.
@@ -1537,7 +1551,13 @@ mod exact_state_record_queue_tests {
                 worker_completed.fetch_add(1, Ordering::Release);
             }
         });
-        let worker = Arc::new(ExactStateRecordWorker::new(sender, task, None, None));
+        let worker = Arc::new(ExactStateRecordWorker::new(
+            sender,
+            task,
+            None,
+            None,
+            Arc::default(),
+        ));
         let (total, best_effort) = budget();
         worker.with_sender(|sender| {
             sender
@@ -1573,7 +1593,7 @@ mod exact_state_record_queue_tests {
             drop(receiver);
             worker_finished.store(true, Ordering::Release);
         });
-        let worker = ExactStateRecordWorker::new(sender, task, None, None)
+        let worker = ExactStateRecordWorker::new(sender, task, None, None, Arc::default())
             .with_drain_timeout(Duration::from_millis(20));
 
         let started = Instant::now();

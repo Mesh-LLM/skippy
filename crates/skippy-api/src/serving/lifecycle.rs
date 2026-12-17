@@ -56,9 +56,12 @@ pub struct LoadedModelBackend {
     _device_reservation: Option<crate::placement::DeviceReservation>,
 }
 
-/// How long an unload waits for the scheduler's shutdown flush. The flush's
-/// own deadline (`kv_cache.flush_timeout_ms`, 5 s by default) must stay well
-/// under it.
+/// The longest an unload waits for the scheduler to stop when its worker
+/// published no deadline of its own, as when no shutdown flush is configured.
+/// Once a flush begins, the scheduler publishes its deadline
+/// (`kv_cache.persistence.shutdown_flush.timeout_ms`, 5 s by default) and the
+/// wait ends there: the flush, the durable writer's drain and this join share
+/// that one budget instead of adding a bound each.
 const STAGE_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Drop for LoadedModelBackend {
@@ -68,7 +71,7 @@ impl Drop for LoadedModelBackend {
             .flush_and_join(STAGE_SHUTDOWN_JOIN_TIMEOUT)
         {
             tracing::warn!(
-                "stage scheduler did not stop within {:?}; the prefix flush may be incomplete",
+                "stage scheduler did not stop within its shutdown deadline (at most {:?}); the prefix flush may be incomplete",
                 STAGE_SHUTDOWN_JOIN_TIMEOUT
             );
         }

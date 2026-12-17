@@ -60,6 +60,7 @@ struct NativeCheckpoint {
     location: skippy_cache::L3Location,
 }
 
+#[derive(Debug)]
 pub(in crate::kv_integration) struct DurableSpillReservation {
     bytes: u64,
     held_bytes: Arc<std::sync::atomic::AtomicU64>,
@@ -76,6 +77,29 @@ struct QueuedDurableSpill {
     pending: PendingDurableSpill,
     _reservation: DurableSpillReservation,
     _native_claim: Option<super::super::resident_offload::NativeOffloadClaim>,
+}
+
+/// What became of a copy offered to the durable writer's queue in one attempt.
+#[derive(Debug)]
+pub(in crate::kv_integration) enum SpillOffer {
+    /// The copy is queued; the writer owns its reservation and claim.
+    Queued,
+    /// The queue is full. The copy comes back with the reservation and claim
+    /// it travelled with: dropping them releases both, keeping them lets a
+    /// later step offer the copy again.
+    Full(Box<RefusedSpill>),
+    /// Nothing will take the copy: the writer is gone, or the payload
+    /// outgrew its reservation. Both credits are released here.
+    Refused,
+}
+
+/// A finished copy the writer's queue had no room for, with the credits it
+/// still holds.
+#[derive(Debug)]
+pub(in crate::kv_integration) struct RefusedSpill {
+    pub(in crate::kv_integration) pending: PendingDurableSpill,
+    pub(in crate::kv_integration) reservation: DurableSpillReservation,
+    pub(in crate::kv_integration) claim: Option<super::super::resident_offload::NativeOffloadClaim>,
 }
 
 #[derive(Debug, Clone)]
@@ -152,42 +176,38 @@ impl DurableSpillSender {
     }
 
     ///
-    /// `wait_until` bounds how long a full queue is retried, and an expired
-    /// deadline refuses the copy even when the queue has room. The idle
-    /// capture path passes `None` and drops the copy when the queue is full;
-    /// a shutdown flush, which has nowhere to try again, waits for the writer
-    /// instead.
+    /// One attempt, never a wait: the caller holds the runtime lock, and a
+    /// full queue comes back as [`SpillOffer::Full`] with everything it handed
+    /// over, for the caller to try again from its next step or to drop.
     pub(in crate::kv_integration) fn send_reserved(
         &self,
         pending: PendingDurableSpill,
         reservation: DurableSpillReservation,
-        claim: super::super::resident_offload::NativeOffloadClaim,
-        wait_until: Option<std::time::Instant>,
-    ) -> bool {
+        claim: Option<super::super::resident_offload::NativeOffloadClaim>,
+    ) -> SpillOffer {
         if pending.payload.byte_len() > reservation.bytes {
-            return false;
+            return SpillOffer::Refused;
         }
-        let mut queued = QueuedDurableSpill {
+        let queued = QueuedDurableSpill {
             pending,
             _reservation: reservation,
-            _native_claim: Some(claim),
+            _native_claim: claim,
         };
-        let Some(deadline) = wait_until else {
-            return self.tx.try_send(queued).is_ok();
-        };
-        loop {
-            if std::time::Instant::now() >= deadline {
-                return false;
+        match self.tx.try_send(queued) {
+            Ok(()) => SpillOffer::Queued,
+            Err(std::sync::mpsc::TrySendError::Full(back)) => {
+                let QueuedDurableSpill {
+                    pending,
+                    _reservation: reservation,
+                    _native_claim: claim,
+                } = back;
+                SpillOffer::Full(Box::new(RefusedSpill {
+                    pending,
+                    reservation,
+                    claim,
+                }))
             }
-            match self.tx.try_send(queued) {
-                Ok(()) => return true,
-                Err(std::sync::mpsc::TrySendError::Full(back)) => {
-                    queued = back;
-                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                    std::thread::sleep(remaining.min(std::time::Duration::from_millis(2)));
-                }
-                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
-            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => SpillOffer::Refused,
         }
     }
 

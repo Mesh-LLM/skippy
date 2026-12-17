@@ -6,7 +6,7 @@ mod flush;
 mod kv_chunks;
 mod work;
 
-pub(crate) use flush::FlushLimits;
+pub(crate) use flush::{FlushLimits, ShutdownFlush};
 pub(in crate::kv_integration) use work::NativeCapturePayload;
 
 #[derive(Debug)]
