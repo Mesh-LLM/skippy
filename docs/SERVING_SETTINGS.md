@@ -74,7 +74,7 @@ prefix_cache_ram = "off"
 kv_cache_disk = "off"
 prefix_cache_record_format = "append-only-delta"
 prefix_cache_disk_budget = "auto"
-prefix_cache_disk_low_water = 85
+prefix_cache_disk_low_water = 75
 [scheduling]
 generation_concurrency = 2
 continuous_batching = true
