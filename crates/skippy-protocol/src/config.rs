@@ -935,23 +935,6 @@ pub struct StageKvCacheConfig {
     /// tiers are admitted, so unset does not keep prefixes in process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence: Option<CachePersistencePolicy>,
-    /// Whether a model unload or server stop copies hot resident prefixes to
-    /// the disk tier before the runtime goes away. The copy is bounded by
-    /// `flush_budget_bytes` and `flush_timeout_ms`. It costs nothing without
-    /// an active disk tier. Default settings serialize without the flush
-    /// fields so an older strict reader can still load the file; changing a
-    /// flush setting adds keys that reader rejects, so remove them (or keep
-    /// the defaults) before rolling back.
-    #[serde(default = "default_true", skip_serializing_if = "is_true")]
-    pub flush_on_shutdown: bool,
-    /// Capture bytes one shutdown flush may offer in total; None uses 1 GiB.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flush_budget_bytes: Option<NonZeroU64>,
-    /// Wall-clock limit of one shutdown flush's capture phase in
-    /// milliseconds; None uses 5 000. The record writer then drains what the
-    /// flush queued, within the same byte budget.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flush_timeout_ms: Option<NonZeroU64>,
 }
 
 impl StageKvCacheConfig {
@@ -1125,14 +1108,6 @@ fn default_kv_cache_shared_stride_tokens() -> u64 {
 
 fn default_kv_cache_shared_record_limit() -> u64 {
     2
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn is_true(value: &bool) -> bool {
-    *value
 }
 
 fn default_ctx_size() -> u32 {
@@ -1385,25 +1360,42 @@ mod operator_cache_config_tests {
     }
 
     #[test]
-    fn default_shutdown_flush_settings_keep_an_older_reader_compatible() {
+    fn shutdown_flush_policy_is_off_by_default_and_bounded_on_the_wire() {
         let default: StageKvCacheConfig =
             serde_json::from_str(r#"{"mode":"lookup-record"}"#).unwrap();
-        assert!(default.flush_on_shutdown);
-        let value = serde_json::to_value(&default).unwrap();
-        assert!(value.get("flush_on_shutdown").is_none());
-        assert!(value.get("flush_budget_bytes").is_none());
-        assert!(value.get("flush_timeout_ms").is_none());
-
-        let mut changed = default;
-        changed.flush_on_shutdown = false;
-        changed.flush_budget_bytes = NonZeroU64::new(64);
-        changed.flush_timeout_ms = NonZeroU64::new(250);
-        let value = serde_json::to_value(&changed).unwrap();
-        assert_eq!(value["flush_on_shutdown"], serde_json::json!(false));
-        assert_eq!(value["flush_budget_bytes"], serde_json::json!(64));
-        assert_eq!(value["flush_timeout_ms"], serde_json::json!(250));
-        let round: StageKvCacheConfig = serde_json::from_value(value).unwrap();
-        assert_eq!(round, changed);
+        assert_eq!(default.persistence, None);
+        let disabled: StageKvCacheConfig = serde_json::from_value(serde_json::json!({
+            "mode": "lookup-record",
+            "persistence": {"shutdown_flush": {"mode": "disabled"}}
+        }))
+        .unwrap();
+        assert_eq!(
+            disabled.persistence.unwrap().shutdown_flush,
+            ShutdownFlushPolicy::Disabled
+        );
+        let bounded: StageKvCacheConfig = serde_json::from_value(serde_json::json!({
+            "mode": "lookup-record",
+            "persistence": {
+                "shutdown_flush": {
+                    "mode": "bounded",
+                    "budget_bytes": 1 << 30,
+                    "timeout_ms": 5_000
+                }
+            }
+        }))
+        .unwrap();
+        let policy = bounded.persistence.unwrap();
+        assert_eq!(
+            policy.shutdown_flush,
+            ShutdownFlushPolicy::Bounded {
+                budget_bytes: NonZeroU64::new(1 << 30).unwrap(),
+                timeout_ms: NonZeroU64::new(5_000).unwrap(),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(policy).unwrap()["shutdown_flush"],
+            serde_json::json!({"mode": "bounded", "budget_bytes": 1 << 30, "timeout_ms": 5_000})
+        );
     }
 }
 

@@ -247,11 +247,15 @@ prefix_cache_flush_on_shutdown = false
         .map(|model| model.settings.stage_patch().unwrap())
         .collect();
     assert_eq!(
-        patches[0]["kv_cache"]["flush_budget_bytes"],
-        256 * 1024 * 1024
+        patches[0]["kv_cache"]["persistence"]["shutdown_flush"],
+        serde_json::json!({
+            "mode": "bounded",
+            "budget_bytes": 256 * 1024 * 1024,
+            "timeout_ms": 1000,
+        })
     );
-    assert_eq!(patches[0]["kv_cache"]["flush_timeout_ms"], 1000);
-    assert_eq!(patches[0]["kv_cache"].get("flush_on_shutdown"), None);
-    assert_eq!(patches[1]["kv_cache"]["flush_on_shutdown"], false);
-    assert_eq!(patches[1]["kv_cache"].get("flush_budget_bytes"), None);
+    assert_eq!(
+        patches[1]["kv_cache"]["persistence"]["shutdown_flush"],
+        serde_json::json!({ "mode": "disabled" })
+    );
 }

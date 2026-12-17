@@ -453,7 +453,7 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--prefix-cache-retention-tokens` | `prefix_cache_retention_tokens` | KV cells finished requests keep resident for reuse: a token count or unbounded |
 | `--prefill-admission` | `prefill_admission` | How a prompt's uncached suffix is prefilled: cooperative or serialized |
 | `--prefix-cache-record-format` | `prefix_cache_record_format` | How a prefix is written to the disk tier: `append-only-delta` (default) chains a capture onto its longest durable ancestor and writes only the tokens beyond it; `full-snapshot` re-exports the whole prefix. |
-| `--prefix-cache-flush-on-shutdown` | `prefix_cache_flush_on_shutdown` | Flush hot resident prefixes to the disk tier when the model unloads or the server stops (bounded). On by default; inert without `--kv-cache-disk`. |
+| `--prefix-cache-flush-on-shutdown` | `prefix_cache_flush_on_shutdown` | Flush hot resident prefixes to the disk tier when the model unloads or the server stops (bounded). On by default once `--kv-cache-disk` is on; inert without it. |
 | `--prefix-cache-flush-budget` | `prefix_cache_flush_budget` | Total capture bytes one shutdown flush may offer: a positive IEC size, default 1GiB |
 | `--prefix-cache-flush-timeout` | `prefix_cache_flush_timeout` | Wall-clock limit of the shutdown flush's capture phase in milliseconds: a positive integer, default 5000 |
 | `--prefix-cache-exact-budget` | `prefix_cache_exact_budget` | Exact-state retention ceiling: auto, unbounded, or IEC size; one snapshot may exceed it |
@@ -463,11 +463,14 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--prefix-cache-disk-budget` | `prefix_cache_disk_budget` | Cap on this model's own records in the disk cache: `auto` (default) or a fixed IEC size. Requires `--kv-cache-disk`; never evicts another model's records. |
 | `--prefix-cache-disk-low-water` | `prefix_cache_disk_low_water` | Percent of the per-model disk budget a model evicts its own records down to, 1-99. Default 75. |
 
-A prepared stage config omits the `prefix_cache_flush_*` keys while they hold
-their defaults, so this version's default config still parses in a server that
-predates them. A config that sets a non-default flush value is rejected by
-that older strict reader; remove those keys or revert the server version
-before rolling back.
+The three flush settings name one stage policy, `kv_cache.persistence.shutdown_flush`:
+`--prefix-cache-flush-on-shutdown=false` is `{ mode = "disabled" }`, and any
+other flush setting is `{ mode = "bounded", budget_bytes, timeout_ms }` with
+the default above for a bound no setting gives. A model whose settings name no
+flush setting carries no policy in its stage config and flushes within those
+defaults whenever `--kv-cache-disk` is on. The policy's own default is
+`disabled`: a stage config written without the disk tier in mind never flushes
+unless the serving settings say so.
 
 ### [scheduling]
 

@@ -388,7 +388,11 @@ impl KvStageIntegration {
             inflight_records,
             resident_config,
             retention: cache_config.retention,
-            shutdown_flush_limits: super::resident_offload::FlushLimits::resolve(&cache_config),
+            // A flush needs somewhere to flush to: the policy is inert
+            // without a disk tier.
+            shutdown_flush_limits: l3
+                .as_ref()
+                .and_then(|_| super::resident_offload::FlushLimits::resolve(&cache_config)),
             resident_capacity_reservations: Default::default(),
             resident_sequences: Arc::new(Mutex::new(ResidentSequencePool::new(
                 resident_config.reserved_seq_count,
@@ -988,9 +992,6 @@ pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCach
         prefill_admission: Default::default(),
         retention: Default::default(),
         persistence: None,
-        flush_on_shutdown: true,
-        flush_budget_bytes: None,
-        flush_timeout_ms: None,
     })
 }
 
@@ -1709,9 +1710,6 @@ mod tests {
             prefill_admission: Default::default(),
             retention: Default::default(),
             persistence: None,
-            flush_on_shutdown: true,
-            flush_budget_bytes: None,
-            flush_timeout_ms: None,
         });
         config
     }
@@ -1751,9 +1749,6 @@ mod reserved_admission_harness {
                 prefill_admission: Default::default(),
                 retention: Default::default(),
                 persistence: None,
-                flush_on_shutdown: true,
-                flush_budget_bytes: None,
-                flush_timeout_ms: None,
             }),
             ..StageConfig::default()
         }

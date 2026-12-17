@@ -318,23 +318,23 @@ pub const OPTIONS: &[OptionSpec] = &[
     option(
         "prefix-cache-flush-on-shutdown",
         "cache",
-        "kv_cache.flush_on_shutdown",
+        "kv_cache.persistence.shutdown_flush.mode",
         Kind::Bool,
-        "Flush hot resident prefixes to the disk tier when the model unloads or the server stops (bounded)",
+        "Flush hot resident prefixes to the disk tier when the model unloads or the server stops; on by default with --kv-cache-disk, inert without it",
     ),
     option(
         "prefix-cache-flush-budget",
         "cache",
-        "kv_cache.flush_budget_bytes",
+        "kv_cache.persistence.shutdown_flush.budget_bytes",
         Kind::Bytes,
         "Total capture bytes one shutdown flush may offer to the disk tier (default 1GiB)",
     ),
     option(
         "prefix-cache-flush-timeout",
         "cache",
-        "kv_cache.flush_timeout_ms",
+        "kv_cache.persistence.shutdown_flush.timeout_ms",
         Kind::Unsigned,
-        "Wall-clock limit of the shutdown flush's capture phase in milliseconds (default 5000)",
+        "Wall-clock limit of the shutdown flush in milliseconds (default 5000)",
     ),
     option(
         "continuous-batching",

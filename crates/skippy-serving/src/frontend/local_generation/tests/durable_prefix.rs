@@ -2,12 +2,12 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use skippy_cache::{L3CacheManager, StoreLimits};
-use skippy_protocol::{CachePersistencePolicy, L3RecordFormat, MessageBase};
+use skippy_protocol::{CachePersistencePolicy, L3RecordFormat, MessageBase, ShutdownFlushPolicy};
 use std::fmt::Write as _;
 use std::{path::Path, time::Instant};
 
 fn backend_with_disk(root: &Path, disk_bytes: u64) -> Result<StageOpenAiBackend> {
-    backend_with_disk_options(root, disk_bytes, true, None)
+    backend_with_disk_options(root, disk_bytes, true, None, ShutdownFlushPolicy::Disabled)
 }
 
 fn backend_with_delta_capture(
@@ -15,15 +15,31 @@ fn backend_with_delta_capture(
     disk_bytes: u64,
     delta_capture: bool,
 ) -> Result<StageOpenAiBackend> {
-    backend_with_disk_options(root, disk_bytes, delta_capture, None)
+    backend_with_disk_options(
+        root,
+        disk_bytes,
+        delta_capture,
+        None,
+        ShutdownFlushPolicy::Disabled,
+    )
 }
 
-fn backend_with_disk_and_observer(
+/// A stage whose lifecycle events reach `observer` and whose shutdown flush
+/// is bounded by the serving defaults.
+fn backend_with_shutdown_flush(
     root: &Path,
-    disk_bytes: u64,
     observer: Option<Arc<dyn crate::kv_integration::KvLifecycleObserver>>,
 ) -> Result<StageOpenAiBackend> {
-    backend_with_disk_options(root, disk_bytes, true, observer)
+    backend_with_disk_options(
+        root,
+        1 << 30,
+        true,
+        observer,
+        ShutdownFlushPolicy::Bounded {
+            budget_bytes: std::num::NonZeroU64::new(1 << 30).unwrap(),
+            timeout_ms: std::num::NonZeroU64::new(5_000).unwrap(),
+        },
+    )
 }
 
 fn backend_with_disk_options(
@@ -31,6 +47,7 @@ fn backend_with_disk_options(
     disk_bytes: u64,
     delta_capture: bool,
     observer: Option<Arc<dyn crate::kv_integration::KvLifecycleObserver>>,
+    shutdown_flush: ShutdownFlushPolicy,
 ) -> Result<StageOpenAiBackend> {
     let (mut backend, _) = recurrent_test_backend(
         "native-durable-prefix",
@@ -52,6 +69,7 @@ fn backend_with_disk_options(
         .expect("prefix cache configured")
         .persistence = Some(CachePersistencePolicy {
         record_format,
+        shutdown_flush,
         ..Default::default()
     });
     let manager = L3CacheManager::acquire(root, StoreLimits::new(disk_bytes, 0))?;
@@ -85,7 +103,7 @@ fn shutdown_flush_makes_hot_prefix_survive_restart() -> Result<()> {
     let inputs = [11, 12, 13, 14];
     let observer = Arc::new(RecordingFlushObserver::default());
     let stored = {
-        let backend = backend_with_disk_and_observer(root.path(), 1 << 30, Some(observer.clone()))?;
+        let backend = backend_with_shutdown_flush(root.path(), Some(observer.clone()))?;
         let kv = backend.kv.as_ref().expect("disk cache enabled").clone();
         let stored = identity(&backend, &tokens);
         let predictions;

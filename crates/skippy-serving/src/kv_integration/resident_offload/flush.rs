@@ -7,13 +7,6 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-/// Capture bytes one flush may offer when `flush_budget_bytes` is unset.
-pub(crate) const DEFAULT_FLUSH_BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
-/// Wall clock of one flush's capture phase when `flush_timeout_ms` is unset.
-/// The durable writer's drain follows it, so this stays well under the
-/// harness SIGTERM grace, which ends the process outright.
-pub(crate) const DEFAULT_FLUSH_TIMEOUT: Duration = Duration::from_millis(5_000);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FlushLimits {
     pub(crate) budget_bytes: u64,
@@ -21,16 +14,23 @@ pub(crate) struct FlushLimits {
 }
 
 impl FlushLimits {
-    /// `None` when the operator turned the flush off.
+    /// The flush's budget and deadline from the cache's persistence policy;
+    /// `None` while the policy's shutdown flush is off.
     pub(crate) fn resolve(cache: &skippy_protocol::StageKvCacheConfig) -> Option<Self> {
-        cache.flush_on_shutdown.then_some(Self {
-            budget_bytes: cache
-                .flush_budget_bytes
-                .map_or(DEFAULT_FLUSH_BUDGET_BYTES, NonZeroU64::get),
-            timeout: cache
-                .flush_timeout_ms
-                .map_or(DEFAULT_FLUSH_TIMEOUT, |ms| Duration::from_millis(ms.get())),
-        })
+        match cache
+            .persistence
+            .map_or(skippy_protocol::ShutdownFlushPolicy::default(), |policy| {
+                policy.shutdown_flush
+            }) {
+            skippy_protocol::ShutdownFlushPolicy::Disabled => None,
+            skippy_protocol::ShutdownFlushPolicy::Bounded {
+                budget_bytes,
+                timeout_ms,
+            } => Some(Self {
+                budget_bytes: budget_bytes.get(),
+                timeout: Duration::from_millis(timeout_ms.get()),
+            }),
+        }
     }
 }
 
@@ -526,9 +526,8 @@ mod tests {
         assert_eq!(plan.skipped_durable, 0);
     }
 
-    #[test]
-    fn flush_limits_resolve_the_documented_defaults() {
-        let mut cache = StageKvCacheConfig {
+    fn cache_with(policy: skippy_protocol::CachePersistencePolicy) -> StageKvCacheConfig {
+        StageKvCacheConfig {
             mode: StageKvCacheMode::LookupRecord,
             max_entries: 0,
             max_bytes: 0,
@@ -541,30 +540,50 @@ mod tests {
             shared_prefix_record_limit: 1,
             prefill_admission: Default::default(),
             retention: StageKvRetention::default(),
-            persistence: None,
-            flush_on_shutdown: true,
-            flush_budget_bytes: None,
-            flush_timeout_ms: None,
-        };
+            persistence: Some(policy),
+        }
+    }
+
+    #[test]
+    fn flush_limits_follow_the_persistence_policy() {
+        use skippy_protocol::{CachePersistencePolicy, ShutdownFlushPolicy};
+        // Without a policy the flush is off: the protocol default is the
+        // operator's, and the serving defaults turn it on with the disk tier.
+        let mut cache = cache_with(CachePersistencePolicy::default());
+        cache.persistence = None;
+        assert_eq!(FlushLimits::resolve(&cache), None);
         assert_eq!(
-            FlushLimits::resolve(&cache),
+            FlushLimits::resolve(&cache_with(CachePersistencePolicy::default())),
+            None,
+            "the policy's own default leaves the flush off"
+        );
+        let bounded = cache_with(CachePersistencePolicy {
+            shutdown_flush: ShutdownFlushPolicy::Bounded {
+                budget_bytes: NonZeroU64::new(1 << 30).unwrap(),
+                timeout_ms: NonZeroU64::new(5_000).unwrap(),
+            },
+            ..CachePersistencePolicy::default()
+        });
+        assert_eq!(
+            FlushLimits::resolve(&bounded),
             Some(FlushLimits {
-                budget_bytes: DEFAULT_FLUSH_BUDGET_BYTES,
-                timeout: DEFAULT_FLUSH_TIMEOUT,
+                budget_bytes: 1 << 30,
+                timeout: Duration::from_millis(5_000),
             })
         );
-        assert_eq!(DEFAULT_FLUSH_BUDGET_BYTES, 1 << 30);
-        assert_eq!(DEFAULT_FLUSH_TIMEOUT, Duration::from_millis(5_000));
-        cache.flush_budget_bytes = NonZeroU64::new(64);
-        cache.flush_timeout_ms = NonZeroU64::new(250);
+        let small = cache_with(CachePersistencePolicy {
+            shutdown_flush: ShutdownFlushPolicy::Bounded {
+                budget_bytes: NonZeroU64::new(64).unwrap(),
+                timeout_ms: NonZeroU64::new(250).unwrap(),
+            },
+            ..CachePersistencePolicy::default()
+        });
         assert_eq!(
-            FlushLimits::resolve(&cache),
+            FlushLimits::resolve(&small),
             Some(FlushLimits {
                 budget_bytes: 64,
                 timeout: Duration::from_millis(250),
             })
         );
-        cache.flush_on_shutdown = false;
-        assert_eq!(FlushLimits::resolve(&cache), None);
     }
 }

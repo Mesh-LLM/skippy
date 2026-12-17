@@ -30,9 +30,6 @@ mod tests {
             prefill_admission: Default::default(),
             retention: Default::default(),
             persistence: None,
-            flush_on_shutdown: true,
-            flush_budget_bytes: None,
-            flush_timeout_ms: None,
         };
         assert_eq!(checkpoint_budget(&cache), DEFAULT_CHECKPOINT_BYTES);
         assert_eq!(

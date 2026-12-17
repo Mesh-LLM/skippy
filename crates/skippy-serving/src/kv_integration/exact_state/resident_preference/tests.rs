@@ -30,9 +30,6 @@ fn fixture(root: &Path) -> (KvStageIntegration, PrefillKvIdentity) {
             prefill_admission: Default::default(),
             retention: Default::default(),
             persistence: None,
-            flush_on_shutdown: true,
-            flush_budget_bytes: None,
-            flush_timeout_ms: None,
         }),
         ..StageConfig::default()
     };

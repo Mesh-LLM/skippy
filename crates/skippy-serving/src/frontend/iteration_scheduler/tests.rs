@@ -1399,6 +1399,16 @@ impl crate::kv_integration::KvLifecycleObserver for RecordingFlushObserver {
     }
 }
 
+fn bounded_shutdown_flush(
+    budget_bytes: u64,
+    timeout_ms: u64,
+) -> skippy_protocol::ShutdownFlushPolicy {
+    skippy_protocol::ShutdownFlushPolicy::Bounded {
+        budget_bytes: std::num::NonZeroU64::new(budget_bytes).unwrap(),
+        timeout_ms: std::num::NonZeroU64::new(timeout_ms).unwrap(),
+    }
+}
+
 /// A resident-prefix stage over a temporary durable tier, with every
 /// condition the shutdown flush needs met and no prefix recorded yet.
 fn flush_integration(
@@ -1424,10 +1434,10 @@ fn flush_integration(
             shared_prefix_record_limit: 2,
             prefill_admission: Default::default(),
             retention: Default::default(),
-            persistence: None,
-            flush_on_shutdown: true,
-            flush_budget_bytes: None,
-            flush_timeout_ms: None,
+            persistence: Some(skippy_protocol::CachePersistencePolicy {
+                shutdown_flush: bounded_shutdown_flush(1 << 30, 5_000),
+                ..Default::default()
+            }),
         }),
         ..StageConfig::default()
     };
