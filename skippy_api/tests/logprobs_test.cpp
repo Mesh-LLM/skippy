@@ -1,3 +1,4 @@
+#include "logit_math.h"
 #include "logprobs.h"
 #include "types.h"
 
@@ -11,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <random>
 #include <ranges>
@@ -49,10 +51,12 @@ ReferenceResult double_reference(std::span<const float> logits, std::int32_t sam
     for (const float logit : logits) {
         sum_exp += std::exp(static_cast<double>(logit) - max_logit);
     }
-    const double lse = static_cast<double>(max_logit) + std::log(sum_exp);
+    const auto score = [logits, max_logit, log_sum = std::log(sum_exp)](std::int32_t id) {
+        const double value = logits[static_cast<std::size_t>(id)];
+        return static_cast<float>((value - max_logit) - log_sum);
+    };
     ReferenceResult out;
-    out.logprob =
-        static_cast<float>(static_cast<double>(logits[static_cast<std::size_t>(sampled)]) - lse);
+    out.logprob = score(sampled);
 
     std::vector<std::int32_t> order(logits.size());
     std::iota(order.begin(), order.end(), 0);
@@ -65,11 +69,68 @@ ReferenceResult double_reference(std::span<const float> logits, std::int32_t sam
         const std::int32_t id = order[i];
         out.top.push_back(skippy::TokenLogprob{
             .token = skippy::Token{id},
-            .logprob =
-                static_cast<float>(static_cast<double>(logits[static_cast<std::size_t>(id)]) - lse),
+            .logprob = score(id),
         });
     }
     return out;
+}
+
+TEST(LogprobsTest, EqualLargeLogitsEachHaveHalfTheMass) {
+    constexpr std::array logits{0x1p60f, 0x1p60f};
+    const auto count = skippy::TopLogprobCount::make(2);
+    ASSERT_TRUE(count.has_value());
+    const auto scores = skippy::compute_token_logprobs(logits, skippy::Token{1}, *count);
+    ASSERT_TRUE(scores.has_value());
+    EXPECT_NEAR(scores->logprob, -std::numbers::ln2, 1e-7);
+    ASSERT_EQ(scores->top_entries().size(), 2U);
+    for (const auto& entry : scores->top_entries()) {
+        EXPECT_NEAR(entry.logprob, -std::numbers::ln2, 1e-7);
+    }
+}
+
+void expect_translation_invariance(std::span<const float> row, float offset) {
+    SCOPED_TRACE(testing::Message()
+                 << "offset=" << offset << " row=" << testing::PrintToString(row));
+    std::vector<float> shifted(row.size());
+    std::ranges::transform(row, shifted.begin(), [offset](float x) { return x + offset; });
+    const auto count = skippy::TopLogprobCount::make(skippy::kMaxTopLogprobs);
+    ASSERT_TRUE(count.has_value());
+    const auto base = skippy::compute_token_logprobs(row, skippy::Token{1}, *count);
+    const auto translated = skippy::compute_token_logprobs(shifted, skippy::Token{1}, *count);
+    ASSERT_TRUE(base.has_value());
+    ASSERT_TRUE(translated.has_value());
+    EXPECT_NEAR(translated->logprob, base->logprob, 1e-6);
+    ASSERT_EQ(translated->top_entries().size(), base->top_entries().size());
+    for (const auto& [actual, expected] :
+         std::views::zip(translated->top_entries(), base->top_entries())) {
+        EXPECT_EQ(actual.token, expected.token);
+        if (expected.logprob == kMasked) {
+            EXPECT_EQ(actual.logprob, kMasked);
+        } else {
+            EXPECT_NEAR(actual.logprob, expected.logprob, 1e-6);
+        }
+    }
+    for (const auto entropy : {skippy::logit_entropy, skippy::detail::logit_entropy_portable,
+                               skippy::logit_entropy_scalar}) {
+        const auto original = entropy(row);
+        const auto moved = entropy(shifted);
+        ASSERT_TRUE(original.has_value());
+        ASSERT_TRUE(moved.has_value());
+        EXPECT_NEAR(moved->entropy, original->entropy, 1e-6);
+    }
+}
+
+TEST(LogprobsTest, TranslationPreservesSampledAndTopScoresAndEntropy) {
+    // Unit differences are smaller than a float ULP at 2^60. Only translate
+    // rows whose finite differences survive the addition exactly.
+    for (const float offset : {-0x1p60f, 0x1p60f, -100.0F, 100.0F, 0.5F}) {
+        expect_translation_invariance(std::array{0.0F, 0.0F}, offset);
+        expect_translation_invariance(std::array{kMasked, 0.0F, 0.0F, 0.0F}, offset);
+    }
+    for (const float offset : {-100.0F, 100.0F, 0.5F}) {
+        expect_translation_invariance(std::array{2.0F, -1.0F, 0.5F}, offset);
+        expect_translation_invariance(std::array{1.0F, -0.5F, kMasked, 1.0F}, offset);
+    }
 }
 
 TEST(LogprobsTest, TopCountAcceptsZeroThroughMaxAndRejectsPastMax) {

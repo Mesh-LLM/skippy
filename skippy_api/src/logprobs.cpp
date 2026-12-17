@@ -1,6 +1,6 @@
 #include "logprobs.h"
 
-#include "logit_math.h"
+#include "logit_normalization.h"
 
 #include <algorithm>
 #include <array>
@@ -9,7 +9,6 @@
 #include <expected>
 #include <functional>
 #include <limits>
-#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -49,16 +48,11 @@ void insert_candidate(std::span<Candidate> top, std::size_t& count, Candidate ca
     top[at] = candidate;
 }
 
-// log P(token) under the row's raw distribution: its logit against the normaliser.
-[[nodiscard]] float log_probability(float logit, double normalizer) noexcept {
-    return static_cast<float>(static_cast<double>(logit) - normalizer);
-}
-
 // One pass over the row for the `wanted` most likely tokens, then their log
 // probabilities. A row with fewer unmasked entries than `wanted` lists masked
 // tokens too, at -infinity, as the native recording does.
 void record_top(std::span<const float> logits, std::uint32_t wanted, TokenLogprobs& entry,
-                double normalizer) noexcept {
+                detail::LogitNormalization normalizer) noexcept {
     std::array<Candidate, kMaxTopLogprobs> candidates{};
     std::size_t count = 0;
     const std::span<Candidate> window = std::span<Candidate>{candidates}.first(wanted);
@@ -66,16 +60,16 @@ void record_top(std::span<const float> logits, std::uint32_t wanted, TokenLogpro
         insert_candidate(window, count, Candidate{.logit = logits[index], .index = index});
     });
     entry.top_count = static_cast<std::uint32_t>(count); // bounded by kMaxTopLogprobs
-    std::ranges::transform(std::span<const Candidate>{candidates}.first(count), entry.top.begin(),
-                           [&](const Candidate& candidate) {
-                               // bounded by kTokenRange
-                               const auto id = static_cast<std::int32_t>(
-                                   candidate.index); // bounded by kTokenRange
-                               return TokenLogprob{
-                                   .token = Token{id},
-                                   .logprob = log_probability(candidate.logit, normalizer),
-                               };
-                           });
+    std::ranges::transform(
+        std::span<const Candidate>{candidates}.first(count), entry.top.begin(),
+        [&](const Candidate& candidate) {
+            // bounded by kTokenRange
+            const auto id = static_cast<std::int32_t>(candidate.index); // bounded by kTokenRange
+            return TokenLogprob{
+                .token = Token{id},
+                .logprob = static_cast<float>(normalizer.log_probability(candidate.logit)),
+            };
+        });
 }
 
 } // namespace
@@ -94,12 +88,12 @@ compute_token_logprobs(std::span<const float> logits, Token sampled,
     if (token_index >= logits.size()) {
         return std::unexpected(LogprobError::TokenOutOfRange);
     }
-    const std::optional<double> normalizer = log_sum_exp(logits);
+    const auto normalizer = detail::logit_normalization(logits);
     if (!normalizer) return std::unexpected(LogprobError::NonFiniteLogits);
 
     TokenLogprobs entry;
     entry.token = sampled;
-    entry.logprob = log_probability(logits[token_index], *normalizer);
+    entry.logprob = static_cast<float>(normalizer->log_probability(logits[token_index]));
     // NOLINTNEXTLINE(skippy-no-throwing-accessor): TopLogprobCount::value() is constexpr noexcept, not std::expected::value()
     const std::uint32_t wanted = top_count.value();
     if (wanted > 0) record_top(logits, wanted, entry, *normalizer);

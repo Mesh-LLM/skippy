@@ -3,9 +3,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -110,13 +113,27 @@ constexpr Shape kShapes[] = {
          }},
 };
 
-double entropy_oracle(std::span<const float> logits, double lse) {
-    return std::ranges::fold_left(logits, 0.0, [lse](double total, float value) {
-        const double shifted = static_cast<double>(value) - lse;
-        const double probability = std::exp(shifted);
+double entropy_oracle(std::span<const float> logits) {
+    const double maximum = std::ranges::max(logits);
+    const auto weight = [maximum](float value) { return std::exp(value - maximum); };
+    const double sum =
+        std::ranges::fold_left(logits | std::views::transform(weight), 0.0, std::plus<>{});
+    return std::ranges::fold_left(logits, 0.0, [weight, sum](double total, float value) {
+        const double probability = weight(value) / sum;
         if (probability == 0.0) return total;
-        return total - (probability * shifted);
+        return total - (probability * std::log(probability));
     });
+}
+
+TEST(LogitMath, EqualLargeLogitsHaveOneBitOfEntropy) {
+    constexpr std::array logits{0x1p60f, 0x1p60f};
+    EXPECT_NEAR(entropy_oracle(logits), std::numbers::ln2, kTolerance);
+    for (const Path& path : kPaths) {
+        SCOPED_TRACE(path.name);
+        const auto result = path.logit_entropy(logits);
+        ASSERT_TRUE(result.has_value());
+        EXPECT_NEAR(result->entropy, std::numbers::ln2, kTolerance);
+    }
 }
 
 TEST(LogitMath, EveryPathMatchesTheScalarReferenceAndTheTwoPassOracle) {
@@ -127,7 +144,7 @@ TEST(LogitMath, EveryPathMatchesTheScalarReferenceAndTheTwoPassOracle) {
             SCOPED_TRACE(testing::Message() << "n=" << n << " shape=" << shape.name);
             const std::optional<double> reference = skippy::log_sum_exp_scalar(logits);
             ASSERT_TRUE(reference.has_value());
-            const double entropy = entropy_oracle(logits, *reference);
+            const double entropy = entropy_oracle(logits);
             ASSERT_TRUE(std::isfinite(entropy));
 
             for (const Path& path : kPaths) {

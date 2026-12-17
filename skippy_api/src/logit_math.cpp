@@ -1,5 +1,6 @@
 #include "logit_math.h"
 
+#include "logit_normalization.h"
 #include "platform/logit_tile.h"
 
 #include <algorithm>
@@ -148,65 +149,92 @@ struct PlatformKernel {
 };
 
 template <TileKernel Kernel>
-std::optional<double> tiled_log_sum_exp(std::span<const float> logits) noexcept {
+std::optional<detail::LogitNormalization>
+tiled_log_sum_exp(std::span<const float> logits) noexcept {
     const std::optional<float> maximum = row_maximum(logits);
     if (!maximum) return std::nullopt;
     const Moments moments = tiled_moments<Kernel, false>(logits, *maximum);
-    return static_cast<double>(*maximum) + std::log(moments.sum_exp);
+    return detail::LogitNormalization{.row_max = *maximum, .log_sum = std::log(moments.sum_exp)};
 }
 
 template <TileKernel Kernel>
-std::optional<LogitEntropy> tiled_entropy(std::span<const float> logits) noexcept {
+std::optional<detail::NormalizedEntropy> tiled_entropy(std::span<const float> logits) noexcept {
     const std::optional<float> maximum = row_maximum(logits);
     if (!maximum) return std::nullopt;
     const Moments moments = tiled_moments<Kernel, true>(logits, *maximum);
     const double log_z = std::log(moments.sum_exp);
-    LogitEntropy result{.log_sum_exp = static_cast<double>(*maximum) + log_z};
-    result.entropy = std::max(0.0, log_z - (moments.weighted_sum / moments.sum_exp));
-    return result;
+    return detail::NormalizedEntropy{
+        .normalization = {.row_max = *maximum, .log_sum = log_z},
+        .entropy = std::max(0.0, log_z - (moments.weighted_sum / moments.sum_exp)),
+    };
 }
 
-} // namespace
-
-std::optional<double> log_sum_exp_scalar(std::span<const float> logits) noexcept {
+std::optional<detail::LogitNormalization>
+scalar_normalization(std::span<const float> logits) noexcept {
     const std::optional<float> maximum = row_maximum(logits);
     if (!maximum) return std::nullopt;
     const double sum =
         std::ranges::fold_left(logits, 0.0, [row_max = *maximum](double total, float value) {
             return total + std::exp(static_cast<double>(value) - row_max);
         });
-    return static_cast<double>(*maximum) + std::log(sum);
+    return detail::LogitNormalization{.row_max = *maximum, .log_sum = std::log(sum)};
+}
+
+std::optional<double>
+absolute_log_sum_exp(std::optional<detail::LogitNormalization> norm) noexcept {
+    if (!norm) return std::nullopt;
+    return norm->log_sum_exp();
+}
+
+std::optional<LogitEntropy>
+entropy_summary(std::optional<detail::NormalizedEntropy> result) noexcept {
+    if (!result) return std::nullopt;
+    return result->summary();
+}
+
+} // namespace
+
+std::optional<double> log_sum_exp_scalar(std::span<const float> logits) noexcept {
+    return absolute_log_sum_exp(scalar_normalization(logits));
 }
 
 std::optional<LogitEntropy> logit_entropy_scalar(std::span<const float> logits) noexcept {
-    const std::optional<double> lse = log_sum_exp_scalar(logits);
-    if (!lse) return std::nullopt;
+    const auto norm = scalar_normalization(logits);
+    if (!norm) return std::nullopt;
     const double entropy =
-        std::ranges::fold_left(logits, 0.0, [lse = *lse](double total, float value) {
-            const double shifted = static_cast<double>(value) - lse;
-            const double probability = std::exp(shifted);
+        std::ranges::fold_left(logits, 0.0, [normalizer = *norm](double total, float value) {
+            const double log_p = normalizer.log_probability(value);
+            const double probability = std::exp(log_p);
             if (probability == 0.0) return total;
-            return total - (probability * shifted);
+            return total - (probability * log_p);
         });
-    return LogitEntropy{.log_sum_exp = *lse, .entropy = std::max(0.0, entropy)};
+    return LogitEntropy{.log_sum_exp = norm->log_sum_exp(), .entropy = std::max(0.0, entropy)};
 }
 
 std::optional<double> log_sum_exp(std::span<const float> logits) noexcept {
-    return tiled_log_sum_exp<PlatformKernel>(logits);
+    return absolute_log_sum_exp(detail::logit_normalization(logits));
 }
 
 std::optional<LogitEntropy> logit_entropy(std::span<const float> logits) noexcept {
-    return tiled_entropy<PlatformKernel>(logits);
+    return entropy_summary(detail::normalized_entropy(logits));
 }
 
 namespace detail {
 
+std::optional<LogitNormalization> logit_normalization(std::span<const float> logits) noexcept {
+    return tiled_log_sum_exp<PlatformKernel>(logits);
+}
+
+std::optional<NormalizedEntropy> normalized_entropy(std::span<const float> logits) noexcept {
+    return tiled_entropy<PlatformKernel>(logits);
+}
+
 std::optional<double> log_sum_exp_portable(std::span<const float> logits) noexcept {
-    return tiled_log_sum_exp<PortableKernel>(logits);
+    return absolute_log_sum_exp(tiled_log_sum_exp<PortableKernel>(logits));
 }
 
 std::optional<LogitEntropy> logit_entropy_portable(std::span<const float> logits) noexcept {
-    return tiled_entropy<PortableKernel>(logits);
+    return entropy_summary(tiled_entropy<PortableKernel>(logits));
 }
 
 } // namespace detail

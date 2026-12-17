@@ -1,13 +1,12 @@
 #include "signals.h"
 
-#include "logit_math.h"
+#include "logit_normalization.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <limits>
-#include <optional>
 #include <ranges>
 #include <span>
 
@@ -28,7 +27,7 @@ compute_token_signal(std::span<const float> logits) noexcept {
     if (logits.empty() || logits.size() > kMaxVocabSize) {
         return std::unexpected(SignalError::EmptyLogits);
     }
-    const std::optional<LogitEntropy> le = logit_entropy(logits);
+    const auto le = detail::normalized_entropy(logits);
     if (!le) return std::unexpected(SignalError::NonFiniteLogits);
 
     struct TopTwo {
@@ -51,10 +50,9 @@ compute_token_signal(std::span<const float> logits) noexcept {
         }
     });
 
-    const auto top_logprob =
-        static_cast<float>(static_cast<double>(top.top_logit) - le->log_sum_exp);
+    const auto top_logprob = static_cast<float>(le->normalization.log_probability(top.top_logit));
     const auto second_logprob =
-        static_cast<float>(static_cast<double>(top.second_logit) - le->log_sum_exp);
+        static_cast<float>(le->normalization.log_probability(top.second_logit));
     return TokenSignal{
         .entropy = static_cast<float>(le->entropy),
         .top_logprob = top_logprob,

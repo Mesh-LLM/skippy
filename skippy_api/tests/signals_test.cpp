@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <numbers>
 #include <random>
 #include <ranges>
 #include <span>
@@ -58,18 +59,20 @@ skippy::TokenSignal double_reference(std::span<const float> logits) {
     for (const float logit : logits) {
         sum_exp += std::exp(static_cast<double>(logit) - max_logit);
     }
-    const double lse = static_cast<double>(max_logit) + std::log(sum_exp);
+    const auto score = [max_logit, log_sum = std::log(sum_exp)](float logit) {
+        return (static_cast<double>(logit) - max_logit) - log_sum;
+    };
     double entropy = 0.0;
     for (const float logit : logits) {
-        const double logprob = static_cast<double>(logit) - lse;
+        const double logprob = score(logit);
         const double prob = std::exp(logprob);
         if (prob != 0.0) {
             entropy -= prob * logprob;
         }
     }
 
-    const auto top_logprob = static_cast<float>(static_cast<double>(top_logit) - lse);
-    const auto second_logprob = static_cast<float>(static_cast<double>(second_logit) - lse);
+    const auto top_logprob = static_cast<float>(score(top_logit));
+    const auto second_logprob = static_cast<float>(score(second_logit));
     return skippy::TokenSignal{
         .entropy = static_cast<float>(std::max(0.0, entropy)),
         .top_logprob = top_logprob,
@@ -84,6 +87,15 @@ skippy::SignalWindowSize make_window(std::uint32_t size) {
     const auto window = skippy::SignalWindowSize::make(size);
     if (!window) std::abort();
     return *window;
+}
+
+TEST(SignalsTest, EqualLargeLogitsSplitTheMassBetweenBothTokens) {
+    constexpr std::array logits{0x1p60f, 0x1p60f};
+    const auto signal = skippy::compute_token_signal(logits);
+    ASSERT_TRUE(signal.has_value());
+    EXPECT_NEAR(signal->top_logprob, -std::numbers::ln2, 1e-7);
+    EXPECT_NEAR(signal->second_logprob, -std::numbers::ln2, 1e-7);
+    EXPECT_NEAR(signal->entropy, std::numbers::ln2, 1e-7);
 }
 
 TEST(SignalsTest, WindowSizeRejectsZeroAndAcceptsPositive) {
