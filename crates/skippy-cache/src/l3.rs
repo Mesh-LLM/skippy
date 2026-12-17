@@ -1390,14 +1390,17 @@ impl HandoffSegmentStore {
         // A chained record inherits segments from its parent. The parent is
         // pinned before it is read and stays pinned until this manifest lands,
         // so eviction cannot remove the inherited segments mid-commit; only
-        // the segments this record wrote are checked for presence.
+        // the segments this record wrote are checked for presence. The pin is
+        // taken on the key the chain names, since reading the parent first
+        // would leave a window in which eviction removes it before the pin.
         let chained_parent = match manifest.chain.as_ref() {
-            Some(_) => Some(load_chain_parent(self, manifest)?),
+            Some(chain) => {
+                let pin = self.pin(&chain.parent_payload_digest);
+                Some((load_chain_parent(self, manifest)?, pin))
+            }
             None => None,
         };
-        let _parent_pin = chained_parent
-            .as_ref()
-            .map(|parent| self.pin(&parent.payload_digest));
+        let _parent_pin = chained_parent.as_ref().map(|(_, pin)| pin);
         let mut expected_offset = 0u64;
         let locations = manifest
             .segments
