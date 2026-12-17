@@ -8,6 +8,7 @@ use crate::frontend::InferenceGuardrailsConfig;
 use crate::frontend::InferenceGuardrailsStatus;
 use crate::frontend::LinearProposalIngressConfig;
 use crate::frontend::admission::GenerationTokenBudget;
+use crate::frontend::generation::DraftRunner;
 use crate::frontend::generation::GenerationConcurrencyController;
 use crate::frontend::generation::GenerationServiceEstimator;
 use crate::frontend::generation::InferenceBackendMode;
@@ -373,6 +374,7 @@ fn embedded_openai_backend_with_state_kind(
     let thinking = Some(probe_thinking_controls(&args));
     let model_id = ModelId::new(
         args.model_id
+            .take()
             .unwrap_or_else(|| args.config.model_id.clone()),
     )
     .map_err(|error| anyhow!("invalid OpenAI model id: {error}"))?
@@ -441,6 +443,17 @@ fn embedded_openai_backend_with_state_kind(
         "stage.openai_runtime_prewarm",
     )
     .context("prewarm embedded OpenAI runtime sessions")?;
+    assemble_embedded_openai_backend(args, iteration_scheduler, draft, thinking, model_id, mode)
+}
+
+fn assemble_embedded_openai_backend(
+    args: EmbeddedOpenAiArgs,
+    iteration_scheduler: Option<IterationScheduler>,
+    draft: Option<Arc<Mutex<DraftRunner>>>,
+    thinking: Option<ThinkingControls>,
+    model_id: String,
+    mode: InferenceBackendMode,
+) -> Result<EmbeddedOpenAiBackend> {
     let kv = KvStageIntegration::from_runtime_with_l3_manager(
         &args.config,
         &args.runtime,
