@@ -1327,6 +1327,7 @@ class CacheRunnerTests(unittest.TestCase):
             ["lanes4-pool32k-l3-disk-auto", "lanes4-pool32k-l3-disk-model-budget"],
             ["lanes4-pool32k-l3-disk-auto-flush-off", "lanes4-pool32k-l3-disk-auto"],
             ["lanes4-sharegpt-disk-auto", "lanes4-sharegpt-turn-end"],
+            ["lanes4-sharegpt-turn-end", "lanes4-sharegpt-turn-end-delta-off"],
         ]
         for group in groups:
             self.assertEqual(performance_plan.comparison(alone, group), "servers", group)
