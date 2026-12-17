@@ -824,6 +824,29 @@ fn an_override_is_checked_against_a_measured_footprint() {
     assert_eq!(inkling_plan(4, None).breakdown.unwrap().measured_fit, None);
 }
 
+#[test]
+fn an_override_uses_measured_cost_without_a_native_context() {
+    let no_context = GgufCompactMeta::default();
+    let measured = MeasuredBufferFootprint {
+        kv_bytes: 4096,
+        compute_bytes: 0,
+        context_length: 1,
+        lane_count: 1,
+    };
+    for metadata in [None, Some(&no_context)] {
+        let plan = plan_runtime_resources(RuntimeResourcePlanInput {
+            ctx_size_override: Some(512),
+            parallel_override: Some(4),
+            model_bytes: 0,
+            metadata,
+            measured_buffers: Some(measured),
+            ..projector_input(100_000, 0)
+        });
+        assert_eq!(plan.breakdown.unwrap().measured_fit, Some(false));
+        assert!(!plan.fits());
+    }
+}
+
 fn projector_input(vram_bytes: u64, projector_bytes: u64) -> RuntimeResourcePlanInput<'static> {
     RuntimeResourcePlanInput {
         ctx_size_override: None,

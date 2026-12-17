@@ -560,22 +560,22 @@ struct MeasuredContextPlan {
     fits: bool,
 }
 
-fn measured_context_plan(
+/// Accounting for the requested lanes, independent of context auto-sizing.
+struct MeasuredContextBudget {
+    kv_bytes_per_token: u128,
+    kv_budget_bytes: u128,
+    compute_charge_bytes: u128,
+}
+
+fn measured_context_budget(
     input: &RuntimeResourcePlanInput<'_>,
     resolved_lanes: usize,
     draft_kv_bytes_per_token: u64,
-) -> Option<MeasuredContextPlan> {
+) -> Option<MeasuredContextBudget> {
     let measured = input.measured_buffers?;
     if measured.context_length == 0 || measured.kv_bytes == 0 || measured.lane_count == 0 {
         return None;
     }
-    let metadata = input.metadata?;
-    let native_context = metadata.context_length;
-    if native_context == 0 {
-        return None;
-    }
-    let native_context = native_context.min(MAX_AUTO_CONTEXT_LENGTH);
-
     let post_weight =
         free_bytes_after_weights(input.vram_bytes, input.model_bytes, input.projector_bytes);
     let utilised = u128::from(post_weight) * u128::from(DEFAULT_UTILIZATION_TARGET_NUMERATOR)
@@ -590,15 +590,29 @@ fn measured_context_plan(
     let lane_ratio_num = u128::from(resolved_lanes.max(1) as u64);
     let lane_ratio_den = u128::from(measured.lane_count);
     let compute_charge = u128::from(measured.compute_bytes) * lane_ratio_num / lane_ratio_den;
-    let budget = utilised.saturating_sub(compute_charge);
     let measured_cells = u128::from(measured.context_length) * u128::from(measured.lane_count);
     let kv_per_token = u128::from(measured.kv_bytes).div_ceil(measured_cells);
-    if kv_per_token == 0 {
+    Some(MeasuredContextBudget {
+        kv_bytes_per_token: kv_per_token + u128::from(draft_kv_bytes_per_token),
+        kv_budget_bytes: utilised.saturating_sub(compute_charge),
+        compute_charge_bytes: compute_charge,
+    })
+}
+
+fn measured_context_plan(
+    input: &RuntimeResourcePlanInput<'_>,
+    resolved_lanes: usize,
+    draft_kv_bytes_per_token: u64,
+) -> Option<MeasuredContextPlan> {
+    let native_context = input.metadata?.context_length.min(MAX_AUTO_CONTEXT_LENGTH);
+    if native_context == 0 {
         return None;
     }
-    let kv_per_token = kv_per_token + u128::from(draft_kv_bytes_per_token);
-    let max_affordable = (budget / kv_per_token / u128::from(resolved_lanes.max(1) as u64))
-        .min(u128::from(u32::MAX)) as u32;
+    let measured = measured_context_budget(input, resolved_lanes, draft_kv_bytes_per_token)?;
+    let max_affordable = (measured.kv_budget_bytes
+        / measured.kv_bytes_per_token
+        / u128::from(resolved_lanes.max(1) as u64))
+    .min(u128::from(u32::MAX)) as u32;
     let minimum = MIN_AUTO_CONTEXT_LENGTH.min(native_context);
     let fits = max_affordable >= minimum;
     let context_length = if fits {
@@ -608,9 +622,9 @@ fn measured_context_plan(
     };
     Some(MeasuredContextPlan {
         context_length,
-        kv_budget_bytes: budget.min(u128::from(u64::MAX)) as u64,
-        kv_bytes_per_token: kv_per_token.min(u128::from(u64::MAX)) as u64,
-        compute_charge_bytes: compute_charge.min(u128::from(u64::MAX)) as u64,
+        kv_budget_bytes: measured.kv_budget_bytes.min(u128::from(u64::MAX)) as u64,
+        kv_bytes_per_token: measured.kv_bytes_per_token.min(u128::from(u64::MAX)) as u64,
+        compute_charge_bytes: measured.compute_charge_bytes.min(u128::from(u64::MAX)) as u64,
         fits,
     })
 }
@@ -627,11 +641,11 @@ fn measured_override_fit(
     slots: usize,
     draft_kv_bytes_per_token: u64,
 ) -> Option<bool> {
-    let measured = measured_context_plan(input, slots, draft_kv_bytes_per_token)?;
+    let measured = measured_context_budget(input, slots, draft_kv_bytes_per_token)?;
     let kv_bytes = measured
         .kv_bytes_per_token
-        .saturating_mul(u64::from(context_length))
-        .saturating_mul(slots.max(1) as u64);
+        .saturating_mul(u128::from(context_length))
+        .saturating_mul(slots.max(1) as u128);
     Some(kv_bytes <= measured.kv_budget_bytes)
 }
 

@@ -98,10 +98,19 @@ impl GgufCompactMeta {
     /// stored blocks once each without a loop. `None` for a loop the loader
     /// refuses (see [`GgufLayerLoop::visit_count`]).
     pub fn executed_layer_visit_count(&self) -> Option<u64> {
-        Some(match self.layer_loop() {
-            Some(loops) => loops.visit_count()?,
-            None => u64::from(self.layer_count),
-        })
+        match self.layer_loop() {
+            Some(loops) => loops.visit_count(),
+            // The loop architecture requires loop metadata. For other
+            // architectures, zero in all three fields is the no-loop default.
+            None if self.architecture != "inkling2_loop"
+                && self.loop_count == 0
+                && self.loop_start == 0
+                && self.loop_end == 0 =>
+            {
+                Some(u64::from(self.layer_count))
+            }
+            None => None,
+        }
     }
 
     /// Times execution reaches stored block `layer`: once without a loop.
@@ -193,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn a_core_range_the_model_cannot_run_is_not_a_loop() {
+    fn rejected_loop_metadata_has_no_visit_count() {
         for meta in [
             looped(6, 0, 4, 3),
             looped(6, 4, 4, 3),
@@ -202,8 +211,14 @@ mod tests {
             looped(6, 2, 4, 0),
         ] {
             assert_eq!(meta.layer_loop(), None, "{meta:?}");
-            assert_eq!(meta.executed_layer_visit_count(), Some(6), "{meta:?}");
+            assert_eq!(meta.executed_layer_visit_count(), None, "{meta:?}");
         }
+        let missing = GgufCompactMeta {
+            architecture: "inkling2_loop".into(),
+            layer_count: 6,
+            ..Default::default()
+        };
+        assert_eq!(missing.executed_layer_visit_count(), None);
     }
 
     #[test]
@@ -249,6 +264,8 @@ mod tests {
         };
         let mut once = meta.clone();
         once.loop_count = 0;
+        once.loop_start = 0;
+        once.loop_end = 0;
         let per_execution = once.recurrent_bytes_per_native_sequence_by_layer();
         let unit = per_execution[2];
         assert!(unit > 0);
