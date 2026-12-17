@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::ChainRef;
 use super::spill_segments::{SegmentCut, SpillSegmentPlan};
+use crate::MANIFEST_VERSION;
 use crate::l3::{
     HandoffChain, HandoffManifest, HandoffSegmentRef, HandoffSegmentStore, ManifestPin,
     PayloadGeometry, chained_payload_digest,
@@ -223,6 +224,10 @@ impl<'store> ChainedSpill<'store> {
             new_segments: new_segments.clone(),
             depth: self.parent.chain_depth().saturating_add(1),
         });
+        // The chain is what only the chained format defines, so the child
+        // stamps the current version even when its parent does not: a
+        // chain-less parent is itself the version-4 layout it extends.
+        child.version = MANIFEST_VERSION;
         Ok(new_segments)
     }
 }

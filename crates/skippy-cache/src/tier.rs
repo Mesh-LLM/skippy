@@ -974,6 +974,7 @@ mod tests {
     use crate::cachegen::archive::{ComponentLayout, PageLayout, ValueType, encode_page};
     use crate::l3::{
         CODEC_NATIVE_KV_PAGE, CODEC_NATIVE_KV_PAGE_VERSION, GeometryBlock, GeometryKind,
+        LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION,
     };
 
     #[test]
@@ -1954,7 +1955,10 @@ mod tests {
             .expect("locate")
             .expect("ancestor located");
         assert_eq!(ancestor.manifest_key, parent_key);
-        assert_eq!(ancestor.manifest_version, MANIFEST_VERSION);
+        assert_eq!(
+            ancestor.manifest_version, LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION,
+            "a chain-less ancestor carries the version a rollback validates"
+        );
         let from = tier
             .delta_capture_start(&ancestor, window, 4)
             .expect("probe ancestor")
@@ -1987,7 +1991,10 @@ mod tests {
         let chain = child.chain.as_ref().expect("chained");
         assert_eq!(chain.parent_payload_digest, parent_key);
         assert_eq!(chain.parent_token_count, 100);
-        assert_eq!(chain.parent_version, MANIFEST_VERSION);
+        assert_eq!(
+            chain.parent_version, LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION,
+            "the chain records the version-4 layout its chain-less parent stamps"
+        );
         assert_eq!(chain.depth, 1);
         assert_eq!(child.token_count, 200);
         assert_eq!(child.kv_bytes, 200 * 64);

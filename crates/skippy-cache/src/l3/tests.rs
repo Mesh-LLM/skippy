@@ -835,9 +835,14 @@ fn stripping_codec_from_current_version_rejects_but_legacy_v2_reads_as_raw() {
     let path = store.manifest_path(&manifest.payload_digest);
     let original: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).expect("read manifest")).expect("parse manifest");
-    assert_eq!(original["version"], MANIFEST_VERSION);
+    // A chain-less record stamps the version-4 layout it is byte-for-byte.
+    assert_eq!(
+        original["version"],
+        serde_json::json!(LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION)
+    );
 
-    // Current version with the codec stripped: reject, never default to raw.
+    // The stored manifest with the codec stripped: reject, never default to
+    // raw — the version-4 reader requires the codec just as v5 does.
     let mut stripped = original.clone();
     stripped.as_object_mut().expect("object").remove("codec");
     fs::write(&path, serde_json::to_vec(&stripped).expect("serialize")).expect("write stripped");
@@ -974,16 +979,19 @@ fn rewrite_on_disk_as_v3(store: &HandoffSegmentStore, digest: &str) {
 }
 
 #[test]
-fn v5_manifest_stamps_per_segment_identity_and_round_trips() {
+fn a_chain_less_manifest_stamps_per_segment_identity_and_round_trips() {
     let root = temp_root("codec-v5-roundtrip");
     let store = store(&root, 0);
     let payload: Vec<u8> = (0..50_000u32).map(|value| value as u8).collect();
     let manifest = commit_payload(&store, &payload, 4096);
-    assert_eq!(manifest.version, MANIFEST_VERSION);
+    assert_eq!(
+        manifest.version,
+        LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION
+    );
     assert!(
         manifest.segments.iter().all(|segment| segment.codec_identity
             == Some(SegmentCodecIdentity::raw(segment.bytes))),
-        "every v5 segment carries its raw identity"
+        "every segment carries its raw identity"
     );
 
     // The identity is written explicitly per segment, not inferred at read.
@@ -1041,8 +1049,14 @@ fn stripping_identity_from_a_v5_segment_rejects_everywhere() {
     let payload = vec![12u8; 8192];
     let manifest = commit_payload(&store, &payload, 4096);
     let path = store.manifest_path(&manifest.payload_digest);
-    let original: serde_json::Value =
+    let mut original: serde_json::Value =
         serde_json::from_slice(&fs::read(&path).expect("read manifest")).expect("parse manifest");
+    // The chain-less store stamps version 4 on disk; force the current
+    // version here so the test exercises the v5 arm itself.
+    original
+        .as_object_mut()
+        .expect("object")
+        .insert("version".to_string(), serde_json::json!(MANIFEST_VERSION));
     assert_eq!(original["version"], MANIFEST_VERSION);
 
     // On-disk: a v5 manifest with one segment's identity stripped must never
@@ -1439,6 +1453,9 @@ fn chained_child<'store>(
         new_segments,
         depth: 1,
     });
+    // The chain is what only the chained format defines, as the store's own
+    // attach does; a chain-less parent keeps the version-4 layout it stamps.
+    child.version = MANIFEST_VERSION;
     (child, held)
 }
 
@@ -1740,7 +1757,7 @@ fn evicting_either_record_keeps_the_other_loadable() {
 }
 
 #[test]
-fn v4_record_reads_and_assembles_but_is_never_written_again() {
+fn v4_record_reads_and_assembles_and_a_chain_less_write_stamps_the_same_version() {
     let root = temp_root("codec-v4-read");
     let store = store(&root, 0);
     let payload: Vec<u8> = (0..50_000u32).map(|value| value as u8).collect();
@@ -1759,8 +1776,11 @@ fn v4_record_reads_and_assembles_but_is_never_written_again() {
         store.assemble(&loaded).expect("assemble version-4 record"),
         payload
     );
+    // A chain-less record is the version-4 layout, so a fresh write of the
+    // same bytes stamps what a released binary validates; only a chained
+    // child stamps the chained format.
     let fresh = commit_payload(&store, &payload, 4096);
-    assert_eq!(fresh.version, MANIFEST_VERSION);
+    assert_eq!(fresh.version, LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION);
     assert!(fresh.chain.is_none());
 }
 

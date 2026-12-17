@@ -65,8 +65,12 @@ const EVICTION_LOW_WATER_PERCENT: u64 = 85;
 /// [`HandoffChain`], which lets a record inherit the segments of a durable
 /// ancestor instead of rewriting bytes the store already holds. A manifest at
 /// this version whose segment lacks its identity is rejected rather than
-/// reinterpreted. A version-5 manifest without a chain has version-4
-/// semantics: its key is the BLAKE3 of its assembled payload.
+/// reinterpreted. Only chained records stamp it: a chain-less record is
+/// byte-for-byte the version-4 layout, so it stamps
+/// [`LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION`] and a released binary
+/// that reads only through version 4 validates it on open instead of
+/// quarantining it and collecting its segments — which is what lets a
+/// rollback keep every record that carries its own bytes.
 pub const MANIFEST_VERSION: u32 = 5;
 
 /// The per-segment codec identity format without chained records. Read for
@@ -366,7 +370,11 @@ impl HandoffManifest {
         payload_kind: String,
     ) -> Self {
         Self {
-            version: MANIFEST_VERSION,
+            // A fresh manifest is the version-4 layout — per-segment codec
+            // identity, its own segments, BLAKE3 payload key. Only a record
+            // that chains to an ancestor stamps the chained format; see
+            // `ChainedSpill`.
+            version: LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION,
             model_identity,
             state_identity,
             payload_kind,
@@ -1840,7 +1848,7 @@ impl HandoffSegmentStore {
         let mut removed = Vec::new();
         for key in keys {
             if self
-                .remove_manifest_if_unpinned(key, "failed to evict selected manifest")?
+                .remove_manifest_if_unpinned(key, "failed to evict selected manifest", true)?
                 .is_some()
             {
                 removed.push(key.clone());
@@ -2006,7 +2014,7 @@ impl HandoffSegmentStore {
                 continue;
             };
             let Some((manifest_bytes, index_bytes)) =
-                self.remove_manifest_if_unpinned(&digest, "failed to evict manifest")?
+                self.remove_manifest_if_unpinned(&digest, "failed to evict manifest", true)?
             else {
                 continue;
             };
