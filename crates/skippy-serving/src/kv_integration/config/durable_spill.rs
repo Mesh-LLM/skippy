@@ -175,18 +175,16 @@ impl DurableSpillSender {
         let Some(deadline) = wait_until else {
             return self.tx.try_send(queued).is_ok();
         };
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
         loop {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
             match self.tx.try_send(queued) {
                 Ok(()) => return true,
                 Err(std::sync::mpsc::TrySendError::Full(back)) => {
                     queued = back;
-                    if std::time::Instant::now() >= deadline {
-                        return false;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    std::thread::sleep(remaining.min(std::time::Duration::from_millis(2)));
                 }
                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
             }
