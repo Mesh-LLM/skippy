@@ -1360,6 +1360,16 @@ impl SchedulerWorker {
         };
         // Ordering the entries asks the durable tier which a record covers.
         flush.rank();
+        // Measuring reads the resident pages the capture will copy, so it
+        // runs under the lock as well, in capture order and in one pass.
+        while !flush.finished() && Instant::now() < deadline {
+            let Some(mut runtime) = try_lock_runtime(&self.runtime) else {
+                thread::sleep(SHUTDOWN_STEP_RETRY);
+                continue;
+            };
+            flush.measure(&mut runtime);
+            break;
+        }
         while !flush.finished() && Instant::now() < deadline {
             let Some(mut runtime) = try_lock_runtime(&self.runtime) else {
                 thread::sleep(SHUTDOWN_STEP_RETRY);

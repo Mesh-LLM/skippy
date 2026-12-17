@@ -1,10 +1,16 @@
-//! Bounded flush of the hottest resident prefixes to the durable tier when
-//! the stage stops serving. Shutdown is the last chance to keep a prefix, so
-//! the entries that cost the most to recompute go first and the flush stops
-//! at its byte budget or its deadline, whichever comes first.
+//! Bounded flush of the most valuable resident prefixes to the durable tier
+//! when the stage stops serving. Shutdown is the last chance to keep a
+//! prefix, so the entries the eviction policy would give up first go last:
+//! the flush orders resident entries with the scheduler's eviction policy,
+//! inverted, and offers the highest retention priority and value density
+//! (recompute cost per token) first. The cheap filters run on resident
+//! metadata before any export is measured, and the flush stops at its byte
+//! budget or its deadline, whichever comes first.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
+
+use skippy_scheduler::{EvictableCacheEntry, rank_eviction_candidates};
 
 use super::work::PrefixCapture;
 use super::*;
@@ -37,17 +43,18 @@ impl FlushLimits {
 }
 
 /// One resident entry the flush may offer, copied out of the radix so the
-/// capture loop never holds the radix lock. `export_bytes` is the payload
-/// size the capture will allocate, measured before planning so the budget
+/// flush never holds the radix lock. `export_bytes` is the payload size the
+/// capture will allocate, zero until the entry is measured; the budget
 /// charges what the export actually copies rather than resident metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FlushCandidate {
     pub(crate) namespace: String,
     pub(crate) tokens: Vec<i32>,
     pub(crate) token_count: u64,
-    pub(crate) export_bytes: u64,
     pub(crate) recompute_cost: u64,
     pub(crate) last_used: u64,
+    pub(crate) retention_priority: u64,
+    pub(crate) export_bytes: u64,
 }
 
 impl FlushCandidate {
@@ -56,15 +63,28 @@ impl FlushCandidate {
             namespace: entry.namespace.clone(),
             tokens: entry.tokens.clone(),
             token_count: entry.value.token_count,
-            export_bytes: 0,
             recompute_cost: entry.value.recompute_cost,
             last_used: entry.last_used,
+            retention_priority: entry.value.retention_priority,
+            export_bytes: 0,
         }
     }
 
     fn with_export_bytes(mut self, export_bytes: u64) -> Self {
         self.export_bytes = export_bytes;
         self
+    }
+
+    /// The entry as the eviction ranker sees it: one unit per token it
+    /// stands for, named by its prefix key so the rank is deterministic.
+    fn evictable(&self) -> EvictableCacheEntry {
+        EvictableCacheEntry {
+            id: skippy_cache::l3_prefix_key(&self.namespace, &self.tokens),
+            units: self.token_count.max(self.tokens.len() as u64),
+            recompute_cost: self.recompute_cost,
+            last_used: self.last_used,
+            retention_priority: self.retention_priority,
+        }
     }
 }
 
@@ -74,35 +94,27 @@ pub(crate) struct ShutdownFlushPlan {
     pub(crate) captures: Vec<FlushCandidate>,
     pub(crate) skipped_min_tokens: usize,
     pub(crate) skipped_durable: usize,
-    pub(crate) skipped_budget: usize,
 }
 
-/// Order resident entries for a shutdown flush.
+/// Filter and order resident entries for a shutdown flush.
 ///
-/// Entries are ordered by recompute cost, then token count, then recency,
-/// so the most expensive prefix to recreate is offered first. An entry is
-/// skipped when it is shorter than `min_tokens`, already durable
-/// (`durable_len` returns a recorded length covering it), or does not fit
-/// in `budget_bytes`; a smaller entry behind an oversize one still may.
+/// An entry is skipped when it is shorter than `min_tokens`, a duplicate of
+/// one already kept, or already durable (`durable_len` returns a recorded
+/// length covering it). The survivors are ranked with the scheduler's
+/// eviction policy, which lists the entry cheapest to lose first, and that
+/// order is inverted: the highest retention priority goes first, then the
+/// highest recompute cost per token, then the most recently used. Nothing
+/// here measures an export, so the survivors still carry no byte count.
 pub(crate) fn plan_shutdown_flush(
     candidates: Vec<FlushCandidate>,
     durable_len: impl Fn(&FlushCandidate) -> Option<u64>,
     min_tokens: u64,
-    budget_bytes: u64,
 ) -> ShutdownFlushPlan {
-    let mut ordered = candidates;
-    ordered.sort_by(|a, b| {
-        b.recompute_cost
-            .cmp(&a.recompute_cost)
-            .then_with(|| b.token_count.cmp(&a.token_count))
-            .then_with(|| b.last_used.cmp(&a.last_used))
-            .then_with(|| a.namespace.cmp(&b.namespace))
-            .then_with(|| a.tokens.cmp(&b.tokens))
-    });
     let mut plan = ShutdownFlushPlan::default();
-    let mut offered_bytes = 0u64;
     let mut seen = BTreeSet::new();
-    for candidate in ordered {
+    let mut entries = Vec::new();
+    let mut by_id = HashMap::new();
+    for candidate in candidates {
         if !seen.insert((candidate.namespace.clone(), candidate.tokens.clone())) {
             continue;
         }
@@ -110,14 +122,40 @@ pub(crate) fn plan_shutdown_flush(
             plan.skipped_min_tokens += 1;
         } else if durable_len(&candidate).is_some_and(|len| len >= candidate.token_count) {
             plan.skipped_durable += 1;
-        } else if offered_bytes.saturating_add(candidate.export_bytes) > budget_bytes {
-            plan.skipped_budget += 1;
         } else {
-            offered_bytes += candidate.export_bytes;
-            plan.captures.push(candidate);
+            let entry = candidate.evictable();
+            by_id.insert(entry.id.clone(), candidate);
+            entries.push(entry);
         }
     }
+    rank_eviction_candidates(&mut entries);
+    plan.captures = entries
+        .into_iter()
+        .rev()
+        .filter_map(|entry| by_id.remove(&entry.id))
+        .collect();
     plan
+}
+
+/// Charge measured entries against the budget in capture order: an entry
+/// that would exceed it is skipped while a smaller one behind it may still
+/// fit. Returns the admitted entries and how many did not fit.
+fn charge_budget(
+    candidates: Vec<FlushCandidate>,
+    budget_bytes: u64,
+) -> (Vec<FlushCandidate>, usize) {
+    let mut offered_bytes = 0u64;
+    let mut admitted = Vec::with_capacity(candidates.len());
+    let mut skipped = 0;
+    for candidate in candidates {
+        if offered_bytes.saturating_add(candidate.export_bytes) > budget_bytes {
+            skipped += 1;
+        } else {
+            offered_bytes += candidate.export_bytes;
+            admitted.push(candidate);
+        }
+    }
+    (admitted, skipped)
 }
 
 /// How a flush ended.
@@ -172,9 +210,10 @@ pub(crate) struct ShutdownFlush {
     started: Instant,
     deadline: Instant,
     expects_native_kv: bool,
-    /// The resident entries measured under the lock, not yet ordered.
-    measured: Vec<FlushCandidate>,
-    /// The planned entries still to capture, first to capture first.
+    /// The resident entries still to offer: copied out of the radix by
+    /// [`Self::plan`], filtered and ordered by [`Self::rank`], then measured
+    /// and charged against the budget by [`Self::measure`], first to capture
+    /// first.
     pending: VecDeque<FlushCandidate>,
     /// The entry being captured and where its capture stands.
     current: Option<(FlushCandidate, Option<PrefixCapture>)>,
@@ -187,7 +226,8 @@ pub(crate) struct ShutdownFlush {
 impl ShutdownFlush {
     /// Plan the flush while the runtime lock is held: drop the captures
     /// already queued, which would redo a copy this flush makes itself, and
-    /// copy the resident entries out of the radix. Nothing here reads disk.
+    /// copy the resident entries out of the radix. Nothing here reads disk
+    /// or measures an export.
     pub(crate) fn plan(
         kv: Arc<KvStageIntegration>,
         runtime: &mut RuntimeState,
@@ -203,7 +243,6 @@ impl ShutdownFlush {
             started,
             deadline,
             expects_native_kv,
-            measured: Vec::new(),
             pending: VecDeque::new(),
             current: None,
             stopped: None,
@@ -225,42 +264,89 @@ impl ShutdownFlush {
             flush.summary = ShutdownFlushSummary::disabled();
             return flush;
         }
-        flush.measured = flush.measure(runtime);
-        flush
-    }
-
-    /// Export bytes each resident entry's capture would allocate, measured
-    /// from the state selection the capture path uses. Runs under the lock
-    /// and reads nothing from disk; an entry that cannot be measured is
-    /// counted as failed.
-    fn measure(&mut self, runtime: &mut RuntimeState) -> Vec<FlushCandidate> {
-        let radix_candidates = self
+        flush.pending = flush
             .kv
             .radix
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .resident_eviction_candidates();
+            .resident_eviction_candidates()
+            .iter()
+            .map(FlushCandidate::new)
+            .collect();
+        flush
+    }
+
+    /// Filter and order the entries, and drop the ones the flush will not
+    /// offer. Asks the durable tier which entries a record already covers,
+    /// so it runs once the runtime lock is released.
+    pub(crate) fn rank(&mut self) {
+        if self.summary.outcome == ShutdownFlushOutcome::Disabled {
+            return;
+        }
+        let expects_native_kv = self.expects_native_kv;
+        let plan = plan_shutdown_flush(
+            std::mem::take(&mut self.pending).into(),
+            |candidate| self.kv.durable_prefix_len(candidate, expects_native_kv),
+            self.kv.checkpoint_policy.min_tokens,
+        );
+        self.summary.skipped_durable = plan.skipped_durable;
+        self.summary.skipped_min_tokens = plan.skipped_min_tokens;
+        self.pending = plan.captures.into();
+    }
+
+    /// Measure the entries in capture order and charge them against the
+    /// budget. Runs under the runtime lock and reads nothing from disk; the
+    /// measurement is the same state selection the capture path makes. An
+    /// entry that cannot be measured is counted as failed, and the entries
+    /// the deadline arrives first stay unoffered.
+    pub(crate) fn measure(&mut self, runtime: &mut RuntimeState) {
+        let budget = self
+            .kv
+            .shutdown_flush_limits
+            .map_or(0, |limits| limits.budget_bytes);
         let active = runtime.active_session_id();
         let session = match active.clone() {
-            Some(session) => session,
+            Some(session) => Some(session),
             None => match runtime.ensure_session_active(IDLE_SESSION) {
-                Ok(()) => IDLE_SESSION.to_owned(),
+                Ok(()) => Some(IDLE_SESSION.to_owned()),
                 Err(error) => {
                     tracing::debug!(%error, "shutdown prefix flush could not acquire idle lane");
-                    self.summary.failed = radix_candidates.len();
-                    return Vec::new();
+                    None
                 }
             },
         };
-        let mut candidates = Vec::with_capacity(radix_candidates.len());
-        for entry in radix_candidates {
-            let candidate = FlushCandidate::new(&entry);
+        let Some(session) = session else {
+            self.summary.failed += self.pending.len();
+            self.pending.clear();
+            return;
+        };
+        let mut measured = Vec::with_capacity(self.pending.len());
+        while let Some(candidate) = self.pending.pop_front() {
+            if Instant::now() >= self.deadline {
+                self.pending.push_front(candidate);
+                break;
+            }
+            let entry = self
+                .kv
+                .radix
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .resident_exact(&candidate.namespace, &candidate.tokens)
+                .map(|entry| entry.value);
+            let Some(entry) = entry else {
+                tracing::debug!(
+                    namespace = %candidate.namespace,
+                    "shutdown flush skipped a resident prefix that is no longer resident"
+                );
+                self.summary.failed += 1;
+                continue;
+            };
             match self
                 .kv
-                .shutdown_export_bytes(runtime, &session, entry.value.seq_id, &candidate)
+                .shutdown_export_bytes(runtime, &session, entry.seq_id, &candidate)
             {
                 Ok(Some(export_bytes)) => {
-                    candidates.push(candidate.with_export_bytes(export_bytes));
+                    measured.push(candidate.with_export_bytes(export_bytes));
                 }
                 Ok(None) => {
                     tracing::debug!(
@@ -280,29 +366,9 @@ impl ShutdownFlush {
         {
             tracing::debug!(%error, "shutdown prefix flush could not release idle lane");
         }
-        candidates
-    }
-
-    /// Order the measured entries and drop the ones the flush will not
-    /// offer. Asks the durable tier which entries a record already covers,
-    /// so it runs once the runtime lock is released.
-    pub(crate) fn rank(&mut self) {
-        if self.summary.outcome == ShutdownFlushOutcome::Disabled {
-            return;
-        }
-        let expects_native_kv = self.expects_native_kv;
-        let plan = plan_shutdown_flush(
-            std::mem::take(&mut self.measured),
-            |candidate| self.kv.durable_prefix_len(candidate, expects_native_kv),
-            self.kv.checkpoint_policy.min_tokens,
-            self.kv
-                .shutdown_flush_limits
-                .map_or(0, |limits| limits.budget_bytes),
-        );
-        self.summary.skipped_durable = plan.skipped_durable;
-        self.summary.skipped_min_tokens = plan.skipped_min_tokens;
-        self.summary.skipped_budget = plan.skipped_budget;
-        self.pending = plan.captures.into();
+        let (admitted, skipped) = charge_budget(measured, budget);
+        self.summary.skipped_budget = skipped;
+        self.pending = admitted.into();
     }
 
     /// Whether nothing is left to capture.
@@ -498,6 +564,7 @@ mod tests {
             export_bytes: bytes,
             recompute_cost: cost,
             last_used,
+            retention_priority: 0,
         }
     }
 
@@ -509,32 +576,39 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_flush_offers_the_costliest_prefix_first() {
+    fn shutdown_flush_offers_the_highest_value_density_prefix_first() {
         let plan = plan_shutdown_flush(
             vec![
                 candidate("m", &[1, 1], 10, 5, 9),
-                candidate("m", &[2, 2], 10, 5, 3),
+                candidate("m", &[2, 2, 2], 10, 5, 3),
                 candidate("m", &[3, 3], 10, 5, 3),
                 candidate("m", &[4], 10, 5, 1),
                 candidate("m", &[5], 10, 2, 9),
+                FlushCandidate {
+                    retention_priority: 1,
+                    ..candidate("m", &[6, 6, 6, 6], 10, 1, 1)
+                },
             ],
             |_| None,
             1,
-            u64::MAX,
         );
-        // Equal cost and length order by recency, then by tokens.
+        // The eviction order is the one to lose first: the lowest retention
+        // priority, then the lowest recompute cost per token, then the least
+        // recently used. Inverted, the entry with the higher priority goes
+        // first despite its low density; among the rest the density decides,
+        // then recency.
         assert_eq!(
             offered(&plan),
-            [vec![1, 1], vec![2, 2], vec![3, 3], vec![4], vec![5]]
+            [
+                vec![6, 6, 6, 6],
+                vec![4],
+                vec![1, 1],
+                vec![3, 3],
+                vec![5],
+                vec![2, 2, 2]
+            ]
         );
-        assert_eq!(
-            (
-                plan.skipped_min_tokens,
-                plan.skipped_durable,
-                plan.skipped_budget
-            ),
-            (0, 0, 0)
-        );
+        assert_eq!((plan.skipped_min_tokens, plan.skipped_durable), (0, 0));
     }
 
     #[test]
@@ -546,31 +620,26 @@ mod tests {
             ],
             |_| None,
             1,
-            u64::MAX,
         );
         assert_eq!(offered(&plan), [vec![1]]);
     }
 
     #[test]
-    fn shutdown_flush_skips_short_and_durable_entries_before_the_budget() {
+    fn shutdown_flush_skips_short_and_durable_entries_before_measuring() {
         let plan = plan_shutdown_flush(
             vec![
                 candidate("m", &[1, 1], 100, 9, 1),
                 candidate("m", &[2, 2, 2], 30, 8, 1),
                 candidate("m", &[3], 10, 7, 1),
-                candidate("m", &[4, 4], 30, 6, 1),
-                candidate("m", &[5, 5, 5], 30, 5, 1),
             ],
             |entry| (entry.tokens == [2, 2, 2]).then_some(3),
             2,
-            60,
         );
-        // [1 1] exceeds the budget on its own; [2 2 2] is already durable;
-        // [3] is too short; the smaller entries behind the oversize one fit.
-        assert_eq!(offered(&plan), [vec![4, 4], vec![5, 5, 5]]);
+        // [3] is too short and [2 2 2] is already durable; neither reaches
+        // the measurement.
+        assert_eq!(offered(&plan), [vec![1, 1]]);
         assert_eq!(plan.skipped_min_tokens, 1);
         assert_eq!(plan.skipped_durable, 1);
-        assert_eq!(plan.skipped_budget, 1);
     }
 
     #[test]
@@ -579,10 +648,32 @@ mod tests {
             vec![candidate("m", &[1, 2, 3], 10, 1, 1)],
             |entry| Some(entry.token_count - 1),
             1,
-            u64::MAX,
         );
         assert_eq!(offered(&plan), [vec![1, 2, 3]]);
         assert_eq!(plan.skipped_durable, 0);
+    }
+
+    #[test]
+    fn the_budget_charges_the_measured_entries_in_capture_order() {
+        // [1 1] exceeds the budget on its own; the smaller entries behind
+        // the oversize one fit.
+        let (admitted, skipped) = charge_budget(
+            vec![
+                candidate("m", &[1, 1], 100, 9, 1),
+                candidate("m", &[4, 4], 30, 6, 1),
+                candidate("m", &[5, 5, 5], 30, 5, 1),
+                candidate("m", &[6], 30, 4, 1),
+            ],
+            60,
+        );
+        assert_eq!(
+            admitted
+                .iter()
+                .map(|entry| entry.tokens.clone())
+                .collect::<Vec<_>>(),
+            [vec![4, 4], vec![5, 5, 5]]
+        );
+        assert_eq!(skipped, 2);
     }
 
     fn cache_with(policy: skippy_protocol::CachePersistencePolicy) -> StageKvCacheConfig {
