@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use skippy_scheduler::{EvictableCacheEntry, rank_eviction_candidates};
 
-use super::work::PrefixCapture;
+use super::work::{PrefixCapture, same_kv_layout};
 use super::*;
+use crate::kv_integration::config::{kv_page_geometry, kv_range_descriptor};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FlushLimits {
@@ -46,6 +47,10 @@ impl FlushLimits {
 /// flush never holds the radix lock. `export_bytes` is the payload size the
 /// capture will allocate, zero until the entry is measured; the budget
 /// charges what the export actually copies rather than resident metadata.
+/// When the capture extends a durable ancestor, `delta_from` is the first
+/// token it copies and `delta_layout` is the page layout that ancestor was
+/// recorded with; the budget charges the rows past the ancestor, not the
+/// whole page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FlushCandidate {
     pub(crate) namespace: String,
@@ -55,6 +60,8 @@ pub(crate) struct FlushCandidate {
     pub(crate) last_used: u64,
     pub(crate) retention_priority: u64,
     pub(crate) export_bytes: u64,
+    pub(crate) delta_from: Option<u64>,
+    pub(crate) delta_layout: Option<RuntimeKvPageDesc>,
 }
 
 impl FlushCandidate {
@@ -67,6 +74,8 @@ impl FlushCandidate {
             last_used: entry.last_used,
             retention_priority: entry.value.retention_priority,
             export_bytes: 0,
+            delta_from: None,
+            delta_layout: None,
         }
     }
 
@@ -306,7 +315,9 @@ impl ShutdownFlush {
 
     /// Filter and order the entries, and drop the ones the flush will not
     /// offer. Asks the durable tier which entries a record already covers,
-    /// so it runs once the runtime lock is released.
+    /// and resolves the durable ancestor each survivor would extend, so
+    /// both L3 reads run once the runtime lock is released: the measurement
+    /// that charges the delta never touches the disk.
     pub(crate) fn rank(&mut self) {
         if self.summary.outcome == ShutdownFlushOutcome::Disabled {
             return;
@@ -320,6 +331,12 @@ impl ShutdownFlush {
         self.summary.skipped_durable = plan.skipped_durable;
         self.summary.skipped_min_tokens = plan.skipped_min_tokens;
         self.pending = plan.captures.into();
+        for candidate in self.pending.iter_mut() {
+            if let Some((from_token, layout)) = self.kv.flush_delta_from(candidate) {
+                candidate.delta_from = Some(from_token);
+                candidate.delta_layout = Some(layout);
+            }
+        }
     }
 
     /// Measure the entries in capture order and charge them against the
@@ -567,6 +584,12 @@ impl KvStageIntegration {
     /// Export bytes one planned capture will allocate, measured from the
     /// same state selection the capture path uses: the native record's
     /// attention page plus recurrent checkpoint, or the full-state export.
+    /// When the entry extends a durable ancestor, the measure is the range
+    /// the capture copies — the rows past the ancestor — not the whole page.
+    /// The range survives only while the resident page still holds the
+    /// layout the ancestor was recorded with and still describes the range;
+    /// a changed layout sends the capture whole, and the budget charges the
+    /// whole page.
     fn shutdown_export_bytes(
         &self,
         runtime: &mut RuntimeState,
@@ -581,9 +604,22 @@ impl KvStageIntegration {
             return Ok(None);
         };
         let attention_bytes = if capabilities.resident_attention {
-            runtime
-                .resident_kv_page_desc(session, sequence, 0..candidate.token_count)?
-                .payload_bytes
+            let full =
+                runtime.resident_kv_page_desc(session, sequence, 0..candidate.token_count)?;
+            let mut range_bytes = None;
+            if let (Some(from_token), Some(layout)) =
+                (candidate.delta_from, candidate.delta_layout.as_ref())
+                && same_kv_layout(layout, &full)
+                && let Ok(range) = runtime.resident_kv_page_desc(
+                    session,
+                    sequence,
+                    from_token..candidate.token_count,
+                )
+                && kv_range_descriptor(&full, from_token).as_ref() == Some(&range)
+            {
+                range_bytes = Some(range.payload_bytes);
+            }
+            range_bytes.unwrap_or(full.payload_bytes)
         } else {
             0
         };
@@ -594,6 +630,53 @@ impl KvStageIntegration {
         };
         let bytes = attention_bytes.checked_add(recurrent_bytes);
         Ok(bytes.filter(|bytes| *bytes > 0 && *bytes <= super::work::MAX_CAPTURE_BYTES))
+    }
+
+    /// The durable ancestor a flush capture of `candidate` would extend, and
+    /// the layout it was recorded with, resolved the way a capture's ancestor
+    /// probe resolves it — but off the runtime lock, where rank already asks
+    /// the durable tier. `None` sends the capture whole: the record format
+    /// does not chain, no eligible ancestor exists, or the ancestor cannot
+    /// continue on whole windows. The ancestor's layout travels back so the
+    /// measurement can check the live page against it without a disk read.
+    fn flush_delta_from(&self, candidate: &FlushCandidate) -> Option<(u64, RuntimeKvPageDesc)> {
+        if self.record_format != L3RecordFormat::AppendOnlyDelta
+            || self.durable_payload == Some(StagePrefixCachePayload::FullState)
+            || !self
+                .loaded_memory_cache
+                .is_some_and(|capabilities| capabilities.resident_attention)
+        {
+            return None;
+        }
+        let l3 = self.l3.as_ref()?;
+        let ancestor = l3
+            .locate_longest(&candidate.namespace, &candidate.tokens, 4)
+            .ok()
+            .flatten()?;
+        if !ancestor.native_kv_passthrough
+            || ancestor.cachegen_kv
+            || ancestor.token_count < self.checkpoint_policy.min_tokens
+            || ancestor.token_count >= candidate.token_count
+        {
+            return None;
+        }
+        let ancestor_desc = ancestor
+            .kv_desc_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<RuntimeKvPageDesc>(json).ok())?;
+        // Only a single-component page extends: a composite page reuses rows
+        // as they fall out of the window, so a range of it is not a suffix
+        // of an earlier record.
+        if ancestor_desc.has_sliding_window_component() {
+            return None;
+        }
+        let geometry = kv_page_geometry(&ancestor_desc, ancestor_desc.payload_bytes)?;
+        let from_token = l3
+            .delta_capture_start(&ancestor, geometry.window_rows, geometry.blocks.len())
+            .ok()
+            .flatten()
+            .filter(|from_token| *from_token > 0)?;
+        Some((from_token, ancestor_desc))
     }
 
     /// The recorded length of the longest durable record covering this
@@ -628,6 +711,8 @@ mod tests {
             recompute_cost: cost,
             last_used,
             retention_priority: 0,
+            delta_from: None,
+            delta_layout: None,
         }
     }
 

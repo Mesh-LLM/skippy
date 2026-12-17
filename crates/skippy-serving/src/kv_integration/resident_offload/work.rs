@@ -818,7 +818,7 @@ struct DeltaCapturePlan {
 
 /// Whether `ancestor` describes the same KV layout as `current`: every field
 /// but the rows each covers.
-fn same_kv_layout(ancestor: &RuntimeKvPageDesc, current: &RuntimeKvPageDesc) -> bool {
+pub(super) fn same_kv_layout(ancestor: &RuntimeKvPageDesc, current: &RuntimeKvPageDesc) -> bool {
     let mut ancestor = ancestor.clone();
     ancestor.token_start = current.token_start;
     ancestor.token_count = current.token_count;
