@@ -39,8 +39,8 @@ mod chain;
 mod model_budget;
 mod packed;
 mod pressure;
-use chain::load_chain_parent;
 pub use chain::{CHAIN_DIGEST_DOMAIN, HandoffChain, chained_payload_digest};
+use chain::{evict_chains_from_their_tips, load_chain_parent};
 use model_budget::{ModelBudgetState, ObjectRef};
 pub use model_budget::{ModelCharge, ModelLimits};
 use packed::{PACK_DIR, PACK_INDEX_DIR, PackedReadRequest, PackedSegmentStore};
@@ -745,6 +745,10 @@ pub struct L3EvictionCandidate {
     pub token_count: u64,
     /// Zero is least-recently-used; higher values were used more recently.
     pub recency_rank: u64,
+    /// How many records precede this one in its chain; zero for a complete
+    /// write. Eviction places a record after every descendant of it among
+    /// the candidates whatever the ranker decides.
+    pub chain_depth: u16,
 }
 
 /// Orders L3 manifests for eviction; index 0 is evicted first.
@@ -1677,8 +1681,7 @@ impl HandoffSegmentStore {
                 self.record_eviction(&manifest.payload_digest);
             }
             self.record_model_commit(
-                &manifest.model_identity,
-                &manifest.payload_digest,
+                manifest,
                 total_growth,
                 &references,
                 settled
@@ -2124,9 +2127,11 @@ impl HandoffSegmentStore {
     /// list and the reference map are each scanned once, eviction runs against
     /// the in-memory model, and one final GC removes what became unreferenced.
     /// Pinned manifests are never evicted, so an in-flight read or write keeps
-    /// its state loadable even under pressure. Each manifest removed is priced
-    /// against its model's ledger, so the per-model figures stay exact without
-    /// a rescan.
+    /// its state loadable even under pressure. The injected ranker orders the
+    /// victims, LRU follows for anything it left out, and a chain leaves from
+    /// its tip: a record whose descendant is not a victim stays. Each
+    /// manifest removed is priced against its model's ledger, so the
+    /// per-model figures stay exact without a rescan.
     pub fn enforce_budget_to(&self, target_bytes: u64) -> Result<u64> {
         self.enforce_budget_to_model(target_bytes, None)
     }
@@ -2140,15 +2145,23 @@ impl HandoffSegmentStore {
         if usage_before <= target_bytes {
             return Ok(0);
         }
-        // Least-recently-used last, so eviction pops from the back.
         let keys = self.list_manifests()?;
         let mut manifests = Vec::with_capacity(keys.len());
         let mut reference_counts: std::collections::HashMap<String, (usize, u64)> =
+            std::collections::HashMap::new();
+        // Which records extend which, over every record in the root.
+        let mut children: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
         for key in &keys {
             let manifest = self.load_manifest(key).with_context(|| {
                 format!("failed to build eviction reference map from manifest {key}")
             })?;
+            if let Some(chain) = &manifest.chain {
+                children
+                    .entry(chain.parent_payload_digest.clone())
+                    .or_default()
+                    .push(manifest.payload_digest.clone());
+            }
             let locations = self
                 .packed
                 .load_manifest_index(key, manifest.segments.len())?;
@@ -2185,6 +2198,7 @@ impl HandoffSegmentStore {
                     token_count: manifest.token_count,
                     // `list_manifests` returns newest first, oldest last; rank 0 is oldest.
                     recency_rank: (manifest_count - 1 - idx) as u64,
+                    chain_depth: manifest.chain_depth(),
                 });
                 eligible_lru.push(digest.clone());
                 by_digest.insert(digest, (manifest, locations));
@@ -2193,21 +2207,33 @@ impl HandoffSegmentStore {
         // `manifests` is newest-first; reversing gives oldest-first LRU fallback order.
         eligible_lru.reverse();
         self.eviction_ranker.rank_victims(&mut candidates);
+        // The ranked order first, then LRU for anything a faulty ranker left
+        // out; a chain leaves from its tip, and a record whose descendant is
+        // not a victim stays.
+        let mut victim_order: Vec<String> = candidates
+            .iter()
+            .map(|candidate| candidate.payload_digest.clone())
+            .collect();
+        for digest in &eligible_lru {
+            if !victim_order.contains(digest) {
+                victim_order.push(digest.clone());
+            }
+        }
+        let order: Vec<&str> = victim_order.iter().map(String::as_str).collect();
+        let (order, _held) = evict_chains_from_their_tips(&order, &|digest| {
+            children.get(digest).cloned().unwrap_or_default()
+        });
         let mut freeable = usage_before;
         let mut evicted_any = false;
-        let victim_order = candidates
-            .into_iter()
-            .map(|candidate| candidate.payload_digest)
-            .chain(eligible_lru);
-        for digest in victim_order {
+        for digest in order {
             if freeable <= target_bytes {
                 break;
             }
-            let Some((evicted, locations)) = by_digest.remove(&digest) else {
+            let Some((evicted, locations)) = by_digest.remove(digest) else {
                 continue;
             };
             let Some((manifest_bytes, index_bytes)) =
-                self.remove_manifest_if_unpinned(&digest, "failed to evict manifest", true)?
+                self.remove_manifest_if_unpinned(digest, "failed to evict manifest", true)?
             else {
                 continue;
             };

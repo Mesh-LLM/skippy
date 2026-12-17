@@ -2233,6 +2233,168 @@ fn pinned_model_records_refuse_its_write_without_touching_other_models() {
     assert!(manifests.contains(&digest_of(1)));
 }
 
+/// Commit `payload` on `model`'s behalf as loose segments, the shape a
+/// record takes before any cap is registered, and release the write-side
+/// holds.
+fn commit_model_payload(
+    store: &HandoffSegmentStore,
+    model: &str,
+    payload: &[u8],
+) -> HandoffManifest {
+    let (mut manifest, held) = manifest_for(store, payload, 4096);
+    manifest.model_identity = model.to_string();
+    store.commit(&manifest).expect("commit");
+    drop(held);
+    manifest
+}
+
+/// Model A's records in one root, oldest first: a parent, a chained child
+/// extending it with four segments of its own, and a record that stands
+/// alone with four segments. About 40 KiB in all.
+fn model_chain_fixture(
+    store: &HandoffSegmentStore,
+) -> (HandoffManifest, HandoffManifest, HandoffManifest) {
+    let parent = commit_model_payload(store, "A", &pseudo_random(4_096, 1));
+    let (child, held) = chained_child(store, &parent, &[0], &pseudo_random(16_384, 2), 4096);
+    store.commit(&child).expect("commit chained record");
+    drop(held);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let unrelated = commit_model_payload(store, "A", &pseudo_random(16_384, 3));
+    (parent, child, unrelated)
+}
+
+/// A cap the next 8.7 KiB record exceeds by a few KiB, so one pass is
+/// needed to admit it and one record of the model's is enough to pay.
+fn cap_one_record_over(usage: u64) -> ModelLimits {
+    cap(usage + 4_000, None)
+}
+
+#[test]
+fn a_chained_parent_stays_under_its_model_budget_while_its_child_is_in_use() {
+    let root = temp_root("model-cap-chain-pinned");
+    // The node-wide budget never binds; only A's cap does.
+    let store = store(&root, 1_000_000);
+    let (parent, child, unrelated) = model_chain_fixture(&store);
+    store
+        .update_model_limits(
+            "A",
+            cap_one_record_over(store.model_usage_bytes("A").expect("A usage")),
+        )
+        .expect("register cap");
+
+    // The child is in use. Its parent would free little without it, since
+    // the child references its segment, and the chain it began would stay:
+    // the record that stands alone pays for the write instead.
+    let _pin = store.pin(&child.payload_digest);
+    spill_for_model(&store, "A", 4).expect("admitted after eviction");
+    let manifests = committed_digests(&store);
+    assert!(
+        manifests.contains(&parent.payload_digest),
+        "the parent of a record in use was evicted: {manifests:?}"
+    );
+    assert!(
+        manifests.contains(&child.payload_digest),
+        "a pinned record was evicted: {manifests:?}"
+    );
+    assert!(
+        !manifests.contains(&unrelated.payload_digest),
+        "the unrelated record should have paid for the write: {manifests:?}"
+    );
+    assert!(manifests.contains(&digest_of(4)));
+}
+
+#[test]
+fn a_chain_under_its_model_budget_leaves_from_its_tip() {
+    let root = temp_root("model-cap-chain-released");
+    let store = store(&root, 1_000_000);
+    let (parent, child, unrelated) = model_chain_fixture(&store);
+    store
+        .update_model_limits(
+            "A",
+            cap_one_record_over(store.model_usage_bytes("A").expect("A usage")),
+        )
+        .expect("register cap");
+
+    // Oldest first would take the parent, which frees only its manifest
+    // while the child references its segment. The chain leaves from its
+    // tip instead: the child's own segments pay for the write, and the
+    // parent, which needs none of them, stays with the unrelated record.
+    spill_for_model(&store, "A", 4).expect("admitted after eviction");
+    let manifests = committed_digests(&store);
+    assert!(
+        !manifests.contains(&child.payload_digest),
+        "the chain's tip should have paid for the write: {manifests:?}"
+    );
+    assert!(
+        manifests.contains(&parent.payload_digest) && manifests.contains(&unrelated.payload_digest),
+        "the parent or the unrelated record paid as well: {manifests:?}"
+    );
+    assert!(manifests.contains(&digest_of(4)));
+    assert!(store.load_manifest(&parent.payload_digest).is_ok());
+}
+
+#[test]
+fn a_model_budget_ranks_its_victims_through_the_injected_ranker() {
+    let root = temp_root("model-cap-ranker");
+    let store = store(&root, 1_000_000).with_eviction_ranker(Arc::new(LargestPayloadFirstRanker));
+    // Oldest and smallest first; the largest is the newest, so LRU would
+    // take it last.
+    commit_model_payload(&store, "A", &pseudo_random(4_096, 1));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    commit_model_payload(&store, "A", &pseudo_random(8_192, 2));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let large = commit_model_payload(&store, "A", &pseudo_random(16_384, 3));
+    store
+        .update_model_limits(
+            "A",
+            cap_one_record_over(store.model_usage_bytes("A").expect("A usage")),
+        )
+        .expect("register cap");
+
+    spill_for_model(&store, "A", 4).expect("admitted after eviction");
+    let manifests = committed_digests(&store);
+    assert_eq!(manifests.len(), 3, "unexpected survivors: {manifests:?}");
+    assert!(
+        !manifests.contains(&large.payload_digest),
+        "the ranker's first victim survived: {manifests:?}"
+    );
+    assert!(manifests.contains(&digest_of(4)));
+}
+
+#[test]
+fn the_node_wide_budget_keeps_a_chained_parent_while_its_child_is_in_use() {
+    let root = temp_root("budget-chain");
+    let store = store(&root, 0);
+    let (parent, child, unrelated) = model_chain_fixture(&store);
+    let usage = store.managed_usage_bytes().expect("usage");
+
+    let _pin = store.pin(&child.payload_digest);
+    store
+        .enforce_budget_to(usage - 4_096)
+        .expect("enforce budget");
+    let manifests = committed_digests(&store);
+    assert!(
+        manifests.contains(&parent.payload_digest) && manifests.contains(&child.payload_digest),
+        "a record in use or its parent was evicted: {manifests:?}"
+    );
+    assert!(
+        !manifests.contains(&unrelated.payload_digest),
+        "the unrelated record should have paid: {manifests:?}"
+    );
+
+    // Released, the chain leaves from its tip and the parent outlives it.
+    drop(_pin);
+    let usage = store.managed_usage_bytes().expect("usage");
+    store
+        .enforce_budget_to(usage - 4_096)
+        .expect("enforce budget");
+    let manifests = committed_digests(&store);
+    assert!(
+        !manifests.contains(&child.payload_digest) && manifests.contains(&parent.payload_digest),
+        "the chain did not leave from its tip: {manifests:?}"
+    );
+}
+
 #[test]
 fn model_usage_counts_only_the_bytes_one_model_occupies_alone() {
     let root = temp_root("model-usage-shared-pack");

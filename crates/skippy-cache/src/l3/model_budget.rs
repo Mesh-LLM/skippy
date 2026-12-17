@@ -17,12 +17,14 @@
 //! model-capped write parses every manifest once to seed the ledger; after
 //! that a commit adds what it wrote, an eviction subtracts what it removed,
 //! and an eviction pass picks its victims from the directory listing and the
-//! ledger's own record of each manifest, so it parses nothing. Only a change
-//! the ledger cannot price (a clear, a quarantine, a manifest it cannot read
-//! rewritten in place) drops the ledger for the next write to reseed. Every
-//! read and change happens under the store's admission lock, so a writer
-//! never sees a half-applied commit, an eviction beside its own scan, or an
-//! in-flight pack counted both on disk and as reserved.
+//! ledger's own record of each manifest, so it parses nothing. The store's
+//! eviction ranker orders them, as it does the node-wide pass, and a chain
+//! leaves from its tip: a record whose descendant stays, stays itself. Only
+//! a change the ledger cannot price (a clear, a quarantine, a manifest it
+//! cannot read rewritten in place) drops the ledger for the next write to
+//! reseed. Every read and change happens under the store's admission lock,
+//! so a writer never sees a half-applied commit, an eviction beside its own
+//! scan, or an in-flight pack counted both on disk and as reserved.
 //!
 //! A write that names no model is not subject to any cap; the node-wide
 //! budget applies to it as before.
@@ -42,7 +44,8 @@ use anyhow::{Context, Result};
 
 use super::{
     EVICTION_LOW_WATER_PERCENT, HandoffManifest, HandoffSegmentRef, HandoffSegmentStore,
-    WriteRefusal, packed::PackedSegmentLocation,
+    L3EvictionCandidate, L3EvictionRanker, WriteRefusal, evict_chains_from_their_tips,
+    packed::PackedSegmentLocation,
 };
 
 /// What one model's own records may occupy in a store root, keyed by the
@@ -117,6 +120,51 @@ struct LedgerManifest {
     own_bytes: u64,
     /// The objects its segments reference, in segment order.
     objects: Vec<String>,
+    /// What an eviction ranker weighs the record by.
+    payload_bytes: u64,
+    token_count: u64,
+    chain_depth: u16,
+    /// The record its chain extends, when it is chained.
+    parent: Option<String>,
+}
+
+impl LedgerManifest {
+    fn new(model: &str, own_bytes: u64, objects: Vec<String>, record: &LedgerRecord<'_>) -> Self {
+        Self {
+            model: model.to_owned(),
+            own_bytes,
+            objects,
+            payload_bytes: record.payload_bytes,
+            token_count: record.token_count,
+            chain_depth: record.chain_depth,
+            parent: record.parent.map(str::to_owned),
+        }
+    }
+}
+
+/// What a commit or a scan tells the ledger about a record beyond what it
+/// references.
+pub(super) struct LedgerRecord<'a> {
+    pub(super) digest: &'a str,
+    pub(super) payload_bytes: u64,
+    pub(super) token_count: u64,
+    pub(super) chain_depth: u16,
+    pub(super) parent: Option<&'a str>,
+}
+
+impl<'a> From<&'a HandoffManifest> for LedgerRecord<'a> {
+    fn from(manifest: &'a HandoffManifest) -> Self {
+        Self {
+            digest: &manifest.payload_digest,
+            payload_bytes: manifest.total_bytes,
+            token_count: manifest.token_count,
+            chain_depth: manifest.chain_depth(),
+            parent: manifest
+                .chain
+                .as_ref()
+                .map(|chain| chain.parent_payload_digest.as_str()),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -131,8 +179,8 @@ struct ObjectShare {
 /// object's size for the case the ledger has not seen it.
 pub(super) type ObjectRef = (String, u64);
 
-/// One record an eviction plan removes, oldest first, with what its removal
-/// frees once every victim before it is gone.
+/// One record an eviction plan removes, in eviction order, with what its
+/// removal frees once every victim before it is gone.
 pub(super) struct ModelVictim {
     pub(super) digest: String,
     freed: u64,
@@ -165,27 +213,28 @@ impl ModelLedger {
         *entry = entry.saturating_sub(bytes);
     }
 
-    /// A manifest of `model` is on disk under `digest`: its own growth is the
-    /// model's, and each reference it takes makes a new object the model's
-    /// alone or ends another model's exclusive hold on a shared one.
+    /// A manifest of `model` is on disk: its own growth is the model's, and
+    /// each reference it takes makes a new object the model's alone or ends
+    /// another model's exclusive hold on a shared one.
     fn record_commit(
         &mut self,
         model: &str,
-        digest: &str,
+        record: &LedgerRecord<'_>,
         own_growth: u64,
         references: &[ObjectRef],
     ) {
         self.add_usage(model, own_growth);
         self.manifests.insert(
-            digest.to_owned(),
-            LedgerManifest {
-                model: model.to_owned(),
-                own_bytes: own_growth,
-                objects: references
+            record.digest.to_owned(),
+            LedgerManifest::new(
+                model,
+                own_growth,
+                references
                     .iter()
                     .map(|(object, _)| object.clone())
                     .collect(),
-            },
+                record,
+            ),
         );
         for (object, bytes) in references {
             // The share is updated inside the map, so its borrow of the
@@ -282,9 +331,11 @@ impl ModelLedger {
         self.objects.clear();
     }
 
-    /// The model's least-recently-used inactive records among `keys` (newest
-    /// first), oldest first, as many as bring its usage to `target_bytes`,
-    /// skipping the records `pinned` names. `None` when the ledger holds no
+    /// The model's inactive records among `keys` (newest first), as many in
+    /// eviction order as bring its usage to `target_bytes`, skipping the
+    /// records `pinned` names. `ranker` orders the victims, LRU follows for
+    /// anything it left out, and a chain leaves from its tip: a record whose
+    /// descendant is not a victim stays. `None` when the ledger holds no
     /// record for a listed manifest or a record for an unlisted one: the two
     /// disagree, so the ledger is dropped for a rescan.
     fn plan_model_eviction(
@@ -292,7 +343,8 @@ impl ModelLedger {
         model: &str,
         keys: &[String],
         target_bytes: u64,
-        pinned: impl Fn(&str) -> bool,
+        pinned: &dyn Fn(&str) -> bool,
+        ranker: &dyn L3EvictionRanker,
     ) -> Option<(u64, Vec<ModelVictim>)> {
         if !self.valid
             || self.manifests.len() != keys.len()
@@ -302,6 +354,74 @@ impl ModelLedger {
             return None;
         }
         let before = self.usage_of(model);
+        if before <= target_bytes {
+            return Some((before, Vec::new()));
+        }
+        // Which records extend which, over every record in the root.
+        let children: HashMap<&str, Vec<&str>> = {
+            let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (digest, entry) in &self.manifests {
+                if let Some(parent) = &entry.parent {
+                    children
+                        .entry(parent.as_str())
+                        .or_default()
+                        .push(digest.as_str());
+                }
+            }
+            children
+        };
+        // The model's records in listing order, newest first, give the
+        // recency ranks; only the unpinned ones are candidates.
+        let model_records: Vec<&str> = keys
+            .iter()
+            .map(String::as_str)
+            .filter(|key| self.manifests[*key].model == model)
+            .collect();
+        let recency_rank: HashMap<&str, u64> = model_records
+            .iter()
+            .enumerate()
+            .map(|(idx, digest)| (*digest, (model_records.len() - 1 - idx) as u64))
+            .collect();
+        let eligible: Vec<&str> = model_records
+            .iter()
+            .copied()
+            .filter(|digest| !pinned(digest))
+            .collect();
+        let mut candidates: Vec<L3EvictionCandidate> = eligible
+            .iter()
+            .map(|digest| {
+                let entry = &self.manifests[*digest];
+                L3EvictionCandidate {
+                    payload_digest: (*digest).to_owned(),
+                    model_identity: model.to_owned(),
+                    payload_bytes: entry.payload_bytes,
+                    token_count: entry.token_count,
+                    recency_rank: recency_rank[digest],
+                    chain_depth: entry.chain_depth,
+                }
+            })
+            .collect();
+        ranker.rank_victims(&mut candidates);
+        // The ranked order first, then oldest-first LRU for anything a faulty
+        // ranker left out or renamed.
+        let mut preference: Vec<&str> = Vec::with_capacity(eligible.len());
+        for candidate in &candidates {
+            let digest = candidate.payload_digest.as_str();
+            if eligible.contains(&digest) && !preference.contains(&digest) {
+                preference.push(digest);
+            }
+        }
+        for digest in eligible.iter().rev() {
+            if !preference.contains(digest) {
+                preference.push(digest);
+            }
+        }
+        let (order, _held) = evict_chains_from_their_tips(&preference, &|digest| {
+            children
+                .get(digest)
+                .map(|children| children.iter().map(|child| child.to_string()).collect())
+                .unwrap_or_default()
+        });
         let mut freeable = before;
         // References left after every victim so far, so an object counts as
         // freed only when this model held its last one.
@@ -311,14 +431,11 @@ impl ModelLedger {
             .map(|(object, share)| (object.as_str(), share.refs))
             .collect();
         let mut victims = Vec::new();
-        for key in keys.iter().rev() {
+        for digest in order {
             if freeable <= target_bytes {
                 break;
             }
-            let entry = &self.manifests[key];
-            if entry.model != model || pinned(key) {
-                continue;
-            }
+            let entry = &self.manifests[digest];
             let mut freed = entry.own_bytes;
             for object in &entry.objects {
                 if let Some(refs) = remaining.get_mut(object.as_str())
@@ -332,7 +449,7 @@ impl ModelLedger {
             }
             freeable = freeable.saturating_sub(freed);
             victims.push(ModelVictim {
-                digest: key.clone(),
+                digest: digest.to_owned(),
                 freed,
             });
         }
@@ -605,13 +722,14 @@ impl HandoffSegmentStore {
         })
     }
 
-    /// Evict the model's least-recently-used inactive manifests until the
-    /// bytes only it occupies are at or below `target_bytes`, from the
-    /// ledger's record of the root: the directory listing orders the records
-    /// by recency and the ledger prices them, so no manifest is parsed.
-    /// Never removes another model's manifest. Returns the model's usage
-    /// afterwards, or `None` when the listing and the ledger disagree, which
-    /// drops the ledger. Callers hold `admission`.
+    /// Evict the model's inactive manifests until the bytes only it occupies
+    /// are at or below `target_bytes`, from the ledger's record of the root:
+    /// the directory listing orders the records by recency, the store's
+    /// eviction ranker orders the victims and the ledger prices them, so no
+    /// manifest is parsed. A chain leaves from its tip, and a record with a
+    /// descendant that stays is kept. Never removes another model's manifest.
+    /// Returns the model's usage afterwards, or `None` when the listing and
+    /// the ledger disagree, which drops the ledger. Callers hold `admission`.
     fn evict_model_from_ledger(
         &self,
         model_identity: &str,
@@ -619,9 +737,13 @@ impl HandoffSegmentStore {
     ) -> Result<Option<u64>> {
         let keys = self.list_manifests()?;
         let Some((before, victims)) = self.model_budget.with_ledger(|ledger| {
-            ledger.plan_model_eviction(model_identity, &keys, target_bytes, |key| {
-                self.is_pinned(key)
-            })
+            ledger.plan_model_eviction(
+                model_identity,
+                &keys,
+                target_bytes,
+                &|key| self.is_pinned(key),
+                self.eviction_ranker.as_ref(),
+            )
         }) else {
             return Ok(None);
         };
@@ -633,6 +755,12 @@ impl HandoffSegmentStore {
                 break;
             }
             let key = &victim.digest;
+            // A reader may have pinned the record since the plan was made.
+            // The figures of the victims after it assumed its removal, and
+            // any of them may extend its chain, so the pass stops here.
+            if self.is_pinned(key) {
+                break;
+            }
             let path = self.manifest_path(key);
             fs::remove_file(&path)
                 .with_context(|| format!("failed to evict manifest {key} for its model budget"))?;
@@ -745,15 +873,16 @@ impl HandoffSegmentStore {
                 *usage.entry(identity.clone()).or_default() += scanned.own_bytes;
                 manifests.insert(
                     scanned.manifest.payload_digest.clone(),
-                    LedgerManifest {
-                        model: identity.clone(),
-                        own_bytes: scanned.own_bytes,
-                        objects: scanned
+                    LedgerManifest::new(
+                        identity,
+                        scanned.own_bytes,
+                        scanned
                             .objects
                             .iter()
                             .map(|(object, _)| object.clone())
                             .collect(),
-                    },
+                        &LedgerRecord::from(&scanned.manifest),
+                    ),
                 );
             }
             for share in scan.objects.values() {
@@ -768,15 +897,13 @@ impl HandoffSegmentStore {
         });
     }
 
-    /// A manifest of `model_identity` is durable under its digest: its own
-    /// `growth` and the objects it references are the model's, and the charge
-    /// that held its pack in flight, when the write carried one, is settled
-    /// as committed in the same step, so no reader sees the pack both
-    /// reserved and recorded.
+    /// A manifest is durable under its digest: its own `growth` and the
+    /// objects it references are its model's, and the charge that held its
+    /// pack in flight, when the write carried one, is settled as committed in
+    /// the same step, so no reader sees the pack both reserved and recorded.
     pub(super) fn record_model_commit(
         &self,
-        model_identity: &str,
-        digest: &str,
+        manifest: &HandoffManifest,
         growth: u64,
         references: &[ObjectRef],
         charge: Option<(u64, &[ObjectRef])>,
@@ -787,13 +914,18 @@ impl HandoffSegmentStore {
                 // pack itself; only the in-flight figure is this process's
                 // own to release.
                 if let Some((bytes, objects)) = charge {
-                    ledger.settle_charge(model_identity, bytes, false, objects);
+                    ledger.settle_charge(&manifest.model_identity, bytes, false, objects);
                 }
                 return;
             }
-            ledger.record_commit(model_identity, digest, growth, references);
+            ledger.record_commit(
+                &manifest.model_identity,
+                &LedgerRecord::from(manifest),
+                growth,
+                references,
+            );
             if let Some((bytes, objects)) = charge {
-                ledger.settle_charge(model_identity, bytes, true, objects);
+                ledger.settle_charge(&manifest.model_identity, bytes, true, objects);
             }
         });
     }
@@ -886,6 +1018,18 @@ fn pack_object(location: &PackedSegmentLocation) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::LruEvictionRanker;
+
+    /// A record the ledger cannot weigh and that begins no chain.
+    fn record(digest: &str) -> LedgerRecord<'_> {
+        LedgerRecord {
+            digest,
+            payload_bytes: 0,
+            token_count: 0,
+            chain_depth: 0,
+            parent: None,
+        }
+    }
 
     #[test]
     fn low_water_follows_the_cap_and_the_requested_percentage() {
@@ -920,7 +1064,7 @@ mod tests {
             ..ModelLedger::default()
         };
         // A is seeded with one manifest and a pack it alone references.
-        ledger.record_commit("A", "a1", 100, &[("pack:a".into(), 1_000)]);
+        ledger.record_commit("A", &record("a1"), 100, &[("pack:a".into(), 1_000)]);
         assert_eq!(ledger.usage_of("A"), 1_100);
         // A's writer holds a second pack in flight: reserved, not yet usage.
         ledger.charge_inflight("A", 500);
@@ -928,7 +1072,7 @@ mod tests {
         assert_eq!(ledger.inflight_of("A"), 500);
         // The manifest naming it lands and the charge settles in one step:
         // the pack is counted once.
-        ledger.record_commit("A", "a2", 50, &[("pack:b".into(), 500)]);
+        ledger.record_commit("A", &record("a2"), 50, &[("pack:b".into(), 500)]);
         ledger.settle_charge("A", 500, true, &[("pack:b".into(), 500)]);
         assert_eq!(ledger.usage_of("A"), 1_650);
         assert_eq!(ledger.inflight_of("A"), 0);
@@ -943,11 +1087,11 @@ mod tests {
         ledger.charge_inflight("A", 400);
         ledger.settle_charge("A", 400, true, &[("pack:d".into(), 400)]);
         assert_eq!(ledger.usage_of("A"), 2_050);
-        ledger.record_commit("A", "a3", 50, &[("pack:d".into(), 400)]);
+        ledger.record_commit("A", &record("a3"), 50, &[("pack:d".into(), 400)]);
         assert_eq!(ledger.usage_of("A"), 2_100);
         assert_eq!(ledger.objects["pack:d"].refs, 1);
         // B references A's first pack: it belongs to neither alone.
-        ledger.record_commit("B", "b1", 80, &[("pack:a".into(), 1_000)]);
+        ledger.record_commit("B", &record("b1"), 80, &[("pack:a".into(), 1_000)]);
         assert_eq!(ledger.usage_of("A"), 1_100);
         assert_eq!(ledger.usage_of("B"), 80);
         // Evicting A's first manifest frees only its own bytes while B still
@@ -972,10 +1116,10 @@ mod tests {
         };
         // Newest first, as the directory lists them: a2 and a3 share a pack
         // with b1; a1 holds a pack of its own.
-        ledger.record_commit("A", "a3", 30, &[("pack:shared".into(), 900)]);
-        ledger.record_commit("B", "b1", 10, &[("pack:shared".into(), 900)]);
-        ledger.record_commit("A", "a2", 20, &[("pack:a".into(), 500)]);
-        ledger.record_commit("A", "a1", 10, &[("pack:a".into(), 500)]);
+        ledger.record_commit("A", &record("a3"), 30, &[("pack:shared".into(), 900)]);
+        ledger.record_commit("B", &record("b1"), 10, &[("pack:shared".into(), 900)]);
+        ledger.record_commit("A", &record("a2"), 20, &[("pack:a".into(), 500)]);
+        ledger.record_commit("A", &record("a1"), 10, &[("pack:a".into(), 500)]);
         let keys = ["a3", "b1", "a2", "a1"].map(String::from);
         // Usage: A holds a3, a2, a1 and pack:a alone: 30 + 20 + 10 + 500 =
         // 560; the shared pack is nobody's.
@@ -984,7 +1128,7 @@ mod tests {
         // a2 still references pack:a; a2 then frees 20 and, with pack:a out
         // of references, its 500. That reaches 30, so a3 and b1 stay.
         let (before, victims) = ledger
-            .plan_model_eviction("A", &keys, 100, |_| false)
+            .plan_model_eviction("A", &keys, 100, &|_| false, &LruEvictionRanker)
             .expect("the listing matches the ledger");
         assert_eq!(before, 560);
         let order: Vec<&str> = victims
@@ -1003,7 +1147,7 @@ mod tests {
         // A while it lives: a2 then frees only its own 20, a3 its 30, and the
         // pass cannot reach the target.
         let (after, victims) = ledger
-            .plan_model_eviction("A", &keys, 100, |key| key == "a1")
+            .plan_model_eviction("A", &keys, 100, &|key| key == "a1", &LruEvictionRanker)
             .expect("the listing matches the ledger");
         assert_eq!(after, 560);
         let order: Vec<&str> = victims
@@ -1022,9 +1166,111 @@ mod tests {
         let stray = ["a3", "b1", "a2", "a1", "stray"].map(String::from);
         assert!(
             ledger
-                .plan_model_eviction("A", &stray, 0, |_| false)
+                .plan_model_eviction("A", &stray, 0, &|_| false, &LruEvictionRanker)
                 .is_none()
         );
         assert!(!ledger.valid);
+    }
+
+    #[test]
+    fn an_eviction_plan_follows_the_ranker_and_keeps_a_parent_while_its_tip_stays() {
+        /// Largest payload first; ties go to the least recently used.
+        #[derive(Debug)]
+        struct LargestFirstRanker;
+        impl L3EvictionRanker for LargestFirstRanker {
+            fn rank_victims(&self, candidates: &mut [L3EvictionCandidate]) {
+                candidates.sort_by(|left, right| {
+                    right
+                        .payload_bytes
+                        .cmp(&left.payload_bytes)
+                        .then_with(|| left.recency_rank.cmp(&right.recency_rank))
+                });
+            }
+        }
+
+        /// Names records the store does not hold, as a faulty ranker might.
+        #[derive(Debug)]
+        struct ForgettingRanker;
+        impl L3EvictionRanker for ForgettingRanker {
+            fn rank_victims(&self, candidates: &mut [L3EvictionCandidate]) {
+                for candidate in candidates.iter_mut() {
+                    candidate.payload_digest = String::new();
+                }
+            }
+        }
+
+        let mut ledger = ModelLedger {
+            valid: true,
+            ..ModelLedger::default()
+        };
+        // Oldest first: `root` began a chain `tip` extends, sharing its pack;
+        // `big` stands alone with the largest payload.
+        let root = LedgerRecord {
+            digest: "root",
+            payload_bytes: 1_000,
+            token_count: 100,
+            chain_depth: 0,
+            parent: None,
+        };
+        let tip = LedgerRecord {
+            digest: "tip",
+            payload_bytes: 1_000,
+            token_count: 200,
+            chain_depth: 1,
+            parent: Some("root"),
+        };
+        let big = LedgerRecord {
+            digest: "big",
+            payload_bytes: 4_000,
+            token_count: 300,
+            chain_depth: 0,
+            parent: None,
+        };
+        ledger.record_commit("A", &root, 10, &[("pack:root".into(), 1_000)]);
+        ledger.record_commit(
+            "A",
+            &tip,
+            10,
+            &[("pack:root".into(), 1_000), ("pack:tip".into(), 1_000)],
+        );
+        ledger.record_commit("A", &big, 20, &[("pack:big".into(), 2_000)]);
+        let keys = ["big", "tip", "root"].map(String::from);
+        assert_eq!(ledger.usage_of("A"), 4_040);
+        let ranker = LargestFirstRanker;
+        // Largest first. While the tip is pinned its parent stays, so only
+        // `big` can leave.
+        let (before, victims) = ledger
+            .plan_model_eviction("A", &keys, 0, &|key| key == "tip", &ranker)
+            .expect("the listing matches the ledger");
+        assert_eq!(before, 4_040);
+        assert_eq!(digests(&victims), ["big"]);
+        assert_eq!(freed(&victims), [2_020]);
+        // Released, the chain leaves from its tip after `big`: the tip frees
+        // its own pack while `root` still references theirs, then `root`
+        // frees it.
+        let (_, victims) = ledger
+            .plan_model_eviction("A", &keys, 0, &|_| false, &ranker)
+            .expect("the listing matches the ledger");
+        assert_eq!(digests(&victims), ["big", "tip", "root"]);
+        assert_eq!(freed(&victims), [2_020, 1_010, 1_010]);
+        // A ranker that names nothing the store holds falls back to
+        // oldest-first LRU, the chain still leaving from its tip where its
+        // root was preferred.
+        let (_, victims) = ledger
+            .plan_model_eviction("A", &keys, 0, &|_| false, &ForgettingRanker)
+            .expect("the listing matches the ledger");
+        assert_eq!(digests(&victims), ["tip", "root", "big"]);
+        assert_eq!(freed(&victims), [1_010, 1_010, 2_020]);
+    }
+
+    fn digests(victims: &[ModelVictim]) -> Vec<&str> {
+        victims
+            .iter()
+            .map(|victim| victim.digest.as_str())
+            .collect()
+    }
+
+    fn freed(victims: &[ModelVictim]) -> Vec<u64> {
+        victims.iter().map(|victim| victim.freed).collect()
     }
 }
