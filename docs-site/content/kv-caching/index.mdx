@@ -107,14 +107,19 @@ whole. Set `prefix_cache_record_format = "full-snapshot"` to write whole
 prefixes.
 
 Capture normally waits for an idle runtime. On a busy server, set
-`prefix_cache_turn_persistence = "turn-end"` to also capture the prefix of each
-finished assistant turn at once, so the next turn of the same conversation
-restores from disk even after the resident entry is evicted. Turns shorter
-than `prefix_cache_turn_persist_min_tokens` (default:
-`prefix_cache_min_tokens`), turns the disk tier already holds in full, and
-turns whose whole-prefix size exceeds `prefix_cache_turn_persist_budget`
-(default: 1 GiB) are left to the idle capture. `"off"` never captures, while
-restore from existing records keeps working.
+`prefix_cache_turn_persistence = "turn-end"` to also offer the prefix of each
+finished assistant turn at once, as work the step policy runs ahead of idle
+captures and behind waiting prompts, so the next turn of the same conversation
+restores from disk even after the resident entry is evicted. The offer reads
+nothing from disk: the capture's own ancestor probe finds whether a durable
+record already covers the prefix, in which case nothing is written, or whether
+the new tokens extend a shorter one as a delta. A turn shorter than
+`prefix_cache_min_tokens`, or one the client cancelled, is left to the idle
+capture. `"off"` never captures, the shutdown flush included, while restore
+from existing records keeps working. After a restart, a standalone stage finds
+the record under any longer prompt; a split pipeline reopens every stage at
+the prompt's shared checkpoint, so there the next prompt must be long enough
+for that checkpoint to cover the record.
 
 Bound finished requests' attention retention with
 `--prefix-cache-retention-tokens` (16,384 by default), and bound entries with
