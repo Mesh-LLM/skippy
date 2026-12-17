@@ -241,18 +241,9 @@ impl KvStageIntegration {
     fn prepare_native_offload_target(
         &self,
         identity: &PrefillKvIdentity,
-    ) -> Option<(
-        DurableSpillSender,
-        MemoryCacheCapabilities,
-        NativeOffloadClaim,
-    )> {
-        let sender = self
-            .exact_state_record_worker
-            .durable_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()?;
+    ) -> Option<(MemoryCacheCapabilities, NativeOffloadClaim)> {
         let capabilities = self.loaded_memory_cache?;
+        let sender = self.durable_spill_sender()?;
         if self.l3.is_none()
             || sender.has_native_checkpoint(&identity.namespace, &identity.token_ids)
         {
@@ -263,7 +254,19 @@ impl KvStageIntegration {
             &identity.namespace,
             &identity.token_ids,
         )?;
-        Some((sender, capabilities, claim))
+        Some((capabilities, claim))
+    }
+
+    /// The record writer's durable-spill sender, for the step that reserves
+    /// or sends with it. A paused capture keeps no clone: the cache can lose
+    /// its last owner on this scheduler thread, and its drop joins the spill
+    /// worker before the paused captures are dropped.
+    fn durable_spill_sender(&self) -> Option<DurableSpillSender> {
+        self.exact_state_record_worker
+            .durable_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn capture_resident_full_state(
@@ -272,7 +275,10 @@ impl KvStageIntegration {
         identity: &PrefillKvIdentity,
         entry: RadixResidentEntry,
     ) -> Result<bool> {
-        let Some((sender, _, claim)) = self.prepare_native_offload_target(identity) else {
+        let Some(sender) = self.durable_spill_sender() else {
+            return Ok(false);
+        };
+        let Some((_, claim)) = self.prepare_native_offload_target(identity) else {
             return Ok(false);
         };
         // A page leaves out cell tiers beside the attention cells, so whole state is
@@ -311,8 +317,7 @@ impl KvStageIntegration {
         identity: &PrefillKvIdentity,
         entry: RadixResidentEntry,
     ) -> Result<CaptureStart> {
-        let Some((sender, capabilities, claim)) = self.prepare_native_offload_target(identity)
-        else {
+        let Some((capabilities, claim)) = self.prepare_native_offload_target(identity) else {
             return Ok(CaptureStart::Stopped);
         };
         let sequence = entry.seq_id;
@@ -354,7 +359,6 @@ impl KvStageIntegration {
                     entry,
                     full_desc,
                     recurrent_bytes,
-                    sender,
                     claim,
                     result: receiver,
                 })));
@@ -368,7 +372,6 @@ impl KvStageIntegration {
                 entry,
                 full_desc,
                 recurrent_bytes,
-                sender,
                 claim,
             },
             Ancestor::None,
@@ -449,7 +452,6 @@ impl KvStageIntegration {
             entry,
             full_desc,
             recurrent_bytes,
-            sender,
             claim,
         } = prefix;
         // The bytes this capture holds: the rows beyond the ancestor, or the
@@ -483,7 +485,10 @@ impl KvStageIntegration {
         // Reserve room for simultaneous source slices and their assembled
         // payload. The serving scheduler never allocates the assembled copy.
         let reserved = 2 * bytes;
-        let Some(reservation) = sender.try_reserve(reserved) else {
+        let Some(reservation) = self
+            .durable_spill_sender()
+            .and_then(|sender| sender.try_reserve(reserved))
+        else {
             return Ok(CaptureStart::Stopped);
         };
         let (capture_from, chain) = plan
@@ -548,13 +553,14 @@ impl NativePrefixCapture {
 }
 
 /// A capture whose durable ancestor is being located on another thread. The
-/// offload claim and the writer's sender are held across the probe, so a
-/// second offer of the same prefix waits rather than racing it.
+/// offload claim is held across the probe, so a second offer of the same
+/// prefix waits rather than racing it; the spill sender is not, so a probe
+/// still pending when the cache drops leaves the spill worker's channel
+/// closed.
 pub(super) struct AncestorProbe {
     entry: RadixResidentEntry,
     full_desc: Option<RuntimeKvPageDesc>,
     recurrent_bytes: usize,
-    sender: DurableSpillSender,
     claim: NativeOffloadClaim,
     result: std::sync::mpsc::Receiver<Ancestor>,
 }
@@ -565,7 +571,6 @@ struct DescribedPrefix {
     entry: RadixResidentEntry,
     full_desc: Option<RuntimeKvPageDesc>,
     recurrent_bytes: usize,
-    sender: DurableSpillSender,
     claim: NativeOffloadClaim,
 }
 
@@ -600,7 +605,6 @@ impl From<Box<AncestorProbe>> for DescribedPrefix {
             entry,
             full_desc,
             recurrent_bytes,
-            sender,
             claim,
             result: _,
         } = *probe;
@@ -608,7 +612,6 @@ impl From<Box<AncestorProbe>> for DescribedPrefix {
             entry,
             full_desc,
             recurrent_bytes,
-            sender,
             claim,
         }
     }
