@@ -87,6 +87,22 @@ impl AttentionCapture {
         self.page.payload_bytes
     }
 
+    /// The bytes copied so far.
+    pub(super) fn copied_bytes(&self) -> u64 {
+        self.parts.iter().map(|(_, part)| part.copied_bytes()).sum()
+    }
+
+    /// The bytes `step` copies next: the first part with a range left.
+    pub(super) fn next_step_bytes(&self) -> Option<u64> {
+        let (_, part) = self
+            .parts
+            .iter()
+            .find(|(_, part)| part.next_range().is_some())?;
+        part.range_bytes(&part.next_range()?)
+            .ok()
+            .map(|bytes| bytes as u64)
+    }
+
     pub(super) fn assemble(self) -> Result<Vec<u8>> {
         let mut parts = self.parts.into_iter();
         let (_, first) = parts
@@ -158,6 +174,10 @@ impl KvCaptureChunks {
             runs: [(layers, key), (values, stride), (layers, index)],
             chunks: Vec::new(),
         })
+    }
+
+    fn copied_bytes(&self) -> u64 {
+        self.chunks.iter().map(|chunk| chunk.len() as u64).sum()
     }
 
     pub(super) fn next_range(&self) -> Option<Range<u64>> {

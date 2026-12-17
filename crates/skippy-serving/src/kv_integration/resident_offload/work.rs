@@ -2,11 +2,14 @@
 //! leave L1 between steps. Its eviction cancels the unfinished copy and never
 //! runs or waits for the exporter.
 
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::ControlFlow;
 
 use anyhow::{Context, bail, ensure};
 use skippy_cache::{ChainRef, L3Location, L3Tier};
 use skippy_protocol::L3RecordFormat;
+
+use crate::runtime_state::PrefixCaptureShape;
 
 use super::kv_chunks::AttentionCapture;
 use super::*;
@@ -68,6 +71,26 @@ impl NativeCapturePayload {
             + self.recurrent_bytes as u64
     }
 
+    fn copied_bytes(&self) -> u64 {
+        self.attention
+            .as_ref()
+            .map_or(0, AttentionCapture::copied_bytes)
+            + self.recurrent_copied as u64
+    }
+
+    /// The bytes `step` copies next: the attention range it is on, or the
+    /// recurrent state once the attention bytes are complete.
+    fn step_bytes(&self) -> u64 {
+        if let Some(bytes) = self
+            .attention
+            .as_ref()
+            .and_then(AttentionCapture::next_step_bytes)
+        {
+            return bytes;
+        }
+        (self.recurrent_bytes - self.recurrent_copied).min(CAPTURE_STEP_BYTES) as u64
+    }
+
     pub(in crate::kv_integration) fn assemble(mut self) -> Result<ExactStatePayload> {
         ensure!(
             self.recurrent_copied == self.recurrent_bytes,
@@ -103,7 +126,7 @@ impl KvStageIntegration {
         session: &str,
         identity: &PrefillKvIdentity,
         state: &mut Option<PrefixCapture>,
-    ) -> Result<ControlFlow<bool>> {
+    ) -> Result<ControlFlow<bool, CaptureProgress>> {
         let entry = self
             .radix
             .lock()
@@ -124,11 +147,11 @@ impl KvStageIntegration {
                     match self.describe_prefix_capture(runtime, session, identity, entry)? {
                         CaptureStart::Probing(probe) => {
                             *state = Some(PrefixCapture::Probing(probe));
-                            ControlFlow::Continue(())
+                            nothing_copied()
                         }
                         CaptureStart::Running(capture) => {
                             *state = Some(PrefixCapture::Running(capture));
-                            ControlFlow::Continue(())
+                            nothing_copied()
                         }
                         CaptureStart::Durable => ControlFlow::Break(true),
                         CaptureStart::Stopped => ControlFlow::Break(false),
@@ -142,7 +165,7 @@ impl KvStageIntegration {
                 let ancestor = match probe.result.try_recv() {
                     Ok(ancestor) => ancestor,
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        return Ok(ControlFlow::Continue(()));
+                        return Ok(nothing_copied());
                     }
                     // The probe thread ended without an answer: capture whole.
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => Ancestor::None,
@@ -163,7 +186,7 @@ impl KvStageIntegration {
                         CaptureStart::Probing(_) => ControlFlow::Break(false),
                         CaptureStart::Running(capture) => {
                             *state = Some(PrefixCapture::Running(capture));
-                            ControlFlow::Continue(())
+                            nothing_copied()
                         }
                         CaptureStart::Durable => ControlFlow::Break(true),
                         CaptureStart::Stopped => ControlFlow::Break(false),
@@ -174,8 +197,12 @@ impl KvStageIntegration {
                 if capture.entry.seq_id != entry.seq_id || capture.entry.page_id != entry.page_id {
                     return Ok(ControlFlow::Break(false));
                 }
+                let copied_before = capture.payload.copied_bytes();
                 if capture.payload.step(runtime, session, entry.seq_id)? {
-                    return Ok(ControlFlow::Continue(()));
+                    return Ok(ControlFlow::Continue(CaptureProgress {
+                        copied: capture.payload.copied_bytes() - copied_before,
+                        next: capture.offer(identity.token_ids.len()),
+                    }));
                 }
             }
         }
@@ -479,11 +506,45 @@ impl KvStageIntegration {
     }
 }
 
+/// What a capture step copied, and what its next step copies once the
+/// capture knows it: the step planner's view of the capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::kv_integration) struct CaptureProgress {
+    pub copied: u64,
+    pub next: Option<PrefixCaptureShape>,
+}
+
+fn nothing_copied() -> ControlFlow<bool, CaptureProgress> {
+    ControlFlow::Continue(CaptureProgress {
+        copied: 0,
+        next: None,
+    })
+}
+
 /// A durable capture in progress: the ancestor being located off the runtime
 /// lock, or the prefix being copied step by step.
 pub(super) enum PrefixCapture {
     Probing(Box<AncestorProbe>),
     Running(Box<NativePrefixCapture>),
+}
+
+impl NativePrefixCapture {
+    /// What the next step copies. A capture extends the ancestor its chain
+    /// names only while that record holds fewer tokens than this one.
+    fn offer(&self, tokens: usize) -> Option<PrefixCaptureShape> {
+        let tokens = NonZeroUsize::new(tokens)?;
+        Some(PrefixCaptureShape {
+            tokens,
+            bytes: NonZeroU64::new(self.payload.step_bytes())?,
+            parent_tokens: self
+                .chain
+                .as_ref()
+                .map(|chain| chain.parent_token_count)
+                .and_then(|parent_tokens| usize::try_from(parent_tokens).ok())
+                .and_then(NonZeroUsize::new)
+                .filter(|parent_tokens| parent_tokens.get() < tokens.get()),
+        })
+    }
 }
 
 /// A capture whose durable ancestor is being located on another thread. The

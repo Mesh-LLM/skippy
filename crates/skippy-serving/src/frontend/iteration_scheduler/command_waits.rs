@@ -7,8 +7,24 @@ use super::*;
 use crate::runtime_state::panic_recovery::try_lock_runtime;
 use skippy_protocol::WaitSessions;
 
+/// One capture step under the runtime lock: through the step policy when one
+/// plans steps, as before otherwise. Says whether a step ran.
+fn step_prefix_capture(
+    planner: Option<&mut StepPlannerState>,
+    runtime: &mut RuntimeState,
+    queue: &VecDeque<DirectIteration>,
+    limits: BatchLimits,
+) -> bool {
+    match planner {
+        Some(planner) => planner.run_capture_step(runtime, queue, limits),
+        None => runtime.run_prefix_capture_step().is_some(),
+    }
+}
+
 impl SchedulerWorker {
-    /// Give already-queued requests priority over the next checkpoint copy.
+    /// Give already-queued requests priority over the next checkpoint copy:
+    /// a command is handled first, and a queued prompt runs before a capture
+    /// step, as the step policy would hold a background capture for it anyway.
     pub(super) fn run_prefix_capture_after_work(&mut self) -> bool {
         let Some(mut runtime) = try_lock_runtime(&self.runtime) else {
             return true;
@@ -28,14 +44,36 @@ impl SchedulerWorker {
                 true
             }
             Err(std_mpsc::TryRecvError::Empty) => {
-                runtime.run_prefix_capture_step();
+                if self
+                    .direct_iterations
+                    .iter()
+                    .any(|request| matches!(request.work, IterationWork::Prompt(_)))
+                {
+                    return true;
+                }
+                let limits = self.batch_limits();
+                step_prefix_capture(
+                    self.step_planner.as_mut(),
+                    &mut runtime,
+                    &self.direct_iterations,
+                    limits,
+                );
                 true
             }
         }
     }
 
     fn advance_prefix_capture(&mut self) -> bool {
-        try_lock_runtime(&self.runtime).is_some_and(|mut runtime| runtime.run_prefix_capture_step())
+        let Some(mut runtime) = try_lock_runtime(&self.runtime) else {
+            return false;
+        };
+        let limits = self.batch_limits();
+        step_prefix_capture(
+            self.step_planner.as_mut(),
+            &mut runtime,
+            &self.direct_iterations,
+            limits,
+        )
     }
 
     /// Advance pending checkpoint copies while idle, checking for requests

@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result};
 use skippy_cache::ExactStatePayload;
+use skippy_scheduler::step_plan::CacheRestoreShape;
 
 use crate::runtime_state::RuntimeState;
 
@@ -1154,13 +1155,20 @@ impl KvStageIntegration {
             fill.payload.byte_len()
         };
         let payload_kind = fill.payload.kind();
-        let restore_cost = lookup_started.elapsed().as_secs_f64() * 1_000.0;
+        let restore_took = lookup_started.elapsed();
+        runtime.note_restore(
+            CacheRestoreShape {
+                bytes: logical_bytes,
+                chain_depth: fill.chain_depth,
+            },
+            restore_took,
+        );
         l3.benefit_observe_l3_restore(
             &identity.namespace,
             &identity.token_ids[..token_count as usize],
             location,
             cold_prefill_cost,
-            restore_cost,
+            restore_took.as_secs_f64() * 1_000.0,
         );
         let resident = self.records_resident_prefixes();
         let tokens = &identity.token_ids[..token_count as usize];
