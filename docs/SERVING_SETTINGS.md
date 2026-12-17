@@ -463,6 +463,12 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--prefix-cache-disk-budget` | `prefix_cache_disk_budget` | Cap on this model's own records in the disk cache: `auto` (default) or a fixed IEC size. Requires `--kv-cache-disk`; never evicts another model's records. |
 | `--prefix-cache-disk-low-water` | `prefix_cache_disk_low_water` | Percent of the per-model disk budget a model evicts its own records down to, 1-99. Default 75. |
 
+A prepared stage config omits the `prefix_cache_flush_*` keys while they hold
+their defaults, so this version's default config still parses in a server that
+predates them. A config that sets a non-default flush value is rejected by
+that older strict reader; remove those keys or revert the server version
+before rolling back.
+
 ### [scheduling]
 
 | CLI flag | TOML key | Purpose |

@@ -150,15 +150,17 @@ cache miss and cold prefill, rather than an inference failure.
 When the model unloads or the server stops, the scheduler flushes the retained
 prefixes that are still hot before it releases the runtime: ordered by
 recompute cost, then length, then recency, skipping prefixes a durable record
-already covers. The flush is bounded. It offers at most
-`prefix_cache_flush_budget` (default 1 GiB) of capture bytes and stops at
-`prefix_cache_flush_timeout` (default 5000 ms) of wall clock, counting what it
-captured, skipped as durable, too short, or over budget, and what failed. The
-durable writer then drains the queued records before the stage goes away, and
-a server stop waits for it; a process killed before that leaves only the
-records whose manifests committed. The flush is on by default and inert
-without the disk tier; `--prefix-cache-flush-on-shutdown=false` turns it off,
-and a prefix evicted or superseded before its turn is still a cache miss.
+already covers. The flush is bounded. It measures each retained prefix's
+export size, offers at most `prefix_cache_flush_budget` (default 1 GiB) of
+those bytes, and checks `prefix_cache_flush_timeout` (default 5000 ms) between
+capture steps, so one step already running finishes before the flush stops.
+It counts what it captured, skipped as durable, too short, or over budget, and
+what failed. The durable writer then drains the queued records for up to five
+seconds; a server stop waits for that drain, and a write still running when
+the bound passes is left behind with only its committed manifests surviving.
+The flush is on by default and inert without the disk tier;
+`--prefix-cache-flush-on-shutdown=false` turns it off, and a prefix evicted or
+superseded before its turn is still a cache miss.
 
 Every model served from one cache root shares the node-wide
 `--kv-cache-disk` budget. `--prefix-cache-disk-budget` additionally caps what

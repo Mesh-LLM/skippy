@@ -152,9 +152,11 @@ impl DurableSpillSender {
     }
 
     ///
-    /// `wait_until` bounds how long a full queue is retried. The idle capture
-    /// path passes `None` and drops the copy; a shutdown flush, which has
-    /// nowhere to try again, waits for the writer instead.
+    /// `wait_until` bounds how long a full queue is retried, and an expired
+    /// deadline refuses the copy even when the queue has room. The idle
+    /// capture path passes `None` and drops the copy when the queue is full;
+    /// a shutdown flush, which has nowhere to try again, waits for the writer
+    /// instead.
     pub(in crate::kv_integration) fn send_reserved(
         &self,
         pending: PendingDurableSpill,
@@ -173,6 +175,9 @@ impl DurableSpillSender {
         let Some(deadline) = wait_until else {
             return self.tx.try_send(queued).is_ok();
         };
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
         loop {
             match self.tx.try_send(queued) {
                 Ok(()) => return true,

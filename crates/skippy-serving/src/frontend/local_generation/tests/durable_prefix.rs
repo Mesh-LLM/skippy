@@ -105,22 +105,19 @@ fn shutdown_flush_makes_hot_prefix_survive_restart() -> Result<()> {
                 .collect::<Result<Vec<_>>>()?;
         }
         drop(kv);
-        if backend
+        let durable_before_shutdown = backend
             .kv
             .as_ref()
             .unwrap()
             .l3
             .as_ref()
             .unwrap()
-            .locate_longest(&stored.namespace, &tokens, 1)?
-            .is_some()
-        {
-            eprintln!(
-                "SKIP: the idle capture already persisted the {}-token prefix before shutdown",
-                tokens.len()
-            );
-            return Ok(());
-        }
+            .locate_longest(&stored.namespace, &tokens, 1)?;
+        assert!(
+            durable_before_shutdown.is_none(),
+            "the cancelled idle capture must leave the {}-token prefix non-durable before shutdown: {durable_before_shutdown:?}",
+            tokens.len()
+        );
         let stopped = Instant::now();
         // Dropping the backend stops its scheduler, whose shutdown flush
         // offers the hot prefix, then drains the durable writer.

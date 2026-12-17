@@ -938,8 +938,11 @@ pub struct StageKvCacheConfig {
     /// Whether a model unload or server stop copies hot resident prefixes to
     /// the disk tier before the runtime goes away. The copy is bounded by
     /// `flush_budget_bytes` and `flush_timeout_ms`. It costs nothing without
-    /// an active disk tier.
-    #[serde(default = "default_true")]
+    /// an active disk tier. Default settings serialize without the flush
+    /// fields so an older strict reader can still load the file; changing a
+    /// flush setting adds keys that reader rejects, so remove them (or keep
+    /// the defaults) before rolling back.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub flush_on_shutdown: bool,
     /// Capture bytes one shutdown flush may offer in total; None uses 1 GiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1126,6 +1129,10 @@ fn default_kv_cache_shared_record_limit() -> u64 {
 
 fn default_true() -> bool {
     true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn default_ctx_size() -> u32 {
@@ -1375,6 +1382,28 @@ mod operator_cache_config_tests {
             "mode": "lookup-record", "max_entries": 32, "max_bytes": 1024,
         });
         assert!(serde_json::from_value::<StageConfig>(resources).is_ok());
+    }
+
+    #[test]
+    fn default_shutdown_flush_settings_keep_an_older_reader_compatible() {
+        let default: StageKvCacheConfig =
+            serde_json::from_str(r#"{"mode":"lookup-record"}"#).unwrap();
+        assert!(default.flush_on_shutdown);
+        let value = serde_json::to_value(&default).unwrap();
+        assert!(value.get("flush_on_shutdown").is_none());
+        assert!(value.get("flush_budget_bytes").is_none());
+        assert!(value.get("flush_timeout_ms").is_none());
+
+        let mut changed = default;
+        changed.flush_on_shutdown = false;
+        changed.flush_budget_bytes = NonZeroU64::new(64);
+        changed.flush_timeout_ms = NonZeroU64::new(250);
+        let value = serde_json::to_value(&changed).unwrap();
+        assert_eq!(value["flush_on_shutdown"], serde_json::json!(false));
+        assert_eq!(value["flush_budget_bytes"], serde_json::json!(64));
+        assert_eq!(value["flush_timeout_ms"], serde_json::json!(250));
+        let round: StageKvCacheConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(round, changed);
     }
 }
 

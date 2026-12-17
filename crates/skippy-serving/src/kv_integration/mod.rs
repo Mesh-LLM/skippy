@@ -1555,6 +1555,47 @@ mod exact_state_record_queue_tests {
     }
 
     #[test]
+    fn final_worker_owner_bounds_drop_and_leaves_running_worker_resources_alive() {
+        use std::time::{Duration, Instant};
+
+        let (sender, receiver) = sync_channel(1);
+        let release = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_release = release.clone();
+        let worker_finished = finished.clone();
+        let held = Arc::new(());
+        let worker_held = held.clone();
+        let task = std::thread::spawn(move || {
+            while !worker_release.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            drop(worker_held);
+            drop(receiver);
+            worker_finished.store(true, Ordering::Release);
+        });
+        let worker = ExactStateRecordWorker::new(sender, task, None, None)
+            .with_drain_timeout(Duration::from_millis(20));
+
+        let started = Instant::now();
+        drop(worker);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "drop must not wait without bound for a stalled writer"
+        );
+        assert!(
+            Arc::strong_count(&held) >= 2,
+            "the detached worker must keep owning what its unfinished write uses"
+        );
+
+        release.store(true, Ordering::Release);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !finished.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "detached worker did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
     fn queue_is_bounded_in_bytes_not_entries() {
         let (sender, _receiver) = sync_channel(EXACT_STATE_RECORD_CAPACITY);
         let inflight = Mutex::new(BTreeSet::from(["a".to_string(), "b".to_string()]));

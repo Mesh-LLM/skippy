@@ -268,7 +268,14 @@ impl KvStageIntegration {
     ) -> Option<(MemoryCacheCapabilities, NativeOffloadClaim)> {
         let capabilities = self.loaded_memory_cache?;
         let sender = self.durable_spill_sender()?;
-        if self.l3.is_none() || sender.has_native_checkpoint(namespace, token_ids) {
+        self.l3.as_ref()?;
+        // The recorded-checkpoint hint is not invalidated by L3 eviction, so
+        // it only skips a capture the durable tier still confirms.
+        if sender.has_native_checkpoint(namespace, token_ids)
+            && self
+                .durable_covering_len(namespace, token_ids, capabilities.resident_attention)
+                .is_some()
+        {
             return None;
         }
         let claim = NativeOffloadClaim::acquire(&self.inflight_records, namespace, token_ids)?;
@@ -285,6 +292,28 @@ impl KvStageIntegration {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Length of the longest durable record covering `token_ids`, verified
+    /// against the L3 index. A record only covers the prefix when its payload
+    /// restores the representation the caller expects: a native-KV consumer
+    /// needs a native passthrough or cachegen page, not a recurrent-only one.
+    pub(super) fn durable_covering_len(
+        &self,
+        namespace: &str,
+        token_ids: &[i32],
+        expects_native_kv: bool,
+    ) -> Option<u64> {
+        let location = self
+            .l3
+            .as_ref()?
+            .locate_longest(namespace, token_ids, 1)
+            .ok()
+            .flatten()?;
+        let restorable =
+            !expects_native_kv || location.native_kv_passthrough || location.cachegen_kv;
+        (restorable && location.token_count >= token_ids.len() as u64)
+            .then_some(location.token_count)
     }
 
     fn capture_resident_full_state(
