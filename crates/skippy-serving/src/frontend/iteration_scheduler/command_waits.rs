@@ -86,8 +86,10 @@ impl SchedulerWorker {
     /// Advance pending checkpoint copies while idle, checking for requests
     /// before every bounded step. A copying step repeats without pausing; a
     /// step that ran without copying — an ancestor probe pending on its
-    /// thread — waits briefly for a command between tries so the loop never
-    /// spins hot. When no copy can run at all, block for commands.
+    /// thread — waits briefly for a command and hands control back to the
+    /// scheduler either way, so a command received while waiting runs
+    /// before the next probe check. When no copy can run at all, block for
+    /// commands.
     pub(super) fn wait_idle(&mut self) -> bool {
         loop {
             match self.commands.try_recv() {
@@ -100,13 +102,15 @@ impl SchedulerWorker {
                 }
                 Err(std_mpsc::TryRecvError::Empty) => match self.advance_prefix_capture() {
                     Some(copied) if copied > 0 => {}
+                    // Returning here is what runs a command the wait received:
+                    // handling it queued work the scheduler owes, and staying in
+                    // this loop would leave it queued until another command
+                    // happened to arrive.
                     Some(_) => {
-                        if !self.wait_for_scheduler_command(
+                        return self.wait_for_scheduler_command(
                             "stage.scheduler_capture_wait",
                             CAPTURE_STEP_WAIT,
-                        ) {
-                            return false;
-                        }
+                        );
                     }
                     None => break,
                 },
