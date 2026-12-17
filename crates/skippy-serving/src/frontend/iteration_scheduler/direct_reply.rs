@@ -81,6 +81,17 @@ impl DirectReply {
         true
     }
 
+    #[cfg(test)]
+    pub(super) fn is_stopped(&self) -> bool {
+        matches!(
+            self.0,
+            Some(ReplyKind::Stream {
+                ref continuation,
+                ..
+            }) if continuation.stop.load(Ordering::Acquire)
+        )
+    }
+
     /// Answers the request.
     pub(super) fn send(mut self, result: InferenceResult<SchedulerIterationOutcome>) {
         match self.0.take() {

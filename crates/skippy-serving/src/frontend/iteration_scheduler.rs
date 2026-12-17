@@ -1131,15 +1131,25 @@ impl IterationScheduler {
                     return Ok(undelivered_tokens);
                 }
                 Ok(DirectDecodeEvent::Error(error)) => {
-                    return Err(pending_error.unwrap_or(error));
+                    if let Some(error) = pending_error {
+                        return Err(error);
+                    }
+                    if stopped {
+                        return Ok(undelivered_tokens);
+                    }
+                    return Err(error);
                 }
                 Err(std_mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std_mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(pending_error.unwrap_or_else(|| {
-                        InferenceError::backend(
-                            "iteration scheduler stopped before decode stream completed",
-                        )
-                    }));
+                    if let Some(error) = pending_error {
+                        return Err(error);
+                    }
+                    if stopped {
+                        return Ok(undelivered_tokens);
+                    }
+                    return Err(InferenceError::backend(
+                        "iteration scheduler stopped before decode stream completed",
+                    ));
                 }
             }
         }
