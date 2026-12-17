@@ -1,4 +1,4 @@
-From b8b3354fd8824a2b04af6990e6ee80c2e195128b Mon Sep 17 00:00:00 2001
+From 4232e00a50f2d5281bc2941aa69e8c4abdaf875c Mon Sep 17 00:00:00 2001
 From: Skippy <skippy@mesh-llm.dev>
 Date: Mon, 7 Dec 2026 18:51:52 -0600
 Subject: [PATCH] ggml-metal: compute receipt BLAKE3 digests on GPU
@@ -23,7 +23,7 @@ fallback slots do not re-zero large blocks on decode-to-prefill transitions.
  create mode 100644 ggml/src/ggml-metal/kernels/receipt_digest.metal
 
 diff --git a/ggml/src/ggml-metal/CMakeLists.txt b/ggml/src/ggml-metal/CMakeLists.txt
-index bcd43abd6..ff6252930 100644
+index c3d0e26b6eef59fa4a4ffd7cf2ec492ba858b672..47c607fab6ca02618ab119d86177626743476895 100644
 --- a/ggml/src/ggml-metal/CMakeLists.txt
 +++ b/ggml/src/ggml-metal/CMakeLists.txt
 @@ -39,6 +39,7 @@ set(METALLIB_KERNELS_FA_SHARED
@@ -32,10 +32,10 @@ index bcd43abd6..ff6252930 100644
      kernels/cachegen.metal
 +    kernels/receipt_digest.metal
      kernels/fa_aux.metal
+     kernels/fa_f8_e4m3.metal
      kernels/fa_f16.metal
-     kernels/fa_f32.metal
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.h b/ggml/src/ggml-metal/ggml-metal-context.h
-index a7884d529..d9fd75c96 100644
+index a7884d529b0a3067647fefb423a56dc3501958cf..d9fd75c964807ad5ad6424cca677e91bca2dfb35 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.h
 +++ b/ggml/src/ggml-metal/ggml-metal-context.h
 @@ -29,6 +29,14 @@ void             ggml_metal_graph_optimize(ggml_metal_t ctx, struct ggml_cgraph
@@ -54,10 +54,10 @@ index a7884d529..d9fd75c96 100644
  ggml_metal_event_t ggml_metal_get_ev_cpy(ggml_metal_t ctx);
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index b96237a8c..5f49ca4b3 100644
+index b96237a8c89a9b51ecce87ff2a722e90cf3cf61a..5f49ca4b34af67e6133074e632bbc54936b29268 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
-@@ -92,6 +92,16 @@
+@@ -92,6 +92,16 @@ struct ggml_metal {
      // once set, graph_compute will return GGML_STATUS_FAILED until the backend is recreated
      bool has_error;
  
@@ -388,7 +388,7 @@ index b96237a8c..5f49ca4b3 100644
 +    return true;
 +}
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 4123bf4c0..989274aef 100644
+index 455b38bf928589202b8ef94a761ddecdbe168cfd..8bcb1320c79bcbd4eb1dd96168c710ca0baff832 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
 @@ -35,6 +35,7 @@ typedef struct ggml_metal_pipeline * ggml_metal_pipeline_t;
@@ -399,7 +399,7 @@ index 4123bf4c0..989274aef 100644
  
  // a collection of pipelines
  typedef struct ggml_metal_pipelines * ggml_metal_pipelines_t;
-@@ -388,6 +389,7 @@ void   ggml_metal_buffer_clear        (ggml_metal_buffer_t buf, uint8_t value);
+@@ -391,6 +392,7 @@ void   ggml_metal_buffer_clear        (ggml_metal_buffer_t buf, uint8_t value);
  // Metal buffer based on the host memory pointer
  //
  struct ggml_metal_buffer_id ggml_metal_buffer_get_id(ggml_metal_buffer_t buf, const struct ggml_tensor * t);
@@ -408,10 +408,10 @@ index 4123bf4c0..989274aef 100644
  bool ggml_metal_cachegen_decode(
          const struct ggml_backend_cachegen_job * jobs,
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index e935f65b3..d24edc19d 100644
+index 9e4dd824c21512b179c5b54dd30b3f25a100fb6e..343b808c80dfd8f1f70dbc4704c4ed9991490ca1 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -99,6 +99,10 @@ ggml_metal_pipeline_t ggml_metal_pipeline_init(void) {
+@@ -102,6 +102,10 @@ ggml_metal_pipeline_t ggml_metal_pipeline_init(void) {
      return res;
  }
  
@@ -422,15 +422,15 @@ index e935f65b3..d24edc19d 100644
  void ggml_metal_pipeline_free(ggml_metal_pipeline_t pipeline) {
      [pipeline->obj release];
  
-@@ -120,6 +124,7 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
+@@ -123,6 +127,7 @@ int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_wi
  //   ggml_metallib_<name>_{start,end} embed-symbol stem.
  #define GGML_METAL_LIBS \
      X(CACHEGEN,        cachegen)       \
 +    X(RECEIPT_DIGEST,  receipt_digest) \
      X(FA_AUX,          fa_aux)         \
+     X(FA_F8_E4M3,      fa_f8_e4m3)     \
      X(FA_F16,          fa_f16)         \
-     X(FA_F32,          fa_f32)         \
-@@ -1122,6 +1127,12 @@ void ggml_metal_encoder_end_encoding(ggml_metal_encoder_t encoder) {
+@@ -1127,6 +1132,12 @@ struct ggml_metal_device {
  
      // virtual address for GPU memory allocations
      atomic_uintptr_t addr_virt;
@@ -443,7 +443,7 @@ index e935f65b3..d24edc19d 100644
  };
  
  //
-@@ -1685,6 +1696,7 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1700,6 +1711,7 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
  
                  if (dev->props.use_residency_sets) {
                      dev->rsets = ggml_metal_rsets_init(dev);
@@ -451,7 +451,7 @@ index e935f65b3..d24edc19d 100644
                  } else {
                      dev->rsets = nil;
                  }
-@@ -1755,6 +1767,12 @@ void ggml_metal_device_free(ggml_metal_device_t dev) {
+@@ -1770,6 +1782,12 @@ void ggml_metal_device_free(ggml_metal_device_t dev) {
          ggml_metal_fusion_info_free(dev->finfo);
  
          ggml_metal_rsets_free(dev->rsets);
@@ -464,7 +464,7 @@ index e935f65b3..d24edc19d 100644
  
          ggml_metal_library_free(dev->library);
          dev->library = NULL;
-@@ -2587,6 +2605,79 @@ static void ggml_metal_buffer_rset_free(ggml_metal_buffer_t buf) {
+@@ -2660,6 +2678,79 @@ static void * ggml_metal_host_malloc(size_t n) {
      return data;
  }
  
@@ -544,7 +544,7 @@ index e935f65b3..d24edc19d 100644
  ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size, bool shared) {
      char span_detail[32];
      snprintf(span_detail, sizeof(span_detail), "%zu bytes", size);
-@@ -2655,6 +2746,7 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
+@@ -2728,6 +2819,7 @@ ggml_metal_buffer_t ggml_metal_buffer_init(ggml_metal_device_t dev, size_t size,
      }
  
      ggml_metal_device_rsets_add(dev, res->rset);
@@ -552,7 +552,7 @@ index e935f65b3..d24edc19d 100644
  
      //ggml_metal_log_allocated_size(device, size_aligned);
  
-@@ -2756,11 +2848,14 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
+@@ -2829,11 +2921,14 @@ ggml_metal_buffer_t ggml_metal_buffer_map(ggml_metal_device_t dev, void * ptr, s
      }
  
      ggml_metal_device_rsets_add(dev, res->rset);
@@ -568,7 +568,7 @@ index e935f65b3..d24edc19d 100644
          ggml_metal_device_rsets_rm(buf->dev, buf->rset);
  
 diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
-index b12b4e9d4..4c95c76ac 100644
+index b12b4e9d4bd500319045619e310b5813f2c1f972..4c95c76ac97fa1b810845e0136b2d0f9b49dd7b2 100644
 --- a/ggml/src/ggml-metal/ggml-metal.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal.cpp
 @@ -1062,7 +1062,25 @@ static bool ggml_backend_metal_buffer_is_host_readable(ggml_backend_buffer_t buf
@@ -599,7 +599,7 @@ index b12b4e9d4..4c95c76ac 100644
      }
 diff --git a/ggml/src/ggml-metal/kernels/receipt_digest.metal b/ggml/src/ggml-metal/kernels/receipt_digest.metal
 new file mode 100644
-index 000000000..7d2632e03
+index 0000000000000000000000000000000000000000..7d2632e033cf324d70d82fdc024b152a95881650
 --- /dev/null
 +++ b/ggml/src/ggml-metal/kernels/receipt_digest.metal
 @@ -0,0 +1,322 @@
@@ -926,7 +926,7 @@ index 000000000..7d2632e03
 +    rd_store_digest(out + 32 * m, lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w);
 +}
 diff --git a/src/skippy/receipts_readback.cpp b/src/skippy/receipts_readback.cpp
-index f162ac746..af0a43019 100644
+index f162ac746808f49769eacca3f30702ffa27cef2b..af0a43019035192a9e83d7eb282517611a5a8b69 100644
 --- a/src/skippy/receipts_readback.cpp
 +++ b/src/skippy/receipts_readback.cpp
 @@ -341,7 +341,9 @@ void place_in_host_block(skippy_receipt_capture & capture, ggml_backend_sched_t
@@ -940,6 +940,3 @@ index f162ac746..af0a43019 100644
      rec.block = copy.pageable.data();
      rec.pinned = false;
  }
--- 
-2.54.0 (Apple Git-157)
-

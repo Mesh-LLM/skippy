@@ -1,4 +1,4 @@
-From 1904cc9c96bc082f9d3f5996c5ad9ddf41667bb3 Mon Sep 17 00:00:00 2001
+From 17a78a9e1c2de8de6be2111342308ad9f28e2a96 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Thu, 10 Dec 2026 19:42:18 +1100
 Subject: [PATCH] llama: stage IGPU CUDA async host inputs and overlap
@@ -17,7 +17,7 @@ Subject: [PATCH] llama: stage IGPU CUDA async host inputs and overlap
  create mode 100644 src/skippy/tests/ubatch_sync_guard.cpp
 
 diff --git a/ggml/src/ggml-cuda/common.cuh b/ggml/src/ggml-cuda/common.cuh
-index 7b69f184e..9d6599c40 100644
+index 24455eefcf68358805feef0e7ccac512cfa2e65c..d43be737120bbcd04c10f6b1cac93a74fe02cb02 100644
 --- a/ggml/src/ggml-cuda/common.cuh
 +++ b/ggml/src/ggml-cuda/common.cuh
 @@ -25,6 +25,7 @@
@@ -28,7 +28,7 @@ index 7b69f184e..9d6599c40 100644
  #include <string>
  #include <unordered_map>
  #include <utility>
-@@ -1509,6 +1510,26 @@ struct ggml_backend_cuda_context {
+@@ -1549,6 +1550,26 @@ struct ggml_backend_cuda_context {
      std::vector<ggml_cuda_timed_copy> timing_copies;
      ggml_cuda_timed_compute timing_open;
  
@@ -56,10 +56,10 @@ index 7b69f184e..9d6599c40 100644
  
      cudaStream_t stream(int device, int stream) {
 diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
-index 7f5ba6c07..1fe2e1a48 100644
+index 0b98c782c123439358037f1fd97c6c27ecdb54e6..c1669b21df293696fb69cbdb3cbe85fa213b60eb 100644
 --- a/ggml/src/ggml-cuda/ggml-cuda.cu
 +++ b/ggml/src/ggml-cuda/ggml-cuda.cu
-@@ -97,6 +97,7 @@
+@@ -98,6 +98,7 @@
  #include <cstdarg>
  #include <cstdio>
  #include <cstdlib>
@@ -67,7 +67,7 @@ index 7f5ba6c07..1fe2e1a48 100644
  #include <string>
  #include <vector>
  
-@@ -1048,6 +1049,27 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
+@@ -1056,6 +1057,27 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
      for (cudaEvent_t event : timing_free_events) {
          CUDA_CHECK(cudaEventDestroy(event));
      }
@@ -95,7 +95,7 @@ index 7f5ba6c07..1fe2e1a48 100644
      for (int i = 0; i < GGML_CUDA_MAX_DEVICES; ++i) {
          for (int j = 0; j < GGML_CUDA_MAX_STREAMS; ++j) {
              if (streams[i][j] != nullptr) {
-@@ -3052,14 +3074,105 @@ static void ggml_backend_cuda_free(ggml_backend_t backend) {
+@@ -3081,14 +3103,105 @@ static void ggml_backend_cuda_free(ggml_backend_t backend) {
      delete backend;
  }
  
@@ -202,7 +202,7 @@ index 7f5ba6c07..1fe2e1a48 100644
      ggml_cuda_copy_timing_end(*cuda_ctx, copy, GGML_CUDA_SPAN_PREFIX "upload_async", tensor, size);
  }
  
-@@ -4231,7 +4344,7 @@ static void ggml_backend_cuda_device_get_props(ggml_backend_dev_t dev, ggml_back
+@@ -4269,7 +4382,7 @@ static void ggml_backend_cuda_device_get_props(ggml_backend_dev_t dev, ggml_back
          /* .events                        = */ events,
          /* .mmap_support                  = */ props->type != GGML_BACKEND_DEVICE_TYPE_IGPU,
          /* .fast_async_host_input         = */ true,
@@ -212,10 +212,10 @@ index 7f5ba6c07..1fe2e1a48 100644
  }
  
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 32db33f3c..e9a53f987 100644
+index 7b7f58b03396578c65794a55e2b43e550cd55555..c613854eac4edf77cd4aa5cc508aa90f9d850a2f 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -631,12 +631,26 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -645,12 +645,26 @@ if (LLAMA_STAGE_BUILD_TESTS)
          skippy/tests/resident_checkpoint_gpu.cpp
          skippy/tests/resident_checkpoint_timing.cpp
          skippy/tests/checkpoint_pool.cpp
@@ -244,10 +244,10 @@ index 32db33f3c..e9a53f987 100644
      function(add_skippy_sampling_history_tests family fixture state)
          foreach(mode grammar penalty resident argmax)
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 80ba3dcda..c3e0fa950 100644
+index e4c942bb6b3fec0d5ed0d178484e82814c710881..ea92198469cc0e211dbcc136c9def67d72425cbb 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -2845,7 +2845,13 @@ int llama_context::decode(
+@@ -2895,7 +2895,13 @@ int llama_context::decode(
  
          has_next_ubatch = mctx->next();
          if (llm_arch_is_recurrent(model.arch) || llm_arch_is_hybrid(model.arch)) {
@@ -264,7 +264,7 @@ index 80ba3dcda..c3e0fa950 100644
                  // reads it, the scheduler copies that ubatch's inputs on the device behind this graph; a device
 diff --git a/src/skippy/tests/async_host_input.cpp b/src/skippy/tests/async_host_input.cpp
 new file mode 100644
-index 000000000..4551c42bd
+index 0000000000000000000000000000000000000000..4551c42bd6e2a8937825f2b2888dd08909402ad0
 --- /dev/null
 +++ b/src/skippy/tests/async_host_input.cpp
 @@ -0,0 +1,119 @@
@@ -388,10 +388,10 @@ index 000000000..4551c42bd
 +    return 0;
 +}
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index 8bcd831fe..6e244612a 100644
+index dd478e7c1ab24fcfc4d05a0b1d3b20808c32523b..746810e9ecbaaa9b70787d01b20a0d556ef0abdc 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
-@@ -30,6 +30,8 @@ int skippy_test_resident_checkpoint_gpu(const char * model_path, skippy_runtime_
+@@ -35,6 +35,8 @@ int skippy_test_resident_checkpoint_gpu(const char * model_path, skippy_runtime_
  int skippy_test_resident_checkpoint_timing(const char * model_path, skippy_runtime_config config);
  int skippy_test_checkpoint_pool();
  int skippy_test_resident_checkpoint_writer();
@@ -400,7 +400,7 @@ index 8bcd831fe..6e244612a 100644
  
  namespace {
  
-@@ -1127,6 +1129,12 @@ int main(int argc, char ** argv) {
+@@ -1466,6 +1468,12 @@ int main(int argc, char ** argv) {
      if (argc == 2 && std::strcmp(argv[1], "checkpoint-pool") == 0) {
          return skippy_test_checkpoint_pool();
      }
@@ -415,7 +415,7 @@ index 8bcd831fe..6e244612a 100644
          if (!model_path) { std::fprintf(stderr, "SKIPPY_NATIVE_TEST_REAL_MODEL is unset; skipping real GPU checkpoint proof\n"); return 77; }
 diff --git a/src/skippy/tests/ubatch_sync_guard.cpp b/src/skippy/tests/ubatch_sync_guard.cpp
 new file mode 100644
-index 000000000..0fac5b585
+index 0000000000000000000000000000000000000000..0fac5b58560e0dafe32542c0dce8b30b6d7cf93e
 --- /dev/null
 +++ b/src/skippy/tests/ubatch_sync_guard.cpp
 @@ -0,0 +1,242 @@
@@ -661,6 +661,3 @@ index 000000000..0fac5b585
 +            gpu_dev != nullptr ? ggml_backend_dev_name(gpu_dev) : "none", gpu_splits);
 +    return 0;
 +}
--- 
-2.54.0 (Apple Git-157)
-

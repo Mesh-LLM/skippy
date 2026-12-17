@@ -1,4 +1,4 @@
-From e950050db0823b40c3410810818b543858a61dd2 Mon Sep 17 00:00:00 2001
+From edede134d1a7896598d3c307c815dc2e9528316f Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 9 Dec 2026 22:20:51 +1100
 Subject: [PATCH] skippy: log null sampled token diagnostic
@@ -217,6 +217,3 @@ index 2e9b20c48db9a617880c692499079ee1652f1a78..bf0d54d52d4d12e1c16e915bdfce1293
              if (status != SKIPPY_STATUS_OK) {
                  *out_token_count = 0;
                  return status;
--- 
-2.54.0 (Apple Git-157)
-

@@ -1,4 +1,4 @@
-From 29cc371b99a15051640edbcbc3efe7641293a2ab Mon Sep 17 00:00:00 2001
+From b15a49922db888aaf5e691b3daa4aa43c6a19426 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 9 Dec 2026 16:30:19 +1100
 Subject: [PATCH] ggml-metal: multi-token ssm_conv_update
@@ -12,10 +12,10 @@ ssm_conv_update takes kernel_ssm_conv_update_f32_mt for 2 <= nc <= 16 and n_t > 
  4 files changed, 113 insertions(+)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 73d505e9a..26c0e12ea 100644
+index d9e1ac82ea2e9ee930f24300f941bb076f6ee78c..3d0fec3351938bb1d8c44933b2c840e4aca06674 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -694,6 +694,34 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_update(
+@@ -698,6 +698,34 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_conv_update(
      return res;
  }
  
@@ -51,7 +51,7 @@ index 73d505e9a..26c0e12ea 100644
      GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 631988f8e..edb15187f 100644
+index 5c9dfb284937dbe08c5e78b799bfbd1aa864b049..37a760b4d65fa1f857b8789eabc0222c6ad5874c 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
 @@ -133,6 +133,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_dsv4_hc
@@ -63,10 +63,10 @@ index 631988f8e..edb15187f 100644
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_scan_ssd_mma  (ggml_metal_library_t lib, const struct ggml_tensor * op);
  struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rwkv              (ggml_metal_library_t lib, const struct ggml_tensor * op);
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index e9eacaca6..8b2d08b51 100644
+index ba55048fc6abbcebadf23c4bc2f360989f1e4f28..18769219514a64f123e2b2a72ffc460e15c4575c 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -1995,6 +1995,27 @@ int ggml_metal_op_ssm_conv_update(ggml_metal_op_t ctx, int idx) {
+@@ -2010,6 +2010,27 @@ int ggml_metal_op_ssm_conv_update(ggml_metal_op_t ctx, int idx) {
          /*.offs_next =*/ offs_next,
      };
  
@@ -95,7 +95,7 @@ index e9eacaca6..8b2d08b51 100644
  
      ggml_metal_encoder_set_pipeline(enc, pipeline);
 diff --git a/ggml/src/ggml-metal/kernels/ssm.metal b/ggml/src/ggml-metal/kernels/ssm.metal
-index 09572a915..e285ed6ca 100644
+index 09572a915523145ffa9165988cc4f61c140a85b6..e285ed6ca8db56c14a665b0d8af784ea80784d70 100644
 --- a/ggml/src/ggml-metal/kernels/ssm.metal
 +++ b/ggml/src/ggml-metal/kernels/ssm.metal
 @@ -125,6 +125,69 @@ kernel void kernel_ssm_conv_update_f32(
@@ -168,5 +168,3 @@ index 09572a915..e285ed6ca 100644
  constant short FC_ssm_conv_bs   [[function_constant(FC_SSM_CONV + 0)]];
  
  // Batched version: each threadgroup processes multiple tokens for better efficiency
--- 
-2.54.0 (Apple Git-157)

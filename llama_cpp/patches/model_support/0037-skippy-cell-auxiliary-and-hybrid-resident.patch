@@ -1,4 +1,4 @@
-From 77533b8b3bd4d6ffc394b7f318693320e30277f4 Mon Sep 17 00:00:00 2001
+From 3a135c45dedc23af1bef1ed147c2dd5de7934ff1 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Fri, 11 Dec 2026 11:16:22 +1100
 Subject: [PATCH] skippy: cell_auxiliary cell tier, attention-cache adapters,
@@ -32,10 +32,10 @@ skippy_memory_cache_capabilities admits RESIDENT (without KV_RECURRENT, which a 
  19 files changed, 254 insertions(+), 125 deletions(-)
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 8d502e9078cabb2679422e41f29ec796c2536c90..e7c5ea2a859849528948529f9352baa7dc1e8fab 100644
+index 5f091ce2a02b40a563a35990cc643778d47f953c..17ff0921e3e129e69ff46494291026a7ad0f6248 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -2224,6 +2224,13 @@ void llm_graph_context::state_read_rotation(const std::vector<ggml_tensor *> & r
+@@ -2265,6 +2265,13 @@ void llm_graph_context::state_read_rotation(const std::vector<ggml_tensor *> & r
      }
  }
  
@@ -50,10 +50,10 @@ index 8d502e9078cabb2679422e41f29ec796c2536c90..e7c5ea2a859849528948529f9352baa7
      request_attn_mask(input->self_attn_mask, "attention.mask");
      request_attn_mask(input->self_attn_mask_swa, "attention.swa.mask");
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 22d7180957033d8fb1b5887a8ce7c91d2fe7ed9f..51a15d6705bac5839cd3ace93aa7300983f48197 100644
+index aa5a1761b57af44c6a183c5208807f372702a22d..ddaeb5ad72ad969ce9b1490a13a61c1996ea7fc3 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -1406,6 +1406,9 @@ struct llm_graph_context {
+@@ -1421,6 +1421,9 @@ struct llm_graph_context {
      void request_input(ggml_tensor * tensor, const char * identity) const;
      void request_attn_mask(const llm_attn_mask & mask, const char * identity) const;
      void state_read_rotation(const std::vector<ggml_tensor *> & rot) const;
@@ -64,7 +64,7 @@ index 22d7180957033d8fb1b5887a8ce7c91d2fe7ed9f..51a15d6705bac5839cd3ace93aa73009
      void request_inputs(llm_graph_input_attn_kv * input) const;
      void request_inputs(llm_graph_input_attn_k * input) const;
 diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
-index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..3f709c20f280da1ac9f1e61fdf658c2b088192f4 100644
+index 0b542f912e0d88c90eb498e4009a5cc2ed35d20c..07238d796df528566f1c0dbe6f013cce5bb5af14 100644
 --- a/src/llama-memory-hybrid-idx.cpp
 +++ b/src/llama-memory-hybrid-idx.cpp
 @@ -205,6 +205,15 @@ bool llama_memory_hybrid_idx::seq_rm_kv(llama_seq_id seq_id, llama_pos p0, llama
@@ -84,7 +84,7 @@ index a7f6f9d848bb43e04110777ab57ccb44a0449b1a..3f709c20f280da1ac9f1e61fdf658c2b
      // only whole sequences are copied: the recurrent state ignores the range, and a shared cell holds a single pool grouping
      GGML_ASSERT(p0 <= 0 && p1 < 0 && "partial seq_cp is not supported");
 diff --git a/src/llama-memory-hybrid-idx.h b/src/llama-memory-hybrid-idx.h
-index d32ea0c7b1f32442d214396d7a16bf0eac08d956..28f9285087ae9cbce96a9ee4a7ff3b88685aea39 100644
+index c9652451d8b635b1801b20a60474aad9469e2488..0dd5c5cef71c158ba3ce0011cadade76a1cebd1d 100644
 --- a/src/llama-memory-hybrid-idx.h
 +++ b/src/llama-memory-hybrid-idx.h
 @@ -70,6 +70,11 @@ public:
@@ -142,7 +142,7 @@ index 998a8f98f870c2e9806d52c8647b2f355d0e492d..c27a61999b6aef4c6a4ed7b2eaa8ab5b
                  // prepare indexer weights
                  ggml_tensor * indexer_weights = build_lora_mm(model.layers[il].indexer_proj, cur);
 diff --git a/src/models/hy-v4.cpp b/src/models/hy-v4.cpp
-index 88465f70fef6b6aed710427c275ccc662bfab839..0a47c9f927869e2419de64d44801053dc396ddaa 100644
+index 08291d392b4169db46f579e8aff7c633a94a30eb..c16e3aabc91b95386d8f730ceb3db2e1b98b37d0 100644
 --- a/src/models/hy-v4.cpp
 +++ b/src/models/hy-v4.cpp
 @@ -376,9 +376,8 @@ ggml_tensor * llama_model_hy_v4::graph::build_indexer_top_k(
@@ -158,7 +158,7 @@ index 88465f70fef6b6aed710427c275ccc662bfab839..0a47c9f927869e2419de64d44801053d
      ggml_tensor * iw = build_lora_mm(layer.indexer_proj, cur);
  
 diff --git a/src/models/minimax-m3.cpp b/src/models/minimax-m3.cpp
-index 18bdd1cc5fc5db39687a49bad7b70689ba28e41e..b4816589212a051b69e3528a73b7cefbfdf1d1ef 100644
+index ff71528919aca8d3729f291ba080bd882bad32b8..16fbda9e0e6ed78a8806e5634a106a1b1f5d661f 100644
 --- a/src/models/minimax-m3.cpp
 +++ b/src/models/minimax-m3.cpp
 @@ -376,9 +376,8 @@ llama_model_minimax_m3::graph::graph(const llm_graph_params & params) : llm_grap
@@ -207,19 +207,19 @@ index 952313804d55ef0422b72986ea57298d4ed053a7..4be2014ed08fe49dcc4f5197213158ad
                  ggml_tensor * indexer_weights = build_lora_mm(layer.indexer_proj, cur);
                  cb(indexer_weights, "indexer_weights", il);
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index a3cd1cb97f4ad80806144c4a19924e752c72e22b..e882f2069103e58ce1692b3a1c0b7776646f5aac 100644
+index 738c5169009f0595cf164e57916c8475536b329e..1c87946f54968f8c468d5967da8c01a980dbe3dc 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -825,8 +825,6 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
-         ggml_tensor *                           cur,
+@@ -908,8 +908,6 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
          ggml_tensor *                           inp_pos,
+         ggml_tensor **                          sel_rows,
          int                                     il) {
 -    const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
 -
      const int64_t idx_dim = hparams.indexer_head_size;
      const int64_t n_idx_h = hparams.indexer_n_head;
      const int64_t kpool   = inp_kpool->kpool;
-@@ -841,7 +839,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+@@ -924,7 +922,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
  
      ggml_tensor * pzero  = ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, idx_dim, n_tokens), 0.0f);
      ggml_tensor * packed = ggml_reshape_3d(ctx0, ggml_concat(ctx0, k_raw, pzero, 0), 2*idx_dim, 1, n_tokens);
@@ -228,7 +228,7 @@ index a3cd1cb97f4ad80806144c4a19924e752c72e22b..e882f2069103e58ce1692b3a1c0b7776
  
      // the raw keys and the persistent pooled slots, see llama_memory_hybrid_idx::mem_idx_stale
      auto kpool_cache = mctx_hyb->get_kpool_access(ctx0, il, idx_dim);
-@@ -866,7 +864,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+@@ -949,7 +947,9 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
  
      // scatter the fresh pooled keys into their rep rows, then gather all n_pool of them by cell:
      // the older pools come from the rows earlier ubatches wrote
@@ -239,7 +239,7 @@ index a3cd1cb97f4ad80806144c4a19924e752c72e22b..e882f2069103e58ce1692b3a1c0b7776
      ggml_tensor * pooled = kpool_cache.gather_pooled(inp_kpool->pool_cells);
      pooled = ggml_reshape_3d(ctx0, pooled, idx_dim, 1, n_pool);
      cb(pooled, "indexer_k", il);
-@@ -991,13 +991,19 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+@@ -1096,13 +1096,19 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
          const auto & k_idxs = inp->get_k_idxs();
          const auto & v_idxs = inp->get_v_idxs();
  
@@ -259,8 +259,8 @@ index a3cd1cb97f4ad80806144c4a19924e752c72e22b..e882f2069103e58ce1692b3a1c0b7776
 +    state_read(skippy_state_kind::kv_key,   k, il);
 +    state_read(skippy_state_kind::kv_value, v, il);
  
-     // the selection replaces the kq_mask: split it into the streams of the K view
-     const int64_t n_stream = k->ne[3];
+     ggml_tensor * cur = nullptr;
+     if (sel_rows) {
 diff --git a/src/skippy/resident_prefix.cpp b/src/skippy/resident_prefix.cpp
 index 2cbda5c66862abfbd1d7b8e9fcd131481928de9d..932dfc0b57adeb37e5e32434d64d3c8f1577e463 100644
 --- a/src/skippy/resident_prefix.cpp
@@ -536,10 +536,10 @@ index 5bb6b779b6c03a49447ec9dc5d1bb52128edf1d8..322d8a95a6036fcde8c984e479aa55f4
  
  enum class skippy_state_access : int32_t {
 diff --git a/src/skippy/state_memory.cpp b/src/skippy/state_memory.cpp
-index a8a3757cadb42e1afdca0e996961b15b00dbec71..90db165f6ef5cad30c1ae041817ed11d14809740 100644
+index abb6a585357ee5358c428d3eb6c1d5b5cc493e44..3cc2dcf1a462dbe218ec070fb1599b954dd3f657 100644
 --- a/src/skippy/state_memory.cpp
 +++ b/src/skippy/state_memory.cpp
-@@ -9,6 +9,7 @@
+@@ -10,6 +10,7 @@
  #include "llama-kv-cache-dsv4.h"
  #include "llama-kv-cache-msa.h"
  #include "llama-memory-hybrid.h"
@@ -547,7 +547,7 @@ index a8a3757cadb42e1afdca0e996961b15b00dbec71..90db165f6ef5cad30c1ae041817ed11d
  #include "llama-memory-hybrid-iswa.h"
  #include "llama-memory-recurrent.h"
  #include "llama-graph.h"
-@@ -30,30 +31,28 @@ llama_kv_cache * skippy_memory_kv_adapter(llama_memory_t memory) {
+@@ -31,30 +32,28 @@ llama_kv_cache * skippy_memory_kv_adapter(llama_memory_t memory) {
      return nullptr;
  }
  
@@ -596,7 +596,7 @@ index a8a3757cadb42e1afdca0e996961b15b00dbec71..90db165f6ef5cad30c1ae041817ed11d
  }
  
  void skippy_apply_kv_memory_config(llama_memory_t memory, const skippy_runtime_config * config) {
-@@ -65,9 +64,6 @@ void skippy_apply_kv_memory_config(llama_memory_t memory, const skippy_runtime_c
+@@ -66,9 +65,6 @@ void skippy_apply_kv_memory_config(llama_memory_t memory, const skippy_runtime_c
      const bool release_pages = config->kv_release_pages != SKIPPY_TRISTATE_FALSE;
      const std::vector<llama_kv_cache *> caches = skippy_memory_attention_caches(memory);
      std::for_each(caches.begin(), caches.end(), [&](llama_kv_cache * cache) {
@@ -606,7 +606,7 @@ index a8a3757cadb42e1afdca0e996961b15b00dbec71..90db165f6ef5cad30c1ae041817ed11d
          if (!lazy_clear) {
              cache->clear_eagerly();
          }
-@@ -113,13 +109,21 @@ uint32_t skippy_memory_cache_capabilities(llama_memory_t memory) {
+@@ -114,13 +110,21 @@ uint32_t skippy_memory_cache_capabilities(llama_memory_t memory) {
          return skippy_memory_recurrent_adapter(memory)
                  ? SKIPPY_MEMORY_CACHE_RESIDENT | SKIPPY_MEMORY_CACHE_RESIDENT_CHECKPOINT | SKIPPY_MEMORY_CACHE_KV_RECURRENT | SKIPPY_MEMORY_CACHE_FULL_STATE : SKIPPY_MEMORY_CACHE_FULL_STATE;
      }
@@ -634,7 +634,7 @@ index a8a3757cadb42e1afdca0e996961b15b00dbec71..90db165f6ef5cad30c1ae041817ed11d
      return SKIPPY_MEMORY_CACHE_FULL_STATE;
  }
  
-@@ -146,6 +150,7 @@ uint32_t skippy_graph_cache_capabilities(const llm_graph_result & result) {
+@@ -149,6 +153,7 @@ uint32_t skippy_graph_cache_capabilities(const llm_graph_result & result) {
          switch (effect.kind) {
              case skippy_state_kind::kv_key:
              case skippy_state_kind::kv_value:
@@ -814,6 +814,3 @@ index fd33f881d13d0d4f32cb333338e3bbf8b836f802..d2370cdd1c4284c02963ace652506e6f
      std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
      if (!model) {
          fprintf(stderr, "failed to create test model\n");
--- 
-2.54.0 (Apple Git-157)
-

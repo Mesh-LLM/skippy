@@ -1,4 +1,4 @@
-From 8d6ac338ec08c55292c2b17ae6b8119c2e4dd278 Mon Sep 17 00:00:00 2001
+From f419c8f6c7d4b0b003915126a764a9af906d8ff0 Mon Sep 17 00:00:00 2001
 From: Skippy contributors <ci@skippy.local>
 Date: Fri, 11 Dec 2026 14:37:39 +1100
 Subject: [PATCH] fix(llama): avoid padding non-empty logits for backend
@@ -11,10 +11,10 @@ llm_graph_context::build_sampling() unconditionally called ggml_pad(ctx0, res->t
  2 files changed, 194 insertions(+), 2 deletions(-)
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 8d502e907..7735037ac 100644
+index bee48f83a288e8ffe8d7d9879995f0560f168030..fe93e49827fadb0e44568028f9387f38222788a2 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -5762,8 +5762,11 @@ void llm_graph_context::build_sampling() const {
+@@ -5765,8 +5765,11 @@ void llm_graph_context::build_sampling() const {
      // res->t_logits will contain logits for all tokens that want the logits calculated (logits=1 or output=1)
      GGML_ASSERT(res->t_logits != nullptr && "missing t_logits tensor");
  
@@ -29,7 +29,7 @@ index 8d502e907..7735037ac 100644
      for (const auto & entry : samplers) {
          if (entry.second->iface->backend_reset) {
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index 6e244612a..d5d14d854 100644
+index e38d8755b2eafa4d5da9dc3fa663a5a2a715995d..713fd73c996a2f6e3392dc545e49dab56b4c291a 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
 @@ -5,8 +5,10 @@
@@ -56,7 +56,7 @@ index 6e244612a..d5d14d854 100644
  #include <vector>
  #include <limits>
  #include <iterator>
-@@ -582,6 +587,189 @@ void argmax_path(skippy_model * model) {
+@@ -580,6 +585,189 @@ void argmax_path(skippy_model * model) {
      }
  }
  
@@ -246,7 +246,7 @@ index 6e244612a..d5d14d854 100644
  int32_t stage_layers(skippy_session * session) {
      return session->stage_model->model->hparams.n_layer();
  }
-@@ -1205,6 +1393,7 @@ int main(int argc, char ** argv) {
+@@ -1126,6 +1314,7 @@ int main(int argc, char ** argv) {
          state_round_trip(model);
      } else if (argmax) {
          argmax_path(model);
@@ -254,6 +254,3 @@ index 6e244612a..d5d14d854 100644
      } else if (raw_reclaim) {
          raw_import_reclaims_chunks(model);
      } else {
--- 
-2.54.0 (Apple Git-157)
-

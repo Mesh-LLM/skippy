@@ -1,4 +1,4 @@
-From 401cb15fefdb8bceed1aa0cc55fd60f23756a462 Mon Sep 17 00:00:00 2001
+From 72a90887e31ed4216ec01d67a29567a859ee638b Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 7 Dec 2026 17:01:21 +1100
 Subject: [PATCH] ggml-metal: probe GPU core count and inter-CB gap at device
@@ -60,10 +60,10 @@ index 423606e34ea44139753f4503e6ad4773e5945899..3ae4a311697a89fd796ee4f8b82e57b8
 +    return ctx->dev;
 +}
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
-index 26394e6f89d850e034598a6dc0ffd5e2be3f1496..631988f8ece7031f37d790377463db5c658d8a95 100644
+index cccd9703a02caee410a7bd5c38ccb861040f09ac..5c9dfb284937dbe08c5e78b799bfbd1aa864b049 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.h
 +++ b/ggml/src/ggml-metal/ggml-metal-device.h
-@@ -318,7 +318,10 @@ struct ggml_metal_device_props {
+@@ -321,7 +321,10 @@ struct ggml_metal_device_props {
      bool use_shared_buffers;
  
      enum ggml_metal_device_id device_id;
@@ -76,7 +76,7 @@ index 26394e6f89d850e034598a6dc0ffd5e2be3f1496..631988f8ece7031f37d790377463db5c
      int op_offload_min_batch_size;
  };
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 0faebd74b435064108f16f5e050b760c3cb31617..e935f65b389abc8bc761552039daa97531794e0b 100644
+index 3af61432b5d434509f21908eac33becf81c12960..8bbea9a496d33f20f912096379edf81f9e876102 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -13,7 +13,13 @@
@@ -93,8 +93,8 @@ index 0faebd74b435064108f16f5e050b760c3cb31617..e935f65b389abc8bc761552039daa975
  
  #ifndef TARGET_OS_VISION
  #define TARGET_OS_VISION 0
-@@ -1306,6 +1312,170 @@ static enum ggml_metal_device_id ggml_metal_device_id_parse(const char * name) {
-     return "GGML_METAL_DEVICE_GENERIC";
+@@ -1338,6 +1344,170 @@ static bool ggml_metal_has_tensor(id<MTLDevice> device) {
+     return false;
  }
  
 +#if TARGET_OS_OSX
@@ -264,7 +264,7 @@ index 0faebd74b435064108f16f5e050b760c3cb31617..e935f65b389abc8bc761552039daa975
  ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
      ggml_metal_device_t dev = calloc(1, sizeof(struct ggml_metal_device));
  
-@@ -1545,12 +1715,19 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
+@@ -1560,12 +1730,19 @@ ggml_metal_device_t ggml_metal_device_init(int device, int n_devices) {
  
                      for (int i = MTLGPUFamilyMetal3_GGML + 5; i >= MTLGPUFamilyMetal3_GGML; --i) {
                          if ([dev->mtl_device supportsFamily:i]) {

@@ -1,4 +1,4 @@
-From d15cd6130d2b8fbb787424c4fedd8a6b31bd65e9 Mon Sep 17 00:00:00 2001
+From 9bced6ee5e46990f7c14e5be1699ad49714cb4d2 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Wed, 9 Dec 2026 16:30:19 +1100
 Subject: [PATCH] llama: bucket kpool padding, tighten decode n_new_g, and fuse
@@ -18,10 +18,10 @@ The Metal RMS_NORM+MUL(+ADD) fusion accepts F32 weight/bias tensors that broadca
  7 files changed, 132 insertions(+), 38 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
-index 55953c3a01a36d34db25a6af0d294f5ed6fb767b..ca5ce4daa5fdca6df0c26777f3db9cec24a5d06c 100644
+index a3229a53812a061325b83ca66bc4aad6cb88bb43..253ca0caaf42163394227d8fe86677221dfbff11 100644
 --- a/ggml/src/ggml-cuda/fusion.cu
 +++ b/ggml/src/ggml-cuda/fusion.cu
-@@ -1245,12 +1245,13 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
+@@ -1277,12 +1277,13 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
              return false;
          }
  
@@ -39,12 +39,12 @@ index 55953c3a01a36d34db25a6af0d294f5ed6fb767b..ca5ce4daa5fdca6df0c26777f3db9cec
          }
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-index ee803a8f3c6889c6b8135af08b818a0a80e7b838..f8293e0e538a46ed6bf67699300fe0621469449a 100644
+index 75280eaf6b5b700b50e7193ba6a1746d449660d6..1ec6cf15132d8408994abd7725c4a0b972b30187 100644
 --- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
-@@ -131,6 +131,11 @@ static bool ggml_metal_fusion_check_norm(
- 
-     GGML_ASSERT(fusion->ops.size() >= 2);
+@@ -137,6 +137,11 @@ static bool ggml_metal_fusion_check_norm(
+         }
+     }
  
 +    if (nodes[0]->src[0]->type != GGML_TYPE_F32 || nodes[0]->type != GGML_TYPE_F32 ||
 +        !ggml_is_contiguous_rows(nodes[0]->src[0])) {
@@ -54,7 +54,7 @@ index ee803a8f3c6889c6b8135af08b818a0a80e7b838..f8293e0e538a46ed6bf67699300fe062
      if (fusion->id == GGML_METAL_FUSION_NORM_SCALE) {
          GGML_ASSERT(fusion->ops.size() == 2);
  
-@@ -143,20 +148,34 @@ static bool ggml_metal_fusion_check_norm(
+@@ -149,20 +154,34 @@ static bool ggml_metal_fusion_check_norm(
          return true;
      }
  
@@ -64,7 +64,7 @@ index ee803a8f3c6889c6b8135af08b818a0a80e7b838..f8293e0e538a46ed6bf67699300fe062
 +        return false;
 +    }
 +
-     for (int j = 1; j < (int) fusion->ops.size(); j++) {
+     for (int j = 1; j < n_ops; j++) {
          // MUL/ADD are commutative, the previous node can be either operand
          const ggml_tensor * src = nodes[j]->src[0] == nodes[j - 1] ? nodes[j]->src[1] : nodes[j]->src[0];
  
@@ -94,10 +94,10 @@ index ee803a8f3c6889c6b8135af08b818a0a80e7b838..f8293e0e538a46ed6bf67699300fe062
          }
      }
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 18df6e967c778688ff233b29f454db5d3b0a4038..5637b227258b2bdd7e998f0b5685ffe774b053bd 100644
+index 18769219514a64f123e2b2a72ffc460e15c4575c..bdf3f4e8009743ce0eeaa36bc80e2c6bc301f92e 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -4974,7 +4974,12 @@ int ggml_metal_op_norm(ggml_metal_op_t ctx, int idx) {
+@@ -5105,7 +5105,12 @@ int ggml_metal_op_norm(ggml_metal_op_t ctx, int idx) {
      }
  
      if (n_fuse > 1) {
@@ -320,7 +320,7 @@ index d32ea0c7b1f32442d214396d7a16bf0eac08d956..c9652451d8b635b1801b20a60474aad9
      struct kpool_state;
      kpool_state kpool_build_sizes() const;
 diff --git a/src/models/glm5-next.cpp b/src/models/glm5-next.cpp
-index a2d67b164f9a7a95873563e8f7c70803eb83fc82..9682ad6579f8ef0fe33e8adf5feec590ce45ac70 100644
+index 1d8c8d7052e58a5e249c6adca93d2d3600ec4ea0..41352f781b4f0e3042b88050c9bb3fb92918a5ad 100644
 --- a/src/models/glm5-next.cpp
 +++ b/src/models/glm5-next.cpp
 @@ -254,7 +254,7 @@ public:
@@ -345,10 +345,10 @@ index a2d67b164f9a7a95873563e8f7c70803eb83fc82..9682ad6579f8ef0fe33e8adf5feec590
      auto inp = std::make_unique<llm_graph_input_kpool>(mctx_hyb, kpool);
  
 diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
-index a3cd1cb97f4ad80806144c4a19924e752c72e22b..2431cc37e2300440e77d5799d5b3ab2540f22923 100644
+index 1b2d730fb5956f4b2a137b030f3408dea81e1285..738c5169009f0595cf164e57916c8475536b329e 100644
 --- a/src/models/qwen4exp.cpp
 +++ b/src/models/qwen4exp.cpp
-@@ -760,7 +760,7 @@ public:
+@@ -794,7 +794,7 @@ public:
  
      const llama_memory_hybrid_idx_context * mctx;
      const uint32_t kpool;
@@ -356,7 +356,4 @@ index a3cd1cb97f4ad80806144c4a19924e752c72e22b..2431cc37e2300440e77d5799d5b3ab25
 +    uint32_t n_new = 0; // padded to a fixed ubatch upper bound, never below 1
      uint32_t n_sel = 0;
      uint32_t n_kv  = 0;
- };
--- 
-2.54.0 (Apple Git-157)
-
+     uint32_t n_group = 0; // see sel_group

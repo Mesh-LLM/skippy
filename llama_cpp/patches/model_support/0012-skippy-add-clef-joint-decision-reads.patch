@@ -1,4 +1,4 @@
-From 9674df70ea5b4cf4264c4b608f42df18e7b39f89 Mon Sep 17 00:00:00 2001
+From a17f41b518c3a42d9744183b392058a5db8c86f0 Mon Sep 17 00:00:00 2001
 From: Michael Neale <14976+michaelneale@users.noreply.github.com>
 Date: Thu, 29 Oct 2026 17:27:44 +1100
 Subject: [PATCH] skippy: add clef joint decision reads
@@ -8,7 +8,7 @@ decision order, and read one score per option from the embeddings output
 in one micro-batch, as the upstream server does for clef.
 ---
  include/skippy.h        |   1 +
- include/skippy/clef.h   | 164 +++++++++++
+ include/skippy/clef.h   | 164 ++++++++++++
  include/skippy/common.h |   4 +-
  src/CMakeLists.txt      |  20 ++
  src/skippy/abi.cpp      |   1 +
@@ -222,7 +222,7 @@ index d014c10da1e5fe6fd0cbd957a4ee61bbe3c2b884..63a16bd85b67620114d5a76537140610
  enum skippy_status {
      SKIPPY_STATUS_OK                      = 0,
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 41fc936e93d78accb11bc0dc1a9447e3892d2852..4f568de0fac3147fea085e7132fba962463a8a61 100644
+index c345ca30c9adf71cd82695efbb7532cda33d3d22..87bd1468430022babd762080cfb0d532db861195 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -103,6 +103,8 @@ add_library(llama

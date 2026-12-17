@@ -1,4 +1,4 @@
-From d8aebee39d5e76d8bf2e8c2eeb27ec59d4b13da8 Mon Sep 17 00:00:00 2001
+From cb6c344a2b3dc80fc395560aa94e595867522f32 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 7 Dec 2026 17:03:39 +1100
 Subject: [PATCH] ggml-metal: add typed chunk policy derived from inter-CB gap
@@ -63,7 +63,7 @@ diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml
 index 3ae4a311697a89fd796ee4f8b82e57b8df8db071..020d8a3115130308e550d63113e060833cfdd7c3 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
-@@ -88,8 +88,123 @@
+@@ -88,8 +88,123 @@ struct ggml_metal {
      // error state - set when a command buffer fails during synchronize
      // once set, graph_compute will return GGML_STATUS_FAILED until the backend is recreated
      bool has_error;

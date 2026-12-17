@@ -1,4 +1,4 @@
-From 7f11b2163e13f9842a12fef93ef12f13116a33c5 Mon Sep 17 00:00:00 2001
+From 7c6a744621276dfb98436a610f98a23da009ff05 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Mon, 7 Dec 2026 17:10:24 +1100
 Subject: [PATCH] ggml-metal: gate few-row MMA and mv_ext by GPU core occupancy
@@ -11,11 +11,11 @@ Subject: [PATCH] ggml-metal: gate few-row MMA and mv_ext by GPU core occupancy
  4 files changed, 168 insertions(+), 3 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-common.cpp b/ggml/src/ggml-metal/ggml-metal-common.cpp
-index e8c3cdcc1..af3b2cb96 100644
+index 60a6f6dbb3ee8697a817aee78c700a927c7653cd..adde10445139676b7984722adaac877004cd9e77 100644
 --- a/ggml/src/ggml-metal/ggml-metal-common.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-common.cpp
-@@ -159,6 +159,20 @@ bool ggml_metal_op_mul_mat_may_use_mma(const struct ggml_tensor * op) {
-     return ggml_metal_mul_mv_mma_type_supported(op->src[0]->type) && op->src[1]->type == GGML_TYPE_F32;
+@@ -168,6 +168,20 @@ bool ggml_metal_op_mul_mat_may_use_mma(const struct ggml_tensor * op) {
+     return ggml_metal_op_mul_mat_mma_type_supported(op) && op->src[1]->type == GGML_TYPE_F32;
  }
  
 +bool ggml_metal_op_mul_mat_occupancy_ok(const struct ggml_tensor * op, int64_t rows_per_tg, int64_t cols_per_tg, uint32_t gpu_core_count) {
@@ -36,7 +36,7 @@ index e8c3cdcc1..af3b2cb96 100644
  // the type indicates whether it is a source range (i.e. ops read data from it) or a destination range (i.e. ops write data to it)
  struct ggml_mem_range {
 diff --git a/ggml/src/ggml-metal/ggml-metal-common.h b/ggml/src/ggml-metal/ggml-metal-common.h
-index c86d92b9d..e2596bbc7 100644
+index c86d92b9d1131fc055ceccfda433a6cb6272de88..e2596bbc73fda46b25327d886313c74ad8067bad 100644
 --- a/ggml/src/ggml-metal/ggml-metal-common.h
 +++ b/ggml/src/ggml-metal/ggml-metal-common.h
 @@ -57,6 +57,7 @@ bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_sim
@@ -48,10 +48,10 @@ index c86d92b9d..e2596bbc7 100644
  // the few-row MMA kernel for a src0 type and rt src1 tiles: per 32-weight block (q4_0, q8_0 with one tile), q5_K, or the generic 64-weight chunk kernel
  enum ggml_metal_mma_kind { GGML_METAL_MMA_KIND_BLK, GGML_METAL_MMA_KIND_Q5_K, GGML_METAL_MMA_KIND_GEN };
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 18df6e967..e9eacaca6 100644
+index bca5f2765ff15315b6da5e2f5194df2f84cd3833..ba55048fc6abbcebadf23c4bc2f360989f1e4f28 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -2890,7 +2890,10 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+@@ -2958,7 +2958,10 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
          return ggml_metal_op_fwht(ctx, idx);
      }
  
@@ -63,7 +63,7 @@ index 18df6e967..e9eacaca6 100644
          return ggml_metal_op_mul_mat_mma(ctx, idx);
      }
  
-@@ -2911,7 +2914,19 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+@@ -2979,7 +2982,19 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
  
      // first try to use small-batch mat-mv kernels
      // these should be efficient for BS [2, ~8]
@@ -84,7 +84,7 @@ index 18df6e967..e9eacaca6 100644
           (
            (
 diff --git a/tests/test-skippy-metal-hw-policy.cpp b/tests/test-skippy-metal-hw-policy.cpp
-index 2a7987836..d4c065e6a 100644
+index 2a7987836b511ce7adcea7dad057057eac4b594d..d4c065e6aa137d00cbda92f084a37e8423ebcef1 100644
 --- a/tests/test-skippy-metal-hw-policy.cpp
 +++ b/tests/test-skippy-metal-hw-policy.cpp
 @@ -1,4 +1,4 @@
@@ -264,6 +264,3 @@ index 2a7987836..d4c065e6a 100644
 +    std::fprintf(stderr, "ok: metal hw props, chunk policy, and c=1..16 mul_mat verified\n");
      return 0;
  }
--- 
-2.54.0 (Apple Git-157)
-

@@ -1,4 +1,4 @@
-From 791bd7b4186d41c3ed4e9a2fef6ac447bf0f2888 Mon Sep 17 00:00:00 2001
+From 6e5fde74d85420efeb9a649fc098b333b342dac9 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Fri, 11 Dec 2026 13:20:29 +1100
 Subject: [PATCH] skippy: export resident full state without lane borrow
@@ -17,7 +17,7 @@ Subject: [PATCH] skippy: export resident full state without lane borrow
  10 files changed, 309 insertions(+), 27 deletions(-)
 
 diff --git a/include/skippy/common.h b/include/skippy/common.h
-index 465c7bf45e5bd3b0354977a3b6c735d58d12f927..f3887a80e1b3ba7f1d57610a80fe6870e21b9085 100644
+index 1e943acf703ac0f85b15842174bb2a02b7aa1cea..837d41ff447bcf458045851a622133bc165d6704 100644
 --- a/include/skippy/common.h
 +++ b/include/skippy/common.h
 @@ -46,7 +46,7 @@ extern "C" {
@@ -54,10 +54,10 @@ index d0175710105b61af14ad1fd3d43bd84ae89751b8..4447d35fca6d9e585eca576026ec3231
  LLAMA_API enum skippy_status skippy_session_resident_prefix_bytes(
          struct skippy_session * session,
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index 32db33f3cbc985c222c05f0fc65b77d7c0d13071..5c84e72ddc6bf1a7042c6bded7cd0bdefb332bd4 100644
+index b76652826116ca1cfefc61613d4fd0df335a814d..7b7f58b03396578c65794a55e2b43e550cd55555 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -665,6 +665,15 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -679,6 +679,15 @@ if (LLAMA_STAGE_BUILD_TESTS)
      add_skippy_resident_cell_test(qwen35 skippy-noalloc-qwen35-fixture)
      add_skippy_resident_cell_test(granitehybrid skippy-noalloc-granite-hybrid-fixture)
  
@@ -73,7 +73,7 @@ index 32db33f3cbc985c222c05f0fc65b77d7c0d13071..5c84e72ddc6bf1a7042c6bded7cd0bde
      function(add_skippy_sampling_history_state_tests family fixture state)
          add_test(NAME skippy_sampling_history_${family}_state
              COMMAND skippy-sampling-history
-@@ -728,6 +737,15 @@ if (LLAMA_STAGE_BUILD_TESTS)
+@@ -742,6 +751,15 @@ if (LLAMA_STAGE_BUILD_TESTS)
      set_tests_properties(skippy_generate_qwen35_fixture PROPERTIES
          FIXTURES_SETUP skippy-noalloc-qwen35-fixture)
  
@@ -90,10 +90,10 @@ index 32db33f3cbc985c222c05f0fc65b77d7c0d13071..5c84e72ddc6bf1a7042c6bded7cd0bde
          NAME skippy_renamed_multishard_planning_qwen35
          COMMAND skippy-renamed-multishard-planning
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index c96d5b286121a59f28e20a3621633639db36c18c..5dd4d03845abe9d8ec63477ee5bbf0ab5c38e21b 100644
+index 08bc99f5f25c5151cae51fbac91bd694f7045383..4a5704ce3d4dee3f8b1c87d31e6bf901cd54af6e 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -4393,7 +4393,7 @@ size_t llama_context::state_set_data(const uint8_t * src, size_t size) {
+@@ -4463,7 +4463,7 @@ size_t llama_context::state_set_data(const uint8_t * src, size_t size) {
      }
  }
  
@@ -116,10 +116,10 @@ index 72aa587182dc81ec24718fae3e4a0e14506f5e4d..9569b84fde766d5cb393364b024ddcca
  // owns the fixed-size destination and source tensors until writer destruction,
  // which completes the deferred tensor reads before returning.
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index a2441dafd383ac8f750ab29b9ea12e2f11d7f939..d571c4ad0696e5b578b64ec19e9f4f00159d5a9b 100644
+index 59020bacf07d1a0a7e18260fe0e45cb9a1f65e2b..afe35f5e658f9e94ec86fb3f09bad323e060959b 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
-@@ -4496,8 +4496,13 @@ void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t
+@@ -4536,8 +4536,13 @@ void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t
          for (uint32_t i = range.first; i < range.second; ++i) {
              std::vector<llama_seq_id> seq_ids;
  
@@ -318,10 +318,10 @@ index 1323bd48b1e5ee27332b7e47520ff445f1bb04fd..e072c5642bb18737393568b5401ceb31
          skippy_session * session,
          uint32_t imported_position) {
 diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
-index 626d72a82b92229c50689523f70eaf1ae57b64bb..60e6ef299e601efdbc958de3068e624b0c0c82e9 100644
+index 5dfa56a3d56f09a170002dacc0181ba3ad20233d..7d288b6a64b62b6c43915aa68e7700ec6243777c 100644
 --- a/src/skippy/tests/sampling_history.cpp
 +++ b/src/skippy/tests/sampling_history.cpp
-@@ -1055,6 +1055,157 @@ void adapter_contracts(skippy_model * model) {
+@@ -1243,6 +1243,157 @@ void adapter_contracts(skippy_model * model) {
      release(session);
  }
  
@@ -479,7 +479,7 @@ index 626d72a82b92229c50689523f70eaf1ae57b64bb..60e6ef299e601efdbc958de3068e624b
  void dense_resident_configuration(const char * path, skippy_runtime_config config) {
      config.lane_count = 1;
      config.kv_unified = SKIPPY_TRISTATE_AUTO;
-@@ -1142,8 +1293,9 @@ int main(int argc, char ** argv) {
+@@ -1330,8 +1481,9 @@ int main(int argc, char ** argv) {
      const bool argmax = std::strcmp(argv[2], "argmax") == 0;
      const bool raw_reclaim = std::strcmp(argv[2], "raw-reclaim") == 0;
      const bool resident = std::strcmp(argv[2], "resident") == 0;
@@ -491,7 +491,7 @@ index 626d72a82b92229c50689523f70eaf1ae57b64bb..60e6ef299e601efdbc958de3068e624b
      CHECK(automatic || std::strcmp(argv[3], "dense") == 0 || std::strcmp(argv[3], "recurrent") == 0);
      CHECK(argc == 4 || resident);
      require_recurrent = std::strcmp(argv[3], "recurrent") == 0;
-@@ -1161,7 +1313,7 @@ int main(int argc, char ** argv) {
+@@ -1349,7 +1501,7 @@ int main(int argc, char ** argv) {
          config.kv_lazy_clear = SKIPPY_TRISTATE_TRUE;
          config.kv_release_pages = SKIPPY_TRISTATE_TRUE;
      }
@@ -500,7 +500,7 @@ index 626d72a82b92229c50689523f70eaf1ae57b64bb..60e6ef299e601efdbc958de3068e624b
      skippy_model * model = nullptr;
      skippy_error * error = nullptr;
      const auto status = skippy_model_open(argv[1], &config, &model, &error);
-@@ -1183,6 +1335,11 @@ int main(int argc, char ** argv) {
+@@ -1371,6 +1523,11 @@ int main(int argc, char ** argv) {
      }
      if (resident) {
          resident_prefix_ownership(model, argc == 6);
@@ -512,6 +512,3 @@ index 626d72a82b92229c50689523f70eaf1ae57b64bb..60e6ef299e601efdbc958de3068e624b
      } else if (state) {
          // A dense stage's page already carries its whole checkpoint, so the
          // partial side payload is intentionally empty there.
--- 
-2.54.0 (Apple Git-157)
-
