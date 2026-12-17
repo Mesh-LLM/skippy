@@ -1479,6 +1479,11 @@ class SplitFormationTests(unittest.TestCase):
                 if role == "leader":
                     self.assertEqual(len(samples), 2)
                     self.assertTrue(all(s["split_admissions_sha256"] == "e" * 64 for s in samples))
+                    self.assertIsNone(samples[0]["restart"])
+                    self.assertIn("stop_s", samples[1]["restart"])
+                    self.assertIn("ready_s", samples[1]["restart"])
+                    self.assertGreaterEqual(samples[1]["restart"]["stop_s"], 0.0)
+                    self.assertGreaterEqual(samples[1]["restart"]["ready_s"], 0.0)
                     self.assertIn(("complete",), actions)
                 else:
                     self.assertEqual(samples, [])
