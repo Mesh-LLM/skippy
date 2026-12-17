@@ -2,10 +2,12 @@
 
 import io
 import json
+import os
 import unittest
 from pathlib import Path
+from runpy import run_path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from lib import inference_pr_trace as pr_trace
 from lib import inference_probe, inference_throughput
@@ -63,6 +65,27 @@ class PRTraceFixtureTests(unittest.TestCase):
             receipt, receipt["source_sha"], receipt["configuration"], receipt["trace_sha256"]
         )
 
+    def test_trace_context_includes_session_history_and_live_responses(self):
+        with patch.object(pr_trace, "PR_TRACE_CONTEXT", 4096):
+            with self.assertRaisesRegex(ValueError, "s0 turn 4.*6528.*4096"):
+                self.validate_fixture()
+        self.assertEqual(pr_trace.PR_TRACE_CONTEXT, 8192)
+        self.validate_fixture()
+
+    def test_interleaved_sessions_include_template_allowance_at_context_boundary(self):
+        rows = sorted(self.rows, key=lambda row: row["input_length"])
+        with patch.object(pr_trace, "PR_TRACE_CONTEXT", 6528):
+            pr_trace._validate_trace_rows(rows)
+        with patch.object(pr_trace, "PR_TRACE_CONTEXT", 6527):
+            with self.assertRaisesRegex(ValueError, "s0 turn 4.*6528.*6527"):
+                pr_trace._validate_trace_rows(rows)
+
+    def test_rows_without_session_ids_are_independent(self):
+        for row in self.rows:
+            del row["session_id"]
+        with patch.object(pr_trace, "PR_TRACE_CONTEXT", 4096):
+            pr_trace._validate_trace_rows(self.rows)
+
     def test_rejects_partial_block_reused_as_full_block(self):
         self.rows[2]["hash_ids"][-1] = self.rows[3]["hash_ids"][3]
         with patch.object(pr_trace, "read_trace_rows", return_value=self.rows):
@@ -111,6 +134,24 @@ class PRTraceFixtureTests(unittest.TestCase):
 
 
 class PRTraceManifestTests(unittest.TestCase):
+    def test_only_trace_server_uses_8192_token_context(self):
+        execute = run_path(str(pr_trace.ROOT / "scripts/inference-execute.py"))["execute"]
+        configuration = pr_trace.PR_TRACE_CONFIGURATION
+        start, trace = Mock(), Mock()
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, JIANYANG_ARTIFACT_DIR=tmp, JIANYANG_ROLE=""), \
+                patch.object(os, "geteuid", return_value=1000), patch.dict(execute.__globals__, {
+                    "authority": lambda: ("a" * 40, "GB10"),
+                    "plan": lambda *_: {"rows": [{"id": configuration}], "performance_claim": False},
+                    "record": Mock(), "reset_memory": Mock(), "wait_until_ready": Mock(),
+                    "admit": Mock(), "port_available": Mock(), "start": start, "stop": Mock(),
+                    "wait_for": Mock(), "offload": Mock(), "score": Mock(), "responses": Mock(),
+                    "streaming": Mock(), "measure": Mock(), "run_pr_trace": trace,
+                }):
+            execute("pr", "qwen35-4b", "standalone")
+        commands = [call.args[0] for call in start.call_args_list]
+        self.assertEqual([args[args.index("--ctx-size") + 1] for args in commands], ["4096", "8192"])
+        self.assertEqual(trace.call_args.args[-1], configuration)
+
     def test_validate_pr_trace_accepts_valid_and_rejects_tampering(self):
         sha = "a" * 40
         base = valid_receipt(sha)

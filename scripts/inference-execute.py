@@ -21,7 +21,7 @@ from lib.inference_checks import ENDPOINT, numerical, offload, performance, resp
 from lib.inference_inputs import BIN_DIR, admit, fixture, input_hashes, record
 from lib.inference_ladder import plan
 from lib.inference_admission import split_admissions_digest
-from lib.inference_pr_trace import PR_TRACE_CONFIGURATION, PR_TRACE_CONCURRENCY, run_pr_trace
+from lib.inference_pr_trace import PR_TRACE_CONFIGURATION, PR_TRACE_CONCURRENCY, PR_TRACE_CONTEXT, run_pr_trace
 from lib.inference_probe import measure
 from lib.inference_failure import failure_diagnostics, record_failure
 from lib.inference_host import (HOST_UNAVAILABLE_EXIT, HostUnavailable, cuda_init_failed, reset_memory,
@@ -84,7 +84,7 @@ def wait_for(server, url, seconds, poll, check):
     raise RuntimeError("inference server or split leader timed out")
 
 
-def _run_pr_trace_server(model, coordinate, context, inputs, output, sha, configuration, profile):
+def _run_pr_trace_server(model, coordinate, inputs, output, sha, configuration, profile):
     """Run the 20-request concurrency-4 Mooncake micro-trace on an isolated server."""
     trace_log = output / "pr-trace-server.log"
     with (
@@ -95,7 +95,7 @@ def _run_pr_trace_server(model, coordinate, context, inputs, output, sha, config
             str(BIN_DIR / "skippy"), "--debug", "serve", "--startup-timeout-secs", "300",
             "--kv-cache-disk-dir", cache_dir, "--speculative-strategy", "disabled",
             "--generation-concurrency", str(PR_TRACE_CONCURRENCY),
-            "--ctx-size", str(context), "--n-gpu-layers", "999", "--bind-addr", "127.0.0.1:9337",
+            "--ctx-size", str(PR_TRACE_CONTEXT), "--n-gpu-layers", "999", "--bind-addr", "127.0.0.1:9337",
             "--model-path", str(model), "--model-id", coordinate,
         ]
         port_available("127.0.0.1", 9337)
@@ -206,7 +206,7 @@ def execute(profile, key, mode):
                 stop(server)
             pr_trace_ran = profile == "pr" and not worker and f"{key}-{mode}" == PR_TRACE_CONFIGURATION
             if pr_trace_ran:
-                _run_pr_trace_server(model, coordinate, context, inputs, output, sha, f"{key}-{mode}", profile)
+                _run_pr_trace_server(model, coordinate, inputs, output, sha, f"{key}-{mode}", profile)
             if not worker:
                 write_json(output / "qualification.json", {
                     "source_sha": sha, "model": key, "mode": mode, "profile": profile, "status": "passed",

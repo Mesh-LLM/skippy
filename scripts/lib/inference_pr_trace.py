@@ -20,7 +20,9 @@ PR_TRACE_PATH = Path("ci/inference-pr-trace.jsonl")
 PR_TRACE_CONCURRENCY = 4
 PR_TRACE_REQUESTS = 20
 PR_TRACE_WARMUP = 2
-PR_TRACE_CONTEXT = 4096
+PR_TRACE_CONTEXT = 8192
+# Reserve 16 chat-template tokens per message for each user/assistant pair.
+PR_TRACE_TURN_OVERHEAD_TOKENS = 32
 PR_TRACE_BLOCK_SIZE = 512
 ENDPOINT = "http://127.0.0.1:9337"
 
@@ -95,6 +97,7 @@ def _validate_trace_rows(rows):
     if len(rows) != PR_TRACE_REQUESTS:
         raise ValueError(f"PR trace expected {PR_TRACE_REQUESTS} rows, found {len(rows)}")
     block_lengths = {}
+    sessions = {}
     for number, row in enumerate(rows, 1):
         if not isinstance(row, dict) or not row:
             raise ValueError(f"PR trace row {number} must be a nonempty object")
@@ -102,8 +105,26 @@ def _validate_trace_rows(rows):
             if type(row.get(key)) is not int or row[key] <= 0:
                 raise ValueError(f"PR trace row {number} needs a positive integer {key}")
         length = row["input_length"]
-        if length + row["output_length"] > PR_TRACE_CONTEXT:
+        turn_tokens = length + row["output_length"]
+        if turn_tokens > PR_TRACE_CONTEXT:
             raise ValueError(f"PR trace row {number} exceeds the server context")
+
+        # AIPerf appends each user delta and live response to the session history.
+        session = row.get("session_id")
+        if session is not None and not isinstance(session, str):
+            raise ValueError(f"PR trace row {number} needs a string session_id")
+        cumulative, turn = sessions.get(session, (0, 0))
+        cumulative += turn_tokens
+        turn += 1
+        if session:
+            sessions[session] = cumulative, turn
+        required = cumulative + PR_TRACE_TURN_OVERHEAD_TOKENS * turn
+        if required > PR_TRACE_CONTEXT:
+            raise ValueError(
+                f"PR trace row {number} {session or 'single request'} turn {turn} "
+                f"requires {required} tokens, exceeding server context {PR_TRACE_CONTEXT}"
+            )
+
         ids = row.get("hash_ids")
         offsets = range(0, length, PR_TRACE_BLOCK_SIZE)
         if not isinstance(ids, list) or len(ids) != len(offsets):

@@ -237,13 +237,20 @@ divided by total server-reported phase seconds, rather than an average of reques
 rates. Prefill counts prompt tokens minus cached tokens; decode counts generated
 tokens. For `qwen35-4b-standalone`, PR qualification also runs a 20-request
 Mooncake multi-turn micro-trace (`ci/inference-pr-trace.jsonl`, concurrency 4,
-2 warmup requests, context 4096) via pinned AIPerf against the `ci-perf`-built
+2 warmup requests, context 8192) via pinned AIPerf against the `ci-perf`-built
 server and renders `output_tok_s`, `ttft_ms_p50`, and `itl_ms_p50` in the PR
 comment. These short samples do not establish AgentX performance scores or a
 controlled same-host speedup comparison.
 
-In the PR trace, each hash ID identifies a block of one fixed length across
-all sessions. Every turn starts with the same 512-token block `100`. Session
+Each trace row supplies a user message delta. AIPerf accumulates these deltas
+and live assistant responses in file order within each session. At every turn,
+the validator checks that all input and output tokens through that turn plus
+32 chat-template tokens per turn fit the 8,192-token trace context. The fourth
+turn budgets 6,400 tokens for messages and 128 for the template, or 6,528 total.
+Rows without a session ID are independent single-turn requests.
+
+Each hash ID identifies a block of one fixed length across all sessions.
+Every user delta starts with the same 512-token block `100`. Session
 `sX` uses `10X1` through `10X4` for its full 512-token blocks and reserves
 `10X5` for the 256-token tail of the 1,792-token turn. The 2,560-token turn
 reuses the first three full blocks and continues with `10X3` and `10X4`.
