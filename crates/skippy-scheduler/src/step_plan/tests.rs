@@ -1522,6 +1522,36 @@ fn setup_aware_partition_cache_capture_precedence_and_stall_cap() {
 }
 
 #[test]
+fn cache_io_predictions_saturate_on_positive_overflow() {
+    let terms = CacheIoCostTerms::new(0.0, f64::MAX, f64::MAX, 0.0).unwrap();
+    for bytes in [1_048_576, 2 * 1_048_576] {
+        assert_eq!(
+            terms.predict_capture(&CacheCaptureShape { bytes }),
+            Duration::MAX
+        );
+        assert_eq!(
+            terms.predict_restore(&CacheRestoreShape {
+                bytes,
+                chain_depth: 0,
+            }),
+            Duration::MAX
+        );
+    }
+}
+
+#[test]
+fn overflowed_step_predictions_do_not_favor_mixing() {
+    let terms = StepCostTerms {
+        per_prompt_token: f64::MAX,
+        ..StepCostTerms::GB10_QWEN35_4B
+    };
+    let cost = FixedStepCost::linear(terms, Ubatch::DEFAULT);
+    let price = MixOrSplit::price(&cost, 1, 2, 1, 0);
+    assert_eq!(price.prompt_step, Duration::MAX);
+    assert!(!price.mixing_pays());
+}
+
+#[test]
 fn online_step_cost_learns_cache_io_and_compares_restore_against_prefill() {
     assert!(CacheIoCostTerms::new(-1.0, 1.0, 1.0, 0.5).is_none());
     assert!(CacheIoCostTerms::new(1.0, f64::NAN, 1.0, 0.5).is_none());

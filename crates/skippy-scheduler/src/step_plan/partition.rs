@@ -652,7 +652,7 @@ impl<'v, 'c> Planner<'v, 'c> {
                     && self
                         .cadence_steps
                         .is_multiple_of(REPROBE_EVERY_CADENCE_STEPS)
-                    && price.mixed <= price.prompt_step + price.decode_step + REPROBE_TOLERANCE))
+                    && price.mixed <= price.split_cost().saturating_add(REPROBE_TOLERANCE)))
     }
 
     fn effective_stall(&self, price: &MixOrSplit) -> Duration {

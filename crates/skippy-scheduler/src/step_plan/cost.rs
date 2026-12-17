@@ -238,8 +238,12 @@ impl MixOrSplit {
         }
     }
 
+    pub(super) fn split_cost(&self) -> Duration {
+        self.prompt_step.saturating_add(self.decode_step)
+    }
+
     pub fn mixing_pays(&self) -> bool {
-        self.mixed < self.prompt_step + self.decode_step
+        self.mixed < self.split_cost()
     }
 
     /// What the step adds to each generating request's gap: the mixed
@@ -382,7 +386,7 @@ impl StepCostTerms {
 }
 
 fn duration_from_millis(millis: f64) -> Duration {
-    if !millis.is_finite() || millis <= 0.0 {
+    if millis.is_nan() || millis <= 0.0 {
         return Duration::ZERO;
     }
     Duration::try_from_secs_f64(millis / 1_000.0).unwrap_or(Duration::MAX)
