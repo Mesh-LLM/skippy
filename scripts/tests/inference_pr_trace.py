@@ -53,26 +53,64 @@ def valid_receipt(sha="a" * 40):
     }
 
 
-class PRTraceManifestTests(unittest.TestCase):
-    def test_pr_trace_jsonl_has_20_valid_multi_turn_rows_fitting_4k_ctx(self):
-        path = pr_trace.ROOT / pr_trace.PR_TRACE_PATH
-        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(len(rows), pr_trace.PR_TRACE_REQUESTS)
+class PRTraceFixtureTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = pr_trace.read_trace_rows()
+
+    def validate_fixture(self):
+        receipt = valid_receipt()
+        pr_trace.validate_pr_trace(
+            receipt, receipt["source_sha"], receipt["configuration"], receipt["trace_sha256"]
+        )
+
+    def test_rejects_partial_block_reused_as_full_block(self):
+        self.rows[2]["hash_ids"][-1] = self.rows[3]["hash_ids"][3]
+        with patch.object(pr_trace, "read_trace_rows", return_value=self.rows):
+            with self.assertRaisesRegex(ValueError, "1003.*256.*512"):
+                self.validate_fixture()
+
+    def test_rejects_cross_session_length_conflict_before_download(self):
+        self.rows[6]["hash_ids"][-1] = 1003
+        with patch.object(pr_trace, "read_trace_rows", return_value=self.rows), \
+                patch.object(pr_trace, "command") as command:
+            with self.assertRaisesRegex(ValueError, "1003.*512.*256"):
+                pr_trace.run_pr_trace("model", {}, Path("."), "a" * 40, pr_trace.PR_TRACE_CONFIGURATION)
+            command.assert_not_called()
+
+    def test_rejects_malformed_rows(self):
+        for ids in ([], [100], [100, 1001, 1002], [100, 100], [100, -1], [100, 2**64], [100, True]):
+            with self.subTest(ids=ids), patch.object(pr_trace, "read_trace_rows", return_value=self.rows):
+                self.rows[1]["hash_ids"] = ids
+                with self.assertRaisesRegex(ValueError, "row 2"):
+                    self.validate_fixture()
+        self.rows[1] = {}
+        with patch.object(pr_trace, "read_trace_rows", return_value=self.rows):
+            with self.assertRaisesRegex(ValueError, "row 2"):
+                self.validate_fixture()
+
+    def test_committed_trace_has_20_valid_multi_turn_rows(self):
+        self.validate_fixture()
+        self.assertEqual(len(self.rows), pr_trace.PR_TRACE_REQUESTS)
         sessions = {}
-        for row in rows:
+        for row in self.rows:
             self.assertEqual(set(row), {"session_id", "input_length", "output_length", "hash_ids"})
             self.assertGreater(row["input_length"], 0)
             self.assertGreater(row["output_length"], 0)
-            self.assertLessEqual(row["input_length"] + row["output_length"], pr_trace.PR_TRACE_CONTEXT)
-            self.assertTrue(row["hash_ids"])
+            self.assertLessEqual(row["input_length"] + row["output_length"], 2688)
+            self.assertEqual(row["hash_ids"][0], 100)
             sessions.setdefault(row["session_id"], []).append(row)
         self.assertEqual(len(sessions), 5)
+        self.assertEqual(len({turns[2]["hash_ids"][-1] for turns in sessions.values()}), 5)
         for turns in sessions.values():
             self.assertEqual(len(turns), 4)
             for prev, curr in zip(turns, turns[1:]):
                 self.assertGreater(curr["input_length"], prev["input_length"])
-                self.assertEqual(curr["hash_ids"][:len(prev["hash_ids"])], prev["hash_ids"])
+                full_blocks = prev["input_length"] // pr_trace.PR_TRACE_BLOCK_SIZE
+                self.assertEqual(curr["hash_ids"][:full_blocks], prev["hash_ids"][:full_blocks])
+            self.assertNotIn(turns[2]["hash_ids"][-1], turns[3]["hash_ids"])
 
+
+class PRTraceManifestTests(unittest.TestCase):
     def test_validate_pr_trace_accepts_valid_and_rejects_tampering(self):
         sha = "a" * 40
         base = valid_receipt(sha)
@@ -196,6 +234,7 @@ class PRTraceManifestTests(unittest.TestCase):
         self.assertEqual(cmd.call_count, 2)
         args = cmd.call_args_list[1].args[0]
         self.assertNotIn("--max-context-length", args)
+        self.assertEqual(args[args.index("--isl-block-size") + 1], "512")
         self.assertIn("--use-server-token-count", args)
         self.assertEqual(
             [args[args.index(flag) + 1] for flag in (

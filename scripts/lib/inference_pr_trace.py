@@ -21,6 +21,7 @@ PR_TRACE_CONCURRENCY = 4
 PR_TRACE_REQUESTS = 20
 PR_TRACE_WARMUP = 2
 PR_TRACE_CONTEXT = 4096
+PR_TRACE_BLOCK_SIZE = 512
 ENDPOINT = "http://127.0.0.1:9337"
 
 METRICS = {
@@ -84,8 +85,45 @@ def parse_pr_trace_exports(directory: Path):
     }
 
 
+def read_trace_rows():
+    path = ROOT / PR_TRACE_PATH
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _validate_trace_rows(rows):
+    """Check the fully hashed PR workload before AIPerf synthesizes prompts."""
+    if len(rows) != PR_TRACE_REQUESTS:
+        raise ValueError(f"PR trace expected {PR_TRACE_REQUESTS} rows, found {len(rows)}")
+    block_lengths = {}
+    for number, row in enumerate(rows, 1):
+        if not isinstance(row, dict) or not row:
+            raise ValueError(f"PR trace row {number} must be a nonempty object")
+        for key in ("input_length", "output_length"):
+            if type(row.get(key)) is not int or row[key] <= 0:
+                raise ValueError(f"PR trace row {number} needs a positive integer {key}")
+        length = row["input_length"]
+        if length + row["output_length"] > PR_TRACE_CONTEXT:
+            raise ValueError(f"PR trace row {number} exceeds the server context")
+        ids = row.get("hash_ids")
+        offsets = range(0, length, PR_TRACE_BLOCK_SIZE)
+        if not isinstance(ids, list) or len(ids) != len(offsets):
+            raise ValueError(f"PR trace row {number} needs {len(offsets)} hash_ids")
+        seen = set()
+        for block_id, offset in zip(ids, offsets):
+            if type(block_id) is not int or not 0 <= block_id < 2**64:
+                raise ValueError(f"PR trace row {number} needs unsigned 64-bit hash_ids")
+            size = min(PR_TRACE_BLOCK_SIZE, length - offset)
+            previous = block_lengths.setdefault(block_id, size)
+            if previous != size:
+                raise ValueError(f"PR trace row {number} hash_id {block_id} has lengths {previous} and {size} tokens")
+            if block_id in seen:
+                raise ValueError(f"PR trace row {number} has duplicate hash_id {block_id}")
+            seen.add(block_id)
+
+
 def validate_pr_trace(evidence, sha, configuration, trace_sha256, *, with_job=False):
     """Fail closed on malformed or mismatched PR trace receipts."""
+    _validate_trace_rows(read_trace_rows())
     if not isinstance(evidence, dict):
         raise ValueError("PR trace evidence must be an object")
     expected_keys = BASE_KEYS | ({"job_id", "run_id"} if with_job else set())
@@ -111,6 +149,7 @@ def _retain_archive(directory: Path, output: Path):
 
 def run_pr_trace(coordinate, fixture_entry, output: Path, sha, configuration):
     """Execute the 20-request Mooncake micro-trace via pinned AIPerf and write pr-trace.json."""
+    _validate_trace_rows(read_trace_rows())
     revision = fixture_entry["tokenizer_revision"]
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("unpinned tokenizer revision")
@@ -131,6 +170,7 @@ def run_pr_trace(coordinate, fixture_entry, output: Path, sha, configuration):
         "--model", coordinate, "--tokenizer", str(tokenizer), "--random-seed", "42",
         "--use-server-token-count", "--concurrency", str(PR_TRACE_CONCURRENCY),
         "--custom-dataset-type", "mooncake_trace", "--input-file", str(PR_TRACE_PATH),
+        "--isl-block-size", str(PR_TRACE_BLOCK_SIZE),
         "--request-count", str(PR_TRACE_REQUESTS), "--warmup-request-count", str(PR_TRACE_WARMUP),
         "--extra-inputs", "ignore_eos:true", "--artifact-dir", str(directory),
     ]

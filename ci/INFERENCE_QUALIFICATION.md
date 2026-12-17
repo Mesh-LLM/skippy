@@ -235,6 +235,12 @@ server and renders `output_tok_s`, `ttft_ms_p50`, and `itl_ms_p50` in the PR
 comment. These short samples do not establish AgentX performance scores or a
 controlled same-host speedup comparison.
 
+In the PR trace, each hash ID identifies a block of one fixed length across
+all sessions. Every turn starts with the same 512-token block `100`. Session
+`sX` uses `10X1` through `10X4` for its full 512-token blocks and reserves
+`10X5` for the 256-token tail of the 1,792-token turn. The 2,560-token turn
+reuses the first three full blocks and continues with `10X3` and `10X4`.
+
 The comment also shows each phase's percentage change and main TPS against the
 latest successful `main` inference workflow run, with its run, attempt and commit
 linked, and flags regressions worse than 10% (`⚠️`) with an advisory warning
