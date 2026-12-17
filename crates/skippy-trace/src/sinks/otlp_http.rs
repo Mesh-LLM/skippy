@@ -34,6 +34,7 @@ const RETRY_BUFFER_CAPACITY: usize = 4096;
 pub enum OtlpHttpError {
     InvalidEndpoint(String),
     InvalidHeader(String),
+    PlaintextCredential { header: String },
     ClientBuild(String),
 }
 
@@ -42,6 +43,12 @@ impl fmt::Display for OtlpHttpError {
         match self {
             Self::InvalidEndpoint(msg) => write!(f, "invalid OTLP HTTP endpoint: {msg}"),
             Self::InvalidHeader(msg) => write!(f, "invalid OTLP HTTP header: {msg}"),
+            Self::PlaintextCredential { header } => {
+                write!(
+                    f,
+                    "OTLP header {header} requires https, collector scheme is http"
+                )
+            }
             Self::ClientBuild(msg) => write!(f, "failed to construct OTLP HTTP client: {msg}"),
         }
     }
@@ -53,6 +60,10 @@ impl std::error::Error for OtlpHttpError {}
 pub struct OtlpHttpConfig {
     pub endpoint: String,
     pub queue_capacity: usize,
+    /// (name, value, sensitive). Mark custom credentials sensitive. HTTP rejects
+    /// sensitive headers and any name with a case-insensitive '-' or '_' delimited
+    /// component of authorization, auth, authentication, cookie, key, apikey,
+    /// token, secret, password, credential, credentials, or signature.
     pub headers: Vec<(String, String, bool)>,
     pub timeout: Duration,
 }
@@ -89,23 +100,7 @@ impl OtlpHttpSink {
         stats: Arc<TelemetryCounters>,
         resolver: Arc<ResourceResolver>,
     ) -> Result<Self, OtlpHttpError> {
-        let url = validate_http_url(&config.endpoint)?;
-        let header_map = build_headers(&config.headers)?;
-        let client = reqwest::Client::builder()
-            .timeout(config.timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .default_headers(header_map)
-            .build()
-            .map_err(|err| OtlpHttpError::ClientBuild(err.to_string()))?;
-
-        let bounded = if config.queue_capacity == 0 {
-            1024
-        } else {
-            config.queue_capacity
-        };
-        let (tx, rx) = mpsc::channel(bounded);
-        tokio::spawn(export_loop(client, url, rx, stats.clone(), resolver));
-        Ok(Self { tx, stats })
+        Self::start_raw_transform(config, stats, resolver, SpanRecord::clone)
     }
 
     pub(crate) fn start_raw_transform<F>(
@@ -118,7 +113,7 @@ impl OtlpHttpSink {
         F: Fn(&SpanRecord) -> SpanRecord + Send + Sync + 'static,
     {
         let url = validate_http_url(&config.endpoint)?;
-        let header_map = build_headers(&config.headers)?;
+        let header_map = build_headers(&url, &config.headers)?;
         let client = reqwest::Client::builder()
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::none())
@@ -201,27 +196,47 @@ pub(crate) fn validate_http_url(raw: &str) -> Result<Url, OtlpHttpError> {
     Ok(url)
 }
 
-fn build_headers(entries: &[(String, String, bool)]) -> Result<HeaderMap, OtlpHttpError> {
+fn credential_header(name: &HeaderName) -> bool {
+    // HeaderName normalizes ASCII case before component matching.
+    name.as_str().split(['-', '_']).any(|part| {
+        matches!(
+            part,
+            "authorization"
+                | "auth"
+                | "authentication"
+                | "cookie"
+                | "key"
+                | "apikey"
+                | "token"
+                | "secret"
+                | "password"
+                | "credential"
+                | "credentials"
+                | "signature"
+        )
+    })
+}
+
+fn build_headers(
+    url: &Url,
+    entries: &[(String, String, bool)],
+) -> Result<HeaderMap, OtlpHttpError> {
     let mut map = HeaderMap::new();
     for (name, value, sensitive) in entries {
         let header_name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|err| OtlpHttpError::InvalidHeader(err.to_string()))?;
+        let sensitive = *sensitive || credential_header(&header_name);
+        if url.scheme() == "http" && sensitive {
+            return Err(OtlpHttpError::PlaintextCredential {
+                header: name.clone(),
+            });
+        }
         let mut header_value = HeaderValue::from_str(value)
             .map_err(|err| OtlpHttpError::InvalidHeader(err.to_string()))?;
-        header_value.set_sensitive(*sensitive);
+        header_value.set_sensitive(sensitive);
         map.insert(header_name, header_value);
     }
     Ok(map)
-}
-
-async fn export_loop(
-    client: reqwest::Client,
-    url: Url,
-    rx: mpsc::Receiver<SpanRecord>,
-    stats: Arc<TelemetryCounters>,
-    resolver: Arc<ResourceResolver>,
-) {
-    export_loop_transformed(client, url, rx, stats, resolver, Arc::new(|r| r.clone())).await;
 }
 
 async fn export_loop_transformed(
@@ -289,6 +304,59 @@ async fn export_loop_transformed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plaintext_collectors_reject_credentials_before_starting_an_exporter() {
+        for (name, sensitive) in [
+            ("Authorization", false),
+            ("Proxy-Authorization", false),
+            ("api-key", false),
+            ("X-API-KEY", false),
+            ("x_api_key", false),
+            ("X-Auth-Token", false),
+            ("Cookie", false),
+            ("X-Custom", true),
+        ] {
+            let mut config = OtlpHttpConfig::new("http://127.0.0.1:4318/v1/traces");
+            config
+                .headers
+                .push((name.into(), "private-value".into(), sensitive));
+            let error = OtlpHttpSink::start(config, Arc::default(), ResourceConfig::default())
+                .err()
+                .expect("plaintext credentials must fail configuration");
+            assert_eq!(
+                error,
+                OtlpHttpError::PlaintextCredential {
+                    header: name.into()
+                }
+            );
+            let message = error.to_string();
+            assert!(message.contains(name) && message.contains("scheme is http"));
+            assert!(!message.contains("private-value"));
+        }
+    }
+
+    #[tokio::test]
+    async fn plaintext_collectors_accept_noncredential_metadata() {
+        let mut config = OtlpHttpConfig::new("http://127.0.0.1:4318/v1/traces");
+        OtlpHttpSink::start(config.clone(), Arc::default(), ResourceConfig::default()).unwrap();
+        config
+            .headers
+            .push(("X-Tenant-Id".into(), "team".into(), false));
+        OtlpHttpSink::start(config, Arc::default(), ResourceConfig::default()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn https_collectors_accept_credentials() {
+        let mut config = OtlpHttpConfig::new("https://collector.example.com/v1/traces");
+        config
+            .headers
+            .push(("Authorization".into(), "Bearer example".into(), false));
+        config
+            .headers
+            .push(("X-API-Key".into(), "example".into(), true));
+        OtlpHttpSink::start(config, Arc::default(), ResourceConfig::default()).unwrap();
+    }
 
     #[test]
     fn http_url_validation_rejects_credentials_query_and_bad_schemes() {
