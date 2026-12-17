@@ -941,6 +941,7 @@ pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCach
         shared_prefix_record_limit,
         prefill_admission: Default::default(),
         retention: Default::default(),
+        persistence: None,
     })
 }
 
@@ -1621,6 +1622,7 @@ mod tests {
             shared_prefix_record_limit: 1,
             prefill_admission: Default::default(),
             retention: Default::default(),
+            persistence: None,
         });
         config
     }
@@ -1659,6 +1661,7 @@ mod reserved_admission_harness {
                 shared_prefix_record_limit: 0,
                 prefill_admission: Default::default(),
                 retention: Default::default(),
+                persistence: None,
             }),
             ..StageConfig::default()
         }
