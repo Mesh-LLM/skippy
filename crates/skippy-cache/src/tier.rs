@@ -133,6 +133,9 @@ pub struct L3Fill {
     /// bytes are keyed by a chain digest rather than the BLAKE3 of the
     /// assembled payload, so no tier that verifies by that hash takes it.
     pub chained: bool,
+    /// How many records precede this one in its delta chain; zero for a
+    /// complete write. Each one is a segment set the restore reads through.
+    pub chain_depth: u16,
     pub kv_decoded_bytes: u64,
 }
 
@@ -914,13 +917,16 @@ impl L3Tier {
             other => bail!("L3 manifest holds unknown payload kind {other}"),
         };
         let cachegen_kv = manifest.uses_cachegen_kv();
+        let chained = manifest.chain.is_some();
+        let chain_depth = manifest.chain_depth();
         Ok(L3Fill {
             payload,
             token_count: manifest.token_count,
             kv_desc_json: manifest.kv_desc_json,
             payload_bytes,
             cachegen_kv,
-            chained: manifest.chain.is_some(),
+            chained,
+            chain_depth,
             kv_decoded_bytes: manifest.kv_decoded_bytes,
         })
     }
