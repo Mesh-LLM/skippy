@@ -1403,7 +1403,9 @@ impl SchedulerWorker {
                 &mut runtime,
                 &self.direct_iterations,
                 limits,
-            ) || runtime.run_prefix_capture_step().is_some();
+            )
+            .is_some()
+                || runtime.run_prefix_capture_step().is_some();
             let progressed = ran && flush.resolve();
             drop(runtime);
             flush.resolve_stopped();

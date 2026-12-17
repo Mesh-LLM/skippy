@@ -38,6 +38,12 @@ impl SchedulerWorker {
         let Some(mut runtime) = try_lock_runtime(&self.runtime) else {
             return true;
         };
+        // Finished restores publish their cost even when no capture may run:
+        // sustained prompt work must not keep admitting restores at a rate
+        // the finished observations reject.
+        if let Some(planner) = self.step_planner.as_mut() {
+            planner.observe_restores(&mut runtime);
+        }
         if !runtime.has_prefix_capture_work() {
             return true;
         }

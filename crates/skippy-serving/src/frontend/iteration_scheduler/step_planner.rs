@@ -310,6 +310,18 @@ impl StepPlannerState {
         (decision.class == StepClass::CacheCapture).then_some(decision)
     }
 
+    /// Drain the runtime's bounded restore samples into the cost model and
+    /// publish the refreshed restore rate. Called on every idle pass, not
+    /// only when a capture may run: under sustained prompt work no capture
+    /// step would publish, and the restore gate would keep admitting
+    /// restores at a rate the finished observations reject.
+    pub(super) fn observe_restores(&mut self, runtime: &mut RuntimeState) {
+        for sample in runtime.take_restore_samples() {
+            self.cost.observe_restore(&sample.shape, sample.took);
+            self.publish();
+        }
+    }
+
     /// Run the pending capture's next step when the policy admits it, and let
     /// the cost model learn from the restores finished since the last step
     /// and from the step itself. Returns the bytes the step copied; `None`
@@ -324,10 +336,7 @@ impl StepPlannerState {
         queue: &VecDeque<DirectIteration>,
         limits: BatchLimits,
     ) -> Option<u64> {
-        for sample in runtime.take_restore_samples() {
-            self.cost.observe_restore(&sample.shape, sample.took);
-            self.publish();
-        }
+        self.observe_restores(runtime);
         let Some(offer) = runtime.prefix_capture_offer() else {
             return runtime.run_prefix_capture_step();
         };
@@ -948,8 +957,16 @@ mod tests {
         // other capture. The first step lays the capture out and the next
         // one is priced; both run, and the prompt stays queued.
         let queued = VecDeque::from([prompt_iter("waiting", 1, 1024, 0, 0, false, true)]);
-        assert!(planner.run_capture_step(&mut runtime, &queued, limits(4, 2048)));
-        assert!(planner.run_capture_step(&mut runtime, &queued, limits(4, 2048)));
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &queued, limits(4, 2048))
+                .is_some()
+        );
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &queued, limits(4, 2048))
+                .is_some()
+        );
         assert_eq!(
             queued.len(),
             1,
