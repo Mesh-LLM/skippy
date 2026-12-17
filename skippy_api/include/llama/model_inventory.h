@@ -23,6 +23,7 @@
 #include <cstring>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -56,9 +57,8 @@ inline std::string file_stamp(const std::string& path) {
     const auto modified = std::filesystem::last_write_time(fs_path, error);
     const auto bytes = std::to_string(static_cast<std::uintmax_t>(size));
     if (error) return path + ":" + bytes;
-    const auto ticks = skippy::narrow<std::int64_t>(modified.time_since_epoch().count());
-    if (!ticks) return path + ":" + bytes;
-    return path + ":" + bytes + ":" + std::to_string(*ticks);
+    const auto ticks = std::format("{}", modified.time_since_epoch().count());
+    return path + ":" + bytes + ":" + ticks;
 }
 
 /// Metadata strings are model names; anything larger is a malformed file.
