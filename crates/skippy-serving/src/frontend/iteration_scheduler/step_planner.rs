@@ -15,6 +15,7 @@ use skippy_scheduler::step_plan::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 const LAST_TOKEN_PRUNE_THRESHOLD: usize = 256;
@@ -73,6 +74,10 @@ impl QueuedView {
 pub(super) struct StepPlannerState {
     policy: SetupAwarePartition,
     cost: OnlineStepCost,
+    /// A copy of `cost` for a reader off this thread, rewritten after every
+    /// observation. The stage's KV integration reads it to price a restore
+    /// against the prefill it saves.
+    published: Option<Arc<RwLock<OnlineStepCost>>>,
     last_token_at: BTreeMap<String, Instant>,
     /// Active shared-prefix checkpoint leaders across steps: `key -> (session_id, boundary, updated_at)`.
     in_flight_prefixes: BTreeMap<PrefixKey, (String, usize, Instant)>,
@@ -101,9 +106,27 @@ impl StepPlannerState {
         Some(Self {
             policy: SetupAwarePartition::new(params),
             cost: OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, ubatch),
+            published: None,
             last_token_at: BTreeMap::new(),
             in_flight_prefixes: BTreeMap::new(),
         })
+    }
+
+    /// Start publishing the cost model to a cell its readers may share,
+    /// now and after every observation from now on. They see the terms the
+    /// policy plans with.
+    pub(super) fn publish_cost(&mut self) -> Arc<RwLock<OnlineStepCost>> {
+        let cell = Arc::new(RwLock::new(self.cost.clone()));
+        self.published = Some(Arc::clone(&cell));
+        cell
+    }
+
+    fn publish(&self) {
+        if let Some(cell) = &self.published {
+            *cell
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = self.cost.clone();
+        }
     }
 
     /// The queued iterations as the step policy sees them, with where each of
@@ -303,6 +326,7 @@ impl StepPlannerState {
     ) -> Option<u64> {
         for sample in runtime.take_restore_samples() {
             self.cost.observe_restore(&sample.shape, sample.took);
+            self.publish();
         }
         let Some(offer) = runtime.prefix_capture_offer() else {
             return runtime.run_prefix_capture_step();
@@ -314,6 +338,7 @@ impl StepPlannerState {
         if let Some(copied) = copied {
             self.cost
                 .observe_capture(&CacheCaptureShape { bytes: copied }, took);
+            self.publish();
         }
         copied
     }
@@ -453,6 +478,7 @@ impl StepPlannerState {
             deepest_context: usize::try_from(max_context_tokens).unwrap_or(usize::MAX),
         };
         self.cost.observe(&shape, took);
+        self.publish();
         self.policy.observe(&shape, took);
     }
 

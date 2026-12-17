@@ -183,6 +183,7 @@ fn direct_iteration_rechecks_deadline_after_worker_reply() {
             worker: Mutex::new(None),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
+            step_cost: None,
         }),
     };
     // The caller checks the deadline before it enqueues, so a short deadline can
@@ -478,6 +479,7 @@ fn tokens_queued_after_a_stop_are_not_delivered() {
             worker: Mutex::new(None),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
+            step_cost: None,
         }),
     };
     let (reply, events) = std_mpsc::channel();
@@ -630,6 +632,7 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
             worker: Mutex::new(Some(worker)),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
+            step_cost: None,
         }),
     };
 
@@ -687,6 +690,7 @@ fn detached_runtime_operation_returns_before_work_completes() {
             worker: Mutex::new(Some(worker)),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
+            step_cost: None,
         }),
     };
     let (started_tx, started_rx) = std_mpsc::sync_channel(1);
@@ -943,6 +947,7 @@ fn scheduler_with_full_queue() -> (IterationScheduler, std_mpsc::Receiver<Schedu
             worker: Mutex::new(None),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
+            step_cost: None,
         }),
     };
     (scheduler, receiver)

@@ -55,6 +55,7 @@ use serde_json::json;
 use skippy_inference_api::{InferenceError, InferenceResult};
 use skippy_protocol::{BatchConfig, PrefillChunk, StageConfig};
 use skippy_runtime::{ActivationFrame, IterationBatchPhase, SamplingConfig};
+use skippy_scheduler::step_plan::OnlineStepCost;
 use skippy_scheduler::{
     AdmissionError, IterationPhase, IterationPrediction, MemoryComponent, Scheduler,
     SchedulerConfig, Sequence,
@@ -163,6 +164,10 @@ struct IterationSchedulerShared {
     /// shutdown flush begins. Every wait for that worker is then bounded by
     /// what remains of it instead of by a bound of its own.
     shutdown_deadline: Arc<Mutex<Option<Instant>>>,
+    /// The step policy's cost model as its latest copy: handed to the KV
+    /// integration with the shutdown flush, so a restore is priced with the
+    /// terms the policy plans with. `None` without a step policy.
+    step_cost: Option<Arc<std::sync::RwLock<OnlineStepCost>>>,
 }
 
 struct ScheduledRequest {
@@ -536,11 +541,17 @@ impl IterationScheduler {
             config.prefill_coalesce_max_ms,
         );
         let batch_policy = batch_policy(config.batch.policy.unwrap_or_default(), batch_tuning);
-        let step_planner = StepPlannerState::for_policy(
+        let (step_planner, step_cost) = match StepPlannerState::for_policy(
             batch_policy.kind(),
             config.n_ubatch,
             config.batch.stall_cap_ms,
-        );
+        ) {
+            Some(mut planner) => {
+                let cell = planner.publish_cost();
+                (Some(planner), Some(cell))
+            }
+            None => (None, None),
+        };
         let uses_step_planner = step_planner.is_some();
         let pipeline_decode_groups = resolve_pipeline_decode_groups(
             env::var(PIPELINE_DECODE_GROUPS_ENV).ok().as_deref(),
@@ -720,14 +731,19 @@ impl IterationScheduler {
                 worker: Mutex::new(Some(worker)),
                 shutdown_flush,
                 shutdown_deadline,
+                step_cost,
             }),
         })
     }
 
-    /// Hand the worker the stage's KV integration for its shutdown flush.
-    /// Call it before the owner of the integration can go away; a worker
-    /// that already stopped keeps nothing from this call.
+    /// Hand the worker the stage's KV integration for its shutdown flush, and
+    /// the integration the step policy's cost model, with which it prices a
+    /// restore. Call it before the owner of the integration can go away; a
+    /// worker that already stopped keeps nothing from this call.
     pub(crate) fn set_shutdown_flush(&self, kv: Option<Arc<KvStageIntegration>>) {
+        if let (Some(kv), Some(step_cost)) = (&kv, &self.shared.step_cost) {
+            kv.set_step_cost(Arc::clone(step_cost));
+        }
         let mut slot = self
             .shared
             .shutdown_flush

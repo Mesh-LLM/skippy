@@ -203,6 +203,12 @@ pub struct KvStageIntegration {
     /// shutdown flush begins and shared with the record worker, whose drain
     /// then waits for what remains of it.
     pub(crate) shutdown_deadline: Arc<Mutex<Option<std::time::Instant>>>,
+    /// The scheduler's step cost model, published by its step policy after
+    /// every step it observes. A restore is priced against the prefill it
+    /// saves with the latest copy. Unset until the scheduler hands over its
+    /// integration, and for a stage without a step policy.
+    pub(crate) step_cost:
+        std::sync::OnceLock<Arc<std::sync::RwLock<skippy_scheduler::step_plan::OnlineStepCost>>>,
     pub(crate) resident_capacity_reservations: resident_prefix::ResidentCapacityReservations,
     pub(crate) resident_sequences: Arc<Mutex<ResidentSequencePool>>,
     pub(crate) activations: Arc<Mutex<ResidentActivationCache<ActivationFrame>>>,
@@ -694,6 +700,15 @@ impl KvStageIntegration {
             .shutdown_deadline
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(deadline);
+    }
+
+    /// Price restores with the scheduler's step cost model: the one its step
+    /// policy plans with, which keeps the copy current.
+    pub(crate) fn set_step_cost(
+        &self,
+        cost: Arc<std::sync::RwLock<skippy_scheduler::step_plan::OnlineStepCost>>,
+    ) {
+        let _ = self.step_cost.set(cost);
     }
 
     /// The queue to the durable spill worker while that worker is alive.
