@@ -1471,6 +1471,73 @@ fn manifest_version_pins_the_chained_format_and_its_predecessors() {
             .is_none(),
         "a fresh manifest is keyed by its assembled bytes until it is chained"
     );
+    assert_eq!(
+        HandoffManifest::new("blake3:state".to_string(), "full-state".to_string()).version,
+        LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION,
+        "a fresh manifest stamps the version-4 layout a released binary validates"
+    );
+}
+
+#[test]
+fn a_chain_less_record_stamps_the_version_a_rollback_validates_and_a_child_stamps_five() {
+    // The released binary reads manifests through version 4 and, on open,
+    // quarantines what it cannot validate and collects the segments nothing
+    // references. A chain-less record is exactly the version-4 layout, so
+    // stamping 4 keeps every record that carries its own bytes across a
+    // rollback; only a chained child needs the chained format.
+    let root = temp_root("rollback-version-stamp");
+    let store = store(&root, 0);
+    let payload = vec![3u8; 8192];
+    let parent = commit_payload(&store, &payload, 4096);
+    let path = store.manifest_path(&parent.payload_digest);
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("read manifest")).expect("parse manifest");
+    assert_eq!(
+        on_disk["version"],
+        serde_json::json!(LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION)
+    );
+    let loaded = store
+        .load_manifest(&parent.payload_digest)
+        .expect("load the version-4 record");
+    assert_eq!(store.assemble(&loaded).expect("assemble"), payload);
+
+    // The child records the version it found on its parent and stamps the
+    // chained format itself, so extending a version-4 ancestor still works.
+    let (child, _held) = chained_child(&store, &loaded, &[], b"delta-bytes", 4096);
+    store.commit(&child).expect("commit chained record");
+    let child_on_disk: serde_json::Value = serde_json::from_slice(
+        &fs::read(store.manifest_path(&child.payload_digest)).expect("read child manifest"),
+    )
+    .expect("parse child manifest");
+    assert_eq!(
+        child_on_disk["version"],
+        serde_json::json!(MANIFEST_VERSION)
+    );
+    assert_eq!(
+        child_on_disk["chain"]["parent_version"],
+        serde_json::json!(LEGACY_PER_SEGMENT_IDENTITY_MANIFEST_VERSION)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_clear_is_not_a_budget_eviction() {
+    let root = temp_root("clear-eviction-counter");
+    let store = store(&root, 0);
+    let manifest = commit_payload(&store, &vec![5u8; 8192], 4096);
+    assert_eq!(store.usage().unwrap().evicted_manifests, 0);
+    // A removal the budget policy selected counts: telemetry publishes the
+    // counter as entries removed to stay within budget.
+    store
+        .evict_manifest_keys(std::slice::from_ref(&manifest.payload_digest))
+        .expect("evict");
+    assert_eq!(store.usage().unwrap().evicted_manifests, 1);
+    // An operator clear does not: nothing about pool pressure chose the
+    // record, and counting it would read as eviction the cache never paid.
+    commit_payload(&store, &vec![6u8; 8192], 4096);
+    store.clear_model("blake3:test").expect("clear");
+    assert_eq!(store.usage().unwrap().evicted_manifests, 1);
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]

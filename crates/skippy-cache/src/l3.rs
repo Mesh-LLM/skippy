@@ -1810,8 +1810,15 @@ impl HandoffSegmentStore {
     /// its own write, and eviction that raced that pin would otherwise collect
     /// the inherited segments the child is about to publish against. Returns
     /// the manifest and packed-index bytes removed, or `None` for a pinned or
-    /// already-absent manifest.
-    fn remove_manifest_if_unpinned(&self, key: &str, context: &str) -> Result<Option<(u64, u64)>> {
+    /// already-absent manifest. `count_eviction` moves the removal counter
+    /// that telemetry publishes as budget evictions; an operator clear passes
+    /// false because nothing about pool pressure selected the record.
+    fn remove_manifest_if_unpinned(
+        &self,
+        key: &str,
+        context: &str,
+        count_eviction: bool,
+    ) -> Result<Option<(u64, u64)>> {
         let pins = self
             .pins
             .lock()
@@ -1832,7 +1839,9 @@ impl HandoffSegmentStore {
             }
         }
         let index_bytes = self.packed.remove_manifest_index(key)?;
-        self.evicted_manifests.fetch_add(1, Ordering::Relaxed);
+        if count_eviction {
+            self.evicted_manifests.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(Some((manifest_bytes, index_bytes)))
     }
 
@@ -2085,7 +2094,7 @@ impl HandoffSegmentStore {
                     continue;
                 }
             }
-            self.remove_manifest_if_unpinned(&key, "failed to clear manifest")?;
+            self.remove_manifest_if_unpinned(&key, "failed to clear manifest", false)?;
         }
         self.remove_dangling_prefix_links()?;
         self.collect_unreferenced_segments()?;
