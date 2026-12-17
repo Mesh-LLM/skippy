@@ -272,11 +272,17 @@ class ConversationTests(unittest.TestCase):
         heated = profile_args("http://e", generated, "m@r", "/t", 2, Path("/a"))
         self.assertEqual(heated[heated.index("--warmup-request-count") + 1], "2")
         # Every restart point in the shipped scenario asks for no warmup, so the flag is
-        # what carries the restart's cold-server intent on every builder.
-        for server in performance_plan.scenario()["servers"]:
+        # what carries the restart's cold-server intent on every builder. The restart servers
+        # are named-only variants scenario() filters out by default, so name every manifest
+        # server to cover them, and resolve a point's warmup the way the runner does: an
+        # omitted count falls back to the scenario default, which would heat a server the
+        # restart meant cold.
+        every = performance_plan.read_json(performance_plan.SCENARIO)["servers"]
+        shaped = performance_plan.scenario([server["id"] for server in every])
+        for server in shaped["servers"]:
             for point in server["points"]:
                 if point.get("restart_before"):
-                    self.assertEqual(point.get("warmup_requests", 0), 0)
+                    self.assertEqual(point.get("warmup_requests", shaped["warmup_requests"]), 0)
 
     def test_a_conversation_point_checks_its_pin_before_and_after_even_when_aiperf_fails(self):
         from subprocess import CalledProcessError
