@@ -2,7 +2,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use skippy_cache::{L3CacheManager, StoreLimits};
-use skippy_protocol::MessageBase;
+use skippy_protocol::{CachePersistencePolicy, L3RecordFormat, MessageBase};
 use std::fmt::Write as _;
 use std::{path::Path, time::Instant};
 
@@ -23,12 +23,20 @@ fn backend_with_delta_capture(
         8,
         512,
     )?;
+    let record_format = if delta_capture {
+        L3RecordFormat::AppendOnlyDelta
+    } else {
+        L3RecordFormat::FullSnapshot
+    };
     backend
         .config
         .kv_cache
         .as_mut()
         .expect("prefix cache configured")
-        .delta_capture = delta_capture;
+        .persistence = Some(CachePersistencePolicy {
+        record_format,
+        ..Default::default()
+    });
     let manager = L3CacheManager::acquire(root, StoreLimits::new(disk_bytes, 0))?;
     backend.kv = KvStageIntegration::from_runtime_with_l3_manager(
         &backend.config,

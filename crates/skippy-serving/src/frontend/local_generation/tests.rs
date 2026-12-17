@@ -996,7 +996,6 @@ fn saturated_command_queue_defers_decode_headroom_eviction_to_first_decode_on_ti
             exact_max_bytes: None,
             codec: skippy_protocol::StageKvCacheCodec::Native,
             prefill_admission: Default::default(),
-            delta_capture: true,
             retention: Default::default(),
             persistence: None,
         }),

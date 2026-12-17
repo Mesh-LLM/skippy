@@ -130,7 +130,7 @@ runtime is idle and hand its owned payload to the disk writer. A prefix can
 be evicted before capture or skipped when the export or writer queue exceeds
 its byte limit. L3 verifies payload integrity on restore.
 
-With `prefix_cache_delta_capture` on (the default), a capture that extends a
+With `prefix_cache_record_format = "append-only-delta"` (the default), a capture that extends a
 shorter durable record of the same prefix exports only the attention rows
 beyond that record's last whole segment window, plus the whole recurrent
 checkpoint, and L3 writes them as a chained manifest (format v5) that lists
@@ -139,7 +139,7 @@ own, so evicting the parent does not invalidate it; a write whose parent is
 missing or changed is refused. Records written before chaining (format v4)
 remain readable. Pages with a sliding-window attention component are always
 captured whole, because their rows do not stay position-stable. Set
-`prefix_cache_delta_capture = false` to re-export whole prefixes.
+`prefix_cache_record_format = "full-snapshot"` to re-export whole prefixes.
 
 An L3 fill restores the complete state after a resident miss and can warm the
 native radix cache again. Completed durable records survive a process restart.

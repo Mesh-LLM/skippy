@@ -332,7 +332,9 @@ impl KvStageIntegration {
         identity: &PrefillKvIdentity,
         desc: &RuntimeKvPageDesc,
     ) -> Result<DeltaCapture> {
-        if !self.delta_capture || desc.has_sliding_window_component() {
+        if self.record_format != L3RecordFormat::AppendOnlyDelta
+            || desc.has_sliding_window_component()
+        {
             return Ok(DeltaCapture::Whole);
         }
         let Some(l3) = self.l3.as_ref() else {

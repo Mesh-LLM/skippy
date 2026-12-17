@@ -125,10 +125,6 @@ impl KvStageIntegration {
         };
         let payload_selection_reason = "loaded_graph_and_memory";
         let dense_without_recurrent = admitted.resident && !admitted.resident_checkpoint;
-        anyhow::ensure!(
-            cache_config.persistence.is_none(),
-            "kv_cache.persistence must be unset because L3 persistence policies are not enforced yet"
-        );
         // Model resolution and package admission own content verification.
         // Reuse their identity instead of reopening model files in the cache.
         let l3_manager = if config.source_model_sha256.is_some() || config.manifest_sha256.is_some()
@@ -370,7 +366,7 @@ impl KvStageIntegration {
             checkpoint_policy,
             shared_checkpoint_align: shared_checkpoint_align(config),
             prefill_admission,
-            delta_capture: cache_config.delta_capture,
+            record_format: cache_config.record_format(),
             inflight_records,
             resident_config,
             retention: cache_config.retention,
@@ -959,7 +955,6 @@ pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCach
         shared_prefix_stride_tokens,
         shared_prefix_record_limit,
         prefill_admission: Default::default(),
-        delta_capture: true,
         retention: Default::default(),
         persistence: None,
     })
@@ -1641,7 +1636,6 @@ mod tests {
             shared_prefix_stride_tokens: 1,
             shared_prefix_record_limit: 1,
             prefill_admission: Default::default(),
-            delta_capture: true,
             retention: Default::default(),
             persistence: None,
         });
@@ -1681,7 +1675,6 @@ mod reserved_admission_harness {
                 shared_prefix_stride_tokens: 1,
                 shared_prefix_record_limit: 0,
                 prefill_admission: Default::default(),
-                delta_capture: true,
                 retention: Default::default(),
                 persistence: None,
             }),

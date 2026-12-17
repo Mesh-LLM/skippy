@@ -929,21 +929,29 @@ pub struct StageKvCacheConfig {
     /// What finished requests may keep resident in the KV pool for reuse.
     #[serde(default)]
     pub retention: StageKvRetention,
-    /// Capture only the tokens beyond the longest durable ancestor of a prefix
-    /// when spilling it to disk; off re-exports the whole prefix.
-    #[serde(default = "default_kv_cache_delta_capture")]
-    pub delta_capture: bool,
-    /// Reserved for L3 persistence. Serving rejects a configured policy at
-    /// cache admission until the runtime can enforce it.
+    /// How durable captures of this model's prefixes are written to the L3
+    /// disk tier. Unset keeps every prefix in process only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence: Option<CachePersistencePolicy>,
+}
+
+impl StageKvCacheConfig {
+    /// The format durable captures of this model's prefixes are written in:
+    /// the policy's record format, or the default when no policy is set.
+    pub fn record_format(&self) -> L3RecordFormat {
+        self.persistence
+            .map_or(L3RecordFormat::default(), |policy| policy.record_format)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum L3RecordFormat {
-    #[default]
+    /// Every capture writes the whole prefix as one complete record.
     FullSnapshot,
+    /// A capture of a prefix a durable record already covers in part writes
+    /// only the tokens beyond that ancestor, as a record chained onto it.
+    #[default]
     AppendOnlyDelta,
 }
 
@@ -1089,10 +1097,6 @@ fn default_kv_cache_shared_stride_tokens() -> u64 {
 
 fn default_kv_cache_shared_record_limit() -> u64 {
     2
-}
-
-fn default_kv_cache_delta_capture() -> bool {
-    true
 }
 
 fn default_ctx_size() -> u32 {

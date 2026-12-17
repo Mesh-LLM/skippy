@@ -146,7 +146,6 @@ mod tests {
                 shared_prefix_stride_tokens: 1,
                 shared_prefix_record_limit: 1,
                 prefill_admission: Default::default(),
-                delta_capture: true,
                 retention: Default::default(),
                 persistence: None,
             }),
