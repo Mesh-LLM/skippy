@@ -112,16 +112,19 @@ impl KvStageIntegration {
         runtime.drop_resident_prefix_sequence(session, victim.value.seq_id)
     }
 
+    /// Queue a capture of `identity` for the scheduler to run between work
+    /// turns. `urgency` is what the step policy may hold the capture for: a
+    /// request's prompt boundary or finished turn, or a grid boundary.
     pub(crate) fn offer_prefix_capture(
         self: &Arc<Self>,
         runtime: &mut RuntimeState,
         session_id: &str,
         identity: PrefillKvIdentity,
-        preferred: bool,
+        urgency: CacheCaptureUrgency,
     ) {
         let cache = Arc::downgrade(self);
         let mut capture = None;
-        runtime.offer_prefix_capture(session_id, preferred, move |runtime, session| {
+        runtime.offer_prefix_capture(session_id, urgency, move |runtime, session| {
             let Some(cache) = cache.upgrade() else {
                 return CaptureStep::Break { copied: 0 };
             };

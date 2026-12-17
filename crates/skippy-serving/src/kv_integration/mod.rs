@@ -19,6 +19,7 @@ use skippy_cache::{
 use skippy_metrics::attr as attr_key;
 use skippy_protocol::{L3RecordFormat, StageKvRetention};
 use skippy_runtime::{ActivationFrame, MemoryCacheCapabilities, ModelStateKind, RuntimeKvPageDesc};
+use skippy_scheduler::step_plan::CacheCaptureUrgency;
 
 use crate::kv_proto::{
     Checksum, ChecksumAlgorithm, KvPageManifest, MANIFEST_SCHEMA_VERSION, PageIdentity, PageState,
