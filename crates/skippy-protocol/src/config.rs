@@ -930,7 +930,9 @@ pub struct StageKvCacheConfig {
     #[serde(default)]
     pub retention: StageKvRetention,
     /// How durable captures of this model's prefixes are written to the L3
-    /// disk tier. Unset keeps every prefix in process only.
+    /// disk tier. An unset policy uses the default record format; whether
+    /// durable prefixes reach the L3 tier at all is decided when the cache
+    /// tiers are admitted, so unset does not keep prefixes in process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence: Option<CachePersistencePolicy>,
 }
