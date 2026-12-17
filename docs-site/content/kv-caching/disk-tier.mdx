@@ -80,22 +80,31 @@ Every model a node serves from one cache root shares the node-wide
 hold the whole budget and evict the others' prefixes. `prefix_cache_disk_budget`
 caps what one model's own records may occupy; once the model reaches its cap,
 Skippy evicts only that model's records, least recently used first, down to
-`prefix_cache_disk_low_water` percent of the cap (default 85):
+`prefix_cache_disk_low_water` percent of the cap (default 85). In a
+multi-model settings file, each model's cap goes under that model's
+`[models.settings]` table:
 
 ```toml
-[models.chat]
+version = 1
+
+[[models]]
+id = "chat"
 model_path = "/models/qwen3-32b-q4.gguf"
 
-[models.chat.settings]
+[models.settings]
 prefix_cache_disk_budget = "20GiB"
 prefix_cache_disk_low_water = 70
 
-[models.embed]
+[[models]]
+id = "embed"
 model_path = "/models/bge-m3-q8.gguf"
 
-[models.embed.settings]
+[models.settings]
 prefix_cache_disk_budget = "4GiB"
 ```
+
+In a single-model settings file the same keys go under `[cache]`, and under
+`[defaults]` they cap every served model alike.
 
 A model's records are its manifests and the packs only it references; a pack
 two models share belongs to neither. The node-wide budget stays the hard cap
