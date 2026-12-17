@@ -455,7 +455,7 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | `--prefix-cache-record-format` | `prefix_cache_record_format` | How a prefix is written to the disk tier: `append-only-delta` (default) chains a capture onto its longest durable ancestor and writes only the tokens beyond it; `full-snapshot` re-exports the whole prefix. |
 | `--prefix-cache-flush-on-shutdown` | `prefix_cache_flush_on_shutdown` | Flush hot resident prefixes to the disk tier when the model unloads or the server stops (bounded). On by default once `--kv-cache-disk` is on; inert without it. |
 | `--prefix-cache-flush-budget` | `prefix_cache_flush_budget` | Total capture bytes one shutdown flush may offer: a positive IEC size, default 1GiB |
-| `--prefix-cache-flush-timeout` | `prefix_cache_flush_timeout` | Wall-clock limit of the shutdown flush's capture phase in milliseconds: a positive integer, default 5000 |
+| `--prefix-cache-flush-timeout` | `prefix_cache_flush_timeout` | Wall-clock limit of the whole stop once the shutdown flush begins, in milliseconds: the flush's capture steps, the durable writer's drain and the wait for the scheduler to exit all end at it; a positive integer, default 5000 |
 | `--prefix-cache-exact-budget` | `prefix_cache_exact_budget` | Exact-state retention ceiling: auto, unbounded, or IEC size; one snapshot may exceed it |
 | `--kv-cache-disk` | `kv_cache_disk` | `off` (default), `auto` (up to 64 GiB), or a fixed IEC size. |
 | `--kv-cache-disk-dir` | `kv_cache_disk_dir` | See `skippy serve --help` for values and defaults. |
