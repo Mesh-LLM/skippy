@@ -971,8 +971,9 @@ pub enum L3RecordFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TurnPersistenceTrigger {
-    /// Never capture a resident prefix, on any path: the disk tier is read
-    /// only for this model.
+    /// Never capture a resident prefix: resident offers and the shutdown
+    /// flush are off. A runtime without resident capability still writes
+    /// its exact-state checkpoint through to the tier.
     Off,
     /// Capture only while the runtime is idle, between requests.
     #[default]

@@ -341,7 +341,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "cache",
         "kv_cache.persistence.turn_persistence",
         Kind::Text,
-        "When finished turns' resident prefixes are captured to the disk tier: idle-only (default, only between requests), turn-end (also at once when a turn completes), or off (never; restore still works)",
+        "When finished turns' resident prefixes are captured to the disk tier: idle-only (default, only between requests), turn-end (also at once when a turn completes), or off (no resident captures; restore still works)",
     ),
     option(
         "continuous-batching",

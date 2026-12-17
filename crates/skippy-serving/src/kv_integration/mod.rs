@@ -196,8 +196,10 @@ pub struct KvStageIntegration {
     /// The format durable captures of this model's prefixes are written in.
     pub(crate) record_format: L3RecordFormat,
     /// When finished requests' resident prefixes are captured into the disk
-    /// tier. `Off` refuses every capture offer, so the disk tier stays read
-    /// only for this model.
+    /// tier. `Off` refuses every resident capture offer and the shutdown
+    /// flush; a runtime without resident capability still writes its
+    /// exact-state checkpoint through to the tier, so the disk tier is not
+    /// read only for this model.
     pub(crate) turn_persistence: TurnPersistenceTrigger,
     pub(crate) inflight_records: Arc<Mutex<BTreeSet<String>>>,
     pub(crate) resident_config: ResidentCacheConfig,
