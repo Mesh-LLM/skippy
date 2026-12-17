@@ -972,11 +972,25 @@ fn disk_budget_and_low_water_reach_the_stage_patch() {
     let mut stage: StageConfig = serde_json::from_value(skippy_config::example_config()).unwrap();
     args.public.settings.apply_stage(&mut stage).unwrap();
     let cache = stage.kv_cache.as_ref().unwrap();
+    let budget = cache
+        .persistence
+        .as_ref()
+        .and_then(|policy| policy.model_disk_budget)
+        .expect("the per-model budget did not reach the persistence policy");
     assert_eq!(
-        cache.disk_budget_bytes,
-        std::num::NonZeroU64::new(1024 * 1024 * 1024)
+        budget.budget_bytes,
+        std::num::NonZeroU64::new(1024 * 1024 * 1024).unwrap()
     );
-    assert_eq!(cache.disk_low_water_percent, std::num::NonZeroU8::new(50));
+    assert_eq!(
+        budget.low_water,
+        skippy_protocol::LowWaterPercent::new(50).unwrap()
+    );
+    // A patch that names only the budget keeps the policy's other fields at
+    // their defaults rather than inventing a record format.
+    assert_eq!(
+        cache.persistence.as_ref().unwrap().record_format,
+        skippy_protocol::L3RecordFormat::default()
+    );
 
     // `auto` leaves the node-wide budget alone as the only cap.
     let Command::Serve(args) = parse_test(&[
@@ -998,7 +1012,8 @@ fn disk_budget_and_low_water_reach_the_stage_patch() {
         stage
             .kv_cache
             .as_ref()
-            .is_none_or(|cache| cache.disk_budget_bytes.is_none())
+            .and_then(|cache| cache.persistence.as_ref())
+            .is_none_or(|policy| policy.model_disk_budget.is_none())
     );
 }
 
@@ -1105,7 +1120,15 @@ fn a_per_model_disk_budget_reaches_the_disk_cache_only_with_the_disk_tier() {
     let local = crate::conversion::local_openai_options(args.public).unwrap();
     assert!(local.disk_cache.is_none());
     assert_eq!(
-        local.config.kv_cache.as_ref().unwrap().disk_budget_bytes,
+        local
+            .config
+            .kv_cache
+            .as_ref()
+            .unwrap()
+            .persistence
+            .as_ref()
+            .and_then(|policy| policy.model_disk_budget)
+            .map(|budget| budget.budget_bytes),
         std::num::NonZeroU64::new(1024 * 1024 * 1024),
         "the stage setting itself must survive so the serving layer can report it inert"
     );

@@ -165,11 +165,15 @@ async fn each_model_carries_its_own_disk_budget_to_the_shared_disk_tier() {
             low_water_percent: std::num::NonZeroU8::new(50),
         }
     );
+    // A model that names no low-water mark carries the protocol default
+    // rather than the store's node-wide mark.
     assert_eq!(
         embed_limits,
         skippy_cache::ModelLimits {
             budget_bytes: std::num::NonZeroU64::new(2 * 1024 * 1024 * 1024),
-            low_water_percent: None,
+            low_water_percent: std::num::NonZeroU8::new(
+                skippy_protocol::LowWaterPercent::DEFAULT.get()
+            ),
         }
     );
     // One root for the node: both models join the same manager at acquire.

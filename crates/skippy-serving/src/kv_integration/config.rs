@@ -146,7 +146,11 @@ impl KvStageIntegration {
         }
         // The per-model budget caps a model's share of the L3 root; with no
         // disk tier there is no root and nothing for it to bound.
-        if cache_config.disk_budget_bytes.is_some() && l3_manager.is_none() {
+        let model_disk_budget = cache_config
+            .persistence
+            .as_ref()
+            .and_then(|policy| policy.model_disk_budget);
+        if model_disk_budget.is_some() && l3_manager.is_none() {
             let _ = skippy_events::diagnostics::emit(
                 skippy_events::diagnostics::ServingDiagnostic::Warning {
                     message: "Skippy per-model disk cache budget inert for this model stage"
@@ -982,8 +986,6 @@ pub(super) fn effective_cache_config(config: &StageConfig) -> Option<StageKvCach
         prefill_admission: Default::default(),
         retention: Default::default(),
         persistence: None,
-        disk_budget_bytes: None,
-        disk_low_water_percent: None,
     })
 }
 
@@ -1702,8 +1704,6 @@ mod tests {
             prefill_admission: Default::default(),
             retention: Default::default(),
             persistence: None,
-            disk_budget_bytes: None,
-            disk_low_water_percent: None,
         });
         config
     }
@@ -1743,8 +1743,6 @@ mod reserved_admission_harness {
                 prefill_admission: Default::default(),
                 retention: Default::default(),
                 persistence: None,
-                disk_budget_bytes: None,
-                disk_low_water_percent: None,
             }),
             ..StageConfig::default()
         }

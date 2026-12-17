@@ -1,7 +1,7 @@
 //! Stage configuration, topology, and activation contracts.
 
 use serde::{Deserialize, Deserializer, Serialize, de};
-use std::num::{NonZeroU8, NonZeroU32, NonZeroU64};
+use std::num::{NonZeroU32, NonZeroU64};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct StageIdentity {
     pub run_id: String,
@@ -935,16 +935,6 @@ pub struct StageKvCacheConfig {
     /// tiers are admitted, so unset does not keep prefixes in process.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence: Option<CachePersistencePolicy>,
-    /// Byte cap this model's own records may occupy inside the node's disk
-    /// cache root. None leaves only the node-wide disk budget. Inert unless
-    /// the node-wide disk tier is active.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk_budget_bytes: Option<NonZeroU64>,
-    /// How far this model's own records are evicted once it reaches
-    /// `disk_budget_bytes`, as a percentage of that budget. None uses the
-    /// store's default low-water mark.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk_low_water_percent: Option<NonZeroU8>,
 }
 
 impl StageKvCacheConfig {
@@ -1024,7 +1014,14 @@ impl From<LowWaterPercent> for u8 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelDiskBudget {
+    /// Byte cap this model's own records may occupy inside the node's disk
+    /// cache root. Only the bytes no other model references count, and the
+    /// node-wide disk budget stays the hard cap over every model. Inert
+    /// unless the node-wide disk tier is active.
     pub budget_bytes: NonZeroU64,
+    /// How far this model's own records are evicted once they reach
+    /// `budget_bytes`, as a percentage of that budget, so a full model does
+    /// not pay the eviction pass on every write.
     #[serde(default)]
     pub low_water: LowWaterPercent,
 }
@@ -1047,6 +1044,8 @@ pub struct CachePersistencePolicy {
     pub record_format: L3RecordFormat,
     #[serde(default)]
     pub turn_persistence: TurnPersistenceTrigger,
+    /// Cap on this model's own records inside the node's disk cache root;
+    /// `None` leaves only the node-wide disk budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_disk_budget: Option<ModelDiskBudget>,
     #[serde(default)]

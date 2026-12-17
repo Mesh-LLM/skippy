@@ -202,8 +202,6 @@ mod tests {
                 prefill_admission: Default::default(),
                 retention: Default::default(),
                 persistence: None,
-                disk_budget_bytes: None,
-                disk_low_water_percent: None,
             }),
             ..StageConfig::default()
         };

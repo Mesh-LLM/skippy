@@ -151,7 +151,7 @@ and cold prefill, rather than an inference failure.
 Every model served from one cache root shares the node-wide
 `--kv-cache-disk` budget. `--prefix-cache-disk-budget` additionally caps what
 one model's own records occupy, and `--prefix-cache-disk-low-water` (default
-85 percent) sets how far that model evicts its own records, least recently
+75 percent) sets how far that model evicts its own records, least recently
 used first, once it reaches the cap. A per-model cap never evicts another
 model's records, is inert without the disk tier, and does not apply to writes
 that name no model.

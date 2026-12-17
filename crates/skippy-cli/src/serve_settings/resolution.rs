@@ -2,7 +2,9 @@
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use skippy_protocol::{L3RecordFormat, StageConfig, StageKvCacheMode, StagePrefillAdmission};
+use skippy_protocol::{
+    L3RecordFormat, LowWaterPercent, StageConfig, StageKvCacheMode, StagePrefillAdmission,
+};
 use std::path::Path;
 
 use skippy_serving::{
@@ -177,7 +179,9 @@ impl ServeSettings {
                 spec.name != "prefix-cache-disk-low-water"
                     || value
                         .as_u64()
-                        .is_some_and(|percent| (1..=99).contains(&percent)),
+                        .and_then(|percent| u8::try_from(percent).ok())
+                        .and_then(LowWaterPercent::new)
+                        .is_some(),
                 "prefix-cache-disk-low-water must be a percentage from 1 to 99"
             );
             let value = if matches!(spec.kind, Kind::Bytes) {
@@ -198,7 +202,10 @@ impl ServeSettings {
                 );
                 anyhow::ensure!(
                     spec.name != "prefix-cache-disk-budget"
-                        || budget.as_u64().is_some_and(|bytes| bytes > 0),
+                        || budget
+                            .as_u64()
+                            .and_then(std::num::NonZeroU64::new)
+                            .is_some(),
                     "prefix-cache-disk-budget requires auto or a positive fixed IEC size"
                 );
                 budget
