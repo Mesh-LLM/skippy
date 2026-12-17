@@ -4,6 +4,7 @@
 //! and pressure telemetry off loopback HTTP/1.1 + SSE onto Tokio streams.
 
 use async_trait::async_trait;
+use std::task::Poll;
 
 use crate::{
     InferenceBackend, InferenceRequestContext, InferenceResult,
@@ -50,7 +51,8 @@ pub struct LocalPressureSnapshot {
     pub captured_at_unix_nanos: u64,
 }
 
-/// Transport-agnostic local chat streaming seam wrapping [`InferenceBackend`].
+/// Direct chat calls on an [`InferenceBackend`]. Use a fresh context per request.
+/// Dropping a pending call or an unfinished stream cancels its context.
 #[async_trait]
 pub trait InferenceSessionStream: Send + Sync {
     async fn open_chat_stream(
@@ -66,6 +68,23 @@ pub trait InferenceSessionStream: Send + Sync {
     ) -> InferenceResult<GenerationResponse>;
 }
 
+// Direct calls bypass the HTTP request and SSE cancellation guards.
+struct CancelOnDrop(Option<crate::CancellationToken>);
+
+impl CancelOnDrop {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(token) = &self.0 {
+            token.cancel();
+        }
+    }
+}
+
 #[async_trait]
 impl<T> InferenceSessionStream for T
 where
@@ -76,7 +95,21 @@ where
         request: GenerationRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationEventStream> {
-        self.chat_completion_stream(request, context).await
+        let mut guard = CancelOnDrop(Some(context.cancellation_token()));
+        let mut stream = match self.chat_completion_stream(request, context).await {
+            Ok(stream) => stream,
+            Err(error) => {
+                guard.disarm();
+                return Err(error);
+            }
+        };
+        Ok(Box::pin(futures_util::stream::poll_fn(move |cx| {
+            let next = stream.as_mut().poll_next(cx);
+            if matches!(next, Poll::Ready(None | Some(Err(_)))) {
+                guard.disarm();
+            }
+            next
+        })))
     }
 
     async fn complete_chat(
@@ -84,7 +117,10 @@ where
         request: GenerationRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationResponse> {
-        self.chat_completion_with_context(request, context).await
+        let mut guard = CancelOnDrop(Some(context.cancellation_token()));
+        let result = self.chat_completion_with_context(request, context).await;
+        guard.disarm();
+        result
     }
 }
 
@@ -137,6 +173,7 @@ mod tests {
             context: InferenceRequestContext,
         ) -> InferenceResult<GenerationResponse> {
             *self.seen_context.lock().expect("lock") = Some(context);
+            tokio::task::yield_now().await;
             self.chat_completion(request).await
         }
 
@@ -146,6 +183,7 @@ mod tests {
             context: InferenceRequestContext,
         ) -> InferenceResult<GenerationEventStream> {
             *self.seen_context.lock().expect("lock") = Some(context);
+            tokio::task::yield_now().await;
             let model = request.model;
             Ok(Box::pin(stream::iter(vec![
                 Ok(GenerationEvent::delta(model.clone(), "hi")),
@@ -168,6 +206,43 @@ mod tests {
             let parsed: LocalStreamMode = serde_json::from_str(&json).expect("deserialize");
             assert_eq!(parsed, mode);
         }
+    }
+
+    #[tokio::test]
+    async fn dropping_pending_calls_cancels_the_backend_context() {
+        let backend = ContextCaptureBackend::new();
+        let context = InferenceRequestContext::new();
+        let mut open = backend.open_chat_stream(GenerationRequest::default(), context.clone());
+        assert!(futures_util::poll!(&mut open).is_pending());
+        drop(open);
+        assert!(context.is_cancelled());
+
+        let context = InferenceRequestContext::new();
+        let mut complete = backend.complete_chat(GenerationRequest::default(), context.clone());
+        assert!(futures_util::poll!(&mut complete).is_pending());
+        drop(complete);
+        assert!(context.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn only_unfinished_streams_cancel_on_drop() {
+        let backend = ContextCaptureBackend::new();
+        let context = InferenceRequestContext::new();
+        let stream = backend
+            .open_chat_stream(GenerationRequest::default(), context.clone())
+            .await
+            .expect("open stream");
+        assert!(!context.is_cancelled());
+        drop(stream);
+        assert!(context.is_cancelled());
+
+        let context = InferenceRequestContext::new();
+        let stream = backend
+            .open_chat_stream(GenerationRequest::default(), context.clone())
+            .await
+            .expect("open stream");
+        assert_eq!(stream.count().await, 2);
+        assert!(!context.is_cancelled());
     }
 
     #[tokio::test]
