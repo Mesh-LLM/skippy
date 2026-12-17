@@ -991,13 +991,25 @@ mod tests {
         let empty = VecDeque::new();
 
         // The first step lays the capture out while nothing waits.
-        assert!(planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)));
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &empty, limits(4, 2048))
+                .is_some()
+        );
         // A prompt with a chunk to prefill comes first: the turn-end capture
         // is held, however long the finished turn's prefix has been queued.
         let queued = VecDeque::from([prompt_iter("waiting", 1, 1024, 0, 0, false, true)]);
-        assert!(!planner.run_capture_step(&mut runtime, &queued, limits(4, 2048)));
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &queued, limits(4, 2048))
+                .is_none()
+        );
         assert_eq!(queued.len(), 1);
         // Once the prompt is scheduled the priced step runs.
-        assert!(planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)));
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &empty, limits(4, 2048))
+                .is_some()
+        );
     }
 }
