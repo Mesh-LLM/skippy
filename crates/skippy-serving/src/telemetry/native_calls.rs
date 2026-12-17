@@ -21,7 +21,7 @@ struct NativeCallSpans(Telemetry);
 
 impl NativeCallObserver for NativeCallSpans {
     fn begin(&self, _symbol: &'static str) -> u64 {
-        let frame = Frame::child();
+        let frame = native_spans::call_frame();
         frame.register_tag();
         let tag = frame.tag();
         OPEN_CALLS.with(|open| open.borrow_mut().push(frame));

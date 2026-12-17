@@ -2,12 +2,12 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     marker::PhantomData,
     num::NonZeroU64,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -82,7 +82,7 @@ impl Frame {
         Self {
             context: SpanContext {
                 trace_id: self.context.trace_id,
-                span_id: next_span_id(),
+                span_id: next_span_id(Some(self.context.span_id)),
                 trace_flags: self.context.trace_flags,
                 trace_state: self.context.trace_state.clone(),
             },
@@ -96,7 +96,7 @@ impl Frame {
         Self {
             context: SpanContext {
                 trace_id: parent.trace_id,
-                span_id: next_span_id(),
+                span_id: next_span_id(Some(parent.span_id)),
                 trace_flags: parent.trace_flags,
                 trace_state: parent.trace_state,
             },
@@ -115,7 +115,7 @@ impl Frame {
         Self {
             context: SpanContext {
                 trace_id: TraceId::new_random(),
-                span_id: next_span_id(),
+                span_id: next_span_id(None),
                 trace_flags: if sampled {
                     TraceFlags::SAMPLED
                 } else {
@@ -310,7 +310,7 @@ where
     }
 }
 
-type TagShard = Mutex<[(u64, Option<TraceId>); TAG_SLOTS_PER_SHARD]>;
+type TagShard = Mutex<VecDeque<(u64, TraceId)>>;
 
 /// Bounded power-of-two sharded table mapping native `u64` span tags back
 /// to non-process `TraceId`s so async GPU and native spans keep their upstream trace.
@@ -321,36 +321,44 @@ struct TagContextTable {
 impl TagContextTable {
     fn new() -> Self {
         Self {
-            shards: std::array::from_fn(|_| Mutex::new([(0, None); TAG_SLOTS_PER_SHARD])),
+            shards: std::array::from_fn(|_| {
+                Mutex::new(VecDeque::with_capacity(TAG_SLOTS_PER_SHARD))
+            }),
         }
     }
 
-    fn slot(tag: u64) -> (usize, usize) {
-        let index = (tag as usize) & (TAG_SHARDS * TAG_SLOTS_PER_SHARD - 1);
-        (index / TAG_SLOTS_PER_SHARD, index % TAG_SLOTS_PER_SHARD)
+    fn shard(&self, tag: u64) -> &TagShard {
+        &self.shards[(tag as usize) & (TAG_SHARDS - 1)]
     }
 
     fn insert(&self, tag: u64, trace_id: TraceId) {
         if tag == 0 {
             return;
         }
-        let (shard_idx, slot_idx) = Self::slot(tag);
-        let mut shard = self.shards[shard_idx]
+        let mut shard = self
+            .shard(tag)
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        shard[slot_idx] = (tag, Some(trace_id));
+        // A random caller tag and its native children can share low bits.
+        // Keep recent registrations together until the shard fills.
+        if shard.len() == TAG_SLOTS_PER_SHARD {
+            shard.pop_front();
+        }
+        shard.push_back((tag, trace_id));
     }
 
     fn lookup(&self, tag: u64) -> Option<TraceId> {
         if tag == 0 {
             return None;
         }
-        let (shard_idx, slot_idx) = Self::slot(tag);
-        let shard = self.shards[shard_idx]
+        let shard = self
+            .shard(tag)
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let (stored_tag, trace_id) = shard[slot_idx];
-        (stored_tag == tag).then_some(trace_id).flatten()
+        shard
+            .iter()
+            .rev()
+            .find_map(|&(stored, trace)| (stored == tag).then_some(trace))
     }
 }
 
@@ -408,12 +416,15 @@ impl ProcessTrace {
 }
 
 static PROCESS: OnceLock<ProcessTrace> = OnceLock::new();
-static NEXT_SPAN_ID: AtomicU64 = AtomicU64::new(1);
 
 pub fn process() -> &'static ProcessTrace {
     PROCESS.get_or_init(|| ProcessTrace {
         root: Frame {
-            context: SpanContext::new(TraceId::new_random(), next_span_id(), TraceFlags::SAMPLED),
+            context: SpanContext::new(
+                TraceId::new_random(),
+                next_span_id(None),
+                TraceFlags::SAMPLED,
+            ),
             parent: None,
             events: EventBuffer::new(ROOT_EVENT_LIMIT),
         },
@@ -422,11 +433,13 @@ pub fn process() -> &'static ProcessTrace {
     })
 }
 
-fn next_span_id() -> SpanId {
+/// Processes sharing a trace draw independent random nonzero 64-bit IDs.
+/// Exclude the immediate parent even if the random draw matches it.
+fn next_span_id(parent: Option<SpanId>) -> SpanId {
     loop {
-        let raw = NEXT_SPAN_ID.fetch_add(1, Ordering::Relaxed);
-        if let Some(nz) = NonZeroU64::new(raw) {
-            return SpanId::from_nonzero_u64(nz);
+        let id = SpanId::new_random();
+        if Some(id) != parent {
+            return id;
         }
     }
 }
@@ -484,6 +497,17 @@ pub fn now_unix_nanos() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caller_and_native_tags_with_matching_low_bits_resolve_independently() {
+        let table = TagContextTable::new();
+        let caller = TraceId::new_random();
+        let native = TraceId::new_random();
+        table.insert(17, caller);
+        table.insert((1 << 63) | 17, native);
+        assert_eq!(table.lookup(17), Some(caller));
+        assert_eq!(table.lookup((1 << 63) | 17), Some(native));
+    }
 
     #[test]
     fn remote_parent_propagates_trace_id_and_recovers_it_via_tag_table() {

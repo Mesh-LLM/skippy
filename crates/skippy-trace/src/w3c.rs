@@ -107,9 +107,11 @@ impl SpanId {
     /// Generate a fresh random non-zero 64-bit span identifier.
     pub fn new_random() -> Self {
         loop {
-            let bytes: [u8; 8] = Uuid::new_v4().as_bytes()[..8]
-                .try_into()
-                .expect("slice length is 8");
+            // Skip the UUID version and variant bits in bytes 6 and 8.
+            let uuid = Uuid::new_v4().into_bytes();
+            let mut bytes = [0; 8];
+            bytes[..6].copy_from_slice(&uuid[..6]);
+            bytes[6..].copy_from_slice(&uuid[9..11]);
             if bytes != [0_u8; 8] {
                 return Self(bytes);
             }
