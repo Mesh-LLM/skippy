@@ -215,9 +215,12 @@ impl HandoffSegmentStore {
     ///
     /// Admission is paused while the table changes, so a writer never sees
     /// half of the new policy. A cap below the model's current usage evicts
-    /// its inactive records down to its low-water mark at once; pinned
-    /// records stay valid and the model's later writes are refused until its
-    /// usage fits.
+    /// its inactive records down to its low-water mark at once, as its next
+    /// write would; pinned records stay valid and the model's later writes
+    /// are refused until its usage fits. A model under its cap keeps every
+    /// record, low-water mark or not: a server registers its limits at every
+    /// start, before its first restore, and must not give up records that fit
+    /// for want of pressure.
     pub fn update_model_limits(
         &self,
         model_identity: &str,
@@ -233,8 +236,14 @@ impl HandoffSegmentStore {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(model_identity.to_owned(), limits);
-        if let Some(target) = limits.low_water_bytes() {
-            self.enforce_model_budget_to(model_identity, target)?;
+        let Some(cap) = limits.budget_bytes.map(NonZeroU64::get) else {
+            return Ok(previous);
+        };
+        let scan = self.scan()?;
+        self.seed_model_usage(&scan);
+        if scan.model_usage(model_identity) > cap {
+            let target = limits.low_water_bytes().unwrap_or_default().min(cap);
+            self.evict_model_from_scan(&scan, model_identity, target)?;
         }
         Ok(previous)
     }

@@ -2124,6 +2124,47 @@ fn shrinking_a_model_cap_live_evicts_its_inactive_records() {
 }
 
 #[test]
+fn registering_a_cap_above_a_models_usage_keeps_its_records() {
+    let root = temp_root("model-cap-above-usage");
+    // Three records (about 26 KiB): under a 40_000 cap, above its 25 % low-water mark.
+    let first = store(&root, 1_000_000);
+    for fill in 1u8..=3 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        spill_for_model(&first, "A", fill).expect("record");
+    }
+    assert_eq!(
+        first
+            .update_model_limits("A", cap(40_000, Some(25)))
+            .expect("register cap"),
+        None
+    );
+    assert_eq!(
+        committed_digests(&first).len(),
+        3,
+        "a model under its cap lost records when its cap was registered"
+    );
+    // A restarted server opens the same root and registers the same limits
+    // before its first restore.
+    drop(first);
+    let reopened = store(&root, 1_000_000);
+    assert_eq!(
+        reopened
+            .update_model_limits("A", cap(40_000, Some(25)))
+            .expect("register cap again"),
+        None
+    );
+    let manifests = committed_digests(&reopened);
+    assert_eq!(
+        manifests.len(),
+        3,
+        "a restart dropped records under the cap"
+    );
+    for fill in 1u8..=3 {
+        assert!(manifests.contains(&digest_of(fill)));
+    }
+}
+
+#[test]
 fn writes_that_name_no_model_are_not_subject_to_model_caps() {
     let root = temp_root("model-cap-unnamed");
     let store = store(&root, 1_000_000);
