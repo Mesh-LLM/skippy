@@ -79,10 +79,10 @@ Every model a node serves from one cache root shares the node-wide
 `kv_cache_disk` budget. A model that records far more than the others would
 hold the whole budget and evict the others' prefixes. `prefix_cache_disk_budget`
 caps what one model's own records may occupy; once the model reaches its cap,
-Skippy evicts only that model's records, least recently used first, down to
-`prefix_cache_disk_low_water` percent of the cap (default 75). In a
-multi-model settings file, each model's cap goes under that model's
-`[models.settings]` table:
+Skippy evicts only that model's records, cheapest to recompute per byte first
+and a chain from its tip, down to `prefix_cache_disk_low_water` percent of the
+cap (default 75). In a multi-model settings file, each model's cap goes under
+that model's `[models.settings]` table:
 
 ```toml
 version = 1

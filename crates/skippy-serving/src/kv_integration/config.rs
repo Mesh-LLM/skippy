@@ -18,8 +18,8 @@ use skippy_runtime::{ModelStateKind, RuntimeKvPageDesc};
 use super::{
     EXACT_STATE_RECORD_CAPACITY, EXACT_STATE_RECORD_QUEUE_BYTES, ExactStateAdmissionBudget,
     ExactStateByteLimits, KvLifecycleEvent, KvLifecycleObserver, KvStageIntegration,
-    PendingExactStateRecord, RadixExactEntry, ResidentSequencePool, StageKvMode,
-    StagePrefixCachePayload, output_tokens::OutputTokenCache,
+    PendingExactStateRecord, RadixExactEntry, ResidentSequencePool, SchedulerL3EvictionRanker,
+    StageKvMode, StagePrefixCachePayload, output_tokens::OutputTokenCache,
 };
 
 use super::cache_payload::{durable_cache_payload, effective_cache_payload};
@@ -492,9 +492,10 @@ fn l3_manager_from_env(config: &StageConfig) -> Result<Option<L3CacheManager>> {
         Some(bytes) => bytes,
         None => DEFAULT_L3_BUDGET_BYTES,
     };
-    let manager = match L3CacheManager::acquire(
+    let manager = match L3CacheManager::acquire_with_eviction_ranker(
         &root,
         StoreLimits::new(budget_bytes, DEFAULT_L3_MINIMUM_FREE_BYTES),
+        Arc::new(SchedulerL3EvictionRanker),
     ) {
         Ok(manager) => manager,
         Err(error) => {

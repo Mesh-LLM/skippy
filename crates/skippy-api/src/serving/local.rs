@@ -30,12 +30,14 @@ impl LocalDiskCacheOptions {
     /// model's cap on it. The manager is shared by every model the node
     /// serves from the root, so the registration is what makes a cap take
     /// effect; a registration that fails leaves the model under the node-wide
-    /// budget alone rather than without a cache.
+    /// budget alone rather than without a cache. A budget pass on the root
+    /// ranks its victims through the scheduler's eviction policy.
     pub fn acquire(self) -> Option<skippy_cache::L3CacheManager> {
-        let manager = match skippy_cache::disk_policy::acquire_disk_cache(
+        let manager = match skippy_cache::disk_policy::acquire_disk_cache_with_eviction_ranker(
             &self.directory,
             self.budget,
             self.minimum_free_bytes,
+            std::sync::Arc::new(skippy_serving::kv_integration::SchedulerL3EvictionRanker),
         ) {
             Ok(Some(manager)) => manager,
             Ok(None) => return None,
