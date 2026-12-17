@@ -4,14 +4,25 @@
 //! budget. A model that records far more than the others would otherwise hold
 //! the whole budget and evict the others' prefixes, so [`ModelLimits`] caps
 //! what one model's own records may occupy and, once it exceeds the cap,
-//! evicts only that model's records, least recently used first. The node-wide
-//! budget in [`super::StoreLimits`] stays the hard cap over every model.
+//! evicts only that model's records. The node-wide budget in
+//! [`super::StoreLimits`] stays the hard cap over every model.
 //!
 //! A model's usage is what removing all of its manifests would free: its
 //! manifest files and indexes, plus every physical object no other model
 //! references. An object two models reference belongs to neither, so a model
 //! is never refused for bytes it cannot free; the node-wide budget still
 //! counts them.
+//!
+//! The figures are a ledger of the root, not a scan per write. The first
+//! model-capped write parses every manifest once to seed the ledger; after
+//! that a commit adds what it wrote, an eviction subtracts what it removed,
+//! and an eviction pass picks its victims from the directory listing and the
+//! ledger's own record of each manifest, so it parses nothing. Only a change
+//! the ledger cannot price (a clear, a quarantine, a manifest it cannot read
+//! rewritten in place) drops the ledger for the next write to reseed. Every
+//! read and change happens under the store's admission lock, so a writer
+//! never sees a half-applied commit, an eviction beside its own scan, or an
+//! in-flight pack counted both on disk and as reserved.
 //!
 //! A write that names no model is not subject to any cap; the node-wide
 //! budget applies to it as before.
@@ -23,15 +34,15 @@ use std::{
     path::Path,
     sync::{
         Mutex, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
 use anyhow::{Context, Result};
 
 use super::{
-    EVICTION_LOW_WATER_PERCENT, HandoffManifest, HandoffSegmentStore, WriteRefusal,
-    packed::PackedSegmentLocation,
+    EVICTION_LOW_WATER_PERCENT, HandoffManifest, HandoffSegmentRef, HandoffSegmentStore,
+    WriteRefusal, packed::PackedSegmentLocation,
 };
 
 /// What one model's own records may occupy in a store root, keyed by the
@@ -71,26 +82,284 @@ impl ModelLimits {
 pub(super) struct ModelBudgetState {
     /// Registered caps by model identity.
     pub limits: RwLock<BTreeMap<String, ModelLimits>>,
-    /// Each model's own bytes as of the last scan, adjusted incrementally
-    /// by commits; see [`HandoffSegmentStore::admit_model_write`].
-    pub usage: Mutex<BTreeMap<String, u64>>,
-    /// Whether `usage` can be trusted without rescanning.
-    pub usage_valid: AtomicBool,
-    /// Bytes charged to a model by writes and committed manifests whose
-    /// bytes a committed manifest does not attribute to it yet.
-    pub inflight: Mutex<BTreeMap<String, u64>>,
+    ledger: Mutex<ModelLedger>,
+    /// Manifest scans taken to seed the ledger. Tests read it to prove an
+    /// eviction is accounted for without another scan.
+    pub(super) scans: AtomicU64,
+}
+
+/// What each model occupies alone, what its uncommitted writes hold, and
+/// which records and objects back those figures.
+#[derive(Debug, Default)]
+struct ModelLedger {
+    /// Bytes only each model occupies: its manifests and indexes plus the
+    /// objects it alone references. Meaningful only while `valid`.
+    usage: BTreeMap<String, u64>,
+    /// Bytes each model's writes hold between admission and commit, so two
+    /// of its writers cannot each pass admission against the same free cap.
+    inflight: BTreeMap<String, u64>,
+    /// Every object a committed manifest references. `holder` is the one
+    /// model whose manifests hold every reference, or `None` once a record of
+    /// another model references the object too.
+    objects: HashMap<String, ObjectShare>,
+    /// Every committed manifest by payload digest, so an eviction pass can
+    /// order victims by the directory listing and price them without parsing
+    /// a manifest.
+    manifests: HashMap<String, LedgerManifest>,
+    /// Whether the figures above describe the root without a rescan.
+    valid: bool,
+}
+
+#[derive(Debug, Clone)]
+struct LedgerManifest {
+    model: String,
+    /// Bytes of the manifest file and of its packed index.
+    own_bytes: u64,
+    /// The objects its segments reference, in segment order.
+    objects: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ObjectShare {
+    bytes: u64,
+    refs: usize,
+    holder: Option<String>,
+}
+
+/// One reference a manifest takes to a physical object, keyed as the store
+/// names objects (`pack:<digest>` or a loose segment's digest), with the
+/// object's size for the case the ledger has not seen it.
+pub(super) type ObjectRef = (String, u64);
+
+/// One record an eviction plan removes, oldest first, with what its removal
+/// frees once every victim before it is gone.
+pub(super) struct ModelVictim {
+    pub(super) digest: String,
+    freed: u64,
+}
+
+impl ModelLedger {
+    fn usage_of(&self, model: &str) -> u64 {
+        self.usage.get(model).copied().unwrap_or(0)
+    }
+
+    fn inflight_of(&self, model: &str) -> u64 {
+        self.inflight.get(model).copied().unwrap_or(0)
+    }
+
+    fn add_usage(&mut self, model: &str, bytes: u64) {
+        *self.usage.entry(model.to_owned()).or_default() += bytes;
+    }
+
+    fn subtract_usage(&mut self, model: &str, bytes: u64) {
+        let entry = self.usage.entry(model.to_owned()).or_default();
+        *entry = entry.saturating_sub(bytes);
+    }
+
+    fn charge_inflight(&mut self, model: &str, bytes: u64) {
+        *self.inflight.entry(model.to_owned()).or_default() += bytes;
+    }
+
+    fn release_inflight(&mut self, model: &str, bytes: u64) {
+        let entry = self.inflight.entry(model.to_owned()).or_default();
+        *entry = entry.saturating_sub(bytes);
+    }
+
+    /// A manifest of `model` is on disk under `digest`: its own growth is the
+    /// model's, and each reference it takes makes a new object the model's
+    /// alone or ends another model's exclusive hold on a shared one.
+    fn record_commit(
+        &mut self,
+        model: &str,
+        digest: &str,
+        own_growth: u64,
+        references: &[ObjectRef],
+    ) {
+        self.add_usage(model, own_growth);
+        self.manifests.insert(
+            digest.to_owned(),
+            LedgerManifest {
+                model: model.to_owned(),
+                own_bytes: own_growth,
+                objects: references
+                    .iter()
+                    .map(|(object, _)| object.clone())
+                    .collect(),
+            },
+        );
+        for (object, bytes) in references {
+            // The share is updated inside the map, so its borrow of the
+            // object table ends before the usage figure is touched.
+            let existing = self.objects.get_mut(object).map(|share| {
+                share.refs += 1;
+                share
+                    .holder
+                    .take_if(|holder| holder != model)
+                    .map(|holder| (holder, share.bytes))
+            });
+            match existing {
+                Some(Some((holder, bytes))) => self.subtract_usage(&holder, bytes),
+                Some(None) => {}
+                None => {
+                    self.objects.insert(
+                        object.clone(),
+                        ObjectShare {
+                            bytes: *bytes,
+                            refs: 1,
+                            holder: Some(model.to_owned()),
+                        },
+                    );
+                    self.add_usage(model, *bytes);
+                }
+            }
+        }
+    }
+
+    /// The manifest under `digest` left the root: its own bytes go, and an
+    /// object leaves with its last reference, charged to the model that held
+    /// all of them. `false` when the ledger holds no such record: its
+    /// figures cannot be trusted and it is dropped.
+    fn record_eviction(&mut self, digest: &str) -> bool {
+        let Some(entry) = self.manifests.remove(digest) else {
+            self.drop_figures();
+            return false;
+        };
+        self.subtract_usage(&entry.model, entry.own_bytes);
+        for object in &entry.objects {
+            let Some(share) = self.objects.get_mut(object) else {
+                continue;
+            };
+            share.refs = share.refs.saturating_sub(1);
+            if share.refs > 0 {
+                continue;
+            }
+            let bytes = share.bytes;
+            let holder = share.holder.take();
+            self.objects.remove(object);
+            if let Some(holder) = holder {
+                self.subtract_usage(&holder, bytes);
+            }
+        }
+        true
+    }
+
+    /// The charge a write held is over: its bytes leave the model's in-flight
+    /// figure, and are the model's own only when the manifest naming them
+    /// landed. A committed pack no manifest referenced yet is entered as the
+    /// model's alone with no references, for the manifest to take.
+    fn settle_charge(
+        &mut self,
+        model: &str,
+        bytes: u64,
+        committed: bool,
+        charge_objects: &[ObjectRef],
+    ) {
+        self.release_inflight(model, bytes);
+        if !committed {
+            return;
+        }
+        for (object, object_bytes) in charge_objects {
+            if self.objects.contains_key(object) {
+                // The manifest naming the pack already recorded it, in the
+                // same step or while the charge was still open.
+                continue;
+            }
+            self.objects.insert(
+                object.clone(),
+                ObjectShare {
+                    bytes: *object_bytes,
+                    refs: 0,
+                    holder: Some(model.to_owned()),
+                },
+            );
+            self.add_usage(model, *object_bytes);
+        }
+    }
+
+    fn drop_figures(&mut self) {
+        self.valid = false;
+        self.manifests.clear();
+        self.objects.clear();
+    }
+
+    /// The model's least-recently-used inactive records among `keys` (newest
+    /// first), oldest first, as many as bring its usage to `target_bytes`,
+    /// skipping the records `pinned` names. `None` when the ledger holds no
+    /// record for a listed manifest or a record for an unlisted one: the two
+    /// disagree, so the ledger is dropped for a rescan.
+    fn plan_model_eviction(
+        &mut self,
+        model: &str,
+        keys: &[String],
+        target_bytes: u64,
+        pinned: impl Fn(&str) -> bool,
+    ) -> Option<(u64, Vec<ModelVictim>)> {
+        if !self.valid
+            || self.manifests.len() != keys.len()
+            || keys.iter().any(|key| !self.manifests.contains_key(key))
+        {
+            self.drop_figures();
+            return None;
+        }
+        let before = self.usage_of(model);
+        let mut freeable = before;
+        // References left after every victim so far, so an object counts as
+        // freed only when this model held its last one.
+        let mut remaining: HashMap<&str, usize> = self
+            .objects
+            .iter()
+            .map(|(object, share)| (object.as_str(), share.refs))
+            .collect();
+        let mut victims = Vec::new();
+        for key in keys.iter().rev() {
+            if freeable <= target_bytes {
+                break;
+            }
+            let entry = &self.manifests[key];
+            if entry.model != model || pinned(key) {
+                continue;
+            }
+            let mut freed = entry.own_bytes;
+            for object in &entry.objects {
+                if let Some(refs) = remaining.get_mut(object.as_str())
+                    && *refs > 0
+                {
+                    *refs -= 1;
+                    if *refs == 0 {
+                        freed = freed.saturating_add(self.objects[object].bytes);
+                    }
+                }
+            }
+            freeable = freeable.saturating_sub(freed);
+            victims.push(ModelVictim {
+                digest: key.clone(),
+                freed,
+            });
+        }
+        Some((before, victims))
+    }
 }
 
 impl ModelBudgetState {
     pub(super) fn new() -> Self {
         Self {
             limits: RwLock::new(BTreeMap::new()),
-            usage: Mutex::new(BTreeMap::new()),
-            // Left invalid so the first model-capped write pays for one
-            // authoritative scan of whatever the previous process left behind.
-            usage_valid: AtomicBool::new(false),
-            inflight: Mutex::new(BTreeMap::new()),
+            ledger: Mutex::new(ModelLedger {
+                // Left invalid so the first model-capped write pays for one
+                // authoritative scan of whatever the previous process left behind.
+                valid: false,
+                ..ModelLedger::default()
+            }),
+            scans: AtomicU64::new(0),
         }
+    }
+
+    fn with_ledger<T>(&self, read: impl FnOnce(&mut ModelLedger) -> T) -> T {
+        let mut ledger = self
+            .ledger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        read(&mut ledger)
     }
 }
 
@@ -100,13 +369,19 @@ impl ModelBudgetState {
 /// [`HandoffSegmentStore::try_put_segments_for_model`] returns it so the
 /// caller keeps the pack charged to the model between writing it and
 /// committing the manifest that names it; dropped earlier, two of the model's
-/// writers could each pass admission against the same free cap. A write that
-/// names no model carries a charge that releases nothing.
+/// writers could each pass admission against the same free cap. The charge
+/// is released when it is dropped; the bytes become the model's own only
+/// through [`HandoffSegmentStore::try_commit_with_model_charge`], once the
+/// manifest naming them is durable. A write that names no model carries a
+/// charge that releases nothing.
 #[derive(Debug)]
 pub struct ModelCharge<'store> {
     store: &'store HandoffSegmentStore,
     model: Option<String>,
     bytes: u64,
+    /// The packs the write published, keyed as the store names objects.
+    objects: Vec<ObjectRef>,
+    committed: bool,
 }
 
 impl<'store> ModelCharge<'store> {
@@ -114,12 +389,28 @@ impl<'store> ModelCharge<'store> {
         store: &'store HandoffSegmentStore,
         model: Option<String>,
         bytes: u64,
+        objects: Vec<ObjectRef>,
     ) -> Self {
         Self {
             store,
             model,
             bytes,
+            objects,
+            committed: false,
         }
+    }
+
+    /// The model whose cap the charge holds bytes against, for a write that
+    /// named one.
+    pub fn model_identity(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    /// Hand the charge to the commit that settles it, emptying it so its
+    /// drop releases nothing.
+    pub(super) fn take(&mut self) -> Option<(String, u64, Vec<ObjectRef>)> {
+        let model = self.model.take()?;
+        Some((model, self.bytes, std::mem::take(&mut self.objects)))
     }
 }
 
@@ -128,11 +419,10 @@ impl Drop for ModelCharge<'_> {
         let Some(model) = &self.model else {
             return;
         };
-        // The manifest has committed by now, so the bytes are the model's;
-        // an abandoned write leaves a pack no manifest references, which the
-        // next scan stops counting.
-        self.store.add_model_usage_bytes(model, self.bytes);
-        self.store.release_model_inflight(model, self.bytes);
+        // An abandoned write leaves a pack no manifest references, which the
+        // next collection removes; it is nobody's bytes until then.
+        self.store
+            .settle_model_charge(model, self.bytes, self.committed, &self.objects);
     }
 }
 
@@ -141,55 +431,33 @@ impl Drop for ModelCharge<'_> {
 struct ScannedManifest {
     manifest: HandoffManifest,
     /// `pack:<digest>` for a packed segment, else the loose segment's digest,
-    /// in segment order.
-    objects: Vec<String>,
+    /// with the object's size, in segment order.
+    objects: Vec<ObjectRef>,
     /// Bytes of the manifest file and of its packed index.
     own_bytes: u64,
 }
 
-struct ObjectReference {
-    /// References from every scanned manifest.
-    refs: usize,
-    bytes: u64,
-}
-
 /// The store's committed manifests, newest first, and the physical objects
-/// they reference. One scan serves both the usage figure and the eviction
-/// pass, so a pressured write parses every manifest once, not twice.
+/// they reference. One scan seeds every figure the ledger keeps.
 pub(super) struct StoreScan {
     manifests: Vec<ScannedManifest>,
-    objects: HashMap<String, ObjectReference>,
+    objects: HashMap<String, ObjectShare>,
 }
 
 impl StoreScan {
     /// Bytes only `model_identity` occupies; see the module docs.
     fn model_usage(&self, model_identity: &str) -> u64 {
-        let mut references: HashMap<&str, usize> = HashMap::new();
-        let own_bytes = self
-            .manifests_of(model_identity)
-            .inspect(|scanned| {
-                for object in &scanned.objects {
-                    *references.entry(object.as_str()).or_default() += 1;
-                }
-            })
+        let own = self
+            .manifests
+            .iter()
+            .filter(|scanned| scanned.manifest.model_identity == model_identity)
             .fold(0u64, |total, scanned| {
                 total.saturating_add(scanned.own_bytes)
             });
-        references
-            .into_iter()
-            .filter(|(object, model_refs)| self.objects[*object].refs == *model_refs)
-            .fold(own_bytes, |total, (object, _)| {
-                total.saturating_add(self.objects[object].bytes)
-            })
-    }
-
-    fn manifests_of<'a>(
-        &'a self,
-        model_identity: &'a str,
-    ) -> impl DoubleEndedIterator<Item = &'a ScannedManifest> + 'a {
-        self.manifests
+        self.objects
             .iter()
-            .filter(move |scanned| scanned.manifest.model_identity == model_identity)
+            .filter(|(_, share)| share.holder.as_deref() == Some(model_identity))
+            .fold(own, |total, (_, share)| total.saturating_add(share.bytes))
     }
 }
 
@@ -226,10 +494,7 @@ impl HandoffSegmentStore {
         model_identity: &str,
         limits: ModelLimits,
     ) -> Result<Option<ModelLimits>> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.lock_admission();
         let previous = self
             .model_budget
             .limits
@@ -239,18 +504,30 @@ impl HandoffSegmentStore {
         let Some(cap) = limits.budget_bytes.map(NonZeroU64::get) else {
             return Ok(previous);
         };
-        let scan = self.scan()?;
-        self.seed_model_usage(&scan);
-        if scan.model_usage(model_identity) > cap {
-            let target = limits.low_water_bytes().unwrap_or_default().min(cap);
-            self.evict_model_from_scan(&scan, model_identity, target)?;
+        let target = limits.low_water_bytes().unwrap_or_default().min(cap);
+        // A trusted figure under the cap keeps every record. Over it, the
+        // ledger's own record of the root picks the victims; only a ledger
+        // that is missing or disagrees with the directory pays for a scan.
+        let rescan = match self.cached_model_usage(model_identity) {
+            Some(usage) if usage <= cap => false,
+            Some(_) => self
+                .evict_model_from_ledger(model_identity, target)?
+                .is_none(),
+            None => true,
+        };
+        if rescan {
+            let scan = self.scan()?;
+            self.seed_model_usage(&scan);
+            if scan.model_usage(model_identity) > cap {
+                self.evict_model_from_ledger(model_identity, target)?;
+            }
         }
         Ok(previous)
     }
 
     /// Bytes only `model_identity` occupies right now, from a fresh scan of
     /// the manifests. This parses every manifest, so the write path keeps a
-    /// figure between scans instead; see [`Self::admit_model_write`].
+    /// ledger between scans instead; see [`Self::admit_model_write`].
     pub fn model_usage_bytes(&self, model_identity: &str) -> Result<u64> {
         Ok(self.scan()?.model_usage(model_identity))
     }
@@ -273,8 +550,9 @@ impl HandoffSegmentStore {
     /// records down to its low-water mark, or further to fit this write, and
     /// refuse rather than evict another model's records when that is not
     /// enough. The node-wide budget is checked separately by the caller.
-    /// Callers hold `admission`, so the figure kept between scans is never
-    /// rebuilt beside a mutation.
+    /// Callers hold `admission`, so the ledger is never rebuilt beside a
+    /// mutation and a pack in flight counts once, as reserved, never again
+    /// as a scanned object.
     pub(super) fn admit_model_write(
         &self,
         model: Option<&str>,
@@ -296,22 +574,30 @@ impl HandoffSegmentStore {
             .low_water_bytes()
             .unwrap_or_default()
             .min(cap.saturating_sub(growth_bytes).saturating_sub(inflight));
-        let scan = match self.cached_model_usage(model) {
-            Some(used) if !exceeds_cap(used) => return Ok(Ok(())),
-            Some(_) => None,
-            None => Some(self.scan()?),
-        };
-        if let Some(scan) = &scan {
-            let used = scan.model_usage(model);
-            self.seed_model_usage(scan);
+        // A trusted figure under the cap admits at once. Over the cap, the
+        // ledger's own record of the root picks the victims without parsing
+        // a manifest; only a ledger that is missing or disagrees with the
+        // directory is rebuilt from a scan, and the pass that may follow
+        // then works from the manifests as they are.
+        if let Some(used) = self.cached_model_usage(model) {
             if !exceeds_cap(used) {
                 return Ok(Ok(()));
             }
+            if let Some(after) = self.evict_model_from_ledger(model, target)? {
+                return Ok(if exceeds_cap(after) {
+                    Err(WriteRefusal::SkippedOversize)
+                } else {
+                    Ok(())
+                });
+            }
         }
-        let after = match scan {
-            Some(scan) => self.evict_model_from_scan(&scan, model, target)?,
-            None => self.enforce_model_budget_to(model, target)?,
-        };
+        let scan = self.scan()?;
+        self.seed_model_usage(&scan);
+        let used = scan.model_usage(model);
+        if !exceeds_cap(used) {
+            return Ok(Ok(()));
+        }
+        let after = self.evict_model_from_ledger(model, target)?.unwrap_or(used);
         Ok(if exceeds_cap(after) {
             Err(WriteRefusal::SkippedOversize)
         } else {
@@ -319,89 +605,66 @@ impl HandoffSegmentStore {
         })
     }
 
-    /// Evict `model_identity`'s records down to `target_bytes` from a fresh
-    /// scan. Returns the model's usage afterwards.
-    fn enforce_model_budget_to(&self, model_identity: &str, target_bytes: u64) -> Result<u64> {
-        let scan = self.scan()?;
-        self.seed_model_usage(&scan);
-        self.evict_model_from_scan(&scan, model_identity, target_bytes)
-    }
-
-    /// Evict the model's least-recently-used inactive manifests from `scan`
-    /// until the bytes only it occupies are at or below `target_bytes`. Never
-    /// removes another model's manifest. Returns the model's usage the scan
-    /// implies afterwards: exact for the manifests removed and for the
-    /// objects whose last reference went with them.
-    fn evict_model_from_scan(
+    /// Evict the model's least-recently-used inactive manifests until the
+    /// bytes only it occupies are at or below `target_bytes`, from the
+    /// ledger's record of the root: the directory listing orders the records
+    /// by recency and the ledger prices them, so no manifest is parsed.
+    /// Never removes another model's manifest. Returns the model's usage
+    /// afterwards, or `None` when the listing and the ledger disagree, which
+    /// drops the ledger. Callers hold `admission`.
+    fn evict_model_from_ledger(
         &self,
-        scan: &StoreScan,
         model_identity: &str,
         target_bytes: u64,
-    ) -> Result<u64> {
-        let before = scan.model_usage(model_identity);
+    ) -> Result<Option<u64>> {
+        let keys = self.list_manifests()?;
+        let Some((before, victims)) = self.model_budget.with_ledger(|ledger| {
+            ledger.plan_model_eviction(model_identity, &keys, target_bytes, |key| {
+                self.is_pinned(key)
+            })
+        }) else {
+            return Ok(None);
+        };
         let mut freeable = before;
-        if freeable <= target_bytes {
-            return Ok(freeable);
-        }
-        // References left from every manifest, so an object counts as freed
-        // only when the model held its last one.
-        let mut remaining: HashMap<&str, usize> = scan
-            .objects
-            .iter()
-            .map(|(object, reference)| (object.as_str(), reference.refs))
-            .collect();
-        let mut evicted = 0u64;
-        for scanned in scan.manifests_of(model_identity).rev() {
+        // Files are about to be removed in bulk.
+        self.invalidate_usage();
+        for victim in &victims {
             if freeable <= target_bytes {
                 break;
             }
-            let key = &scanned.manifest.payload_digest;
-            if self.is_pinned(key) {
-                continue;
-            }
-            // Files are about to be removed in bulk.
-            self.invalidate_usage();
+            let key = &victim.digest;
             let path = self.manifest_path(key);
             fs::remove_file(&path)
                 .with_context(|| format!("failed to evict manifest {key} for its model budget"))?;
             self.packed.remove_manifest_index(key)?;
             self.evicted_manifests.fetch_add(1, Ordering::Relaxed);
-            freeable = freeable.saturating_sub(scanned.own_bytes);
-            for object in &scanned.objects {
-                if let Some(refs) = remaining.get_mut(object.as_str())
-                    && *refs > 0
-                {
-                    *refs -= 1;
-                    if *refs == 0 {
-                        freeable = freeable.saturating_sub(scan.objects[object].bytes);
-                    }
-                }
-            }
-            evicted += 1;
+            freeable = freeable.saturating_sub(victim.freed);
+            self.record_eviction(key);
         }
-        if evicted == 0 {
-            return Ok(freeable);
+        if victims.is_empty() || freeable == before {
+            return Ok(Some(freeable));
         }
         self.remove_dangling_prefix_links()?;
         self.collect_unreferenced_segments()?;
-        self.invalidate_model_usage();
         tracing::debug!(
             model_identity,
-            evicted,
+            evicted = victims.len(),
             freed_bytes = before.saturating_sub(freeable),
             remaining_bytes = freeable,
             target_bytes,
             "L3 per-model budget evicted the model's own records"
         );
-        Ok(freeable)
+        Ok(Some(freeable))
     }
 
     /// Parse every manifest once, recording what each occupies and references.
+    /// Callers hold `admission`, so the result describes the root as of one
+    /// instant; `list_manifests` returns newest first.
     fn scan(&self) -> Result<StoreScan> {
+        self.model_budget.scans.fetch_add(1, Ordering::Relaxed);
         let keys = self.list_manifests()?;
         let mut manifests = Vec::with_capacity(keys.len());
-        let mut objects: HashMap<String, ObjectReference> = HashMap::new();
-        let mut pack_bytes: HashMap<String, u64> = HashMap::new();
+        let mut objects: HashMap<String, ObjectShare> = HashMap::new();
         for key in &keys {
             let manifest = self
                 .load_manifest(key)
@@ -413,18 +676,19 @@ impl HandoffSegmentStore {
                 .saturating_add(file_len(&self.packed.index_path(key)));
             let mut references = Vec::with_capacity(manifest.segments.len());
             for (segment, location) in manifest.segments.iter().zip(&locations) {
-                let (object, bytes) = match location {
-                    Some(location) => (
-                        pack_object(location),
-                        pack_object_bytes(self, location, &mut pack_bytes),
-                    ),
-                    None => (segment.digest.clone(), segment.bytes),
-                };
-                let reference = objects
-                    .entry(object.clone())
-                    .or_insert(ObjectReference { refs: 0, bytes });
-                reference.refs += 1;
-                references.push(object);
+                let reference = self.object_reference(segment, location.as_ref());
+                let share = objects
+                    .entry(reference.0.clone())
+                    .or_insert_with(|| ObjectShare {
+                        bytes: reference.1,
+                        refs: 0,
+                        holder: Some(manifest.model_identity.clone()),
+                    });
+                share.refs += 1;
+                if share.holder.as_deref() != Some(manifest.model_identity.as_str()) {
+                    share.holder = None;
+                }
+                references.push(reference);
             }
             manifests.push(ScannedManifest {
                 manifest,
@@ -435,119 +699,188 @@ impl HandoffSegmentStore {
         Ok(StoreScan { manifests, objects })
     }
 
-    /// The figure kept between scans; `None` once a mutation has made it due.
+    /// The physical object a segment lives in, and its size: the whole pack
+    /// for a packed segment, else the loose segment's own bytes.
+    fn object_reference(
+        &self,
+        segment: &HandoffSegmentRef,
+        location: Option<&PackedSegmentLocation>,
+    ) -> ObjectRef {
+        match location {
+            Some(location) => (
+                pack_object(location),
+                file_len(&self.packed.pack_path(&location.pack_digest)),
+            ),
+            None => (segment.digest.clone(), segment.bytes),
+        }
+    }
+
+    /// The references a manifest takes, for its commit to record.
+    pub(super) fn manifest_references(&self, manifest: &HandoffManifest) -> Vec<ObjectRef> {
+        manifest
+            .segments
+            .iter()
+            .map(|segment| {
+                let location = self.packed.location(&segment.digest);
+                self.object_reference(segment, location.as_ref())
+            })
+            .collect()
+    }
+
+    /// The ledger's figure for a model; `None` once a change has made it due
+    /// for a rescan.
     fn cached_model_usage(&self, model_identity: &str) -> Option<u64> {
-        if !self.model_budget.usage_valid.load(Ordering::Acquire) {
-            return None;
-        }
-        Some(
-            self.model_budget
-                .usage
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(model_identity)
-                .copied()
-                .unwrap_or(0),
-        )
+        self.model_budget
+            .with_ledger(|ledger| ledger.valid.then(|| ledger.usage_of(model_identity)))
     }
 
-    /// Adopt a scan's figures for every model it found.
+    /// Adopt a scan's figures for every model it found. Callers hold
+    /// `admission`; the in-flight figures are this process's own and stay.
     fn seed_model_usage(&self, scan: &StoreScan) {
-        let mut usage = BTreeMap::new();
-        for scanned in &scan.manifests {
-            let identity = &scanned.manifest.model_identity;
-            usage
-                .entry(identity.clone())
-                .or_insert_with(|| scan.model_usage(identity));
-        }
-        *self
-            .model_budget
-            .usage
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = usage;
-        self.model_budget.usage_valid.store(true, Ordering::Release);
+        self.model_budget.with_ledger(|ledger| {
+            let mut usage = BTreeMap::new();
+            let mut manifests = HashMap::with_capacity(scan.manifests.len());
+            for scanned in &scan.manifests {
+                let identity = &scanned.manifest.model_identity;
+                *usage.entry(identity.clone()).or_default() += scanned.own_bytes;
+                manifests.insert(
+                    scanned.manifest.payload_digest.clone(),
+                    LedgerManifest {
+                        model: identity.clone(),
+                        own_bytes: scanned.own_bytes,
+                        objects: scanned
+                            .objects
+                            .iter()
+                            .map(|(object, _)| object.clone())
+                            .collect(),
+                    },
+                );
+            }
+            for share in scan.objects.values() {
+                if let Some(holder) = &share.holder {
+                    *usage.entry(holder.clone()).or_default() += share.bytes;
+                }
+            }
+            ledger.usage = usage;
+            ledger.objects = scan.objects.clone();
+            ledger.manifests = manifests;
+            ledger.valid = true;
+        });
     }
 
-    /// Account for bytes a write just made the model's, keeping the write
-    /// path free of a rescan. A no-op while the figures are known to be
-    /// stale.
-    pub(super) fn add_model_usage_bytes(&self, model_identity: &str, bytes: u64) {
-        if !self.model_budget.usage_valid.load(Ordering::Acquire) {
-            return;
-        }
-        *self
-            .model_budget
-            .usage
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(model_identity.to_owned())
-            .or_default() += bytes;
+    /// A manifest of `model_identity` is durable under its digest: its own
+    /// `growth` and the objects it references are the model's, and the charge
+    /// that held its pack in flight, when the write carried one, is settled
+    /// as committed in the same step, so no reader sees the pack both
+    /// reserved and recorded.
+    pub(super) fn record_model_commit(
+        &self,
+        model_identity: &str,
+        digest: &str,
+        growth: u64,
+        references: &[ObjectRef],
+        charge: Option<(u64, &[ObjectRef])>,
+    ) {
+        self.model_budget.with_ledger(|ledger| {
+            if !ledger.valid {
+                // The ledger is due for a rescan, which prices the committed
+                // pack itself; only the in-flight figure is this process's
+                // own to release.
+                if let Some((bytes, objects)) = charge {
+                    ledger.settle_charge(model_identity, bytes, false, objects);
+                }
+                return;
+            }
+            ledger.record_commit(model_identity, digest, growth, references);
+            if let Some((bytes, objects)) = charge {
+                ledger.settle_charge(model_identity, bytes, true, objects);
+            }
+        });
+    }
+
+    /// The manifest under `digest` left the root, taking its references with
+    /// it. Callers hold `admission`.
+    pub(super) fn record_eviction(&self, digest: &str) {
+        self.model_budget.with_ledger(|ledger| {
+            ledger.record_eviction(digest);
+        });
     }
 
     /// Drop the kept figures. Called wherever a model's share of the store
-    /// may have changed; the next model-capped write rescans.
+    /// changed in a way the ledger cannot price; the next model-capped write
+    /// rescans. Commits and evictions are priced and never come through here.
     pub(super) fn invalidate_model_usage(&self) {
-        self.model_budget
-            .usage_valid
-            .store(false, Ordering::Release);
-    }
-
-    fn model_inflight_bytes(&self, model_identity: &str) -> u64 {
-        self.model_budget
-            .inflight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(model_identity)
-            .copied()
-            .unwrap_or(0)
+        self.model_budget.with_ledger(ModelLedger::drop_figures);
     }
 
     /// Charge bytes to a model while they are written but not committed, so
     /// two of its writers cannot each pass admission against the same free
-    /// cap. Release with [`Self::release_model_inflight`].
+    /// cap. Released when the reservation or charge holding them settles.
     pub(super) fn charge_model_inflight(&self, model_identity: &str, bytes: u64) {
-        *self
-            .model_budget
-            .inflight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(model_identity.to_owned())
-            .or_default() += bytes;
+        self.model_budget
+            .with_ledger(|ledger| ledger.charge_inflight(model_identity, bytes));
     }
 
     pub(super) fn release_model_inflight(&self, model_identity: &str, bytes: u64) {
-        let mut inflight = self
-            .model_budget
-            .inflight
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(count) = inflight.get_mut(model_identity) {
-            *count = count.saturating_sub(bytes);
-            if *count == 0 {
-                inflight.remove(model_identity);
-            }
-        }
+        self.model_budget
+            .with_ledger(|ledger| ledger.release_inflight(model_identity, bytes));
+    }
+
+    /// Settle a charge: its bytes leave the model's in-flight figure, and
+    /// become the model's own only when the manifest naming them committed.
+    /// Callers hold `admission`.
+    pub(super) fn settle_model_charge(
+        &self,
+        model_identity: &str,
+        bytes: u64,
+        committed: bool,
+        charge_objects: &[ObjectRef],
+    ) {
+        self.model_budget.with_ledger(|ledger| {
+            ledger.settle_charge(model_identity, bytes, committed, charge_objects)
+        })
+    }
+
+    fn model_inflight_bytes(&self, model_identity: &str) -> u64 {
+        self.model_budget
+            .with_ledger(|ledger| ledger.inflight_of(model_identity))
+    }
+
+    /// The ledger's figures for a model: its usage when valid, and the bytes
+    /// its uncommitted writes hold.
+    #[cfg(test)]
+    pub(super) fn tracked_model_usage(&self, model_identity: &str) -> Option<(u64, u64)> {
+        self.model_budget.with_ledger(|ledger| {
+            ledger.valid.then(|| {
+                (
+                    ledger.usage_of(model_identity),
+                    ledger.inflight_of(model_identity),
+                )
+            })
+        })
+    }
+
+    /// The packs a write just published that no manifest references yet.
+    pub(super) fn charge_objects(
+        &self,
+        digests: &[String],
+        fresh: &[bool],
+        new_bytes: u64,
+    ) -> Vec<ObjectRef> {
+        let Some(pack) = digests
+            .iter()
+            .zip(fresh)
+            .filter(|(_, fresh)| **fresh)
+            .find_map(|(digest, _)| self.packed.location(digest))
+        else {
+            return Vec::new();
+        };
+        vec![(pack_object(&pack), new_bytes)]
     }
 }
 
 fn pack_object(location: &PackedSegmentLocation) -> String {
     format!("pack:{}", location.pack_digest)
-}
-
-/// A pack's size is stat once per scan however many of its segments a
-/// manifest lists.
-fn pack_object_bytes(
-    store: &HandoffSegmentStore,
-    location: &PackedSegmentLocation,
-    pack_bytes: &mut HashMap<String, u64>,
-) -> u64 {
-    let object = pack_object(location);
-    if let Some(bytes) = pack_bytes.get(&object) {
-        return *bytes;
-    }
-    let bytes = file_len(&store.packed.pack_path(&location.pack_digest));
-    pack_bytes.insert(object, bytes);
-    bytes
 }
 
 #[cfg(test)]
@@ -578,5 +911,120 @@ mod tests {
             low_water_percent: Some(NonZeroU8::new(50).unwrap()),
         };
         assert_eq!(without_cap.low_water_bytes(), None);
+    }
+
+    #[test]
+    fn a_ledger_prices_commits_evictions_and_charges_without_a_rescan() {
+        let mut ledger = ModelLedger {
+            valid: true,
+            ..ModelLedger::default()
+        };
+        // A is seeded with one manifest and a pack it alone references.
+        ledger.record_commit("A", "a1", 100, &[("pack:a".into(), 1_000)]);
+        assert_eq!(ledger.usage_of("A"), 1_100);
+        // A's writer holds a second pack in flight: reserved, not yet usage.
+        ledger.charge_inflight("A", 500);
+        assert_eq!(ledger.usage_of("A"), 1_100);
+        assert_eq!(ledger.inflight_of("A"), 500);
+        // The manifest naming it lands and the charge settles in one step:
+        // the pack is counted once.
+        ledger.record_commit("A", "a2", 50, &[("pack:b".into(), 500)]);
+        ledger.settle_charge("A", 500, true, &[("pack:b".into(), 500)]);
+        assert_eq!(ledger.usage_of("A"), 1_650);
+        assert_eq!(ledger.inflight_of("A"), 0);
+        // An abandoned pack releases its reservation and adds nothing.
+        ledger.charge_inflight("A", 300);
+        ledger.settle_charge("A", 300, false, &[("pack:c".into(), 300)]);
+        assert_eq!(ledger.usage_of("A"), 1_650);
+        assert_eq!(ledger.inflight_of("A"), 0);
+        assert!(!ledger.objects.contains_key("pack:c"));
+        // A committed pack whose manifest has not been recorded yet waits
+        // with no references.
+        ledger.charge_inflight("A", 400);
+        ledger.settle_charge("A", 400, true, &[("pack:d".into(), 400)]);
+        assert_eq!(ledger.usage_of("A"), 2_050);
+        ledger.record_commit("A", "a3", 50, &[("pack:d".into(), 400)]);
+        assert_eq!(ledger.usage_of("A"), 2_100);
+        assert_eq!(ledger.objects["pack:d"].refs, 1);
+        // B references A's first pack: it belongs to neither alone.
+        ledger.record_commit("B", "b1", 80, &[("pack:a".into(), 1_000)]);
+        assert_eq!(ledger.usage_of("A"), 1_100);
+        assert_eq!(ledger.usage_of("B"), 80);
+        // Evicting A's first manifest frees only its own bytes while B still
+        // references the pack; evicting B's manifest then frees the pack.
+        assert!(ledger.record_eviction("a1"));
+        assert_eq!(ledger.usage_of("A"), 1_000);
+        assert_eq!(ledger.objects["pack:a"].refs, 1);
+        assert!(ledger.record_eviction("b1"));
+        assert_eq!(ledger.usage_of("B"), 0);
+        assert!(!ledger.objects.contains_key("pack:a"));
+        // A record the ledger never saw cannot be priced: the figures go.
+        assert!(!ledger.record_eviction("missing"));
+        assert!(!ledger.valid);
+        assert!(ledger.manifests.is_empty());
+    }
+
+    #[test]
+    fn an_eviction_plan_walks_the_models_own_records_oldest_first() {
+        let mut ledger = ModelLedger {
+            valid: true,
+            ..ModelLedger::default()
+        };
+        // Newest first, as the directory lists them: a2 and a3 share a pack
+        // with b1; a1 holds a pack of its own.
+        ledger.record_commit("A", "a3", 30, &[("pack:shared".into(), 900)]);
+        ledger.record_commit("B", "b1", 10, &[("pack:shared".into(), 900)]);
+        ledger.record_commit("A", "a2", 20, &[("pack:a".into(), 500)]);
+        ledger.record_commit("A", "a1", 10, &[("pack:a".into(), 500)]);
+        let keys = ["a3", "b1", "a2", "a1"].map(String::from);
+        // Usage: A holds a3, a2, a1 and pack:a alone: 30 + 20 + 10 + 500 =
+        // 560; the shared pack is nobody's.
+        assert_eq!(ledger.usage_of("A"), 560);
+        // Down to 100 from 560, oldest first: a1 frees only its own 10 while
+        // a2 still references pack:a; a2 then frees 20 and, with pack:a out
+        // of references, its 500. That reaches 30, so a3 and b1 stay.
+        let (before, victims) = ledger
+            .plan_model_eviction("A", &keys, 100, |_| false)
+            .expect("the listing matches the ledger");
+        assert_eq!(before, 560);
+        let order: Vec<&str> = victims
+            .iter()
+            .map(|victim| victim.digest.as_str())
+            .collect();
+        assert_eq!(order, ["a1", "a2"]);
+        assert_eq!(
+            victims
+                .iter()
+                .map(|victim| victim.freed)
+                .collect::<Vec<_>>(),
+            [10, 520]
+        );
+        // A pinned oldest record is passed over and keeps pack:a charged to
+        // A while it lives: a2 then frees only its own 20, a3 its 30, and the
+        // pass cannot reach the target.
+        let (after, victims) = ledger
+            .plan_model_eviction("A", &keys, 100, |key| key == "a1")
+            .expect("the listing matches the ledger");
+        assert_eq!(after, 560);
+        let order: Vec<&str> = victims
+            .iter()
+            .map(|victim| victim.digest.as_str())
+            .collect();
+        assert_eq!(order, ["a2", "a3"]);
+        assert_eq!(
+            victims
+                .iter()
+                .map(|victim| victim.freed)
+                .collect::<Vec<_>>(),
+            [20, 30]
+        );
+        // A manifest on disk the ledger holds no record for drops it.
+        let stray = ["a3", "b1", "a2", "a1", "stray"].map(String::from);
+        assert!(
+            ledger
+                .plan_model_eviction("A", &stray, 0, |_| false)
+                .is_none()
+        );
+        assert!(!ledger.valid);
     }
 }

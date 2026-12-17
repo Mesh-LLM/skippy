@@ -25,7 +25,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex, MutexGuard, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -41,7 +41,7 @@ mod packed;
 mod pressure;
 use chain::load_chain_parent;
 pub use chain::{CHAIN_DIGEST_DOMAIN, HandoffChain, chained_payload_digest};
-use model_budget::ModelBudgetState;
+use model_budget::{ModelBudgetState, ObjectRef};
 pub use model_budget::{ModelCharge, ModelLimits};
 use packed::{PACK_DIR, PACK_INDEX_DIR, PackedReadRequest, PackedSegmentStore};
 pub use pressure::StorePressure;
@@ -633,11 +633,12 @@ pub struct Reservation<'store> {
 }
 
 impl<'store> Reservation<'store> {
-    /// Keep the per-model charge past this reservation while releasing the
-    /// node-wide one: for bytes that stay on disk unattributed until a
-    /// manifest commits. The charge is `None` for a write that names no model.
-    fn into_model_charge(mut self) -> ModelCharge<'store> {
-        ModelCharge::new(self.store, self.model.take(), self.bytes)
+    /// Hand the per-model charge to the pack this reservation admitted, so
+    /// it outlives the reservation: the bytes stay on disk unattributed until
+    /// a manifest commits. The node-wide reservation is released as before.
+    /// The charge is `None` for a write that names no model.
+    fn into_model_charge(mut self, objects: Vec<ObjectRef>) -> ModelCharge<'store> {
+        ModelCharge::new(self.store, self.model.take(), self.bytes, objects)
     }
 }
 
@@ -956,15 +957,22 @@ impl HandoffSegmentStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The admission lock. Every usage figure, budget ledger change, manifest
+    /// scan and eviction pass runs under it, so a writer never reads a
+    /// half-applied commit or has its own in-flight reservation counted
+    /// twice by a pass beside it.
+    fn lock_admission(&self) -> MutexGuard<'_, ()> {
+        self.admission
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Replace the live hard cap and filesystem reserve. Admission is paused
     /// while the pair changes, so a writer can never observe half of the new
     /// policy. Shrinking evicts inactive entries immediately; pinned entries
     /// remain valid and subsequent writes stay refused until usage fits.
     pub fn update_limits(&self, limits: StoreLimits) -> Result<StoreLimits> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.lock_admission();
         let mut current = self
             .limits
             .write()
@@ -1304,11 +1312,11 @@ impl HandoffSegmentStore {
 
     /// As [`Self::try_put_segments`], on behalf of the model named by
     /// `model_identity`: the pack is admitted against that model's cap as
-    /// well as the node-wide budget. Until the returned [`ModelCharge`] is
-    /// dropped — after the manifest that names the pack has committed — the
-    /// bytes stay charged to the model, so its concurrent writers cannot each
-    /// pass admission against the same free cap. A model without a budget is
-    /// charged but never refused.
+    /// well as the node-wide budget. The returned [`ModelCharge`] holds the
+    /// pack against that cap until the manifest naming it is committed
+    /// through [`Self::try_commit_with_model_charge`]; dropped without a
+    /// commit, it releases the bytes and the model's usage is unchanged. A
+    /// model without a budget is charged but never refused.
     pub fn try_put_segments_for_model<'store>(
         &'store self,
         segments: &[&[u8]],
@@ -1350,9 +1358,13 @@ impl HandoffSegmentStore {
         };
         self.add_usage_bytes(new_bytes);
         // No manifest attributes the pack to the model until the caller's
-        // commit, so the charge outlives the reservation rather than leaving
-        // the model's cap unguarded in between.
-        let charge = reservation.into_model_charge();
+        // commit, so the charge outlives the reservation: the pack stays
+        // in flight against the model's cap until that commit settles it or
+        // the charge is dropped. Only the pack this write published is the
+        // charge's object; segments the store already held are not.
+        let fresh: Vec<bool> = packed.iter().map(|stored| stored.new).collect();
+        let charge_objects = self.charge_objects(&digests, &fresh, new_bytes);
+        let charge = reservation.into_model_charge(charge_objects);
         let stored = digests
             .into_iter()
             .zip(holds)
@@ -1452,7 +1464,7 @@ impl HandoffSegmentStore {
     /// As [`Self::commit`], preserving an admission refusal as structured
     /// state for the manager's effective-state contract.
     pub fn try_commit(&self, manifest: &HandoffManifest) -> Result<Result<(), WriteRefusal>> {
-        self.commit_inner(manifest, true)
+        self.commit_inner(manifest, true, None)
     }
 
     /// Commit a manifest transferred from a peer. As [`Self::try_commit`],
@@ -1465,7 +1477,7 @@ impl HandoffSegmentStore {
         &self,
         manifest: &HandoffManifest,
     ) -> Result<Result<(), WriteRefusal>> {
-        self.commit_inner(manifest, false)
+        self.commit_inner(manifest, false, None)
     }
 
     /// Commit a fetched manifest, failing on an admission refusal.
@@ -1480,11 +1492,41 @@ impl HandoffSegmentStore {
         }
     }
 
+    /// As [`Self::try_commit`] for a write that holds the [`ModelCharge`]
+    /// of the pack the manifest names. Once the manifest is durable the
+    /// charge becomes the model's own bytes, settled under the same
+    /// admission lock as the commit, so the pack is never both in flight and
+    /// recorded, nor neither. Every other outcome leaves the charge with the
+    /// caller, whose drop releases it: a write that does not commit counts
+    /// no bytes against its model.
+    pub fn try_commit_with_model_charge(
+        &self,
+        manifest: &HandoffManifest,
+        charge: &mut ModelCharge<'_>,
+    ) -> Result<Result<(), WriteRefusal>> {
+        if let Some(model) = charge
+            .model_identity()
+            .filter(|model| *model != manifest.model_identity)
+        {
+            bail!(
+                "model charge belongs to {model}, not to the manifest's {}",
+                manifest.model_identity
+            );
+        }
+        self.commit_inner(manifest, true, Some(charge))
+    }
+
     fn commit_inner(
         &self,
         manifest: &HandoffManifest,
         require_parent: bool,
+        mut charge: Option<&mut ModelCharge<'_>>,
     ) -> Result<Result<(), WriteRefusal>> {
+        // Admission is held from the oversize checks through the eviction the
+        // commit may trigger: every usage figure these steps read describes
+        // one instant, and no scan beside this commit can count its
+        // reservation both as reserved and as bytes on disk.
+        let _admission = self.lock_admission();
         // The manifest and its prefix index are new files on disk.
         self.invalidate_usage();
         if manifest.payload_digest.is_empty() {
@@ -1597,23 +1639,54 @@ impl HandoffSegmentStore {
         let write_bytes = (serialized.len() as u64).saturating_add(index_bytes);
         let total_growth =
             growth_bytes.saturating_add(index_bytes.saturating_sub(replaced_index_bytes));
-        match self.reserve_write(write_bytes, total_growth, Some(&manifest.model_identity))? {
-            Ok(_reservation) => {
-                if let Some(index) = &packed_index {
-                    self.packed
-                        .publish_manifest_index(&manifest.payload_digest, index)?;
-                } else {
-                    self.packed
-                        .remove_manifest_index(&manifest.payload_digest)?;
-                }
-                write_atomically(&manifest_path, &serialized)?;
-                fsinfo::restrict_to_owner(&manifest_path, 0o600)?;
-            }
+        // A manifest rewritten in place gives up its previous references for
+        // its new ones. The model ledger prices that as the old record
+        // leaving and the new one landing; a previous file it cannot parse
+        // drops the ledger for the next model-capped write to reseed.
+        let replaced_parses =
+            replaced_bytes == 0 || self.load_manifest(&manifest.payload_digest).is_ok();
+        let reservation = match self.reserve_write_locked(
+            write_bytes,
+            total_growth,
+            Some(&manifest.model_identity),
+        )? {
+            Ok(reservation) => reservation,
             Err(refusal) => return Ok(Err(refusal)),
+        };
+        if let Some(index) = &packed_index {
+            self.packed
+                .publish_manifest_index(&manifest.payload_digest, index)?;
+        } else {
+            self.packed
+                .remove_manifest_index(&manifest.payload_digest)?;
         }
-        // The manifest and its index are now the model's own bytes.
-        self.add_model_usage_bytes(&manifest.model_identity, total_growth);
-        self.enforce_budget()?;
+        write_atomically(&manifest_path, &serialized)?;
+        fsinfo::restrict_to_owner(&manifest_path, 0o600)?;
+        drop(reservation);
+        // The manifest and its index are now the model's own bytes, and the
+        // pack a charge held in flight becomes the model's in the same step.
+        let settled = charge.as_mut().and_then(|charge| charge.take());
+        let references = self.manifest_references(manifest);
+        if !replaced_parses {
+            self.invalidate_model_usage();
+            if let Some((model, bytes, objects)) = &settled {
+                self.settle_model_charge(model, *bytes, false, objects);
+            }
+        } else {
+            if replaced_bytes > 0 {
+                self.record_eviction(&manifest.payload_digest);
+            }
+            self.record_model_commit(
+                &manifest.model_identity,
+                &manifest.payload_digest,
+                total_growth,
+                &references,
+                settled
+                    .as_ref()
+                    .map(|(_, bytes, objects)| (*bytes, objects.as_slice())),
+            );
+        }
+        self.enforce_budget_locked()?;
         Ok(Ok(()))
     }
 
@@ -1816,10 +1889,19 @@ impl HandoffSegmentStore {
         growth_bytes: u64,
         model: Option<&str>,
     ) -> Result<Result<Reservation<'_>, WriteRefusal>> {
-        let _admission = self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _admission = self.lock_admission();
+        self.reserve_write_locked(write_bytes, growth_bytes, model)
+    }
+
+    /// As [`Self::reserve_write`], for a caller that holds `admission` across
+    /// a longer sequence, such as a manifest commit that keeps its
+    /// reservation until the file is durable.
+    fn reserve_write_locked(
+        &self,
+        write_bytes: u64,
+        growth_bytes: u64,
+        model: Option<&str>,
+    ) -> Result<Result<Reservation<'_>, WriteRefusal>> {
         let limits = self.limits();
         if limits.budget_bytes > 0 && growth_bytes > limits.budget_bytes {
             return Ok(Err(WriteRefusal::SkippedOversize));
@@ -2011,6 +2093,12 @@ impl HandoffSegmentStore {
     /// prefix that is hit constantly but never re-recorded is the last thing
     /// evicted rather than the first.
     pub fn enforce_budget(&self) -> Result<u64> {
+        let _admission = self.lock_admission();
+        self.enforce_budget_locked()
+    }
+
+    /// As [`Self::enforce_budget`] for a caller that holds `admission`.
+    fn enforce_budget_locked(&self) -> Result<u64> {
         let limits = self.limits();
         if limits.budget_bytes == 0 {
             return Ok(0);
@@ -2028,13 +2116,17 @@ impl HandoffSegmentStore {
         self.limits().low_water_bytes().unwrap_or_default()
     }
 
-    /// Evict until managed usage is at or below `target_bytes`.
+    /// Evict until managed usage is at or below `target_bytes`. Callers hold
+    /// `admission` unless they prune on the operator's behalf, which no
+    /// writer races.
     ///
     /// Single pass regardless of how many manifests evict: usage, the manifest
     /// list and the reference map are each scanned once, eviction runs against
     /// the in-memory model, and one final GC removes what became unreferenced.
     /// Pinned manifests are never evicted, so an in-flight read or write keeps
-    /// its state loadable even under pressure.
+    /// its state loadable even under pressure. Each manifest removed is priced
+    /// against its model's ledger, so the per-model figures stay exact without
+    /// a rescan.
     pub fn enforce_budget_to(&self, target_bytes: u64) -> Result<u64> {
         self.enforce_budget_to_model(target_bytes, None)
     }
@@ -2048,9 +2140,6 @@ impl HandoffSegmentStore {
         if usage_before <= target_bytes {
             return Ok(0);
         }
-        // What this pass removes changes which objects each model alone
-        // occupies; the next model-capped write rescans.
-        self.invalidate_model_usage();
         // Least-recently-used last, so eviction pops from the back.
         let keys = self.list_manifests()?;
         let mut manifests = Vec::with_capacity(keys.len());
@@ -2125,6 +2214,10 @@ impl HandoffSegmentStore {
             freeable = freeable
                 .saturating_sub(manifest_bytes)
                 .saturating_sub(index_bytes);
+            // The record and its references left the root: the model ledger
+            // carries that exactly, an object leaving a model's share only
+            // when this was its last reference.
+            self.record_eviction(&evicted.payload_digest);
             for (segment, location) in evicted.segments.iter().zip(locations) {
                 let object = location.map_or_else(
                     || segment.digest.clone(),
@@ -2153,10 +2246,12 @@ impl HandoffSegmentStore {
     /// entry, and it reports what it actually freed rather than what it
     /// intended to.
     pub fn prune_to(&self, target_bytes: u64) -> Result<u64> {
-        self.enforce_budget_to(target_bytes)
+        let _admission = self.lock_admission();
+        self.enforce_budget_to_model(target_bytes, None)
     }
 
     pub(crate) fn prune_model_to(&self, model_identity: &str, target_bytes: u64) -> Result<u64> {
+        let _admission = self.lock_admission();
         self.enforce_budget_to_model(target_bytes, Some(model_identity))
     }
 
