@@ -1,7 +1,7 @@
-//! Minimal local streaming mode and session-stream seam.
+//! Experimental local chat calls and embedded pressure reporting.
 //!
-//! Used behind `--experimental-streaming` to move in-process local inference
-//! and pressure telemetry off loopback HTTP/1.1 + SSE onto Tokio streams.
+//! Callers choose direct chat explicitly through [`InferenceSessionStream`].
+//! The pressure setting does not change how chat requests are routed.
 
 use async_trait::async_trait;
 use std::task::Poll;
@@ -11,8 +11,7 @@ use crate::{
     generation::{GenerationEventStream, GenerationRequest, GenerationResponse},
 };
 
-/// Whether local in-process serving uses the legacy loopback HTTP/1.1 + SSE
-/// hop or the experimental direct Tokio stream path.
+/// Enables pressure updates for an embedded runtime in experimental mode.
 #[derive(
     Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize,
 )]

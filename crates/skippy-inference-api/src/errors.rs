@@ -178,6 +178,7 @@ impl InferenceError {
         self
     }
 
+    #[doc(hidden)]
     pub fn retry_after_secs(&self) -> Option<u64> {
         self.retry_after_secs
     }

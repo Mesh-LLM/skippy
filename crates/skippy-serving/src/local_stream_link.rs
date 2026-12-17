@@ -1,8 +1,7 @@
-//! Bare bidirectional Tokio state stream for local serving (`--experimental-streaming`).
+//! Latest pressure readings from the embedded generation controller.
 //!
-//! Uses `tokio::sync::watch` with an embedded monotonic `generation` counter so
-//! readers can await push updates (`changed().await`) or sample the latest
-//! snapshot without async blocking or per-event allocation.
+//! Updates coalesce. The generation counter wraps and a reader can miss
+//! intermediate snapshots. The two counters are sampled independently.
 
 use skippy_inference_api::LocalPressureSnapshot;
 use tokio::sync::watch;
@@ -26,8 +25,7 @@ impl LocalStreamLink {
         Self { pressure_tx }
     }
 
-    /// Publish a fresh observational snapshot, waking any `subscribe_pressure`
-    /// receivers without async blocking or per-event allocation.
+    /// Publish a snapshot and wake pressure subscribers.
     pub fn publish_pressure(
         &self,
         active_lanes: u32,
@@ -53,12 +51,14 @@ impl LocalStreamLink {
     }
 
     /// Subscribe to push-based pressure notifications (`rx.changed().await`).
+    /// Copy each reading with `let snapshot = *rx.borrow_and_update();` before
+    /// awaiting or calling back into serving. A live watch borrow blocks publishers.
+    /// The channel closes when the last link owner drops it.
     pub fn subscribe_pressure(&self) -> watch::Receiver<LocalPressureSnapshot> {
         self.pressure_tx.subscribe()
     }
 
-    /// Read the most recently published snapshot without async blocking or
-    /// per-event allocation.
+    /// Copy the most recently published snapshot.
     pub fn latest_pressure(&self) -> LocalPressureSnapshot {
         *self.pressure_tx.borrow()
     }

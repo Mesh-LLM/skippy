@@ -64,6 +64,7 @@ where
     serde::Serialize::serialize(messages.as_deref().unwrap_or(&[]), serializer)
 }
 
+#[doc(hidden)]
 pub fn validate_chat_thinking(thinking: Option<&Value>) -> Result<(), InferenceError> {
     if thinking.is_some_and(|value| !value.is_null()) {
         return Err(InferenceError::invalid_request(

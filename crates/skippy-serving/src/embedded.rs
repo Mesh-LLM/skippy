@@ -88,6 +88,8 @@ pub struct EmbeddedServerStatus {
     pub split_dflash_feature_encodings: Vec<String>,
 }
 
+/// Embedded runtime configuration. Set `local_stream_mode` to
+/// `Default::default()` to leave experimental pressure reporting disabled.
 #[derive(Clone)]
 pub struct EmbeddedRuntimeOptions {
     pub config: StageConfig,
@@ -107,7 +109,8 @@ pub struct EmbeddedRuntimeOptions {
     pub session_lifecycle_observer: Option<Arc<dyn crate::runtime_state::SessionLifecycleObserver>>,
     /// Issue inference receipts for the turns this runtime serves.
     pub receipts: Option<crate::receipts::ReceiptsOptions>,
-    /// Select legacy loopback HTTP/1.1 or experimental in-process Tokio streaming.
+    /// Enable pressure reporting independently of the chat transport.
+    #[doc(hidden)]
     pub local_stream_mode: LocalStreamMode,
 }
 
@@ -342,8 +345,8 @@ impl SkippyRuntimeHandle {
         self.runtime.clone()
     }
 
-    /// Push-based local runtime pressure stream when `LocalStreamMode::ExperimentalStreaming`
-    /// is enabled; `None` in `Legacy` mode.
+    /// Subscribe to local pressure in experimental mode. Legacy mode has no link.
+    #[doc(hidden)]
     pub fn local_stream_link(&self) -> Option<Arc<crate::local_stream_link::LocalStreamLink>> {
         self.local_stream_link.clone()
     }

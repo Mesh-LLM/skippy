@@ -26,6 +26,7 @@ pub mod responses;
 pub mod router;
 pub mod sse;
 mod stream_lifecycle;
+#[doc(hidden)]
 pub mod stream_transport;
 pub mod system_one;
 pub mod thinking;
@@ -116,6 +117,7 @@ pub use responses::{
 pub use router::{
     InferenceFrontendConfig, router, router_for, router_for_with_config, router_with_config,
 };
+#[doc(hidden)]
 pub use stream_transport::{InferenceSessionStream, LocalPressureSnapshot, LocalStreamMode};
 pub use system_one::{
     SystemOneAnswer, SystemOneJson, SystemOneJsonObject, SystemOneNoulCriteria, SystemOneQuestion,
