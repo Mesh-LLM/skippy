@@ -1,3 +1,5 @@
+use crate::resource_plan::{CostAuthority, ResourcePlanError, UtilizationTarget};
+
 use super::*;
 
 fn gqa_metadata(context_length: u32) -> GgufCompactMeta {
@@ -35,6 +37,36 @@ fn explicit_overrides_are_preserved() {
         breakdown.planned_kv_bytes,
         breakdown.kv_bytes_per_token * 16_384 * 7
     );
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::UnverifiedOverride(_)
+    ));
+}
+
+/// The static estimate is not enforced on an override: it over-counts
+/// sliding-window layers whose cache is window-sized. The operator's context
+/// and lanes are kept, flagged unverified, for a measurement to confirm or
+/// reject.
+#[test]
+fn an_override_the_static_estimate_cannot_afford_is_kept_unverified() {
+    let metadata = gqa_metadata(131_072);
+    let plan = plan_runtime_resources(RuntimeResourcePlanInput {
+        ctx_size_override: Some(131_072),
+        parallel_override: Some(7),
+        metadata: Some(&metadata),
+        ..projector_input(24_000_000_000, 0)
+    });
+    let breakdown = plan.breakdown.unwrap();
+
+    assert_eq!(plan.context_length, 131_072);
+    assert_eq!(plan.slots, 7);
+    assert_eq!(breakdown.cost_authority, CostAuthority::StaticEstimate);
+    assert!(breakdown.planned_kv_bytes > breakdown.kv_budget_bytes);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::UnverifiedOverride(_)
+    ));
+    assert!(plan.fits());
 }
 
 #[test]
@@ -151,10 +183,28 @@ fn llama_31_8b_on_m2_reserves_four_lanes_in_one_f16_pool() {
 
     assert_eq!(plan.context_length, 16_384);
     assert_eq!(plan.slots, 4);
-    assert_eq!(
-        plan.breakdown.unwrap().planned_kv_bytes,
-        8 * 1024 * 1024 * 1024
-    );
+    let breakdown = plan.breakdown.unwrap();
+    assert_eq!(breakdown.planned_kv_bytes, 8 * 1024 * 1024 * 1024);
+    assert_eq!(breakdown.cost_authority, CostAuthority::StaticEstimate);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::VerifiedFit(_)
+    ));
+}
+
+/// The admission pool takes the decision's components: the planned KV cache
+/// at its per-lane token rate, and nothing else for a model without recurrent
+/// terms.
+#[test]
+fn a_plan_exports_the_decision_memory_components() {
+    let plan = plan_runtime_resources(projector_input(16_000_000_000, 0));
+    let breakdown = plan.breakdown.unwrap();
+    let components = plan.memory_components();
+
+    assert_eq!(components.len(), 1);
+    assert_eq!(components[0].name, "kv-cache");
+    assert_eq!(components[0].capacity_bytes, breakdown.planned_kv_bytes);
+    assert_eq!(components[0].bytes_per_token, breakdown.kv_bytes_per_token);
 }
 
 #[test]
@@ -497,7 +547,12 @@ fn measured_total_kv_matches_equivalent_static_plan() {
     let breakdown = measured_plan.breakdown.unwrap();
     assert_eq!(breakdown.kv_bytes_per_token, 256);
     assert_eq!(breakdown.planned_kv_bytes, 8 * 1024 * 1024);
-    assert_eq!(breakdown.measured_fit, Some(true));
+    assert_eq!(breakdown.cost_authority, CostAuthority::Measured);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::VerifiedFit(_)
+    ));
+    assert!(measured_plan.fits());
 }
 
 #[test]
@@ -542,7 +597,11 @@ fn measured_total_kv_replans_for_requested_lanes() {
             let breakdown = plan.breakdown.unwrap();
             assert_eq!(breakdown.kv_bytes_per_token, 256);
             assert_eq!(breakdown.planned_kv_bytes, 8 * 1024 * 1024);
-            assert_eq!(breakdown.measured_fit, Some(true));
+            assert_eq!(breakdown.cost_authority, CostAuthority::Measured);
+            assert!(matches!(
+                breakdown.fit,
+                RuntimeResourcePlanFit::VerifiedFit(_)
+            ));
         }
     }
 }
@@ -572,14 +631,21 @@ fn budget_driven_context_uses_measured_kv_and_compute() {
     });
     assert_eq!(plan.context_length, 65_536);
     let measured_breakdown = plan.breakdown.expect("measured planner breakdown");
-    assert_eq!(
-        measured_breakdown.planning_source,
-        RuntimeResourcePlanSource::MeasuredFootprint
-    );
+    assert_eq!(measured_breakdown.cost_authority, CostAuthority::Measured);
     assert_eq!(measured_breakdown.kv_bytes_per_token, 32_768);
     assert_eq!(measured_breakdown.compute_charge_bytes, 512 * 1024 * 1024);
-    assert_eq!(measured_breakdown.measured_fit, Some(true));
+    assert!(matches!(
+        measured_breakdown.fit,
+        RuntimeResourcePlanFit::VerifiedFit(_)
+    ));
     assert_eq!(measured_breakdown.planned_kv_bytes, 65_536 * 32_768 * 4);
+    // The measured budget is 88% of what the weights leave, less the compute.
+    let usable = UtilizationTarget::MEASURED_DEFAULT.apply(13 * 1024 * 1024 * 1024);
+    assert_eq!(measured_breakdown.usable_post_weight_budget_bytes, usable);
+    assert_eq!(
+        measured_breakdown.kv_budget_bytes,
+        usable - 512 * 1024 * 1024
+    );
 
     // Tight node where the ladder's estimate binds: 5 GiB free, the q8
     // estimate (~69632 B/token/lane) caps the ladder at 16384 per lane.
@@ -687,13 +753,44 @@ fn budget_driven_context_reports_exhausted_measurement_without_fallback() {
         }),
     });
     let breakdown = plan.breakdown.expect("planner breakdown");
-    assert_eq!(
-        breakdown.planning_source,
-        RuntimeResourcePlanSource::MeasuredFootprint
-    );
-    assert_eq!(breakdown.measured_fit, Some(false));
+    assert_eq!(breakdown.cost_authority, CostAuthority::Measured);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::Rejected(ResourcePlanError::NoFeasibleShape { .. })
+    ));
+    assert!(!plan.fits());
+    assert!(plan.memory_components().is_empty());
     assert_eq!(plan.context_length, MIN_AUTO_CONTEXT_LENGTH);
     assert!(breakdown.planned_kv_bytes > breakdown.kv_budget_bytes);
+    // The numbers are the measurement's, at the smallest context it priced.
+    assert_eq!(breakdown.kv_bytes_per_token, 32_768);
+    assert_eq!(breakdown.planned_kv_bytes, 32_768 * 512 * 4);
+    assert_eq!(breakdown.compute_charge_bytes, 1024 * 1024 * 1024);
+}
+
+/// Nothing prices this header's KV, so the ladder bounds the context; a device
+/// budget the weights overflow rejects the plan without moving the ladder's
+/// pick, which the caller still reads back.
+#[test]
+fn an_unpriced_plan_the_weights_overflow_reports_the_ladder_context() {
+    let metadata = GgufCompactMeta {
+        context_length: 4096,
+        layer_count: 2,
+        ..Default::default()
+    };
+    let plan = plan_runtime_resources(RuntimeResourcePlanInput {
+        metadata: Some(&metadata),
+        ..projector_input(0, 0)
+    });
+    let breakdown = plan.breakdown.unwrap();
+
+    assert_eq!(plan.context_length, 4096);
+    assert_eq!(plan.slots, 4);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::Rejected(ResourcePlanError::ResidentExceedsDevice { .. })
+    ));
+    assert!(!plan.fits());
 }
 
 #[test]
@@ -725,9 +822,29 @@ fn budget_driven_compute_charge_scales_with_lane_count() {
         .context_length
     };
 
+    let charge_at = |parallel_override: Option<usize>| {
+        plan_runtime_resources(RuntimeResourcePlanInput {
+            ctx_size_override: None,
+            parallel_override,
+            model_bytes: 3 * 1024 * 1024 * 1024,
+            projector_bytes: 0,
+            vram_bytes: 16 * 1024 * 1024 * 1024,
+            metadata: Some(&metadata),
+            kv_cache_quant: GgufKvCacheQuant::Q8_0,
+            local_layer_fraction: None,
+            planning_profile: RuntimeResourcePlanningProfile::DedicatedLocal,
+            measured_buffers: Some(footprint),
+        })
+        .breakdown
+        .unwrap()
+        .compute_charge_bytes
+    };
     let at2 = plan_at(Some(2));
     let at4 = plan_at(Some(4));
     let at8 = plan_at(Some(8));
+    assert_eq!(charge_at(Some(2)), 256 * 1024 * 1024);
+    assert_eq!(charge_at(Some(4)), 512 * 1024 * 1024);
+    assert_eq!(charge_at(Some(8)), 1024 * 1024 * 1024);
     // Scaling the charge DOWN (fewer lanes than measured) frees budget and
     // can only deepen (or hold) the plan; scaling UP can only shallow it.
     assert!(at2 >= at4);
@@ -785,9 +902,13 @@ fn inkling_2_mini_plan_matches_the_native_kv_buffers() {
     let breakdown = inkling_plan(4, None).breakdown.unwrap();
     assert_eq!(breakdown.kv_bytes_per_token, 104_448);
     assert_eq!(breakdown.planned_kv_bytes, 52_224 * 1024 * 1024);
-    // Without a measurement the static estimate is the plan's own and an
-    // override is not refused on it.
-    assert_eq!(breakdown.measured_fit, None);
+    // Without a measurement the static estimate is the plan's own and does
+    // not refuse the override.
+    assert_eq!(breakdown.cost_authority, CostAuthority::StaticEstimate);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::UnverifiedOverride(_)
+    ));
 }
 
 /// A one-lane open of the same model measures its buffers. An override asking
@@ -807,21 +928,35 @@ fn an_override_is_checked_against_a_measured_footprint() {
     assert_eq!(four.slots, 4);
     assert_eq!(four.context_length, 131_072);
     let breakdown = four.breakdown.unwrap();
-    assert_eq!(
-        breakdown.planning_source,
-        RuntimeResourcePlanSource::ExplicitOverride
-    );
-    assert_eq!(breakdown.measured_fit, Some(false));
+    assert_eq!(breakdown.cost_authority, CostAuthority::Measured);
+    // The breakdown carries the measurement's numbers at the requested shape.
+    assert_eq!(breakdown.kv_bytes_per_token, 104_448);
+    assert_eq!(breakdown.planned_kv_bytes, 52_224 * 1024 * 1024);
+    assert_eq!(breakdown.compute_charge_bytes, 52 * GIB);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::Rejected(ResourcePlanError::OverBudget { footprint, .. })
+            if footprint.authority == CostAuthority::Measured
+                && footprint.compute_bytes == 52 * GIB
+    ));
     assert!(!four.fits());
 
-    assert_eq!(
-        inkling_plan(2, Some(one_lane))
-            .breakdown
-            .unwrap()
-            .measured_fit,
-        Some(true)
-    );
-    assert_eq!(inkling_plan(4, None).breakdown.unwrap().measured_fit, None);
+    let two = inkling_plan(2, Some(one_lane));
+    let two_breakdown = two.breakdown.unwrap();
+    assert_eq!(two_breakdown.cost_authority, CostAuthority::Measured);
+    assert_eq!(two_breakdown.compute_charge_bytes, 26 * GIB);
+    assert!(matches!(
+        two_breakdown.fit,
+        RuntimeResourcePlanFit::VerifiedFit(_)
+    ));
+    assert!(two.fits());
+
+    let unmeasured = inkling_plan(4, None).breakdown.unwrap();
+    assert_eq!(unmeasured.cost_authority, CostAuthority::StaticEstimate);
+    assert!(matches!(
+        unmeasured.fit,
+        RuntimeResourcePlanFit::UnverifiedOverride(_)
+    ));
 }
 
 #[test]
@@ -842,7 +977,16 @@ fn an_override_uses_measured_cost_without_a_native_context() {
             measured_buffers: Some(measured),
             ..projector_input(100_000, 0)
         });
-        assert_eq!(plan.breakdown.unwrap().measured_fit, Some(false));
+        let breakdown = plan.breakdown.unwrap();
+        assert_eq!(breakdown.cost_authority, CostAuthority::Measured);
+        assert_eq!(breakdown.kv_bytes_per_token, 4096);
+        assert_eq!(breakdown.planned_kv_bytes, 8 * 1024 * 1024);
+        assert!(breakdown.planned_kv_bytes > breakdown.kv_budget_bytes);
+        assert!(matches!(
+            breakdown.fit,
+            RuntimeResourcePlanFit::Rejected(ResourcePlanError::OverBudget { footprint, .. })
+                if footprint.authority == CostAuthority::Measured
+        ));
         assert!(!plan.fits());
     }
 }
@@ -915,12 +1059,13 @@ fn projector_larger_than_the_pool_keeps_the_minimum_context() {
     });
 
     assert_eq!(plan.context_length, MIN_AUTO_CONTEXT_LENGTH);
-    assert_eq!(
-        plan.breakdown
-            .expect("plan carries a breakdown")
-            .kv_budget_bytes,
-        0
-    );
+    let breakdown = plan.breakdown.expect("plan carries a breakdown");
+    assert_eq!(breakdown.kv_budget_bytes, 0);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::Rejected(ResourcePlanError::ResidentExceedsDevice { .. })
+    ));
+    assert!(!plan.fits());
 }
 
 #[test]
@@ -929,11 +1074,14 @@ fn zero_projector_bytes_keep_the_previous_budget() {
     // did before.
     let plan = plan_runtime_resources(projector_input(16_000_000_000, 0));
 
+    let breakdown = plan.breakdown.expect("plan carries a breakdown");
     assert_eq!(
-        plan.breakdown
-            .expect("plan carries a breakdown")
-            .kv_budget_bytes,
-        usable_kv_cache_budget(16_000_000_000, 5_000_000_000, 0)
+        breakdown.usable_post_weight_budget_bytes,
+        UtilizationTarget::STATIC_DEFAULT.apply(16_000_000_000 - 5_000_000_000)
+    );
+    assert_eq!(
+        breakdown.kv_budget_bytes,
+        breakdown.usable_post_weight_budget_bytes
     );
 }
 
@@ -1046,6 +1194,10 @@ fn a_draft_that_leaves_no_room_for_the_minimum_context_does_not_fit() {
     assert!(plan_qwen35_9b(vram, Some(dflash_draft(6))).fits());
     let tight = plan_qwen35_9b(vram, Some(dflash_draft(15)));
     assert!(!tight.fits());
+    assert!(matches!(
+        tight.breakdown.unwrap().fit,
+        RuntimeResourcePlanFit::Rejected(ResourcePlanError::ResidentExceedsDevice { .. })
+    ));
     assert_eq!(tight.context_length, MIN_AUTO_CONTEXT_LENGTH);
 }
 
@@ -1091,27 +1243,44 @@ fn a_tight_budget_keeps_room_for_the_logits() {
     let breakdown = plan.breakdown.expect("static plans carry a breakdown");
     assert_eq!(plan.slots, 4);
     assert_eq!(plan.context_length, 2048);
+    // The logits floor is the compute charge, taken out of the 85% the
+    // utilization target lets the plan fill.
+    assert_eq!(breakdown.compute_charge_bytes, floor);
     assert_eq!(
-        breakdown.compute_charge_bytes,
-        3_000_000_000 - breakdown.kv_budget_bytes
+        breakdown.usable_post_weight_budget_bytes,
+        UtilizationTarget::STATIC_DEFAULT.apply(3_000_000_000)
     );
-    assert!(breakdown.compute_charge_bytes >= floor);
+    assert_eq!(
+        breakdown.kv_budget_bytes,
+        breakdown.usable_post_weight_budget_bytes - floor
+    );
     assert!(breakdown.planned_kv_bytes + floor <= 3_000_000_000);
+    assert!(plan.fits());
 }
 
 #[test]
-fn a_roomy_budget_keeps_the_compute_tax() {
-    // 10 GB after the weights: 15% is already more than the logits need.
+fn a_roomy_budget_charges_only_the_logits_floor() {
+    // 10 GB after the weights: the utilization target holds back 1.5 GB of
+    // it, and the 622 MB logits floor is the whole compute charge.
+    let floor = 151_936 * 512 * 4 * 2;
     let plan = plan_qwen3_4b(10_000_000_000, None);
     let breakdown = plan.breakdown.expect("static plans carry a breakdown");
-    assert_eq!(breakdown.compute_charge_bytes, 1_500_000_000);
+    assert_eq!(plan.context_length, 8192);
+    assert_eq!(breakdown.usable_post_weight_budget_bytes, 8_500_000_000);
+    assert_eq!(breakdown.compute_charge_bytes, floor);
+    assert_eq!(breakdown.kv_budget_bytes, 8_500_000_000 - floor);
 }
 
 #[test]
-fn a_pipeline_stage_without_the_whole_model_keeps_the_compute_tax() {
+fn a_pipeline_stage_without_the_whole_model_is_not_charged_the_logits() {
     // A stage holding half the layers may not hold the output head, so it is
-    // charged the tax as before rather than the logits floor.
+    // charged neither the logits floor nor the whole model's KV.
     let plan = plan_qwen3_4b(3_000_000_000, Some(0.5));
     let breakdown = plan.breakdown.expect("static plans carry a breakdown");
-    assert_eq!(breakdown.compute_charge_bytes, 450_000_000);
+    assert_eq!(breakdown.compute_charge_bytes, 0);
+    assert_eq!(breakdown.kv_bytes_per_token, 73_728);
+    assert_eq!(
+        breakdown.kv_budget_bytes,
+        breakdown.usable_post_weight_budget_bytes
+    );
 }
