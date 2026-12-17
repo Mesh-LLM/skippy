@@ -343,7 +343,8 @@ pub struct GgufCompactMeta {
     /// Loop reuse (`<arch>.loop.*`): the stored blocks `[loop_start, loop_end)`
     /// run `loop_count` times, each visit with its own cache slot. Zero when
     /// the header declares none. Per-layer memory counts the visits
-    /// (`executed_layer_visits`), never `layer_count` alone.
+    /// (`executed_layer_visit_count`, `executions_of_layer`), never
+    /// `layer_count` alone.
     pub loop_count: u32,
     pub loop_start: u32,
     pub loop_end: u32,
@@ -393,7 +394,7 @@ impl GgufCompactMeta {
     ///
     /// Weights, stage ranges and draft targets are indexed by these. A looped
     /// model executes more layers than it stores; per-layer memory counts
-    /// those visits instead (`executed_layer_visits`).
+    /// those visits instead (`executed_layer_visit_count`).
     pub fn executable_layer_count(&self) -> Option<u32> {
         let layer_count = self.layer_count.checked_sub(self.nextn_predict_layers)?;
         (layer_count > 0).then_some(layer_count)
@@ -421,8 +422,8 @@ impl GgufCompactMeta {
     /// a complete all-recurrent layer mask, and no residual attention widths
     /// or MLA rank before topology planning may price KV bytes as zero.
     pub fn has_only_recurrent_layers_without_kv_cache(&self) -> bool {
-        let visits = self.executed_layer_visits().len();
-        if self.layer_count == 0
+        let layer_count = self.layer_count as usize;
+        if layer_count == 0
             || self.ssm_inner_size == 0
             || (self.ssm_state_size == 0 && self.ssm_conv_kernel <= 1)
             || self.head_count != 0
@@ -437,13 +438,18 @@ impl GgufCompactMeta {
 
         let recurrent_layers = self.recurrent_layer_mask();
         let recurrent_bytes = self.recurrent_bytes_per_configured_lane_by_layer();
-        recurrent_layers.len() == visits
+        recurrent_layers.len() == layer_count
             && recurrent_layers.into_iter().all(|recurrent| recurrent)
-            && recurrent_bytes.len() == visits
+            && recurrent_bytes.len() == layer_count
             && recurrent_bytes.into_iter().all(|bytes| bytes > 0)
     }
 
-    /// F32 recurrent-state bytes allocated for one native sequence, per layer.
+    /// F32 recurrent-state bytes allocated for one native sequence, per
+    /// stored layer, counting every execution of that layer: a looped model
+    /// keeps its own state at each visit of its core blocks. The vector is
+    /// indexed by stored layer, so a consumer's share of the state — a
+    /// stage's `layer_start..layer_end`, or the whole model — is the sum over
+    /// that range.
     ///
     /// Skippy enables two rollback snapshots for recurrent/hybrid runtimes, so
     /// each live native sequence owns three state planes (current + two
@@ -477,7 +483,13 @@ impl GgufCompactMeta {
 
         self.recurrent_layer_mask()
             .into_iter()
-            .map(|recurrent| if recurrent { bytes } else { 0 })
+            .enumerate()
+            .map(|(layer, recurrent)| {
+                if !recurrent {
+                    return 0;
+                }
+                bytes.saturating_mul(self.executions_of_layer(layer as u32))
+            })
             .collect()
     }
 
@@ -491,21 +503,7 @@ impl GgufCompactMeta {
             .collect()
     }
 
-    /// Recurrent layers by cache slot: a looped model keeps its own state at
-    /// every visit of its core layers, so the per-stored-block mask is
-    /// expanded through the visits.
     fn recurrent_layer_mask(&self) -> Vec<bool> {
-        let by_layer = self.recurrent_layer_mask_by_layer();
-        if self.layer_loop().is_none() {
-            return by_layer;
-        }
-        self.executed_layer_visits()
-            .into_iter()
-            .map(|layer| by_layer[layer as usize])
-            .collect()
-    }
-
-    fn recurrent_layer_mask_by_layer(&self) -> Vec<bool> {
         let layer_count = self.layer_count as usize;
         if self.recurrent_layers.len() == layer_count {
             return self.recurrent_layers.clone();
@@ -1573,7 +1571,7 @@ mod tests {
             meta.layer_loop().map(|loops| loops.physical_layer(30)),
             Some(12)
         );
-        assert_eq!(meta.executed_layer_visits().len(), 48);
+        assert_eq!(meta.executed_layer_visit_count(), Some(48));
         let _ = std::fs::remove_file(path);
     }
 

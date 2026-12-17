@@ -8,8 +8,18 @@
 //! priced per layer must therefore count visits, not stored blocks:
 //! Inkling-2-Mini stores 24 blocks and allocates 48 slots, twice what
 //! `block_count` suggests.
+//!
+//! The repeat count comes from the file, so nothing here materializes the
+//! visits: totals are arithmetic over the stored blocks, each counted once
+//! per execution, and a header past [`MAX_EXECUTED_LAYER_VISITS`] yields no
+//! estimate rather than a stored-block count.
 
 use super::GgufCompactMeta;
+
+/// Cache slots the loader accepts: `LLAMA_MAX_LAYERS` in the pinned
+/// llama.cpp. Past it `inkling2_loop` throws before allocating anything, so
+/// such a model never opens and has no estimate to give.
+pub const MAX_EXECUTED_LAYER_VISITS: u64 = 512;
 
 /// Weight reuse of a looped architecture, as the header declares it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,7 +55,7 @@ impl GgufLayerLoop {
         })
     }
 
-    /// Physical layer whose weights run at cache slot `slot`: the stored
+    /// Physical block whose weights run at cache slot `slot`: the stored
     /// blocks once, then the core range once more per extra pass
     /// (`llama_model_inkling2_loop::layer_phys`).
     pub fn physical_layer(&self, slot: u32) -> u32 {
@@ -56,13 +66,24 @@ impl GgufLayerLoop {
         }
     }
 
-    /// Cache slots the loop allocates: one per executed visit.
-    fn slot_count(&self) -> u32 {
-        let revisits = u64::from(self.passes - 1) * u64::from(self.core_end - self.core_start);
-        // A header that loops past u32 overflows llama.cpp's LLAMA_MAX_LAYERS
-        // many times over; the model cannot open, and the stored count keeps
-        // the estimate finite.
-        u32::try_from(u64::from(self.physical_layers) + revisits).unwrap_or(self.physical_layers)
+    /// Cache slots the loop allocates: one per executed visit. `None` for a
+    /// header that declares more than the loader accepts: no estimate may
+    /// stand in a count that model does not produce.
+    pub fn visit_count(&self) -> Option<u64> {
+        let revisits =
+            u64::from(self.passes - 1).saturating_mul(u64::from(self.core_end - self.core_start));
+        let visits = u64::from(self.physical_layers).saturating_add(revisits);
+        (visits <= MAX_EXECUTED_LAYER_VISITS).then_some(visits)
+    }
+
+    /// Times execution reaches stored block `layer`: once per pass inside the
+    /// core range, once outside it.
+    pub fn executions_of_layer(&self, layer: u32) -> u64 {
+        if (self.core_start..self.core_end).contains(&layer) {
+            u64::from(self.passes)
+        } else {
+            1
+        }
     }
 }
 
@@ -73,19 +94,20 @@ impl GgufCompactMeta {
         GgufLayerLoop::new(self)
     }
 
-    /// The physical layer run at each KV cache slot, in execution order.
-    ///
-    /// A looped model visits its core range once per extra pass, so this is
-    /// longer than `layer_count`; every other model runs each stored layer
-    /// once. Per-layer memory (KV cache, recurrent state) is allocated per
-    /// entry, not per stored block.
-    pub fn executed_layer_visits(&self) -> Vec<u32> {
-        let Some(loops) = self.layer_loop() else {
-            return (0..self.layer_count).collect();
-        };
-        (0..loops.slot_count())
-            .map(|slot| loops.physical_layer(slot))
-            .collect()
+    /// Executed visits, and so KV cache slots, the model allocates: the
+    /// stored blocks once each without a loop. `None` for a loop the loader
+    /// refuses (see [`GgufLayerLoop::visit_count`]).
+    pub fn executed_layer_visit_count(&self) -> Option<u64> {
+        Some(match self.layer_loop() {
+            Some(loops) => loops.visit_count()?,
+            None => u64::from(self.layer_count),
+        })
+    }
+
+    /// Times execution reaches stored block `layer`: once without a loop.
+    pub fn executions_of_layer(&self, layer: u32) -> u64 {
+        self.layer_loop()
+            .map_or(1, |loops| loops.executions_of_layer(layer))
     }
 }
 
@@ -103,6 +125,15 @@ mod tests {
         }
     }
 
+    /// The slots `layer_phys` maps, in execution order: what the loader
+    /// builds, against which the arithmetic above is checked.
+    fn slots(meta: &GgufCompactMeta) -> Vec<u32> {
+        let loops = meta.layer_loop().expect("a loop");
+        (0..loops.visit_count().expect("a loadable loop"))
+            .map(|slot| loops.physical_layer(u32::try_from(slot).expect("u32 slots")))
+            .collect()
+    }
+
     #[test]
     fn a_model_without_a_loop_visits_each_stored_layer_once() {
         let meta = GgufCompactMeta {
@@ -110,7 +141,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(meta.layer_loop(), None);
-        assert_eq!(meta.executed_layer_visits(), vec![0, 1, 2, 3]);
+        assert_eq!(meta.executed_layer_visit_count(), Some(4));
+        assert_eq!(meta.executions_of_layer(3), 1);
     }
 
     #[test]
@@ -118,9 +150,13 @@ mod tests {
         // Six blocks, core [2, 4) run three times: every block once, then the
         // core twice more.
         let meta = looped(6, 2, 4, 3);
+        assert_eq!(meta.executed_layer_visit_count(), Some(10));
+        assert_eq!(slots(&meta), vec![0, 1, 2, 3, 4, 5, 2, 3, 2, 3]);
         assert_eq!(
-            meta.executed_layer_visits(),
-            vec![0, 1, 2, 3, 4, 5, 2, 3, 2, 3]
+            (0..6)
+                .map(|layer| meta.executions_of_layer(layer))
+                .collect::<Vec<_>>(),
+            vec![1, 1, 3, 3, 1, 1]
         );
     }
 
@@ -131,9 +167,29 @@ mod tests {
         let meta = looped(24, 6, 18, 3);
         let mut expected = (0..24).collect::<Vec<_>>();
         expected.extend((6..18).chain(6..18));
-        assert_eq!(meta.executed_layer_visits(), expected);
+        assert_eq!(slots(&meta), expected);
+        assert_eq!(meta.executed_layer_visit_count(), Some(48));
         // Weights, stage ranges and draft targets stay indexed by stored block.
         assert_eq!(meta.executable_layer_count(), Some(24));
+    }
+
+    /// Every block is reached as often as the closed form says, and those
+    /// counts add up to the visit count: the two agree with `layer_phys`.
+    #[test]
+    fn per_block_executions_match_the_slot_mapping() {
+        for meta in [looped(6, 2, 4, 3), looped(24, 6, 18, 3), looped(9, 1, 8, 5)] {
+            let slots = slots(&meta);
+            let visits = meta.executed_layer_visit_count().expect("a loadable loop");
+            assert_eq!(slots.len() as u64, visits, "{meta:?}");
+            for layer in 0..meta.layer_count {
+                let reached = slots.iter().filter(|slot| **slot == layer).count();
+                assert_eq!(
+                    reached as u64,
+                    meta.executions_of_layer(layer),
+                    "layer {layer}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -146,39 +202,66 @@ mod tests {
             looped(6, 2, 4, 0),
         ] {
             assert_eq!(meta.layer_loop(), None, "{meta:?}");
-            assert_eq!(meta.executed_layer_visits(), (0..6).collect::<Vec<_>>());
+            assert_eq!(meta.executed_layer_visit_count(), Some(6), "{meta:?}");
         }
     }
 
     #[test]
     fn a_single_pass_loop_visits_each_stored_layer_once() {
+        let meta = looped(6, 2, 4, 1);
+        assert_eq!(meta.executed_layer_visit_count(), Some(6));
+        assert_eq!(slots(&meta), (0..6).collect::<Vec<_>>());
+    }
+
+    /// Eight blocks with a four-block core reach the loader's cap at 127
+    /// passes; one more is a model the loader refuses, and it gets no count.
+    #[test]
+    fn a_loop_past_the_loader_slot_cap_has_no_visit_count() {
+        assert_eq!(looped(8, 2, 6, 127).executed_layer_visit_count(), Some(512));
+        let refused = looped(8, 2, 6, 128);
         assert_eq!(
-            looped(6, 2, 4, 1).executed_layer_visits(),
-            (0..6).collect::<Vec<_>>()
+            refused.layer_loop().map(|loops| loops.visit_count()),
+            Some(None)
         );
+        assert_eq!(refused.executed_layer_visit_count(), None);
+        assert_eq!(
+            looped(24, 6, 18, u32::MAX).executed_layer_visit_count(),
+            None
+        );
+        // A refused loop still counts its blocks' executions, for the
+        // estimates that price per stored block.
+        assert_eq!(refused.executions_of_layer(2), 128);
+        assert_eq!(refused.executions_of_layer(0), 1);
     }
 
+    /// A looped hybrid keeps its own recurrent state at every cache slot. The
+    /// per-block bytes stay indexed by stored block, each counting every
+    /// execution of that block, so a consumer summing a block range — a
+    /// stage's `layer_start..layer_end`, or the whole model — gets every
+    /// visit's state.
     #[test]
-    fn a_loop_past_u32_slots_keeps_the_estimate_finite() {
-        let meta = looped(24, 6, 18, u32::MAX);
-        assert_eq!(meta.executed_layer_visits(), (0..24).collect::<Vec<_>>());
-    }
-
-    /// A looped hybrid keeps its own recurrent state at every cache slot, so
-    /// the per-layer state follows the visits too.
-    #[test]
-    fn recurrent_state_is_priced_per_visit() {
+    fn recurrent_state_counts_every_execution_of_its_block() {
         let meta = GgufCompactMeta {
-            recurrent_layers: vec![false, false, true, true, false, false],
+            recurrent_layers: vec![true, false, true, true, false, true],
             ssm_inner_size: 8,
             ssm_state_size: 4,
             ..looped(6, 2, 4, 3)
         };
-        let per_visit = meta.recurrent_bytes_per_native_sequence_by_layer();
-        assert_eq!(per_visit.len(), 10);
-        for (slot, bytes) in per_visit.iter().enumerate() {
-            let core_slot = matches!(slot, 2 | 3 | 6 | 7 | 8 | 9);
-            assert_eq!(*bytes > 0, core_slot, "slot {slot}");
-        }
+        let mut once = meta.clone();
+        once.loop_count = 0;
+        let per_execution = once.recurrent_bytes_per_native_sequence_by_layer();
+        let unit = per_execution[2];
+        assert!(unit > 0);
+        let by_block = meta.recurrent_bytes_per_native_sequence_by_layer();
+        assert_eq!(by_block, vec![unit, 0, 3 * unit, 3 * unit, 0, unit]);
+        // Four recurrent blocks, eight executions of them.
+        assert_eq!(by_block.iter().sum::<u64>(), 8 * unit);
+        assert_eq!(
+            meta.recurrent_plane_bytes_per_native_sequence(),
+            2 * once.recurrent_plane_bytes_per_native_sequence()
+        );
+        // A stage holding only the core owns all three passes of its state.
+        let core_stage: u64 = by_block[2..4].iter().sum();
+        assert_eq!(core_stage, 6 * unit);
     }
 }
