@@ -141,9 +141,16 @@ test: skippy-api-test
     @cargo test --manifest-path skippy-api-rs/Cargo.toml --workspace
 
 # Run cargo test only for crates with uncommitted or branch changes.
+[positional-arguments]
 test-changed base="HEAD":
     #!/usr/bin/env bash
     set -euo pipefail
+    changed="$(mktemp "${TMPDIR:-/tmp}/skippy-test-changed.XXXXXX")"
+    trap 'rm -f "$changed"' EXIT
+    # Accept both a positional revision and base=<revision>.
+    git diff --name-only "${1#base=}" -- crates/ > "$changed"
+    git ls-files --others --exclude-standard -- crates/ >> "$changed"
+    sort -u -o "$changed" "$changed"
     crates=()
     while IFS= read -r path; do
       case "$path" in
@@ -155,12 +162,7 @@ test-changed base="HEAD":
           fi
           ;;
       esac
-    done < <(
-      {
-        git diff --name-only "{{ base }}" -- crates/
-        git ls-files --others --exclude-standard -- crates/
-      } | sort -u
-    )
+    done < "$changed"
     if (( ${#crates[@]} == 0 )); then
       echo "test-changed: no changed crates under crates/"
       exit 0
