@@ -7,17 +7,26 @@ use super::*;
 use crate::runtime_state::panic_recovery::try_lock_runtime;
 use skippy_protocol::WaitSessions;
 
+/// How long the idle loop waits for a command while a capture step ran
+/// without copying: an ancestor probe pending on its thread is progress not
+/// yet visible, and polling it hot would spin a core for the probe's whole
+/// duration. Long enough to stay off the CPU, short enough to start the
+/// copy as soon as the probe answers.
+const CAPTURE_STEP_WAIT: Duration = Duration::from_millis(25);
+
 /// One capture step under the runtime lock: through the step policy when one
-/// plans steps, as before otherwise. Says whether a step ran.
+/// plans steps, as before otherwise. `Some(bytes)` says a step ran and what
+/// it copied; `None` says nothing ran — the policy held the step, or no
+/// capture work remains.
 fn step_prefix_capture(
     planner: Option<&mut StepPlannerState>,
     runtime: &mut RuntimeState,
     queue: &VecDeque<DirectIteration>,
     limits: BatchLimits,
-) -> bool {
+) -> Option<u64> {
     match planner {
         Some(planner) => planner.run_capture_step(runtime, queue, limits),
-        None => runtime.run_prefix_capture_step().is_some(),
+        None => runtime.run_prefix_capture_step(),
     }
 }
 
@@ -52,7 +61,7 @@ impl SchedulerWorker {
                     return true;
                 }
                 let limits = self.batch_limits();
-                step_prefix_capture(
+                let _ = step_prefix_capture(
                     self.step_planner.as_mut(),
                     &mut runtime,
                     &self.direct_iterations,
@@ -63,10 +72,8 @@ impl SchedulerWorker {
         }
     }
 
-    fn advance_prefix_capture(&mut self) -> bool {
-        let Some(mut runtime) = try_lock_runtime(&self.runtime) else {
-            return false;
-        };
+    fn advance_prefix_capture(&mut self) -> Option<u64> {
+        let mut runtime = try_lock_runtime(&self.runtime)?;
         let limits = self.batch_limits();
         step_prefix_capture(
             self.step_planner.as_mut(),
@@ -77,7 +84,10 @@ impl SchedulerWorker {
     }
 
     /// Advance pending checkpoint copies while idle, checking for requests
-    /// before every bounded step. When no copy can run, block for commands.
+    /// before every bounded step. A copying step repeats without pausing; a
+    /// step that ran without copying — an ancestor probe pending on its
+    /// thread — waits briefly for a command between tries so the loop never
+    /// spins hot. When no copy can run at all, block for commands.
     pub(super) fn wait_idle(&mut self) -> bool {
         loop {
             match self.commands.try_recv() {
@@ -88,8 +98,18 @@ impl SchedulerWorker {
                     self.handle_command(command);
                     return true;
                 }
-                Err(std_mpsc::TryRecvError::Empty) if self.advance_prefix_capture() => {}
-                Err(std_mpsc::TryRecvError::Empty) => break,
+                Err(std_mpsc::TryRecvError::Empty) => match self.advance_prefix_capture() {
+                    Some(copied) if copied > 0 => {}
+                    Some(_) => {
+                        if !self.wait_for_scheduler_command(
+                            "stage.scheduler_capture_wait",
+                            CAPTURE_STEP_WAIT,
+                        ) {
+                            return false;
+                        }
+                    }
+                    None => break,
+                },
             }
         }
         let span = ActiveSpan::start(

@@ -289,24 +289,25 @@ impl StepPlannerState {
 
     /// Run the pending capture's next step when the policy admits it, and let
     /// the cost model learn from the restores finished since the last step
-    /// and from the step itself. False when nothing ran: queued prompt work
-    /// comes before a background capture, and the policy may hold the step
-    /// to keep a generating request's gap under the stall cap.
+    /// and from the step itself. Returns the bytes the step copied; `None`
+    /// when nothing ran: queued prompt work comes before a background
+    /// capture, and the policy may hold the step to keep a generating
+    /// request's gap under the stall cap. A step that ran without copying is
+    /// bookkeeping — an ancestor probe pending on its thread — and its zero
+    /// tells the idle loop to wait instead of spinning.
     pub(super) fn run_capture_step(
         &mut self,
         runtime: &mut RuntimeState,
         queue: &VecDeque<DirectIteration>,
         limits: BatchLimits,
-    ) -> bool {
+    ) -> Option<u64> {
         for sample in runtime.take_restore_samples() {
             self.cost.observe_restore(&sample.shape, sample.took);
         }
         let Some(offer) = runtime.prefix_capture_offer() else {
-            return runtime.run_prefix_capture_step().is_some();
+            return runtime.run_prefix_capture_step();
         };
-        if self.plan_capture_step(queue, limits, offer).is_none() {
-            return false;
-        }
+        self.plan_capture_step(queue, limits, offer)?;
         let started = Instant::now();
         let copied = runtime.run_prefix_capture_step();
         let took = started.elapsed();
@@ -314,7 +315,7 @@ impl StepPlannerState {
             self.cost
                 .observe_capture(&CacheCaptureShape { bytes: copied }, took);
         }
-        true
+        copied
     }
 
     /// Choose and remove the next direct batch from `queue` using the active
@@ -827,8 +828,16 @@ mod tests {
 
         // An idle queue admits the capture. Its first step lays it out; the
         // second is priced, and the restore and the copy are learned.
-        assert!(planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)));
-        assert!(planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)));
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &empty, limits(4, 2048))
+                .is_some()
+        );
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &empty, limits(4, 2048))
+                .is_some()
+        );
         let io = planner.cost.cache_io();
         assert_eq!(
             io.restore_per_mib_ms(),
@@ -842,9 +851,21 @@ mod tests {
 
         // Queued decode rows alternate with capture steps, so decode is never starved.
         let queued = VecDeque::from([decode_iter("dec-1", 4096)]);
-        assert!(planner.run_capture_step(&mut runtime, &queued, limits(4, 2048)));
-        assert!(!planner.run_capture_step(&mut runtime, &queued, limits(4, 2048)));
-        assert!(planner.run_capture_step(&mut runtime, &queued, limits(4, 2048)));
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &queued, limits(4, 2048))
+                .is_some()
+        );
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &queued, limits(4, 2048))
+                .is_none()
+        );
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &queued, limits(4, 2048))
+                .is_some()
+        );
     }
 
     #[test]
@@ -868,9 +889,17 @@ mod tests {
         });
         let empty = VecDeque::new();
         for _ in 0..3 {
-            assert!(planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)));
+            assert!(
+                planner
+                    .run_capture_step(&mut runtime, &empty, limits(4, 2048))
+                    .is_some()
+            );
         }
         assert_eq!(planner.cost.cache_io(), CacheIoCostTerms::DEFAULT);
-        assert!(!planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)));
+        assert!(
+            planner
+                .run_capture_step(&mut runtime, &empty, limits(4, 2048))
+                .is_none()
+        );
     }
 }

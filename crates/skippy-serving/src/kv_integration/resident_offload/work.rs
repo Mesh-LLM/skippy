@@ -150,8 +150,14 @@ impl KvStageIntegration {
                             nothing_copied()
                         }
                         CaptureStart::Running(capture) => {
+                            // The setup step itself stays unpriced, but its
+                            // first data copy is offered like any later one:
+                            // storing the capture without an offer would run
+                            // that copy outside the step policy and the cost
+                            // model.
+                            let next = capture.offer(identity.token_ids.len());
                             *state = Some(PrefixCapture::Running(capture));
-                            nothing_copied()
+                            ControlFlow::Continue(CaptureProgress { copied: 0, next })
                         }
                         CaptureStart::Durable => ControlFlow::Break(true),
                         CaptureStart::Stopped => ControlFlow::Break(false),
@@ -185,8 +191,11 @@ impl KvStageIntegration {
                         // to wait for the probe; a launched capture never probes again.
                         CaptureStart::Probing(_) => ControlFlow::Break(false),
                         CaptureStart::Running(capture) => {
+                            // As in the setup arm: the first data copy is
+                            // offered so the step policy prices it too.
+                            let next = capture.offer(identity.token_ids.len());
                             *state = Some(PrefixCapture::Running(capture));
-                            nothing_copied()
+                            ControlFlow::Continue(CaptureProgress { copied: 0, next })
                         }
                         CaptureStart::Durable => ControlFlow::Break(true),
                         CaptureStart::Stopped => ControlFlow::Break(false),
