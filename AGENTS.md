@@ -16,6 +16,16 @@ until it exits successfully. Never silence new warnings without a documented
 reason. Do not introduce generic utility modules or functions above configured
 Clippy limits. Extract separable responsibilities from oversized files.
 
+Comments and test names describe what the code is, not how it came to be.
+Keep reviewer handles, review rounds, pointers to planning or review documents
+that are not in the repository, and accounts of what a fixed bug "used to" do
+out of source; that history belongs in the PR description. State the reason in
+the comment itself, and link an issue only when a reader needs what it contains,
+such as a contract or a recorded measurement. Name the repository unless it
+is this one, as `Mesh-LLM/mesh-llm#2112` does. A comment should still make
+sense in a fresh checkout a year from now, with no access to the PR or its
+discussion.
+
 Keep `llama_cpp/upstream.txt` and the ordered core, model-support, and generated
 patch queues authoritative. ABI declarations, Rust bindings/version constants,
 generated documentation, and native source-recipe identities must remain consistent.
@@ -25,6 +35,9 @@ shared stage machinery. Keep stage parity, state handoff, and graph contracts.
 Read `.agents/skills/strong-types/SKILL.md` before giving a value in `crates/`
 a type in place of a sentinel or a bare count. `skippy_api/AGENTS.md` and
 `skippy_api/TYPE-RULES.md` hold the same rules for the C++ facade and the bridge.
+
+Read `.agents/skills/skippy-scheduler/SKILL.md` before changing step scheduling,
+load-time resource planning, or cache eviction/persistence policies.
 
 Read `.agents/skills/manage-ci/SKILL.md` before CI work. PR and main use the same
 CI implementation; tagged releases reuse it. Builds have no publication secrets.
@@ -76,7 +89,9 @@ Use `.github/PULL_REQUEST_TEMPLATE.md` for PR descriptions, including when
 creating a PR through an agent or CLI. Replace prompts with evidence from the
 final diff; do not submit an empty template or only a list of changed files.
 Keep descriptions current when the scope changes.
-The required `PR checks` gate rejects missing or incomplete acceptance criteria.
+The required `PR checks` gate rejects missing or incomplete acceptance criteria;
+verified Dependabot dependency-update PRs are exempt because the bot cannot
+complete human contributor declarations.
 Retain the template's standard criteria and check them only when satisfied;
 additional criteria in that section must also be complete. Editing the PR
 description re-evaluates the gate. Checkboxes do not replace CI or review.

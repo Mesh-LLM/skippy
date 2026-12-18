@@ -22,7 +22,8 @@ mod tools;
 mod truncation_tests;
 mod turn;
 
-pub(crate) use stream::obfuscation::pad_to_profile;
+#[doc(hidden)]
+pub use stream::obfuscation::pad_to_profile;
 
 pub use compaction::install_compaction_key;
 pub use continuation::ResponseContinuation;
@@ -929,6 +930,7 @@ mod tests {
                     },
                     logprobs: None,
                     finish_reason: Some(FinishReason::ToolCalls),
+                    stop_sequence: None,
                 }],
                 usage: Usage::new(6, 3),
                 timings: None,

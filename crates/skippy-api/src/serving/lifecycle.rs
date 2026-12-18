@@ -225,7 +225,11 @@ impl ModelLoadRequest {
         args.linear_proposal_ingress = hooks.linear_proposal_ingress();
         args.kv_lifecycle_observer = hooks.kv_lifecycle_observer();
         args.l3_manager = self.l3_manager;
-        let binding = embedded_openai_backend(args).context("construct Skippy OpenAI backend")?;
+        let binding = match hooks.stage_coordinator() {
+            Some(coordinator) => args.into_backend_with_stage_coordinator(coordinator),
+            None => embedded_openai_backend(args),
+        }
+        .context("construct Skippy OpenAI backend")?;
         // Skippy owns the probe; the host only carries the observation through.
         let thinking = binding.thinking.clone();
         let backend = match self.guardrails {
@@ -390,10 +394,12 @@ mod tests {
                 mtp_source: skippy_runtime::MtpSource::Disabled,
                 recurrent_rollback_tokens: 0,
                 metrics_otlp_grpc: None,
+                trace: Default::default(),
                 telemetry_queue_capacity: 0,
                 telemetry_level: skippy_serving::telemetry::TelemetryLevel::Off,
                 session_lifecycle_observer: None,
                 receipts: None,
+                local_stream_mode: skippy_inference_api::LocalStreamMode::Legacy,
             },
             open_events: ModelOpenEvents::Disabled,
             hooks_factory: None,

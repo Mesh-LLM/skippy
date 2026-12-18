@@ -42,7 +42,7 @@ use crate::{
         client_nonce_from_headers_or_generate, request_id_from_headers_or_generate,
         request_id_response_header,
     },
-    models::{ModelObject, ModelsResponse},
+    models::ModelsResponse,
     request_lifecycle::RequestLifecycle,
     rerank::{RerankRequest, RerankResponse},
     responses::{ResponseAdapterMode, ResponseStore, normalize_openai_compat_request},
@@ -351,7 +351,7 @@ pub fn router_for_with_config(
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route("/v1/models", get(models))
-        .route("/v1/models/{*model_id}", get(model_get))
+        .route("/v1/models/{*id}", get(model_by_id))
         .route("/skippy/v1/models", get(skippy_models))
         .route("/v1/embeddings", post(embeddings))
         .route("/v1/rerank", post(rerank))
@@ -419,34 +419,85 @@ async fn ready(
 async fn models(
     State(state): State<FrontendState>,
     Extension(context): Extension<InferenceLifecycleContext>,
-) -> Result<Json<ModelsResponse>, InferenceError> {
-    let Json(mut response) = skippy_models(State(state), Extension(context)).await?;
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, Response> {
+    let anthropic = crate::anthropic::models::wants_anthropic_shape(&headers);
+    // Pick the error envelope before the backend call so a backend or
+    // lifecycle failure reaches Anthropic clients as an Anthropic error.
+    let reject = |error: InferenceError| {
+        if anthropic {
+            crate::anthropic::AnthropicRejection::from(error).into_response()
+        } else {
+            error.into_response()
+        }
+    };
+    let query = if anthropic {
+        let query = axum::extract::Query::<crate::anthropic::models::ListQuery>::try_from_uri(&uri)
+            .map_err(|_| {
+                reject(InferenceError::invalid_request(
+                    "invalid query parameters for GET /v1/models",
+                ))
+            })?
+            .0;
+        Some(query)
+    } else {
+        None
+    };
+    let Json(mut response) = skippy_models(State(state), Extension(context))
+        .await
+        .map_err(reject)?;
     response.data.retain(|model| model.task.is_none());
-    Ok(Json(response))
+    let Some(query) = query else {
+        return Ok(Json(response).into_response());
+    };
+    let (page, has_more) =
+        crate::anthropic::models::page(&response.data, &query).map_err(|error| {
+            reject(match error {
+                crate::anthropic::models::PageError::InvalidRequest(message) => {
+                    InferenceError::invalid_request(message)
+                }
+                crate::anthropic::models::PageError::UnknownCursor(id) => {
+                    InferenceError::model_not_found(id)
+                }
+            })
+        })?;
+    Ok(Json(crate::anthropic::models::list_value(&page, has_more)).into_response())
 }
 
-/// `GET /v1/models/{id}` — OpenAI's model retrieve. Task models stay hidden
+/// `GET /v1/models/{id}` — OpenAI's model retrieve, or an Anthropic model
+/// object when the request asks for that shape. Task models stay hidden
 /// behind `/skippy/v1/models` exactly like the list endpoint. The wildcard
 /// segment keeps repo-style ids that contain `/` (e.g. `org/repo:Q4_K_M`)
 /// reachable.
-async fn model_get(
+async fn model_by_id(
     State(state): State<FrontendState>,
     Extension(context): Extension<InferenceLifecycleContext>,
-    axum::extract::Path(model_id): axum::extract::Path<String>,
-) -> Result<Json<ModelObject>, InferenceError> {
-    let data = call_backend(
-        state.config.lifecycle_observer.clone(),
-        &context,
-        InferenceBackendOperation::Models,
-        "models",
-        state.config.backend_timeout,
-        state.backend.models(),
-    )
-    .await?;
-    data.into_iter()
-        .find(|model| model.task.is_none() && model.id == model_id)
-        .map(Json)
-        .ok_or_else(|| InferenceError::model_not_found(model_id))
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Response, Response> {
+    let anthropic = crate::anthropic::models::wants_anthropic_shape(&headers);
+    let reject = |error: InferenceError| {
+        if anthropic {
+            crate::anthropic::AnthropicRejection::from(error).into_response()
+        } else {
+            error.into_response()
+        }
+    };
+    let Json(response) = skippy_models(State(state), Extension(context))
+        .await
+        .map_err(reject)?;
+    let Some(model) = response
+        .data
+        .into_iter()
+        .find(|model| model.task.is_none() && model.id == id)
+    else {
+        return Err(reject(InferenceError::model_not_found(id)));
+    };
+    if anthropic {
+        return Ok(Json(crate::anthropic::models::model_value(&model)).into_response());
+    }
+    Ok(Json(model).into_response())
 }
 
 async fn skippy_models(
@@ -551,12 +602,10 @@ async fn embeddings(
         state.backend.embeddings(request, backend_context.clone()),
     )
     .await?;
-    state.response_completed(
-        &context,
-        InferenceBackendOperation::Embeddings,
-        &response.usage,
-    );
-    let usage = response.usage.clone();
+    // Telemetry still wants the chat-shaped usage; the response body must not
+    // carry a completion count that never existed.
+    let usage = Usage::new(response.usage.prompt_tokens, 0);
+    state.response_completed(&context, InferenceBackendOperation::Embeddings, &usage);
     Ok(json_response_with_usage(response, &usage))
 }
 
@@ -1164,8 +1213,13 @@ pub(crate) fn plain_request_context(
     request_id: RequestId,
     headers: &HeaderMap,
 ) -> InferenceRequestContext {
-    InferenceRequestContext::with_request_id(request_id)
-        .with_request_class(crate::InferenceRequestClass::from_headers(headers))
+    let context = InferenceRequestContext::with_request_id(request_id)
+        .with_request_class(crate::InferenceRequestClass::from_headers(headers));
+    #[cfg(feature = "trace")]
+    let context = context.with_trace_context(crate::lifecycle::trace_context_from_headers(headers));
+    #[cfg(not(feature = "trace"))]
+    let _ = headers;
+    context
 }
 
 pub(crate) fn request_context(
@@ -1177,6 +1231,10 @@ pub(crate) fn request_context(
     let mut context = InferenceRequestContext::with_request_id(lifecycle.request_id)
         .with_receipt(lifecycle.receipt)
         .with_request_class(class);
+    #[cfg(feature = "trace")]
+    {
+        context = context.with_trace_context(lifecycle.trace_context.clone());
+    }
     if let Some(id) = crate::http_exchange::current_host_exchange_id() {
         context.publish_exchange_id(id);
     }
@@ -1198,9 +1256,25 @@ pub(crate) fn json_payload<T>(
                 "request body too large: {rejection}"
             ));
         }
-        // OpenAI answers malformed bodies with a parse-failure message and no
-        // machine-readable `code`; the axum rejection detail stays out of the
-        // client-facing message.
+        // A body that is valid JSON but does not match the request shape keeps
+        // the endpoint's explanation, so the caller learns what to send; an
+        // endpoint can name the accepted shapes itself. A malformed body gets
+        // OpenAI's parse-failure message, without the framework's detail, and no
+        // machine-readable `code`.
+        if matches!(rejection, JsonRejection::JsonDataError(_)) {
+            let detail = rejection.to_string();
+            let detail = detail
+                .strip_prefix("Failed to deserialize the JSON body into the target type: ")
+                .unwrap_or(&detail);
+            // Drop serde_json's byte position: the member that failed is the
+            // part the caller can act on, and the position would change with a
+            // harmless reformat of the same request.
+            let detail = detail
+                .rsplit_once(" at line ")
+                .map_or(detail, |(message, _)| message);
+            return InferenceError::invalid_request(format!("invalid request body: {detail}"))
+                .without_code();
+        }
         InferenceError::invalid_request("We could not parse the JSON body of your request.")
             .without_code()
     })
@@ -1265,6 +1339,10 @@ async fn frontend_lifecycle_middleware(
         lifecycle_route(&uri),
     )
     .with_receipt(crate::receipts::ReceiptRequest::from_headers(
+        request.headers(),
+    ));
+    #[cfg(feature = "trace")]
+    let context = context.with_trace_context(crate::lifecycle::trace_context_from_headers(
         request.headers(),
     ));
     request.extensions_mut().insert(request_id);
@@ -1343,6 +1421,7 @@ fn lifecycle_route(uri: &Uri) -> InferenceFrontendRoute {
         "/healthz" => InferenceFrontendRoute::Healthz,
         "/readyz" => InferenceFrontendRoute::Readyz,
         "/v1/models" | "/skippy/v1/models" => InferenceFrontendRoute::Models,
+        path if path.starts_with("/v1/models/") => InferenceFrontendRoute::Models,
         "/v1/embeddings" => InferenceFrontendRoute::Embeddings,
         "/v1/rerank" => InferenceFrontendRoute::Rerank,
         "/v1/audio/speech" => InferenceFrontendRoute::AudioSpeech,

@@ -2,13 +2,16 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::{InferenceError, InferenceResult, Usage};
+use crate::{InferenceError, InferenceResult};
 
 const DEFAULT_ENCODING_FORMAT: &str = "float";
 /// OpenAI rejects an `input` array longer than this.
 pub const MAX_EMBEDDING_INPUTS: usize = 2048;
 /// OpenAI rejects a request whose inputs sum to more than this many tokens.
 pub const MAX_EMBEDDING_REQUEST_TOKENS: usize = 300_000;
+/// OpenAI documents this many tokens for one input, and refuses a longer one.
+/// A model whose context is shorter bounds its own inputs below this.
+pub const MAX_EMBEDDING_INPUT_TOKENS: usize = 8192;
 /// Shape of `input` accepted by the endpoint; also the deserialization message.
 const INPUT_SHAPE: &str =
     "a string, an array of strings, an array of integers, or an array of token arrays";
@@ -133,6 +136,23 @@ impl EmbeddingInput {
         }
     }
 
+    /// The first member longer than OpenAI's documented per-input limit, with
+    /// its index when it is a batch. Only pre-tokenized input has a length
+    /// here; text is measured against the same limit after tokenization, where
+    /// the tokenizer's output length is known.
+    fn over_long_member(&self) -> Option<(Option<usize>, usize)> {
+        let too_long =
+            |tokens: &Vec<i32>| (tokens.len() > MAX_EMBEDDING_INPUT_TOKENS).then_some(tokens.len());
+        match self {
+            Self::Text(_) | Self::Texts(_) => None,
+            Self::Tokens(tokens) => too_long(tokens).map(|length| (None, length)),
+            Self::TokenArrays(inputs) => inputs
+                .iter()
+                .enumerate()
+                .find_map(|(index, tokens)| too_long(tokens).map(|length| (Some(index), length))),
+        }
+    }
+
     /// The first negative token id, with its member index when it is a batch.
     /// Out-of-vocabulary ids are rejected later, where the vocabulary size is
     /// known.
@@ -200,6 +220,14 @@ impl EmbeddingsRequest {
             return Err(embedding_input_error(
                 index,
                 format!("token id {token} must be non-negative"),
+            ));
+        }
+        if let Some((index, length)) = self.input.over_long_member() {
+            return Err(embedding_input_error(
+                index,
+                format!(
+                    "maximum input length is {MAX_EMBEDDING_INPUT_TOKENS} tokens; this input has {length}"
+                ),
             ));
         }
         if self.input.len() > MAX_EMBEDDING_INPUTS {
@@ -300,12 +328,22 @@ pub struct EmbeddingObject {
     pub index: usize,
 }
 
+/// Token accounting for an embedding request. An embedding request generates
+/// no tokens, so OpenAI reports the prompt count twice and has no completion
+/// count; this type keeps that shape instead of reusing the chat usage object,
+/// which would serialize a `completion_tokens` member.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct EmbeddingUsage {
+    pub prompt_tokens: u32,
+    pub total_tokens: u32,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct EmbeddingResponse {
     pub object: &'static str,
     pub data: Vec<EmbeddingObject>,
     pub model: String,
-    pub usage: Usage,
+    pub usage: EmbeddingUsage,
 }
 
 impl EmbeddingResponse {
@@ -333,11 +371,9 @@ impl EmbeddingResponse {
             object: "list",
             data,
             model,
-            usage: Usage {
+            usage: EmbeddingUsage {
                 prompt_tokens,
-                completion_tokens: 0,
                 total_tokens: prompt_tokens,
-                ..Usage::default()
             },
         }
     }
@@ -441,6 +477,40 @@ mod tests {
     }
 
     #[test]
+    /// Enforce OpenAI's 8192-token per-input limit before any work is admitted.
+    fn request_rejects_an_input_over_openai_per_input_limit() {
+        let accepted = EmbeddingsRequest {
+            model: "embed".into(),
+            input: EmbeddingInput::Tokens(vec![1; MAX_EMBEDDING_INPUT_TOKENS]),
+            encoding_format: "float".into(),
+            dimensions: None,
+            user: None,
+        };
+        accepted
+            .validate()
+            .expect("an input at the documented limit is admitted");
+
+        let request = EmbeddingsRequest {
+            model: "embed".into(),
+            input: EmbeddingInput::TokenArrays(vec![
+                vec![1; 4],
+                vec![1; MAX_EMBEDDING_INPUT_TOKENS + 1],
+            ]),
+            encoding_format: "float".into(),
+            dimensions: None,
+            user: None,
+        };
+        let error = request.validate().expect_err("oversized input must fail");
+        assert_eq!(error.status(), axum::http::StatusCode::BAD_REQUEST);
+        let body = error.body();
+        assert_eq!(
+            body.error.message,
+            "Invalid 'input[1]': maximum input length is 8192 tokens; this input has 8193"
+        );
+        assert_eq!(body.error.param.as_deref(), Some("input[1]"));
+    }
+
+    #[test]
     /// A malformed member says which shapes are accepted, not that an untagged
     /// enum did not match.
     fn input_deserialization_names_the_accepted_shapes() {
@@ -514,5 +584,25 @@ mod tests {
         assert_eq!(request.input, EmbeddingInput::Texts(Vec::new()));
         let error = request.validate().expect_err("empty batch must fail");
         assert!(error.body().error.message.contains("empty array"));
+    }
+
+    #[test]
+    /// OpenAI reports the prompt count twice and has no completion count,
+    /// because an embedding request generates no tokens.
+    fn usage_reports_only_prompt_and_total_tokens() {
+        let response = EmbeddingResponse::from_embeddings(
+            "embed".into(),
+            vec![Embedding {
+                values: vec![1.0, 0.0],
+                index: 0,
+            }],
+            3,
+            "float",
+        );
+        let body = serde_json::to_value(&response).expect("serialize embedding response");
+        assert_eq!(
+            body["usage"],
+            serde_json::json!({ "prompt_tokens": 3, "total_tokens": 3 })
+        );
     }
 }
