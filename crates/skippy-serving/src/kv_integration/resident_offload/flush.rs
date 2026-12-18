@@ -148,23 +148,29 @@ pub(crate) fn plan_shutdown_flush(
 
 /// Charge measured entries against the budget in capture order: an entry
 /// that would exceed it is skipped while a smaller one behind it may still
-/// fit. Returns the admitted entries and how many did not fit.
+/// fit. The entries the deadline arrived first, `unmeasured`, follow the
+/// admitted ones still without a byte count: the offer loop's own deadline
+/// check never offers them, and their presence is what ends the flush as
+/// timed out rather than complete. Returns the entries still pending, in
+/// capture order, and how many measured entries did not fit.
 fn charge_budget(
-    candidates: Vec<FlushCandidate>,
+    measured: Vec<FlushCandidate>,
+    unmeasured: VecDeque<FlushCandidate>,
     budget_bytes: u64,
-) -> (Vec<FlushCandidate>, usize) {
+) -> (VecDeque<FlushCandidate>, usize) {
     let mut offered_bytes = 0u64;
-    let mut admitted = Vec::with_capacity(candidates.len());
+    let mut pending = VecDeque::with_capacity(measured.len() + unmeasured.len());
     let mut skipped = 0;
-    for candidate in candidates {
+    for candidate in measured {
         if offered_bytes.saturating_add(candidate.export_bytes) > budget_bytes {
             skipped += 1;
         } else {
             offered_bytes += candidate.export_bytes;
-            admitted.push(candidate);
+            pending.push_back(candidate);
         }
     }
-    (admitted, skipped)
+    pending.append(&mut { unmeasured });
+    (pending, skipped)
 }
 
 /// How a flush ended.
@@ -343,7 +349,8 @@ impl ShutdownFlush {
     /// budget. Runs under the runtime lock and reads nothing from disk; the
     /// measurement is the same state selection the capture path makes. An
     /// entry that cannot be measured is counted as failed, and the entries
-    /// the deadline arrives first stay unoffered.
+    /// the deadline arrives first stay pending, unmeasured and unoffered,
+    /// which ends the flush as timed out.
     pub(crate) fn measure(&mut self, runtime: &mut RuntimeState) {
         let budget = self
             .kv
@@ -411,9 +418,10 @@ impl ShutdownFlush {
         {
             tracing::debug!(%error, "shutdown prefix flush could not release idle lane");
         }
-        let (admitted, skipped) = charge_budget(measured, budget);
+        let unmeasured = std::mem::take(&mut self.pending);
+        let (pending, skipped) = charge_budget(measured, unmeasured, budget);
         self.summary.skipped_budget = skipped;
-        self.pending = admitted.into();
+        self.pending = pending;
     }
 
     /// Whether nothing is left to capture.
@@ -805,23 +813,60 @@ mod tests {
     fn the_budget_charges_the_measured_entries_in_capture_order() {
         // [1 1] exceeds the budget on its own; the smaller entries behind
         // the oversize one fit.
-        let (admitted, skipped) = charge_budget(
+        let (pending, skipped) = charge_budget(
             vec![
                 candidate("m", &[1, 1], 100, 9, 1),
                 candidate("m", &[4, 4], 30, 6, 1),
                 candidate("m", &[5, 5, 5], 30, 5, 1),
                 candidate("m", &[6], 30, 4, 1),
             ],
+            VecDeque::new(),
             60,
         );
         assert_eq!(
-            admitted
+            pending
                 .iter()
                 .map(|entry| entry.tokens.clone())
                 .collect::<Vec<_>>(),
             [vec![4, 4], vec![5, 5, 5]]
         );
         assert_eq!(skipped, 2);
+    }
+
+    #[test]
+    fn the_entries_the_deadline_arrived_first_stay_pending_behind_the_admitted_ones() {
+        // [7 7 7] was still unmeasured when the deadline arrived: it follows
+        // the admitted entry without a byte count, in neither the budget nor
+        // the failed count, and the flush is not finished while it waits, so
+        // the stop reports a timed-out flush rather than a complete one.
+        let (pending, skipped) = charge_budget(
+            vec![candidate("m", &[4, 4], 30, 6, 1)],
+            [candidate("m", &[7, 7, 7], 0, 1, 1)].into(),
+            60,
+        );
+        assert_eq!(
+            pending
+                .iter()
+                .map(|entry| (entry.tokens.clone(), entry.export_bytes))
+                .collect::<Vec<_>>(),
+            [(vec![4, 4], 30), (vec![7, 7, 7], 0)]
+        );
+        assert_eq!(skipped, 0);
+        // A deadline that arrived before the first measurement leaves the
+        // whole plan pending.
+        let (pending, skipped) = charge_budget(
+            Vec::new(),
+            [candidate("m", &[7], 0, 1, 1), candidate("m", &[8], 0, 1, 1)].into(),
+            60,
+        );
+        assert_eq!(
+            pending
+                .iter()
+                .map(|entry| entry.tokens.clone())
+                .collect::<Vec<_>>(),
+            [vec![7], vec![8]]
+        );
+        assert_eq!(skipped, 0);
     }
 
     fn cache_with(policy: skippy_protocol::CachePersistencePolicy) -> StageKvCacheConfig {
