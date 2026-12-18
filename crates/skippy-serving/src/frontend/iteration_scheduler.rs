@@ -80,6 +80,7 @@ const CACHE_AGING_COST_PER_TURN: u64 = 4_096;
 /// attempts to take the runtime lock for one: long enough for the durable
 /// writer to make room or a request thread to finish its iteration.
 const SHUTDOWN_STEP_RETRY: Duration = Duration::from_millis(1);
+const MAX_SHUTDOWN_SEND_RETRY: Duration = Duration::from_millis(10);
 const DROP_SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_CANCEL_LOCK_GRACE: Duration = Duration::from_millis(50);
 const SAFE_MODE_ENV: &str = "SKIPPY_ITERATION_SCHEDULER_SAFE_MODE";
@@ -158,7 +159,7 @@ impl ShutdownSync {
     /// Wait briefly before retrying a full shutdown send; returns `Some(true)`
     /// once the worker has exited, `Some(false)` to retry, or `None` past the
     /// active stop deadline.
-    fn wait_send_retry(&self, outer_deadline: Instant) -> Option<bool> {
+    fn wait_send_retry(&self, outer_deadline: Instant, retry_delay: Duration) -> Option<bool> {
         let inner = self
             .state
             .lock()
@@ -172,7 +173,7 @@ impl ShutdownSync {
         let remaining = deadline.checked_duration_since(Instant::now())?;
         let (next, _) = self
             .changed
-            .wait_timeout(inner, remaining.min(SHUTDOWN_STEP_RETRY))
+            .wait_timeout(inner, remaining.min(retry_delay))
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Some(next.exited)
     }
@@ -874,6 +875,7 @@ impl IterationScheduler {
     }
 
     fn try_send_shutdown(&self, outer_deadline: Instant) -> bool {
+        let mut retry_delay = SHUTDOWN_STEP_RETRY;
         loop {
             match self.shared.commands.try_send(SchedulerCommand::Shutdown) {
                 // A disconnected queue means the worker already left its loop.
@@ -882,10 +884,12 @@ impl IterationScheduler {
                     match self
                         .shared
                         .shutdown_deadline
-                        .wait_send_retry(outer_deadline)
+                        .wait_send_retry(outer_deadline, retry_delay)
                     {
                         Some(true) => return true,
-                        Some(false) => continue,
+                        Some(false) => {
+                            retry_delay = (retry_delay * 2).min(MAX_SHUTDOWN_SEND_RETRY);
+                        }
                         None => return false,
                     }
                 }
@@ -1393,7 +1397,10 @@ impl Drop for IterationScheduler {
             let _ = worker.join();
             return;
         }
-        tracing::warn!("stage scheduler outlived its shutdown deadline; the worker is detached");
+        tracing::warn!(
+            shutdown_sent = sent,
+            "stage scheduler did not stop within its shutdown budget; detaching worker"
+        );
     }
 }
 

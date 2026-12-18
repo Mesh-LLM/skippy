@@ -233,7 +233,7 @@ fn local_and_binary_settings_reach_runtime_consumers() {
     args.stage.config = path;
     args.stage.api_bind_addr = Some("127.0.0.1:9337".parse().unwrap());
     args.stage.settings = binary_settings;
-    let binary = crate::conversion::binary_stage_options(args.stage).unwrap();
+    let (binary, _) = crate::conversion::binary_stage_options(args.stage).unwrap();
     assert_eq!(binary.config.n_batch, local.config.n_batch);
     assert_eq!(
         binary.tuning.request_defaults,
@@ -341,7 +341,9 @@ fn binary_test_options(argv: &[&str]) -> skippy_serving::binary_transport::Binar
     args.stage.settings = args.public.settings;
     args.stage.config = args.public.config.unwrap();
     args.stage.api_bind_addr = Some("127.0.0.1:9337".parse().unwrap());
-    crate::conversion::binary_stage_options(args.stage).unwrap()
+    crate::conversion::binary_stage_options(args.stage)
+        .unwrap()
+        .0
 }
 
 fn assert_binary_disabled_speculation_suppresses_draft_path(draft_flag: &str) {
@@ -1213,7 +1215,11 @@ fn the_shutdown_flush_defaults_on_with_the_disk_tier() {
             serde_json::from_value(skippy_config::example_config()).unwrap();
         stage.kv_cache = None;
         settings.apply_stage(&mut stage).unwrap();
-        settings.apply_default_shutdown_flush(&mut stage, disk_tier_on);
+        settings.apply_default_shutdown_flush(
+            &mut stage,
+            super::ShutdownFlushOrigin::Omitted,
+            disk_tier_on,
+        );
         serde_json::to_value(&stage).unwrap()["kv_cache"]["persistence"]["shutdown_flush"].clone()
     };
     let settings = |flags: &[&str]| {
@@ -1253,6 +1259,21 @@ fn the_shutdown_flush_defaults_on_with_the_disk_tier() {
         flush_of(&settings(&[]), true),
         serde_json::to_value(defaults()).unwrap()
     );
+    for flags in [
+        &["--prefix-cache-turn-persistence", "turn-end"][..],
+        &["--prefix-cache-record-format", "full-snapshot"],
+        &[
+            "--prefix-cache-disk-budget",
+            "64MiB",
+            "--prefix-cache-disk-low-water",
+            "70",
+        ],
+    ] {
+        assert_eq!(
+            flush_of(&settings(flags), true),
+            serde_json::to_value(defaults()).unwrap()
+        );
+    }
     // A flag is the operator's word: the default never revisits it.
     assert_eq!(
         flush_of(&settings(&["--prefix-cache-flush-on-shutdown=false"]), true),
@@ -1272,7 +1293,11 @@ fn the_shutdown_flush_defaults_on_with_the_disk_tier() {
         shutdown_flush: ShutdownFlushPolicy::Disabled,
         ..Default::default()
     });
-    settings(&[]).apply_default_shutdown_flush(&mut stage, true);
+    settings(&[]).apply_default_shutdown_flush(
+        &mut stage,
+        super::ShutdownFlushOrigin::ExplicitStageFile,
+        true,
+    );
     assert_eq!(
         stage
             .kv_cache
@@ -1284,6 +1309,93 @@ fn the_shutdown_flush_defaults_on_with_the_disk_tier() {
             .shutdown_flush,
         ShutdownFlushPolicy::Disabled
     );
+}
+
+#[test]
+fn a_stage_file_defaults_only_an_omitted_shutdown_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stage.json");
+    let bounded = serde_json::json!({
+        "mode": "bounded",
+        "budget_bytes": 1 << 30,
+        "timeout_ms": 5000,
+    });
+    let disabled = serde_json::json!({"mode": "disabled"});
+    let custom = serde_json::json!({"mode": "bounded", "budget_bytes": 1024, "timeout_ms": 100});
+    for (configured_flush, flags, disk, expected) in [
+        (None, &[][..], "8MiB", &bounded),
+        (
+            None,
+            &["--prefix-cache-turn-persistence", "turn-end"],
+            "8MiB",
+            &bounded,
+        ),
+        (None, &[], "off", &disabled),
+        (Some(&disabled), &[], "8MiB", &disabled),
+        (
+            Some(&disabled),
+            &["--prefix-cache-record-format", "full-snapshot"],
+            "8MiB",
+            &disabled,
+        ),
+        (Some(&custom), &[], "8MiB", &custom),
+        (
+            Some(&custom),
+            &["--prefix-cache-flush-on-shutdown=false"],
+            "8MiB",
+            &disabled,
+        ),
+    ] {
+        let mut stage = skippy_config::example_config();
+        stage["kv_cache"] = serde_json::json!({
+            "mode": "lookup-record",
+            "persistence": {"record_format": "full-snapshot"},
+        });
+        if let Some(policy) = configured_flush {
+            stage["kv_cache"]["persistence"]["shutdown_flush"] = policy.clone();
+        }
+        std::fs::write(&path, serde_json::to_vec(&stage).unwrap()).unwrap();
+        let Command::Serve(args) = parse_test(
+            &[
+                &[
+                    "skippy",
+                    "serve",
+                    "--config",
+                    path.to_str().unwrap(),
+                    "--kv-cache-disk",
+                    disk,
+                    "--kv-cache-disk-dir",
+                    dir.path().to_str().unwrap(),
+                    "--kv-cache-min-free",
+                    "1GiB",
+                ][..],
+                flags,
+            ]
+            .concat(),
+        )
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        let resolved = crate::conversion::local_openai_options(args.public).unwrap();
+        let config = serde_json::to_value(resolved.config).unwrap();
+        assert_eq!(
+            &config["kv_cache"]["persistence"]["shutdown_flush"],
+            expected
+        );
+    }
+}
+
+#[test]
+fn loading_shutdown_flush_settings_preserves_stage_file_duplicate_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stage.json");
+    std::fs::write(&path, r#"{"stage_id":"first","stage_id":"second"}"#).unwrap();
+
+    let error = ServeSettings::default().load_stage(&path).unwrap_err();
+    assert!(format!("{error:#}").contains("duplicate field `stage_id`"));
+    assert_eq!(error.downcast_ref::<serde_json::Error>().unwrap().line(), 1);
 }
 
 #[test]
@@ -1681,7 +1793,7 @@ fn global_booleans_and_automatic_forwarding_can_be_explicitly_disabled() {
     };
     args.stage.config = path;
     args.stage.settings = args.public.settings;
-    let options = crate::conversion::binary_stage_options(args.stage).unwrap();
+    let (options, _) = crate::conversion::binary_stage_options(args.stage).unwrap();
     assert!(!options.async_prefill_forward);
 }
 
