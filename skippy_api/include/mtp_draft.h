@@ -12,6 +12,7 @@
 //   MtpHiddenWidth          value: positive hidden width proven by make()
 //   MtpHeadDepth            value: validated NextN head depth fitting int32_t
 //   MtpDraftCount           value: bounded draft token count in [0, 8]
+//   MtpBatchRow             value: validated 0-based batch row index fitting int32_t
 //   MtpDraftProposal        value: bounded MTP draft proposal (0..8 valid tokens);
 //                           `tokens()` borrows `*this` (`&`-qualified, deleted on `const&&`)
 //   MtpPendingDraft         value: validated pending draft anchor (pos, token, end_pos > pos)
@@ -66,7 +67,6 @@ mtp_input_embedding_identity() noexcept;
 
 /// Why an MTP pure validation, state update, or planning operation was refused.
 enum class MtpDraftError : std::uint8_t {
-    Unavailable,
     EmptyProposal,
     DraftLimitExceeded,
     InvalidToken,
@@ -76,7 +76,6 @@ enum class MtpDraftError : std::uint8_t {
     HiddenWidthMismatch,
     EmptyHiddenRow,
     InvalidHiddenRowLength,
-    AnchorOutOfRange,
     InvalidDepthCount,
     InvalidBatchCount,
 };
@@ -228,6 +227,41 @@ static_assert(!std::is_default_constructible_v<MtpDraftCount>);
 static_assert(!std::is_constructible_v<MtpDraftCount, std::size_t>);
 static_assert(std::is_trivially_copyable_v<MtpDraftCount>);
 
+/// Validated non-negative 0-based batch row index fitting signed 32-bit batch indices.
+class MtpBatchRow {
+public:
+    [[nodiscard]] static constexpr std::expected<MtpBatchRow, MtpDraftError>
+    from_index(std::size_t index) noexcept {
+        const auto i32 = narrow<std::int32_t>(index);
+        if (!i32.has_value()) {
+            return std::unexpected(MtpDraftError::InvalidBatchCount);
+        }
+        return MtpBatchRow{Raw{.index = index, .i32 = *i32}};
+    }
+
+    [[nodiscard]] constexpr std::size_t as_size() const noexcept { return index_; }
+    [[nodiscard]] constexpr std::int32_t as_i32() const noexcept { return as_i32_; }
+
+    friend constexpr bool operator==(MtpBatchRow, MtpBatchRow) = default;
+    friend constexpr auto operator<=>(MtpBatchRow, MtpBatchRow) = default;
+
+private:
+    struct Raw {
+        std::size_t index;
+        std::int32_t i32;
+    };
+
+    explicit constexpr MtpBatchRow(Raw raw) noexcept : index_{raw.index}, as_i32_{raw.i32} {}
+
+    std::size_t index_;
+    std::int32_t as_i32_;
+};
+
+static_assert(!std::is_default_constructible_v<MtpBatchRow>);
+static_assert(!std::is_constructible_v<MtpBatchRow, std::size_t>);
+static_assert(!std::is_constructible_v<MtpBatchRow, std::int32_t>);
+static_assert(std::is_trivially_copyable_v<MtpBatchRow>);
+
 /// Bounded native MTP draft proposal holding at most 8 validated non-negative tokens.
 class MtpDraftProposal {
 public:
@@ -334,13 +368,13 @@ static_assert(!std::is_default_constructible_v<MtpPendingDraft>);
 static_assert(!std::is_constructible_v<MtpPendingDraft, MtpPendingDraft::Spec>);
 static_assert(std::is_trivially_copyable_v<MtpPendingDraft>);
 
-/// Pure MTP capability summary extracted from target/sidecar models and contexts.
+/// Pure MTP capability summary resolved by model builders and runtime context checks.
 struct MtpRuntimeCapabilities {
     bool has_mtp_context = false;
     bool is_terminal_stage = true;
     MtpHeadDepth depth{MtpHeadDepth::single()};
-    bool is_inkling_arch = false;
-    bool ctx_other_matches_target = false;
+    bool shares_target_memory = false;
+    bool chains_at_same_position = false;
     std::optional<MtpHiddenWidth> target_hidden_width = std::nullopt;
     std::optional<MtpHiddenWidth> mtp_hidden_width = std::nullopt;
     std::optional<MtpHiddenWidth> target_input_width = std::nullopt;
@@ -349,21 +383,12 @@ struct MtpRuntimeCapabilities {
         return has_mtp_context && is_terminal_stage;
     }
 
-    [[nodiscard]] constexpr bool shares_target_memory() const noexcept {
-        // Inkling uses ctx_other only to share target weights; its depth caches stay independent.
-        return ctx_other_matches_target && !is_inkling_arch;
-    }
-
     [[nodiscard]] constexpr bool chains_heads() const noexcept { return depth.chains_heads(); }
-
-    [[nodiscard]] constexpr bool chains_at_same_position() const noexcept {
-        return chains_heads() && is_inkling_arch;
-    }
 
     [[nodiscard]] constexpr MtpChainingMode chaining_mode() const noexcept {
         if (!chains_heads()) return MtpChainingMode::SingleHead;
-        return chains_at_same_position() ? MtpChainingMode::ChainedSamePosition
-                                         : MtpChainingMode::ChainedAdvancing;
+        return chains_at_same_position ? MtpChainingMode::ChainedSamePosition
+                                       : MtpChainingMode::ChainedAdvancing;
     }
 
     [[nodiscard]] constexpr bool hidden_widths_match() const noexcept {
@@ -450,8 +475,8 @@ public:
 
     /// Decides and applies prefix rewind to `target`: single-head sidecars with an intact
     /// recent hidden seed preserve prefix `[0, target)` via `KeepPrefix`; all others clear.
-    [[nodiscard]] MtpTrimDecision apply_trim(SessionPosition target, bool single_head,
-                                             bool shares_target_memory) noexcept;
+    [[nodiscard]] MtpTrimDecision apply_trim(SessionPosition target,
+                                             const MtpRuntimeCapabilities& capabilities) noexcept;
 
     void complete_prime_sync(SessionPosition next_pos) noexcept;
     void complete_sync(SessionPosition next_pos, bool mark_prefix_valid) noexcept;
@@ -486,9 +511,12 @@ static_assert(std::is_nothrow_destructible_v<MtpPrefixState>);
 struct MtpSyncDecodeRow {
     std::size_t src_index = 0;
     SessionPosition pos{SessionPosition::zero()};
-    bool uses_pending_hidden = false;
-    std::int32_t target_hidden_row = -1;
+    std::optional<MtpBatchRow> target_hidden_row = std::nullopt;
     bool request_logits = false;
+
+    [[nodiscard]] constexpr bool uses_pending_hidden() const noexcept {
+        return !target_hidden_row.has_value();
+    }
 
     friend constexpr bool operator==(const MtpSyncDecodeRow&, const MtpSyncDecodeRow&) = default;
 };
@@ -539,7 +567,9 @@ public:
     [[nodiscard]] SessionPosition result_next_pos() const noexcept {
         return state_.result_next_pos;
     }
-    [[nodiscard]] std::int32_t capture_last_row() const noexcept { return state_.capture_last_row; }
+    [[nodiscard]] std::optional<MtpBatchRow> capture_last_row() const noexcept {
+        return state_.capture_last_row;
+    }
 
     /// View into `state_.decode_rows`.
     [[nodiscard]] std::span<const MtpSyncDecodeRow> decode_rows() const& noexcept {
@@ -559,7 +589,7 @@ private:
         std::uint32_t sync_depth_count = 1;
         SessionPosition decode_start_pos{SessionPosition::zero()};
         SessionPosition result_next_pos{SessionPosition::zero()};
-        std::int32_t capture_last_row = -1;
+        std::optional<MtpBatchRow> capture_last_row = std::nullopt;
         std::vector<MtpSyncDecodeRow> decode_rows;
     };
 

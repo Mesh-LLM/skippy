@@ -6,6 +6,7 @@
 // Ownership:
 //   ReceiptScalarType         a value
 //   ReceiptValueError         a value
+//   ReceiptAttentionWindowKind a value
 //   ReceiptTokenAxis          a value: tracked axis 0..3 or Single (4), proven by make()
 //   ReceiptBlockSize          a value: positive element block width, proven by make()
 //   ReceiptTensorLayout       a value: validated 4D shape/strides/offset with overflow-safe
@@ -60,6 +61,14 @@ enum class ReceiptValueError : std::uint8_t {
     TruncatedBuffer,
     MismatchedLengths,
     UnsupportedScalarType,
+};
+
+/// Which positions an attention op's queries attend to.
+enum class ReceiptAttentionWindowKind : std::uint8_t {
+    Causal = 0,
+    Sliding = 1,
+    Chunked = 2,
+    Unsupported = 255,
 };
 
 /// Axis along which a tensor holds one column per token (`0..3`), or `Single` (`4`)

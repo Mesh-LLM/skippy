@@ -26,6 +26,7 @@
 //
 // Nothing here depends on llama.cpp.
 
+#include "receipts_values.h"
 #include "skippy/poison.h"
 #include "types.h"
 
@@ -56,13 +57,6 @@ enum class ReceiptTensorKind : std::uint8_t {
     Logits = 9,
     MixingState = 10,
     MixingStateOut = 11,
-};
-
-/// Which positions an attention op's queries read.
-enum class ReceiptAttentionWindowKind : std::uint8_t {
-    Causal = 0,
-    Sliding = 1,
-    Chunked = 2,
 };
 
 /// KV-cache memory operations reported by the recorder.

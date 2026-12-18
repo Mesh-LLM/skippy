@@ -4,6 +4,10 @@
 #include "laya.h"
 #include "laya_c.h"
 
+#ifdef SKIPPY_HAS_LAYA
+#include "../src/laya/laya.h"
+#endif
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
@@ -15,10 +19,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <numeric>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -523,8 +530,7 @@ RC_GTEST_PROP(LayaPlanReadPasses, PreservesGreedyPackingAndMarkerInvariants, ())
     RC_ASSERT(expected_seq == sequences.size());
 }
 
-#ifdef SKIPPY_HAS_LAYA
-TEST(LayaCEncode, RejectsNullInteriorBatchPointersWithoutCrashing) {
+struct TestBatchBuffers {
     std::array<std::int32_t, 2> tokens{1, 2};
     std::array<std::int32_t, 2> positions{0, 1};
     std::array<std::int32_t, 2> seq_id{0, 0};
@@ -535,7 +541,7 @@ TEST(LayaCEncode, RejectsNullInteriorBatchPointersWithoutCrashing) {
     std::array<float, kLayaMaxMarkers> out_logits{};
     std::array<float, 2> out_act_logits{};
 
-    const auto make_valid_batch = [&]() {
+    laya_batch make_batch() const noexcept {
         return laya_batch{
             .n_tokens = 2,
             .n_seqs = 1,
@@ -547,46 +553,379 @@ TEST(LayaCEncode, RejectsNullInteriorBatchPointersWithoutCrashing) {
             .marker_mask = marker_mask.data(),
             .seq_start = seq_start.data(),
         };
-    };
+    }
+};
 
-    using Mutator = void (*)(laya_batch&);
-    const std::array<Mutator, 7> null_field_mutators{
-        [](laya_batch& b) { b.tokens = nullptr; },
-        [](laya_batch& b) { b.positions = nullptr; },
-        [](laya_batch& b) { b.seq_id = nullptr; },
-        [](laya_batch& b) { b.qtype = nullptr; },
-        [](laya_batch& b) { b.marker_pos = nullptr; },
-        [](laya_batch& b) { b.marker_mask = nullptr; },
-        [](laya_batch& b) { b.seq_start = nullptr; },
+TEST(LayaBatchValidation, RejectsNullPointersAndOutOfRangePayloadsUnderCore) {
+    const skippy::LayaEncodeBounds bounds{
+        .n_vocab = 100,
+        .n_qtype = 3,
+        .n_act = 2,
+        .max_len = 8,
     };
+    TestBatchBuffers buf;
+    const laya_batch valid = buf.make_batch();
+    EXPECT_EQ(skippy::laya_validate_c_encode_batch(bounds, valid, true, buf.out_logits.size(), true,
+                                                   buf.out_act_logits.size()),
+              std::nullopt);
+    EXPECT_EQ(skippy::laya_validate_encode_batch_payloads(bounds, valid), std::nullopt);
 
-    for (const Mutator mutate : null_field_mutators) {
-        laya_batch batch = make_valid_batch();
+    struct NullCase {
+        void (*mutate)(laya_batch&);
+        const char* expected_field;
+    };
+    const std::array<NullCase, 7> null_cases{{
+        {[](laya_batch& b) { b.tokens = nullptr; }, "tokens"},
+        {[](laya_batch& b) { b.positions = nullptr; }, "positions"},
+        {[](laya_batch& b) { b.seq_id = nullptr; }, "seq_id"},
+        {[](laya_batch& b) { b.qtype = nullptr; }, "qtype"},
+        {[](laya_batch& b) { b.marker_pos = nullptr; }, "marker_pos"},
+        {[](laya_batch& b) { b.marker_mask = nullptr; }, "marker_mask"},
+        {[](laya_batch& b) { b.seq_start = nullptr; }, "seq_start"},
+    }};
+    for (const auto& [mutate, expected_field] : null_cases) {
+        laya_batch b = buf.make_batch();
+        mutate(b);
+        const auto err = skippy::laya_validate_c_encode_batch(
+            bounds, b, true, buf.out_logits.size(), true, buf.out_act_logits.size());
+        ASSERT_TRUE(err.has_value()) << expected_field;
+        EXPECT_NE(err->find(expected_field), std::string_view::npos) << *err;
+    }
+
+    const auto over_cap_err = skippy::laya_validate_c_encode_batch(
+        skippy::LayaEncodeBounds{
+            .n_vocab = 100,
+            .n_qtype = 3,
+            .n_act = 2,
+            .max_len = skippy::kLayaMaxModelLenCap + 1,
+        },
+        valid, true, buf.out_logits.size(), true, buf.out_act_logits.size());
+    ASSERT_TRUE(over_cap_err.has_value());
+
+    struct PayloadCase {
+        void (*mutate)(TestBatchBuffers&, laya_batch&);
+        const char* expected_text;
+    };
+    const std::array<PayloadCase, 14> payload_cases{{
+        {[](TestBatchBuffers& b, laya_batch&) { b.tokens[1] = -1; }, "tokens"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.tokens[1] = 100; }, "tokens"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.positions[1] = -1; }, "positions"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.positions[1] = 8; }, "positions"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.seq_id[1] = -1; }, "seq_id"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.seq_id[1] = 1; }, "seq_id"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.qtype[1] = -1; }, "qtype"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.qtype[1] = 3; }, "qtype"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.marker_pos[0] = -1; }, "marker_pos"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.marker_pos[0] = 2; }, "marker_pos"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.marker_mask[0] = -1; }, "marker_mask"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.marker_mask[0] = 2; }, "marker_mask"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.seq_start[0] = -1; }, "seq_start"},
+        {[](TestBatchBuffers& b, laya_batch&) { b.seq_start[0] = 2; }, "seq_start"},
+    }};
+    for (const auto& [mutate, expected_text] : payload_cases) {
+        TestBatchBuffers local;
+        laya_batch b = local.make_batch();
+        mutate(local, b);
+        const auto err = skippy::laya_validate_encode_batch_payloads(bounds, b);
+        ASSERT_TRUE(err.has_value()) << expected_text;
+        EXPECT_NE(err->find(expected_text), std::string_view::npos) << *err;
+    }
+}
+
+#ifdef SKIPPY_HAS_LAYA
+skippy::laya_detail::LayaValidationContextPtr make_test_laya_context() {
+    skippy::laya_detail::laya_hparams hp{};
+    hp.n_embd = 64;
+    hp.n_layer = 1;
+    hp.n_head = 4;
+    hp.n_embd_head = 16;
+    hp.n_ff = 128;
+    hp.n_vocab = 100;
+    hp.n_qtype = 3;
+    hp.max_len = 8;
+    hp.head_max_len = 4;
+    hp.n_act = 2;
+    hp.n_head_layers = 1;
+    return skippy::laya_detail::laya_make_validation_context(hp);
+}
+
+TEST(LayaCEncode, RejectsNullInteriorBatchPointersWithoutCrashing) {
+    const auto ctx = make_test_laya_context();
+    ASSERT_NE(ctx, nullptr);
+
+    TestBatchBuffers buf;
+
+    struct MutatorCase {
+        void (*mutate)(laya_batch&);
+        const char* expected_field;
+    };
+    const std::array<MutatorCase, 7> null_field_mutators{{
+        {[](laya_batch& b) { b.tokens = nullptr; }, "tokens"},
+        {[](laya_batch& b) { b.positions = nullptr; }, "positions"},
+        {[](laya_batch& b) { b.seq_id = nullptr; }, "seq_id"},
+        {[](laya_batch& b) { b.qtype = nullptr; }, "qtype"},
+        {[](laya_batch& b) { b.marker_pos = nullptr; }, "marker_pos"},
+        {[](laya_batch& b) { b.marker_mask = nullptr; }, "marker_mask"},
+        {[](laya_batch& b) { b.seq_start = nullptr; }, "seq_start"},
+    }};
+
+    for (const auto& [mutate, expected_field] : null_field_mutators) {
+        laya_batch batch = buf.make_batch();
         mutate(batch);
         std::array<char, 128> err{};
-        EXPECT_EQ(laya_c_encode(nullptr, &batch, out_logits.data(), out_logits.size(),
-                                out_act_logits.data(), out_act_logits.size(), err.data(),
+        EXPECT_EQ(laya_c_encode(ctx.get(), &batch, buf.out_logits.data(), buf.out_logits.size(),
+                                buf.out_act_logits.data(), buf.out_act_logits.size(), err.data(),
                                 err.size()),
-                  -1);
-        EXPECT_NE(err[0], '\0');
+                  -1)
+            << expected_field;
+        EXPECT_NE(std::string_view{err.data()}.find(expected_field), std::string_view::npos)
+            << err.data();
     }
 
     {
-        const laya_batch batch = make_valid_batch();
+        const laya_batch batch = buf.make_batch();
         std::array<char, 128> err{};
-        EXPECT_EQ(laya_c_encode(nullptr, &batch, nullptr, out_logits.size(), out_act_logits.data(),
-                                out_act_logits.size(), err.data(), err.size()),
+        EXPECT_EQ(laya_c_encode(ctx.get(), &batch, nullptr, buf.out_logits.size(),
+                                buf.out_act_logits.data(), buf.out_act_logits.size(), err.data(),
+                                err.size()),
                   -1);
-        EXPECT_NE(err[0], '\0');
+        EXPECT_NE(std::string_view{err.data()}.find("out_logits"), std::string_view::npos)
+            << err.data();
+    }
+
+    {
+        const laya_batch batch = buf.make_batch();
+        std::array<char, 128> err{};
+        EXPECT_EQ(laya_c_encode(ctx.get(), &batch, buf.out_logits.data(), buf.out_logits.size(),
+                                nullptr, buf.out_act_logits.size(), err.data(), err.size()),
+                  -1);
+        EXPECT_NE(std::string_view{err.data()}.find("out_act_logits"), std::string_view::npos)
+            << err.data();
+    }
+
+    {
+        const laya_batch batch = buf.make_batch();
+        std::array<char, 128> err{};
+        EXPECT_EQ(laya_c_encode(nullptr, &batch, buf.out_logits.data(), buf.out_logits.size(),
+                                buf.out_act_logits.data(), buf.out_act_logits.size(), err.data(),
+                                err.size()),
+                  -1);
+        EXPECT_NE(std::string_view{err.data()}.find("context"), std::string_view::npos)
+            << err.data();
     }
 
     {
         std::array<char, 128> err{};
-        EXPECT_EQ(laya_c_encode(nullptr, nullptr, out_logits.data(), out_logits.size(),
-                                out_act_logits.data(), out_act_logits.size(), err.data(),
+        EXPECT_EQ(laya_c_encode(ctx.get(), nullptr, buf.out_logits.data(), buf.out_logits.size(),
+                                buf.out_act_logits.data(), buf.out_act_logits.size(), err.data(),
                                 err.size()),
                   -1);
-        EXPECT_NE(err[0], '\0');
+        EXPECT_NE(std::string_view{err.data()}.find("batch"), std::string_view::npos) << err.data();
+    }
+}
+
+TEST(LayaCEncode, RejectsOutOfRangeBatchPayloads) {
+    const auto ctx = make_test_laya_context();
+    ASSERT_NE(ctx, nullptr);
+
+    struct PayloadCase {
+        void (*mutate)(TestBatchBuffers&, laya_batch&);
+        const char* expected_text;
+    };
+    const std::array<PayloadCase, 17> cases{{
+        {[](TestBatchBuffers&, laya_batch& b) { b.n_tokens = 0; }, "n_tokens"},
+        {[](TestBatchBuffers&, laya_batch& b) { b.n_tokens = 9; }, "max_len"},
+        {[](TestBatchBuffers&, laya_batch& b) { b.n_seqs = 0; }, "n_seqs"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.tokens[1] = -1; }, "tokens"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.tokens[1] = 100; }, "tokens"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.positions[1] = -1; }, "positions"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.positions[1] = 8; }, "positions"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.seq_id[1] = -1; }, "seq_id"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.seq_id[1] = 1; }, "seq_id"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.qtype[1] = -1; }, "qtype"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.qtype[1] = 3; }, "qtype"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.marker_pos[0] = -1; }, "marker_pos"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.marker_pos[0] = 2; }, "marker_pos"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.marker_mask[0] = -1; }, "marker_mask"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.marker_mask[0] = 2; }, "marker_mask"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.seq_start[0] = -1; }, "seq_start"},
+        {[](TestBatchBuffers& buf, laya_batch&) { buf.seq_start[0] = 2; }, "seq_start"},
+    }};
+
+    for (const auto& [mutate, expected_text] : cases) {
+        TestBatchBuffers buf;
+        laya_batch batch = buf.make_batch();
+        mutate(buf, batch);
+        std::array<char, 128> err{};
+        EXPECT_EQ(laya_c_encode(ctx.get(), &batch, buf.out_logits.data(), buf.out_logits.size(),
+                                buf.out_act_logits.data(), buf.out_act_logits.size(), err.data(),
+                                err.size()),
+                  -1)
+            << expected_text;
+        EXPECT_NE(std::string_view{err.data()}.find(expected_text), std::string_view::npos)
+            << err.data();
+    }
+
+    {
+        TestBatchBuffers buf;
+        const laya_batch batch = buf.make_batch();
+        std::array<char, 128> err{};
+        EXPECT_EQ(laya_c_encode(ctx.get(), &batch, buf.out_logits.data(), kLayaMaxMarkers - 1,
+                                buf.out_act_logits.data(), buf.out_act_logits.size(), err.data(),
+                                err.size()),
+                  -1);
+        EXPECT_NE(std::string_view{err.data()}.find("too small"), std::string_view::npos)
+            << err.data();
+    }
+    {
+        TestBatchBuffers buf;
+        const laya_batch batch = buf.make_batch();
+        std::array<char, 128> err{};
+        EXPECT_EQ(laya_c_encode(ctx.get(), &batch, buf.out_logits.data(), buf.out_logits.size(),
+                                buf.out_act_logits.data(), 1, err.data(), err.size()),
+                  -1);
+        EXPECT_NE(std::string_view{err.data()}.find("too small"), std::string_view::npos)
+            << err.data();
+    }
+}
+
+class MiniGgufBuilder {
+public:
+    void add_str(std::string_view key, std::string_view val) {
+        ++kv_count_;
+        write_str(key);
+        write_u32(8U); // GGUF_TYPE_STRING
+        write_str(val);
+    }
+
+    void add_u32(std::string_view key, std::uint32_t val) {
+        ++kv_count_;
+        write_str(key);
+        write_u32(4U); // GGUF_TYPE_UINT32
+        write_u32(val);
+    }
+
+    void add_i8_array(std::string_view key, std::span<const std::int8_t> vals) {
+        ++kv_count_;
+        write_str(key);
+        write_u32(9U); // GGUF_TYPE_ARRAY
+        write_u32(1U); // GGUF_TYPE_INT8
+        write_u64(vals.size());
+        for (const std::int8_t v : vals) {
+            body_.push_back(static_cast<char>(v));
+        }
+    }
+
+    void add_u32_array(std::string_view key, std::span<const std::uint32_t> vals) {
+        ++kv_count_;
+        write_str(key);
+        write_u32(9U); // GGUF_TYPE_ARRAY
+        write_u32(4U); // GGUF_TYPE_UINT32
+        write_u64(vals.size());
+        for (const std::uint32_t v : vals) {
+            write_u32(v);
+        }
+    }
+
+    void write_to(const std::filesystem::path& path) const {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out.is_open()) << path;
+        std::string hdr;
+        hdr.append("GGUF", 4);
+        append_u32(hdr, 3U);
+        append_u64(hdr, 0U);
+        append_u64(hdr, kv_count_);
+        out.write(hdr.data(), static_cast<std::streamsize>(hdr.size()));
+        out.write(body_.data(), static_cast<std::streamsize>(body_.size()));
+        ASSERT_TRUE(out.good());
+    }
+
+private:
+    static void append_u32(std::string& dst, std::uint32_t v) {
+        for (int shift = 0; shift < 32; shift += 8) {
+            dst.push_back(static_cast<char>((v >> shift) & 0xFFU));
+        }
+    }
+
+    static void append_u64(std::string& dst, std::uint64_t v) {
+        for (int shift = 0; shift < 64; shift += 8) {
+            dst.push_back(static_cast<char>((v >> shift) & 0xFFU));
+        }
+    }
+
+    void write_u32(std::uint32_t v) { append_u32(body_, v); }
+    void write_u64(std::uint64_t v) { append_u64(body_, v); }
+    void write_str(std::string_view s) {
+        write_u64(s.size());
+        body_.append(s.data(), s.size());
+    }
+
+    std::uint64_t kv_count_ = 0;
+    std::string body_;
+};
+
+void add_base_laya_hparams(MiniGgufBuilder& b, std::uint32_t max_len = 32,
+                           std::uint32_t marker_id = 0) {
+    b.add_str("general.architecture", "laya");
+    b.add_u32("laya.embedding_length", 8);
+    b.add_u32("laya.block_count", 1);
+    b.add_u32("laya.attention.head_count", 2);
+    b.add_u32("laya.feed_forward_length", 16);
+    b.add_u32("laya.vocab_size", 16);
+    b.add_u32("laya.n_qtype", 3);
+    b.add_u32("laya.marker_token_id", marker_id);
+    b.add_u32("laya.max_len", max_len);
+    b.add_u32("laya.head_max_len", std::min<std::uint32_t>(max_len, 16));
+    b.add_u32("laya.act_classes", 2);
+}
+
+TEST(LayaHostileGguf, RejectsWrongArrayTypesOutOfRangeTokensAndOversizedMaxLen) {
+    const auto tmp_dir = std::filesystem::temp_directory_path();
+    const auto expect_rejected = [&](const MiniGgufBuilder& builder, const char* name,
+                                     std::string_view expected_substr) {
+        const auto path = tmp_dir / (std::string("skippy_laya_hostile_") + name + ".gguf");
+        builder.write_to(path);
+        struct laya_model* model = nullptr;
+        std::array<char, 256> err{};
+        const int32_t rc =
+            laya_c_model_load_from_file(path.c_str(), "CPU", &model, err.data(), err.size());
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        EXPECT_EQ(rc, -1) << name;
+        EXPECT_EQ(model, nullptr) << name;
+        EXPECT_NE(std::string_view{err.data()}.find(expected_substr), std::string_view::npos)
+            << name << ": " << err.data();
+    };
+
+    {
+        MiniGgufBuilder b;
+        add_base_laya_hparams(b);
+        const std::array<std::int8_t, 3> bad_temp{1, 2, 3};
+        b.add_i8_array("laya.temperature", bad_temp);
+        expect_rejected(b, "temp_i8_array", "invalid GGUF array element type");
+    }
+    {
+        MiniGgufBuilder b;
+        add_base_laya_hparams(b);
+        const std::array<std::uint32_t, 2> bad_tokens{1, 2};
+        b.add_u32_array("tokenizer.ggml.tokens", bad_tokens);
+        expect_rejected(b, "tokens_u32_array", "invalid GGUF array element type");
+    }
+    {
+        MiniGgufBuilder b;
+        add_base_laya_hparams(b, static_cast<std::uint32_t>(skippy::kLayaMaxModelLenCap) + 1U);
+        expect_rejected(b, "max_len_cap", "max_len exceeds domain cap");
+    }
+    {
+        MiniGgufBuilder b;
+        add_base_laya_hparams(b, 32, 16);
+        expect_rejected(b, "marker_id_oob", "laya.marker_token_id");
+    }
+    {
+        MiniGgufBuilder b;
+        add_base_laya_hparams(b);
+        b.add_u32("tokenizer.ggml.bos_token_id", 16);
+        expect_rejected(b, "bos_id_oob", "tokenizer.ggml.bos_token_id");
     }
 }
 #endif

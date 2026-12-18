@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <optional>
 #include <span>
@@ -48,26 +49,30 @@ using skippy::ReceiptTensorLayout;
 using skippy::ReceiptTokenAxis;
 using skippy::validate_attention_op_desc;
 
+template <typename T, typename E> consteval bool is_error(std::expected<T, E> res, E expected) {
+    return !res.has_value() && res.error() == expected;
+}
+
 static_assert(!std::is_default_constructible_v<ReceiptGraphNodeId>);
 static_assert(!std::is_constructible_v<ReceiptGraphNodeId, std::size_t>);
 static_assert(std::is_trivially_copyable_v<ReceiptGraphNodeId>);
 static_assert(ReceiptGraphNodeId::zero().index() == 0U);
-static_assert(ReceiptGraphNodeId::make(std::numeric_limits<std::size_t>::max()).error() ==
-              ReceiptClassifyErrorCode::InvalidNodeId);
+static_assert(is_error(ReceiptGraphNodeId::make(std::numeric_limits<std::size_t>::max()),
+                       ReceiptClassifyErrorCode::InvalidNodeId));
 
 static_assert(!std::is_default_constructible_v<ReceiptLayerNumber>);
 static_assert(!std::is_constructible_v<ReceiptLayerNumber, std::int32_t>);
 static_assert(std::is_trivially_copyable_v<ReceiptLayerNumber>);
 static_assert(ReceiptLayerNumber::zero().raw() == 0);
-static_assert(ReceiptLayerNumber::make(-1).error() ==
-              ReceiptClassifyErrorCode::NegativeLayerNumber);
+static_assert(is_error(ReceiptLayerNumber::make(-1),
+                       ReceiptClassifyErrorCode::NegativeLayerNumber));
 static_assert(ReceiptLayerNumber::make(3).has_value());
 
 static_assert(kExpectedGgmlOpCount == 103U);
 static_assert(receipt_graph_op_name(ReceiptGraphOp::None) == "NONE");
 static_assert(receipt_graph_op_name(ReceiptGraphOp::SigmoidBack) == "SIGMOID_BACK");
 static_assert(receipt_graph_op_from_u16(0).has_value());
-static_assert(receipt_graph_op_from_u16(103).error() == ReceiptClassifyErrorCode::UnknownGraphOp);
+static_assert(is_error(receipt_graph_op_from_u16(103), ReceiptClassifyErrorCode::UnknownGraphOp));
 static_assert(receipt_op_mixes_tokens(ReceiptGraphOp::FlashAttnExt));
 static_assert(receipt_op_mixes_tokens(ReceiptGraphOp::SsmConv));
 static_assert(receipt_op_mixes_tokens(ReceiptGraphOp::SsmConvUpdate));
@@ -649,7 +654,9 @@ TEST(ReceiptLayersOpTable, CoversAll103GgmlOpsAndNames) {
         EXPECT_FALSE(name.empty());
         EXPECT_NE(name, "UNKNOWN");
     }
-    EXPECT_EQ(receipt_graph_op_from_u16(103).error(), ReceiptClassifyErrorCode::UnknownGraphOp);
+    const auto bad_op = receipt_graph_op_from_u16(103);
+    ASSERT_FALSE(bad_op.has_value());
+    EXPECT_EQ(bad_op.error(), ReceiptClassifyErrorCode::UnknownGraphOp);
     EXPECT_EQ(kMaxUncheckedWeightFraction, 0.01);
 }
 
@@ -933,6 +940,197 @@ TEST(ReceiptLayersRefusals, GraphStructureAndBoundaryGuards) {
     }
 }
 
+void expect_classify_failure(const GraphBuilder& g, ReceiptClassifyErrorCode expected) {
+    const auto res = classify_receipt_graph(g.nodes, g.facts);
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error().code, expected);
+}
+
+TEST(ReceiptLayersRefusals, RemainingClassifierAndBoundaryGuards) {
+    // InvalidGraphFacts
+    {
+        GraphBuilder neg_tokens(-1, 1);
+        expect_classify_failure(neg_tokens, ReceiptClassifyErrorCode::InvalidGraphFacts);
+
+        GraphBuilder zero_seqs(1, 0);
+        expect_classify_failure(zero_seqs, ReceiptClassifyErrorCode::InvalidGraphFacts);
+    }
+
+    // MissingBlockBoundary
+    {
+        GraphBuilder g(2);
+        const ReceiptGraphNodeId in = g.input(ReceiptScalarType::F32, kEmbd, 2, 1, "in");
+        const ReceiptGraphNodeId entry = g.scale(in, "entry");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = entry,
+            .exit = std::nullopt,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::MissingBlockBoundary);
+    }
+    {
+        GraphBuilder g(2);
+        const ReceiptGraphNodeId in = g.input(ReceiptScalarType::F32, kEmbd, 2, 1, "in");
+        const ReceiptGraphNodeId exit = g.scale(in, "exit");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = std::nullopt,
+            .exit = exit,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::MissingBlockBoundary);
+    }
+
+    // InvalidLayerOrder
+    {
+        GraphBuilder g(2);
+        const ReceiptGraphNodeId in = g.input(ReceiptScalarType::F32, kEmbd, 2, 1, "in");
+        const ReceiptGraphNodeId first = g.scale(in, "first");
+        const ReceiptGraphNodeId second = g.scale(first, "second");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = second,
+            .exit = first,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::InvalidLayerOrder);
+    }
+
+    // InvalidEntryShape
+    {
+        GraphBuilder g(2);
+        const ReceiptGraphNodeId in = g.input(ReceiptScalarType::F32, kEmbd, 2, 2, "in");
+        const ReceiptGraphNodeId entry = g.scale(in, "entry");
+        const ReceiptGraphNodeId exit = g.scale(entry, "exit");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = entry,
+            .exit = exit,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::InvalidEntryShape);
+    }
+
+    // ContractsOverTokens
+    {
+        GraphBuilder g(4);
+        const ReceiptGraphNodeId in = g.input(ReceiptScalarType::F32, kEmbd, 4, 1, "in");
+        const ReceiptGraphNodeId entry = g.scale(in, "entry");
+        const ReceiptGraphNodeId transposed = g.transpose(entry, "transposed");
+        const ReceiptGraphNodeId exit = g.mul_mat(
+            g.weight(4, kEmbd, 1, ReceiptScalarType::F32, "w_contract"), transposed, "mm_contract");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = entry,
+            .exit = exit,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::ContractsOverTokens);
+    }
+
+    // UncommittedExperts
+    {
+        GraphBuilder g(2);
+        const ReceiptGraphNodeId in = g.input(ReceiptScalarType::F32, kEmbd, 2, 1, "in");
+        const ReceiptGraphNodeId entry = g.scale(in, "entry");
+        const ReceiptGraphNodeId bad_ids = g.input(ReceiptScalarType::I32, 2, 2, 1, "bad_ids");
+        const ReceiptGraphNodeId w_moe =
+            g.weight(kEmbd, kEmbd, kExpert, ReceiptScalarType::F32, "w_moe");
+        const ReceiptGraphNodeId exit = g.mul_mat_id(w_moe, entry, bad_ids, "moe_mm");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = entry,
+            .exit = exit,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::UncommittedExperts);
+    }
+
+    // InvalidCellIndices
+    {
+        GraphBuilder g(2);
+        const ReceiptGraphNodeId in = g.input(ReceiptScalarType::F32, kEmbd, 2, 1, "in");
+        const ReceiptGraphNodeId entry = g.scale(in, "entry");
+        const ReceiptGraphNodeId kv = g.state(kEmbd, 8, "kv");
+        const ReceiptGraphNodeId not_cells = g.input(ReceiptScalarType::I32, 2, 1, 1, "not_cells");
+        g.add_node(ReceiptGraphOp::SetRows, make_layout(ReceiptScalarType::F16, {kEmbd, 2, 1, 1}),
+                   {entry, not_cells, kv}, std::nullopt, 0, "bad_set_rows");
+        const ReceiptGraphNodeId exit =
+            g.mul_mat(g.weight(kEmbd, kEmbd, 1, ReceiptScalarType::F32, "wo"), entry, "exit");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = entry,
+            .exit = exit,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::InvalidCellIndices);
+    }
+
+    // PerTokenStateCopy
+    {
+        GraphBuilder g(2);
+        const ReceiptGraphNodeId in = g.input(ReceiptScalarType::F32, kEmbd, 2, 1, "in");
+        const ReceiptGraphNodeId entry = g.scale(in, "entry");
+        const ReceiptGraphNodeId rec = g.recurrent_state(kEmbd, 4, "rec");
+        g.add_node(ReceiptGraphOp::Cpy, make_layout(ReceiptScalarType::F32, {kEmbd, 2, 1, 1}),
+                   {entry, rec}, std::nullopt, 0, "bad_state_cpy");
+        const ReceiptGraphNodeId exit =
+            g.mul_mat(g.weight(kEmbd, kEmbd, 1, ReceiptScalarType::F32, "wo"), entry, "exit");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = entry,
+            .exit = exit,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::PerTokenStateCopy);
+    }
+
+    // MixingOutputIsView
+    {
+        GraphBuilder g(2);
+        const ReceiptGraphNodeId in = g.input(ReceiptScalarType::F32, kEmbd, 2, 1, "in");
+        const ReceiptGraphNodeId entry = g.scale(in, "entry");
+        const ReceiptGraphNodeId mix =
+            g.add_node(ReceiptGraphOp::FlashAttnExt,
+                       make_layout(ReceiptScalarType::F32, {kHead, kHeads, 2, 1}), {entry},
+                       std::nullopt, 0, "attn");
+        const ReceiptGraphNodeId inplace = g.add_node(
+            ReceiptGraphOp::Scale, make_layout(ReceiptScalarType::F32, {kHead, kHeads, 2, 1}),
+            {mix}, mix, 0, "inplace_mix_out");
+        const ReceiptGraphNodeId exit =
+            g.mul_mat(g.weight(kHead, kEmbd, 1, ReceiptScalarType::F32, "wo"), inplace, "exit");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = entry,
+            .exit = exit,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::MixingOutputIsView);
+    }
+
+    // LostStateSequenceAxis
+    {
+        GraphBuilder g(4, /*n_seqs=*/2);
+        const ReceiptGraphNodeId import = g.input(ReceiptScalarType::F32, kEmbd, 4, 1, "import");
+        const ReceiptGraphNodeId entry = g.scale(import, "entry");
+        const ReceiptGraphNodeId storage = g.recurrent_state(kEmbd, 6, "rec_storage");
+        const std::size_t row = g.nodes[storage.index()].layout.nb()[1];
+        const ReceiptGraphNodeId state_read =
+            g.view(storage, {kEmbd, 3, 1, 1}, {4U, row, row * 3U, row * 3U}, 0U, "bad_state_read");
+        const ReceiptGraphNodeId mixed = g.add_node(
+            ReceiptGraphOp::SsmScan, make_layout(ReceiptScalarType::F32, {kEmbd, 4, 1, 1}),
+            {entry, state_read}, std::nullopt, 0, "ssm_scan");
+        const ReceiptGraphNodeId gated = g.binary(ReceiptGraphOp::Mul, mixed, entry, "gated");
+        const ReceiptGraphNodeId exit =
+            g.mul_mat(g.weight(kEmbd, kEmbd, 1, ReceiptScalarType::F32, "wo"), gated, "exit");
+        g.facts.layers.push_back(ReceiptLayerBounds{
+            .layer = ReceiptLayerNumber::zero(),
+            .entry = entry,
+            .exit = exit,
+        });
+        expect_classify_failure(g, ReceiptClassifyErrorCode::LostStateSequenceAxis);
+    }
+}
+
+void expect_attention_rejected(const ReceiptAttentionOpDesc& desc,
+                               ReceiptClassifyErrorCode expected) {
+    const auto res = validate_attention_op_desc(desc);
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error().code, expected);
+}
+
 TEST(ReceiptLayersAttention, ClassifiesWindowsAndValidatesOpDesc) {
     EXPECT_EQ(classify_attention_window(ReceiptAttentionWindowSpec{.causal = false}),
               (ReceiptAttentionWindow{.kind = ReceiptAttentionWindowKind::Unsupported, .size = 0}));
@@ -989,33 +1187,27 @@ TEST(ReceiptLayersAttention, ClassifiesWindowsAndValidatesOpDesc) {
 
     auto bad_store = valid;
     bad_store.v_store = bad_store.k_store;
-    EXPECT_EQ(validate_attention_op_desc(bad_store).error().code,
-              ReceiptClassifyErrorCode::AttentionStoreMismatch);
+    expect_attention_rejected(bad_store, ReceiptClassifyErrorCode::AttentionStoreMismatch);
 
     auto bad_out = valid;
     bad_out.output = std::nullopt;
-    EXPECT_EQ(validate_attention_op_desc(bad_out).error().code,
-              ReceiptClassifyErrorCode::AttentionOutputUnfollowed);
+    expect_attention_rejected(bad_out, ReceiptClassifyErrorCode::AttentionOutputUnfollowed);
 
     auto bad_alibi = valid;
     bad_alibi.max_bias = 1.0F;
-    EXPECT_EQ(validate_attention_op_desc(bad_alibi).error().code,
-              ReceiptClassifyErrorCode::AttentionAlibiUnsupported);
+    expect_attention_rejected(bad_alibi, ReceiptClassifyErrorCode::AttentionAlibiUnsupported);
 
     auto bad_mask = valid;
     bad_mask.window.kind = ReceiptAttentionWindowKind::Unsupported;
-    EXPECT_EQ(validate_attention_op_desc(bad_mask).error().code,
-              ReceiptClassifyErrorCode::AttentionMaskUnsupported);
+    expect_attention_rejected(bad_mask, ReceiptClassifyErrorCode::AttentionMaskUnsupported);
 
     auto bad_shape = valid;
     bad_shape.n_head_kv = 3;
-    EXPECT_EQ(validate_attention_op_desc(bad_shape).error().code,
-              ReceiptClassifyErrorCode::AttentionShapeUnsupported);
+    expect_attention_rejected(bad_shape, ReceiptClassifyErrorCode::AttentionShapeUnsupported);
 
     auto bad_sinks = valid;
     bad_sinks.sinks_elements = 4;
-    EXPECT_EQ(validate_attention_op_desc(bad_sinks).error().code,
-              ReceiptClassifyErrorCode::AttentionSinksUnreadable);
+    expect_attention_rejected(bad_sinks, ReceiptClassifyErrorCode::AttentionSinksUnreadable);
 }
 
 } // namespace

@@ -13,6 +13,7 @@
 //
 // Nothing here depends on llama.cpp.
 
+#include "laya_c.h"
 #include "types.h"
 
 #include <array>
@@ -22,6 +23,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -31,6 +33,7 @@ namespace skippy {
 inline constexpr std::size_t kLayaQuestionTypeCount = 3;
 inline constexpr std::size_t kLayaMaxMarkers = 16;
 inline constexpr std::int32_t kLayaMaxSequenceTokens = 4096;
+inline constexpr std::int32_t kLayaMaxModelLenCap = 32768;
 inline constexpr std::int32_t kLayaDefaultMaxLen = 1024;
 inline constexpr std::int32_t kLayaDefaultHeadMaxLen = 256;
 
@@ -141,6 +144,27 @@ struct LayaPackedPass {
     std::vector<std::int32_t> marker_mask;
     std::vector<std::int32_t> seq_start;
 };
+
+/// Pure model hyperparameter bounds required to validate a C-ABI encode batch.
+struct LayaEncodeBounds {
+    std::int32_t n_vocab = 0;
+    std::int32_t n_qtype = 0;
+    std::int32_t n_act = 0;
+    std::int32_t max_len = 0;
+};
+
+/// Validates C-ABI batch dimensions, interior buffer pointers, and output
+/// buffer capacities without touching ggml or llama.cpp.
+[[nodiscard]] std::optional<std::string_view>
+laya_validate_c_encode_batch(const LayaEncodeBounds& bounds, const laya_batch& batch,
+                             bool has_out_logits, std::size_t logits_cap, bool has_out_act_logits,
+                             std::size_t act_logits_cap) noexcept;
+
+/// Validates all token, position, sequence, question-type, and marker payload
+/// indices in a C-ABI `laya_batch` against `bounds`.
+[[nodiscard]] std::optional<std::string_view>
+laya_validate_encode_batch_payloads(const LayaEncodeBounds& bounds,
+                                    const laya_batch& batch) noexcept;
 
 /// Validates all sequences and greedily packs consecutive sequences into passes
 /// of at most `budget.max_len()` tokens.

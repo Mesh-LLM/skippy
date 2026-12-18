@@ -9,7 +9,7 @@
 // Ownership:
 //   StageExecutionError, ExecutionPhaseHint, ExecutionProfileKind,
 //   SingleStepKind, StageInputSource, ExportSliceTransferKind,
-//   StepTokenCount, MtpDraftBudget, ExecutionProfileSelection,
+//   StepTokenCount, MtpDraftBudget, UbatchTokenLimit, ExecutionProfileSelection,
 //   CausalReadoutCapabilities, StageExecutionRole
 //                                  trivially copyable values
 //   AdmittedParameterSet, AdmittedReadoutRequest, StageExecutionContract
@@ -547,12 +547,57 @@ private:
 [[nodiscard]] std::expected<LegacyDecodeBatchPlan, StageExecutionError>
 plan_legacy_decode_batch(const LegacyDecodeBatchRequest& request);
 
+/// Typed ubatch token limit (`unbounded()` or positive `bounded(max_tokens)`).
+class UbatchTokenLimit {
+public:
+    [[nodiscard]] static constexpr UbatchTokenLimit unbounded() noexcept {
+        return UbatchTokenLimit{std::nullopt};
+    }
+
+    [[nodiscard]] static constexpr std::expected<UbatchTokenLimit, StageExecutionError>
+    bounded(std::size_t max_tokens) noexcept {
+        return StepTokenCount::make(max_tokens).transform([](StepTokenCount limit) noexcept {
+            return UbatchTokenLimit{limit};
+        });
+    }
+
+    [[nodiscard]] constexpr bool is_unbounded() const noexcept { return !max_tokens_.has_value(); }
+
+    [[nodiscard]] constexpr std::optional<StepTokenCount> max_tokens() const noexcept {
+        return max_tokens_;
+    }
+
+    [[nodiscard]] constexpr std::expected<StepTokenCount, StageExecutionError>
+    admit_total(std::size_t total_tokens) const noexcept {
+        const std::expected<StepTokenCount, StageExecutionError> count =
+            StepTokenCount::make(total_tokens);
+        if (!count.has_value()) return count;
+        if (max_tokens_.has_value() && count->count() > max_tokens_->count()) {
+            return std::unexpected(StageExecutionError::ExportBatchExceedsUbatch);
+        }
+        return *count;
+    }
+
+    friend constexpr bool operator==(UbatchTokenLimit, UbatchTokenLimit) = default;
+
+private:
+    explicit constexpr UbatchTokenLimit(std::optional<StepTokenCount> max_tokens) noexcept
+        : max_tokens_(max_tokens) {}
+
+    std::optional<StepTokenCount> max_tokens_;
+};
+
+static_assert(!std::is_default_constructible_v<UbatchTokenLimit>);
+static_assert(!std::is_constructible_v<UbatchTokenLimit, std::size_t>);
+static_assert(!std::is_constructible_v<UbatchTokenLimit, std::optional<StepTokenCount>>);
+static_assert(std::is_trivially_copyable_v<UbatchTokenLimit>);
+
 struct BatchStageEnvironment {
     StageExecutionRole role{};
     std::uint64_t context_id = 0;
     std::uint64_t stage_model_id = 0;
     std::int32_t n_pos_per_embd = kDefaultPosPerEmbedding;
-    std::size_t n_ubatch = 0;
+    UbatchTokenLimit ubatch_limit{UbatchTokenLimit::unbounded()};
     bool kv_unified = true;
     bool is_recurrent_or_hybrid = false;
     CausalReadoutCapabilities readout_capabilities{};

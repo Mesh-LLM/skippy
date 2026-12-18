@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <ranges>
 #include <span>
@@ -43,6 +44,15 @@ using skippy::reported_scalar_type;
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
 
+template <typename T, typename E> consteval bool is_error(std::expected<T, E> res, E expected) {
+    return !res.has_value() && res.error() == expected;
+}
+
+template <typename T, typename E> void expect_error(const std::expected<T, E>& res, E expected) {
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error(), expected);
+}
+
 static_assert(!std::is_default_constructible_v<ReceiptTokenAxis>);
 static_assert(!std::is_constructible_v<ReceiptTokenAxis, std::int32_t>);
 static_assert(std::is_trivially_copyable_v<ReceiptTokenAxis>);
@@ -50,14 +60,14 @@ static_assert(ReceiptTokenAxis::single().is_single());
 static_assert(!ReceiptTokenAxis::single().is_tracked());
 static_assert(ReceiptTokenAxis::make(2).has_value());
 static_assert(ReceiptTokenAxis::make(2)->axis_index() == std::size_t{2});
-static_assert(ReceiptTokenAxis::make(-1).error() == ReceiptValueError::InvalidAxis);
-static_assert(ReceiptTokenAxis::make(5).error() == ReceiptValueError::InvalidAxis);
+static_assert(is_error(ReceiptTokenAxis::make(-1), ReceiptValueError::InvalidAxis));
+static_assert(is_error(ReceiptTokenAxis::make(5), ReceiptValueError::InvalidAxis));
 
 static_assert(!std::is_default_constructible_v<ReceiptBlockSize>);
 static_assert(!std::is_constructible_v<ReceiptBlockSize, std::size_t>);
 static_assert(std::is_trivially_copyable_v<ReceiptBlockSize>);
 static_assert(ReceiptBlockSize::one().elements() == 1U);
-static_assert(ReceiptBlockSize::make(0).error() == ReceiptValueError::ZeroBlockSize);
+static_assert(is_error(ReceiptBlockSize::make(0), ReceiptValueError::ZeroBlockSize));
 
 static_assert(!std::is_default_constructible_v<ReceiptTensorLayout>);
 static_assert(
@@ -112,29 +122,23 @@ std::vector<float> f32_from_bytes(std::span<const std::byte> bytes) {
 }
 
 TEST(ReceiptTensorLayout, ValidatesExtentsElementBytesBlocksAndOverflow) {
-    EXPECT_EQ(
-        ReceiptTensorLayout::make(ReceiptScalarType::F32, 4, {-1, 2, 1, 1}, {4, 4, 8, 8}).error(),
-        ReceiptValueError::NegativeExtent);
-    EXPECT_EQ(
-        ReceiptTensorLayout::make(ReceiptScalarType::F32, 0, {2, 2, 1, 1}, {4, 8, 16, 16}).error(),
-        ReceiptValueError::MissingElementSize);
-    EXPECT_EQ(
-        ReceiptTensorLayout::make(ReceiptScalarType::F32, 2, {2, 2, 1, 1}, {2, 4, 8, 8}).error(),
-        ReceiptValueError::ElementSizeMismatch);
-    EXPECT_EQ(
-        ReceiptTensorLayout::make(ReceiptScalarType::F16, 4, {2, 2, 1, 1}, {4, 8, 16, 16}).error(),
-        ReceiptValueError::ElementSizeMismatch);
+    expect_error(ReceiptTensorLayout::make(ReceiptScalarType::F32, 4, {-1, 2, 1, 1}, {4, 4, 8, 8}),
+                 ReceiptValueError::NegativeExtent);
+    expect_error(ReceiptTensorLayout::make(ReceiptScalarType::F32, 0, {2, 2, 1, 1}, {4, 8, 16, 16}),
+                 ReceiptValueError::MissingElementSize);
+    expect_error(ReceiptTensorLayout::make(ReceiptScalarType::F32, 2, {2, 2, 1, 1}, {2, 4, 8, 8}),
+                 ReceiptValueError::ElementSizeMismatch);
+    expect_error(ReceiptTensorLayout::make(ReceiptScalarType::F16, 4, {2, 2, 1, 1}, {4, 8, 16, 16}),
+                 ReceiptValueError::ElementSizeMismatch);
 
     const auto q4_block = ReceiptBlockSize::make(32);
     ASSERT_TRUE(q4_block.has_value());
-    EXPECT_EQ(ReceiptTensorLayout::make(ReceiptScalarType::F32, 4, {32, 2, 1, 1},
-                                        {4, 128, 256, 256}, 0, *q4_block)
-                  .error(),
-              ReceiptValueError::InvalidBlockExtent);
-    EXPECT_EQ(ReceiptTensorLayout::make(ReceiptScalarType::Other, 18, {33, 2, 1, 1},
-                                        {18, 18, 36, 36}, 0, *q4_block)
-                  .error(),
-              ReceiptValueError::InvalidBlockExtent);
+    expect_error(ReceiptTensorLayout::make(ReceiptScalarType::F32, 4, {32, 2, 1, 1},
+                                           {4, 128, 256, 256}, 0, *q4_block),
+                 ReceiptValueError::InvalidBlockExtent);
+    expect_error(ReceiptTensorLayout::make(ReceiptScalarType::Other, 18, {33, 2, 1, 1},
+                                           {18, 18, 36, 36}, 0, *q4_block),
+                 ReceiptValueError::InvalidBlockExtent);
 
     const auto q4 = ReceiptTensorLayout::make(ReceiptScalarType::Other, 18, {64, 3, 1, 1},
                                               {18, 36, 108, 108}, 16, *q4_block);
@@ -151,18 +155,16 @@ TEST(ReceiptTensorLayout, ValidatesExtentsElementBytesBlocksAndOverflow) {
     EXPECT_EQ(empty_other->byte_size(), 0U);
 
     // Overflow in element count, stride byte span, and view offset.
-    EXPECT_EQ(ReceiptTensorLayout::make_contiguous(
-                  ReceiptScalarType::F32, 4, {std::numeric_limits<std::int64_t>::max(), 2, 1, 1})
-                  .error(),
-              ReceiptValueError::Overflow);
-    EXPECT_EQ(ReceiptTensorLayout::make(ReceiptScalarType::F32, 4, {2, 2, 1, 1},
-                                        {4, std::numeric_limits<std::size_t>::max(), 0, 0})
-                  .error(),
-              ReceiptValueError::Overflow);
-    EXPECT_EQ(ReceiptTensorLayout::make(ReceiptScalarType::F32, 4, {2, 2, 1, 1}, {4, 8, 16, 16},
-                                        std::numeric_limits<std::size_t>::max() - 4U)
-                  .error(),
-              ReceiptValueError::Overflow);
+    expect_error(
+        ReceiptTensorLayout::make_contiguous(ReceiptScalarType::F32, 4,
+                                             {std::numeric_limits<std::int64_t>::max(), 2, 1, 1}),
+        ReceiptValueError::Overflow);
+    expect_error(ReceiptTensorLayout::make(ReceiptScalarType::F32, 4, {2, 2, 1, 1},
+                                           {4, std::numeric_limits<std::size_t>::max(), 0, 0}),
+                 ReceiptValueError::Overflow);
+    expect_error(ReceiptTensorLayout::make(ReceiptScalarType::F32, 4, {2, 2, 1, 1}, {4, 8, 16, 16},
+                                           std::numeric_limits<std::size_t>::max() - 4U),
+                 ReceiptValueError::Overflow);
 }
 
 TEST(ReceiptValuesMath, ColumnGeometryContiguityAndColumnLengthOverflow) {
@@ -228,7 +230,7 @@ TEST(ReceiptValuesScalar, F16AndBf16AndNegativeZeroCanonicalization) {
     EXPECT_EQ(words[4], std::bit_cast<std::uint32_t>(-3.25F));
 
     std::array<std::byte, 3> odd{};
-    EXPECT_EQ(clear_negative_zeros_f32(odd).error(), ReceiptValueError::MismatchedLengths);
+    expect_error(clear_negative_zeros_f32(odd), ReceiptValueError::MismatchedLengths);
 }
 
 TEST(ReceiptValuesReadback, ReadColumnsZeroCopyRowFastPathAndConversion) {
@@ -298,16 +300,14 @@ TEST(ReceiptValuesReadback, ReadColumnsZeroCopyRowFastPathAndConversion) {
     EXPECT_THAT(u32_from_bytes(*i32_conv), ElementsAre(10U, 30U, 20U, 40U));
 
     // 6. Error paths: truncated buffer & UnsupportedScalarType
-    EXPECT_EQ(
-        read_columns_to_host(std::span{root_f32}.first(12U), *f32_layout, must_axis(1), scratch)
-            .error(),
+    expect_error(
+        read_columns_to_host(std::span{root_f32}.first(12U), *f32_layout, must_axis(1), scratch),
         ReceiptValueError::TruncatedBuffer);
     const auto other_layout =
         ReceiptTensorLayout::make_contiguous(ReceiptScalarType::Other, 4, {2, 1, 1, 1});
     ASSERT_TRUE(other_layout.has_value());
-    EXPECT_EQ(
-        read_columns_to_host(root_f32, *other_layout, ReceiptTokenAxis::single(), scratch).error(),
-        ReceiptValueError::UnsupportedScalarType);
+    expect_error(read_columns_to_host(root_f32, *other_layout, ReceiptTokenAxis::single(), scratch),
+                 ReceiptValueError::UnsupportedScalarType);
 }
 
 TEST(ReceiptValuesCoalesce, CoalescesContiguousRunsAndRejectsOverflow) {
@@ -353,15 +353,14 @@ TEST(ReceiptValuesCoalesce, CoalescesContiguousRunsAndRejectsOverflow) {
                                  }));
 
     const std::array<std::uint32_t, 2> one_cell = {2, 3};
-    EXPECT_EQ(coalesce_row_copies(one_cell,
-                                  ReceiptRowCopySpec{
-                                      .base_offset = std::numeric_limits<std::size_t>::max(),
-                                      .row_bytes = 64,
-                                      .row_stride = 64,
-                                      .dst_offset = 0,
-                                  })
-                  .error(),
-              ReceiptValueError::Overflow);
+    expect_error(coalesce_row_copies(one_cell,
+                                     ReceiptRowCopySpec{
+                                         .base_offset = std::numeric_limits<std::size_t>::max(),
+                                         .row_bytes = 64,
+                                         .row_stride = 64,
+                                         .dst_offset = 0,
+                                     }),
+                 ReceiptValueError::Overflow);
 }
 
 TEST(ReceiptValuesDistance, ComputesExactL2DistancesAndRejectsMismatchedSpans) {
@@ -384,13 +383,12 @@ TEST(ReceiptValuesDistance, ComputesExactL2DistancesAndRejectsMismatchedSpans) {
               (ReceiptRowDistance{.stored_l2 = 0.0, .rounding_l2 = 0.0, .reference_norm = 0.0}));
 
     const std::array<float, 2> short_span = {1.0F, 2.0F};
-    EXPECT_EQ(compute_receipt_row_distance(ReceiptRowDistanceInputs{
-                                               .stored_dequantized = short_span,
-                                               .rounded_reference = rounded,
-                                               .computed_reference = computed,
-                                           })
-                  .error(),
-              ReceiptValueError::MismatchedLengths);
+    expect_error(compute_receipt_row_distance(ReceiptRowDistanceInputs{
+                     .stored_dequantized = short_span,
+                     .rounded_reference = rounded,
+                     .computed_reference = computed,
+                 }),
+                 ReceiptValueError::MismatchedLengths);
 }
 
 RC_GTEST_PROP(ReceiptValuesProp, ReadColumnsMatchesElementByElementReference, ()) {

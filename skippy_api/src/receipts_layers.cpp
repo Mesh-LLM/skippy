@@ -1258,7 +1258,7 @@ private:
         }
     }
 
-    void find_regions(std::size_t lo, std::size_t hi, ReceiptGraphNodeId exit_id) {
+    void find_regions(std::size_t lo, std::size_t hi) {
         RegionScanState state;
         std::ranges::for_each(std::views::iota(lo + 1U, hi + 1U),
                               [&self = *this, &state](std::size_t i) {
@@ -1287,10 +1287,6 @@ private:
             }
         });
 
-        if (info(exit_id).cls == ValueClass::Taint) {
-            fail(ReceiptClassifyErrorCode::MixingReachesLayerExit,
-                 "token mixing reaches the layer output without a weight matmul");
-        }
         check_unchecked_weight_budget(state);
     }
 
@@ -1665,7 +1661,7 @@ private:
             fail(ReceiptClassifyErrorCode::UncommittedExit,
                  "the block exit is not a per-token value the client computes");
         }
-        if (status_) find_regions(*lo, *hi, *exit_id);
+        if (status_) find_regions(*lo, *hi);
         if (status_) find_states(*lo, *hi);
         if (status_) find_routers_and_selections(*lo, *hi);
 

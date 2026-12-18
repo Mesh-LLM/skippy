@@ -548,11 +548,13 @@ public:
     [[nodiscard]] std::expected<void, CheckpointPoolError>
     save_attention_only(CacheSeqId seq_id, std::span<const Token> tokens);
 
-    /// Saves a prefix backed by `buffer`, recycling `buffer` on idempotent match or conflict.
+    /// Saves a prefix backed by `buffer`, upgrading an attention-only entry with
+    /// matching tokens or recycling `buffer` on recurrent match or conflict.
     [[nodiscard]] std::expected<void, CheckpointPoolError>
     save_with_buffer(CacheSeqId seq_id, std::span<const Token> tokens, CheckpointBuffer buffer);
 
-    /// Saves a prefix sharing a resident cell of `cell_bytes`, claiming from `cell_budget_`.
+    /// Saves a prefix sharing a resident cell of `cell_bytes`, upgrading an
+    /// attention-only entry with matching tokens and claiming from `cell_budget_`.
     [[nodiscard]] std::expected<void, CheckpointPoolError>
     save_with_cell(CacheSeqId seq_id, std::span<const Token> tokens,
                    CheckpointByteCount cell_bytes);

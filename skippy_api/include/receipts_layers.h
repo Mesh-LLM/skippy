@@ -187,7 +187,6 @@ enum class ReceiptClassifyErrorCode : std::uint8_t {
     OpaqueGlueInput,
     UnsupportedOp,
     MixingOutputIsView,
-    MixingReachesLayerExit,
     TooManyUncheckedWeights,
     StateWrittenNotRead,
     LostStateSequenceAxis,
@@ -512,14 +511,6 @@ receipt_value_columns(std::span<const ReceiptGraphNode> nodes, ReceiptTensorValu
 /// recurrent states, selections, and glue.
 [[nodiscard]] std::expected<std::vector<ReceiptLayerPlan>, ReceiptClassifyFailure>
 classify_receipt_graph(std::span<const ReceiptGraphNode> nodes, const ReceiptGraphFacts& facts);
-
-/// Which positions an attention op's queries attend to.
-enum class ReceiptAttentionWindowKind : std::uint8_t {
-    Causal = 0,
-    Sliding = 1,
-    Chunked = 2,
-    Unsupported = 255,
-};
 
 /// Sliding-window configuration mode from model hyperparameters.
 enum class ReceiptSwaType : std::uint8_t {

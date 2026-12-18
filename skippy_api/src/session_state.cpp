@@ -31,6 +31,7 @@ template <typename T> void truncate_to(std::vector<T>& values, std::size_t targe
 SessionState::SessionState(SessionState&& other) noexcept
     : n_past_(std::exchange(other.n_past_, SessionPosition::zero())),
       borrowed_prefix_tokens_(std::exchange(other.borrowed_prefix_tokens_, std::nullopt)),
+      prefix_offset_(std::exchange(other.prefix_offset_, std::size_t{0})),
       reset_required_(std::exchange(other.reset_required_, false)),
       verify_rollbacks_(std::exchange(other.verify_rollbacks_, VerifyRollbackCounters{})),
       token_history_(std::exchange(other.token_history_, {})),
@@ -41,6 +42,7 @@ SessionState& SessionState::operator=(SessionState&& other) noexcept {
     if (this == &other) return *this;
     n_past_ = std::exchange(other.n_past_, SessionPosition::zero());
     borrowed_prefix_tokens_ = std::exchange(other.borrowed_prefix_tokens_, std::nullopt);
+    prefix_offset_ = std::exchange(other.prefix_offset_, std::size_t{0});
     reset_required_ = std::exchange(other.reset_required_, false);
     verify_rollbacks_ = std::exchange(other.verify_rollbacks_, VerifyRollbackCounters{});
     token_history_ = std::exchange(other.token_history_, {});
@@ -98,18 +100,31 @@ std::expected<void, SessionStateError> SessionState::trim(SessionPosition target
     if (target > n_past_) return std::unexpected(SessionStateError::PositionExceedsHistory);
     const SessionPosition old_n_past = n_past_;
     n_past_ = target;
-    const std::size_t target_size = target.as_size();
+    const std::size_t target_pos = target.as_size();
+    const std::size_t target_size =
+        target_pos > prefix_offset_ ? target_pos - prefix_offset_ : std::size_t{0};
     truncate_to(token_history_, target_size);
     truncate_to(signal_history_, target_size);
+    prefix_offset_ = std::min(prefix_offset_, target_pos);
     if (target < old_n_past) token_logprobs_.clear();
     return {};
 }
 
 void SessionState::set_position(SessionPosition target) noexcept {
+    const std::size_t target_pos = target.as_size();
+    if (target > n_past_) {
+        n_past_ = target;
+        token_history_.clear();
+        signal_history_.clear();
+        prefix_offset_ = target_pos;
+        return;
+    }
     n_past_ = target;
-    const std::size_t target_size = target.as_size();
+    const std::size_t target_size =
+        target_pos > prefix_offset_ ? target_pos - prefix_offset_ : std::size_t{0};
     truncate_to(token_history_, target_size);
     truncate_to(signal_history_, target_size);
+    prefix_offset_ = std::min(prefix_offset_, target_pos);
 }
 
 std::expected<void, SessionStateError>
@@ -127,6 +142,7 @@ SessionState::restore_prefix(std::span<const Token> prefix_tokens) {
     signal_history_.clear();
     token_logprobs_.clear();
     n_past_ = *next_pos;
+    prefix_offset_ = 0;
     return {};
 }
 
@@ -137,15 +153,26 @@ SessionState::restore_token_history(std::span<const Token> tokens) {
     }
     std::vector<Token> restored(tokens.begin(), tokens.end());
     token_history_ = std::move(restored);
+    prefix_offset_ = 0;
     return {};
 }
 
 void SessionState::reset() noexcept {
     n_past_ = borrowed_prefix_tokens_.value_or(SessionPosition::zero());
+    const std::size_t target_pos = n_past_.as_size();
     if (borrowed_prefix_tokens_.has_value()) {
-        truncate_to(token_history_, borrowed_prefix_tokens_->as_size());
+        if (prefix_offset_ + token_history_.size() < target_pos) {
+            token_history_.clear();
+            prefix_offset_ = target_pos;
+        } else {
+            const std::size_t keep =
+                target_pos > prefix_offset_ ? target_pos - prefix_offset_ : std::size_t{0};
+            truncate_to(token_history_, keep);
+            prefix_offset_ = std::min(prefix_offset_, target_pos);
+        }
     } else {
         token_history_.clear();
+        prefix_offset_ = 0;
     }
     signal_history_.clear();
     token_logprobs_.clear();
@@ -155,6 +182,7 @@ void SessionState::reset() noexcept {
 
 void SessionState::clear_for_non_chat_workload() noexcept {
     n_past_ = SessionPosition::zero();
+    prefix_offset_ = 0;
     token_history_.clear();
     signal_history_.clear();
     token_logprobs_.clear();

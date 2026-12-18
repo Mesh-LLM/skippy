@@ -205,7 +205,7 @@ if(SKIPPY_BUILD_LLAMA)
     PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/src/laya"
   )
-  target_link_libraries(skippy_laya PRIVATE ggml)
+  target_link_libraries(skippy_laya PRIVATE ggml Skippy::Core)
 
   add_library(skippy_llama STATIC
     src/llama/backend.cpp
@@ -265,6 +265,7 @@ if(SKIPPY_API_BUILD_TESTS)
   endif()
 
   add_executable(skippy_api_tests
+      tests/all_core_headers_test.cpp
       tests/runtime_test.cpp
       tests/pooling_test.cpp
       tests/selector_test.cpp
@@ -556,5 +557,25 @@ if(PROJECT_IS_TOP_LEVEL)
   if(DEFINED skippy_guard_orphans)
     message(FATAL_ERROR
       "source files outside every target (give them a target or delete them):\n  ${skippy_guard_orphans}")
+  endif()
+
+  if(SKIPPY_API_BUILD_TESTS)
+    file(GLOB skippy_public_core_headers CONFIGURE_DEPENDS RELATIVE
+      "${CMAKE_CURRENT_SOURCE_DIR}/include"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
+      "${CMAKE_CURRENT_SOURCE_DIR}/include/skippy/*.h")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/tests/all_core_headers_test.cpp"
+      skippy_all_core_headers_contents)
+    foreach(skippy_hdr IN LISTS skippy_public_core_headers)
+      string(FIND "${skippy_all_core_headers_contents}" "#include \"${skippy_hdr}\""
+        skippy_hdr_pos)
+      if(skippy_hdr_pos EQUAL -1)
+        list(APPEND skippy_missing_core_headers "${skippy_hdr}")
+      endif()
+    endforeach()
+    if(DEFINED skippy_missing_core_headers)
+      message(FATAL_ERROR
+        "tests/all_core_headers_test.cpp is missing public headers:\n  ${skippy_missing_core_headers}")
+    endif()
   endif()
 endif()

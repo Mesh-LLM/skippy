@@ -20,6 +20,7 @@
 
 namespace {
 
+using skippy::EnqueueError;
 using skippy::EventBusError;
 using skippy::EventCategory;
 using skippy::EventDetail;
@@ -39,6 +40,7 @@ using skippy::parse_event_emitter_kind;
 using skippy::parse_event_failure_code;
 using skippy::parse_event_kind;
 using skippy::parse_event_progress_unit;
+using skippy::ReporterClearOutcome;
 using skippy::RuntimeEventBus;
 using skippy::RuntimeEventRecord;
 using skippy::RuntimeEventReporter;
@@ -72,6 +74,25 @@ static_assert(!std::is_copy_assignable_v<RuntimeEventBus>);
 static_assert(!std::is_move_constructible_v<RuntimeEventBus>);
 static_assert(!std::is_move_assignable_v<RuntimeEventBus>);
 static_assert(std::is_nothrow_destructible_v<RuntimeEventBus>);
+
+template <typename T>
+concept ConstDataPlaneBus =
+    requires(const T& bus, const EventDispatchSpec& spec, std::span<RuntimeEventRecord> out) {
+        bus.dispatch(spec);
+        bus.enqueue(spec);
+        bus.try_pop();
+        bus.drain(out);
+        bus.drain(std::size_t{4});
+    };
+template <typename T>
+concept ConstLifecycleSetReporter =
+    requires(const T& bus, RuntimeEventReporter rep) { bus.set_reporter(rep); };
+template <typename T>
+concept ConstLifecycleClearReporter = requires(const T& bus) { bus.clear_reporter(); };
+
+static_assert(ConstDataPlaneBus<RuntimeEventBus>);
+static_assert(!ConstLifecycleSetReporter<RuntimeEventBus>);
+static_assert(!ConstLifecycleClearReporter<RuntimeEventBus>);
 
 constexpr EventDetail kCompileTimeDetail = EventDetail::from_bytes("hello");
 static_assert(kCompileTimeDetail.as_view() == "hello");
@@ -286,18 +307,21 @@ TEST(RuntimeEventBusRingTest, CountsDropsOnOverflowAndHandlesMultipleWraparounds
     auto bus = std::make_unique<RuntimeEventBus>();
 
     for (const std::size_t idx : std::views::iota(std::size_t{0}, kEventRingCapacity)) {
-        EXPECT_TRUE(bus->enqueue(EventDispatchSpec{
-            .category = EventCategory::Device,
-            .kind = EventKind::DeviceReady,
-            .summaries = {.s0 = idx},
-        }));
+        ASSERT_TRUE(bus->enqueue(EventDispatchSpec{
+                                     .category = EventCategory::Device,
+                                     .kind = EventKind::DeviceReady,
+                                     .summaries = {.s0 = idx},
+                                 })
+                        .has_value());
     }
     EXPECT_EQ(bus->dropped_count(), 0U);
 
-    EXPECT_FALSE(bus->enqueue(EventDispatchSpec{
+    const auto overflow = bus->enqueue(EventDispatchSpec{
         .category = EventCategory::Device,
         .kind = EventKind::DeviceLost,
-    }));
+    });
+    ASSERT_FALSE(overflow.has_value());
+    EXPECT_EQ(overflow.error(), EnqueueError::RingFull);
     bus->dispatch(EventDispatchSpec{
         .category = EventCategory::Device,
         .kind = EventKind::DeviceOutOfMemory,
@@ -317,11 +341,12 @@ TEST(RuntimeEventBusRingTest, CountsDropsOnOverflowAndHandlesMultipleWraparounds
          std::views::iota(std::size_t{0}, std::size_t{10})) {
         constexpr std::size_t kBatch = 512;
         for (const std::size_t step : std::views::iota(std::size_t{0}, kBatch)) {
-            EXPECT_TRUE(bus->enqueue(EventDispatchSpec{
-                .category = EventCategory::Unload,
-                .kind = EventKind::UnloadCompleted,
-                .ids = {.model_id = next_expected_id + step},
-            }));
+            ASSERT_TRUE(bus->enqueue(EventDispatchSpec{
+                                         .category = EventCategory::Unload,
+                                         .kind = EventKind::UnloadCompleted,
+                                         .ids = {.model_id = next_expected_id + step},
+                                     })
+                            .has_value());
         }
         const std::vector<RuntimeEventRecord> batch = bus->drain(kBatch);
         ASSERT_EQ(batch.size(), kBatch);
@@ -342,7 +367,7 @@ TEST(RuntimeEventBusReporterTest, InstallsReplacesClearsAndEnforcesReentrancyRul
     };
 
     auto bus = std::make_unique<RuntimeEventBus>();
-    bus->clear_reporter();
+    EXPECT_EQ(bus->clear_reporter(), ReporterClearOutcome::Quiesced);
     EXPECT_FALSE(bus->has_reporter());
 
     SimpleCapture first{};
@@ -378,6 +403,7 @@ TEST(RuntimeEventBusReporterTest, InstallsReplacesClearsAndEnforcesReentrancyRul
         std::atomic<bool> set_rejected{false};
         std::atomic<bool> indirect_rejected{false};
         std::atomic<bool> other_bus_ok{false};
+        std::atomic<bool> reentrant_clear_deferred{false};
     };
     RuntimeEventBus other_bus;
     ReentrantState reentrant{.bus = bus.get(), .other_bus = &other_bus};
@@ -415,11 +441,17 @@ TEST(RuntimeEventBusReporterTest, InstallsReplacesClearsAndEnforcesReentrancyRul
                         .category = EventCategory::Session,
                         .kind = EventKind::KvInitialized,
                     });
-                    state->other_bus->clear_reporter();
+                    const auto other_clear = state->other_bus->clear_reporter();
+                    state->other_bus_ok.store(other_res.has_value() &&
+                                                  other_clear == ReporterClearOutcome::Quiesced,
+                                              std::memory_order_relaxed);
                 }
             }
 
-            state->bus->clear_reporter();
+            const auto clear_outcome = state->bus->clear_reporter();
+            state->reentrant_clear_deferred.store(clear_outcome ==
+                                                      ReporterClearOutcome::DeferredReentrant,
+                                                  std::memory_order_relaxed);
         },
         &reentrant);
     ASSERT_TRUE(reentrant_rep.has_value());
@@ -433,7 +465,9 @@ TEST(RuntimeEventBusReporterTest, InstallsReplacesClearsAndEnforcesReentrancyRul
     EXPECT_TRUE(reentrant.set_rejected.load());
     EXPECT_TRUE(reentrant.other_bus_ok.load());
     EXPECT_TRUE(reentrant.indirect_rejected.load());
+    EXPECT_TRUE(reentrant.reentrant_clear_deferred.load());
     EXPECT_FALSE(bus->has_reporter());
+    EXPECT_EQ(bus->clear_reporter(), ReporterClearOutcome::Quiesced);
 
     // Subsequent dispatch after re-entrant clear goes to ring, not callback.
     bus->dispatch(EventDispatchSpec{
@@ -536,7 +570,7 @@ TEST(RuntimeEventBusReporterTest, ReplacementAndClearWaitForInFlightCallbackBefo
     std::atomic<bool> clear_finished{false};
     std::thread clearer([&] {
         clear_started.store(true, std::memory_order_release);
-        bus->clear_reporter();
+        EXPECT_EQ(bus->clear_reporter(), ReporterClearOutcome::Quiesced);
         clear_finished.store(true, std::memory_order_release);
     });
     while (!clear_started.load(std::memory_order_acquire)) {
@@ -591,7 +625,7 @@ TEST(RuntimeEventBusStressTest,
             ASSERT_TRUE(bus->set_reporter(*rep).has_value());
             std::this_thread::yield();
 
-            bus->clear_reporter();
+            EXPECT_EQ(bus->clear_reporter(), ReporterClearOutcome::Quiesced);
             state->cleared.store(true, std::memory_order_release);
 
             // Drain whatever writers queued while no reporter was active.
@@ -644,6 +678,88 @@ TEST(RuntimeEventBusStressTest,
     const std::uint64_t total_dispatched = kWriters * kEventsPerWriter;
     EXPECT_EQ(total_callback_delivered.load() + drained.size() + bus->dropped_count(),
               total_dispatched);
+}
+
+TEST(RuntimeEventBusReporterTest, ReentrantClearDisablesAdmissionAndOuterClearCompletesQuiescence) {
+    struct ConcurrentState {
+        RuntimeEventBus* bus = nullptr;
+        std::atomic<bool> peer_entered{false};
+        std::atomic<bool> release_peer{false};
+        std::atomic<bool> reentrant_deferred{false};
+    };
+
+    auto bus = std::make_unique<RuntimeEventBus>();
+    const RuntimeEventBus& const_bus = *bus;
+    ConcurrentState state{.bus = bus.get()};
+
+    const auto rep = RuntimeEventReporter::make(
+        [](const RuntimeEventRecord& record, void* user_data) noexcept {
+            auto* st = static_cast<ConcurrentState*>(user_data);
+            if (record.ids.session_id == 1U) {
+                st->peer_entered.store(true, std::memory_order_release);
+                while (!st->release_peer.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+            } else {
+                const auto outcome = st->bus->clear_reporter();
+                st->reentrant_deferred.store(outcome == ReporterClearOutcome::DeferredReentrant,
+                                             std::memory_order_release);
+            }
+        },
+        &state);
+    ASSERT_TRUE(rep.has_value());
+    ASSERT_TRUE(bus->set_reporter(*rep).has_value());
+
+    std::thread peer([&] {
+        const_bus.dispatch(EventDispatchSpec{
+            .category = EventCategory::Session,
+            .kind = EventKind::KvInitialized,
+            .ids = {.session_id = 1U},
+        });
+    });
+    while (!state.peer_entered.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+
+    // Re-entrant clear returns DeferredReentrant immediately while `peer` is still in flight.
+    const_bus.dispatch(EventDispatchSpec{
+        .category = EventCategory::Session,
+        .kind = EventKind::KvInitialized,
+        .ids = {.session_id = 2U},
+    });
+    EXPECT_TRUE(state.reentrant_deferred.load(std::memory_order_acquire));
+    EXPECT_FALSE(const_bus.has_reporter());
+
+    // Subsequent const dispatch falls back to the ring because admission is disabled.
+    const_bus.dispatch(EventDispatchSpec{
+        .category = EventCategory::Session,
+        .kind = EventKind::KvPressureCleared,
+        .ids = {.session_id = 3U},
+    });
+    const auto queued = const_bus.try_pop();
+    ASSERT_TRUE(queued.has_value());
+    EXPECT_EQ(queued->ids.session_id, 3U);
+
+    // Outer clear_reporter() must still wait for `peer` before returning Quiesced.
+    std::atomic<bool> outer_started{false};
+    std::atomic<bool> outer_finished{false};
+    std::thread outer_clearer([&] {
+        outer_started.store(true, std::memory_order_release);
+        EXPECT_EQ(bus->clear_reporter(), ReporterClearOutcome::Quiesced);
+        outer_finished.store(true, std::memory_order_release);
+    });
+    while (!outer_started.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    for ([[maybe_unused]] const int spin : std::views::iota(0, 200)) {
+        std::this_thread::yield();
+    }
+    EXPECT_FALSE(outer_finished.load(std::memory_order_acquire));
+
+    state.release_peer.store(true, std::memory_order_release);
+    peer.join();
+    outer_clearer.join();
+    EXPECT_TRUE(outer_finished.load(std::memory_order_acquire));
 }
 
 } // namespace

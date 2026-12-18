@@ -6,7 +6,10 @@
 #include "laya_c.h"
 
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace skippy::laya_detail {
@@ -61,6 +64,17 @@ Context* laya_init(const Model* model, int n_threads);
 void laya_free(Context* ctx);
 size_t laya_context_compute_bytes(const Context* ctx);
 int laya_encode(Context* ctx, const laya_batch& batch, laya_result& result);
+std::optional<std::string_view> laya_validate_encode_payloads(const laya_hparams& hp,
+                                                              const laya_batch& batch) noexcept;
+
+struct LayaValidationContextDeleter {
+    void operator()(laya_context* ctx) const noexcept;
+};
+using LayaValidationContextPtr = std::unique_ptr<laya_context, LayaValidationContextDeleter>;
+
+// Lightweight context holding only validated hyperparameters for exercising C-ABI
+// argument and payload validation in tests without loading a GGUF.
+LayaValidationContextPtr laya_make_validation_context(const laya_hparams& hparams);
 // NOLINTEND(skippy-no-raw-pointer)
 
 } // namespace skippy::laya_detail

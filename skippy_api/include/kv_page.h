@@ -10,18 +10,21 @@
 //   KvPageFlagBit            a value
 //   CacheGenRecordKind       a value
 //   KvLayerBounds            a value
-//   KvLayerRange             a value: validated half-open layer range [start, end), proven by
-//   make() KvTokenBounds            a value KvTokenRange             a value: overflow-checked
-//   [start, start + count), proven by make() PayloadBounds            a value PayloadSlice a value:
-//   overflow-checked [offset, offset + bytes), proven by make() KvPageGeometry           a value:
-//   per-cache tensor/stride/flag geometry KvPageComponentSpec      a value KvPageComponent a value:
-//   validated component (version == 1, Base/Swa role), proven by make() KvPageDescriptor         a
-//   value: validated SingleV1 or IswaCompositeV1 descriptor;
+//   KvLayerRange             a value: validated layer range [start, end), proven by make()
+//   KvTokenBounds            a value
+//   KvTokenRange             a value: overflow-checked [start, start + count), proven by make()
+//   PayloadBounds            a value
+//   PayloadSlice             a value: overflow-checked [offset, offset + bytes), proven by make()
+//   KvPageGeometry           a value: per-cache tensor/stride/flag geometry
+//   KvPageComponentSpec      a value
+//   KvPageComponent          a value: validated component (version == 1, Base/Swa),
+//                            proven by make()
+//   KvPageDescriptor         a value: validated SingleV1 or IswaCompositeV1 descriptor;
 //                            `components()` returns a view into `components_` when composite,
 //                            valid for the lifetime of the descriptor
 //   CacheGenRecordLayout     a value + non-owning `payload` span over caller-owned record bytes
 //   CheckpointPartSelection  a value
-//   CheckpointEnvelope       a value + non-owning spans over caller-owned checkpoint payload/tokens
+//   CheckpointEnvelope       a value + non-owning spans over caller-owned payload and tokens
 //
 // Threading: all types are immutable/plain values or non-owning views; safe for
 // concurrent read sharing as long as caller-owned buffers outlive the views.
@@ -60,7 +63,7 @@ enum class KvPageError : std::uint8_t {
     CheckpointPartsMismatch,
     SessionNotFresh,
     CheckpointPositionMismatch,
-    MissingTokens,
+    TokenCountMismatch,
 };
 
 /// Wire/ABI codec for exported KV pages.

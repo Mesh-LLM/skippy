@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <expected>
 #include <limits>
 #include <optional>
 #include <span>
@@ -115,10 +116,15 @@ ReceiptReplayDecodeStep make_decode_step(std::vector<SequenceId> seqs,
     };
 }
 
+template <typename T, typename E> void expect_error(const std::expected<T, E>& res, E expected) {
+    ASSERT_FALSE(res.has_value());
+    EXPECT_EQ(res.error(), expected);
+}
+
 TEST(ReceiptsReplay, StrongTypesValidateBoundsAndMropeSections) {
-    EXPECT_EQ(ReceiptPosition::make(-1).error(), ReceiptReplayError::NegativePosition);
-    EXPECT_EQ(ReceiptPosition::make(std::numeric_limits<std::int32_t>::min()).error(),
-              ReceiptReplayError::NegativePosition);
+    expect_error(ReceiptPosition::make(-1), ReceiptReplayError::NegativePosition);
+    expect_error(ReceiptPosition::make(std::numeric_limits<std::int32_t>::min()),
+                 ReceiptReplayError::NegativePosition);
     const ReceiptPosition p = make_pos(42);
     EXPECT_EQ(p.value(), 42);
     EXPECT_EQ(p.section(0), 42);
@@ -127,16 +133,15 @@ TEST(ReceiptsReplay, StrongTypesValidateBoundsAndMropeSections) {
     EXPECT_EQ(p.section(3), 0);
     EXPECT_EQ(p.section(99), 0);
 
-    EXPECT_EQ(ReceiptLayerId::make(-1).error(), ReceiptReplayError::NegativeLayerId);
+    expect_error(ReceiptLayerId::make(-1), ReceiptReplayError::NegativeLayerId);
     EXPECT_EQ(make_layer(7).value(), 7);
 
-    EXPECT_EQ(ReceiptCellId::make(-1).error(), ReceiptReplayError::CellOutOfRange);
-    EXPECT_EQ(
-        ReceiptCellId::make(std::int64_t{std::numeric_limits<std::uint32_t>::max()} + 1).error(),
-        ReceiptReplayError::CellOutOfRange);
+    expect_error(ReceiptCellId::make(-1), ReceiptReplayError::CellOutOfRange);
+    expect_error(ReceiptCellId::make(std::int64_t{std::numeric_limits<std::uint32_t>::max()} + 1),
+                 ReceiptReplayError::CellOutOfRange);
     EXPECT_EQ(ReceiptCellId::from_u32(12).value(), 12U);
 
-    EXPECT_EQ(ReceiptStepIndex::make(-1).error(), ReceiptReplayError::StepIndexOutOfRange);
+    expect_error(ReceiptStepIndex::make(-1), ReceiptReplayError::StepIndexOutOfRange);
     EXPECT_EQ(ReceiptStepIndex::from_usize(5).value(), 5U);
 }
 
@@ -159,7 +164,7 @@ TEST(ReceiptsReplay, ExpandBatchPositionsProducesSectionMajorMropeLayout) {
 }
 
 TEST(ReceiptsReplay, ValidateLayersRequiresNonEmptyStrictlyAscendingUnique) {
-    EXPECT_EQ(skippy::validate_replay_layers({}).error(), ReceiptReplayError::EmptyLayers);
+    expect_error(skippy::validate_replay_layers({}), ReceiptReplayError::EmptyLayers);
 
     const std::array<ReceiptLayerId, 1> single{make_layer(3)};
     EXPECT_TRUE(skippy::validate_replay_layers(single).has_value());
@@ -168,12 +173,12 @@ TEST(ReceiptsReplay, ValidateLayersRequiresNonEmptyStrictlyAscendingUnique) {
     EXPECT_TRUE(skippy::validate_replay_layers(sorted).has_value());
 
     const std::array<ReceiptLayerId, 3> dup{make_layer(0), make_layer(2), make_layer(2)};
-    EXPECT_EQ(skippy::validate_replay_layers(dup).error(),
-              ReceiptReplayError::UnsortedOrDuplicateLayers);
+    expect_error(skippy::validate_replay_layers(dup),
+                 ReceiptReplayError::UnsortedOrDuplicateLayers);
 
     const std::array<ReceiptLayerId, 2> unsorted{make_layer(5), make_layer(2)};
-    EXPECT_EQ(skippy::validate_replay_layers(unsorted).error(),
-              ReceiptReplayError::UnsortedOrDuplicateLayers);
+    expect_error(skippy::validate_replay_layers(unsorted),
+                 ReceiptReplayError::UnsortedOrDuplicateLayers);
 }
 
 TEST(ReceiptsReplay, RequiredCellsAndContextPaddingMatchUpstreamSemantics) {
@@ -213,45 +218,40 @@ TEST(ReceiptsReplay, ValidateReplayStepsAndAnchors) {
         ReceiptReplaySeqRmStep{0, 1},
     };
     EXPECT_TRUE(skippy::validate_replay_steps(SequenceId{0}, valid_steps, cfg).has_value());
-    EXPECT_EQ(skippy::validate_replay_steps(SequenceId{-1}, valid_steps, cfg).error(),
-              ReceiptReplayError::SequenceOutOfRange);
-    EXPECT_EQ(skippy::validate_replay_steps(SequenceId{4}, valid_steps, cfg).error(),
-              ReceiptReplayError::SequenceOutOfRange);
+    expect_error(skippy::validate_replay_steps(SequenceId{-1}, valid_steps, cfg),
+                 ReceiptReplayError::SequenceOutOfRange);
+    expect_error(skippy::validate_replay_steps(SequenceId{4}, valid_steps, cfg),
+                 ReceiptReplayError::SequenceOutOfRange);
 
     auto malformed = make_decode_step({SequenceId{0}}, {make_pos(0)}, {ReceiptCellId::zero()}, 1);
     malformed.cells.clear();
-    EXPECT_EQ(
-        skippy::validate_replay_steps(SequenceId{0}, std::array{ReceiptReplayStep{malformed}}, cfg)
-            .error(),
+    expect_error(
+        skippy::validate_replay_steps(SequenceId{0}, std::array{ReceiptReplayStep{malformed}}, cfg),
         ReceiptReplayError::MalformedStep);
 
     const auto too_many = make_decode_step(
         {SequenceId{0}, SequenceId{0}, SequenceId{0}}, {make_pos(0), make_pos(1), make_pos(2)},
         {ReceiptCellId::from_u32(0), ReceiptCellId::from_u32(1), ReceiptCellId::from_u32(2)}, 3);
-    EXPECT_EQ(
-        skippy::validate_replay_steps(SequenceId{0}, std::array{ReceiptReplayStep{too_many}}, cfg)
-            .error(),
+    expect_error(
+        skippy::validate_replay_steps(SequenceId{0}, std::array{ReceiptReplayStep{too_many}}, cfg),
         ReceiptReplayError::BatchTooLarge);
 
     const auto bad_seq =
         make_decode_step({SequenceId{4}}, {make_pos(0)}, {ReceiptCellId::zero()}, 1);
-    EXPECT_EQ(
-        skippy::validate_replay_steps(SequenceId{0}, std::array{ReceiptReplayStep{bad_seq}}, cfg)
-            .error(),
+    expect_error(
+        skippy::validate_replay_steps(SequenceId{0}, std::array{ReceiptReplayStep{bad_seq}}, cfg),
         ReceiptReplayError::SequenceOutOfRange);
 
     const auto too_many_kv =
         make_decode_step({SequenceId{0}}, {make_pos(0)}, {ReceiptCellId::zero()}, 17);
-    EXPECT_EQ(skippy::validate_replay_steps(SequenceId{0},
-                                            std::array{ReceiptReplayStep{too_many_kv}}, cfg)
-                  .error(),
-              ReceiptReplayError::KvCellsExceedContext);
+    expect_error(skippy::validate_replay_steps(SequenceId{0},
+                                               std::array{ReceiptReplayStep{too_many_kv}}, cfg),
+                 ReceiptReplayError::KvCellsExceedContext);
 
     const auto cell_oob =
         make_decode_step({SequenceId{0}}, {make_pos(0)}, {ReceiptCellId::from_u32(16)}, 16);
-    EXPECT_EQ(
-        skippy::validate_replay_steps(SequenceId{0}, std::array{ReceiptReplayStep{cell_oob}}, cfg)
-            .error(),
+    expect_error(
+        skippy::validate_replay_steps(SequenceId{0}, std::array{ReceiptReplayStep{cell_oob}}, cfg),
         ReceiptReplayError::CellOutOfRange);
 
     const std::array<ReceiptLayerId, 2> layers{make_layer(1), make_layer(4)};
@@ -278,8 +278,8 @@ TEST(ReceiptsReplay, ValidateReplayStepsAndAnchors) {
     ReceiptReplayAnchor missing_layer = good_anchor;
     missing_layer.layer = make_layer(2);
     for (const auto& bad : {bad_kind, empty_vals, on_seq_rm, missing_layer}) {
-        EXPECT_EQ(skippy::validate_replay_anchors(layers, valid_steps, std::array{bad}).error(),
-                  ReceiptReplayError::InvalidAnchor);
+        expect_error(skippy::validate_replay_anchors(layers, valid_steps, std::array{bad}),
+                     ReceiptReplayError::InvalidAnchor);
     }
 }
 
@@ -299,14 +299,14 @@ TEST(ReceiptsReplay, SelectionIdsAndGlueValidationCoverAllGuards) {
         skippy::validate_glue_positions(gapped, ReceiptGlueEvalKind::Columns, bounds).has_value());
     EXPECT_TRUE(skippy::validate_glue_positions(consecutive, ReceiptGlueEvalKind::Region, bounds)
                     .has_value());
-    EXPECT_EQ(skippy::validate_glue_positions(gapped, ReceiptGlueEvalKind::Region, bounds).error(),
-              ReceiptReplayError::NonConsecutiveRegionPositions);
-    EXPECT_EQ(skippy::validate_glue_positions(neg, ReceiptGlueEvalKind::Columns, bounds).error(),
-              ReceiptReplayError::PositionOutOfRange);
-    EXPECT_EQ(skippy::validate_glue_positions(oob, ReceiptGlueEvalKind::Columns, bounds).error(),
-              ReceiptReplayError::PositionOutOfRange);
-    EXPECT_EQ(skippy::validate_glue_positions({}, ReceiptGlueEvalKind::Columns, bounds).error(),
-              ReceiptReplayError::ColumnCountOutOfRange);
+    expect_error(skippy::validate_glue_positions(gapped, ReceiptGlueEvalKind::Region, bounds),
+                 ReceiptReplayError::NonConsecutiveRegionPositions);
+    expect_error(skippy::validate_glue_positions(neg, ReceiptGlueEvalKind::Columns, bounds),
+                 ReceiptReplayError::PositionOutOfRange);
+    expect_error(skippy::validate_glue_positions(oob, ReceiptGlueEvalKind::Columns, bounds),
+                 ReceiptReplayError::PositionOutOfRange);
+    expect_error(skippy::validate_glue_positions({}, ReceiptGlueEvalKind::Columns, bounds),
+                 ReceiptReplayError::ColumnCountOutOfRange);
 
     const std::array<ReceiptGlueValueSpec, 3> glue_vals{{
         {ReceiptTensorKind::MatmulOutput, 0, 8, ReceiptGlueScalarType::F32},
@@ -319,15 +319,15 @@ TEST(ReceiptsReplay, SelectionIdsAndGlueValidationCoverAllGuards) {
         {ReceiptTensorKind::MixingInput, 0, 8, ReceiptGlueScalarType::F32},
         {ReceiptTensorKind::MixingState, 0, 16, ReceiptGlueScalarType::F32},
     }};
-    EXPECT_EQ(skippy::validate_glue_values(region_vals, ReceiptGlueEvalKind::Columns).error(),
-              ReceiptReplayError::InvalidGlueValue);
+    expect_error(skippy::validate_glue_values(region_vals, ReceiptGlueEvalKind::Columns),
+                 ReceiptReplayError::InvalidGlueValue);
     EXPECT_TRUE(skippy::validate_glue_values(region_vals, ReceiptGlueEvalKind::Region).has_value());
 
     const std::array<ReceiptGlueValueSpec, 1> bad_sel{{
         {ReceiptTensorKind::Selection, 0, 4, ReceiptGlueScalarType::F32},
     }};
-    EXPECT_EQ(skippy::validate_glue_values(bad_sel, ReceiptGlueEvalKind::Columns).error(),
-              ReceiptReplayError::InvalidGlueValue);
+    expect_error(skippy::validate_glue_values(bad_sel, ReceiptGlueEvalKind::Columns),
+                 ReceiptReplayError::InvalidGlueValue);
 }
 
 TEST(ReceiptsReplay, TurnStateTrackerMatchesStateEventTransitionsAndBorrows) {

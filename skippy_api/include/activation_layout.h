@@ -71,7 +71,6 @@ enum class ActivationLayoutError : std::uint8_t {
     FrontierIdentityMismatch,
     InvalidDescriptorVersion,
     BufferTooSmall,
-    IncompatibleBatchPart,
     UnresolvedDynamicDimension,
 };
 
@@ -234,18 +233,53 @@ static_assert(
 static_assert(std::is_trivially_copyable_v<ActivationBlockSpec>);
 
 /// Planned contract for one part at a stage boundary; negative dimensions mark dynamic axes.
-struct ActivationPartSpec {
-    ActivationIdentity identity;
-    ActivationBlockSpec block_spec;
-    ActivationPartRank rank;
-    TokenAxis token_axis;
-    bool optional = false;
-    std::array<std::int64_t, kMaxActivationDims> dimensions{};
+class ActivationPartSpec {
+public:
+    struct Spec {
+        ActivationIdentity identity = ActivationIdentity::zero();
+        ActivationBlockSpec block_spec;
+        ActivationPartRank rank;
+        TokenAxis token_axis;
+        bool optional = false;
+        std::array<std::int64_t, kMaxActivationDims> dimensions{};
+    };
+
+    [[nodiscard]] static constexpr std::expected<ActivationPartSpec, ActivationLayoutError>
+    make(Spec spec) noexcept {
+        if (spec.token_axis.as_index() >= spec.rank.as_index()) {
+            return std::unexpected(ActivationLayoutError::InvalidTokenAxis);
+        }
+        return ActivationPartSpec{spec};
+    }
+
+    [[nodiscard]] constexpr ActivationIdentity identity() const noexcept { return identity_; }
+    [[nodiscard]] constexpr ActivationBlockSpec block_spec() const noexcept { return block_spec_; }
+    [[nodiscard]] constexpr ActivationPartRank rank() const noexcept { return rank_; }
+    [[nodiscard]] constexpr TokenAxis token_axis() const noexcept { return token_axis_; }
+    [[nodiscard]] constexpr bool optional() const noexcept { return optional_; }
+    [[nodiscard]] constexpr std::array<std::int64_t, kMaxActivationDims>
+    dimensions() const noexcept {
+        return dimensions_;
+    }
 
     friend constexpr bool operator==(const ActivationPartSpec&,
                                      const ActivationPartSpec&) = default;
+
+private:
+    explicit constexpr ActivationPartSpec(Spec spec) noexcept
+        : identity_(spec.identity), block_spec_(spec.block_spec), rank_(spec.rank),
+          token_axis_(spec.token_axis), optional_(spec.optional), dimensions_(spec.dimensions) {}
+
+    ActivationIdentity identity_;
+    ActivationBlockSpec block_spec_;
+    ActivationPartRank rank_;
+    TokenAxis token_axis_;
+    bool optional_;
+    std::array<std::int64_t, kMaxActivationDims> dimensions_;
 };
 
+static_assert(!std::is_default_constructible_v<ActivationPartSpec>);
+static_assert(!std::is_constructible_v<ActivationPartSpec, ActivationPartSpec::Spec>);
 static_assert(std::is_trivially_copyable_v<ActivationPartSpec>);
 
 /// Concrete typed tensor directory entry in an activation frame.
@@ -311,7 +345,6 @@ class ActivationFrameDescriptor {
 public:
     struct Spec {
         std::uint32_t version = kActivationFrameVersion;
-        std::int32_t producer_stage_index = -1;
         std::int32_t layer_start = 0;
         std::int32_t layer_end = 0;
         std::uint32_t token_count = 0;
@@ -332,9 +365,6 @@ public:
     ~ActivationFrameDescriptor() = default;
 
     [[nodiscard]] std::uint32_t version() const noexcept { return version_; }
-    [[nodiscard]] std::int32_t producer_stage_index() const noexcept {
-        return producer_stage_index_;
-    }
     [[nodiscard]] std::int32_t layer_start() const noexcept { return layer_start_; }
     [[nodiscard]] std::int32_t layer_end() const noexcept { return layer_end_; }
     [[nodiscard]] std::uint32_t token_count() const noexcept { return token_count_; }
@@ -356,7 +386,6 @@ public:
 
 private:
     std::uint32_t version_ = kActivationFrameVersion;
-    std::int32_t producer_stage_index_ = -1;
     std::int32_t layer_start_ = 0;
     std::int32_t layer_end_ = 0;
     std::uint32_t token_count_ = 0;
@@ -403,7 +432,6 @@ struct OutputFramePlanRequest {
     std::optional<std::reference_wrapper<const ActivationBoundarySpec>> output_boundary =
         std::nullopt;
     bool emits_activation_frame = false;
-    std::int32_t producer_stage_index = -1;
     std::int32_t layer_start = 0;
     std::int32_t layer_end = 0;
     std::size_t token_count = 0;

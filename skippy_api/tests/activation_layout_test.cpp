@@ -56,6 +56,10 @@ static_assert(
     !std::is_constructible_v<ActivationBlockSpec, std::uint32_t, std::uint64_t, std::uint64_t>);
 static_assert(std::is_trivially_copyable_v<ActivationBlockSpec>);
 
+static_assert(!std::is_default_constructible_v<ActivationPartSpec>);
+static_assert(!std::is_constructible_v<ActivationPartSpec, ActivationPartSpec::Spec>);
+static_assert(std::is_trivially_copyable_v<ActivationPartSpec>);
+
 static_assert(!std::is_default_constructible_v<ActivationBoundarySpec>);
 static_assert(std::is_nothrow_move_constructible_v<ActivationBoundarySpec>);
 static_assert(std::is_nothrow_destructible_v<ActivationBoundarySpec>);
@@ -125,6 +129,12 @@ ActivationBoundarySpec must_boundary(std::uint32_t version, ActivationIdentity f
     return *boundary;
 }
 
+ActivationPartSpec must_part_spec(ActivationPartSpec::Spec spec) {
+    const auto out = ActivationPartSpec::make(spec);
+    if (!out.has_value()) std::abort();
+    return *out;
+}
+
 ActivationPartDescriptor make_part_desc(ActivationIdentity id, ActivationBlockSpec block,
                                         ActivationPartRank rank, TokenAxis axis,
                                         std::array<std::int64_t, skippy::kMaxActivationDims> dims,
@@ -150,10 +160,12 @@ TEST(ActivationLayoutStrongTypes, RejectsInvalidDomainsAndComputesRowBytes) {
     const auto zero_id = ActivationIdentity::zero();
     EXPECT_EQ(zero_id.as_bytes().size(), skippy::kActivationIdentityBytes);
     EXPECT_TRUE(std::ranges::all_of(zero_id.as_bytes(), [](std::uint8_t b) { return b == 0; }));
-    EXPECT_EQ(ActivationIdentity::from_bytes(std::array<std::uint8_t, 31>{}).error(),
-              ActivationLayoutError::FrontierIdentityMismatch);
-    EXPECT_EQ(ActivationIdentity::from_bytes(std::array<std::uint8_t, 33>{}).error(),
-              ActivationLayoutError::FrontierIdentityMismatch);
+    const auto id_short = ActivationIdentity::from_bytes(std::array<std::uint8_t, 31>{});
+    ASSERT_FALSE(id_short.has_value());
+    EXPECT_EQ(id_short.error(), ActivationLayoutError::FrontierIdentityMismatch);
+    const auto id_long = ActivationIdentity::from_bytes(std::array<std::uint8_t, 33>{});
+    ASSERT_FALSE(id_long.has_value());
+    EXPECT_EQ(id_long.error(), ActivationLayoutError::FrontierIdentityMismatch);
     const auto id1 = make_id(1);
     const auto id2 = make_id(2);
     EXPECT_NE(id1, id2);
@@ -182,23 +194,51 @@ TEST(ActivationLayoutStrongTypes, RejectsInvalidDomainsAndComputesRowBytes) {
     }
 
     const auto rank2 = must_rank(2);
-    EXPECT_EQ(TokenAxis::make(-1, rank2).error(), ActivationLayoutError::InvalidTokenAxis);
-    EXPECT_EQ(TokenAxis::make(2, rank2).error(), ActivationLayoutError::InvalidTokenAxis);
+    const auto axis_neg = TokenAxis::make(-1, rank2);
+    ASSERT_FALSE(axis_neg.has_value());
+    EXPECT_EQ(axis_neg.error(), ActivationLayoutError::InvalidTokenAxis);
+    const auto axis_oob = TokenAxis::make(2, rank2);
+    ASSERT_FALSE(axis_oob.has_value());
+    EXPECT_EQ(axis_oob.error(), ActivationLayoutError::InvalidTokenAxis);
     const auto axis1 = must_axis(1, rank2);
     EXPECT_EQ(axis1.value(), 1);
     EXPECT_EQ(axis1.as_index(), 1U);
 
-    EXPECT_EQ(ActivationBlockSpec::make(0, 0, 4).error(), ActivationLayoutError::InvalidBlockSpec);
-    EXPECT_EQ(ActivationBlockSpec::make(0, 32, 0).error(), ActivationLayoutError::InvalidBlockSpec);
+    const auto rank3 = must_rank(3);
+    const auto axis2_for_rank3 = must_axis(2, rank3);
+    const auto bad_part_spec = ActivationPartSpec::make({
+        .identity = id1,
+        .block_spec = must_block(0, 1, 4),
+        .rank = rank2,
+        .token_axis = axis2_for_rank3,
+        .dimensions = {4, 2, 1, 1},
+    });
+    ASSERT_FALSE(bad_part_spec.has_value());
+    EXPECT_EQ(bad_part_spec.error(), ActivationLayoutError::InvalidTokenAxis);
+
+    const auto bad_block_size = ActivationBlockSpec::make(0, 0, 4);
+    ASSERT_FALSE(bad_block_size.has_value());
+    EXPECT_EQ(bad_block_size.error(), ActivationLayoutError::InvalidBlockSpec);
+    const auto bad_block_bytes = ActivationBlockSpec::make(0, 32, 0);
+    ASSERT_FALSE(bad_block_bytes.has_value());
+    EXPECT_EQ(bad_block_bytes.error(), ActivationLayoutError::InvalidBlockSpec);
 
     const auto q4 = must_block(2, 32, 18);
-    EXPECT_EQ(q4.row_bytes(0).error(), ActivationLayoutError::DimensionMismatch);
-    EXPECT_EQ(q4.row_bytes(-32).error(), ActivationLayoutError::DimensionMismatch);
-    EXPECT_EQ(q4.row_bytes(33).error(), ActivationLayoutError::UnalignedWidth);
+    const auto row_zero = q4.row_bytes(0);
+    ASSERT_FALSE(row_zero.has_value());
+    EXPECT_EQ(row_zero.error(), ActivationLayoutError::DimensionMismatch);
+    const auto row_neg = q4.row_bytes(-32);
+    ASSERT_FALSE(row_neg.has_value());
+    EXPECT_EQ(row_neg.error(), ActivationLayoutError::DimensionMismatch);
+    const auto row_unaligned = q4.row_bytes(33);
+    ASSERT_FALSE(row_unaligned.has_value());
+    EXPECT_EQ(row_unaligned.error(), ActivationLayoutError::UnalignedWidth);
     EXPECT_EQ(q4.row_bytes(64).value_or(0), 36U);
 
     const auto huge_block = must_block(9, 1, std::numeric_limits<std::uint64_t>::max() / 2);
-    EXPECT_EQ(huge_block.row_bytes(4).error(), ActivationLayoutError::ByteCountOverflow);
+    const auto row_overflow = huge_block.row_bytes(4);
+    ASSERT_FALSE(row_overflow.has_value());
+    EXPECT_EQ(row_overflow.error(), ActivationLayoutError::ByteCountOverflow);
 }
 
 TEST(ActivationBoundarySpec, ValidatesVersionEmptyTooManyPartsAndDuplicates) {
@@ -207,39 +247,49 @@ TEST(ActivationBoundarySpec, ValidatesVersionEmptyTooManyPartsAndDuplicates) {
     const auto axis1 = must_axis(1, rank2);
     const auto fid = make_id(0xF0);
 
-    const ActivationPartSpec part_a{
+    const ActivationPartSpec part_a = must_part_spec({
         .identity = make_id(1),
         .block_spec = f32,
         .rank = rank2,
         .token_axis = axis1,
         .optional = false,
         .dimensions = {64, -1, 1, 1},
-    };
-    EXPECT_EQ(ActivationBoundarySpec::make(1, fid, std::span{&part_a, 1}).error(),
-              ActivationLayoutError::InvalidDescriptorVersion);
-    EXPECT_EQ(ActivationBoundarySpec::make(skippy::kActivationBoundaryDescVersion, fid, {}).error(),
-              ActivationLayoutError::EmptyFrontier);
+    });
+    const auto bad_ver = ActivationBoundarySpec::make(1, fid, std::span{&part_a, 1});
+    ASSERT_FALSE(bad_ver.has_value());
+    EXPECT_EQ(bad_ver.error(), ActivationLayoutError::InvalidDescriptorVersion);
+    const auto empty_parts =
+        ActivationBoundarySpec::make(skippy::kActivationBoundaryDescVersion, fid, {});
+    ASSERT_FALSE(empty_parts.has_value());
+    EXPECT_EQ(empty_parts.error(), ActivationLayoutError::EmptyFrontier);
 
     const std::array<ActivationPartSpec, 2> dup_parts{part_a, part_a};
-    EXPECT_EQ(ActivationBoundarySpec::make(skippy::kActivationBoundaryDescVersion, fid, dup_parts)
-                  .error(),
-              ActivationLayoutError::DuplicateIdentity);
+    const auto dup_res =
+        ActivationBoundarySpec::make(skippy::kActivationBoundaryDescVersion, fid, dup_parts);
+    ASSERT_FALSE(dup_res.has_value());
+    EXPECT_EQ(dup_res.error(), ActivationLayoutError::DuplicateIdentity);
 
     std::vector<ActivationPartSpec> seventeen;
     for (std::uint8_t i = 0; i < 17; ++i) {
-        ActivationPartSpec p = part_a;
-        p.identity = make_id(static_cast<std::uint8_t>(i + 1));
-        seventeen.push_back(p);
+        seventeen.push_back(must_part_spec({
+            .identity = make_id(static_cast<std::uint8_t>(i + 1)),
+            .block_spec = f32,
+            .rank = rank2,
+            .token_axis = axis1,
+            .optional = false,
+            .dimensions = {64, -1, 1, 1},
+        }));
     }
-    EXPECT_EQ(ActivationBoundarySpec::make(skippy::kActivationBoundaryDescVersion, fid, seventeen)
-                  .error(),
-              ActivationLayoutError::TooManyParts);
+    const auto too_many_res =
+        ActivationBoundarySpec::make(skippy::kActivationBoundaryDescVersion, fid, seventeen);
+    ASSERT_FALSE(too_many_res.has_value());
+    EXPECT_EQ(too_many_res.error(), ActivationLayoutError::TooManyParts);
 
     const auto valid = ActivationBoundarySpec::make(skippy::kActivationBoundaryDescVersion, fid,
                                                     std::span{&part_a, 1});
     ASSERT_TRUE(valid.has_value());
     EXPECT_EQ(valid->parts().size(), 1U);
-    EXPECT_EQ(valid->parts()[0].dimensions[1], -1);
+    EXPECT_EQ(valid->parts()[0].dimensions()[1], -1);
 }
 
 TEST(ActivationPackedLayout, ComputesStridesAndRejectsInvalidWidthsOrOverflow) {
@@ -303,24 +353,24 @@ TEST(ActivationInputValidation, CoversSourceStageValidFramesAndAllRejectionPaths
     const auto id_unplanned_req = make_id(0x05);
 
     const std::array<ActivationPartSpec, 3> boundary_parts{{
-        {.identity = id_hidden,
-         .block_spec = f32,
-         .rank = rank2,
-         .token_axis = axis1,
-         .optional = false,
-         .dimensions = {8, -1, 1, 1}},
-        {.identity = id_aux,
-         .block_spec = q4,
-         .rank = rank3,
-         .token_axis = axis2,
-         .optional = false,
-         .dimensions = {64, 2, -1, 1}},
-        {.identity = id_opt,
-         .block_spec = f16,
-         .rank = rank2,
-         .token_axis = axis1,
-         .optional = true,
-         .dimensions = {4, -1, 1, 1}},
+        must_part_spec({.identity = id_hidden,
+                        .block_spec = f32,
+                        .rank = rank2,
+                        .token_axis = axis1,
+                        .optional = false,
+                        .dimensions = {8, -1, 1, 1}}),
+        must_part_spec({.identity = id_aux,
+                        .block_spec = q4,
+                        .rank = rank3,
+                        .token_axis = axis2,
+                        .optional = false,
+                        .dimensions = {64, 2, -1, 1}}),
+        must_part_spec({.identity = id_opt,
+                        .block_spec = f16,
+                        .rank = rank2,
+                        .token_axis = axis1,
+                        .optional = true,
+                        .dimensions = {4, -1, 1, 1}}),
     }};
     const auto boundary =
         must_boundary(skippy::kActivationBoundaryDescVersion, fid, boundary_parts);
@@ -343,7 +393,6 @@ TEST(ActivationInputValidation, CoversSourceStageValidFramesAndAllRejectionPaths
                           std::optional<ActivationIdentity> frame_fid = std::nullopt) {
         return ActivationFrameDescriptor::from_spec({
             .version = version,
-            .producer_stage_index = 0,
             .layer_start = 0,
             .layer_end = layer_end,
             .token_count = tok,
@@ -436,6 +485,13 @@ TEST(ActivationInputValidation, CoversSourceStageValidFramesAndAllRejectionPaths
         cases.push_back({"unaligned_width", false, true,
                          make_frame({part_hidden, unaligned}, required_bytes), required_bytes, 3, 1,
                          8, ActivationLayoutError::UnalignedWidth});
+    }
+    {
+        auto bad_axis_part = part_hidden;
+        bad_axis_part.token_axis = axis2;
+        cases.push_back({"part_descriptor_axis_oob", false, true,
+                         make_frame({bad_axis_part, part_aux}, required_bytes), required_bytes, 3,
+                         1, 8, ActivationLayoutError::InvalidTokenAxis});
     }
     {
         auto bad_stride = part_hidden;
@@ -532,7 +588,6 @@ TEST(ActivationOutputPlanning, ResolvesDynamicDimsForwardsOptionalsAndChecksCapa
     // Non-emitting stage returns an empty descriptor with zero payload bytes.
     OutputFramePlanRequest non_emitting_req;
     non_emitting_req.emits_activation_frame = false;
-    non_emitting_req.producer_stage_index = 1;
     non_emitting_req.layer_start = 8;
     non_emitting_req.layer_end = 16;
     non_emitting_req.token_count = 4;
@@ -545,18 +600,18 @@ TEST(ActivationOutputPlanning, ResolvesDynamicDimsForwardsOptionalsAndChecksCapa
     // Boundary with dynamic width on part A (forwarded from input) and dynamic dim on part B (from
     // resolved_parts).
     const std::array<ActivationPartSpec, 2> out_specs{{
-        {.identity = id_a,
-         .block_spec = f32,
-         .rank = rank2,
-         .token_axis = axis1,
-         .optional = false,
-         .dimensions = {-1, -1, 1, 1}},
-        {.identity = id_b,
-         .block_spec = q4,
-         .rank = rank2,
-         .token_axis = axis1,
-         .optional = false,
-         .dimensions = {-1, -1, 1, 1}},
+        must_part_spec({.identity = id_a,
+                        .block_spec = f32,
+                        .rank = rank2,
+                        .token_axis = axis1,
+                        .optional = false,
+                        .dimensions = {-1, -1, 1, 1}}),
+        must_part_spec({.identity = id_b,
+                        .block_spec = q4,
+                        .rank = rank2,
+                        .token_axis = axis1,
+                        .optional = false,
+                        .dimensions = {-1, -1, 1, 1}}),
     }};
     const auto boundary = must_boundary(skippy::kActivationBoundaryDescVersion, fid, out_specs);
 
@@ -580,12 +635,12 @@ TEST(ActivationOutputPlanning, ResolvesDynamicDimsForwardsOptionalsAndChecksCapa
     OutputFramePlanRequest unresolved_req;
     unresolved_req.output_boundary = std::cref(boundary);
     unresolved_req.emits_activation_frame = true;
-    unresolved_req.producer_stage_index = 0;
     unresolved_req.layer_start = 0;
     unresolved_req.layer_end = 8;
     unresolved_req.token_count = 5;
     unresolved_req.input_desc = std::cref(input_desc);
     const auto unresolved = skippy::plan_output_activation_frame(unresolved_req);
+    ASSERT_FALSE(unresolved.has_value());
     EXPECT_EQ(unresolved.error(), ActivationLayoutError::UnresolvedDynamicDimension);
 
     // Full plan: resolves id_a=16x5 (320 B), id_b=64x5 (180 B), forwards id_opt_in (40 B), appends
@@ -594,7 +649,6 @@ TEST(ActivationOutputPlanning, ResolvesDynamicDimsForwardsOptionalsAndChecksCapa
     OutputFramePlanRequest plan_req;
     plan_req.output_boundary = std::cref(boundary);
     plan_req.emits_activation_frame = true;
-    plan_req.producer_stage_index = 0;
     plan_req.layer_start = 0;
     plan_req.layer_end = 8;
     plan_req.token_count = 5;
@@ -618,6 +672,7 @@ TEST(ActivationOutputPlanning, ResolvesDynamicDimsForwardsOptionalsAndChecksCapa
     // Capacity 1 byte short fails with BufferTooSmall.
     plan_req.output_capacity = expected_total - 1;
     const auto too_small = skippy::plan_output_activation_frame(plan_req);
+    ASSERT_FALSE(too_small.has_value());
     EXPECT_EQ(too_small.error(), ActivationLayoutError::BufferTooSmall);
 
     // Exceeding kMaxActivationParts via pending optionals fails with TooManyParts.
@@ -629,6 +684,7 @@ TEST(ActivationOutputPlanning, ResolvesDynamicDimsForwardsOptionalsAndChecksCapa
     plan_req.output_capacity = std::nullopt;
     plan_req.pending_optional_parts = fifteen_optionals;
     const auto too_many = skippy::plan_output_activation_frame(plan_req);
+    ASSERT_FALSE(too_many.has_value());
     EXPECT_EQ(too_many.error(), ActivationLayoutError::TooManyParts);
 
     // Total output payload overflow via pending optional part fails with ByteCountOverflow.
@@ -636,6 +692,7 @@ TEST(ActivationOutputPlanning, ResolvesDynamicDimsForwardsOptionalsAndChecksCapa
     overflow_opt.payload_bytes = std::numeric_limits<std::uint64_t>::max();
     plan_req.pending_optional_parts = std::span{&overflow_opt, 1};
     const auto overflow_plan = skippy::plan_output_activation_frame(plan_req);
+    ASSERT_FALSE(overflow_plan.has_value());
     EXPECT_EQ(overflow_plan.error(), ActivationLayoutError::ByteCountOverflow);
 
     // Payload slice lookup.
@@ -651,12 +708,14 @@ TEST(ActivationOutputPlanning, ResolvesDynamicDimsForwardsOptionalsAndChecksCapa
 
     const auto short_slice =
         skippy::activation_part_payload(*planned, std::span{bytes}.first(400), planned->parts()[1]);
+    ASSERT_FALSE(short_slice.has_value());
     EXPECT_EQ(short_slice.error(), ActivationLayoutError::PayloadRangeError);
 
     auto out_of_desc = planned->parts()[1];
     out_of_desc.payload_offset = expected_total;
-    EXPECT_EQ(skippy::activation_part_payload(*planned, bytes, out_of_desc).error(),
-              ActivationLayoutError::PayloadRangeError);
+    const auto out_slice = skippy::activation_part_payload(*planned, bytes, out_of_desc);
+    ASSERT_FALSE(out_slice.has_value());
+    EXPECT_EQ(out_slice.error(), ActivationLayoutError::PayloadRangeError);
 }
 
 // ---- Batch compatibility & token offset tests -----------------------------

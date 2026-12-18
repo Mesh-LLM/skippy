@@ -774,6 +774,80 @@ TEST(ResidentPrefixTable, SaveIdempotencyConflictMatchesBytesAndDrop) {
     EXPECT_EQ(drop_missing.error(), CheckpointPoolError::SequenceNotFound);
 }
 
+TEST(ResidentPrefixTable, AttentionOnlyEntryUpgradesToBufferOrCellOnMatchingTokens) {
+    constexpr std::size_t kBufSize = 128;
+    CheckpointPool pool{kBufSize};
+    ASSERT_TRUE(pool.reserve(PoolReserveSpec{.limit = 2, .warm = 2}).has_value());
+    ResidentPrefixTable table{std::move(pool), ResidentCellBudget{1}};
+
+    const CacheSeqId buf_seq = cache_seq(2, 1);
+    const CacheSeqId cell_seq = cache_seq(3, 1);
+    const auto buf_tokens = make_tokens({10, 20, 30});
+    const auto cell_tokens = make_tokens({40, 50});
+    const CheckpointByteCount cell_bytes = CheckpointByteCount::from_size(kBufSize);
+
+    // Upgrade attention-only entry with matching tokens to pooled buffer.
+    ASSERT_TRUE(table.save_attention_only(buf_seq, buf_tokens).has_value());
+    EXPECT_FALSE(table.checkpoint_bytes_of(buf_seq).has_value());
+    EXPECT_TRUE(table.matches_tokens(buf_seq, make_tokens({10, 20})));
+
+    auto upgrade_buf = table.pool().take();
+    ASSERT_TRUE(upgrade_buf.has_value());
+    std::ranges::fill(upgrade_buf->bytes(), std::byte{0x3C});
+    EXPECT_EQ(table.pool().free_count(), 1U);
+
+    ASSERT_TRUE(table.save_with_buffer(buf_seq, buf_tokens, std::move(*upgrade_buf)).has_value());
+    EXPECT_EQ(table.pool().free_count(), 1U);
+    const auto stored_view = table.checkpoint_bytes_of(buf_seq);
+    ASSERT_TRUE(stored_view.has_value());
+    EXPECT_EQ(stored_view->size(), kBufSize);
+    EXPECT_TRUE(
+        std::ranges::all_of(*stored_view, [](std::byte b) { return b == std::byte{0x3C}; }));
+    EXPECT_TRUE(table.matches_tokens(buf_seq, buf_tokens));
+    EXPECT_FALSE(table.matches_tokens(buf_seq, make_tokens({10, 20})));
+
+    // Cross-mode save (cell on buffer-backed entry) is rejected without taking budget.
+    const auto cross_cell = table.save_with_cell(buf_seq, buf_tokens, cell_bytes);
+    ASSERT_FALSE(cross_cell.has_value());
+    EXPECT_EQ(cross_cell.error(), CheckpointPoolError::SequenceConflict);
+    EXPECT_EQ(table.cell_budget().held(), 0U);
+
+    // Exhausted cell budget leaves attention-only entry unchanged on attempted upgrade.
+    ASSERT_TRUE(table.save_attention_only(cell_seq, cell_tokens).has_value());
+    const CacheSeqId holder_seq = cache_seq(4, 1);
+    ASSERT_TRUE(table.save_with_cell(holder_seq, make_tokens({99}), cell_bytes).has_value());
+    EXPECT_EQ(table.cell_budget().held(), 1U);
+
+    const auto exhausted_upgrade = table.save_with_cell(cell_seq, cell_tokens, cell_bytes);
+    ASSERT_FALSE(exhausted_upgrade.has_value());
+    EXPECT_EQ(exhausted_upgrade.error(), CheckpointPoolError::ExhaustedResidentCells);
+    EXPECT_FALSE(table.resident_cell_of(cell_seq).has_value());
+    EXPECT_TRUE(table.matches_tokens(cell_seq, make_tokens({40})));
+
+    // Release budget and upgrade attention-only entry to shared resident cell.
+    ASSERT_TRUE(table.drop(holder_seq).has_value());
+    EXPECT_EQ(table.cell_budget().held(), 0U);
+    ASSERT_TRUE(table.save_with_cell(cell_seq, cell_tokens, cell_bytes).has_value());
+    EXPECT_EQ(table.cell_budget().held(), 1U);
+    EXPECT_EQ(table.resident_cell_of(cell_seq), cell_bytes);
+    EXPECT_FALSE(table.matches_tokens(cell_seq, make_tokens({40})));
+    EXPECT_TRUE(table.matches_tokens(cell_seq, cell_tokens));
+
+    // Cross-mode save (buffer on cell-backed entry) recycles buffer and rejects conflict.
+    auto cross_buf = table.pool().take();
+    ASSERT_TRUE(cross_buf.has_value());
+    const auto cross_buf_res = table.save_with_buffer(cell_seq, cell_tokens, std::move(*cross_buf));
+    ASSERT_FALSE(cross_buf_res.has_value());
+    EXPECT_EQ(cross_buf_res.error(), CheckpointPoolError::SequenceConflict);
+    EXPECT_EQ(table.pool().free_count(), 1U);
+
+    // Dropping upgraded entries returns both buffer and cell budget.
+    ASSERT_TRUE(table.drop(buf_seq).has_value());
+    EXPECT_EQ(table.pool().free_count(), 2U);
+    ASSERT_TRUE(table.drop(cell_seq).has_value());
+    EXPECT_EQ(table.cell_budget().held(), 0U);
+}
+
 TEST(ResidentPrefixTable, TokenViewBorrowStressUnderAsan) {
     ResidentPrefixTable table{CheckpointPool{64}, ResidentCellBudget{0}};
     const CacheSeqId pinned_seq = cache_seq(2, 1);

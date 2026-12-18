@@ -57,7 +57,7 @@ resolve_pending_draft_sync(const MtpSyncSpec& spec, SessionPosition token_end) n
     if (matched) {
         out.disposition = MtpPendingDraftDisposition::KeepAcceptedFirstPruneTail;
         out.should_prune_memory =
-            !spec.capabilities.shares_target_memory() && (pending.end_pos() > *next_after_draft);
+            !spec.capabilities.shares_target_memory && (pending.end_pos() > *next_after_draft);
         out.prune_from_pos = *next_after_draft;
         out.effective_next_pos = std::max(spec.next_pos, *next_after_draft);
         return out;
@@ -87,29 +87,44 @@ build_sync_decode_rows(const MtpSyncSpec& spec, SessionPosition effective_next_p
 
     std::vector<MtpSyncDecodeRow> rows;
     const std::size_t decode_count = spec.token_count - first_index;
-    const bool chain_at_same_position = spec.capabilities.chains_at_same_position();
-    if (!spec.capabilities.shares_target_memory() && decode_count > 0U) {
+    const bool chain_at_same_position =
+        (spec.capabilities.chaining_mode() == MtpChainingMode::ChainedSamePosition);
+    if (!spec.capabilities.shares_target_memory && decode_count > 0U) {
         rows.reserve(decode_count);
+        std::expected<void, MtpDraftError> row_status{};
         const auto row_indices = std::views::iota(std::size_t{0}, decode_count);
-        std::ranges::transform(
-            row_indices, std::back_inserter(rows), [&](std::size_t out_i) noexcept {
-                const std::size_t src_i = first_index + out_i;
-                const std::size_t raw_pos = spec.token_start.as_size() + src_i;
-                const auto pos_i32 = static_cast<std::int32_t>(raw_pos); // bounded by: <= INT32_MAX
-                const auto row_pos = SessionPosition::make(pos_i32);
-                const bool uses_pending = (src_i == 0U);
-                std::int32_t target_row = -1;
-                if (!uses_pending) {
-                    target_row = static_cast<std::int32_t>(src_i - 1U); // bounded by: < INT32_MAX
+        (void)std::ranges::find_if(row_indices, [&](std::size_t out_i) {
+            const std::size_t src_i = first_index + out_i;
+            const auto pos_i32 = narrow<std::int32_t>(spec.token_start.as_size() + src_i);
+            if (!pos_i32.has_value()) {
+                row_status = std::unexpected(MtpDraftError::PositionOverflow);
+                return true;
+            }
+            const auto row_pos = SessionPosition::make(*pos_i32);
+            if (!row_pos.has_value()) {
+                row_status = std::unexpected(MtpDraftError::PositionOverflow);
+                return true;
+            }
+            std::optional<MtpBatchRow> target_row = std::nullopt;
+            if (src_i > 0U) {
+                const auto row_idx = MtpBatchRow::from_index(src_i - 1U);
+                if (!row_idx.has_value()) {
+                    row_status = std::unexpected(MtpDraftError::InvalidBatchCount);
+                    return true;
                 }
-                return MtpSyncDecodeRow{
-                    .src_index = src_i,
-                    .pos = row_pos.value_or(spec.token_start),
-                    .uses_pending_hidden = uses_pending,
-                    .target_hidden_row = target_row,
-                    .request_logits = chain_at_same_position && (out_i + 1U == decode_count),
-                };
+                target_row = *row_idx;
+            }
+            rows.push_back(MtpSyncDecodeRow{
+                .src_index = src_i,
+                .pos = *row_pos,
+                .target_hidden_row = target_row,
+                .request_logits = chain_at_same_position && (out_i + 1U == decode_count),
             });
+            return false;
+        });
+        if (!row_status.has_value()) {
+            return std::unexpected(row_status.error());
+        }
     }
     return std::pair<SessionPosition, std::vector<MtpSyncDecodeRow>>{*decode_start_pos,
                                                                      std::move(rows)};
@@ -229,8 +244,8 @@ MtpPrefixState::append_recent_hidden_row(std::span<const float> row) {
 
 void MtpPrefixState::abort_remember_recent_hidden() noexcept { recent_hidden_.clear(); }
 
-MtpTrimDecision MtpPrefixState::apply_trim(SessionPosition target, bool single_head,
-                                           bool shares_target_memory) noexcept {
+MtpTrimDecision MtpPrefixState::apply_trim(SessionPosition target,
+                                           const MtpRuntimeCapabilities& capabilities) noexcept {
     std::optional<std::span<const float>> seed = std::nullopt;
     if (target > SessionPosition::zero()) {
         const auto prev_pos = SessionPosition::make(to_i32(target) - 1);
@@ -238,8 +253,9 @@ MtpTrimDecision MtpPrefixState::apply_trim(SessionPosition target, bool single_h
             seed = recent_hidden_at(*prev_pos);
         }
     }
+    const bool single_head = !capabilities.chains_heads();
     const bool keep_prefix = single_head && prefix_valid_ && seed.has_value() &&
-                             next_pos_ >= target && !shares_target_memory &&
+                             next_pos_ >= target && !capabilities.shares_target_memory &&
                              pending_hidden_.size() == hidden_width_.as_size();
     if (!keep_prefix) {
         clear(target);
@@ -309,9 +325,9 @@ std::expected<MtpSyncPlan, MtpDraftError> MtpSyncPlan::make(const MtpSyncSpec& s
     if (!token_end.has_value()) {
         return std::unexpected(MtpDraftError::PositionOverflow);
     }
-    const auto last_row = narrow<std::int32_t>(spec.token_count - 1U);
+    const auto last_row = MtpBatchRow::from_index(spec.token_count - 1U);
     if (!last_row.has_value()) {
-        return std::unexpected(MtpDraftError::InvalidBatchCount);
+        return std::unexpected(last_row.error());
     }
 
     const MtpChainingMode mode = spec.capabilities.chaining_mode();
@@ -320,7 +336,7 @@ std::expected<MtpSyncPlan, MtpDraftError> MtpSyncPlan::make(const MtpSyncSpec& s
         return MtpSyncPlan{State{
             .action = MtpSyncAction::PrimePendingHidden,
             .chaining_mode = mode,
-            .should_prune_memory = has_forward_gap && !spec.capabilities.shares_target_memory(),
+            .should_prune_memory = has_forward_gap && !spec.capabilities.shares_target_memory,
             .prune_from_pos = SessionPosition::zero(),
             .result_next_pos = *token_end,
             .capture_last_row = *last_row,
@@ -363,7 +379,7 @@ MtpProposePlan::make(const MtpProposeSpec& spec) noexcept {
             .mode = MtpProposeMode::Skip,
             .chaining_mode = chaining,
             .draft_limit = MtpDraftCount::zero(),
-            .shares_target_memory = spec.capabilities.shares_target_memory(),
+            .shares_target_memory = spec.capabilities.shares_target_memory,
             .should_advance_pos = false,
             .needs_trim_before_propose = false,
             .resume_pos = spec.resume_pos,
@@ -379,7 +395,7 @@ MtpProposePlan::make(const MtpProposeSpec& spec) noexcept {
             .mode = MtpProposeMode::Skip,
             .chaining_mode = chaining,
             .draft_limit = MtpDraftCount::zero(),
-            .shares_target_memory = spec.capabilities.shares_target_memory(),
+            .shares_target_memory = spec.capabilities.shares_target_memory,
             .should_advance_pos = false,
             .needs_trim_before_propose = false,
             .resume_pos = spec.resume_pos,
@@ -397,7 +413,7 @@ MtpProposePlan::make(const MtpProposeSpec& spec) noexcept {
             .mode = MtpProposeMode::Skip,
             .chaining_mode = chaining,
             .draft_limit = limit,
-            .shares_target_memory = spec.capabilities.shares_target_memory(),
+            .shares_target_memory = spec.capabilities.shares_target_memory,
             .should_advance_pos = false,
             .needs_trim_before_propose = false,
             .resume_pos = spec.resume_pos,
@@ -415,11 +431,11 @@ MtpProposePlan::make(const MtpProposeSpec& spec) noexcept {
     }
 
     const bool chains_heads = spec.capabilities.chains_heads();
-    const bool chains_same_pos = spec.capabilities.chains_at_same_position();
+    const bool chains_same_pos = (chaining == MtpChainingMode::ChainedSamePosition);
     const MtpProposeMode mode = (chains_heads && !chains_same_pos)
                                     ? MtpProposeMode::ChainedPrefixRows
                                     : MtpProposeMode::SingleRowIterative;
-    const bool shares_target_memory = spec.capabilities.shares_target_memory();
+    const bool shares_target_memory = spec.capabilities.shares_target_memory;
     const bool should_advance_pos = !shares_target_memory && !chains_same_pos;
 
     return MtpProposePlan{Raw{
@@ -453,7 +469,7 @@ MtpProposePlan::make_after_row(const MtpProposeAfterRowSpec& spec) noexcept {
             .mode = MtpProposeMode::Skip,
             .chaining_mode = spec.base.capabilities.chaining_mode(),
             .draft_limit = MtpDraftCount::zero(),
-            .shares_target_memory = spec.base.capabilities.shares_target_memory(),
+            .shares_target_memory = spec.base.capabilities.shares_target_memory,
             .should_advance_pos = false,
             .needs_trim_before_propose = false,
             .resume_pos = *anchor_end,

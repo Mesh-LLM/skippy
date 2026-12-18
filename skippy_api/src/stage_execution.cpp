@@ -24,8 +24,6 @@ namespace {
     switch (err) {
     case ActivationLayoutError::InvalidTokenAxis: return StageExecutionError::InvalidTokenAxis;
     case ActivationLayoutError::BufferTooSmall: return StageExecutionError::OutputCapacityTooSmall;
-    case ActivationLayoutError::IncompatibleBatchPart:
-        return StageExecutionError::IncompatibleBatchFrontier;
     case ActivationLayoutError::EmptyFrontier:
     case ActivationLayoutError::TooManyParts:
     case ActivationLayoutError::DuplicateIdentity:
@@ -249,7 +247,7 @@ plan_frontier_part(const ActivationFrameDescriptor& first_desc,
                    std::span<const BatchIterationItem> items,
                    std::span<const std::size_t> token_offsets,
                    const ActivationBoundarySpec& boundary, std::size_t part_index) {
-    const ActivationIdentity planned_id = boundary.parts()[part_index].identity;
+    const ActivationIdentity planned_id = boundary.parts()[part_index].identity();
     const std::optional<std::size_t> first_idx =
         find_activation_part(first_desc.parts(), planned_id);
     if (!first_idx.has_value()) {
@@ -257,6 +255,9 @@ plan_frontier_part(const ActivationFrameDescriptor& first_desc,
     }
     const ActivationPartDescriptor& first = first_desc.parts()[*first_idx];
     const std::size_t token_axis = first.token_axis.as_index();
+    if (token_axis >= first.rank.as_index()) {
+        return std::unexpected(StageExecutionError::InvalidTokenAxis);
+    }
     const std::optional<std::size_t> inner_bytes =
         narrow<std::size_t>(first.byte_strides[token_axis]);
     if (!inner_bytes.has_value() || *inner_bytes == 0U) {
@@ -282,20 +283,32 @@ plan_frontier_part(const ActivationFrameDescriptor& first_desc,
         return std::unexpected(StageExecutionError::InvalidActivationLayout);
     }
 
+    std::array<std::int64_t, kMaxActivationDims> combined_dimensions = first.dimensions;
+    combined_dimensions[token_axis] = *total_tokens_i64;
+    const std::expected<PackedPartLayout, ActivationLayoutError> combined_layout =
+        compute_packed_part_layout(first.block_spec, first.rank, combined_dimensions);
+    if (!combined_layout.has_value()) {
+        return std::unexpected(map_layout_error(combined_layout.error()));
+    }
+    const std::optional<std::size_t> total_payload_bytes =
+        narrow<std::size_t>(combined_layout->payload_bytes);
+    if (!total_payload_bytes.has_value() || *total_payload_bytes != *combined_bytes) {
+        return std::unexpected(StageExecutionError::InvalidActivationLayout);
+    }
+
     BatchFrontierPartPlan plan{
         .identity = first.identity,
         .block_spec = first.block_spec,
         .rank = first.rank,
         .token_axis = first.token_axis,
-        .combined_dimensions = first.dimensions,
-        .byte_strides = first.byte_strides,
-        .total_payload_bytes = *combined_bytes,
+        .combined_dimensions = combined_dimensions,
+        .byte_strides = combined_layout->byte_strides,
+        .total_payload_bytes = *total_payload_bytes,
         .copy_slices = {},
         .sequence_ids = {},
         .sequence_offsets = {},
         .sequence_pos_starts = {},
     };
-    plan.combined_dimensions[token_axis] = *total_tokens_i64;
     plan.sequence_ids.reserve(items.size());
     plan.sequence_offsets.reserve(items.size());
     plan.sequence_pos_starts.reserve(items.size());
@@ -352,7 +365,7 @@ plan_batched_frontier(const BatchStageEnvironment& env, std::span<const BatchIte
 
 struct BatchValidationSummary {
     std::vector<std::size_t> offsets;
-    std::size_t total_tokens = 0;
+    StepTokenCount total_tokens;
     std::size_t sampled_count = 0;
     std::vector<ActivationFrameDescriptor> planned_outputs;
 };
@@ -365,19 +378,16 @@ validate_batch_items_and_environment(const BatchIterationRequest& request) {
 
     std::unordered_set<std::uint64_t> seen_sessions;
     seen_sessions.reserve(request.items.size());
-    BatchValidationSummary summary{
-        .offsets = {},
-        .total_tokens = 0,
-        .sampled_count = 0,
-        .planned_outputs = {},
-    };
-    summary.offsets.reserve(request.items.size() + 1U);
-    summary.offsets.push_back(0U);
+    std::vector<std::size_t> offsets;
+    offsets.reserve(request.items.size() + 1U);
+    offsets.push_back(0U);
+    std::size_t raw_total_tokens = 0;
+    std::size_t sampled_count = 0;
+    std::vector<ActivationFrameDescriptor> planned_outputs;
 
     std::expected<void, StageExecutionError> validation_status{};
     (void)std::ranges::find_if(request.items, [&](const BatchIterationItem& item) {
-        validation_status =
-            validate_batch_item_inputs(env, item, summary.total_tokens, seen_sessions);
+        validation_status = validate_batch_item_inputs(env, item, raw_total_tokens, seen_sessions);
         if (!validation_status.has_value()) return true;
 
         if (item.output_plan.has_value()) {
@@ -391,12 +401,12 @@ validate_batch_items_and_environment(const BatchIterationRequest& request) {
                 validation_status = std::unexpected(StageExecutionError::IncompatibleBatchFrontier);
                 return true;
             }
-            summary.planned_outputs.push_back(*planned_out);
+            planned_outputs.push_back(*planned_out);
         }
 
-        summary.total_tokens += item.token_ids.size();
-        summary.offsets.push_back(summary.total_tokens);
-        if (item.sample_last && request_logits) ++summary.sampled_count;
+        raw_total_tokens += item.token_ids.size();
+        offsets.push_back(raw_total_tokens);
+        if (item.sample_last && request_logits) ++sampled_count;
         return false;
     });
     if (!validation_status.has_value()) return std::unexpected(validation_status.error());
@@ -407,13 +417,21 @@ validate_batch_items_and_environment(const BatchIterationRequest& request) {
     if (request_exports && request.items.size() > 1U && env.is_recurrent_or_hybrid) {
         return std::unexpected(StageExecutionError::ExportBatchDisallowedForRecurrentOrHybrid);
     }
-    if (request_exports && summary.total_tokens > env.n_ubatch) {
-        return std::unexpected(StageExecutionError::ExportBatchExceedsUbatch);
+    const std::expected<StepTokenCount, StageExecutionError> admitted_total =
+        request_exports ? env.ubatch_limit.admit_total(raw_total_tokens)
+                        : StepTokenCount::make(raw_total_tokens);
+    if (!admitted_total.has_value()) {
+        return std::unexpected(admitted_total.error());
     }
-    if (summary.sampled_count > request.sampled_output_capacity) {
+    if (sampled_count > request.sampled_output_capacity) {
         return std::unexpected(StageExecutionError::OutputCapacityTooSmall);
     }
-    return summary;
+    return BatchValidationSummary{
+        .offsets = std::move(offsets),
+        .total_tokens = *admitted_total,
+        .sampled_count = sampled_count,
+        .planned_outputs = std::move(planned_outputs),
+    };
 }
 
 void populate_batch_item_layout(const BatchIterationItem& item, std::size_t req_idx,
@@ -559,7 +577,48 @@ plan_packed_export(const ExportSliceRequest& request, const PackedExportBounds& 
     const std::size_t rank_dims = part.rank.as_index();
     const std::size_t token_axis = part.token_axis.as_index();
 
+    if (tensor.byte_strides[0] != tensor.block_spec.type_bytes()) {
+        return std::unexpected(StageExecutionError::ExportTensorShapeMismatch);
+    }
+    const bool non_token_dims_match = std::ranges::all_of(
+        std::views::iota(std::size_t{0}, rank_dims), [&](std::size_t d) noexcept {
+            return d == token_axis || tensor.dimensions[d] == part.dimensions[d];
+        });
+    if (!non_token_dims_match) {
+        return std::unexpected(StageExecutionError::ExportTensorShapeMismatch);
+    }
+
+    const std::expected<PackedPartLayout, ActivationLayoutError> packed_part =
+        compute_packed_part_layout(part.block_spec, part.rank, part.dimensions);
+    if (!packed_part.has_value()) {
+        return std::unexpected(map_layout_error(packed_part.error()));
+    }
+    const bool part_strides_match = std::ranges::all_of(
+        std::views::iota(std::size_t{0}, rank_dims), [&](std::size_t d) noexcept {
+            return part.byte_strides[d] == packed_part->byte_strides[d];
+        });
+    if (!part_strides_match || part.payload_bytes != packed_part->payload_bytes) {
+        return std::unexpected(StageExecutionError::ExportTensorShapeMismatch);
+    }
+
+    std::size_t expected_outer_count = 1U;
+    bool outer_valid = true;
+    std::ranges::for_each(
+        std::views::iota(token_axis + 1U, rank_dims), [&](std::size_t dim) noexcept {
+            const std::optional<std::size_t> extent = narrow<std::size_t>(part.dimensions[dim]);
+            const std::optional<std::size_t> prod =
+                extent.has_value() ? checked_mul<std::size_t>(expected_outer_count, *extent)
+                                   : std::nullopt;
+            if (!prod.has_value()) {
+                outer_valid = false;
+                return;
+            }
+            expected_outer_count = *prod;
+        });
     const std::size_t outer_count = bounds.part_payload_bytes / bounds.dst_plane_bytes;
+    if (!outer_valid || outer_count != expected_outer_count) {
+        return std::unexpected(StageExecutionError::ExportTensorShapeMismatch);
+    }
     const std::optional<std::size_t> base_src_token_offset =
         checked_mul<std::size_t>(request.request_token_offset, bounds.inner_bytes);
     if (!base_src_token_offset.has_value()) {
@@ -888,21 +947,22 @@ plan_batch_iteration(const BatchIterationRequest& request) {
     auto frontier_parts = plan_batched_frontier(request.env, request.items, summary->offsets);
     if (!frontier_parts.has_value()) return std::unexpected(frontier_parts.error());
 
+    const std::size_t total_tokens = summary->total_tokens.count();
     const auto n_pos_per_embd =
         static_cast<std::size_t>(request.env.n_pos_per_embd); // bounded by: > 0
     const std::optional<std::size_t> total_pos_elems =
-        checked_mul<std::size_t>(summary->total_tokens, n_pos_per_embd);
+        checked_mul<std::size_t>(total_tokens, n_pos_per_embd);
     if (!total_pos_elems.has_value()) {
         return std::unexpected(StageExecutionError::PositionOverflow);
     }
 
     BatchIterationPlan::State state{
         .token_offsets = std::move(summary->offsets),
-        .total_tokens = summary->total_tokens,
-        .flat_tokens = std::vector<Token>(summary->total_tokens),
+        .total_tokens = total_tokens,
+        .flat_tokens = std::vector<Token>(total_tokens),
         .flat_positions = std::vector<std::int32_t>(*total_pos_elems),
-        .flat_sequence_ids = std::vector<SequenceId>(summary->total_tokens),
-        .flat_logits_flags = std::vector<std::uint8_t>(summary->total_tokens, 0U),
+        .flat_sequence_ids = std::vector<SequenceId>(total_tokens),
+        .flat_logits_flags = std::vector<std::uint8_t>(total_tokens, 0U),
         .sampled_request_indices = {},
         .sampled_batch_rows = {},
         .readout_request_indices = {},
@@ -926,12 +986,23 @@ std::expected<ExportSlicePlan, StageExecutionError>
 plan_batched_export_copy(const ExportSliceRequest& request) {
     const ActivationPartDescriptor& part = request.destination_part;
     const ExportTensorGeometry& tensor = request.source_tensor;
+    const std::size_t rank_dims = part.rank.as_index();
     const std::size_t token_axis = part.token_axis.as_index();
 
+    if (token_axis >= rank_dims) {
+        return std::unexpected(StageExecutionError::InvalidTokenAxis);
+    }
     if (request.request_token_count == 0U) {
         return std::unexpected(StageExecutionError::EmptyTokenInput);
     }
     if (tensor.block_spec != part.block_spec) {
+        return std::unexpected(StageExecutionError::ExportTensorShapeMismatch);
+    }
+    const bool dims_positive = std::ranges::all_of(
+        std::views::iota(std::size_t{0}, rank_dims),
+        [&](std::size_t d) noexcept { return part.dimensions[d] > 0 && tensor.dimensions[d] > 0; });
+    if (!dims_positive ||
+        std::cmp_not_equal(part.dimensions[token_axis], request.request_token_count)) {
         return std::unexpected(StageExecutionError::ExportTensorShapeMismatch);
     }
     if (std::cmp_not_equal(tensor.dimensions[token_axis], request.batch_total_tokens) ||

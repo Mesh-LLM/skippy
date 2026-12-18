@@ -1,7 +1,9 @@
 #include "laya.h"
 #include "range_collect.h"
+#include "skippy/narrow.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -149,6 +151,131 @@ LayaSequenceBudget::make(std::int32_t raw_max_len, std::int32_t raw_head_max_len
         });
     }
     return LayaSequenceBudget{max_len, head_max_len, raw_action_classes};
+}
+
+std::optional<std::string_view>
+laya_validate_c_encode_batch(const LayaEncodeBounds& bounds, const laya_batch& batch,
+                             bool has_out_logits, std::size_t logits_cap, bool has_out_act_logits,
+                             std::size_t act_logits_cap) noexcept {
+    if (bounds.n_vocab <= 0 || bounds.n_qtype <= 0 || bounds.n_act <= 0 || bounds.max_len <= 0 ||
+        bounds.max_len > kLayaMaxModelLenCap) {
+        return "invalid laya model hyperparameters";
+    }
+    if (batch.n_tokens <= 0) {
+        return "laya batch.n_tokens must be positive";
+    }
+    if (batch.n_tokens > bounds.max_len) {
+        return "laya batch.n_tokens exceeds model max_len";
+    }
+    if (batch.n_seqs <= 0) {
+        return "laya batch.n_seqs must be positive";
+    }
+
+    struct NullFieldCheck {
+        bool is_null = false;
+        std::string_view error;
+    };
+    const auto ptr_checks = std::to_array<NullFieldCheck>({
+        {.is_null = batch.tokens == nullptr, .error = "laya batch.tokens must not be null"},
+        {.is_null = batch.positions == nullptr, .error = "laya batch.positions must not be null"},
+        {.is_null = batch.seq_id == nullptr, .error = "laya batch.seq_id must not be null"},
+        {.is_null = batch.qtype == nullptr, .error = "laya batch.qtype must not be null"},
+        {.is_null = batch.marker_pos == nullptr, .error = "laya batch.marker_pos must not be null"},
+        {
+            .is_null = batch.marker_mask == nullptr,
+            .error = "laya batch.marker_mask must not be null",
+        },
+        {.is_null = batch.seq_start == nullptr, .error = "laya batch.seq_start must not be null"},
+    });
+    for (const auto& check : ptr_checks) {
+        if (check.is_null) {
+            return check.error;
+        }
+    }
+
+    const auto n_seqs =
+        static_cast<std::size_t>(batch.n_seqs); // bounded by validated batch.n_seqs > 0
+    const auto n_act =
+        static_cast<std::size_t>(bounds.n_act); // bounded by validated bounds.n_act > 0
+    if (!has_out_logits) {
+        return "laya out_logits must not be null";
+    }
+    if (n_act > 0 && !has_out_act_logits) {
+        return "laya out_act_logits must not be null";
+    }
+    if (logits_cap / LAYA_MAX_MARKERS < n_seqs || (n_act > 0 && act_logits_cap / n_act < n_seqs)) {
+        return "laya output buffers are too small";
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string_view>
+laya_validate_encode_batch_payloads(const LayaEncodeBounds& bounds,
+                                    const laya_batch& batch) noexcept {
+    const auto n_tokens =
+        static_cast<std::size_t>(batch.n_tokens); // bounded by validated batch.n_tokens > 0
+    const auto n_seqs =
+        static_cast<std::size_t>(batch.n_seqs); // bounded by validated batch.n_seqs > 0
+    const auto total_markers =
+        skippy::checked_mul(static_cast<std::size_t>(LAYA_MAX_MARKERS), n_seqs);
+    if (!total_markers) {
+        return "laya marker buffer size overflow";
+    }
+
+    const auto out_of_range = [](std::span<const std::int32_t> values,
+                                 std::int32_t upper) noexcept {
+        return std::ranges::any_of(
+            values, [upper](std::int32_t value) noexcept { return value < 0 || value >= upper; });
+    };
+
+    struct BoundCheck {
+        std::span<const std::int32_t> values;
+        std::int32_t upper;
+        std::string_view error;
+    };
+    const auto checks = std::to_array<BoundCheck>({
+        {
+            .values = std::span{batch.tokens, n_tokens},
+            .upper = bounds.n_vocab,
+            .error = "laya batch.tokens contains out-of-range token id",
+        },
+        {
+            .values = std::span{batch.positions, n_tokens},
+            .upper = bounds.max_len,
+            .error = "laya batch.positions contains out-of-range position",
+        },
+        {
+            .values = std::span{batch.seq_id, n_tokens},
+            .upper = batch.n_seqs,
+            .error = "laya batch.seq_id contains out-of-range sequence id",
+        },
+        {
+            .values = std::span{batch.qtype, n_tokens},
+            .upper = bounds.n_qtype,
+            .error = "laya batch.qtype contains out-of-range qtype id",
+        },
+        {
+            .values = std::span{batch.marker_pos, *total_markers},
+            .upper = batch.n_tokens,
+            .error = "laya batch.marker_pos contains out-of-range token index",
+        },
+        {
+            .values = std::span{batch.marker_mask, *total_markers},
+            .upper = 2,
+            .error = "laya batch.marker_mask entries must be 0 or 1",
+        },
+        {
+            .values = std::span{batch.seq_start, n_seqs},
+            .upper = batch.n_tokens,
+            .error = "laya batch.seq_start contains out-of-range token index",
+        },
+    });
+    for (const auto& check : checks) {
+        if (out_of_range(check.values, check.upper)) {
+            return check.error;
+        }
+    }
+    return std::nullopt;
 }
 
 std::expected<std::vector<LayaPackedPass>, LayaFailure>

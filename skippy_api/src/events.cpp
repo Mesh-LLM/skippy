@@ -58,29 +58,6 @@ private:
     CallbackFrame frame_;
 };
 
-class LifecycleGuard {
-public:
-    explicit LifecycleGuard(std::atomic_flag& flag) noexcept : flag_{flag} {
-        // NOLINTNEXTLINE(skippy-no-raw-loops): atomic flag wait-acquire loop for reporter lifecycle serialization
-        while (flag_.test_and_set(std::memory_order_acquire)) {
-            flag_.wait(true, std::memory_order_relaxed);
-        }
-    }
-
-    ~LifecycleGuard() noexcept {
-        flag_.clear(std::memory_order_release);
-        flag_.notify_one();
-    }
-
-    LifecycleGuard(const LifecycleGuard&) = delete;
-    LifecycleGuard& operator=(const LifecycleGuard&) = delete;
-    LifecycleGuard(LifecycleGuard&&) = delete;
-    LifecycleGuard& operator=(LifecycleGuard&&) = delete;
-
-private:
-    std::atomic_flag& flag_;
-};
-
 class InFlightGuard {
 public:
     explicit InFlightGuard(std::atomic<std::size_t>& in_flight) noexcept : in_flight_{in_flight} {}
@@ -127,7 +104,15 @@ RuntimeEventBus::RuntimeEventBus() noexcept {
                           });
 }
 
-RuntimeEventBus::~RuntimeEventBus() noexcept { clear_reporter(); }
+RuntimeEventBus::~RuntimeEventBus() noexcept {
+    if (in_active_callback(*this)) {
+        admitting_.store(false, std::memory_order_seq_cst);
+        return;
+    }
+    quiesce();
+    callback_ = nullptr;
+    user_data_ = nullptr;
+}
 
 void RuntimeEventBus::quiesce() noexcept {
     admitting_.store(false, std::memory_order_seq_cst);
@@ -143,7 +128,6 @@ RuntimeEventBus::set_reporter(RuntimeEventReporter reporter) noexcept {
     if (in_active_callback(*this)) {
         return std::unexpected(EventBusError::ReentrancyForbidden);
     }
-    const LifecycleGuard guard{lifecycle_lock_};
     quiesce();
     callback_ = reporter.callback();
     user_data_ = reporter.user_data();
@@ -151,22 +135,22 @@ RuntimeEventBus::set_reporter(RuntimeEventReporter reporter) noexcept {
     return {};
 }
 
-void RuntimeEventBus::clear_reporter() noexcept {
+ReporterClearOutcome RuntimeEventBus::clear_reporter() noexcept {
     if (in_active_callback(*this)) {
         admitting_.store(false, std::memory_order_seq_cst);
-        return;
+        return ReporterClearOutcome::DeferredReentrant;
     }
-    const LifecycleGuard guard{lifecycle_lock_};
     quiesce();
     callback_ = nullptr;
     user_data_ = nullptr;
+    return ReporterClearOutcome::Quiesced;
 }
 
 bool RuntimeEventBus::has_reporter() const noexcept {
     return admitting_.load(std::memory_order_acquire);
 }
 
-RuntimeEventRecord RuntimeEventBus::make_record(const EventDispatchSpec& spec) noexcept {
+RuntimeEventRecord RuntimeEventBus::make_record(const EventDispatchSpec& spec) const noexcept {
     return RuntimeEventRecord{
         .abi_version = kRuntimeEventAbiVersion,
         .category = spec.category,
@@ -183,7 +167,8 @@ RuntimeEventRecord RuntimeEventBus::make_record(const EventDispatchSpec& spec) n
     };
 }
 
-bool RuntimeEventBus::try_enqueue_ring(const RuntimeEventRecord& record) noexcept {
+std::expected<void, EnqueueError>
+RuntimeEventBus::try_enqueue_ring(const RuntimeEventRecord& record) const noexcept {
     std::size_t pos = enqueue_pos_.load(std::memory_order_relaxed);
     // NOLINTNEXTLINE(skippy-no-raw-loops): Vyukov bounded MPMC ring enqueue CAS retry loop
     for (;;) {
@@ -194,17 +179,17 @@ bool RuntimeEventBus::try_enqueue_ring(const RuntimeEventRecord& record) noexcep
             if (enqueue_pos_.compare_exchange_weak(pos, pos + 1U, std::memory_order_relaxed)) {
                 slot.record = record;
                 slot.seq.store(pos + 1U, std::memory_order_release);
-                return true;
+                return {};
             }
         } else if (diff < 0) {
-            return false;
+            return std::unexpected(EnqueueError::RingFull);
         } else {
             pos = enqueue_pos_.load(std::memory_order_relaxed);
         }
     }
 }
 
-void RuntimeEventBus::dispatch(const EventDispatchSpec& spec) noexcept {
+void RuntimeEventBus::dispatch(const EventDispatchSpec& spec) const noexcept {
     const RuntimeEventRecord record = make_record(spec);
     if (admitting_.load(std::memory_order_acquire)) {
         in_flight_.fetch_add(1, std::memory_order_seq_cst);
@@ -220,21 +205,22 @@ void RuntimeEventBus::dispatch(const EventDispatchSpec& spec) noexcept {
             }
         }
     }
-    if (!try_enqueue_ring(record)) {
+    if (!try_enqueue_ring(record).has_value()) {
         dropped_.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
-bool RuntimeEventBus::enqueue(const EventDispatchSpec& spec) noexcept {
+std::expected<void, EnqueueError>
+RuntimeEventBus::enqueue(const EventDispatchSpec& spec) const noexcept {
     const RuntimeEventRecord record = make_record(spec);
-    if (!try_enqueue_ring(record)) {
+    if (const auto res = try_enqueue_ring(record); !res.has_value()) {
         dropped_.fetch_add(1, std::memory_order_relaxed);
-        return false;
+        return res;
     }
-    return true;
+    return {};
 }
 
-std::optional<RuntimeEventRecord> RuntimeEventBus::try_pop() noexcept {
+std::optional<RuntimeEventRecord> RuntimeEventBus::try_pop() const noexcept {
     std::size_t pos = dequeue_pos_.load(std::memory_order_relaxed);
     // NOLINTNEXTLINE(skippy-no-raw-loops): Vyukov bounded MPMC ring dequeue CAS retry loop
     for (;;) {
@@ -255,9 +241,9 @@ std::optional<RuntimeEventRecord> RuntimeEventBus::try_pop() noexcept {
     }
 }
 
-std::size_t RuntimeEventBus::drain(std::span<RuntimeEventRecord> out) noexcept {
+std::size_t RuntimeEventBus::drain(std::span<RuntimeEventRecord> out) const noexcept {
     std::size_t count = 0;
-    RuntimeEventBus& self = *this;
+    const RuntimeEventBus& self = *this;
     (void)std::ranges::all_of(out, [&self, &count](RuntimeEventRecord& slot) noexcept {
         const auto item = self.try_pop();
         if (!item.has_value()) return false;
@@ -268,10 +254,10 @@ std::size_t RuntimeEventBus::drain(std::span<RuntimeEventRecord> out) noexcept {
     return count;
 }
 
-std::vector<RuntimeEventRecord> RuntimeEventBus::drain(std::size_t max_count) {
+std::vector<RuntimeEventRecord> RuntimeEventBus::drain(std::size_t max_count) const {
     std::vector<RuntimeEventRecord> result;
     result.reserve(std::min(max_count, kEventRingCapacity));
-    RuntimeEventBus& self = *this;
+    const RuntimeEventBus& self = *this;
     (void)std::ranges::all_of(std::views::iota(std::size_t{0}, max_count),
                               [&self, &result](std::size_t) {
                                   const auto item = self.try_pop();

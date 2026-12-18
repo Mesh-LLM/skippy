@@ -30,6 +30,7 @@ using skippy::ActivationFrameDescriptor;
 using skippy::ActivationIdentity;
 using skippy::ActivationPartDescriptor;
 using skippy::ActivationPartRank;
+using skippy::MtpBatchRow;
 using skippy::MtpChainingMode;
 using skippy::MtpDraftCount;
 using skippy::MtpDraftError;
@@ -68,6 +69,11 @@ static_assert(std::is_trivially_copyable_v<MtpHeadDepth>);
 static_assert(!std::is_default_constructible_v<MtpDraftCount>);
 static_assert(!std::is_constructible_v<MtpDraftCount, std::size_t>);
 static_assert(std::is_trivially_copyable_v<MtpDraftCount>);
+
+static_assert(!std::is_default_constructible_v<MtpBatchRow>);
+static_assert(!std::is_constructible_v<MtpBatchRow, std::size_t>);
+static_assert(!std::is_constructible_v<MtpBatchRow, std::int32_t>);
+static_assert(std::is_trivially_copyable_v<MtpBatchRow>);
 
 static_assert(!std::is_default_constructible_v<MtpDraftProposal>);
 static_assert(!std::is_constructible_v<MtpDraftProposal, std::span<const Token>>);
@@ -164,15 +170,15 @@ MtpHeadDepth depth_of(std::uint32_t d) {
     return *hd;
 }
 
-MtpRuntimeCapabilities make_caps(bool available, std::uint32_t depth, bool inkling,
-                                 bool ctx_other_matches, std::int32_t target_w = 4,
+MtpRuntimeCapabilities make_caps(bool available, std::uint32_t depth, bool shares_target_memory,
+                                 bool chains_at_same_position, std::int32_t target_w = 4,
                                  std::int32_t mtp_w = 4) {
     return MtpRuntimeCapabilities{
         .has_mtp_context = available,
         .is_terminal_stage = true,
         .depth = depth_of(depth),
-        .is_inkling_arch = inkling,
-        .ctx_other_matches_target = ctx_other_matches,
+        .shares_target_memory = shares_target_memory,
+        .chains_at_same_position = chains_at_same_position,
         .target_hidden_width = width_of(target_w),
         .mtp_hidden_width = width_of(mtp_w),
         .target_input_width = width_of(target_w),
@@ -180,16 +186,23 @@ MtpRuntimeCapabilities make_caps(bool available, std::uint32_t depth, bool inkli
 }
 
 TEST(MtpDraftTest, HiddenWidthDepthAndDraftProposalValidation) {
-    EXPECT_EQ(MtpHiddenWidth::make(0).error(), MtpDraftError::HiddenWidthMismatch);
-    EXPECT_EQ(MtpHiddenWidth::make(-8).error(), MtpDraftError::HiddenWidthMismatch);
+    const auto width_zero = MtpHiddenWidth::make(0);
+    ASSERT_FALSE(width_zero.has_value());
+    EXPECT_EQ(width_zero.error(), MtpDraftError::HiddenWidthMismatch);
+    const auto width_neg = MtpHiddenWidth::make(-8);
+    ASSERT_FALSE(width_neg.has_value());
+    EXPECT_EQ(width_neg.error(), MtpDraftError::HiddenWidthMismatch);
     const auto w = MtpHiddenWidth::make(4);
     ASSERT_TRUE(w.has_value());
     EXPECT_EQ(w->as_size(), 4U);
     EXPECT_EQ(w->row_bytes(), 4U * sizeof(float));
 
-    EXPECT_EQ(MtpHeadDepth::from_i32(-1).error(), MtpDraftError::InvalidDepthCount);
-    EXPECT_EQ(MtpHeadDepth::make(std::numeric_limits<std::uint32_t>::max()).error(),
-              MtpDraftError::InvalidDepthCount);
+    const auto depth_neg = MtpHeadDepth::from_i32(-1);
+    ASSERT_FALSE(depth_neg.has_value());
+    EXPECT_EQ(depth_neg.error(), MtpDraftError::InvalidDepthCount);
+    const auto depth_huge = MtpHeadDepth::make(std::numeric_limits<std::uint32_t>::max());
+    ASSERT_FALSE(depth_huge.has_value());
+    EXPECT_EQ(depth_huge.error(), MtpDraftError::InvalidDepthCount);
 
     struct DepthStepCase {
         std::size_t step;
@@ -207,8 +220,18 @@ TEST(MtpDraftTest, HiddenWidthDepthAndDraftProposalValidation) {
         EXPECT_EQ(depth_of(c.depth).offset_for_step(c.step), c.expected);
     });
 
-    EXPECT_EQ(MtpDraftCount::make(9).error(), MtpDraftError::DraftLimitExceeded);
+    const auto count_oob = MtpDraftCount::make(9);
+    ASSERT_FALSE(count_oob.has_value());
+    EXPECT_EQ(count_oob.error(), MtpDraftError::DraftLimitExceeded);
     EXPECT_EQ(MtpDraftCount::clamp(99).tokens(), 8U);
+
+    const auto row_oob = MtpBatchRow::from_index(
+        static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()) + 1U);
+    ASSERT_FALSE(row_oob.has_value());
+    EXPECT_EQ(row_oob.error(), MtpDraftError::InvalidBatchCount);
+    const auto row_ok = MtpBatchRow::from_index(3U);
+    ASSERT_TRUE(row_ok.has_value());
+    EXPECT_EQ(row_ok->as_i32(), 3);
 
     const MtpDraftProposal unavail = MtpDraftProposal::unavailable();
     EXPECT_EQ(unavail.version(), 1U);
@@ -216,13 +239,26 @@ TEST(MtpDraftTest, HiddenWidthDepthAndDraftProposalValidation) {
     EXPECT_EQ(unavail.token_count(), 0U);
     EXPECT_THAT(unavail.tokens(), IsEmpty());
 
-    EXPECT_EQ(MtpDraftProposal::make({}).error(), MtpDraftError::EmptyProposal);
+    const auto empty_prop = MtpDraftProposal::make({});
+    ASSERT_FALSE(empty_prop.has_value());
+    EXPECT_EQ(empty_prop.error(), MtpDraftError::EmptyProposal);
     const std::array<Token, 9> nine_tokens{};
-    EXPECT_EQ(MtpDraftProposal::make(nine_tokens).error(), MtpDraftError::DraftLimitExceeded);
+    const auto nine_prop = MtpDraftProposal::make(nine_tokens);
+    ASSERT_FALSE(nine_prop.has_value());
+    EXPECT_EQ(nine_prop.error(), MtpDraftError::DraftLimitExceeded);
     const std::array<Token, 2> bad_tokens{Token{1}, Token{-1}};
-    EXPECT_EQ(MtpDraftProposal::make(bad_tokens).error(), MtpDraftError::InvalidToken);
+    const auto bad_tok_prop = MtpDraftProposal::make(bad_tokens);
+    ASSERT_FALSE(bad_tok_prop.has_value());
+    EXPECT_EQ(bad_tok_prop.error(), MtpDraftError::InvalidToken);
     const std::array<Token, 3> three_tokens{Token{10}, Token{11}, Token{12}};
-    EXPECT_EQ(MtpDraftProposal::make(three_tokens, -1).error(), MtpDraftError::InvalidDuration);
+    const auto bad_dur_prop = MtpDraftProposal::make(three_tokens, -1);
+    ASSERT_FALSE(bad_dur_prop.has_value());
+    EXPECT_EQ(bad_dur_prop.error(), MtpDraftError::InvalidDuration);
+
+    const auto bad_pending =
+        MtpPendingDraft::make({.pos = pos(5), .token = Token{1}, .end_pos = pos(5)});
+    ASSERT_FALSE(bad_pending.has_value());
+    EXPECT_EQ(bad_pending.error(), MtpDraftError::InvalidPosition);
 
     const std::array<Token, 8> eight_tokens{
         Token{1}, Token{2}, Token{3}, Token{4}, Token{5}, Token{6}, Token{7}, Token{8},
@@ -242,24 +278,21 @@ TEST(MtpDraftTest, RuntimeCapabilitiesClassifySharingAndChainingModes) {
         bool expected_avail;
         bool expected_shared;
         bool expected_chains;
-        bool expected_same_pos;
         MtpChainingMode expected_mode;
     };
-    const std::array<ModeCase, 4> kCases{{
-        {make_caps(false, 1, false, false), false, false, false, false,
-         MtpChainingMode::SingleHead},
-        {make_caps(true, 1, false, true), true, true, false, false, MtpChainingMode::SingleHead},
-        {make_caps(true, 4, false, false), true, false, true, false,
-         MtpChainingMode::ChainedAdvancing},
-        // Inkling uses ctx_other only for shared weights; depth caches stay independent.
-        {make_caps(true, 8, true, true), true, false, true, true,
-         MtpChainingMode::ChainedSamePosition},
+    const std::array<ModeCase, 5> kCases{{
+        {make_caps(false, 1, false, false), false, false, false, MtpChainingMode::SingleHead},
+        {make_caps(true, 1, true, false), true, true, false, MtpChainingMode::SingleHead},
+        // Single-head depth ignores same-position flag and stays SingleHead.
+        {make_caps(true, 1, false, true), true, false, false, MtpChainingMode::SingleHead},
+        {make_caps(true, 4, false, false), true, false, true, MtpChainingMode::ChainedAdvancing},
+        // Independent depth caches with same-position chaining.
+        {make_caps(true, 8, false, true), true, false, true, MtpChainingMode::ChainedSamePosition},
     }};
     std::ranges::for_each(kCases, [](const ModeCase& c) {
         EXPECT_EQ(c.caps.available(), c.expected_avail);
-        EXPECT_EQ(c.caps.shares_target_memory(), c.expected_shared);
+        EXPECT_EQ(c.caps.shares_target_memory, c.expected_shared);
         EXPECT_EQ(c.caps.chains_heads(), c.expected_chains);
-        EXPECT_EQ(c.caps.chains_at_same_position(), c.expected_same_pos);
         EXPECT_EQ(c.caps.chaining_mode(), c.expected_mode);
     });
 }
@@ -279,7 +312,9 @@ TEST(MtpDraftTest, PrefixStateRecentRowsTrimAndMoveSafety) {
     EXPECT_FALSE(non_zero->prefix_valid());
 
     const std::array<float, 3> bad_row{1.0F, 2.0F, 3.0F};
-    EXPECT_EQ(state.set_pending_hidden(bad_row).error(), MtpDraftError::InvalidHiddenRowLength);
+    const auto bad_pending_set = state.set_pending_hidden(bad_row);
+    ASSERT_FALSE(bad_pending_set.has_value());
+    EXPECT_EQ(bad_pending_set.error(), MtpDraftError::InvalidHiddenRowLength);
 
     // Record 20 rows starting at pos(10): only the last 16 [14, 30) are retained.
     const auto first_row = state.begin_remember_recent_hidden(pos(10), 20U);
@@ -301,21 +336,26 @@ TEST(MtpDraftTest, PrefixStateRecentRowsTrimAndMoveSafety) {
     ASSERT_TRUE(state.set_pending_hidden(std::array<float, 2>{99.0F, 99.0F}).has_value());
 
     // Trim back to 19: keeps prefix [0, 19) and promotes pos(18) row as pending seed.
-    EXPECT_EQ(state.apply_trim(pos(19), /*single_head=*/true, /*shares_target_memory=*/false),
-              MtpTrimDecision::KeepPrefix);
+    const MtpRuntimeCapabilities single_independent = make_caps(true, 1, false, false);
+    EXPECT_EQ(state.apply_trim(pos(19), single_independent), MtpTrimDecision::KeepPrefix);
     EXPECT_TRUE(state.prefix_valid());
     EXPECT_TRUE(state.has_pending_hidden());
     EXPECT_EQ(state.next_pos(), pos(19));
     EXPECT_EQ(state.recent_hidden_rows(), 5U);
     EXPECT_THAT(state.pending_hidden(), ElementsAre(8.0F, 80.0F));
 
-    // Trim when chained head or sharing memory or outside retained window clears everything.
+    // Trim when sharing target memory clears everything even for single-head depth.
+    EXPECT_EQ(state.apply_trim(pos(18), make_caps(true, 1, true, false)),
+              MtpTrimDecision::ClearAll);
+    EXPECT_FALSE(state.prefix_valid());
+
+    // Trim when chained head clears everything.
     MtpPrefixState moved{std::move(state)};
     EXPECT_FALSE(state.prefix_valid());
     EXPECT_FALSE(state.has_pending_hidden());
     EXPECT_EQ(state.recent_hidden_rows(), 0U);
 
-    EXPECT_EQ(moved.apply_trim(pos(16), /*single_head=*/false, /*shares_target_memory=*/false),
+    EXPECT_EQ(moved.apply_trim(pos(16), make_caps(true, 4, false, false)),
               MtpTrimDecision::ClearAll);
     EXPECT_FALSE(moved.prefix_valid());
     EXPECT_FALSE(moved.has_pending_hidden());
@@ -337,12 +377,13 @@ TEST(MtpDraftTest, SyncPlanHandlesPrimingPendingDraftsAndChainedModes) {
     });
     ASSERT_TRUE(prime.has_value());
     EXPECT_EQ(prime->action(), MtpSyncAction::PrimePendingHidden);
-    EXPECT_EQ(prime->capture_last_row(), 3);
+    ASSERT_TRUE(prime->capture_last_row().has_value());
+    EXPECT_EQ(prime->capture_last_row()->as_i32(), 3);
     EXPECT_EQ(prime->result_next_pos(), pos(8));
     EXPECT_FALSE(prime->should_decode_sidecar());
 
     // Single-head with matching pending draft at pos(4) and end_pos(7): keeps row 0, prunes [5,
-    // -1), and decodes only indices [1, 4).
+    // 7), and decodes only indices [1, 4).
     const auto pending =
         MtpPendingDraft::make({.pos = pos(4), .token = Token{10}, .end_pos = pos(7)});
     ASSERT_TRUE(pending.has_value());
@@ -365,12 +406,13 @@ TEST(MtpDraftTest, SyncPlanHandlesPrimingPendingDraftsAndChainedModes) {
     EXPECT_EQ(accepted_sync->decode_start_pos(), pos(5));
     ASSERT_EQ(accepted_sync->decode_rows().size(), 3U);
     EXPECT_EQ(accepted_sync->decode_rows()[0].src_index, 1U);
-    EXPECT_FALSE(accepted_sync->decode_rows()[0].uses_pending_hidden);
-    EXPECT_EQ(accepted_sync->decode_rows()[0].target_hidden_row, 0);
+    EXPECT_FALSE(accepted_sync->decode_rows()[0].uses_pending_hidden());
+    ASSERT_TRUE(accepted_sync->decode_rows()[0].target_hidden_row.has_value());
+    EXPECT_EQ(accepted_sync->decode_rows()[0].target_hidden_row->as_i32(), 0);
 
-    // Inkling chained mode requests logits only on last row and runs all depth heads.
-    const auto inkling_sync = MtpSyncPlan::make(MtpSyncSpec{
-        .capabilities = make_caps(true, 8, true, true),
+    // Same-position chained mode requests logits only on last row and runs all depth heads.
+    const auto same_pos_sync = MtpSyncPlan::make(MtpSyncSpec{
+        .capabilities = make_caps(true, 8, false, true),
         .token_start = pos(0),
         .token_ids = tokens,
         .token_count = tokens.size(),
@@ -379,18 +421,19 @@ TEST(MtpDraftTest, SyncPlanHandlesPrimingPendingDraftsAndChainedModes) {
         .next_pos = pos(0),
         .pending_draft = *pending,
     });
-    ASSERT_TRUE(inkling_sync.has_value());
-    EXPECT_EQ(inkling_sync->chaining_mode(), MtpChainingMode::ChainedSamePosition);
-    EXPECT_EQ(inkling_sync->pending_disposition(), MtpPendingDraftDisposition::PruneFullWindow);
-    EXPECT_EQ(inkling_sync->sync_depth_count(), 8U);
-    ASSERT_EQ(inkling_sync->decode_rows().size(), 4U);
-    EXPECT_TRUE(inkling_sync->decode_rows()[0].uses_pending_hidden);
-    EXPECT_FALSE(inkling_sync->decode_rows()[0].request_logits);
-    EXPECT_TRUE(inkling_sync->decode_rows()[3].request_logits);
+    ASSERT_TRUE(same_pos_sync.has_value());
+    EXPECT_EQ(same_pos_sync->chaining_mode(), MtpChainingMode::ChainedSamePosition);
+    EXPECT_EQ(same_pos_sync->pending_disposition(), MtpPendingDraftDisposition::PruneFullWindow);
+    EXPECT_EQ(same_pos_sync->sync_depth_count(), 8U);
+    ASSERT_EQ(same_pos_sync->decode_rows().size(), 4U);
+    EXPECT_TRUE(same_pos_sync->decode_rows()[0].uses_pending_hidden());
+    EXPECT_FALSE(same_pos_sync->decode_rows()[0].target_hidden_row.has_value());
+    EXPECT_FALSE(same_pos_sync->decode_rows()[0].request_logits);
+    EXPECT_TRUE(same_pos_sync->decode_rows()[3].request_logits);
 
     // Sharing target memory skips sidecar decode rows.
     const auto shared_sync = MtpSyncPlan::make(MtpSyncSpec{
-        .capabilities = make_caps(true, 1, false, true),
+        .capabilities = make_caps(true, 1, true, false),
         .token_start = pos(0),
         .token_ids = tokens,
         .token_count = tokens.size(),
@@ -469,6 +512,24 @@ TEST(MtpDraftTest, ProposePlanAndActivationInputEmbeddingLookup) {
     EXPECT_EQ(after_row->resume_pos(), pos(12));
     EXPECT_TRUE(after_row->needs_trim_before_propose());
 
+    const auto after_row_skip = MtpProposePlan::make_after_row(MtpProposeAfterRowSpec{
+        .base =
+            MtpProposeSpec{
+                .capabilities = make_caps(true, 1, false, false),
+                .prefix_valid = true,
+                .has_pending_hidden = true,
+                .pending_hidden_size = 4U,
+                .predicted_token = Token{7},
+                .max_draft_tokens = 6U,
+                .resume_pos = pos(14),
+            },
+        .token_start = pos(10),
+        .anchor_row = 4U,
+        .verified_end = pos(14),
+    });
+    ASSERT_TRUE(after_row_skip.has_value());
+    EXPECT_EQ(after_row_skip->mode(), MtpProposeMode::Skip);
+
     // Activation input embedding lookup.
     const auto id = skippy::mtp_input_embedding_identity();
     const auto f32 = ActivationBlockSpec::make(0U, 1U, sizeof(float));
@@ -507,8 +568,8 @@ RC_GTEST_PROP(MtpDraftProperty, PrefixTrimAndSyncPlanHoldBounds, ()) {
     const auto start_val = *rc::gen::inRange<std::int32_t>(0, 100);
     const auto count_val = *rc::gen::inRange<std::size_t>(1, 24);
     const auto depth_val = *rc::gen::inRange<std::uint32_t>(1, 9);
-    const bool inkling = *rc::gen::arbitrary<bool>();
-    const bool shared_ctx = *rc::gen::arbitrary<bool>();
+    const bool shares_target_memory = *rc::gen::arbitrary<bool>();
+    const bool chains_at_same_position = *rc::gen::arbitrary<bool>();
 
     auto state_res = MtpPrefixState::make(width_of(width_val), pos(start_val));
     RC_ASSERT(state_res.has_value());
@@ -525,7 +586,8 @@ RC_GTEST_PROP(MtpDraftProperty, PrefixTrimAndSyncPlanHoldBounds, ()) {
 
     const std::vector<Token> toks(count_val, Token{5});
     const auto plan = MtpSyncPlan::make(MtpSyncSpec{
-        .capabilities = make_caps(true, depth_val, inkling, shared_ctx, width_val, width_val),
+        .capabilities = make_caps(true, depth_val, shares_target_memory, chains_at_same_position,
+                                  width_val, width_val),
         .token_start = pos(start_val),
         .token_ids = toks,
         .token_count = count_val,
@@ -534,7 +596,7 @@ RC_GTEST_PROP(MtpDraftProperty, PrefixTrimAndSyncPlanHoldBounds, ()) {
         .next_pos = pos(start_val),
     });
     RC_ASSERT(plan.has_value());
-    if (shared_ctx && !inkling) {
+    if (shares_target_memory) {
         RC_ASSERT(!plan->should_decode_sidecar());
         RC_ASSERT(plan->result_next_pos() == pos(start_val));
     } else {

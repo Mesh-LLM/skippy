@@ -14,13 +14,18 @@
 //                          Vyukov MPMC ring and active reporter slot;
 //                          ~RuntimeEventBus() quiesces any active reporter
 //
-// Threading: `RuntimeEventBus` is *thread-safe; lock-free dispatch and bounded
-// ring*. `dispatch()`, `enqueue()`, `try_pop()`, `drain()`, `dropped_count()`,
-// and `has_reporter()` are lock-free and wait-free/bounded-CAS safe for
-// concurrent callers. `set_reporter()` and `clear_reporter()` serialize
-// lifecycle transitions via `lifecycle_lock_` and wait on `in_flight_` until
-// every active callback using the previous reporter has returned (unless called
-// re-entrantly from within a callback on the same bus).
+// Threading: `RuntimeEventBus` is *not thread-affine; serialise calls*
+// (TYPE-RULES.md §3.2) for lifecycle transitions (`set_reporter()`,
+// `clear_reporter()`, and destruction). Its lock-free data-plane methods
+// (`dispatch()`, `enqueue()`, `try_pop()`, `drain()`, `dropped_count()`, and
+// `has_reporter()`) are `const` and safe for concurrent callers through a
+// shared `const RuntimeEventBus&` (including concurrently with an
+// owner-serialised lifecycle transition). Each non-re-entrant lifecycle
+// transition waits on `in_flight_` until every active callback using the
+// previous reporter has returned; a re-entrant `clear_reporter()` disables
+// future admission immediately and returns `DeferredReentrant`, leaving full
+// quiescence to the owner's outer `clear_reporter()` or `~RuntimeEventBus()`
+// before freeing `user_data`.
 //
 // Zero mutexes, zero condition variables, zero dependency on llama.cpp.
 
@@ -129,6 +134,15 @@ enum class EventFailureCode : std::uint32_t {
 enum class EventBusError : std::uint8_t {
     InvalidReporter,
     ReentrancyForbidden,
+};
+
+enum class EnqueueError : std::uint8_t {
+    RingFull,
+};
+
+enum class ReporterClearOutcome : std::uint8_t {
+    Quiesced,
+    DeferredReentrant,
 };
 
 [[nodiscard]] constexpr std::optional<EventCategory>
@@ -380,8 +394,8 @@ static_assert(
     !std::is_constructible_v<RuntimeEventReporter, RuntimeEventReporter::CallbackFn, void*>);
 static_assert(std::is_trivially_copyable_v<RuntimeEventReporter>);
 
-/// Lock-free runtime event bus with synchronous reporter quiescence and a
-/// bounded Vyukov MPMC ring fallback/capture buffer.
+/// Lock-free data-plane runtime event bus with owner-serialised reporter
+/// quiescence and a bounded Vyukov MPMC ring fallback/capture buffer.
 class RuntimeEventBus {
 public:
     RuntimeEventBus() noexcept;
@@ -393,29 +407,36 @@ public:
     RuntimeEventBus& operator=(RuntimeEventBus&&) = delete;
 
     /// Installs or replaces the active reporter, waiting until every in-flight
-    /// callback using the previous reporter has returned. Returns
-    /// `ReentrancyForbidden` if called from within an active callback on this bus.
+    /// callback using the previous reporter has returned (caller serialises
+    /// against concurrent lifecycle calls). Returns `ReentrancyForbidden` if
+    /// called from within an active callback on this bus.
     [[nodiscard]] std::expected<void, EventBusError>
     set_reporter(RuntimeEventReporter reporter) noexcept;
 
     /// Disables callback admission and waits until every in-flight callback has
-    /// returned. When called re-entrantly from within an active callback on
-    /// this bus, disables future admission immediately without blocking.
-    void clear_reporter() noexcept;
+    /// returned (caller serialises against concurrent lifecycle calls),
+    /// returning `Quiesced` once `user_data` is safe to free. When called
+    /// re-entrantly from within an active callback on this bus, disables future
+    /// admission immediately without blocking and returns `DeferredReentrant`;
+    /// the owner must still complete an outer `clear_reporter()` (returning
+    /// `Quiesced`) or destroy the bus before freeing `user_data`.
+    [[nodiscard]] ReporterClearOutcome clear_reporter() noexcept;
 
     [[nodiscard]] bool has_reporter() const noexcept;
 
     /// Dispatches `spec` to the active reporter if admitted, otherwise pushes
     /// the built record into the bounded lock-free MPMC ring.
-    void dispatch(const EventDispatchSpec& spec) noexcept;
+    void dispatch(const EventDispatchSpec& spec) const noexcept;
 
     /// Pushes a built record for `spec` directly into the bounded MPMC ring,
-    /// returning false (and incrementing `dropped_count()`) if the ring is full.
-    [[nodiscard]] bool enqueue(const EventDispatchSpec& spec) noexcept;
+    /// returning `EnqueueError::RingFull` (and incrementing `dropped_count()`) if
+    /// the ring is full.
+    [[nodiscard]] std::expected<void, EnqueueError>
+    enqueue(const EventDispatchSpec& spec) const noexcept;
 
-    [[nodiscard]] std::optional<RuntimeEventRecord> try_pop() noexcept;
-    [[nodiscard]] std::size_t drain(std::span<RuntimeEventRecord> out) noexcept;
-    [[nodiscard]] std::vector<RuntimeEventRecord> drain(std::size_t max_count);
+    [[nodiscard]] std::optional<RuntimeEventRecord> try_pop() const noexcept;
+    [[nodiscard]] std::size_t drain(std::span<RuntimeEventRecord> out) const noexcept;
+    [[nodiscard]] std::vector<RuntimeEventRecord> drain(std::size_t max_count) const;
 
     [[nodiscard]] std::uint64_t dropped_count() const noexcept;
 
@@ -430,19 +451,19 @@ private:
         RuntimeEventRecord record;
     };
 
-    [[nodiscard]] RuntimeEventRecord make_record(const EventDispatchSpec& spec) noexcept;
-    [[nodiscard]] bool try_enqueue_ring(const RuntimeEventRecord& record) noexcept;
+    [[nodiscard]] RuntimeEventRecord make_record(const EventDispatchSpec& spec) const noexcept;
+    [[nodiscard]] std::expected<void, EnqueueError>
+    try_enqueue_ring(const RuntimeEventRecord& record) const noexcept;
     void quiesce() noexcept;
 
-    alignas(64) std::array<RingSlot, kEventRingCapacity> slots_;
-    alignas(64) std::atomic<std::size_t> enqueue_pos_{0};
-    alignas(64) std::atomic<std::size_t> dequeue_pos_{0};
-    alignas(64) std::atomic<std::uint64_t> dropped_{0};
-    alignas(64) std::atomic<std::uint64_t> next_sequence_{1};
+    alignas(64) mutable std::array<RingSlot, kEventRingCapacity> slots_;
+    alignas(64) mutable std::atomic<std::size_t> enqueue_pos_{0};
+    alignas(64) mutable std::atomic<std::size_t> dequeue_pos_{0};
+    alignas(64) mutable std::atomic<std::uint64_t> dropped_{0};
+    alignas(64) mutable std::atomic<std::uint64_t> next_sequence_{1};
 
-    alignas(64) std::atomic_flag lifecycle_lock_;
-    std::atomic<bool> admitting_{false};
-    std::atomic<std::size_t> in_flight_{0};
+    alignas(64) std::atomic<bool> admitting_{false};
+    mutable std::atomic<std::size_t> in_flight_{0};
     RuntimeEventReporter::CallbackFn callback_ = nullptr;
     // NOLINTNEXTLINE(skippy-no-raw-pointer): opaque caller context pointer guarded by admitting_/in_flight_ quiescence
     void* user_data_ = nullptr;

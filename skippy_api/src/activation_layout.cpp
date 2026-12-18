@@ -21,7 +21,7 @@ namespace {
 [[nodiscard]] bool has_duplicate_part_identity(std::span<const ActivationPartSpec> parts) noexcept {
     return std::ranges::any_of(std::views::iota(std::size_t{0}, parts.size()), [&](std::size_t i) {
         return std::ranges::any_of(parts.first(i), [&](const ActivationPartSpec& prior) noexcept {
-            return prior.identity == parts[i].identity;
+            return prior.identity() == parts[i].identity();
         });
     });
 }
@@ -76,6 +76,9 @@ validate_actual_part(const ActivationInputValidationRequest& req,
     if (duplicate) return std::unexpected(ActivationLayoutError::DuplicateIdentity);
 
     const std::size_t rank_dims = actual.rank.as_index();
+    if (actual.token_axis.as_index() >= rank_dims) {
+        return std::unexpected(ActivationLayoutError::InvalidTokenAxis);
+    }
     const bool positive_dims =
         std::ranges::all_of(std::views::iota(std::size_t{0}, rank_dims),
                             [&](std::size_t d) noexcept { return actual.dimensions[d] > 0; });
@@ -98,7 +101,7 @@ validate_actual_part(const ActivationInputValidationRequest& req,
 
     const bool planned =
         std::ranges::any_of(boundary.parts(), [&](const ActivationPartSpec& spec) noexcept {
-            return spec.identity == actual.identity;
+            return spec.identity() == actual.identity;
         });
     if (!planned && !actual.optional) {
         return std::unexpected(ActivationLayoutError::UnplannedRequiredPart);
@@ -111,29 +114,31 @@ validate_actual_part(const ActivationInputValidationRequest& req,
 validate_planned_part(const ActivationInputValidationRequest& req,
                       const ActivationFrameDescriptor& desc,
                       const ActivationPartSpec& expected) noexcept {
-    const std::optional<std::size_t> found = find_activation_part(desc.parts(), expected.identity);
+    const std::optional<std::size_t> found =
+        find_activation_part(desc.parts(), expected.identity());
     if (!found.has_value()) {
-        return expected.optional ? std::expected<void, ActivationLayoutError>{}
-                                 : std::unexpected(ActivationLayoutError::MissingRequiredPart);
+        return expected.optional() ? std::expected<void, ActivationLayoutError>{}
+                                   : std::unexpected(ActivationLayoutError::MissingRequiredPart);
     }
     const ActivationPartDescriptor& actual = desc.parts()[*found];
-    if (actual.block_spec != expected.block_spec) {
+    if (actual.block_spec != expected.block_spec()) {
         return std::unexpected(ActivationLayoutError::InvalidBlockSpec);
     }
-    if (actual.rank != expected.rank) {
+    if (actual.rank != expected.rank()) {
         return std::unexpected(ActivationLayoutError::InvalidRank);
     }
-    if (actual.token_axis != expected.token_axis) {
+    if (actual.token_axis != expected.token_axis()) {
         return std::unexpected(ActivationLayoutError::InvalidTokenAxis);
     }
     const std::size_t rank_dims = actual.rank.as_index();
     const std::size_t token_axis = actual.token_axis.as_index();
+    const std::array<std::int64_t, kMaxActivationDims> expected_dims = expected.dimensions();
     const bool dims_match = std::ranges::all_of(
         std::views::iota(std::size_t{0}, rank_dims), [&](std::size_t d) noexcept {
             const std::int64_t val = actual.dimensions[d];
             if (val <= 0) return false;
             if (d == token_axis && std::cmp_not_equal(val, req.expected_token_count)) return false;
-            if (expected.dimensions[d] > 0 && val != expected.dimensions[d]) return false;
+            if (expected_dims[d] > 0 && val != expected_dims[d]) return false;
             return true;
         });
     if (!dims_match) return std::unexpected(ActivationLayoutError::DimensionMismatch);
@@ -183,15 +188,17 @@ resolve_dynamic_dimension(const OutputFramePlanRequest& req, const ActivationPar
                           std::size_t dim) noexcept {
     if (req.input_desc.has_value()) {
         const std::span<const ActivationPartDescriptor> input_parts = req.input_desc->get().parts();
-        if (const std::optional<std::size_t> idx = find_activation_part(input_parts, spec.identity);
+        if (const std::optional<std::size_t> idx =
+                find_activation_part(input_parts, spec.identity());
             idx.has_value() && input_parts[*idx].dimensions[dim] > 0) {
             return input_parts[*idx].dimensions[dim];
         }
     }
     const auto found = std::ranges::find_if(
         req.resolved_parts, [&](const ActivationResolvedPart& resolved) noexcept {
-            return resolved.identity == spec.identity && resolved.block_spec == spec.block_spec &&
-                   resolved.token_axis == spec.token_axis && resolved.dimensions[dim] > 0;
+            return resolved.identity == spec.identity() &&
+                   resolved.block_spec == spec.block_spec() &&
+                   resolved.token_axis == spec.token_axis() && resolved.dimensions[dim] > 0;
         });
     if (found != req.resolved_parts.end()) return found->dimensions[dim];
     return std::unexpected(ActivationLayoutError::UnresolvedDynamicDimension);
@@ -200,12 +207,12 @@ resolve_dynamic_dimension(const OutputFramePlanRequest& req, const ActivationPar
 [[nodiscard]] std::expected<ActivationPartDescriptor, ActivationLayoutError>
 plan_boundary_part(const OutputFramePlanRequest& req, const ActivationPartSpec& spec,
                    std::uint32_t token_count, std::uint64_t& offset) noexcept {
-    std::array<std::int64_t, kMaxActivationDims> dims = spec.dimensions;
-    dims[spec.token_axis.as_index()] = static_cast<std::int64_t>(token_count);
+    std::array<std::int64_t, kMaxActivationDims> dims = spec.dimensions();
+    dims[spec.token_axis().as_index()] = static_cast<std::int64_t>(token_count);
 
     std::expected<void, ActivationLayoutError> resolve_status{};
     (void)std::ranges::find_if(
-        std::views::iota(std::size_t{0}, spec.rank.as_index()), [&](std::size_t dim) noexcept {
+        std::views::iota(std::size_t{0}, spec.rank().as_index()), [&](std::size_t dim) noexcept {
             if (dims[dim] >= 0) return false;
             const std::expected<std::int64_t, ActivationLayoutError> resolved =
                 resolve_dynamic_dimension(req, spec, dim);
@@ -219,7 +226,7 @@ plan_boundary_part(const OutputFramePlanRequest& req, const ActivationPartSpec& 
     if (!resolve_status.has_value()) return std::unexpected(resolve_status.error());
 
     const std::expected<PackedPartLayout, ActivationLayoutError> layout =
-        compute_packed_part_layout(spec.block_spec, spec.rank, dims);
+        compute_packed_part_layout(spec.block_spec(), spec.rank(), dims);
     if (!layout.has_value()) return std::unexpected(layout.error());
 
     const std::optional<std::uint64_t> next_offset =
@@ -229,11 +236,11 @@ plan_boundary_part(const OutputFramePlanRequest& req, const ActivationPartSpec& 
     }
 
     ActivationPartDescriptor desc{
-        .identity = spec.identity,
-        .block_spec = spec.block_spec,
-        .rank = spec.rank,
-        .token_axis = spec.token_axis,
-        .optional = spec.optional,
+        .identity = spec.identity(),
+        .block_spec = spec.block_spec(),
+        .rank = spec.rank(),
+        .token_axis = spec.token_axis(),
+        .optional = spec.optional(),
         .dimensions = dims,
         .byte_strides = layout->byte_strides,
         .payload_offset = offset,
@@ -275,6 +282,13 @@ ActivationBoundarySpec::make(std::uint32_t version, ActivationIdentity frontier_
     if (parts.size() > kMaxActivationParts) {
         return std::unexpected(ActivationLayoutError::TooManyParts);
     }
+    const bool invalid_token_axis =
+        std::ranges::any_of(parts, [](const ActivationPartSpec& part) noexcept {
+            return part.token_axis().as_index() >= part.rank().as_index();
+        });
+    if (invalid_token_axis) {
+        return std::unexpected(ActivationLayoutError::InvalidTokenAxis);
+    }
     if (has_duplicate_part_identity(parts)) {
         return std::unexpected(ActivationLayoutError::DuplicateIdentity);
     }
@@ -296,10 +310,10 @@ ActivationBoundarySpec& ActivationBoundarySpec::operator=(ActivationBoundarySpec
 }
 
 ActivationFrameDescriptor::ActivationFrameDescriptor(Spec spec) noexcept
-    : version_(spec.version), producer_stage_index_(spec.producer_stage_index),
-      layer_start_(spec.layer_start), layer_end_(spec.layer_end), token_count_(spec.token_count),
-      sequence_count_(spec.sequence_count), frontier_identity_(spec.frontier_identity),
-      parts_(std::move(spec.parts)), payload_bytes_(spec.payload_bytes) {}
+    : version_(spec.version), layer_start_(spec.layer_start), layer_end_(spec.layer_end),
+      token_count_(spec.token_count), sequence_count_(spec.sequence_count),
+      frontier_identity_(spec.frontier_identity), parts_(std::move(spec.parts)),
+      payload_bytes_(spec.payload_bytes) {}
 
 ActivationFrameDescriptor ActivationFrameDescriptor::from_spec(Spec spec) noexcept {
     return ActivationFrameDescriptor{std::move(spec)};
@@ -307,7 +321,6 @@ ActivationFrameDescriptor ActivationFrameDescriptor::from_spec(Spec spec) noexce
 
 ActivationFrameDescriptor::ActivationFrameDescriptor(ActivationFrameDescriptor&& other) noexcept
     : version_(std::exchange(other.version_, kActivationFrameVersion)),
-      producer_stage_index_(std::exchange(other.producer_stage_index_, -1)),
       layer_start_(std::exchange(other.layer_start_, 0)),
       layer_end_(std::exchange(other.layer_end_, 0)),
       token_count_(std::exchange(other.token_count_, 0U)),
@@ -320,7 +333,6 @@ ActivationFrameDescriptor&
 ActivationFrameDescriptor::operator=(ActivationFrameDescriptor&& other) noexcept {
     if (this == &other) return *this;
     version_ = std::exchange(other.version_, kActivationFrameVersion);
-    producer_stage_index_ = std::exchange(other.producer_stage_index_, -1);
     layer_start_ = std::exchange(other.layer_start_, 0);
     layer_end_ = std::exchange(other.layer_end_, 0);
     token_count_ = std::exchange(other.token_count_, 0U);
@@ -420,7 +432,6 @@ plan_output_activation_frame(const OutputFramePlanRequest& req) {
             req.sequence_count.value_or(req.token_count > 0 ? std::uint32_t{1} : std::uint32_t{0});
         return ActivationFrameDescriptor::from_spec({
             .version = kActivationFrameVersion,
-            .producer_stage_index = req.producer_stage_index,
             .layer_start = req.layer_start,
             .layer_end = req.layer_end,
             .token_count = *token_u32,
@@ -490,7 +501,6 @@ plan_output_activation_frame(const OutputFramePlanRequest& req) {
 
     return ActivationFrameDescriptor::from_spec({
         .version = kActivationFrameVersion,
-        .producer_stage_index = req.producer_stage_index,
         .layer_start = req.layer_start,
         .layer_end = req.layer_end,
         .token_count = *token_u32,
@@ -538,6 +548,7 @@ bool batch_parts_compatible(const ActivationPartDescriptor& lhs,
     }
     const std::size_t rank_dims = lhs.rank.as_index();
     const std::size_t token_axis = lhs.token_axis.as_index();
+    if (token_axis >= rank_dims) return false;
     return std::ranges::all_of(
         std::views::iota(std::size_t{0}, rank_dims), [&](std::size_t dim) noexcept {
             return dim == token_axis || lhs.dimensions[dim] == rhs.dimensions[dim];

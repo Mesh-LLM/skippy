@@ -161,7 +161,8 @@ public:
     /// logprobs when rolling strictly backwards.
     [[nodiscard]] std::expected<void, SessionStateError> trim(SessionPosition target);
 
-    /// Sets `position()` to `target`, truncating histories if longer than `target`.
+    /// Sets `position()` to `target`, truncating histories when shrinking or
+    /// clearing them when advancing past `position()`.
     void set_position(SessionPosition target) noexcept;
 
     /// Replaces `token_history_` with `prefix_tokens`, clearing signals/logprobs.
@@ -180,10 +181,12 @@ public:
 
 private:
     explicit SessionState(SessionPosition borrowed_prefix) noexcept
-        : n_past_{borrowed_prefix}, borrowed_prefix_tokens_{borrowed_prefix} {}
+        : n_past_{borrowed_prefix}, borrowed_prefix_tokens_{borrowed_prefix},
+          prefix_offset_{borrowed_prefix.as_size()} {}
 
     SessionPosition n_past_{SessionPosition::zero()};
     std::optional<SessionPosition> borrowed_prefix_tokens_;
+    std::size_t prefix_offset_ = 0;
     bool reset_required_ = false;
     VerifyRollbackCounters verify_rollbacks_{};
     std::vector<Token> token_history_;

@@ -42,6 +42,7 @@ static_assert(!std::is_constructible_v<SessionPosition, std::int32_t>);
 static_assert(std::is_trivially_copyable_v<SessionPosition>);
 static_assert(std::is_trivially_copyable_v<VerifyRollbackCounters>);
 static_assert(SessionPosition::zero().value() == 0);
+static_assert(!SessionPosition::make(-1).has_value());
 static_assert(SessionPosition::make(-1).error() == SessionStateError::NegativePosition);
 static_assert(SessionPosition::make(42)->as_size() == 42U);
 
@@ -213,7 +214,7 @@ TEST(SessionState, TrimAndSetPositionManageHistoriesAndLogprobs) {
     EXPECT_EQ(state.signal_history()[1].top_token, Token{2});
     EXPECT_THAT(state.pending_logprobs(), IsEmpty());
 
-    // set_position truncates when shrinking and never zero-pads when advancing.
+    // set_position truncates when shrinking and clears non-contiguous history when advancing.
     state.record_token_logprobs(make_logprobs(9));
     state.set_position(pos(1));
     EXPECT_EQ(state.position(), pos(1));
@@ -223,9 +224,70 @@ TEST(SessionState, TrimAndSetPositionManageHistoriesAndLogprobs) {
 
     state.set_position(pos(5));
     EXPECT_EQ(state.position(), pos(5));
-    EXPECT_THAT(state.token_history(), ElementsAre(Token{1}));
-    EXPECT_EQ(state.signal_history().size(), 1U);
+    EXPECT_THAT(state.token_history(), IsEmpty());
+    EXPECT_THAT(state.signal_history(), IsEmpty());
     EXPECT_EQ(state.pending_logprobs().size(), 1U);
+
+    ASSERT_TRUE(state.record_decoded_tokens(tokens({50, 51})).has_value());
+    ASSERT_TRUE(state.trim(pos(6)).has_value());
+    EXPECT_THAT(state.token_history(), ElementsAre(Token{50}));
+}
+
+TEST(SessionState, SuffixOnlyBorrowedPrefixTrimAndSetPositionUseRelativeOffset) {
+    SessionState state = SessionState::from_borrowed_prefix(pos(100));
+    ASSERT_TRUE(state.record_decoded_tokens(tokens({10, 11, 12, 13, 14})).has_value());
+    for (const std::int32_t id : {10, 11, 12, 13, 14}) {
+        state.record_token_signal(make_signal(id));
+    }
+    state.record_token_logprobs(make_logprobs(14));
+
+    ASSERT_TRUE(state.trim(pos(102)).has_value());
+    EXPECT_EQ(state.position(), pos(102));
+    EXPECT_THAT(state.token_history(), ElementsAre(Token{10}, Token{11}));
+    ASSERT_EQ(state.signal_history().size(), 2U);
+    EXPECT_EQ(state.signal_history()[0].top_token, Token{10});
+    EXPECT_EQ(state.signal_history()[1].top_token, Token{11});
+    EXPECT_THAT(state.pending_logprobs(), IsEmpty());
+
+    ASSERT_TRUE(state.trim(pos(100)).has_value());
+    EXPECT_EQ(state.position(), pos(100));
+    EXPECT_THAT(state.token_history(), IsEmpty());
+    EXPECT_THAT(state.signal_history(), IsEmpty());
+
+    // set_position also truncates relative to the borrowed-prefix offset.
+    ASSERT_TRUE(state.record_decoded_tokens(tokens({20, 21, 22})).has_value());
+    for (const std::int32_t id : {20, 21, 22}) {
+        state.record_token_signal(make_signal(id));
+    }
+    state.set_position(pos(101));
+    EXPECT_EQ(state.position(), pos(101));
+    EXPECT_THAT(state.token_history(), ElementsAre(Token{20}));
+    EXPECT_EQ(state.signal_history().size(), 1U);
+
+    // Advancing past position() with set_position clears non-contiguous suffix
+    // history and advances the offset to target; trimming below the borrowed
+    // prefix clears suffix history and lowers the offset to target.
+    state.set_position(pos(110));
+    EXPECT_THAT(state.token_history(), IsEmpty());
+    EXPECT_THAT(state.signal_history(), IsEmpty());
+    ASSERT_TRUE(state.record_decoded_tokens(tokens({25, 26})).has_value());
+    ASSERT_TRUE(state.trim(pos(111)).has_value());
+    EXPECT_THAT(state.token_history(), ElementsAre(Token{25}));
+    ASSERT_TRUE(state.trim(pos(50)).has_value());
+    EXPECT_EQ(state.position(), pos(50));
+    EXPECT_THAT(state.token_history(), IsEmpty());
+    EXPECT_THAT(state.signal_history(), IsEmpty());
+
+    ASSERT_TRUE(state.record_decoded_tokens(tokens({30, 31})).has_value());
+    ASSERT_TRUE(state.trim(pos(51)).has_value());
+    EXPECT_THAT(state.token_history(), ElementsAre(Token{30}));
+
+    // Restoring full token history restores absolute truncation coordinates.
+    SessionState full = SessionState::from_borrowed_prefix(pos(3));
+    ASSERT_TRUE(full.restore_token_history(tokens({7, 8, 9})).has_value());
+    ASSERT_TRUE(full.record_decoded_tokens(tokens({10, 11})).has_value());
+    ASSERT_TRUE(full.trim(pos(4)).has_value());
+    EXPECT_THAT(full.token_history(), ElementsAre(Token{7}, Token{8}, Token{9}, Token{10}));
 }
 
 TEST(SessionState, PlainAndBorrowedPrefixResetBehaviour) {
@@ -274,12 +336,31 @@ TEST(SessionState, PlainAndBorrowedPrefixResetBehaviour) {
     EXPECT_THAT(borrowed.signal_history(), IsEmpty());
     EXPECT_THAT(borrowed.pending_logprobs(), IsEmpty());
 
-    // Without restored prefix tokens, reset preserves shorter history without zero-padding.
-    SessionState sparse = SessionState::from_borrowed_prefix(pos(4));
-    ASSERT_TRUE(sparse.record_decoded_tokens(tokens({42, 43})).has_value());
+    // Without restored prefix tokens, reset drops post-prefix decoded suffix tokens
+    // regardless of whether fewer or more tokens than the prefix length were decoded.
+    SessionState sparse = SessionState::from_borrowed_prefix(pos(100));
+    ASSERT_TRUE(sparse.record_decoded_tokens(tokens({42, 43, 44, 45, 46})).has_value());
     sparse.reset();
-    EXPECT_EQ(sparse.position(), pos(4));
-    EXPECT_THAT(sparse.token_history(), ElementsAre(Token{42}, Token{43}));
+    EXPECT_EQ(sparse.position(), pos(100));
+    EXPECT_THAT(sparse.token_history(), IsEmpty());
+    ASSERT_TRUE(sparse.record_decoded_tokens(tokens({70, 71})).has_value());
+    ASSERT_TRUE(sparse.trim(pos(101)).has_value());
+    EXPECT_THAT(sparse.token_history(), ElementsAre(Token{70}));
+
+    SessionState long_suffix = SessionState::from_borrowed_prefix(pos(4));
+    ASSERT_TRUE(long_suffix.record_decoded_tokens(tokens({1, 2, 3, 4, 5, 6})).has_value());
+    long_suffix.reset();
+    EXPECT_EQ(long_suffix.position(), pos(4));
+    EXPECT_THAT(long_suffix.token_history(), IsEmpty());
+
+    // After clear_for_non_chat_workload + decode, reset restores the borrowed-prefix
+    // position without retaining unrelated post-clear tokens.
+    SessionState after_clear = SessionState::from_borrowed_prefix(pos(100));
+    after_clear.clear_for_non_chat_workload();
+    ASSERT_TRUE(after_clear.record_decoded_tokens(tokens({1, 2})).has_value());
+    after_clear.reset();
+    EXPECT_EQ(after_clear.position(), pos(100));
+    EXPECT_THAT(after_clear.token_history(), IsEmpty());
 }
 
 TEST(SessionState, RestorePrefixAndRestoreTokenHistoryValidateLengths) {
@@ -426,11 +507,21 @@ RC_GTEST_PROP(SessionStateProperty, OperationSequenceMatchesReferenceModel, ()) 
     std::int32_t model_n_past = prefix_len;
     std::optional<std::int32_t> model_borrowed =
         use_borrowed ? std::optional<std::int32_t>{prefix_len} : std::nullopt;
+    std::vector<std::optional<Token>> model_timeline(static_cast<std::size_t>(prefix_len),
+                                                     std::nullopt);
     bool model_reset_required = false;
     VerifyRollbackCounters model_rollbacks{};
-    std::vector<Token> model_tokens;
     std::vector<TokenSignal> model_signals;
     std::vector<TokenLogprobs> model_logprobs;
+
+    const auto timeline_prefix_offset = [&]() -> std::size_t {
+        std::size_t known = 0;
+        for (auto it = model_timeline.rbegin(); it != model_timeline.rend() && it->has_value();
+             ++it) {
+            ++known;
+        }
+        return model_timeline.size() - known;
+    };
 
     const auto steps = *rc::gen::inRange<std::size_t>(1, 32);
     for ([[maybe_unused]] const std::size_t step : std::views::iota(std::size_t{0}, steps)) {
@@ -449,7 +540,8 @@ RC_GTEST_PROP(SessionStateProperty, OperationSequenceMatchesReferenceModel, ()) 
                 RC_ASSERT(res.error() == SessionStateError::ResetRequired);
             } else {
                 RC_ASSERT(res.has_value());
-                model_tokens.insert(model_tokens.end(), batch.begin(), batch.end());
+                for (const Token tok : batch)
+                    model_timeline.emplace_back(tok);
                 model_n_past += static_cast<std::int32_t>(count);
             }
             break;
@@ -488,9 +580,12 @@ RC_GTEST_PROP(SessionStateProperty, OperationSequenceMatchesReferenceModel, ()) 
             } else {
                 RC_ASSERT(res.has_value());
                 const std::int32_t old_n_past = model_n_past;
+                const std::size_t old_offset = timeline_prefix_offset();
                 model_n_past = target;
-                const auto target_sz = static_cast<std::size_t>(target);
-                if (model_tokens.size() > target_sz) model_tokens.resize(target_sz);
+                const auto target_pos = static_cast<std::size_t>(target);
+                model_timeline.resize(target_pos);
+                const std::size_t target_sz =
+                    target_pos > old_offset ? target_pos - old_offset : 0U;
                 if (model_signals.size() > target_sz) model_signals.resize(target_sz);
                 if (target < old_n_past) model_logprobs.clear();
             }
@@ -499,10 +594,18 @@ RC_GTEST_PROP(SessionStateProperty, OperationSequenceMatchesReferenceModel, ()) 
         case 5: {
             const auto target = *rc::gen::inRange<std::int32_t>(0, 16);
             state.set_position(pos(target));
+            const auto target_pos = static_cast<std::size_t>(target);
+            if (target > model_n_past) {
+                model_timeline.assign(target_pos, std::nullopt);
+                model_signals.clear();
+            } else {
+                const std::size_t old_offset = timeline_prefix_offset();
+                model_timeline.resize(target_pos);
+                const std::size_t target_sz =
+                    target_pos > old_offset ? target_pos - old_offset : 0U;
+                if (model_signals.size() > target_sz) model_signals.resize(target_sz);
+            }
             model_n_past = target;
-            const auto target_sz = static_cast<std::size_t>(target);
-            if (model_tokens.size() > target_sz) model_tokens.resize(target_sz);
-            if (model_signals.size() > target_sz) model_signals.resize(target_sz);
             break;
         }
         case 6: {
@@ -513,7 +616,9 @@ RC_GTEST_PROP(SessionStateProperty, OperationSequenceMatchesReferenceModel, ()) 
                 prefix.push_back(Token{*rc::gen::inRange<std::int32_t>(0, 1000)});
             }
             RC_ASSERT(state.restore_prefix(prefix).has_value());
-            model_tokens = std::move(prefix);
+            model_timeline.clear();
+            for (const Token tok : prefix)
+                model_timeline.emplace_back(tok);
             model_signals.clear();
             model_logprobs.clear();
             model_n_past = static_cast<std::int32_t>(count);
@@ -530,7 +635,9 @@ RC_GTEST_PROP(SessionStateProperty, OperationSequenceMatchesReferenceModel, ()) 
                 RC_ASSERT(res.error() == SessionStateError::HistoryLengthMismatch);
             } else {
                 RC_ASSERT(res.has_value());
-                model_tokens = std::move(replacement);
+                model_timeline.clear();
+                for (const Token tok : replacement)
+                    model_timeline.emplace_back(tok);
             }
             break;
         }
@@ -554,10 +661,14 @@ RC_GTEST_PROP(SessionStateProperty, OperationSequenceMatchesReferenceModel, ()) 
                 state.reset();
                 model_n_past = model_borrowed.value_or(0);
                 if (model_borrowed.has_value()) {
-                    const auto keep = static_cast<std::size_t>(*model_borrowed);
-                    if (model_tokens.size() > keep) model_tokens.resize(keep);
+                    const auto target_pos = static_cast<std::size_t>(*model_borrowed);
+                    if (model_timeline.size() < target_pos) {
+                        model_timeline.assign(target_pos, std::nullopt);
+                    } else {
+                        model_timeline.resize(target_pos);
+                    }
                 } else {
-                    model_tokens.clear();
+                    model_timeline.clear();
                 }
                 model_signals.clear();
                 model_logprobs.clear();
@@ -566,7 +677,7 @@ RC_GTEST_PROP(SessionStateProperty, OperationSequenceMatchesReferenceModel, ()) 
             } else {
                 state.clear_for_non_chat_workload();
                 model_n_past = 0;
-                model_tokens.clear();
+                model_timeline.clear();
                 model_signals.clear();
                 model_logprobs.clear();
             }
@@ -575,14 +686,27 @@ RC_GTEST_PROP(SessionStateProperty, OperationSequenceMatchesReferenceModel, ()) 
         default: break;
         }
 
+        const std::size_t offset = timeline_prefix_offset();
+        std::vector<Token> expected_tokens;
+        for (const std::size_t i : std::views::iota(std::size_t{0}, model_timeline.size())) {
+            if (i < offset) {
+                RC_ASSERT(!model_timeline[i].has_value());
+            } else {
+                RC_ASSERT(model_timeline[i].has_value());
+                expected_tokens.push_back(*model_timeline[i]);
+            }
+        }
+        RC_ASSERT(offset + expected_tokens.size() == model_timeline.size());
+
         RC_ASSERT(state.position() == pos(model_n_past));
+        RC_ASSERT(state.position().as_size() == model_timeline.size());
         RC_ASSERT(state.borrowed_prefix_tokens().has_value() == model_borrowed.has_value());
         if (model_borrowed.has_value()) {
             RC_ASSERT(*state.borrowed_prefix_tokens() == pos(*model_borrowed));
         }
         RC_ASSERT(state.reset_required() == model_reset_required);
         RC_ASSERT(state.verify_rollbacks() == model_rollbacks);
-        RC_ASSERT(std::ranges::equal(state.token_history(), model_tokens));
+        RC_ASSERT(std::ranges::equal(state.token_history(), expected_tokens));
         RC_ASSERT(state.signal_history().size() == model_signals.size());
         RC_ASSERT(state.pending_logprobs().size() == model_logprobs.size());
     }

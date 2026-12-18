@@ -285,7 +285,7 @@ CheckpointEnvelope::make(const CheckpointEnvelopeSpec& spec) noexcept {
         return std::unexpected(page_ok.error());
     }
     if (spec.tokens.has_value() && spec.tokens->size() != spec.token_count) {
-        return std::unexpected(KvPageError::MissingTokens);
+        return std::unexpected(KvPageError::TokenCountMismatch);
     }
     return CheckpointEnvelope{State{
         .carried = carried,

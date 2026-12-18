@@ -364,7 +364,10 @@ ResidentPrefixTable::save_attention_only(CacheSeqId seq_id, std::span<const Toke
         return std::unexpected(CheckpointPoolError::SequenceBoundaryMismatch);
     }
     if (const auto existing = entries_.find(seq_id); existing != entries_.end()) {
-        if (std::ranges::equal(existing->second.tokens, tokens)) return {};
+        if (std::ranges::equal(existing->second.tokens, tokens) &&
+            std::holds_alternative<std::monostate>(existing->second.recurrent)) {
+            return {};
+        }
         return std::unexpected(CheckpointPoolError::SequenceConflict);
     }
     try {
@@ -388,10 +391,21 @@ ResidentPrefixTable::save_with_buffer(CacheSeqId seq_id, std::span<const Token> 
         return std::unexpected(CheckpointPoolError::InvalidBufferSize);
     }
     if (const auto existing = entries_.find(seq_id); existing != entries_.end()) {
+        if (std::ranges::equal(existing->second.tokens, tokens)) {
+            if (std::holds_alternative<std::monostate>(existing->second.recurrent)) {
+                existing->second.recurrent = std::move(buffer);
+                return {};
+            }
+            if (std::holds_alternative<CheckpointBuffer>(existing->second.recurrent)) {
+                if (const auto recycled = pool_.give_back(std::move(buffer)); !recycled) {
+                    return std::unexpected(recycled.error());
+                }
+                return {};
+            }
+        }
         if (const auto recycled = pool_.give_back(std::move(buffer)); !recycled) {
             return std::unexpected(recycled.error());
         }
-        if (std::ranges::equal(existing->second.tokens, tokens)) return {};
         return std::unexpected(CheckpointPoolError::SequenceConflict);
     }
     try {
@@ -421,7 +435,19 @@ ResidentPrefixTable::save_with_cell(CacheSeqId seq_id, std::span<const Token> to
         return std::unexpected(CheckpointPoolError::SequenceBoundaryMismatch);
     }
     if (const auto existing = entries_.find(seq_id); existing != entries_.end()) {
-        if (std::ranges::equal(existing->second.tokens, tokens)) return {};
+        if (std::ranges::equal(existing->second.tokens, tokens)) {
+            if (std::holds_alternative<std::monostate>(existing->second.recurrent)) {
+                if (!cell_budget_.try_take()) {
+                    return std::unexpected(CheckpointPoolError::ExhaustedResidentCells);
+                }
+                existing->second.recurrent = cell_bytes;
+                return {};
+            }
+            if (std::holds_alternative<CheckpointByteCount>(existing->second.recurrent) &&
+                *std::get_if<CheckpointByteCount>(&existing->second.recurrent) == cell_bytes) {
+                return {};
+            }
+        }
         return std::unexpected(CheckpointPoolError::SequenceConflict);
     }
     if (!cell_budget_.try_take()) {

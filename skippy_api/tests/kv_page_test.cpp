@@ -178,6 +178,7 @@ TEST(KvPageRanges, TableDrivenTokenRangeAndPayloadSliceOverflowChecks) {
             ASSERT_TRUE(res.has_value());
             EXPECT_EQ(res->end(), c.expected_end);
         } else {
+            ASSERT_FALSE(res.has_value());
             EXPECT_EQ(res.error(), KvPageError::TokenRangeOverflow);
         }
     });
@@ -396,22 +397,27 @@ TEST(CacheGenRecordLayoutTest, RecordValidationAndIswaSplit) {
 
     CacheGenRecordLayout bad_ver = valid_rec;
     bad_ver.abi_version = 2;
-    EXPECT_EQ(skippy::validate_cachegen_record(bad_ver).error(),
-              KvPageError::InvalidComponentVersion);
+    const auto bad_ver_res = skippy::validate_cachegen_record(bad_ver);
+    ASSERT_FALSE(bad_ver_res.has_value());
+    EXPECT_EQ(bad_ver_res.error(), KvPageError::InvalidComponentVersion);
 
     CacheGenRecordLayout empty_payload = valid_rec;
     empty_payload.payload = {};
-    EXPECT_EQ(skippy::validate_cachegen_record(empty_payload).error(), KvPageError::EmptyPayload);
+    const auto empty_payload_res = skippy::validate_cachegen_record(empty_payload);
+    ASSERT_FALSE(empty_payload_res.has_value());
+    EXPECT_EQ(empty_payload_res.error(), KvPageError::EmptyPayload);
 
     CacheGenRecordLayout empty_range = valid_rec;
     empty_range.range = KvTokenRange::zero();
-    EXPECT_EQ(skippy::validate_cachegen_record(empty_range).error(),
-              KvPageError::InvalidComponentLayout);
+    const auto empty_range_res = skippy::validate_cachegen_record(empty_range);
+    ASSERT_FALSE(empty_range_res.has_value());
+    EXPECT_EQ(empty_range_res.error(), KvPageError::InvalidComponentLayout);
 
     CacheGenRecordLayout zero_decoded = valid_rec;
     zero_decoded.decoded_bytes = 0;
-    EXPECT_EQ(skippy::validate_cachegen_record(zero_decoded).error(),
-              KvPageError::PayloadSizeMismatch);
+    const auto zero_decoded_res = skippy::validate_cachegen_record(zero_decoded);
+    ASSERT_FALSE(zero_decoded_res.has_value());
+    EXPECT_EQ(zero_decoded_res.error(), KvPageError::PayloadSizeMismatch);
 
     const std::array<CacheGenRecordLayout, 4> records{{
         CacheGenRecordLayout{.output_offset = 0, .payload = bytes},
@@ -423,18 +429,26 @@ TEST(CacheGenRecordLayoutTest, RecordValidationAndIswaSplit) {
     ASSERT_TRUE(split.has_value());
     EXPECT_EQ(*split, 2U);
 
-    EXPECT_EQ(skippy::split_iswa_records({}, 200).error(), KvPageError::EmptyPayload);
-    EXPECT_EQ(skippy::split_iswa_records(records, 300).error(),
-              KvPageError::InvalidComponentLayout);
-    EXPECT_EQ(skippy::split_iswa_records(records, 0).error(), KvPageError::InvalidComponentLayout);
+    const auto empty_split = skippy::split_iswa_records({}, 200);
+    ASSERT_FALSE(empty_split.has_value());
+    EXPECT_EQ(empty_split.error(), KvPageError::EmptyPayload);
+
+    const auto missing_swa_split = skippy::split_iswa_records(records, 300);
+    ASSERT_FALSE(missing_swa_split.has_value());
+    EXPECT_EQ(missing_swa_split.error(), KvPageError::InvalidComponentLayout);
+
+    const auto zero_offset_split = skippy::split_iswa_records(records, 0);
+    ASSERT_FALSE(zero_offset_split.has_value());
+    EXPECT_EQ(zero_offset_split.error(), KvPageError::InvalidComponentLayout);
 
     const std::array<CacheGenRecordLayout, 3> unsorted{{
         CacheGenRecordLayout{.output_offset = 0, .payload = bytes},
         CacheGenRecordLayout{.output_offset = 200, .payload = bytes},
         CacheGenRecordLayout{.output_offset = 50, .payload = bytes},
     }};
-    EXPECT_EQ(skippy::split_iswa_records(unsorted, 200).error(),
-              KvPageError::InvalidComponentLayout);
+    const auto unsorted_split = skippy::split_iswa_records(unsorted, 200);
+    ASSERT_FALSE(unsorted_split.has_value());
+    EXPECT_EQ(unsorted_split.error(), KvPageError::InvalidComponentLayout);
 }
 
 TEST(CheckpointEnvelopeTest, ValidatesPartsFreshSessionPositionAndTokens) {
@@ -485,109 +499,118 @@ TEST(CheckpointEnvelopeTest, ValidatesPartsFreshSessionPositionAndTokens) {
     ASSERT_TRUE(env_no_tokens.has_value());
     EXPECT_FALSE(env_no_tokens->tokens().has_value());
 
-    // Parts mismatch:
-    EXPECT_EQ(CheckpointEnvelope::make(CheckpointEnvelopeSpec{
-                                           .needed = both,
-                                           .session_position = SessionPosition::zero(),
-                                           .token_count = 4,
-                                           .kv_page = *kv_page,
-                                           .kv_page_payload = kv_bytes,
-                                           .recurrent_state = {},
-                                           .tokens = std::nullopt,
-                                       })
-                  .error(),
-              KvPageError::CheckpointPartsMismatch);
-
-    EXPECT_EQ(CheckpointEnvelope::make(CheckpointEnvelopeSpec{
-                                           .needed = {},
-                                           .session_position = SessionPosition::zero(),
-                                           .token_count = 0,
-                                           .kv_page = std::nullopt,
-                                           .kv_page_payload = {},
-                                           .recurrent_state = {},
-                                           .tokens = std::nullopt,
-                                       })
-                  .error(),
-              KvPageError::CheckpointPartsMismatch);
-
-    // Non-fresh session:
-    EXPECT_EQ(CheckpointEnvelope::make(CheckpointEnvelopeSpec{
-                                           .needed = kv_only,
-                                           .session_position = pos(1),
-                                           .token_count = 4,
-                                           .kv_page = *kv_page,
-                                           .kv_page_payload = kv_bytes,
-                                           .recurrent_state = {},
-                                           .tokens = std::nullopt,
-                                       })
-                  .error(),
-              KvPageError::SessionNotFresh);
-
-    // Token count overflow beyond INT32_MAX:
+    const std::span<const Token> short_tokens = std::span<const Token>{token_history}.first(3);
     constexpr std::uint64_t kTooLargePos =
         static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()) + 1ULL;
-    EXPECT_EQ(CheckpointEnvelope::make(CheckpointEnvelopeSpec{
-                                           .needed = rec_only,
-                                           .session_position = SessionPosition::zero(),
-                                           .token_count = kTooLargePos,
-                                           .kv_page = std::nullopt,
-                                           .kv_page_payload = {},
-                                           .recurrent_state = rec_bytes,
-                                           .tokens = std::nullopt,
-                                       })
-                  .error(),
-              KvPageError::TokenRangeOverflow);
 
-    // KV page end != token_count:
-    EXPECT_EQ(CheckpointEnvelope::make(CheckpointEnvelopeSpec{
-                                           .needed = kv_only,
-                                           .session_position = SessionPosition::zero(),
-                                           .token_count = 5,
-                                           .kv_page = *kv_page,
-                                           .kv_page_payload = kv_bytes,
-                                           .recurrent_state = {},
-                                           .tokens = std::nullopt,
-                                       })
-                  .error(),
-              KvPageError::CheckpointPositionMismatch);
-
-    // Empty KV page payload:
-    EXPECT_EQ(CheckpointEnvelope::make(CheckpointEnvelopeSpec{
-                                           .needed = kv_only,
-                                           .session_position = SessionPosition::zero(),
-                                           .token_count = 4,
-                                           .kv_page = *kv_page,
-                                           .kv_page_payload = {},
-                                           .recurrent_state = {},
-                                           .tokens = std::nullopt,
-                                       })
-                  .error(),
-              KvPageError::EmptyPayload);
-
-    // Token history length mismatch (shorter and longer):
-    const std::span<const Token> short_tokens = std::span<const Token>{token_history}.first(3);
-    EXPECT_EQ(CheckpointEnvelope::make(CheckpointEnvelopeSpec{
-                                           .needed = both,
-                                           .session_position = SessionPosition::zero(),
-                                           .token_count = 4,
-                                           .kv_page = *kv_page,
-                                           .kv_page_payload = kv_bytes,
-                                           .recurrent_state = rec_bytes,
-                                           .tokens = short_tokens,
-                                       })
-                  .error(),
-              KvPageError::MissingTokens);
-    EXPECT_EQ(CheckpointEnvelope::make(CheckpointEnvelopeSpec{
-                                           .needed = both,
-                                           .session_position = SessionPosition::zero(),
-                                           .token_count = 4,
-                                           .kv_page = *kv_page,
-                                           .kv_page_payload = kv_bytes,
-                                           .recurrent_state = rec_bytes,
-                                           .tokens = std::span<const Token>{},
-                                       })
-                  .error(),
-              KvPageError::MissingTokens);
+    struct EnvelopeRejection {
+        const char* name;
+        CheckpointEnvelopeSpec spec;
+        KvPageError expected;
+    };
+    const std::array<EnvelopeRejection, 8> kEnvelopeRejections{{
+        {.name = "missing_recurrent_part",
+         .spec =
+             {
+                 .needed = both,
+                 .session_position = SessionPosition::zero(),
+                 .token_count = 4,
+                 .kv_page = *kv_page,
+                 .kv_page_payload = kv_bytes,
+                 .recurrent_state = {},
+                 .tokens = std::nullopt,
+             },
+         .expected = KvPageError::CheckpointPartsMismatch},
+        {.name = "empty_needed_parts",
+         .spec =
+             {
+                 .needed = {},
+                 .session_position = SessionPosition::zero(),
+                 .token_count = 0,
+                 .kv_page = std::nullopt,
+                 .kv_page_payload = {},
+                 .recurrent_state = {},
+                 .tokens = std::nullopt,
+             },
+         .expected = KvPageError::CheckpointPartsMismatch},
+        {.name = "non_fresh_session",
+         .spec =
+             {
+                 .needed = kv_only,
+                 .session_position = pos(1),
+                 .token_count = 4,
+                 .kv_page = *kv_page,
+                 .kv_page_payload = kv_bytes,
+                 .recurrent_state = {},
+                 .tokens = std::nullopt,
+             },
+         .expected = KvPageError::SessionNotFresh},
+        {.name = "token_count_overflow",
+         .spec =
+             {
+                 .needed = rec_only,
+                 .session_position = SessionPosition::zero(),
+                 .token_count = kTooLargePos,
+                 .kv_page = std::nullopt,
+                 .kv_page_payload = {},
+                 .recurrent_state = rec_bytes,
+                 .tokens = std::nullopt,
+             },
+         .expected = KvPageError::TokenRangeOverflow},
+        {.name = "kv_page_position_mismatch",
+         .spec =
+             {
+                 .needed = kv_only,
+                 .session_position = SessionPosition::zero(),
+                 .token_count = 5,
+                 .kv_page = *kv_page,
+                 .kv_page_payload = kv_bytes,
+                 .recurrent_state = {},
+                 .tokens = std::nullopt,
+             },
+         .expected = KvPageError::CheckpointPositionMismatch},
+        {.name = "empty_kv_page_payload",
+         .spec =
+             {
+                 .needed = kv_only,
+                 .session_position = SessionPosition::zero(),
+                 .token_count = 4,
+                 .kv_page = *kv_page,
+                 .kv_page_payload = {},
+                 .recurrent_state = {},
+                 .tokens = std::nullopt,
+             },
+         .expected = KvPageError::EmptyPayload},
+        {.name = "shorter_token_history",
+         .spec =
+             {
+                 .needed = both,
+                 .session_position = SessionPosition::zero(),
+                 .token_count = 4,
+                 .kv_page = *kv_page,
+                 .kv_page_payload = kv_bytes,
+                 .recurrent_state = rec_bytes,
+                 .tokens = short_tokens,
+             },
+         .expected = KvPageError::TokenCountMismatch},
+        {.name = "empty_token_history",
+         .spec =
+             {
+                 .needed = both,
+                 .session_position = SessionPosition::zero(),
+                 .token_count = 4,
+                 .kv_page = *kv_page,
+                 .kv_page_payload = kv_bytes,
+                 .recurrent_state = rec_bytes,
+                 .tokens = std::span<const Token>{},
+             },
+         .expected = KvPageError::TokenCountMismatch},
+    }};
+    std::ranges::for_each(kEnvelopeRejections, [](const EnvelopeRejection& c) {
+        const auto res = CheckpointEnvelope::make(c.spec);
+        ASSERT_FALSE(res.has_value()) << c.name;
+        EXPECT_EQ(res.error(), c.expected) << c.name;
+    });
 }
 
 RC_GTEST_PROP(KvPageProperty, CompositeSplitAndRangeBoundsHold, ()) {
@@ -647,30 +670,33 @@ TEST(StateWireHeaderTest, RoundTripAndHeaderValidation) {
     ASSERT_TRUE(parsed.has_value());
     EXPECT_TRUE(std::ranges::equal(*parsed, body));
 
-    EXPECT_EQ(
-        skippy::parse_state_wire_payload(
-            std::span<const std::byte>{wire}.first(skippy::kStateWireHeaderBytes - 1U), kExpected)
-            .error(),
-        skippy::StateWireError::TruncatedHeader);
-    EXPECT_EQ(skippy::parse_state_wire_payload(
-                  std::span<const std::byte>{wire}.first(skippy::kStateWireHeaderBytes), kExpected)
-                  .error(),
-              skippy::StateWireError::EmptyStatePayload);
+    const auto truncated_res = skippy::parse_state_wire_payload(
+        std::span<const std::byte>{wire}.first(skippy::kStateWireHeaderBytes - 1U), kExpected);
+    ASSERT_FALSE(truncated_res.has_value());
+    EXPECT_EQ(truncated_res.error(), skippy::StateWireError::TruncatedHeader);
+
+    const auto empty_res = skippy::parse_state_wire_payload(
+        std::span<const std::byte>{wire}.first(skippy::kStateWireHeaderBytes), kExpected);
+    ASSERT_FALSE(empty_res.has_value());
+    EXPECT_EQ(empty_res.error(), skippy::StateWireError::EmptyStatePayload);
 
     auto bad_magic = wire;
     bad_magic[0] = std::byte{'X'};
-    EXPECT_EQ(skippy::parse_state_wire_payload(bad_magic, kExpected).error(),
-              skippy::StateWireError::InvalidMagic);
+    const auto bad_magic_res = skippy::parse_state_wire_payload(bad_magic, kExpected);
+    ASSERT_FALSE(bad_magic_res.has_value());
+    EXPECT_EQ(bad_magic_res.error(), skippy::StateWireError::InvalidMagic);
 
     auto bad_version = wire;
     bad_version[4] = static_cast<std::byte>(std::to_integer<std::uint8_t>(bad_version[4]) + 1U);
-    EXPECT_EQ(skippy::parse_state_wire_payload(bad_version, kExpected).error(),
-              skippy::StateWireError::SchemaVersionMismatch);
+    const auto bad_version_res = skippy::parse_state_wire_payload(bad_version, kExpected);
+    ASSERT_FALSE(bad_version_res.has_value());
+    EXPECT_EQ(bad_version_res.error(), skippy::StateWireError::SchemaVersionMismatch);
 
     auto bad_abi = wire;
     bad_abi[8] ^= std::byte{0x01};
-    EXPECT_EQ(skippy::parse_state_wire_payload(bad_abi, kExpected).error(),
-              skippy::StateWireError::AbiTagMismatch);
+    const auto bad_abi_res = skippy::parse_state_wire_payload(bad_abi, kExpected);
+    ASSERT_FALSE(bad_abi_res.has_value());
+    EXPECT_EQ(bad_abi_res.error(), skippy::StateWireError::AbiTagMismatch);
 
     constexpr std::uint64_t kTagA = skippy::compose_state_wire_abi_tag(0x10002ULL, 0xABCDULL);
     constexpr std::uint64_t kTagB = skippy::compose_state_wire_abi_tag(0x10002ULL, 0xABCEULL);
