@@ -479,15 +479,16 @@ impl ShutdownFlush {
                         next: progress.next,
                     }
                 }
-                Ok(std::ops::ControlFlow::Break(true)) => {
-                    reported.outcome = Some(ShutdownCaptureOutcome::Queued);
-                    CaptureStep::Break { copied: 0 }
-                }
-                Ok(std::ops::ControlFlow::Break(false)) => {
-                    // Whether a record covers it is the durable tier's
-                    // answer, not the runtime lock's.
-                    reported.outcome = Some(ShutdownCaptureOutcome::Stopped);
-                    CaptureStep::Break { copied: 0 }
+                Ok(std::ops::ControlFlow::Break(done)) => {
+                    reported.copied = done.copied;
+                    reported.outcome = Some(if done.committed {
+                        ShutdownCaptureOutcome::Queued
+                    } else {
+                        ShutdownCaptureOutcome::Stopped
+                    });
+                    CaptureStep::Break {
+                        copied: done.copied,
+                    }
                 }
                 Err(error) => {
                     tracing::debug!(%error, "shutdown prefix capture abandoned");

@@ -146,7 +146,9 @@ impl KvStageIntegration {
                     copied: progress.copied,
                     next: progress.next,
                 },
-                Ok(std::ops::ControlFlow::Break(_)) => CaptureStep::Break { copied: 0 },
+                Ok(std::ops::ControlFlow::Break(done)) => CaptureStep::Break {
+                    copied: done.copied,
+                },
                 Err(error) => {
                     tracing::debug!(%error, "durable prefix capture abandoned");
                     CaptureStep::Break { copied: 0 }
@@ -181,7 +183,7 @@ impl KvStageIntegration {
                 None,
             ) {
                 Ok(std::ops::ControlFlow::Continue(_)) => {}
-                Ok(std::ops::ControlFlow::Break(committed)) => break Ok(committed),
+                Ok(std::ops::ControlFlow::Break(done)) => break Ok(done.committed),
                 Err(error) => break Err(error),
             }
         };
