@@ -186,6 +186,77 @@ impl StepPlannerState {
             }
         }
 
+        self.annotate_prefix_reuse(queue, &mut waiting, &prompt_indices, &prompt_prefixes);
+
+        let max_prompts = match limits.prefill_prompts {
+            PrefillPrompts::All => None,
+            PrefillPrompts::AtMost(limit) => {
+                NonZeroUsize::new(usize::try_from(limit.get()).unwrap_or(usize::MAX))
+            }
+        };
+        let step_limits = StepLimits {
+            lanes: NonZeroUsize::new(max_lanes)?,
+            step_tokens: StepTokens::new(NonZeroUsize::new(max_tokens)?),
+            grid: ChunkGrid::DEFAULT,
+            min_chunk: MinChunk::DEFAULT,
+            pool_room_tokens: None,
+            max_prompts,
+        };
+        let step_mixing = match limits.mixing {
+            BatchMixing::Mixed => StepMixing::Mixed,
+            BatchMixing::Separate => StepMixing::Separate,
+        };
+        let view = StepView::new(&generating, &waiting, step_limits)
+            .ok()?
+            .with_mixing(step_mixing);
+        let decision = self.policy.plan(&view, &self.cost).ok()?;
+
+        // Map chosen queue indices -> optional truncated token count for prompts.
+        let mut chosen: BTreeMap<usize, Option<usize>> = BTreeMap::new();
+        if decision.plan.decode() == DecodeRows::All {
+            for &index in &decode_indices {
+                chosen.insert(index, None);
+            }
+        }
+        for chunk in decision.plan.chunks() {
+            let queue_index = *prompt_indices.get(chunk.prompt)?;
+            chosen.insert(queue_index, Some(chunk.tokens.get()));
+        }
+        if chosen.is_empty() {
+            return None;
+        }
+
+        let batch = self.remove_chosen_batch(queue, &chosen, now);
+
+        let mut held = StepHeldCounts::default();
+        for item in decision.plan.held() {
+            match item.reason {
+                HoldReason::StallCap => held.stall_cap += 1,
+                HoldReason::LaterGroup => held.later_group += 1,
+                HoldReason::Barrier => held.barrier += 1,
+                HoldReason::StepFull => held.step_full += 1,
+                HoldReason::NotChosen => held.not_chosen += 1,
+            }
+        }
+
+        let summary = StepPlanSummary {
+            policy: self.policy.name(),
+            class: decision.class,
+            predicted_ms: decision.predicted.as_secs_f64() * 1_000.0,
+            predicted_stall_ms: decision.predicted_stall.as_secs_f64() * 1_000.0,
+            shrunk: decision.shrunk,
+            held,
+        };
+        Some((batch, summary))
+    }
+
+    fn annotate_prefix_reuse(
+        &self,
+        queue: &VecDeque<DirectIteration>,
+        waiting: &mut [WaitingPrompt],
+        prompt_indices: &[usize],
+        prompt_prefixes: &[(Option<PrefixKey>, usize)],
+    ) {
         for index in 0..waiting.len() {
             let (prefix_key, restorable_now) = prompt_prefixes[index];
             if prefix_key.is_none() && restorable_now == 0 {
@@ -228,45 +299,14 @@ impl StepPlannerState {
                 awaitable,
             });
         }
+    }
 
-        let max_prompts = match limits.prefill_prompts {
-            PrefillPrompts::All => None,
-            PrefillPrompts::AtMost(limit) => {
-                NonZeroUsize::new(usize::try_from(limit.get()).unwrap_or(usize::MAX))
-            }
-        };
-        let step_limits = StepLimits {
-            lanes: NonZeroUsize::new(max_lanes)?,
-            step_tokens: StepTokens::new(NonZeroUsize::new(max_tokens)?),
-            grid: ChunkGrid::DEFAULT,
-            min_chunk: MinChunk::DEFAULT,
-            pool_room_tokens: None,
-            max_prompts,
-        };
-        let step_mixing = match limits.mixing {
-            BatchMixing::Mixed => StepMixing::Mixed,
-            BatchMixing::Separate => StepMixing::Separate,
-        };
-        let view = StepView::new(&generating, &waiting, step_limits)
-            .ok()?
-            .with_mixing(step_mixing);
-        let decision = self.policy.plan(&view, &self.cost).ok()?;
-
-        // Map chosen queue indices -> optional truncated token count for prompts.
-        let mut chosen: BTreeMap<usize, Option<usize>> = BTreeMap::new();
-        if decision.plan.decode() == DecodeRows::All {
-            for &index in &decode_indices {
-                chosen.insert(index, None);
-            }
-        }
-        for chunk in decision.plan.chunks() {
-            let queue_index = *prompt_indices.get(chunk.prompt)?;
-            chosen.insert(queue_index, Some(chunk.tokens.get()));
-        }
-        if chosen.is_empty() {
-            return None;
-        }
-
+    fn remove_chosen_batch(
+        &mut self,
+        queue: &mut VecDeque<DirectIteration>,
+        chosen: &BTreeMap<usize, Option<usize>>,
+        now: Instant,
+    ) -> Vec<DirectIteration> {
         let mut batch = Vec::with_capacity(chosen.len());
         let mut remaining_queue = VecDeque::with_capacity(queue.len());
         for (index, mut request) in std::mem::take(queue).into_iter().enumerate() {
@@ -278,23 +318,7 @@ impl StepPlannerState {
                     // Only the final token of the full offer may sample.
                     request.sample_last = false;
                 }
-                if let Some(key) = request.step_meta.prefix_key
-                    && let Some(next_cp) = request.step_meta.next_checkpoint
-                {
-                    if request.token_ids.len() >= next_cp.get() {
-                        if self
-                            .in_flight_prefixes
-                            .get(&key)
-                            .is_some_and(|(session, _, _)| session == &request.session_id)
-                        {
-                            self.in_flight_prefixes.remove(&key);
-                        }
-                    } else {
-                        let boundary = request.step_meta.done_tokens.saturating_add(next_cp.get());
-                        self.in_flight_prefixes
-                            .insert(key, (request.session_id.clone(), boundary, now));
-                    }
-                }
+                self.update_prefix_leader(&request, now);
                 batch.push(request);
             } else {
                 remaining_queue.push_back(request);
@@ -302,27 +326,27 @@ impl StepPlannerState {
         }
         *queue = remaining_queue;
         batch.sort_unstable_by(|left, right| left.session_id.cmp(&right.session_id));
+        batch
+    }
 
-        let mut held = StepHeldCounts::default();
-        for item in decision.plan.held() {
-            match item.reason {
-                HoldReason::StallCap => held.stall_cap += 1,
-                HoldReason::LaterGroup => held.later_group += 1,
-                HoldReason::Barrier => held.barrier += 1,
-                HoldReason::StepFull => held.step_full += 1,
-                HoldReason::NotChosen => held.not_chosen += 1,
+    fn update_prefix_leader(&mut self, request: &DirectIteration, now: Instant) {
+        if let Some(key) = request.step_meta.prefix_key
+            && let Some(next_cp) = request.step_meta.next_checkpoint
+        {
+            if request.token_ids.len() >= next_cp.get() {
+                if self
+                    .in_flight_prefixes
+                    .get(&key)
+                    .is_some_and(|(session, _, _)| session == &request.session_id)
+                {
+                    self.in_flight_prefixes.remove(&key);
+                }
+            } else {
+                let boundary = request.step_meta.done_tokens.saturating_add(next_cp.get());
+                self.in_flight_prefixes
+                    .insert(key, (request.session_id.clone(), boundary, now));
             }
         }
-
-        let summary = StepPlanSummary {
-            policy: self.policy.name(),
-            class: decision.class,
-            predicted_ms: decision.predicted.as_secs_f64() * 1_000.0,
-            predicted_stall_ms: decision.predicted_stall.as_secs_f64() * 1_000.0,
-            shrunk: decision.shrunk,
-            held,
-        };
-        Some((batch, summary))
     }
 
     pub(super) fn debug_telemetry(&self) -> StepPlannerDebugTelemetry {
