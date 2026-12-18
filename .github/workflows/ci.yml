@@ -514,7 +514,13 @@ jobs:
         run: just test
       - name: Run native checkpoint tests
         if: ${{ needs.changes.outputs.native_tests == 'true' }}
-        run: just native-checkpoint-tests
+        run: |
+          # A head that predates this recipe also predates its tests; skip rather than fail.
+          if ! just --show native-checkpoint-tests >/dev/null 2>&1; then
+            echo "::notice::native-checkpoint-tests recipe not present at this head; skipping"
+            exit 0
+          fi
+          just native-checkpoint-tests
       - name: Report sccache statistics after tests
         if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
         uses: ./.github/actions/report-sccache
