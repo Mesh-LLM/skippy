@@ -1906,27 +1906,48 @@ mod restore_gate_tests {
     }
 
     #[test]
-    fn a_refused_restore_can_supply_a_bounded_fresh_sample() {
+    fn a_closed_restore_gate_recovers_through_one_admitted_probe_per_interval() {
         let probe = RestoreProbe::default();
         let started = Instant::now();
         let mut cost = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
         cost.observe_restore(&TYPICAL_RESTORE, Duration::from_secs(2));
-        let probe_at =
-            |offset| probe.admits_restore(&cost, &TYPICAL_RESTORE, 4096, 4096, started + offset);
-        assert!(!probe_at(Duration::ZERO));
-        assert!(!probe_at(RESTORE_PROBE_INTERVAL / 2));
-        assert!(probe_at(RESTORE_PROBE_INTERVAL));
-        assert!(!probe_at(RESTORE_PROBE_INTERVAL));
-        for _ in 0..10 {
+        let admits = |cost: &OnlineStepCost, at: Instant| {
+            probe.admits_restore(cost, &TYPICAL_RESTORE, 4096, 4096, at)
+        };
+        assert!(!admits(&cost, started));
+        assert!(!admits(&cost, started + RESTORE_PROBE_INTERVAL / 2));
+
+        // A cold outlier raises the rate by the innovation clamp, and every warm
+        // sample lowers it by a fifth of the distance to that sample, so a few
+        // probes reopen the gate. Only the samples of admitted probes count.
+        const MAX_PROBES: u32 = 8;
+        let mut probes = 0;
+        while !restore_beats_prefill(&cost, &TYPICAL_RESTORE, 4096, 4096) {
+            let admitted = probes + 1;
+            assert!(
+                admitted <= MAX_PROBES,
+                "the gate is still closed after {MAX_PROBES} admitted probes"
+            );
+            let due = started + RESTORE_PROBE_INTERVAL * admitted;
+            assert!(
+                admits(&cost, due),
+                "probe {admitted} is admitted once its interval has passed"
+            );
+            assert!(
+                !admits(&cost, due + RESTORE_PROBE_INTERVAL / 2),
+                "no second probe is admitted inside one interval"
+            );
+            probes = admitted;
+            // The admitted probe restores, and its finished sample is observed.
             cost.observe_restore(&TYPICAL_RESTORE, Duration::from_millis(22));
         }
-        assert!(probe.admits_restore(
-            &cost,
-            &TYPICAL_RESTORE,
-            4096,
-            4096,
-            started + RESTORE_PROBE_INTERVAL + Duration::from_millis(1),
-        ));
+        assert!(
+            admits(
+                &cost,
+                started + RESTORE_PROBE_INTERVAL * probes + Duration::from_millis(1)
+            ),
+            "an open gate admits every restore within {probes} probes, whatever the interval"
+        );
     }
 
     #[test]
