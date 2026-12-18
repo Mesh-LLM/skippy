@@ -206,8 +206,9 @@ selects `idle-only` (the default: captures only between requests), `turn-end`
 (the last post-decode checkpoint of a turn that completed normally also offers
 its resident prefix as the step policy's `TurnEnd` work, which runs ahead of
 idle captures and while the session still holds its lane, but behind waiting
-prompts and under the stall cap), or `off` (no capture is offered on any path,
-the shutdown flush included; restore is unchanged). The offer reads nothing
+prompts and under the stall cap), or `off` (no resident-prefix capture is
+offered on any path, the shutdown flush included; non-resident exact-state L3
+spills and restore are unchanged). The offer reads nothing
 from disk: the capture's own ancestor probe, off the runtime lock, finds
 whether a durable record already covers the prefix (then nothing is written)
 or whether it extends a shorter one as a delta. Only the record policy's

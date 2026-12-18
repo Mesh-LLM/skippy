@@ -306,7 +306,7 @@ impl StageOpenAiBackend {
         let base = self.local_kv_message_base(session_id, ids);
         let identity = kv.prefill_identity(&self.config, &base, 0, checkpoint_tokens);
         if kv.records_resident_prefixes() {
-            let recorded = self.record_resident_checkpoint(
+            let outcome = self.record_resident_checkpoint(
                 runtime,
                 session_id,
                 ids,
@@ -314,6 +314,18 @@ impl StageOpenAiBackend {
                 checkpoint_tokens,
                 decision_prefix,
             );
+            let recorded = match outcome {
+                Some(ResidentRecordOutcome::Recorded(record)) => Some(record),
+                Some(ResidentRecordOutcome::Skipped(ResidentRecordSkip::BelowMinTokens {
+                    ..
+                })) => {
+                    if turn_end {
+                        kv.notify_turn_end_below_min_tokens(checkpoint_token_count);
+                    }
+                    None
+                }
+                _ => None,
+            };
             #[cfg(test)]
             {
                 if recorded.is_some() && decision_prefix == "post_decode_checkpoint" {
@@ -342,14 +354,13 @@ impl StageOpenAiBackend {
                 let turn_end_offered =
                     turn_end && kv.offer_turn_end_capture(runtime, session_id, &identity, record);
                 if write_through_l3 && !turn_end_offered {
-                    // A shared grid boundary is also a fallback. It can be
-                    // offered before this request's exact chat prompt arrives.
-                    let urgency = if decision_prefix == "chat_prefix_checkpoint" {
-                        CacheCaptureUrgency::TurnEnd
-                    } else {
-                        CacheCaptureUrgency::Background
-                    };
-                    kv.offer_prefix_capture(runtime, session_id, identity, urgency);
+                    let (prefix, urgency) = write_through_l3_offer(
+                        identity,
+                        record,
+                        decision_prefix,
+                        kv.captures_at_turn_end(),
+                    );
+                    kv.offer_prefix_capture(runtime, session_id, prefix, urgency);
                 }
             }
             return recorded.is_some();
@@ -496,7 +507,7 @@ impl StageOpenAiBackend {
         }
     }
 
-    /// Keep a resident checkpoint, and return it when one was kept.
+    /// Keep a resident checkpoint, returning the recorded or skipped outcome.
     fn record_resident_checkpoint(
         &self,
         runtime: &mut RuntimeState,
@@ -505,7 +516,7 @@ impl StageOpenAiBackend {
         identity: &PrefillKvIdentity,
         checkpoint_tokens: &[i32],
         decision_prefix: &str,
-    ) -> Option<ResidentPrefixRecord> {
+    ) -> Option<ResidentRecordOutcome> {
         let kv = self.kv.as_ref()?;
         let outcome =
             kv.record_resident_prefix_outcome(runtime, session_id, identity, checkpoint_tokens);
@@ -541,11 +552,24 @@ impl StageOpenAiBackend {
         );
         self.telemetry
             .emit("stage.openai_kv_record_decision", attrs);
-        match outcome {
-            Ok(ResidentRecordOutcome::Recorded(record)) => Some(record),
-            _ => None,
-        }
+        outcome.ok()
     }
+}
+
+fn write_through_l3_offer(
+    mut identity: PrefillKvIdentity,
+    record: &ResidentPrefixRecord,
+    decision_prefix: &str,
+    captures_at_turn_end: bool,
+) -> (PrefillKvIdentity, CacheCaptureUrgency) {
+    identity.token_ids.truncate(record.token_count);
+    identity.identity.token_count = record.token_count as u64;
+    let urgency = if decision_prefix == "chat_prefix_checkpoint" && captures_at_turn_end {
+        CacheCaptureUrgency::TurnEnd
+    } else {
+        CacheCaptureUrgency::Background
+    };
+    (identity, urgency)
 }
 
 fn insert_resident_record_attrs(
@@ -638,5 +662,49 @@ mod capture_guard_tests {
             0,
             "guard releases during unwind"
         );
+    }
+
+    #[test]
+    fn write_through_l3_offer_truncates_to_record_boundary_and_gates_urgency() {
+        use super::write_through_l3_offer;
+        use crate::kv_integration::{PrefillKvIdentity, ResidentPrefixRecord};
+        use crate::kv_proto::PageIdentity;
+        use skippy_scheduler::step_plan::CacheCaptureUrgency;
+
+        let make_identity = || PrefillKvIdentity {
+            namespace: "ns".to_owned(),
+            page_id: "page-5".to_owned(),
+            token_ids: vec![10, 20, 30, 40, 50],
+            identity: PageIdentity {
+                token_count: 5,
+                ..PageIdentity::default()
+            },
+        };
+        let record = ResidentPrefixRecord {
+            page_id: "p".to_owned(),
+            token_count: 3,
+            seq_id: 1,
+            stored: true,
+            evicted_entries: 0,
+            evicted_tokens: 0,
+            entries: 1,
+            resident_tokens: 3,
+        };
+
+        let (prefix, idle_urgency) =
+            write_through_l3_offer(make_identity(), &record, "chat_prefix_checkpoint", false);
+        assert_eq!(prefix.token_ids, [10, 20, 30]);
+        assert_eq!(prefix.identity.token_count, 3);
+        assert_eq!(idle_urgency, CacheCaptureUrgency::Background);
+
+        let (prefix, turn_end_urgency) =
+            write_through_l3_offer(make_identity(), &record, "chat_prefix_checkpoint", true);
+        assert_eq!(prefix.token_ids, [10, 20, 30]);
+        assert_eq!(prefix.identity.token_count, 3);
+        assert_eq!(turn_end_urgency, CacheCaptureUrgency::TurnEnd);
+
+        let (_, grid_urgency) =
+            write_through_l3_offer(make_identity(), &record, "post_decode_checkpoint", true);
+        assert_eq!(grid_urgency, CacheCaptureUrgency::Background);
     }
 }

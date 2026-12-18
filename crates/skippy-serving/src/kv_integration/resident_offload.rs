@@ -113,21 +113,25 @@ impl KvStageIntegration {
     }
 
     /// Queue a capture of `identity` for the scheduler to run between work
-    /// turns. `urgency` is what the step policy may hold the capture for: a
-    /// request's prompt boundary or finished turn, or a grid boundary.
-    /// Every offer a request or the idle runtime makes passes through here,
-    /// so `turn_persistence = "off"` is one check: nothing is captured,
-    /// while restore from the disk tier is unchanged.
+    /// turns, returning whether the runtime accepted the offer. `urgency` is
+    /// what the step policy may hold the capture for: a request's prompt
+    /// boundary or finished turn, or a grid boundary. Every offer a request
+    /// or the idle runtime makes passes through here, so `turn_persistence`
+    /// is enforced once: `off` refuses every offer, `idle-only` clamps all
+    /// offers to `Background` so nothing runs while sessions are active, and
+    /// restore from the disk tier is unchanged.
     pub(crate) fn offer_prefix_capture(
         self: &Arc<Self>,
         runtime: &mut RuntimeState,
         session_id: &str,
         identity: PrefillKvIdentity,
         urgency: CacheCaptureUrgency,
-    ) {
-        if self.turn_persistence == TurnPersistenceTrigger::Off {
-            return;
-        }
+    ) -> bool {
+        let urgency = match self.turn_persistence {
+            TurnPersistenceTrigger::Off => return false,
+            TurnPersistenceTrigger::IdleOnly => CacheCaptureUrgency::Background,
+            TurnPersistenceTrigger::TurnEnd => urgency,
+        };
         let cache = Arc::downgrade(self);
         let mut capture = None;
         runtime.offer_prefix_capture(session_id, urgency, move |runtime, session| {
@@ -152,7 +156,7 @@ impl KvStageIntegration {
                     CaptureStep::Break { copied: 0 }
                 }
             }
-        });
+        })
     }
 
     #[cfg(test)]

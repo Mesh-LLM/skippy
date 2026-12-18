@@ -81,9 +81,12 @@ impl KvStageIntegration {
             let mut prefix = identity.clone();
             prefix.token_ids.truncate(record.token_count);
             prefix.identity.token_count = token_count;
+            if !self.offer_prefix_capture(runtime, session_id, prefix, CacheCaptureUrgency::TurnEnd)
+            {
+                return false;
+            }
             tracing::debug!(token_count, "turn-end prefix capture offered");
             self.notify_kv_lifecycle(KvLifecycleEvent::TurnPersistOffered { token_count });
-            self.offer_prefix_capture(runtime, session_id, prefix, CacheCaptureUrgency::TurnEnd);
             return true;
         };
         tracing::debug!(
@@ -93,6 +96,21 @@ impl KvStageIntegration {
         );
         self.notify_kv_lifecycle(KvLifecycleEvent::TurnPersistSkipped { reason });
         false
+    }
+
+    /// Report a finished turn skipped because its token count fell below the
+    /// record policy's minimum before a resident entry could be kept.
+    pub(crate) fn notify_turn_end_below_min_tokens(&self, token_count: u64) {
+        if !self.captures_at_turn_end() || self.l3.is_none() {
+            return;
+        }
+        let reason = TurnPersistSkipReason::BelowMinTokens;
+        tracing::debug!(
+            token_count,
+            reason = reason.as_str(),
+            "turn-end prefix capture skipped"
+        );
+        self.notify_kv_lifecycle(KvLifecycleEvent::TurnPersistSkipped { reason });
     }
 }
 

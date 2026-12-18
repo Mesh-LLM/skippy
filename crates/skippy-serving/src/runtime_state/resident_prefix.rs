@@ -35,6 +35,29 @@ pub(crate) enum CaptureStep {
     Break { copied: u64 },
 }
 
+/// Observable result of running one prefix capture step on [`RuntimeState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureStepOutcome {
+    /// The capture copied bytes or laid out its next priced step and is ready
+    /// to continue immediately.
+    Progressed { copied: u64 },
+    /// The capture copied nothing and has no laid-out next step yet (waiting
+    /// on an off-lock probe or writer queue).
+    Deferred,
+    /// The capture ended after copying `copied` bytes; any queued follow-up
+    /// capture was promoted.
+    Finished { copied: u64 },
+}
+
+impl CaptureStepOutcome {
+    pub(crate) fn copied(self) -> u64 {
+        match self {
+            Self::Progressed { copied } | Self::Finished { copied } => copied,
+            Self::Deferred => 0,
+        }
+    }
+}
+
 type CaptureAdvance = Box<dyn FnMut(&mut RuntimeState, &str) -> CaptureStep + Send>;
 
 /// The most restore timings kept for the step planner between its steps.
@@ -71,7 +94,7 @@ impl RuntimeState {
         session_id: &str,
         urgency: CacheCaptureUrgency,
         advance: impl FnMut(&mut Self, &str) -> CaptureStep + Send + 'static,
-    ) {
+    ) -> bool {
         debug_assert_ne!(
             urgency,
             CacheCaptureUrgency::Shutdown,
@@ -90,8 +113,11 @@ impl RuntimeState {
         match self.prefix_capture.as_ref() {
             // A flush in progress keeps the runtime until it ends: nothing
             // scheduled after it has a capture to offer.
-            Some(current) if current.urgency == CacheCaptureUrgency::Shutdown => {}
-            None => self.prefix_capture = Some(job),
+            Some(current) if current.urgency == CacheCaptureUrgency::Shutdown => false,
+            None => {
+                self.prefix_capture = Some(job);
+                true
+            }
             Some(current)
                 if current.urgency < urgency
                     || (!current.started
@@ -99,8 +125,9 @@ impl RuntimeState {
                         && current.session_id == session_id) =>
             {
                 self.prefix_capture = Some(job);
+                true
             }
-            Some(current) if current.urgency > urgency && current.session_id == session_id => {}
+            Some(current) if current.urgency > urgency && current.session_id == session_id => false,
             Some(_) => {
                 // Do not let an extension or unrelated request overwrite the
                 // seed in progress. Keep one later opportunity without
@@ -111,6 +138,9 @@ impl RuntimeState {
                             && next.session_id == session_id)
                 }) {
                     self.next_prefix_capture = Some(job);
+                    true
+                } else {
+                    false
                 }
             }
         }
@@ -192,8 +222,7 @@ impl RuntimeState {
 
     /// Attempt one copy or admission step using an execution view on the
     /// shared model. The saved sequence remains owned by the resident cache.
-    /// Returns the bytes the step copied.
-    pub(crate) fn run_prefix_capture_step(&mut self) -> Option<u64> {
+    pub(crate) fn run_prefix_capture_step(&mut self) -> Option<CaptureStepOutcome> {
         if !self.has_prefix_capture_work() {
             return None;
         }
@@ -206,7 +235,7 @@ impl RuntimeState {
                 if let Err(error) = self.ensure_session_active(IDLE_SESSION) {
                     tracing::debug!(%error, "durable prefix capture could not acquire idle lane");
                     self.prefix_capture = self.next_prefix_capture.take();
-                    return Some(0);
+                    return Some(CaptureStepOutcome::Finished { copied: 0 });
                 }
                 IDLE_SESSION
             }
@@ -220,13 +249,18 @@ impl RuntimeState {
         }
         match step {
             CaptureStep::Continue { copied, next } => {
+                let outcome = if copied > 0 || next.is_some() {
+                    CaptureStepOutcome::Progressed { copied }
+                } else {
+                    CaptureStepOutcome::Deferred
+                };
                 job.shape = next;
                 self.prefix_capture = Some(job);
-                Some(copied)
+                Some(outcome)
             }
             CaptureStep::Break { copied } => {
                 self.prefix_capture = self.next_prefix_capture.take();
-                Some(copied)
+                Some(CaptureStepOutcome::Finished { copied })
             }
         }
     }
@@ -354,12 +388,23 @@ mod tests {
             CaptureStep::Break { copied: 0 }
         });
 
-        assert_eq!(runtime.run_prefix_capture_step(), Some(0));
-        runtime.offer_prefix_capture("pressure", CacheCaptureUrgency::Background, |_, _| {
-            panic!("unrelated pressure replaced a reusable capture")
-        });
-        assert_eq!(runtime.run_prefix_capture_step(), Some(0));
-        assert_eq!(runtime.run_prefix_capture_step(), Some(0));
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Deferred)
+        );
+        assert!(!runtime.offer_prefix_capture(
+            "pressure",
+            CacheCaptureUrgency::Background,
+            |_, _| { panic!("unrelated pressure replaced a reusable capture") },
+        ));
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Finished { copied: 0 })
+        );
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Finished { copied: 0 })
+        );
         assert_eq!(runtime.run_prefix_capture_step(), None);
         assert_eq!(*steps.lock().unwrap(), ["seed", "seed", "extension"]);
     }
@@ -368,17 +413,24 @@ mod tests {
     fn a_prompt_boundary_can_replace_an_unstarted_grid_capture_in_the_same_request() {
         let mut runtime = runtime_with_active_lane();
         let advanced = Arc::new(Mutex::new(false));
-        runtime.offer_prefix_capture("seed", CacheCaptureUrgency::Background, |_, _| {
-            panic!("obsolete checkpoint")
-        });
+        assert!(
+            runtime.offer_prefix_capture("seed", CacheCaptureUrgency::Background, |_, _| {
+                panic!("obsolete checkpoint")
+            },)
+        );
         assert_eq!(runtime.run_prefix_capture_step(), None);
         let completed = advanced.clone();
-        runtime.offer_prefix_capture("seed", CacheCaptureUrgency::TurnEnd, move |_, _| {
-            *completed.lock().unwrap() = true;
-            CaptureStep::Break { copied: 0 }
-        });
+        assert!(
+            runtime.offer_prefix_capture("seed", CacheCaptureUrgency::TurnEnd, move |_, _| {
+                *completed.lock().unwrap() = true;
+                CaptureStep::Break { copied: 0 }
+            },)
+        );
 
-        assert_eq!(runtime.run_prefix_capture_step(), Some(0));
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Finished { copied: 0 })
+        );
         assert!(*advanced.lock().unwrap());
         assert_eq!(runtime.run_prefix_capture_step(), None);
     }
@@ -411,7 +463,10 @@ mod tests {
         );
         // The first steps only lay the capture out; there is nothing to price.
         assert_eq!(runtime.prefix_capture_offer(), None);
-        assert_eq!(runtime.run_prefix_capture_step(), Some(1 << 20));
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Progressed { copied: 1 << 20 })
+        );
         let offer = runtime
             .prefix_capture_offer()
             .expect("a laid-out capture is offered");
@@ -423,7 +478,10 @@ mod tests {
         );
         assert_eq!(offer.tokens.get(), 512);
         assert_eq!(offer.bytes.get(), 1 << 20);
-        assert_eq!(runtime.run_prefix_capture_step(), Some(1 << 20));
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Progressed { copied: 1 << 20 })
+        );
         let delta = runtime
             .prefix_capture_offer()
             .expect("the capture continues");
@@ -434,7 +492,10 @@ mod tests {
             }
         );
         assert_eq!(delta.order, offer.order, "one capture keeps its place");
-        assert_eq!(runtime.run_prefix_capture_step(), Some(0));
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Finished { copied: 0 })
+        );
         assert_eq!(runtime.prefix_capture_offer(), None);
 
         // A grid boundary is background work, and waits for an idle runtime.
@@ -478,21 +539,32 @@ mod tests {
             "a shutdown capture does not wait for the runtime to go idle"
         );
         assert!(!runtime.sessions.is_empty());
-        assert_eq!(runtime.run_prefix_capture_step(), Some(1 << 20));
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Progressed { copied: 1 << 20 })
+        );
         let offer = runtime
             .prefix_capture_offer()
             .expect("a laid-out shutdown capture is offered");
         assert_eq!(offer.urgency, CacheCaptureUrgency::Shutdown);
         // A request's capture offered afterwards never displaces the flush.
-        runtime.offer_prefix_capture("late-request", CacheCaptureUrgency::TurnEnd, |_, _| {
-            CaptureStep::Break { copied: 0 }
-        });
+        assert!(!runtime.offer_prefix_capture(
+            "late-request",
+            CacheCaptureUrgency::TurnEnd,
+            |_, _| { CaptureStep::Break { copied: 0 } },
+        ));
         assert_eq!(
             runtime.prefix_capture_offer().map(|offer| offer.urgency),
             Some(CacheCaptureUrgency::Shutdown)
         );
-        assert_eq!(runtime.run_prefix_capture_step(), Some(1 << 20));
-        assert_eq!(runtime.run_prefix_capture_step(), Some(0));
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Progressed { copied: 1 << 20 })
+        );
+        assert_eq!(
+            runtime.run_prefix_capture_step(),
+            Some(CaptureStepOutcome::Finished { copied: 0 })
+        );
         assert_eq!(runtime.prefix_capture_offer(), None);
     }
 

@@ -165,11 +165,20 @@ fn off_refuses_every_capture_offer_while_idle_only_keeps_them() {
             CacheCaptureUrgency::TurnEnd,
         ] {
             let mut runtime = active_runtime();
-            kv.offer_prefix_capture(&mut runtime, SESSION, identity.clone(), urgency);
+            let accepted =
+                kv.offer_prefix_capture(&mut runtime, SESSION, identity.clone(), urgency);
+            assert_eq!(accepted, enabled, "{urgency:?} offer under {trigger:?}");
             assert_eq!(
                 runtime.has_prefix_capture(),
                 enabled,
                 "{urgency:?} capture under {trigger:?}"
+            );
+            let runs_while_active = trigger == TurnPersistenceTrigger::TurnEnd
+                && urgency == CacheCaptureUrgency::TurnEnd;
+            assert_eq!(
+                runtime.has_prefix_capture_work(),
+                runs_while_active,
+                "{urgency:?} work while active under {trigger:?}"
             );
         }
         assert!(
@@ -262,6 +271,78 @@ fn a_finished_turn_is_not_offered_without_a_disk_tier() {
     assert!(!kv.offer_turn_end_capture(&mut runtime, SESSION, &prefix, &record));
     assert!(!runtime.has_prefix_capture());
     assert!(observer.turn_events().is_empty());
+}
+
+#[test]
+fn turn_end_offer_emits_no_event_when_runtime_rejects_offer() {
+    let root = tempfile::tempdir().unwrap();
+    let observer = Arc::new(RecordingKvObserver::default());
+    let config = turn_persistence_config("turn-end-rejected", TurnPersistenceTrigger::TurnEnd, 1);
+    let kv = stage_with_disk(root.path(), &config, observer.clone());
+    let prefix = prefix(&kv, &config, &[1, 2, 3]);
+    let record = resident_record(&prefix, 3);
+
+    // A shutdown flush in progress rejects every request-level offer.
+    let mut shutdown_rt = active_runtime();
+    shutdown_rt.offer_shutdown_prefix_capture(|_, _| crate::runtime_state::CaptureStep::Break {
+        copied: 0,
+    });
+    assert!(!kv.offer_turn_end_capture(&mut shutdown_rt, SESSION, &prefix, &record));
+    assert!(observer.turn_events().is_empty());
+
+    // A full 2-slot capture queue owned by other sessions rejects a third turn-end offer.
+    let mut full_rt = active_runtime();
+    assert!(
+        full_rt.offer_prefix_capture("other-a", CacheCaptureUrgency::TurnEnd, |_, _| {
+            crate::runtime_state::CaptureStep::Continue {
+                copied: 0,
+                next: None,
+            }
+        },)
+    );
+    assert!(
+        full_rt.offer_prefix_capture("other-b", CacheCaptureUrgency::TurnEnd, |_, _| {
+            crate::runtime_state::CaptureStep::Break { copied: 0 }
+        },)
+    );
+    assert!(!kv.offer_turn_end_capture(&mut full_rt, SESSION, &prefix, &record));
+    assert!(observer.turn_events().is_empty());
+}
+
+#[test]
+fn below_min_tokens_notification_fires_only_when_turn_end_and_disk_enabled() {
+    let root = tempfile::tempdir().unwrap();
+    for (trigger, with_disk, expect_event) in [
+        (TurnPersistenceTrigger::TurnEnd, true, true),
+        (TurnPersistenceTrigger::IdleOnly, true, false),
+        (TurnPersistenceTrigger::Off, true, false),
+        (TurnPersistenceTrigger::TurnEnd, false, false),
+    ] {
+        let observer = Arc::new(RecordingKvObserver::default());
+        let config = turn_persistence_config("below-min-notify", trigger, 8);
+        let kv = if with_disk {
+            stage_with_disk(
+                &root.path().join(format!("{trigger:?}-disk")),
+                &config,
+                observer.clone(),
+            )
+        } else {
+            stage(&config, None, observer.clone())
+        };
+        kv.notify_turn_end_below_min_tokens(3);
+        let expected: Vec<KvLifecycleEvent> = if expect_event {
+            vec![KvLifecycleEvent::TurnPersistSkipped {
+                reason: TurnPersistSkipReason::BelowMinTokens,
+            }]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            observer.turn_events(),
+            expected,
+            "trigger={trigger:?}, with_disk={with_disk}"
+        );
+    }
 }
 
 #[test]

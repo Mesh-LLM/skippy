@@ -339,21 +339,23 @@ impl StepPlannerState {
         runtime: &mut RuntimeState,
         queue: &VecDeque<DirectIteration>,
         limits: BatchLimits,
-    ) -> Option<u64> {
+    ) -> Option<crate::runtime_state::CaptureStepOutcome> {
         self.observe_restores(runtime);
         let Some(offer) = runtime.prefix_capture_offer() else {
             return runtime.run_prefix_capture_step();
         };
         self.plan_capture_step(queue, limits, offer)?;
         let started = Instant::now();
-        let copied = runtime.run_prefix_capture_step();
+        let outcome = runtime.run_prefix_capture_step();
         let took = started.elapsed();
-        if let Some(copied) = copied {
+        if let Some(copied) = outcome.map(crate::runtime_state::CaptureStepOutcome::copied)
+            && copied > 0
+        {
             self.cost
                 .observe_capture(&CacheCaptureShape { bytes: copied }, took);
             self.publish();
         }
-        copied
+        outcome
     }
 
     /// Choose and remove the next direct batch from `queue` using the active
@@ -1014,6 +1016,53 @@ mod tests {
             planner
                 .run_capture_step(&mut runtime, &empty, limits(4, 2048))
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn a_zero_byte_break_on_a_priced_step_does_not_teach_the_cost_model_or_defer() {
+        let mut planner =
+            StepPlannerState::for_policy(BatchPolicyKind::ShortestFirst, Some(512), None)
+                .expect("shortest_first creates a step planner");
+        let mut runtime = RuntimeState::new_modelless_for_test(1);
+        runtime.insert_detached_lane_for_test("active");
+        let mut step = 0;
+        runtime.offer_prefix_capture(
+            "seed",
+            skippy_scheduler::step_plan::CacheCaptureUrgency::TurnEnd,
+            move |_, _| {
+                step += 1;
+                if step == 1 {
+                    CaptureStep::Continue {
+                        copied: 0,
+                        next: Some(PrefixCaptureShape {
+                            tokens: NonZeroUsize::new(512).unwrap(),
+                            bytes: NonZeroU64::new(1 << 20).unwrap(),
+                            parent_tokens: None,
+                        }),
+                    }
+                } else {
+                    CaptureStep::Break { copied: 0 }
+                }
+            },
+        );
+        let empty = VecDeque::new();
+        assert_eq!(
+            planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)),
+            Some(crate::runtime_state::CaptureStepOutcome::Progressed { copied: 0 })
+        );
+        assert_eq!(
+            planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)),
+            Some(crate::runtime_state::CaptureStepOutcome::Finished { copied: 0 })
+        );
+        assert_eq!(
+            planner.cost.cache_io(),
+            CacheIoCostTerms::DEFAULT,
+            "a zero-byte Break must not pollute capture cost observations"
+        );
+        assert_eq!(
+            planner.run_capture_step(&mut runtime, &empty, limits(4, 2048)),
+            None
         );
     }
 }
