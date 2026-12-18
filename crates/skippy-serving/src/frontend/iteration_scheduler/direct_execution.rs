@@ -299,18 +299,20 @@ impl SchedulerWorker {
                         json!(summary.held.not_chosen),
                     );
                 }
-                if let Some(planner) = self.step_planner.as_ref() {
-                    let debug = planner.debug_telemetry();
-                    attrs.insert(
-                        "skippy.scheduler.step_cost.observed".to_string(),
-                        json!(debug.observed_steps),
-                    );
-                    for (key, value) in debug.policy {
-                        attrs.insert(format!("skippy.scheduler.step_policy.{key}"), json!(value));
-                    }
-                    for (name, value) in debug.cost_terms {
-                        attrs.insert(format!("skippy.scheduler.step_cost.{name}"), json!(value));
-                    }
+            }
+            // Every policy prices captures and observes steps, so its cost model and
+            // stall cap are reported whether or not the policy planned this batch.
+            if let Some(planner) = self.step_planner.as_ref() {
+                let debug = planner.debug_telemetry();
+                attrs.insert(
+                    "skippy.scheduler.step_cost.observed".to_string(),
+                    json!(debug.observed_steps),
+                );
+                for (key, value) in debug.policy {
+                    attrs.insert(format!("skippy.scheduler.step_policy.{key}"), json!(value));
+                }
+                for (name, value) in debug.cost_terms {
+                    attrs.insert(format!("skippy.scheduler.step_cost.{name}"), json!(value));
                 }
             }
             requests
