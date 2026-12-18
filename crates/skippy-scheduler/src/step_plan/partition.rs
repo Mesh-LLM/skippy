@@ -224,7 +224,9 @@ fn effective_stall_cap_for(
         StallCap::Auto(cfg) => {
             // Before observing a real decode-only step, `PromptOnly` residuals can inflate
             // `fixed`, so do not extrapolate `6 * d(g)` from an unanchored intercept.
-            if cost.decode_observed() == Some(0) {
+            // With no decode rows there is no decode step to time at all, so the
+            // intercept must not size the cap either.
+            if g == 0 || cost.decode_observed() == Some(0) {
                 return cfg.min_step_cap;
             }
             let decode_ms = cost

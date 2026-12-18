@@ -1763,3 +1763,30 @@ fn cache_capture_policy_enforces_precedence_stall_cap_and_alternation() {
     let shutdown = policy.plan(&shutdown_view, &online).unwrap().unwrap();
     assert_eq!(shutdown.class, StepClass::CacheCapture);
 }
+
+#[test]
+fn auto_stall_cap_without_decode_rows_stays_at_the_minimum_once_decode_is_observed() {
+    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+    // A decode observation anchors the intercept; with no generating rows there is no
+    // decode step to time, so that intercept must not size the cap.
+    online.observe(&StepShape::decode_only(2, 128), Duration::from_millis(80));
+    let mut policy = CacheCapturePolicy::new(StallCap::DEFAULT);
+    let offer = [capture_offer(
+        0,
+        20,
+        CacheCaptureUrgency::Background,
+        CacheCaptureKind::Full,
+    )];
+    let idle_view = StepView::new_with_captures(&[], &[], &offer, limits()).unwrap();
+    assert!(policy.plan(&idle_view, &online).unwrap().is_some());
+    assert_eq!(
+        policy.effective_stall_cap(),
+        DynamicStallConfig::DEFAULT.min_step_cap()
+    );
+
+    // The same model with generating rows sizes the cap from the predicted decode step.
+    let gens = generating(2, 128);
+    let decode_view = StepView::new_with_captures(&gens, &[], &offer, limits()).unwrap();
+    assert!(policy.plan(&decode_view, &online).unwrap().is_some());
+    assert!(policy.effective_stall_cap() > DynamicStallConfig::DEFAULT.min_step_cap());
+}
