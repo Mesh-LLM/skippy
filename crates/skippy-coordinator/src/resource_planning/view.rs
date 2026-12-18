@@ -45,6 +45,9 @@ pub(super) struct StageView {
     /// The smallest context the constraints allow: what a rejected plan
     /// reports.
     smallest_context: NonZeroU32,
+    /// A layer layout the runtime refuses to load, when the header declares
+    /// one: the plan is rejected with it before any shape is priced.
+    refused: Option<ResourcePlanError>,
 }
 
 /// What prices the stage: the static estimate, or the prior load's measured
@@ -87,25 +90,34 @@ impl StageView {
         let free_bytes = input
             .vram_bytes
             .saturating_sub(view.resident_bytes_for_lanes(lanes));
-        let (context, smallest_context) = context_constraint(input, native_context, free_bytes);
-        view.context = context;
         let cost = measured_cost(input).map_or_else(
             || StageCost::Static(static_cost(input)),
             StageCost::Measured,
         );
+        let measured = matches!(cost, StageCost::Measured(_));
+        let (context, smallest_context) =
+            context_constraint(input, native_context, free_bytes, measured);
+        view.context = context;
         Self {
             view,
             cost,
             vram_bytes: input.vram_bytes,
             lanes,
             smallest_context,
+            refused: refused_layout(input),
         }
     }
 
     /// Run the policy over the view and keep its numbers whichever way it
     /// concludes.
     pub(super) fn decide(&self, policy: &FitAutoPolicy) -> Priced {
-        match policy.plan(&self.view, self.cost.as_model()) {
+        // A layout the runtime refuses has no estimate to plan with: a zero
+        // KV rate would otherwise fit any context the constraints allow.
+        let planned = match self.refused {
+            Some(error) => Err(error),
+            None => policy.plan(&self.view, self.cost.as_model()),
+        };
+        match planned {
             Ok(decision) => Priced {
                 shape: decision.shape(),
                 footprint: decision.footprint(),
@@ -237,16 +249,18 @@ impl StageCost {
 /// With a per-token KV price the context is sized up to the native window
 /// (`Auto`). Without one — no metadata, no native window, or heads the quant
 /// cannot price — nothing can size a context against the budget, so the
-/// free-bytes ladder bounds it instead.
+/// free-bytes ladder bounds it instead. A usable measurement always prices KV
+/// per token, whatever the header declares.
 fn context_constraint(
     input: &RuntimeResourcePlanInput<'_>,
     native_context: Option<NonZeroU32>,
     free_bytes: u64,
+    measured: bool,
 ) -> (ContextConstraint, NonZeroU32) {
     if let Some(context_length) = input.ctx_size_override.and_then(NonZeroU32::new) {
         return (ContextConstraint::Exact(context_length), context_length);
     }
-    match unplanned_context_bound(input, free_bytes) {
+    match unplanned_context_bound(input, free_bytes, measured) {
         None => {
             let largest = native_context
                 .map_or(MAX_AUTO_CONTEXT_LENGTH, |native| {
@@ -269,8 +283,17 @@ fn context_constraint(
 }
 
 /// The context ceiling for a plan without a per-token KV price: `None` when
-/// the estimate can size the context against the budget.
-fn unplanned_context_bound(input: &RuntimeResourcePlanInput<'_>, free_bytes: u64) -> Option<u32> {
+/// the cost can size the context against the budget. A usable measurement
+/// does so on its own; the static estimate needs the header and a quant that
+/// can price its KV.
+fn unplanned_context_bound(
+    input: &RuntimeResourcePlanInput<'_>,
+    free_bytes: u64,
+    measured: bool,
+) -> Option<u32> {
+    if measured {
+        return None;
+    }
     let fallback = fallback_context_length(free_bytes);
     let Some(metadata) = input.metadata else {
         return Some(fallback);
@@ -289,6 +312,18 @@ fn unplanned_context_bound(input: &RuntimeResourcePlanInput<'_>, free_bytes: u64
         return None;
     }
     Some(fallback.min(native_context))
+}
+
+/// A header whose layer layout the runtime refuses to load: a loop it
+/// rejects or one past its slot cap, or the loop architecture with no loop to
+/// run. Such a model never opens, so no estimate may stand in for its KV. A
+/// header that merely lacks the fields to price KV is not refused: it keeps
+/// the zero-rate estimate and the ladder.
+fn refused_layout(input: &RuntimeResourcePlanInput<'_>) -> Option<ResourcePlanError> {
+    input
+        .metadata
+        .is_some_and(|metadata| metadata.executed_layer_visit_count().is_none())
+        .then_some(ResourcePlanError::LayoutRefused)
 }
 
 /// The layers this stage holds. A whole-model stage holds the output head; a

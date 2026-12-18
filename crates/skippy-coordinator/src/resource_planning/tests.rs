@@ -793,6 +793,98 @@ fn an_unpriced_plan_the_weights_overflow_reports_the_ladder_context() {
     assert!(!plan.fits());
 }
 
+/// A loop past the loader's slot cap is a model that never opens. Priced as
+/// a header with no KV rate it would plan the whole native window at zero KV
+/// and report a fit; instead the plan is refused, however the context is
+/// asked for, and carries no KV to allocate. A header that merely lacks the
+/// fields to price KV is not such a layout: the ladder still bounds it.
+#[test]
+fn a_loop_the_loader_refuses_rejects_the_plan_instead_of_pricing_no_kv() {
+    let refused = GgufCompactMeta {
+        // 24 + 43 * 12 = 540 slots, past the loader's cap of 512.
+        loop_count: 44,
+        ..inkling_2_mini_metadata()
+    };
+    for ctx_size_override in [None, Some(4096)] {
+        let plan = plan_runtime_resources(RuntimeResourcePlanInput {
+            ctx_size_override,
+            metadata: Some(&refused),
+            ..projector_input(1_048_576, 0)
+        });
+        let breakdown = plan.breakdown.unwrap();
+        assert_eq!(breakdown.kv_bytes_per_token, 0);
+        assert_eq!(breakdown.planned_kv_bytes, 0);
+        assert_eq!(breakdown.cost_authority, CostAuthority::StaticEstimate);
+        assert!(matches!(
+            breakdown.fit,
+            RuntimeResourcePlanFit::Rejected(ResourcePlanError::LayoutRefused)
+        ));
+        assert!(!plan.fits());
+        assert!(plan.memory_components().is_empty());
+    }
+
+    let unpriced = GgufCompactMeta {
+        context_length: 4096,
+        layer_count: 2,
+        ..Default::default()
+    };
+    let plan = plan_runtime_resources(RuntimeResourcePlanInput {
+        metadata: Some(&unpriced),
+        ..projector_input(16_000_000_000, 0)
+    });
+    let breakdown = plan.breakdown.unwrap();
+    assert_eq!(breakdown.kv_bytes_per_token, 0);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::VerifiedFit(_)
+    ));
+    assert!(plan.fits());
+}
+
+/// A usable measurement prices KV per token whatever the header declares, so
+/// it sizes the context against the budget: the bound is the native window,
+/// not the free-bytes ladder the header's missing KV rate would otherwise
+/// impose.
+#[test]
+fn a_usable_measurement_sizes_the_context_without_a_static_kv_rate() {
+    let metadata = GgufCompactMeta {
+        context_length: 131_072,
+        layer_count: 2,
+        ..Default::default()
+    };
+    let measured = MeasuredBufferFootprint {
+        // 16_384 cells over four lanes: 8 KiB a cell.
+        kv_bytes: 512 * GIB / 1024,
+        compute_bytes: 128 * GIB / 1024,
+        context_length: 16_384,
+        lane_count: 4,
+    };
+    let plan = plan_runtime_resources(RuntimeResourcePlanInput {
+        metadata: Some(&metadata),
+        measured_buffers: Some(measured),
+        ..projector_input(5_000_000_000 + 5 * GIB, 0)
+    });
+    assert_eq!(plan.context_length, 131_072);
+    let breakdown = plan.breakdown.unwrap();
+    assert_eq!(breakdown.cost_authority, CostAuthority::Measured);
+    assert_eq!(breakdown.kv_bytes_per_token, 8 * 1024);
+    assert_eq!(breakdown.planned_kv_bytes, 4 * GIB);
+    assert!(matches!(
+        breakdown.fit,
+        RuntimeResourcePlanFit::VerifiedFit(_)
+    ));
+    assert!(plan.fits());
+
+    // Without the measurement nothing prices this header's KV: the ladder's
+    // pick for the bytes the weights leave bounds the context.
+    let ladder = plan_runtime_resources(RuntimeResourcePlanInput {
+        metadata: Some(&metadata),
+        measured_buffers: None,
+        ..projector_input(5_000_000_000 + 5 * GIB, 0)
+    });
+    assert_eq!(ladder.context_length, 8192);
+}
+
 #[test]
 fn budget_driven_compute_charge_scales_with_lane_count() {
     // Compute buffers scale ~linearly with lanes (measured 399/783/1551

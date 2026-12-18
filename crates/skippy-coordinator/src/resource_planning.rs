@@ -89,7 +89,8 @@ impl RuntimeResourcePlan {
     /// this node proves it cannot fit: the static estimate is not enforced on
     /// an override because it over-counts sliding-window layers whose cache
     /// is window-sized. A plan at the minimum context that the cost model
-    /// still proves overruns its budget does not fit.
+    /// still proves overruns its budget does not fit, nor does a model whose
+    /// declared layer layout the runtime refuses to load.
     pub fn fits(&self) -> bool {
         self.breakdown
             .is_none_or(|breakdown| !breakdown.fit.is_rejected())
@@ -116,8 +117,10 @@ pub enum RuntimeResourcePlanFit {
     /// priced, so the override is not verified. The resident weights fit the
     /// device.
     UnverifiedOverride(ResourceDecision),
-    /// The resident weights exceed the device budget, or the cost model proved
-    /// the shape overruns the budget left beside them.
+    /// The resident weights exceed the device budget, the cost model proved
+    /// the shape overruns the budget left beside them, or the header declares
+    /// a layer layout the runtime refuses to load. The last carries no priced
+    /// KV: the plan reports the smallest context at a zero rate.
     Rejected(ResourcePlanError),
 }
 
