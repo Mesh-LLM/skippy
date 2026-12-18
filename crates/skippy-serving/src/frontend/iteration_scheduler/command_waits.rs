@@ -30,6 +30,12 @@ pub(super) fn step_prefix_capture(
     }
 }
 
+#[derive(Default)]
+pub(super) struct CoalesceWork {
+    pub(super) elapsed: Duration,
+    pub(super) first_runtime_operation: Option<Duration>,
+}
+
 impl SchedulerWorker {
     /// Give already-queued requests priority over the next checkpoint copy:
     /// a command is handled first, and a queued prompt runs before a capture
@@ -191,8 +197,16 @@ impl SchedulerWorker {
                 let inline_started = Instant::now();
                 let had_inline_runtime = matches!(command, SchedulerCommand::ExecuteRuntime(_));
                 worker.handle_command(command);
-                let admitted = worker.admit_into_wave_while_coalescing();
-                (had_inline_runtime || admitted, inline_started.elapsed())
+                let command_time = inline_started.elapsed();
+                let first_admission = worker.admit_into_wave_while_coalescing();
+                CoalesceWork {
+                    elapsed: inline_started.elapsed(),
+                    first_runtime_operation: if had_inline_runtime {
+                        Some(command_time)
+                    } else {
+                        first_admission
+                    },
+                }
             },
         )
     }
@@ -210,7 +224,7 @@ impl SchedulerWorker {
             Result<SchedulerCommand, std_mpsc::RecvTimeoutError>,
             Duration,
         ),
-        H: FnMut(&mut Self, SchedulerCommand) -> (bool, Duration),
+        H: FnMut(&mut Self, SchedulerCommand) -> CoalesceWork,
     {
         let Gather { target, window } = self.batch_policy.gather(&BatchView::of(
             &self.direct_iterations,
@@ -248,14 +262,15 @@ impl SchedulerWorker {
                 }
                 Ok(command) => {
                     remaining = remaining.saturating_sub(wait_elapsed);
-                    let (ran_inline_work, inline_elapsed) = handle_inline(self, command);
-                    if ran_inline_work {
-                        if excluded_inline_work {
-                            remaining = remaining.saturating_sub(inline_elapsed);
-                        } else {
-                            excluded_inline_work = true;
-                        }
+                    let work = handle_inline(self, command);
+                    let mut charged = work.elapsed;
+                    if !excluded_inline_work
+                        && let Some(runtime_time) = work.first_runtime_operation
+                    {
+                        charged = charged.saturating_sub(runtime_time);
+                        excluded_inline_work = true;
                     }
+                    remaining = remaining.saturating_sub(charged);
                 }
                 Err(std_mpsc::RecvTimeoutError::Timeout) => timed_out = true,
                 Err(std_mpsc::RecvTimeoutError::Disconnected) => {
@@ -317,9 +332,9 @@ impl SchedulerWorker {
     /// Run the cache operations that admit sessions into the wave being
     /// coalesced, while it still has room. Each is a few hundred
     /// microseconds; its request then submits the prefill the wave waits for.
-    fn admit_into_wave_while_coalescing(&mut self) -> bool {
+    fn admit_into_wave_while_coalescing(&mut self) -> Option<Duration> {
         self.refresh_cache_wave_sessions();
-        let mut admitted = false;
+        let mut first_operation = None;
         while should_fill_cache_runtime_wave(
             true,
             self.cache_runtime_queue.has_wave_aware_operations(),
@@ -327,11 +342,12 @@ impl SchedulerWorker {
             self.max_direct_batch_size,
         ) {
             self.cache_runtime_queue.advance_turn();
+            let started = Instant::now();
             self.run_cache_runtime_operation();
+            first_operation.get_or_insert_with(|| started.elapsed());
             self.refresh_cache_wave_sessions();
-            admitted = true;
         }
-        admitted
+        first_operation
     }
 
     /// The configured pause between iterations, open to commands; false once

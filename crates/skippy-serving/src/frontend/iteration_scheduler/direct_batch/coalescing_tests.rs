@@ -1,4 +1,5 @@
 use super::super::*;
+use crate::frontend::iteration_scheduler::command_waits::CoalesceWork;
 
 fn worker(commands: std_mpsc::Receiver<SchedulerCommand>) -> SchedulerWorker {
     SchedulerWorker {
@@ -209,7 +210,7 @@ fn coalesce_preserves_cold_wave_while_scheduled_request_is_prefilling() {
             },
             |worker, command| {
                 worker.handle_command(command);
-                (false, Duration::ZERO)
+                CoalesceWork::default()
             },
         ));
         assert_eq!(worker.direct_iterations.len(), 2);
@@ -250,14 +251,11 @@ fn coalesce_excludes_single_inline_runtime_work_and_bounds_additional_work() {
         |worker, command| {
             let is_runtime = matches!(command, SchedulerCommand::ExecuteRuntime(_));
             worker.handle_command(command);
-            (
-                is_runtime,
-                if is_runtime {
-                    Duration::from_millis(6)
-                } else {
-                    Duration::ZERO
-                },
-            )
+            let runtime_time = is_runtime.then(|| Duration::from_millis(6));
+            CoalesceWork {
+                elapsed: runtime_time.unwrap_or_default(),
+                first_runtime_operation: runtime_time,
+            }
         },
     ));
     res1.recv().unwrap().unwrap();
@@ -303,18 +301,63 @@ fn coalesce_excludes_single_inline_runtime_work_and_bounds_additional_work() {
         |worker, command| {
             let is_runtime = matches!(command, SchedulerCommand::ExecuteRuntime(_));
             worker.handle_command(command);
-            (
-                is_runtime,
-                if is_runtime {
-                    Duration::from_millis(3)
-                } else {
-                    Duration::ZERO
-                },
-            )
+            let runtime_time = is_runtime.then(|| Duration::from_millis(3));
+            CoalesceWork {
+                elapsed: runtime_time.unwrap_or_default(),
+                first_runtime_operation: runtime_time,
+            }
         },
     ));
     res1.recv().unwrap().unwrap();
     res2.recv().unwrap().unwrap();
     assert_eq!(worker.direct_iterations.len(), 1);
-    assert!(worker.commands.try_recv().is_ok());
+    assert!(matches!(
+        worker.commands.try_recv(),
+        Ok(SchedulerCommand::ExecuteRuntime(op)) if op.label == "save-prefix-3"
+    ));
+    assert!(matches!(
+        worker.commands.try_recv(),
+        Ok(SchedulerCommand::ExecuteIteration(iteration)) if iteration.session_id == "late"
+    ));
+}
+
+#[test]
+fn coalesce_charges_handler_time_outside_the_first_runtime_operation() {
+    for exempt in [None, Some(Duration::from_millis(3))] {
+        let (commands, receiver) = std_mpsc::channel();
+        let mut worker = self::worker(receiver);
+        worker.active_runtime_sessions = 2;
+        let mut first = tests::direct_iteration("first", 1);
+        first.work = IterationWork::Generation;
+        worker.direct_iterations.push_back(first);
+        commands
+            .send(SchedulerCommand::Cancel("gone".into()))
+            .unwrap();
+        commands
+            .send(SchedulerCommand::ExecuteIteration(Box::new(
+                tests::direct_iteration("late", 7),
+            )))
+            .unwrap();
+
+        assert!(worker.coalesce_direct_iterations_with(
+            |rx, _| {
+                (
+                    rx.try_recv()
+                        .map_err(|_| std_mpsc::RecvTimeoutError::Timeout),
+                    Duration::ZERO,
+                )
+            },
+            |_, command| {
+                assert!(matches!(command, SchedulerCommand::Cancel(_)));
+                CoalesceWork {
+                    elapsed: Duration::from_millis(3) + exempt.unwrap_or_default(),
+                    first_runtime_operation: exempt,
+                }
+            },
+        ));
+        assert!(matches!(
+            worker.commands.try_recv(),
+            Ok(SchedulerCommand::ExecuteIteration(iteration)) if iteration.session_id == "late"
+        ));
+    }
 }

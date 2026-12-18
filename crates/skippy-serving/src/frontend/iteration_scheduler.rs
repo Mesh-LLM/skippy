@@ -1218,6 +1218,15 @@ impl IterationScheduler {
                         undelivered_tokens.push(outcome.predicted);
                         continue;
                     }
+                    if request
+                        .cancellation
+                        .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+                    {
+                        cancelled = true;
+                        stop.store(true, Ordering::Release);
+                        undelivered_tokens.push(outcome.predicted);
+                        continue;
+                    }
                     match on_step(outcome) {
                         Ok(TokenControl::Continue) => {}
                         Ok(TokenControl::Stop) => {

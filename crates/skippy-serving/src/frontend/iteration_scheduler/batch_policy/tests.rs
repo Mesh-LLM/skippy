@@ -154,6 +154,16 @@ fn a_prompt_gathers_a_full_wave_and_generation_the_active_sessions() {
             window: Duration::from_millis(2),
         }
     );
+    let no_prefill_wait = ArrivalOrder {
+        tuning: BatchTuning {
+            prefill_window_max: Duration::ZERO,
+            ..default_tuning()
+        },
+    };
+    assert_eq!(
+        no_prefill_wait.gather(&prompt_during_decode).window,
+        Duration::ZERO
+    );
     let mut generating = view(vec![queued("a", 1, DECODE)], 4, 2048);
     generating.active_sessions = 3;
     assert_eq!(

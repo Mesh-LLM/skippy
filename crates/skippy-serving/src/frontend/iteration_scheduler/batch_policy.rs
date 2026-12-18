@@ -345,7 +345,13 @@ impl BatchPolicy for ArrivalOrder {
             },
             (Some(_), PrefillWait::Active) | (None, _) => Gather {
                 target: direct_coalesce_target(view.active_sessions, view.queued.len(), lanes),
-                window: self.tuning.decode_window,
+                window: if prefill_tokens.is_some() {
+                    self.tuning
+                        .decode_window
+                        .min(self.tuning.prefill_window_max)
+                } else {
+                    self.tuning.decode_window
+                },
             },
         }
     }
