@@ -175,6 +175,7 @@ impl DurableSpillSender {
         }
     }
 
+    /// Queue a reserved copy for the durable writer to write.
     ///
     /// One attempt, never a wait: the caller holds the runtime lock, and a
     /// full queue comes back as [`SpillOffer::Full`] with everything it handed
