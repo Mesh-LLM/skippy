@@ -113,24 +113,29 @@ impl KvStageIntegration {
     }
 
     /// Queue a capture of `identity` for the scheduler to run between work
-    /// turns. `urgency` is what the step policy may hold the capture for: a
-    /// request's prompt boundary or finished turn, or a grid boundary.
-    /// Every offer a request or the idle runtime makes passes through here,
-    /// so `turn_persistence = "off"` is one check: nothing is captured,
-    /// while restore from the disk tier is unchanged.
+    /// turns, returning whether the queue accepted it. `urgency` is what the
+    /// step policy may hold the capture for: a request's prompt boundary or
+    /// finished turn, or a grid boundary. Every offer a request or the idle
+    /// runtime makes passes through here, so `turn_persistence` is enforced in
+    /// one place: `off` refuses every offer (while restore from the disk tier
+    /// is unchanged), `idle-only` clamps every offer to `Background` so
+    /// captures wait until no session holds a lane, and `turn-end` keeps the
+    /// requested urgency.
     pub(crate) fn offer_prefix_capture(
         self: &Arc<Self>,
         runtime: &mut RuntimeState,
         session_id: &str,
         identity: PrefillKvIdentity,
         urgency: CacheCaptureUrgency,
-    ) {
-        if self.turn_persistence == TurnPersistenceTrigger::Off {
-            return;
-        }
+    ) -> bool {
+        let effective_urgency = match self.turn_persistence {
+            TurnPersistenceTrigger::Off => return false,
+            TurnPersistenceTrigger::IdleOnly => CacheCaptureUrgency::Background,
+            TurnPersistenceTrigger::TurnEnd => urgency,
+        };
         let cache = Arc::downgrade(self);
         let mut capture = None;
-        runtime.offer_prefix_capture(session_id, urgency, move |runtime, session| {
+        runtime.offer_prefix_capture(session_id, effective_urgency, move |runtime, session| {
             let Some(cache) = cache.upgrade() else {
                 return CaptureStep::Break { copied: 0 };
             };
@@ -154,7 +159,7 @@ impl KvStageIntegration {
                     CaptureStep::Break { copied: 0 }
                 }
             }
-        });
+        })
     }
 
     #[cfg(test)]

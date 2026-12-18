@@ -39,6 +39,13 @@ pub(in crate::frontend) struct ExactStateCheckpoint {
     pub(in crate::frontend) turn_end: bool,
 }
 
+/// Result of trying to record a resident checkpoint for one token boundary.
+enum ResidentCheckpointOutcome {
+    Recorded(ResidentPrefixRecord),
+    Skipped(ResidentRecordSkip),
+    Unavailable,
+}
+
 impl StageOpenAiBackend {
     /// Record the state a request has reached. `turn_end` is set only by the
     /// caller that reaches this after the turn completed normally: a turn
@@ -306,7 +313,7 @@ impl StageOpenAiBackend {
         let base = self.local_kv_message_base(session_id, ids);
         let identity = kv.prefill_identity(&self.config, &base, 0, checkpoint_tokens);
         if kv.records_resident_prefixes() {
-            let recorded = self.record_resident_checkpoint(
+            let outcome = self.record_resident_checkpoint(
                 runtime,
                 session_id,
                 ids,
@@ -314,15 +321,16 @@ impl StageOpenAiBackend {
                 checkpoint_tokens,
                 decision_prefix,
             );
+            let recorded = matches!(outcome, ResidentCheckpointOutcome::Recorded(_));
             #[cfg(test)]
             {
-                if recorded.is_some() && decision_prefix == "post_decode_checkpoint" {
+                if recorded && decision_prefix == "post_decode_checkpoint" {
                     super::capture_trace::POST_DECODE_RECORDED
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 }
                 super::capture_trace::log_capture_decision(
                     decision_prefix,
-                    if recorded.is_some() {
+                    if recorded {
                         "native_prefix_recorded"
                     } else {
                         "native_prefix_skipped"
@@ -332,27 +340,35 @@ impl StageOpenAiBackend {
                     Some(&identity.namespace),
                 );
             }
-            if let Some(record) = &recorded
-                && kv.l3.is_some()
-            {
-                // The prefix a finished turn leaves is offered as the step
-                // policy's turn-end work. The offer reads nothing from disk:
-                // the capture's own ancestor probe finds what the disk tier
-                // already holds of it.
-                let turn_end_offered =
-                    turn_end && kv.offer_turn_end_capture(runtime, session_id, &identity, record);
-                if write_through_l3 && !turn_end_offered {
-                    // A shared grid boundary is also a fallback. It can be
-                    // offered before this request's exact chat prompt arrives.
-                    let urgency = if decision_prefix == "chat_prefix_checkpoint" {
-                        CacheCaptureUrgency::TurnEnd
-                    } else {
-                        CacheCaptureUrgency::Background
-                    };
-                    kv.offer_prefix_capture(runtime, session_id, identity, urgency);
+            match outcome {
+                ResidentCheckpointOutcome::Recorded(record) if kv.l3.is_some() => {
+                    // The prefix a finished turn leaves is offered as the step
+                    // policy's turn-end work. The offer reads nothing from disk:
+                    // the capture's own ancestor probe finds what the disk tier
+                    // already holds of it.
+                    if turn_end && kv.captures_at_turn_end() {
+                        let _ = kv.offer_turn_end_capture(runtime, session_id, &identity, &record);
+                    } else if write_through_l3 {
+                        // A shared grid boundary is also a fallback. It can be
+                        // offered before this request's exact chat prompt arrives.
+                        let urgency = if decision_prefix == "chat_prefix_checkpoint" {
+                            CacheCaptureUrgency::TurnEnd
+                        } else {
+                            CacheCaptureUrgency::Background
+                        };
+                        kv.offer_prefix_capture(runtime, session_id, identity, urgency);
+                    }
                 }
+                ResidentCheckpointOutcome::Skipped(ResidentRecordSkip::BelowMinTokens {
+                    ..
+                }) if turn_end => {
+                    kv.record_turn_end_below_min_tokens(checkpoint_token_count);
+                }
+                ResidentCheckpointOutcome::Recorded(_)
+                | ResidentCheckpointOutcome::Skipped(_)
+                | ResidentCheckpointOutcome::Unavailable => {}
             }
-            return recorded.is_some();
+            return recorded;
         }
         #[cfg(test)]
         let decision_namespace = identity.namespace.clone();
@@ -496,7 +512,7 @@ impl StageOpenAiBackend {
         }
     }
 
-    /// Keep a resident checkpoint, and return it when one was kept.
+    /// Keep a resident checkpoint, returning whether it was recorded or skipped.
     fn record_resident_checkpoint(
         &self,
         runtime: &mut RuntimeState,
@@ -505,8 +521,10 @@ impl StageOpenAiBackend {
         identity: &PrefillKvIdentity,
         checkpoint_tokens: &[i32],
         decision_prefix: &str,
-    ) -> Option<ResidentPrefixRecord> {
-        let kv = self.kv.as_ref()?;
+    ) -> ResidentCheckpointOutcome {
+        let Some(kv) = self.kv.as_ref() else {
+            return ResidentCheckpointOutcome::Unavailable;
+        };
         let outcome =
             kv.record_resident_prefix_outcome(runtime, session_id, identity, checkpoint_tokens);
         let mut attrs = self.openai_attrs(ids);
@@ -542,8 +560,11 @@ impl StageOpenAiBackend {
         self.telemetry
             .emit("stage.openai_kv_record_decision", attrs);
         match outcome {
-            Ok(ResidentRecordOutcome::Recorded(record)) => Some(record),
-            _ => None,
+            Ok(ResidentRecordOutcome::Recorded(record)) => {
+                ResidentCheckpointOutcome::Recorded(record)
+            }
+            Ok(ResidentRecordOutcome::Skipped(skip)) => ResidentCheckpointOutcome::Skipped(skip),
+            Err(_) => ResidentCheckpointOutcome::Unavailable,
         }
     }
 }
