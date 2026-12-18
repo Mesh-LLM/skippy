@@ -38,9 +38,14 @@ impl SchedulerWorker {
             return;
         }
         let limits = self.batch_limits();
+        let had_queued_decode = self
+            .direct_iterations
+            .iter()
+            .any(|request| matches!(request.work, IterationWork::Generation));
         let planned = self
             .step_planner
             .as_mut()
+            .filter(|planner| planner.plans_batches())
             .and_then(|planner| planner.plan_batch(&mut self.direct_iterations, limits));
         let (batch, step_plan_summary) = if let Some((batch, summary)) = planned {
             (batch, Some(summary))
@@ -147,6 +152,7 @@ impl SchedulerWorker {
                 runnable.iter().map(|(request, _)| request),
                 max_context_tokens,
                 step_elapsed,
+                had_queued_decode,
             );
         }
         let timing = BatchTiming {

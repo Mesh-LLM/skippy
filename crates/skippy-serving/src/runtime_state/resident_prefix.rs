@@ -250,6 +250,7 @@ impl RuntimeState {
     /// background work, and a shutdown flush outranks the prompts still
     /// waiting. None while no capture may run or its next step is not laid out
     /// yet; those steps are bookkeeping and run unpriced.
+    #[cfg(test)]
     pub(crate) fn prefix_capture_offer(&self) -> Option<CacheCaptureOffer> {
         let parked_empty = self.parked_session_ends.is_empty();
         let sessions_empty = self.sessions.is_empty();
