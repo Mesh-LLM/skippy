@@ -699,6 +699,10 @@ impl OnlineStepCost {
     pub fn decode_observed(&self) -> u64 {
         self.decode_observed
     }
+
+    pub fn capture_observed(&self) -> u64 {
+        self.capture_observed
+    }
 }
 
 impl StepCostModel for OnlineStepCost {

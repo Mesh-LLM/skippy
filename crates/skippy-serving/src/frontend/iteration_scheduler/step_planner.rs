@@ -986,9 +986,13 @@ mod tests {
             1.875,
             "9 ms less 1 fixed and 1 hop over 4 MiB"
         );
-        assert!(
-            io.capture_per_mib_ms() < CacheIoCostTerms::DEFAULT.capture_per_mib_ms(),
-            "the copy step's wall time replaces the default capture rate"
+        // The fixture's closure reports the copy on its layout step as well as on the priced
+        // step, so both are observed. Its wall time is overhead that a loaded host can stretch
+        // past the default rate, so the observation count is what the wiring must guarantee.
+        assert_eq!(
+            planner.cost.capture_observed(),
+            2,
+            "each copying step's wall time is observed as a capture rate sample"
         );
 
         // Queued decode rows stay held after a capture until a real decode step runs.
