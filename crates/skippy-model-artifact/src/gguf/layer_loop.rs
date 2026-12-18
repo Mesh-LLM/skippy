@@ -34,17 +34,30 @@ pub struct GgufLayerLoop {
     passes: u32,
 }
 
+/// Passes the loader demands: a fixed loop re-runs its core at least once, a
+/// varying one may run it once (`src/models/inkling2-loop.cpp`: `n_passes <
+/// (varying ? 1u : 2u)` throws). The slot count is `n_phys + (n_passes - 1) *
+/// (core_end - core_start)` either way.
+const fn minimum_passes(varying: bool) -> u32 {
+    if varying { 1 } else { 2 }
+}
+
 impl GgufLayerLoop {
     /// The loop a header describes, or `None` when it describes none that
-    /// could run: no passes, or an empty or reversed core range, or one past
-    /// the stored blocks. The loader rejects a few more malformed combinations
-    /// (no gate rank, a core range off the attention-resolution block); those
-    /// models never open, so an estimate does not need to refuse them.
+    /// could run: fewer passes than `loop.varying` allows, or an empty or
+    /// reversed core range, or one past the stored blocks. The loader rejects
+    /// a few more malformed combinations (no gate rank, a core range off the
+    /// attention-resolution block); those models never open, so an estimate
+    /// does not need to refuse them.
     fn new(meta: &GgufCompactMeta) -> Option<Self> {
         let passes = meta.loop_count;
         let core_start = meta.loop_start;
         let core_end = meta.loop_end;
-        if passes == 0 || core_start == 0 || core_start >= core_end || core_end > meta.layer_count {
+        if passes < minimum_passes(meta.loop_varying)
+            || core_start == 0
+            || core_start >= core_end
+            || core_end > meta.layer_count
+        {
             return None;
         }
         Some(Self {
@@ -101,11 +114,13 @@ impl GgufCompactMeta {
         match self.layer_loop() {
             Some(loops) => loops.visit_count(),
             // The loop architecture requires loop metadata. For other
-            // architectures, zero in all three fields is the no-loop default.
+            // architectures, nothing declared in any loop field is the
+            // no-loop default.
             None if self.architecture != "inkling2_loop"
                 && self.loop_count == 0
                 && self.loop_start == 0
-                && self.loop_end == 0 =>
+                && self.loop_end == 0
+                && !self.loop_varying =>
             {
                 Some(u64::from(self.layer_count))
             }
@@ -131,6 +146,14 @@ mod tests {
             loop_start: start,
             loop_end: end,
             ..Default::default()
+        }
+    }
+
+    /// The same header with `loop.varying` set.
+    fn varying(meta: GgufCompactMeta) -> GgufCompactMeta {
+        GgufCompactMeta {
+            loop_varying: true,
+            ..meta
         }
     }
 
@@ -209,6 +232,7 @@ mod tests {
             looped(6, 4, 2, 3),
             looped(6, 2, 7, 3),
             looped(6, 2, 4, 0),
+            looped(6, 2, 4, 1),
         ] {
             assert_eq!(meta.layer_loop(), None, "{meta:?}");
             assert_eq!(meta.executed_layer_visit_count(), None, "{meta:?}");
@@ -219,13 +243,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(missing.executed_layer_visit_count(), None);
+        // A varying flag on a header with no loop is a declaration the loader
+        // refuses as well, not a model without a loop.
+        let flag_only = GgufCompactMeta {
+            layer_count: 6,
+            loop_varying: true,
+            ..Default::default()
+        };
+        assert_eq!(flag_only.executed_layer_visit_count(), None);
     }
 
+    /// A fixed loop with a single pass never re-runs its core, and the loader
+    /// refuses it (`n_passes < 2`): no loop, and no count to price.
     #[test]
-    fn a_single_pass_loop_visits_each_stored_layer_once() {
+    fn a_fixed_single_pass_loop_is_refused() {
         let meta = looped(6, 2, 4, 1);
+        assert_eq!(meta.layer_loop(), None);
+        assert_eq!(meta.executed_layer_visit_count(), None);
+    }
+
+    /// Declared `loop.varying`, a single pass is loadable: every stored block
+    /// once, the count of a model without a loop. Further passes of a varying
+    /// loop size the slots exactly as a fixed loop's do.
+    #[test]
+    fn a_varying_single_pass_loop_visits_each_stored_layer_once() {
+        let meta = varying(looped(6, 2, 4, 1));
         assert_eq!(meta.executed_layer_visit_count(), Some(6));
         assert_eq!(slots(&meta), (0..6).collect::<Vec<_>>());
+        assert_eq!(meta.executions_of_layer(2), 1);
+        assert_eq!(
+            varying(looped(6, 2, 4, 3)).executed_layer_visit_count(),
+            Some(10)
+        );
     }
 
     /// Eight blocks with a four-block core reach the loader's cap at 127

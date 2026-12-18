@@ -348,6 +348,11 @@ pub struct GgufCompactMeta {
     pub loop_count: u32,
     pub loop_start: u32,
     pub loop_end: u32,
+    /// `<arch>.loop.varying`, optional and false by default. The loader reads
+    /// it for one check only: a fixed loop needs at least two passes, a
+    /// varying one at least one. The cache slots are sized by `loop_count`
+    /// either way.
+    pub loop_varying: bool,
     pub feed_forward_length: u32,
     pub key_length: u32,
     pub value_length: u32,
@@ -1572,6 +1577,43 @@ mod tests {
             Some(12)
         );
         assert_eq!(meta.executed_layer_visit_count(), Some(48));
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// `loop.varying` is read from the declared architecture's namespace, and
+    /// it is what makes a single-pass loop one the loader accepts.
+    #[test]
+    fn scan_gguf_compact_meta_reads_the_loop_varying_flag() {
+        let header = |varying: Option<&str>| {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"GGUF");
+            bytes.extend_from_slice(&2u32.to_le_bytes());
+            bytes.extend_from_slice(&0i64.to_le_bytes());
+            bytes.extend_from_slice(&7i64.to_le_bytes());
+            push_gguf_string(&mut bytes, "general.architecture");
+            bytes.extend_from_slice(&(GgufType::String as u32).to_le_bytes());
+            push_gguf_string(&mut bytes, "inkling2_loop");
+            push_u32_kv(&mut bytes, "inkling2_loop.block_count", 24);
+            push_u32_kv(&mut bytes, "inkling2_loop.loop.count", 1);
+            push_u32_kv(&mut bytes, "inkling2_loop.loop.start", 6);
+            push_u32_kv(&mut bytes, "inkling2_loop.loop.end", 18);
+            push_bool_kv(&mut bytes, varying.unwrap_or("other.loop.varying"), true);
+            push_u32_kv(&mut bytes, "inkling2_loop.attn_res.block_size", 6);
+            write_bytes("skippy-model-artifact-gguf-loop-varying", &bytes)
+        };
+
+        let path = header(Some("inkling2_loop.loop.varying"));
+        let meta = scan_gguf_compact_meta(&path).expect("should parse GGUF");
+        assert!(meta.loop_varying);
+        assert_eq!(meta.executed_layer_visit_count(), Some(24));
+        let _ = std::fs::remove_file(path);
+
+        // Another architecture's flag is not this model's: the fixed
+        // single-pass loop stays refused.
+        let path = header(None);
+        let meta = scan_gguf_compact_meta(&path).expect("should parse GGUF");
+        assert!(!meta.loop_varying);
+        assert_eq!(meta.executed_layer_visit_count(), None);
         let _ = std::fs::remove_file(path);
     }
 

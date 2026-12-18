@@ -477,6 +477,51 @@ mod tests {
         );
     }
 
+    /// A fixed loop with one pass is a header the loader refuses
+    /// (`n_passes < 2`): no estimate by either pricing path, never the
+    /// stored-block count. Declared varying, one pass is loadable and prices
+    /// every stored block once.
+    #[test]
+    fn a_fixed_single_pass_loop_is_refused_a_varying_one_is_priced() {
+        let fixed = GgufCompactMeta {
+            architecture: "inkling2_loop".to_string(),
+            layer_count: 24,
+            kv_head_counts: vec![8; 24],
+            key_length: 128,
+            value_length: 128,
+            loop_count: 1,
+            loop_start: 6,
+            loop_end: 18,
+            ..Default::default()
+        };
+        assert_eq!(fixed.executed_layer_visit_count(), None);
+        assert_eq!(fixed.kv_cache_bytes_per_token_f16(), None);
+
+        let scalar = GgufCompactMeta {
+            kv_head_counts: Vec::new(),
+            kv_head_count: 8,
+            ..fixed.clone()
+        };
+        assert_eq!(
+            GgufKvCacheQuant::f16().kv_cache_bytes_per_token(&scalar),
+            None
+        );
+
+        let varying = GgufCompactMeta {
+            loop_varying: true,
+            ..fixed.clone()
+        };
+        assert_eq!(varying.executed_layer_visit_count(), Some(24));
+        assert_eq!(
+            varying.kv_cache_bytes_per_token_f16(),
+            Some(24 * 8 * 128 * 2 * 2)
+        );
+        assert_eq!(
+            GgufKvCacheQuant::Q8_0.kv_cache_bytes_per_token(&varying),
+            Some(24 * 2176)
+        );
+    }
+
     /// A conventional dense model (Llama/Qwen-shaped, head_dim 128) supports
     /// the quantised defaults the size policy hands out.
     #[test]
