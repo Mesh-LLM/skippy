@@ -21,7 +21,7 @@ use crate::frontend::generation::ensure_generation_concurrency_fits_lanes;
 use crate::frontend::generation::generation_admission_lane_count;
 use crate::frontend::generation::open_draft_runner;
 use crate::frontend::generation::prewarm_generation_sessions;
-use crate::frontend::iteration_scheduler::IterationScheduler;
+use crate::frontend::iteration_scheduler::{IterationScheduler, StageShutdown};
 use crate::frontend::native_mtp::apply_native_mtp_draft_cap;
 use crate::frontend::prefill::PrefillChunkPolicy;
 use crate::frontend::prefill::PrefillChunkPolicyArgs;
@@ -201,6 +201,9 @@ pub struct EmbeddedOpenAiRouter {
 
 pub struct EmbeddedOpenAiBackend {
     pub backend: Arc<dyn InferenceBackend>,
+    /// Stops the stage's scheduler with its shutdown prefix flush; an
+    /// unload calls it before releasing the backend.
+    pub stage_shutdown: StageShutdown,
     #[cfg(test)]
     stage_backend: Arc<StageOpenAiBackend>,
     pub model_id: String,
@@ -541,6 +544,9 @@ fn assemble_embedded_openai_backend(
             args.telemetry.clone(),
         )?,
     };
+    // The worker keeps its own reference to the integration: when the backend
+    // is dropped, the integration's field goes away before the scheduler.
+    iteration_scheduler.set_shutdown_flush(kv.clone());
     let decision_calibration = load_decision_calibration(&args.config, &args.telemetry)?;
     let model = LoadedModel::from_runtime(&args.runtime);
     let generation_queue_depth = Arc::new(AtomicUsize::new(0));
@@ -609,7 +615,7 @@ fn assemble_embedded_openai_backend(
         generation_lifecycle: args.generation_lifecycle,
         linear_proposal_ingress: args.linear_proposal_ingress,
         kv,
-        iteration_scheduler,
+        iteration_scheduler: iteration_scheduler.clone(),
         decision_calibration,
     });
     let backend: Arc<dyn InferenceBackend> = stage_backend.clone();
@@ -626,6 +632,7 @@ fn assemble_embedded_openai_backend(
 
     Ok(EmbeddedOpenAiBackend {
         backend,
+        stage_shutdown: StageShutdown::new(iteration_scheduler),
         #[cfg(test)]
         stage_backend,
         model_id,
