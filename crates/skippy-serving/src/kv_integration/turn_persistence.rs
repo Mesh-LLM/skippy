@@ -59,6 +59,22 @@ impl KvStageIntegration {
         self.turn_persistence == TurnPersistenceTrigger::TurnEnd
     }
 
+    /// Report a finished turn skipped at turn end because its checkpoint was
+    /// shorter than the record policy's minimum token count.
+    pub(crate) fn record_turn_end_below_min_tokens(&self, token_count: u64) {
+        if !self.captures_at_turn_end() || self.l3.is_none() {
+            return;
+        }
+        tracing::debug!(
+            token_count,
+            reason = TurnPersistSkipReason::BelowMinTokens.as_str(),
+            "turn-end prefix capture skipped"
+        );
+        self.notify_kv_lifecycle(KvLifecycleEvent::TurnPersistSkipped {
+            reason: TurnPersistSkipReason::BelowMinTokens,
+        });
+    }
+
     /// Offer the resident prefix `record` of one finished turn to the step
     /// policy as a turn-end capture, and report whether it was offered.
     /// Nothing happens unless turn-end persistence is on and the disk tier

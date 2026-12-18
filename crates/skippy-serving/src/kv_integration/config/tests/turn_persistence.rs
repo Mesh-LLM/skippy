@@ -3,7 +3,8 @@
 //! turn reports under each trigger.
 use super::*;
 use crate::kv_integration::{
-    PrefillKvIdentity, ResidentPrefixRecord, ShutdownFlush, TurnPersistSkipReason,
+    PrefillKvIdentity, ResidentPrefixRecord, ResidentRecordOutcome, ResidentRecordSkip,
+    ShutdownFlush, TurnPersistSkipReason,
 };
 use crate::runtime_state::RuntimeState;
 use skippy_protocol::{CachePersistencePolicy, MessageBase, TurnPersistenceTrigger};
@@ -370,4 +371,55 @@ fn turn_end_offer_reports_nothing_when_queue_rejects_it() {
     }
     assert!(!kv.offer_turn_end_capture(&mut full_runtime, SESSION, &prefix, &record));
     assert!(observer.turn_events().is_empty());
+}
+
+#[test]
+fn short_resident_checkpoint_reports_below_min_tokens_only_under_turn_end_with_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let short_tokens = [1, 2, 3];
+    for (trigger, with_disk, expect_skipped) in [
+        (TurnPersistenceTrigger::TurnEnd, true, true),
+        (TurnPersistenceTrigger::TurnEnd, false, false),
+        (TurnPersistenceTrigger::IdleOnly, true, false),
+        (TurnPersistenceTrigger::Off, true, false),
+    ] {
+        let observer = Arc::new(RecordingKvObserver::default());
+        let config = turn_persistence_config("short-turn-skip", trigger, 4);
+        let kv = if with_disk {
+            stage_with_disk(
+                &root.path().join(format!("{trigger:?}-{with_disk}")),
+                &config,
+                observer.clone(),
+            )
+        } else {
+            stage(&config, None, observer.clone())
+        };
+        let identity = prefix(&kv, &config, &short_tokens);
+        let mut runtime = active_runtime();
+        let outcome = kv
+            .record_resident_prefix_outcome(&mut runtime, SESSION, &identity, &short_tokens)
+            .unwrap();
+        assert!(
+            matches!(
+                outcome,
+                ResidentRecordOutcome::Skipped(ResidentRecordSkip::BelowMinTokens {
+                    min_tokens: 4
+                })
+            ),
+            "short checkpoint under {trigger:?} (disk={with_disk}): {outcome:?}"
+        );
+        kv.record_turn_end_below_min_tokens(short_tokens.len() as u64);
+        let expected = if expect_skipped {
+            vec![KvLifecycleEvent::TurnPersistSkipped {
+                reason: TurnPersistSkipReason::BelowMinTokens,
+            }]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            observer.turn_events(),
+            expected,
+            "turn events under {trigger:?} (disk={with_disk})"
+        );
+    }
 }
