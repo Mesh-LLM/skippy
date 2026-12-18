@@ -1031,8 +1031,7 @@ impl KvStageIntegration {
         // steps, on this same thread.
         let cost = published
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         restore_beats_prefill(
             &cost,
             &CacheRestoreShape {

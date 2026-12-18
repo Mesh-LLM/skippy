@@ -272,20 +272,24 @@ impl KvStageIntegration {
         let exact_state_record_worker_panics = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let worker_exact_state_record_worker_panics = exact_state_record_worker_panics.clone();
         let worker_observer = observer.clone();
+        let worker_completion = Arc::new(super::WorkerCompletion::default());
         let (durable_spill_tx, durable_spill_task) = start_durable_spill_worker(
             worker_l3.clone(),
             worker_cachegen,
             EXACT_STATE_RECORD_QUEUE_BYTES,
             &config.stage_id,
+            Some(&worker_completion),
             #[cfg(test)]
             worker_l3_spill_received,
             #[cfg(test)]
             worker_l3_spill_pause,
         )?;
         let worker_durable_spill_tx = durable_spill_tx.clone();
+        let record_completion = worker_completion.register();
         let exact_state_record_task = std::thread::Builder::new()
             .name(format!("skippy-exact-cache-{}", config.stage_id))
             .spawn(move || {
+                let _record_completion = record_completion;
                 while let Ok(pending) = exact_state_record_rx.recv() {
                     let fill_claim = pending.l3_fill_claim.clone();
                     #[cfg(test)]
@@ -378,6 +382,7 @@ impl KvStageIntegration {
             durable_spill_task,
             durable_spill_tx,
             Arc::clone(&shutdown_deadline),
+            worker_completion,
         ));
         let integration = Self {
             mode,

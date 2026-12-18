@@ -316,8 +316,12 @@ impl StepPlannerState {
     /// step would publish, and the restore gate would keep admitting
     /// restores at a rate the finished observations reject.
     pub(super) fn observe_restores(&mut self, runtime: &mut RuntimeState) {
+        let mut observed = false;
         for sample in runtime.take_restore_samples() {
             self.cost.observe_restore(&sample.shape, sample.took);
+            observed = true;
+        }
+        if observed {
             self.publish();
         }
     }

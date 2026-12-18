@@ -250,6 +250,7 @@ pub(in crate::kv_integration) fn start_durable_spill_worker(
     cachegen_enabled: bool,
     byte_cap: u64,
     stage_id: &str,
+    completion: Option<&Arc<super::super::WorkerCompletion>>,
     #[cfg(test)] received: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)] pause: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<DurableSpillWorker> {
@@ -259,9 +260,11 @@ pub(in crate::kv_integration) fn start_durable_spill_worker(
     let (tx, rx) = std::sync::mpsc::sync_channel::<QueuedDurableSpill>(EXACT_STATE_RECORD_CAPACITY);
     let sender = DurableSpillSender::new(tx, byte_cap);
     let recent_checkpoints = Arc::clone(&sender.recent_checkpoints);
+    let completion_guard = completion.map(super::super::WorkerCompletion::register);
     let task = std::thread::Builder::new()
         .name(format!("skippy-l3-spill-{stage_id}"))
         .spawn(move || {
+            let _completion_guard = completion_guard;
             while let Ok(queued) = rx.recv() {
                 let QueuedDurableSpill {
                     pending,

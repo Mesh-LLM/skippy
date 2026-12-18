@@ -1151,6 +1151,51 @@ fn shutdown_flush_settings_reach_the_stage_patch_and_config() {
             .expect_err("the setting is refused");
         assert!(error.to_string().contains(reason), "{error}");
     }
+
+    // Invalid budget or timeout is still rejected when shutdown flush is disabled.
+    for (flag, value, reason) in [
+        (
+            "--prefix-cache-flush-budget",
+            "0",
+            "disk cache size needs an IEC suffix",
+        ),
+        (
+            "--prefix-cache-flush-budget",
+            "off",
+            "prefix-cache-flush-budget requires a positive fixed IEC budget",
+        ),
+        (
+            "--prefix-cache-flush-budget",
+            "auto",
+            "expected a fixed IEC byte budget",
+        ),
+        (
+            "--prefix-cache-flush-timeout",
+            "0",
+            "prefix-cache-flush-timeout requires a positive number of milliseconds",
+        ),
+    ] {
+        let Command::Serve(args) = parse_test(&[
+            "skippy",
+            "serve",
+            "--model",
+            "missing.gguf",
+            "--prefix-cache-flush-on-shutdown=false",
+            flag,
+            value,
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        let error = args
+            .public
+            .settings
+            .stage_patch()
+            .expect_err("invalid flush bounds must be refused even when disabled");
+        assert!(error.to_string().contains(reason), "{error}");
+    }
 }
 
 #[test]
@@ -1216,6 +1261,28 @@ fn the_shutdown_flush_defaults_on_with_the_disk_tier() {
     assert_eq!(
         flush_of(&settings(&["--prefix-cache-flush-budget", "64MiB"]), true),
         serde_json::json!({ "mode": "bounded", "budget_bytes": 64 * 1024 * 1024, "timeout_ms": 5000 })
+    );
+
+    // An explicit Disabled policy in the stage config is preserved when no CLI
+    // flush flag is passed.
+    let mut stage: StageConfig = serde_json::from_value(skippy_config::example_config()).unwrap();
+    stage.kv_cache = None;
+    settings(&[]).apply_stage(&mut stage).unwrap();
+    stage.kv_cache.as_mut().unwrap().persistence = Some(skippy_protocol::CachePersistencePolicy {
+        shutdown_flush: ShutdownFlushPolicy::Disabled,
+        ..Default::default()
+    });
+    settings(&[]).apply_default_shutdown_flush(&mut stage, true);
+    assert_eq!(
+        stage
+            .kv_cache
+            .as_ref()
+            .unwrap()
+            .persistence
+            .as_ref()
+            .unwrap()
+            .shutdown_flush,
+        ShutdownFlushPolicy::Disabled
     );
 }
 
