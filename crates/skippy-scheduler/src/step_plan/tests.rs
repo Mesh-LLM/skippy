@@ -1503,6 +1503,7 @@ fn setup_aware_partition_cache_capture_precedence_and_stall_cap() {
     assert_eq!(first.class, StepClass::CacheCapture);
     let second = alternating.plan(&under_view, &cost).unwrap();
     assert_eq!(second.class, StepClass::DecodeOnly);
+    alternating.observe(&StepShape::decode_only(1, 4096), Duration::from_millis(12));
     let third = alternating.plan(&under_view, &cost).unwrap();
     assert_eq!(third.class, StepClass::CacheCapture);
 
@@ -1667,12 +1668,17 @@ fn plan_capture_when_held_does_not_mutate_partition_state() {
     let decode_view = StepView::new(&gens, &no_offer, limits()).unwrap();
     let decode = policy.plan(&decode_view, &cost).unwrap();
     assert_eq!(decode.class, StepClass::DecodeOnly);
+    assert!(policy.last_step_stalled_decode());
+    assert!(policy.plan_capture(&under_view, &cost).unwrap().is_none());
+    policy.observe(&StepShape::decode_only(1, 4096), Duration::from_millis(12));
     assert!(!policy.last_step_stalled_decode());
     policy.note_unshaped_capture_step();
     assert!(policy.last_step_stalled_decode());
     assert!(policy.plan_capture(&under_view, &cost).unwrap().is_none());
     let decode = policy.plan(&decode_view, &cost).unwrap();
     assert_eq!(decode.class, StepClass::DecodeOnly);
+    assert!(policy.last_step_stalled_decode());
+    policy.observe(&StepShape::decode_only(1, 4096), Duration::from_millis(12));
     assert!(!policy.last_step_stalled_decode());
     let after_decode = policy.plan_capture(&under_view, &cost).unwrap().unwrap();
     assert_eq!(after_decode.class, StepClass::CacheCapture);

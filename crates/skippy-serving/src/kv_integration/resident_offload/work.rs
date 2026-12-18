@@ -134,8 +134,10 @@ impl KvStageIntegration {
         namespace: &str,
         token_ids: &[i32],
         state: &mut Option<PrefixCapture>,
-        wait_until: Option<Instant>,
+        shutdown: Option<ShutdownCaptureSizing>,
     ) -> Result<ControlFlow<CaptureBreak, CaptureProgress>> {
+        let wait_until = shutdown.map(|limit| limit.deadline);
+        let measured_bytes = shutdown.and_then(|limit| limit.measured_bytes);
         if wait_until.is_some_and(|deadline| Instant::now() >= deadline) {
             *state = None;
             return Ok(ControlFlow::Break(CaptureBreak::skipped()));
@@ -184,8 +186,14 @@ impl KvStageIntegration {
                         })));
                         return Ok(nothing_copied());
                     }
-                    return self
-                        .prepare_full_state_capture(runtime, entry, claim, token_ids, state);
+                    return self.prepare_full_state_capture(
+                        runtime,
+                        entry,
+                        claim,
+                        token_ids,
+                        measured_bytes,
+                        state,
+                    );
                 }
                 return Ok(
                     match self
@@ -219,13 +227,8 @@ impl KvStageIntegration {
                 if pending.entry.seq_id != entry.seq_id || pending.entry.page_id != entry.page_id {
                     return Ok(ControlFlow::Break(CaptureBreak::skipped()));
                 }
-                let Some((finished, copied)) = self.export_resident_full_state(
-                    runtime,
-                    namespace,
-                    token_ids,
-                    pending.entry,
-                    pending.claim,
-                )?
+                let Some((finished, copied)) =
+                    self.export_resident_full_state(runtime, namespace, token_ids, *pending)?
                 else {
                     return Ok(ControlFlow::Break(CaptureBreak::skipped()));
                 };
@@ -260,8 +263,14 @@ impl KvStageIntegration {
                 }
                 if self.durable_payload == Some(StagePrefixCachePayload::FullState) {
                     let AncestorProbe { entry, claim, .. } = *probe;
-                    return self
-                        .prepare_full_state_capture(runtime, entry, claim, token_ids, state);
+                    return self.prepare_full_state_capture(
+                        runtime,
+                        entry,
+                        claim,
+                        token_ids,
+                        measured_bytes,
+                        state,
+                    );
                 }
                 return Ok(
                     match self.launch_prefix_capture(
@@ -335,13 +344,24 @@ impl KvStageIntegration {
         entry: RadixResidentEntry,
         claim: NativeOffloadClaim,
         token_ids: &[i32],
+        measured_bytes: Option<NonZeroU64>,
         state: &mut Option<PrefixCapture>,
     ) -> Result<ControlFlow<CaptureBreak, CaptureProgress>> {
         if self.durable_spill_sender().is_none() {
             return Ok(ControlFlow::Break(CaptureBreak::skipped()));
         }
-        let Some(bytes) = runtime.resident_full_state_export_bytes(entry.seq_id, token_ids)? else {
-            return Ok(ControlFlow::Break(CaptureBreak::skipped()));
+        let bytes = if let Some(measured) = measured_bytes {
+            measured.get()
+        } else if skippy_runtime::supports_resident_full_state_export() {
+            let Some(bytes) = runtime.resident_full_state_export_bytes(entry.seq_id, token_ids)?
+            else {
+                return Ok(ControlFlow::Break(CaptureBreak::skipped()));
+            };
+            bytes
+        } else {
+            // A legacy bundle must restore the prefix to learn its size. Offer
+            // an upper bound so it restores once, only after admission.
+            MAX_CAPTURE_BYTES
         };
         if bytes == 0 || bytes > MAX_CAPTURE_BYTES {
             return Ok(ControlFlow::Break(CaptureBreak::skipped()));
@@ -352,7 +372,11 @@ impl KvStageIntegration {
             return Ok(ControlFlow::Break(CaptureBreak::skipped()));
         };
         *state = Some(PrefixCapture::FullState(Box::new(
-            PendingFullStateCapture { entry, claim },
+            PendingFullStateCapture {
+                entry,
+                claim,
+                offered_bytes: bytes,
+            },
         )));
         Ok(ControlFlow::Continue(CaptureProgress {
             copied: 0,
@@ -460,9 +484,13 @@ impl KvStageIntegration {
         runtime: &mut RuntimeState,
         namespace: &str,
         token_ids: &[i32],
-        entry: RadixResidentEntry,
-        claim: NativeOffloadClaim,
+        pending: PendingFullStateCapture,
     ) -> Result<Option<(FinishedCapture, u64)>> {
+        let PendingFullStateCapture {
+            entry,
+            claim,
+            offered_bytes,
+        } = pending;
         let Some(sender) = self.durable_spill_sender() else {
             return Ok(None);
         };
@@ -470,7 +498,9 @@ impl KvStageIntegration {
         // the one complete export: a lane that borrows the prefix reads it.
         let Some((state, reservation)) =
             runtime.export_resident_full_state(entry.seq_id, token_ids, |bytes| {
-                sender.try_reserve(bytes)
+                (bytes <= offered_bytes.get())
+                    .then(|| sender.try_reserve(bytes))
+                    .flatten()
             })?
         else {
             return Ok(None);
@@ -778,9 +808,16 @@ fn nothing_copied() -> ControlFlow<CaptureBreak, CaptureProgress> {
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ShutdownCaptureSizing {
+    pub(super) deadline: Instant,
+    pub(super) measured_bytes: Option<NonZeroU64>,
+}
+
 pub(super) struct PendingFullStateCapture {
     entry: RadixResidentEntry,
     claim: NativeOffloadClaim,
+    offered_bytes: NonZeroU64,
 }
 
 /// A durable capture in progress: the ancestor being located off the runtime

@@ -555,8 +555,9 @@ impl StepPolicy for SetupAwarePartition {
         );
         self.last_effective_stall_cap = planner.step_cap_for(view.generating().len());
         let (decision, cadence) = planner.decide()?;
-        self.last_step_stalled_decode =
-            !view.generating().is_empty() && decision.plan.decode() == DecodeRows::None;
+        if decision.plan.decode() == DecodeRows::None {
+            self.last_step_stalled_decode = !view.generating().is_empty();
+        }
         match cadence {
             CadenceUpdate::Reset => self.stall_cap_decodes = 0,
             CadenceUpdate::HeldInfeasible => {
@@ -573,7 +574,11 @@ impl StepPolicy for SetupAwarePartition {
         Ok(decision)
     }
 
-    fn observe(&mut self, _shape: &StepShape, _took: Duration) {}
+    fn observe(&mut self, shape: &StepShape, _took: Duration) {
+        if shape.decode_rows > 0 {
+            self.last_step_stalled_decode = false;
+        }
+    }
 
     fn telemetry(&self) -> Vec<(&'static str, f64)> {
         let params = self.params;

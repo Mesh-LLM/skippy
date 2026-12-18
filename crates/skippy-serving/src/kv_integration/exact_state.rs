@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use skippy_cache::ExactStatePayload;
@@ -20,6 +20,40 @@ use resident_preference::DurableRestoreLookup;
 pub(crate) use resident_preference::PreparedExactStateRestore;
 mod restore;
 mod snapshot_headroom;
+
+/// A cold sample can close the restore gate to the requests that would
+/// teach it about the warm tier. Allow one new sample per stage per interval.
+const RESTORE_PROBE_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Default)]
+pub(super) struct RestoreProbe {
+    next: Arc<std::sync::Mutex<Option<Instant>>>,
+}
+
+impl RestoreProbe {
+    fn admits_restore(
+        &self,
+        cost: &OnlineStepCost,
+        shape: &CacheRestoreShape,
+        prefill_tokens: usize,
+        prompt_tokens: usize,
+        now: Instant,
+    ) -> bool {
+        if restore_beats_prefill(cost, shape, prefill_tokens, prompt_tokens) {
+            return true;
+        }
+        let mut next = self
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let due = next.get_or_insert_with(|| now + RESTORE_PROBE_INTERVAL);
+        if now < *due {
+            return false;
+        }
+        *due = now + RESTORE_PROBE_INTERVAL;
+        true
+    }
+}
 
 /// The gate a restore passes: predicted faster than prefilling the
 /// `prefill_tokens` it covers, at the context depth the request reaches
@@ -1009,7 +1043,8 @@ impl KvStageIntegration {
     /// Whether the record is worth restoring for this request, by the
     /// scheduler's step cost model: a restore predicted slower than
     /// prefilling the tokens it covers is skipped, and the record stays in
-    /// place for a request it does help. Every restore proceeds without a
+    /// place for a request it does help. A bounded probe lets a past refusal
+    /// be reconsidered as the tier warms up. Every restore proceeds without a
     /// step policy, and the load below reports a missing or foreign manifest
     /// as a miss. The record's shape is the one the prepare phase read off
     /// the manifest, so this decision never reads the disk under the
@@ -1033,7 +1068,7 @@ impl KvStageIntegration {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        restore_beats_prefill(
+        self.restore_probe.admits_restore(
             &cost,
             &CacheRestoreShape {
                 bytes: shape.bytes,
@@ -1041,6 +1076,7 @@ impl KvStageIntegration {
             },
             prefill_tokens,
             prompt_tokens,
+            Instant::now(),
         )
     }
 
@@ -1867,6 +1903,30 @@ mod restore_gate_tests {
         assert!(restore_beats_prefill(&cost, &TYPICAL_RESTORE, 4096, 4096));
         // The prompt may run past the record; the depth is the request's.
         assert!(restore_beats_prefill(&cost, &TYPICAL_RESTORE, 4096, 8192));
+    }
+
+    #[test]
+    fn a_refused_restore_can_supply_a_bounded_fresh_sample() {
+        let probe = RestoreProbe::default();
+        let started = Instant::now();
+        let mut cost = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+        cost.observe_restore(&TYPICAL_RESTORE, Duration::from_secs(2));
+        let probe_at =
+            |offset| probe.admits_restore(&cost, &TYPICAL_RESTORE, 4096, 4096, started + offset);
+        assert!(!probe_at(Duration::ZERO));
+        assert!(!probe_at(RESTORE_PROBE_INTERVAL / 2));
+        assert!(probe_at(RESTORE_PROBE_INTERVAL));
+        assert!(!probe_at(RESTORE_PROBE_INTERVAL));
+        for _ in 0..10 {
+            cost.observe_restore(&TYPICAL_RESTORE, Duration::from_millis(22));
+        }
+        assert!(probe.admits_restore(
+            &cost,
+            &TYPICAL_RESTORE,
+            4096,
+            4096,
+            started + RESTORE_PROBE_INTERVAL + Duration::from_millis(1),
+        ));
     }
 
     #[test]

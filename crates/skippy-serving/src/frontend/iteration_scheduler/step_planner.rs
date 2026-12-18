@@ -1143,7 +1143,8 @@ mod tests {
         );
         let published = planner.publish_cost();
 
-        let mut runtime = runtime_with_capture(1 << 20);
+        // The fixture advertises a 1 MiB offer without training the wall-clock rate.
+        let mut runtime = runtime_with_capture(0);
         let empty = VecDeque::new();
         assert!(
             planner
@@ -1427,11 +1428,16 @@ mod tests {
             let executed = if planner.plans_batches() {
                 planner
                     .plan_batch(&mut decode_queue, limits(4, 2048))
-                    .expect("decode step clears the hold")
+                    .expect("decode step is planned")
                     .0
             } else {
                 vec![decode_queue.pop_front().unwrap()]
             };
+            assert_eq!(
+                planner.run_capture_step(&mut runtime, &decode_only, limits(4, 2048)),
+                None,
+                "planning a decode cannot stand in for executing it"
+            );
             planner.observe_step(&executed, 4096, Duration::from_millis(12), true);
             assert_eq!(
                 planner.run_capture_step(&mut runtime, &decode_only, limits(4, 2048)),
