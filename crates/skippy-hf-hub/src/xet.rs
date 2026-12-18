@@ -695,32 +695,7 @@ impl crate::buckets::HFBucket {
             return Ok(());
         }
 
-        let bucket_id = self.bucket_id();
-        tracing::info!(
-            bucket = bucket_id.as_str(),
-            file_count = files.len(),
-            "fetching xet read token"
-        );
-        let token_url = bucket_xet_token_url(&self.hf_client, "read", &bucket_id);
-        let conn = fetch_xet_connection_info(
-            &self.hf_client,
-            &token_url,
-            Some(&bucket_id),
-            crate::error::NotFoundContext::Bucket,
-        )
-        .await?;
-        tracing::info!(
-            endpoint = conn.endpoint.as_str(),
-            "xet download session ready, queuing files"
-        );
-
-        let group = build_xet_download_group(
-            &self.hf_client,
-            conn,
-            token_url,
-            XetOperation::BucketBatchDownload,
-        )
-        .await?;
+        let group = self.build_bucket_download_group(files.len()).await?;
 
         let mut tracked_vec = Vec::with_capacity(files.len());
         let mut incomplete_paths = Vec::with_capacity(files.len());
@@ -760,6 +735,38 @@ impl crate::buckets::HFBucket {
         }
 
         Ok(())
+    }
+
+    async fn build_bucket_download_group(
+        &self,
+        file_count: usize,
+    ) -> HFResult<XetFileDownloadGroup> {
+        let bucket_id = self.bucket_id();
+        tracing::info!(
+            bucket = bucket_id.as_str(),
+            file_count,
+            "fetching xet read token"
+        );
+        let token_url = bucket_xet_token_url(&self.hf_client, "read", &bucket_id);
+        let conn = fetch_xet_connection_info(
+            &self.hf_client,
+            &token_url,
+            Some(&bucket_id),
+            crate::error::NotFoundContext::Bucket,
+        )
+        .await?;
+        tracing::info!(
+            endpoint = conn.endpoint.as_str(),
+            "xet download session ready, queuing files"
+        );
+
+        build_xet_download_group(
+            &self.hf_client,
+            conn,
+            token_url,
+            XetOperation::BucketBatchDownload,
+        )
+        .await
     }
 }
 

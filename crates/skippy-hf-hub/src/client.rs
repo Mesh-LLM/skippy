@@ -641,16 +641,11 @@ fn resolve_token() -> Option<String> {
             let path = constants::hf_home().join(constants::TOKEN_FILENAME);
             read_token_file(path).map(|token| (token, "resolved token from stored token file"))
         });
-    match token {
-        Some((token, message)) => {
-            debug!("{message}");
-            Some(token)
-        }
-        None => {
-            debug!("no token found");
-            None
-        }
-    }
+    let message = token
+        .as_ref()
+        .map_or("no token found", |(_, message)| *message);
+    debug!("{message}");
+    token.map(|(token, _)| token)
 }
 
 fn read_token_file(path: impl AsRef<std::path::Path>) -> Option<String> {

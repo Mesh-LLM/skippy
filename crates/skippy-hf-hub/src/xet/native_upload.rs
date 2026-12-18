@@ -1,12 +1,13 @@
 //! Queue uploads, drive streaming sources and report progress on native targets.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use xet::xet_session::{
-    Sha256Policy, XetFileInfo, XetFileMetadata, XetFileUpload, XetStreamUpload, XetUploadCommit,
+    Sha256Policy, XetCommitReport, XetFileInfo, XetFileMetadata, XetFileUpload, XetStreamUpload,
+    XetUploadCommit,
 };
 
-use super::{AbortOnDrop, fetch_xet_connection_info};
+use super::{AbortOnDrop, XetConnectionInfo, fetch_xet_connection_info};
 use crate::{
     client::HFClient,
     error::{HFError, HFResult, XetOperation},
@@ -110,8 +111,15 @@ pub(super) async fn xet_upload_inner(
         transfer_bytes_per_sec: results.progress.total_transfer_bytes_completion_rate,
         files: final_files,
     });
+    collect_uploaded_files(&keys, &results, stream_xet_infos)
+}
 
-    let mut xet_file_infos = Vec::with_capacity(files.len());
+fn collect_uploaded_files(
+    keys: &[TaskKey],
+    results: &XetCommitReport,
+    mut stream_xet_infos: HashMap<usize, XetFileInfo>,
+) -> HFResult<Vec<XetFileInfo>> {
+    let mut xet_file_infos = Vec::with_capacity(keys.len());
     for (i, key) in keys.iter().enumerate() {
         let info = match key {
             TaskKey::Id(task_id) => {
@@ -137,13 +145,8 @@ async fn prepare_upload_commit(
     not_found_ctx: crate::error::NotFoundContext,
     owner_kind: &'static str,
 ) -> HFResult<XetUploadCommit> {
-    tracing::info!(owner_kind, owner = owner_id, "fetching xet write token");
     let conn =
-        fetch_xet_connection_info(hf_client, &token_url, Some(owner_id), not_found_ctx).await?;
-    tracing::info!(
-        endpoint = conn.endpoint.as_str(),
-        "xet write token obtained, building session"
-    );
+        upload_connection_info(hf_client, &token_url, owner_id, not_found_ctx, owner_kind).await?;
 
     tracing::info!("building xet upload commit");
     let (session, generation) = hf_client.xet_session()?;
@@ -166,6 +169,24 @@ async fn prepare_upload_commit(
     .map_err(|e| HFError::xet(XetOperation::Upload, e))?;
     tracing::info!("xet upload commit built, queuing file uploads");
     Ok(commit)
+}
+
+async fn upload_connection_info(
+    hf_client: &HFClient,
+    token_url: &str,
+    owner_id: &str,
+    not_found_ctx: crate::error::NotFoundContext,
+    owner_kind: &'static str,
+) -> HFResult<XetConnectionInfo> {
+    tracing::info!(owner_kind, owner = owner_id, "fetching xet write token");
+    let conn =
+        fetch_xet_connection_info(hf_client, token_url, Some(owner_id), not_found_ctx).await?;
+    tracing::info!(
+        endpoint = conn.endpoint.as_str(),
+        "xet write token obtained, building session"
+    );
+
+    Ok(conn)
 }
 
 enum TaskKey {
@@ -196,15 +217,8 @@ async fn queue_native_uploads(
         tracing::info!(path = target_path.as_str(), "queuing xet upload");
         match source {
             AddSource::File(path) => {
-                // Mimic xet-core's `std::path::absolute()` logic to derive the
-                // item_name that will appear in ItemProgressReport.
-                // See: xet-data upload_commit.rs XetUploadCommitInner::upload_from_path
-                if let Ok(abs) = std::path::absolute(path) {
-                    if let Some(s) = abs.to_str() {
-                        item_name_to_target_path.insert(s.to_owned(), target_path.clone());
-                    } else {
-                        tracing::warn!(path = ?abs, "non-UTF-8 path; per-file progress unavailable");
-                    }
+                if let Some(item_name) = upload_path_progress_name(path) {
+                    item_name_to_target_path.insert(item_name, target_path.clone());
                 }
                 let h = commit
                     .upload_from_path(path.clone(), Sha256Policy::Compute)
@@ -269,6 +283,17 @@ async fn queue_native_uploads(
         target_paths: item_name_to_target_path,
         stream_tasks,
     })
+}
+
+fn upload_path_progress_name(path: &Path) -> Option<String> {
+    // Xet uses the absolute path as the item name in ItemProgressReport.
+    let absolute = std::path::absolute(path).ok()?;
+    if let Some(name) = absolute.to_str() {
+        Some(name.to_owned())
+    } else {
+        tracing::warn!(path = ?absolute, "non-UTF-8 path; per-file progress unavailable");
+        None
+    }
 }
 
 fn spawn_upload_progress_poller(
