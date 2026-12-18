@@ -134,7 +134,6 @@ impl StageOpenAiBackend {
                 "model workload is {workload:?}; chat and completion endpoints require a generative model"
             )));
         }
-        sampling.resolve_reasoning_budget(max_tokens);
         self.prepare_receipt_draw(&mut sampling, &ids, prompt.chat_parse_metadata.as_deref());
         let (recurrent_cache_prefix_token_ids, shared_system_prefix_tokens) =
             self.tokenize_recurrent_prefixes(&prompt, &prompt_token_ids, &ids);

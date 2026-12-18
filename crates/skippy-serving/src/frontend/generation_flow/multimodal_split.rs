@@ -30,7 +30,7 @@ struct SplitDecodeMetrics {
 impl StageOpenAiBackend {
     pub(in crate::frontend) fn generate_split_multimodal_text(
         &self,
-        mut request: SplitMultimodalGeneration<'_>,
+        request: SplitMultimodalGeneration<'_>,
         on_text_chunk: impl FnMut(&str) -> InferenceResult<()>,
     ) -> InferenceResult<GeneratedText> {
         let stop_value_storage =
@@ -89,7 +89,6 @@ impl StageOpenAiBackend {
             let max_tokens = request
                 .max_tokens
                 .resolve(prefill.position as usize, self.ctx_size)?;
-            request.sampling.resolve_reasoning_budget(max_tokens);
             let wire_sampling = wire_sampling_config(&request.sampling);
             receipt.observation = self.generation_receipt.as_ref().map(|config| {
                 config.observation(

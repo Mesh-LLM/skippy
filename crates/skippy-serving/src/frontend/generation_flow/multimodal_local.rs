@@ -40,7 +40,7 @@ impl StageOpenAiBackend {
         prompt: PreparedGenerationPrompt,
         max_tokens: GenerationTokenLimit,
         stop: Option<&skippy_inference_api::StopSequence>,
-        mut sampling: SamplingConfig,
+        sampling: SamplingConfig,
         hook_request: Option<GenerationRequest>,
         hook_runtime: Option<tokio::runtime::Handle>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
@@ -121,10 +121,6 @@ impl StageOpenAiBackend {
             .map(|_| self.tokenize(&prompt.text))
             .transpose()?
             .unwrap_or_default();
-        let reasoning_budget = sampling.reasoning_budget;
-        let provisional_max_tokens =
-            max_tokens.resolve(lifecycle_prompt_token_ids.len(), self.ctx_size)?;
-        sampling.resolve_reasoning_budget(provisional_max_tokens);
         let mut lifecycle = GenerationLifecycleState::new(
             self.generation_lifecycle.as_ref(),
             ids.request_id,
@@ -162,8 +158,6 @@ impl StageOpenAiBackend {
                 )?;
                 prefill_token_count = prefill.token_count;
                 let max_tokens = max_tokens.resolve(prefill.position as usize, self.ctx_size)?;
-                sampling.reasoning_budget = reasoning_budget;
-                sampling.resolve_reasoning_budget(max_tokens);
                 receipt.observation = self.generation_receipt.as_ref().map(|config| {
                     config.observation(
                         usize::try_from(max_tokens)
