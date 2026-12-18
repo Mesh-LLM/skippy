@@ -81,9 +81,13 @@ impl KvStageIntegration {
             let mut prefix = identity.clone();
             prefix.token_ids.truncate(record.token_count);
             prefix.identity.token_count = token_count;
+            if !self.offer_prefix_capture(runtime, session_id, prefix, CacheCaptureUrgency::TurnEnd)
+            {
+                tracing::debug!(token_count, "turn-end prefix capture queue full or closed");
+                return false;
+            }
             tracing::debug!(token_count, "turn-end prefix capture offered");
             self.notify_kv_lifecycle(KvLifecycleEvent::TurnPersistOffered { token_count });
-            self.offer_prefix_capture(runtime, session_id, prefix, CacheCaptureUrgency::TurnEnd);
             return true;
         };
         tracing::debug!(

@@ -165,7 +165,11 @@ fn off_refuses_every_capture_offer_while_idle_only_keeps_them() {
             CacheCaptureUrgency::TurnEnd,
         ] {
             let mut runtime = active_runtime();
-            kv.offer_prefix_capture(&mut runtime, SESSION, identity.clone(), urgency);
+            assert_eq!(
+                kv.offer_prefix_capture(&mut runtime, SESSION, identity.clone(), urgency),
+                enabled,
+                "{urgency:?} capture acceptance under {trigger:?}"
+            );
             assert_eq!(
                 runtime.has_prefix_capture(),
                 enabled,
@@ -308,4 +312,62 @@ fn off_also_leaves_the_shutdown_flush_unplanned() {
             "shutdown flush under {trigger:?}"
         );
     }
+}
+
+#[test]
+fn idle_only_clamps_turn_end_offers_to_background_until_runtime_is_idle() {
+    let root = tempfile::tempdir().unwrap();
+    let observer = Arc::new(RecordingKvObserver::default());
+    let config = turn_persistence_config("idle-only-clamp", TurnPersistenceTrigger::IdleOnly, 1);
+    let kv = stage_with_disk(root.path(), &config, observer);
+    let identity = prefix(&kv, &config, &[1, 2, 3]);
+    let mut runtime = active_runtime();
+
+    assert!(kv.offer_prefix_capture(
+        &mut runtime,
+        SESSION,
+        identity,
+        CacheCaptureUrgency::TurnEnd,
+    ));
+    assert!(runtime.has_prefix_capture());
+    assert!(
+        !runtime.has_prefix_capture_work(),
+        "clamped Background capture must wait while an active session holds a lane"
+    );
+
+    runtime.drop_session_timed(SESSION).unwrap();
+    assert!(
+        runtime.has_prefix_capture_work(),
+        "clamped Background capture becomes runnable once sessions are cleared"
+    );
+}
+
+#[test]
+fn turn_end_offer_reports_nothing_when_queue_rejects_it() {
+    let root = tempfile::tempdir().unwrap();
+    let observer = Arc::new(RecordingKvObserver::default());
+    let config = turn_persistence_config("turn-end-rejected", TurnPersistenceTrigger::TurnEnd, 1);
+    let kv = stage_with_disk(root.path(), &config, observer.clone());
+    let prefix = prefix(&kv, &config, &[1, 2, 3]);
+    let record = resident_record(&prefix, 3);
+
+    // Shutdown flush active closes the queue to request captures.
+    let mut shutdown_runtime = active_runtime();
+    shutdown_runtime.offer_shutdown_prefix_capture(|_, _| {
+        crate::runtime_state::CaptureStep::Break { copied: 0 }
+    });
+    assert!(!kv.offer_turn_end_capture(&mut shutdown_runtime, SESSION, &prefix, &record));
+    assert!(observer.turn_events().is_empty());
+
+    // A queue saturated with TurnEnd offers from distinct sessions rejects new ones.
+    let mut full_runtime = active_runtime();
+    for idx in 0..16 {
+        assert!(full_runtime.offer_prefix_capture(
+            &format!("other-session-{idx}"),
+            CacheCaptureUrgency::TurnEnd,
+            |_, _| crate::runtime_state::CaptureStep::Break { copied: 0 },
+        ));
+    }
+    assert!(!kv.offer_turn_end_capture(&mut full_runtime, SESSION, &prefix, &record));
+    assert!(observer.turn_events().is_empty());
 }
