@@ -235,7 +235,10 @@ plan names it in `SERVERS`, so a campaign keeps the same cells. Its flags reach
 Skippy arms only, never `llama-server`, and may not set what the harness sets
 itself (context, lanes, pool, speculation, telemetry). An arm whose build lacks
 one of them fails before any round, since without it the variant would measure
-the server it varies.
+the server it varies. A switch takes its value attached
+(`"prefix-cache-flush-on-shutdown": "false"` reaches Skippy as
+`--prefix-cache-flush-on-shutdown=false`), since Skippy reads a switch's value
+only in that form.
 
 A plan admitted without `BASELINE` compares servers instead of commits: the
 candidate alone, on two or more servers named in `SERVERS` that differ in their
@@ -281,7 +284,13 @@ Every Skippy measurement step receives its own temporary `--kv-cache-disk-dir`
 (and `SKIPPY_KV_CACHE_DISK_DIR`), cleaned up on exit, so rounds and arms never
 share `~/.skippy/kv-cache`. Variant servers may set `kv-cache-disk` (e.g. `off` vs
 `auto`) or prefix-cache flags (`prefix-cache`, `prefix-cache-ram`),
-but never `kv-cache-disk-dir`.
+but never `kv-cache-disk-dir`. The `...-turn-end` variants pair with the
+`...-disk-auto` server of the same points and add
+`prefix-cache-turn-persistence=turn-end`, which captures each finished turn at
+once; their `restart_before` point measures what that leaves in the disk tier.
+`lanes4-sharegpt-turn-end-delta-off` pairs with `lanes4-sharegpt-turn-end` and
+adds `prefix-cache-record-format=full-snapshot`, so that pair measures what delta
+capture saves when every finished turn is captured over the turn before it.
 
 AIPerf's loaders resolve each dataset's main branch, so the point checks main
 against the pin before and after it runs, as qualification does, and keeps both
@@ -391,7 +400,10 @@ with the job, when the run started, the host, the arm's commit and when it was
 committed, the model revision, the server's lanes and pool, the lane the model
 was served, the point's concurrency, dataset, depth, token counts, requests and
 duration (null where the point has none), the round, and each metric as its own
-column.
+column. A point that restarts the server first also carries `restart_stop_s`,
+the seconds its stop took (a shutdown prefix flush runs inside it), and
+`restart_ready_s`, the seconds until the restarted server was ready; every
+other point has null in both.
 A rejected point keeps its row, with null metrics and the `rejected` entry as JSON text.
 An arm taken from a pull request has `on_main` false and its number in
 `pull_request`; one taken from a branch has `on_main` false and its name in `branch`;

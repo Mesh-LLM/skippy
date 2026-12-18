@@ -366,11 +366,13 @@ impl KvStageIntegration {
         if let Some(observer) = observer.as_ref() {
             observer.observe(KvLifecycleEvent::KvInitCompleted);
         }
+        let shutdown_deadline: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
         let exact_state_record_worker = Arc::new(super::ExactStateRecordWorker::new(
             exact_state_record_tx,
             exact_state_record_task,
             durable_spill_task,
             durable_spill_tx,
+            Arc::clone(&shutdown_deadline),
         ));
         let integration = Self {
             mode,
@@ -385,9 +387,17 @@ impl KvStageIntegration {
             shared_checkpoint_align: shared_checkpoint_align(config),
             prefill_admission,
             record_format: cache_config.record_format(),
+            turn_persistence: cache_config.turn_persistence(),
             inflight_records,
             resident_config,
             retention: cache_config.retention,
+            // A flush needs somewhere to flush to: the policy is inert
+            // without a disk tier.
+            shutdown_flush_limits: l3
+                .as_ref()
+                .and_then(|_| super::resident_offload::FlushLimits::resolve(&cache_config)),
+            shutdown_deadline,
+            step_cost: std::sync::OnceLock::new(),
             resident_capacity_reservations: Default::default(),
             resident_sequences: Arc::new(Mutex::new(ResidentSequencePool::new(
                 resident_config.reserved_seq_count,
@@ -1011,6 +1021,7 @@ mod tests {
     mod durable_spill;
     mod exact_state_retention;
     mod runtime_admission;
+    mod turn_persistence;
 
     fn limits(soft_bytes: u64, hard_bytes: u64) -> ExactStateByteLimits {
         ExactStateByteLimits {

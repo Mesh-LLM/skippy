@@ -944,6 +944,15 @@ impl StageKvCacheConfig {
         self.persistence
             .map_or(L3RecordFormat::default(), |policy| policy.record_format)
     }
+
+    /// When finished requests' resident prefixes are captured into the disk
+    /// tier: the policy's trigger, or the default when no policy is set.
+    pub fn turn_persistence(&self) -> TurnPersistenceTrigger {
+        self.persistence
+            .map_or(TurnPersistenceTrigger::default(), |policy| {
+                policy.turn_persistence
+            })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -957,12 +966,21 @@ pub enum L3RecordFormat {
     AppendOnlyDelta,
 }
 
+/// When a finished request's resident prefix is captured into the disk tier.
+/// Restoring from the disk tier works the same under every trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum TurnPersistenceTrigger {
+    /// Never capture a resident prefix: resident offers and the shutdown
+    /// flush are off. A runtime without resident capability still writes
+    /// its exact-state checkpoint through to the tier.
     Off,
+    /// Capture only while the runtime is idle, between requests.
     #[default]
     IdleOnly,
+    /// Also offer the prefix a finished turn leaves at once. The step policy
+    /// runs it ahead of idle work, so the next turn of the same conversation
+    /// can restore from disk even when the resident entry is evicted first.
     TurnEnd,
 }
 
@@ -1357,6 +1375,45 @@ mod operator_cache_config_tests {
             "mode": "lookup-record", "max_entries": 32, "max_bytes": 1024,
         });
         assert!(serde_json::from_value::<StageConfig>(resources).is_ok());
+    }
+
+    #[test]
+    fn shutdown_flush_policy_is_off_by_default_and_bounded_on_the_wire() {
+        let default: StageKvCacheConfig =
+            serde_json::from_str(r#"{"mode":"lookup-record"}"#).unwrap();
+        assert_eq!(default.persistence, None);
+        let disabled: StageKvCacheConfig = serde_json::from_value(serde_json::json!({
+            "mode": "lookup-record",
+            "persistence": {"shutdown_flush": {"mode": "disabled"}}
+        }))
+        .unwrap();
+        assert_eq!(
+            disabled.persistence.unwrap().shutdown_flush,
+            ShutdownFlushPolicy::Disabled
+        );
+        let bounded: StageKvCacheConfig = serde_json::from_value(serde_json::json!({
+            "mode": "lookup-record",
+            "persistence": {
+                "shutdown_flush": {
+                    "mode": "bounded",
+                    "budget_bytes": 1 << 30,
+                    "timeout_ms": 5_000
+                }
+            }
+        }))
+        .unwrap();
+        let policy = bounded.persistence.unwrap();
+        assert_eq!(
+            policy.shutdown_flush,
+            ShutdownFlushPolicy::Bounded {
+                budget_bytes: NonZeroU64::new(1 << 30).unwrap(),
+                timeout_ms: NonZeroU64::new(5_000).unwrap(),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(policy).unwrap()["shutdown_flush"],
+            serde_json::json!({"mode": "bounded", "budget_bytes": 1 << 30, "timeout_ms": 5_000})
+        );
     }
 }
 

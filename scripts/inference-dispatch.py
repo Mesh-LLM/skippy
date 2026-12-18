@@ -10,9 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from http.client import IncompleteRead
 from pathlib import Path
-from urllib.error import URLError
 
 from lib.ci_artifacts import read_json, write_json
 from lib.ci_process import cancel_on_signal
@@ -23,7 +21,7 @@ from lib.inference_outcome import PASSED, InfrastructureError, classify, record 
 from lib.inference_peer_evidence import verify_split_peer
 from lib.inference_nightly_metrics import collect_nightly
 from lib.inference_throughput import collect
-from lib.jy_qualification import (QUEUED_PR_SPLIT_TEMPLATE, Pilot, PilotHTTPError, placement,
+from lib.jy_qualification import (CONTROL_ERRORS, QUEUED_PR_SPLIT_TEMPLATE, Pilot, placement,
                                   spark_candidates, transient)
 
 TERMINAL = {"succeeded", "failed", "cancelled", "expired"}
@@ -32,8 +30,6 @@ PR_QUEUE_SECONDS = 5400
 # A job JY blocks (for example on an unlinked Hugging Face token) never starts
 # on its own. Allow a short grace for the block to clear, then stop waiting.
 BLOCKED_GRACE = 600
-UNREADABLE = (ConnectionError, TimeoutError, URLError, IncompleteRead, PilotHTTPError,
-              json.JSONDecodeError)
 
 
 def unjudged(job):
@@ -63,7 +59,7 @@ def unjudged_member(pilot, formation, deadline):
             continue
         try:
             job = pilot.api("GET", f"/v1/jobs/{resource_id(member.get('job_id'))}", status_deadline=deadline)
-        except (ValueError, *UNREADABLE):
+        except (ValueError, *CONTROL_ERRORS):
             continue
         if unjudged(job):
             return member.get("role") or job.get("formation_role") or "member"
@@ -119,7 +115,7 @@ def launch(pilot, path, body, deadline, split):
         if split and not resend:
             try:
                 inventory = pilot.api("GET", "/v1/agents")
-            except UNREADABLE as error:
+            except CONTROL_ERRORS as error:
                 if not transient(error):
                     raise
                 print(f"JY inventory unavailable; retrying: {error}", flush=True)
@@ -165,12 +161,14 @@ def wait_for_formation_leader(pilot, formation_id, row, output, deadline):
     started = time.monotonic()
     previous_holds = None
     while time.monotonic() < deadline:
+        delay = 15
         try:
             group = pilot.api("GET", f"/v1/formations/{formation_id}", status_deadline=deadline)
-        except UNREADABLE as error:
+        except CONTROL_ERRORS as error:
             if not transient(error):
                 raise
             print(f"{row}: JY formation status unavailable; still waiting: {error}", flush=True)
+            delay = max(delay, getattr(error, "retry_after", None) or 0)
         else:
             if group.get("id") != formation_id:
                 raise InfrastructureError(f"{row}: JY returned the wrong formation")
@@ -197,7 +195,7 @@ def wait_for_formation_leader(pilot, formation_id, row, output, deadline):
                 print(f"{row}: JY formation {formation_id} waiting for placement ({holds} Sparks held)",
                       flush=True)
                 previous_holds = holds
-        time.sleep(min(15, max(0, deadline - time.monotonic())))
+        time.sleep(min(delay, max(0, deadline - time.monotonic())))
     raise InfrastructureError(f"{row}: JY qualification timed out waiting for placement")
 
 
@@ -221,11 +219,12 @@ def wait(pilot, handle, row, sha, output, deadline, execution_seconds=None):
                 formation_id = resource_id(job["formation_id"])
                 formation = pilot.api("GET", f"/v1/formations/{formation_id}", status_deadline=deadline)
                 write_json(output / f"{row}-formation.json", formation)
-        except UNREADABLE as error:
+        except CONTROL_ERRORS as error:
             if not transient(error):
                 raise
             print(f"{row}: JY status unavailable; still waiting: {error}", flush=True)
-            time.sleep(15)
+            delay = max(15, getattr(error, "retry_after", None) or 0)
+            time.sleep(min(delay, max(0, deadline - time.monotonic())))
             continue
         status = job["status"]
         members = (formation or {}).get("members", [])
