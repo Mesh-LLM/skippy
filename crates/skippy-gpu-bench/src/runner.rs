@@ -40,24 +40,37 @@ pub fn runner_for(
     }
 
     if matches!(os, "linux" | "windows") {
-        match benchmark_gpu_vendor(gpu_name.unwrap_or("")) {
-            Some(BenchmarkBackend::Intel) => {
-                tracing::info!(
-                    "Intel GPU benchmark is not supported in standard Skippy builds; skipping"
-                );
-                return None;
-            }
-            Some(backend) => return Some(BenchmarkRunner { backend }),
-            None if os == "linux" && is_soc => {
-                tracing::warn!("Jetson benchmark is unvalidated for ARM CUDA; attempting");
-                return Some(BenchmarkRunner {
-                    backend: BenchmarkBackend::Cuda,
-                });
-            }
-            None => {}
-        }
+        return desktop_benchmark_runner(gpu_name, os == "linux" && is_soc);
     }
+    fallback_benchmark_runner(gpu_name, false)
+}
 
+fn desktop_benchmark_runner(
+    gpu_name: Option<&str>,
+    allow_jetson_fallback: bool,
+) -> Option<BenchmarkRunner> {
+    match benchmark_gpu_vendor(gpu_name.unwrap_or("")) {
+        Some(BenchmarkBackend::Intel) => {
+            tracing::info!(
+                "Intel GPU benchmark is not supported in standard Skippy builds; skipping"
+            );
+            None
+        }
+        Some(backend) => Some(BenchmarkRunner { backend }),
+        None => fallback_benchmark_runner(gpu_name, allow_jetson_fallback),
+    }
+}
+
+fn fallback_benchmark_runner(
+    gpu_name: Option<&str>,
+    allow_jetson_fallback: bool,
+) -> Option<BenchmarkRunner> {
+    if allow_jetson_fallback {
+        tracing::warn!("Jetson benchmark is unvalidated for ARM CUDA; attempting");
+        return Some(BenchmarkRunner {
+            backend: BenchmarkBackend::Cuda,
+        });
+    }
     tracing::warn!("could not identify benchmark runner for GPU platform: {gpu_name:?}");
     None
 }
