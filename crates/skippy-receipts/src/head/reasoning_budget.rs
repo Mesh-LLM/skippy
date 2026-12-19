@@ -412,8 +412,14 @@ impl Machine {
         if self.state != State::Forcing {
             return None;
         }
-        let forced = self.forced.get(self.force_position).copied()?;
-        self.forcing_started = true;
+        if !self.forcing_started {
+            self.forcing_started = true;
+            self.end.reset();
+        }
+        let Some(&forced) = self.forced.get(self.force_position) else {
+            self.state = State::Done;
+            return None;
+        };
         Some(forced)
     }
 
@@ -450,7 +456,6 @@ impl Machine {
                 if self.state == State::WaitingForCharacter {
                     if whole(token)? {
                         self.begin_forcing();
-                        self.end.reset();
                     }
                     return Ok(());
                 }
@@ -461,15 +466,18 @@ impl Machine {
                     } else {
                         self.state = State::WaitingForCharacter;
                     }
-                    self.end.reset();
                 }
             }
             State::Forcing => {
                 let ended = self.end.advance(token);
+                if !self.forcing_started {
+                    if ended {
+                        self.state = State::Done;
+                    }
+                    return Ok(());
+                }
                 self.force_position += 1;
-                // tokens the sampler only reads can end the reasoning
-                // early; tokens it forces must also reach the tag's end
-                if (!self.forcing_started && ended) || self.force_position >= self.forced.len() {
+                if self.force_position >= self.forced.len() {
                     self.state = State::Done;
                 }
             }
