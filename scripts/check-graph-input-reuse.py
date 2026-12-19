@@ -29,21 +29,40 @@ ALLOWED = {
 }
 
 CLASS = re.compile(
-    r"\b(?:class|struct)\s+(\w+)\s*(?:final\s*)?:\s*public\s+(llm_graph_input_\w+)\s*\{"
+    r"\b(?P<kind>class|struct)\s+(?P<name>\w+(?:::\w+)*)\s*(?:final\s*)?:\s*(?P<bases>[^{;]*)\{"
 )
+BASE = re.compile(r"\b(?:(?P<access>public|protected|private)\s+)?(?P<name>llm_graph_input_\w+)")
+
+
+def code(text):
+    """Drop comments and the contents of string and character literals."""
+    text = re.sub(r"//[^\n]*", "", text)
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"""\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'""", '""', text)
+
+
+def graph_input_base(kind, bases):
+    # A struct inherits publicly by default; a class must say `public`.
+    for access, name in BASE.findall(bases):
+        if access == "public" or (access == "" and kind == "struct"):
+            return name
+    return None
 
 
 def classes(root):
     found = {}
     for path in sorted(list(root.glob("src/*.[ch]*")) + list(root.glob("src/models/*.[ch]*"))):
-        text = path.read_text(errors="replace")
+        text = code(path.read_text(errors="replace"))
         for match in CLASS.finditer(text):
+            base = graph_input_base(match.group("kind"), match.group("bases"))
+            if base is None:
+                continue
             depth, end = 1, match.end()
             while depth and end < len(text):
                 depth += {"{": 1, "}": -1}.get(text[end], 0)
                 end += 1
             body = text[match.end():end]
-            found[match.group(1)] = (match.group(2), re.search(r"\bcan_reuse\s*\(", body) is not None, path.relative_to(root))
+            found[match.group("name")] = (base, re.search(r"\bcan_reuse\s*\(", body) is not None, path.relative_to(root))
     return found
 
 
@@ -55,7 +74,7 @@ def reusable(name, found, seen=()):
 
 
 def main():
-    root = Path(os.environ.get("LLAMA_WORKDIR", Path(__file__).resolve().parent.parent / ".deps/llama.cpp"))
+    root = Path(os.environ.get("LLAMA_WORKDIR") or Path(__file__).resolve().parent.parent / ".deps/llama.cpp")
     if not (root / "src/llama-graph.h").is_file():
         print(f"missing prepared llama.cpp at {root}; run scripts/prepare-llama.sh", file=sys.stderr)
         return 1
