@@ -41,6 +41,7 @@ VERDICTS = {
     "inconclusive": "Inconclusive",
     "noise": "Within noise",
     "unconfirmed": "Unconfirmed regression",
+    "unconfirmed_improvement": "Unconfirmed improvement",
 }
 SHA = re.compile(r"[0-9a-f]{40}")
 HTTPS = re.compile(r"https://[a-zA-Z0-9.-]+[/a-zA-Z0-9_.~%?&=#:+-]*")
@@ -218,7 +219,7 @@ def run_sections(run, heading, charts=(), *, show_baseline_link=True):
                 action = {"seeded": "Seeded", "promoted": "Promoted"}[row["baseline_update"]]
                 updates.append([
                     display_config, plain(workload_label(workload)), METRICS[metric][0], action,
-                    measurement(metric, row["measured"]),
+                    measurement(metric, row.get("promoted_value", row["measured"])),
                 ])
     for workload, rows in workloads.items():
         sections.extend([
@@ -293,7 +294,7 @@ def dataset_charts(report):
     if not runs:
         return []
     timeline = [(utc(run["started_at"]), run) for run in reversed(runs)]
-    return history_charts(timeline, METRICS) or run_charts(runs[0], METRICS)
+    return history_charts(timeline, METRICS, report.get("active_baselines") or ()) or run_charts(runs[0], METRICS)
 
 
 def dataset_card(report, charts=None):

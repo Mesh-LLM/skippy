@@ -473,6 +473,253 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("poll lost on frm_1", summary)
         self.assertIn("frm-2: failed", summary)
 
+    def test_admit_node_pool_emits_single_job_targeting_pool_vs_fanout(self):
+        admit = self.functions["admit"]
+        sha_a, sha_b, sha_h = "a" * 40, "b" * 40, "c" * 40
+        base_env = {
+            "CANDIDATE": sha_a, "BASELINE": sha_b, "REFERENCE": "false",
+            "BACKEND": "metal", "MODELS": "qwen35-4b", "NODES": "macmini-a,macmini-b",
+            "SERVERS": "lanes1", "ROUNDS": "3", "TRACE": "false", "SPLIT": "false",
+        }
+        with (patch.dict(admit.__globals__, capture=lambda _: sha_h,
+                         resolve=lambda ref: (ref, None, None), committed_at=lambda _: {sha_a: "t1", sha_b: "t2"}),
+              patch.dict("os.environ", {**base_env, "NODE_POOL": "true"})):
+            pool_dir = self.root / "pool"
+            admit(pool_dir)
+            pool_plan = read_json(pool_dir / "plan.json")
+        self.assertTrue(pool_plan["node_pool"])
+        self.assertEqual(len(pool_plan["jobs"]), 1)
+        self.assertEqual(pool_plan["jobs"][0]["label"], "pool")
+        self.assertEqual(pool_plan["jobs"][0]["spec"]["target"]["num_nodes"], 1)
+        self.assertEqual(pool_plan["jobs"][0]["spec"]["target"]["nodes"], ["macmini-a", "macmini-b"])
+
+        with (patch.dict(admit.__globals__, capture=lambda _: sha_h,
+                         resolve=lambda ref: (ref, None, None), committed_at=lambda _: {sha_a: "t1", sha_b: "t2"}),
+              patch.dict("os.environ", {**base_env, "NODE_POOL": "false"})):
+            fan_dir = self.root / "fanout"
+            admit(fan_dir)
+            fan_plan = read_json(fan_dir / "plan.json")
+        self.assertEqual([job["label"] for job in fan_plan["jobs"]], ["macmini-a", "macmini-b"])
+
+    def test_book_machine_and_atomic_pool_or_selector_booking_and_release(self):
+        from lib.jy_qualification import book_first_available, book_machine, release_booking
+
+        pilot = Mock()
+        pilot.api.side_effect = [
+            {"id": "bkg_1", "node": "macmini-a"},
+            {"id": "bkg_2", "node": "macmini-a"},
+            {"id": "bkg_123", "node": "macmini-b"},
+            {"id": "bkg_456", "node": "spark-2"},
+            {},
+            PilotHTTPError("/v1/bookings/bkg_123", 404, '{"error":"not_found"}'),
+        ]
+        book_machine(pilot, "macmini-a", 1800)
+        self.assertEqual(pilot.api.call_args_list[0].args,
+                         ("POST", "/v1/bookings", {"node": "macmini-a", "duration_s": 1800}))
+        book_machine(pilot, "macmini-a", 1800, note="pin", require_available=True)
+        self.assertEqual(pilot.api.call_args_list[1].args,
+                         ("POST", "/v1/bookings",
+                          {"node": "macmini-a", "duration_s": 1800, "require_available": True, "note": "pin"}))
+
+        node, booking_id = book_first_available(
+            pilot, ["macmini-a", "macmini-b", "macmini-a"], 3600, note="nightly")
+        self.assertEqual((node, booking_id), ("macmini-b", "bkg_123"))
+        self.assertEqual(pilot.api.call_args_list[2].args,
+                         ("POST", "/v1/bookings", {
+                             "duration_s": 3600,
+                             "require_available": True,
+                             "note": "nightly",
+                             "nodes": ["macmini-a", "macmini-b"],
+                         }))
+
+        selector = {"os": {"family": "linux"}, "accelerator": {"backend": "cuda"}}
+        node, booking_id = book_first_available(
+            pilot, duration_s=7200, note="flex", selector=selector, prefer_node="spark-1")
+        self.assertEqual((node, booking_id), ("spark-2", "bkg_456"))
+        self.assertEqual(pilot.api.call_args_list[3].args,
+                         ("POST", "/v1/bookings", {
+                             "duration_s": 7200,
+                             "require_available": True,
+                             "note": "flex",
+                             "selector": selector,
+                             "prefer_node": "spark-1",
+                         }))
+
+        self.assertTrue(release_booking(pilot, "bkg_123"))
+        self.assertFalse(release_booking(pilot, "bkg_123"))
+
+        opt_out = Mock()
+        opt_out.api.return_value = {"id": "bkg_opt", "node": "macmini-a"}
+        book_first_available(opt_out, ["macmini-a"], 3600, require_available=False)
+        self.assertEqual(opt_out.api.call_args.args[2]["require_available"], False)
+        with self.assertRaises(ValueError):
+            book_first_available(opt_out, [f"node-{i}" for i in range(33)], 3600)
+        with self.assertRaises(ValueError):
+            book_first_available(opt_out, ["macmini-a"], 3600, note="x" * 501)
+
+        busy = Mock()
+        busy.api.side_effect = PilotHTTPError(
+            "/v1/bookings", 409,
+            '{"error":"no_available_node","nodes":{"macmini-a":"booked","macmini-b":"busy"}}',
+        )
+        with self.assertRaisesRegex(RuntimeError, r"no node available.*macmini-a.*booked.*macmini-b.*busy"):
+            book_first_available(busy, ["macmini-a", "macmini-b"], 3600)
+        self.assertEqual(busy.api.call_count, 1)
+
+        with self.assertRaises(ValueError):
+            book_first_available(busy, nodes=[], duration_s=3600)
+        with self.assertRaises(ValueError):
+            book_first_available(busy, nodes="macmini-a", duration_s=3600)
+
+    def test_dispatch_with_opt_in_booking_pins_booked_node_and_releases_on_completion(self):
+        dispatch = self.functions["dispatch"]
+        write_json(self.root / "plan.json", {
+            "pull_requests": {},
+            "jobs": [{
+                "label": "pool",
+                "spec": {
+                    "target": {"executor": "lab", "num_nodes": 1, "nodes": ["macmini-a", "macmini-b"]},
+                    "budget": {"max_duration_s": 18000, "grace_s": 300},
+                },
+            }],
+        })
+        pilot = Mock()
+        pilot.api.side_effect = [
+            {"id": "bkg_77", "node": "macmini-b"},
+            {"id": "job_77", "status": "queued"},
+            {},
+        ]
+        with (patch.dict(dispatch.__globals__, Pilot=lambda: pilot,
+                         wait=Mock(return_value={"id": "job_77", "status": "succeeded"}),
+                         collect=Mock(return_value="ok")),
+              patch.dict("os.environ", {"BOOK": "true"})):
+            dispatch(self.root)
+        self.assertEqual(pilot.api.call_args_list[0].args, ("POST", "/v1/bookings", {
+            "duration_s": 18300,
+            "require_available": True,
+            "note": "skippy-inference-performance-local-1-pool",
+            "nodes": ["macmini-a", "macmini-b"],
+        }))
+        submitted_spec = pilot.api.call_args_list[1].args[2]["spec"]
+        self.assertEqual(submitted_spec["target"]["nodes"], ["macmini-b"])
+        self.assertEqual(pilot.api.call_args_list[2].args, ("DELETE", "/v1/bookings/bkg_77"))
+        ledger = read_json(self.root / "jobs.json")
+        self.assertEqual(ledger[0]["booking_id"], "bkg_77")
+
+    def test_dispatch_with_booking_supports_selector_only_and_fallback_similar(self):
+        dispatch = self.functions["dispatch"]
+        selector = {"os": {"family": "macos"}, "accelerator": {"backend": "metal"}}
+
+        # Unpinned selector-only job books by selector and pins returned host.
+        sel_dir = self.root / "selector-only"
+        sel_dir.mkdir()
+        write_json(sel_dir / "plan.json", {
+            "pull_requests": {},
+            "jobs": [{
+                "label": "any",
+                "spec": {
+                    "target": {"executor": "lab", "num_nodes": 1, "nodes": [], "selector": selector},
+                    "budget": {"max_duration_s": 18000, "grace_s": 300},
+                },
+            }],
+        })
+        pilot = Mock()
+        pilot.api.side_effect = [
+            {"id": "bkg_sel", "node": "macmini-c"},
+            {"id": "job_sel", "status": "queued"},
+            {},
+        ]
+        with (patch.dict(dispatch.__globals__, Pilot=lambda: pilot,
+                         wait=Mock(return_value={"id": "job_sel", "status": "succeeded"}),
+                         collect=Mock(return_value="ok")),
+              patch.dict("os.environ", {"BOOK": "true"})):
+            dispatch(sel_dir)
+        self.assertEqual(pilot.api.call_args_list[0].args, ("POST", "/v1/bookings", {
+            "duration_s": 18300,
+            "require_available": True,
+            "note": "skippy-inference-performance-local-1-any",
+            "selector": selector,
+        }))
+        self.assertEqual(pilot.api.call_args_list[1].args[2]["spec"]["target"]["nodes"], ["macmini-c"])
+        self.assertEqual(pilot.api.call_args_list[2].args, ("DELETE", "/v1/bookings/bkg_sel"))
+        self.assertEqual(read_json(sel_dir / "jobs.json")[0]["booking_id"], "bkg_sel")
+
+        # BOOK_FALLBACK_SIMILAR=true on a single-node lane with selector sends selector + prefer_node.
+        fb_dir = self.root / "fallback-similar"
+        fb_dir.mkdir()
+        write_json(fb_dir / "plan.json", {
+            "pull_requests": {},
+            "jobs": [{
+                "label": "macmini-a",
+                "spec": {
+                    "target": {"executor": "lab", "num_nodes": 1, "nodes": ["macmini-a"], "selector": selector},
+                    "budget": {"max_duration_s": 18000, "grace_s": 300},
+                },
+            }],
+        })
+        fb_pilot = Mock()
+        fb_pilot.api.side_effect = [
+            {"id": "bkg_fb", "node": "macmini-d"},
+            {"id": "job_fb", "status": "queued"},
+            {},
+        ]
+        with (patch.dict(dispatch.__globals__, Pilot=lambda: fb_pilot,
+                         wait=Mock(return_value={"id": "job_fb", "status": "succeeded"}),
+                         collect=Mock(return_value="ok")),
+              patch.dict("os.environ", {"BOOK": "true", "BOOK_FALLBACK_SIMILAR": "true"})):
+            dispatch(fb_dir)
+        self.assertEqual(fb_pilot.api.call_args_list[0].args, ("POST", "/v1/bookings", {
+            "duration_s": 18300,
+            "require_available": True,
+            "note": "skippy-inference-performance-local-1-macmini-a",
+            "selector": selector,
+            "prefer_node": "macmini-a",
+        }))
+        self.assertEqual(fb_pilot.api.call_args_list[1].args[2]["spec"]["target"]["nodes"], ["macmini-d"])
+        self.assertEqual(fb_pilot.api.call_args_list[2].args, ("DELETE", "/v1/bookings/bkg_fb"))
+
+        # Pool + selector forwards both `nodes` and `selector` so bookings never claim a host `POST /v1/jobs` rejects.
+        pool_sel_dir = self.root / "pool-with-selector"
+        pool_sel_dir.mkdir()
+        sized_selector = {**selector, "memory": {"system_gib": {"min": 96}}}
+        write_json(pool_sel_dir / "plan.json", {
+            "pull_requests": {},
+            "jobs": [{
+                "label": "pool",
+                "spec": {
+                    "target": {"executor": "lab", "num_nodes": 1,
+                               "nodes": ["macmini-64", "macmini-128"], "selector": sized_selector},
+                    "budget": {"max_duration_s": 18000, "grace_s": 300},
+                },
+            }],
+        })
+        ps_pilot = Mock()
+        ps_pilot.api.side_effect = [
+            {"id": "bkg_ps", "node": "macmini-128"},
+            {"id": "job_ps", "status": "queued"},
+            {},
+        ]
+        with (patch.dict(dispatch.__globals__, Pilot=lambda: ps_pilot,
+                         wait=Mock(return_value={"id": "job_ps", "status": "succeeded"}),
+                         collect=Mock(return_value="ok")),
+              patch.dict("os.environ", {"BOOK": "true"})):
+            dispatch(pool_sel_dir)
+        self.assertEqual(ps_pilot.api.call_args_list[0].args, ("POST", "/v1/bookings", {
+            "duration_s": 18300,
+            "require_available": True,
+            "note": "skippy-inference-performance-local-1-pool",
+            "nodes": ["macmini-64", "macmini-128"],
+            "selector": sized_selector,
+        }))
+        self.assertEqual(ps_pilot.api.call_args_list[1].args[2]["spec"]["target"]["nodes"], ["macmini-128"])
+        self.assertEqual(ps_pilot.api.call_args_list[2].args, ("DELETE", "/v1/bookings/bkg_ps"))
+
+        root = Path(__file__).resolve().parents[2]
+        perf_wf = (root / ".github/workflows/inference-performance.yml").read_text(encoding="utf-8")
+        nightly_wf = (root / ".github/workflows/inference-performance-nightly.yml").read_text(encoding="utf-8")
+        self.assertIn("BOOK: ${{ inputs.book }}", perf_wf)
+        self.assertIn("book: ${{ inputs.book || false }}", nightly_wf)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,10 +23,12 @@ from lib.ci_artifacts import digest, read_json, write_json
 from lib.ci_process import cancel_on_signal, capture, command, start, stop
 from lib.ci_smoke import curl
 from lib.gguf_header import trained_context
+from lib.host_resources import HostResourceMonitor, format_resource_line, sample_host_resources
 from lib.inference_checks import ENDPOINT, memory_figures, offload
 from lib.inference_inputs import admit as admit_model
 from lib.inference_inputs import fixture
-from lib.jy_qualification import CONTROL_ERRORS, ORIGIN, Pilot, PilotHTTPError, transient
+from lib.jy_qualification import (CONTROL_ERRORS, ORIGIN, Pilot, PilotHTTPError, book_first_available,
+                                    release_booking, transient)
 from lib.performance_arms import (build, capabilities, may_reject, require_split_capabilities,
                                     server_args, server_flags, supports)
 from lib.performance_backends import BACKENDS
@@ -125,9 +127,12 @@ def admit(evidence):
                 else arms(candidate, baseline, None))
     keys = models([key.strip() for key in os.environ["MODELS"].split(",") if key.strip()])
     raw_nodes = [node.strip() for node in os.environ.get("NODES", "").split(",") if node.strip()]
+    node_pool = os.environ.get("NODE_POOL", "false") == "true"
     rounds = int(os.environ.get("ROUNDS") or 3)
     servers = [server.strip() for server in os.environ.get("SERVERS", "").split(",") if server.strip()] or None
     if split:
+        if node_pool:
+            raise ValueError("NODE_POOL is not supported with SPLIT=true")
         pairs = split_pairs(raw_nodes)
         jobs = [{"label": f"{leader}-{worker}", "kind": "formation", "leader": leader, "worker": worker,
                  "spec": formation_spec(harness, arm_list, keys, rounds, (leader, worker),
@@ -135,12 +140,19 @@ def admit(evidence):
                 for leader, worker in pairs]
     else:
         pins = nodes(raw_nodes)
-        jobs = [{"label": node or "any",
-                 "spec": job_spec(harness, arm_list, keys, rounds, node, node or "any",
-                                  trace=trace, backend=backend, servers=servers)}
-                for node in (pins or [None])]
+        if node_pool and pins:
+            pool_label = pins[0] if len(pins) == 1 else "pool"
+            jobs = [{"label": pool_label, "nodes": list(pins),
+                     "spec": job_spec(harness, arm_list, keys, rounds, pins, pool_label,
+                                      trace=trace, backend=backend, servers=servers)}]
+        else:
+            jobs = [{"label": node or "any",
+                     "spec": job_spec(harness, arm_list, keys, rounds, node, node or "any",
+                                      trace=trace, backend=backend, servers=servers)}
+                    for node in (pins or [None])]
     evidence.mkdir(parents=True, exist_ok=True)
-    write_json(evidence / "plan.json", {"harness": harness, "backend": backend, "split": split, "arms": arm_list,
+    write_json(evidence / "plan.json", {"harness": harness, "backend": backend, "split": split,
+                                        "node_pool": node_pool, "arms": arm_list,
                                         "models": keys,
                                         "rounds": rounds, "trace": trace, "servers": servers,
                                         "pull_requests": pull_requests,
@@ -221,6 +233,12 @@ def cancel(pilot, ledger, observed=None, evidence=None):
                 )
         except CONTROLLER_ERRORS as error:
             failures.append(f"{identifier or entry.get('idempotency_key')}: {error}")
+        booking_id = entry.get("booking_id") if isinstance(entry, dict) else None
+        if booking_id:
+            try:
+                release_booking(pilot, booking_id)
+            except CONTROLLER_ERRORS as error:
+                failures.append(f"booking {booking_id}: {error}")
     if failures:
         raise RuntimeError("could not cancel: " + "; ".join(failures))
 
@@ -337,14 +355,45 @@ def dispatch(evidence):
     ledger, submissions, identifiers = evidence / "jobs.json", [], []
     save_ledger(ledger, submissions)
     run = f'{os.environ.get("GITHUB_RUN_ID", "local")}-{os.environ.get("GITHUB_RUN_ATTEMPT", "1")}'
+    book = os.environ.get("BOOK", "false") == "true"
+    prefer_node = os.environ.get("PREFER_NODE", "").strip() or None
+    book_fallback_similar = os.environ.get("BOOK_FALLBACK_SIMILAR", "false") == "true"
     deadline = time.monotonic() + 20700
     finished_by_id, polling_error = {}, None
+    bookings = []
     try:
         for job in plan["jobs"]:
             kind = job.get("kind", "job")
             route = "/v1/formations" if kind == "formation" else "/v1/jobs"
-            entry = {"spec": job["spec"], "idempotency_key": f'inference-performance-{run}-{job["label"]}',
+            spec = job["spec"]
+            booking_id = None
+            if book and kind != "formation":
+                target = spec.get("target") or {}
+                pool = target.get("nodes") or []
+                selector = target.get("selector") or None
+                budget = spec.get("budget") or {}
+                raw_duration_s = int(budget.get("max_duration_s", 18000)) + int(budget.get("grace_s", 300))
+                duration_s = max(300, min(86400, raw_duration_s))
+                note = f'skippy-inference-performance-{run}-{job["label"]}'
+                if len(pool) == 1 and book_fallback_similar and selector:
+                    booked_node, booking_id = book_first_available(
+                        pilot, duration_s=duration_s, note=note,
+                        selector=selector, prefer_node=prefer_node or pool[0], require_available=True)
+                elif pool:
+                    booked_node, booking_id = book_first_available(
+                        pilot, nodes=pool, selector=selector, duration_s=duration_s, note=note,
+                        prefer_node=prefer_node, require_available=True)
+                elif selector:
+                    booked_node, booking_id = book_first_available(
+                        pilot, selector=selector, duration_s=duration_s, note=note,
+                        prefer_node=prefer_node, require_available=True)
+                if booking_id is not None:
+                    bookings.append(booking_id)
+                    spec = {**spec, "target": {**target, "nodes": [booked_node]}}
+            entry = {"spec": spec, "idempotency_key": f'inference-performance-{run}-{job["label"]}',
                      "id": None}
+            if booking_id is not None:
+                entry["booking_id"] = booking_id
             if kind == "formation":
                 entry["kind"] = "formation"
             submissions.append(entry)
@@ -386,6 +435,17 @@ def dispatch(evidence):
                     if entry["id"] is None and entry["idempotency_key"] in recovered_by_key:
                         entry["id"] = recovered_by_key[entry["idempotency_key"]]
         polling_error = error
+    finally:
+        deferred_interrupt = None
+        for booking_id in bookings:
+            try:
+                release_booking(pilot, booking_id)
+            except CONTROLLER_ERRORS as cleanup:
+                print(f"Could not release booking {booking_id}: {cleanup}", file=sys.stderr)
+            except KeyboardInterrupt as interrupt:
+                deferred_interrupt = interrupt
+        if deferred_interrupt is not None and polling_error is None:
+            raise deferred_interrupt
     reports, failures = [], []
     for entry, spec in zip(submissions, plan["jobs"]):
         identifier = entry.get("id")
@@ -559,7 +619,11 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
                         offload(log, prefixes)
                         memory = memory_figures(log, prefixes)
                     warmup = point.get("warmup_requests", shape["warmup_requests"])
-                    with MemoryMonitor(getattr(process, "pid", None)) as monitor:
+                    server_pid = getattr(process, "pid", None)
+                    with (
+                        MemoryMonitor(server_pid) as monitor,
+                        HostResourceMonitor(own_pids=[os.getpid(), server_pid]) as res_monitor,
+                    ):
                         metrics, rejected = run_point(ENDPOINT, point, coordinate, inputs["tokenizer_path"],
                                                       warmup, WORK / "aiperf" / name / point["id"],
                                                       may_reject=may_reject(built, server, point), server_log=log,
@@ -569,11 +633,18 @@ def measure(built, help_text, model, inputs, key, index, server, shape, output, 
                         raise RuntimeError("server exited while it was rejecting requests; inspect its log")
                     process_memory = monitor.summary()
                     sample_memory = {**memory, "process": process_memory} if process_memory is not None else dict(memory)
-                    samples.append({"model": key, "round": None if index is None else index + 1,
-                                    "arm": built["label"],
-                                    "server": server["id"], "point": point["id"], "applied": applied,
-                                    "unsupported": missing, "metrics": metrics, "rejected": rejected,
-                                    "restart": restart, "memory": sample_memory})
+                    host_res = res_monitor.summary()
+                    if host_res is not None:
+                        print(format_resource_line(f'{name}/{point["id"]}', host_res),
+                              file=sys.stderr, flush=True)
+                    sample = {"model": key, "round": None if index is None else index + 1,
+                              "arm": built["label"],
+                              "server": server["id"], "point": point["id"], "applied": applied,
+                              "unsupported": missing, "metrics": metrics, "rejected": rejected,
+                              "restart": restart, "memory": sample_memory}
+                    if host_res is not None:
+                        sample["host_resources"] = host_res
+                    samples.append(sample)
             finally:
                 stop(process)
     finally:
@@ -618,7 +689,10 @@ def start_measurement():
         for server in shape["servers"]:
             server_flags(arm, helps[arm["label"]], server)
     write_json(HELPS, helps)
-    host = {"node": os.environ.get("JIANYANG_NODE"), "backend": plan["backend"], **entry["facts"]()}
+    start_res = sample_host_resources()
+    print(format_resource_line("start", start_res), file=sys.stderr, flush=True)
+    host = {"node": os.environ.get("JIANYANG_NODE"), "backend": plan["backend"],
+            **entry["facts"](), "host_resources_start": start_res}
     if split:
         host["split"] = True
         host["worker_node"] = worker_node
