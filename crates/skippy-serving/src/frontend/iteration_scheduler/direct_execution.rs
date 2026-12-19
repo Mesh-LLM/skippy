@@ -38,9 +38,14 @@ impl SchedulerWorker {
             return;
         }
         let limits = self.batch_limits();
+        let had_queued_decode = self
+            .direct_iterations
+            .iter()
+            .any(|request| matches!(request.work, IterationWork::Generation));
         let planned = self
             .step_planner
             .as_mut()
+            .filter(|planner| planner.plans_batches())
             .and_then(|planner| planner.plan_batch(&mut self.direct_iterations, limits));
         let (batch, step_plan_summary) = if let Some((batch, summary)) = planned {
             (batch, Some(summary))
@@ -133,6 +138,7 @@ impl SchedulerWorker {
         let kv_used_cells = runnable.first().and_then(|(request, _)| {
             sample_kv_used_cells(self.telemetry.as_ref(), &mut runtime, &request.session_id)
         });
+        runtime.refresh_shared_kv_usage();
         let max_context_tokens = deepest_context(&runtime, &runnable);
         drop(runtime);
         let executed = match &result {
@@ -151,6 +157,7 @@ impl SchedulerWorker {
                 runnable.iter().map(|(request, _)| request),
                 max_context_tokens,
                 step_elapsed,
+                had_queued_decode,
             );
         }
         let timing = BatchTiming {
@@ -300,18 +307,20 @@ impl SchedulerWorker {
                         json!(summary.held.not_chosen),
                     );
                 }
-                if let Some(planner) = self.step_planner.as_ref() {
-                    let debug = planner.debug_telemetry();
-                    attrs.insert(
-                        "skippy.scheduler.step_cost.observed".to_string(),
-                        json!(debug.observed_steps),
-                    );
-                    for (key, value) in debug.policy {
-                        attrs.insert(format!("skippy.scheduler.step_policy.{key}"), json!(value));
-                    }
-                    for (name, value) in debug.cost_terms {
-                        attrs.insert(format!("skippy.scheduler.step_cost.{name}"), json!(value));
-                    }
+            }
+            // Every policy prices captures and observes steps, so its cost model and
+            // stall cap are reported whether or not the policy planned this batch.
+            if let Some(planner) = self.step_planner.as_ref() {
+                let debug = planner.debug_telemetry();
+                attrs.insert(
+                    "skippy.scheduler.step_cost.observed".to_string(),
+                    json!(debug.observed_steps),
+                );
+                for (key, value) in debug.policy {
+                    attrs.insert(format!("skippy.scheduler.step_policy.{key}"), json!(value));
+                }
+                for (name, value) in debug.cost_terms {
+                    attrs.insert(format!("skippy.scheduler.step_cost.{name}"), json!(value));
                 }
             }
             requests
