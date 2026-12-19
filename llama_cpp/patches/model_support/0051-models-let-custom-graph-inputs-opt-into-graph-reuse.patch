@@ -17,13 +17,14 @@ diff --git a/src/models/granite-switch.cpp b/src/models/granite-switch.cpp
 index 03b06c4b6..5bd23e3f7 100644
 --- a/src/models/granite-switch.cpp
 +++ b/src/models/granite-switch.cpp
-@@ -154,6 +154,15 @@ public:
+@@ -154,6 +154,16 @@ public:
  
      void set_input(const llama_ubatch * ubatch) override;
  
 +    bool can_reuse(const llm_graph_params & params) override {
 +        const int64_t n_tokens = params.ubatch.n_tokens;
 +        bool res = true;
++        // A null tensor is one this graph never built, so it has no shape to check.
 +        for (const ggml_tensor * t : { sub_tokens, router_ksig, router_vval, router_q }) {
 +            if (t) { res &= t->ne[0] == n_tokens; }
 +        }
@@ -37,13 +38,15 @@ diff --git a/src/models/inkling.cpp b/src/models/inkling.cpp
 index 7317dfc6f..a2b51df75 100644
 --- a/src/models/inkling.cpp
 +++ b/src/models/inkling.cpp
-@@ -201,6 +201,19 @@ public:
+@@ -201,6 +201,21 @@ public:
          }
      }
  
 +    // Shapes follow n_tokens; the attention input's own check covers n_kv and
 +    // the KV cell lists these indices are built from.
 +    bool can_reuse(const llm_graph_params & params) override {
++        // Not a probe: set_input() reads mctx, so a reused graph must point at
++        // this step's memory context (same as llm_graph_input_attn_kv).
 +        mctx = static_cast<const llama_memory_hybrid_iswa_context *>(params.mctx);
 +        const int64_t n_tokens = params.ubatch.n_tokens;
 +        bool res = true;
