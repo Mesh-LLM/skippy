@@ -13,6 +13,7 @@ mod grammar_bounds;
 pub mod kv_integration;
 pub mod kv_proto;
 mod listener;
+pub mod local_execution;
 #[doc(hidden)]
 pub mod local_stream_link;
 pub mod readiness;

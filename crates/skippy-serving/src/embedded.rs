@@ -68,6 +68,11 @@ pub struct EmbeddedRuntimeStatus {
 
 #[derive(Clone, Debug)]
 pub struct EmbeddedServerStatus {
+    /// How long the stage has been inside its current turn of local
+    /// execution; `None` while idle or for a server without a scheduler.
+    /// Time spent waiting on another stage is not counted, so a host can
+    /// attribute a stall to this stage alone.
+    pub local_execution_busy_for: Option<std::time::Duration>,
     pub name: &'static str,
     pub bind_addr: SocketAddr,
     pub state: EmbeddedState,
@@ -467,6 +472,7 @@ struct ServerHandleState {
     split_dflash_target_layers: Option<Vec<u32>>,
     split_dflash_context_window: Option<u32>,
     split_dflash_feature_encodings: Vec<String>,
+    local_execution: Option<crate::local_execution::LocalExecutionClock>,
 }
 
 impl EmbeddedServerHandle {
@@ -484,6 +490,10 @@ impl EmbeddedServerHandle {
             split_dflash_target_layers: status.split_dflash_target_layers.clone(),
             split_dflash_context_window: status.split_dflash_context_window,
             split_dflash_feature_encodings: status.split_dflash_feature_encodings.clone(),
+            local_execution_busy_for: status
+                .local_execution
+                .as_ref()
+                .and_then(crate::local_execution::LocalExecutionClock::busy_for),
         }
     }
 
@@ -578,6 +588,7 @@ pub fn start_inference_router(bind_addr: SocketAddr, router: Router) -> Embedded
         split_dflash_target_layers: None,
         split_dflash_context_window: None,
         split_dflash_feature_encodings: Vec::new(),
+        local_execution: None,
     }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task_status = status.clone();
@@ -719,6 +730,7 @@ pub fn start_binary_stage_with_sessions(
         split_dflash_target_layers: None,
         split_dflash_context_window: None,
         split_dflash_feature_encodings: Vec::new(),
+        local_execution: None,
     }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task_status = status.clone();
@@ -732,7 +744,11 @@ pub fn start_binary_stage_with_sessions(
                 async move {
                     let _ = shutdown_rx.await;
                 },
-                move |input, output, split_dflash_attached| {
+                move |input, output, split_dflash_attached, local_execution| {
+                    boundary_status
+                        .lock()
+                        .expect("server status lock poisoned")
+                        .local_execution = Some(local_execution);
                     publish_binary_stage_boundaries(
                         &boundary_status,
                         input,
@@ -802,6 +818,7 @@ where
         split_dflash_target_layers: None,
         split_dflash_context_window: None,
         split_dflash_feature_encodings: Vec::new(),
+        local_execution: None,
     }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let task_status = status.clone();
@@ -1025,6 +1042,7 @@ mod tests {
             split_dflash_target_layers: None,
             split_dflash_context_window: None,
             split_dflash_feature_encodings: Vec::new(),
+            local_execution: None,
         }));
         let boundary = crate::test_activation::boundary_f32(1024);
 

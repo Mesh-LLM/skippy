@@ -157,6 +157,7 @@ struct IterationSchedulerShared {
     direct_sessions: Arc<DirectSessions>,
     owner_count: AtomicUsize,
     worker: Mutex<Option<JoinHandle<()>>>,
+    local_execution: crate::local_execution::LocalExecutionClock,
     /// Set by the backend once its KV integration exists; the worker takes it
     /// at its first stop, so the flush runs once per worker.
     shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>>,
@@ -445,6 +446,9 @@ struct RequestState {
 }
 
 struct SchedulerWorker {
+    local_execution: crate::local_execution::LocalExecutionClock,
+    #[cfg(feature = "fault-injection")]
+    stage_id: String,
     runtime: Arc<Mutex<RuntimeState>>,
     compute_meter: Arc<crate::compute_meter::StageComputeMeter>,
     scheduler: Scheduler,
@@ -686,6 +690,10 @@ impl IterationScheduler {
         let (commands, receiver) = std_mpsc::sync_channel(command_queue_capacity);
         let direct_sessions = Arc::new(DirectSessions::default());
         let worker_direct_sessions = Arc::clone(&direct_sessions);
+        let local_execution = crate::local_execution::LocalExecutionClock::default();
+        let worker_local_execution = local_execution.clone();
+        #[cfg(feature = "fault-injection")]
+        let worker_stage_id = config.stage_id.clone();
         let shutdown_flush: Arc<Mutex<Option<Arc<KvStageIntegration>>>> = Arc::default();
         let worker_shutdown_flush = Arc::clone(&shutdown_flush);
         let shutdown_deadline: Arc<Mutex<Option<Instant>>> = Arc::default();
@@ -704,6 +712,9 @@ impl IterationScheduler {
                 // scheduler's span for its whole life.
                 let _scheduler = scheduler_span.enter();
                 SchedulerWorker {
+                    local_execution: worker_local_execution,
+                    #[cfg(feature = "fault-injection")]
+                    stage_id: worker_stage_id,
                     runtime,
                     scheduler,
                     requests: BTreeMap::new(),
@@ -747,11 +758,17 @@ impl IterationScheduler {
                 direct_sessions,
                 owner_count: AtomicUsize::new(1),
                 worker: Mutex::new(Some(worker)),
+                local_execution,
                 shutdown_flush,
                 shutdown_deadline,
                 step_cost,
             }),
         })
+    }
+
+    /// This scheduler worker's local-execution clock.
+    pub(crate) fn local_execution(&self) -> crate::local_execution::LocalExecutionClock {
+        self.shared.local_execution.clone()
     }
 
     /// Hand the worker the stage's KV integration for its shutdown flush, and
@@ -1495,7 +1512,13 @@ impl SchedulerWorker {
             if !cache_fill_wave_pending && coalesce_direct && !self.coalesce_direct_iterations() {
                 return;
             }
-            self.run_work_turn();
+            {
+                let clock = self.local_execution.clone();
+                let _turn = clock.turn();
+                #[cfg(feature = "fault-injection")]
+                crate::local_execution::injected_stall(&self.stage_id);
+                self.run_work_turn();
+            }
             if !self.run_prefix_capture_after_work() || !self.wait_iteration_interval() {
                 return;
             }
@@ -1509,6 +1532,11 @@ impl SchedulerWorker {
                 self.direct_iterations.push_back(*request);
             }
             SchedulerCommand::ExecuteRuntime(operation) => {
+                // Binary stage messages on downstream stages run here.
+                let clock = self.local_execution.clone();
+                let _turn = clock.turn();
+                #[cfg(feature = "fault-injection")]
+                crate::local_execution::injected_stall(&self.stage_id);
                 self.run_runtime_operation(operation, None);
             }
             SchedulerCommand::ExecuteCacheAwareRuntime(
