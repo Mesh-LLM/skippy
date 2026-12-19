@@ -1434,6 +1434,7 @@ fn execute_decode_stream_preserves_stop_completion_when_cancelled_during_drain()
             worker: Mutex::new(None),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
+            drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
             step_cost: None,
         }),
     };
@@ -1573,6 +1574,7 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
             worker: Mutex::new(None),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
+            drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
             step_cost: None,
         }),
     };
@@ -1652,6 +1654,7 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
             worker: Mutex::new(None),
             shutdown_flush: Arc::default(),
             shutdown_deadline: Arc::default(),
+            drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
             step_cost: None,
         }),
     };
