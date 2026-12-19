@@ -1,10 +1,11 @@
-//! Closed-loop deterministic simulator for `skippy_scheduler::ane_plan` policies.
+//! Closed-loop deterministic simulator for `skippy_ane_scheduler::ane_plan` policies.
 
-use skippy_scheduler::ane_plan::{
+use skippy_ane_scheduler::ane_plan::{
     ActiveDispatch, AneCostModel, AneCostTerms, AneCostUnits, AneLimits, AneModelKey, AnePolicy,
-    AnePriority, AneShape, AneSlots, AneTarget, AneView, AneWorkload, ContentionCap, FallbackWait,
-    FixedAneCost, LatencyBoundedAnePolicy, LatencyBoundedParams, MaxWait, OnlineAneCost,
-    WaitingDispatch, WorkBalancedAnePolicy,
+    AnePriority, AneResidencyTier, AneShape, AneSlots, AneTarget, AneTransferBytes, AneView,
+    AneWorkload, ContentionCap, FallbackPolicy, FallbackWait, FixedAneCost,
+    LatencyBoundedAnePolicy, LatencyBoundedParams, MaxWait, ModelConcurrency, OnlineAneCost,
+    ProgramResidency, WaitingDispatch, WorkBalancedAnePolicy,
 };
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
@@ -16,9 +17,9 @@ struct JobSpec {
     workload: AneWorkload,
     priority: AnePriority,
     units: f64,
-    exclusive_model: bool,
-    can_fallback_cpu: bool,
-    resident_warm: bool,
+    model_concurrency: ModelConcurrency,
+    fallback_policy: FallbackPolicy,
+    program_residency: ProgramResidency,
     cpu_duration: Duration,
 }
 
@@ -27,7 +28,7 @@ struct RunningJob {
     model: AneModelKey,
     workload: AneWorkload,
     units: AneCostUnits,
-    exclusive_model: bool,
+    model_concurrency: ModelConcurrency,
     started: Duration,
     finishes: Duration,
     shape: AneShape,
@@ -73,9 +74,11 @@ fn simulate(
                     priority: job.priority,
                     units: AneCostUnits::new(job.units).unwrap(),
                     waited: Duration::ZERO,
-                    exclusive_model: job.exclusive_model,
-                    can_fallback_cpu: job.can_fallback_cpu,
-                    resident_warm: job.resident_warm,
+                    model_concurrency: job.model_concurrency,
+                    fallback_policy: job.fallback_policy,
+                    program_residency: job.program_residency,
+                    residency: AneResidencyTier::DeviceLocal,
+                    transfer_bytes: AneTransferBytes::ZERO,
                 },
             ));
             next_arrival += 1;
@@ -89,7 +92,9 @@ fn simulate(
                     workload: r.workload,
                     units: r.units,
                     elapsed: now.saturating_sub(r.started),
-                    exclusive_model: r.exclusive_model,
+                    model_concurrency: r.model_concurrency,
+                    residency: AneResidencyTier::DeviceLocal,
+                    transfer_bytes: AneTransferBytes::ZERO,
                 })
                 .collect();
             let waiting_view: Vec<WaitingDispatch> = waiting
@@ -129,7 +134,7 @@ fn simulate(
                     item.workload,
                     item.units,
                     total_conc,
-                    !item.resident_warm,
+                    item.program_residency,
                 );
                 let took = truth.predict(&shape);
                 running.push(RunningJob {
@@ -137,7 +142,7 @@ fn simulate(
                     model: item.model,
                     workload: item.workload,
                     units: item.units,
-                    exclusive_model: item.exclusive_model,
+                    model_concurrency: item.model_concurrency,
                     started: now,
                     finishes: now + took,
                     shape,
@@ -195,6 +200,7 @@ fn latency_bounded_keeps_interactive_wait_low_under_mixed_multi_model_burst() {
             concurrent_per_unit_ms: 0.8,
             cold_ms: 20.0,
             sequence_overhead_ms: 6.0,
+            per_mib_ms: 0.005,
         },
     };
     let jobs = vec![
@@ -204,9 +210,9 @@ fn latency_bounded_keeps_interactive_wait_low_under_mixed_multi_model_burst() {
             workload: AneWorkload::CoreMlGraph,
             priority: AnePriority::Background,
             units: 12.0,
-            exclusive_model: true,
-            can_fallback_cpu: false,
-            resident_warm: true,
+            model_concurrency: ModelConcurrency::Exclusive,
+            fallback_policy: FallbackPolicy::DeviceOnly,
+            program_residency: ProgramResidency::Warm,
             cpu_duration: Duration::from_millis(80),
         },
         JobSpec {
@@ -215,9 +221,9 @@ fn latency_bounded_keeps_interactive_wait_low_under_mixed_multi_model_burst() {
             workload: AneWorkload::CoreMlGraph,
             priority: AnePriority::Normal,
             units: 8.0,
-            exclusive_model: true,
-            can_fallback_cpu: false,
-            resident_warm: true,
+            model_concurrency: ModelConcurrency::Exclusive,
+            fallback_policy: FallbackPolicy::DeviceOnly,
+            program_residency: ProgramResidency::Warm,
             cpu_duration: Duration::from_millis(50),
         },
         JobSpec {
@@ -226,9 +232,9 @@ fn latency_bounded_keeps_interactive_wait_low_under_mixed_multi_model_burst() {
             workload: AneWorkload::CoreMlGraph,
             priority: AnePriority::Interactive,
             units: 0.5,
-            exclusive_model: true,
-            can_fallback_cpu: false,
-            resident_warm: true,
+            model_concurrency: ModelConcurrency::Exclusive,
+            fallback_policy: FallbackPolicy::DeviceOnly,
+            program_residency: ProgramResidency::Warm,
             cpu_duration: Duration::from_millis(4),
         },
         JobSpec {
@@ -237,9 +243,9 @@ fn latency_bounded_keeps_interactive_wait_low_under_mixed_multi_model_burst() {
             workload: AneWorkload::PackedSequence,
             priority: AnePriority::Normal,
             units: 6.0,
-            exclusive_model: true,
-            can_fallback_cpu: true,
-            resident_warm: true,
+            model_concurrency: ModelConcurrency::Exclusive,
+            fallback_policy: FallbackPolicy::CpuFallback,
+            program_residency: ProgramResidency::Warm,
             cpu_duration: Duration::from_millis(18),
         },
         JobSpec {
@@ -248,9 +254,9 @@ fn latency_bounded_keeps_interactive_wait_low_under_mixed_multi_model_burst() {
             workload: AneWorkload::CoreMlGraph,
             priority: AnePriority::Background,
             units: 10.0,
-            exclusive_model: true,
-            can_fallback_cpu: false,
-            resident_warm: true,
+            model_concurrency: ModelConcurrency::Exclusive,
+            fallback_policy: FallbackPolicy::DeviceOnly,
+            program_residency: ProgramResidency::Warm,
             cpu_duration: Duration::from_millis(75),
         },
     ];
@@ -264,6 +270,7 @@ fn latency_bounded_keeps_interactive_wait_low_under_mixed_multi_model_burst() {
         contention_cap: ContentionCap::from_millis(NonZeroU32::new(15).unwrap()),
         max_wait: MaxWait::DEFAULT,
         fallback_wait: FallbackWait::IMMEDIATE,
+        ..LatencyBoundedParams::default()
     });
     let mut cost = OnlineAneCost::default();
     let summary = simulate(&jobs, limits, &truth, &mut policy, &mut cost);
@@ -293,9 +300,9 @@ fn work_balanced_runs_non_exclusive_ocr_crops_across_all_ane_slots() {
             workload: AneWorkload::OcrLineBatch,
             priority: AnePriority::Normal,
             units,
-            exclusive_model: false,
-            can_fallback_cpu: false,
-            resident_warm: true,
+            model_concurrency: ModelConcurrency::Shared,
+            fallback_policy: FallbackPolicy::DeviceOnly,
+            program_residency: ProgramResidency::Warm,
             cpu_duration: Duration::from_millis(20),
         })
         .collect();
