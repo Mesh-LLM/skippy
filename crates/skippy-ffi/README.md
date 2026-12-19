@@ -114,10 +114,18 @@ same Rust crate.
 
 ## ABI Contract
 
-The staged ABI is versioned as `0.1.91`. The patch header in
+The staged ABI is versioned as `0.2.2`. The patch header in
 `llama_cpp/patches/` and the Rust constants in
 `crates/skippy-ffi/src/lib.rs` are the source of truth, so keep this README
 aligned with those files instead of treating it as canonical prose.
+
+ABI `0.2.2` adds Turbo4 value-cache support: `GGML_TYPE_TURBO4_0`, the
+`GGML_OP_TURBO_WHT` transform op, the Turbo4 quality and decode-profile
+selection entry points, and the receipt op-table entry for `TURBO_WHT`.
+
+ABI `0.2.1` adds the full resident checkpoint export.
+
+ABI `0.2.0` packs embedding inputs into one native decode.
 
 ABI `0.1.91` adds `skippy_model_checkpoint_parts` and `skippy_import_checkpoint`,
 which name and import a stage checkpoint whole, and makes

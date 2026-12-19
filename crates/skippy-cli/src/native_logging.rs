@@ -1,7 +1,12 @@
 //! Keep native diagnostics quiet unless debugging or a failure needs context.
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 use skippy_runtime::logging::NativeLogSink;
+
+use crate::startup_receipt::StartupCapture;
 
 const MAX_DIAGNOSTIC_BYTES: usize = 128 * 1024;
 // Values from ggml_log_level; CONT fragments inherit the previous severity.
@@ -11,14 +16,20 @@ const CONT: i32 = 5;
 pub(crate) struct NativeDiagnostics {
     debug: bool,
     buffer: Mutex<DiagnosticBuffer>,
+    startup_receipt: Option<Arc<StartupCapture>>,
 }
 
 impl NativeDiagnostics {
-    pub(crate) fn new(debug: bool) -> Self {
+    pub(crate) fn new(debug: bool, startup_receipt: Option<Arc<StartupCapture>>) -> Self {
         Self {
             debug,
             buffer: Mutex::new(DiagnosticBuffer::default()),
+            startup_receipt,
         }
+    }
+
+    pub(crate) fn startup_receipt(&self) -> Option<Arc<StartupCapture>> {
+        self.startup_receipt.clone()
     }
 
     pub(crate) fn flush_on_error(&self) {
@@ -40,6 +51,9 @@ impl NativeLogSink for NativeDiagnostics {
             .buffer
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        if let Some(receipt) = &self.startup_receipt {
+            receipt.record(text);
+        }
         let text = buffer.record(self.debug, level, text);
         if !text.is_empty() {
             let _ = skippy_commands::console::native_log(&text);

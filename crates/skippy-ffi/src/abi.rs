@@ -43,6 +43,7 @@ pub const FEATURE_SPEECH_RECOGNITION: u64 =
 pub const FEATURE_CLEF_DECISIONS: u64 = bindings::skippy::skippy_ffi_bridge_feature_clef_decisions;
 /// Native span and GPU command timing callbacks (`skippy/tracing.h`).
 pub const FEATURE_NATIVE_TRACING: u64 = bindings::skippy::skippy_ffi_bridge_feature_native_tracing;
+pub const FEATURE_TURBO4_KV: u64 = bindings::skippy::skippy_ffi_bridge_feature_turbo4_kv;
 
 pub const NATIVE_SPAN_V1_ABI_VERSION: u32 = 1;
 /// Set in every native span id, so span ids never collide with caller tags.

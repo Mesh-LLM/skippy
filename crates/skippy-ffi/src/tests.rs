@@ -54,6 +54,10 @@ fn feature_bits_match_the_generated_header_values() {
     assert_eq!(crate::FEATURE_STAGE_PLAN, 1 << 17);
     assert_eq!(crate::FEATURE_SPEECH_RECOGNITION, 1 << 41);
     assert_eq!(crate::FEATURE_CLEF_DECISIONS, 1 << 42);
+    assert_eq!(
+        crate::FEATURE_TURBO4_KV,
+        crate::bindings::skippy::skippy_ffi_bridge_feature_turbo4_kv
+    );
 }
 
 #[test]
@@ -235,6 +239,10 @@ fn cache_type_codes_decode_only_to_declared_ggml_variants() {
     assert_eq!(
         crate::llama_draft::ggml_type_from_cache_code(30),
         Some(ty::Bf16)
+    );
+    assert_eq!(
+        crate::llama_draft::ggml_type_from_cache_code(ty::Turbo4 as i32),
+        Some(ty::Turbo4)
     );
     // Gap values, the GGML_TYPE_COUNT sentinel, negatives, and out-of-range
     // codes must refuse instead of materializing an invalid enum value.

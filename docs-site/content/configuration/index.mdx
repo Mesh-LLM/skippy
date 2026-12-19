@@ -52,6 +52,22 @@ skippy serve --settings serve.toml --temperature 0.2
 skippy serve --settings serve.toml --print-effective-config
 ```
 
+## Use Turbo4 values on Metal
+
+Turbo4 reduces the memory reserved for the live value cache. Opt in for a
+compatible model with 128-wide attention heads:
+
+```console
+skippy serve --model-path model.gguf --n-gpu-layers=-1 \
+  --kv-cache-type-k q8_0 --kv-cache-type-v turbo4 \
+  --flash-attention enabled --kv-cache-offload=true
+```
+
+Skippy keeps the values in rotated, packed blocks and uses dense Flash
+Attention for this layout. If a configuration requests KV row lists or tensor
+splitting, turn those settings off before selecting Turbo4. The native runtime
+must advertise Turbo4 support. See the [KV option reference](/configuration/reference/#kv).
+
 ## Serve multiple local models
 
 Save this as `serving.toml` to serve two Hugging Face GGUFs locally through one
