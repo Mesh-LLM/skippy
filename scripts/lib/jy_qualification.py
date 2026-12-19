@@ -224,3 +224,93 @@ def placement(inventory, runner, attempt, source):
     if result is None:
         raise ValueError("fewer than two idle Sparks on one network available")
     return result
+
+
+BOOKING_NODE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+BOOKING_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+MAX_BOOKING_NODES = 32
+MAX_BOOKING_NOTE_LEN = 500
+
+
+def book_machine(pilot, node, duration_s, note=None, *, require_available=False):
+    """Reserve one JY node via POST /v1/bookings and return the booking record."""
+    if not isinstance(node, str) or not BOOKING_NODE.fullmatch(node):
+        raise ValueError(f"invalid JY node for booking: {node!r}")
+    if type(duration_s) is not int or duration_s <= 0:
+        raise ValueError("booking duration_s must be a positive integer")
+    if type(require_available) is not bool:
+        raise ValueError("booking require_available must be true or false")
+    body = {"node": node, "duration_s": duration_s}
+    if require_available:
+        body["require_available"] = True
+    if note is not None:
+        if not isinstance(note, str) or not note.strip() or len(note) > MAX_BOOKING_NOTE_LEN:
+            raise ValueError("booking note must be a non-empty string of at most 500 characters")
+        body["note"] = note
+    return pilot.api("POST", "/v1/bookings", body)
+
+
+def book_first_available(pilot, nodes=None, duration_s=None, note=None, *,
+                         selector=None, prefer_node=None, require_available=True):
+    """Reserve one available JY node atomically via POST /v1/bookings, returning (node, booking_id)."""
+    if type(duration_s) is not int or duration_s <= 0:
+        raise ValueError("booking duration_s must be a positive integer")
+    if type(require_available) is not bool:
+        raise ValueError("booking require_available must be true or false")
+    candidates = []
+    if nodes is not None:
+        if isinstance(nodes, (str, bytes)):
+            raise ValueError("booking nodes must be an iterable of node names, not a string")
+        seen = set()
+        for node in nodes:
+            if not isinstance(node, str) or not BOOKING_NODE.fullmatch(node):
+                raise ValueError(f"invalid JY node for booking: {node!r}")
+            if node not in seen:
+                seen.add(node)
+                candidates.append(node)
+    if len(candidates) > MAX_BOOKING_NODES:
+        raise ValueError(f"booking nodes pool supports at most {MAX_BOOKING_NODES} nodes")
+    if selector is not None and not isinstance(selector, dict):
+        raise ValueError("booking selector must be a JSON object")
+    if not candidates and not selector:
+        raise ValueError("at least one node or a non-empty selector is required to acquire a booking")
+    if prefer_node is not None and (not isinstance(prefer_node, str) or not BOOKING_NODE.fullmatch(prefer_node)):
+        raise ValueError(f"invalid JY prefer_node for booking: {prefer_node!r}")
+    if note is not None and (not isinstance(note, str) or not note.strip() or len(note) > MAX_BOOKING_NOTE_LEN):
+        raise ValueError("booking note must be a non-empty string of at most 500 characters")
+    body = {"duration_s": duration_s, "require_available": require_available}
+    if note is not None:
+        body["note"] = note
+    if candidates:
+        body["nodes"] = candidates
+    if selector:
+        body["selector"] = selector
+    if prefer_node is not None:
+        body["prefer_node"] = prefer_node
+    try:
+        created = pilot.api("POST", "/v1/bookings", body)
+    except PilotHTTPError as error:
+        if error.status in (404, 409):
+            target = ", ".join(candidates) if candidates else "selector"
+            raise RuntimeError(f"no node available to book ({target}): {error}") from None
+        raise
+    booked_node = created.get("node") if isinstance(created, dict) else None
+    booking_id = created.get("id") if isinstance(created, dict) else None
+    if not isinstance(booked_node, str) or not BOOKING_NODE.fullmatch(booked_node):
+        raise ValueError(f"JY booking response missing valid node: {booked_node!r}")
+    if not isinstance(booking_id, str) or not BOOKING_ID.fullmatch(booking_id):
+        raise ValueError(f"JY booking response missing valid id for {booked_node!r}")
+    return booked_node, booking_id
+
+
+def release_booking(pilot, booking_id):
+    """Release a JY machine booking via DELETE /v1/bookings/{id}, ignoring already-released 404s."""
+    if not isinstance(booking_id, str) or not BOOKING_ID.fullmatch(booking_id):
+        raise ValueError(f"invalid JY booking id: {booking_id!r}")
+    try:
+        pilot.api("DELETE", f"/v1/bookings/{booking_id}", replayable=True)
+    except PilotHTTPError as error:
+        if error.status == 404 or (error.status == 409 and "already" in str(error).lower()):
+            return False
+        raise
+    return True

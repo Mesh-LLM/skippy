@@ -2,19 +2,25 @@
 """Plan the nightly performance comparison of main, report where Skippy regressed and settle its result."""
 
 import argparse
+import io
 import json
 import os
 import subprocess
 import sys
 import traceback
+import zipfile
 from pathlib import Path
 
+from lib import inference_noise_band
 from lib.ci_artifacts import write_json
 from lib.ci_process import command
-from lib.performance_nightly import (WORKFLOW, compared, evidence, lane_report, lanes, markdown, matrix, night,
-                                     previous, verdict)
+from lib.performance_nightly import (WORKFLOW, compared, evidence, extract_nightly_history, lane_report, lanes,
+                                     markdown, matrix, night, previous, verdict)
 
 REPO = "Mesh-LLM/skippy"
+ARTIFACT_PREFIX = "nightly-inference-performance-"
+MAX_ARTIFACT_ZIP_BYTES = 16 * 1024 * 1024
+MAX_NIGHTLY_JSON_BYTES = 16 * 1024 * 1024
 HOW = {"commits": "the commit the last successful nightly measured",
        "noise": "the same commit: an A/A run that measures the spread of two equal builds",
        "unchanged": "the same commit: main has not moved since the last successful nightly"}
@@ -23,6 +29,76 @@ HOW = {"commits": "the commit the last successful nightly measured",
 def github(path):
     return json.loads(command(["gh", "api", path], overrides={"GH_TOKEN": os.environ["GH_TOKEN"]},
                               capture_stdout=True))
+
+
+def github_bytes(path):
+    return command(["gh", "api", path], timeout=60, overrides={"GH_TOKEN": os.environ["GH_TOKEN"]},
+                   capture_stdout=True, limit=MAX_ARTIFACT_ZIP_BYTES, raw=True)
+
+
+def _read_nightly_json_from_zip(archive):
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        info = zf.getinfo("nightly.json")
+        if info.file_size > MAX_NIGHTLY_JSON_BYTES:
+            raise ValueError(f"nightly.json exceeds {MAX_NIGHTLY_JSON_BYTES} bytes ({info.file_size})")
+        with zf.open(info) as stream:
+            raw = stream.read(MAX_NIGHTLY_JSON_BYTES + 1)
+    if len(raw) > MAX_NIGHTLY_JSON_BYTES:
+        raise ValueError(f"nightly.json uncompressed payload exceeds {MAX_NIGHTLY_JSON_BYTES} bytes")
+    return json.loads(raw.decode("utf-8"))
+
+
+def fetch_prior_reports(current_run_id):
+    """Fetch up to NOISE_RUNS recent nightly.json artifacts (latest attempt per earlier run, newest first).
+
+    Returns None when GH_TOKEN is absent or artifact listing fails, so offline or degraded runs
+    never fail `report`. Returns a list (possibly empty) when GitHub history was successfully queried.
+    """
+    if not os.environ.get("GH_TOKEN"):
+        return None
+    try:
+        listing = github(f"repos/{REPO}/actions/artifacts?per_page=100")
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"prior nightly history unavailable ({type(error).__name__}): {error}", file=sys.stderr)
+        return None
+    latest = {}
+    ordered = []
+    for artifact in listing.get("artifacts") or []:
+        name = artifact.get("name") or ""
+        if artifact.get("expired") or not name.startswith(ARTIFACT_PREFIX):
+            continue
+        suffix = name.removeprefix(ARTIFACT_PREFIX)
+        run_num, sep, attempt_text = suffix.rpartition("-")
+        if not sep or not run_num.isdigit() or not attempt_text.isdigit():
+            continue
+        if run_num == str(current_run_id):
+            continue
+        attempt = int(attempt_text)
+        if run_num not in latest or attempt > latest[run_num][0]:
+            latest[run_num] = (attempt, artifact)
+        ordered.append(run_num)
+    selected = []
+    seen = set()
+    for run_num in ordered:
+        if run_num in seen:
+            continue
+        seen.add(run_num)
+        selected.append(latest[run_num][1])
+        if len(selected) >= inference_noise_band.NOISE_RUNS:
+            break
+    reports = []
+    for artifact in selected:
+        try:
+            size = artifact.get("size_in_bytes")
+            if isinstance(size, int) and size > MAX_ARTIFACT_ZIP_BYTES:
+                raise ValueError(f"artifact zip exceeds {MAX_ARTIFACT_ZIP_BYTES} bytes ({size})")
+            archive = github_bytes(f'repos/{REPO}/actions/artifacts/{artifact["id"]}/zip')
+            payload = _read_nightly_json_from_zip(archive)
+            if payload.get("schema_version") == 1 and isinstance(payload.get("lanes"), list):
+                reports.append(payload)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+            print(f'skipping prior artifact {artifact.get("name")}: {error}', file=sys.stderr)
+    return reports
 
 
 def plan():
@@ -57,9 +133,17 @@ def report(root):
     if mode not in ("commits", "noise"):
         raise ValueError("a night that measured nothing has nothing to report")
     lane_list = lanes()
-    found = evidence(root, lane_list, os.environ["GITHUB_RUN_ID"])
-    result = night(candidate, baseline, mode,
-                   [lane_report(lane, found.get(lane["id"]), candidate, baseline, mode) for lane in lane_list])
+    run_id = os.environ["GITHUB_RUN_ID"]
+    found = evidence(root, lane_list, run_id)
+    prior_reports = fetch_prior_reports(run_id)
+    series_changes, previous_regressions = (
+        extract_nightly_history(prior_reports) if prior_reports is not None else (None, None)
+    )
+    result = night(candidate, baseline, mode, [
+        lane_report(lane, found.get(lane["id"]), candidate, baseline, mode,
+                    series_changes=series_changes, previous_regressions=previous_regressions)
+        for lane in lane_list
+    ])
     output = root / "nightly"
     output.mkdir(parents=True, exist_ok=True)
     write_json(output / "nightly.json", result)
