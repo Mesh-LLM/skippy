@@ -41,6 +41,7 @@ pub struct ModelLoadRequest {
 pub struct LoadedModelBackend {
     pub runtime: SkippyRuntimeHandle,
     pub backend: Arc<dyn InferenceBackend>,
+    /// Clone before calling `serve_http_with_shutdown` to observe the running server.
     pub runtime_metrics: skippy_serving::RuntimeMetricsSource,
     pub config: StageConfig,
     pub prediction_return_listener: Option<PredictionReturnListener>,
