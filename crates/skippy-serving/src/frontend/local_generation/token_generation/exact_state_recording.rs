@@ -230,7 +230,7 @@ impl StageOpenAiBackend {
             decision_prefix,
             write_through_l3,
             kv_export,
-            turn_end,
+            ..
         } = checkpoint;
         let Some(kv) = self.kv.as_ref() else {
             return false;
@@ -241,75 +241,15 @@ impl StageOpenAiBackend {
         let Ok(checkpoint_token_count) = u64::try_from(checkpoint_tokens.len()) else {
             return false;
         };
-        let runtime_token_count = match runtime.canonical_session_position(session_id) {
-            Ok(position) => position,
-            Err(error) => {
-                #[cfg(test)]
-                {
-                    if decision_prefix == "post_decode_checkpoint" {
-                        super::capture_trace::POST_DECODE_SKIPPED_POSITION_ERROR
-                            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                    }
-                    super::capture_trace::log_capture_decision(
-                        decision_prefix,
-                        "position_error",
-                        checkpoint_token_count,
-                        None,
-                        None,
-                    );
-                }
-                let mut attrs = self.openai_attrs(ids);
-                attrs.insert(
-                    "skippy.kv.decision".to_string(),
-                    json!(format!("{decision_prefix}_skipped")),
-                );
-                attrs.insert("skippy.kv.error".to_string(), json!(error.to_string()));
-                self.telemetry
-                    .emit("stage.openai_kv_record_decision", attrs);
-                return false;
-            }
-        };
-        if runtime_token_count != checkpoint_token_count {
-            #[cfg(test)]
-            {
-                if decision_prefix == "post_decode_checkpoint" {
-                    super::capture_trace::POST_DECODE_SKIPPED_POSITION_MISMATCH
-                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                    super::capture_trace::LAST_RUNTIME_POSITION.store(
-                        runtime_token_count as i64,
-                        std::sync::atomic::Ordering::Release,
-                    );
-                    super::capture_trace::LAST_CHECKPOINT_COUNT.store(
-                        checkpoint_token_count as i64,
-                        std::sync::atomic::Ordering::Release,
-                    );
-                }
-                super::capture_trace::log_capture_decision(
-                    decision_prefix,
-                    "position_mismatch",
-                    checkpoint_token_count,
-                    Some(runtime_token_count),
-                    None,
-                );
-            }
-            let mut attrs = self.openai_attrs(ids);
-            attrs.insert(
-                "skippy.kv.decision".to_string(),
-                json!(format!("{decision_prefix}_skipped")),
-            );
-            attrs.insert(
-                "skippy.kv.checkpoint_token_count".to_string(),
-                json!(checkpoint_token_count),
-            );
-            attrs.insert(
-                "skippy.kv.runtime_token_count".to_string(),
-                json!(runtime_token_count),
-            );
-            self.telemetry
-                .emit("stage.openai_kv_record_decision", attrs);
+        if !self.checkpoint_position_matches(
+            runtime,
+            session_id,
+            ids,
+            checkpoint_token_count,
+            decision_prefix,
+        ) {
             return false;
         }
-
         let base = self.local_kv_message_base(session_id, ids);
         let identity = kv.prefill_identity(&self.config, &base, 0, checkpoint_tokens);
         if kv.records_resident_prefixes() {
@@ -323,50 +263,24 @@ impl StageOpenAiBackend {
             );
             let recorded = matches!(outcome, ResidentCheckpointOutcome::Recorded(_));
             #[cfg(test)]
-            {
-                if recorded && decision_prefix == "post_decode_checkpoint" {
-                    super::capture_trace::POST_DECODE_RECORDED
-                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                }
-                super::capture_trace::log_capture_decision(
-                    decision_prefix,
-                    if recorded {
-                        "native_prefix_recorded"
-                    } else {
-                        "native_prefix_skipped"
-                    },
-                    checkpoint_token_count,
-                    Some(runtime_token_count),
-                    Some(&identity.namespace),
-                );
-            }
+            trace_resident_checkpoint(
+                decision_prefix,
+                checkpoint_token_count,
+                &identity.namespace,
+                recorded,
+            );
             match outcome {
-                ResidentCheckpointOutcome::Recorded(record) if kv.l3.is_some() => {
-                    // The prefix a finished turn leaves is offered as the step
-                    // policy's turn-end work. The offer reads nothing from disk:
-                    // the capture's own ancestor probe finds what the disk tier
-                    // already holds of it.
-                    if turn_end && kv.captures_at_turn_end() {
-                        let _ = kv.offer_turn_end_capture(runtime, session_id, &identity, &record);
-                    } else if write_through_l3 {
-                        // A shared grid boundary is also a fallback. It can be
-                        // offered before this request's exact chat prompt arrives.
-                        let urgency = if decision_prefix == "chat_prefix_checkpoint" {
-                            CacheCaptureUrgency::TurnEnd
-                        } else {
-                            CacheCaptureUrgency::Background
-                        };
-                        kv.offer_prefix_capture(runtime, session_id, identity, urgency);
-                    }
+                ResidentCheckpointOutcome::Recorded(record) => {
+                    offer_resident_checkpoint(
+                        kv, runtime, session_id, identity, &record, checkpoint,
+                    );
                 }
                 ResidentCheckpointOutcome::Skipped(ResidentRecordSkip::BelowMinTokens {
                     ..
-                }) if turn_end => {
+                }) if checkpoint.turn_end => {
                     kv.record_turn_end_below_min_tokens(checkpoint_token_count);
                 }
-                ResidentCheckpointOutcome::Recorded(_)
-                | ResidentCheckpointOutcome::Skipped(_)
-                | ResidentCheckpointOutcome::Unavailable => {}
+                ResidentCheckpointOutcome::Skipped(_) | ResidentCheckpointOutcome::Unavailable => {}
             }
             return recorded;
         }
@@ -461,7 +375,7 @@ impl StageOpenAiBackend {
                         decision_prefix,
                         "recorded_enqueued",
                         checkpoint_token_count,
-                        Some(runtime_token_count),
+                        Some(checkpoint_token_count),
                         Some(&decision_namespace),
                     );
                 }
@@ -478,7 +392,7 @@ impl StageOpenAiBackend {
                         decision_prefix,
                         "record_none",
                         checkpoint_token_count,
-                        Some(runtime_token_count),
+                        Some(checkpoint_token_count),
                         Some(&decision_namespace),
                     );
                 }
@@ -495,7 +409,7 @@ impl StageOpenAiBackend {
                         decision_prefix,
                         "record_error",
                         checkpoint_token_count,
-                        Some(runtime_token_count),
+                        Some(checkpoint_token_count),
                         Some(&decision_namespace),
                     );
                 }
@@ -510,6 +424,86 @@ impl StageOpenAiBackend {
                 false
             }
         }
+    }
+
+    fn checkpoint_position_matches(
+        &self,
+        runtime: &RuntimeState,
+        session_id: &str,
+        ids: &InferenceGenerationIds,
+        checkpoint_token_count: u64,
+        decision_prefix: &str,
+    ) -> bool {
+        let runtime_token_count = match runtime.canonical_session_position(session_id) {
+            Ok(position) => position,
+            Err(error) => {
+                #[cfg(test)]
+                {
+                    if decision_prefix == "post_decode_checkpoint" {
+                        super::capture_trace::POST_DECODE_SKIPPED_POSITION_ERROR
+                            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    }
+                    super::capture_trace::log_capture_decision(
+                        decision_prefix,
+                        "position_error",
+                        checkpoint_token_count,
+                        None,
+                        None,
+                    );
+                }
+                let mut attrs = self.openai_attrs(ids);
+                attrs.insert(
+                    "skippy.kv.decision".to_string(),
+                    json!(format!("{decision_prefix}_skipped")),
+                );
+                attrs.insert("skippy.kv.error".to_string(), json!(error.to_string()));
+                self.telemetry
+                    .emit("stage.openai_kv_record_decision", attrs);
+                return false;
+            }
+        };
+        if runtime_token_count != checkpoint_token_count {
+            #[cfg(test)]
+            {
+                if decision_prefix == "post_decode_checkpoint" {
+                    super::capture_trace::POST_DECODE_SKIPPED_POSITION_MISMATCH
+                        .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    super::capture_trace::LAST_RUNTIME_POSITION.store(
+                        runtime_token_count as i64,
+                        std::sync::atomic::Ordering::Release,
+                    );
+                    super::capture_trace::LAST_CHECKPOINT_COUNT.store(
+                        checkpoint_token_count as i64,
+                        std::sync::atomic::Ordering::Release,
+                    );
+                }
+                super::capture_trace::log_capture_decision(
+                    decision_prefix,
+                    "position_mismatch",
+                    checkpoint_token_count,
+                    Some(runtime_token_count),
+                    None,
+                );
+            }
+            let mut attrs = self.openai_attrs(ids);
+            attrs.insert(
+                "skippy.kv.decision".to_string(),
+                json!(format!("{decision_prefix}_skipped")),
+            );
+            attrs.insert(
+                "skippy.kv.checkpoint_token_count".to_string(),
+                json!(checkpoint_token_count),
+            );
+            attrs.insert(
+                "skippy.kv.runtime_token_count".to_string(),
+                json!(runtime_token_count),
+            );
+            self.telemetry
+                .emit("stage.openai_kv_record_decision", attrs);
+            return false;
+        }
+
+        true
     }
 
     /// Keep a resident checkpoint, returning whether it was recorded or skipped.
@@ -566,6 +560,59 @@ impl StageOpenAiBackend {
             Ok(ResidentRecordOutcome::Skipped(skip)) => ResidentCheckpointOutcome::Skipped(skip),
             Err(_) => ResidentCheckpointOutcome::Unavailable,
         }
+    }
+}
+
+#[cfg(test)]
+fn trace_resident_checkpoint(
+    decision_prefix: &str,
+    checkpoint_token_count: u64,
+    namespace: &str,
+    recorded: bool,
+) {
+    if recorded && decision_prefix == "post_decode_checkpoint" {
+        super::capture_trace::POST_DECODE_RECORDED
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+    super::capture_trace::log_capture_decision(
+        decision_prefix,
+        if recorded {
+            "native_prefix_recorded"
+        } else {
+            "native_prefix_skipped"
+        },
+        checkpoint_token_count,
+        Some(checkpoint_token_count),
+        Some(namespace),
+    );
+}
+
+fn offer_resident_checkpoint(
+    kv: &std::sync::Arc<crate::kv_integration::KvStageIntegration>,
+    runtime: &mut RuntimeState,
+    session_id: &str,
+    identity: PrefillKvIdentity,
+    record: &ResidentPrefixRecord,
+    checkpoint: ExactStateCheckpoint,
+) {
+    if kv.l3.is_none() {
+        return;
+    }
+    // The prefix a finished turn leaves is offered as the step
+    // policy's turn-end work. The offer reads nothing from disk:
+    // the capture's own ancestor probe finds what the disk tier
+    // already holds of it.
+    if checkpoint.turn_end && kv.captures_at_turn_end() {
+        let _ = kv.offer_turn_end_capture(runtime, session_id, &identity, record);
+    } else if checkpoint.write_through_l3 {
+        // A shared grid boundary is also a fallback. It can be
+        // offered before this request's exact chat prompt arrives.
+        let urgency = if checkpoint.decision_prefix == "chat_prefix_checkpoint" {
+            CacheCaptureUrgency::TurnEnd
+        } else {
+            CacheCaptureUrgency::Background
+        };
+        kv.offer_prefix_capture(runtime, session_id, identity, urgency);
     }
 }
 
