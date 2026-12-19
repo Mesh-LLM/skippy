@@ -23,6 +23,7 @@ fn exact_checkpoint_writes_through_l3(
         .zip(shared_boundary)
         .is_some_and(|(selected, shared)| selected == shared)
 }
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::binary_transport::{
     AsyncForwarder, BinaryStageExecutionOptions, forwarded_stage_message_view_timed,
     run_binary_stage_message, write_stage_message_conditioned,
@@ -95,6 +96,11 @@ impl StageOpenAiBackend {
             InferenceError::backend("embedded stage 0 has no downstream lane pool")
         })?;
         let mut lane = lane_pool.checkout(request.ids)?;
+        if let (Some(prediction_return), Some(frames)) =
+            (request.prediction_return.as_ref(), lane.stream.frames())
+        {
+            prediction_return.observe_frames(frames);
+        }
         let direct_prediction_return = prepare_direct_prediction_return(&request);
         let mut cache_stats = GenerationCacheStats::default();
         let mut lifecycle = begin_generation_lifecycle(self, &request);
@@ -359,7 +365,7 @@ mod tests {
             replacement
         });
 
-        let lane_pool = PersistentStageLanePool::new(&config, 1, 2, telemetry.clone())
+        let lane_pool = PersistentStageLanePool::new(&config, 1, 2, telemetry.clone(), None)
             .expect("create lane pool")
             .expect("lane pool configured");
         let ingress = Arc::new(RecordingLifecycleIngress::default());
@@ -572,7 +578,7 @@ mod tests {
             third
         });
 
-        let lane_pool = PersistentStageLanePool::new(&config, 1, 2, telemetry.clone())
+        let lane_pool = PersistentStageLanePool::new(&config, 1, 2, telemetry.clone(), None)
             .expect("create lane pool")
             .expect("lane pool configured");
         let ingress = Arc::new(RecordingLifecycleIngress::default());

@@ -200,6 +200,7 @@ fn prefill_transport_ewma_seeds_adaptive_ramp() {
         prefill_transport: Mutex::new(PrefillTransportEstimate::default()),
         next_lane_id: AtomicU64::new(0),
         capacity: 1,
+        stage_frames: None,
     };
     let mut stats = StageReplyStats::default();
     stats.observe_prefill_edge_transport(1, 1_000, 0, 1_048_576);
@@ -234,6 +235,7 @@ fn prefill_calibration_uses_slowest_downstream_stage() {
         prefill_transport: Mutex::new(PrefillTransportEstimate::default()),
         next_lane_id: AtomicU64::new(0),
         capacity: 1,
+        stage_frames: None,
     };
     let mut stats = StageReplyStats::default();
     // The downstream sample has lower absolute time than stage 0 but a slower

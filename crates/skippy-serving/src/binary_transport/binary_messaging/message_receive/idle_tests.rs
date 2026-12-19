@@ -44,7 +44,7 @@ fn control() -> Arc<ConnectionWorkerControl> {
 
 fn reader(upstream: &TcpStream, control: Arc<ConnectionWorkerControl>) -> InboundMessageReader {
     spawn_message_reader(
-        upstream,
+        &FrameStream::unobserved(upstream.try_clone().unwrap()),
         0,
         StageActivationCodec::default(),
         StageActivationCodecPolicy::default(),
@@ -97,6 +97,7 @@ fn marked_lane_outlives_ordinary_idle_then_closes() {
         &skippy_protocol::StageConfig::default(),
         0,
         Duration::from_secs(1),
+        false,
     )
     .unwrap()
     .unwrap();

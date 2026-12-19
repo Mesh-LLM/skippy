@@ -5,7 +5,7 @@ impl StageOpenAiBackend {
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         session_key: &str,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         prefill_tokens: &[i32],
     ) -> InferenceResult<Option<ChainPrefixRestore>> {
         let Some(kv) = self.kv.as_ref() else {
@@ -63,7 +63,7 @@ impl StageOpenAiBackend {
             request.downstream_wire_condition,
         )
         .map_err(openai_io_error)?;
-        let downstream_restore = recv_reply(&mut *downstream).map_err(openai_io_error)?;
+        let downstream_restore = downstream.read_reply().map_err(openai_io_error)?;
         if downstream_restore.kind != WireReplyKind::Ack {
             return Err(InferenceError::backend(format!(
                 "expected prefix try-restore ACK from downstream, got {:?}",

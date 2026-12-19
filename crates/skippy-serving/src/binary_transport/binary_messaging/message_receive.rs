@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 use super::ConnectionWorkerControl;
 use super::stale_discard::StaleDiscardRegistry;
+use crate::binary_transport::frame_stream::{FrameStream, ReceivedMessage};
+use crate::stage_frames::ConnectionFrames;
 
 #[cfg(test)]
 mod idle_tests;
@@ -127,7 +129,7 @@ pub(super) const INBOUND_LOOKAHEAD_BYTES: usize = 32 * 1024 * 1024;
 /// on a different one. Since `Drop` joins the thread, that would hang
 /// the dropping handler rather than merely leak a thread.
 pub(super) struct InboundMessageReader {
-    receiver: Option<mpsc::Receiver<io::Result<StageWireMessage>>>,
+    receiver: Option<mpsc::Receiver<io::Result<ReceivedMessage>>>,
     stream: Arc<TcpStream>,
     thread: Option<thread::JoinHandle<()>>,
     queued_bytes: Arc<AtomicUsize>,
@@ -135,6 +137,7 @@ pub(super) struct InboundMessageReader {
     worker_control: Arc<ConnectionWorkerControl>,
     holding_message: AtomicBool,
     finished: Arc<AtomicBool>,
+    frames: Option<Arc<ConnectionFrames>>,
 }
 
 impl Drop for InboundMessageReader {
@@ -158,7 +161,7 @@ impl Drop for InboundMessageReader {
 }
 
 pub(super) fn spawn_message_reader(
-    upstream: &TcpStream,
+    upstream: &FrameStream,
     activation_width: i32,
     activation_codec: StageActivationCodec,
     activation_codec_policy: StageActivationCodecPolicy,
@@ -166,8 +169,10 @@ pub(super) fn spawn_message_reader(
     registry: Arc<StaleDiscardRegistry>,
     worker_control: Arc<ConnectionWorkerControl>,
 ) -> Result<InboundMessageReader> {
+    let frames = upstream.frames().cloned();
     let stream = Arc::new(
         upstream
+            .socket()
             .try_clone()
             .context("clone upstream stream for inbound message reader")?,
     );
@@ -178,6 +183,7 @@ pub(super) fn spawn_message_reader(
     let reader_queued_bytes = queued_bytes.clone();
     let stopped = Arc::new(AtomicBool::new(false));
     let reader_stopped = stopped.clone();
+    let digest_frames = frames.is_some();
     let finished = Arc::new(AtomicBool::new(false));
     let reader_finished = finished.clone();
     let thread = thread::spawn(move || {
@@ -230,21 +236,25 @@ pub(super) fn spawn_message_reader(
             // The declared frame lengths are checked against the documented
             // frame budget before the reader commits a same-size buffer;
             // the queue ceilings below still bound the backlog.
-            match read_stage_message_for_codec_policy_with_frame_budget(
-                &mut source,
-                activation_width,
-                activation_codec,
-                activation_codec_policy,
-                MAX_STAGE_FRAME_BYTES,
-            ) {
-                Ok(message) => {
+            let received = ReceivedMessage::read(&mut source, digest_frames, |source| {
+                read_stage_message_for_codec_policy_with_frame_budget(
+                    source,
+                    activation_width,
+                    activation_codec,
+                    activation_codec_policy,
+                    MAX_STAGE_FRAME_BYTES,
+                )
+            });
+            match received {
+                Ok(received) => {
+                    let message = &received.message;
                     if message.kind.is_stale_window_discard() {
-                        registry.record_message(&message);
+                        registry.record_message(message);
                     }
                     let message_bytes = message.estimated_wire_bytes();
                     reader_queued_bytes.fetch_add(message_bytes, Ordering::AcqRel);
                     worker_control.request_started();
-                    if sender.send(Ok(message)).is_err() {
+                    if sender.send(Ok(received)).is_err() {
                         return;
                     }
                 }
@@ -264,6 +274,7 @@ pub(super) fn spawn_message_reader(
         worker_control: handle_control,
         holding_message: AtomicBool::new(false),
         finished,
+        frames,
     })
 }
 
@@ -295,7 +306,12 @@ impl InboundMessageReader {
             .as_ref()
             .expect("inbound receiver present until drop");
         match receiver.recv() {
-            Ok(Ok(message)) => {
+            Ok(Ok(ReceivedMessage { message, digest })) => {
+                // Counted as the executor takes the message, not as it is
+                // read: one read ahead can belong to the next attempt.
+                if let Some((frames, digest)) = self.frames.as_ref().zip(digest.as_ref()) {
+                    frames.received(&message, digest);
+                }
                 self.holding_message.store(true, Ordering::Release);
                 // Saturating, not a load-then-subtract: the counter must
                 // never wrap, or the reader parks on the ceiling forever.
@@ -342,7 +358,7 @@ mod tests {
         registry: Arc<StaleDiscardRegistry>,
     ) -> Result<InboundMessageReader> {
         spawn_message_reader(
-            upstream,
+            &FrameStream::unobserved(upstream.try_clone()?),
             4,
             StageActivationCodec::default(),
             StageActivationCodecPolicy::default(),

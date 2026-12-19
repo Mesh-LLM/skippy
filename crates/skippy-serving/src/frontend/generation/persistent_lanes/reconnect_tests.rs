@@ -1,8 +1,6 @@
 use super::*;
 use crate::frontend::InferenceCacheHints;
-use skippy_protocol::binary::{
-    StageWireMessage, read_stage_message, send_ready, write_stage_message,
-};
+use skippy_protocol::binary::{StageWireMessage, read_stage_message, send_ready};
 use std::{io::Read, net::TcpListener, sync::mpsc, thread};
 
 /// A downstream that accepts the pool's first lane, then accepts the
@@ -38,7 +36,7 @@ fn background_replacement_does_not_hold_the_caller() {
         crate::telemetry::TelemetryLevel::Off,
     );
     let pool = Arc::new(
-        PersistentStageLanePool::new(&config, 1, 2, telemetry)
+        PersistentStageLanePool::new(&config, 1, 2, telemetry, None)
             .unwrap()
             .unwrap(),
     );
@@ -100,14 +98,14 @@ fn checkout_replaces_a_remotely_closed_pooled_lane() {
         config.clone(),
         crate::telemetry::TelemetryLevel::Off,
     );
-    let pool = PersistentStageLanePool::new(&config, 1, 2, telemetry)
+    let pool = PersistentStageLanePool::new(&config, 1, 2, telemetry, None)
         .unwrap()
         .unwrap();
     closure.recv_timeout(Duration::from_secs(2)).unwrap();
     // Observe FIN on a clone without consuming data or removing the pooled lane.
     let (old_id, socket) = {
         let lanes = pool.lanes.lock().unwrap();
-        (lanes[0].id, lanes[0].stream.try_clone().unwrap())
+        (lanes[0].id, lanes[0].stream.socket().try_clone().unwrap())
     };
     socket
         .set_read_timeout(Some(Duration::from_secs(2)))
@@ -118,11 +116,10 @@ fn checkout_replaces_a_remotely_closed_pooled_lane() {
         InferenceGenerationIds::new_with_trust(InferenceCacheHints::default(), None, false, None);
     let mut replacement = pool.checkout(&ids).unwrap();
     assert_ne!(replacement.id, old_id);
-    write_stage_message(
-        &mut replacement.stream,
-        &StageWireMessage::stop_with_identity(23, 29),
-    )
-    .unwrap();
+    replacement
+        .stream
+        .write_message(&StageWireMessage::stop_with_identity(23, 29))
+        .unwrap();
     let decoded = server.join().unwrap();
     assert_eq!((decoded.request_id, decoded.session_id), (23, 29));
 }

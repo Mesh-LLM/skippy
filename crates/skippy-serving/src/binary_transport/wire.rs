@@ -10,7 +10,9 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use skippy_protocol::binary::{StageMessageWriteView, StageWireMessage, write_stage_message_view};
+use skippy_protocol::binary::{StageMessageWriteView, StageWireMessage};
+
+use super::frame_stream::FrameStream;
 
 const WIRE_SAMPLE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -242,38 +244,38 @@ fn next_uniform_sample() -> f64 {
 }
 
 pub(crate) fn write_stage_message_conditioned(
-    writer: impl io::Write,
+    stream: &mut FrameStream,
     message: &StageWireMessage,
     condition: WireCondition,
 ) -> io::Result<()> {
-    write_stage_message_view_conditioned(writer, &message.as_write_view(), condition)
+    write_stage_message_view_conditioned(stream, &message.as_write_view(), condition)
 }
 
 pub(crate) fn write_stage_message_view_conditioned(
-    writer: impl io::Write,
+    stream: &mut FrameStream,
     message: &StageMessageWriteView<'_>,
     condition: WireCondition,
 ) -> io::Result<()> {
     condition.sleep_for_view(message);
-    write_stage_message_view(writer, message)
+    stream.write_message_view(message)
 }
 
 #[cfg(test)]
 pub(crate) fn write_stage_message_after_propagation(
-    writer: impl io::Write,
+    stream: &mut FrameStream,
     message: &StageWireMessage,
     condition: WireCondition,
 ) -> io::Result<()> {
-    write_stage_message_view_after_propagation(writer, &message.as_write_view(), condition)
+    write_stage_message_view_after_propagation(stream, &message.as_write_view(), condition)
 }
 
 pub(crate) fn write_stage_message_view_after_propagation(
-    writer: impl io::Write,
+    stream: &mut FrameStream,
     message: &StageMessageWriteView<'_>,
     condition: WireCondition,
 ) -> io::Result<()> {
     condition.sleep_for_bandwidth_view(message);
-    write_stage_message_view(writer, message)
+    stream.write_message_view(message)
 }
 
 #[cfg(test)]

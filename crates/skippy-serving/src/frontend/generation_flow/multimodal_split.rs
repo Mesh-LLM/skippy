@@ -1,10 +1,11 @@
 //! Multimodal stage-zero prefill, downstream decode, and lane settlement.
 
 use super::*;
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::frontend::generation::PersistentStageLane;
+use crate::frontend::stage_execution::request_outcome;
 use skippy_protocol::binary::{StageReply, StageSamplingConfig, StageWireMessage};
 use skippy_runtime::MediaPrefillFrame;
-use std::net::TcpStream;
 
 struct SplitMediaDecode<'a> {
     request: &'a SplitMultimodalGeneration<'a>,
@@ -143,6 +144,9 @@ impl StageOpenAiBackend {
             Ok(())
         };
 
+        if let Some(frames) = lane.stream.frames() {
+            frames.set_outcome(request_outcome(&result, request.cancellation));
+        }
         let stop_result = self.finish_split_media_session(
             &request,
             lane,
@@ -244,7 +248,7 @@ impl StageOpenAiBackend {
         request: &SplitMultimodalGeneration<'_>,
         prefill: &MediaPrefillFrame,
         wire_sampling: &Option<StageSamplingConfig>,
-        stream: &mut TcpStream,
+        stream: &mut FrameStream,
     ) -> InferenceResult<StageReply> {
         if request
             .cancellation
@@ -376,7 +380,7 @@ impl StageOpenAiBackend {
     fn decode_split_media<F: FnMut(&str, usize) -> InferenceResult<()>>(
         &self,
         execution: SplitMediaDecode<'_>,
-        stream: &mut TcpStream,
+        stream: &mut FrameStream,
         mut current: i32,
         collector: &mut TextGenerationCollector<'_, F>,
         lifecycle: &mut GenerationLifecycleState,
@@ -504,7 +508,7 @@ impl StageOpenAiBackend {
     fn decode_split_media_step(
         &self,
         execution: &SplitMediaDecode<'_>,
-        stream: &mut TcpStream,
+        stream: &mut FrameStream,
         message: &StageWireMessage,
         current: i32,
         decode_input_index: usize,
@@ -714,17 +718,15 @@ impl StageOpenAiBackend {
 
 fn stop_split_media_wire_session(
     request: &SplitMultimodalGeneration<'_>,
-    stream: &mut TcpStream,
+    stream: &mut FrameStream,
 ) -> InferenceResult<()> {
-    write_stage_message(
-        &mut *stream,
-        &stop_message(
+    stream
+        .write_message(&stop_message(
             request.ids.request_id,
             request.ids.session_id,
             request.ids.request_class(),
-        ),
-    )
-    .map_err(openai_io_error)?;
+        ))
+        .map_err(openai_io_error)?;
     crate::frontend::embedded_execution::receive_embedded_stage_reply(
         &mut *stream,
         None,

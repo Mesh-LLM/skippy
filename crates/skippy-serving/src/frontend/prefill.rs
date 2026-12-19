@@ -1,3 +1,4 @@
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::frontend::generation::PhaseTimer;
 use anyhow::Context;
 use anyhow::Result;
@@ -8,7 +9,6 @@ use skippy_inference_api::InferenceError;
 use skippy_inference_api::InferenceResult;
 use skippy_protocol::binary::StageReplyStats;
 use skippy_protocol::binary::WireReplyKind;
-use std::net::TcpStream;
 
 pub(super) fn prefill_chunk_end(
     pos_start: usize,
@@ -366,14 +366,14 @@ pub(super) struct PrefillFramesSent {
 /// outstanding; without one, every frame waits for its own acknowledgement.
 /// `write` writes one frame.
 pub(super) fn send_prefill_frames(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     frames: &[crate::binary_transport::ForwardedStageMessageView<'_>],
     credit_limit: usize,
     credits: &mut PrefillReplyCredits,
     chain_stats: &mut StageReplyStats,
     cancellation: Option<&CancellationToken>,
     mut write: impl FnMut(
-        &mut TcpStream,
+        &mut FrameStream,
         &crate::binary_transport::ForwardedStageMessageView<'_>,
     ) -> InferenceResult<()>,
 ) -> InferenceResult<PrefillFramesSent> {
@@ -442,7 +442,7 @@ impl EmbeddedPrefillDrain {
 }
 
 pub(super) fn drain_one_embedded_prefill_reply(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     pending_prefill_replies: &mut usize,
     stats: &mut StageReplyStats,
     cancellation: Option<&CancellationToken>,
@@ -468,7 +468,7 @@ pub(super) fn drain_one_embedded_prefill_reply(
 }
 
 pub(super) fn drain_embedded_prefill_replies(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     pending_prefill_replies: &mut usize,
     stats: &mut StageReplyStats,
     cancellation: Option<&CancellationToken>,

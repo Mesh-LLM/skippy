@@ -1,4 +1,4 @@
-use std::{net::TcpStream, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::json;
@@ -26,6 +26,7 @@ use super::{
     },
     binary_messaging::reply::configure_prediction_return_stream,
     direct_return::{PredictionReturnKey, SessionReturnChannels},
+    frame_stream::FrameStream,
     kv_eviction::{
         BinaryProactiveEviction, BinaryProactiveEvictionPlan,
         evict_binary_resident_prefix_for_decode,
@@ -67,7 +68,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
     session_id: &str,
     wire_session_id: u64,
     mut message: StageWireMessage,
-    downstream: Option<&mut TcpStream>,
+    downstream: Option<&mut FrameStream>,
     downstream_wire_condition: WireCondition,
     activation_width: i32,
     control_started: Instant,
@@ -384,6 +385,7 @@ fn send_restore_decode_direct_reply(
         topology,
         message,
         downstream_connect_timeout_secs,
+        return_channels,
         reply,
     )
 }
@@ -393,16 +395,17 @@ fn send_one_off_direct_return(
     topology: Option<&StageTopology>,
     message: &StageWireMessage,
     downstream_connect_timeout_secs: u64,
+    return_channels: &SessionReturnChannels<'_>,
     reply: StageReply,
 ) -> Result<()> {
-    let mut stream = direct_return::open_prediction_return_stream(
+    let stream = direct_return::open_prediction_return_stream(
         config,
         topology,
         message.request_id,
         message.session_id,
         downstream_connect_timeout_secs,
     )?;
-    direct_return::send_direct_prediction_return(&mut stream, reply)
+    direct_return::send_direct_prediction_return(&mut return_channels.wrap(stream), reply)
 }
 
 fn restore_decode_sideband(message: &StageWireMessage) -> Result<(&[i32], i32)> {

@@ -19,6 +19,7 @@ pub(super) struct PublicFrontendLaunch {
     pub downstream_wire_condition: super::super::WireCondition,
     pub l3_manager: Option<skippy_cache::L3CacheManager>,
     pub tuning: crate::settings::ServingTuning,
+    pub stage_frames: Option<StageFrameObserver>,
 }
 
 pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFrontendTask>> {
@@ -39,6 +40,7 @@ pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFront
         downstream_wire_condition,
         l3_manager,
         tuning,
+        stage_frames,
     } = launch;
     let mut frontend_task = None;
     if let Some(openai_options) = openai {
@@ -104,6 +106,7 @@ pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFront
                         Some(frontend::InferenceGuardrailsConfig::disabled_for_skippy())
                     }),
                     l3_manager,
+                    stage_frames,
                 },
                 openai_iteration_scheduler,
                 async move { shutdown_requested.wait().await },

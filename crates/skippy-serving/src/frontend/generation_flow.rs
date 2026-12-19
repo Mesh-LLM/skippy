@@ -43,7 +43,6 @@ use skippy_inference_api::InferenceError;
 use skippy_inference_api::InferenceResult;
 use skippy_inference_api::generation::GenerationRequest;
 use skippy_protocol::binary::WireReplyKind;
-use skippy_protocol::binary::write_stage_message;
 use skippy_runtime::SamplingConfig;
 use std::sync::Arc;
 

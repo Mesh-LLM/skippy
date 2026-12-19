@@ -23,6 +23,7 @@ use crate::binary_transport::direct_return;
 use crate::binary_transport::direct_return::{
     PredictionReturnKey, PredictionReturnSinks, SessionReturnChannels,
 };
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::binary_transport::stage_execution::binary_message_session_id;
 use crate::binary_transport::stage_execution::elapsed_ms;
 use crate::binary_transport::stage_execution::last_stage_decode_batch_enabled;
@@ -41,7 +42,6 @@ use skippy_protocol::binary::WireMessageKind;
 use skippy_protocol::binary::WireReplyKind;
 use skippy_protocol::{StageConfig, StageTopology};
 use std::collections::BTreeMap;
-use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -53,8 +53,8 @@ pub(super) fn handle_binary_connection(
     iteration_scheduler: &IterationScheduler,
     kv: Option<&Arc<KvStageIntegration>>,
     telemetry: &Telemetry,
-    upstream: &mut TcpStream,
-    downstream: Option<TcpStream>,
+    upstream: &mut FrameStream,
+    downstream: Option<FrameStream>,
     input_activation_width: i32,
     output_activation_width: i32,
     max_inflight: usize,
@@ -71,7 +71,8 @@ pub(super) fn handle_binary_connection(
 ) -> Result<()> {
     let mut session_tracker =
         ConnectionSessionTracker::new(next_connection_session_id(), session_ownership);
-    let mut return_channels = SessionReturnChannels::new(prediction_return_sinks);
+    let mut return_channels =
+        SessionReturnChannels::new(prediction_return_sinks, upstream.frames());
     let result = handle_binary_connection_messages(
         config,
         sessions,
@@ -115,8 +116,8 @@ fn handle_binary_connection_messages(
     iteration_scheduler: &IterationScheduler,
     kv: Option<&Arc<KvStageIntegration>>,
     telemetry: &Telemetry,
-    upstream: &mut TcpStream,
-    mut downstream: Option<TcpStream>,
+    upstream: &mut FrameStream,
+    mut downstream: Option<FrameStream>,
     input_activation_width: i32,
     output_activation_width: i32,
     max_inflight: usize,
@@ -273,8 +274,8 @@ struct BinaryMessageContext<'a> {
 }
 
 struct BinaryMessageIo<'a, 'sinks> {
-    upstream: &'a mut TcpStream,
-    downstream: &'a mut Option<TcpStream>,
+    upstream: &'a mut FrameStream,
+    downstream: &'a mut Option<FrameStream>,
     async_forwarder: &'a mut Option<AsyncForwarder>,
     pending_prefill_replies: &'a mut usize,
     pending_reply_stats: &'a mut StageReplyStats,

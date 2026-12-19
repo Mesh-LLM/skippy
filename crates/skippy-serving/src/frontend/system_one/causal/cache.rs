@@ -6,7 +6,7 @@ use crate::binary_transport::write_stage_message_conditioned;
 use crate::frontend::generation::InferenceBackendMode;
 use crate::frontend::util::openai_io_error;
 use crate::frontend::wire_messages::embedded_prefix_cache_message;
-use skippy_protocol::binary::{WireMessageKind, WireReplyKind, recv_reply};
+use skippy_protocol::binary::{WireMessageKind, WireReplyKind};
 
 impl DecisionSequence<'_> {
     /// Restore the longest usable exact prefix for a local or split readout sequence.
@@ -82,7 +82,7 @@ impl DecisionSequence<'_> {
         )?;
         write_stage_message_conditioned(&mut lane.stream, &message, *downstream_wire_condition)
             .map_err(openai_io_error)?;
-        let reply = recv_reply(&mut lane.stream).map_err(openai_io_error)?;
+        let reply = lane.stream.read_reply().map_err(openai_io_error)?;
         if reply.kind != WireReplyKind::Ack {
             return Err(InferenceError::backend(
                 "expected decision prefix restore ACK",
@@ -101,7 +101,7 @@ impl DecisionSequence<'_> {
             );
             write_stage_message_conditioned(&mut lane.stream, &stop, *downstream_wire_condition)
                 .map_err(openai_io_error)?;
-            if recv_reply(&mut lane.stream).map_err(openai_io_error)?.kind != WireReplyKind::Ack {
+            if lane.stream.read_reply().map_err(openai_io_error)?.kind != WireReplyKind::Ack {
                 return Err(InferenceError::backend(
                     "expected partial decision restore cleanup ACK",
                 ));

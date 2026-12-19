@@ -45,6 +45,9 @@ pub struct BinaryStageOptions {
     pub split_dflash: Option<crate::split_dflash::SplitDFlashStage>,
     /// Opt-in verifiable inference receipts. `None` leaves them off.
     pub receipts: Option<crate::receipts::ReceiptsOptions>,
+    /// Reports the digests of the frames this stage exchanges with its
+    /// neighbours. `None` hashes nothing.
+    pub stage_frames: Option<crate::stage_frames::StageFrameObserver>,
 }
 
 #[derive(Clone)]
@@ -137,6 +140,7 @@ mod tests {
             async_prefill_forward: false,
             downstream_wire_condition: WireCondition::new(0.0, None).unwrap(),
             receipts: None,
+            stage_frames: None,
             downstream_connect_timeout_secs: 1,
             native_mtp_enabled: false,
             last_stage_decode_batch: None,

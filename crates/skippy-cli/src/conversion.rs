@@ -153,6 +153,7 @@ pub(crate) fn binary_stage_options(
         openai,
         l3_manager: None,
         receipts,
+        stage_frames: None,
     };
     Ok((options, flush_origin))
 }

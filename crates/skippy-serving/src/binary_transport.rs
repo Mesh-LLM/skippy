@@ -4,6 +4,7 @@ pub(crate) mod binary_messaging;
 pub(crate) mod connection_mode;
 pub(crate) mod direct_return;
 pub(crate) mod forwarding;
+pub(crate) mod frame_stream;
 mod kv_eviction;
 mod native_mtp_reply;
 mod options;

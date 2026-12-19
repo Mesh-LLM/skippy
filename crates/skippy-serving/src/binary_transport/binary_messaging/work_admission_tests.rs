@@ -58,7 +58,8 @@ fn denied_work_and_failed_input_return_the_lane_without_ack_or_charge() -> Resul
         message.activation = vec![0];
         let mut peer = TcpStream::connect(listener.local_addr()?)?;
         peer.set_read_timeout(Some(Duration::from_secs(2)))?;
-        let (mut upstream, _) = listener.accept()?;
+        let (upstream, _) = listener.accept()?;
+        let mut upstream = FrameStream::unobserved(upstream);
         let error = handle_binary_connection(
             &config,
             admitted
@@ -151,7 +152,7 @@ fn lane_drop_teardown_releases_unclaimed_pending_sinks_without_stop() -> Result<
     message.activation = vec![0];
 
     let _peer = TcpStream::connect(listener.local_addr()?)?;
-    let (mut upstream, _) = listener.accept()?;
+    let (upstream, _) = listener.accept()?;
     let _ = handle_binary_connection(
         &config,
         None,
@@ -159,7 +160,7 @@ fn lane_drop_teardown_releases_unclaimed_pending_sinks_without_stop() -> Result<
         &scheduler,
         None,
         &telemetry,
-        &mut upstream,
+        &mut crate::binary_transport::frame_stream::FrameStream::unobserved(upstream),
         None,
         1,
         0,
