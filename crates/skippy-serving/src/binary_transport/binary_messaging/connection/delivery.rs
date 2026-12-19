@@ -11,6 +11,7 @@ use super::compute::{BinaryFrameComputeStats, ExecutedBinaryFrame, execute_binar
 use super::{BinaryMessageContext, BinaryMessageIo, FrameContext, FrameMeasure};
 use crate::binary_transport::direct_return;
 use crate::binary_transport::forwarded_stage_message_timed;
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::binary_transport::native_mtp_reply::split_native_mtp_reply;
 use crate::binary_transport::stage_execution::binary_message_attrs;
 use crate::binary_transport::stage_execution::elapsed_ms;
@@ -23,12 +24,8 @@ use skippy_protocol::binary::StageReplyStats;
 use skippy_protocol::binary::StageWireMessage;
 use skippy_protocol::binary::WireMessageKind;
 use skippy_protocol::binary::WireReplyKind;
-use skippy_protocol::binary::recv_reply;
-use skippy_protocol::binary::send_reply_ack;
-use skippy_protocol::binary::send_reply_ack_with_stats;
 use skippy_protocol::binary::{StageNativeMtpDraft, StageReply};
 use skippy_runtime::ActivationFrame;
-use std::net::TcpStream;
 use std::time::Instant;
 
 #[derive(Default)]
@@ -76,7 +73,7 @@ pub(super) fn handle_binary_data_frame(
     {
         timing.upstream_reply_start_unix_nanos = Some(now_unix_nanos() as u64);
         let reply_started = Instant::now();
-        send_reply_ack(&mut *io.upstream).context("early prefill ack")?;
+        io.upstream.send_ack().context("early prefill ack")?;
         timing.upstream_reply_end_unix_nanos = Some(now_unix_nanos() as u64);
         timing.upstream_reply_ms = elapsed_ms(reply_started);
     }
@@ -323,7 +320,7 @@ fn settle_binary_downstream_replies(
 }
 
 fn read_downstream_ack(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     timing: &mut BinaryFrameReplyMetrics,
     track_end: bool,
     read_context: &'static str,
@@ -334,7 +331,7 @@ fn read_downstream_ack(
         .downstream_wait_start_unix_nanos
         .get_or_insert(wait_start_unix_nanos);
     let wait_started = Instant::now();
-    let reply = recv_reply(downstream).context(read_context)?;
+    let reply = downstream.read_reply().context(read_context)?;
     if track_end {
         timing.downstream_wait_end_unix_nanos = Some(now_unix_nanos() as u64);
     }
@@ -359,7 +356,9 @@ fn write_binary_ack(
         .upstream_reply_start_unix_nanos
         .get_or_insert(reply_start_unix_nanos);
     let reply_started = Instant::now();
-    send_reply_ack_with_stats(&mut *io.upstream, reply_stats).context(write_context)?;
+    io.upstream
+        .send_ack_with_stats(reply_stats)
+        .context(write_context)?;
     let reply_end_unix_nanos = now_unix_nanos() as u64;
     timing.upstream_reply_end_unix_nanos = Some(reply_end_unix_nanos);
     let reply_write_ms = elapsed_ms(reply_started);

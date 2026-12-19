@@ -1,10 +1,12 @@
 use crate::binary_transport::connect_binary_downstream;
+use crate::binary_transport::frame_stream::{FramePeer, FrameStream};
 use crate::binary_transport::send_client_ready_hello_if_enabled;
 use crate::frontend::generation::InferenceGenerationIds;
 use crate::frontend::generation::PhaseTimer;
 use crate::frontend::prefill::PrefillChunkObservation;
 use crate::frontend::util::openai_backend_error;
 use crate::frontend::util::us_to_ms;
+use crate::stage_frames::{ConnectionFrames, StageFrameObserver};
 use crate::telemetry::Telemetry;
 use crate::telemetry::lifecycle_attrs;
 use crate::telemetry::now_unix_nanos;
@@ -36,11 +38,12 @@ pub(in crate::frontend) struct PersistentStageLanePool {
     pub(in crate::frontend) prefill_transport: Mutex<PrefillTransportEstimate>,
     pub(in crate::frontend) next_lane_id: AtomicU64,
     pub(in crate::frontend) capacity: usize,
+    pub(in crate::frontend) stage_frames: Option<StageFrameObserver>,
 }
 
 pub(in crate::frontend) struct PersistentStageLane {
     pub(in crate::frontend) id: u64,
-    pub(in crate::frontend) stream: TcpStream,
+    pub(in crate::frontend) stream: FrameStream,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -71,6 +74,7 @@ impl PersistentStageLanePool {
         capacity: usize,
         timeout_secs: u64,
         telemetry: Telemetry,
+        stage_frames: Option<StageFrameObserver>,
     ) -> Result<Option<Arc<Self>>> {
         if config.downstream.is_none() {
             return Ok(None);
@@ -83,6 +87,7 @@ impl PersistentStageLanePool {
             prefill_transport: Mutex::new(PrefillTransportEstimate::default()),
             next_lane_id: AtomicU64::new(0),
             capacity,
+            stage_frames,
         });
         let timer = PhaseTimer::start();
         for _ in 0..capacity {
@@ -122,7 +127,7 @@ impl PersistentStageLanePool {
                 .map_err(|_| InferenceError::backend("persistent lane pool lock poisoned"))?;
             lanes.pop()
         };
-        let live_pooled = lane.filter(|lane| lane_stream_is_live(&lane.stream));
+        let live_pooled = lane.filter(|lane| lane_stream_is_live(lane.stream.socket()));
         let lane = match live_pooled {
             Some(lane) => lane,
             None => self
@@ -143,6 +148,9 @@ impl PersistentStageLanePool {
                     openai_backend_error(error)
                 })?,
         };
+        if let Some(frames) = lane.stream.frames() {
+            frames.set_frontend_request(ids.frontend_request_id);
+        }
         let mut attrs = BTreeMap::from([
             (
                 "llama_stage.openai_downstream_persistent".to_string(),
@@ -280,6 +288,9 @@ impl PersistentStageLanePool {
     }
 
     pub(in crate::frontend) fn return_lane(&self, lane: PersistentStageLane) {
+        if let Some(frames) = lane.stream.frames() {
+            frames.release();
+        }
         match self.lanes.lock() {
             Ok(mut lanes) => lanes.push(lane),
             Err(_) => {
@@ -384,9 +395,13 @@ impl PersistentStageLanePool {
             timer.start_unix_nanos,
             now_unix_nanos() as u64,
         );
+        let frames = self
+            .stage_frames
+            .as_ref()
+            .map(|observer| ConnectionFrames::new(observer, &self.config));
         Ok(PersistentStageLane {
             id: lane_id,
-            stream,
+            stream: FrameStream::new(stream, FramePeer::Downstream, frames.as_ref()),
         })
     }
 
@@ -516,7 +531,7 @@ mod marker_tests {
                 config.clone(),
                 crate::telemetry::TelemetryLevel::Off,
             );
-            let pool = PersistentStageLanePool::new(&config, 0, 2, telemetry)
+            let pool = PersistentStageLanePool::new(&config, 0, 2, telemetry, None)
                 .unwrap()
                 .unwrap();
 

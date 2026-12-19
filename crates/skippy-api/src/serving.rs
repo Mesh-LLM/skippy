@@ -185,6 +185,7 @@ impl InferenceOptions {
             kv_lifecycle_observer: None,
             openai_guardrails: None,
             l3_manager: None,
+            stage_frames: None,
         }
     }
 }

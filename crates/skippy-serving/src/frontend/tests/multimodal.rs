@@ -603,6 +603,7 @@ async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
             openai: None,
             l3_manager: None,
             receipts: None,
+            stage_frames: None,
         });
     // Large filtered GGUF slices can take several minutes to materialize on
     // macOS even after the native library is warm. This test is opt-in and
@@ -645,7 +646,7 @@ async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
         stage0_config.clone(),
         crate::telemetry::TelemetryLevel::Off,
     );
-    let lane_pool = PersistentStageLanePool::new(&stage0_config, 1, 5, telemetry.clone())?
+    let lane_pool = PersistentStageLanePool::new(&stage0_config, 1, 5, telemetry.clone(), None)?
         .context("create split smoke lane pool")?;
     let runtime = load_runtime(&stage0_config)?.context("load stage-0 smoke runtime")?;
     let ctx_size = usize::try_from(stage0_config.ctx_size).unwrap_or(usize::MAX);

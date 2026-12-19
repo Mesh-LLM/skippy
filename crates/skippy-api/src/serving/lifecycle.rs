@@ -254,6 +254,7 @@ impl ModelLoadRequest {
         args.linear_proposal_ingress = hooks.linear_proposal_ingress();
         args.kv_lifecycle_observer = hooks.kv_lifecycle_observer();
         args.l3_manager = self.l3_manager;
+        args.stage_frames = hooks.stage_frames();
         let binding = match hooks.stage_coordinator() {
             Some(coordinator) => args.into_backend_with_stage_coordinator(coordinator),
             None => embedded_openai_backend(args),

@@ -1,5 +1,6 @@
 use crate::binary_transport::BinaryStageExecutionOptions;
 use crate::binary_transport::forwarded_stage_message_timed;
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::binary_transport::run_binary_stage_message;
 use crate::binary_transport::stage_output_activation_capacity;
 use crate::binary_transport::write_stage_message_conditioned;
@@ -40,11 +41,9 @@ use skippy_protocol::binary::StageReplyStats;
 use skippy_protocol::binary::StageSamplingConfig as WireSamplingConfig;
 use skippy_protocol::binary::WireMessageKind;
 use skippy_protocol::binary::WireReplyKind;
-use skippy_protocol::binary::recv_reply;
 use skippy_runtime::ActivationFrame;
 use skippy_runtime::SamplingConfig;
 use std::collections::BTreeMap;
-use std::net::TcpStream;
 use std::sync::Arc;
 
 mod split_restore;
@@ -815,7 +814,7 @@ impl StageOpenAiBackend {
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         session_key: &str,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
     ) -> InferenceResult<Option<EmbeddedFusedFirstDecode>> {
         let Some(kv) = self.kv.as_ref() else {
             return Ok(None);
@@ -925,7 +924,7 @@ impl StageOpenAiBackend {
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         session_key: &str,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
     ) -> InferenceResult<Option<EmbeddedFusedFirstDecode>> {
         let Some(kv) = self.kv.as_ref() else {
             return Ok(None);
@@ -1008,7 +1007,7 @@ impl StageOpenAiBackend {
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         session_key: &str,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         prefill_tokens: &[i32],
         current: i32,
         wire_sampling: Option<WireSamplingConfig>,
@@ -1219,7 +1218,7 @@ impl StageOpenAiBackend {
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         session_key: &str,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
     ) {
         let scheduler_session_key = session_key.to_string();
         let _ = self.iteration_scheduler.execute_runtime(
@@ -1243,7 +1242,7 @@ impl StageOpenAiBackend {
         )
         .is_ok()
         {
-            let _ = recv_reply(&mut *downstream);
+            let _ = downstream.read_reply();
         }
         // The stop closed the final stage's return stream for these ids; the
         // request goes on under the same ids, and the end of that stream

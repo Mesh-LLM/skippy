@@ -1,6 +1,6 @@
 //! Drive stage-zero decode after the prefill boundary.
 
-use std::{borrow::Cow, net::TcpStream, sync::MutexGuard};
+use std::{borrow::Cow, sync::MutexGuard};
 
 use super::*;
 use crate::frontend::local_generation::AdaptiveBlocks;
@@ -11,7 +11,7 @@ mod serial;
 
 pub(super) struct EmbeddedDecodeInput<'a, 'request> {
     pub(super) request: &'a EmbeddedStageZeroGeneration<'request>,
-    pub(super) downstream: &'a mut TcpStream,
+    pub(super) downstream: &'a mut FrameStream,
     pub(super) session_key: &'a str,
     pub(super) wire_sampling: &'a Option<WireSamplingConfig>,
     pub(super) prefill_token_count: usize,
@@ -150,7 +150,7 @@ pub(super) fn run_embedded_decode(
 struct DecodeLoop<'a, 'request> {
     backend: &'a StageOpenAiBackend,
     request: &'a EmbeddedStageZeroGeneration<'request>,
-    downstream: &'a mut TcpStream,
+    downstream: &'a mut FrameStream,
     session_key: &'a str,
     wire_sampling: &'a Option<WireSamplingConfig>,
     prefill_token_count: usize,

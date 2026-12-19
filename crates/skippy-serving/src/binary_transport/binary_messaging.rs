@@ -25,6 +25,7 @@ use super::wire::write_stage_message_conditioned;
 use super::{
     WireCondition,
     direct_return::{PredictionReturnHub, PredictionReturnSinks},
+    frame_stream::{FramePeer, FrameStream, ReceivedMessage},
     options::BinaryStageOptions,
     preconnect::DownstreamPreconnector,
 };
@@ -32,6 +33,7 @@ use crate::{
     frontend::{self, EmbeddedOpenAiArgs, iteration_scheduler::IterationScheduler},
     kv_integration::KvStageIntegration,
     runtime_state::{RuntimeLaunchOverrides, load_runtime_with_overrides},
+    stage_frames::{ConnectionFrames, StageFrameObserver},
     telemetry::{Telemetry, lifecycle_attrs},
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -53,6 +55,8 @@ mod readout;
 pub(in crate::binary_transport) mod reply;
 mod session_lifecycle;
 mod session_tracker;
+#[cfg(test)]
+mod stage_frame_tests;
 mod stale_discard;
 mod summary;
 mod telemetry;
@@ -196,7 +200,7 @@ pub(crate) fn acquire_downstream_or_emit_connect_error(
 /// propagating the error. Success emits nothing here — the caller owns the
 /// success-path write span.
 pub(crate) fn write_forwarded_stage_or_emit_forward_error(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     message: &StageWireMessage,
     condition: WireCondition,
     identity: BTreeMap<String, serde_json::Value>,
@@ -454,6 +458,7 @@ fn run_binary_stage(
         compute_meter,
         split_dflash,
         receipts,
+        stage_frames,
     } = options;
     // With an OpenAI frontend, a stop request closes HTTP admission first.
     // Keep worker connections and prediction returns alive until Axum drains.
@@ -579,6 +584,7 @@ fn run_binary_stage(
         downstream_wire_condition,
         l3_manager: l3_manager.clone(),
         tuning,
+        stage_frames: stage_frames.clone(),
     })?;
     let _downstream_preconnector = warm_downstream_preconnect_enabled()
         .then(|| {
@@ -618,6 +624,7 @@ fn run_binary_stage(
         downstream_connect_timeout_secs,
         native_mtp_enabled,
         last_stage_decode_batch,
+        stage_frames,
     };
     let mut connection_workers = ConnectionWorkers::default();
     let accept_result = handler.accept(&listener, frontend_task.as_ref(), &mut connection_workers);
@@ -747,6 +754,7 @@ struct BinaryConnectionHandler {
     downstream_connect_timeout_secs: u64,
     native_mtp_enabled: bool,
     last_stage_decode_batch: Option<bool>,
+    stage_frames: Option<StageFrameObserver>,
 }
 
 impl BinaryConnectionHandler {
@@ -867,7 +875,13 @@ impl BinaryConnectionHandler {
             downstream_connect_timeout_secs,
             native_mtp_enabled,
             last_stage_decode_batch,
+            stage_frames,
         } = self;
+        // Stage 0 counts its frames on the lanes it opens.
+        let frames = stage_frames
+            .as_ref()
+            .filter(|_| config.stage_index != 0)
+            .map(|observer| ConnectionFrames::new(observer, config));
         tracing::debug!(
             "binary sending ready: stage_id={} peer={peer_addr:?}",
             config.stage_id
@@ -880,12 +894,16 @@ impl BinaryConnectionHandler {
             "binary sent ready: stage_id={} peer={peer_addr:?}",
             config.stage_id
         );
-        let Some(first_message) = first_message::read_first_message(
+        let Some(ReceivedMessage {
+            message: first_message,
+            digest,
+        }) = first_message::read_first_message(
             &task_control,
             &mut upstream,
             config,
             *input_activation_width,
             STAGE_HANDSHAKE_DEADLINE,
+            frames.is_some(),
         )
         .context("read the first binary stage message")?
         else {
@@ -921,6 +939,12 @@ impl BinaryConnectionHandler {
                 .track(stream)
                 .context("track downstream binary stage connection")?;
         }
+        if let Some((frames, digest)) = frames.as_ref().zip(digest.as_ref()) {
+            frames.received(&first_message, digest);
+        }
+        let mut upstream = FrameStream::new(upstream, FramePeer::Upstream, frames.as_ref());
+        let downstream = downstream
+            .map(|stream| FrameStream::new(stream, FramePeer::Downstream, frames.as_ref()));
         handle_binary_connection(
             config,
             sessions.as_deref(),
@@ -1507,6 +1531,7 @@ mod downstream_error_telemetry_tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(reset_observed, "precondition: peer reset must be observed");
+        let mut client = FrameStream::unobserved(client);
 
         let config = config_with_downstream();
         let frame = first_message();
@@ -1560,7 +1585,7 @@ mod downstream_error_telemetry_tests {
     fn sync_forward_boundary_emits_nothing_on_success() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let mut client = TcpStream::connect(address).unwrap();
+        let mut client = FrameStream::unobserved(TcpStream::connect(address).unwrap());
         let (mut server, _) = listener.accept().unwrap();
 
         let config = config_with_downstream();

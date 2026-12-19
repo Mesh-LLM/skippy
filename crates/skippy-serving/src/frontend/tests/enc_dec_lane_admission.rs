@@ -81,6 +81,7 @@ pub(in crate::frontend) fn modelless_stage_openai_args() -> EmbeddedOpenAiArgs {
         openai_guardrails: None,
         kv_lifecycle_observer: None,
         l3_manager: None,
+        stage_frames: None,
     }
 }
 

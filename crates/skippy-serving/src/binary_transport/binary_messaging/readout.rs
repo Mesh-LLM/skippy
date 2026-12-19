@@ -7,13 +7,11 @@ use crate::binary_transport::binary_kv::{
 use crate::kv_integration::KvStageIntegration;
 use crate::telemetry::Telemetry;
 use anyhow::{Context, Result, ensure};
-use skippy_protocol::binary::{
-    StageReply, StageReplyStats, StageWireMessage, WireReplyKind, recv_reply,
-};
+use skippy_protocol::binary::{StageReply, StageReplyStats, StageWireMessage, WireReplyKind};
 use skippy_protocol::{StageConfig, StageTopology};
-use std::net::TcpStream;
 use std::sync::Arc;
 
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::binary_transport::stage_execution::input_activation_frame;
 use crate::binary_transport::work_admission::FrameAdmission;
 use crate::binary_transport::{
@@ -28,7 +26,7 @@ pub(super) struct ReadoutStage<'a> {
     pub admission: &'a FrameAdmission,
     pub topology: Option<&'a StageTopology>,
     pub scheduler: &'a IterationScheduler,
-    pub downstream: Option<&'a mut TcpStream>,
+    pub downstream: Option<&'a mut FrameStream>,
     pub wire_condition: WireCondition,
     pub activation_width: i32,
     pub kv: Option<&'a Arc<KvStageIntegration>>,
@@ -84,8 +82,8 @@ impl ReadoutStage<'_> {
                 &outcome.output,
                 self.activation_width,
             )?;
-            write_stage_message_conditioned(&mut **downstream, &forwarded, self.wire_condition)?;
-            let mut reply = recv_reply(&mut **downstream)?;
+            write_stage_message_conditioned(downstream, &forwarded, self.wire_condition)?;
+            let mut reply = downstream.read_reply()?;
             validate_readout_reply(&reply, message.readout_tokens.len())?;
             stats.merge(reply.stats);
             reply.stats = stats;

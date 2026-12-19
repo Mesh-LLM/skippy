@@ -84,6 +84,7 @@ async fn terminal_with_sessions(
         split_dflash: None,
         l3_manager: None,
         receipts: None,
+        stage_frames: None,
     };
     let handle = crate::embedded::start_binary_stage_with_sessions(options, sessions);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
@@ -126,6 +127,7 @@ fn source_with_coordinator(
         config.lane_count as usize,
         5,
         backend.telemetry.clone(),
+        None,
     )?;
     backend.mode = InferenceBackendMode::EmbeddedStageZero {
         stage_coordinator,

@@ -16,6 +16,7 @@ fn exact_checkpoint_writes_through_l3(
         .zip(shared_boundary)
         .is_some_and(|(selected, shared)| selected == shared)
 }
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::binary_transport::{
     AsyncForwarder, BinaryStageExecutionOptions, forwarded_stage_message_timed,
     run_binary_stage_message, write_stage_message_conditioned,
@@ -53,7 +54,7 @@ use lifecycle::{
 };
 use serde_json::json;
 use skippy_inference_api::{InferenceError, InferenceResult};
-use skippy_protocol::binary::{StageReplyStats, WireReplyKind, recv_reply};
+use skippy_protocol::binary::{StageReplyStats, WireReplyKind};
 
 fn draft_fallback_budget(
     proposal_limit: usize,
@@ -85,6 +86,11 @@ impl StageOpenAiBackend {
             InferenceError::backend("embedded stage 0 has no downstream lane pool")
         })?;
         let mut lane = lane_pool.checkout(request.ids)?;
+        if let (Some(prediction_return), Some(frames)) =
+            (request.prediction_return.as_ref(), lane.stream.frames())
+        {
+            prediction_return.observe_frames(frames);
+        }
         let direct_prediction_return_opened = open_upstream_prediction_return(&request);
         let mut cache_stats = GenerationCacheStats::default();
         let mut lifecycle = begin_generation_lifecycle(self, &request);

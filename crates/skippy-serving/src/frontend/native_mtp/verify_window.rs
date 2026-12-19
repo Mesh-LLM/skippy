@@ -1,9 +1,8 @@
-use std::net::TcpStream;
-
 use skippy_inference_api::{InferenceError, InferenceResult};
 use skippy_protocol::binary::{StageNativeMtpDraft, WireReplyKind};
 
 use super::{NativeMtpVerification, NativeMtpVerifyWindowDecision};
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::frontend::embedded_execution::{VerifyRetirement, receive_embedded_stage_reply};
 use crate::frontend::generation::{EmbeddedStageExecution, InferenceGenerationIds};
 
@@ -32,7 +31,7 @@ impl StageOpenAiBackend {
     pub(in crate::frontend) fn execute_native_mtp_verify_window(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         session_key: &str,
         request_id: u64,
         session_id: u64,
@@ -607,7 +606,7 @@ fn commit_verified_tokens(
 
 fn receive_successor_draft(
     request: &EmbeddedStageZeroGeneration<'_>,
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     verify: &mut EmbeddedStageExecution,
     counters: &mut NativeMtpDecodeCounters,
     callback_failed: bool,

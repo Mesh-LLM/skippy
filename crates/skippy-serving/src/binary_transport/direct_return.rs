@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{self, Read},
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
@@ -18,13 +18,18 @@ use skippy_protocol::{
     binary::{
         STAGE_WIRE_FIXED_HEADER_BYTES, StageReply, StageStateHeader, StageWireMessage,
         WireMessageKind, WireReplyKind, read_stage_message, recv_ready, recv_reply, send_ready,
-        send_reply_message, write_stage_message,
+        write_stage_message,
     },
 };
 
+use super::frame_stream::{DigestingIo, FramePeer, FrameStream};
 use super::socket::{connect_downstream_socket, downstream_source_ip, resolve_downstream_endpoint};
 use super::stage_execution::{
     consume_optional_client_ready_hello, send_client_ready_hello_if_enabled,
+};
+use crate::{
+    stage_frames::{AttemptFrames, ConnectionFrames},
+    stage_session::StageAttempt,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -43,12 +48,44 @@ impl PredictionReturnKey {
 }
 
 pub struct PredictionReturnHub {
-    waiters: Mutex<HashMap<PredictionReturnKey, mpsc::Sender<Result<StageReply, String>>>>,
+    waiters: Mutex<HashMap<PredictionReturnKey, ReturnWaiter>>,
     /// Handles to the return streams being read for each waiter, so that
     /// ending the waiter can close them. Without this, a peer that stops
     /// replying keeps its connection, and its listener slot, forever.
-    streams: Mutex<HashMap<PredictionReturnKey, Vec<(u64, TcpStream)>>>,
+    streams: Mutex<HashMap<PredictionReturnKey, Vec<ReturnHandle>>>,
     next_stream_id: AtomicU64,
+}
+
+type ReturnSender = mpsc::Sender<Result<StageReply, String>>;
+
+struct ReturnWaiter {
+    sender: ReturnSender,
+    /// The lane whose attempts the returned frames belong to.
+    frames: Option<Arc<ConnectionFrames>>,
+}
+
+/// A return stream being read.
+struct ReturnHandle {
+    id: u64,
+    stream: TcpStream,
+    attempt: Option<Arc<AttemptFrames>>,
+}
+
+impl ReturnHandle {
+    /// Wakes the reader blocked on this stream so it can exit. An observed
+    /// stream is left open instead: the final stage may still be sending, and
+    /// closes it once it has stopped. Its reader gives up after
+    /// [`PREDICTION_RETURN_DRAIN`].
+    fn close(self) {
+        if let Some(attempt) = &self.attempt {
+            if !attempt.is_abandoned() {
+                return;
+            }
+            // The reader takes the shutdown for the peer's end of stream.
+            attempt.cut_direct_return();
+        }
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
 }
 
 // Return sinks normally wait only until the matching generation reaches the
@@ -65,6 +102,9 @@ const MAX_PREDICTION_RETURN_CONNECTIONS: usize = 1024;
 // Unix; on Windows a shutdown does not wake a read blocked on another handle
 // to the socket, so this check is what releases a stalled peer there.
 const PREDICTION_RETURN_WAITER_POLL: Duration = Duration::from_millis(250);
+// How long an observed stream is read for frames still on their way after its
+// request ended.
+const PREDICTION_RETURN_DRAIN: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(crate) struct PredictionReturnSinks {
@@ -279,7 +319,13 @@ impl PredictionReturnHub {
         self.waiters
             .lock()
             .map_err(|_| anyhow!("prediction return hub lock poisoned"))?
-            .insert(key, sender);
+            .insert(
+                key,
+                ReturnWaiter {
+                    sender,
+                    frames: None,
+                },
+            );
         Ok(PredictionReturnReceiver {
             key,
             hub: self.clone(),
@@ -293,7 +339,8 @@ impl PredictionReturnHub {
     fn restart_waiter(&self, key: PredictionReturnKey) -> ReturnChannel {
         let (sender, receiver) = mpsc::channel();
         if let Ok(mut waiters) = self.waiters.lock() {
-            waiters.insert(key, sender);
+            let frames = waiters.remove(&key).and_then(|waiter| waiter.frames);
+            waiters.insert(key, ReturnWaiter { sender, frames });
         }
         self.close_streams(key);
         receiver
@@ -313,9 +360,8 @@ impl PredictionReturnHub {
             .ok()
             .and_then(|mut streams| streams.remove(&key))
             .unwrap_or_default();
-        for (_, stream) in streams {
-            // Wakes the reader blocked on this stream so it can exit.
-            let _ = stream.shutdown(Shutdown::Both);
+        for stream in streams {
+            stream.close();
         }
     }
 
@@ -331,6 +377,7 @@ impl PredictionReturnHub {
         &self,
         key: PredictionReturnKey,
         stream: &TcpStream,
+        attempt: Option<&Arc<AttemptFrames>>,
     ) -> Result<TrackedStream<'_>> {
         let handle = stream
             .try_clone()
@@ -341,7 +388,11 @@ impl PredictionReturnHub {
             .map_err(|_| anyhow!("prediction return hub lock poisoned"))?
             .entry(key)
             .or_default()
-            .push((id, handle));
+            .push(ReturnHandle {
+                id,
+                stream: handle,
+                attempt: attempt.cloned(),
+            });
         Ok(TrackedStream { hub: self, key, id })
     }
 
@@ -354,36 +405,69 @@ impl PredictionReturnHub {
             bail!("expected prediction return open message");
         }
         let key = PredictionReturnKey::new(open.request_id, open.session_id);
-        self.handle_return_stream(key, stream)
+        let attempt = self.return_attempt(key);
+        self.handle_return_stream(key, stream, attempt)
     }
 
-    fn handle_return_stream(&self, key: PredictionReturnKey, mut stream: TcpStream) -> Result<()> {
+    /// The attempt that a return stream opened now for `key` belongs to.
+    fn return_attempt(&self, key: PredictionReturnKey) -> Option<Arc<AttemptFrames>> {
+        let frames = self.waiters.lock().ok()?.get(&key)?.frames.clone()?;
+        frames.return_attempt(StageAttempt {
+            request_id: key.request_id,
+            session_id: key.session_id,
+        })
+    }
+
+    fn handle_return_stream(
+        &self,
+        key: PredictionReturnKey,
+        stream: TcpStream,
+        attempt: Option<Arc<AttemptFrames>>,
+    ) -> Result<()> {
+        let result = self.read_return_stream(key, stream, attempt.as_ref());
+        // A reader that gave up, or never started, may have missed frames.
+        if result.is_err()
+            && let Some(attempt) = &attempt
+        {
+            attempt.cut_direct_return();
+        }
+        result
+    }
+
+    fn read_return_stream(
+        &self,
+        key: PredictionReturnKey,
+        mut stream: TcpStream,
+        attempt: Option<&Arc<AttemptFrames>>,
+    ) -> Result<()> {
         let sender = self
             .waiters
             .lock()
             .map_err(|_| anyhow!("prediction return hub lock poisoned"))?
             .get(&key)
-            .cloned()
+            .map(|waiter| waiter.sender.clone())
             .ok_or_else(|| anyhow!("no prediction return waiter for request {}", key.request_id))?;
-        let _tracked = self.track_stream(key, &stream)?;
+        let _tracked = self.track_stream(key, &stream, attempt)?;
         // The waiter may have ended between the lookup and tracking the stream.
         if !self.has_waiter(key) {
-            return Ok(());
+            return drain_return_stream(stream, attempt.map(Arc::as_ref));
         }
         loop {
             match self.wait_for_reply(key, &stream) {
                 // At the end of the stream `recv_reply` reports `UnexpectedEof`.
                 Ok(ReturnWait::Reply | ReturnWait::Closed) => {}
-                Ok(ReturnWait::WaiterEnded) => return Ok(()),
+                Ok(ReturnWait::WaiterEnded) => {
+                    return drain_return_stream(stream, attempt.map(Arc::as_ref));
+                }
                 Err(error) => {
                     let _ = sender.send(Err(error.to_string()));
                     return Err(error).context("wait for direct prediction return");
                 }
             }
-            match recv_reply(&mut stream) {
+            match read_return_reply(&mut stream, attempt.map(Arc::as_ref)) {
                 Ok(reply) => {
                     if sender.send(Ok(reply)).is_err() {
-                        return Ok(());
+                        return drain_return_stream(stream, attempt.map(Arc::as_ref));
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
@@ -447,6 +531,46 @@ impl PredictionReturnHub {
     }
 }
 
+fn read_return_reply(
+    stream: &mut TcpStream,
+    attempt: Option<&AttemptFrames>,
+) -> io::Result<StageReply> {
+    let Some(attempt) = attempt else {
+        return recv_reply(stream);
+    };
+    let mut reader = DigestingIo::new(stream);
+    let reply = recv_reply(&mut reader)?;
+    attempt.push_direct_return(&reader.finish());
+    Ok(reply)
+}
+
+/// Counts the frames the final stage still sends to a request that no longer
+/// waits for them, such as a draft that follows the last verdict. Only an
+/// observed stream whose request was answered is drained.
+fn drain_return_stream(mut stream: TcpStream, attempt: Option<&AttemptFrames>) -> Result<()> {
+    let Some(attempt) = attempt else {
+        return Ok(());
+    };
+    let deadline = Instant::now() + PREDICTION_RETURN_DRAIN;
+    while !attempt.is_abandoned() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+            break;
+        }
+        match stream.peek(&mut [0_u8; 1]) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+        if read_return_reply(&mut stream, Some(attempt)).is_err() {
+            break;
+        }
+    }
+    attempt.cut_direct_return();
+    Ok(())
+}
+
 /// What [`PredictionReturnHub::wait_for_reply`] found before the next reply.
 enum ReturnWait {
     /// A reply has started and the read timeout is cleared for `recv_reply`.
@@ -469,7 +593,7 @@ impl Drop for TrackedStream<'_> {
         if let Ok(mut streams) = self.hub.streams.lock()
             && let Some(handles) = streams.get_mut(&self.key)
         {
-            handles.retain(|(id, _)| *id != self.id);
+            handles.retain(|handle| handle.id != self.id);
             if handles.is_empty() {
                 streams.remove(&self.key);
             }
@@ -488,11 +612,21 @@ pub(crate) struct PredictionReturnReceiver {
 type ReturnChannel = mpsc::Receiver<Result<StageReply, String>>;
 
 impl PredictionReturnReceiver {
+    /// Counts the returned frames towards the attempts of the request's lane.
+    pub(crate) fn observe_frames(&self, frames: &Arc<ConnectionFrames>) {
+        if let Ok(mut waiters) = self.hub.waiters.lock()
+            && let Some(waiter) = waiters.get_mut(&self.key)
+        {
+            waiter.frames = Some(Arc::clone(frames));
+        }
+    }
+
     pub(crate) fn attach_opened_stream(&self, stream: TcpStream) {
         let hub = self.hub.clone();
         let key = self.key;
+        let attempt = hub.return_attempt(key);
         thread::spawn(move || {
-            if let Err(error) = hub.handle_return_stream(key, stream) {
+            if let Err(error) = hub.handle_return_stream(key, stream, attempt) {
                 tracing::warn!("direct prediction return reader failed: {error:#}");
             }
         });
@@ -566,6 +700,43 @@ fn validate_expected_reply(reply: StageReply, expected: &[WireReplyKind]) -> Res
 impl Drop for PredictionReturnReceiver {
     fn drop(&mut self) {
         self.hub.unregister(self.key);
+    }
+}
+
+/// The return streams the final stage holds open on one connection, by request
+/// and session id.
+pub(crate) struct PredictionReturnStreams {
+    streams: BTreeMap<(u64, u64), FrameStream>,
+    frames: Option<Arc<ConnectionFrames>>,
+}
+
+impl PredictionReturnStreams {
+    pub(crate) fn new(frames: Option<&Arc<ConnectionFrames>>) -> Self {
+        Self {
+            streams: BTreeMap::new(),
+            frames: frames.cloned(),
+        }
+    }
+
+    pub(crate) fn wrap(&self, stream: TcpStream) -> FrameStream {
+        FrameStream::new(stream, FramePeer::DirectReturn, self.frames.as_ref())
+    }
+
+    pub(crate) fn insert(&mut self, key: (u64, u64), stream: TcpStream) {
+        let stream = self.wrap(stream);
+        self.streams.insert(key, stream);
+    }
+
+    pub(crate) fn contains_key(&self, key: &(u64, u64)) -> bool {
+        self.streams.contains_key(key)
+    }
+
+    pub(crate) fn get_mut(&mut self, key: &(u64, u64)) -> Option<&mut FrameStream> {
+        self.streams.get_mut(key)
+    }
+
+    pub(crate) fn remove(&mut self, key: &(u64, u64)) {
+        self.streams.remove(key);
     }
 }
 
@@ -725,10 +896,12 @@ pub(crate) fn open_downstream_prediction_return_stream(
 }
 
 pub(crate) fn send_direct_prediction_return(
-    stream: &mut TcpStream,
+    stream: &mut FrameStream,
     reply: StageReply,
 ) -> Result<()> {
-    send_reply_message(stream, &reply).context("send direct prediction return")
+    stream
+        .send_reply(&reply)
+        .context("send direct prediction return")
 }
 
 fn driver_stage_endpoint<'a>(
@@ -1054,13 +1227,35 @@ mod tests {
         retry_reader.join().unwrap().unwrap();
     }
 
+    /// A request can end before its return stream is read at all.
+    #[test]
+    fn a_return_stream_never_read_withholds_the_digest() {
+        let capacity = std::num::NonZeroUsize::new(1).unwrap();
+        let (observer, mut reports) =
+            crate::stage_frames::StageFrameObserver::channel("coordinator", 2, capacity);
+        let frames = ConnectionFrames::new(&observer, &StageConfig::default());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let hub = Arc::new(PredictionReturnHub::default());
+        let returned = hub.register(11, 13).unwrap();
+        returned.observe_frames(&frames);
+        let key = returned.key;
+        let attempt = hub.return_attempt(key);
+        assert!(attempt.is_some());
+
+        drop(returned);
+        hub.handle_return_stream(key, stream, attempt).unwrap_err();
+        frames.release();
+        assert_eq!(reports.try_recv().unwrap().direct_return, None);
+    }
+
     /// Direct-return transport preserves typed native MTP draft evidence.
     #[test]
     fn direct_prediction_return_preserves_typed_native_mtp_draft() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let mut client = TcpStream::connect(addr).unwrap();
-        let (mut server, _) = listener.accept().unwrap();
+        let (server, _) = listener.accept().unwrap();
 
         let reply = StageReply {
             kind: WireReplyKind::PredictedToken,
@@ -1078,7 +1273,7 @@ mod tests {
             },
             stats: Default::default(),
         };
-        send_direct_prediction_return(&mut server, reply).unwrap();
+        send_direct_prediction_return(&mut FrameStream::unobserved(server), reply).unwrap();
 
         let received = recv_reply(&mut client).unwrap();
         assert_eq!(received.kind, WireReplyKind::PredictedToken);

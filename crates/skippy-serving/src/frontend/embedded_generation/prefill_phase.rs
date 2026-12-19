@@ -1,7 +1,5 @@
 mod reporting;
 
-use std::net::TcpStream;
-
 use super::{exact_checkpoint_writes_through_l3, prefix_restore, *};
 use crate::binary_transport::forwarded_prefill_frames;
 use crate::frontend::generation::{EmbeddedFusedFirstDecode, PersistentStageLanePool};
@@ -85,7 +83,7 @@ struct ComputedPrefillChunk {
 impl EmbeddedPrefill<'_, '_> {
     pub(super) fn run(
         &self,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         cache_stats: &mut GenerationCacheStats,
         lifecycle_cancelled: &mut bool,
     ) -> InferenceResult<Option<CompletedPrefill>> {
@@ -130,7 +128,7 @@ impl EmbeddedPrefill<'_, '_> {
 
     fn prefill_prompt(
         &self,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         prefill_tokens: &[i32],
         prefill_planner: &mut PrefillChunkPlanner,
         metrics: &mut EmbeddedPrefillMetrics,
@@ -417,7 +415,7 @@ impl EmbeddedPrefill<'_, '_> {
 
     fn forward_chunk(
         &self,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         chunk: &PlannedPrefillChunk<'_>,
         computed: &ComputedPrefillChunk,
         metrics: &mut EmbeddedPrefillMetrics,
@@ -555,7 +553,7 @@ impl EmbeddedPrefill<'_, '_> {
 
     fn send_generation_config(
         &self,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         metrics: &mut EmbeddedPrefillMetrics,
     ) -> InferenceResult<()> {
         let request = self.request;
@@ -585,7 +583,7 @@ impl EmbeddedPrefill<'_, '_> {
             },
         )
         .map_err(openai_io_error)?;
-        let reply = recv_reply(&mut *downstream).map_err(openai_io_error)?;
+        let reply = downstream.read_reply().map_err(openai_io_error)?;
         if reply.kind != WireReplyKind::Ack {
             return Err(InferenceError::backend(format!(
                 "expected generation config ACK from downstream, got {:?}",

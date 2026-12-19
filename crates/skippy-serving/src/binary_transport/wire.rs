@@ -10,7 +10,9 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use skippy_protocol::binary::{StageWireMessage, write_stage_message};
+use skippy_protocol::binary::StageWireMessage;
+
+use super::frame_stream::FrameStream;
 
 const WIRE_SAMPLE_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
@@ -242,21 +244,21 @@ fn next_uniform_sample() -> f64 {
 }
 
 pub(crate) fn write_stage_message_conditioned(
-    writer: impl io::Write,
+    stream: &mut FrameStream,
     message: &StageWireMessage,
     condition: WireCondition,
 ) -> io::Result<()> {
     condition.sleep_for(message);
-    write_stage_message(writer, message)
+    stream.write_message(message)
 }
 
 pub(crate) fn write_stage_message_after_propagation(
-    writer: impl io::Write,
+    stream: &mut FrameStream,
     message: &StageWireMessage,
     condition: WireCondition,
 ) -> io::Result<()> {
     condition.sleep_for_bandwidth(message);
-    write_stage_message(writer, message)
+    stream.write_message(message)
 }
 
 #[cfg(test)]

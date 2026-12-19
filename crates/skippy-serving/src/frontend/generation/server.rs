@@ -31,6 +31,7 @@ use crate::listener::bind_serve_listener;
 use crate::runtime_state::RuntimeState;
 use crate::runtime_state::loaded_model_state_kind;
 use crate::stage_coordinator::StageCoordinator;
+use crate::stage_frames::StageFrameObserver;
 use crate::telemetry::Telemetry;
 use crate::telemetry::active_span::{ActiveSpan, SpanLevel};
 use crate::telemetry::lifecycle_attrs;
@@ -131,6 +132,9 @@ pub struct EmbeddedOpenAiArgs {
     /// Node-scoped durable disk-cache owner supplied by the embedding host.
     /// `None` keeps standalone and cache-disabled launches in-memory only.
     pub l3_manager: Option<skippy_cache::L3CacheManager>,
+    /// Reports the digests of the frames stage 0 exchanges with the rest of a
+    /// split. `None` hashes nothing.
+    pub stage_frames: Option<StageFrameObserver>,
 }
 
 pub async fn serve_embedded_openai(args: EmbeddedOpenAiArgs) -> Result<()> {
@@ -400,6 +404,7 @@ fn embedded_generation_mode(
             args.generation_concurrency,
             args.downstream_connect_timeout_secs,
             args.telemetry.clone(),
+            args.stage_frames.clone(),
         )
         .context("create embedded OpenAI persistent downstream lanes")?;
         let prefill_reply_credit_limit = args.reply_credit_limit.unwrap_or(3);

@@ -1,3 +1,4 @@
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::frontend::generation::PhaseTimer;
 use crate::frontend::util::openai_io_error;
 use anyhow::Context;
@@ -8,8 +9,6 @@ use skippy_inference_api::InferenceError;
 use skippy_inference_api::InferenceResult;
 use skippy_protocol::binary::StageReplyStats;
 use skippy_protocol::binary::WireReplyKind;
-use skippy_protocol::binary::recv_reply;
-use std::net::TcpStream;
 
 pub(super) fn prefill_chunk_end(
     pos_start: usize,
@@ -367,13 +366,13 @@ pub(super) struct PrefillFramesSent {
 /// outstanding; without one, every frame waits for its own acknowledgement.
 /// `write` writes one frame.
 pub(super) fn send_prefill_frames(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     frames: &[skippy_protocol::binary::StageWireMessage],
     credit_limit: usize,
     credits: &mut PrefillReplyCredits,
     chain_stats: &mut StageReplyStats,
     mut write: impl FnMut(
-        &mut TcpStream,
+        &mut FrameStream,
         &skippy_protocol::binary::StageWireMessage,
     ) -> InferenceResult<()>,
 ) -> InferenceResult<PrefillFramesSent> {
@@ -385,7 +384,7 @@ pub(super) fn send_prefill_frames(
             write(&mut *downstream, frame)?;
             sent.write_ms += write_timer.elapsed_ms();
             let wait_timer = PhaseTimer::start();
-            let reply = recv_reply(&mut *downstream).map_err(openai_io_error)?;
+            let reply = downstream.read_reply().map_err(openai_io_error)?;
             sent.downstream_wait_ms += wait_timer.elapsed_ms();
             if reply.kind != WireReplyKind::Ack {
                 return Err(InferenceError::backend(format!(
@@ -436,7 +435,7 @@ impl EmbeddedPrefillDrain {
 }
 
 pub(super) fn drain_one_embedded_prefill_reply(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     pending_prefill_replies: &mut usize,
     stats: &mut StageReplyStats,
 ) -> InferenceResult<EmbeddedPrefillDrain> {
@@ -444,7 +443,7 @@ pub(super) fn drain_one_embedded_prefill_reply(
         return Ok(EmbeddedPrefillDrain::default());
     }
     let wait_timer = PhaseTimer::start();
-    let reply = recv_reply(&mut *downstream).map_err(openai_io_error)?;
+    let reply = downstream.read_reply().map_err(openai_io_error)?;
     let downstream_wait_ms = wait_timer.elapsed_ms();
     if reply.kind != WireReplyKind::Ack {
         return Err(InferenceError::backend(format!(
@@ -462,7 +461,7 @@ pub(super) fn drain_one_embedded_prefill_reply(
 }
 
 pub(super) fn drain_embedded_prefill_replies(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     pending_prefill_replies: &mut usize,
     stats: &mut StageReplyStats,
 ) -> InferenceResult<EmbeddedPrefillDrain> {

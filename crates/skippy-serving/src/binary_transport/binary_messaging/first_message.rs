@@ -8,10 +8,11 @@ use std::{
 
 use skippy_protocol::{
     MAX_STAGE_FRAME_BYTES, StageConfig,
-    binary::{StageWireMessage, read_stage_message_for_codec_policy_with_frame_budget},
+    binary::read_stage_message_for_codec_policy_with_frame_budget,
 };
 
 use super::{ConnectionWorkerControl, first_message_prefix};
+use crate::binary_transport::frame_stream::ReceivedMessage;
 
 pub(super) fn read_first_message(
     control: &ConnectionWorkerControl,
@@ -19,18 +20,23 @@ pub(super) fn read_first_message(
     config: &StageConfig,
     input_activation_width: i32,
     deadline: Duration,
-) -> io::Result<Option<StageWireMessage>> {
+    digest: bool,
+) -> io::Result<Option<ReceivedMessage>> {
     let Some(prefix) = first_message_prefix(control, upstream, deadline)? else {
         return Ok(None);
     };
     upstream.set_read_timeout((!prefix.is_empty()).then_some(deadline))?;
-    let result = match read_stage_message_for_codec_policy_with_frame_budget(
-        io::Cursor::new(prefix).chain(&mut *upstream),
-        input_activation_width,
-        config.activation_codec,
-        config.activation_codec_policy,
-        MAX_STAGE_FRAME_BYTES,
-    ) {
+    let source = io::Cursor::new(prefix).chain(&mut *upstream);
+    let received = ReceivedMessage::read(source, digest, |source| {
+        read_stage_message_for_codec_policy_with_frame_budget(
+            source,
+            input_activation_width,
+            config.activation_codec,
+            config.activation_codec_policy,
+            MAX_STAGE_FRAME_BYTES,
+        )
+    });
+    let result = match received {
         Ok(message) => Ok(Some(message)),
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
         Err(error) => Err(error),
@@ -42,6 +48,7 @@ pub(super) fn read_first_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skippy_protocol::binary::StageWireMessage;
     use std::{io::Write, net::TcpListener, sync::mpsc, thread};
 
     #[test]
@@ -58,6 +65,7 @@ mod tests {
                 &StageConfig::default(),
                 0,
                 Duration::from_millis(50),
+                false,
             );
             done.send(result).unwrap();
         });
@@ -90,9 +98,11 @@ mod tests {
             &StageConfig::default(),
             0,
             Duration::from_millis(50),
+            false,
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .message;
 
         assert_eq!(decoded.request_id, 7);
         assert_eq!(decoded.session_id, 11);
@@ -117,9 +127,11 @@ mod tests {
             &StageConfig::default(),
             0,
             Duration::from_millis(50),
+            false,
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .message;
 
         assert_eq!(decoded.request_id, 17);
         assert_eq!(decoded.session_id, 19);

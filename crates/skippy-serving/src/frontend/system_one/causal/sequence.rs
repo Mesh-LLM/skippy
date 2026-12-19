@@ -10,8 +10,9 @@ use crate::frontend::iteration_scheduler::readout::ReadoutIteration;
 use crate::frontend::stage_execution::StageExecution;
 use crate::frontend::util::openai_io_error;
 use crate::frontend::wire_messages::{OpenAiPrefillChunk, embedded_prefill_message};
+use crate::stage_coordinator::StageOutcome;
 use crate::stage_session::StageWork;
-use skippy_protocol::binary::{StageStateHeader, WireMessageKind, WireReplyKind, recv_reply};
+use skippy_protocol::binary::{StageStateHeader, WireMessageKind, WireReplyKind};
 use std::net::Shutdown;
 
 pub(super) struct DecisionSequence<'a> {
@@ -222,7 +223,7 @@ impl<'a> DecisionSequence<'a> {
             .ok_or_else(|| InferenceError::backend("missing decision stage lane"))?;
         write_stage_message_conditioned(&mut lane.stream, &forwarded, *downstream_wire_condition)
             .map_err(openai_io_error)?;
-        let reply = recv_reply(&mut lane.stream).map_err(openai_io_error)?;
+        let reply = lane.stream.read_reply().map_err(openai_io_error)?;
         if reply.kind != WireReplyKind::TokenScores {
             return Err(InferenceError::backend(
                 "downstream did not return decision scores",
@@ -239,9 +240,11 @@ impl<'a> DecisionSequence<'a> {
                 self.ids.session_id,
                 self.ids.request_class(),
             );
-            skippy_protocol::binary::write_stage_message(&mut lane.stream, &stop)
-                .map_err(openai_io_error)?;
-            let reply = recv_reply(&mut lane.stream).map_err(openai_io_error)?;
+            if let Some(frames) = lane.stream.frames() {
+                frames.set_outcome(StageOutcome::Completed);
+            }
+            lane.stream.write_message(&stop).map_err(openai_io_error)?;
+            let reply = lane.stream.read_reply().map_err(openai_io_error)?;
             if reply.kind != WireReplyKind::Ack {
                 return Err(InferenceError::backend("expected decision cleanup ACK"));
             }
@@ -250,6 +253,15 @@ impl<'a> DecisionSequence<'a> {
         self.drop_local()?;
         self.closed = true;
         Ok(())
+    }
+
+    /// How a sequence that never closed ended.
+    fn unfinished_outcome(&self) -> StageOutcome {
+        if self.cancellation.is_cancelled() {
+            StageOutcome::Cancelled
+        } else {
+            StageOutcome::Failed
+        }
     }
 
     /// Remove the local sequence session through the runtime scheduler.
@@ -297,7 +309,10 @@ impl Drop for DecisionSequence<'_> {
         }
         // An incomplete exchange must never be returned to the reusable pool.
         if let Some((_, lane)) = self.lane.take() {
-            let _ = lane.stream.shutdown(Shutdown::Both);
+            if let Some(frames) = lane.stream.frames() {
+                frames.set_outcome(self.unfinished_outcome());
+            }
+            let _ = lane.stream.socket().shutdown(Shutdown::Both);
         }
         if let Err(error) = self.drop_local() {
             tracing::warn!("decision session cleanup failed: {error}");
