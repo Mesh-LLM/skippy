@@ -124,10 +124,8 @@ def stop(child):
             raise
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
+        child.poll()
         if not group_alive(child):
-            # The child can exit between the poll inside `group_alive` and its
-            # signal probe, leaving a zombie no poll has reaped. Reap it here so
-            # the caller reads the exit status instead of `None`.
             child.wait(timeout=10)
             return
         time.sleep(0.05)
