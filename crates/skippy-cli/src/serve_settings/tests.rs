@@ -1206,8 +1206,10 @@ fn shutdown_flush_settings_reach_the_stage_patch_and_config() {
             .expect_err("the setting is refused");
         assert!(error.to_string().contains(reason), "{error}");
     }
+}
 
-    // Invalid budget or timeout is still rejected when shutdown flush is disabled.
+#[test]
+fn invalid_shutdown_flush_bounds_are_rejected_when_flush_is_disabled() {
     for (flag, value, reason) in [
         (
             "--prefix-cache-flush-budget",
