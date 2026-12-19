@@ -2,7 +2,8 @@
 //!
 //! A decode token visits every stage in order and then returns to stage 0
 //! (direct prediction return), so its network cost is the RTT sum around the
-//! ring `s0 -> s1 -> ... -> sN-1 -> s0`, halved for one-way time. With a
+//! ring `s0 -> s1 -> ... -> sN-1 -> s0` (each hop is one RTT sample, so the
+//! sum is an upper bound; we compare orders, not absolute time). With a
 //! pairwise RTT matrix the cheapest ring is a small travelling-salesman
 //! problem: exact for the handful of nodes a split uses, heuristic beyond.
 
