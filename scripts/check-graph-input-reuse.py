@@ -34,11 +34,14 @@ CLASS = re.compile(
 BASE = re.compile(r"\b(?:(?P<access>public|protected|private)\s+)?(?P<name>llm_graph_input_\w+)")
 
 
+# Comments, string literals and character literals, matched in one pass so a
+# "//" inside a string is not taken for a comment.
+IGNORED = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
+
+
 def code(text):
     """Drop comments and the contents of string and character literals."""
-    text = re.sub(r"//[^\n]*", "", text)
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"""\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'""", '""', text)
+    return IGNORED.sub("", text)
 
 
 def graph_input_base(kind, bases):
