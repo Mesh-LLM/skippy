@@ -75,12 +75,21 @@ fn apply_generation_summary(metrics: &mut NativeMtpOpenAiMetricsReport, attrs: &
     {
         metrics.verification_compute_us = verification_compute_us;
     }
-    if let Some(accept_rate) = attrs
-        .get("llama_stage.native_mtp.accept_rate")
-        .and_then(Value::as_f64)
-    {
+    if let Some(accept_rate) = attr_f64(attrs, "llama_stage.native_mtp.accept_rate") {
         metrics.accept_rate = accept_rate;
     }
+    metrics.draft_yield =
+        attr_f64(attrs, "llama_stage.native_mtp.draft_yield").unwrap_or_else(|| {
+            if metrics.drafted_tokens == 0 {
+                0.0
+            } else {
+                metrics.accepted_tokens as f64 / metrics.drafted_tokens as f64
+            }
+        });
+    apply_batched_generation_summary(metrics, attrs);
+}
+
+fn apply_batched_generation_summary(metrics: &mut NativeMtpOpenAiMetricsReport, attrs: &Value) {
     if let Some(value) = attr_f64(
         attrs,
         "llama_stage.native_mtp.batched.accepted_verify_elapsed_ms",
@@ -220,6 +229,7 @@ mod tests {
                     "llama_stage.native_mtp.pending": 0,
                     "llama_stage.native_mtp.verifications": 4,
                     "llama_stage.native_mtp.accept_rate": 0.75,
+                    "llama_stage.native_mtp.draft_yield": 0.75,
                     "llama_stage.native_mtp.proposal_compute_us": 11,
                     "llama_stage.native_mtp.verification_compute_us": 22,
                     "llama_stage.native_mtp.batched.accepted_verify_elapsed_ms": 30.0,
@@ -243,6 +253,7 @@ mod tests {
         assert_eq!(metrics.rejected_tokens, 1);
         assert_eq!(metrics.verification_count, 4);
         assert_eq!(metrics.accept_rate, 0.75);
+        assert_eq!(metrics.draft_yield, 0.75);
         assert_eq!(metrics.proposal_compute_us, 11);
         assert_eq!(metrics.verification_compute_us, 22);
         assert_batched_mtp_metrics(&metrics);
@@ -284,6 +295,51 @@ mod tests {
         assert_eq!(metrics.verification_count, 1);
         assert_eq!(metrics.batched_verify_events, 1);
         assert_eq!(metrics.batched_rejected_events, 1);
+    }
+
+    #[test]
+    fn telemetry_parser_distinguishes_comparison_accept_rate_from_draft_yield() {
+        let mut metrics = NativeMtpOpenAiMetricsReport::default();
+        let expected_accept_rate = 93.0 / 143.0;
+        let expected_draft_yield = 93.0 / 232.0;
+
+        apply_telemetry_event(
+            &mut metrics,
+            &json!({
+                "event": "stage.openai_generation_summary",
+                "attributes": {
+                    "llama_stage.native_mtp.enabled": true,
+                    "llama_stage.native_mtp.drafted": 232,
+                    "llama_stage.native_mtp.accepted": 93,
+                    "llama_stage.native_mtp.rejected": 50,
+                    "llama_stage.native_mtp.verifications": 143,
+                    "llama_stage.native_mtp.accept_rate": expected_accept_rate,
+                    "llama_stage.native_mtp.draft_yield": expected_draft_yield,
+                }
+            }),
+        );
+
+        assert_eq!(metrics.drafted_tokens, 232);
+        assert_eq!(metrics.accepted_tokens, 93);
+        assert_eq!(metrics.rejected_tokens, 50);
+        assert!((metrics.accept_rate - expected_accept_rate).abs() < 1e-12);
+        assert!((metrics.draft_yield - expected_draft_yield).abs() < 1e-12);
+
+        let mut derived = NativeMtpOpenAiMetricsReport::default();
+        apply_telemetry_event(
+            &mut derived,
+            &json!({
+                "event": "stage.openai_generation_summary",
+                "attributes": {
+                    "llama_stage.native_mtp.enabled": true,
+                    "llama_stage.native_mtp.drafted": 232,
+                    "llama_stage.native_mtp.accepted": 93,
+                    "llama_stage.native_mtp.rejected": 50,
+                    "llama_stage.native_mtp.accept_rate": expected_accept_rate,
+                }
+            }),
+        );
+        assert!((derived.draft_yield - expected_draft_yield).abs() < 1e-12);
     }
 
     #[test]
