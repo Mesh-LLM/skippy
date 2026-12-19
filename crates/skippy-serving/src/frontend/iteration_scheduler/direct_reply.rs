@@ -7,7 +7,7 @@
 //! that is dropped unanswered sends an error instead.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::time::Instant;
 
@@ -17,18 +17,51 @@ use skippy_runtime::SamplingConfig;
 use super::iteration_work::{IterationWork, StepRequestMeta};
 use super::{DirectIteration, SchedulerIterationOutcome, ensure_direct_iteration_active};
 
+/// Allow a few native steps to overlap a slow callback without letting a
+/// single stream run its entire token budget ahead of the consumer.
+const MAX_UNACKNOWLEDGED_STEPS: usize = 3;
+
 type ReplySender = std_mpsc::SyncSender<InferenceResult<SchedulerIterationOutcome>>;
 
 pub(super) enum DirectDecodeEvent {
     Step(Box<SchedulerIterationOutcome>),
+    Resume(Box<DirectIteration>),
     Complete,
     Error(InferenceError),
 }
 
 pub(super) struct DirectDecodeContinuation {
-    pub(super) remaining_steps: usize,
-    pub(super) ignore_eos: bool,
-    pub(super) stop: Arc<AtomicBool>,
+    remaining_steps: usize,
+    unacknowledged: Arc<AtomicUsize>,
+    ignore_eos: bool,
+    stop: Arc<AtomicBool>,
+}
+
+impl DirectDecodeContinuation {
+    pub(super) fn new(
+        remaining_steps: usize,
+        ignore_eos: bool,
+        stop: Arc<AtomicBool>,
+        unacknowledged: Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            remaining_steps,
+            unacknowledged,
+            ignore_eos,
+            stop,
+        }
+    }
+
+    fn send_step(
+        &self,
+        sender: &std_mpsc::Sender<DirectDecodeEvent>,
+        outcome: SchedulerIterationOutcome,
+    ) -> bool {
+        self.unacknowledged.fetch_add(1, Ordering::Release);
+        sender
+            .send(DirectDecodeEvent::Step(Box::new(outcome)))
+            .is_ok()
+    }
 }
 
 enum ReplyKind {
@@ -98,12 +131,12 @@ impl DirectReply {
             Some(ReplyKind::One(sender)) => {
                 let _ = sender.send(result);
             }
-            Some(ReplyKind::Stream { sender, .. }) => match result {
+            Some(ReplyKind::Stream {
+                sender,
+                continuation,
+            }) => match result {
                 Ok(outcome) => {
-                    if sender
-                        .send(DirectDecodeEvent::Step(Box::new(outcome)))
-                        .is_ok()
-                    {
+                    if continuation.send_step(&sender, outcome) {
                         let _ = sender.send(DirectDecodeEvent::Complete);
                     }
                 }
@@ -147,14 +180,13 @@ impl DirectReply {
                     && continuation.remaining_steps > 0
                     && !continuation.stop.load(Ordering::Acquire)
                     && active;
-                if sender
-                    .send(DirectDecodeEvent::Step(Box::new(outcome)))
-                    .is_err()
-                {
+                if !continuation.send_step(&sender, outcome) {
                     return None;
                 }
                 if can_advance {
-                    Some(DirectIteration {
+                    let resume = continuation.unacknowledged.load(Ordering::Acquire)
+                        >= MAX_UNACKNOWLEDGED_STEPS;
+                    let next = DirectIteration {
                         session_id,
                         target_token_count: None,
                         token_ids: vec![next_token],
@@ -175,14 +207,21 @@ impl DirectReply {
                         enqueued_at: Instant::now(),
                         reservation: None,
                         reply: Self::stream(
-                            sender,
+                            sender.clone(),
                             DirectDecodeContinuation {
                                 remaining_steps: continuation.remaining_steps - 1,
+                                unacknowledged: continuation.unacknowledged,
                                 ignore_eos: continuation.ignore_eos,
                                 stop: continuation.stop,
                             },
                         ),
-                    })
+                    };
+                    if resume {
+                        let _ = sender.send(DirectDecodeEvent::Resume(Box::new(next)));
+                        None
+                    } else {
+                        Some(next)
+                    }
                 } else {
                     let _ = sender.send(DirectDecodeEvent::Complete);
                     None

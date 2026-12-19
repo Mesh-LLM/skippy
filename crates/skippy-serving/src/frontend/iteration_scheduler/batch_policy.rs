@@ -381,15 +381,10 @@ impl BatchPolicy for PromptOrder {
     }
 
     fn gather(&self, view: &BatchView<'_>) -> Gather {
-        let tuning = if view.decodes_active() {
-            BatchTuning {
-                prefill_wait: Some(PrefillWait::Active),
-                ..self.tuning
-            }
-        } else {
-            self.tuning
-        };
-        ArrivalOrder { tuning }.gather(view)
+        ArrivalOrder {
+            tuning: self.tuning,
+        }
+        .gather(view)
     }
 
     fn select(&self, view: &BatchView<'_>) -> Selection {

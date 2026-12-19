@@ -514,10 +514,27 @@ impl<R: Clone, E> UnifiedRadixCache<R, E> {
     /// excluded.
     pub fn resident_eviction_candidates_excluding(
         &self,
-        mut excluded: impl FnMut(&R) -> bool,
+        excluded: impl FnMut(&R) -> bool,
     ) -> Vec<RadixEvictionCandidate<R>> {
-        let mut leaf_candidates = Vec::new();
-        let mut fallback_candidates = Vec::new();
+        self.collect_resident_candidates(excluded, false)
+    }
+
+    /// Snapshot every unreferenced resident checkpoint. A shutdown flush
+    /// needs shorter ancestors when a leaf cannot fit the remaining budget.
+    pub fn unreferenced_resident_snapshot(&self) -> Vec<RadixEvictionCandidate<R>> {
+        self.collect_resident_candidates(|_| false, true)
+    }
+
+    fn collect_resident_candidates(
+        &self,
+        mut excluded: impl FnMut(&R) -> bool,
+        include_ancestors: bool,
+    ) -> Vec<RadixEvictionCandidate<R>> {
+        let mut candidates = ResidentCandidates {
+            leaves: Vec::new(),
+            ancestors: Vec::new(),
+            include_ancestors,
+        };
         for (namespace, root) in &self.roots {
             collect_resident_eviction_candidates(
                 namespace,
@@ -525,14 +542,16 @@ impl<R: Clone, E> UnifiedRadixCache<R, E> {
                 &mut Vec::new(),
                 0,
                 &mut excluded,
-                &mut leaf_candidates,
-                &mut fallback_candidates,
+                &mut candidates,
             );
         }
-        if !leaf_candidates.is_empty() {
-            leaf_candidates
+        if candidates.include_ancestors {
+            candidates.leaves.extend(candidates.ancestors);
+            candidates.leaves
+        } else if candidates.leaves.is_empty() {
+            candidates.ancestors
         } else {
-            fallback_candidates
+            candidates.leaves
         }
     }
 
@@ -1130,14 +1149,19 @@ fn collect_lru_superseded_recurrent<R, E>(
     below || entry.is_some()
 }
 
+struct ResidentCandidates<R> {
+    leaves: Vec<RadixEvictionCandidate<R>>,
+    ancestors: Vec<RadixEvictionCandidate<R>>,
+    include_ancestors: bool,
+}
+
 fn collect_resident_eviction_candidates<R: Clone, E>(
     namespace: &str,
     node: &RadixNode<R, E>,
     path: &mut Vec<i32>,
     nearest_resident_ancestor_tokens: usize,
     excluded: &mut impl FnMut(&R) -> bool,
-    leaf_candidates: &mut Vec<RadixEvictionCandidate<R>>,
-    fallback_candidates: &mut Vec<RadixEvictionCandidate<R>>,
+    candidates: &mut ResidentCandidates<R>,
 ) -> (bool, bool) {
     let original_len = path.len();
     path.extend_from_slice(&node.edge);
@@ -1156,8 +1180,7 @@ fn collect_resident_eviction_candidates<R: Clone, E>(
             path,
             next_ancestor_tokens,
             excluded,
-            leaf_candidates,
-            fallback_candidates,
+            candidates,
         );
         child_has_any |= any;
         child_has_unref |= unref;
@@ -1169,9 +1192,9 @@ fn collect_resident_eviction_candidates<R: Clone, E>(
         .filter(|entry| entry.active_refs == 0 && !excluded(&entry.value));
     if let Some(entry) = unref_entry {
         let target = if !child_has_any {
-            Some(leaf_candidates)
-        } else if !child_has_unref {
-            Some(fallback_candidates)
+            Some(&mut candidates.leaves)
+        } else if candidates.include_ancestors || !child_has_unref {
+            Some(&mut candidates.ancestors)
         } else {
             None
         };
@@ -1994,6 +2017,11 @@ mod tests {
         assert_eq!(candidates[0].tokens, vec![1, 2, 3, 4]);
         assert_eq!(candidates[0].ancestor_resident_tokens, 2);
         assert_eq!(candidates[0].value, "post-decode");
+        let snapshot = cache.unreferenced_resident_snapshot();
+        assert_eq!(
+            snapshot.iter().map(|entry| entry.value).collect::<Vec<_>>(),
+            vec!["post-decode", "prompt"]
+        );
         assert_eq!(
             cache.lru_resident_candidate().unwrap().tokens,
             vec![1, 2, 3, 4]

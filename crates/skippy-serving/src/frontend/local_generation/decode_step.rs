@@ -248,12 +248,8 @@ impl StageOpenAiBackend {
                         )),
                     );
                     token_attrs.insert(
-                        "llama_stage.stage0_compute_ms".to_string(),
-                        json!(token_timer.elapsed_ms()),
-                    );
-                    token_attrs.insert(
                         "llama_stage.decode_call_ms".to_string(),
-                        json!(outcome.runtime_lock_hold_ms),
+                        json!(outcome.elapsed_ms),
                     );
                     token_attrs.insert(
                         "llama_stage.decode_batch_size".to_string(),

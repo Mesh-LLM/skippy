@@ -527,6 +527,7 @@ fn send_outputs(
             output,
             batch_size,
             batch_wait_ms,
+            elapsed_ms: request.enqueued_at.elapsed().as_secs_f64() * 1_000.0,
             runtime_lock_wait_ms: timing.lock_wait_ms,
             runtime_lock_hold_ms: timing.lock_hold_ms,
             session_alignment,

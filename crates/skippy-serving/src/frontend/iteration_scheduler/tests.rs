@@ -1466,6 +1466,7 @@ fn execute_decode_stream_preserves_stop_completion_when_cancelled_during_drain()
             },
             batch_size: 1,
             batch_wait_ms: 0.0,
+            elapsed_ms: 0.0,
             runtime_lock_wait_ms: 0.0,
             runtime_lock_hold_ms: 0.0,
             session_alignment: None,
@@ -1557,6 +1558,7 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
         },
         batch_size: 1,
         batch_wait_ms: 0.0,
+        elapsed_ms: 0.0,
         runtime_lock_wait_ms: 0.0,
         runtime_lock_hold_ms: 0.0,
         session_alignment: None,
@@ -1642,59 +1644,73 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
     assert_eq!(undelivered, vec![12]);
     driver.join().unwrap();
 
-    // Case 2: failure before Stop still propagates as an error.
-    let (commands, receiver) = std_mpsc::sync_channel(4);
-    let scheduler = IterationScheduler {
-        shared: Arc::new(IterationSchedulerShared {
-            commands,
-            max_direct_iteration_tokens: 8,
-            uses_step_planner: false,
-            direct_sessions: Arc::default(),
-            owner_count: AtomicUsize::new(1),
-            worker: Mutex::new(None),
-            shutdown_flush: Arc::default(),
-            shutdown_deadline: Arc::default(),
-            drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
-            step_cost: None,
-        }),
-    };
-    let driver = thread::spawn(move || {
-        let SchedulerCommand::ExecuteIteration(req) = receiver.recv().unwrap() else {
-            panic!("expected ExecuteIteration");
+    // Before Stop, a live cancellation takes precedence over the worker error.
+    for cancel in [false, true] {
+        let (commands, receiver) = std_mpsc::sync_channel(4);
+        let scheduler = IterationScheduler {
+            shared: Arc::new(IterationSchedulerShared {
+                commands,
+                max_direct_iteration_tokens: 8,
+                uses_step_planner: false,
+                direct_sessions: Arc::default(),
+                owner_count: AtomicUsize::new(1),
+                worker: Mutex::new(None),
+                shutdown_flush: Arc::default(),
+                shutdown_deadline: Arc::default(),
+                drop_shutdown_timeout: DROP_SHUTDOWN_JOIN_TIMEOUT,
+                step_cost: None,
+            }),
         };
-        let next_1 = req
-            .reply
-            .send_and_advance(
-                req.session_id,
-                req.sampling,
-                req.step_meta,
-                req.deadline,
-                req.cancellation,
-                outcome(21),
-                false,
+        let cancellation = skippy_inference_api::CancellationToken::new();
+        let worker_cancellation = cancellation.clone();
+        let driver = thread::spawn(move || {
+            let SchedulerCommand::ExecuteIteration(req) = receiver.recv().unwrap() else {
+                panic!("expected ExecuteIteration");
+            };
+            let next_1 = req
+                .reply
+                .send_and_advance(
+                    req.session_id,
+                    req.sampling,
+                    req.step_meta,
+                    req.deadline,
+                    req.cancellation,
+                    outcome(21),
+                    false,
+                )
+                .expect("first step should advance");
+            if cancel {
+                worker_cancellation.cancel();
+            }
+            next_1
+                .reply
+                .send(Err(InferenceError::backend("error before stop")));
+        });
+        let err = scheduler
+            .execute_decode_stream(
+                DirectDecodeStreamRequest {
+                    session_id: "error-before-stop",
+                    initial_token: 20,
+                    max_steps: 4,
+                    sampling: None,
+                    ignore_eos: false,
+                    step_meta: StepRequestMeta::default(),
+                    cancellation: Some(&cancellation),
+                    before_execute: None,
+                },
+                |_| Ok(TokenControl::Continue),
             )
-            .expect("first step should advance");
-        next_1
-            .reply
-            .send(Err(InferenceError::backend("error before stop")));
-    });
-    let err = scheduler
-        .execute_decode_stream(
-            DirectDecodeStreamRequest {
-                session_id: "error-before-stop",
-                initial_token: 20,
-                max_steps: 4,
-                sampling: None,
-                ignore_eos: false,
-                step_meta: StepRequestMeta::default(),
-                cancellation: None,
-                before_execute: None,
-            },
-            |_| Ok(TokenControl::Continue),
-        )
-        .expect_err("error before Stop must propagate");
-    assert!(err.to_string().contains("error before stop"));
-    driver.join().unwrap();
+            .expect_err("error before Stop must propagate");
+        if cancel {
+            assert_eq!(
+                err.kind(),
+                skippy_inference_api::InferenceErrorKind::Cancelled
+            );
+        } else {
+            assert!(err.to_string().contains("error before stop"));
+        }
+        driver.join().unwrap();
+    }
 }
 
 #[derive(Default)]

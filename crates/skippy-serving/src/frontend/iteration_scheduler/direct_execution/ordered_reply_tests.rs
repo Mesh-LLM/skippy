@@ -220,13 +220,54 @@ fn stream_iteration(
     request.work = IterationWork::Generation;
     request.reply = DirectReply::stream(
         sender,
-        DirectDecodeContinuation {
+        DirectDecodeContinuation::new(
             remaining_steps,
             ignore_eos,
-            stop: Arc::clone(&stop),
-        },
+            Arc::clone(&stop),
+            Arc::default(),
+        ),
     );
     (request, events, stop)
+}
+
+#[test]
+fn streaming_decode_yields_its_continuation_when_the_caller_falls_behind() {
+    let (request, events, _) = stream_iteration("a", 10, 8, false);
+    let mut pending = Some(request);
+    for predicted in 11..=13 {
+        let output = IterationBatchOutput {
+            request_outputs: vec![frame(1)],
+            samples: vec![sample(0, predicted)],
+        };
+        pending = send_outputs(
+            vec![(pending.take().unwrap(), None)],
+            output,
+            vec![Vec::new()],
+            &[false],
+            BatchTiming {
+                wait: vec![0.0],
+                lock_wait_ms: 0.0,
+                lock_hold_ms: 0.0,
+                kv_used_cells: None,
+                max_context_tokens: 0,
+            },
+        )
+        .pop();
+    }
+    assert!(
+        pending.is_none(),
+        "the worker must stop advancing without the caller"
+    );
+    for predicted in 11..=13 {
+        assert!(
+            matches!(events.try_recv().unwrap(), DirectDecodeEvent::Step(step)
+            if step.predicted == predicted)
+        );
+    }
+    let DirectDecodeEvent::Resume(next) = events.try_recv().unwrap() else {
+        panic!("expected the deferred work to return to the caller");
+    };
+    assert_eq!(next.token_ids, [13]);
 }
 
 #[test]
@@ -285,6 +326,7 @@ fn streaming_decode_auto_advances_until_remaining_steps_reach_zero() {
             match event {
                 DirectDecodeEvent::Step(outcome) => got.push(outcome.predicted),
                 DirectDecodeEvent::Complete => break,
+                DirectDecodeEvent::Resume(_) => panic!("short stream deferred its continuation"),
                 DirectDecodeEvent::Error(error) => panic!("unexpected error: {error}"),
             }
         }

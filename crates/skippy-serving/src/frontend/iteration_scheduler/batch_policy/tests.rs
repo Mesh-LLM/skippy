@@ -267,6 +267,22 @@ fn a_later_request_may_not_overtake_its_own_session() {
 }
 
 #[test]
+fn arrival_and_prompt_order_respect_explicit_wave_wait_during_active_decode() {
+    let tuning = BatchTuning {
+        prefill_wait: Some(PrefillWait::Wave),
+        ..default_tuning()
+    };
+    let mut view = view(vec![queued("a", 512, prompt(0))], 4, 2048);
+    view.active_sessions = 2;
+    view.generating_sessions = 1;
+    for kind in [BatchPolicyKind::ArrivalOrder, BatchPolicyKind::PromptOrder] {
+        let gather = batch_policy(kind, tuning).gather(&view);
+        assert_eq!(gather.target, 4, "{kind:?}");
+        assert_eq!(gather.window, Duration::from_micros(7680), "{kind:?}");
+    }
+}
+
+#[test]
 fn prompt_order_runs_the_oldest_prompts_and_every_generated_token() {
     let policy = PromptOrder {
         tuning: default_tuning(),
