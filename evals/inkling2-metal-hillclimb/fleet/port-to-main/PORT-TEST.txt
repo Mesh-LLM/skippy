@@ -1,0 +1,41 @@
+series: CONFLICT  conflicts: common/speculative.cpp src/llama-arch.cpp src/llama-arch.h src/llama-batch.cpp src/llama-context.cpp src/llama-hparams.h src/llama-model.h src/models/inkling2-loop.cpp 
+widthlog: CONFLICT  conflicts: common/speculative.cpp 
+opprofile: APPLIED
+fusionstats: APPLIED
+chunking: APPLIED
+unfused: APPLIED
+classrun: APPLIED
+fusion3d: CONFLICT  conflicts: ggml/src/ggml-metal/ggml-metal-fusion.cpp ggml/src/ggml-metal/ggml-metal-impl.h ggml/src/ggml-metal/ggml-metal-ops.cpp ggml/src/ggml-metal/kernels/misc.metal 
+widebin: APPLIED
+slotorder: CONFLICT  conflicts: src/llama-graph.cpp src/llama-graph.h 
+ctltanh: CONFLICT
+relbias: CONFLICT
+mixtail: CONFLICT
+convstore: CONFLICT
+iq2kernel-cgoh: APPLIED
+iq2xxs-m1-default: APPLIED
+devtokens: REJECT
+    error: repository lacks the necessary blob to perform 3-way merge.
+    error: src/models/inkling2-dspark.cpp: does not exist in index
+    error: repository lacks the necessary blob to perform 3-way merge.
+    error: patch failed: common/speculative.cpp:1412
+    error: common/speculative.cpp: patch does not apply
+devtokens-default: REJECT
+    error: repository lacks the necessary blob to perform 3-way merge.
+    error: patch failed: common/speculative.cpp:1469
+    error: common/speculative.cpp: patch does not apply
+nologits: REJECT
+    error: repository lacks the necessary blob to perform 3-way merge.
+    error: patch failed: src/llama-graph.cpp:5554
+    error: src/llama-graph.cpp: patch does not apply
+    error: src/models/inkling2-dspark.cpp: does not exist in index
+    error: repository lacks the necessary blob to perform 3-way merge.
+    error: patch failed: common/speculative.cpp:1419
+    error: common/speculative.cpp: patch does not apply
+nologits-default: REJECT
+    error: repository lacks the necessary blob to perform 3-way merge.
+    error: patch failed: common/speculative.cpp:1451
+    error: common/speculative.cpp: patch does not apply
+    error: src/models/inkling2-dspark.cpp: does not exist in index
+iq2xxs-m2-default: APPLIED
+--- applied=9 conflict=8 reject=4 (base 9c7bb40ddd6d69a178b078bd09fc0d14f001e1de)

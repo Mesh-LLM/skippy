@@ -1,0 +1,61 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1451,16 +1451,28 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+         const char * device_tokens_env = getenv("SKIPPY_DSPARK_DEVICE_TOKENS");
+         device_tokens = !sample_from_anchor ? (device_tokens_env == nullptr || std::strcmp(device_tokens_env, "0") != 0)
+                                             : (device_tokens_env != nullptr && std::strcmp(device_tokens_env, "1") == 0);
+-        // Skippy M5 Pro climb round 14 (knob): with the device tokens read, the block exports no logits. The
+-        // draft graph builder reads the same variable, so a knob that cannot apply is removed here
++        // Skippy M5 Pro climb round 15 (default flip of the round-14 knob): with the device tokens read by the drafter the
++        // block exports no logits unless SKIPPY_DSPARK_NO_LOGITS=0. The draft graph builder stays default-off on its own and
++        // reads the same variable, so the drafter exports what it decided; a request that cannot apply is removed here
++        const bool no_logits_applies = device_tokens && !sample_from_anchor;
+         const char * no_logits_env = getenv("SKIPPY_DSPARK_NO_LOGITS");
+-        no_logits = no_logits_env != nullptr && std::strcmp(no_logits_env, "1") == 0;
+-        if (no_logits && !(device_tokens && !sample_from_anchor)) {
++        no_logits = no_logits_applies ? (no_logits_env == nullptr || std::strcmp(no_logits_env, "0") != 0)
++                                      : (no_logits_env != nullptr && std::strcmp(no_logits_env, "1") == 0);
++        if (no_logits && !no_logits_applies) {
+             SPC_WRN("SKIPPY_DSPARK_NO_LOGITS=1 needs the device tokens of an anchor-first=false draft (device_tokens=%d); ignored\n",
+                     (int) device_tokens);
+             unsetenv("SKIPPY_DSPARK_NO_LOGITS");
+             no_logits = false;
+         }
++        if (no_logits_applies) {
++            if (no_logits) {
++                setenv("SKIPPY_DSPARK_NO_LOGITS", "1", 1);
++                LOG_INF("spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)\n");
++            } else {
++                unsetenv("SKIPPY_DSPARK_NO_LOGITS");
++                LOG_INF("spec draft-dspark: logits exported (SKIPPY_DSPARK_NO_LOGITS=0)\n");
++            }
++        }
+         init({
+             /* .n_draft_max      = */ sample_from_anchor ? block_size : block_size - 1,
+             /* .backend_sampling = */ !has_rnn_context || device_tokens,
+diff --git a/src/models/inkling2-dspark.cpp b/src/models/inkling2-dspark.cpp
+--- a/src/models/inkling2-dspark.cpp
++++ b/src/models/inkling2-dspark.cpp
+@@ -9,6 +9,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdio>
+ #include <cstring>
+ 
+ void llama_model_dflash::load_hparams_inkling2(llama_model_loader & ml) {
+@@ -295,6 +296,13 @@ llama_model_dflash::graph_inkling2::graph_inkling2(const llm_graph_params & para
+         }
+     }
+     if (no_logits) {
++        // Skippy M5 Pro climb round 15: one line per process on stderr, so a harness can prove the default built this
++        // graph (log-callback lines from the graph builder do not reach the server log; the ids cannot show it either)
++        static const bool logged = [] {
++            fprintf(stderr, "inkling2-dspark: draft block exports no logits\n");
++            return true;
++        }();
++        GGML_UNUSED(logged);
+         res->t_logits = nullptr;
+         return;
+     }

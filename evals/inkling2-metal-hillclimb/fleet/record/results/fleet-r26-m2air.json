@@ -1,0 +1,382 @@
+{
+ "ab": {
+  "ab_rc": "ab rc=0",
+  "arms": {
+   "defaults": {
+    "best_tps": 16.539,
+    "depth": "d7",
+    "mean_tps": 15.667,
+    "n": 6,
+    "outlier_runs": [
+     "new-defaults-d7-r2"
+    ],
+    "robust_mean_tps": 16.056,
+    "runs": {
+     "new-defaults-d7": 16.222525672146876,
+     "new-defaults-d7-r2": 13.720985288708045,
+     "new-defaults-d7-r3": 14.93251923450692,
+     "new-defaults-d7-r4": 16.08076936526651,
+     "new-defaults-d7-r5": 16.503500313828464,
+     "new-defaults-d7-r6": 16.539270528910123
+    },
+    "spread_rel": 0.1799,
+    "worst_tps": 13.721
+   },
+   "off": {
+    "best_tps": 16.307,
+    "depth": "d7",
+    "mean_tps": 15.357,
+    "n": 6,
+    "outlier_runs": [
+     "new-off-d7-r2"
+    ],
+    "robust_mean_tps": 15.716,
+    "runs": {
+     "new-off-d7": 14.457990587159651,
+     "new-off-d7-r2": 13.56407475140065,
+     "new-off-d7-r3": 15.44988217625569,
+     "new-off-d7-r4": 16.0799115451723,
+     "new-off-d7-r5": 16.286392331435838,
+     "new-off-d7-r6": 16.30655072967932
+    },
+    "spread_rel": 0.1786,
+    "worst_tps": 13.564
+   },
+   "old": {
+    "best_tps": 15.256,
+    "depth": "d7",
+    "mean_tps": 14.226,
+    "n": 6,
+    "outlier_runs": [
+     "old-d7-r2",
+     "old-d7-r3"
+    ],
+    "robust_mean_tps": 14.852,
+    "runs": {
+     "old-d7": 15.256073188468443,
+     "old-d7-r2": 13.046338731411298,
+     "old-d7-r3": 12.902039320910376,
+     "old-d7-r4": 14.388259180508705,
+     "old-d7-r5": 14.830847126217336,
+     "old-d7-r6": 14.930880687332428
+    },
+    "spread_rel": 0.1655,
+    "worst_tps": 12.902
+   },
+   "stock": {
+    "best_tps": 15.194,
+    "depth": "d7",
+    "mean_tps": 14.318,
+    "n": 6,
+    "outlier_runs": [
+     "new-stock-d7-r2"
+    ],
+    "robust_mean_tps": 14.715,
+    "runs": {
+     "new-stock-d7": 14.277882494840131,
+     "new-stock-d7-r2": 12.32841729539964,
+     "new-stock-d7-r3": 14.191273132901498,
+     "new-stock-d7-r4": 14.80981378187166,
+     "new-stock-d7-r5": 15.193760236193032,
+     "new-stock-d7-r6": 15.104179278456574
+    },
+    "spread_rel": 0.2001,
+    "worst_tps": 12.328
+   }
+  },
+  "candidate": "fleet-r26-m2gateup-m2air",
+  "compare_new_minus_old": {
+   "new_defaults": {
+    "d7": {
+     "delta_best_tps": 1.283,
+     "delta_mean_rel": 0.1013,
+     "delta_mean_tps": 1.441,
+     "delta_ms_per_step": 51.724,
+     "largest_within_arm_spread_rel": 0.1799,
+     "new_best_tps": 16.539,
+     "new_mean_tps": 15.667,
+     "new_ms_per_step": 510.627,
+     "old_best_tps": 15.256,
+     "old_mean_tps": 14.226,
+     "old_ms_per_step": 562.351,
+     "resolves_above_arm_spread": false
+    }
+   },
+   "new_off": {
+    "d7": {
+     "delta_best_tps": 1.051,
+     "delta_mean_rel": 0.0795,
+     "delta_mean_tps": 1.131,
+     "delta_ms_per_step": 41.416,
+     "largest_within_arm_spread_rel": 0.1786,
+     "new_best_tps": 16.307,
+     "new_mean_tps": 15.357,
+     "new_ms_per_step": 520.935,
+     "old_best_tps": 15.256,
+     "old_mean_tps": 14.226,
+     "old_ms_per_step": 562.351,
+     "resolves_above_arm_spread": false
+    }
+   },
+   "new_stock": {
+    "d7": {
+     "delta_best_tps": -0.062,
+     "delta_mean_rel": 0.0065,
+     "delta_mean_tps": 0.092,
+     "delta_ms_per_step": 3.614,
+     "largest_within_arm_spread_rel": 0.2001,
+     "new_best_tps": 15.194,
+     "new_mean_tps": 14.318,
+     "new_ms_per_step": 558.737,
+     "old_best_tps": 15.256,
+     "old_mean_tps": 14.226,
+     "old_ms_per_step": 562.351,
+     "resolves_above_arm_spread": false
+    }
+   }
+  },
+  "done_line": "[01:50:22] done (failed arms: 0)",
+  "ids": {
+   "280359ac9279c7e0": 27
+  },
+  "ids_identical": true,
+  "markers": {
+   "new-defaults-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-defaults": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-off": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-stock": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   }
+  },
+  "mean_rule": "mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run",
+  "node": {
+   "brand": "Apple M2",
+   "host": "lab06F276C764AC.localdomain",
+   "mem_gb": 16,
+   "model": "Mac14,2"
+  },
+  "pairs": {
+   "vs_old": {
+    "defaults": {
+     "gain_pct": [
+      6.335,
+      5.171,
+      15.738,
+      11.763,
+      11.278,
+      10.772
+     ],
+     "mean_gain_pct": 10.176,
+     "mean_gain_vs_ref_mean_pct": 10.129,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 8.107,
+     "se_pct": 1.579
+    },
+    "off": {
+     "gain_pct": [
+      -5.231,
+      3.968,
+      19.748,
+      11.757,
+      9.814,
+      9.214
+     ],
+     "mean_gain_pct": 8.212,
+     "mean_gain_vs_ref_mean_pct": 7.95,
+     "n": 6,
+     "pairs_positive": 5,
+     "robust_gain_vs_ref_robust_pct": 5.817,
+     "se_pct": 3.406
+    },
+    "stock": {
+     "gain_pct": [
+      -6.412,
+      -5.503,
+      9.992,
+      2.93,
+      2.447,
+      1.161
+     ],
+     "mean_gain_pct": 0.769,
+     "mean_gain_vs_ref_mean_pct": 0.647,
+     "n": 6,
+     "pairs_positive": 4,
+     "robust_gain_vs_ref_robust_pct": -0.922,
+     "se_pct": 2.474
+    }
+   },
+   "vs_stock": {
+    "defaults": {
+     "gain_pct": [
+      13.62,
+      11.296,
+      5.223,
+      8.582,
+      8.62,
+      9.501
+     ],
+     "mean_gain_pct": 9.474,
+     "mean_gain_vs_ref_mean_pct": 9.422,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 9.113,
+     "se_pct": 1.156
+    },
+    "off": {
+     "gain_pct": [
+      1.261,
+      10.023,
+      8.869,
+      8.576,
+      7.191,
+      7.961
+     ],
+     "mean_gain_pct": 7.314,
+     "mean_gain_vs_ref_mean_pct": 7.257,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 6.803,
+     "se_pct": 1.27
+    },
+    "old": {
+     "gain_pct": [
+      6.851,
+      5.823,
+      -9.085,
+      -2.846,
+      -2.389,
+      -1.147
+     ],
+     "mean_gain_pct": -0.465,
+     "mean_gain_vs_ref_mean_pct": -0.643,
+     "n": 6,
+     "pairs_positive": 2,
+     "robust_gain_vs_ref_robust_pct": 0.931,
+     "se_pct": 2.43
+    }
+   }
+  },
+  "warmup_tps": {
+   "warmup-defaults": 25.340599783840663,
+   "warmup-off": 24.69383563469429,
+   "warmup-stock": 23.392386112497327
+  }
+ },
+ "created_at": "2026-12-09T23:33:34.005Z",
+ "ended_at": "2026-12-10T01:50:24.102Z",
+ "job": "job_6mjx2jap2e6b5nz",
+ "job_name": "skippy-inkling2-ab15-fleet-r26-m2gateup-m2air-0fd7985f79d5",
+ "kind": "ab",
+ "last_line": "ab rc=0",
+ "log_bytes": 59770,
+ "log_sha256": "e1a72b7177546b519ef5dcae284b4d6d486f9b4a711e113f33f34b43fdaa7754",
+ "machine": "macbookair-jxgfd4",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T03:35:14Z",
+ "rerun_of": null,
+ "result_file": "fleet-r26-m2air.json",
+ "source_log": "job-logs/job_6mjx2jap2e6b5nz.log",
+ "started_at": "2026-12-09T23:33:43.427Z"
+}

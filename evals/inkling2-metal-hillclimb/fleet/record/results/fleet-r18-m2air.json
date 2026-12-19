@@ -1,0 +1,426 @@
+{
+ "created_at": "2026-12-08T20:18:59.204Z",
+ "depths": {
+  "0": {
+   "ids": [
+    "280359ac9279c7e0"
+   ],
+   "mean_all_tps": 9.286,
+   "median_run_tps": 9.572,
+   "n_kept": 4,
+   "n_runs": 6,
+   "outlier_runs": [
+    "r1",
+    "r2"
+   ],
+   "robust_mean_tps": 9.79,
+   "runs": {
+    "r1": {
+     "draft_n": null,
+     "draft_n_accepted": null,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 12.969832170371715,
+     "median_tps": 8.189535489547032,
+     "median_ttft": 56.228787374915555,
+     "min_tps": 8.131567208564633
+    },
+    "r2": {
+     "draft_n": null,
+     "draft_n_accepted": null,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 8.416599779191172,
+     "median_tps": 8.36785182898661,
+     "median_ttft": 68.98458537494298,
+     "min_tps": 7.93492654902991
+    },
+    "r3": {
+     "draft_n": null,
+     "draft_n_accepted": null,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 9.418693205653728,
+     "median_tps": 9.40406443664952,
+     "median_ttft": 60.62407608400099,
+     "min_tps": 9.36290485460672
+    },
+    "r4": {
+     "draft_n": null,
+     "draft_n_accepted": null,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 9.759253166180564,
+     "median_tps": 9.740884735183226,
+     "median_ttft": 59.41713583294768,
+     "min_tps": 9.720708611884353
+    },
+    "r5": {
+     "draft_n": null,
+     "draft_n_accepted": null,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 9.988076139580034,
+     "median_tps": 9.951622477777079,
+     "median_ttft": 58.90810700005386,
+     "min_tps": 9.946151849636918
+    },
+    "r6": {
+     "draft_n": null,
+     "draft_n_accepted": null,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 10.101418239120774,
+     "median_tps": 10.06424020497822,
+     "median_ttft": 58.708919457974844,
+     "min_tps": 10.037521210238271
+    }
+   }
+  },
+  "1": {
+   "ids": [
+    "280359ac9279c7e0"
+   ],
+   "mean_all_tps": 10.476,
+   "median_run_tps": 11.048,
+   "n_kept": 4,
+   "n_runs": 6,
+   "outlier_runs": [
+    "r1",
+    "r2"
+   ],
+   "robust_mean_tps": 11.185,
+   "runs": {
+    "r1": {
+     "draft_n": 31,
+     "draft_n_accepted": 31,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 8.748735078719868,
+     "median_tps": 8.24913757230762,
+     "median_ttft": 71.57768545800354,
+     "min_tps": 7.852986116668449
+    },
+    "r2": {
+     "draft_n": 31,
+     "draft_n_accepted": 31,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 9.99977302102508,
+     "median_tps": 9.867929511029995,
+     "median_ttft": 65.99192291602958,
+     "min_tps": 9.668527576865946
+    },
+    "r3": {
+     "draft_n": 31,
+     "draft_n_accepted": 31,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 10.896692265821867,
+     "median_tps": 10.88186645773483,
+     "median_ttft": 62.281017084023915,
+     "min_tps": 10.881370265049453
+    },
+    "r4": {
+     "draft_n": 31,
+     "draft_n_accepted": 31,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 11.268573023036183,
+     "median_tps": 11.213829392799617,
+     "median_ttft": 61.45504716702271,
+     "min_tps": 11.162790697674419
+    },
+    "r5": {
+     "draft_n": 31,
+     "draft_n_accepted": 31,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 11.378764948852453,
+     "median_tps": 11.316085941900699,
+     "median_ttft": 60.778871916932985,
+     "min_tps": 11.309865541855658
+    },
+    "r6": {
+     "draft_n": 31,
+     "draft_n_accepted": 31,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 11.36302967951206,
+     "median_tps": 11.329857285161177,
+     "median_ttft": 60.48629412497394,
+     "min_tps": 11.263045019642393
+    }
+   }
+  },
+  "3": {
+   "ids": [
+    "280359ac9279c7e0"
+   ],
+   "mean_all_tps": 13.133,
+   "median_run_tps": 13.953,
+   "n_kept": 5,
+   "n_runs": 6,
+   "outlier_runs": [
+    "r1"
+   ],
+   "robust_mean_tps": 13.87,
+   "runs": {
+    "r1": {
+     "draft_n": 47,
+     "draft_n_accepted": 47,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 9.679490557656962,
+     "median_tps": 9.443112665777214,
+     "median_ttft": 77.8025856660679,
+     "min_tps": 9.431079839180628
+    },
+    "r2": {
+     "draft_n": 47,
+     "draft_n_accepted": 47,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 13.011039557277693,
+     "median_tps": 12.895629732491418,
+     "median_ttft": 64.79895070800558,
+     "min_tps": 12.649428908402472
+    },
+    "r3": {
+     "draft_n": 47,
+     "draft_n_accepted": 47,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 14.04728002293943,
+     "median_tps": 13.778062961811147,
+     "median_ttft": 61.89318583300337,
+     "min_tps": 13.766712351756544
+    },
+    "r4": {
+     "draft_n": 47,
+     "draft_n_accepted": 47,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 14.177030150717584,
+     "median_tps": 14.128915363535873,
+     "median_ttft": 60.979425208992325,
+     "min_tps": 14.110766380359962
+    },
+    "r5": {
+     "draft_n": 47,
+     "draft_n_accepted": 47,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 14.299793583614523,
+     "median_tps": 14.257374117570382,
+     "median_ttft": 60.69390637509059,
+     "min_tps": 14.108769204722272
+    },
+    "r6": {
+     "draft_n": 47,
+     "draft_n_accepted": 47,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 14.318585341950545,
+     "median_tps": 14.292260854178107,
+     "median_ttft": 60.46331329201348,
+     "min_tps": 14.281488131063256
+    }
+   }
+  },
+  "5": {
+   "ids": [
+    "280359ac9279c7e0"
+   ],
+   "mean_all_tps": 14.527,
+   "median_run_tps": 15.24,
+   "n_kept": 5,
+   "n_runs": 6,
+   "outlier_runs": [
+    "r1"
+   ],
+   "robust_mean_tps": 15.155,
+   "runs": {
+    "r1": {
+     "draft_n": 52,
+     "draft_n_accepted": 52,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 11.808789825846592,
+     "median_tps": 11.388978072420885,
+     "median_ttft": 73.49416937492788,
+     "min_tps": 10.855463977176646
+    },
+    "r2": {
+     "draft_n": 52,
+     "draft_n_accepted": 52,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 14.550275242706675,
+     "median_tps": 14.389770928551362,
+     "median_ttft": 63.62547883298248,
+     "min_tps": 14.218519689602944
+    },
+    "r3": {
+     "draft_n": 52,
+     "draft_n_accepted": 52,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 15.275378708158799,
+     "median_tps": 15.15137668294518,
+     "median_ttft": 61.65129466599319,
+     "min_tps": 15.003457939829943
+    },
+    "r4": {
+     "draft_n": 52,
+     "draft_n_accepted": 52,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 15.347175023568877,
+     "median_tps": 15.328754334326945,
+     "median_ttft": 60.86771929101087,
+     "min_tps": 15.279368704991041
+    },
+    "r5": {
+     "draft_n": 52,
+     "draft_n_accepted": 52,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 15.953822041952474,
+     "median_tps": 15.495963055656334,
+     "median_ttft": 60.80884983402211,
+     "min_tps": 15.26793776691627
+    },
+    "r6": {
+     "draft_n": 52,
+     "draft_n_accepted": 52,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 15.457182989738147,
+     "median_tps": 15.40768740883785,
+     "median_ttft": 60.26521712495014,
+     "min_tps": 15.363691500001096
+    }
+   }
+  },
+  "7": {
+   "ids": [
+    "280359ac9279c7e0"
+   ],
+   "mean_all_tps": 14.587,
+   "median_run_tps": 15.101,
+   "n_kept": 5,
+   "n_runs": 6,
+   "outlier_runs": [
+    "r1"
+   ],
+   "robust_mean_tps": 15.069,
+   "runs": {
+    "r1": {
+     "draft_n": 58,
+     "draft_n_accepted": 54,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 12.48310075467279,
+     "median_tps": 12.17521173272975,
+     "median_ttft": 69.56826500000898,
+     "min_tps": 12.016621849117769
+    },
+    "r2": {
+     "draft_n": 58,
+     "draft_n_accepted": 54,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 14.7192960157903,
+     "median_tps": 14.37712804315877,
+     "median_ttft": 63.08038379205391,
+     "min_tps": 14.138031169197227
+    },
+    "r3": {
+     "draft_n": 58,
+     "draft_n_accepted": 54,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 15.157566512845435,
+     "median_tps": 15.045315056061707,
+     "median_ttft": 61.27243937505409,
+     "min_tps": 14.961019420115637
+    },
+    "r4": {
+     "draft_n": 58,
+     "draft_n_accepted": 54,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 15.23749449152481,
+     "median_tps": 15.157613922099967,
+     "median_ttft": 60.7534994171001,
+     "min_tps": 15.08599736881049
+    },
+    "r5": {
+     "draft_n": 58,
+     "draft_n_accepted": 54,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 15.493985136595464,
+     "median_tps": 15.44870013901378,
+     "median_ttft": 61.102840333012864,
+     "min_tps": 15.050336207788284
+    },
+    "r6": {
+     "draft_n": 58,
+     "draft_n_accepted": 54,
+     "ids_sha": [
+      "280359ac9279c7e0"
+     ],
+     "max_tps": 15.360544904358663,
+     "median_tps": 15.315596090292976,
+     "median_ttft": 60.41592874994967,
+     "min_tps": 15.311412251754613
+    }
+   }
+  }
+ },
+ "ended_at": "2026-12-08T23:22:53.997Z",
+ "job": "job_xzn6pcfe4gv116e",
+ "job_name": "skippy-inkling2-ab15-fleet-r18-m2air-50b82b2cb72e",
+ "kind": "depth-sweep",
+ "last_line": "ab rc=0",
+ "log_bytes": 733115,
+ "log_sha256": "20af8709447892586e771e7a32214b88c5faf998f081fe92ff07ad3184e108c2",
+ "machine": "macbookair-jxgfd4",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T03:35:14Z",
+ "rerun_of": null,
+ "result_file": "fleet-r18-m2air.json",
+ "robust_rule": "mean of the per-run median tps over the 6 runs, runs more than 10 % from the median run excluded (as recorded for round 18)",
+ "source_log": "job-logs/job_xzn6pcfe4gv116e.log",
+ "started_at": "2026-12-08T20:19:09.300Z"
+}

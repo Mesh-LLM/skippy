@@ -1,0 +1,33 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 9c9ca07af..dce01cd42 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1621,7 +1621,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+                 smem = 32*sizeof(float);
+ 
+                 // offline tuning knobs for the MoE expert GEMV (tuner/same-binary A/B only):
+-                // the thread shape is otherwise fixed at the M1-era (2, 2)
++                // without a knob the thread shape is the M1-era (2, 2), or the default of the GPU generation set at the end of this block
+                 {
+                     static const int  nsg_ov = getenv("GGML_METAL_MUL_MV_ID_NSG") ? atoi(getenv("GGML_METAL_MUL_MV_ID_NSG")) : 0;
+                     static const int  nr0_ov = getenv("GGML_METAL_MUL_MV_ID_NR0") ? atoi(getenv("GGML_METAL_MUL_MV_ID_NR0")) : 0;
+@@ -1647,6 +1647,19 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+                     if (!nr0_ov && (root->flags & GGML_TENSOR_FLAG_IQ4_NL_SOA)) {
+                         snprintf(suffix_buf, sizeof(suffix_buf), "_soa");
+                     }
++                    // the thread shape of this GPU generation when nothing above overrides it (no knob, no repacked tensor).
++                    // Skippy fleet round 23, measured in situ through the knob above on an M5 Pro (Inkling 2 Mini, draft depth 7):
++                    // one simdgroup over 8 rows gives +2.0 % tokens/s over (2, 2) with identical output, 6 of 6 pairs.
++                    // Every other generation keeps (2, 2).
++                    if (suffix_buf[0] == 0 && !nsg_ov) {
++                        const enum ggml_metal_device_id dev_id = ggml_metal_device_get_props(dev)->device_id;
++                        if (dev_id == GGML_METAL_DEVICE_M5 || dev_id == GGML_METAL_DEVICE_M5_PRO ||
++                            dev_id == GGML_METAL_DEVICE_M5_MAX || dev_id == GGML_METAL_DEVICE_M5_ULTRA) {
++                            nsg = 1;
++                            nr0 = 8;
++                            snprintf(suffix_buf, sizeof(suffix_buf), "_r%d", nr0);
++                        }
++                    }
+                 }
+             } break;
+         case GGML_TYPE_IQ4_XS:

@@ -1,0 +1,89 @@
+{
+ "bundle": "717266a92ae1",
+ "round": "r33-prbench",
+ "job": null,
+ "job_name": null,
+ "id_check": [
+  "sha256_b64"
+ ],
+ "digests": {
+  "sha256_b64": "717266a92ae128c538ac8849999830b8db75ec9d7e31d5dce5b50e6aa338b2bb",
+  "sha1_b64": "99d255038c4f396d2db6f72bb1ebf04a42a893f6",
+  "sha256_xz": "7828457ce1981232009fa17c4b495fb0d1fd184ba1f91438a0ba195844205abd",
+  "sha1_xz": "78a914e13d086e9bf0789701ddb0282f4a2b919d"
+ },
+ "rev": "ac10ed375d586ca50cf7124375cdebf49a86ba2a",
+ "main_rev": "3cd73430190fa969fe1a09414f8072457878ef63",
+ "build_inputs_unchanged_since": "62804a28",
+ "arms": {
+  "main_d7": {
+   "tag_prefix": "old-d7",
+   "key": "old_d7",
+   "binary": "bin-old",
+   "depth": "7"
+  },
+  "main_d0": {
+   "tag_prefix": "old-d0",
+   "key": "old_d0",
+   "binary": "bin-old",
+   "depth": "0"
+  },
+  "change_d7": {
+   "tag_prefix": "new-change-d7",
+   "key": "new_change_d7",
+   "binary": "bin-new",
+   "depth": "7"
+  },
+  "change_d0": {
+   "tag_prefix": "new-change-d0",
+   "key": "new_change_d0",
+   "binary": "bin-new",
+   "depth": "0"
+  }
+ },
+ "prepared": {
+  "this_change": {
+   "tip": "41900c9715eb77ea0f3cce20a910ce61adad1f1c",
+   "tree": "30f38176c332305cfc71163bb3dc57094c3a7b94"
+  },
+  "main": {
+   "tip": "9c7bb40ddd6d69a178b078bd09fc0d14f001e1de",
+   "tree": "24461faebf6bca11599060534b7c19688c0c3bab"
+  }
+ },
+ "upstream_pin": "918fe468dbaae80bcdaf975c1b368023f2578ead",
+ "queue_entries_of_this_change": {
+  "llama_cpp/patches/0089-metal-fuse-row-l2-clip-chains.patch": "31f01ff4ef34627449f31141cf539cb0071514ceb7efd40f7bf3b2541c5b4e05",
+  "llama_cpp/patches/0090-cmake-stamp-metallib-checksum-into-embed-wrapper.patch": "6c805103cfbf273e7ea971ba513f43aba38a7fbeea5f086a28dd746a7a9b8b80",
+  "llama_cpp/patches/0091-metal-fuse-convolve-residue.patch": "daf0c6881b5eb91ae2cee143212560c9e7995dfd77fb0bc4f7e698d94427723d",
+  "llama_cpp/patches/0092-metal-fuse-attention-output-gate.patch": "9bf24bb4fc066bf6a77bceb0e97705d5f966e8ed26833e66171f7ab23821603e",
+  "llama_cpp/patches/0093-metal-absorb-clip-row-reduction.patch": "c05c007541c0228992bd3066799b0dc76db9cf0bdea6e397a3877779dfbcebd2",
+  "llama_cpp/patches/0094-metal-fuse-situ-epilogue.patch": "b58199417d20f42c698f3fc327014ba37fcff01622a3ec54ed8a58441fd8874b",
+  "llama_cpp/patches/0095-metal-fuse-full-situ-activation.patch": "80b850524ce6812992bf6e14a35594177fe74f2bc1e7d0957b12d51fca0acccd",
+  "llama_cpp/patches/0096-metal-fuse-control-epilogue.patch": "b7541504d820d735baae3726f6620b26664c9581371f1c92493c48ce33eb397e",
+  "llama_cpp/patches/0097-metal-fuse-mix-concat-cascade.patch": "44c8dc463dcfa83ab46e9497f519fef2bd837d06483833ce4cc8cabba670dbbe",
+  "llama_cpp/patches/0098-metal-mul-mv-id-tuning-knobs.patch": "d5782bce46b268df40194629c4bc8f74bd9086bee34680cd5e22682f71dd4eaa",
+  "llama_cpp/patches/0099-metal-soa-read-path-for-repacked-iq4-nl-experts.patch": "ed02b544001004c83b66ca45297af42af9aa358be95c03ea673c0bfdf6d9bb7d",
+  "llama_cpp/patches/model_support/0033-models-batch-inkling2-ctrl-gf.patch": "cf7612626d3537902aece1e707cb85674703e487e9707897f72630935d6c0ced",
+  "llama_cpp/patches/model_support/0034-models-batch-inkling2-attn-projections.patch": "d7fe7ecd9510ea2c738b12785e2ae603e612373bdd84aa6c6c97d288c4a2286c",
+  "llama_cpp/patches/model_support/0035-models-repack-inkling2-iq4-nl-experts-for-the-soa-gemv.patch": "948079870c0b2204b9e174d04b6a787d4f1f71fba7ac137301e30c5c68062a40"
+ },
+ "harness": {
+  "run_ab_prbench.sh": "abe2df98b23e8371ad173bc230e1cf88dc9afe77cd6f5d0e6ccc6ae919662c73"
+ },
+ "local_gate": {
+  "log": "r33-local/gate/correctness.log",
+  "sha256": "bf22662ae92813e0045a3e66ce1268b2d5c2373c045cf74d216f54e2055f8a52",
+  "derivation": "r33-local/gate/make_harness.py",
+  "run": "r33-local/gate/run.sh"
+ },
+ "files": [
+  "run_ab_prbench.sh",
+  "bench_dspark.py",
+  "timeline_collect.py",
+  "class_collect.py",
+  "cmd_collect.py",
+  "archive.txt"
+ ],
+ "created_utc": "2026-12-10T23:13:39Z"
+}

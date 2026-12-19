@@ -1,0 +1,11 @@
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-device.cpp' cleanly.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-device.h' cleanly.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-fusion.cpp' cleanly.
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-fusion.h' cleanly.
+error: repository lacks the necessary blob to perform 3-way merge.
+Falling back to direct application...
+error: repository lacks the necessary blob to perform 3-way merge.
+Falling back to direct application...
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-ops.h' cleanly.
+Applied patch to 'ggml/src/ggml-metal/kernels/norm.metal' cleanly.
+Applied patch to 'tests/test-backend-ops.cpp' cleanly.

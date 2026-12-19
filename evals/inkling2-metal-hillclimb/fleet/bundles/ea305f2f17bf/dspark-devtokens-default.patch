@@ -1,0 +1,19 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 256c20f71..06deba446 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1469,8 +1469,12 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+         // first maximum of every drafted row on the device; SKIPPY_DSPARK_DEVICE_TOKENS=1 gives the block
+         // a backend sampler slot so those tokens are read back instead of the host scanning the vocabulary
+         // once per drafted position
+-        device_tokens = getenv("SKIPPY_DSPARK_DEVICE_TOKENS") != nullptr &&
+-            std::strcmp(getenv("SKIPPY_DSPARK_DEVICE_TOKENS"), "1") == 0;
++        // M5 Pro climb round 13 verification: the device tokens are the default; SKIPPY_DSPARK_DEVICE_TOKENS=0
++        // restores the host sampling of the block's logits. An anchor-first draft samples row 0 from the
++        // logits on the device, so that mode keeps the knob opt-in.
++        const char * device_tokens_env = getenv("SKIPPY_DSPARK_DEVICE_TOKENS");
++        device_tokens = !sample_from_anchor ? (device_tokens_env == nullptr || std::strcmp(device_tokens_env, "0") != 0)
++                                            : (device_tokens_env != nullptr && std::strcmp(device_tokens_env, "1") == 0);
+         // Skippy port, round 31: the fleet's round-13 initializer listed backend_greedy one slot ahead of
+         // the declaration order, so every fleet number was measured with dev_features = has_rnn_context &&
+         // device_tokens, nextn_masked = true and backend_greedy = !has_rnn_context on the Inkling2 path.

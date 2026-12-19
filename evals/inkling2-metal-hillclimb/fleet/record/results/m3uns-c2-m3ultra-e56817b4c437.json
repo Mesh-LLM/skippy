@@ -1,0 +1,1089 @@
+{
+ "E_ms": 29.439,
+ "E_over_T": 1.1902,
+ "K_ms": 11.656,
+ "T_ms_per_token": 24.734,
+ "bounds": {
+  "C_GBps": 811.0,
+  "T_min_ms": 20.48,
+  "classes_over_bandwidth": [
+   "matmul"
+  ],
+  "floor_ms": {
+   "attention": 0.171,
+   "kv_write": 0.001,
+   "matmul": 20.014,
+   "other": 0.27,
+   "recurrent": 0.024
+  },
+  "headroom_ms": {
+   "attention": 1.622,
+   "kv_write": 0.775,
+   "matmul": 0.0,
+   "other": 11.701,
+   "recurrent": 2.994
+  },
+  "host_ms": 0.0,
+  "note": "the byte count of matmul is above C: it is an upper bound for that class, so its floor is not a floor",
+  "tok_s_gain_bound_pct": {
+   "attention": {
+    "0.1": 0.73,
+    "0.25": 1.846,
+    "0.5": 3.761,
+    "1.0": 7.816
+   },
+   "host": {
+    "0.1": 0.0,
+    "0.25": 0.0,
+    "0.5": 0.0,
+    "1.0": 0.0
+   },
+   "kv_write": {
+    "0.1": 0.315,
+    "0.25": 0.791,
+    "0.5": 1.594,
+    "1.0": 3.239
+   },
+   "matmul": {
+    "0.1": 5.046,
+    "0.25": 13.648,
+    "0.5": 31.61,
+    "1.0": 92.439
+   },
+   "other": {
+    "0.1": 5.086,
+    "0.25": 13.765,
+    "0.5": 31.925,
+    "1.0": 93.796
+   },
+   "recurrent": {
+    "0.1": 1.235,
+    "0.25": 3.146,
+    "0.5": 6.497,
+    "1.0": 13.898
+   }
+  },
+  "tok_s_max": 48.828
+ },
+ "candidate": "the kept set of round 34 c1 (c1d8ffcd + the fourteen Metal-side patches), instrumented",
+ "class_runs": {
+  "sweep-x-cls-d0": {
+   "E": {
+    "tail": 29.284,
+    "w32": 29.151,
+    "w64": 45.193,
+    "w8": 29.314
+   },
+   "K": {
+    "tail": 11.597,
+    "w32": 11.598,
+    "w64": 11.7,
+    "w8": 11.571
+   },
+   "computes_total": 206,
+   "cumulative": {
+    "attention": {
+     "commands_total": 9840,
+     "exec_ms_per_compute_cumulative": 4.5515
+    },
+    "kv_write": {
+     "commands_total": 15375,
+     "exec_ms_per_compute_cumulative": 0.8034
+    },
+    "matmul": {
+     "commands_total": 183065,
+     "exec_ms_per_compute_cumulative": 44.3026
+    },
+    "other": {
+     "commands_total": 227961,
+     "exec_ms_per_compute_cumulative": 33.1989
+    },
+    "recurrent": {
+     "commands_total": 58630,
+     "exec_ms_per_compute_cumulative": 3.5865
+    }
+   },
+   "nodes_per_compute": {
+    "1": 5631.9
+   },
+   "per_class": {
+    "tail": {
+     "attention": {
+      "bytes_per_compute_MB": 138.51,
+      "commands_per_compute": 48.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 0.291,
+      "exec_ms_per_compute": 1.7887,
+      "from_compute": 143,
+      "gbs": 77.4,
+      "nodes_per_compute": 48.0,
+      "to_compute": 206
+     },
+     "kv_write": {
+      "bytes_per_compute_MB": 0.41,
+      "commands_per_compute": 75.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 0.2947,
+      "exec_ms_per_compute": 0.787,
+      "from_compute": 143,
+      "gbs": 0.5,
+      "nodes_per_compute": 96.0,
+      "to_compute": 206
+     },
+     "matmul": {
+      "bytes_per_compute_MB": 16231.59,
+      "commands_per_compute": 893.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 3.8559,
+      "exec_ms_per_compute": 11.8475,
+      "from_compute": 143,
+      "gbs": 1370.0,
+      "nodes_per_compute": 1073.0,
+      "to_compute": 206
+     },
+     "other": {
+      "bytes_per_compute_MB": 219.22,
+      "commands_per_compute": 1112.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 6.0236,
+      "exec_ms_per_compute": 11.9371,
+      "from_compute": 143,
+      "gbs": 18.4,
+      "nodes_per_compute": 5651.9,
+      "to_compute": 206
+     },
+     "recurrent": {
+      "bytes_per_compute_MB": 19.29,
+      "commands_per_compute": 286.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 1.1315,
+      "exec_ms_per_compute": 2.9241,
+      "from_compute": 143,
+      "gbs": 6.6,
+      "nodes_per_compute": 528.0,
+      "to_compute": 206
+     }
+    },
+    "w32": {
+     "attention": {
+      "bytes_per_compute_MB": 138.22,
+      "commands_per_compute": 48.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 0.2913,
+      "exec_ms_per_compute": 1.7749,
+      "from_compute": 174,
+      "gbs": 77.9,
+      "nodes_per_compute": 48.0,
+      "to_compute": 206
+     },
+     "kv_write": {
+      "bytes_per_compute_MB": 0.39,
+      "commands_per_compute": 75.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 0.2948,
+      "exec_ms_per_compute": 0.7867,
+      "from_compute": 174,
+      "gbs": 0.5,
+      "nodes_per_compute": 96.0,
+      "to_compute": 206
+     },
+     "matmul": {
+      "bytes_per_compute_MB": 16230.75,
+      "commands_per_compute": 893.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 3.8549,
+      "exec_ms_per_compute": 11.7412,
+      "from_compute": 174,
+      "gbs": 1382.4,
+      "nodes_per_compute": 1073.0,
+      "to_compute": 206
+     },
+     "other": {
+      "bytes_per_compute_MB": 208.53,
+      "commands_per_compute": 1112.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 6.0249,
+      "exec_ms_per_compute": 11.9081,
+      "from_compute": 174,
+      "gbs": 17.5,
+      "nodes_per_compute": 5650.0,
+      "to_compute": 206
+     },
+     "recurrent": {
+      "bytes_per_compute_MB": 19.17,
+      "commands_per_compute": 286.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 1.1318,
+      "exec_ms_per_compute": 2.9405,
+      "from_compute": 174,
+      "gbs": 6.5,
+      "nodes_per_compute": 528.0,
+      "to_compute": 206
+     }
+    },
+    "w64": {
+     "attention": {
+      "bytes_per_compute_MB": 235.55,
+      "commands_per_compute": 48.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 0.2923,
+      "exec_ms_per_compute": 2.804,
+      "from_compute": 142,
+      "gbs": 84.0,
+      "nodes_per_compute": 48.0,
+      "to_compute": 206
+     },
+     "kv_write": {
+      "bytes_per_compute_MB": 6.69,
+      "commands_per_compute": 75.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 0.2983,
+      "exec_ms_per_compute": 0.7928,
+      "from_compute": 142,
+      "gbs": 8.4,
+      "nodes_per_compute": 96.0,
+      "to_compute": 206
+     },
+     "matmul": {
+      "bytes_per_compute_MB": 16511.39,
+      "commands_per_compute": 893.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 3.8881,
+      "exec_ms_per_compute": 20.7912,
+      "from_compute": 142,
+      "gbs": 794.2,
+      "nodes_per_compute": 1073.0,
+      "to_compute": 206
+     },
+     "other": {
+      "bytes_per_compute_MB": 3784.92,
+      "commands_per_compute": 1112.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 6.074,
+      "exec_ms_per_compute": 17.7098,
+      "from_compute": 142,
+      "gbs": 213.7,
+      "nodes_per_compute": 5653.8,
+      "to_compute": 206
+     },
+     "recurrent": {
+      "bytes_per_compute_MB": 59.97,
+      "commands_per_compute": 286.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 1.1472,
+      "exec_ms_per_compute": 3.0954,
+      "from_compute": 142,
+      "gbs": 19.4,
+      "nodes_per_compute": 528.0,
+      "to_compute": 206
+     }
+    },
+    "w8": {
+     "attention": {
+      "bytes_per_compute_MB": 138.22,
+      "commands_per_compute": 48.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 0.2899,
+      "exec_ms_per_compute": 1.7811,
+      "from_compute": 198,
+      "gbs": 77.6,
+      "nodes_per_compute": 48.0,
+      "to_compute": 206
+     },
+     "kv_write": {
+      "bytes_per_compute_MB": 0.39,
+      "commands_per_compute": 75.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 0.2933,
+      "exec_ms_per_compute": 0.7866,
+      "from_compute": 198,
+      "gbs": 0.5,
+      "nodes_per_compute": 96.0,
+      "to_compute": 206
+     },
+     "matmul": {
+      "bytes_per_compute_MB": 16230.75,
+      "commands_per_compute": 893.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 3.8465,
+      "exec_ms_per_compute": 11.7397,
+      "from_compute": 198,
+      "gbs": 1382.5,
+      "nodes_per_compute": 1073.0,
+      "to_compute": 206
+     },
+     "other": {
+      "bytes_per_compute_MB": 208.53,
+      "commands_per_compute": 1112.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 6.0086,
+      "exec_ms_per_compute": 11.8985,
+      "from_compute": 198,
+      "gbs": 17.5,
+      "nodes_per_compute": 5650.0,
+      "to_compute": 206
+     },
+     "recurrent": {
+      "bytes_per_compute_MB": 19.17,
+      "commands_per_compute": 286.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 1.1325,
+      "exec_ms_per_compute": 3.1083,
+      "from_compute": 198,
+      "gbs": 6.2,
+      "nodes_per_compute": 528.0,
+      "to_compute": 206
+     }
+    }
+   },
+   "records": 400,
+   "tail": {
+    "after_compute": 143,
+    "big_computes_in_tail": [
+     140,
+     141,
+     142,
+     143
+    ],
+    "computes": 63,
+    "first_steps_ms": [
+     29.204,
+     29.764,
+     29.288,
+     1140.926,
+     934.141,
+     926.482,
+     1047.448,
+     37.649
+    ],
+    "last_big_compute": 143,
+    "median_step_ms": 29.207
+   },
+   "target_ctx": 1
+  },
+  "sweep-x-cls-d0-r2": {
+   "E": {
+    "tail": 29.594,
+    "w32": 29.413,
+    "w64": 45.496,
+    "w8": 28.866
+   },
+   "K": {
+    "tail": 11.716,
+    "w32": 11.752,
+    "w64": 11.805,
+    "w8": 11.68
+   },
+   "computes_total": 206,
+   "cumulative": {
+    "attention": {
+     "commands_total": 9840,
+     "exec_ms_per_compute_cumulative": 4.558
+    },
+    "kv_write": {
+     "commands_total": 15375,
+     "exec_ms_per_compute_cumulative": 0.783
+    },
+    "matmul": {
+     "commands_total": 183065,
+     "exec_ms_per_compute_cumulative": 44.3594
+    },
+    "other": {
+     "commands_total": 227961,
+     "exec_ms_per_compute_cumulative": 33.2562
+    },
+    "recurrent": {
+     "commands_total": 58630,
+     "exec_ms_per_compute_cumulative": 3.6169
+    }
+   },
+   "nodes_per_compute": {
+    "1": 5631.9
+   },
+   "per_class": {
+    "tail": {
+     "attention": {
+      "bytes_per_compute_MB": 138.51,
+      "commands_per_compute": 48.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 0.2904,
+      "exec_ms_per_compute": 1.7975,
+      "from_compute": 143,
+      "gbs": 77.1,
+      "nodes_per_compute": 48.0,
+      "to_compute": 206
+     },
+     "kv_write": {
+      "bytes_per_compute_MB": 0.41,
+      "commands_per_compute": 75.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 0.2989,
+      "exec_ms_per_compute": 0.7644,
+      "from_compute": 143,
+      "gbs": 0.5,
+      "nodes_per_compute": 96.0,
+      "to_compute": 206
+     },
+     "matmul": {
+      "bytes_per_compute_MB": 16231.59,
+      "commands_per_compute": 893.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 3.9486,
+      "exec_ms_per_compute": 11.9142,
+      "from_compute": 143,
+      "gbs": 1362.4,
+      "nodes_per_compute": 1073.0,
+      "to_compute": 206
+     },
+     "other": {
+      "bytes_per_compute_MB": 219.22,
+      "commands_per_compute": 1112.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 6.0411,
+      "exec_ms_per_compute": 12.0059,
+      "from_compute": 143,
+      "gbs": 18.3,
+      "nodes_per_compute": 5651.9,
+      "to_compute": 206
+     },
+     "recurrent": {
+      "bytes_per_compute_MB": 19.29,
+      "commands_per_compute": 286.0,
+      "computes_advanced": 63,
+      "encode_ms_per_compute": 1.1371,
+      "exec_ms_per_compute": 3.112,
+      "from_compute": 143,
+      "gbs": 6.2,
+      "nodes_per_compute": 528.0,
+      "to_compute": 206
+     }
+    },
+    "w32": {
+     "attention": {
+      "bytes_per_compute_MB": 138.22,
+      "commands_per_compute": 48.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 0.2913,
+      "exec_ms_per_compute": 1.7834,
+      "from_compute": 174,
+      "gbs": 77.5,
+      "nodes_per_compute": 48.0,
+      "to_compute": 206
+     },
+     "kv_write": {
+      "bytes_per_compute_MB": 0.39,
+      "commands_per_compute": 75.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 0.2989,
+      "exec_ms_per_compute": 0.7621,
+      "from_compute": 174,
+      "gbs": 0.5,
+      "nodes_per_compute": 96.0,
+      "to_compute": 206
+     },
+     "matmul": {
+      "bytes_per_compute_MB": 16230.75,
+      "commands_per_compute": 893.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 3.9884,
+      "exec_ms_per_compute": 11.8006,
+      "from_compute": 174,
+      "gbs": 1375.4,
+      "nodes_per_compute": 1073.0,
+      "to_compute": 206
+     },
+     "other": {
+      "bytes_per_compute_MB": 208.53,
+      "commands_per_compute": 1112.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 6.0379,
+      "exec_ms_per_compute": 11.9591,
+      "from_compute": 174,
+      "gbs": 17.4,
+      "nodes_per_compute": 5650.0,
+      "to_compute": 206
+     },
+     "recurrent": {
+      "bytes_per_compute_MB": 19.17,
+      "commands_per_compute": 286.0,
+      "computes_advanced": 32,
+      "encode_ms_per_compute": 1.1356,
+      "exec_ms_per_compute": 3.1081,
+      "from_compute": 174,
+      "gbs": 6.2,
+      "nodes_per_compute": 528.0,
+      "to_compute": 206
+     }
+    },
+    "w64": {
+     "attention": {
+      "bytes_per_compute_MB": 235.55,
+      "commands_per_compute": 48.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 0.2914,
+      "exec_ms_per_compute": 2.8123,
+      "from_compute": 142,
+      "gbs": 83.8,
+      "nodes_per_compute": 48.0,
+      "to_compute": 206
+     },
+     "kv_write": {
+      "bytes_per_compute_MB": 6.69,
+      "commands_per_compute": 75.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 0.3025,
+      "exec_ms_per_compute": 0.7707,
+      "from_compute": 142,
+      "gbs": 8.7,
+      "nodes_per_compute": 96.0,
+      "to_compute": 206
+     },
+     "matmul": {
+      "bytes_per_compute_MB": 16511.39,
+      "commands_per_compute": 893.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 3.9743,
+      "exec_ms_per_compute": 20.8535,
+      "from_compute": 142,
+      "gbs": 791.8,
+      "nodes_per_compute": 1073.0,
+      "to_compute": 206
+     },
+     "other": {
+      "bytes_per_compute_MB": 3784.92,
+      "commands_per_compute": 1112.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 6.0866,
+      "exec_ms_per_compute": 17.7788,
+      "from_compute": 142,
+      "gbs": 212.9,
+      "nodes_per_compute": 5653.8,
+      "to_compute": 206
+     },
+     "recurrent": {
+      "bytes_per_compute_MB": 59.97,
+      "commands_per_compute": 286.0,
+      "computes_advanced": 64,
+      "encode_ms_per_compute": 1.1502,
+      "exec_ms_per_compute": 3.2804,
+      "from_compute": 142,
+      "gbs": 18.3,
+      "nodes_per_compute": 528.0,
+      "to_compute": 206
+     }
+    },
+    "w8": {
+     "attention": {
+      "bytes_per_compute_MB": 138.22,
+      "commands_per_compute": 48.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 0.2936,
+      "exec_ms_per_compute": 1.7835,
+      "from_compute": 198,
+      "gbs": 77.5,
+      "nodes_per_compute": 48.0,
+      "to_compute": 206
+     },
+     "kv_write": {
+      "bytes_per_compute_MB": 0.39,
+      "commands_per_compute": 75.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 0.2979,
+      "exec_ms_per_compute": 0.759,
+      "from_compute": 198,
+      "gbs": 0.5,
+      "nodes_per_compute": 96.0,
+      "to_compute": 206
+     },
+     "matmul": {
+      "bytes_per_compute_MB": 16230.75,
+      "commands_per_compute": 893.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 3.9106,
+      "exec_ms_per_compute": 11.7596,
+      "from_compute": 198,
+      "gbs": 1380.2,
+      "nodes_per_compute": 1073.0,
+      "to_compute": 206
+     },
+     "other": {
+      "bytes_per_compute_MB": 208.53,
+      "commands_per_compute": 1112.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 6.0433,
+      "exec_ms_per_compute": 11.8649,
+      "from_compute": 198,
+      "gbs": 17.6,
+      "nodes_per_compute": 5650.0,
+      "to_compute": 206
+     },
+     "recurrent": {
+      "bytes_per_compute_MB": 19.17,
+      "commands_per_compute": 286.0,
+      "computes_advanced": 8,
+      "encode_ms_per_compute": 1.1343,
+      "exec_ms_per_compute": 2.6986,
+      "from_compute": 198,
+      "gbs": 7.1,
+      "nodes_per_compute": 528.0,
+      "to_compute": 206
+     }
+    }
+   },
+   "records": 400,
+   "tail": {
+    "after_compute": 143,
+    "big_computes_in_tail": [
+     140,
+     141,
+     142,
+     143
+    ],
+    "computes": 63,
+    "first_steps_ms": [
+     29.01,
+     28.45,
+     29.638,
+     1140.271,
+     933.684,
+     926.873,
+     1047.308,
+     37.972
+    ],
+    "last_big_compute": 143,
+    "median_step_ms": 29.416
+   },
+   "target_ctx": 1
+  }
+ },
+ "class_summary": {
+  "sweep-x-cls-d0": {
+   "fusion_last": {
+    "RMS_NORM+MUL+152": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+47 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+94 ADD+SCALE+188 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+47 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+39 CONT+ADD+CPY+6 UNARY+MUL+46",
+    "RMS_NORM+MUL+153": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+190 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+39 CONT+ADD+CPY+6 UNARY+MUL+47",
+    "RMS_NORM+MUL+154": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+    "RMS_NORM+MUL+155": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+195 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+41 CONT+ADD+CPY+6 UNARY+MUL+49",
+    "RMS_NORM+MUL+156": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+49 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+98 ADD+SCALE+196 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+49 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+41 CONT+ADD+CPY+6 UNARY+MUL+50",
+    "RMS_NORM+MUL+2": "ADD+SCALE+1",
+    "install": "status=1 patterns=70 fusion_disable_env=unset"
+   },
+   "target": {
+    "_sum_serialized_ms_per_compute": 29.314,
+    "attention": {
+     "bytes_per_compute_MB": 138.22,
+     "commands_per_compute": 48.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 1.7811,
+     "gbs": 77.6,
+     "nodes_per_compute": 48.0,
+     "share_pct": 6.1,
+     "window_computes": 8
+    },
+    "kv_write": {
+     "bytes_per_compute_MB": 0.39,
+     "commands_per_compute": 75.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 0.7866,
+     "gbs": 0.5,
+     "nodes_per_compute": 96.0,
+     "share_pct": 2.7,
+     "window_computes": 8
+    },
+    "matmul": {
+     "bytes_per_compute_MB": 16230.75,
+     "commands_per_compute": 893.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 11.7397,
+     "gbs": 1382.5,
+     "nodes_per_compute": 1073.0,
+     "share_pct": 40.0,
+     "window_computes": 8
+    },
+    "other": {
+     "bytes_per_compute_MB": 208.53,
+     "commands_per_compute": 1112.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 11.8985,
+     "gbs": 17.5,
+     "nodes_per_compute": 5650.0,
+     "share_pct": 40.6,
+     "window_computes": 8
+    },
+    "recurrent": {
+     "bytes_per_compute_MB": 19.17,
+     "commands_per_compute": 286.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 3.1083,
+     "gbs": 6.2,
+     "nodes_per_compute": 528.0,
+     "share_pct": 10.6,
+     "window_computes": 8
+    }
+   },
+   "window": 8
+  },
+  "sweep-x-cls-d0-r2": {
+   "fusion_last": {
+    "RMS_NORM+MUL+153": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+190 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+39 CONT+ADD+CPY+6 UNARY+MUL+47",
+    "RMS_NORM+MUL+154": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+    "RMS_NORM+MUL+155": "UNARY+ADD+ARGSORT+GET_ROWS+SUM_ROWS+SCALE+DIV+SCALE+48 MUL+ADD+ADD+ADD+ADD+ADD+ADD+ADD+96 ADD+SCALE+192 SCALE+UNARY+UNARY+SCALE+SCALE+UNARY+MUL+SCALE+MUL+48 UNARY+MUL+SUB+UNARY+MUL+ADD+96 SUB+CONT+GET_ROWS+CONT+ADD+CPY+40 CONT+ADD+CPY+6 UNARY+MUL+48",
+    "RMS_NORM+MUL+2": "ADD+SCALE+1",
+    "install": "status=1 patterns=70 fusion_disable_env=unset"
+   },
+   "target": {
+    "_sum_serialized_ms_per_compute": 28.866,
+    "attention": {
+     "bytes_per_compute_MB": 138.22,
+     "commands_per_compute": 48.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 1.7835,
+     "gbs": 77.5,
+     "nodes_per_compute": 48.0,
+     "share_pct": 6.2,
+     "window_computes": 8
+    },
+    "kv_write": {
+     "bytes_per_compute_MB": 0.39,
+     "commands_per_compute": 75.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 0.759,
+     "gbs": 0.5,
+     "nodes_per_compute": 96.0,
+     "share_pct": 2.6,
+     "window_computes": 8
+    },
+    "matmul": {
+     "bytes_per_compute_MB": 16230.75,
+     "commands_per_compute": 893.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 11.7596,
+     "gbs": 1380.2,
+     "nodes_per_compute": 1073.0,
+     "share_pct": 40.7,
+     "window_computes": 8
+    },
+    "other": {
+     "bytes_per_compute_MB": 208.53,
+     "commands_per_compute": 1112.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 11.8649,
+     "gbs": 17.6,
+     "nodes_per_compute": 5650.0,
+     "share_pct": 41.1,
+     "window_computes": 8
+    },
+    "recurrent": {
+     "bytes_per_compute_MB": 19.17,
+     "commands_per_compute": 286.0,
+     "computes_total": 206,
+     "exec_ms_per_compute": 2.6986,
+     "gbs": 7.1,
+     "nodes_per_compute": 528.0,
+     "share_pct": 9.3,
+     "window_computes": 8
+    }
+   },
+   "window": 8
+  }
+ },
+ "class_summary_agrees_with_records": true,
+ "class_table": {
+  "attention": {
+   "bytes_per_compute_MB": 138.51,
+   "commands_per_compute": 48.0,
+   "encode_ms_per_compute": 0.291,
+   "exec_ms_per_compute": 1.793,
+   "gbs": 77.25,
+   "nodes_per_compute": 48.0,
+   "share_pct": 6.091
+  },
+  "kv_write": {
+   "bytes_per_compute_MB": 0.41,
+   "commands_per_compute": 75.0,
+   "encode_ms_per_compute": 0.297,
+   "exec_ms_per_compute": 0.776,
+   "gbs": 0.5,
+   "nodes_per_compute": 96.0,
+   "share_pct": 2.636
+  },
+  "matmul": {
+   "bytes_per_compute_MB": 16231.59,
+   "commands_per_compute": 893.0,
+   "encode_ms_per_compute": 3.902,
+   "exec_ms_per_compute": 11.881,
+   "gbs": 1366.2,
+   "nodes_per_compute": 1073.0,
+   "share_pct": 40.358
+  },
+  "other": {
+   "bytes_per_compute_MB": 219.22,
+   "commands_per_compute": 1112.0,
+   "encode_ms_per_compute": 6.032,
+   "exec_ms_per_compute": 11.971,
+   "gbs": 18.35,
+   "nodes_per_compute": 5651.9,
+   "share_pct": 40.664
+  },
+  "recurrent": {
+   "bytes_per_compute_MB": 19.29,
+   "commands_per_compute": 286.0,
+   "encode_ms_per_compute": 1.134,
+   "exec_ms_per_compute": 3.018,
+   "gbs": 6.4,
+   "nodes_per_compute": 528.0,
+   "share_pct": 10.252
+  }
+ },
+ "created_at": "2026-12-11T15:08:10.920Z",
+ "ended_at": "2026-12-12T00:17:09.951Z",
+ "explicit_log": false,
+ "hypothesis": "holds (E >= 60 % of T)",
+ "invalid_because": [],
+ "is_rerun": false,
+ "job": "job_yay05byk7p911yc",
+ "job_name": "skippy-inkling2-m3uns-c2-m3ultra-e56817b4c437",
+ "kind": "m3uns-profile",
+ "label": "measured",
+ "log_bytes": 241029,
+ "log_sha256": "bf7f020bad49667eb12e4f87a1641f6773b65b96e9d49a7618bd7ad96dc8054b",
+ "machine": "macstudio-4f19n3",
+ "node": null,
+ "pipe": {
+  "since_wake_ms": 0.297,
+  "wake_ms": 24.651,
+  "wall_ms": 24.947,
+  "wall_ms_median": 24.918
+ },
+ "pipe_runs": {
+  "sweep-x-pipe-d0": {
+   "computes": 206,
+   "detail_segments": 0,
+   "first_compute": 143,
+   "last_compute": 205,
+   "n_cb": 1,
+   "nodes": 11473,
+   "off_median_steps": 0,
+   "records": 206,
+   "since_wake_ms": 0.299,
+   "steps": 63,
+   "steps_kept": 63,
+   "target_ctx": 1,
+   "wake_ms": 24.632,
+   "wake_ms_median": 24.775,
+   "wall_ms": 24.931,
+   "wall_ms_max": 40.915,
+   "wall_ms_median": 24.966
+  },
+  "sweep-x-pipe-d0-r2": {
+   "computes": 206,
+   "detail_segments": 0,
+   "first_compute": 143,
+   "last_compute": 205,
+   "n_cb": 1,
+   "nodes": 11473,
+   "off_median_steps": 0,
+   "records": 206,
+   "since_wake_ms": 0.295,
+   "steps": 63,
+   "steps_kept": 63,
+   "target_ctx": 1,
+   "wake_ms": 24.669,
+   "wake_ms_median": 24.673,
+   "wall_ms": 24.964,
+   "wall_ms_max": 41.108,
+   "wall_ms_median": 24.869
+  }
+ },
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-12T00:31:08Z",
+ "rerun_of": null,
+ "result_file": "m3uns-c2-m3ultra-e56817b4c437.json",
+ "round": 2,
+ "source_log": "job-logs/job_yay05byk7p911yc.log",
+ "standing_tps_m3ultra_nospec": 40.432,
+ "started_at": "2026-12-11T23:35:15.562Z",
+ "tok_s": {
+  "instrumented_runs": {
+   "sweep-x-cls-d0": 20.291,
+   "sweep-x-cls-d0-r2": 20.449,
+   "sweep-x-pipe-d0": 40.369,
+   "sweep-x-pipe-d0-r2": 40.655
+  },
+  "uninstrumented_mean": 40.43,
+  "uninstrumented_runs": {
+   "sweep-d0": 40.226,
+   "sweep-d0-r2": 40.163,
+   "sweep-d0-r3": 40.399,
+   "sweep-d0-r4": 40.372,
+   "sweep-d0-r5": 41.022,
+   "sweep-d0-r6": 40.401
+  },
+  "uninstrumented_spread_pct": 2.126,
+  "warmup_tps": 132.348
+ },
+ "v1": [
+  [
+   "ab rc=0",
+   true
+  ],
+  [
+   "done (failed arms: 0)",
+   true
+  ],
+  [
+   "no FATAL line",
+   true
+  ]
+ ],
+ "v2": {
+  "checks": [
+   [
+    "the reference ids in every run (6 + 2 + 2 + the warm-up)",
+    true
+   ],
+   [
+    "3 repetitions per run",
+    true
+   ],
+   [
+    "every run served by the candidate binary at its depth",
+    true
+   ],
+   [
+    "RECORDS: OPPROFILE > 0 in each cls run",
+    true
+   ],
+   [
+    "RECORDS: OPPIPE > 0 in each pipe run",
+    true
+   ],
+   [
+    "a CLASS summary with a target context per cls run",
+    true
+   ],
+   [
+    "the KNOBPROOF cg_oh line of every plain run",
+    true
+   ]
+  ],
+  "class_blocks": 2,
+  "ids_per_run": {
+   "sweep-d0": [
+    "280359ac9279c7e0"
+   ],
+   "sweep-d0-r2": [
+    "280359ac9279c7e0"
+   ],
+   "sweep-d0-r3": [
+    "280359ac9279c7e0"
+   ],
+   "sweep-d0-r4": [
+    "280359ac9279c7e0"
+   ],
+   "sweep-d0-r5": [
+    "280359ac9279c7e0"
+   ],
+   "sweep-d0-r6": [
+    "280359ac9279c7e0"
+   ],
+   "sweep-x-cls-d0": [
+    "280359ac9279c7e0"
+   ],
+   "sweep-x-cls-d0-r2": [
+    "280359ac9279c7e0"
+   ],
+   "sweep-x-pipe-d0": [
+    "280359ac9279c7e0"
+   ],
+   "sweep-x-pipe-d0-r2": [
+    "280359ac9279c7e0"
+   ],
+   "warmup-sweep": [
+    "280359ac9279c7e0"
+   ]
+  },
+  "knobproof": {
+   "sweep-d0": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+   "sweep-d0-r2": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+   "sweep-d0-r3": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+   "sweep-d0-r4": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+   "sweep-d0-r5": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+   "sweep-d0-r6": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+   "sweep-x-cls-d0": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176 ; OPFUSION RMS_NORM+MUL+1",
+   "sweep-x-cls-d0-r2": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+   "sweep-x-pipe-d0": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+   "sweep-x-pipe-d0-r2": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176",
+   "warmup-sweep": "IQ2XXS_MV_TUNING variant=cg_oh smem=2176 selected=1 ; MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32_v2cg_oh nsg=2 nr0=4 smem=2176"
+  },
+  "records": {
+   "sweep-x-cls-d0 HOSTMARK": 0,
+   "sweep-x-cls-d0 OPCMD": 0,
+   "sweep-x-cls-d0 OPFUSION": 207,
+   "sweep-x-cls-d0 OPPIPE": 0,
+   "sweep-x-cls-d0 OPPROFILE ctx=": 1026,
+   "sweep-x-cls-d0-r2 HOSTMARK": 0,
+   "sweep-x-cls-d0-r2 OPCMD": 0,
+   "sweep-x-cls-d0-r2 OPFUSION": 207,
+   "sweep-x-cls-d0-r2 OPPIPE": 0,
+   "sweep-x-cls-d0-r2 OPPROFILE ctx=": 1026,
+   "sweep-x-pipe-d0 HOSTMARK": 0,
+   "sweep-x-pipe-d0 OPCMD": 0,
+   "sweep-x-pipe-d0 OPFUSION": 0,
+   "sweep-x-pipe-d0 OPPIPE": 206,
+   "sweep-x-pipe-d0 OPPROFILE ctx=": 0,
+   "sweep-x-pipe-d0-r2 HOSTMARK": 0,
+   "sweep-x-pipe-d0-r2 OPCMD": 0,
+   "sweep-x-pipe-d0-r2 OPFUSION": 0,
+   "sweep-x-pipe-d0-r2 OPPIPE": 206,
+   "sweep-x-pipe-d0-r2 OPPROFILE ctx=": 0
+  },
+  "records_blocks": {
+   "sweep-x-cls-d0 HOSTMARK": 0,
+   "sweep-x-cls-d0 OPCMD": 0,
+   "sweep-x-cls-d0 OPFUSION": 30,
+   "sweep-x-cls-d0 OPPIPE": 0,
+   "sweep-x-cls-d0 OPPROFILE ctx=": 400,
+   "sweep-x-cls-d0-r2 HOSTMARK": 0,
+   "sweep-x-cls-d0-r2 OPCMD": 0,
+   "sweep-x-cls-d0-r2 OPFUSION": 30,
+   "sweep-x-cls-d0-r2 OPPIPE": 0,
+   "sweep-x-cls-d0-r2 OPPROFILE ctx=": 400,
+   "sweep-x-pipe-d0 HOSTMARK": 0,
+   "sweep-x-pipe-d0 OPCMD": 0,
+   "sweep-x-pipe-d0 OPFUSION": 0,
+   "sweep-x-pipe-d0 OPPIPE": 206,
+   "sweep-x-pipe-d0 OPPROFILE ctx=": 0,
+   "sweep-x-pipe-d0-r2 HOSTMARK": 0,
+   "sweep-x-pipe-d0-r2 OPCMD": 0,
+   "sweep-x-pipe-d0-r2 OPFUSION": 0,
+   "sweep-x-pipe-d0-r2 OPPIPE": 206,
+   "sweep-x-pipe-d0-r2 OPPROFILE ctx=": 0
+  },
+  "runs_present": [
+   "sweep-d0",
+   "sweep-d0-r2",
+   "sweep-d0-r3",
+   "sweep-d0-r4",
+   "sweep-d0-r5",
+   "sweep-d0-r6",
+   "sweep-x-cls-d0",
+   "sweep-x-cls-d0-r2",
+   "sweep-x-pipe-d0",
+   "sweep-x-pipe-d0-r2",
+   "warmup-sweep"
+  ],
+  "timeline_blocks": 2
+ },
+ "v3": {
+  "gave_up": false,
+  "label_note": null,
+  "load_at_end": 1.46,
+  "load_limit": 1.5,
+  "records_clean": true,
+  "settle": "[00:13:31] settle: 2032s after the build (>= 1500s, 1-min load 1.49 < 1.5); thermal record: No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;",
+  "settled_after_s": 2032,
+  "thermal_at_end": "No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;",
+  "thermal_at_start": "No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;"
+ },
+ "valid": true,
+ "window_computes": "tail"
+}

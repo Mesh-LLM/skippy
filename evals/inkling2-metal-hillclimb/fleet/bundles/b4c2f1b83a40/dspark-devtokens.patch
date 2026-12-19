@@ -1,0 +1,179 @@
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index ea30528..f266abb 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1205,6 +1205,9 @@ public:
+     std::vector<ggml_tensor *> t_candidates;
+ 
+     std::vector<ggml_tensor *> t_sampling_all;
++    // Skippy M5 Pro climb round 13: per batch row, a token the graph already sampled on the device (the
++    // Inkling2 DSpark recurrent head's first maximum); nullptr = the caller samples that row on the host
++    std::vector<ggml_tensor *> t_draft_tokens;
+ 
+     // [0] is the LLAMA_MOE_RANDOM_ROUTING input, the rest are views of it
+     std::vector<ggml_tensor *> t_moe_ids;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 6bee8d1..2175150 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1717,6 +1717,7 @@ void llm_graph_result::reset() {
+     t_sampled_logits.clear();
+     t_candidates.clear();
+     t_sampling_all.clear();
++    t_draft_tokens.clear();
+     t_moe_ids.clear();
+ 
+     params = {};
+@@ -1921,6 +1922,7 @@ void llm_graph_result::replace_with_stage_graph(
+     for (auto *& tensor : t_sampled_probs) retain_if_present(tensor);
+     for (auto *& tensor : t_sampled_logits) retain_if_present(tensor);
+     for (auto *& tensor : t_candidates) retain_if_present(tensor);
++    for (auto *& tensor : t_draft_tokens) retain_if_present(tensor);
+ 
+     // resolve_fused_ops() compares the backend of every fused node with the
+     // device of its layer. Fused nodes of layers outside this stage are not in
+@@ -5506,9 +5508,12 @@ void llm_graph_context::build_sampling() const {
+ 
+     std::map<llama_seq_id, std::vector<uint32_t>> sampling_rows;
+     uint32_t n_rows = 0;
++    // Skippy M5 Pro climb round 13: the batch row of every output row, for the device tokens
++    std::vector<uint32_t> output_rows;
+     for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
+         if (ubatch.output[i]) {
+             sampling_rows[ubatch.seq_id[i][0]].push_back(n_rows++);
++            output_rows.push_back(i);
+         }
+     }
+ 
+@@ -5542,6 +5547,21 @@ void llm_graph_context::build_sampling() const {
+             const uint32_t row    = active ? rows[i] : 0;
+             const int      i_out  = active ? 1       : 0;
+ 
++            // Skippy M5 Pro climb round 13: a token the graph already sampled on the device is read back as
++            // is (the chain never touches that row); a row without one stays with the caller
++            if (!res->t_draft_tokens.empty()) {
++                ggml_tensor * token = active ? res->t_draft_tokens[output_rows[row]] : nullptr;
++                if (token != nullptr) {
++                    res->t_sampled[row] = token;
++                    res->t_sampling_all.push_back(token);
++                    outs[1] = token;
++                    ggml_build_forward_select(gf, outs.data(), outs.size(), i_out);
++                } else {
++                    ggml_build_forward_select(gf, outs.data(), 1, 0);
++                }
++                continue;
++            }
++
+             ggml_tensor * logits_seq = ggml_view_1d(ctx0, logits_t, logits_t->ne[0], row * logits_t->nb[1]);
+             ggml_format_name(logits_seq, "logits_seq_%d_%u", seq_id, i);
+ 
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 6fb92f0..e9e4b47 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -2795,6 +2795,10 @@ int llama_context::decode(
+         // Copy backend sampling output if this ubatch produced any sampling tensors.
+         if (has_samplers && (!res->t_sampled.empty() || !res->t_sampled_probs.empty() || !res->t_sampled_logits.empty())) {
+             const auto seq_to_output_row = build_seq_to_output_row(ubatch, n_outputs_prev);
++            // Skippy M5 Pro climb round 13: a graph that carries its own tokens leaves rows without one to the caller
++            if (!res->t_draft_tokens.empty() && sampling.sampled.has_data()) {
++                std::fill_n(sampling.sampled.data + n_outputs_prev, n_outputs, LLAMA_TOKEN_NULL);
++            }
+             const auto stride = n_vocab;
+ 
+             // async copy the sampling data from the backend to the host
+diff --git a/src/models/inkling2-dspark.cpp b/src/models/inkling2-dspark.cpp
+index 83cdc6a..9fdd7f1 100644
+--- a/src/models/inkling2-dspark.cpp
++++ b/src/models/inkling2-dspark.cpp
+@@ -270,6 +270,12 @@ llama_model_dflash::graph_inkling2::graph_inkling2(const llm_graph_params & para
+     tie_rank = ggml_scale_bias(ctx0, tie_rank, -1.0f, hparams.n_vocab_unpadded);
+     auto * prev = ids;
+     const int64_t head_rows = prefix_rows ? prefix_rows : block;
++    // Skippy M5 Pro climb round 13: every head row's first maximum is already on the device; with one
++    // sequence per block each is a contiguous [1] tensor the context can read back for its caller
++    const bool draft_tokens = nb == 1;
++    if (draft_tokens) {
++        res->t_draft_tokens.assign(n_tokens, nullptr);
++    }
+     for (int64_t i = 1; i < head_rows; ++i) {
+         auto * col = build_inkling2_head(*this, model, prev, state, column(cur, i), column(base, i), context);
+         logits = ggml_concat(ctx0, logits, col, 1);
+@@ -278,6 +284,9 @@ llama_model_dflash::graph_inkling2::graph_inkling2(const llm_graph_params & para
+         auto * maximum = ggml_pool_1d(ctx0, valid, GGML_OP_POOL_MAX, valid->ne[0], 1, 0);
+         auto * is_max = ggml_scale_bias(ctx0, ggml_step(ctx0, ggml_sub(ctx0, ggml_repeat(ctx0, maximum, valid), valid)), -1.0f, 1.0f);
+         prev = ggml_argmax(ctx0, ggml_mul(ctx0, is_max, tie_rank));
++        if (draft_tokens) {
++            res->t_draft_tokens[i] = prev;
++        }
+     }
+     logits = ggml_reshape_3d(ctx0, logits, logits->ne[0], nb, head_rows);
+     logits = ggml_reshape_2d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, logits, 0, 2, 1, 3)), logits->ne[0], nb*head_rows);
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 2cbe03f..d5f566a 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1052,6 +1052,7 @@ protected:
+         bool    backend_sampling; // the block logits can be sampled on the backend
+         bool    dev_features;     // the target features can come from the target's device buffer
+         bool    nextn_masked;     // h_nextn is only read at the output rows
++        bool    backend_greedy = false; // a greedy chain (never applied when the graph carries the tokens)
+     };
+ 
+     common_speculative_impl_draft_dflash(const common_params_speculative & params, uint32_t n_seq,
+@@ -1126,7 +1127,11 @@ protected:
+         if (this->params.backend_sampling && opt.backend_sampling) {
+             for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+                 llama_sampler * chain = llama_sampler_chain_init(llama_sampler_chain_default_params());
+-                llama_sampler_chain_add(chain, llama_sampler_init_top_k(10));
++                if (opt.backend_greedy) {
++                    llama_sampler_chain_add(chain, llama_sampler_init_greedy());
++                } else {
++                    llama_sampler_chain_add(chain, llama_sampler_init_top_k(10));
++                }
+ 
+                 if (!llama_set_sampler(ctx_dft, seq_id, chain)) {
+                     SPC_WRN("backend offload failed for seq_id=%d; using CPU sampler\n", (int) seq_id);
+@@ -1412,6 +1417,8 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+     std::vector<llama_pos> context_pos;
+ 
+     bool device_anchor = false;
++    // Skippy M5 Pro climb round 13: the head's first maxima come back with the block (SKIPPY_DSPARK_DEVICE_TOKENS=1)
++    bool device_tokens = false;
+ 
+     common_speculative_impl_draft_dspark(const common_params_speculative & params, uint32_t n_seq)
+         : common_speculative_impl_draft_dflash(params, n_seq, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK)
+@@ -1458,9 +1465,16 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+ 
+         // anchor-first DSpark yields a full block_size draft tokens; the device buffer
+         // carries the committed context feature, LLAMA_DFLASH_DEV=0 falls back to host copies
++        // Skippy M5 Pro climb round 13 (knob, default unchanged): the recurrent head already picks the
++        // first maximum of every drafted row on the device; SKIPPY_DSPARK_DEVICE_TOKENS=1 gives the block
++        // a backend sampler slot so those tokens are read back instead of the host scanning the vocabulary
++        // once per drafted position
++        device_tokens = getenv("SKIPPY_DSPARK_DEVICE_TOKENS") != nullptr &&
++            std::strcmp(getenv("SKIPPY_DSPARK_DEVICE_TOKENS"), "1") == 0;
+         init({
+             /* .n_draft_max      = */ sample_from_anchor ? block_size : block_size - 1,
+-            /* .backend_sampling = */ !has_rnn_context,
++            /* .backend_sampling = */ !has_rnn_context || device_tokens,
++            /* .backend_greedy   = */ has_rnn_context && device_tokens,
+             /* .dev_features     = */ true,
+             /* .nextn_masked     = */ !has_rnn_context,
+         });
+@@ -1598,7 +1612,14 @@ public:
+                     break;
+                 }
+ 
+-                const llama_token sampled = common_sampler_sample(smpl, ctx_dft, idx, true);
++                llama_token sampled = LLAMA_TOKEN_NULL;
++                if (device_tokens) {
++                    // Skippy M5 Pro climb round 13: the recurrent head's first maximum comes back with the block
++                    sampled = llama_get_sampled_token_ith(ctx_dft, idx);
++                }
++                if (sampled == LLAMA_TOKEN_NULL) {
++                    sampled = common_sampler_sample(smpl, ctx_dft, idx, true);
++                }
+                 if (has_rnn_context) {
+                     // the recurrent head already picked the first maximum
+                     common_sampler_accept(smpl, sampled, true);

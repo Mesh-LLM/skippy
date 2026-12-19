@@ -1,0 +1,23 @@
+{
+ "created_at": "2026-12-09T00:33:02.317Z",
+ "ended_at": "2026-12-09T01:29:00.174Z",
+ "job": "job_r99bzyc32qbpnc6",
+ "job_name": "skippy-inkling2-fork-ablation-036fa842fe7f",
+ "kind": "other",
+ "last_line": "Press RETURN to continue ",
+ "log_bytes": 34736,
+ "log_sha256": "6a2b9f402da190bcd98af796a394bc883711b2f238772f41265996675a692c2d",
+ "machine": "macstudio-4f19n3",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T03:35:14Z",
+ "rerun_of": null,
+ "result_file": "fork-ablation-036fa842fe7f.json",
+ "source_log": "job-logs/job_r99bzyc32qbpnc6.log",
+ "started_at": "2026-12-09T01:14:38.572Z",
+ "tail": [
+  "100",
+  "peak in-use GPU system memory: 19.78 GiB",
+  "Note: No thermal warning level has been recorded Note: No performance warning level has been recorded Note: No CPU power status has been recorded ",
+  "=== end ===",
+  "Press RETURN to continue "
+ ]
+}

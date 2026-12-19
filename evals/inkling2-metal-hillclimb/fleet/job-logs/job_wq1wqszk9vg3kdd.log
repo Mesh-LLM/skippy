@@ -1,0 +1,247 @@
+[out] bootstrap: just present (/opt/homebrew/bin/just)
+[out] bootstrap: cmake present (/opt/homebrew/bin/cmake)
+[out] bootstrap: ninja present (/opt/homebrew/bin/ninja)
+[err] info: using existing install for 1.99.1-aarch64-apple-darwin
+[err] info: the active toolchain `1.99.1-aarch64-apple-darwin` has been installed
+[err] info: it's active because: overridden by '/Users/gi/Library/Application Support/jianyang/work/run_m5z8dvevdr459fn/workspace/skippy/rust-toolchain.toml'
+[out] cargo 1.99.1 (5f94df478 2026-08-27)
+[out] rustc 1.99.1 (58cf8f9c3 2026-10-13)
+[out] just 1.59.0
+[out] cmake version 4.4.4
+[out] Xcode 27.1
+[out] Build version 27A9275
+[out] FAVEC_NODE model=Mac13,2 cpu=Apple M1 Ultra mem=137438953472 gpucores=48 load=[1.11 1.25 1.51]
+[out] [14:30:45] thermal record at start: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] [14:30:45] preparing the pinned llama.cpp tree
+[out] [14:31:26] applying the kept stack: 20 patches (16 backend + 4 drafter)
+[out] FAVEC_STACK patches=20 fa_vec_hunks=0 tuning_diff_files=0 tree=a084485add
+[out] FAVEC_BUILD rc=0 seconds=34 rpath=dyld[78221]: <C220EE09-BE08-3681-A522-6E8D48BA3DA0> /Users/gi/Library/Application Support/jianyang/work/run_m5z8dvevdr459fn/artifacts/llama-build/bin/libggml-metal.1.0.0.dylib
+[out] [14:32:01] args: fa-vec --dtype q4_0 --dk 128; settling 60s after the build (load 6.98 2.89 2.10)
+[out] [14:33:01] sweep started (load 3.84 2.73 2.09; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;)
+[out] FAVEC_FAMILY n=7
+[out] FAVEC_TOKEN name=GGML_METAL_DEVICE_M1_ULTRA
+[out] FAVEC_RC rc=0 seconds=332 cells=36 dropped=0
+[out] FAVEC_ROW     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, -1, 0 }, { 1, 4 } },
+[out] FAVEC_ROW     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, -1, 1 }, { 2, 4 } },
+[out] FAVEC_ROW     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, 1, 1 }, { 1, 4 } },
+[out] FAVEC_ROW     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, 1, 2 }, { 1, 4 } },
+[out] FAVEC_ROW     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, 1, 4 }, { 1, 4 } },
+[out] FAVEC_SWEEP_LOG_BEGIN
+[out] ggml_metal_device_init: tensor API disabled for pre-M5 and pre-A19 devices
+[out] ggml_metal_library_init: using embedded metal library
+[out] ggml_metal_library_compile_all: compiled 'cachegen' library in 0.081 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_aux' library in 0.543 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_f16' library in 2.090 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_f32' library in 1.226 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_q4_0' library in 2.281 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_q4_1' library in 1.376 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_q5_0' library in 1.288 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_q5_1' library in 1.297 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_q8_0' library in 2.089 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_tensor' library in 0.061 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_vec_f16' library in 3.672 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_vec_f32' library in 0.806 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_vec_q4_0' library in 3.438 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_vec_q4_1' library in 3.517 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_vec_q5_0' library in 3.171 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_vec_q5_1' library in 3.213 sec
+[out] ggml_metal_library_compile_all: compiled 'fa_vec_q8_0' library in 3.534 sec
+[out] ggml_metal_library_compile_all: compiled 'mul_mv' library in 3.671 sec
+[out] ggml_metal_library_compile_all: compiled 'mul_mv_mma' library in 1.880 sec
+[out] ggml_metal_library_compile_all: compiled 'mul_mm' library in 1.947 sec
+[out] ggml_metal_library_compile_all: compiled 'quantize' library in 0.678 sec
+[out] ggml_metal_library_compile_all: compiled 'softmax' library in 3.167 sec
+[out] ggml_metal_library_compile_all: compiled 'norm' library in 1.293 sec
+[out] ggml_metal_library_compile_all: compiled 'unary' library in 3.434 sec
+[out] ggml_metal_library_compile_all: compiled 'binbcast' library in 1.283 sec
+[out] ggml_metal_library_compile_all: compiled 'reduce' library in 0.071 sec
+[out] ggml_metal_library_compile_all: compiled 'tri' library in 0.137 sec
+[out] ggml_metal_library_compile_all: compiled 'ssm' library in 1.411 sec
+[out] ggml_metal_library_compile_all: compiled 'wkv' library in 0.068 sec
+[out] ggml_metal_library_compile_all: compiled 'gated_delta_net' library in 0.084 sec
+[out] ggml_metal_library_compile_all: compiled 'solve_tri' library in 3.209 sec
+[out] ggml_metal_library_compile_all: compiled 'rope' library in 0.100 sec
+[out] ggml_metal_library_compile_all: compiled 'conv' library in 1.943 sec
+[out] ggml_metal_library_compile_all: compiled 'upscale' library in 0.078 sec
+[out] ggml_metal_library_compile_all: compiled 'argsort' library in 0.135 sec
+[out] ggml_metal_library_compile_all: compiled 'pool' library in 0.677 sec
+[out] ggml_metal_library_compile_all: compiled 'misc' library in 0.217 sec
+[out] ggml_metal_library_compile_all: loaded 37 libraries from embedded data in 3.672 sec (max single = 3.672 sec)
+[out] ggml_metal_rsets_init: creating a residency set collection (keep_alive = 180 s)
+[out] ggml_metal_device_init: GPU name:   MTL0 (Apple M1 Ultra)
+[out] ggml_metal_device_init: GPU family: MTLGPUFamilyApple7  (1007)
+[out] ggml_metal_device_init: GPU family: MTLGPUFamilyMetal4  (5002)
+[out] ggml_metal_device_init: simdgroup reduction   = true
+[out] ggml_metal_device_init: simdgroup matrix mul. = true
+[out] ggml_metal_device_init: has unified memory    = true
+[out] ggml_metal_device_init: has bfloat            = true
+[out] ggml_metal_device_init: has tensor            = false
+[out] ggml_metal_device_init: use residency sets    = true
+[out] ggml_metal_device_init: use shared buffers    = true
+[out] ggml_metal_device_init: recommendedMaxWorkingSetSize  = 115448.73 MB
+[out] ggml_metal_init: allocating
+[out] ggml_metal_init: found device: Apple M1 Ultra
+[out] ggml_metal_init: picking default device: Apple M1 Ultra
+[out] ggml_metal_init: use fusion         = true
+[out] ggml_metal_init: use concurrency    = true
+[out] ggml_metal_init: use graph optimize = true
+[out] device: MTL0 (Apple M1 Ultra)
+[out] seed=1234 reps=7 cooldown=on (drift=0.10 eps=0.03 max_wait=120s max_retry=2)
+[out] device token: GGML_METAL_DEVICE_M1_ULTRA
+[out] 
+[out] ### dtype=q4_0
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32      0x1059ac610 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_reduce', name = 'kernel_flash_attn_ext_vec_reduce_dv=128_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_reduce_dv=128_nwg=32      0x1059aef10 | th_max = 1024 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne2', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32      0x1059a0590 | th_max =  448 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne2', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32      0x1059a9c90 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne4', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32     0x76bb194000 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne1', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32     0x76bb194300 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne4', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32     0x76bb194600 | th_max =  448 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne4', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32     0x76bb194900 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne2', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32     0x76bb194c00 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne1', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=1_nwg=32     0x76bb194f00 | th_max =  384 | th_width =   32
+[out] # noise dk=128 dv=128 ne11=2048 ne01=1 spread=1.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=2048 ne01=1:  Q1NE1=90.1  Q2NE1=196.1  Q4NE1=472.5  Q1NE2=84.8  Q2NE2=110.2  Q4NE2=271.4  Q1NE4=68.9*  Q2NE4=90.6  Q4NE4=239.9  => Q1,NE4  1.31x
+[out] # noise dk=128 dv=128 ne11=2048 ne01=2 spread=1.9%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=2048 ne01=2:  Q1NE1=142.9  Q2NE1=228.4  Q4NE1=480.4  Q1NE2=136.9  Q2NE2=145.2  Q4NE2=275.1  Q1NE4=93.8*  Q2NE4=107.9  Q4NE4=246.1  => Q1,NE4  1.52x
+[out] # noise dk=128 dv=128 ne11=2048 ne01=3 spread=1.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=2048 ne01=3:  Q1NE1=189.5  Q2NE1=344.3  Q4NE1=504.4  Q1NE2=186.5  Q2NE2=213.1  Q4NE2=300.2  Q1NE4=131.5*  Q2NE4=156.7  Q4NE4=326.4  => Q1,NE4  1.44x
+[out] # noise dk=128 dv=128 ne11=2048 ne01=4 spread=1.4%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=2048 ne01=4:  Q1NE1=231.7  Q2NE1=354.8  Q4NE1=513.6  Q1NE2=238.4  Q2NE2=230.2  Q4NE2=376.5  Q1NE4=162.6*  Q2NE4=169.8  Q4NE4=352.9  => Q1,NE4  1.43x
+[out] # noise dk=128 dv=128 ne11=2048 ne01=5 spread=0.7%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=2048 ne01=5:  Q1NE1=268.5  Q2NE1=487.6  Q4NE1=874.8  Q1NE2=271.2  Q2NE2=307.2  Q4NE2=572.2  Q1NE4=190.1*  Q2NE4=216.4  Q4NE4=540.9  => Q1,NE4  1.41x
+[out] # noise dk=128 dv=128 ne11=2048 ne01=6 spread=1.6%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=2048 ne01=6:  Q1NE1=314.4  Q2NE1=499.5  Q4NE1=882.6  Q1NE2=325.0  Q2NE2=322.3  Q4NE2=578.1  Q1NE4=223.1*  Q2NE4=233.3  Q4NE4=534.7  => Q1,NE4  1.41x
+[out] # noise dk=128 dv=128 ne11=2048 ne01=7 spread=0.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=2048 ne01=7:  Q1NE1=368.2  Q2NE1=606.0  Q4NE1=889.5  Q1NE2=367.8  Q2NE2=385.5  Q4NE2=581.5  Q1NE4=253.6*  Q2NE4=276.3  Q4NE4=535.0  => Q1,NE4  1.45x
+[out] # noise dk=128 dv=128 ne11=2048 ne01=8 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=2048 ne01=8:  Q1NE1=417.9  Q2NE1=620.7  Q4NE1=892.3  Q1NE2=422.9  Q2NE2=403.6  Q4NE2=588.0  Q1NE4=287.7*  Q2NE4=293.6  Q4NE4=550.2  => Q1,NE4  1.45x
+[out] # noise dk=128 dv=128 ne11=2048 ne01=16 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=2048 ne01=16:  Q1NE1=769.4  Q2NE1=1140.4  Q4NE1=1483.6  Q1NE2=774.5  Q2NE2=729.1  Q4NE2=1040.0  Q1NE4=516.5*  Q2NE4=529.2  Q4NE4=930.9  => Q1,NE4  1.49x
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne4', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32     0x76bb195200 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32     0x76bb195500 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne1', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32     0x76bb195800 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne4', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32     0x76bb195b00 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne2', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32     0x76bb195e00 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne2', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32     0x76bb196100 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne4', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32     0x76bb196400 | th_max =  448 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne1', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32     0x76bb196700 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne2', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=2_nwg=32     0x76bb196a00 | th_max =  448 | th_width =   32
+[out] # noise dk=128 dv=128 ne11=3072 ne01=1 spread=0.3%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=3072 ne01=1:  Q1NE1=96.8  Q2NE1=218.1  Q4NE1=557.6  Q1NE2=103.3  Q2NE2=130.0  Q4NE2=372.0  Q1NE4=78.2*  Q2NE4=104.8  Q4NE4=343.1  => Q1,NE4  1.24x
+[out] # noise dk=128 dv=128 ne11=3072 ne01=2 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=3072 ne01=2:  Q1NE1=171.2  Q2NE1=220.2  Q4NE1=559.2  Q1NE2=159.9  Q2NE2=136.9  Q4NE2=374.4  Q1NE4=119.2  Q2NE4=109.1*  Q4NE4=347.7  => Q2,NE4  1.57x
+[out] # noise dk=128 dv=128 ne11=3072 ne01=3 spread=0.2%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=3072 ne01=3:  Q1NE1=230.9  Q2NE1=419.3  Q4NE1=569.4  Q1NE2=225.4  Q2NE2=230.4  Q4NE2=377.5  Q1NE4=165.6*  Q2NE4=185.5  Q4NE4=342.7  => Q1,NE4  1.39x
+[out] # noise dk=128 dv=128 ne11=3072 ne01=4 spread=1.4%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=3072 ne01=4:  Q1NE1=302.0  Q2NE1=427.1  Q4NE1=571.3  Q1NE2=288.4  Q2NE2=249.9  Q4NE2=381.5  Q1NE4=210.4  Q2NE4=196.9*  Q4NE4=340.4  => Q2,NE4  1.53x
+[out] # noise dk=128 dv=128 ne11=3072 ne01=5 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=3072 ne01=5:  Q1NE1=376.4  Q2NE1=573.7  Q4NE1=1099.5  Q1NE2=356.3  Q2NE2=332.7  Q4NE2=725.1  Q1NE4=257.3*  Q2NE4=262.2  Q4NE4=632.2  => Q1,NE4  1.46x
+[out] # noise dk=128 dv=128 ne11=3072 ne01=6 spread=0.6%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=3072 ne01=6:  Q1NE1=436.5  Q2NE1=577.7  Q4NE1=1101.1  Q1NE2=417.7  Q2NE2=361.7  Q4NE2=726.8  Q1NE4=301.5  Q2NE4=282.0*  Q4NE4=630.2  => Q2,NE4  1.55x
+[out] # noise dk=128 dv=128 ne11=3072 ne01=7 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=3072 ne01=7:  Q1NE1=512.5  Q2NE1=777.0  Q4NE1=1112.5  Q1NE2=484.9  Q2NE2=472.6  Q4NE2=733.3  Q1NE4=348.6*  Q2NE4=363.2  Q4NE4=633.2  => Q1,NE4  1.47x
+[out] # noise dk=128 dv=128 ne11=3072 ne01=8 spread=0.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=3072 ne01=8:  Q1NE1=583.7  Q2NE1=782.8  Q4NE1=1118.2  Q1NE2=549.2  Q2NE2=482.9  Q4NE2=737.0  Q1NE4=392.7  Q2NE4=376.7*  Q4NE4=636.5  => Q2,NE4  1.55x
+[out] # noise dk=128 dv=128 ne11=3072 ne01=16 spread=0.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=3072 ne01=16:  Q1NE1=1119.8  Q2NE1=1532.1  Q4NE1=2059.6  Q1NE2=1062.7  Q2NE2=950.1  Q4NE2=1361.6  Q1NE4=757.2  Q2NE4=735.5*  Q4NE4=1152.4  => Q2,NE4  1.52x
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32     0x76bb196d00 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne1', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32     0x76bb197000 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne4', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32     0x76bb197300 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne4', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32     0x76bb197600 | th_max =  448 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne4', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne4_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32     0x76bb197900 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne2', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q1_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32     0x76bb197c00 | th_max =  448 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne2', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q4_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32     0x76bb26c000 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne2', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne2_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32     0x76bb26c300 | th_max =  384 | th_width =   32
+[out] ggml_metal_library_compile_pipeline: compiling pipeline: base = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne1', name = 'kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32'
+[out] ggml_metal_library_compile_pipeline: loaded kernel_flash_attn_ext_vec_q4_0_dk128_dv128_q2_ne1_mask=1_sink=0_bias=0_scap=0_kvpad=0_sparse=0_rows=0_rowsd=0_ns10=4_ns20=4_nsg=4_nwg=32     0x76bb26c600 | th_max =  384 | th_width =   32
+[out] # noise dk=128 dv=128 ne11=8192 ne01=1 spread=1.9%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=8192 ne01=1:  Q1NE1=224.6  Q2NE1=580.5  Q4NE1=1491.1  Q1NE2=227.9  Q2NE2=293.7  Q4NE2=918.1  Q1NE4=175.1*  Q2NE4=236.8  Q4NE4=839.2  => Q1,NE4  1.28x
+[out] # noise dk=128 dv=128 ne11=8192 ne01=2 spread=0.9%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=8192 ne01=2:  Q1NE1=402.5  Q2NE1=587.0  Q4NE1=1493.0  Q1NE2=410.9  Q2NE2=302.6  Q4NE2=926.1  Q1NE4=310.8  Q2NE4=240.4*  Q4NE4=825.4  => Q2,NE4  1.67x
+[out] # noise dk=128 dv=128 ne11=8192 ne01=3 spread=0.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=8192 ne01=3:  Q1NE1=596.6  Q2NE1=1098.6  Q4NE1=1504.3  Q1NE2=616.5  Q2NE2=545.0  Q4NE2=937.5  Q1NE4=465.9  Q2NE4=433.1*  Q4NE4=839.8  => Q2,NE4  1.38x
+[out] # noise dk=128 dv=128 ne11=8192 ne01=4 spread=0.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=8192 ne01=4:  Q1NE1=764.4  Q2NE1=1112.7  Q4NE1=1507.4  Q1NE2=781.6  Q2NE2=550.4  Q4NE2=945.2  Q1NE4=583.2  Q2NE4=436.1*  Q4NE4=845.6  => Q2,NE4  1.75x
+[out] # noise dk=128 dv=128 ne11=8192 ne01=5 spread=1.5%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=8192 ne01=5:  Q1NE1=957.8  Q2NE1=1639.3  Q4NE1=2814.1  Q1NE2=959.3  Q2NE2=780.2  Q4NE2=1739.3  Q1NE4=734.5  Q2NE4=630.3*  Q4NE4=1596.0  => Q2,NE4  1.52x
+[out] # noise dk=128 dv=128 ne11=8192 ne01=6 spread=0.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=8192 ne01=6:  Q1NE1=1129.9  Q2NE1=1665.5  Q4NE1=2838.8  Q1NE2=1155.2  Q2NE2=800.5  Q4NE2=1750.5  Q1NE4=859.5  Q2NE4=639.6*  Q4NE4=1550.1  => Q2,NE4  1.77x
+[out] # noise dk=128 dv=128 ne11=8192 ne01=7 spread=2.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=8192 ne01=7:  Q1NE1=1312.8  Q2NE1=2092.3  Q4NE1=2833.5  Q1NE2=1374.0  Q2NE2=1031.2  Q4NE2=1768.0  Q1NE4=996.9  Q2NE4=824.3*  Q4NE4=1571.0  => Q2,NE4  1.59x
+[out] # noise dk=128 dv=128 ne11=8192 ne01=8 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=8192 ne01=8:  Q1NE1=1486.9  Q2NE1=2125.2  Q4NE1=2845.2  Q1NE2=1519.2  Q2NE2=1046.0  Q4NE2=1774.4  Q1NE4=1126.2  Q2NE4=818.9*  Q4NE4=1576.8  => Q2,NE4  1.82x
+[out] # noise dk=128 dv=128 ne11=8192 ne01=16 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=8192 ne01=16:  Q1NE1=2931.6  Q2NE1=4275.7  Q4NE1=5364.6  Q1NE2=2991.0  Q2NE2=2108.1  Q4NE2=3372.2  Q1NE4=2207.0  Q2NE4=1613.0*  Q4NE4=3010.0  => Q2,NE4  1.82x
+[out] # noise dk=128 dv=128 ne11=32768 ne01=1 spread=4.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=32768 ne01=1:  Q1NE1=772.1  Q2NE1=1837.3  Q4NE1=5585.9  Q1NE2=812.7  Q2NE2=1014.7  Q4NE2=3301.6  Q1NE4=556.8*  Q2NE4=798.2  Q4NE4=2960.0  => Q1,NE4  1.39x
+[out] # noise dk=128 dv=128 ne11=32768 ne01=2 spread=0.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=32768 ne01=2:  Q1NE1=1373.5  Q2NE1=1871.0  Q4NE1=5598.2  Q1NE2=1475.4  Q2NE2=1015.0  Q4NE2=3317.7  Q1NE4=1035.6  Q2NE4=808.8*  Q4NE4=2872.3  => Q2,NE4  1.70x
+[out] # noise dk=128 dv=128 ne11=32768 ne01=3 spread=6.8%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=32768 ne01=3:  Q1NE1=2161.8  Q2NE1=3504.2  Q4NE1=5625.4  Q1NE2=2269.9  Q2NE2=1859.7  Q4NE2=3346.5  Q1NE4=1611.6  Q2NE4=1500.4*  Q4NE4=3034.5  => Q2,NE4  1.44x
+[out] # noise dk=128 dv=128 ne11=32768 ne01=4 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=32768 ne01=4:  Q1NE1=2664.8  Q2NE1=3538.3  Q4NE1=5616.8  Q1NE2=2822.0  Q2NE2=1876.3  Q4NE2=3358.1  Q1NE4=1958.4  Q2NE4=1496.9*  Q4NE4=2936.3  => Q2,NE4  1.78x
+[out] # noise dk=128 dv=128 ne11=32768 ne01=5 spread=2.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=32768 ne01=5:  Q1NE1=3395.8  Q2NE1=5339.6  Q4NE1=10721.0  Q1NE2=3504.4  Q2NE2=2850.6  Q4NE2=6311.3  Q1NE4=2540.8  Q2NE4=2278.7*  Q4NE4=5648.7  => Q2,NE4  1.49x
+[out] # noise dk=128 dv=128 ne11=32768 ne01=6 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=32768 ne01=6:  Q1NE1=3969.1  Q2NE1=5342.3  Q4NE1=10649.7  Q1NE2=4193.1  Q2NE2=2772.3  Q4NE2=6236.3  Q1NE4=2866.3  Q2NE4=2203.9*  Q4NE4=5543.2  => Q2,NE4  1.80x
+[out] # noise dk=128 dv=128 ne11=32768 ne01=7 spread=2.7%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=32768 ne01=7:  Q1NE1=4742.3  Q2NE1=6793.1  Q4NE1=10759.2  Q1NE2=5061.5  Q2NE2=3676.3  Q4NE2=6366.8  Q1NE4=3328.9  Q2NE4=2863.5*  Q4NE4=5745.4  => Q2,NE4  1.66x
+[out] # noise dk=128 dv=128 ne11=32768 ne01=8 spread=0.0%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=32768 ne01=8:  Q1NE1=5275.3  Q2NE1=6879.1  Q4NE1=10695.9  Q1NE2=5503.3  Q2NE2=3642.8  Q4NE2=6395.7  Q1NE4=3786.5  Q2NE4=2853.6*  Q4NE4=5727.3  => Q2,NE4  1.85x
+[out] # noise dk=128 dv=128 ne11=32768 ne01=16 spread=0.1%
+[out] # dtype=q4_0 dk=128 dv=128 ne11=32768 ne01=16:  Q1NE1=10516.0  Q2NE1=13817.0  Q4NE1=20335.4  Q1NE2=10966.4  Q2NE2=7236.0  Q4NE2=12350.2  Q1NE4=7549.6  Q2NE4=5587.0*  Q4NE4=11152.8  => Q2,NE4  1.88x
+[out] # bucket dk=128 dv=128 ne11_b=1 ne01_b=0 samples=2
+[out] # bucket dk=128 dv=128 ne11_b=1 ne01_b=1 samples=2
+[out] # bucket dk=128 dv=128 ne11_b=1 ne01_b=2 samples=2
+[out] # bucket dk=128 dv=128 ne11_b=1 ne01_b=3 samples=2
+[out] # bucket dk=128 dv=128 ne11_b=1 ne01_b=4 samples=10
+[out] # bucket dk=128 dv=128 ne11_b=2 ne01_b=0 samples=1
+[out] # bucket dk=128 dv=128 ne11_b=2 ne01_b=1 samples=1
+[out] # bucket dk=128 dv=128 ne11_b=2 ne01_b=2 samples=1
+[out] # bucket dk=128 dv=128 ne11_b=2 ne01_b=3 samples=1
+[out] # bucket dk=128 dv=128 ne11_b=2 ne01_b=4 samples=5
+[out] # bucket dk=128 dv=128 ne11_b=3 ne01_b=0 samples=1
+[out] # bucket dk=128 dv=128 ne11_b=3 ne01_b=1 samples=1
+[out] # bucket dk=128 dv=128 ne11_b=3 ne01_b=2 samples=1
+[out] # bucket dk=128 dv=128 ne11_b=3 ne01_b=3 samples=1
+[out] # bucket dk=128 dv=128 ne11_b=3 ne01_b=4 samples=5
+[out] ggml_metal_free: deallocating
+[out] FAVEC_SWEEP_LOG_END
+[out] FAVEC_ROWS_BEGIN
+[out]     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, -1, 0 }, { 1, 4 } },
+[out]     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, -1, 1 }, { 2, 4 } },
+[out]     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, 1, 1 }, { 1, 4 } },
+[out]     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, 1, 2 }, { 1, 4 } },
+[out]     { { GGML_METAL_DEVICE_M1_ULTRA, GGML_TYPE_Q4_0, 128, 128, 1, 4 }, { 1, 4 } },
+[out] FAVEC_ROWS_END
+[out] [14:38:33] end: load 0.66 1.46 1.69; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] [14:38:33] done: tuner rc=0 in 332s
+[out] favec rc=0

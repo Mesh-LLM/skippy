@@ -1,0 +1,4 @@
+error: repository lacks the necessary blob to perform 3-way merge.
+Falling back to direct application...
+error: patch failed: common/speculative.cpp:1469
+error: common/speculative.cpp: patch does not apply
