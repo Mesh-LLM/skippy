@@ -41,6 +41,7 @@ pub struct ModelLoadRequest {
 pub struct LoadedModelBackend {
     pub runtime: SkippyRuntimeHandle,
     pub backend: Arc<dyn InferenceBackend>,
+    pub runtime_metrics: skippy_serving::RuntimeMetricsSource,
     pub config: StageConfig,
     pub prediction_return_listener: Option<PredictionReturnListener>,
     /// Render-only observations of the reasoning controls the selected template
@@ -271,6 +272,7 @@ impl ModelLoadRequest {
         Ok(LoadedModelBackend {
             runtime,
             backend,
+            runtime_metrics: binding.runtime_metrics,
             config,
             prediction_return_listener,
             thinking,
