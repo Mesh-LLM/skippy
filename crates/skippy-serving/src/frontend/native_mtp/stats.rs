@@ -43,7 +43,7 @@ impl NativeMtpStats {
     }
 
     pub(in crate::frontend) fn verified_tokens(self) -> u64 {
-        self.accepted_tokens + self.rejected_tokens
+        self.accepted_tokens.saturating_add(self.rejected_tokens)
     }
 
     /// Comparison accept rate: `accepted_tokens / (accepted_tokens + rejected_tokens)`.

@@ -75,17 +75,30 @@ fn apply_generation_summary(metrics: &mut NativeMtpOpenAiMetricsReport, attrs: &
     {
         metrics.verification_compute_us = verification_compute_us;
     }
+    let updated_mtp_counts = attr_u64(attrs, "llama_stage.native_mtp.drafted").is_some()
+        || attr_u64(attrs, "llama_stage.native_mtp.accepted").is_some()
+        || attr_u64(attrs, "llama_stage.native_mtp.rejected").is_some();
     if let Some(accept_rate) = attr_f64(attrs, "llama_stage.native_mtp.accept_rate") {
         metrics.accept_rate = accept_rate;
+    } else if updated_mtp_counts {
+        let verified = metrics
+            .accepted_tokens
+            .saturating_add(metrics.rejected_tokens);
+        metrics.accept_rate = if verified == 0 {
+            0.0
+        } else {
+            metrics.accepted_tokens as f64 / verified as f64
+        };
     }
-    metrics.draft_yield =
-        attr_f64(attrs, "llama_stage.native_mtp.draft_yield").unwrap_or_else(|| {
-            if metrics.drafted_tokens == 0 {
-                0.0
-            } else {
-                metrics.accepted_tokens as f64 / metrics.drafted_tokens as f64
-            }
-        });
+    if let Some(draft_yield) = attr_f64(attrs, "llama_stage.native_mtp.draft_yield") {
+        metrics.draft_yield = draft_yield;
+    } else if updated_mtp_counts {
+        metrics.draft_yield = if metrics.drafted_tokens == 0 {
+            0.0
+        } else {
+            metrics.accepted_tokens as f64 / metrics.drafted_tokens as f64
+        };
+    }
     apply_batched_generation_summary(metrics, attrs);
 }
 
@@ -189,7 +202,10 @@ fn attr_i64(attrs: &Value, key: &str) -> Option<i64> {
 }
 
 fn attr_f64(attrs: &Value, key: &str) -> Option<f64> {
-    attrs.get(key).and_then(Value::as_f64)
+    attrs
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
 }
 
 #[cfg(test)]
@@ -339,6 +355,27 @@ mod tests {
                 }
             }),
         );
+        assert!((derived.draft_yield - expected_draft_yield).abs() < 1e-12);
+
+        apply_telemetry_event(
+            &mut derived,
+            &json!({
+                "event": "stage.openai_decode_token",
+                "attributes": {
+                    "llama_stage.native_mtp.verification": "accepted",
+                }
+            }),
+        );
+        apply_telemetry_event(
+            &mut derived,
+            &json!({
+                "event": "stage.openai_generation_summary",
+                "attributes": {
+                    "llama_stage.completion_token_count": 94,
+                }
+            }),
+        );
+        assert!((derived.accept_rate - expected_accept_rate).abs() < 1e-12);
         assert!((derived.draft_yield - expected_draft_yield).abs() < 1e-12);
     }
 

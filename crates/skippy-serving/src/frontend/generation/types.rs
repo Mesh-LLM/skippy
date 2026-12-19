@@ -677,14 +677,6 @@ impl GeneratedText {
                 json!(stats.rejected_tokens),
             ),
             (
-                "native_mtp_accept_rate".to_string(),
-                json!(stats.accept_rate()),
-            ),
-            (
-                "native_mtp_draft_yield".to_string(),
-                json!(stats.draft_yield()),
-            ),
-            (
                 "native_mtp_proposal_compute_us".to_string(),
                 json!(stats.proposal_compute_us),
             ),
@@ -697,6 +689,16 @@ impl GeneratedText {
                 json!(stats.verification_count),
             ),
         ]);
+        if stats.enabled() {
+            timings.insert(
+                "native_mtp_accept_rate".to_string(),
+                json!(stats.accept_rate()),
+            );
+            timings.insert(
+                "native_mtp_draft_yield".to_string(),
+                json!(stats.draft_yield()),
+            );
+        }
         if let Some(telemetry) = self.native_mtp_decode_telemetry {
             telemetry.insert_response_timings(&mut timings);
         }
@@ -771,12 +773,21 @@ mod tests {
         let zero_timings = generated_text_with_mtp(NativeMtpStats::default())
             .timings()
             .expect("zero timings");
+        assert_eq!(zero_timings.get("native_mtp_accept_rate"), None);
+        assert_eq!(zero_timings.get("native_mtp_draft_yield"), None);
+
+        let unverified_draft_timings = generated_text_with_mtp(NativeMtpStats {
+            drafted_tokens: 4,
+            ..NativeMtpStats::default()
+        })
+        .timings()
+        .expect("unverified draft timings");
         assert_eq!(
-            zero_timings.get("native_mtp_accept_rate"),
+            unverified_draft_timings.get("native_mtp_accept_rate"),
             Some(&json!(0.0))
         );
         assert_eq!(
-            zero_timings.get("native_mtp_draft_yield"),
+            unverified_draft_timings.get("native_mtp_draft_yield"),
             Some(&json!(0.0))
         );
 
