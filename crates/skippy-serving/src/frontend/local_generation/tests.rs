@@ -501,6 +501,25 @@ fn recurrent_post_decode_checkpoint_reuses_a_growing_prompt() -> Result<()> {
     Ok(())
 }
 
+fn cache_seed_chat_request() -> Result<GenerationRequest> {
+    Ok(
+        serde_json::from_value::<skippy_inference_api::chat::ChatCompletionRequest>(
+            serde_json::json!({
+                "model": "recurrent-chat-cache-test",
+                "messages": [
+                    {"role": "system", "content": "You are a deterministic cache test."},
+                    {"role": "user", "content": "Reply with a short plain answer: CACHE_SEED"}
+                ],
+                "max_tokens": 8,
+                "temperature": 0,
+                "reasoning_effort": "none",
+                "prompt_cache_key": "recurrent-chat-cache"
+            }),
+        )?
+        .into(),
+    )
+}
+
 #[test]
 #[ignore = "requires SKIPPY_RECURRENT_CACHE_TEST_MODEL and _LAYERS; run explicitly with --ignored"]
 fn recurrent_chat_checkpoint_preserves_cached_output_parity() -> Result<()> {
@@ -516,20 +535,7 @@ fn recurrent_chat_checkpoint_preserves_cached_output_parity() -> Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let first_request: GenerationRequest = serde_json::from_value::<
-            skippy_inference_api::chat::ChatCompletionRequest,
-        >(serde_json::json!({
-            "model": "recurrent-chat-cache-test",
-            "messages": [
-                {"role": "system", "content": "You are a deterministic cache test."},
-                {"role": "user", "content": "Reply with a short plain answer: CACHE_SEED"}
-            ],
-            "max_tokens": 8,
-            "temperature": 0,
-            "reasoning_effort": "none",
-            "prompt_cache_key": "recurrent-chat-cache"
-        }))?
-        .into();
+        let first_request = cache_seed_chat_request()?;
         let first_prompt = backend.prepare_chat_prompt(
             &first_request,
             crate::frontend::request::chat_template_options(
@@ -1091,10 +1097,7 @@ fn decode_headroom_evicts_idle_prefixes_without_recording_prompt_end_checkpoint(
     assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 0);
 }
 
-#[test]
-fn saturated_command_queue_defers_decode_headroom_eviction_to_first_decode_on_tight_pool() {
-    use crate::frontend::iteration_scheduler::iteration_work::IterationWork;
-    use crate::frontend::local_generation::token_generation::{DecodeState, KvRecordResult};
+fn tight_pool_headroom_fixture() -> (StageConfig, Arc<KvStageIntegration>) {
     use crate::kv_integration::RadixResidentEntry;
     use skippy_runtime::{MemoryCacheCapabilities, ModelStateKind};
 
@@ -1163,6 +1166,15 @@ fn saturated_command_queue_defers_decode_headroom_eviction_to_first_decode_on_ti
     assert_eq!(stats_before.resident_entries, 1);
     assert_eq!(stats_before.resident_tokens, 480);
 
+    (config, kv)
+}
+
+#[test]
+fn saturated_command_queue_defers_decode_headroom_eviction_to_first_decode_on_tight_pool() {
+    use crate::frontend::iteration_scheduler::iteration_work::IterationWork;
+    use crate::frontend::local_generation::token_generation::{DecodeState, KvRecordResult};
+
+    let (config, kv) = tight_pool_headroom_fixture();
     let mut runtime_state = RuntimeState::new_modelless_with_capacity_for_test(1, 512);
     runtime_state.modelless_batch_size_for_test = Some(64);
     let runtime = Arc::new(Mutex::new(runtime_state));
