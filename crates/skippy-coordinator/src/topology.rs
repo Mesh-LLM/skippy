@@ -508,7 +508,7 @@ fn fit_candidate(
                     .filter_map(|id| nodes.iter().find(|node| &node.node_id == id).cloned())
                     .collect::<Vec<_>>();
                 let refs = order.iter().map(String::as_str).collect::<Vec<_>>();
-                let ring_ms = rtt.ring_rtt_ms(&refs);
+                let ring_ms = rtt.decode_rtt_ms(&refs);
                 if let Some(candidate) = pack_stages(
                     input,
                     &ordered,
@@ -1493,7 +1493,7 @@ mod tests {
         ] {
             rtt.insert(a, b, ms);
         }
-        request.pairwise_rtt = Some(rtt);
+        request.pairwise_rtt = Some(rtt.with_direct_return(true));
         request
     }
 
