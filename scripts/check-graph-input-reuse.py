@@ -35,8 +35,12 @@ BASE = re.compile(r"\b(?:(?P<access>public|protected|private)\s+)?(?P<name>llm_g
 
 
 # Comments, string literals and character literals, matched in one pass so a
-# "//" inside a string is not taken for a comment.
-IGNORED = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""", re.S)
+# "//" inside a string is not taken for a comment. The first alternative is a
+# raw string literal, which may hold both quotes and slashes.
+IGNORED = re.compile(
+    r"""R"([^ ()\\\t\n]{0,16})\(.*?\)\1"|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+    re.S,
+)
 
 
 def code(text):
