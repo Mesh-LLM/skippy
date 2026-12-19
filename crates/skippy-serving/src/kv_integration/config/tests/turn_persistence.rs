@@ -3,7 +3,8 @@
 //! turn reports under each trigger.
 use super::*;
 use crate::kv_integration::{
-    PrefillKvIdentity, ResidentPrefixRecord, ShutdownFlush, TurnPersistSkipReason,
+    PrefillKvIdentity, ResidentPrefixRecord, ResidentRecordOutcome, ResidentRecordSkip,
+    ShutdownFlush, TurnPersistSkipReason,
 };
 use crate::runtime_state::RuntimeState;
 use skippy_protocol::{CachePersistencePolicy, MessageBase, TurnPersistenceTrigger};
@@ -165,9 +166,11 @@ fn off_refuses_every_capture_offer_while_idle_only_keeps_them() {
             CacheCaptureUrgency::TurnEnd,
         ] {
             let mut runtime = active_runtime();
-            let accepted =
-                kv.offer_prefix_capture(&mut runtime, SESSION, identity.clone(), urgency);
-            assert_eq!(accepted, enabled, "{urgency:?} offer under {trigger:?}");
+            assert_eq!(
+                kv.offer_prefix_capture(&mut runtime, SESSION, identity.clone(), urgency),
+                enabled,
+                "{urgency:?} capture acceptance under {trigger:?}"
+            );
             assert_eq!(
                 runtime.has_prefix_capture(),
                 enabled,
@@ -274,78 +277,6 @@ fn a_finished_turn_is_not_offered_without_a_disk_tier() {
 }
 
 #[test]
-fn turn_end_offer_emits_no_event_when_runtime_rejects_offer() {
-    let root = tempfile::tempdir().unwrap();
-    let observer = Arc::new(RecordingKvObserver::default());
-    let config = turn_persistence_config("turn-end-rejected", TurnPersistenceTrigger::TurnEnd, 1);
-    let kv = stage_with_disk(root.path(), &config, observer.clone());
-    let prefix = prefix(&kv, &config, &[1, 2, 3]);
-    let record = resident_record(&prefix, 3);
-
-    // A shutdown flush in progress rejects every request-level offer.
-    let mut shutdown_rt = active_runtime();
-    shutdown_rt.offer_shutdown_prefix_capture(|_, _| crate::runtime_state::CaptureStep::Break {
-        copied: 0,
-    });
-    assert!(!kv.offer_turn_end_capture(&mut shutdown_rt, SESSION, &prefix, &record));
-    assert!(observer.turn_events().is_empty());
-
-    // A full 2-slot capture queue owned by other sessions rejects a third turn-end offer.
-    let mut full_rt = active_runtime();
-    assert!(
-        full_rt.offer_prefix_capture("other-a", CacheCaptureUrgency::TurnEnd, |_, _| {
-            crate::runtime_state::CaptureStep::Continue {
-                copied: 0,
-                next: None,
-            }
-        },)
-    );
-    assert!(
-        full_rt.offer_prefix_capture("other-b", CacheCaptureUrgency::TurnEnd, |_, _| {
-            crate::runtime_state::CaptureStep::Break { copied: 0 }
-        },)
-    );
-    assert!(!kv.offer_turn_end_capture(&mut full_rt, SESSION, &prefix, &record));
-    assert!(observer.turn_events().is_empty());
-}
-
-#[test]
-fn below_min_tokens_notification_fires_only_when_turn_end_and_disk_enabled() {
-    let root = tempfile::tempdir().unwrap();
-    for (trigger, with_disk, expect_event) in [
-        (TurnPersistenceTrigger::TurnEnd, true, true),
-        (TurnPersistenceTrigger::IdleOnly, true, false),
-        (TurnPersistenceTrigger::Off, true, false),
-        (TurnPersistenceTrigger::TurnEnd, false, false),
-    ] {
-        let observer = Arc::new(RecordingKvObserver::default());
-        let config = turn_persistence_config("below-min-notify", trigger, 8);
-        let kv = if with_disk {
-            stage_with_disk(
-                &root.path().join(format!("{trigger:?}-disk")),
-                &config,
-                observer.clone(),
-            )
-        } else {
-            stage(&config, None, observer.clone())
-        };
-        kv.notify_turn_end_below_min_tokens(3);
-        let expected: Vec<KvLifecycleEvent> = if expect_event {
-            vec![KvLifecycleEvent::TurnPersistSkipped {
-                reason: TurnPersistSkipReason::BelowMinTokens,
-            }]
-        } else {
-            Vec::new()
-        };
-        assert_eq!(
-            observer.turn_events(),
-            expected,
-            "trigger={trigger:?}, with_disk={with_disk}"
-        );
-    }
-}
-
-#[test]
 fn the_trigger_is_the_persistence_policy_or_its_default() {
     let root = tempfile::tempdir().unwrap();
     let observer = Arc::new(RecordingKvObserver::default());
@@ -387,6 +318,115 @@ fn off_also_leaves_the_shutdown_flush_unplanned() {
             flush.is_disabled(),
             trigger == TurnPersistenceTrigger::Off,
             "shutdown flush under {trigger:?}"
+        );
+    }
+}
+
+#[test]
+fn idle_only_clamps_turn_end_offers_to_background_until_runtime_is_idle() {
+    let root = tempfile::tempdir().unwrap();
+    let observer = Arc::new(RecordingKvObserver::default());
+    let config = turn_persistence_config("idle-only-clamp", TurnPersistenceTrigger::IdleOnly, 1);
+    let kv = stage_with_disk(root.path(), &config, observer);
+    let identity = prefix(&kv, &config, &[1, 2, 3]);
+    let mut runtime = active_runtime();
+
+    assert!(kv.offer_prefix_capture(
+        &mut runtime,
+        SESSION,
+        identity,
+        CacheCaptureUrgency::TurnEnd,
+    ));
+    assert!(runtime.has_prefix_capture());
+    assert!(
+        !runtime.has_prefix_capture_work(),
+        "clamped Background capture must wait while an active session holds a lane"
+    );
+
+    runtime.drop_session_timed(SESSION).unwrap();
+    assert!(
+        runtime.has_prefix_capture_work(),
+        "clamped Background capture becomes runnable once sessions are cleared"
+    );
+}
+
+#[test]
+fn turn_end_offer_reports_nothing_when_queue_rejects_it() {
+    let root = tempfile::tempdir().unwrap();
+    let observer = Arc::new(RecordingKvObserver::default());
+    let config = turn_persistence_config("turn-end-rejected", TurnPersistenceTrigger::TurnEnd, 1);
+    let kv = stage_with_disk(root.path(), &config, observer.clone());
+    let prefix = prefix(&kv, &config, &[1, 2, 3]);
+    let record = resident_record(&prefix, 3);
+
+    // Shutdown flush active closes the queue to request captures.
+    let mut shutdown_runtime = active_runtime();
+    shutdown_runtime.offer_shutdown_prefix_capture(|_, _| {
+        crate::runtime_state::CaptureStep::Break { copied: 0 }
+    });
+    assert!(!kv.offer_turn_end_capture(&mut shutdown_runtime, SESSION, &prefix, &record));
+    assert!(observer.turn_events().is_empty());
+
+    // A queue saturated with TurnEnd offers from distinct sessions rejects new ones.
+    let mut full_runtime = active_runtime();
+    for idx in 0..16 {
+        assert!(full_runtime.offer_prefix_capture(
+            &format!("other-session-{idx}"),
+            CacheCaptureUrgency::TurnEnd,
+            |_, _| crate::runtime_state::CaptureStep::Break { copied: 0 },
+        ));
+    }
+    assert!(!kv.offer_turn_end_capture(&mut full_runtime, SESSION, &prefix, &record));
+    assert!(observer.turn_events().is_empty());
+}
+
+#[test]
+fn short_resident_checkpoint_reports_below_min_tokens_only_under_turn_end_with_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let short_tokens = [1, 2, 3];
+    for (trigger, with_disk, expect_skipped) in [
+        (TurnPersistenceTrigger::TurnEnd, true, true),
+        (TurnPersistenceTrigger::TurnEnd, false, false),
+        (TurnPersistenceTrigger::IdleOnly, true, false),
+        (TurnPersistenceTrigger::Off, true, false),
+    ] {
+        let observer = Arc::new(RecordingKvObserver::default());
+        let config = turn_persistence_config("short-turn-skip", trigger, 4);
+        let kv = if with_disk {
+            stage_with_disk(
+                &root.path().join(format!("{trigger:?}-{with_disk}")),
+                &config,
+                observer.clone(),
+            )
+        } else {
+            stage(&config, None, observer.clone())
+        };
+        let identity = prefix(&kv, &config, &short_tokens);
+        let mut runtime = active_runtime();
+        let outcome = kv
+            .record_resident_prefix_outcome(&mut runtime, SESSION, &identity, &short_tokens)
+            .unwrap();
+        assert!(
+            matches!(
+                outcome,
+                ResidentRecordOutcome::Skipped(ResidentRecordSkip::BelowMinTokens {
+                    min_tokens: 4
+                })
+            ),
+            "short checkpoint under {trigger:?} (disk={with_disk}): {outcome:?}"
+        );
+        kv.record_turn_end_below_min_tokens(short_tokens.len() as u64);
+        let expected = if expect_skipped {
+            vec![KvLifecycleEvent::TurnPersistSkipped {
+                reason: TurnPersistSkipReason::BelowMinTokens,
+            }]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            observer.turn_events(),
+            expected,
+            "turn events under {trigger:?} (disk={with_disk})"
         );
     }
 }

@@ -39,6 +39,13 @@ pub(in crate::frontend) struct ExactStateCheckpoint {
     pub(in crate::frontend) turn_end: bool,
 }
 
+/// Result of trying to record a resident checkpoint for one token boundary.
+enum ResidentCheckpointOutcome {
+    Recorded(ResidentPrefixRecord),
+    Skipped(ResidentRecordSkip),
+    Unavailable,
+}
+
 impl StageOpenAiBackend {
     /// Record the state a request has reached. `turn_end` is set only by the
     /// caller that reaches this after the turn completed normally: a turn
@@ -254,29 +261,28 @@ impl StageOpenAiBackend {
                 checkpoint_tokens,
                 decision_prefix,
             );
-            let recorded = match outcome {
-                Some(ResidentRecordOutcome::Recorded(record)) => Some(record),
-                Some(ResidentRecordOutcome::Skipped(ResidentRecordSkip::BelowMinTokens {
-                    ..
-                })) => {
-                    if checkpoint.turn_end {
-                        kv.notify_turn_end_below_min_tokens(checkpoint_token_count);
-                    }
-                    None
-                }
-                _ => None,
-            };
+            let recorded = matches!(outcome, ResidentCheckpointOutcome::Recorded(_));
             #[cfg(test)]
             trace_resident_checkpoint(
                 decision_prefix,
                 checkpoint_token_count,
                 &identity.namespace,
-                recorded.is_some(),
+                recorded,
             );
-            if let Some(record) = &recorded {
-                offer_resident_checkpoint(kv, runtime, session_id, identity, record, checkpoint);
+            match outcome {
+                ResidentCheckpointOutcome::Recorded(record) => {
+                    offer_resident_checkpoint(
+                        kv, runtime, session_id, identity, &record, checkpoint,
+                    );
+                }
+                ResidentCheckpointOutcome::Skipped(ResidentRecordSkip::BelowMinTokens {
+                    ..
+                }) if checkpoint.turn_end => {
+                    kv.record_turn_end_below_min_tokens(checkpoint_token_count);
+                }
+                ResidentCheckpointOutcome::Skipped(_) | ResidentCheckpointOutcome::Unavailable => {}
             }
-            return recorded.is_some();
+            return recorded;
         }
         #[cfg(test)]
         let decision_namespace = identity.namespace.clone();
@@ -500,7 +506,7 @@ impl StageOpenAiBackend {
         true
     }
 
-    /// Keep a resident checkpoint, returning the recorded or skipped outcome.
+    /// Keep a resident checkpoint, returning whether it was recorded or skipped.
     fn record_resident_checkpoint(
         &self,
         runtime: &mut RuntimeState,
@@ -509,8 +515,10 @@ impl StageOpenAiBackend {
         identity: &PrefillKvIdentity,
         checkpoint_tokens: &[i32],
         decision_prefix: &str,
-    ) -> Option<ResidentRecordOutcome> {
-        let kv = self.kv.as_ref()?;
+    ) -> ResidentCheckpointOutcome {
+        let Some(kv) = self.kv.as_ref() else {
+            return ResidentCheckpointOutcome::Unavailable;
+        };
         let outcome =
             kv.record_resident_prefix_outcome(runtime, session_id, identity, checkpoint_tokens);
         let mut attrs = self.openai_attrs(ids);
@@ -545,7 +553,13 @@ impl StageOpenAiBackend {
         );
         self.telemetry
             .emit("stage.openai_kv_record_decision", attrs);
-        outcome.ok()
+        match outcome {
+            Ok(ResidentRecordOutcome::Recorded(record)) => {
+                ResidentCheckpointOutcome::Recorded(record)
+            }
+            Ok(ResidentRecordOutcome::Skipped(skip)) => ResidentCheckpointOutcome::Skipped(skip),
+            Err(_) => ResidentCheckpointOutcome::Unavailable,
+        }
     }
 }
 
@@ -604,9 +618,9 @@ fn offer_resident_checkpoint(
     // policy's turn-end work. The offer reads nothing from disk:
     // the capture's own ancestor probe finds what the disk tier
     // already holds of it.
-    let turn_end_offered =
-        checkpoint.turn_end && kv.offer_turn_end_capture(runtime, session_id, &identity, record);
-    if checkpoint.write_through_l3 && !turn_end_offered {
+    if checkpoint.turn_end && kv.captures_at_turn_end() {
+        let _ = kv.offer_turn_end_capture(runtime, session_id, &identity, record);
+    } else if checkpoint.write_through_l3 {
         // A shared grid boundary is also a fallback. It can be
         // offered before this request's exact chat prompt arrives.
         let (prefix, urgency) = write_through_l3_offer(
