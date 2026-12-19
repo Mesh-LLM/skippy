@@ -229,17 +229,14 @@ impl RuntimeState {
         let mut job = self.prefix_capture.take()?;
         const IDLE_SESSION: &str = "native-prefix-durable-capture";
         let active = self.sessions.keys().next().cloned();
-        let session = match active.as_deref() {
-            Some(session) => session,
-            None => {
-                if let Err(error) = self.ensure_session_active(IDLE_SESSION) {
-                    tracing::debug!(%error, "durable prefix capture could not acquire idle lane");
-                    self.prefix_capture = self.next_prefix_capture.take();
-                    return Some(CaptureStepOutcome::Finished { copied: 0 });
-                }
-                IDLE_SESSION
-            }
-        };
+        let session = active.as_deref().unwrap_or(IDLE_SESSION);
+        if active.is_none()
+            && let Err(error) = self.ensure_session_active(IDLE_SESSION)
+        {
+            tracing::debug!(%error, "durable prefix capture could not acquire idle lane");
+            self.prefix_capture = self.next_prefix_capture.take();
+            return Some(CaptureStepOutcome::Finished { copied: 0 });
+        }
         job.started = true;
         let step = (job.advance)(self, session);
         if active.is_none()
