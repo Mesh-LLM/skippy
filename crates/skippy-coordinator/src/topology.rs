@@ -495,7 +495,7 @@ fn fit_candidate(
     let layer_weights = layer_weight_bytes(input);
     let layer_required_bytes = input_layer_required_bytes(input, context_length, parallel_lanes)?;
 
-    if let Some(rtt) = input.pairwise_rtt.as_ref() {
+    if let Some(rtt) = input.pairwise_rtt.as_ref().filter(|rtt| !rtt.is_empty()) {
         let ids = nodes
             .iter()
             .map(|node| node.node_id.as_str())
@@ -644,7 +644,10 @@ fn input_layer_required_bytes(
 }
 
 fn latency_aware_planning(input: &TopologyPlanningInput, nodes: &[UsableNode]) -> bool {
-    input.pairwise_rtt.is_some()
+    input
+        .pairwise_rtt
+        .as_ref()
+        .is_some_and(|rtt| !rtt.is_empty())
         || nodes
             .iter()
             .any(|node| node.stage_transfer_latency_ms.is_some())
@@ -1533,5 +1536,16 @@ mod tests {
         input.pairwise_rtt = None;
         let plan = plan_topology(&input).unwrap();
         assert_eq!(stage_order(&plan), ["a-pt", "b-ch1", "c-es", "d-ch2"]);
+    }
+
+    #[test]
+    fn empty_pairwise_rtt_plans_like_none() {
+        let mut input = lab_ring_input();
+        input.pairwise_rtt = None;
+        let none = plan_topology(&input).unwrap();
+        input.pairwise_rtt = Some(PairwiseRtt::default());
+        let empty = plan_topology(&input).unwrap();
+        assert_eq!(stage_order(&empty), stage_order(&none));
+        assert_eq!(format!("{empty:?}"), format!("{none:?}"));
     }
 }
