@@ -521,7 +521,9 @@ fn fit_candidate(
                     return Some(candidate);
                 }
             }
-            return None;
+            // Above the exact-search size the heuristic tries a single order;
+            // if it can't pack, fall back to capacity order rather than drop
+            // a subset that would have fit.
         }
     }
 
