@@ -52,6 +52,25 @@ enqueue-time score and is emitted as stale-fallback telemetry. New arrivals may
 re-rank the remaining queue. This request radix is scheduling-only and never
 changes unified-cache recency.
 
+## Speculative scheduling and adaptive block sizing
+
+- **`step_plan` verify windows:** `GeneratingRequest` carries a typed
+  `GenerationMode::Serial` or `GenerationMode::VerifyWindow`. `StepLimits` carries
+  `VerifyBatchCapability`, `StepShape` tracks `verify_requests` and
+  `verify_rows`, and `StepCostTerms::per_verify_row` prices verification rows
+  without altering single-token plans when `verify_rows == 0`.
+- **Typed speculative policies (`speculative`):** `SpeculativeBlockPolicy`
+  holds instance-owned cost regression, per-position conditional acceptance,
+  and 8-window-per-lane cohort width alignment (no process-global `OnceLock`
+  registries). `AdaptiveBlockSession` tracks per-request load epochs and
+  probes (`limit == 0` is a strict no-op; load transitions preserve acceptance
+  while skipping cross-load timings). `DraftPlan::new` plans ragged multi-lane
+  draft batches, `VerifyBatchSelection::select_with_singleton_skip` selects
+  equal-width verify batches while preserving per-session FIFO order.
+  Serving disables the next skip after a successful singleton-head skip so
+  the deferred head runs on the next selection. `speculative_gather_window`
+  caps speculative coalescing waits at 300 microseconds.
+
 ## ANE work-unit planning (`ane_plan`)
 
 `skippy_scheduler::ane_plan` provides a runtime-independent (std-only) seam for

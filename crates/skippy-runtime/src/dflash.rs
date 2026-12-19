@@ -13,11 +13,20 @@
 //! than through the Skippy model ABI. Draft state is advisory: a failed draft
 //! operation clears that lane's draft cache and never fails the target.
 
+mod backend_readout;
 mod context;
+mod device_features;
 mod draft_batch;
+mod draft_tensors;
 mod feature_wire;
+#[cfg(test)]
+mod head_isolation_tests;
+mod heads;
+mod noise_blocks;
+pub mod proposal_batch;
 mod readout;
 mod split;
+mod types;
 
 use std::ffi::CString;
 use std::path::Path;
@@ -37,9 +46,12 @@ use crate::{RuntimeConfig, StageModel, StageSession, ensure_ok, write_native_log
 
 use context::{DraftContext, IngestPlan};
 use draft_batch::{DraftBatch, target_feature_row};
+use draft_tensors::{DraftTensors, inspect_draft_tensors};
+use noise_blocks::NoiseBlock;
 use readout::{BlockLayout, argmax_token, walk_dflash2_lattice};
 #[cfg(target_os = "macos")]
 use skippy_ane::dflash::AneDraft;
+use types::{DraftContextPtr, SeqId, TargetContextPtr};
 #[cfg(target_os = "macos")]
 #[path = "dflash/ane.rs"]
 mod ane;
@@ -48,6 +60,7 @@ pub use context::DFlashHealth;
 pub use feature_wire::{DFlashFeatureEncoding, dflash_feature_identity, dflash_feature_layer};
 pub use split::{DFlashFeatureRows, dflash_feature_payload_bytes, frame_has_dflash_features};
 pub(crate) use split::{DFlashSplitSession, SharedDFlashCapture};
+pub use types::{DFlashExecutionPolicy, FeatureCaptureMode, ReadoutMode};
 
 const DFLASH_ARCHITECTURE: &str = "dflash";
 const DEFAULT_BLOCK_SIZE: usize = 16;
@@ -114,6 +127,7 @@ pub struct DFlashProposal {
     pub tokens: Vec<i32>,
     /// Draft time for this block: the block decode, plus the feature rows of
     /// the last decode when their injection was deferred to it.
+    /// A shared forward charges each active block an equal share of its time.
     pub proposal_compute_us: u64,
 }
 
@@ -124,6 +138,8 @@ pub struct DFlashProposal {
 pub struct DFlashDraftStats {
     /// Block drafts, including empty ones from a draft without context.
     pub proposals: u64,
+    /// Proposals whose noise block shared a forward with another lane.
+    pub shared_proposals: u64,
     /// Time in block decodes.
     pub propose_us: u64,
     /// Feature injections of decode rows, and the time they took.
@@ -151,6 +167,92 @@ struct PendingIngest {
     truncate_from: Option<u64>,
 }
 
+// Fields drop in declaration order. The draft's destructor accesses the target
+// context, so release the job's draft reference before the model owner.
+struct AneDraftLease<D, T> {
+    draft: Arc<Mutex<D>>,
+    _target: Arc<T>,
+}
+
+impl<D, T> AneDraftLease<D, T> {
+    fn new(draft: Arc<Mutex<D>>, target: &Arc<T>) -> Self {
+        Self {
+            draft,
+            _target: Arc::clone(target),
+        }
+    }
+}
+
+/// Self-contained ANE draft proposal job that executes outside the GPU runtime
+/// mutex (`Mutex<RuntimeState>`), locking only the ANE draft's own mutex.
+pub struct AneProposalJob {
+    lease: AneDraftLease<DFlashDraft, crate::native::StageModelInner>,
+    seq_id: i32,
+    anchor: i32,
+    anchor_position: u64,
+    position: i32,
+    max_tokens: usize,
+    pending: Option<PendingIngest>,
+    pending_clear_from: Option<u64>,
+    can_propose: bool,
+    propose_clear_from: Option<i32>,
+}
+
+/// Result of [`AneProposalJob::execute`] ready to commit back into a session.
+pub struct AneProposalOutcome {
+    anchor_position: u64,
+    pending_ingest: Option<(u64, Result<()>, u64)>,
+    tokens: Option<Result<Vec<i32>>>,
+    propose_us: u64,
+    total_us: u64,
+}
+
+impl AneProposalJob {
+    /// Executes any deferred ANE ingest and the ANE Core ML block proposal
+    /// without holding the target GPU runtime mutex.
+    pub fn execute(self) -> AneProposalOutcome {
+        let (mut draft, total_started) =
+            lock_for_ane_compute(&self.lease.draft, DFlashDraft::clear_all);
+        let mut pending_ok = true;
+        let pending_ingest = self.pending.map(|pending| {
+            let ingest_started = Instant::now();
+            if let Some(from) = self.pending_clear_from {
+                draft.truncate(self.seq_id, i32::try_from(from).unwrap_or(i32::MAX));
+            }
+            let injected =
+                draft.ingest_features(self.seq_id, &pending.features, &pending.positions);
+            if injected.is_err() {
+                draft.clear(self.seq_id);
+                pending_ok = false;
+            }
+            (pending.end, injected, elapsed_us(ingest_started))
+        });
+        let (tokens, propose_us) = if self.can_propose && pending_ok {
+            let propose_started = Instant::now();
+            let proposed = draft.propose(
+                self.seq_id,
+                self.position,
+                self.anchor,
+                self.max_tokens,
+                self.propose_clear_from,
+            );
+            if proposed.is_err() {
+                draft.clear(self.seq_id);
+            }
+            (Some(proposed), elapsed_us(propose_started))
+        } else {
+            (None, 0)
+        };
+        AneProposalOutcome {
+            anchor_position: self.anchor_position,
+            pending_ingest,
+            tokens,
+            propose_us,
+            total_us: elapsed_us(total_started),
+        }
+    }
+}
+
 pub(crate) struct DFlashDraft {
     api: &'static LlamaDraftApi,
     target_ctx: *mut Opaque,
@@ -167,14 +269,18 @@ pub(crate) struct DFlashDraft {
     n_embd_target: usize,
     n_embd_draft: usize,
     n_vocab: usize,
+    n_batch: usize,
     n_ubatch: usize,
     target_n_batch: usize,
     mask_token: i32,
     mrope: bool,
     layout: BlockLayout,
+    noise_batch_layout: heads::NoiseBatchLayout,
     batch: DraftBatch,
     #[cfg(target_os = "macos")]
     ane: Option<AneDraft>,
+    backend_readout: Option<backend_readout::BackendReadout>,
+    device_features: Option<device_features::DeviceFeatures>,
 }
 
 // The draft model, context, and Core ML states are only touched behind the
@@ -190,6 +296,7 @@ impl DFlashDraft {
         path: &Path,
         target_path: Option<&Path>,
         options: &DFlashDraftOptions,
+        policy: DFlashExecutionPolicy,
         config: &RuntimeConfig,
     ) -> Result<Self> {
         let api = skippy_ffi::llama_draft::llama_draft_api()
@@ -227,12 +334,16 @@ impl DFlashDraft {
             n_embd_target: 0,
             n_embd_draft: 0,
             n_vocab: 0,
+            n_batch: 0,
             n_ubatch: 0,
             target_n_batch: 0,
             mask_token: -1,
             mrope: false,
             layout: BlockLayout::BonusAnchor,
+            noise_batch_layout: heads::NoiseBatchLayout::Independent,
             batch: DraftBatch::default(),
+            backend_readout: None,
+            device_features: None,
             #[cfg(target_os = "macos")]
             ane: None,
         };
@@ -240,20 +351,23 @@ impl DFlashDraft {
         draft.configure(
             target_model,
             options,
+            policy,
             config,
-            tensors.markov,
+            &tensors,
             path,
             target_path,
         )?;
         Ok(draft)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn configure(
         &mut self,
         target_model: *const Opaque,
         options: &DFlashDraftOptions,
+        policy: DFlashExecutionPolicy,
         config: &RuntimeConfig,
-        markov: bool,
+        tensors: &DraftTensors,
         draft_path: &Path,
         target_path: Option<&Path>,
     ) -> Result<()> {
@@ -338,7 +452,7 @@ impl DFlashDraft {
                 self.info.block_size
             );
         }
-        self.select_variant(markov)?;
+        self.select_variant(tensors)?;
         self.info.max_draft_tokens = self.layout.capacity(
             self.info.block_size,
             options.max_draft_tokens.unwrap_or(usize::MAX),
@@ -356,7 +470,7 @@ impl DFlashDraft {
         #[cfg(not(target_os = "macos"))]
         let use_native_context = true;
         if use_native_context {
-            self.configure_native_context(config, causal)?;
+            self.configure_native_context(config, causal, policy)?;
         }
         unsafe {
             for (&lid, &local) in self.info.target_layer_ids.iter().zip(&self.local_layers) {
@@ -364,6 +478,35 @@ impl DFlashDraft {
                     (api.set_embeddings_layer_inp)(self.target_ctx, lid, true);
                 }
             }
+        }
+        if self.native_ctx.is_some()
+            && policy.device_features == FeatureCaptureMode::Auto
+            && device_features::eligible(
+                config.layer_start,
+                config.layer_end,
+                target_layers,
+                &self.local_layers,
+                &self.info.target_layer_ids,
+            )
+        {
+            self.device_features = api.device_features.and_then(|device| {
+                let target = TargetContextPtr::new(self.target_ctx)?;
+                let draft = DraftContextPtr::from_non_null(self.native_ctx?);
+                device_features::DeviceFeatures::attach(
+                    device,
+                    target,
+                    draft,
+                    device_features::FeatureShape {
+                        ubatch: self.n_ubatch,
+                        capacity: self.target_n_batch,
+                        mrope: self.mrope,
+                    },
+                )
+            });
+            write_native_log_note(format!(
+                "dflash device features enabled={}",
+                self.device_features.is_some()
+            ));
         }
         write_native_log_note(format!(
             "dflash draft attached variant={} block_size={} max_draft_tokens={} target_layers={:?} local_layers={:?} input_layer={:?} mask_token={} causal={causal} mrope={}",
@@ -379,9 +522,21 @@ impl DFlashDraft {
         Ok(())
     }
 
-    fn configure_native_context(&mut self, config: &RuntimeConfig, causal: bool) -> Result<()> {
+    fn configure_native_context(
+        &mut self,
+        config: &RuntimeConfig,
+        causal: bool,
+        policy: DFlashExecutionPolicy,
+    ) -> Result<()> {
         let api = self.api;
-        let params = draft_context_params(api, self.target_ctx, config, self.lanes)?;
+        let mut params = draft_context_params(api, self.target_ctx, config, self.lanes)?;
+        if policy.backend_readout == ReadoutMode::Auto && api.sampling.is_some() {
+            params.n_outputs_max_per_seq = self
+                .info
+                .max_draft_tokens
+                .saturating_add(1)
+                .clamp(1, MAX_BLOCK_SIZE) as u32;
+        }
         let ctx = NonNull::new(unsafe { (api.init_from_model)(self.model, params) })
             .with_context(|| {
                 format!(
@@ -390,6 +545,24 @@ impl DFlashDraft {
                 )
             })?;
         self.native_ctx = Some(ctx);
+        if self.info.variant != DFlashVariant::DFlash2
+            && policy.backend_readout == ReadoutMode::Auto
+        {
+            self.backend_readout = api.sampling.and_then(|sampling| {
+                backend_readout::BackendReadout::attach(
+                    sampling,
+                    DraftContextPtr::from_non_null(ctx),
+                    self.lanes,
+                )
+            });
+            write_native_log_note(format!(
+                "dflash backend readout enabled={}",
+                self.backend_readout.is_some()
+            ));
+        }
+        self.n_batch = usize::try_from(unsafe { (api.n_batch)(ctx.as_ptr()) })
+            .context("draft n_batch exceeds usize")?
+            .max(1);
         self.n_ubatch = usize::try_from(unsafe { (api.n_ubatch)(ctx.as_ptr()) })
             .context("draft n_ubatch exceeds usize")?
             .max(1);
@@ -398,35 +571,6 @@ impl DFlashDraft {
             // DFlash2 reads its lattice from every row of the nextn output.
             (api.set_embeddings_nextn)(ctx.as_ptr(), true, !dflash2);
             (api.set_causal_attn)(ctx.as_ptr(), causal);
-        }
-        Ok(())
-    }
-
-    /// Picks the draft family and its block layout: DSpark when the draft has
-    /// a Markov head, DFlash2 when it has a selector lattice, else DFlash.
-    fn select_variant(&mut self, markov: bool) -> Result<()> {
-        let selector_top_k = unsafe { (self.api.model_dflash_selector_top_k)(self.model) };
-        if markov {
-            if selector_top_k > 0 {
-                bail!(
-                    "a draft with both a DSpark Markov head and a DFlash2 selector is not supported"
-                );
-            }
-            self.info.variant = DFlashVariant::DSpark;
-            let anchor_first = unsafe {
-                skippy_ffi::llama_model_meta_val_str(self.model, DSPARK_SAMPLE_FROM_ANCHOR_KEY)
-            }
-            .is_none_or(|value| value == "true");
-            if anchor_first {
-                self.layout = BlockLayout::AnchorFirst;
-            }
-        } else if selector_top_k > 0 {
-            self.info.variant = DFlashVariant::DFlash2;
-            self.info.selector_top_k = positive_usize(selector_top_k, "selector top-k")?;
-            let row_used = self.info.selector_top_k * (self.info.selector_top_k + 1);
-            if row_used > self.n_embd_draft {
-                bail!("draft hidden size is too small for the DFlash2 selector lattice");
-            }
         }
         Ok(())
     }
@@ -460,11 +604,74 @@ impl DFlashDraft {
                 return ane.ingest(seq_id, &features, positions);
             }
         }
+        if let Some(device) = self.device_features.as_mut() {
+            let seq = SeqId::new(seq_id).context("draft seq_id must be non-negative")?;
+            return device.ingest(seq, first_row, positions);
+        }
         let layers = self.feature_layers(first_row, positions.len(), remote)?;
         let n_embd = self.n_embd_target;
         self.inject_rows(seq_id, positions, |row| {
             target_feature_row(&layers, n_embd, row)
         })
+    }
+
+    /// Coalesces multiple lanes' accepted host feature rows into a single
+    /// `DraftBatch` decode per `n_ubatch` chunk without intermediate `Vec<f32>`
+    /// staging.
+    pub(super) fn ingest_host_batch(&mut self, lanes: &[(i32, usize, Vec<i32>)]) -> Result<()> {
+        if lanes.iter().all(|(_, _, positions)| positions.is_empty()) {
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if self.ane.is_some() {
+            for (seq_id, first_row, positions) in lanes {
+                if !positions.is_empty() {
+                    self.ingest(*seq_id, *first_row, positions, None)?;
+                }
+            }
+            return Ok(());
+        }
+        let ctx = self
+            .native_ctx
+            .context("DFlash has no native draft context")?;
+        let max_end = lanes
+            .iter()
+            .map(|(_, first_row, positions)| first_row.saturating_add(positions.len()))
+            .max()
+            .unwrap_or(0);
+        if max_end == 0 {
+            return Ok(());
+        }
+        let layers = self.feature_layers(0, max_end, None)?;
+        let n_embd = self.n_embd_target;
+        let chunk_limit = self.n_ubatch.max(1);
+        self.batch.clear();
+        for (seq_id, first_row, positions) in lanes {
+            for (offset, &position) in positions.iter().enumerate() {
+                if self.batch.len() == chunk_limit {
+                    let rc =
+                        unsafe { (self.api.decode)(ctx.as_ptr(), self.batch.as_raw(self.mrope)) };
+                    if rc != 0 {
+                        bail!("draft batched host feature injection failed with status {rc}");
+                    }
+                    self.batch.clear();
+                }
+                self.batch.push_feature_row_from_layers(
+                    &layers,
+                    n_embd,
+                    *first_row + offset,
+                    position,
+                    *seq_id,
+                );
+            }
+        }
+        if !self.batch.is_empty() {
+            let rc = unsafe { (self.api.decode)(ctx.as_ptr(), self.batch.as_raw(self.mrope)) };
+            if rc != 0 {
+                bail!("draft batched host feature injection failed with status {rc}");
+            }
+        }
+        Ok(())
     }
 
     /// The draft's encoder input for `positions.len()` rows of the last
@@ -614,89 +821,13 @@ impl DFlashDraft {
             unsafe { (self.api.memory_seq_rm)(memory, seq_id, -1, -1) };
         }
     }
-
-    /// Drafts up to `max_tokens` tokens that follow `anchor`, the token the
-    /// target will consume next at `anchor_position`.
-    pub(crate) fn propose(
-        &mut self,
-        seq_id: i32,
-        anchor_position: i32,
-        anchor: i32,
-        max_tokens: usize,
-    ) -> Result<Vec<i32>> {
-        let draft_tokens = max_tokens.min(self.info.max_draft_tokens);
-        if draft_tokens == 0 {
-            return Ok(Vec::new());
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(ane) = self.ane.as_mut() {
-            ane.truncate(seq_id, anchor_position);
-            return ane.propose(seq_id, anchor_position, anchor, draft_tokens);
-        }
-        let ctx = self
-            .native_ctx
-            .context("DFlash has no native draft context")?;
-        let dflash2 = self.info.variant == DFlashVariant::DFlash2;
-        // Rows a split final stage verified past the anchor are still cached.
-        self.truncate(seq_id, anchor_position);
-        // Every block row is an output, as upstream requests: marking only the
-        // mask rows returns logits shifted by one row. DFlash2 reads its
-        // lattice from the nextn output instead and needs no logits. A DSpark
-        // block is never longer than its trained block, past which the draft
-        // graph leaves out the Markov head.
-        self.batch.clear();
-        for index in 0..self.layout.block_tokens(draft_tokens) {
-            let token = if index == 0 { anchor } else { self.mask_token };
-            let position = anchor_position
-                .checked_add(i32::try_from(index).context("draft index exceeds i32")?)
-                .context("draft position overflow")?;
-            self.batch.push_token(token, position, seq_id, !dflash2);
-        }
-        let rc = unsafe { (self.api.decode)(ctx.as_ptr(), self.batch.as_raw(self.mrope)) };
-        let tokens = if rc == 0 {
-            self.read_block(ctx, draft_tokens)
-        } else {
-            Err(anyhow!("draft block decode failed with status {rc}"))
-        };
-        // The noise block is scratch; only target features persist.
-        self.truncate(seq_id, anchor_position);
-        tokens
-    }
-
-    fn read_block(&self, ctx: NonNull<Opaque>, draft_tokens: usize) -> Result<Vec<i32>> {
-        if self.info.variant == DFlashVariant::DFlash2 {
-            let lattice = unsafe { (self.api.get_embeddings_nextn)(ctx.as_ptr()) };
-            if lattice.is_null() {
-                bail!("DFlash2 selector produced no lattice");
-            }
-            let rows = draft_tokens + 1;
-            let lattice = unsafe {
-                std::slice::from_raw_parts(lattice.cast_const(), rows * self.n_embd_draft)
-            };
-            let draft_rows = lattice.chunks_exact(self.n_embd_draft).skip(1);
-            return Ok(walk_dflash2_lattice(
-                draft_rows,
-                self.info.selector_top_k,
-                self.n_vocab,
-            ));
-        }
-        let mut tokens = Vec::with_capacity(draft_tokens);
-        let first = self.layout.first_draft_row();
-        for row in first..first + draft_tokens {
-            let row = i32::try_from(row).context("draft row exceeds i32")?;
-            let logits = unsafe { (self.api.get_logits_ith)(ctx.as_ptr(), row) };
-            if logits.is_null() {
-                bail!("draft produced no logits for block row {row}");
-            }
-            let logits = unsafe { std::slice::from_raw_parts(logits.cast_const(), self.n_vocab) };
-            tokens.push(argmax_token(logits).context("draft logits row is empty")?);
-        }
-        Ok(tokens)
-    }
 }
 
 impl Drop for DFlashDraft {
     fn drop(&mut self) {
+        // Detach/free samplers and device capture before destroying the context.
+        self.backend_readout.take();
+        self.device_features.take();
         unsafe {
             for (&lid, &local) in self.info.target_layer_ids.iter().zip(&self.local_layers) {
                 if local {
@@ -755,25 +886,6 @@ fn check_lilicorr_draft(model: *const Opaque) -> Result<()> {
 
 fn lilicorr_headless_enabled_by(value: Option<&str>) -> bool {
     matches!(value.map(str::trim), Some("1" | "true"))
-}
-
-/// What a draft's tensors say about how it runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DraftTensors {
-    /// The draft carries its own token embeddings.
-    embeds: bool,
-    /// The draft is a DSpark draft with a Markov head.
-    markov: bool,
-}
-
-fn inspect_draft_tensors(path: &Path) -> Result<DraftTensors> {
-    let catalog = skippy_model::gguf_catalog::read_gguf_tensor_catalog(path)
-        .with_context(|| format!("read draft GGUF {}", path.display()))?;
-    let has = |name: &str| catalog.tensors.iter().any(|tensor| tensor.name == name);
-    Ok(DraftTensors {
-        embeds: has(DFLASH_BORROWED_TARGET_TENSOR),
-        markov: has(DSPARK_MARKOV_TENSOR),
-    })
 }
 
 /// Refuses a runtime whose upstream parameter defaults do not match the
@@ -1062,9 +1174,10 @@ impl DFlashSessionLink {
         let Some(pending) = self.pending.take() else {
             return;
         };
+        let clear_from = self.context.take_clear_for_ingest(pending.truncate_from);
         let started = Instant::now();
         let injected = self.with_draft(|draft, seq_id| {
-            if let Some(from) = pending.truncate_from {
+            if let Some(from) = clear_from {
                 draft.truncate(seq_id, i32::try_from(from).unwrap_or(i32::MAX));
             }
             let injected = draft.ingest_features(seq_id, &pending.features, &pending.positions);
@@ -1104,6 +1217,14 @@ impl DFlashSessionLink {
 /// leaving DFlash off until restart.
 fn lock_draft(draft: &Mutex<DFlashDraft>) -> MutexGuard<'_, DFlashDraft> {
     lock_recovering(draft, DFlashDraft::clear_all)
+}
+
+fn lock_for_ane_compute<T>(
+    mutex: &Mutex<T>,
+    reset: impl FnOnce(&mut T),
+) -> (MutexGuard<'_, T>, Instant) {
+    let draft = lock_recovering(mutex, reset);
+    (draft, Instant::now())
 }
 
 fn lock_recovering<T>(mutex: &Mutex<T>, reset: impl FnOnce(&mut T)) -> MutexGuard<'_, T> {
@@ -1210,6 +1331,114 @@ impl StageSession {
         self.dflash_propose_from(anchor, anchor_position, max_tokens)
     }
 
+    /// Whether this session's attached draft executes on Apple Neural Engine
+    /// (Core ML) and can run its proposal outside the GPU runtime mutex.
+    pub fn dflash_uses_ane(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.dflash.as_ref().is_some_and(|link| {
+                link.draft
+                    .upgrade()
+                    .is_some_and(|draft| lock_draft(&draft).ane.is_some())
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    /// Prepares an off-GPU-mutex ANE draft proposal job under a brief runtime
+    /// lock. Returns `Ok(None)` when no ANE draft is attached.
+    pub fn dflash_prepare_ane_propose(
+        &mut self,
+        anchor: i32,
+        max_tokens: usize,
+    ) -> Result<Option<AneProposalJob>> {
+        if !self.dflash_uses_ane() {
+            return Ok(None);
+        }
+        let anchor_position = self.native_position()?;
+        let position = i32::try_from(anchor_position).context("anchor position exceeds i32")?;
+        let Some(link) = self.dflash.as_mut() else {
+            return Ok(None);
+        };
+        let Some(draft) = link.draft.upgrade() else {
+            return Ok(None);
+        };
+        let target = self
+            ._model_owner
+            .as_ref()
+            .context("ANE draft requires a target model")?;
+        let pending = link.pending.take();
+        let pending_clear_from = pending
+            .as_ref()
+            .and_then(|p| link.context.take_clear_for_ingest(p.truncate_from));
+        let can_propose = max_tokens > 0
+            && (link.context.can_propose(anchor_position)
+                || pending
+                    .as_ref()
+                    .is_some_and(|p| p.end >= anchor_position && anchor_position > 0));
+        let propose_clear_from = if can_propose {
+            link.context
+                .take_clear_for_propose(anchor_position)
+                .map(|p| i32::try_from(p).unwrap_or(i32::MAX))
+        } else {
+            None
+        };
+        Ok(Some(AneProposalJob {
+            lease: AneDraftLease::new(draft, target),
+            seq_id: link.seq_id,
+            anchor,
+            anchor_position,
+            position,
+            max_tokens,
+            pending,
+            pending_clear_from,
+            can_propose,
+            propose_clear_from,
+        }))
+    }
+
+    /// Commits the outcome of [`AneProposalJob::execute`] back into this
+    /// session's draft context and statistics.
+    pub fn dflash_finish_ane_propose(&mut self, outcome: AneProposalOutcome) -> DFlashProposal {
+        let Some(link) = self.dflash.as_mut() else {
+            return DFlashProposal {
+                tokens: Vec::new(),
+                proposal_compute_us: outcome.total_us,
+            };
+        };
+        if let Some((ingest_end, ingest_result, ingest_us)) = outcome.pending_ingest {
+            link.stats.ingests += 1;
+            link.stats.ingest_us = link.stats.ingest_us.saturating_add(ingest_us);
+            link.finish_ingest(Some(ingest_result), ingest_end);
+        }
+        link.stats.proposals += 1;
+        let tokens = match outcome.tokens {
+            Some(Ok(tokens)) => {
+                link.context.truncated(outcome.anchor_position);
+                if !tokens.is_empty() {
+                    link.context.mark_dirty_from(outcome.anchor_position);
+                }
+                tokens
+            }
+            Some(Err(error)) => {
+                write_native_log_note(format!(
+                    "dflash ANE proposal failed, draft context cleared: {error:#}"
+                ));
+                link.context.cleared(outcome.anchor_position);
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        link.stats.propose_us = link.stats.propose_us.saturating_add(outcome.propose_us);
+        DFlashProposal {
+            tokens,
+            proposal_compute_us: outcome.total_us,
+        }
+    }
+
     /// Drafts tokens that follow `anchor` at `anchor_position`, for a split
     /// final stage whose target has already decoded past the anchor: rows the
     /// target verified beyond it are dropped from the draft first. Returns
@@ -1239,16 +1468,20 @@ impl StageSession {
         link.stats.proposals += 1;
         // A draft missing any earlier target row proposes noise; the target
         // decodes this step serially instead.
-        if !link.context.can_propose(anchor_position) {
+        if max_tokens == 0 || !link.context.can_propose(anchor_position) {
             return Ok(Some(DFlashProposal {
                 tokens: Vec::new(),
                 proposal_compute_us: elapsed_us(started),
             }));
         }
         let position = i32::try_from(anchor_position).context("anchor position exceeds i32")?;
+        let clear_from = link
+            .context
+            .take_clear_for_propose(anchor_position)
+            .map(|p| i32::try_from(p).unwrap_or(i32::MAX));
         let propose_started = Instant::now();
         let tokens = link.with_draft(|draft, seq_id| {
-            let tokens = draft.propose(seq_id, position, anchor, max_tokens);
+            let tokens = draft.propose(seq_id, position, anchor, max_tokens, clear_from);
             if tokens.is_err() {
                 draft.clear(seq_id);
             }
@@ -1256,8 +1489,10 @@ impl StageSession {
         });
         let tokens = match tokens {
             Some(Ok(tokens)) => {
-                // The draft dropped its rows past the anchor.
                 link.context.truncated(anchor_position);
+                if !tokens.is_empty() {
+                    link.context.mark_dirty_from(anchor_position);
+                }
                 Some(tokens)
             }
             Some(Err(error)) => {
@@ -1317,7 +1552,11 @@ impl StageSession {
 
     fn dflash_after_target(&mut self, rows: DecodedRows<'_>, phase: TargetPhase) {
         if self.dflash_unattended() {
-            self.dflash_after_unattended(rows.span().1);
+            let end = self
+                .dflash
+                .as_ref()
+                .and_then(|_| self.native_position().ok());
+            self.dflash_after_unattended(rows.span().1, end);
             return;
         }
         let (span_row, span_count) = rows.span();
@@ -1379,7 +1618,12 @@ impl StageSession {
             }
         };
         let remote = remote.as_ref().map(|(rows, consumed)| (rows, *consumed));
-        if defer && phase == TargetPhase::Decode && span_count <= MAX_BLOCK_SIZE {
+        // Device rows borrow the current capture buffer. Consume them now;
+        // deferred host rows instead own a copy that survives another decode.
+        let device_rows = link
+            .with_draft(|draft, _| draft.device_features.is_some())
+            .unwrap_or(false);
+        if defer && !device_rows && phase == TargetPhase::Decode && span_count <= MAX_BLOCK_SIZE {
             let gathered =
                 link.with_draft(|draft, _| draft.gather_features(first_row, positions, remote));
             match gathered {
@@ -1400,9 +1644,10 @@ impl StageSession {
                 None => return,
             }
         }
+        let clear_from = link.context.take_clear_for_ingest(truncate_from);
         let started = Instant::now();
         let injected = link.with_draft(|draft, seq_id| {
-            if let Some(from) = truncate_from {
+            if let Some(from) = clear_from {
                 draft.truncate(seq_id, i32::try_from(from).unwrap_or(i32::MAX));
             }
             let injected = draft.ingest(seq_id, first_row, positions, remote);
@@ -1421,14 +1666,10 @@ impl StageSession {
     /// is captured or ingested for them. A drafting stage drops whatever its
     /// draft held, all of it older still, and starts a new run after these
     /// rows, which is not a loss.
-    fn dflash_after_unattended(&mut self, rows: usize) {
+    fn dflash_after_unattended(&mut self, rows: usize, end: Option<u64>) {
         if let Some(split) = self.dflash_split.as_mut() {
             split.drop_unattended_rows();
         }
-        if self.dflash.is_none() {
-            return;
-        }
-        let end = self.native_position().ok();
         let Some(link) = self.dflash.as_mut() else {
             return;
         };
@@ -1456,13 +1697,138 @@ impl StageSession {
         };
         link.flush_pending();
         match position.and_then(|position| i32::try_from(position).ok().map(|p| (position, p))) {
-            Some((position, native)) => {
-                link.with_draft(|draft, seq_id| draft.truncate(seq_id, native));
+            Some((position, _native)) => {
+                if let Some(clear_from) = link.context.take_clear_for_rewind(position) {
+                    let clear_native = i32::try_from(clear_from).unwrap_or(i32::MAX);
+                    link.with_draft(|draft, seq_id| draft.truncate(seq_id, clear_native));
+                }
                 link.context.truncated(position);
             }
             None => {
                 link.with_draft(|draft, seq_id| draft.clear(seq_id));
                 link.context.lose(0);
+            }
+        }
+    }
+
+    /// Batched accepted-only DFlash feature ingestion after `verify_batch_sampled`.
+    ///
+    /// Ingests only `entry.accepted_rows` (`base..base + accepted_rows`) per lane
+    /// in a single batched `DeviceFeatures::ingest_batch` or coalesced host
+    /// `DraftBatch` decode, avoiding both rejected-row writes and per-lane
+    /// `skippy_session_position` FFI calls.
+    pub(crate) fn dflash_after_verify_batch(entries: &mut [VerifyIngestEntry<'_>]) {
+        let mut draft_arc = None;
+        struct PlannedLane {
+            entry_index: usize,
+            seq_id: i32,
+            first_row: usize,
+            positions: Vec<i32>,
+            end: u64,
+            clear_from: Option<u64>,
+        }
+        let mut planned = Vec::with_capacity(entries.len());
+        for (entry_index, entry) in entries.iter_mut().enumerate() {
+            if entry.session.dflash_unattended() {
+                // Verification advances the full window before any rejection trim.
+                entry
+                    .session
+                    .dflash_after_unattended(entry.accepted_rows, Some(entry.session.token_count));
+                continue;
+            }
+            let Some(link) = entry.session.dflash.as_mut() else {
+                continue;
+            };
+            let Some(lane_draft) = link.draft.upgrade() else {
+                continue;
+            };
+            let shared = draft_arc.get_or_insert_with(|| Arc::clone(&lane_draft));
+            if !Arc::ptr_eq(shared, &lane_draft) {
+                continue;
+            }
+            link.flush_pending();
+            link.defer_next_ingest = false;
+            let count = u64::try_from(entry.accepted_rows).unwrap_or(u64::MAX);
+            let Some(end) = entry.base.checked_add(count) else {
+                link.with_draft(|draft, seq_id| draft.clear(seq_id));
+                link.context.lose(count);
+                continue;
+            };
+            let truncate_from = match link.context.plan_ingest(entry.base, end) {
+                IngestPlan::Ingest { truncate_from } => truncate_from,
+                IngestPlan::Skip => continue,
+            };
+            let clear_from = link.context.take_clear_for_ingest(truncate_from);
+            let Ok(start_i32) = i32::try_from(entry.base) else {
+                link.with_draft(|draft, seq_id| draft.clear(seq_id));
+                link.context.lose(count);
+                continue;
+            };
+            let Ok(end_i32) = i32::try_from(end) else {
+                link.with_draft(|draft, seq_id| draft.clear(seq_id));
+                link.context.lose(count);
+                continue;
+            };
+            let positions: Vec<i32> = (start_i32..end_i32).collect();
+            planned.push(PlannedLane {
+                entry_index,
+                seq_id: link.seq_id,
+                first_row: entry.first_row,
+                positions,
+                end,
+                clear_from,
+            });
+        }
+        let Some(draft_arc) = draft_arc.filter(|_| !planned.is_empty()) else {
+            return;
+        };
+        let started = Instant::now();
+        let injected: Result<()> = {
+            let mut draft = lock_draft(&draft_arc);
+            for lane in &planned {
+                if let Some(from) = lane.clear_from {
+                    draft.truncate(lane.seq_id, i32::try_from(from).unwrap_or(i32::MAX));
+                }
+            }
+            let result = if let Some(device) = draft.device_features.as_mut() {
+                let device_lanes: Result<Vec<_>> = planned
+                    .iter()
+                    .map(|lane| {
+                        Ok(device_features::DeviceIngestLane {
+                            seq_id: SeqId::new(lane.seq_id)
+                                .context("draft seq_id must be non-negative")?,
+                            first_row: lane.first_row,
+                            positions: &lane.positions,
+                        })
+                    })
+                    .collect();
+                device_lanes.and_then(|lanes| device.ingest_batch(&lanes).map(|_| ()))
+            } else {
+                let host_lanes: Vec<(i32, usize, Vec<i32>)> = planned
+                    .iter()
+                    .map(|lane| (lane.seq_id, lane.first_row, lane.positions.clone()))
+                    .collect();
+                draft.ingest_host_batch(&host_lanes)
+            };
+            if result.is_err() {
+                for lane in &planned {
+                    draft.clear(lane.seq_id);
+                }
+            }
+            result
+        };
+        let elapsed_share = elapsed_us(started) / planned.len().max(1) as u64;
+        for lane in planned {
+            let link = entries[lane.entry_index]
+                .session
+                .dflash
+                .as_mut()
+                .expect("checked attached draft");
+            link.stats.ingests += 1;
+            link.stats.ingest_us = link.stats.ingest_us.saturating_add(elapsed_share);
+            match &injected {
+                Ok(()) => link.finish_ingest(Some(Ok(())), lane.end),
+                Err(error) => link.finish_ingest(Some(Err(anyhow!("{error:#}"))), lane.end),
             }
         }
     }
@@ -1559,8 +1925,17 @@ impl StageSession {
 /// Draft storage owned by a target model.
 pub(crate) type SharedDFlashDraft = Arc<Mutex<DFlashDraft>>;
 
+/// One lane's accepted target verification rows for batched DFlash ingestion.
+pub(crate) struct VerifyIngestEntry<'a> {
+    pub(crate) session: &'a mut StageSession,
+    pub(crate) base: u64,
+    pub(crate) first_row: usize,
+    pub(crate) accepted_rows: usize,
+}
+
 impl StageModel {
-    /// Attaches a DFlash or DFlash2 draft to this complete target model.
+    /// Attaches a DFlash or DFlash2 draft to this complete target model using
+    /// [`DFlashExecutionPolicy::from_env`].
     ///
     /// Attach before creating serving sessions: only sessions created
     /// afterwards mirror their target positions into the draft.
@@ -1568,6 +1943,22 @@ impl StageModel {
         &mut self,
         path: impl AsRef<Path>,
         options: &DFlashDraftOptions,
+        config: &RuntimeConfig,
+    ) -> Result<DFlashDraftInfo> {
+        self.attach_dflash_draft_with_policy(
+            path,
+            options,
+            DFlashExecutionPolicy::from_env(),
+            config,
+        )
+    }
+
+    /// Attaches a DFlash or DFlash2 draft with an explicit [`DFlashExecutionPolicy`].
+    pub fn attach_dflash_draft_with_policy(
+        &mut self,
+        path: impl AsRef<Path>,
+        options: &DFlashDraftOptions,
+        policy: DFlashExecutionPolicy,
         config: &RuntimeConfig,
     ) -> Result<DFlashDraftInfo> {
         if self.raw_model().is_null() {
@@ -1589,6 +1980,7 @@ impl StageModel {
             path.as_ref(),
             self.source_gguf(),
             options,
+            policy,
             config,
         )?;
         let info = draft.info().clone();
@@ -1602,6 +1994,34 @@ impl StageModel {
     pub fn dflash_info(&self) -> Option<DFlashDraftInfo> {
         let draft = self.dflash_draft()?;
         Some(lock_draft(draft).info().clone())
+    }
+
+    /// Whether the attached draft uses backend sampling rather than requesting
+    /// host logits. DFlash2's lattice readout is independent of this path.
+    pub fn dflash_backend_readout_enabled(&self) -> bool {
+        self.dflash_draft()
+            .is_some_and(|draft| lock_draft(draft).backend_readout.is_some())
+    }
+
+    /// Observed backend token rows and rows that fell back to host logits for
+    /// the attached draft's lifetime. Attachment alone does not prove offload.
+    pub fn dflash_backend_readout_rows(&self) -> (u64, u64) {
+        self.dflash_draft().map_or((0, 0), |draft| {
+            lock_draft(draft)
+                .backend_readout
+                .as_ref()
+                .map_or((0, 0), backend_readout::BackendReadout::rows)
+        })
+    }
+
+    /// Feature rows consumed directly from the target's device capture buffer.
+    pub fn dflash_device_feature_rows(&self) -> u64 {
+        self.dflash_draft().map_or(0, |draft| {
+            lock_draft(draft)
+                .device_features
+                .as_ref()
+                .map_or(0, device_features::DeviceFeatures::rows)
+        })
     }
 }
 
@@ -1620,6 +2040,97 @@ fn refresh_target_program(session: &StageSession) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ane_job_releases_its_draft_while_the_target_is_alive() {
+        struct BorrowingDraft(Weak<()>);
+        impl Drop for BorrowingDraft {
+            fn drop(&mut self) {
+                assert!(self.0.upgrade().is_some(), "draft outlived target");
+            }
+        }
+        let target = Arc::new(());
+        let weak = Arc::downgrade(&target);
+        let draft = Arc::new(Mutex::new(BorrowingDraft(weak.clone())));
+        let job_draft = AneDraftLease::new(Arc::clone(&draft), &target);
+        drop(draft);
+        drop(target);
+        drop(job_draft);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn ane_compute_starts_after_draft_lock_recovery() {
+        let draft = Mutex::new(None);
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = draft.lock().unwrap();
+            panic!("poison the draft lock");
+        });
+        let (guard, started) =
+            lock_for_ane_compute(&draft, |locked| *locked = Some(Instant::now()));
+        assert!(started >= guard.unwrap());
+    }
+
+    #[test]
+    fn zero_width_keeps_scratch_clear_for_ingest_and_rewind() {
+        for rewind in [false, true] {
+            let mut session = StageSession::detached_dflash_for_test();
+            let link = session.dflash.as_mut().unwrap();
+            link.context.ingested(10);
+            // A nonempty proposal at the anchor wrote noise rows.
+            link.context.mark_dirty_from(10);
+            let empty = session.dflash_propose_at(42, 10, 0).unwrap();
+            let context = &mut session.dflash.as_mut().unwrap().context;
+            let clear = if rewind {
+                context.take_clear_for_rewind(10)
+            } else {
+                context.take_clear_for_ingest(None)
+            };
+            assert_eq!(clear, Some(10));
+            assert!(empty.unwrap().tokens.is_empty());
+        }
+    }
+
+    #[test]
+    fn verify_batch_restarts_only_unattended_lanes() {
+        let mut unattended = StageSession::detached_dflash_for_test();
+        let mut peer = StageSession::detached_dflash_for_test();
+        for session in [&mut unattended, &mut peer] {
+            session.token_count = 14;
+            let link = session.dflash.as_mut().unwrap();
+            link.context.ingested(10);
+            link.context.mark_dirty_from(10);
+            link.defer_next_ingest = true;
+        }
+        unattended.dflash_mark_unattended(true);
+        StageSession::dflash_after_verify_batch(&mut [
+            VerifyIngestEntry {
+                session: &mut unattended,
+                base: 10,
+                first_row: 0,
+                accepted_rows: 2,
+            },
+            VerifyIngestEntry {
+                session: &mut peer,
+                base: 10,
+                first_row: 4,
+                accepted_rows: 3,
+            },
+        ]);
+        let lane = unattended.dflash.as_mut().unwrap();
+        assert!(!lane.defer_next_ingest);
+        assert!(!lane.context.can_propose(10));
+        assert_eq!(lane.context.take_clear_for_ingest(None), None);
+        assert!(matches!(
+            lane.context.plan_ingest(14, 15),
+            IngestPlan::Ingest {
+                truncate_from: None
+            }
+        ));
+        let peer = peer.dflash.as_mut().unwrap();
+        assert!(peer.context.can_propose(10));
+        assert_eq!(peer.context.take_clear_for_ingest(None), Some(10));
+    }
 
     /// Every runtime the host ships carries the draft-context entry points,
     /// whichever C++ decoration its toolchain gives the `llama-ext.h` ones.
@@ -1770,53 +2281,6 @@ mod tests {
         let mut with_embeddings = final_stage.to_vec();
         with_embeddings.push("token_embd.weight".to_string());
         assert_eq!(missing_borrowed_tensor(&with_embeddings), None);
-    }
-
-    /// A GGUF holding one-float tensors named `names`.
-    fn gguf_with_tensors(names: &[&str]) -> tempfile::NamedTempFile {
-        use std::io::Write;
-        let mut bytes = b"GGUF".to_vec();
-        bytes.extend_from_slice(&3u32.to_le_bytes());
-        bytes.extend_from_slice(&(names.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(&0u64.to_le_bytes());
-        for (index, name) in names.iter().enumerate() {
-            bytes.extend_from_slice(&(name.len() as u64).to_le_bytes());
-            bytes.extend_from_slice(name.as_bytes());
-            bytes.extend_from_slice(&1u32.to_le_bytes());
-            bytes.extend_from_slice(&1u64.to_le_bytes());
-            bytes.extend_from_slice(&0u32.to_le_bytes()); // f32
-            bytes.extend_from_slice(&(32 * index as u64).to_le_bytes());
-        }
-        bytes.resize(bytes.len().next_multiple_of(32), 0);
-        bytes.resize(bytes.len() + 32 * names.len(), 0);
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        file.write_all(&bytes).unwrap();
-        file
-    }
-
-    #[test]
-    fn a_markov_head_marks_a_dspark_draft() {
-        let dflash = gguf_with_tensors(&["blk.0.attn_q.weight", "fc.weight"]);
-        assert_eq!(
-            inspect_draft_tensors(dflash.path()).unwrap(),
-            DraftTensors {
-                embeds: false,
-                markov: false
-            }
-        );
-        let dspark = gguf_with_tensors(&[
-            "blk.0.attn_q.weight",
-            "token_embd.weight",
-            "markov_w1.weight",
-            "markov_w2.weight",
-        ]);
-        assert_eq!(
-            inspect_draft_tensors(dspark.path()).unwrap(),
-            DraftTensors {
-                embeds: true,
-                markov: true
-            }
-        );
     }
 
     #[test]

@@ -44,3 +44,7 @@
 0044-skippy-restore-multi-row-backend-sampling-through-verification.patch
 0045-skippy-test-loop-model-checkpoints-over-file-layer-range.patch
 0046-skippy-test-checkpoint-file-range-for-every-family.patch
+0047-skippy-declare-auxiliary-device-capture-outputs.patch
+0048-skippy-reorder-sampling-outputs-by-buffer-lifetime.patch
+0049-skippy-topological-recurrent-peer-rollback-copy.patch
+0050-skippy-share-target-forwards-across-speculative-lanes.patch

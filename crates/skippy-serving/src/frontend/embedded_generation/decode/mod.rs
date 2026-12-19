@@ -114,9 +114,12 @@ pub(super) fn run_embedded_decode(
     )?;
     // A split DFlash target sizes each block from the measured window and
     // serial-step costs. A chosen length can wait for the reply's next draft.
-    let split_dflash_blocks = request
-        .split_dflash_draft
-        .and_then(AdaptiveBlocks::for_split);
+    let split_dflash_blocks = request.split_dflash_draft.and_then(|path| {
+        AdaptiveBlocks::for_split(
+            path,
+            std::sync::Arc::clone(&backend.speculative_block_policy),
+        )
+    });
     let native = NativeDecode {
         verifier: native_mtp,
         options: native_mtp_options,
