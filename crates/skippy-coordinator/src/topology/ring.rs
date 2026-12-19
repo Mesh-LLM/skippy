@@ -16,11 +16,34 @@ const EXACT_RING_MAX_NODES: usize = 9;
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PairwiseRtt {
     rtt_ms: HashMap<(String, String), u32>,
+    /// Whether the last stage returns the sampled token straight to stage 0.
+    /// Without it (plain decode) the reply walks back up the chain.
+    direct_return: bool,
 }
 
 impl PairwiseRtt {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Plan for a direct last-stage -> stage-0 return (native MTP or
+    /// pipelined ngram); the default plans for the reverse-chain return.
+    pub fn with_direct_return(mut self, direct_return: bool) -> Self {
+        self.direct_return = direct_return;
+        self
+    }
+
+    /// Network RTT a decoded token pays in this stage order: the closed ring
+    /// with direct return, otherwise the open chain out and back again.
+    pub fn decode_rtt_ms(&self, order: &[&str]) -> Option<u32> {
+        if self.direct_return {
+            return self.ring_rtt_ms(order);
+        }
+        let mut total = 0u32;
+        for pair in order.windows(2) {
+            total = total.saturating_add(self.get(pair[0], pair[1])?);
+        }
+        Some(total.saturating_mul(2))
     }
 
     /// Record the RTT between `a` and `b`. Keeps the larger value if both
@@ -125,7 +148,7 @@ fn permute<'a>(
     out: &mut Vec<(u32, Vec<&'a str>)>,
 ) {
     if current.len() == rest.len() + 1 {
-        if let Some(cost) = rtt.ring_rtt_ms(current) {
+        if let Some(cost) = rtt.decode_rtt_ms(current) {
             out.push((cost, current.clone()));
         }
         return;
@@ -159,7 +182,7 @@ fn heuristic_ring<'a>(rtt: &PairwiseRtt, head: &'a str, rest: &[&'a str]) -> Vec
             .expect("remaining is not empty");
         order.push(remaining.remove(index));
     }
-    let cost = |order: &[&str]| rtt.ring_rtt_ms(order).unwrap_or(u32::MAX);
+    let cost = |order: &[&str]| rtt.decode_rtt_ms(order).unwrap_or(u32::MAX);
     let mut best = cost(&order);
     loop {
         let mut improved = false;
@@ -203,7 +226,40 @@ mod tests {
         ] {
             rtt.insert(a, b, ms);
         }
+        rtt.with_direct_return(true)
+    }
+
+    /// The live lab after a restart: ES reaches CH2 and FR only via relay.
+    fn relay_lab() -> PairwiseRtt {
+        let mut rtt = PairwiseRtt::new();
+        for (a, b, ms) in [
+            ("pt", "fr", 55),
+            ("pt", "ch2", 43),
+            ("pt", "es", 35),
+            ("fr", "ch2", 26),
+            ("ch2", "es", 68),
+            ("fr", "es", 81),
+        ] {
+            rtt.insert(a, b, ms);
+        }
         rtt
+    }
+
+    #[test]
+    fn reverse_return_minimises_the_open_chain_not_the_ring() {
+        let rtt = relay_lab();
+        let orders = ring_orders_by_cost(&rtt, &["pt", "fr", "ch2", "es"], Some("pt")).unwrap();
+        let best: Vec<&str> = orders[0].iter().map(String::as_str).collect();
+        // The cheapest ring (pt-fr-ch2-es, 184) walks back over 149 ms of chain;
+        // pt-es-ch2-fr is a worse ring (185) but only 129 ms each way.
+        assert_eq!(best, ["pt", "es", "ch2", "fr"]);
+        assert_eq!(rtt.decode_rtt_ms(&best), Some(2 * (35 + 68 + 26)));
+        let direct = rtt.clone().with_direct_return(true);
+        let orders = ring_orders_by_cost(&direct, &["pt", "fr", "ch2", "es"], Some("pt")).unwrap();
+        assert_eq!(
+            direct.ring_rtt_ms(&orders[0].iter().map(String::as_str).collect::<Vec<_>>()),
+            Some(184)
+        );
     }
 
     #[test]
