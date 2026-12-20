@@ -32,16 +32,17 @@ CLASS = re.compile(
     r"\b(?P<kind>class|struct)\s+(?P<name>\w+(?:::\w+)*)\s*(?:final\s*)?:\s*(?P<bases>[^{;]*)\{"
 )
 BASE = re.compile(
-    r"\b(?:(?P<access>public|protected|private)\s+)?(?:virtual\s+)?(?:\w+::)?(?P<name>llm_graph_input_\w+)"
+    r"\b(?:(?P<access>public|protected|private)\s+)?(?:virtual\s+)?(?:\w+::)*(?P<name>llm_graph_input_\w+)"
 )
 
 
 # Comments, string literals and character literals, matched in one pass so a
 # "//" inside a string is not taken for a comment. The first alternative is a
 # raw string literal, which may hold both quotes and slashes. A digit
-# separator (1'000) comes before a character literal so it is not taken for one.
+# separator (1'000, 0xAB'CD) comes before a character literal so it is not taken
+# for one.
 IGNORED = re.compile(
-    r"""R"([^ ()\\\t\n]{0,16})\(.*?\)\1"|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\d(?:'\d)+|'(?:\\.|[^'\\])*'""",
+    r"""R"([^ ()\\\t\n]{0,16})\(.*?\)\1"|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\w(?:'\w)+|'(?:\\.|[^'\\])*'""",
     re.S,
 )
 
@@ -85,7 +86,7 @@ def classes(root):
                 depth += {"{": 1, "}": -1}.get(text[end], 0)
                 end += 1
             body = text[match.end():end]
-            found[match.group("name")] = (base, re.search(r"\bcan_reuse\s*\(", direct(body)) is not None, path.relative_to(root))
+            found[match.group("name")] = (base, re.search(r"\bbool\s+can_reuse\s*\(", direct(body)) is not None, path.relative_to(root))
     return found
 
 
