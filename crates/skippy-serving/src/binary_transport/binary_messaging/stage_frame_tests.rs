@@ -156,6 +156,7 @@ fn stage_config(stage_index: u32, next: Option<&Worker>) -> StageConfig {
         layer_end: stage_index + 1,
         ctx_size: 512,
         lane_count: 2,
+        bind_addr: "127.0.0.1:0".into(),
         downstream: next.map(|next| PeerConfig {
             persistent_lane_marker: false,
             stage_id: format!("stage-{}", stage_index + 1),
