@@ -231,6 +231,11 @@ impl PackageAcquisition {
             Some(path) => path,
             None => {
                 let scope = self.progress.batch(&label, 2);
+                super::ensure_download_fits(
+                    &format!("{repo}@{commit}"),
+                    artifact.byte_size,
+                    &snapshot.dir,
+                )?;
                 download_layer_package_file(
                     &model_api,
                     commit,

@@ -302,6 +302,13 @@ impl PackageAcquisition {
             .iter()
             .filter(|(file, _)| !package_dir.join(file).is_file())
             .collect();
+        let needed_bytes = missing_files
+            .iter()
+            .try_fold(0_u64, |total, (_, size)| {
+                total.checked_add(size.unwrap_or(0))
+            })
+            .context("package file byte count overflow")?;
+        ensure_download_fits(&format!("{repo}@{revision}"), needed_bytes, &package_dir)?;
         let package_scope = self
             .progress
             .batch(&progress_label, missing_files.len() + 1);
@@ -376,6 +383,13 @@ impl PackageAcquisition {
                 })
                 .collect::<Vec<_>>();
             if !missing.is_empty() {
+                let needed_bytes = missing
+                    .iter()
+                    .try_fold(0_u64, |total, (artifact, _)| {
+                        total.checked_add(artifact.byte_size)
+                    })
+                    .context("package-v2 artifact byte count overflow")?;
+                ensure_download_fits(&format!("{repo}@{revision}"), needed_bytes, &package_dir)?;
                 let package_dir_for_download = package_dir.clone();
                 let required_for_download = required.clone();
                 let acquisition = self.clone();
@@ -475,6 +489,33 @@ impl PackageAcquisition {
         )?;
         Ok((package_dir, model_parts, projector))
     }
+}
+
+/// Refuses a package download the disk cannot hold, before any file request,
+/// like the CLI download path's check (#290). A needed sum of zero (no file
+/// carries a size) skips the check rather than block the download.
+fn ensure_download_fits(context: &str, needed_bytes: u64, package_dir: &Path) -> Result<()> {
+    if needed_bytes == 0 {
+        return Ok(());
+    }
+    let free_bytes = skippy_cache::fsinfo::available_bytes(package_dir).with_context(|| {
+        format!(
+            "failed to read the free space for {}",
+            package_dir.display()
+        )
+    })?;
+    anyhow::ensure!(
+        needed_bytes <= free_bytes,
+        "not enough disk space to download {context}: it needs {} and the disk holding {} has {} free",
+        gigabytes(needed_bytes),
+        package_dir.display(),
+        gigabytes(free_bytes)
+    );
+    Ok(())
+}
+
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
 fn package_download_files(
