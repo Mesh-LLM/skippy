@@ -1,0 +1,2 @@
+Applied patch to 'ggml/src/ggml-metal/ggml-metal-device.cpp' cleanly.
+Applied patch to 'ggml/src/ggml-metal/kernels/mul_mv.metal' cleanly.

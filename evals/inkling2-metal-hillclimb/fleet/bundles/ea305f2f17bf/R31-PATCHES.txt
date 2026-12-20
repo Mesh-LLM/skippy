@@ -1,0 +1,7 @@
+dspark-series.patch
+dspark-widthlog.patch
+dspark-slotorder.patch
+dspark-devtokens.patch
+dspark-devtokens-default.patch
+dspark-nologits.patch
+dspark-nologits-default.patch

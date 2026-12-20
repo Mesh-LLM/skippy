@@ -1,0 +1,206 @@
+{
+ "ab": {
+  "ab_rc": "ab rc=0",
+  "arms": {
+   "full": {
+    "best_tps": 26.058,
+    "depth": "d7",
+    "mean_tps": 19.301,
+    "n": 6,
+    "outlier_runs": [
+     "new-full-d7"
+    ],
+    "robust_mean_tps": 17.949,
+    "runs": {
+     "new-full-d7": 26.057920553122795,
+     "new-full-d7-r2": 18.433276804617797,
+     "new-full-d7-r3": 18.054814416568703,
+     "new-full-d7-r4": 17.825443075437843,
+     "new-full-d7-r5": 17.997439221505054,
+     "new-full-d7-r6": 17.435363233966523
+    },
+    "spread_rel": 0.4467,
+    "worst_tps": 17.435
+   },
+   "old": {
+    "best_tps": 20.287,
+    "depth": "d7",
+    "mean_tps": 17.586,
+    "n": 6,
+    "outlier_runs": [
+     "old-d7",
+     "old-d7-r2"
+    ],
+    "robust_mean_tps": 16.328,
+    "runs": {
+     "old-d7": 20.286536051428627,
+     "old-d7-r2": 19.91839780202061,
+     "old-d7-r3": 16.396698069379894,
+     "old-d7-r4": 15.887113735090702,
+     "old-d7-r5": 16.951400871840146,
+     "old-d7-r6": 16.077227857191346
+    },
+    "spread_rel": 0.2502,
+    "worst_tps": 15.887
+   }
+  },
+  "candidate": "fleet-r31-full-m2air",
+  "compare_new_minus_old": {
+   "new_full": {
+    "d7": {
+     "delta_best_tps": 5.771,
+     "delta_mean_rel": 0.0975,
+     "delta_mean_tps": 1.715,
+     "delta_ms_per_step": 40.421,
+     "largest_within_arm_spread_rel": 0.4467,
+     "new_best_tps": 26.058,
+     "new_mean_tps": 19.301,
+     "new_ms_per_step": 414.486,
+     "old_best_tps": 20.287,
+     "old_mean_tps": 17.586,
+     "old_ms_per_step": 454.907,
+     "resolves_above_arm_spread": false
+    }
+   }
+  },
+  "done_line": "[23:25:12] done (failed arms: 0)",
+  "ids": {
+   "280359ac9279c7e0": 13
+  },
+  "ids_identical": true,
+  "knobproof": {
+   "new-full-d7": [
+    "0.01.292.831 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.01.293.290 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r2": [
+    "0.01.205.560 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.01.206.880 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r3": [
+    "0.01.202.364 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.01.203.689 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r4": [
+    "0.01.209.116 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.01.210.446 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r5": [
+    "0.01.204.283 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.01.205.693 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "new-full-d7-r6": [
+    "0.01.190.745 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.01.192.183 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ],
+   "old-d7": [],
+   "old-d7-r2": [],
+   "old-d7-r3": [],
+   "old-d7-r4": [],
+   "old-d7-r5": [],
+   "old-d7-r6": [],
+   "warmup-full": [
+    "0.09.383.807 I common_speculative_impl_draft_dspark: - inkling2 widths: dec=2304 tgt=2304 enc=9216 nlayer_ids=4 block=8 dft(n_embd=2304 out=2304) tgt(n_embd=2304 out=2304)",
+    "0.09.383.860 I spec draft-dspark: no-logits default active (SKIPPY_DSPARK_NO_LOGITS=0 restores the logits)"
+   ]
+  },
+  "markers": {
+   "new-full-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-full-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-full": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   }
+  },
+  "mean_rule": "mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run",
+  "node": {
+   "brand": "Apple M2",
+   "host": "lab06F276C764AC.localdomain",
+   "mem_gb": 16,
+   "model": "Mac14,2"
+  },
+  "pairs": {
+   "vs_old": {
+    "full": {
+     "gain_pct": [
+      28.449,
+      -7.456,
+      10.113,
+      12.201,
+      6.171,
+      8.448
+     ],
+     "mean_gain_pct": 9.654,
+     "mean_gain_vs_ref_mean_pct": 9.752,
+     "n": 6,
+     "pairs_positive": 5,
+     "robust_gain_vs_ref_robust_pct": 9.928,
+     "se_pct": 4.713
+    }
+   }
+  },
+  "warmup_tps": {
+   "warmup-full": 26.06906979352055
+  }
+ },
+ "created_at": "2026-12-10T21:57:43.920Z",
+ "ended_at": "2026-12-10T23:25:14.895Z",
+ "job": "job_0e166htbzcmazs6",
+ "job_name": "skippy-inkling2-ab15-fleet-r31-full-m2air-ea305f2f17bf",
+ "kind": "ab",
+ "last_line": "ab rc=0",
+ "log_bytes": 31537,
+ "log_sha256": "bfa99c33a66f7937932ca49ce722bcab1e1e9934de5000b9e7095d1d46979cfd",
+ "machine": "macbookair-jxgfd4",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T23:30:54Z",
+ "rerun_of": null,
+ "result_file": "fleet-r31-m2air.json",
+ "source_log": "job-logs/job_0e166htbzcmazs6.log",
+ "started_at": "2026-12-10T21:57:49.501Z"
+}

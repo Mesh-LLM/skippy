@@ -1,0 +1,198 @@
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 935a90ff8..6bee8d1ac 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -604,6 +604,20 @@ void llm_graph_input_rs::set_input(const llama_ubatch * ubatch) {
+             data[i] = mctx->s_copy(i);
+         }
+     }
++
++    set_slot_rev_input();
++}
++
++void llm_graph_input_rs::set_slot_rev_input() {
++    if (s_slot_rev && s_slot_rev->buffer) {
++        GGML_ASSERT(ggml_backend_buffer_is_host(s_slot_rev->buffer));
++        int32_t * data = (int32_t *) s_slot_rev->data;
++
++        // window w of a ubatch is rollback slot Kw - 1 - w: {K-1, ..., 0}
++        for (int64_t i = 0; i < s_slot_rev->ne[0]; ++i) {
++            data[i] = (int32_t) (s_slot_rev->ne[0] - 1 - i);
++        }
++    }
+ }
+ 
+ bool llm_graph_input_rs::can_reuse(const llm_graph_params & params) {
+@@ -1378,6 +1392,7 @@ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
+             data[i] = mctx->get_recr()->s_copy(i);
+         }
+     }
++    inp_rs->set_slot_rev_input();
+ }
+ 
+ bool llm_graph_input_mem_hybrid::can_reuse(const llm_graph_params & params) {
+@@ -1436,6 +1451,7 @@ void llm_graph_input_mem_hybrid_k::set_input(const llama_ubatch * ubatch) {
+             data[i] = mctx->get_recr()->s_copy(i);
+         }
+     }
++    inp_rs->set_slot_rev_input();
+ }
+ 
+ bool llm_graph_input_mem_hybrid_k::can_reuse(const llm_graph_params & params) {
+@@ -1499,6 +1515,7 @@ void llm_graph_input_mem_hybrid_iswa::set_input(const llama_ubatch * ubatch) {
+             data[i] = mctx->get_recr()->s_copy(i);
+         }
+     }
++    inp_rs->set_slot_rev_input();
+ }
+ 
+ bool llm_graph_input_mem_hybrid_iswa::can_reuse(const llm_graph_params & params) {
+@@ -1582,6 +1599,7 @@ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch)
+             data[i] = mctx->get_recr()->s_copy(i);
+         }
+     }
++    inp_rs->set_slot_rev_input();
+ }
+ 
+ bool llm_graph_input_mem_hybrid_iswa_rel::can_reuse(const llm_graph_params & params) {
+@@ -2200,6 +2218,7 @@ void llm_graph_context::request_inputs(llm_graph_input_mem_hybrid_iswa_rel * inp
+ 
+ void llm_graph_context::request_inputs(llm_graph_input_rs * input) const {
+     request_input(input->s_copy, "recurrent.copy_indices");
++    request_input(input->s_slot_rev, "recurrent.slot_order");
+ }
+ 
+ void llm_graph_context::request_inputs(llm_graph_input_dsv4 * input) const {
+@@ -4899,7 +4918,8 @@ ggml_tensor * llm_graph_context::build_rs_impl(
+ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+            ggml_context * ctx0,
+      const llama_ubatch & ubatch,
+-    const llama_memory_recurrent_context * mctx_cur) {
++    const llama_memory_recurrent_context * mctx_cur,
++                    int64_t n_slot) { // n_rs_seq + 1 rollback slots, 1 without speculative decoding
+ 
+     auto inp = std::make_unique<llm_graph_input_rs>(mctx_cur);
+ 
+@@ -4910,6 +4930,13 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+     ggml_set_input(inp->s_copy);
+     ggml_set_name(inp->s_copy, "rs_s_copy");
+ 
++    if (n_slot > 1) {
++        // shared by every conv-state store of the graph instead of one arange/scale/cast chain per layer
++        inp->s_slot_rev = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_slot);
++        ggml_set_input(inp->s_slot_rev);
++        ggml_set_name(inp->s_slot_rev, "rs_s_slot_rev");
++    }
++
+     inp->s_copy_main = ggml_view_1d(ctx0, inp->s_copy, n_seqs, 0);
+     inp->s_copy_tail = ggml_view_1d(ctx0, inp->s_copy, n_rs - 1, inp->s_copy->nb[0]);
+ 
+@@ -4922,7 +4949,7 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
+ llm_graph_input_rs * llm_graph_context::build_rs_inp() const {
+     const auto * mctx_cur = static_cast<const llama_memory_recurrent_context *>(mctx);
+ 
+-    auto inp = build_rs_inp_impl(ctx0, ubatch, mctx_cur);
++    auto inp = build_rs_inp_impl(ctx0, ubatch, mctx_cur, (int64_t) cparams.n_rs_seq + 1);
+     request_inputs(inp.get());
+ 
+     return (llm_graph_input_rs *) res->add_input(std::move(inp));
+@@ -4984,14 +5011,11 @@ void llm_graph_context::build_conv_state_store(
+     const int64_t K  = (int64_t) cparams.n_rs_seq + 1;
+     const int64_t Kw = std::min(n, K);
+ 
+-    // each conv layer builds its own slot order {K-1, ..., 0}, on the device of the layer, and takes its tail
++    // the slot order {K-1, ..., 0} is a graph input shared by every conv layer; each store takes its tail
+     // {Kw-1, ..., 0}; the size K never depends on the ubatch, so the reserved graph covers them all
+-    ggml_tensor * s_slot_rev = ggml_arange(ctx0, 0.0f, (float) K, 1.0f);
+-    s_slot_rev = ggml_scale_bias(ctx0, s_slot_rev, -1.0f, (float) (K - 1));
+-    s_slot_rev = ggml_cast(ctx0, s_slot_rev, GGML_TYPE_I32);
+-    cb(s_slot_rev, "s_slot_rev", -1);
+-
+-    ggml_tensor * slot_order = ggml_view_1d(ctx0, s_slot_rev, Kw, ggml_row_size(GGML_TYPE_I32, K - Kw));
++    GGML_ASSERT(inp->s_slot_rev != nullptr && inp->s_slot_rev->ne[0] == K);
++    ggml_tensor * slot_order = ggml_view_1d(ctx0, inp->s_slot_rev, Kw, ggml_row_size(GGML_TYPE_I32, K - Kw));
++    cb(slot_order, "s_slot_rev", -1);
+ 
+     // window w starts at column n - (Kw - 1) + w (ascending time) and is rollback slot Kw - 1 - w,
+     // consecutive windows start one element apart, so they overlap
+@@ -5047,14 +5071,11 @@ void llm_graph_context::build_conv_state_store(
+     const int64_t K  = (int64_t) cparams.n_rs_seq + 1;
+     const int64_t Kw = std::min(n, K);
+ 
+-    // each conv layer builds its own slot order {K-1, ..., 0}, on the device of the layer, and takes its tail
++    // the slot order {K-1, ..., 0} is a graph input shared by every conv layer; each store takes its tail
+     // {Kw-1, ..., 0}; the size K never depends on the ubatch, so the reserved graph covers them all
+-    ggml_tensor * s_slot_rev = ggml_arange(ctx0, 0.0f, (float) K, 1.0f);
+-    s_slot_rev = ggml_scale_bias(ctx0, s_slot_rev, -1.0f, (float) (K - 1));
+-    s_slot_rev = ggml_cast(ctx0, s_slot_rev, GGML_TYPE_I32);
+-    cb(s_slot_rev, "s_slot_rev", -1);
+-
+-    ggml_tensor * slot_order = ggml_view_1d(ctx0, s_slot_rev, Kw, ggml_row_size(GGML_TYPE_I32, K - Kw));
++    GGML_ASSERT(inp->s_slot_rev != nullptr && inp->s_slot_rev->ne[0] == K);
++    ggml_tensor * slot_order = ggml_view_1d(ctx0, inp->s_slot_rev, Kw, ggml_row_size(GGML_TYPE_I32, K - Kw));
++    cb(slot_order, "s_slot_rev", -1);
+ 
+     // window w starts at column n - (Kw - 1) + w (ascending time) and is rollback slot Kw - 1 - w,
+     // consecutive windows start one element apart, so they overlap
+@@ -5135,7 +5156,7 @@ ggml_tensor * llm_graph_context::build_rwkv_token_shift_store(
+ llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
+     const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
+ 
+-    auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr());
++    auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr(), (int64_t) cparams.n_rs_seq + 1);
+     auto inp_attn = build_attn_inp_kv_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
+     request_inputs(inp_rs.get());
+     request_inputs(inp_attn.get());
+@@ -5148,7 +5169,7 @@ llm_graph_input_mem_hybrid * llm_graph_context::build_inp_mem_hybrid() const {
+ llm_graph_input_mem_hybrid_k * llm_graph_context::build_inp_mem_hybrid_k() const {
+     const auto * mctx_cur = static_cast<const llama_memory_hybrid_context *>(mctx);
+ 
+-    auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr());
++    auto inp_rs   = build_rs_inp_impl     (ctx0, ubatch, mctx_cur->get_recr(), (int64_t) cparams.n_rs_seq + 1);
+     auto inp_attn = build_attn_inp_k_impl(ctx0, ubatch, hparams, cparams, mctx_cur->get_attn());
+     request_inputs(inp_rs.get());
+     request_inputs(inp_attn.get());
+@@ -5161,7 +5182,7 @@ llm_graph_input_mem_hybrid_k * llm_graph_context::build_inp_mem_hybrid_k() const
+ llm_graph_input_mem_hybrid_iswa * llm_graph_context::build_inp_mem_hybrid_iswa() const {
+     const auto * mctx_cur = static_cast<const llama_memory_hybrid_iswa_context *>(mctx);
+ 
+-    auto inp_rs = build_rs_inp_impl(ctx0, ubatch, mctx_cur->get_recr());
++    auto inp_rs = build_rs_inp_impl(ctx0, ubatch, mctx_cur->get_recr(), (int64_t) cparams.n_rs_seq + 1);
+ 
+     // build iswa attention input
+     const auto * attn_ctx = mctx_cur->get_attn();
+@@ -5199,7 +5220,7 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
+         uint32_t extent_swa) const {
+     const auto * mctx_cur = static_cast<const llama_memory_hybrid_iswa_context *>(mctx);
+ 
+-    auto inp_rs = build_rs_inp_impl(ctx0, ubatch, mctx_cur->get_recr());
++    auto inp_rs = build_rs_inp_impl(ctx0, ubatch, mctx_cur->get_recr(), (int64_t) cparams.n_rs_seq + 1);
+ 
+     const auto * attn_ctx = mctx_cur->get_attn();
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 2935f1294..ea30528b1 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -399,6 +399,10 @@ public:
+ 
+     void set_input(const llama_ubatch * ubatch) override;
+ 
++    // fills s_slot_rev; also called by the hybrid memory inputs, which set the
++    // recurrent tensors of their inp_rs inline instead of through set_input
++    void set_slot_rev_input();
++
+     bool can_reuse(const llm_graph_params & params) override;
+ 
+     ggml_tensor * s_copy;  // I32 [n_rs]
+@@ -408,6 +412,10 @@ public:
+     ggml_tensor * s_copy_main; // I32 [n_seqs]
+     ggml_tensor * s_copy_tail; // I32 [n_rs - 1]
+ 
++    // rollback slot order {K-1, ..., 0}, K = n_rs_seq + 1, set by the host; it never
++    // depends on the ubatch, so the conv-state stores of every layer share it
++    ggml_tensor * s_slot_rev = nullptr; // I32 [K], nullptr when n_rs_seq == 0
++
+     const llama_memory_recurrent_context * mctx;
+ 
+     // used in view offsets, need to match for valid graph reuse

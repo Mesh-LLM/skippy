@@ -1,0 +1,237 @@
+[out] bootstrap: just present (/opt/homebrew/bin/just)
+[out] bootstrap: cmake present (/opt/homebrew/bin/cmake)
+[out] bootstrap: ninja present (/opt/homebrew/bin/ninja)
+[err] info: using existing install for 1.99.1-aarch64-apple-darwin
+[err] info: the active toolchain `1.99.1-aarch64-apple-darwin` has been installed
+[err] info: it's active because: overridden by '/Users/gi/Library/Application Support/jianyang/work/run_9k3mdvk64ph3tmy/workspace/skippy/rust-toolchain.toml'
+[out] cargo 1.99.1 (5f94df478 2026-08-27)
+[out] rustc 1.99.1 (58cf8f9c3 2026-10-13)
+[out] just 1.59.0
+[out] cmake version 4.5.0
+[out] Xcode 27.1
+[out] Build version 27A9275
+[out] [04:44:46] node: Mac14,2 Apple M2 load: 2.18 2.11 2.08
+[out] [04:44:46] mem: 17179869184 bytes
+[out] [04:44:46] gpu: Total Number of Cores: 10
+[out] [04:44:46] thermal record at start: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] [04:44:47] built membench
+[out] [04:44:47] preparing the pinned llama.cpp tree
+[out] [04:45:39] applying the 15 backend patches of the kept stack
+[out] [04:45:57] built libggml
+[out] [04:45:59] rpath check mmbench-sweep: dyld[52430]: <95FA0066-FDE3-31A5-A906-8F232D0D118A> /Users/gi/Library/Application Support/jianyang/work/run_9k3mdvk64ph3tmy/artifacts/llama-build/bin/libggml-metal.1.0.0.dylib
+[out] [04:45:59] cooling down 180s after the build (load 5.05 2.95 2.40)
+[out] [04:48:59] pass 1: load 2.05 2.56 2.34; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] MEMBENCH pass=1 [{"device":"Apple M2","buffer_mb":512,"runs":20,"p50_gbps":97.59,"p90_gbps":97.97,"noise_pct":0.39,"runtime_s":1.679,"compute_tflops_fp32":2.11,"compute_tflops_fp16":3.07,"rated_gbps":100,"rated_estimated":false,"efficiency_pct":97.97}]
+[out] MMSWEEP round=1 args=8 500 64 backend: MTL0  n_tok=8 iters=500 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3093.4 us  gpu   2768.9 us  enc   36.6 us  rec/iter 2.00  read   87.59 MB      32 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall   1396.8 us  gpu   1098.0 us  enc   15.1 us  rec/iter 2.00  read   47.78 MB      44 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   2048.4 us  gpu   1727.9 us  enc   19.5 us  rec/iter 2.00  read   95.55 MB      55 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_q8_0_2304x1024                type=q8_0     w=[2304x1024x1] rows=8  wall    393.3 us  gpu     92.5 us  enc   17.1 us  rec/iter 2.00  read    2.51 MB      27 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    478.3 us  gpu    177.6 us  enc   10.6 us  rec/iter 2.00  read    8.52 MB      48 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_q8_0_3072x2304                type=q8_0     w=[3072x2304x1] rows=8  wall    503.3 us  gpu    178.9 us  enc   14.0 us  rec/iter 2.00  read    7.52 MB      42 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_q8_0_2304x3072                type=q8_0     w=[2304x3072x1] rows=8  wall    501.1 us  gpu    184.8 us  enc   13.9 us  rec/iter 2.00  read    7.52 MB      41 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_q8_0_4608x64                  type=q8_0     w=[4608x64x1] rows=8  wall    310.2 us  gpu     23.1 us  enc    8.2 us  rec/iter 2.00  read    0.31 MB      14 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_q8_0_64x4608                  type=q8_0     w=[64x4608x1] rows=8  wall    334.4 us  gpu     26.8 us  enc   10.5 us  rec/iter 2.00  read    0.31 MB      12 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_q8_0_2304x128                 type=q8_0     w=[2304x128x1] rows=8  wall    178.1 us  gpu     19.4 us  enc    4.7 us  rec/iter 2.00  read    0.31 MB      16 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   5980.7 us  gpu   5660.9 us  enc   20.5 us  rec/iter 2.00  read  379.94 MB      67 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_f32_2304x128                  type=f32      w=[2304x128x1] rows=8  wall    369.4 us  gpu     33.0 us  enc   18.4 us  rec/iter 2.00  read    1.18 MB      36 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_f32_128x128_192               type=f32      w=[128x128x1] rows=8  wall    360.4 us  gpu     12.8 us  enc   17.3 us  rec/iter 2.00  read    0.07 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_f32_128x128_8                 type=f32      w=[128x128x1] rows=8  wall    352.7 us  gpu     12.7 us  enc   15.6 us  rec/iter 2.00  read    0.07 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_f32_64x64_384                 type=f32      w=[64x64x1] rows=8  wall    310.5 us  gpu     11.3 us  enc   10.6 us  rec/iter 2.00  read    0.02 MB       1 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_f32_2304x3_mix                type=f32      w=[2304x3x1] rows=8  wall    369.9 us  gpu     18.9 us  enc   17.6 us  rec/iter 2.00  read    0.03 MB       1 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_iq2xxs_single_expert_8r       type=iq2_xxs  w=[2304x2304x1] rows=8  wall    576.7 us  gpu    231.5 us  enc   13.2 us  rec/iter 2.00  read    1.37 MB       6 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH mm_q2_0_single_expert_8r         type=q2_0     w=[1152x2304x1] rows=8  wall    336.2 us  gpu     78.7 us  enc    6.2 us  rec/iter 2.00  read    0.75 MB       9 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH fa_vec_q4_0_2048_q7              type=q4_0     w=[128x2048x8] rows=7  wall   1239.4 us  gpu    908.4 us  enc   19.4 us  rec/iter 2.00  read    3.13 MB       3 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH fa_vec_q4_0_2048_q4              type=q4_0     w=[128x2048x8] rows=4  wall    875.5 us  gpu    542.9 us  enc   17.2 us  rec/iter 2.00  read    2.80 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH fa_vec_q4_0_4096_q7              type=q4_0     w=[128x4096x8] rows=7  wall   1695.2 us  gpu   1346.0 us  enc   24.9 us  rec/iter 2.00  read    6.18 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH fa_vec_q4_0_4096_q8              type=q4_0     w=[128x4096x8] rows=8  wall   1987.7 us  gpu   1619.6 us  enc   25.0 us  rec/iter 2.00  read    6.39 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH fa_vec_q4_0_4096_q4              type=q4_0     w=[128x4096x8] rows=4  wall   1250.3 us  gpu    911.1 us  enc   19.2 us  rec/iter 2.00  read    5.55 MB       6 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH floor_add_1024  wall    275.5 us  gpu    4.2 us  enc    4.6 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP round=1 args=8 500 64 MMBENCH done fail=0
+[out] MMSWEEP round=1 args=8 500 50 backend: MTL0  n_tok=8 iters=500 distinct_experts<=50 used_per_token=8
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3097.7 us  gpu   2767.0 us  enc   41.1 us  rec/iter 2.00  read   68.43 MB      25 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall   1557.3 us  gpu   1245.4 us  enc   17.0 us  rec/iter 2.00  read   37.32 MB      30 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   2163.7 us  gpu   1850.7 us  enc   17.2 us  rec/iter 2.00  read   74.65 MB      40 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_q8_0_2304x1024                type=q8_0     w=[2304x1024x1] rows=8  wall    256.4 us  gpu     39.7 us  enc    8.9 us  rec/iter 2.00  read    2.51 MB      63 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    464.0 us  gpu    175.1 us  enc    6.0 us  rec/iter 2.00  read    8.52 MB      49 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_q8_0_3072x2304                type=q8_0     w=[3072x2304x1] rows=8  wall    463.6 us  gpu    166.3 us  enc   10.0 us  rec/iter 2.00  read    7.52 MB      45 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_q8_0_2304x3072                type=q8_0     w=[2304x3072x1] rows=8  wall    449.4 us  gpu    166.8 us  enc    8.7 us  rec/iter 2.00  read    7.52 MB      45 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_q8_0_4608x64                  type=q8_0     w=[4608x64x1] rows=8  wall    287.0 us  gpu     17.2 us  enc    5.1 us  rec/iter 2.00  read    0.31 MB      18 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_q8_0_64x4608                  type=q8_0     w=[64x4608x1] rows=8  wall    311.3 us  gpu     24.0 us  enc    6.9 us  rec/iter 2.00  read    0.31 MB      13 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_q8_0_2304x128                 type=q8_0     w=[2304x128x1] rows=8  wall    320.4 us  gpu     21.3 us  enc    9.8 us  rec/iter 2.00  read    0.31 MB      15 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   6002.0 us  gpu   5679.8 us  enc   20.5 us  rec/iter 2.00  read  379.94 MB      67 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_f32_2304x128                  type=f32      w=[2304x128x1] rows=8  wall    271.5 us  gpu     19.3 us  enc    8.6 us  rec/iter 2.00  read    1.18 MB      61 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_f32_128x128_192               type=f32      w=[128x128x1] rows=8  wall    267.5 us  gpu      6.0 us  enc    8.2 us  rec/iter 2.00  read    0.07 MB      11 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_f32_128x128_8                 type=f32      w=[128x128x1] rows=8  wall    281.0 us  gpu      7.7 us  enc    5.4 us  rec/iter 2.00  read    0.07 MB       8 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_f32_64x64_384                 type=f32      w=[64x64x1] rows=8  wall    352.0 us  gpu     13.2 us  enc   15.7 us  rec/iter 2.00  read    0.02 MB       1 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_f32_2304x3_mix                type=f32      w=[2304x3x1] rows=8  wall    350.7 us  gpu     19.0 us  enc   14.0 us  rec/iter 2.00  read    0.03 MB       1 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_iq2xxs_single_expert_8r       type=iq2_xxs  w=[2304x2304x1] rows=8  wall    529.2 us  gpu    209.7 us  enc    9.4 us  rec/iter 2.00  read    1.37 MB       7 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH mm_q2_0_single_expert_8r         type=q2_0     w=[1152x2304x1] rows=8  wall    354.1 us  gpu     73.7 us  enc    6.1 us  rec/iter 2.00  read    0.75 MB      10 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH fa_vec_q4_0_2048_q7              type=q4_0     w=[128x2048x8] rows=7  wall   1132.9 us  gpu    809.9 us  enc   16.3 us  rec/iter 2.00  read    3.13 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH fa_vec_q4_0_2048_q4              type=q4_0     w=[128x2048x8] rows=4  wall    905.2 us  gpu    565.5 us  enc   18.3 us  rec/iter 2.00  read    2.80 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH fa_vec_q4_0_4096_q7              type=q4_0     w=[128x4096x8] rows=7  wall   1694.9 us  gpu   1353.6 us  enc   23.7 us  rec/iter 2.00  read    6.18 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH fa_vec_q4_0_4096_q8              type=q4_0     w=[128x4096x8] rows=8  wall   1848.2 us  gpu   1490.1 us  enc   26.1 us  rec/iter 2.00  read    6.39 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH fa_vec_q4_0_4096_q4              type=q4_0     w=[128x4096x8] rows=4  wall   1247.0 us  gpu    905.6 us  enc   19.2 us  rec/iter 2.00  read    5.55 MB       6 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH floor_add_1024  wall    307.0 us  gpu    7.4 us  enc    6.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP round=1 args=8 500 50 MMBENCH done fail=0
+[out] MMSWEEP round=1 args=8 500 8 backend: MTL0  n_tok=8 iters=500 distinct_experts<=8 used_per_token=8
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3081.8 us  gpu   2713.6 us  enc   42.5 us  rec/iter 2.00  read   10.95 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall   1593.3 us  gpu   1243.9 us  enc   17.5 us  rec/iter 2.00  read    5.97 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   2086.7 us  gpu   1767.3 us  enc   14.6 us  rec/iter 2.00  read   11.94 MB       7 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_q8_0_2304x1024                type=q8_0     w=[2304x1024x1] rows=8  wall    398.4 us  gpu     94.8 us  enc   17.4 us  rec/iter 2.00  read    2.51 MB      26 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    428.7 us  gpu    155.7 us  enc    6.5 us  rec/iter 2.00  read    8.52 MB      55 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_q8_0_3072x2304                type=q8_0     w=[3072x2304x1] rows=8  wall    349.9 us  gpu    111.0 us  enc    4.8 us  rec/iter 2.00  read    7.52 MB      68 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_q8_0_2304x3072                type=q8_0     w=[2304x3072x1] rows=8  wall    509.5 us  gpu    181.6 us  enc   13.8 us  rec/iter 2.00  read    7.52 MB      41 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_q8_0_4608x64                  type=q8_0     w=[4608x64x1] rows=8  wall    311.3 us  gpu     22.4 us  enc    7.4 us  rec/iter 2.00  read    0.31 MB      14 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_q8_0_64x4608                  type=q8_0     w=[64x4608x1] rows=8  wall    367.1 us  gpu     29.6 us  enc   17.2 us  rec/iter 2.00  read    0.31 MB      11 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_q8_0_2304x128                 type=q8_0     w=[2304x128x1] rows=8  wall    354.1 us  gpu     22.4 us  enc   15.3 us  rec/iter 2.00  read    0.31 MB      14 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   6002.8 us  gpu   5681.0 us  enc   20.7 us  rec/iter 2.00  read  379.94 MB      67 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_f32_2304x128                  type=f32      w=[2304x128x1] rows=8  wall    269.0 us  gpu     19.6 us  enc    8.8 us  rec/iter 2.00  read    1.18 MB      60 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_f32_128x128_192               type=f32      w=[128x128x1] rows=8  wall    275.4 us  gpu      6.0 us  enc    8.7 us  rec/iter 2.00  read    0.07 MB      11 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_f32_128x128_8                 type=f32      w=[128x128x1] rows=8  wall    341.6 us  gpu     12.9 us  enc   14.7 us  rec/iter 2.00  read    0.07 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_f32_64x64_384                 type=f32      w=[64x64x1] rows=8  wall    333.6 us  gpu     12.1 us  enc   12.7 us  rec/iter 2.00  read    0.02 MB       1 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_f32_2304x3_mix                type=f32      w=[2304x3x1] rows=8  wall    315.6 us  gpu     19.2 us  enc    9.5 us  rec/iter 2.00  read    0.03 MB       1 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_iq2xxs_single_expert_8r       type=iq2_xxs  w=[2304x2304x1] rows=8  wall    552.4 us  gpu    217.5 us  enc   12.2 us  rec/iter 2.00  read    1.37 MB       6 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH mm_q2_0_single_expert_8r         type=q2_0     w=[1152x2304x1] rows=8  wall    432.1 us  gpu     97.4 us  enc   15.3 us  rec/iter 2.00  read    0.75 MB       8 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH fa_vec_q4_0_2048_q7              type=q4_0     w=[128x2048x8] rows=7  wall   1105.0 us  gpu    808.2 us  enc   15.2 us  rec/iter 2.00  read    3.13 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH fa_vec_q4_0_2048_q4              type=q4_0     w=[128x2048x8] rows=4  wall    787.4 us  gpu    471.6 us  enc   13.9 us  rec/iter 2.00  read    2.80 MB       6 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH fa_vec_q4_0_4096_q7              type=q4_0     w=[128x4096x8] rows=7  wall   1837.6 us  gpu   1474.4 us  enc   26.3 us  rec/iter 2.00  read    6.18 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH fa_vec_q4_0_4096_q8              type=q4_0     w=[128x4096x8] rows=8  wall   1850.0 us  gpu   1475.5 us  enc   28.4 us  rec/iter 2.00  read    6.39 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH fa_vec_q4_0_4096_q4              type=q4_0     w=[128x4096x8] rows=4  wall   1255.2 us  gpu    905.4 us  enc   19.4 us  rec/iter 2.00  read    5.55 MB       6 GB/s on gpu time
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH floor_add_1024  wall    319.8 us  gpu    9.6 us  enc   12.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP round=1 args=8 500 8 MMBENCH done fail=0
+[out] MMSWEEP round=1 args=1 500 8 backend: MTL0  n_tok=1 iters=500 distinct_experts<=8 used_per_token=8
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    859.1 us  gpu    544.0 us  enc   24.7 us  rec/iter 2.00  read   10.95 MB      20 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall    485.4 us  gpu    242.7 us  enc    6.0 us  rec/iter 2.00  read    5.97 MB      25 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    954.4 us  gpu    620.0 us  enc   14.0 us  rec/iter 2.00  read   11.94 MB      19 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_q8_0_2304x1024                type=q8_0     w=[2304x1024x1] rows=1  wall    271.3 us  gpu     62.3 us  enc    3.7 us  rec/iter 2.00  read    2.51 MB      40 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=1  wall    393.2 us  gpu    138.9 us  enc    5.2 us  rec/iter 2.00  read    8.52 MB      61 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_q8_0_3072x2304                type=q8_0     w=[3072x2304x1] rows=1  wall    334.6 us  gpu     90.9 us  enc    5.0 us  rec/iter 2.00  read    7.52 MB      83 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_q8_0_2304x3072                type=q8_0     w=[2304x3072x1] rows=1  wall    478.4 us  gpu    146.7 us  enc   15.9 us  rec/iter 2.00  read    7.52 MB      51 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_q8_0_4608x64                  type=q8_0     w=[4608x64x1] rows=1  wall    366.4 us  gpu     18.8 us  enc   17.9 us  rec/iter 2.00  read    0.31 MB      17 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_q8_0_64x4608                  type=q8_0     w=[64x4608x1] rows=1  wall    397.4 us  gpu     88.7 us  enc   10.6 us  rec/iter 2.00  read    0.31 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_q8_0_2304x128                 type=q8_0     w=[2304x128x1] rows=1  wall    309.8 us  gpu     15.9 us  enc    7.6 us  rec/iter 2.00  read    0.31 MB      20 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=1  wall   4332.5 us  gpu   4012.7 us  enc   20.3 us  rec/iter 2.00  read  379.94 MB      95 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_f32_2304x128                  type=f32      w=[2304x128x1] rows=1  wall    366.9 us  gpu     30.0 us  enc   17.2 us  rec/iter 2.00  read    1.18 MB      39 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_f32_128x128_192               type=f32      w=[128x128x1] rows=1  wall    191.4 us  gpu     10.9 us  enc    4.7 us  rec/iter 2.00  read    0.07 MB       6 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_f32_128x128_8                 type=f32      w=[128x128x1] rows=1  wall    361.4 us  gpu     13.8 us  enc   16.1 us  rec/iter 2.00  read    0.07 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_f32_64x64_384                 type=f32      w=[64x64x1] rows=1  wall    337.1 us  gpu     13.2 us  enc   13.3 us  rec/iter 2.00  read    0.02 MB       1 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_f32_2304x3_mix                type=f32      w=[2304x3x1] rows=1  wall    363.8 us  gpu     14.3 us  enc   17.0 us  rec/iter 2.00  read    0.03 MB       2 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_iq2xxs_single_expert_8r       type=iq2_xxs  w=[2304x2304x1] rows=1  wall    336.0 us  gpu     90.2 us  enc    5.1 us  rec/iter 2.00  read    1.37 MB      15 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH mm_q2_0_single_expert_8r         type=q2_0     w=[1152x2304x1] rows=1  wall    364.5 us  gpu     71.1 us  enc   10.7 us  rec/iter 2.00  read    0.75 MB      10 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH fa_vec_q4_0_2048_q7              type=q4_0     w=[128x2048x8] rows=7  wall   1213.2 us  gpu    876.0 us  enc   20.5 us  rec/iter 2.00  read    3.13 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH fa_vec_q4_0_2048_q4              type=q4_0     w=[128x2048x8] rows=4  wall    901.3 us  gpu    564.9 us  enc   18.3 us  rec/iter 2.00  read    2.80 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH fa_vec_q4_0_4096_q7              type=q4_0     w=[128x4096x8] rows=7  wall   1692.4 us  gpu   1358.5 us  enc   23.3 us  rec/iter 2.00  read    6.18 MB       5 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH fa_vec_q4_0_4096_q8              type=q4_0     w=[128x4096x8] rows=8  wall   1860.2 us  gpu   1492.9 us  enc   26.7 us  rec/iter 2.00  read    6.39 MB       4 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH fa_vec_q4_0_4096_q4              type=q4_0     w=[128x4096x8] rows=4  wall   1168.6 us  gpu    821.6 us  enc   21.6 us  rec/iter 2.00  read    5.55 MB       7 GB/s on gpu time
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH floor_add_1024  wall    323.6 us  gpu    7.7 us  enc    9.9 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP round=1 args=1 500 8 MMBENCH done fail=0
+[out] [04:50:11] pass 2: load 2.55 2.63 2.39; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] MEMBENCH pass=2 [{"device":"Apple M2","buffer_mb":512,"runs":20,"p50_gbps":91.81,"p90_gbps":92.22,"noise_pct":0.45,"runtime_s":1.686,"compute_tflops_fp32":2.11,"compute_tflops_fp16":3.07,"rated_gbps":100,"rated_estimated":false,"efficiency_pct":92.22}]
+[out] MMSWEEP round=2 args=8 500 64 backend: MTL0  n_tok=8 iters=500 distinct_experts<=64 used_per_token=8
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3058.1 us  gpu   2742.3 us  enc   33.4 us  rec/iter 2.00  read   87.59 MB      32 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall   1553.8 us  gpu   1242.8 us  enc   17.3 us  rec/iter 2.00  read   47.78 MB      38 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   2048.1 us  gpu   1725.3 us  enc   19.4 us  rec/iter 2.00  read   95.55 MB      55 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_q8_0_2304x1024                type=q8_0     w=[2304x1024x1] rows=8  wall    400.7 us  gpu     96.0 us  enc   18.0 us  rec/iter 2.00  read    2.51 MB      26 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    514.3 us  gpu    193.3 us  enc   13.5 us  rec/iter 2.00  read    8.52 MB      44 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_q8_0_3072x2304                type=q8_0     w=[3072x2304x1] rows=8  wall    347.0 us  gpu    103.5 us  enc    4.7 us  rec/iter 2.00  read    7.52 MB      73 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_q8_0_2304x3072                type=q8_0     w=[2304x3072x1] rows=8  wall    510.8 us  gpu    185.5 us  enc   14.2 us  rec/iter 2.00  read    7.52 MB      41 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_q8_0_4608x64                  type=q8_0     w=[4608x64x1] rows=8  wall    372.3 us  gpu     27.3 us  enc   17.9 us  rec/iter 2.00  read    0.31 MB      11 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_q8_0_64x4608                  type=q8_0     w=[64x4608x1] rows=8  wall    318.8 us  gpu     28.4 us  enc   11.2 us  rec/iter 2.00  read    0.31 MB      11 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_q8_0_2304x128                 type=q8_0     w=[2304x128x1] rows=8  wall    314.6 us  gpu     21.1 us  enc   10.9 us  rec/iter 2.00  read    0.31 MB      15 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   6011.3 us  gpu   5690.8 us  enc   20.2 us  rec/iter 2.00  read  379.94 MB      67 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_f32_2304x128                  type=f32      w=[2304x128x1] rows=8  wall    366.2 us  gpu     32.1 us  enc   17.7 us  rec/iter 2.00  read    1.18 MB      37 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_f32_128x128_192               type=f32      w=[128x128x1] rows=8  wall    329.8 us  gpu     12.5 us  enc   14.4 us  rec/iter 2.00  read    0.07 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_f32_128x128_8                 type=f32      w=[128x128x1] rows=8  wall    309.4 us  gpu     10.4 us  enc    9.8 us  rec/iter 2.00  read    0.07 MB       6 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_f32_64x64_384                 type=f32      w=[64x64x1] rows=8  wall    362.8 us  gpu     13.2 us  enc   17.4 us  rec/iter 2.00  read    0.02 MB       1 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_f32_2304x3_mix                type=f32      w=[2304x3x1] rows=8  wall    349.6 us  gpu     18.6 us  enc   14.5 us  rec/iter 2.00  read    0.03 MB       1 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_iq2xxs_single_expert_8r       type=iq2_xxs  w=[2304x2304x1] rows=8  wall    503.6 us  gpu    199.0 us  enc    8.2 us  rec/iter 2.00  read    1.37 MB       7 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH mm_q2_0_single_expert_8r         type=q2_0     w=[1152x2304x1] rows=8  wall    286.1 us  gpu     57.3 us  enc    4.6 us  rec/iter 2.00  read    0.75 MB      13 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH fa_vec_q4_0_2048_q7              type=q4_0     w=[128x2048x8] rows=7  wall   1265.6 us  gpu    939.0 us  enc   19.0 us  rec/iter 2.00  read    3.13 MB       3 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH fa_vec_q4_0_2048_q4              type=q4_0     w=[128x2048x8] rows=4  wall    903.8 us  gpu    565.1 us  enc   18.3 us  rec/iter 2.00  read    2.80 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH fa_vec_q4_0_4096_q7              type=q4_0     w=[128x4096x8] rows=7  wall   1699.0 us  gpu   1351.6 us  enc   24.3 us  rec/iter 2.00  read    6.18 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH fa_vec_q4_0_4096_q8              type=q4_0     w=[128x4096x8] rows=8  wall   1850.4 us  gpu   1484.2 us  enc   27.4 us  rec/iter 2.00  read    6.39 MB       4 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH fa_vec_q4_0_4096_q4              type=q4_0     w=[128x4096x8] rows=4  wall   1201.2 us  gpu    853.4 us  enc   18.6 us  rec/iter 2.00  read    5.55 MB       7 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH floor_add_1024  wall    178.3 us  gpu    5.3 us  enc    5.7 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP round=2 args=8 500 64 MMBENCH done fail=0
+[out] MMSWEEP round=2 args=8 500 50 backend: MTL0  n_tok=8 iters=500 distinct_experts<=50 used_per_token=8
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3082.7 us  gpu   2757.2 us  enc   38.2 us  rec/iter 2.00  read   68.43 MB      25 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall   1417.5 us  gpu   1116.0 us  enc   15.7 us  rec/iter 2.00  read   37.32 MB      33 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   2042.1 us  gpu   1720.6 us  enc   19.9 us  rec/iter 2.00  read   74.65 MB      43 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_q8_0_2304x1024                type=q8_0     w=[2304x1024x1] rows=8  wall    395.4 us  gpu     92.4 us  enc   17.8 us  rec/iter 2.00  read    2.51 MB      27 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    521.1 us  gpu    199.3 us  enc   13.8 us  rec/iter 2.00  read    8.52 MB      43 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_q8_0_3072x2304                type=q8_0     w=[3072x2304x1] rows=8  wall    440.7 us  gpu    157.5 us  enc    8.2 us  rec/iter 2.00  read    7.52 MB      48 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_q8_0_2304x3072                type=q8_0     w=[2304x3072x1] rows=8  wall    554.3 us  gpu    221.4 us  enc   12.9 us  rec/iter 2.00  read    7.52 MB      34 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_q8_0_4608x64                  type=q8_0     w=[4608x64x1] rows=8  wall    359.8 us  gpu     25.2 us  enc   16.3 us  rec/iter 2.00  read    0.31 MB      12 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_q8_0_64x4608                  type=q8_0     w=[64x4608x1] rows=8  wall    334.8 us  gpu     26.5 us  enc   12.0 us  rec/iter 2.00  read    0.31 MB      12 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_q8_0_2304x128                 type=q8_0     w=[2304x128x1] rows=8  wall    294.0 us  gpu     16.0 us  enc    5.7 us  rec/iter 2.00  read    0.31 MB      20 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   5986.2 us  gpu   5662.9 us  enc   20.5 us  rec/iter 2.00  read  379.94 MB      67 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_f32_2304x128                  type=f32      w=[2304x128x1] rows=8  wall    351.0 us  gpu     32.7 us  enc   16.0 us  rec/iter 2.00  read    1.18 MB      36 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_f32_128x128_192               type=f32      w=[128x128x1] rows=8  wall    356.4 us  gpu     12.2 us  enc   15.3 us  rec/iter 2.00  read    0.07 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_f32_128x128_8                 type=f32      w=[128x128x1] rows=8  wall    270.0 us  gpu     10.5 us  enc    7.6 us  rec/iter 2.00  read    0.07 MB       6 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_f32_64x64_384                 type=f32      w=[64x64x1] rows=8  wall    356.2 us  gpu     13.0 us  enc   16.4 us  rec/iter 2.00  read    0.02 MB       1 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_f32_2304x3_mix                type=f32      w=[2304x3x1] rows=8  wall    343.1 us  gpu     18.8 us  enc   13.4 us  rec/iter 2.00  read    0.03 MB       1 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_iq2xxs_single_expert_8r       type=iq2_xxs  w=[2304x2304x1] rows=8  wall    436.9 us  gpu    149.4 us  enc    7.7 us  rec/iter 2.00  read    1.37 MB       9 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH mm_q2_0_single_expert_8r         type=q2_0     w=[1152x2304x1] rows=8  wall    367.7 us  gpu     79.7 us  enc    6.9 us  rec/iter 2.00  read    0.75 MB       9 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH fa_vec_q4_0_2048_q7              type=q4_0     w=[128x2048x8] rows=7  wall   1155.4 us  gpu    838.0 us  enc   17.1 us  rec/iter 2.00  read    3.13 MB       4 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH fa_vec_q4_0_2048_q4              type=q4_0     w=[128x2048x8] rows=4  wall    823.3 us  gpu    489.5 us  enc   19.8 us  rec/iter 2.00  read    2.80 MB       6 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH fa_vec_q4_0_4096_q7              type=q4_0     w=[128x4096x8] rows=7  wall   1697.0 us  gpu   1348.8 us  enc   25.1 us  rec/iter 2.00  read    6.18 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH fa_vec_q4_0_4096_q8              type=q4_0     w=[128x4096x8] rows=8  wall   1853.9 us  gpu   1480.5 us  enc   27.6 us  rec/iter 2.00  read    6.39 MB       4 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH fa_vec_q4_0_4096_q4              type=q4_0     w=[128x4096x8] rows=4  wall   1437.1 us  gpu   1133.8 us  enc   15.0 us  rec/iter 2.00  read    5.55 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH floor_add_1024  wall    300.0 us  gpu    5.9 us  enc    6.3 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP round=2 args=8 500 50 MMBENCH done fail=0
+[out] MMSWEEP round=2 args=8 500 8 backend: MTL0  n_tok=8 iters=500 distinct_experts<=8 used_per_token=8
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall   3065.9 us  gpu   2698.9 us  enc   39.5 us  rec/iter 2.00  read   10.95 MB       4 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall   1594.2 us  gpu   1244.1 us  enc   17.5 us  rec/iter 2.00  read    5.97 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall   2078.0 us  gpu   1724.4 us  enc   19.7 us  rec/iter 2.00  read   11.94 MB       7 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_q8_0_2304x1024                type=q8_0     w=[2304x1024x1] rows=8  wall    388.5 us  gpu     99.0 us  enc   16.1 us  rec/iter 2.00  read    2.51 MB      25 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=8  wall    528.5 us  gpu    207.7 us  enc   15.0 us  rec/iter 2.00  read    8.52 MB      41 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_q8_0_3072x2304                type=q8_0     w=[3072x2304x1] rows=8  wall    438.1 us  gpu    163.3 us  enc    9.0 us  rec/iter 2.00  read    7.52 MB      46 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_q8_0_2304x3072                type=q8_0     w=[2304x3072x1] rows=8  wall    399.8 us  gpu    141.4 us  enc    5.9 us  rec/iter 2.00  read    7.52 MB      53 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_q8_0_4608x64                  type=q8_0     w=[4608x64x1] rows=8  wall    364.1 us  gpu     27.2 us  enc   17.1 us  rec/iter 2.00  read    0.31 MB      12 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_q8_0_64x4608                  type=q8_0     w=[64x4608x1] rows=8  wall    357.8 us  gpu     27.4 us  enc   14.9 us  rec/iter 2.00  read    0.31 MB      11 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_q8_0_2304x128                 type=q8_0     w=[2304x128x1] rows=8  wall    351.2 us  gpu     22.5 us  enc   15.3 us  rec/iter 2.00  read    0.31 MB      14 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=8  wall   5982.4 us  gpu   5663.0 us  enc   19.7 us  rec/iter 2.00  read  379.94 MB      67 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_f32_2304x128                  type=f32      w=[2304x128x1] rows=8  wall    363.9 us  gpu     33.0 us  enc   17.3 us  rec/iter 2.00  read    1.18 MB      36 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_f32_128x128_192               type=f32      w=[128x128x1] rows=8  wall    353.4 us  gpu     12.5 us  enc   15.3 us  rec/iter 2.00  read    0.07 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_f32_128x128_8                 type=f32      w=[128x128x1] rows=8  wall    318.2 us  gpu     11.2 us  enc    9.9 us  rec/iter 2.00  read    0.07 MB       6 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_f32_64x64_384                 type=f32      w=[64x64x1] rows=8  wall    313.3 us  gpu     10.6 us  enc   11.7 us  rec/iter 2.00  read    0.02 MB       2 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_f32_2304x3_mix                type=f32      w=[2304x3x1] rows=8  wall    328.5 us  gpu     18.2 us  enc   11.6 us  rec/iter 2.00  read    0.03 MB       2 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_iq2xxs_single_expert_8r       type=iq2_xxs  w=[2304x2304x1] rows=8  wall    488.0 us  gpu    190.3 us  enc    6.7 us  rec/iter 2.00  read    1.37 MB       7 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH mm_q2_0_single_expert_8r         type=q2_0     w=[1152x2304x1] rows=8  wall    438.7 us  gpu     98.5 us  enc   15.5 us  rec/iter 2.00  read    0.75 MB       8 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH fa_vec_q4_0_2048_q7              type=q4_0     w=[128x2048x8] rows=7  wall   1191.8 us  gpu    856.8 us  enc   18.6 us  rec/iter 2.00  read    3.13 MB       4 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH fa_vec_q4_0_2048_q4              type=q4_0     w=[128x2048x8] rows=4  wall    849.7 us  gpu    524.6 us  enc   15.7 us  rec/iter 2.00  read    2.80 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH fa_vec_q4_0_4096_q7              type=q4_0     w=[128x4096x8] rows=7  wall   1913.5 us  gpu   1569.8 us  enc   22.1 us  rec/iter 2.00  read    6.18 MB       4 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH fa_vec_q4_0_4096_q8              type=q4_0     w=[128x4096x8] rows=8  wall   1719.1 us  gpu   1374.1 us  enc   23.6 us  rec/iter 2.00  read    6.39 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH fa_vec_q4_0_4096_q4              type=q4_0     w=[128x4096x8] rows=4  wall   1092.4 us  gpu    758.7 us  enc   18.1 us  rec/iter 2.00  read    5.55 MB       7 GB/s on gpu time
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH floor_add_1024  wall    320.9 us  gpu    9.0 us  enc   11.8 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP round=2 args=8 500 8 MMBENCH done fail=0
+[out] MMSWEEP round=2 args=1 500 8 backend: MTL0  n_tok=1 iters=500 distinct_experts<=8 used_per_token=8
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mmid_gate_up_iq2xxs              type=iq2_xxs  w=[2304x2304x128] rows=1  wall    834.2 us  gpu    532.5 us  enc   19.1 us  rec/iter 2.00  read   10.95 MB      21 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mmid_down_q2_0                   type=q2_0     w=[1152x2304x128] rows=1  wall    593.9 us  gpu    307.2 us  enc   11.8 us  rec/iter 2.00  read    5.97 MB      19 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mmid_down_iq4_nl                 type=iq4_nl   w=[1152x2304x128] rows=1  wall    637.9 us  gpu    353.5 us  enc    7.1 us  rec/iter 2.00  read   11.94 MB      34 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_q8_0_2304x1024                type=q8_0     w=[2304x1024x1] rows=1  wall    286.6 us  gpu     48.3 us  enc    5.6 us  rec/iter 2.00  read    2.51 MB      52 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_q8_0_2304x3480                type=q8_0     w=[2304x3480x1] rows=1  wall    409.9 us  gpu    131.6 us  enc    6.6 us  rec/iter 2.00  read    8.52 MB      65 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_q8_0_3072x2304                type=q8_0     w=[3072x2304x1] rows=1  wall    316.2 us  gpu     80.7 us  enc    4.6 us  rec/iter 2.00  read    7.52 MB      93 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_q8_0_2304x3072                type=q8_0     w=[2304x3072x1] rows=1  wall    351.6 us  gpu     98.9 us  enc    5.3 us  rec/iter 2.00  read    7.52 MB      76 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_q8_0_4608x64                  type=q8_0     w=[4608x64x1] rows=1  wall    367.8 us  gpu     20.0 us  enc   17.3 us  rec/iter 2.00  read    0.31 MB      16 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_q8_0_64x4608                  type=q8_0     w=[64x4608x1] rows=1  wall    390.1 us  gpu     97.0 us  enc   10.9 us  rec/iter 2.00  read    0.31 MB       3 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_q8_0_2304x128                 type=q8_0     w=[2304x128x1] rows=1  wall    287.8 us  gpu     16.7 us  enc    7.6 us  rec/iter 2.00  read    0.31 MB      19 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_q6_K_vocab                    type=q6_K     w=[2304x201024x1] rows=1  wall   4307.1 us  gpu   3994.9 us  enc   19.4 us  rec/iter 2.00  read  379.94 MB      95 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_f32_2304x128                  type=f32      w=[2304x128x1] rows=1  wall    263.1 us  gpu     18.6 us  enc    7.7 us  rec/iter 2.00  read    1.18 MB      63 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_f32_128x128_192               type=f32      w=[128x128x1] rows=1  wall    359.3 us  gpu     14.3 us  enc   16.2 us  rec/iter 2.00  read    0.07 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_f32_128x128_8                 type=f32      w=[128x128x1] rows=1  wall    356.1 us  gpu     13.3 us  enc   14.9 us  rec/iter 2.00  read    0.07 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_f32_64x64_384                 type=f32      w=[64x64x1] rows=1  wall    301.8 us  gpu     12.5 us  enc    9.5 us  rec/iter 2.00  read    0.02 MB       1 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_f32_2304x3_mix                type=f32      w=[2304x3x1] rows=1  wall    281.7 us  gpu     11.9 us  enc    5.3 us  rec/iter 2.00  read    0.03 MB       2 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_iq2xxs_single_expert_8r       type=iq2_xxs  w=[2304x2304x1] rows=1  wall    470.7 us  gpu    135.4 us  enc   15.8 us  rec/iter 2.00  read    1.37 MB      10 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH mm_q2_0_single_expert_8r         type=q2_0     w=[1152x2304x1] rows=1  wall    409.1 us  gpu     78.8 us  enc   16.9 us  rec/iter 2.00  read    0.75 MB       9 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH fa_vec_q4_0_2048_q7              type=q4_0     w=[128x2048x8] rows=7  wall   1185.8 us  gpu    866.1 us  enc   16.5 us  rec/iter 2.00  read    3.13 MB       4 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH fa_vec_q4_0_2048_q4              type=q4_0     w=[128x2048x8] rows=4  wall    842.7 us  gpu    517.4 us  enc   15.8 us  rec/iter 2.00  read    2.80 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH fa_vec_q4_0_4096_q7              type=q4_0     w=[128x4096x8] rows=7  wall   1707.8 us  gpu   1355.8 us  enc   25.9 us  rec/iter 2.00  read    6.18 MB       5 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH fa_vec_q4_0_4096_q8              type=q4_0     w=[128x4096x8] rows=8  wall   1816.9 us  gpu   1452.3 us  enc   25.6 us  rec/iter 2.00  read    6.39 MB       4 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH fa_vec_q4_0_4096_q4              type=q4_0     w=[128x4096x8] rows=4  wall   1180.3 us  gpu    849.7 us  enc   18.4 us  rec/iter 2.00  read    5.55 MB       7 GB/s on gpu time
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH floor_add_1024  wall    296.3 us  gpu    6.2 us  enc    8.0 us  rec/iter 2.00 (harness + launch floor)
+[out] MMSWEEP round=2 args=1 500 8 MMBENCH done fail=0
+[out] [04:51:14] end: load 1.88 2.44 2.33; thermal record: Note: No thermal warning level has been recorded;Note: No performance warning level has been recorded;Note: No CPU power status has been recorded;
+[out] [04:51:14] done fail=0
+[out] floors rc=0

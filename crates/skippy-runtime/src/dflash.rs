@@ -37,7 +37,7 @@ use crate::{RuntimeConfig, StageModel, StageSession, ensure_ok, write_native_log
 
 use context::{DraftContext, IngestPlan};
 use draft_batch::{DraftBatch, target_feature_row};
-use readout::{BlockLayout, argmax_token, walk_dflash2_lattice};
+use readout::{BlockLayout, LatticeWalk, argmax_token, walk_dflash2_lattice};
 #[cfg(target_os = "macos")]
 use skippy_ane::dflash::AneDraft;
 #[cfg(target_os = "macos")]
@@ -56,6 +56,8 @@ const DEFAULT_BLOCK_SIZE: usize = 16;
 const MAX_BLOCK_SIZE: usize = 64;
 /// DSpark drafts share the `dflash` architecture and add a Markov head,
 /// which the draft graph applies to its logits.
+/// Feature rows a session holds back at most before it injects them.
+const MAX_HELD_ROWS: usize = 256;
 const DSPARK_MARKOV_TENSOR: &str = "markov_w1.weight";
 /// Whether a DSpark draft predicts from the anchor position. Upstream reads a
 /// missing key as true.
@@ -109,9 +111,13 @@ pub struct DFlashDraftInfo {
 }
 
 /// Draft tokens for the position after the session's last committed token.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DFlashProposal {
     pub tokens: Vec<i32>,
+    /// The draft's probability for each token given the tokens before it,
+    /// one per token. Empty when the draft reports none: only a DFlash2
+    /// selector scores its candidates.
+    pub confidences: Vec<f32>,
     /// Draft time for this block: the block decode, plus the feature rows of
     /// the last decode when their injection was deferred to it.
     pub proposal_compute_us: u64,
@@ -149,6 +155,32 @@ struct PendingIngest {
     /// The target position after the rows.
     end: u64,
     truncate_from: Option<u64>,
+}
+
+impl PendingIngest {
+    /// The target position of the first row, or `end` when no row is held.
+    fn start(&self) -> u64 {
+        self.end - self.positions.len() as u64
+    }
+
+    /// Drops the rows at and after target position `position`.
+    fn truncate_to(&mut self, position: u64) {
+        if position >= self.end {
+            return;
+        }
+        let start = self.start();
+        let row_len = self.features.len() / self.positions.len().max(1);
+        let keep = position.saturating_sub(start) as usize;
+        self.positions.truncate(keep);
+        self.features.truncate(keep * row_len);
+        self.end = start + keep as u64;
+    }
+
+    /// Whether the rows of target positions `start..` can follow these: they
+    /// continue the run, or redo its tail after the target rolled back.
+    fn continues_at(&self, start: u64) -> bool {
+        start >= self.start() && start <= self.end
+    }
 }
 
 pub(crate) struct DFlashDraft {
@@ -623,15 +655,19 @@ impl DFlashDraft {
         anchor_position: i32,
         anchor: i32,
         max_tokens: usize,
-    ) -> Result<Vec<i32>> {
+    ) -> Result<LatticeWalk> {
         let draft_tokens = max_tokens.min(self.info.max_draft_tokens);
         if draft_tokens == 0 {
-            return Ok(Vec::new());
+            return Ok(LatticeWalk::default());
         }
         #[cfg(target_os = "macos")]
         if let Some(ane) = self.ane.as_mut() {
             ane.truncate(seq_id, anchor_position);
-            return ane.propose(seq_id, anchor_position, anchor, draft_tokens);
+            let tokens = ane.propose(seq_id, anchor_position, anchor, draft_tokens)?;
+            return Ok(LatticeWalk {
+                tokens,
+                confidences: Vec::new(),
+            });
         }
         let ctx = self
             .native_ctx
@@ -663,7 +699,7 @@ impl DFlashDraft {
         tokens
     }
 
-    fn read_block(&self, ctx: NonNull<Opaque>, draft_tokens: usize) -> Result<Vec<i32>> {
+    fn read_block(&self, ctx: NonNull<Opaque>, draft_tokens: usize) -> Result<LatticeWalk> {
         if self.info.variant == DFlashVariant::DFlash2 {
             let lattice = unsafe { (self.api.get_embeddings_nextn)(ctx.as_ptr()) };
             if lattice.is_null() {
@@ -691,7 +727,10 @@ impl DFlashDraft {
             let logits = unsafe { std::slice::from_raw_parts(logits.cast_const(), self.n_vocab) };
             tokens.push(argmax_token(logits).context("draft logits row is empty")?);
         }
-        Ok(tokens)
+        Ok(LatticeWalk {
+            tokens,
+            confidences: Vec::new(),
+        })
     }
 }
 
@@ -1009,6 +1048,8 @@ pub(crate) struct DFlashSessionLink {
     stats: DFlashDraftStats,
     /// Hold back the next decode's feature rows until the next proposal.
     defer_next_ingest: bool,
+    /// Hold back every decode's feature rows until the next proposal.
+    hold_ingest: bool,
     pending: Option<PendingIngest>,
 }
 
@@ -1030,6 +1071,7 @@ impl DFlashSessionLink {
             context: DraftContext::empty(),
             stats: DFlashDraftStats::default(),
             defer_next_ingest: false,
+            hold_ingest: false,
             pending: None,
         })
     }
@@ -1045,6 +1087,7 @@ impl DFlashSessionLink {
             context: DraftContext::empty(),
             stats: DFlashDraftStats::default(),
             defer_next_ingest: false,
+            hold_ingest: false,
             pending: None,
         }
     }
@@ -1234,7 +1277,11 @@ impl StageSession {
         };
         let started = Instant::now();
         // Rows held back for this proposal go in first; their time is part
-        // of this block's draft time.
+        // of this block's draft time. Held rows at and after the anchor are
+        // ones the target rolled back: the draft would drop them again.
+        if let Some(pending) = link.pending.as_mut() {
+            pending.truncate_to(anchor_position);
+        }
         link.flush_pending();
         link.stats.proposals += 1;
         // A draft missing any earlier target row proposes noise; the target
@@ -1242,30 +1289,31 @@ impl StageSession {
         if !link.context.can_propose(anchor_position) {
             return Ok(Some(DFlashProposal {
                 tokens: Vec::new(),
+                confidences: Vec::new(),
                 proposal_compute_us: elapsed_us(started),
             }));
         }
         let position = i32::try_from(anchor_position).context("anchor position exceeds i32")?;
         let propose_started = Instant::now();
-        let tokens = link.with_draft(|draft, seq_id| {
-            let tokens = draft.propose(seq_id, position, anchor, max_tokens);
-            if tokens.is_err() {
+        let block = link.with_draft(|draft, seq_id| {
+            let block = draft.propose(seq_id, position, anchor, max_tokens);
+            if block.is_err() {
                 draft.clear(seq_id);
             }
-            tokens
+            block
         });
-        let tokens = match tokens {
-            Some(Ok(tokens)) => {
+        let block = match block {
+            Some(Ok(block)) => {
                 // The draft dropped its rows past the anchor.
                 link.context.truncated(anchor_position);
-                Some(tokens)
+                Some(block)
             }
             Some(Err(error)) => {
                 write_native_log_note(format!(
                     "dflash proposal failed, draft context cleared: {error:#}"
                 ));
                 link.context.cleared(anchor_position);
-                Some(Vec::new())
+                Some(LatticeWalk::default())
             }
             None => None,
         };
@@ -1273,8 +1321,9 @@ impl StageSession {
             .stats
             .propose_us
             .saturating_add(elapsed_us(propose_started));
-        Ok(tokens.map(|tokens| DFlashProposal {
-            tokens,
+        Ok(block.map(|block| DFlashProposal {
+            tokens: block.tokens,
+            confidences: block.confidences,
             proposal_compute_us: elapsed_us(started),
         }))
     }
@@ -1287,6 +1336,17 @@ impl StageSession {
     pub fn dflash_defer_next_ingest(&mut self) {
         if let Some(link) = self.dflash.as_mut() {
             link.defer_next_ingest = true;
+        }
+    }
+
+    /// Holds back the feature rows of every target decode of this session
+    /// until its next proposal, or stops doing so. A session that decodes
+    /// many tokens between proposals then injects their rows in one batch
+    /// when it drafts again, instead of paying a draft pass per token for a
+    /// context nothing reads meanwhile. Up to [`MAX_HELD_ROWS`] rows are held.
+    pub fn dflash_hold_ingest(&mut self, hold: bool) {
+        if let Some(link) = self.dflash.as_mut() {
+            link.hold_ingest = hold;
         }
     }
 
@@ -1344,20 +1404,16 @@ impl StageSession {
         let Some(link) = self.dflash.as_mut() else {
             return;
         };
-        link.flush_pending();
         let defer = std::mem::take(&mut link.defer_next_ingest);
         let count = u64::try_from(span_count).unwrap_or(u64::MAX);
         let Some(end) = end.filter(|end| *end >= count) else {
+            link.flush_pending();
             write_native_log_note("dflash feature injection skipped: target position unknown");
             link.with_draft(|draft, seq_id| draft.clear(seq_id));
             link.context.lose(count);
             return;
         };
         let start = end - count;
-        let truncate_from = match link.context.plan_ingest(start, end) {
-            IngestPlan::Ingest { truncate_from } => truncate_from,
-            IngestPlan::Skip => return,
-        };
         let (first_row, trailing_positions);
         let positions = match rows {
             DecodedRows::At {
@@ -1379,7 +1435,31 @@ impl StageSession {
             }
         };
         let remote = remote.as_ref().map(|(rows, consumed)| (rows, *consumed));
-        if defer && phase == TargetPhase::Decode && span_count <= MAX_BLOCK_SIZE {
+        let holdable = phase == TargetPhase::Decode && span_count <= MAX_BLOCK_SIZE;
+        // Rows of a session that holds its ingests join the rows already
+        // held when they follow them, redoing any the target rolled back.
+        let joins_held = link.hold_ingest
+            && holdable
+            && link.pending.as_ref().is_some_and(|pending| {
+                pending.continues_at(start) && pending.positions.len() + span_count <= MAX_HELD_ROWS
+            });
+        if joins_held {
+            let gathered =
+                link.with_draft(|draft, _| draft.gather_features(first_row, positions, remote));
+            if let (Some(Ok(features)), Some(pending)) = (gathered, link.pending.as_mut()) {
+                pending.truncate_to(start);
+                pending.features.extend_from_slice(&features);
+                pending.positions.extend_from_slice(positions);
+                pending.end = end;
+                return;
+            }
+        }
+        link.flush_pending();
+        let truncate_from = match link.context.plan_ingest(start, end) {
+            IngestPlan::Ingest { truncate_from } => truncate_from,
+            IngestPlan::Skip => return,
+        };
+        if (defer || link.hold_ingest) && holdable {
             let gathered =
                 link.with_draft(|draft, _| draft.gather_features(first_row, positions, remote));
             match gathered {
@@ -1750,6 +1830,51 @@ mod tests {
         session.dflash_after_replace();
         assert!(!session.dflash_ingest_pending());
         assert!(!session.dflash.as_ref().unwrap().defer_next_ingest);
+    }
+
+    #[test]
+    fn held_rows_drop_what_the_target_rolled_back_and_take_what_follows() {
+        // Two-float rows for target positions 10, 11 and 12.
+        let mut pending = PendingIngest {
+            features: vec![1.0, 1.0, 2.0, 2.0, 3.0, 3.0],
+            positions: vec![10, 11, 12],
+            end: 13,
+            truncate_from: None,
+        };
+        assert_eq!(pending.start(), 10);
+        assert!(pending.continues_at(13), "the next decode");
+        assert!(pending.continues_at(11), "a decode after a rollback");
+        assert!(!pending.continues_at(14), "a gap");
+        assert!(!pending.continues_at(9), "a rollback past the held rows");
+
+        pending.truncate_to(13);
+        assert_eq!(pending.positions, [10, 11, 12]);
+        pending.truncate_to(11);
+        assert_eq!(pending.positions, [10]);
+        assert_eq!(pending.features, [1.0, 1.0]);
+        assert_eq!((pending.start(), pending.end), (10, 11));
+
+        pending.truncate_to(4);
+        assert!(pending.positions.is_empty() && pending.features.is_empty());
+        assert_eq!((pending.start(), pending.end), (10, 10));
+    }
+
+    #[test]
+    fn a_proposal_drops_held_rows_past_its_anchor() {
+        crate::test_support::require_native_runtime();
+        let mut session = drafting_session();
+        session.dflash_hold_ingest(true);
+        assert!(session.dflash.as_ref().unwrap().hold_ingest);
+        session.dflash.as_mut().unwrap().pending = Some(PendingIngest {
+            features: vec![0.5; 6],
+            positions: vec![3, 4, 5],
+            end: 6,
+            truncate_from: None,
+        });
+        // The target kept position 3 only; the rows after it never reach
+        // the draft, and nothing stays held.
+        session.dflash_propose_at(5, 4, 4).unwrap();
+        assert!(!session.dflash_ingest_pending());
     }
 
     #[test]

@@ -1,0 +1,36 @@
+    common/speculative.cpp: 10 conflict hunks
+    src/llama-arch.cpp: 2 conflict hunks
+    src/llama-arch.h: 1 conflict hunks
+    src/llama-batch.cpp: 1 conflict hunks
+    src/llama-context.cpp: 1 conflict hunks
+    src/llama-hparams.h: 1 conflict hunks
+    src/llama-model.h: 1 conflict hunks
+    src/models/inkling2-loop.cpp: 3 conflict hunks
+series: CONFLICT (20 hunks, 0 missing-preimage errors)
+    common/speculative.cpp: 1 conflict hunks
+widthlog: CONFLICT (1 hunks, 0 missing-preimage errors)
+opprofile: applied
+fusionstats: applied
+chunking: applied
+unfused: applied
+classrun: applied
+    ggml/src/ggml-metal/ggml-metal-fusion.cpp: 2 conflict hunks
+    ggml/src/ggml-metal/ggml-metal-impl.h: 1 conflict hunks
+    ggml/src/ggml-metal/ggml-metal-ops.cpp: 1 conflict hunks
+    ggml/src/ggml-metal/kernels/misc.metal: 1 conflict hunks
+fusion3d: CONFLICT (5 hunks, 0 missing-preimage errors)
+widebin: applied
+    src/llama-graph.cpp: 12 conflict hunks
+    src/llama-graph.h: 1 conflict hunks
+slotorder: CONFLICT (13 hunks, 0 missing-preimage errors)
+ctltanh: CONFLICT (0 hunks, 2 missing-preimage errors)
+relbias: CONFLICT (0 hunks, 2 missing-preimage errors)
+mixtail: CONFLICT (0 hunks, 2 missing-preimage errors)
+convstore: CONFLICT (0 hunks, 2 missing-preimage errors)
+iq2kernel-cgoh: applied
+iq2xxs-m1-default: applied
+devtokens: CONFLICT (0 hunks, 3 missing-preimage errors)
+devtokens-default: CONFLICT (0 hunks, 1 missing-preimage errors)
+nologits: CONFLICT (0 hunks, 3 missing-preimage errors)
+nologits-default: CONFLICT (0 hunks, 2 missing-preimage errors)
+iq2xxs-m2-default: applied

@@ -1,0 +1,14 @@
+31f01ff4ef34627449f31141cf539cb0071514ceb7efd40f7bf3b2541c5b4e05  0089-metal-fuse-row-l2-clip-chains.patch
+6c805103cfbf273e7ea971ba513f43aba38a7fbeea5f086a28dd746a7a9b8b80  0090-cmake-stamp-metallib-checksum-into-embed-wrapper.patch
+daf0c6881b5eb91ae2cee143212560c9e7995dfd77fb0bc4f7e698d94427723d  0091-metal-fuse-convolve-residue.patch
+9bf24bb4fc066bf6a77bceb0e97705d5f966e8ed26833e66171f7ab23821603e  0092-metal-fuse-attention-output-gate.patch
+c05c007541c0228992bd3066799b0dc76db9cf0bdea6e397a3877779dfbcebd2  0093-metal-absorb-clip-row-reduction.patch
+b58199417d20f42c698f3fc327014ba37fcff01622a3ec54ed8a58441fd8874b  0094-metal-fuse-situ-epilogue.patch
+80b850524ce6812992bf6e14a35594177fe74f2bc1e7d0957b12d51fca0acccd  0095-metal-fuse-full-situ-activation.patch
+b7541504d820d735baae3726f6620b26664c9581371f1c92493c48ce33eb397e  0096-metal-fuse-control-epilogue.patch
+44c8dc463dcfa83ab46e9497f519fef2bd837d06483833ce4cc8cabba670dbbe  0097-metal-fuse-mix-concat-cascade.patch
+d5782bce46b268df40194629c4bc8f74bd9086bee34680cd5e22682f71dd4eaa  0098-metal-mul-mv-id-tuning-knobs.patch
+ed02b544001004c83b66ca45297af42af9aa358be95c03ea673c0bfdf6d9bb7d  0099-metal-soa-read-path-for-repacked-iq4-nl-experts.patch
+cf7612626d3537902aece1e707cb85674703e487e9707897f72630935d6c0ced  model_support/0033-models-batch-inkling2-ctrl-gf.patch
+d7fe7ecd9510ea2c738b12785e2ae603e612373bdd84aa6c6c97d288c4a2286c  model_support/0034-models-batch-inkling2-attn-projections.patch
+948079870c0b2204b9e174d04b6a787d4f1f71fba7ac137301e30c5c68062a40  model_support/0035-models-repack-inkling2-iq4-nl-experts-for-the-soa-gemv.patch

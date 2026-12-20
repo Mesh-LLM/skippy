@@ -1,0 +1,165 @@
+{
+ "ab": {
+  "ab_rc": "ab rc=0",
+  "arms": {
+   "old": {
+    "best_tps": 82.883,
+    "depth": "d7",
+    "mean_tps": 82.257,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 82.257,
+    "runs": {
+     "old-d7": 82.88263161564561,
+     "old-d7-r2": 82.11914314539781,
+     "old-d7-r3": 82.2756128553686,
+     "old-d7-r4": 82.22396241190289,
+     "old-d7-r5": 82.28582176107331,
+     "old-d7-r6": 81.75277959450622
+    },
+    "spread_rel": 0.0137,
+    "worst_tps": 81.753
+   },
+   "sync": {
+    "best_tps": 96.815,
+    "depth": "d7",
+    "mean_tps": 95.659,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 95.659,
+    "runs": {
+     "new-sync-d7": 95.87567208085211,
+     "new-sync-d7-r2": 92.76629079139954,
+     "new-sync-d7-r3": 96.81509086019439,
+     "new-sync-d7-r4": 96.34854314885392,
+     "new-sync-d7-r5": 96.26550944318807,
+     "new-sync-d7-r6": 95.88136279376984
+    },
+    "spread_rel": 0.0423,
+    "worst_tps": 92.766
+   }
+  },
+  "candidate": "fleet-r30-sync-m5pro-b",
+  "compare_new_minus_old": {
+   "new_sync": {
+    "d7": {
+     "delta_best_tps": 13.932,
+     "delta_mean_rel": 0.1629,
+     "delta_mean_tps": 13.402,
+     "delta_ms_per_step": 13.626,
+     "largest_within_arm_spread_rel": 0.0423,
+     "new_best_tps": 96.815,
+     "new_mean_tps": 95.659,
+     "new_ms_per_step": 83.63,
+     "old_best_tps": 82.883,
+     "old_mean_tps": 82.257,
+     "old_ms_per_step": 97.256,
+     "resolves_above_arm_spread": true
+    }
+   }
+  },
+  "done_line": "[11:32:31] done (failed arms: 0)",
+  "ids": {
+   "280359ac9279c7e0": 13
+  },
+  "ids_identical": true,
+  "markers": {
+   "new-sync-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-sync-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-sync": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   }
+  },
+  "mean_rule": "mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run",
+  "node": {
+   "brand": "Apple M5 Pro",
+   "host": "labC136FD0EAE3A",
+   "mem_gb": 48,
+   "model": "Mac17,16"
+  },
+  "pairs": {
+   "vs_old": {
+    "sync": {
+     "gain_pct": [
+      15.676,
+      12.965,
+      17.672,
+      17.178,
+      16.989,
+      17.282
+     ],
+     "mean_gain_pct": 16.294,
+     "mean_gain_vs_ref_mean_pct": 16.293,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 16.293,
+     "se_pct": 0.721
+    }
+   }
+  },
+  "warmup_tps": {
+   "warmup-sync": 98.13420397583718
+  }
+ },
+ "created_at": "2026-12-10T10:55:36.931Z",
+ "ended_at": "2026-12-10T11:32:33.303Z",
+ "job": "job_cqd59r32ehwxtpm",
+ "job_name": "skippy-inkling2-ab15-fleet-r30-sync-m5pro-b-e2416e016c21",
+ "kind": "ab",
+ "last_line": "ab rc=0",
+ "log_bytes": 30294,
+ "log_sha256": "253f3936db6323a73769663008f646fd9d961e03a0021eca4fa48439966e20b1",
+ "machine": "macmini-hk732f",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T11:41:02Z",
+ "rerun_of": null,
+ "result_file": "fleet-r30-m5pro-b.json",
+ "source_log": "job-logs/job_cqd59r32ehwxtpm.log",
+ "started_at": "2026-12-10T10:55:46.498Z"
+}

@@ -1,0 +1,1594 @@
+[out] PRESTAGE: models directory = /Users/gi/Library/Application Support/jianyang/work/run_pzyvks2wnn4cf5g/artifacts/models, cache = /Users/gi/.cache/skippy-inkling2-hillclimb/models
+[out] PRESTAGE: staged Inkling-2-Mini-AD-IQ2_M.gguf by clone from /Users/gi/.cache/skippy-inkling2-hillclimb/models
+[out] PRESTAGE: staged dspark-Inkling-2-Mini-Q8_0.gguf by clone from /Users/gi/.cache/skippy-inkling2-hillclimb/models
+[out] total 17908112
+[out] drwxr-xr-x  4 gi  staff         128 Dec 11 11:03 .
+[out] drwxr-xr-x  3 gi  staff          96 Dec 11 11:03 ..
+[out] -rw-r--r--  1 gi  staff   503857696 Dec  8 12:36 dspark-Inkling-2-Mini-Q8_0.gguf
+[out] -rw-r--r--  1 gi  staff  8665091680 Dec  8 12:36 Inkling-2-Mini-AD-IQ2_M.gguf
+[out] bootstrap: just present (/opt/homebrew/bin/just)
+[out] bootstrap: cmake present (/opt/homebrew/bin/cmake)
+[out] bootstrap: ninja present (/opt/homebrew/bin/ninja)
+[err] info: using existing install for 1.99.1-aarch64-apple-darwin
+[err] info: the active toolchain `1.99.1-aarch64-apple-darwin` has been installed
+[err] info: it's active because: overridden by '/Users/gi/Library/Application Support/jianyang/work/run_pzyvks2wnn4cf5g/workspace/skippy/rust-toolchain.toml'
+[out] cargo 1.99.1 (5f94df478 2026-08-27)
+[out] rustc 1.99.1 (58cf8f9c3 2026-10-13)
+[out] just 1.59.0
+[out] cmake version 4.4.4
+[out] Xcode 27.1
+[out] Build version 27A9275
+[out] [19:03:11] preparing the pinned llama.cpp tree
+[out] [19:03:48] OLD = the repository's own queue at the pinned revision (no bundle patches in the base)
+[out] [19:03:48] building the kept-stack server
+[out] [19:05:24] rpath check bin-old: dyld[99841]: <34F60F86-263C-30F0-A4F1-2576421F10D5> /Users/gi/Library/Application Support/jianyang/work/run_pzyvks2wnn4cf5g/artifacts/bin-old/libggml-metal.1.dylib
+[out] [19:05:24] old server: /Users/gi/Library/Application Support/jianyang/work/run_pzyvks2wnn4cf5g/artifacts/bin-old/llama-server
+[out] [19:05:24] new server: /Users/gi/Library/Application Support/jianyang/work/run_pzyvks2wnn4cf5g/artifacts/bin-old/llama-server (env: null:INKLING2_NULL=1)
+[out] [19:05:52] models verified
+[out] [19:05:53] gpu: Total Number of Cores: 48
+[out] [19:30:56] settle: 1502s after the build (>= 1500s, 1-min load 1.41 < 1.5); thermal record: No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;
+[out] [19:30:56] node: Mac13,2 Apple M1 Ultra 128 GB  load: 1.41 1.40 1.61
+[out] [19:30:56] bench warmup-null (bin-old depth 7 env INKLING2_NULL=1) load: 1.41 1.40 1.61
+[out] [19:30:56] state before warmup-null: load 1.41 1.40 1.61 | therm  | top 5.1 com.apple.Virtualization.VirtualMachine; 4.9 WindowServer; 1.8  bash; 
+[out] [19:31:51] state after warmup-null: 55 s; load 1.05 1.32 1.57 | therm  | top 3.9 WindowServer; 0.2 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; 
+[out] [19:31:51] bench warmup-sustain-old-d0-1 (bin-old depth 0) load: 1.05 1.32 1.57
+[out] [19:31:51] state before warmup-sustain-old-d0-1: load 1.05 1.32 1.57 | therm  | top 3.9 WindowServer; 0.2 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; 
+[out] [19:32:40] state after warmup-sustain-old-d0-1: 49 s; load 1.38 1.35 1.56 | therm  | top 4.7 WindowServer; 2.2 colima; 1.3 notifyd; 
+[out] [19:32:40] bench warmup-sustain-null-d0-1 (bin-old depth 0 env INKLING2_NULL=1) load: 1.38 1.35 1.56
+[out] [19:32:40] state before warmup-sustain-null-d0-1: load 1.38 1.35 1.56 | therm  | top 4.7 WindowServer; 4.2 colima; 2.7 notifyd; 
+[out] [19:33:29] state after warmup-sustain-null-d0-1: 49 s; load 1.21 1.30 1.53 | therm  | top 10.6 jy; 4.8 WindowServer; 2.9 mDNSResponder; 
+[out] [19:33:29] bench warmup-sustain-old-d7-1 (bin-old depth 7) load: 1.21 1.30 1.53
+[out] [19:33:29] state before warmup-sustain-old-d7-1: load 1.21 1.30 1.53 | therm  | top 10.6 jy; 4.8 WindowServer; 2.9 mDNSResponder; 
+[out] [19:34:15] state after warmup-sustain-old-d7-1: 46 s; load 1.15 1.29 1.52 | therm  | top 4.3 WindowServer; 2.6 jy; 1.9 backgroundtaskmanagementd; 
+[out] [19:34:15] bench warmup-sustain-null-d7-1 (bin-old depth 7 env INKLING2_NULL=1) load: 1.15 1.29 1.52
+[out] [19:34:15] state before warmup-sustain-null-d7-1: load 1.15 1.29 1.52 | therm  | top 4.9 com.apple.Virtualization.VirtualMachine; 4.3 WindowServer; 2.0 jy; 
+[out] [19:35:02] state after warmup-sustain-null-d7-1: 47 s; load 0.70 1.14 1.45 | therm  | top 8.3 loginwindow; 7.7 WindowServer; 6.5 colima; 
+[out] [19:35:02] bench warmup-sustain-old-d0-2 (bin-old depth 0) load: 0.70 1.14 1.45
+[out] [19:35:02] state before warmup-sustain-old-d0-2: load 0.70 1.14 1.45 | therm  | top 8.3 loginwindow; 7.7 WindowServer; 4.0 colima; 
+[out] [19:35:51] state after warmup-sustain-old-d0-2: 49 s; load 0.74 1.09 1.41 | therm  | top 4.4 WindowServer; 0.3 WallpaperAerialsExtension; 0.3 jy; 
+[out] [19:35:51] bench warmup-sustain-null-d0-2 (bin-old depth 0 env INKLING2_NULL=1) load: 0.74 1.09 1.41
+[out] [19:35:51] state before warmup-sustain-null-d0-2: load 0.74 1.09 1.41 | therm  | top 4.4 WindowServer; 1.3 logd; 1.2 notifyd; 
+[out] [19:36:40] state after warmup-sustain-null-d0-2: 49 s; load 0.82 1.06 1.38 | therm  | top 3.4 WindowServer; 0.7 notifyd; 0.6 opendirectoryd; 
+[out] [19:36:40] bench warmup-sustain-old-d7-2 (bin-old depth 7) load: 0.82 1.06 1.38
+[out] [19:36:40] state before warmup-sustain-old-d7-2: load 0.82 1.06 1.38 | therm  | top 3.4 WindowServer; 0.7 notifyd; 0.6 opendirectoryd; 
+[out] [19:37:26] state after warmup-sustain-old-d7-2: 46 s; load 1.10 1.09 1.37 | therm  | top 4.7 WindowServer; 3.1 colima; 1.2 com.apple.Virtualization.VirtualMachine; 
+[out] [19:37:26] bench warmup-sustain-null-d7-2 (bin-old depth 7 env INKLING2_NULL=1) load: 1.10 1.09 1.37
+[out] [19:37:26] state before warmup-sustain-null-d7-2: load 1.10 1.09 1.37 | therm  | top 4.7 WindowServer; 3.1 colima; 1.2 com.apple.Virtualization.VirtualMachine; 
+[out] [19:40:21] state after warmup-sustain-null-d7-2: 175 s; load 0.58 0.87 1.23 | therm  | top 7.1 orbit; 4.8 WindowServer; 0.4 distnoted; 
+[out] [19:40:21] bench warmup-sustain-old-d0-3 (bin-old depth 0) load: 0.58 0.87 1.23
+[out] [19:40:21] state before warmup-sustain-old-d0-3: load 0.58 0.87 1.23 | therm  | top 7.1 orbit; 4.8 WindowServer; 0.4 distnoted; 
+[out] [19:41:15] state after warmup-sustain-old-d0-3: 54 s; load 0.73 0.85 1.19 | therm  | top 4.5 WindowServer; 3.7 jy; 1.2 com.apple.Virtualization.VirtualMachine; 
+[out] [19:41:15] bench warmup-sustain-null-d0-3 (bin-old depth 0 env INKLING2_NULL=1) load: 0.73 0.85 1.19
+[out] [19:41:15] state before warmup-sustain-null-d0-3: load 0.73 0.85 1.19 | therm  | top 4.5 WindowServer; 2.7 jy; 0.9 notifyd; 
+[out] [19:42:07] state after warmup-sustain-null-d0-3: 52 s; load 1.24 0.96 1.21 | therm  | top 3.3 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 locationd; 
+[out] [19:42:07] bench warmup-sustain-old-d7-3 (bin-old depth 7) load: 1.24 0.96 1.21
+[out] [19:42:07] state before warmup-sustain-old-d7-3: load 1.24 0.96 1.21 | therm  | top 3.6 WindowServer; 0.8 notifyd; 0.8 clocksyncd; 
+[out] [19:43:11] state after warmup-sustain-old-d7-3: 64 s; load 0.92 0.94 1.18 | therm  | top 4.1 WindowServer; 1.2 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; 
+[out] [19:43:11] bench warmup-sustain-null-d7-3 (bin-old depth 7 env INKLING2_NULL=1) load: 0.92 0.94 1.18
+[out] [19:43:11] state before warmup-sustain-null-d7-3: load 0.92 0.94 1.18 | therm  | top 4.1 WindowServer; 1.2 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; 
+[out] [19:44:34] state after warmup-sustain-null-d7-3: 83 s; load 0.90 0.93 1.16 | therm  | top 4.8 WindowServer; 0.5 secd; 0.4 WiFiAgent; 
+[out] [19:44:34] sustained warm-up: 763 s over 3 rounds (>= 10 min)
+[out] [19:44:34] bench old-d7 (bin-old depth 7) load: 0.90 0.93 1.16
+[out] [19:44:34] state before old-d7: load 0.90 0.93 1.16 | therm  | top 4.6 WindowServer; 1.2  bash; 1.0 notifyd; 
+[out] [19:45:41] state after old-d7: 67 s; load 0.58 0.82 1.10 | therm  | top 4.5 WindowServer; 1.1 secd; 0.7 backgroundtaskmanagementd; 
+[out] [19:45:41] bench new-null-d7 (bin-old depth 7 env INKLING2_NULL=1) load: 0.58 0.82 1.10
+[out] [19:45:41] state before new-null-d7: load 0.58 0.82 1.10 | therm  | top 4.2 WindowServer; 0.7 notifyd; 0.6 secd; 
+[out] [19:46:43] state after new-null-d7: 62 s; load 2.14 1.27 1.24 | therm  | top 4.2 WindowServer; 0.2 WallpaperAerialsExtension; 0.2 com.apple.Virtualization.VirtualMachine; 
+[out] [19:46:43] bench new-null-d0 (bin-old depth 0 env INKLING2_NULL=1) load: 2.14 1.27 1.24
+[out] [19:46:43] state before new-null-d0: load 2.14 1.27 1.24 | therm  | top 4.1 WindowServer; 0.9 notifyd; 0.7 opendirectoryd; 
+[out] [19:47:49] state after new-null-d0: 66 s; load 1.10 1.14 1.19 | therm  | top 4.0 WindowServer; 0.6 notifyd; 0.4  bash; 
+[out] [19:47:49] bench old-d0 (bin-old depth 0) load: 1.10 1.14 1.19
+[out] [19:47:49] state before old-d0: load 1.10 1.14 1.19 | therm  | top 4.0 WindowServer; 0.6 notifyd; 0.3 opendirectoryd; 
+[out] [19:49:01] state after old-d0: 72 s; load 0.53 0.94 1.11 | therm  | top 15.7 loginwindow; 12.1 WindowServer; 0.4 WallpaperAerialsExtension; 
+[out] [19:49:01] bench old-d7-r2 (bin-old depth 7) load: 0.53 0.94 1.11
+[out] [19:49:01] state before old-d7-r2: load 0.53 0.94 1.11 | therm  | top 16.3 loginwindow; 11.1 WindowServer; 1.5 notifyd; 
+[out] [19:50:15] state after old-d7-r2: 74 s; load 0.64 0.87 1.07 | therm  | top 4.7 WindowServer; 1.8 jy; 0.6 notifyd; 
+[out] [19:50:15] bench new-null-d7-r2 (bin-old depth 7 env INKLING2_NULL=1) load: 0.64 0.87 1.07
+[out] [19:50:15] state before new-null-d7-r2: load 0.64 0.87 1.07 | therm  | top 4.7 WindowServer; 1.8 jy; 0.6 notifyd; 
+[out] [19:51:26] state after new-null-d7-r2: 71 s; load 0.88 0.88 1.06 | therm  | top 7.6 colima; 3.9 WindowServer; 2.5 jy; 
+[out] [19:51:26] bench new-null-d0-r2 (bin-old depth 0 env INKLING2_NULL=1) load: 0.88 0.88 1.06
+[out] [19:51:26] state before new-null-d0-r2: load 0.88 0.88 1.06 | therm  | top 13.0 system_profiler; 6.1 colima; 4.4 WindowServer; 
+[out] [19:52:31] state after new-null-d0-r2: 65 s; load 2.08 1.16 1.14 | therm  | top 4.3 WindowServer; 0.8 notifyd; 0.5  bash; 
+[out] [19:52:31] bench old-d0-r2 (bin-old depth 0) load: 2.08 1.16 1.14
+[out] [19:52:31] state before old-d0-r2: load 2.08 1.16 1.14 | therm  | top 4.3 WindowServer; 0.8 notifyd; 0.4 opendirectoryd; 
+[out] [19:53:34] state after old-d0-r2: 63 s; load 1.42 1.14 1.14 | therm  | top 3.8 WindowServer; 0.2 WallpaperAerialsExtension; 0.2 notifyd; 
+[out] [19:53:34] bench old-d7-r3 (bin-old depth 7) load: 1.42 1.14 1.14
+[out] [19:53:34] state before old-d7-r3: load 1.42 1.14 1.14 | therm  | top 3.8 WindowServer; 0.2 WallpaperAerialsExtension; 0.2 notifyd; 
+[out] [19:54:42] state after old-d7-r3: 68 s; load 0.91 1.02 1.09 | therm  | top 5.0 WindowServer; 0.3 notifyd; 0.3 WallpaperAerialsExtension; 
+[out] [19:54:42] bench new-null-d7-r3 (bin-old depth 7 env INKLING2_NULL=1) load: 0.91 1.02 1.09
+[out] [19:54:42] state before new-null-d7-r3: load 0.91 1.02 1.09 | therm  | top 4.7 WindowServer; 1.0 notifyd; 0.8 opendirectoryd; 
+[out] [19:55:54] state after new-null-d7-r3: 72 s; load 0.86 0.97 1.06 | therm  | top 4.5 WindowServer; 1.3 opendirectoryd; 1.2 notifyd; 
+[out] [19:55:54] bench new-null-d0-r3 (bin-old depth 0 env INKLING2_NULL=1) load: 0.86 0.97 1.06
+[out] [19:55:54] state before new-null-d0-r3: load 0.86 0.97 1.06 | therm  | top 4.4 WindowServer; 2.2 notifyd; 2.1 opendirectoryd; 
+[out] [19:57:04] state after new-null-d0-r3: 70 s; load 0.78 0.92 1.03 | therm  | top 4.1 WindowServer; 3.3 colima; 1.2 opendirectoryd; 
+[out] [19:57:04] bench old-d0-r3 (bin-old depth 0) load: 0.78 0.92 1.03
+[out] [19:57:04] state before old-d0-r3: load 0.78 0.92 1.03 | therm  | top 4.3 WindowServer; 2.1 colima; 1.6 opendirectoryd; 
+[out] [19:58:13] state after old-d0-r3: 69 s; load 0.90 0.89 1.01 | therm  | top 3.6 WindowServer; 0.7 notifyd; 0.7 opendirectoryd; 
+[out] [19:58:13] bench old-d7-r4 (bin-old depth 7) load: 0.90 0.89 1.01
+[out] [19:58:13] state before old-d7-r4: load 0.90 0.89 1.01 | therm  | top 3.6 WindowServer; 0.7 notifyd; 0.7 opendirectoryd; 
+[out] [19:59:21] state after old-d7-r4: 68 s; load 0.51 0.78 0.96 | therm  | top 4.2 WindowServer; 3.9 orbit; 1.3 backgroundtaskmanagementd; 
+[out] [19:59:21] bench new-null-d7-r4 (bin-old depth 7 env INKLING2_NULL=1) load: 0.51 0.78 0.96
+[out] [19:59:21] state before new-null-d7-r4: load 0.51 0.78 0.96 | therm  | top 4.2 WindowServer; 2.2 orbit; 0.7 backgroundtaskmanagementd; 
+[out] [20:00:25] state after new-null-d7-r4: 64 s; load 0.39 0.71 0.92 | therm  | top 3.9 WindowServer; 0.5 secd; 0.4 com.apple.Virtualization.VirtualMachine; 
+[out] [20:00:25] bench new-null-d0-r4 (bin-old depth 0 env INKLING2_NULL=1) load: 0.39 0.71 0.92
+[out] [20:00:25] state before new-null-d0-r4: load 0.39 0.71 0.92 | therm  | top 4.0 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.7 notifyd; 
+[out] [20:01:33] state after new-null-d0-r4: 68 s; load 0.95 0.78 0.93 | therm  | top 3.6 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 com.apple.Virtualization.VirtualMachine; 
+[out] [20:01:33] bench old-d0-r4 (bin-old depth 0) load: 0.95 0.78 0.93
+[out] [20:01:33] state before old-d0-r4: load 0.95 0.78 0.93 | therm  | top 3.6 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 com.apple.Virtualization.VirtualMachine; 
+[out] [20:02:57] state after old-d0-r4: 84 s; load 0.65 0.73 0.89 | therm  | top 3.5 WindowServer; 3.3 backgroundtaskmanagementd; 1.2 fleet-desktop; 
+[out] [20:02:57] bench old-d7-r5 (bin-old depth 7) load: 0.65 0.73 0.89
+[out] [20:02:57] state before old-d7-r5: load 0.65 0.73 0.89 | therm  | top 4.1 WindowServer; 3.3 backgroundtaskmanagementd; 1.5 notifyd; 
+[out] [20:04:06] state after old-d7-r5: 69 s; load 1.20 0.87 0.93 | therm  | top 8.2 launchd; 4.8 WindowServer; 3.0 colima; 
+[out] [20:04:06] bench new-null-d7-r5 (bin-old depth 7 env INKLING2_NULL=1) load: 1.20 0.87 0.93
+[out] [20:04:06] state before new-null-d7-r5: load 1.20 0.87 0.93 | therm  | top 9.4 orbit; 5.9 launchd; 4.5 WindowServer; 
+[out] [20:05:07] state after new-null-d7-r5: 61 s; load 0.73 0.80 0.90 | therm  | top 4.5 WindowServer; 1.8 colima; 1.7  system_profiler; 
+[out] [20:05:07] bench new-null-d0-r5 (bin-old depth 0 env INKLING2_NULL=1) load: 0.73 0.80 0.90
+[out] [20:05:07] state before new-null-d0-r5: load 0.73 0.80 0.90 | therm  | top 4.5 WindowServer; 1.8 colima; 1.7  (system_profiler); 
+[out] [20:06:17] state after new-null-d0-r5: 70 s; load 1.10 0.91 0.93 | therm  | top 4.1 com.apple.Virtualization.VirtualMachine; 3.4 WindowServer; 0.4 distnoted; 
+[out] [20:06:17] bench old-d0-r5 (bin-old depth 0) load: 1.10 0.91 0.93
+[out] [20:06:17] state before old-d0-r5: load 1.10 0.91 0.93 | therm  | top 4.1 com.apple.Virtualization.VirtualMachine; 3.9 WindowServer; 1.5 notifyd; 
+[out] [20:07:38] state after old-d0-r5: 81 s; load 0.76 0.87 0.91 | therm  | top 5.8 dasd; 5.2 WindowServer; 2.1 runningboardd; 
+[out] [20:07:38] bench old-d7-r6 (bin-old depth 7) load: 0.76 0.87 0.91
+[out] [20:07:38] state before old-d7-r6: load 0.76 0.87 0.91 | therm  | top 4.8 WindowServer; 3.4 dasd; 1.3 runningboardd; 
+[out] [20:08:50] state after old-d7-r6: 72 s; load 0.79 0.85 0.90 | therm  | top 4.2 WindowServer; 0.7 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; 
+[out] [20:08:50] bench new-null-d7-r6 (bin-old depth 7 env INKLING2_NULL=1) load: 0.79 0.85 0.90
+[out] [20:08:50] state before new-null-d7-r6: load 0.79 0.85 0.90 | therm  | top 4.3 WindowServer; 0.9 notifyd; 0.7 opendirectoryd; 
+[out] [20:09:55] state after new-null-d7-r6: 65 s; load 0.55 0.77 0.87 | therm  | top 4.2 WindowServer; 0.4 com.apple.Virtualization.VirtualMachine; 0.3 WallpaperAerialsExtension; 
+[out] [20:09:55] bench new-null-d0-r6 (bin-old depth 0 env INKLING2_NULL=1) load: 0.55 0.77 0.87
+[out] [20:09:55] state before new-null-d0-r6: load 0.55 0.77 0.87 | therm  | top 4.1 WindowServer; 1.5 notifyd; 1.3 opendirectoryd; 
+[out] [20:11:03] state after new-null-d0-r6: 68 s; load 0.63 0.75 0.85 | therm  | top 4.5 WindowServer; 0.9 jy; 0.5 runningboardd; 
+[out] [20:11:03] bench old-d0-r6 (bin-old depth 0) load: 0.63 0.75 0.85
+[out] [20:11:04] state before old-d0-r6: load 0.63 0.75 0.85 | therm  | top 4.5 WindowServer; 1.2 notifyd; 0.9 opendirectoryd; 
+[out] [20:12:19] state after old-d0-r6: 76 s; load 0.52 0.70 0.82 | therm  | top 3.0 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 com.apple.Virtualization.VirtualMachine; 
+[out] [20:12:19] bench old-d7-r7 (bin-old depth 7) load: 0.52 0.70 0.82
+[out] [20:12:19] state before old-d7-r7: load 0.52 0.70 0.82 | therm  | top 3.7 WindowServer; 1.5 notifyd; 1.3 opendirectoryd; 
+[out] [20:13:30] state after old-d7-r7: 71 s; load 1.19 0.79 0.84 | therm  | top 4.5 WindowServer; 0.9 jy; 0.2 WallpaperAerialsExtension; 
+[out] [20:13:30] bench new-null-d7-r7 (bin-old depth 7 env INKLING2_NULL=1) load: 1.19 0.79 0.84
+[out] [20:13:30] state before new-null-d7-r7: load 1.19 0.79 0.84 | therm  | top 4.4 WindowServer; 1.2 jy; 1.1 secd; 
+[out] [20:14:41] state after new-null-d7-r7: 71 s; load 0.89 0.79 0.83 | therm  | top 4.5 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.4 notifyd; 
+[out] [20:14:41] bench new-null-d0-r7 (bin-old depth 0 env INKLING2_NULL=1) load: 0.89 0.79 0.83
+[out] [20:14:41] state before new-null-d0-r7: load 0.89 0.79 0.83 | therm  | top 4.5 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.4 notifyd; 
+[out] [20:15:53] state after new-null-d0-r7: 72 s; load 0.55 0.71 0.80 | therm  | top 4.1 WindowServer; 2.5 com.apple.Virtualization.VirtualMachine; 1.8 notifyd; 
+[out] [20:15:53] bench old-d0-r7 (bin-old depth 0) load: 0.55 0.71 0.80
+[out] [20:15:53] state before old-d0-r7: load 0.55 0.71 0.80 | therm  | top 4.1 WindowServer; 2.5 com.apple.Virtualization.VirtualMachine; 1.8 notifyd; 
+[out] [20:17:08] state after old-d0-r7: 75 s; load 0.82 0.74 0.80 | therm  | top 3.9 WindowServer; 0.8 notifyd; 0.6  bash; 
+[out] [20:17:08] bench old-d7-r8 (bin-old depth 7) load: 0.82 0.74 0.80
+[out] [20:17:08] state before old-d7-r8: load 0.82 0.74 0.80 | therm  | top 3.9 WindowServer; 0.8 notifyd; 0.4 logd; 
+[out] [20:18:17] state after old-d7-r8: 69 s; load 1.19 0.88 0.85 | therm  | top 4.9 WindowServer; 2.4 com.apple.Virtualization.VirtualMachine; 0.3 WallpaperAerialsExtension; 
+[out] [20:18:17] bench new-null-d7-r8 (bin-old depth 7 env INKLING2_NULL=1) load: 1.19 0.88 0.85
+[out] [20:18:17] state before new-null-d7-r8: load 1.19 0.88 0.85 | therm  | top 4.9 WindowServer; 2.4 com.apple.Virtualization.VirtualMachine; 0.3 WallpaperAerialsExtension; 
+[out] [20:19:25] state after new-null-d7-r8: 68 s; load 0.63 0.78 0.81 | therm  | top 4.1 WindowServer; 1.3 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; 
+[out] [20:19:25] bench new-null-d0-r8 (bin-old depth 0 env INKLING2_NULL=1) load: 0.63 0.78 0.81
+[out] [20:19:25] state before new-null-d0-r8: load 0.63 0.78 0.81 | therm  | top 4.3 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.7 notifyd; 
+[out] [20:20:38] state after new-null-d0-r8: 73 s; load 1.08 0.95 0.88 | therm  | top 5.5 com.apple.Virtualization.VirtualMachine; 3.7 WindowServer; 0.2 WallpaperAerialsExtension; 
+[out] [20:20:38] bench old-d0-r8 (bin-old depth 0) load: 1.08 0.95 0.88
+[out] [20:20:38] state before old-d0-r8: load 1.08 0.95 0.88 | therm  | top 5.5 com.apple.Virtualization.VirtualMachine; 3.7 WindowServer; 0.2 WallpaperAerialsExtension; 
+[out] [20:21:51] state after old-d0-r8: 73 s; load 1.09 0.99 0.89 | therm  | top 6.1 orbit; 4.3 WindowServer; 0.8 opendirectoryd; 
+[out] [20:21:51] bench old-d7-r9 (bin-old depth 7) load: 1.09 0.99 0.89
+[out] [20:21:51] state before old-d7-r9: load 1.09 0.99 0.89 | therm  | top 7.6 orbit; 4.4 WindowServer; 1.9 notifyd; 
+[out] [20:22:55] state after old-d7-r9: 64 s; load 0.98 0.97 0.89 | therm  | top 4.2 WindowServer; 1.2 backgroundtaskmanagementd; 0.7 notifyd; 
+[out] [20:22:55] bench new-null-d7-r9 (bin-old depth 7 env INKLING2_NULL=1) load: 0.98 0.97 0.89
+[out] [20:22:55] state before new-null-d7-r9: load 0.98 0.97 0.89 | therm  | top 4.2 WindowServer; 0.7 backgroundtaskmanagementd; 0.7 notifyd; 
+[out] [20:24:02] state after new-null-d7-r9: 67 s; load 1.03 0.98 0.90 | therm  | top 5.0 WindowServer; 2.3 loginwindow; 0.8 com.apple.Virtualization.VirtualMachine; 
+[out] [20:24:02] bench new-null-d0-r9 (bin-old depth 0 env INKLING2_NULL=1) load: 1.03 0.98 0.90
+[out] [20:24:02] state before new-null-d0-r9: load 1.03 0.98 0.90 | therm  | top 11.8 jy; 8.7 system_profiler; 6.1 colima; 
+[out] [20:25:14] state after new-null-d0-r9: 72 s; load 1.01 0.95 0.90 | therm  | top 6.1 jy; 4.1 WindowServer; 2.3  system_profiler; 
+[out] [20:25:14] bench old-d0-r9 (bin-old depth 0) load: 1.01 0.95 0.90
+[out] [20:25:14] state before old-d0-r9: load 1.01 0.95 0.90 | therm  | top 6.1 jy; 4.1 WindowServer; 2.3  system_profiler; 
+[out] [20:26:24] state after old-d0-r9: 70 s; load 0.70 0.84 0.86 | therm  | top 4.2 WindowServer; 0.8 notifyd; 0.5 opendirectoryd; 
+[out] [20:26:24] bench old-d7-r10 (bin-old depth 7) load: 0.70 0.84 0.86
+[out] [20:26:24] state before old-d7-r10: load 0.70 0.84 0.86 | therm  | top 4.2 WindowServer; 0.8 notifyd; 0.5 opendirectoryd; 
+[out] [20:27:30] state after old-d7-r10: 66 s; load 0.57 0.76 0.82 | therm  | top 9.4 jy; 6.0 WindowServer; 2.0 com.apple.Virtualization.VirtualMachine; 
+[out] [20:27:30] bench new-null-d7-r10 (bin-old depth 7 env INKLING2_NULL=1) load: 0.57 0.76 0.82
+[out] [20:27:30] state before new-null-d7-r10: load 0.57 0.76 0.82 | therm  | top 6.0 WindowServer; 5.8 jy; 2.0 com.apple.Virtualization.VirtualMachine; 
+[out] [20:28:37] state after new-null-d7-r10: 67 s; load 0.85 0.84 0.84 | therm  | top 4.5 WindowServer; 0.8 com.apple.Virtualization.VirtualMachine; 0.4 bluetoothd; 
+[out] [20:28:37] bench new-null-d0-r10 (bin-old depth 0 env INKLING2_NULL=1) load: 0.85 0.84 0.84
+[out] [20:28:37] state before new-null-d0-r10: load 0.85 0.84 0.84 | therm  | top 4.6 WindowServer; 1.5 notifyd; 1.2 opendirectoryd; 
+[out] [20:29:48] state after new-null-d0-r10: 71 s; load 1.26 0.89 0.86 | therm  | top 3.6 WindowServer; 0.3 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; 
+[out] [20:29:48] bench old-d0-r10 (bin-old depth 0) load: 1.26 0.89 0.86
+[out] [20:29:48] state before old-d0-r10: load 1.26 0.89 0.86 | therm  | top 4.0 WindowServer; 1.5 notifyd; 1.1 opendirectoryd; 
+[out] [20:31:02] state after old-d0-r10: 74 s; load 0.73 0.80 0.82 | therm  | top 6.9 loginwindow; 6.6 WindowServer; 2.4 colima; 
+[out] [20:31:02] bench old-d7-r11 (bin-old depth 7) load: 0.73 0.80 0.82
+[out] [20:31:02] state before old-d7-r11: load 0.73 0.80 0.82 | therm  | top 5.8 WindowServer; 4.4 loginwindow; 2.2 notifyd; 
+[out] [20:32:12] state after old-d7-r11: 70 s; load 0.52 0.73 0.80 | therm  | top 4.2 WindowServer; 1.2 PerfPowerServices; 0.4 com.apple.Virtualization.VirtualMachine; 
+[out] [20:32:12] bench new-null-d7-r11 (bin-old depth 7 env INKLING2_NULL=1) load: 0.52 0.73 0.80
+[out] [20:32:12] state before new-null-d7-r11: load 0.52 0.73 0.80 | therm  | top 4.2 WindowServer; 3.6 limactl; 1.0 notifyd; 
+[out] [20:33:17] state after new-null-d7-r11: 65 s; load 0.76 0.74 0.79 | therm  | top 4.1 WindowServer; 0.7 com.apple.Virtualization.VirtualMachine; 0.2 WallpaperAerialsExtension; 
+[out] [20:33:17] bench new-null-d0-r11 (bin-old depth 0 env INKLING2_NULL=1) load: 0.76 0.74 0.79
+[out] [20:33:17] state before new-null-d0-r11: load 0.76 0.74 0.79 | therm  | top 4.2 WindowServer; 0.7 notifyd; 0.6  bash; 
+[out] [20:34:31] state after new-null-d0-r11: 74 s; load 0.81 0.74 0.78 | therm  | top 3.9 WindowServer; 0.9 notifyd; 0.6 opendirectoryd; 
+[out] [20:34:31] bench old-d0-r11 (bin-old depth 0) load: 0.81 0.74 0.78
+[out] [20:34:31] state before old-d0-r11: load 0.81 0.74 0.78 | therm  | top 3.9 WindowServer; 0.9 notifyd; 0.6 opendirectoryd; 
+[out] [20:35:43] state after old-d0-r11: 71 s; load 1.20 0.87 0.83 | therm  | top 3.6 WindowServer; 0.2 WallpaperAerialsExtension; 0.1 com.apple.Virtualization.VirtualMachine; 
+[out] [20:35:43] bench old-d7-r12 (bin-old depth 7) load: 1.20 0.87 0.83
+[out] [20:35:43] state before old-d7-r12: load 1.20 0.87 0.83 | therm  | top 4.2 WindowServer; 1.0 notifyd; 0.9  bash; 
+[out] [20:36:55] state after old-d7-r12: 72 s; load 1.14 0.94 0.86 | therm  | top 4.5 WindowServer; 0.5 jy; 0.3 notifyd; 
+[out] [20:36:55] bench new-null-d7-r12 (bin-old depth 7 env INKLING2_NULL=1) load: 1.14 0.94 0.86
+[out] [20:36:55] state before new-null-d7-r12: load 1.14 0.94 0.86 | therm  | top 4.5 WindowServer; 0.5 jy; 0.3 notifyd; 
+[out] [20:38:02] state after new-null-d7-r12: 67 s; load 0.85 0.88 0.84 | therm  | top 5.7 WindowServer; 2.3 loginwindow; 0.8 com.apple.Virtualization.VirtualMachine; 
+[out] [20:38:02] bench new-null-d0-r12 (bin-old depth 0 env INKLING2_NULL=1) load: 0.85 0.88 0.84
+[out] [20:38:02] state before new-null-d0-r12: load 0.85 0.88 0.84 | therm  | top 5.0 WindowServer; 1.4 loginwindow; 1.0 notifyd; 
+[out] [20:39:03] state after new-null-d0-r12: 61 s; load 1.56 1.06 0.90 | therm  | top 4.0 WindowServer; 0.7 opendirectoryd; 0.4 launchd; 
+[out] [20:39:03] bench old-d0-r12 (bin-old depth 0) load: 1.56 1.06 0.90
+[out] [20:39:03] state before old-d0-r12: load 1.56 1.06 0.90 | therm  | top 4.4 WindowServer; 1.0 notifyd; 0.7 opendirectoryd; 
+[out] [20:40:07] state after old-d0-r12: 64 s; load 1.73 1.27 1.00 | therm  | top 4.8 WindowServer; 3.2 backgroundtaskmanagementd; 1.7 com.apple.Virtualization.VirtualMachine; 
+[out] [20:40:07] end of the timed phase: load: 1.73 1.27 1.00; thermal record: No thermal warning level has been recorded;No performance warning level has been recorded;No CPU power status has been recorded;
+[out] [20:40:07] dumping raw results into the job log
+[out] RAWRESULT result-new-null-d0-r10 INKLING2_RESULT {"tag": "new-null-d0-r10", "depth": "0", "reps": 3, "median_tps": 21.617110869700976, "min_tps": 21.47799272816532, "max_tps": 23.15422255838723, "median_ttft": 19.837461791932583, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r11 INKLING2_RESULT {"tag": "new-null-d0-r11", "depth": "0", "reps": 3, "median_tps": 21.70340743496729, "min_tps": 21.651099068212304, "max_tps": 21.717712483685858, "median_ttft": 21.382165000075474, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r12 INKLING2_RESULT {"tag": "new-null-d0-r12", "depth": "0", "reps": 3, "median_tps": 24.10714593203392, "min_tps": 23.854519238669766, "max_tps": 24.277840227918823, "median_ttft": 17.400736042065546, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r2 INKLING2_RESULT {"tag": "new-null-d0-r2", "depth": "0", "reps": 3, "median_tps": 23.567692210428817, "min_tps": 23.48893447482098, "max_tps": 23.743238359123637, "median_ttft": 18.295187833020464, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r3 INKLING2_RESULT {"tag": "new-null-d0-r3", "depth": "0", "reps": 3, "median_tps": 22.738207081543905, "min_tps": 21.73436807324827, "max_tps": 22.923295016257345, "median_ttft": 19.994454291881993, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r4 INKLING2_RESULT {"tag": "new-null-d0-r4", "depth": "0", "reps": 3, "median_tps": 22.644919396667458, "min_tps": 21.393250735010973, "max_tps": 22.817951860640992, "median_ttft": 19.54888058407232, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r5 INKLING2_RESULT {"tag": "new-null-d0-r5", "depth": "0", "reps": 3, "median_tps": 22.097819681791396, "min_tps": 21.884855784011062, "max_tps": 22.474804139216786, "median_ttft": 20.040747749852017, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r6 INKLING2_RESULT {"tag": "new-null-d0-r6", "depth": "0", "reps": 3, "median_tps": 22.63413961168439, "min_tps": 21.662347950948195, "max_tps": 22.659172594917656, "median_ttft": 19.65557170799002, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r7 INKLING2_RESULT {"tag": "new-null-d0-r7", "depth": "0", "reps": 3, "median_tps": 21.96956065063377, "min_tps": 21.747955692164936, "max_tps": 21.986528191091544, "median_ttft": 20.53178579104133, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r8 INKLING2_RESULT {"tag": "new-null-d0-r8", "depth": "0", "reps": 3, "median_tps": 21.033085042772278, "min_tps": 20.837405723142318, "max_tps": 22.494416564459893, "median_ttft": 20.94870708300732, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0-r9 INKLING2_RESULT {"tag": "new-null-d0-r9", "depth": "0", "reps": 3, "median_tps": 22.164952987431068, "min_tps": 21.216500240622054, "max_tps": 22.359891323829785, "median_ttft": 20.753001334145665, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d0 INKLING2_RESULT {"tag": "new-null-d0", "depth": "0", "reps": 3, "median_tps": 22.97022511914437, "min_tps": 22.615029733379572, "max_tps": 23.29789464692041, "median_ttft": 18.640598916914314, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-new-null-d7-r10 INKLING2_RESULT {"tag": "new-null-d7-r10", "depth": "7", "reps": 3, "median_tps": 42.69698559281715, "min_tps": 41.716080357089645, "max_tps": 43.07194587428871, "median_ttft": 19.99345862492919, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.120.113 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.120.113 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.121.166 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r11 INKLING2_RESULT {"tag": "new-null-d7-r11", "depth": "7", "reps": 3, "median_tps": 42.864578549340195, "min_tps": 42.529147655125065, "max_tps": 43.0912131544478, "median_ttft": 19.719010582892224, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.126.708 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.126.708 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.127.825 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r12 INKLING2_RESULT {"tag": "new-null-d7-r12", "depth": "7", "reps": 3, "median_tps": 42.241933634569726, "min_tps": 41.63821939111705, "max_tps": 45.37388077760748, "median_ttft": 19.97659929213114, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.110.514 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.110.515 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.111.584 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r2 INKLING2_RESULT {"tag": "new-null-d7-r2", "depth": "7", "reps": 3, "median_tps": 40.54291467518368, "min_tps": 40.1030202030104, "max_tps": 42.932874110590994, "median_ttft": 21.241901875007898, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.113.902 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.113.903 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.114.975 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r3 INKLING2_RESULT {"tag": "new-null-d7-r3", "depth": "7", "reps": 3, "median_tps": 39.9437237314539, "min_tps": 38.849200353959375, "max_tps": 40.39559470009797, "median_ttft": 21.83741741697304, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.111.992 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.111.992 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.113.052 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r4 INKLING2_RESULT {"tag": "new-null-d7-r4", "depth": "7", "reps": 3, "median_tps": 45.29864751181001, "min_tps": 42.55184063727798, "max_tps": 46.00998489703988, "median_ttft": 19.205803083023056, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.112.464 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.112.465 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.113.545 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r5 INKLING2_RESULT {"tag": "new-null-d7-r5", "depth": "7", "reps": 3, "median_tps": 45.7264960366741, "min_tps": 44.303766312400626, "max_tps": 46.454832629874446, "median_ttft": 18.07465049996972, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.122.100 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.122.100 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.123.163 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r6 INKLING2_RESULT {"tag": "new-null-d7-r6", "depth": "7", "reps": 3, "median_tps": 43.15641941463455, "min_tps": 42.744321111623734, "max_tps": 43.35197468244678, "median_ttft": 19.247111583827063, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.122.784 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.122.785 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.123.921 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r7 INKLING2_RESULT {"tag": "new-null-d7-r7", "depth": "7", "reps": 3, "median_tps": 41.960752709299236, "min_tps": 39.047707000881985, "max_tps": 43.25850527444774, "median_ttft": 21.365861708065495, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.115.756 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.115.757 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.116.810 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r8 INKLING2_RESULT {"tag": "new-null-d7-r8", "depth": "7", "reps": 3, "median_tps": 42.05806817279056, "min_tps": 40.463675180737745, "max_tps": 44.4334418778842, "median_ttft": 19.9050433752127, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.111.258 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.111.258 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.112.309 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7-r9 INKLING2_RESULT {"tag": "new-null-d7-r9", "depth": "7", "reps": 3, "median_tps": 42.235023829268606, "min_tps": 40.641438010195195, "max_tps": 42.86157480229249, "median_ttft": 19.90070899995044, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.106.845 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.106.846 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.107.918 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-new-null-d7 INKLING2_RESULT {"tag": "new-null-d7", "depth": "7", "reps": 3, "median_tps": 45.04684872267158, "min_tps": 44.5665268598213, "max_tps": 45.47091629670423, "median_ttft": 18.671350208111107, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.108.446 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.108.446 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.109.525 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d0-r10 INKLING2_RESULT {"tag": "old-d0-r10", "depth": "0", "reps": 3, "median_tps": 21.554091017794445, "min_tps": 21.241824005081853, "max_tps": 22.023243960911888, "median_ttft": 21.224568125093356, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r11 INKLING2_RESULT {"tag": "old-d0-r11", "depth": "0", "reps": 3, "median_tps": 22.144338202392923, "min_tps": 21.804664813847, "max_tps": 22.810516299743217, "median_ttft": 20.53391774999909, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r12 INKLING2_RESULT {"tag": "old-d0-r12", "depth": "0", "reps": 3, "median_tps": 23.72160326409261, "min_tps": 22.637579891792367, "max_tps": 23.786420596774864, "median_ttft": 18.107439584098756, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r2 INKLING2_RESULT {"tag": "old-d0-r2", "depth": "0", "reps": 3, "median_tps": 23.044694270064795, "min_tps": 22.68261938888703, "max_tps": 23.15445232553396, "median_ttft": 17.518002500059083, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r3 INKLING2_RESULT {"tag": "old-d0-r3", "depth": "0", "reps": 3, "median_tps": 22.70055126306948, "min_tps": 22.160134761759203, "max_tps": 22.741449215095123, "median_ttft": 20.03909824998118, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r4 INKLING2_RESULT {"tag": "old-d0-r4", "depth": "0", "reps": 3, "median_tps": 19.879078405925103, "min_tps": 19.53278205414797, "max_tps": 20.10209952070851, "median_ttft": 24.634648790815845, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r5 INKLING2_RESULT {"tag": "old-d0-r5", "depth": "0", "reps": 3, "median_tps": 20.343876089648678, "min_tps": 20.098527447888983, "max_tps": 20.446930964345423, "median_ttft": 23.51131833321415, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r6 INKLING2_RESULT {"tag": "old-d0-r6", "depth": "0", "reps": 3, "median_tps": 21.196819534988883, "min_tps": 20.8576879948114, "max_tps": 21.861670453709475, "median_ttft": 21.34304300020449, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r7 INKLING2_RESULT {"tag": "old-d0-r7", "depth": "0", "reps": 3, "median_tps": 21.329375323537846, "min_tps": 20.977602912623624, "max_tps": 21.823495036194096, "median_ttft": 21.94134220900014, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r8 INKLING2_RESULT {"tag": "old-d0-r8", "depth": "0", "reps": 3, "median_tps": 22.00439039979882, "min_tps": 21.15068452679708, "max_tps": 23.377247926475217, "median_ttft": 21.185588165884838, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0-r9 INKLING2_RESULT {"tag": "old-d0-r9", "depth": "0", "reps": 3, "median_tps": 22.302132296248782, "min_tps": 21.42416271481549, "max_tps": 22.737025369106732, "median_ttft": 19.990174499806017, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d0 INKLING2_RESULT {"tag": "old-d0", "depth": "0", "reps": 3, "median_tps": 21.561615396225488, "min_tps": 21.216578836765702, "max_tps": 21.795318434791696, "median_ttft": 20.967502875020728, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-old-d7-r10 INKLING2_RESULT {"tag": "old-d7-r10", "depth": "7", "reps": 3, "median_tps": 41.930869972372214, "min_tps": 40.64961963570198, "max_tps": 42.7435380929733, "median_ttft": 19.96350820781663, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.112.911 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.112.912 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.113.983 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r11 INKLING2_RESULT {"tag": "old-d7-r11", "depth": "7", "reps": 3, "median_tps": 40.96473911313291, "min_tps": 39.89839209479858, "max_tps": 40.98038080531002, "median_ttft": 21.06529258401133, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.108.244 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.108.245 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.109.314 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r12 INKLING2_RESULT {"tag": "old-d7-r12", "depth": "7", "reps": 3, "median_tps": 39.91532881677661, "min_tps": 36.46745019588231, "max_tps": 41.537055668885046, "median_ttft": 22.260031207930297, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.116.103 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.116.104 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.117.169 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r2 INKLING2_RESULT {"tag": "old-d7-r2", "depth": "7", "reps": 3, "median_tps": 37.99382931965716, "min_tps": 37.518625317568365, "max_tps": 39.677166420521274, "median_ttft": 22.162728916853666, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.119.924 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.119.924 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.120.974 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r3 INKLING2_RESULT {"tag": "old-d7-r3", "depth": "7", "reps": 3, "median_tps": 41.91326747849783, "min_tps": 41.89517826398352, "max_tps": 42.019328891289994, "median_ttft": 20.88664820813574, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.117.133 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.117.134 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.118.215 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r4 INKLING2_RESULT {"tag": "old-d7-r4", "depth": "7", "reps": 3, "median_tps": 41.84267155495338, "min_tps": 39.67169468663769, "max_tps": 42.77970286440667, "median_ttft": 20.754990375135094, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.127.198 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.127.198 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.128.306 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r5 INKLING2_RESULT {"tag": "old-d7-r5", "depth": "7", "reps": 3, "median_tps": 43.42129476787182, "min_tps": 39.12185713318757, "max_tps": 44.70066518847007, "median_ttft": 20.837657207855955, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.111.110 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.111.110 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.112.159 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r6 INKLING2_RESULT {"tag": "old-d7-r6", "depth": "7", "reps": 3, "median_tps": 40.23515211122784, "min_tps": 38.206594579515205, "max_tps": 41.85226151684554, "median_ttft": 21.64575166697614, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.110.385 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.110.386 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.111.447 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r7 INKLING2_RESULT {"tag": "old-d7-r7", "depth": "7", "reps": 3, "median_tps": 39.93291270665283, "min_tps": 38.8981091814356, "max_tps": 40.252710349163515, "median_ttft": 21.39552512508817, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.340.889 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.340.889 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.341.939 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r8 INKLING2_RESULT {"tag": "old-d7-r8", "depth": "7", "reps": 3, "median_tps": 41.4129030773731, "min_tps": 40.21781457672346, "max_tps": 42.285880744419444, "median_ttft": 20.52515554218553, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.112.508 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.112.509 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.113.584 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7-r9 INKLING2_RESULT {"tag": "old-d7-r9", "depth": "7", "reps": 3, "median_tps": 43.401820947509975, "min_tps": 42.81851880548566, "max_tps": 44.90675433225439, "median_ttft": 19.242312459042296, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.116.805 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.116.806 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.117.884 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-old-d7 INKLING2_RESULT {"tag": "old-d7", "depth": "7", "reps": 3, "median_tps": 42.97721593595167, "min_tps": 39.948637466114995, "max_tps": 45.218859278909925, "median_ttft": 20.64342191698961, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.113.190 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.113.191 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.114.271 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-warmup-null INKLING2_RESULT {"tag": "warmup-null", "depth": "7", "reps": 3, "median_tps": 55.79398381443098, "min_tps": 53.998966305502144, "max_tps": 55.88425749336929, "median_ttft": 13.389895625179633, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.10.482.734 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.10.482.735 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.10.485.398 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-warmup-sustain-null-d0-1 INKLING2_RESULT {"tag": "warmup-sustain-null-d0-1", "depth": "0", "reps": 3, "median_tps": 25.103292077600255, "min_tps": 24.58811012663267, "max_tps": 25.200110880487873, "median_ttft": 13.31241683405824, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-warmup-sustain-null-d0-2 INKLING2_RESULT {"tag": "warmup-sustain-null-d0-2", "depth": "0", "reps": 3, "median_tps": 25.089046202075938, "min_tps": 25.088866357582454, "max_tps": 25.126008928906156, "median_ttft": 13.304308082908392, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-warmup-sustain-null-d0-3 INKLING2_RESULT {"tag": "warmup-sustain-null-d0-3", "depth": "0", "reps": 3, "median_tps": 25.522037063669384, "min_tps": 24.59171891431074, "max_tps": 26.53203553776646, "median_ttft": 14.143583833938465, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-warmup-sustain-null-d7-1 INKLING2_RESULT {"tag": "warmup-sustain-null-d7-1", "depth": "7", "reps": 3, "median_tps": 55.94832861028792, "min_tps": 55.69961814817336, "max_tps": 56.28276460939761, "median_ttft": 13.399366583907977, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.109.138 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.109.138 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.110.182 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-warmup-sustain-null-d7-2 INKLING2_RESULT {"tag": "warmup-sustain-null-d7-2", "depth": "7", "reps": 3, "median_tps": 27.094618277685434, "min_tps": 6.536908005159799, "max_tps": 45.63937504482439, "median_ttft": 24.4730944999028, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.115.598 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.115.598 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.116.673 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-warmup-sustain-null-d7-3 INKLING2_RESULT {"tag": "warmup-sustain-null-d7-3", "depth": "7", "reps": 3, "median_tps": 34.67246082011928, "min_tps": 32.11652486966044, "max_tps": 39.31987844540435, "median_ttft": 24.15005254209973, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.118.587 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.118.588 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.119.632 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-warmup-sustain-old-d0-1 INKLING2_RESULT {"tag": "warmup-sustain-old-d0-1", "depth": "0", "reps": 3, "median_tps": 25.378798712690646, "min_tps": 25.110486139011652, "max_tps": 25.509708266117276, "median_ttft": 13.304974084021524, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-warmup-sustain-old-d0-2 INKLING2_RESULT {"tag": "warmup-sustain-old-d0-2", "depth": "0", "reps": 3, "median_tps": 25.274793167942576, "min_tps": 24.505437484295125, "max_tps": 25.51643440636016, "median_ttft": 13.308024792000651, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-warmup-sustain-old-d0-3 INKLING2_RESULT {"tag": "warmup-sustain-old-d0-3", "depth": "0", "reps": 3, "median_tps": 24.98167019516236, "min_tps": 24.9669089381534, "max_tps": 25.366577239415793, "median_ttft": 14.944996957900003, "draft_n": null, "draft_n_accepted": null, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": []}
+[out] RAWRESULT result-warmup-sustain-old-d7-1 INKLING2_RESULT {"tag": "warmup-sustain-old-d7-1", "depth": "7", "reps": 3, "median_tps": 55.95319825816806, "min_tps": 55.607239886102256, "max_tps": 56.282060673848136, "median_ttft": 13.397547125117853, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.125.885 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.125.885 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.126.971 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-warmup-sustain-old-d7-2 INKLING2_RESULT {"tag": "warmup-sustain-old-d7-2", "depth": "7", "reps": 3, "median_tps": 55.77792947013623, "min_tps": 55.703459538510096, "max_tps": 56.21010086590322, "median_ttft": 13.408770665992051, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.110.421 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.110.422 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.111.496 I init: DFlash target features via device buffer"]}
+[out] RAWRESULT result-warmup-sustain-old-d7-3 INKLING2_RESULT {"tag": "warmup-sustain-old-d7-3", "depth": "7", "reps": 3, "median_tps": 40.44523137882288, "min_tps": 38.55868846599461, "max_tps": 47.018469302536985, "median_ttft": 19.175057790940627, "draft_n": 58, "draft_n_accepted": 54, "ids_sha": ["280359ac9279c7e0"], "tokens": [82136, 13, 198, 33739, 220, 84296, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977, 84296, 13, 198, 33739, 220, 86219, 25, 149917, 177903, 152275, 188987, 151537, 150443, 1011, 11, 149878, 159410, 220, 37989, 11, 149880, 155715, 161931, 13, 149917, 151861, 150406, 149887, 149928, 159040, 149884, 149977], "evidence": ["0.01.110.353 I common_speculative_impl_draft_dflash: adding speculative implementation 'draft-dspark'", "0.01.110.353 I common_speculative_impl_draft_dflash: - n_max=7, n_min=0, p_min=0.00", "0.01.111.428 I init: DFlash target features via device buffer"]}
+[out] [20:40:08] collecting results
+[out] NLMARK new-null-d0 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r10 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r11 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r12 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r3 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r4 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r5 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r6 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r7 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r8 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d0-r9 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r10 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r11 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r12 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r3 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r4 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r5 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r6 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r7 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r8 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK new-null-d7-r9 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r10 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r11 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r12 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r3 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r4 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r5 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r6 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r7 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r8 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d0-r9 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r10 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r11 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r12 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r3 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r4 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r5 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r6 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r7 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r8 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK old-d7-r9 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-null {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-null-d0-1 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-null-d0-2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-null-d0-3 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-null-d7-1 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-null-d7-2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-null-d7-3 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-old-d0-1 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-old-d0-2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-old-d0-3 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-old-d7-1 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-old-d7-2 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] NLMARK warmup-sustain-old-d7-3 {"no_logits_graph": 0, "no_logits_default": 0, "logits_restored": 0, "no_logits_ignored": 0}
+[out] {
+[out]  "candidate": "m1uns-r0-m1ultra",
+[out]  "node": {
+[out]   "model": "Mac13,2",
+[out]   "brand": "Apple M1 Ultra",
+[out]   "mem_gb": 128,
+[out]   "host": "labA0D23B90AE1A"
+[out]  },
+[out]  "samples": {
+[out]   "new_null_d7": {
+[out]    "new-null-d7": 45.04684872267158,
+[out]    "new-null-d7-r10": 42.69698559281715,
+[out]    "new-null-d7-r11": 42.864578549340195,
+[out]    "new-null-d7-r12": 42.241933634569726,
+[out]    "new-null-d7-r2": 40.54291467518368,
+[out]    "new-null-d7-r3": 39.9437237314539,
+[out]    "new-null-d7-r4": 45.29864751181001,
+[out]    "new-null-d7-r5": 45.7264960366741,
+[out]    "new-null-d7-r6": 43.15641941463455,
+[out]    "new-null-d7-r7": 41.960752709299236,
+[out]    "new-null-d7-r8": 42.05806817279056,
+[out]    "new-null-d7-r9": 42.235023829268606
+[out]   },
+[out]   "old_d7": {
+[out]    "old-d7": 42.97721593595167,
+[out]    "old-d7-r10": 41.930869972372214,
+[out]    "old-d7-r11": 40.96473911313291,
+[out]    "old-d7-r12": 39.91532881677661,
+[out]    "old-d7-r2": 37.99382931965716,
+[out]    "old-d7-r3": 41.91326747849783,
+[out]    "old-d7-r4": 41.84267155495338,
+[out]    "old-d7-r5": 43.42129476787182,
+[out]    "old-d7-r6": 40.23515211122784,
+[out]    "old-d7-r7": 39.93291270665283,
+[out]    "old-d7-r8": 41.4129030773731,
+[out]    "old-d7-r9": 43.401820947509975
+[out]   },
+[out]   "new_null_d0": {
+[out]    "new-null-d0": 22.97022511914437,
+[out]    "new-null-d0-r10": 21.617110869700976,
+[out]    "new-null-d0-r11": 21.70340743496729,
+[out]    "new-null-d0-r12": 24.10714593203392,
+[out]    "new-null-d0-r2": 23.567692210428817,
+[out]    "new-null-d0-r3": 22.738207081543905,
+[out]    "new-null-d0-r4": 22.644919396667458,
+[out]    "new-null-d0-r5": 22.097819681791396,
+[out]    "new-null-d0-r6": 22.63413961168439,
+[out]    "new-null-d0-r7": 21.96956065063377,
+[out]    "new-null-d0-r8": 21.033085042772278,
+[out]    "new-null-d0-r9": 22.164952987431068
+[out]   },
+[out]   "old_d0": {
+[out]    "old-d0": 21.561615396225488,
+[out]    "old-d0-r10": 21.554091017794445,
+[out]    "old-d0-r11": 22.144338202392923,
+[out]    "old-d0-r12": 23.72160326409261,
+[out]    "old-d0-r2": 23.044694270064795,
+[out]    "old-d0-r3": 22.70055126306948,
+[out]    "old-d0-r4": 19.879078405925103,
+[out]    "old-d0-r5": 20.343876089648678,
+[out]    "old-d0-r6": 21.196819534988883,
+[out]    "old-d0-r7": 21.329375323537846,
+[out]    "old-d0-r8": 22.00439039979882,
+[out]    "old-d0-r9": 22.302132296248782
+[out]   }
+[out]  },
+[out]  "stats": {
+[out]   "new_null_d7": {
+[out]    "n": 12,
+[out]    "mean": 42.814,
+[out]    "best": 45.726,
+[out]    "worst": 39.944,
+[out]    "spread_rel": 0.1351
+[out]   },
+[out]   "old_d7": {
+[out]    "n": 12,
+[out]    "mean": 41.329,
+[out]    "best": 43.421,
+[out]    "worst": 37.994,
+[out]    "spread_rel": 0.1313
+[out]   },
+[out]   "new_null_d0": {
+[out]    "n": 12,
+[out]    "mean": 22.437,
+[out]    "best": 24.107,
+[out]    "worst": 21.033,
+[out]    "spread_rel": 0.137
+[out]   },
+[out]   "old_d0": {
+[out]    "n": 12,
+[out]    "mean": 21.815,
+[out]    "best": 23.722,
+[out]    "worst": 19.879,
+[out]    "spread_rel": 0.1761
+[out]   }
+[out]  },
+[out]  "min_max": {
+[out]   "new-null-d0-r10": [
+[out]    21.47799272816532,
+[out]    23.15422255838723
+[out]   ],
+[out]   "new-null-d0-r11": [
+[out]    21.651099068212304,
+[out]    21.717712483685858
+[out]   ],
+[out]   "new-null-d0-r12": [
+[out]    23.854519238669766,
+[out]    24.277840227918823
+[out]   ],
+[out]   "new-null-d0-r2": [
+[out]    23.48893447482098,
+[out]    23.743238359123637
+[out]   ],
+[out]   "new-null-d0-r3": [
+[out]    21.73436807324827,
+[out]    22.923295016257345
+[out]   ],
+[out]   "new-null-d0-r4": [
+[out]    21.393250735010973,
+[out]    22.817951860640992
+[out]   ],
+[out]   "new-null-d0-r5": [
+[out]    21.884855784011062,
+[out]    22.474804139216786
+[out]   ],
+[out]   "new-null-d0-r6": [
+[out]    21.662347950948195,
+[out]    22.659172594917656
+[out]   ],
+[out]   "new-null-d0-r7": [
+[out]    21.747955692164936,
+[out]    21.986528191091544
+[out]   ],
+[out]   "new-null-d0-r8": [
+[out]    20.837405723142318,
+[out]    22.494416564459893
+[out]   ],
+[out]   "new-null-d0-r9": [
+[out]    21.216500240622054,
+[out]    22.359891323829785
+[out]   ],
+[out]   "new-null-d0": [
+[out]    22.615029733379572,
+[out]    23.29789464692041
+[out]   ],
+[out]   "new-null-d7-r10": [
+[out]    41.716080357089645,
+[out]    43.07194587428871
+[out]   ],
+[out]   "new-null-d7-r11": [
+[out]    42.529147655125065,
+[out]    43.0912131544478
+[out]   ],
+[out]   "new-null-d7-r12": [
+[out]    41.63821939111705,
+[out]    45.37388077760748
+[out]   ],
+[out]   "new-null-d7-r2": [
+[out]    40.1030202030104,
+[out]    42.932874110590994
+[out]   ],
+[out]   "new-null-d7-r3": [
+[out]    38.849200353959375,
+[out]    40.39559470009797
+[out]   ],
+[out]   "new-null-d7-r4": [
+[out]    42.55184063727798,
+[out]    46.00998489703988
+[out]   ],
+[out]   "new-null-d7-r5": [
+[out]    44.303766312400626,
+[out]    46.454832629874446
+[out]   ],
+[out]   "new-null-d7-r6": [
+[out]    42.744321111623734,
+[out]    43.35197468244678
+[out]   ],
+[out]   "new-null-d7-r7": [
+[out]    39.047707000881985,
+[out]    43.25850527444774
+[out]   ],
+[out]   "new-null-d7-r8": [
+[out]    40.463675180737745,
+[out]    44.4334418778842
+[out]   ],
+[out]   "new-null-d7-r9": [
+[out]    40.641438010195195,
+[out]    42.86157480229249
+[out]   ],
+[out]   "new-null-d7": [
+[out]    44.5665268598213,
+[out]    45.47091629670423
+[out]   ],
+[out]   "old-d0-r10": [
+[out]    21.241824005081853,
+[out]    22.023243960911888
+[out]   ],
+[out]   "old-d0-r11": [
+[out]    21.804664813847,
+[out]    22.810516299743217
+[out]   ],
+[out]   "old-d0-r12": [
+[out]    22.637579891792367,
+[out]    23.786420596774864
+[out]   ],
+[out]   "old-d0-r2": [
+[out]    22.68261938888703,
+[out]    23.15445232553396
+[out]   ],
+[out]   "old-d0-r3": [
+[out]    22.160134761759203,
+[out]    22.741449215095123
+[out]   ],
+[out]   "old-d0-r4": [
+[out]    19.53278205414797,
+[out]    20.10209952070851
+[out]   ],
+[out]   "old-d0-r5": [
+[out]    20.098527447888983,
+[out]    20.446930964345423
+[out]   ],
+[out]   "old-d0-r6": [
+[out]    20.8576879948114,
+[out]    21.861670453709475
+[out]   ],
+[out]   "old-d0-r7": [
+[out]    20.977602912623624,
+[out]    21.823495036194096
+[out]   ],
+[out]   "old-d0-r8": [
+[out]    21.15068452679708,
+[out]    23.377247926475217
+[out]   ],
+[out]   "old-d0-r9": [
+[out]    21.42416271481549,
+[out]    22.737025369106732
+[out]   ],
+[out]   "old-d0": [
+[out]    21.216578836765702,
+[out]    21.795318434791696
+[out]   ],
+[out]   "old-d7-r10": [
+[out]    40.64961963570198,
+[out]    42.7435380929733
+[out]   ],
+[out]   "old-d7-r11": [
+[out]    39.89839209479858,
+[out]    40.98038080531002
+[out]   ],
+[out]   "old-d7-r12": [
+[out]    36.46745019588231,
+[out]    41.537055668885046
+[out]   ],
+[out]   "old-d7-r2": [
+[out]    37.518625317568365,
+[out]    39.677166420521274
+[out]   ],
+[out]   "old-d7-r3": [
+[out]    41.89517826398352,
+[out]    42.019328891289994
+[out]   ],
+[out]   "old-d7-r4": [
+[out]    39.67169468663769,
+[out]    42.77970286440667
+[out]   ],
+[out]   "old-d7-r5": [
+[out]    39.12185713318757,
+[out]    44.70066518847007
+[out]   ],
+[out]   "old-d7-r6": [
+[out]    38.206594579515205,
+[out]    41.85226151684554
+[out]   ],
+[out]   "old-d7-r7": [
+[out]    38.8981091814356,
+[out]    40.252710349163515
+[out]   ],
+[out]   "old-d7-r8": [
+[out]    40.21781457672346,
+[out]    42.285880744419444
+[out]   ],
+[out]   "old-d7-r9": [
+[out]    42.81851880548566,
+[out]    44.90675433225439
+[out]   ],
+[out]   "old-d7": [
+[out]    39.948637466114995,
+[out]    45.218859278909925
+[out]   ],
+[out]   "warmup-null": [
+[out]    53.998966305502144,
+[out]    55.88425749336929
+[out]   ],
+[out]   "warmup-sustain-null-d0-1": [
+[out]    24.58811012663267,
+[out]    25.200110880487873
+[out]   ],
+[out]   "warmup-sustain-null-d0-2": [
+[out]    25.088866357582454,
+[out]    25.126008928906156
+[out]   ],
+[out]   "warmup-sustain-null-d0-3": [
+[out]    24.59171891431074,
+[out]    26.53203553776646
+[out]   ],
+[out]   "warmup-sustain-null-d7-1": [
+[out]    55.69961814817336,
+[out]    56.28276460939761
+[out]   ],
+[out]   "warmup-sustain-null-d7-2": [
+[out]    6.536908005159799,
+[out]    45.63937504482439
+[out]   ],
+[out]   "warmup-sustain-null-d7-3": [
+[out]    32.11652486966044,
+[out]    39.31987844540435
+[out]   ],
+[out]   "warmup-sustain-old-d0-1": [
+[out]    25.110486139011652,
+[out]    25.509708266117276
+[out]   ],
+[out]   "warmup-sustain-old-d0-2": [
+[out]    24.505437484295125,
+[out]    25.51643440636016
+[out]   ],
+[out]   "warmup-sustain-old-d0-3": [
+[out]    24.9669089381534,
+[out]    25.366577239415793
+[out]   ],
+[out]   "warmup-sustain-old-d7-1": [
+[out]    55.607239886102256,
+[out]    56.282060673848136
+[out]   ],
+[out]   "warmup-sustain-old-d7-2": [
+[out]    55.703459538510096,
+[out]    56.21010086590322
+[out]   ],
+[out]   "warmup-sustain-old-d7-3": [
+[out]    38.55868846599461,
+[out]    47.018469302536985
+[out]   ]
+[out]  },
+[out]  "compare_new_minus_old": {
+[out]   "new_null": {
+[out]    "d7": {
+[out]     "old_mean_tps": 41.329,
+[out]     "new_mean_tps": 42.814,
+[out]     "delta_mean_tps": 1.485,
+[out]     "delta_mean_rel": 0.0359,
+[out]     "old_best_tps": 43.421,
+[out]     "new_best_tps": 45.726,
+[out]     "delta_best_tps": 2.305,
+[out]     "old_ms_per_step": 193.569,
+[out]     "new_ms_per_step": 186.855,
+[out]     "delta_ms_per_step": 6.714,
+[out]     "largest_within_arm_spread_rel": 0.1351,
+[out]     "resolves_above_arm_spread": false
+[out]    },
+[out]    "d0": {
+[out]     "old_mean_tps": 21.815,
+[out]     "new_mean_tps": 22.437,
+[out]     "delta_mean_tps": 0.622,
+[out]     "delta_mean_rel": 0.0285,
+[out]     "old_best_tps": 23.722,
+[out]     "new_best_tps": 24.107,
+[out]     "delta_best_tps": 0.385,
+[out]     "old_ms_per_step": 366.72,
+[out]     "new_ms_per_step": 356.554,
+[out]     "delta_ms_per_step": 10.166,
+[out]     "largest_within_arm_spread_rel": 0.1761,
+[out]     "resolves_above_arm_spread": false
+[out]    }
+[out]   }
+[out]  },
+[out]  "ids_sha": {
+[out]   "new-null-d0-r10": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r11": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r12": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r2": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r3": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r4": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r5": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r6": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r7": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r8": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0-r9": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d0": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r10": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r11": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r12": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r2": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r3": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r4": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r5": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r6": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r7": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r8": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7-r9": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "new-null-d7": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r10": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r11": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r12": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r2": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r3": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r4": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r5": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r6": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r7": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r8": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0-r9": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d0": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r10": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r11": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r12": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r2": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r3": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r4": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r5": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r6": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r7": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r8": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7-r9": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "old-d7": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-null": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-null-d0-1": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-null-d0-2": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-null-d0-3": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-null-d7-1": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-null-d7-2": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-null-d7-3": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-old-d0-1": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-old-d0-2": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-old-d0-3": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-old-d7-1": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-old-d7-2": [
+[out]    "280359ac9279c7e0"
+[out]   ],
+[out]   "warmup-sustain-old-d7-3": [
+[out]    "280359ac9279c7e0"
+[out]   ]
+[out]  },
+[out]  "ids_identical": true,
+[out]  "reps_per_run": {
+[out]   "new-null-d0-r10": 3,
+[out]   "new-null-d0-r11": 3,
+[out]   "new-null-d0-r12": 3,
+[out]   "new-null-d0-r2": 3,
+[out]   "new-null-d0-r3": 3,
+[out]   "new-null-d0-r4": 3,
+[out]   "new-null-d0-r5": 3,
+[out]   "new-null-d0-r6": 3,
+[out]   "new-null-d0-r7": 3,
+[out]   "new-null-d0-r8": 3,
+[out]   "new-null-d0-r9": 3,
+[out]   "new-null-d0": 3,
+[out]   "new-null-d7-r10": 3,
+[out]   "new-null-d7-r11": 3,
+[out]   "new-null-d7-r12": 3,
+[out]   "new-null-d7-r2": 3,
+[out]   "new-null-d7-r3": 3,
+[out]   "new-null-d7-r4": 3,
+[out]   "new-null-d7-r5": 3,
+[out]   "new-null-d7-r6": 3,
+[out]   "new-null-d7-r7": 3,
+[out]   "new-null-d7-r8": 3,
+[out]   "new-null-d7-r9": 3,
+[out]   "new-null-d7": 3,
+[out]   "old-d0-r10": 3,
+[out]   "old-d0-r11": 3,
+[out]   "old-d0-r12": 3,
+[out]   "old-d0-r2": 3,
+[out]   "old-d0-r3": 3,
+[out]   "old-d0-r4": 3,
+[out]   "old-d0-r5": 3,
+[out]   "old-d0-r6": 3,
+[out]   "old-d0-r7": 3,
+[out]   "old-d0-r8": 3,
+[out]   "old-d0-r9": 3,
+[out]   "old-d0": 3,
+[out]   "old-d7-r10": 3,
+[out]   "old-d7-r11": 3,
+[out]   "old-d7-r12": 3,
+[out]   "old-d7-r2": 3,
+[out]   "old-d7-r3": 3,
+[out]   "old-d7-r4": 3,
+[out]   "old-d7-r5": 3,
+[out]   "old-d7-r6": 3,
+[out]   "old-d7-r7": 3,
+[out]   "old-d7-r8": 3,
+[out]   "old-d7-r9": 3,
+[out]   "old-d7": 3,
+[out]   "warmup-null": 3,
+[out]   "warmup-sustain-null-d0-1": 3,
+[out]   "warmup-sustain-null-d0-2": 3,
+[out]   "warmup-sustain-null-d0-3": 3,
+[out]   "warmup-sustain-null-d7-1": 3,
+[out]   "warmup-sustain-null-d7-2": 3,
+[out]   "warmup-sustain-null-d7-3": 3,
+[out]   "warmup-sustain-old-d0-1": 3,
+[out]   "warmup-sustain-old-d0-2": 3,
+[out]   "warmup-sustain-old-d0-3": 3,
+[out]   "warmup-sustain-old-d7-1": 3,
+[out]   "warmup-sustain-old-d7-2": 3,
+[out]   "warmup-sustain-old-d7-3": 3
+[out]  },
+[out]  "accepted": {
+[out]   "new-null-d7-r10": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r11": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r12": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r2": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r3": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r4": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r5": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r6": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r7": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r8": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7-r9": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "new-null-d7": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r10": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r11": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r12": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r2": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r3": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r4": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r5": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r6": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r7": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r8": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7-r9": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "old-d7": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "warmup-sustain-null-d7-1": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "warmup-sustain-null-d7-2": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "warmup-sustain-null-d7-3": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "warmup-sustain-old-d7-1": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "warmup-sustain-old-d7-2": [
+[out]    54,
+[out]    58
+[out]   ],
+[out]   "warmup-sustain-old-d7-3": [
+[out]    54,
+[out]    58
+[out]   ]
+[out]  },
+[out]  "ttft": {
+[out]   "new-null-d0-r10": 19.837461791932583,
+[out]   "new-null-d0-r11": 21.382165000075474,
+[out]   "new-null-d0-r12": 17.400736042065546,
+[out]   "new-null-d0-r2": 18.295187833020464,
+[out]   "new-null-d0-r3": 19.994454291881993,
+[out]   "new-null-d0-r4": 19.54888058407232,
+[out]   "new-null-d0-r5": 20.040747749852017,
+[out]   "new-null-d0-r6": 19.65557170799002,
+[out]   "new-null-d0-r7": 20.53178579104133,
+[out]   "new-null-d0-r8": 20.94870708300732,
+[out]   "new-null-d0-r9": 20.753001334145665,
+[out]   "new-null-d0": 18.640598916914314,
+[out]   "new-null-d7-r10": 19.99345862492919,
+[out]   "new-null-d7-r11": 19.719010582892224,
+[out]   "new-null-d7-r12": 19.97659929213114,
+[out]   "new-null-d7-r2": 21.241901875007898,
+[out]   "new-null-d7-r3": 21.83741741697304,
+[out]   "new-null-d7-r4": 19.205803083023056,
+[out]   "new-null-d7-r5": 18.07465049996972,
+[out]   "new-null-d7-r6": 19.247111583827063,
+[out]   "new-null-d7-r7": 21.365861708065495,
+[out]   "new-null-d7-r8": 19.9050433752127,
+[out]   "new-null-d7-r9": 19.90070899995044,
+[out]   "new-null-d7": 18.671350208111107,
+[out]   "old-d0-r10": 21.224568125093356,
+[out]   "old-d0-r11": 20.53391774999909,
+[out]   "old-d0-r12": 18.107439584098756,
+[out]   "old-d0-r2": 17.518002500059083,
+[out]   "old-d0-r3": 20.03909824998118,
+[out]   "old-d0-r4": 24.634648790815845,
+[out]   "old-d0-r5": 23.51131833321415,
+[out]   "old-d0-r6": 21.34304300020449,
+[out]   "old-d0-r7": 21.94134220900014,
+[out]   "old-d0-r8": 21.185588165884838,
+[out]   "old-d0-r9": 19.990174499806017,
+[out]   "old-d0": 20.967502875020728,
+[out]   "old-d7-r10": 19.96350820781663,
+[out]   "old-d7-r11": 21.06529258401133,
+[out]   "old-d7-r12": 22.260031207930297,
+[out]   "old-d7-r2": 22.162728916853666,
+[out]   "old-d7-r3": 20.88664820813574,
+[out]   "old-d7-r4": 20.754990375135094,
+[out]   "old-d7-r5": 20.837657207855955,
+[out]   "old-d7-r6": 21.64575166697614,
+[out]   "old-d7-r7": 21.39552512508817,
+[out]   "old-d7-r8": 20.52515554218553,
+[out]   "old-d7-r9": 19.242312459042296,
+[out]   "old-d7": 20.64342191698961,
+[out]   "warmup-null": 13.389895625179633,
+[out]   "warmup-sustain-null-d0-1": 13.31241683405824,
+[out]   "warmup-sustain-null-d0-2": 13.304308082908392,
+[out]   "warmup-sustain-null-d0-3": 14.143583833938465,
+[out]   "warmup-sustain-null-d7-1": 13.399366583907977,
+[out]   "warmup-sustain-null-d7-2": 24.4730944999028,
+[out]   "warmup-sustain-null-d7-3": 24.15005254209973,
+[out]   "warmup-sustain-old-d0-1": 13.304974084021524,
+[out]   "warmup-sustain-old-d0-2": 13.308024792000651,
+[out]   "warmup-sustain-old-d0-3": 14.944996957900003,
+[out]   "warmup-sustain-old-d7-1": 13.397547125117853,
+[out]   "warmup-sustain-old-d7-2": 13.408770665992051,
+[out]   "warmup-sustain-old-d7-3": 19.175057790940627
+[out]  },
+[out]  "warmup_tps": {
+[out]   "warmup-null": 55.79398381443098,
+[out]   "warmup-sustain-null-d0-1": 25.103292077600255,
+[out]   "warmup-sustain-null-d0-2": 25.089046202075938,
+[out]   "warmup-sustain-null-d0-3": 25.522037063669384,
+[out]   "warmup-sustain-null-d7-1": 55.94832861028792,
+[out]   "warmup-sustain-null-d7-2": 27.094618277685434,
+[out]   "warmup-sustain-null-d7-3": 34.67246082011928,
+[out]   "warmup-sustain-old-d0-1": 25.378798712690646,
+[out]   "warmup-sustain-old-d0-2": 25.274793167942576,
+[out]   "warmup-sustain-old-d0-3": 24.98167019516236,
+[out]   "warmup-sustain-old-d7-1": 55.95319825816806,
+[out]   "warmup-sustain-old-d7-2": 55.77792947013623,
+[out]   "warmup-sustain-old-d7-3": 40.44523137882288
+[out]  },
+[out]  "markers": {
+[out]   "new-null-d0-r10": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r11": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r12": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r2": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r3": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r4": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r5": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r6": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r7": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r8": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0-r9": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d0": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r10": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r11": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r12": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r2": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r3": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r4": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r5": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r6": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r7": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r8": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7-r9": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "new-null-d7": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r10": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r11": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r12": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r2": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r3": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r4": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r5": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r6": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r7": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r8": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0-r9": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d0": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r10": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r11": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r12": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r2": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r3": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r4": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r5": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r6": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r7": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r8": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7-r9": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "old-d7": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-null": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-null-d0-1": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-null-d0-2": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-null-d0-3": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-null-d7-1": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-null-d7-2": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-null-d7-3": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-old-d0-1": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-old-d0-2": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-old-d0-3": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-old-d7-1": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-old-d7-2": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   },
+[out]   "warmup-sustain-old-d7-3": {
+[out]    "no_logits_graph": 0,
+[out]    "no_logits_default": 0,
+[out]    "logits_restored": 0,
+[out]    "no_logits_ignored": 0
+[out]   }
+[out]  }
+[out] }
+[out] [20:40:08] done (failed arms: 0)
+[out] KNOBPROOF tag=new-null-d0-r10 
+[out] KNOBPROOF tag=new-null-d0-r11 
+[out] KNOBPROOF tag=new-null-d0-r12 
+[out] KNOBPROOF tag=new-null-d0-r2 
+[out] KNOBPROOF tag=new-null-d0-r3 
+[out] KNOBPROOF tag=new-null-d0-r4 
+[out] KNOBPROOF tag=new-null-d0-r5 
+[out] KNOBPROOF tag=new-null-d0-r6 
+[out] KNOBPROOF tag=new-null-d0-r7 
+[out] KNOBPROOF tag=new-null-d0-r8 
+[out] KNOBPROOF tag=new-null-d0-r9 
+[out] KNOBPROOF tag=new-null-d0 
+[out] KNOBPROOF tag=new-null-d7-r10 
+[out] KNOBPROOF tag=new-null-d7-r11 
+[out] KNOBPROOF tag=new-null-d7-r12 
+[out] KNOBPROOF tag=new-null-d7-r2 
+[out] KNOBPROOF tag=new-null-d7-r3 
+[out] KNOBPROOF tag=new-null-d7-r4 
+[out] KNOBPROOF tag=new-null-d7-r5 
+[out] KNOBPROOF tag=new-null-d7-r6 
+[out] KNOBPROOF tag=new-null-d7-r7 
+[out] KNOBPROOF tag=new-null-d7-r8 
+[out] KNOBPROOF tag=new-null-d7-r9 
+[out] KNOBPROOF tag=new-null-d7 
+[out] KNOBPROOF tag=old-d0-r10 
+[out] KNOBPROOF tag=old-d0-r11 
+[out] KNOBPROOF tag=old-d0-r12 
+[out] KNOBPROOF tag=old-d0-r2 
+[out] KNOBPROOF tag=old-d0-r3 
+[out] KNOBPROOF tag=old-d0-r4 
+[out] KNOBPROOF tag=old-d0-r5 
+[out] KNOBPROOF tag=old-d0-r6 
+[out] KNOBPROOF tag=old-d0-r7 
+[out] KNOBPROOF tag=old-d0-r8 
+[out] KNOBPROOF tag=old-d0-r9 
+[out] KNOBPROOF tag=old-d0 
+[out] KNOBPROOF tag=old-d7-r10 
+[out] KNOBPROOF tag=old-d7-r11 
+[out] KNOBPROOF tag=old-d7-r12 
+[out] KNOBPROOF tag=old-d7-r2 
+[out] KNOBPROOF tag=old-d7-r3 
+[out] KNOBPROOF tag=old-d7-r4 
+[out] KNOBPROOF tag=old-d7-r5 
+[out] KNOBPROOF tag=old-d7-r6 
+[out] KNOBPROOF tag=old-d7-r7 
+[out] KNOBPROOF tag=old-d7-r8 
+[out] KNOBPROOF tag=old-d7-r9 
+[out] KNOBPROOF tag=old-d7 
+[out] KNOBPROOF tag=warmup-null 
+[out] KNOBPROOF tag=warmup-sustain-null-d0-1 
+[out] KNOBPROOF tag=warmup-sustain-null-d0-2 
+[out] KNOBPROOF tag=warmup-sustain-null-d0-3 
+[out] KNOBPROOF tag=warmup-sustain-null-d7-1 
+[out] KNOBPROOF tag=warmup-sustain-null-d7-2 
+[out] KNOBPROOF tag=warmup-sustain-null-d7-3 
+[out] KNOBPROOF tag=warmup-sustain-old-d0-1 
+[out] KNOBPROOF tag=warmup-sustain-old-d0-2 
+[out] KNOBPROOF tag=warmup-sustain-old-d0-3 
+[out] KNOBPROOF tag=warmup-sustain-old-d7-1 
+[out] KNOBPROOF tag=warmup-sustain-old-d7-2 
+[out] KNOBPROOF tag=warmup-sustain-old-d7-3 
+[out] ab rc=0

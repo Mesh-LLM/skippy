@@ -1,0 +1,402 @@
+{
+ "ab": {
+  "ab_rc": "ab rc=0",
+  "arms": {
+   "defaults": {
+    "best_tps": 153.467,
+    "depth": "d7",
+    "mean_tps": 152.987,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 152.987,
+    "runs": {
+     "new-defaults-d7": 153.46651628572056,
+     "new-defaults-d7-r2": 153.42092125610336,
+     "new-defaults-d7-r3": 152.98465782431535,
+     "new-defaults-d7-r4": 152.7561575279689,
+     "new-defaults-d7-r5": 152.64142349030362,
+     "new-defaults-d7-r6": 152.65436870149287
+    },
+    "spread_rel": 0.0054,
+    "worst_tps": 152.641
+   },
+   "off": {
+    "best_tps": 151.95,
+    "depth": "d7",
+    "mean_tps": 150.904,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 150.904,
+    "runs": {
+     "new-off-d7": 151.94965883683741,
+     "new-off-d7-r2": 150.69282821735166,
+     "new-off-d7-r3": 150.61069049024974,
+     "new-off-d7-r4": 151.01141694252217,
+     "new-off-d7-r5": 150.7187850630507,
+     "new-off-d7-r6": 150.44021672942966
+    },
+    "spread_rel": 0.01,
+    "worst_tps": 150.44
+   },
+   "old": {
+    "best_tps": 150.34,
+    "depth": "d7",
+    "mean_tps": 149.081,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 149.081,
+    "runs": {
+     "old-d7": 150.34041365090957,
+     "old-d7-r2": 149.2201470884307,
+     "old-d7-r3": 148.9146955167222,
+     "old-d7-r4": 148.68063635312362,
+     "old-d7-r5": 148.51100042195984,
+     "old-d7-r6": 148.82112409555734
+    },
+    "spread_rel": 0.0123,
+    "worst_tps": 148.511
+   },
+   "ru": {
+    "best_tps": 152.331,
+    "depth": "d7",
+    "mean_tps": 151.927,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 151.927,
+    "runs": {
+     "new-ru-d7": 152.04904184968868,
+     "new-ru-d7-r2": 152.33065908398495,
+     "new-ru-d7-r3": 151.9536903039074,
+     "new-ru-d7-r4": 151.5049491616726,
+     "new-ru-d7-r5": 151.8650474156426,
+     "new-ru-d7-r6": 151.85626202195408
+    },
+    "spread_rel": 0.0054,
+    "worst_tps": 151.505
+   },
+   "ruoh": {
+    "best_tps": 152.763,
+    "depth": "d7",
+    "mean_tps": 152.368,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 152.368,
+    "runs": {
+     "new-ruoh-d7": 152.64179332301183,
+     "new-ruoh-d7-r2": 152.18824961771762,
+     "new-ruoh-d7-r3": 152.30009403926442,
+     "new-ruoh-d7-r4": 151.93023749348873,
+     "new-ruoh-d7-r5": 152.7628248028632,
+     "new-ruoh-d7-r6": 152.38519106200386
+    },
+    "spread_rel": 0.0055,
+    "worst_tps": 151.93
+   }
+  },
+  "candidate": "fleet-r28-exact-m3ultra",
+  "compare_new_minus_old": {
+   "new_defaults": {
+    "d7": {
+     "delta_best_tps": 3.127,
+     "delta_mean_rel": 0.0262,
+     "delta_mean_tps": 3.906,
+     "delta_ms_per_step": 1.37,
+     "largest_within_arm_spread_rel": 0.0123,
+     "new_best_tps": 153.467,
+     "new_mean_tps": 152.987,
+     "new_ms_per_step": 52.292,
+     "old_best_tps": 150.34,
+     "old_mean_tps": 149.081,
+     "old_ms_per_step": 53.662,
+     "resolves_above_arm_spread": true
+    }
+   },
+   "new_off": {
+    "d7": {
+     "delta_best_tps": 1.61,
+     "delta_mean_rel": 0.0122,
+     "delta_mean_tps": 1.823,
+     "delta_ms_per_step": 0.648,
+     "largest_within_arm_spread_rel": 0.0123,
+     "new_best_tps": 151.95,
+     "new_mean_tps": 150.904,
+     "new_ms_per_step": 53.014,
+     "old_best_tps": 150.34,
+     "old_mean_tps": 149.081,
+     "old_ms_per_step": 53.662,
+     "resolves_above_arm_spread": false
+    }
+   },
+   "new_ru": {
+    "d7": {
+     "delta_best_tps": 1.991,
+     "delta_mean_rel": 0.0191,
+     "delta_mean_tps": 2.846,
+     "delta_ms_per_step": 1.005,
+     "largest_within_arm_spread_rel": 0.0123,
+     "new_best_tps": 152.331,
+     "new_mean_tps": 151.927,
+     "new_ms_per_step": 52.657,
+     "old_best_tps": 150.34,
+     "old_mean_tps": 149.081,
+     "old_ms_per_step": 53.662,
+     "resolves_above_arm_spread": true
+    }
+   },
+   "new_ruoh": {
+    "d7": {
+     "delta_best_tps": 2.423,
+     "delta_mean_rel": 0.022,
+     "delta_mean_tps": 3.287,
+     "delta_ms_per_step": 1.158,
+     "largest_within_arm_spread_rel": 0.0123,
+     "new_best_tps": 152.763,
+     "new_mean_tps": 152.368,
+     "new_ms_per_step": 52.504,
+     "old_best_tps": 150.34,
+     "old_mean_tps": 149.081,
+     "old_ms_per_step": 53.662,
+     "resolves_above_arm_spread": true
+    }
+   }
+  },
+  "done_line": "[00:49:27] done (failed arms: 0)",
+  "ids": {
+   "280359ac9279c7e0": 34
+  },
+  "ids_identical": true,
+  "markers": {
+   "new-defaults-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-off-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ru-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ru-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ru-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ru-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ru-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ru-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ruoh-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ruoh-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ruoh-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ruoh-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ruoh-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-ruoh-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-defaults": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-off": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-ru": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-ruoh": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   }
+  },
+  "mean_rule": "mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run",
+  "node": {
+   "brand": "Apple M3 Ultra",
+   "host": "lab29B8C0006608",
+   "mem_gb": 256,
+   "model": "Mac15,14"
+  },
+  "pairs": {
+   "vs_old": {
+    "defaults": {
+     "gain_pct": [
+      2.079,
+      2.815,
+      2.733,
+      2.741,
+      2.781,
+      2.576
+     ],
+     "mean_gain_pct": 2.621,
+     "mean_gain_vs_ref_mean_pct": 2.62,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 2.62,
+     "se_pct": 0.113
+    },
+    "off": {
+     "gain_pct": [
+      1.07,
+      0.987,
+      1.139,
+      1.568,
+      1.487,
+      1.088
+     ],
+     "mean_gain_pct": 1.223,
+     "mean_gain_vs_ref_mean_pct": 1.223,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 1.223,
+     "se_pct": 0.099
+    },
+    "ru": {
+     "gain_pct": [
+      1.137,
+      2.085,
+      2.041,
+      1.9,
+      2.258,
+      2.039
+     ],
+     "mean_gain_pct": 1.91,
+     "mean_gain_vs_ref_mean_pct": 1.909,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 1.909,
+     "se_pct": 0.162
+    },
+    "ruoh": {
+     "gain_pct": [
+      1.531,
+      1.989,
+      2.273,
+      2.186,
+      2.863,
+      2.395
+     ],
+     "mean_gain_pct": 2.206,
+     "mean_gain_vs_ref_mean_pct": 2.205,
+     "n": 6,
+     "pairs_positive": 6,
+     "robust_gain_vs_ref_robust_pct": 2.205,
+     "se_pct": 0.18
+    }
+   }
+  },
+  "warmup_tps": {
+   "warmup-defaults": 153.4470790252457,
+   "warmup-off": 151.1342263846774,
+   "warmup-ru": 152.08097467006877,
+   "warmup-ruoh": 152.68655631225613
+  }
+ },
+ "created_at": "2026-12-09T23:58:13.704Z",
+ "ended_at": "2026-12-10T00:49:28.909Z",
+ "job": "job_vdj5ktnmexy78kh",
+ "job_name": "skippy-inkling2-ab15-fleet-r28-exact-m3ultra-288942f0b222",
+ "kind": "ab",
+ "last_line": "ab rc=0",
+ "log_bytes": 74441,
+ "log_sha256": "a2f993cb7bd8b4af61a0f5ccc22634521a4add603188cf32bf2ae0ba07a1ad9d",
+ "machine": "macstudio-4f19n3",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T03:35:14Z",
+ "rerun_of": null,
+ "result_file": "fleet-r28-m3ultra.json",
+ "source_log": "job-logs/job_vdj5ktnmexy78kh.log",
+ "started_at": "2026-12-09T23:58:25.660Z"
+}

@@ -1,0 +1,120 @@
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -5496,7 +5496,8 @@ void llm_graph_context::build_h_nextn_dev() const {
+ }
+ 
+ void llm_graph_context::build_sampling() const {
+-    if (samplers.empty() || !res->t_logits) {
++    // Skippy M5 Pro climb round 14: a graph that carries its own tokens may declare no logits at all
++    if (samplers.empty() || (!res->t_logits && res->t_draft_tokens.empty())) {
+         return;
+     }
+ 
+@@ -5523,10 +5524,10 @@ void llm_graph_context::build_sampling() const {
+     res->t_candidates.resize(n_rows, nullptr);
+ 
+     // res->t_logits will contain logits for all tokens that want the logits calculated (logits=1 or output=1)
+-    GGML_ASSERT(res->t_logits != nullptr && "missing t_logits tensor");
++    GGML_ASSERT((res->t_logits != nullptr || !res->t_draft_tokens.empty()) && "missing t_logits tensor");
+ 
+     // the padding row gives the chains without a row of the ubatch a valid input, even with no output at all
+-    ggml_tensor * logits_t = ggml_pad(ctx0, res->t_logits, 0, 1, 0, 0);
++    ggml_tensor * logits_t = res->t_logits ? ggml_pad(ctx0, res->t_logits, 0, 1, 0, 0) : nullptr;
+ 
+     for (const auto & entry : samplers) {
+         if (entry.second->iface->backend_reset) {
+@@ -5554,11 +5555,18 @@ void llm_graph_context::build_sampling() const {
+                 if (token != nullptr) {
+                     res->t_sampled[row] = token;
+                     res->t_sampling_all.push_back(token);
+-                    outs[1] = token;
+-                    ggml_build_forward_select(gf, outs.data(), outs.size(), i_out);
+-                } else {
++                    if (outs[0] != nullptr) {
++                        outs[1] = token;
++                        ggml_build_forward_select(gf, outs.data(), outs.size(), i_out);
++                    } else {
++                        // Skippy M5 Pro climb round 14: no logits to keep alive, the token alone is the output
++                        ggml_build_forward_select(gf, &token, 1, 0);
++                    }
++                } else if (outs[0] != nullptr) {
+                     ggml_build_forward_select(gf, outs.data(), 1, 0);
+                 }
++                // Skippy M5 Pro climb round 14: a chain without a token and without logits builds nothing
++                // (the single-row reserve graph); a run row without a token truncates the draft in the drafter
+                 continue;
+             }
+ 
+diff --git a/src/models/inkling2-dspark.cpp b/src/models/inkling2-dspark.cpp
+--- a/src/models/inkling2-dspark.cpp
++++ b/src/models/inkling2-dspark.cpp
+@@ -276,9 +276,15 @@ llama_model_dflash::graph_inkling2::graph_inkling2(const llm_graph_params & para
+     if (draft_tokens) {
+         res->t_draft_tokens.assign(n_tokens, nullptr);
+     }
++    // Skippy M5 Pro climb round 14 (knob): when the drafter reads the device tokens nobody reads the block's
++    // logits: skip the growing concatenation and export none (the drafter validates the knob before this)
++    const bool no_logits = draft_tokens && getenv("SKIPPY_DSPARK_NO_LOGITS") != nullptr &&
++        std::strcmp(getenv("SKIPPY_DSPARK_NO_LOGITS"), "1") == 0;
+     for (int64_t i = 1; i < head_rows; ++i) {
+         auto * col = build_inkling2_head(*this, model, prev, state, column(cur, i), column(base, i), context);
+-        logits = ggml_concat(ctx0, logits, col, 1);
++        if (!no_logits) {
++            logits = ggml_concat(ctx0, logits, col, 1);
++        }
+         // select the first maximum, independent of backend argmax tie order
+         auto * valid = ggml_cont(ctx0, ggml_view_2d(ctx0, col, hparams.n_vocab_unpadded, nb, col->nb[1], 0));
+         auto * maximum = ggml_pool_1d(ctx0, valid, GGML_OP_POOL_MAX, valid->ne[0], 1, 0);
+@@ -288,6 +294,10 @@ llama_model_dflash::graph_inkling2::graph_inkling2(const llm_graph_params & para
+             res->t_draft_tokens[i] = prev;
+         }
+     }
++    if (no_logits) {
++        res->t_logits = nullptr;
++        return;
++    }
+     logits = ggml_reshape_3d(ctx0, logits, logits->ne[0], nb, head_rows);
+     logits = ggml_reshape_2d(ctx0, ggml_cont(ctx0, ggml_permute(ctx0, logits, 0, 2, 1, 3)), logits->ne[0], nb*head_rows);
+     res->t_logits = ggml_cont(ctx0, ggml_view_2d(ctx0, logits, hparams.n_vocab_unpadded, nb*head_rows, logits->nb[1], 0));
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1419,6 +1419,8 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+     bool device_anchor = false;
+     // Skippy M5 Pro climb round 13: the head's first maxima come back with the block (SKIPPY_DSPARK_DEVICE_TOKENS=1)
+     bool device_tokens = false;
++    // Skippy M5 Pro climb round 14 (knob): the block exports no logits (SKIPPY_DSPARK_NO_LOGITS=1)
++    bool no_logits = false;
+ 
+     common_speculative_impl_draft_dspark(const common_params_speculative & params, uint32_t n_seq)
+         : common_speculative_impl_draft_dflash(params, n_seq, COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK)
+@@ -1475,6 +1477,16 @@ struct common_speculative_impl_draft_dspark final : public common_speculative_im
+         const char * device_tokens_env = getenv("SKIPPY_DSPARK_DEVICE_TOKENS");
+         device_tokens = !sample_from_anchor ? (device_tokens_env == nullptr || std::strcmp(device_tokens_env, "0") != 0)
+                                             : (device_tokens_env != nullptr && std::strcmp(device_tokens_env, "1") == 0);
++        // Skippy M5 Pro climb round 14 (knob): with the device tokens read, the block exports no logits. The
++        // draft graph builder reads the same variable, so a knob that cannot apply is removed here
++        const char * no_logits_env = getenv("SKIPPY_DSPARK_NO_LOGITS");
++        no_logits = no_logits_env != nullptr && std::strcmp(no_logits_env, "1") == 0;
++        if (no_logits && !(device_tokens && !sample_from_anchor)) {
++            SPC_WRN("SKIPPY_DSPARK_NO_LOGITS=1 needs the device tokens of an anchor-first=false draft (device_tokens=%d); ignored\n",
++                    (int) device_tokens);
++            unsetenv("SKIPPY_DSPARK_NO_LOGITS");
++            no_logits = false;
++        }
+         init({
+             /* .n_draft_max      = */ sample_from_anchor ? block_size : block_size - 1,
+             /* .backend_sampling = */ !has_rnn_context || device_tokens,
+@@ -1621,6 +1633,11 @@ public:
+                     // Skippy M5 Pro climb round 13: the recurrent head's first maximum comes back with the block
+                     sampled = llama_get_sampled_token_ith(ctx_dft, idx);
+                 }
++                if (sampled == LLAMA_TOKEN_NULL && no_logits) {
++                    // Skippy M5 Pro climb round 14: no logits were exported for this row; a shorter draft is valid
++                    SPC_WRN("no device token for draft position %d: truncating the draft\n", i);
++                    break;
++                }
+                 if (sampled == LLAMA_TOKEN_NULL) {
+                     sampled = common_sampler_sample(smpl, ctx_dft, idx, true);
+                 }

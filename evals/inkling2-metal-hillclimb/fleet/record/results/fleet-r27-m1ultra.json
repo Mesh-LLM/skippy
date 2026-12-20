@@ -1,0 +1,500 @@
+{
+ "ab": {
+  "ab_rc": "ab rc=0",
+  "arms": {
+   "defaults": {
+    "best_tps": 72.352,
+    "depth": "d7",
+    "mean_tps": 69.744,
+    "n": 6,
+    "outlier_runs": [
+     "new-defaults-d7-r3"
+    ],
+    "robust_mean_tps": 71.577,
+    "runs": {
+     "new-defaults-d7": 71.91025600051137,
+     "new-defaults-d7-r2": 71.52677883125244,
+     "new-defaults-d7-r3": 60.58327266992406,
+     "new-defaults-d7-r4": 72.35208592212159,
+     "new-defaults-d7-r5": 70.5655436291075,
+     "new-defaults-d7-r6": 71.52897150422021
+    },
+    "spread_rel": 0.1687,
+    "worst_tps": 60.583
+   },
+   "iq4s2r8": {
+    "best_tps": 73.088,
+    "depth": "d7",
+    "mean_tps": 71.49,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 71.49,
+    "runs": {
+     "new-iq4s2r8-d7": 72.76187924299927,
+     "new-iq4s2r8-d7-r2": 73.08788179717301,
+     "new-iq4s2r8-d7-r3": 72.52249348448709,
+     "new-iq4s2r8-d7-r4": 72.56342388787914,
+     "new-iq4s2r8-d7-r5": 65.40358162470801,
+     "new-iq4s2r8-d7-r6": 72.59988245733317
+    },
+    "spread_rel": 0.1075,
+    "worst_tps": 65.404
+   },
+   "old": {
+    "best_tps": 70.463,
+    "depth": "d7",
+    "mean_tps": 69.968,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 69.968,
+    "runs": {
+     "old-d7": 69.93496048674733,
+     "old-d7-r2": 70.37234791195189,
+     "old-d7-r3": 69.98196020581362,
+     "old-d7-r4": 70.46262628748082,
+     "old-d7-r5": 70.25361555214323,
+     "old-d7-r6": 68.80200421330369
+    },
+    "spread_rel": 0.0237,
+    "worst_tps": 68.802
+   },
+   "stock": {
+    "best_tps": 71.923,
+    "depth": "d7",
+    "mean_tps": 71.101,
+    "n": 6,
+    "outlier_runs": [],
+    "robust_mean_tps": 71.101,
+    "runs": {
+     "new-stock-d7": 71.71878041644705,
+     "new-stock-d7-r2": 71.92289865264436,
+     "new-stock-d7-r3": 71.76150576142375,
+     "new-stock-d7-r4": 71.81754240369895,
+     "new-stock-d7-r5": 67.89949150825248,
+     "new-stock-d7-r6": 71.48806376281395
+    },
+    "spread_rel": 0.0566,
+    "worst_tps": 67.899
+   }
+  },
+  "candidate": "fleet-r27-m5default-m1ultra",
+  "compare_new_minus_old": {
+   "new_defaults": {
+    "d7": {
+     "delta_best_tps": 1.889,
+     "delta_mean_rel": -0.0032,
+     "delta_mean_tps": -0.224,
+     "delta_ms_per_step": -0.367,
+     "largest_within_arm_spread_rel": 0.1687,
+     "new_best_tps": 72.352,
+     "new_mean_tps": 69.744,
+     "new_ms_per_step": 114.705,
+     "old_best_tps": 70.463,
+     "old_mean_tps": 69.968,
+     "old_ms_per_step": 114.338,
+     "resolves_above_arm_spread": false
+    }
+   },
+   "new_iq4s2r8": {
+    "d7": {
+     "delta_best_tps": 2.625,
+     "delta_mean_rel": 0.0218,
+     "delta_mean_tps": 1.522,
+     "delta_ms_per_step": 2.434,
+     "largest_within_arm_spread_rel": 0.1075,
+     "new_best_tps": 73.088,
+     "new_mean_tps": 71.49,
+     "new_ms_per_step": 111.904,
+     "old_best_tps": 70.463,
+     "old_mean_tps": 69.968,
+     "old_ms_per_step": 114.338,
+     "resolves_above_arm_spread": false
+    }
+   },
+   "new_stock": {
+    "d7": {
+     "delta_best_tps": 1.46,
+     "delta_mean_rel": 0.0162,
+     "delta_mean_tps": 1.133,
+     "delta_ms_per_step": 1.822,
+     "largest_within_arm_spread_rel": 0.0566,
+     "new_best_tps": 71.923,
+     "new_mean_tps": 71.101,
+     "new_ms_per_step": 112.516,
+     "old_best_tps": 70.463,
+     "old_mean_tps": 69.968,
+     "old_ms_per_step": 114.338,
+     "resolves_above_arm_spread": false
+    }
+   }
+  },
+  "done_line": "[13:41:36] done (failed arms: 0)",
+  "ids": {
+   "280359ac9279c7e0": 27
+  },
+  "ids_identical": true,
+  "knobproof": {
+   "new-defaults-d7": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "new-defaults-d7-r2": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "new-defaults-d7-r3": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "new-defaults-d7-r4": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "new-defaults-d7-r5": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "new-defaults-d7-r6": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "new-iq4s2r8-d7": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-iq4s2r8-d7-r2": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-iq4s2r8-d7-r3": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-iq4s2r8-d7-r4": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-iq4s2r8-d7-r5": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-iq4s2r8-d7-r6": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-stock-d7": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-stock-d7-r2": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-stock-d7-r3": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-stock-d7-r4": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-stock-d7-r5": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "new-stock-d7-r6": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "old-d7": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "old-d7-r2": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "old-d7-r3": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "old-d7-r4": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "old-d7-r5": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "old-d7-r6": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "warmup-defaults": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0"
+   ],
+   "warmup-iq4s2r8": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32_r8 nsg=2 nr0=8 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ],
+   "warmup-stock": [
+    "IQ2XXS_MV_TUNING variant=off smem=2176 selected=0",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq2_xxs_f32 nsg=2 nr0=4 smem=2176",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_iq4_nl_f32 nsg=2 nr0=2 smem=128",
+    "MUL_MV_ID_TUNING base=kernel_mul_mv_id_q2_0_f32 nsg=2 nr0=8 smem=0"
+   ]
+  },
+  "markers": {
+   "new-defaults-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-defaults-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-iq4s2r8-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-iq4s2r8-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-iq4s2r8-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-iq4s2r8-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-iq4s2r8-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-iq4s2r8-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "new-stock-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r2": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r3": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r4": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r5": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "old-d7-r6": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-defaults": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-iq4s2r8": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   },
+   "warmup-stock": {
+    "no_logits_default": 0,
+    "no_logits_graph": 0
+   }
+  },
+  "mean_rule": "mean_tps = mean of the 6 per-run values (the harness mean); robust_mean_tps = the same after excluding runs more than 10 % from the median run",
+  "node": {
+   "brand": "Apple M1 Ultra",
+   "host": "labA0D23B90AE1A",
+   "mem_gb": 128,
+   "model": "Mac13,2"
+  },
+  "pairs": {
+   "vs_old": {
+    "defaults": {
+     "gain_pct": [
+      2.824,
+      1.64,
+      -13.43,
+      2.682,
+      0.444,
+      3.963
+     ],
+     "mean_gain_pct": -0.313,
+     "mean_gain_vs_ref_mean_pct": -0.32,
+     "n": 6,
+     "pairs_positive": 5,
+     "robust_gain_vs_ref_robust_pct": 2.3,
+     "se_pct": 2.668
+    },
+    "iq4s2r8": {
+     "gain_pct": [
+      4.042,
+      3.859,
+      3.63,
+      2.981,
+      -6.904,
+      5.52
+     ],
+     "mean_gain_pct": 2.188,
+     "mean_gain_vs_ref_mean_pct": 2.175,
+     "n": 6,
+     "pairs_positive": 5,
+     "robust_gain_vs_ref_robust_pct": 2.175,
+     "se_pct": 1.85
+    },
+    "stock": {
+     "gain_pct": [
+      2.551,
+      2.203,
+      2.543,
+      1.923,
+      -3.351,
+      3.904
+     ],
+     "mean_gain_pct": 1.629,
+     "mean_gain_vs_ref_mean_pct": 1.619,
+     "n": 6,
+     "pairs_positive": 5,
+     "robust_gain_vs_ref_robust_pct": 1.619,
+     "se_pct": 1.034
+    }
+   },
+   "vs_stock": {
+    "defaults": {
+     "gain_pct": [
+      0.267,
+      -0.551,
+      -15.577,
+      0.744,
+      3.926,
+      0.057
+     ],
+     "mean_gain_pct": -1.855,
+     "mean_gain_vs_ref_mean_pct": -1.909,
+     "n": 6,
+     "pairs_positive": 4,
+     "robust_gain_vs_ref_robust_pct": 0.669,
+     "se_pct": 2.819
+    },
+    "iq4s2r8": {
+     "gain_pct": [
+      1.454,
+      1.62,
+      1.06,
+      1.039,
+      -3.676,
+      1.555
+     ],
+     "mean_gain_pct": 0.509,
+     "mean_gain_vs_ref_mean_pct": 0.547,
+     "n": 6,
+     "pairs_positive": 5,
+     "robust_gain_vs_ref_robust_pct": 0.547,
+     "se_pct": 0.843
+    },
+    "old": {
+     "gain_pct": [
+      -2.487,
+      -2.156,
+      -2.48,
+      -1.887,
+      3.467,
+      -3.757
+     ],
+     "mean_gain_pct": -1.55,
+     "mean_gain_vs_ref_mean_pct": -1.594,
+     "n": 6,
+     "pairs_positive": 1,
+     "robust_gain_vs_ref_robust_pct": -1.594,
+     "se_pct": 1.037
+    }
+   }
+  },
+  "warmup_tps": {
+   "warmup-defaults": 72.26171127202406,
+   "warmup-iq4s2r8": 72.65514179285212,
+   "warmup-stock": 71.8758806221485
+  }
+ },
+ "created_at": "2026-12-10T09:53:57.444Z",
+ "ended_at": "2026-12-10T13:41:38.560Z",
+ "job": "job_nd8g9yykmr8d65w",
+ "job_name": "skippy-inkling2-ab15-fleet-r27-m5default-m1ultra-8f4a1385f678",
+ "kind": "ab",
+ "last_line": "ab rc=0",
+ "log_bytes": 61619,
+ "log_sha256": "260322ba1a1111842869ac9f49bbc54600d357a9c1ecda1c4d09ff2982fdcfc0",
+ "machine": "macstudio-2l0352",
+ "rebuilt": "from the job log copied from the lab control plane; written 2026-12-10T13:48:30Z",
+ "rerun_of": null,
+ "result_file": "fleet-r27-m1ultra.json",
+ "source_log": "job-logs/job_nd8g9yykmr8d65w.log",
+ "started_at": "2026-12-10T12:44:09.039Z"
+}
