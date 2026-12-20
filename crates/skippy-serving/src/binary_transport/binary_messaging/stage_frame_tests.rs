@@ -10,7 +10,7 @@ use crate::stage_frames::{AttemptEnd, HopFrames, ReturnMode, StageFrameReport, S
 use crate::telemetry::TelemetryLevel;
 use skippy_protocol::binary::{StageStateHeader, WireReplyKind, recv_ready};
 use std::num::NonZeroUsize;
-use tokio::sync::mpsc::Receiver;
+use tokio::sync::mpsc::{Receiver, error::TryRecvError};
 
 const REQUEST: u64 = 11;
 const SESSION: u64 = 13;
@@ -20,6 +20,8 @@ const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A stage worker serving real connections, and the reports it makes.
 struct Worker {
     endpoint: String,
+    /// Holds the report channel open when the worker itself is unobserved.
+    _observer: StageFrameObserver,
     reports: Receiver<StageFrameReport>,
     shutdown: Arc<AtomicBool>,
     task: Option<JoinHandle<()>>,
@@ -73,7 +75,7 @@ impl Worker {
             downstream_connect_timeout_secs: 5,
             native_mtp_enabled: false,
             last_stage_decode_batch: None,
-            stage_frames: observed.then_some(observer),
+            stage_frames: observed.then(|| observer.clone()),
         };
         let task = thread::spawn(move || {
             let mut workers = ConnectionWorkers::default();
@@ -82,6 +84,7 @@ impl Worker {
         });
         Ok(Self {
             endpoint,
+            _observer: observer,
             reports,
             shutdown,
             task: Some(task),
@@ -91,10 +94,9 @@ impl Worker {
     fn report(&mut self) -> StageFrameReport {
         next_report(&mut self.reports)
     }
-}
 
-impl Drop for Worker {
-    fn drop(&mut self) {
+    /// Returns once the worker's connections have let go of their attempts.
+    fn join(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         if let Some(task) = self.task.take() {
             let _ = task.join();
@@ -102,9 +104,17 @@ impl Drop for Worker {
     }
 }
 
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.join();
+    }
+}
+
 /// Stage 0's end of a lane, driven by hand.
 struct Coordinator {
     config: StageConfig,
+    /// Holds the report channel open when the lane itself is unobserved.
+    _observer: StageFrameObserver,
     lane: FrameStream,
     reports: Receiver<StageFrameReport>,
 }
@@ -120,6 +130,7 @@ impl Coordinator {
         recv_ready(&mut socket)?;
         Ok(Self {
             config,
+            _observer: observer,
             lane: FrameStream::new(socket, FramePeer::Downstream, frames.as_ref()),
             reports,
         })
@@ -338,10 +349,19 @@ fn a_failed_request_closes_its_return_stream_and_withholds_the_digest() -> Resul
 fn an_unobserved_chain_serves_and_reports_nothing() -> Result<()> {
     let mut last = Worker::start(1, 2, None, false)?;
     let mut first = Coordinator::connect(&last, 2, false)?;
-    assert!(first.lane.frames().is_none());
     first.exchange(&message(WireMessageKind::ConfigureGeneration))?;
     first.exchange(&message(WireMessageKind::Stop))?;
-    assert!(first.reports.try_recv().is_err());
-    assert!(last.reports.try_recv().is_err());
+
+    // An attempt reports when the last user of its connection lets go.
+    let Coordinator {
+        lane,
+        mut reports,
+        _observer,
+        ..
+    } = first;
+    drop(lane);
+    last.join();
+    assert_eq!(reports.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(last.reports.try_recv(), Err(TryRecvError::Empty));
     Ok(())
 }

@@ -15,7 +15,7 @@ use tokio::sync::mpsc::Receiver;
 
 use super::*;
 use crate::{
-    binary_transport::PredictionReturnHub,
+    binary_transport::{PredictionReturnHub, direct_return::PREDICTION_RETURN_WAITER_POLL},
     stage_coordinator::StageOutcome,
     stage_frames::{AttemptEnd, ReturnMode, StageFrameObserver, StageFrameReport},
 };
@@ -149,9 +149,20 @@ fn both_ends_of_a_hop_report_the_same_frames() {
     assert_ne!(digests[0], digests[1], "the two predictions differ");
 }
 
-/// The final stage can send a draft after the verdict that ended the request.
 #[test]
 fn a_return_sent_after_the_request_stopped_waiting_is_counted_at_both_ends() {
+    assert_late_return_is_counted(Duration::ZERO);
+}
+
+/// By then the stream's reader has noticed that nobody waits for a reply.
+#[test]
+fn a_return_sent_after_the_reader_saw_the_request_end_is_counted_at_both_ends() {
+    assert_late_return_is_counted(PREDICTION_RETURN_WAITER_POLL * 3);
+}
+
+/// The final stage can send a draft after the verdict that ended the request.
+/// Here it does so `delay` after the request stopped waiting.
+fn assert_late_return_is_counted(delay: Duration) {
     let (mut first, mut last) = split();
     let (near, far) = socket_pair();
     let hub = Arc::new(PredictionReturnHub::default());
@@ -172,6 +183,7 @@ fn a_return_sent_after_the_request_stopped_waiting_is_counted_at_both_ends() {
         .expect("the first prediction");
     first.frames.set_outcome(StageOutcome::Completed);
     drop(returned);
+    std::thread::sleep(delay);
     sink.send_reply(&prediction(2)).unwrap();
     drop(sink);
     stop(&mut first, &mut last);

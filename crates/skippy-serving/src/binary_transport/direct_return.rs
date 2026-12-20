@@ -101,7 +101,7 @@ const MAX_PREDICTION_RETURN_CONNECTIONS: usize = 1024;
 // `unregister` also shuts the stream down, which wakes the read at once on
 // Unix; on Windows a shutdown does not wake a read blocked on another handle
 // to the socket, so this check is what releases a stalled peer there.
-const PREDICTION_RETURN_WAITER_POLL: Duration = Duration::from_millis(250);
+pub(super) const PREDICTION_RETURN_WAITER_POLL: Duration = Duration::from_millis(250);
 // How long an observed stream is read for frames still on their way after its
 // request ended.
 const PREDICTION_RETURN_DRAIN: Duration = Duration::from_secs(5);
