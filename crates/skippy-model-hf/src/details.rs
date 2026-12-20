@@ -507,14 +507,8 @@ async fn fetch_hf_tree_entries(
         .user_agent(format!("skippy/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .ok()?;
-    client
-        .get(url)
-        .send()
-        .await
-        .ok()?
-        .error_for_status()
-        .ok()?
-        .json::<Vec<HfTreeEntry>>()
+    let response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    hf_hub::json_capped::<Vec<HfTreeEntry>>(response, hf_hub::MAX_METADATA_JSON_BYTES)
         .await
         .ok()
 }

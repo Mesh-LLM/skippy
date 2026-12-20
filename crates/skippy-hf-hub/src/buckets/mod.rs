@@ -24,7 +24,7 @@ use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::client::HFClient;
+use crate::client::{HFClient, MAX_METADATA_JSON_BYTES, json_capped};
 use crate::error::{HFError, HFResult, NotFoundContext};
 use crate::progress::{DownloadEvent, EmitEvent, Progress, UploadEvent};
 use crate::repository::download::{HFByteStream, wrap_stream_with_progress};
@@ -131,7 +131,7 @@ impl HFBucket {
             .hf_client
             .check_response(response, Some(&bucket_id), NotFoundContext::Bucket)
             .await?;
-        Ok(response.json().await?)
+        json_capped(response, MAX_METADATA_JSON_BYTES).await
     }
 
     /// List files and directories in this bucket.
@@ -216,7 +216,8 @@ impl HFBucket {
                 .hf_client
                 .check_response(response, Some(&bucket_id), NotFoundContext::Bucket)
                 .await?;
-            let entries: Vec<BucketTreeEntry> = response.json().await?;
+            let entries: Vec<BucketTreeEntry> =
+                json_capped(response, MAX_METADATA_JSON_BYTES).await?;
             all_entries.extend(entries);
         }
 
@@ -1071,7 +1072,7 @@ impl HFClient {
         let response = self
             .check_response(response, Some(&bucket_id), NotFoundContext::Generic)
             .await?;
-        Ok(response.json().await?)
+        json_capped(response, MAX_METADATA_JSON_BYTES).await
     }
 
     /// Delete a bucket from the Hub. Endpoint: `DELETE /api/buckets/{bucket_id}`.

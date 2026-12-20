@@ -6,7 +6,7 @@ use reqwest::header::HeaderMap;
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use crate::client::HFClient;
+use crate::client::{HFClient, MAX_METADATA_JSON_BYTES, json_capped};
 use crate::error::{HFError, HFResult};
 use crate::retry;
 
@@ -90,7 +90,8 @@ impl HFClient {
                     state.done = true;
                 }
 
-                let items: Vec<serde_json::Value> = response.json().await?;
+                let items: Vec<serde_json::Value> =
+                    json_capped(response, MAX_METADATA_JSON_BYTES).await?;
                 state.buffer = VecDeque::from(items);
 
                 match state.buffer.pop_front() {
