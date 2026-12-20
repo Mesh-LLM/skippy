@@ -10,7 +10,8 @@
 use std::collections::HashMap;
 
 /// Exact search up to this many nodes ((n-1)! orderings with stage 0 pinned).
-const EXACT_RING_MAX_NODES: usize = 9;
+/// Kept small: the planner calls this for every node subset and context step.
+const EXACT_RING_MAX_NODES: usize = 6;
 
 /// Symmetric pairwise round-trip times between nodes, in milliseconds.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

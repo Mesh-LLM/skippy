@@ -240,6 +240,18 @@ fn plan_topology_with_required_stage0(
         input.context_length_override,
     )?;
     let nodes = usable_nodes(&input.nodes);
+    // A matrix that misses any usable pair can't rank rings fairly (an
+    // unmeasured candidate would look free), so plan exactly as without one.
+    let without_partial_rtt;
+    let input = if rtt_covers_nodes(input, &nodes) {
+        input
+    } else {
+        without_partial_rtt = TopologyPlanningInput {
+            pairwise_rtt: None,
+            ..input.clone()
+        };
+        &without_partial_rtt
+    };
     let latency_aware = latency_aware_planning(input, &nodes);
 
     let minimum_nodes = input.minimum_nodes.max(1);
@@ -641,6 +653,17 @@ fn input_layer_required_bytes(
         parallel_lanes,
     )?;
     Some(costs)
+}
+
+/// True when there is no matrix, or it measures every pair of usable nodes.
+fn rtt_covers_nodes(input: &TopologyPlanningInput, nodes: &[UsableNode]) -> bool {
+    input.pairwise_rtt.as_ref().is_none_or(|rtt| {
+        let ids = nodes
+            .iter()
+            .map(|node| node.node_id.as_str())
+            .collect::<Vec<_>>();
+        rtt.covers(&ids)
+    })
 }
 
 fn latency_aware_planning(input: &TopologyPlanningInput, nodes: &[UsableNode]) -> bool {
@@ -1547,5 +1570,47 @@ mod tests {
         let empty = plan_topology(&input).unwrap();
         assert_eq!(stage_order(&empty), stage_order(&none));
         assert_eq!(format!("{empty:?}"), format!("{none:?}"));
+    }
+
+    #[test]
+    fn partial_pairwise_rtt_plans_like_none() {
+        let mut input = lab_ring_input();
+        let measured = input.pairwise_rtt.clone();
+        let mut extra = input.nodes[0].clone();
+        extra.node_id = "z-new".to_string();
+        input.nodes.push(extra);
+        input.pairwise_rtt = None;
+        let none = plan_topology(&input).unwrap();
+        input.pairwise_rtt = measured;
+        let partial = plan_topology(&input).unwrap();
+        assert_eq!(format!("{partial:?}"), format!("{none:?}"));
+    }
+
+    #[test]
+    fn ring_planning_stays_fast_with_many_measured_nodes() {
+        let mut input = lab_ring_input();
+        let template = input.nodes[0].clone();
+        input.nodes.clear();
+        let mut rtt = PairwiseRtt::new();
+        for index in 0..12u32 {
+            let mut node = template.clone();
+            node.node_id = format!("n{index:02}");
+            input.nodes.push(node);
+            for other in 0..index {
+                rtt.insert(
+                    &format!("n{index:02}"),
+                    &format!("n{other:02}"),
+                    5 + (index * 7 + other * 13) % 90,
+                );
+            }
+        }
+        input.pairwise_rtt = Some(rtt);
+        let started = std::time::Instant::now();
+        plan_topology(&input).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "planning took {:?}",
+            started.elapsed()
+        );
     }
 }
