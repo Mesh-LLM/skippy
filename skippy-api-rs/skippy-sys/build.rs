@@ -21,7 +21,14 @@ fn main() {
             .ancestors()
             .map(|ancestor| ancestor.join(".deps/llama.cpp"))
             .find(|candidate| candidate.join("include/llama.h").is_file())
-            .unwrap_or_else(|| manifest.join("../../../.deps/llama.cpp"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no .deps/llama.cpp with include/llama.h in or above {}; run \
+                     `just llama-prepare`, or set SKIPPY_LLAMA_SOURCE_DIR to a \
+                     prepared checkout",
+                    manifest.display()
+                )
+            })
     });
     let profile = env::var("SKIPPY_CMAKE_PROFILE").unwrap_or_else(|_| "Release".into());
 
