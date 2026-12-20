@@ -179,7 +179,8 @@ pub fn direct_gguf_source_paths(model_path: &Path) -> Result<Vec<PathBuf>> {
     let parent = model_path
         .parent()
         .with_context(|| format!("split GGUF shard has no parent: {}", model_path.display()))?;
-    let mut snapshot_paths = Vec::with_capacity(total as usize);
+    // Lazy: the total comes from the file name, not from anything on disk.
+    let mut snapshot_paths = Vec::new();
     for index in 1..=total {
         let shard_name = format!("{}-{index:05}-of-{:05}.gguf", shard.prefix, total);
         let path = parent.join(shard_name);
