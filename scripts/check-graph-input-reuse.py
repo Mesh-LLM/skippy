@@ -31,14 +31,17 @@ ALLOWED = {
 CLASS = re.compile(
     r"\b(?P<kind>class|struct)\s+(?P<name>\w+(?:::\w+)*)\s*(?:final\s*)?:\s*(?P<bases>[^{;]*)\{"
 )
-BASE = re.compile(r"\b(?:(?P<access>public|protected|private)\s+)?(?P<name>llm_graph_input_\w+)")
+BASE = re.compile(
+    r"\b(?:(?P<access>public|protected|private)\s+)?(?:virtual\s+)?(?:\w+::)?(?P<name>llm_graph_input_\w+)"
+)
 
 
 # Comments, string literals and character literals, matched in one pass so a
 # "//" inside a string is not taken for a comment. The first alternative is a
-# raw string literal, which may hold both quotes and slashes.
+# raw string literal, which may hold both quotes and slashes. A digit
+# separator (1'000) comes before a character literal so it is not taken for one.
 IGNORED = re.compile(
-    r"""R"([^ ()\\\t\n]{0,16})\(.*?\)\1"|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+    r"""R"([^ ()\\\t\n]{0,16})\(.*?\)\1"|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\d(?:'\d)+|'(?:\\.|[^'\\])*'""",
     re.S,
 )
 
@@ -56,6 +59,19 @@ def graph_input_base(kind, bases):
     return None
 
 
+def direct(body):
+    """Keep only a class body's top level, without nested classes or function bodies."""
+    kept, depth = [], 0
+    for char in body:
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        elif depth == 0:
+            kept.append(char)
+    return "".join(kept)
+
+
 def classes(root):
     found = {}
     for path in sorted(list(root.glob("src/*.[ch]*")) + list(root.glob("src/models/*.[ch]*"))):
@@ -69,7 +85,7 @@ def classes(root):
                 depth += {"{": 1, "}": -1}.get(text[end], 0)
                 end += 1
             body = text[match.end():end]
-            found[match.group("name")] = (base, re.search(r"\bcan_reuse\s*\(", body) is not None, path.relative_to(root))
+            found[match.group("name")] = (base, re.search(r"\bcan_reuse\s*\(", direct(body)) is not None, path.relative_to(root))
     return found
 
 
