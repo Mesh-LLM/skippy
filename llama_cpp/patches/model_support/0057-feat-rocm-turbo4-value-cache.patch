@@ -386,7 +386,8 @@ index 899f5cc..a615b65 100644
 @@ -4569,15 +4569,17 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
              return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->ne[2] == 1 && op->ne[3] == 1;
          case GGML_OP_TURBO_WHT:
- #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
 -            return op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[0]);
 +            return ggml_cuda_turbo4_supported(dev_ctx->device) &&
 +                op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[0]);
