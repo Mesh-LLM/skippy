@@ -698,20 +698,16 @@ impl StageOpenAiBackend {
         else {
             return Ok(DFlashSpanProgress::NotUsed);
         };
-        // The repair of a window whose step started the next block waits for
-        // that block: its time is the draft's, already counted there.
-        let mut window_micros =
-            (execution.verification_elapsed_us + execution.repair_elapsed_us) as f64;
+        let mut next_block_started = false;
         if let Some(next) = state
             .dflash
             .as_mut()
             .and_then(|dflash| dflash.next_draft.as_mut())
         {
             next.emit_micros = Some(execution.emit_elapsed_us as f64);
-            if next.block.is_some() {
-                window_micros = execution.verification_elapsed_us as f64;
-            }
+            next_block_started = next.block.is_some();
         }
+        let window_micros = window_verify_micros(&execution, next_block_started);
         if let Some(dflash) = state.dflash.as_mut() {
             let accepted = record_window(
                 &mut dflash.stats,
@@ -723,7 +719,7 @@ impl StageOpenAiBackend {
             if let Some(adaptive) = dflash.adaptive.as_mut() {
                 adaptive.record(
                     verify_inputs.len(),
-                    (execution.verification_elapsed_us + execution.repair_elapsed_us) as f64,
+                    window_micros,
                     draft_micros,
                     proposal.tokens.len(),
                     accepted,
@@ -746,6 +742,19 @@ impl StageOpenAiBackend {
             Ok(DFlashSpanProgress::Continue)
         }
     }
+}
+
+/// What a verify window cost: its verification and its repair. A window
+/// whose step started the next block queues its repair behind that draft; the
+/// wait is the draft's time, counted there, so only the repair's own work
+/// joins the window.
+fn window_verify_micros(execution: &LinearProposalExecution, next_block_started: bool) -> f64 {
+    let repair_us = if next_block_started {
+        execution.repair_executed_us
+    } else {
+        execution.repair_elapsed_us
+    };
+    execution.verification_elapsed_us.saturating_add(repair_us) as f64
 }
 
 fn apply_committed_tokens(
@@ -894,6 +903,7 @@ mod tests {
             verification_elapsed_us: 2_000,
             emit_elapsed_us: 0,
             repair_elapsed_us: 0,
+            repair_executed_us: 0,
             runtime_lock_wait_us: 0,
             runtime_lock_hold_us: 0,
             runtime_lock_acquires: 1,
@@ -1101,5 +1111,70 @@ mod tests {
         .unwrap();
         let error = block.wait().unwrap_err();
         assert!(error.to_string().contains("not active"), "{error}");
+    }
+
+    #[test]
+    fn an_overlapped_window_keeps_its_repair_work_and_not_the_draft_ahead_of_it() {
+        const DRAFT: std::time::Duration = std::time::Duration::from_millis(60);
+        const REPAIR: std::time::Duration = std::time::Duration::from_millis(5);
+        let scheduler = scheduler();
+        let release = hold_worker(&scheduler);
+        // The next block is queued first, as the window's emit starts it.
+        let block = QueuedBlock::start(&scheduler, |_| {
+            std::thread::sleep(DRAFT);
+            Ok(None)
+        })
+        .unwrap();
+        let repair = std::thread::spawn({
+            let scheduler = scheduler.clone();
+            move || {
+                let timer = std::time::Instant::now();
+                let outcome = scheduler
+                    .execute_runtime_timed("linear-proposal-repair", |_| {
+                        std::thread::sleep(REPAIR);
+                        Ok(())
+                    })
+                    .unwrap();
+                (
+                    crate::frontend::linear_proposal::elapsed_us(timer),
+                    outcome.executed_us(),
+                )
+            }
+        });
+        // Let the repair reach the queue behind the block.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        release.send(()).unwrap();
+        block.wait().unwrap();
+        let (repair_elapsed_us, repair_executed_us) = repair.join().unwrap();
+        let draft_us = DRAFT.as_micros() as u64;
+        let repair_us = REPAIR.as_micros() as u64;
+        assert!(
+            repair_elapsed_us >= draft_us + repair_us,
+            "{repair_elapsed_us}"
+        );
+        assert!(repair_executed_us >= repair_us, "{repair_executed_us}");
+        assert!(repair_executed_us < draft_us, "{repair_executed_us}");
+
+        let mut window = execution(1, true, false);
+        window.repair_elapsed_us = repair_elapsed_us;
+        window.repair_executed_us = repair_executed_us;
+        let verify_us = window.verification_elapsed_us;
+        let overlapped = window_verify_micros(&window, true);
+        assert_eq!(overlapped, (verify_us + repair_executed_us) as f64);
+        assert!(overlapped >= (verify_us + repair_us) as f64);
+        assert!(overlapped < (verify_us + draft_us) as f64);
+        // Without a block ahead of it, the repair's wall time is its cost.
+        assert_eq!(
+            window_verify_micros(&window, false),
+            (verify_us + repair_elapsed_us) as f64
+        );
+    }
+
+    #[test]
+    fn a_window_without_repair_costs_its_verification() {
+        let window = execution(4, false, false);
+        let verify_us = window.verification_elapsed_us as f64;
+        assert_eq!(window_verify_micros(&window, true), verify_us);
+        assert_eq!(window_verify_micros(&window, false), verify_us);
     }
 }

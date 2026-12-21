@@ -22,6 +22,9 @@ pub(crate) struct LinearProposalExecution {
     /// Time the committed tokens took to hand to the caller.
     pub(crate) emit_elapsed_us: u64,
     pub(crate) repair_elapsed_us: u64,
+    /// The repair's own work inside its scheduler operation, without the
+    /// time it queued behind operations started before it.
+    pub(crate) repair_executed_us: u64,
     pub(crate) runtime_lock_wait_us: u64,
     pub(crate) runtime_lock_hold_us: u64,
     pub(crate) runtime_lock_acquires: usize,
@@ -44,6 +47,7 @@ pub(crate) struct LinearProposalExecutionParams<'a> {
 #[derive(Default)]
 struct LinearProposalRepairTiming {
     elapsed_us: u64,
+    executed_us: u64,
     runtime_lock_wait_us: u64,
     runtime_lock_hold_us: u64,
     runtime_lock_acquires: usize,
@@ -291,6 +295,7 @@ impl StageOpenAiBackend {
             verification_elapsed_us,
             emit_elapsed_us,
             repair_elapsed_us: repair.elapsed_us,
+            repair_executed_us: repair.executed_us,
             runtime_lock_wait_us: verification_lock_wait_us
                 .saturating_add(repair.runtime_lock_wait_us),
             runtime_lock_hold_us: verification_lock_hold_us
@@ -334,6 +339,7 @@ impl StageOpenAiBackend {
             let elapsed_us = elapsed_us(retire_timer);
             return Ok(LinearProposalRepairTiming {
                 elapsed_us,
+                executed_us: outcome.executed_us(),
                 runtime_lock_wait_us: millis_to_micros(outcome.runtime_lock_wait_ms),
                 runtime_lock_hold_us: millis_to_micros(outcome.runtime_lock_hold_ms),
                 runtime_lock_acquires: 1,
@@ -379,6 +385,7 @@ impl StageOpenAiBackend {
         let repair_elapsed_us = elapsed_us(repair_timer);
         Ok(LinearProposalRepairTiming {
             elapsed_us: repair_elapsed_us,
+            executed_us: outcome.executed_us(),
             runtime_lock_wait_us: millis_to_micros(outcome.runtime_lock_wait_ms),
             runtime_lock_hold_us: millis_to_micros(outcome.runtime_lock_hold_ms),
             runtime_lock_acquires: 1,

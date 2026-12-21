@@ -266,6 +266,19 @@ pub(crate) struct SchedulerRuntimeOutcome<T> {
     pub(crate) runtime_lock_hold_ms: f64,
 }
 
+impl<T> SchedulerRuntimeOutcome<T> {
+    /// Time the operation's own work took: from taking the runtime lock to
+    /// its end. Time queued behind earlier operations is not in it.
+    pub(crate) fn executed_us(&self) -> u64 {
+        let micros = self.runtime_lock_hold_ms * 1_000.0;
+        if micros.is_finite() && micros > 0.0 {
+            micros.round() as u64
+        } else {
+            0
+        }
+    }
+}
+
 pub(crate) struct DirectIterationChannel {
     reply: std_mpsc::SyncSender<InferenceResult<SchedulerIterationOutcome>>,
     result: std_mpsc::Receiver<InferenceResult<SchedulerIterationOutcome>>,
