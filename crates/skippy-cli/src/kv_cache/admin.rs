@@ -28,6 +28,9 @@ const ENDPOINT_VERSION: u32 = 1;
 const REQUEST_LIMIT: u32 = 16 * 1024;
 const REPLY_LIMIT: u32 = 32 * 1024 * 1024;
 const MAX_CONNECTIONS: usize = 8;
+/// Windows retries a refused loopback connection for about two seconds before
+/// reporting it, so a stale endpoint needs longer than that to be recognized.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -171,7 +174,7 @@ pub(super) async fn forward(root: &Path, command: &Operation) -> Result<Option<R
     let Some(endpoint) = discover(root).context("locate the disk KV cache owner")? else {
         return Ok(None);
     };
-    let mut stream = match timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(endpoint.address)).await? {
+    let mut stream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(endpoint.address)).await? {
         Ok(stream) => stream,
         // An owner interrupted before cleanup can leave a stale endpoint.
         // Offline execution still has to acquire the store's exclusive lock.
