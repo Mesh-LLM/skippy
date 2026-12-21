@@ -342,8 +342,28 @@ DFlash GGUF trained for that target, and a runtime that exports the upstream
 draft-context API, under Itanium or MSVC C++ names. It drafts for greedy and sampled
 requests; requests that ask for logprobs decode normally. Block length adapts
 to measured verify cost and acceptance, up to `--dflash-max-tokens`;
-`SKIPPY_DFLASH_ADAPTIVE=0` is an off switch that pins blocks at the cap. DSpark
-drafts (DFlash with a Markov head) run the same way. LiliCorr drafts are rejected
+`SKIPPY_DFLASH_ADAPTIVE=0` is an off switch that pins blocks at the cap.
+
+A draft that scores its tokens (DFlash2) is verified by its own confidence:
+each block is drafted whole, and the target verifies the anchor plus the
+prefix of drafts expected to commit the most tokens per unit of measured
+time, where the chance of each draft is learned from how often drafts of
+that confidence and depth were accepted. Windows come in three sizes (half
+the block, three quarters, all of it), which with the plain step are the
+shapes a speculative context keeps a graph for;
+`SKIPPY_DFLASH_ROW_LADDER=0` allows every size. Drafting goes on until the
+expected advantages of about the last fifty blocks over plain steps sum to a
+loss, and then stops for 8 to 64 tokens at a time; `SKIPPY_DFLASH_DRAFT_GATE=0`
+drafts on every step, and `SKIPPY_DFLASH_CHOOSER=0` returns to pausing on
+the measured rate of the steps that drafted. The next block is drafted while
+the tokens of a step are emitted; `SKIPPY_DFLASH_DRAFT_OVERLAP=0` drafts it
+at the start of its own step. `SKIPPY_DFLASH_ADAPTIVE=block` keeps block
+lengths chosen before drafting for a DFlash2 draft too. Every other draft
+keeps them by default and drafts each block at the start of its own step;
+`SKIPPY_DFLASH_ADAPTIVE=rows` sizes its windows after drafting, from
+acceptance by depth, and with it `SKIPPY_DFLASH_DRAFT_OVERLAP=1` drafts its
+next block while a step's tokens are emitted. DSpark
+drafts (DFlash with a Markov head) are among the other drafts. LiliCorr drafts are rejected
 unless `SKIPPY_DFLASH_LILICORR_HEADLESS=1`, which runs one as plain DFlash without
 its correlation head. An explicit `--dflash-max-tokens` requires
 `--speculative-strategy dflash` or a speculative plan with DFlash enabled.
@@ -352,6 +372,25 @@ catalog can select a compatible DFlash draft. The resolver uses target
 metadata and the actual runtime backend, and verifies the chosen draft.
 When `HF_HUB_OFFLINE=1` or `--print-effective-config` is set, draft preparation
 only considers cached assets. Explicit speculative options take precedence.
+
+A context reuses its decode graph while every step has the shape of the one
+before it. Speculative decoding alternates plain steps with verify windows of
+several sizes, and each change of shape builds the graph again. A context
+opened with a speculative plan can keep the graphs of a few other small
+shapes allocated, each in a scheduler of its own, so a step of one of those
+shapes runs without building its graph. It does so where the model's graph
+builder asks for them (Inkling 2 asks for three) and every device shares the
+host's memory; a context without a speculative plan, and a model on a
+discrete GPU, keep the live graph only. The kept graphs hold ubatches of up
+to the plan's largest verify window, 16 tokens at most.
+
+The schedulers of the kept graphs are reserved when the context opens, each
+for the largest ubatch it may hold. Their bytes are part of the compute
+buffer size the context logs and reports, which is what memory planning
+charges after a first load, and decoding adds nothing to them.
+`LLAMA_GRAPH_SLOTS=<n>` overrides the count for every context, up to 8, and
+`LLAMA_GRAPH_SLOTS=0` turns the graphs off. `LLAMA_GRAPH_SLOT_TOKENS=<n>`
+overrides the largest ubatch.
 
 Live K/V precision is independent of weight quantization. Supported explicit
 values are `f16`, `q8_0`, and `q4_0`. Quantized V requires compatible Flash

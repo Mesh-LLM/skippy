@@ -266,6 +266,19 @@ pub(crate) struct SchedulerRuntimeOutcome<T> {
     pub(crate) runtime_lock_hold_ms: f64,
 }
 
+impl<T> SchedulerRuntimeOutcome<T> {
+    /// Time the operation's own work took: from taking the runtime lock to
+    /// its end. Time queued behind earlier operations is not in it.
+    pub(crate) fn executed_us(&self) -> u64 {
+        let micros = self.runtime_lock_hold_ms * 1_000.0;
+        if micros.is_finite() && micros > 0.0 {
+            micros.round() as u64
+        } else {
+            0
+        }
+    }
+}
+
 pub(crate) struct DirectIterationChannel {
     reply: std_mpsc::SyncSender<InferenceResult<SchedulerIterationOutcome>>,
     result: std_mpsc::Receiver<InferenceResult<SchedulerIterationOutcome>>,
@@ -1509,6 +1522,47 @@ impl IterationScheduler {
         result.recv().map_err(|error| {
             InferenceError::backend(format!("iteration scheduler stopped: {error}"))
         })?
+    }
+
+    /// Queues an operation like [`Self::execute_runtime`] and returns at
+    /// once, so the caller can work while it runs. Operations run in the
+    /// order they were queued.
+    pub(crate) fn start_runtime<T>(
+        &self,
+        label: &'static str,
+        operation: impl FnOnce(&mut RuntimeState) -> InferenceResult<T> + Send + 'static,
+    ) -> InferenceResult<PendingRuntime<T>>
+    where
+        T: Send + 'static,
+    {
+        let (operation, result) = runtime_operation(label, operation);
+        self.enqueue_command(
+            SchedulerCommand::ExecuteRuntime(operation),
+            WhenQueueFull::Wait {
+                deadline: None,
+                cancellation: None,
+            },
+        )?;
+        Ok(PendingRuntime { result })
+    }
+}
+
+/// The result of an operation queued with
+/// [`IterationScheduler::start_runtime`]. Dropping it leaves the operation
+/// to run and discards what it returns.
+pub(crate) struct PendingRuntime<T> {
+    result: std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
+}
+
+impl<T> PendingRuntime<T> {
+    /// Waits for the operation and returns its value.
+    pub(crate) fn wait(self) -> InferenceResult<T> {
+        self.result
+            .recv()
+            .map_err(|error| {
+                InferenceError::backend(format!("iteration scheduler stopped: {error}"))
+            })?
+            .map(|outcome| outcome.value)
     }
 }
 
