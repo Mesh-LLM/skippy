@@ -55,3 +55,4 @@
 0055-test-cuda-turbo4-centroids.patch
 0056-perf-cuda-turbo4-centroid-shuffle.patch
 0057-feat-rocm-turbo4-value-cache.patch
+0058-perf-rocm-turbo4-two-value-rows.patch

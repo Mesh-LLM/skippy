@@ -1,0 +1,26 @@
+From 672f655b9085567b2c1207f2bdd325555361aaba Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Mon, 21 Dec 2026 21:41:49 +0000
+Subject: [PATCH] perf(rocm): read two packed Turbo4 rows per wave
+
+---
+ ggml/src/ggml-cuda/fattn-vec.cuh | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-cuda/fattn-vec.cuh b/ggml/src/ggml-cuda/fattn-vec.cuh
+index b51121f..69ce40d 100644
+--- a/ggml/src/ggml-cuda/fattn-vec.cuh
++++ b/ggml/src/ggml-cuda/fattn-vec.cuh
+@@ -79,7 +79,8 @@ static __global__ void flash_attn_ext_vec(
+ #else
+     constexpr int nthreads_KQ_q = type_K == GGML_TYPE_F8_E4M3 && D == 256 && ncols == 2 ? 16 : 4;
+ #endif // RDNA
+-    constexpr int nthreads_V_q  = (D/4 < 32 ? D/4 : 32);
++    // Two groups read independent packed rows while using the wave centroid table.
++    constexpr int nthreads_V_q  = type_V == GGML_TYPE_TURBO4_0 ? 16 : (D/4 < 32 ? D/4 : 32);
+ #else
+     constexpr int nthreads_KQ_q = (D/4 < 32 ? D/4 : 32);
+     constexpr int nthreads_V_q  = (D/4 < 32 ? D/4 : 32);
+-- 
+2.43.0
+
