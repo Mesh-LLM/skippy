@@ -1,0 +1,556 @@
+From 53c1db16331a93862ca516c0213dd0902bafbf4b Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Mon, 21 Dec 2026 19:43:02 +0000
+Subject: [PATCH] feat(rocm): execute Turbo4 value caches on RDNA
+
+---
+ ggml/src/ggml-cuda/convert.cu             |   4 +-
+ ggml/src/ggml-cuda/fattn-common.cuh       |   8 +-
+ ggml/src/ggml-cuda/fattn-vec.cuh          | 173 ++++++++++------------
+ ggml/src/ggml-cuda/fattn.cu               |  13 +-
+ ggml/src/ggml-cuda/ggml-cuda.cu           |  12 +-
+ ggml/src/ggml-cuda/turbo4.cu              |   6 +-
+ ggml/src/ggml-cuda/turbo4.cuh             |  15 +-
+ src/llama-kv-cache.cpp                    |  21 ++-
+ src/skippy/model_load_config.cpp          |   2 +-
+ tests/test-backend-ops-turbo4-centroids.h |  12 +-
+ 10 files changed, 146 insertions(+), 120 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/convert.cu b/ggml/src/ggml-cuda/convert.cu
+index b977a75..191c97b 100644
+--- a/ggml/src/ggml-cuda/convert.cu
++++ b/ggml/src/ggml-cuda/convert.cu
+@@ -555,7 +555,7 @@ to_bf16_cuda_t ggml_get_to_bf16_cuda(ggml_type type) {
+ 
+ to_fp16_cuda_t ggml_get_to_fp16_cuda(ggml_type type) {
+     switch (type) {
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+         case GGML_TYPE_TURBO4_0:
+             return ggml_cuda_turbo4_to_f16;
+ #endif
+@@ -680,7 +680,7 @@ to_fp32_cuda_t ggml_get_to_fp32_cuda(ggml_type type) {
+ 
+ to_fp16_nc_cuda_t ggml_get_to_fp16_nc_cuda(ggml_type type) {
+     switch (type) {
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+         case GGML_TYPE_TURBO4_0:
+             return ggml_cuda_turbo4_to_f16_strided;
+ #endif
+diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
+index 3e1da91..4b5e1fd 100644
+--- a/ggml/src/ggml-cuda/fattn-common.cuh
++++ b/ggml/src/ggml-cuda/fattn-common.cuh
+@@ -971,7 +971,7 @@ constexpr __device__ vec_dot_KQ_t get_vec_dot_KQ() {
+     }
+ }
+ 
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+ template <typename T, int ne>
+ static __device__ __forceinline__ void dequantize_V_turbo4(const void * vx, void * dst, int64_t i0) {
+     const auto & block = static_cast<const block_turbo4_0 *>(vx)[i0/QK_TURBO4];
+@@ -983,8 +983,8 @@ static __device__ __forceinline__ void dequantize_V_turbo4(const void * vx, void
+     for (int i = 0; i < ne/2; ++i) {
+         const uint8_t codes = block.qs[(i0 % QK_TURBO4)/2 + i];
+         const float2 pair = make_float2(
+-            norm*__shfl_sync(0xffffffff, centroid, codes & 15),
+-            norm*__shfl_sync(0xffffffff, centroid, codes >> 4));
++            norm*ggml_cuda_shfl(centroid, codes & 15, WARP_SIZE),
++            norm*ggml_cuda_shfl(centroid, codes >> 4, WARP_SIZE));
+         if constexpr (std::is_same_v<T, half>) {
+             static_cast<half2 *>(dst)[i] = __float22half2_rn(pair);
+         } else {
+@@ -1012,7 +1012,7 @@ constexpr __device__ dequantize_V_t get_dequantize_V() {
+         return dequantize_V_bf16<float, ne>;
+     } else if constexpr (type_V == GGML_TYPE_F8_E4M3) {
+         return dequantize_V_f8_e4m3<T, ne>;
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+     } else if constexpr (type_V == GGML_TYPE_TURBO4_0) {
+         return dequantize_V_turbo4<T, ne>;
+ #endif
+diff --git a/ggml/src/ggml-cuda/fattn-vec.cuh b/ggml/src/ggml-cuda/fattn-vec.cuh
+index bbe6901..b51121f 100644
+--- a/ggml/src/ggml-cuda/fattn-vec.cuh
++++ b/ggml/src/ggml-cuda/fattn-vec.cuh
+@@ -98,10 +98,14 @@ static __global__ void flash_attn_ext_vec(
+     constexpr vec_dot_KQ_t vec_dot_KQ = get_vec_dot_KQ<type_K, D, nthreads_KQ>();
+     constexpr bool Q_q8_1 = type_K != GGML_TYPE_F16 && type_K != GGML_TYPE_BF16 && type_K != GGML_TYPE_F8_E4M3;
+ #ifdef V_DOT2_F32_F16_AVAILABLE
+-    constexpr dequantize_V_t dequantize_V = get_dequantize_V<type_V, half,  V_rows_per_thread>();
++    // Turbo4 decode honors the FP32 accumulation requested by Skippy.
++    constexpr bool use_half_V = type_V != GGML_TYPE_TURBO4_0;
+ #else
+-    constexpr dequantize_V_t dequantize_V = get_dequantize_V<type_V, float, V_rows_per_thread>();
+-#endif // V_DOT2_F32_F16_AVAILABLE
++    constexpr bool use_half_V = false;
++#endif
++    using value_type = std::conditional_t<use_half_V, half, float>;
++    using value_pair = std::conditional_t<use_half_V, half2, float2>;
++    constexpr dequantize_V_t dequantize_V = get_dequantize_V<type_V, value_type, V_rows_per_thread>();
+ 
+     const int ic0 = blockIdx.x * ncols; // Index of the Q/QKV column to work on.
+ 
+@@ -124,13 +128,8 @@ static __global__ void flash_attn_ext_vec(
+ 
+     constexpr int ne_KQ      = ncols*D;
+     constexpr int ne_combine = nwarps*V_cols_per_iter*D;
+-#ifdef V_DOT2_F32_F16_AVAILABLE
+-    half2            VKQ[ncols][(D/2)/nthreads_V] = {{{0.0f, 0.0f}}};
+-    __shared__ half   KQ[ne_KQ > ne_combine ? ne_KQ : ne_combine];
+-#else
+-    float2           VKQ[ncols][(D/2)/nthreads_V] = {{{0.0f, 0.0f}}};
+-    __shared__ float  KQ[ne_KQ > ne_combine ? ne_KQ : ne_combine];
+-#endif // V_DOT2_F32_F16_AVAILABLE
++    value_pair VKQ[ncols][(D/2)/nthreads_V] = {{{0.0f, 0.0f}}};
++    __shared__ value_type KQ[ne_KQ > ne_combine ? ne_KQ : ne_combine];
+ 
+     float KQ_max[ncols];
+     float KQ_sum[ncols];
+@@ -338,19 +337,15 @@ static __global__ void flash_attn_ext_vec(
+             KQ_sum[j] = KQ_sum[j]*KQ_max_scale + KQ_reg[j];
+             KQ[j*nthreads + tid] = KQ_reg[j];
+ 
+-#ifdef V_DOT2_F32_F16_AVAILABLE
+-            const half2 KQ_max_scale_h2 = make_half2(KQ_max_scale, KQ_max_scale);
+-#pragma unroll
+-            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V) {
+-                VKQ[j][i_VKQ_0/nthreads_V] *= KQ_max_scale_h2;
+-            }
+-#else
+ #pragma unroll
+-            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V) {
+-                VKQ[j][i_VKQ_0/nthreads_V].x *= KQ_max_scale;
+-                VKQ[j][i_VKQ_0/nthreads_V].y *= KQ_max_scale;
++            for (int i = 0; i < (D/2)/nthreads_V; ++i) {
++                if constexpr (use_half_V) {
++                    VKQ[j][i] *= make_half2(KQ_max_scale, KQ_max_scale);
++                } else {
++                    VKQ[j][i].x *= KQ_max_scale;
++                    VKQ[j][i].y *= KQ_max_scale;
++                }
+             }
+-#endif // V_DOT2_F32_F16_AVAILABLE
+         }
+ 
+         ggml_cuda_syncwarp(); // Needed for KQ synchronization.
+@@ -360,56 +355,56 @@ static __global__ void flash_attn_ext_vec(
+             const int k = threadIdx.y*WARP_SIZE + k0 + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V);
+             const char * V_row = V + (use_kv_rows ? int64_t(max(rows[k_VKQ_0 + k], 0))*s21 : k*s21);
+ 
+-#ifdef V_DOT2_F32_F16_AVAILABLE
+-            half2 KQ_k[ncols];
++            if constexpr (use_half_V) {
++                half2 KQ_k[ncols];
+ #pragma unroll
+-            for (int j = 0; j < ncols; ++j) {
+-                KQ_k[j] = __half2half2(KQ[j*nthreads + k]);
+-            }
+-#pragma unroll
+-            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
+-                half2 tmp[V_rows_per_thread/2];
+-                if constexpr (type_V == GGML_TYPE_BF16) {
+-                    float2 tmp_f[V_rows_per_thread/2];
+-                    dequantize_V(V_row, tmp_f,
+-                        2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
++                for (int j = 0; j < ncols; ++j) {
++                    KQ_k[j] = __half2half2(KQ[j*nthreads + k]);
++                }
+ #pragma unroll
+-                    for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
+-                        tmp[i_VKQ_1] = __float22half2_rn(tmp_f[i_VKQ_1]);
++                for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
++                    half2 tmp[V_rows_per_thread/2];
++                    if constexpr (type_V == GGML_TYPE_BF16) {
++                        float2 tmp_f[V_rows_per_thread/2];
++                        dequantize_V(V_row, tmp_f,
++                            2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
++#pragma unroll
++                        for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
++                            tmp[i_VKQ_1] = __float22half2_rn(tmp_f[i_VKQ_1]);
++                        }
++                    } else {
++                        dequantize_V(V_row, tmp,
++                            2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
+                     }
+-                } else {
+-                    dequantize_V(V_row, tmp,
+-                        2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
+-                }
+ #pragma unroll
+-                for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
++                    for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
+ #pragma unroll
+-                    for (int j = 0; j < ncols; ++j) {
+-                        VKQ[j][i_VKQ_0/nthreads_V + i_VKQ_1] += tmp[i_VKQ_1]*KQ_k[j];
++                        for (int j = 0; j < ncols; ++j) {
++                            VKQ[j][i_VKQ_0/nthreads_V + i_VKQ_1] += tmp[i_VKQ_1]*KQ_k[j];
++                        }
+                     }
+                 }
+-            }
+-#else
+-            float KQ_k[ncols];
++            } else {
++                float KQ_k[ncols];
+ #pragma unroll
+-            for (int j = 0; j < ncols; ++j) {
+-                KQ_k[j] = KQ[j*nthreads + k];
+-            }
++                for (int j = 0; j < ncols; ++j) {
++                    KQ_k[j] = KQ[j*nthreads + k];
++                }
+ #pragma unroll
+-            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
+-                float2 tmp[V_rows_per_thread/2];
+-                dequantize_V(V_row, tmp,
+-                    2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
++                for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
++                    float2 tmp[V_rows_per_thread/2];
++                    dequantize_V(V_row, tmp,
++                        2*i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*V_rows_per_thread);
+ #pragma unroll
+-                for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
++                    for (int i_VKQ_1 = 0; i_VKQ_1 < V_rows_per_thread/2; ++i_VKQ_1) {
+ #pragma unroll
+-                    for (int j = 0; j < ncols; ++j) {
+-                        VKQ[j][i_VKQ_0/nthreads_V + i_VKQ_1].x += tmp[i_VKQ_1].x*KQ_k[j];
+-                        VKQ[j][i_VKQ_0/nthreads_V + i_VKQ_1].y += tmp[i_VKQ_1].y*KQ_k[j];
++                        for (int j = 0; j < ncols; ++j) {
++                            VKQ[j][i_VKQ_0/nthreads_V + i_VKQ_1].x += tmp[i_VKQ_1].x*KQ_k[j];
++                            VKQ[j][i_VKQ_0/nthreads_V + i_VKQ_1].y += tmp[i_VKQ_1].y*KQ_k[j];
++                        }
+                     }
+                 }
+             }
+-#endif // V_DOT2_F32_F16_AVAILABLE
+         }
+ 
+         ggml_cuda_syncwarp(); // Needed for KQ synchronization.
+@@ -432,19 +427,15 @@ static __global__ void flash_attn_ext_vec(
+ 
+             KQ_sum[j] = KQ_sum[j]*KQ_max_scale + (threadIdx.x == 0 ? expf(sink - KQ_max[j]) : 0.0f);
+ 
+-#ifdef V_DOT2_F32_F16_AVAILABLE
+-            const half2 KQ_max_scale_h2 = make_half2(KQ_max_scale, KQ_max_scale);
+ #pragma unroll
+-            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V) {
+-                VKQ[j][i_VKQ_0/nthreads_V] *= KQ_max_scale_h2;
+-            }
+-#else
+-#pragma unroll
+-            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V) {
+-                VKQ[j][i_VKQ_0/nthreads_V].x *= KQ_max_scale;
+-                VKQ[j][i_VKQ_0/nthreads_V].y *= KQ_max_scale;
++            for (int i = 0; i < (D/2)/nthreads_V; ++i) {
++                if constexpr (use_half_V) {
++                    VKQ[j][i] *= make_half2(KQ_max_scale, KQ_max_scale);
++                } else {
++                    VKQ[j][i].x *= KQ_max_scale;
++                    VKQ[j][i].y *= KQ_max_scale;
++                }
+             }
+-#endif // V_DOT2_F32_F16_AVAILABLE
+         }
+     }
+ 
+@@ -479,38 +470,38 @@ static __global__ void flash_attn_ext_vec(
+         const float kqmax_scale = expf(KQ_max[j_VKQ] - kqmax_new);
+         KQ_max[j_VKQ] = kqmax_new;
+ 
+-#ifdef V_DOT2_F32_F16_AVAILABLE
+-        half2 * VKQ_tmp = (half2 *) KQ + threadIdx.y*(V_cols_per_iter*D/2)
+-            + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V)*(D/2);
++        if constexpr (use_half_V) {
++            half2 * VKQ_tmp = (half2 *) KQ + threadIdx.y*(V_cols_per_iter*D/2)
++                + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V)*(D/2);
+ 
+-        const half2 kqmax_scale_h2 = make_half2(kqmax_scale, kqmax_scale);
++            const half2 kqmax_scale_h2 = make_half2(kqmax_scale, kqmax_scale);
+ #pragma unroll
+-        for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V) {
+-            VKQ[j_VKQ][i_VKQ_0/nthreads_V] *= kqmax_scale_h2;
+-        }
++            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V) {
++                VKQ[j_VKQ][i_VKQ_0/nthreads_V] *= kqmax_scale_h2;
++            }
+ #pragma unroll
+-        for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
+-            const int i_VKQ = i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*(V_rows_per_thread/2);
++            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
++                const int i_VKQ = i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*(V_rows_per_thread/2);
+ 
+-            ggml_cuda_memcpy_1<V_rows_per_thread*sizeof(half)>(VKQ_tmp + i_VKQ, &VKQ[j_VKQ][i_VKQ_0/nthreads_V]);
+-        }
+-#else
+-        float2 * VKQ_tmp = (float2 *) KQ + threadIdx.y*(V_cols_per_iter*D/2)
+-            + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V)*(D/2);
++                ggml_cuda_memcpy_1<V_rows_per_thread*sizeof(half)>(VKQ_tmp + i_VKQ, &VKQ[j_VKQ][i_VKQ_0/nthreads_V]);
++            }
++        } else {
++            float2 * VKQ_tmp = (float2 *) KQ + threadIdx.y*(V_cols_per_iter*D/2)
++                + (nthreads_V == WARP_SIZE ? 0 : threadIdx.x / nthreads_V)*(D/2);
+ 
+ #pragma unroll
+-        for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V) {
+-            VKQ[j_VKQ][i_VKQ_0/nthreads_V].x *= kqmax_scale;
+-            VKQ[j_VKQ][i_VKQ_0/nthreads_V].y *= kqmax_scale;
+-        }
++            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V) {
++                VKQ[j_VKQ][i_VKQ_0/nthreads_V].x *= kqmax_scale;
++                VKQ[j_VKQ][i_VKQ_0/nthreads_V].y *= kqmax_scale;
++            }
+ #pragma unroll
+-        for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
+-            const int i_VKQ = i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*(V_rows_per_thread/2);
++            for (int i_VKQ_0 = 0; i_VKQ_0 < D/2; i_VKQ_0 += nthreads_V*V_rows_per_thread/2) {
++                const int i_VKQ = i_VKQ_0 + (nthreads_V == WARP_SIZE ? threadIdx.x : threadIdx.x % nthreads_V)*(V_rows_per_thread/2);
+ 
+-            ggml_cuda_memcpy_1<V_rows_per_thread/2*sizeof(float)>(VKQ_tmp + i_VKQ,                       &VKQ[j_VKQ][i_VKQ_0/nthreads_V]);
+-            ggml_cuda_memcpy_1<V_rows_per_thread/2*sizeof(float)>(VKQ_tmp + i_VKQ + V_rows_per_thread/4, &VKQ[j_VKQ][i_VKQ_0/nthreads_V + V_rows_per_thread/4]);
++                ggml_cuda_memcpy_1<V_rows_per_thread/2*sizeof(float)>(VKQ_tmp + i_VKQ,                       &VKQ[j_VKQ][i_VKQ_0/nthreads_V]);
++                ggml_cuda_memcpy_1<V_rows_per_thread/2*sizeof(float)>(VKQ_tmp + i_VKQ + V_rows_per_thread/4, &VKQ[j_VKQ][i_VKQ_0/nthreads_V + V_rows_per_thread/4]);
++            }
+         }
+-#endif // V_DOT2_F32_F16_AVAILABLE
+ 
+         KQ_sum[j_VKQ] *= kqmax_scale;
+         KQ_sum[j_VKQ] = warp_reduce_sum<WARP_SIZE, true>(KQ_sum[j_VKQ]);
+diff --git a/ggml/src/ggml-cuda/fattn.cu b/ggml/src/ggml-cuda/fattn.cu
+index 301be13..58abf79 100644
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -452,13 +452,13 @@ static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, gg
+ typedef void (* fattn_vec_case_t)(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+ 
+ // Vector kernel for the given head size and K/V types, nullptr if its template instance was not compiled:
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+ extern DECL_FATTN_VEC_CASE(128, GGML_TYPE_Q8_0, GGML_TYPE_TURBO4_0);
+ #endif
+ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, const ggml_type type_K_in, const ggml_type type_V_in) {
+     const ggml_type type_K = type_K_in == GGML_TYPE_F32 ? GGML_TYPE_F16 : type_K_in;
+     const ggml_type type_V = type_V_in == GGML_TYPE_F32 ? GGML_TYPE_F16 : type_V_in;
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+     if (head_size == QK_TURBO4 && type_K == GGML_TYPE_Q8_0 && type_V == GGML_TYPE_TURBO4_0) {
+         return ggml_cuda_flash_attn_ext_vec_case<128, GGML_TYPE_Q8_0, GGML_TYPE_TURBO4_0>;
+     }
+@@ -678,8 +678,8 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+     }
+ 
+     if (V->type == GGML_TYPE_TURBO4_0) {
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+-        if (K->type != GGML_TYPE_Q8_0 || Q->ne[0] != QK_TURBO4 ||
++#if !defined(GGML_USE_MUSA)
++        if (!ggml_cuda_turbo4_supported(device) || K->type != GGML_TYPE_Q8_0 || Q->ne[0] != QK_TURBO4 ||
+                 V->ne[0] != QK_TURBO4 || kv_rows || ggml_flash_attn_ext_has_indexed_bias(dst)) {
+             return BEST_FATTN_KERNEL_NONE;
+         }
+@@ -768,6 +768,11 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
+     const best_fattn_kernel tile_kernel = Q->ne[0] == 576 && gqa_ratio % 4 != 0 ? BEST_FATTN_KERNEL_NONE : BEST_FATTN_KERNEL_TILE;
+ 
+ #ifdef GGML_USE_HIP
++    // Turbo4 uses FP32 accumulation in the packed vector kernel.
++    if (V->type == GGML_TYPE_TURBO4_0 && can_use_vector_kernel && Q->ne[1] <= 2) {
++        return BEST_FATTN_KERNEL_VEC;
++    }
++
+     // Honor GGML_PREC_F32 on ROCm/HIP (requested by verifiable inference receipts)
+     // via the tile kernel's f32 VKQ accumulation path. RDNA3 WMMA and VEC kernels
+     // accumulate VKQ in f16 (drifting past the attention combine tolerance on long
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 899f5cc..a615b65 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -2712,7 +2712,7 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+             ggml_cuda_op_get_rows_back(ctx, dst);
+             break;
+         case GGML_OP_SET_ROWS:
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+             if (dst->type == GGML_TYPE_TURBO4_0) {
+                 ggml_cuda_set_rows_turbo4(ctx, dst);
+                 break;
+@@ -2720,7 +2720,7 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
+ #endif
+             ggml_cuda_op_set_rows(ctx, dst);
+             break;
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+         case GGML_OP_TURBO_WHT:
+             ggml_cuda_op_turbo_wht(ctx, dst);
+             break;
+@@ -4569,15 +4569,17 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
+             return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->ne[2] == 1 && op->ne[3] == 1;
+         case GGML_OP_TURBO_WHT:
+ #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+-            return op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[0]);
++            return ggml_cuda_turbo4_supported(dev_ctx->device) &&
++                op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[0]);
+ #else
+             return false;
+ #endif
+         case GGML_OP_SET_ROWS:
+             {
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+                 if (op->type == GGML_TYPE_TURBO4_0) {
+-                    return op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous_rows(op->src[0]) &&
++                    return ggml_cuda_turbo4_supported(dev_ctx->device) &&
++                        op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous_rows(op->src[0]) &&
+                         (op->src[1]->type == GGML_TYPE_I64 || op->src[1]->type == GGML_TYPE_I32);
+                 }
+ #endif
+diff --git a/ggml/src/ggml-cuda/turbo4.cu b/ggml/src/ggml-cuda/turbo4.cu
+index 02fd608..7df9fbd 100644
+--- a/ggml/src/ggml-cuda/turbo4.cu
++++ b/ggml/src/ggml-cuda/turbo4.cu
+@@ -1,6 +1,6 @@
+ #include "turbo4.cuh"
+ 
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+ #include "fattn-vec.cuh"
+ 
+ static __device__ __constant__ float signs_1[QK_TURBO4] = GGML_TURBO4_SIGNS_1;
+@@ -20,8 +20,8 @@ static __device__ __forceinline__ float4 turbo4_transform(float4 x, int lane, bo
+ #pragma unroll
+     for (int step = 1; step < WARP_SIZE; step *= 2) {
+         const float4 peer = make_float4(
+-                __shfl_xor_sync(0xffffffff, x.x, step), __shfl_xor_sync(0xffffffff, x.y, step),
+-                __shfl_xor_sync(0xffffffff, x.z, step), __shfl_xor_sync(0xffffffff, x.w, step));
++                ggml_cuda_shfl_xor(x.x, step, WARP_SIZE), ggml_cuda_shfl_xor(x.y, step, WARP_SIZE),
++                ggml_cuda_shfl_xor(x.z, step, WARP_SIZE), ggml_cuda_shfl_xor(x.w, step, WARP_SIZE));
+         const float sign = lane & step ? -1.0f : 1.0f;
+         x = make_float4(peer.x + sign*x.x, peer.y + sign*x.y,
+                         peer.z + sign*x.z, peer.w + sign*x.w);
+diff --git a/ggml/src/ggml-cuda/turbo4.cuh b/ggml/src/ggml-cuda/turbo4.cuh
+index 10c2f72..ce6ae9e 100644
+--- a/ggml/src/ggml-cuda/turbo4.cuh
++++ b/ggml/src/ggml-cuda/turbo4.cuh
+@@ -2,9 +2,22 @@
+ 
+ #include "common.cuh"
+ 
+-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
++#if !defined(GGML_USE_MUSA)
+ #include "../ggml-turbo4-tables.h"
+ 
++inline bool ggml_cuda_turbo4_supported(int device) {
++#if defined(GGML_USE_HIP) && defined(GGML_CUDA_NO_FA)
++    GGML_UNUSED(device);
++    return false;
++#elif defined(GGML_USE_HIP)
++    const auto & info = ggml_cuda_info().devices[device];
++    return GGML_CUDA_CC_IS_RDNA(info.cc) && info.warp_size == WARP_SIZE;
++#else
++    GGML_UNUSED(device);
++    return true;
++#endif
++}
++
+ static __device__ __constant__ float turbo4_centroids[16] = GGML_TURBO4_CENTROIDS;
+ 
+ static __device__ __forceinline__ float2 turbo4_decode_pair(uint8_t codes, float norm) {
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 09b6ec2..19567d2 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -198,6 +198,8 @@ llama_kv_cache::llama_kv_cache(
+         }
+     };
+     std::map<ggml_backend_buffer_type_t, ggml_context_ptr, ggml_backend_buft_comparator> ctx_map;
++    ggml_context_ptr turbo4_probe_ctx;
++    ggml_tensor * turbo4_probe = nullptr;
+ 
+     // create a context for each buffer type
+     auto ctx_for_buft = [&](ggml_backend_buffer_type_t buft) -> ggml_context * {
+@@ -310,13 +312,26 @@ llama_kv_cache::llama_kv_cache(
+                     if (hparams.n_embd_head_k(il) != 128 || hparams.n_embd_head_v(il) != 128) {
+                         throw std::runtime_error("Metal Turbo4 attention requires Q, K, and V head widths of 128");
+                     }
+-                } else if (strcmp(backend, "CUDA") == 0) {
++                } else if (strcmp(backend, "CUDA") == 0 || strcmp(backend, "ROCm") == 0) {
+                     if (type_k != GGML_TYPE_Q8_0 ||
+                             hparams.n_embd_head_k(il) != 128 || hparams.n_embd_head_v(il) != 128) {
+-                        throw std::runtime_error("CUDA Turbo4 attention requires Q8_0 keys and Q, K, and V head widths of 128");
++                        throw std::runtime_error(std::string(backend) + " Turbo4 attention requires Q8_0 keys and Q, K, and V head widths of 128");
++                    }
++                    if (strcmp(backend, "ROCm") == 0) {
++                        if (!turbo4_probe) {
++                            turbo4_probe_ctx.reset(ggml_init({2*ggml_tensor_overhead(), nullptr, true}));
++                            if (!turbo4_probe_ctx) {
++                                throw std::runtime_error("failed to allocate a Turbo4 support probe");
++                            }
++                            auto * row = ggml_new_tensor_1d(turbo4_probe_ctx.get(), GGML_TYPE_F32, 128);
++                            turbo4_probe = ggml_turbo_wht(turbo4_probe_ctx.get(), row, 1, 128, nullptr);
++                        }
++                        if (!ggml_backend_dev_supports_op(dev, turbo4_probe)) {
++                            throw std::runtime_error("ROCm Turbo4 requires an RDNA GPU with wave32 support");
++                        }
+                     }
+                 } else if (strcmp(backend, "CPU") != 0) {
+-                    throw std::runtime_error("Turbo4 V cache requires CPU, CUDA, or Metal placement");
++                    throw std::runtime_error("Turbo4 V cache requires CPU, CUDA, Metal, or ROCm placement");
+                 }
+             }
+             buft = ggml_backend_dev_buffer_type(dev);
+diff --git a/src/skippy/model_load_config.cpp b/src/skippy/model_load_config.cpp
+index 2ae4b7a..1394bfb 100644
+--- a/src/skippy/model_load_config.cpp
++++ b/src/skippy/model_load_config.cpp
+@@ -103,7 +103,7 @@ enum skippy_status skippy_apply_selected_backend_device(
+     const std::string device_name(config->selected_backend_device);
+     if (device_name == "CPU" || device_name == "CPU0") {
+         if (config->cache_type_v == GGML_TYPE_TURBO4_0) {
+-            skippy_set_error(out_error, SKIPPY_STATUS_INVALID_ARGUMENT, "Turbo4 values require CUDA or Metal placement; the selected device is CPU");
++            skippy_set_error(out_error, SKIPPY_STATUS_INVALID_ARGUMENT, "Turbo4 values require CUDA, Metal, or ROCm placement; the selected device is CPU");
+             return SKIPPY_STATUS_INVALID_ARGUMENT;
+         }
+         params.devices = nullptr;
+diff --git a/tests/test-backend-ops-turbo4-centroids.h b/tests/test-backend-ops-turbo4-centroids.h
+index 022d7d7..c32bcd7 100644
+--- a/tests/test-backend-ops-turbo4-centroids.h
++++ b/tests/test-backend-ops-turbo4-centroids.h
+@@ -13,7 +13,7 @@ struct test_turbo4_centroids : public test_case {
+     ggml_tensor * output = nullptr;
+     std::vector<uint8_t> packed_before;
+     bool target_metal = false;
+-    bool target_cuda = false;
++    bool target_cuda_or_rocm = false;
+     bool target_supported = false;
+ 
+     test_turbo4_centroids(ggml_type key_type, int gqa, int64_t kv, bool permuted, int norm_set)
+@@ -61,8 +61,8 @@ struct test_turbo4_centroids : public test_case {
+         GGML_ASSERT(device);
+         const char * backend = ggml_backend_reg_name(ggml_backend_dev_backend_reg(device));
+         target_metal = strcmp(backend, "MTL") == 0;
+-        target_cuda = strcmp(backend, "CUDA") == 0;
+-        target_supported = target_metal || target_cuda || strcmp(backend, "CPU") == 0;
++        target_cuda_or_rocm = strcmp(backend, "CUDA") == 0 || strcmp(backend, "ROCm") == 0;
++        target_supported = target_metal || target_cuda_or_rocm || strcmp(backend, "CPU") == 0;
+         GGML_ASSERT(ggml_row_size(GGML_TYPE_TURBO4_0, width) == 66);
+         for (int64_t h = 0; h < kv_heads; ++h) {
+             for (int64_t t = 0; t < kv; ++t) {
+@@ -128,12 +128,12 @@ struct test_turbo4_centroids : public test_case {
+                     // CUDA tile/MMA can round V and its weighted product to F16
+                     // before softmax normalization. The single selected entry
+                     // has weight 1/8 before normalization.
+-                    const float cuda_error = fabsf(full)*0x1p-10f + 0x1p-21f;
+-                    const bool cuda_match = target_cuda && fabsf(a[i] - full) <= cuda_error;
++                    const float gpu_error = fabsf(full)*0x1p-10f + 0x1p-21f;
++                    const bool gpu_match = target_cuda_or_rocm && fabsf(a[i] - full) <= gpu_error;
+                     if (!std::isfinite(b[i]) || b[i] != full) {
+                         ++cpu_mismatches;
+                     }
+-                    if (!std::isfinite(a[i]) || (a[i] != expected && !cuda_match)) {
++                    if (!std::isfinite(a[i]) || (a[i] != expected && !gpu_match)) {
+                         ++mismatches[phase];
+                         const bool edge = (norm > 0 && norm < 0x0400) || (half != 0.0f && fabsf(half) < 0x1p-14f);
+                         boundary[phase] += edge;
+-- 
+2.43.0
+

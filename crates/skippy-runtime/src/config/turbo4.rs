@@ -25,7 +25,9 @@ pub(super) fn validate_layout(config: &RuntimeConfig) -> Result<(), &'static str
         config.selected_backend_device.as_deref(),
         Some("CPU" | "CPU0")
     ) {
-        return Err("Turbo4 values require CUDA or Metal placement; the selected device is CPU");
+        return Err(
+            "Turbo4 values require CUDA, Metal, or ROCm placement; the selected device is CPU",
+        );
     }
     if config.split_mode == SplitMode::Tensor {
         return Err("Turbo4 values do not support tensor splitting");
