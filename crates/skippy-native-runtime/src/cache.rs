@@ -6,7 +6,9 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 /// Relative path of the hardware benchmark executable shipped by GPU runtimes.
@@ -386,27 +388,41 @@ impl NativeRuntimeCache {
                 target.display()
             )
         };
-        if target.try_exists()? {
+        let existing = || {
             let existing = installed_runtime_from_dir(&target)
                 .with_context(collision)?
                 .with_context(collision)?;
             anyhow::ensure!(existing.manifest == manifest, "{}", collision());
-            return Ok(existing);
+            Ok(existing)
+        };
+        if target.try_exists()? {
+            return existing();
         }
         self.ensure_runtime_parent(&target)?;
-        // Claim this entry atomically: a concurrent installer must not be overwritten.
-        fs::create_dir(&target).with_context(collision)?;
-        let result = (|| {
-            copy_dir_recursive(source_dir, &target)?;
-            installed_runtime_from_dir(&target)?
-                .context("installed native runtime manifest missing")
-        })();
-        if result.is_err() {
-            fs::remove_dir_all(&target).with_context(|| {
-                format!("clean failed runtime installation {}", target.display())
-            })?;
+        // Copy next to the entry and rename it into place, so an install that is
+        // killed halfway never leaves a partial entry under the final name. The
+        // copy sits one level down: a cache scan skips a directory without a
+        // manifest of its own.
+        let staging = create_staging_dir(&target)?;
+        let staged = staging.join("runtime");
+        let result = copy_dir_recursive(source_dir, &staged)
+            .and_then(|()| {
+                installed_runtime_from_dir(&staged)?
+                    .context("installed native runtime manifest missing")
+            })
+            .and_then(|_| {
+                rename_into_place(&staged, &target)
+                    .with_context(|| format!("move native runtime to {}", target.display()))
+            });
+        // A leftover copy only costs disk space: it must not fail an install
+        // that succeeded, nor hide why one failed.
+        let _ = fs::remove_dir_all(&staging);
+        match result? {
+            // A concurrent installer got there first and is not overwritten.
+            Renamed::TargetExists => existing(),
+            Renamed::Moved => installed_runtime_from_dir(&target)?
+                .context("installed native runtime manifest missing"),
         }
-        result
     }
 
     pub fn remove(&self, release_version: &str, native_runtime_id: &str) -> Result<bool> {
@@ -515,6 +531,63 @@ fn installed_in_version_dir(version_dir: &Path) -> Result<Vec<InstalledNativeRun
     }
     installed.sort_by(|left, right| left.native_runtime_id.cmp(&right.native_runtime_id));
     Ok(installed)
+}
+
+/// How long a rename may be refused before the install fails. On Windows a
+/// scanner that has a freshly copied library open blocks its directory briefly.
+const RENAME_PATIENCE: Duration = Duration::from_secs(10);
+
+enum Renamed {
+    Moved,
+    TargetExists,
+}
+
+fn create_staging_dir(target: &Path) -> Result<PathBuf> {
+    let parent = target
+        .parent()
+        .context("native runtime cache entry has no parent")?;
+    let name = target
+        .file_name()
+        .context("native runtime cache entry has no name")?
+        .to_string_lossy();
+    let mut attempt = 0_u32;
+    loop {
+        let staging = parent.join(format!(".{name}.incoming-{}-{attempt}", std::process::id()));
+        match fs::create_dir(&staging) {
+            Ok(()) => return Ok(staging),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < 1000 => {
+                attempt += 1;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("create {}", staging.display()));
+            }
+        }
+    }
+}
+
+fn rename_into_place(staged: &Path, target: &Path) -> std::io::Result<Renamed> {
+    let deadline = Instant::now() + RENAME_PATIENCE;
+    loop {
+        if target.try_exists()? {
+            return Ok(Renamed::TargetExists);
+        }
+        match fs::rename(staged, target) {
+            Ok(()) => return Ok(Renamed::Moved),
+            Err(error) => {
+                let retry = matches!(
+                    error.kind(),
+                    ErrorKind::PermissionDenied
+                        | ErrorKind::ResourceBusy
+                        | ErrorKind::AlreadyExists
+                        | ErrorKind::DirectoryNotEmpty
+                );
+                if !retry || Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
 }
 
 fn copy_dir_recursive(source: &Path, target: &Path) -> Result<()> {
@@ -629,6 +702,48 @@ mod tests {
             fs::read(installed.path.join("lib/libmeshllm_ffi.so")).unwrap(),
             b"native runtime"
         );
+    }
+
+    #[test]
+    fn an_interrupted_install_does_not_block_the_next_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("bundle");
+        write_runtime(&source, "0.68.0", "meshllm-native-runtime-linux-x86_64-cpu");
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        let target = cache.runtime_dir("0.68.0", "meshllm-native-runtime-linux-x86_64-cpu");
+        // What a process killed during the copy leaves behind.
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let abandoned = create_staging_dir(&target).unwrap();
+        copy_dir_recursive(&source, &abandoned.join("runtime")).unwrap();
+
+        assert!(cache.installed().unwrap().is_empty());
+        assert!(cache.installed_for_version("0.68.0").unwrap().is_empty());
+        let installed = cache.install_from_dir(&source).unwrap();
+
+        assert_eq!(installed.path, target);
+        assert_eq!(cache.installed().unwrap().len(), 1);
+        // Only the abandoned copy is left: this install cleaned up its own.
+        let staging = fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().path() != target)
+            .count();
+        assert_eq!(staging, 1);
+    }
+
+    #[test]
+    fn a_rename_never_replaces_an_entry_that_appeared_meanwhile() {
+        let temp = tempfile::tempdir().unwrap();
+        let staged = temp.path().join("staged");
+        let target = temp.path().join("target");
+        fs::create_dir(&staged).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("theirs"), "kept").unwrap();
+
+        assert!(matches!(
+            rename_into_place(&staged, &target).unwrap(),
+            Renamed::TargetExists
+        ));
+        assert_eq!(fs::read_to_string(target.join("theirs")).unwrap(), "kept");
     }
 
     #[test]

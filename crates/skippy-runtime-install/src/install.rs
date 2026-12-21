@@ -445,6 +445,9 @@ async fn download_and_install_runtime(
     cache.install_from_dir(&bundle_dir)
 }
 
+/// How long the server may stay silent before a runtime download fails.
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+
 async fn download_runtime_archive(
     url: &str,
     path: &Path,
@@ -454,7 +457,10 @@ async fn download_runtime_archive(
     verify_download_policy_before_fetch(artifact, options.verification_policy)?;
     let diagnostic_url = crate::manifest::url_without_query(url);
     let response = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
+        // A CUDA archive takes longer than any fixed total on a slow line, so
+        // only a server that stops sending ends the download.
+        .connect_timeout(DOWNLOAD_STALL_TIMEOUT)
+        .read_timeout(DOWNLOAD_STALL_TIMEOUT)
         .build()
         .context("build native runtime download HTTP client")?
         .get(url)
