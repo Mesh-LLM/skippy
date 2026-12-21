@@ -66,6 +66,42 @@ pub fn local_native_runtime_install(
     ))
 }
 
+/// Why the runtime these options select leaves a detected GPU unused, when it
+/// does. A runtime already in the cache satisfies startup, so a CPU runtime
+/// installed earlier would otherwise keep a GPU idle without a word. Any
+/// failure only means no warning.
+pub fn unused_gpu_warning(args: &NativeRuntimeOptions) -> Option<String> {
+    let selected = local_native_runtime_install(args).ok()?;
+    let selection = RuntimeSelection::parse(args.selection.as_deref()).ok()?;
+    let release = args
+        .release
+        .as_deref()
+        .unwrap_or(skippy_native_runtime::runtime_release_version());
+    let cache = NativeRuntimeCache::new(args.cache_dir.as_ref()?);
+    let artifacts =
+        discover_local_native_runtimes_in(&args.bundle_dirs, &cache, release, |runtime| {
+            runtime.release_version == release
+        })
+        .ok()?
+        .into_iter()
+        .map(|runtime| runtime.manifest.runtime)
+        .collect::<Vec<_>>();
+    skippy_native_runtime::describe_unused_gpus(
+        &artifacts,
+        &host_runtime_profile(),
+        release,
+        Some(&current_skippy_abi_version()),
+        &selection,
+        &selected.manifest.runtime,
+    )
+    .map(|reason| {
+        format!(
+            "{reason}; using the {} runtime instead. Try `skippy runtime install`, or `skippy runtime list --available` to see every runtime.",
+            selected.manifest.runtime.backend.kind
+        )
+    })
+}
+
 /// Load the selected native libraries before any stage or tokenizer native call.
 /// Runtime acquisition is explicit; this entry point never downloads automatically.
 #[cfg(feature = "dynamic-native-runtime")]

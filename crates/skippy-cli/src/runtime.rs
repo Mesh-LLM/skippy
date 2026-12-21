@@ -46,12 +46,14 @@ pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<
             "path": plan.root,
         })
     });
+    let unused_gpu = skippy_api::native_runtime::unused_gpu_warning(options);
     let issue = runtime.err().map(|error| format!("{error:#}"));
     let model_cache = skippy_commands::models::model_cache_dir();
     let mut report = serde_json::json!({
         "hardware": hardware,
         "native_runtime": runtime_summary,
         "runtime_issue": issue,
+        "unused_gpu": unused_gpu,
         "runtime_cache": options.cache_dir,
         "model_cache": model_cache,
     });
@@ -87,6 +89,9 @@ pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<
                 "   Path: {}",
                 runtime["path"].as_str().unwrap_or("unknown")
             )?;
+            if let Some(warning) = unused_gpu.as_ref() {
+                writeln!(output, "   ⚠️ {warning}")?;
+            }
         } else {
             writeln!(output, "   Runtime: none compatible")?;
             writeln!(output, "   Try: skippy runtime install")?;
@@ -138,5 +143,9 @@ pub async fn prepare_native_runtime(options: &NativeRuntimeOptions, automatic: b
             )
         })?;
     }
-    skippy_api::native_runtime::load_local_native_runtime(options)
+    skippy_api::native_runtime::load_local_native_runtime(options)?;
+    if let Some(warning) = skippy_api::native_runtime::unused_gpu_warning(options) {
+        skippy_commands::console::status(&format!("⚠️ {warning}"))?;
+    }
+    Ok(())
 }
