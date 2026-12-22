@@ -289,6 +289,45 @@ class RunnerTools(unittest.TestCase):
                     runner.check()
 
 
+class PatchDates(unittest.TestCase):
+    def prepare(self, date_line, newline="\n"):
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp)
+            upstream = sandbox / "upstream"
+            upstream.mkdir()
+            git(upstream, "init", "--initial-branch=main")
+            (upstream / "native.cpp").write_text("base\n")
+            base = PatchPreimages.commit(self, upstream, "upstream base")
+            (upstream / "native.cpp").write_text("patched\n")
+            mail = git(upstream, "format-patch", "-1", PatchPreimages.commit(self, upstream, "patch"), "--stdout")
+            lines = [date_line if line.startswith("Date: ") else line for line in mail.splitlines()]
+            patches = sandbox / "patches"
+            patches.mkdir()
+            (patches / "0001-fixture.patch").write_text(
+                newline.join(line for line in lines if line is not None) + newline, newline="")
+            pin = sandbox / "upstream.txt"
+            pin.write_text(base + "\n")
+            return subprocess.run(
+                ["bash", str(ROOT / "scripts/prepare-llama.sh"), "pinned"], capture_output=True, text=True,
+                env={**os.environ, "LLAMA_UPSTREAM_URL": str(upstream), "LLAMA_WORKDIR": str(sandbox / "native"),
+                     "LLAMA_PIN_FILE": str(pin), "LLAMA_PATCH_DIR": str(patches), "LLAMA_GIT_MAX_ATTEMPTS": "1"})
+
+    def test_patch_without_a_date_is_refused(self):
+        for date_line in (None, "Date: "):
+            with self.subTest(date_line=date_line):
+                result = self.prepare(date_line)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("llama patch has no Date header: ", result.stderr)
+
+    def test_date_headers_git_accepts_are_accepted(self):
+        stamp = "Tue, 29 Dec 2026 09:39:48 +1000"
+        for date_line, newline in ((f"Date: {stamp}", "\n"), (f"date: {stamp}", "\n"),
+                                   (f"Date:\t{stamp}", "\n"), (f"Date: {stamp}", "\r\n")):
+            with self.subTest(date_line=date_line, newline=newline):
+                result = self.prepare(date_line, newline)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class PatchPreimages(unittest.TestCase):
     def commit(self, root, message):
         git(root, "add", ".")
