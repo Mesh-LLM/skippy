@@ -27,9 +27,18 @@ start() { local tag="$1"; shift; local i ready=0
 stop() { [[ -n "$SP" ]] || return 0; kill -INT $SP 2>/dev/null; local i; for i in $(seq 1 90); do kill -0 $SP 2>/dev/null || break; sleep 1; done; kill -KILL $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; }
 trap stop EXIT
 arm() { local tag="$1"; shift; start "$tag" "$@" && { python3 "$HERE/serve_bench.py" "$BASE" "$MODEL_ID" "$tag" "$OUT/texts" 3 | tee -a "$OUT/serve.txt" | grep SUMMARY; stop; }; }
+# SERVE_DFLASH_ENVS: ';'-separated environment sets, one DFlash2 arm each (DEFAULT=1 for none); SERVE_SKIP_OFF=1 skips
+# the speculation-off arm
+IFS=';' read -r -a DENVS <<< "${SERVE_DFLASH_ENVS:-DEFAULT=1}"
 for r in $(seq 1 "${SERVE_ROUNDS:-2}"); do
-  arm "off_r$r" --speculative-strategy disabled
-  arm "dflash_r$r" --speculative-strategy dflash --draft-model-path "$D" ${SERVE_DFLASH_EXTRA:-}
+  [[ "${SERVE_SKIP_OFF:-0}" == 1 ]] || arm "off_r$r" --speculative-strategy disabled
+  for k in "${!DENVS[@]}"; do
+    tag="dflash_r$r"; [[ ${#DENVS[@]} -gt 1 ]] && tag="dflash${k}_r$r"
+    echo "INKLING_SERVE_ARM tag=$tag env=[${DENVS[$k]}]"
+    # the server inherits the arm's environment; the subshell keeps it from the later arms
+    # shellcheck disable=SC2086
+    ( export ${DENVS[$k]}; arm "$tag" --speculative-strategy dflash --draft-model-path "$D" ${SERVE_DFLASH_EXTRA:-} )
+  done
 done
 grep -hiE 'dflash|draft|verify|block' "$OUT"/srv_dflash_r1.err "$OUT"/srv_dflash_r1.out 2>/dev/null | head -n 40 > "$OUT/dflash_log_excerpt.txt"
 tar -czf "$OUT/texts.tgz" -C "$OUT" texts 2>/dev/null
