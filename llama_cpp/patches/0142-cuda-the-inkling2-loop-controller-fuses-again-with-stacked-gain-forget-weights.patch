@@ -1,0 +1,140 @@
+From 84322f195ee3fd3559fff5493553d1dd3575d88d Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Tue, 22 Dec 2026 13:58:39 +1100
+Subject: [PATCH] cuda: the inkling2 loop controller fuses again with stacked
+ gain/forget weights
+
+Skippy stacks each controller's gain and forget projections into one weight
+([gain rows; forget rows]) and builds both tanh gates before the blend, so the
+CUDA loop-controller matcher (separate weights, interleaved gates) never fired
+on Skippy main and every controller ran as about ten kernels. A second matcher
+takes the stacked chain and hands the existing loop_ctrl kernels the two
+halves of the weight; arithmetic unchanged. GGML_CUDA_LOOP_CTRL_GF_OFF leaves
+the chain unfused.
+---
+ ggml/src/ggml-cuda/fusion.cu | 102 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 102 insertions(+)
+
+diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
+index 38ce214b2..7ddbc48ec 100644
+--- a/ggml/src/ggml-cuda/fusion.cu
++++ b/ggml/src/ggml-cuda/fusion.cu
+@@ -1727,6 +1727,105 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
+     return n - 1;
+ }
+ 
++// loop controller with the gain and forget projections stacked into one weight ([gain rows; forget rows]), both
++// gates built before the blend:
++// CONCAT(cur, msg) -> RMS_NORM -> RESHAPE -> MUL_MAT(down) -> MUL_MAT(gain|forget) -> VIEW(forget) -> TANH -> VIEW(gain) -> TANH
++//   -> MUL(forget, cur) -> SUB(cur) -> MUL(gain, msg) -> ADD
++// GGML_CUDA_LOOP_CTRL_GF_OFF leaves this chain unfused, for A/B measurement
++static int ggml_cuda_try_fuse_loop_ctrl_gf(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
++    static const bool off = getenv("GGML_CUDA_LOOP_CTRL_GF_OFF") != nullptr;
++    static constexpr ggml_op ops[] = {
++        GGML_OP_CONCAT, GGML_OP_RMS_NORM, GGML_OP_RESHAPE, GGML_OP_MUL_MAT, GGML_OP_MUL_MAT, GGML_OP_VIEW, GGML_OP_UNARY,
++        GGML_OP_VIEW, GGML_OP_UNARY, GGML_OP_MUL, GGML_OP_SUB, GGML_OP_MUL, GGML_OP_ADD,
++    };
++    constexpr int n = sizeof(ops)/sizeof(ops[0]);
++
++    if (off || i + n > cgraph->n_nodes) {
++        return 0;
++    }
++    for (int k = 0; k < n; ++k) {
++        if (cgraph->nodes[i + k]->op != ops[k]) {
++            return 0;
++        }
++    }
++
++    ggml_tensor ** nd = cgraph->nodes + i;
++
++    const ggml_tensor * cc = nd[0];
++    if (ggml_get_op_params_i32(cc, 0) != 1 || cc->src[0]->op != GGML_OP_RESHAPE || cc->src[1]->op != GGML_OP_RESHAPE) {
++        return 0;
++    }
++
++    const ggml_tensor * cur  = cc->src[0]->src[0];
++    const ggml_tensor * msg  = cc->src[1]->src[0];
++    const ggml_tensor * down = nd[3];
++    const ggml_tensor * gf   = nd[4];
++    const ggml_tensor * wd   = down->src[0];
++    const ggml_tensor * wgf  = gf->src[0];
++    const ggml_tensor * vf   = nd[5];
++    const ggml_tensor * vg   = nd[7];
++    ggml_tensor *       dst  = nd[12];
++
++    const int64_t ne   = cur->ne[0];
++    const int64_t T    = cur->ne[1];
++    const int64_t rank = wd->ne[1];
++
++    if (nd[1]->src[0] != cc || nd[2]->src[0] != nd[1] || down->src[1] != nd[2] || gf->src[1] != down ||
++        vf->src[0] != gf || vg->src[0] != gf ||
++        ggml_get_unary_op(nd[6]) != GGML_UNARY_OP_TANH || nd[6]->src[0] != vf ||
++        ggml_get_unary_op(nd[8]) != GGML_UNARY_OP_TANH || nd[8]->src[0] != vg ||
++        nd[9]->src[0] != nd[6] || nd[9]->src[1] != cur || nd[10]->src[0] != cur || nd[10]->src[1] != nd[9] ||
++        nd[11]->src[0] != nd[8] || nd[11]->src[1] != msg || dst->src[0] != nd[10] || dst->src[1] != nd[11]) {
++        return 0;
++    }
++
++    // gain is the first ne rows of the stacked product, forget the next ne
++    if (gf->type != GGML_TYPE_F32 || gf->ne[0] != 2*ne || gf->ne[1] != T || !ggml_is_contiguous(gf) ||
++        vg->view_offs != 0 || vf->view_offs != (size_t) ne*sizeof(float) ||
++        vg->ne[0] != ne || vf->ne[0] != ne || vg->ne[1] != T || vf->ne[1] != T || vg->nb[1] != gf->nb[1] || vf->nb[1] != gf->nb[1]) {
++        return 0;
++    }
++
++    if (T > GGML_CUDA_LOOP_CTRL_MAX_TOKENS || !ggml_is_contiguous(cur) || !ggml_is_contiguous(msg) || !ggml_are_same_shape(cur, msg) ||
++        cur->ne[2] != 1 || cur->ne[3] != 1 || !ggml_are_same_shape(cur, dst) || !ggml_is_contiguous(dst) ||
++        !ggml_is_contiguous(down) || down->ne[0] != rank || down->ne[1] != T) {
++        return 0;
++    }
++    for (const ggml_tensor * t : std::initializer_list<const ggml_tensor *>{ cur, msg, wd, wgf, down, dst }) {
++        if (t->type != GGML_TYPE_F32) {
++            return 0;
++        }
++    }
++    for (const ggml_tensor * w : { wd, wgf }) {
++        if (!ggml_is_contiguous(w) || w->ne[2] != 1 || w->ne[3] != 1) {
++            return 0;
++        }
++    }
++    if (wd->ne[0] != 2*ne || wgf->ne[0] != rank || wgf->ne[1] != 2*ne) {
++        return 0;
++    }
++
++    if (ggml_prec_get_acc(down) == GGML_PREC_F32 || ggml_prec_get_acc(gf) == GGML_PREC_F32) {
++        return 0;
++    }
++
++    const int outs[] = { i + 3, i + n - 1 };
++    if (!ggml_can_fuse_subgraph(cgraph, i, n, ops, outs, 2) || !ggml_cuda_check_fusion_memory_ranges(cgraph, i, n, outs, 2) ||
++        ggml_cuda_tensors_overlap(dst, down)) {
++        return 0;
++    }
++
++    // the two halves of the stacked weight as the separate gain and forget weights the kernel reads
++    ggml_tensor wg = *wgf;
++    ggml_tensor wf = *wgf;
++    wg.ne[1] = ne;
++    wf.ne[1] = ne;
++    wf.data  = (char *) wgf->data + ne*wgf->nb[1];
++
++    ggml_cuda_op_loop_ctrl(*cuda_ctx, cur, msg, ggml_get_op_params_f32(nd[1], 0), wd, &wg, &wf, nd[3], dst);
++    return n - 1;
++}
++
+ // short conv: CONCAT(past, cur^T) -> the state store -> SSM_CONV -> RESHAPE -> [taps] -> ADD(cur) -> SCALE [-> ADD]
+ // each tap: VIEW(x) -> TRANSPOSE -> CONT -> RESHAPE, [RESHAPE(dyn)], VIEW(dyn) -> MUL -> RESHAPE -> ADD
+ static int ggml_cuda_try_fuse_short_conv(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+@@ -2011,6 +2110,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+             if (int n = ggml_cuda_try_fuse_loop_ctrl(cuda_ctx, cgraph, i)) {
+                 return n;
+             }
++            if (int n = ggml_cuda_try_fuse_loop_ctrl_gf(cuda_ctx, cgraph, i)) {
++                return n;
++            }
+             return ggml_cuda_try_fuse_depth_mix(cuda_ctx, cgraph, i);
+         case GGML_OP_RMS_NORM:
+             return ggml_cuda_try_fuse_depth_mix(cuda_ctx, cgraph, i);
+-- 
+2.54.0 (Apple Git-157)
+
