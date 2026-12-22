@@ -29,7 +29,7 @@ cmake --build "$S/build" --target llama-bench llama-completion test-backend-ops 
 B="$S/build/bin"
 log "op tests"
 for op in $(echo "${AB_TESTS:-MUL_MAT}" | tr ',' ' '); do
-  "$B/test-backend-ops" test -o "$op" -b CUDA0 >"$OUT/optest-$op.log" 2>&1; rc=$?
+  timeout 1200 "$B/test-backend-ops" test -o "$op" -b CUDA0 >"$OUT/optest-$op.log" 2>&1; rc=$?
   echo "INKLING_CUDA_OPTEST op=$op rc=$rc $(grep -E 'tests passed' "$OUT/optest-$op.log" | tail -n 1) fails=$(grep -c 'FAIL' "$OUT/optest-$op.log")"
   grep 'FAIL' "$OUT/optest-$op.log" | head -n 10
 done

@@ -1,4 +1,4 @@
-From 5ece062466481a2284379f0d7af79d298f3575c7 Mon Sep 17 00:00:00 2001
+From f7f1434b20db6073dae895b286366a81e72f6290 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Tue, 22 Dec 2026 16:05:46 +1100
 Subject: [PATCH] cuda: the multi-token MoE mat-vec reads each routed expert
@@ -19,11 +19,11 @@ between them. Shared-expert and gate/GLU fusion are unchanged.
 GGML_CUDA_MOE_GROUP_OFF keeps one block row per slot; GGML_CUDA_MOE_GROUP_GX
 sets the blocks per expert (default 24).
 ---
- ggml/src/ggml-cuda/mmvq.cu | 123 +++++++++++++++++++++++++++++++++----
- 1 file changed, 110 insertions(+), 13 deletions(-)
+ ggml/src/ggml-cuda/mmvq.cu | 127 +++++++++++++++++++++++++++++++++----
+ 1 file changed, 114 insertions(+), 13 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
-index fad806d76..1c82bc872 100644
+index fad806d76..43b5586ae 100644
 --- a/ggml/src/ggml-cuda/mmvq.cu
 +++ b/ggml/src/ggml-cuda/mmvq.cu
 @@ -961,7 +961,12 @@ static __global__ void mul_mat_vec_q(
@@ -40,7 +40,7 @@ index fad806d76..1c82bc872 100644
  __launch_bounds__(get_mmvq_mmid_max_batch_for_device<type>()*ggml_cuda_get_physical_warp_size(), 1)
  static __global__ void mul_mat_vec_q_moe(
          const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion,
-@@ -1013,26 +1018,88 @@ static __global__ void mul_mat_vec_q_moe(
+@@ -1013,26 +1018,92 @@ static __global__ void mul_mat_vec_q_moe(
      }
  
      const uint32_t token_idx   = threadIdx.y;
@@ -68,10 +68,14 @@ index fad806d76..1c82bc872 100644
 +            const auto pair = [&](uint32_t k) { return ids[(k % nslots) + (k / nslots)*ids_stride]; };
 +            const int32_t v0 = lane      < npairs ? pair(lane)      : -1   - (int32_t) lane;
 +            const int32_t v1 = lane + 32 < npairs ? pair(lane + 32) : -100 - (int32_t) lane;
-+            bool first0 = lane      < npairs && __ffs(__match_any_sync(0xffffffff, v0)) - 1 == (int) lane;
-+            bool first1 = lane + 32 < npairs && __ffs(__match_any_sync(0xffffffff, v1)) - 1 == (int) lane;
++            // every lane runs every warp collective: none of them may sit behind a short-circuit
++            const uint32_t m0 = __match_any_sync(0xffffffff, v0);
++            const uint32_t m1 = __match_any_sync(0xffffffff, v1);
++            bool first0 = lane      < npairs && __ffs(m0) - 1 == (int) lane;
++            bool first1 = lane + 32 < npairs && __ffs(m1) - 1 == (int) lane;
 +            for (int j = 0; j < 32; ++j) {
-+                first1 = first1 && __shfl_sync(0xffffffff, v0, j) != v1;
++                const int32_t vj = __shfl_sync(0xffffffff, v0, j);
++                first1 = first1 && vj != v1;
 +            }
 +            const uint32_t b0 = __ballot_sync(0xffffffff, first0);
 +            const uint32_t b1 = __ballot_sync(0xffffffff, first1);
@@ -138,7 +142,7 @@ index fad806d76..1c82bc872 100644
  
      for (int kbx = threadIdx.x / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
          const int kby = kbx * (qk/QK8_1);
-@@ -1107,9 +1174,10 @@ static __global__ void mul_mat_vec_q_moe(
+@@ -1107,9 +1178,10 @@ static __global__ void mul_mat_vec_q_moe(
          }
          dst[channel_dst*stride_channel_dst + token_idx*stride_col_dst + row0 + threadIdx.x] = result;
      }
@@ -150,7 +154,7 @@ index fad806d76..1c82bc872 100644
      } else if constexpr (type != GGML_TYPE_NVFP4) {
          GGML_UNUSED_VARS(x_scale, gate_scale);
      }
-@@ -1170,13 +1238,42 @@ static void mul_mat_vec_q_moe_launch(
+@@ -1170,13 +1242,42 @@ static void mul_mat_vec_q_moe_launch(
  
      constexpr int rows_per_block = 2; // 2 gives best perf based on tuning
      const int64_t nblocks_rows = (nrows_x + rows_per_block - 1) / rows_per_block;
