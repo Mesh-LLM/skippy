@@ -1,4 +1,4 @@
-From 84322f195ee3fd3559fff5493553d1dd3575d88d Mon Sep 17 00:00:00 2001
+From 258b48c36ef15b55becf8eabb0c076372295d4cc Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Tue, 22 Dec 2026 13:58:39 +1100
 Subject: [PATCH] cuda: the inkling2 loop controller fuses again with stacked
@@ -16,10 +16,10 @@ the chain unfused.
  1 file changed, 102 insertions(+)
 
 diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
-index 38ce214b2..7ddbc48ec 100644
+index b0eae65db..064b3c11e 100644
 --- a/ggml/src/ggml-cuda/fusion.cu
 +++ b/ggml/src/ggml-cuda/fusion.cu
-@@ -1727,6 +1727,105 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
+@@ -1721,6 +1721,105 @@ static int ggml_cuda_try_fuse_loop_ctrl(ggml_backend_cuda_context * cuda_ctx, gg
      return n - 1;
  }
  
@@ -125,7 +125,7 @@ index 38ce214b2..7ddbc48ec 100644
  // short conv: CONCAT(past, cur^T) -> the state store -> SSM_CONV -> RESHAPE -> [taps] -> ADD(cur) -> SCALE [-> ADD]
  // each tap: VIEW(x) -> TRANSPOSE -> CONT -> RESHAPE, [RESHAPE(dyn)], VIEW(dyn) -> MUL -> RESHAPE -> ADD
  static int ggml_cuda_try_fuse_short_conv(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
-@@ -2011,6 +2110,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
+@@ -2005,6 +2104,9 @@ static int ggml_cuda_try_fuse_inkling2(ggml_backend_cuda_context * cuda_ctx, ggm
              if (int n = ggml_cuda_try_fuse_loop_ctrl(cuda_ctx, cgraph, i)) {
                  return n;
              }
