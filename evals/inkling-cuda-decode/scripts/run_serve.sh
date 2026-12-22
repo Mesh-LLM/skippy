@@ -2,7 +2,8 @@
 # Skippy serve on a DGX Spark, speculation off vs DFlash2 (maternion Q8_0 draft), with serve_bench.py
 # (the public vLLM Inkling-on-Spark recipe's protocol). Builds Skippy with `just build backend=cuda`.
 # SERVE_ROUNDS interleaved rounds (default 2); SERVE_EXTRA adds serve arguments to both arms;
-# SERVE_DFLASH_EXTRA adds arguments to the DFlash2 arm only.
+# SERVE_DFLASH_EXTRA adds arguments to the DFlash2 arm only. SERVE_REPEATS (default 3) repeats per prompt;
+# INKLING_PROMPTS=wide runs 15 prompts instead of the recipe's 3.
 set +e
 set -uo pipefail
 export PATH="/usr/local/cuda/bin:/opt/cuda/bin:$HOME/.cargo/bin:$PATH"
@@ -35,7 +36,7 @@ start() { local tag="$1"; shift; local i ready=0
 }
 stop() { [[ -n "$SP" ]] || return 0; kill -INT $SP 2>/dev/null; local i; for i in $(seq 1 90); do kill -0 $SP 2>/dev/null || break; sleep 1; done; kill -KILL $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; }
 trap stop EXIT
-arm() { local tag="$1"; shift; start "$tag" "$@" && { python3 "$HERE/serve_bench.py" "$BASE" "$MODEL_ID" "$tag" "$OUT/texts" 3 | tee -a "$OUT/serve.txt" | grep SUMMARY; stop; }; }
+arm() { local tag="$1"; shift; start "$tag" "$@" && { python3 "$HERE/serve_bench.py" "$BASE" "$MODEL_ID" "$tag" "$OUT/texts" "${SERVE_REPEATS:-3}" | tee -a "$OUT/serve.txt" | grep SUMMARY; stop; }; }
 # SERVE_DFLASH_ENVS: ';'-separated environment sets, one DFlash2 arm each (DEFAULT=1 for none); SERVE_SKIP_OFF=1 skips
 # the speculation-off arm
 IFS=';' read -r -a DENVS <<< "${SERVE_DFLASH_ENVS:-DEFAULT=1}"

@@ -5,7 +5,7 @@ math) x REPEATS, serial, greedy, exactly 160 generated tokens (ignore_eos), reas
 Decode tok/s = (completion_tokens - 1) / (last - first non-empty streamed delta), reasoning included.
   serve_bench.py BASE_URL MODEL_ID TAG OUT_DIR [REPEATS]
 Prints INKLING_SERVE_ROW per request and INKLING_SERVE_SUMMARY; writes each output to OUT_DIR."""
-import hashlib, json, pathlib, statistics, sys, time, urllib.request
+import hashlib, json, os, pathlib, statistics, sys, time, urllib.request
 base, model, tag, out = sys.argv[1], sys.argv[2], sys.argv[3], pathlib.Path(sys.argv[4])
 repeats = int(sys.argv[5]) if len(sys.argv) > 5 else 3
 out.mkdir(parents=True, exist_ok=True)
@@ -14,6 +14,22 @@ PROMPTS = [
     ("prose", "Write a long scene about two coworkers restoring a 1980s synthesizer on a rainy afternoon. Use believable dialogue and concrete descriptions; write at least 350 words."),
     ("math", "Explain how to derive the variance of a sum of dependent random variables. Include a worked example for three variables and discuss both positive and negative covariance."),
 ]
+# INKLING_PROMPTS=wide adds more prompts, so one greedy branch of one prompt can't decide an A/B
+if os.environ.get("INKLING_PROMPTS") == "wide":
+    PROMPTS += [
+        ("code", "Implement a thread-safe token bucket rate limiter in Go with a constructor, Allow and Wait methods, and unit tests."),
+        ("code", "Write a Rust function that parses a CSV line with quoted fields and escaped quotes, returning Vec<String>, with tests."),
+        ("code", "Write a SQL schema for a library system with books, members and loans, then three queries: overdue loans, top borrowers, and available copies."),
+        ("code", "Write a TypeScript React hook useDebouncedValue with cleanup, generics and an example component that uses it."),
+        ("prose", "Write a short story about a lighthouse keeper who receives letters from a ship that sank fifty years ago."),
+        ("prose", "Write a persuasive op-ed arguing that cities should replace parking minimums with transit investment. Use concrete examples."),
+        ("prose", "Describe a busy night market in Taipei from the point of view of a first-time visitor, focusing on smells, sounds and food."),
+        ("prose", "Write a product announcement for a quiet, energy-efficient home heat pump, aimed at homeowners in cold climates."),
+        ("math", "Prove that the square root of 2 is irrational, then generalize the argument to the square root of any non-square integer."),
+        ("math", "Solve the recurrence T(n) = 2T(n/2) + n log n using the master theorem or a recursion tree, showing every step."),
+        ("math", "Compute the eigenvalues and eigenvectors of the matrix [[2, 1], [1, 2]] and explain what they mean geometrically."),
+        ("math", "A bag has 5 red and 7 blue balls. Three are drawn without replacement. Compute the probability of at least two red, step by step."),
+    ]
 def body(prompt):
     return {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0, "top_p": 1, "max_tokens": 160,
             "ignore_eos": True, "reasoning_effort": "low", "chat_template_kwargs": {"reasoning_effort": "low"},
@@ -49,9 +65,9 @@ def stream(b):
 stream(body("Explain why fresh snow looks white."))
 rows = []
 for rep in range(repeats):
-    for name, prompt in PROMPTS:
-        r = stream(body(prompt)); (out / f"{tag}-{name}-{rep}.txt").write_text(r.pop("thoughts") + "\n<<content>>\n" + r.pop("text"))
-        r.update(tag=tag, case=name, repeat=rep); rows.append(r)
+    for i, (name, prompt) in enumerate(PROMPTS):
+        r = stream(body(prompt)); (out / f"{tag}-{i:02d}-{name}-{rep}.txt").write_text(r.pop("thoughts") + "\n<<content>>\n" + r.pop("text"))
+        r.update(tag=tag, case=name, prompt=i, repeat=rep); rows.append(r)
         print("INKLING_SERVE_ROW " + json.dumps(r), flush=True)
 tps = [r["decode_tps"] for r in rows if r["decode_tps"]]
 dn = sum(r["draft_n"] or 0 for r in rows); da = sum(r["draft_accepted"] or 0 for r in rows); n = sum(r["n"] for r in rows)
