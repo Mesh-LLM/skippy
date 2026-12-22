@@ -313,10 +313,13 @@ impl NativeRuntimeCache {
                         continue;
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        scan.skipped.push(SkippedNativeRuntime {
-                            path: runtime_dir,
-                            reason: format!("{NATIVE_RUNTIME_MANIFEST_FILE} is missing"),
-                        });
+                        // An install that is running or was killed is not an entry.
+                        if !is_staging_dir(&runtime_dir) {
+                            scan.skipped.push(SkippedNativeRuntime {
+                                path: runtime_dir,
+                                reason: format!("{NATIVE_RUNTIME_MANIFEST_FILE} is missing"),
+                            });
+                        }
                         continue;
                     }
                     Err(error) => {
@@ -558,6 +561,14 @@ fn installed_in_version_dir(version_dir: &Path) -> Result<Vec<InstalledNativeRun
 /// scanner that has a freshly copied library open blocks its directory briefly.
 const RENAME_PATIENCE: Duration = Duration::from_secs(10);
 
+/// Start of the name of the directories that
+/// [`NativeRuntimeCache::publish_runtime`] fills.
+const STAGING_PREFIX: &str = ".incoming-";
+
+/// A staging directory this old was left by an install that was killed: filling
+/// one is a copy, which takes minutes at most.
+const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// What became of an entry written with [`NativeRuntimeCache::publish_runtime`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PublishedRuntime {
@@ -566,15 +577,45 @@ pub enum PublishedRuntime {
     AlreadyPresent,
 }
 
+fn is_staging_dir(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(STAGING_PREFIX))
+}
+
+/// Free the disk space that killed installs left behind. What cannot be removed
+/// now is left for a later install.
+fn remove_abandoned_staging(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // A runtime can have such a name too, but it has a manifest.
+        let manifest = path.join(NATIVE_RUNTIME_MANIFEST_FILE).try_exists();
+        if !is_staging_dir(&path) || !matches!(manifest, Ok(false)) {
+            continue;
+        }
+        let age = fs::symlink_metadata(&path)
+            .ok()
+            .filter(fs::Metadata::is_dir)
+            .and_then(|metadata| metadata.modified().ok()?.elapsed().ok());
+        if age.is_some_and(|age| age > STAGING_MAX_AGE) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
 fn create_staging_dir(target: &Path) -> Result<PathBuf> {
     let parent = target
         .parent()
         .context("native runtime cache entry has no parent")?;
+    remove_abandoned_staging(parent);
     let mut attempt = 0_u32;
     loop {
         // Without the runtime id: one near the length limit of a file name
         // would not fit with anything added to it.
-        let staging = parent.join(format!(".incoming-{}-{attempt}", std::process::id()));
+        let staging = parent.join(format!("{STAGING_PREFIX}{}-{attempt}", std::process::id()));
         if staging == target {
             attempt += 1;
             continue;
@@ -758,6 +799,50 @@ mod tests {
             .filter(|entry| entry.as_ref().unwrap().path() != target)
             .count();
         assert_eq!(staging, 1);
+    }
+
+    /// Make a directory look unchanged for `age`.
+    fn backdate(dir: &Path, age: Duration) {
+        let mut options = fs::OpenOptions::new();
+        #[cfg(unix)]
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_BACKUP_SEMANTICS, without which a directory does not open.
+            options.write(true).custom_flags(0x0200_0000);
+        }
+        options
+            .open(dir)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn abandoned_staging_is_not_reported_and_is_removed_once_old() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        write_runtime(&source, "0.68.0", "runtime-a");
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        // A runtime that happens to be named like a staging directory.
+        let runtime = cache.runtime_dir("0.68.0", ".incoming-runtime");
+        write_runtime(&runtime, "0.68.0", ".incoming-runtime");
+        let target = cache.runtime_dir("0.68.0", "runtime-a");
+        let recent = create_staging_dir(&target).unwrap();
+        let old = create_staging_dir(&target).unwrap();
+        for dir in [&runtime, &old] {
+            backdate(dir, STAGING_MAX_AGE + Duration::from_secs(60));
+        }
+
+        let scan = cache.installed_lenient().unwrap();
+        assert_eq!(scan.runtimes.len(), 1);
+        assert!(scan.skipped.is_empty(), "{:?}", scan.skipped);
+
+        cache.install_from_dir(&source).unwrap();
+        assert!(!old.exists());
+        assert!(recent.exists());
+        assert!(runtime.exists());
     }
 
     #[test]
