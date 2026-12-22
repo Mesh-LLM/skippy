@@ -51,7 +51,7 @@ else echo "INKLING_CUDA_GREEDY DIFFERENT on=$(wc -c < "$OUT/greedy-on.txt") off=
 lb() { local cfg="$1"; shift; env "$@" "$B/llama-bench" -m "$M" -ngl 999 -fa 1 $cfg -r 3 -o csv 2>>"$OUT/bench.err" | tail -n 1 | awk -F, '{gsub(/"/,""); print $(NF-1)}'; }
 "$B/llama-bench" -m "$M" -ngl 999 -fa 1 -p 0 -n 16 -r 1 >/dev/null 2>&1
 log "alternating A/B"
-for cfg in "-p 0 -n 128" "-p 2 -n 0 -d 1024" "-p 4 -n 0 -d 1024" "-p 0 -n 128 -d 16384" "-p 2048 -n 0"; do
+for cfg in "-p 0 -n 128" "-p 2 -n 0 -d 1024" "-p 4 -n 0 -d 1024" "-p 8 -n 0 -d 1024" "-p 0 -n 128 -d 16384" "-p 2048 -n 0"; do
   for r in $(seq 1 "$ROUNDS"); do
     if (( r % 2 )); then order="on off"; else order="off on"; fi
     for arm in $order; do

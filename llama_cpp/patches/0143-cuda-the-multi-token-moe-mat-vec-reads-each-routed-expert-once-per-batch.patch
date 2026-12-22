@@ -1,0 +1,157 @@
+From b561172fc2b301e17070211ebc5c4bc1d1e57c65 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Tue, 22 Dec 2026 15:45:18 +1100
+Subject: [PATCH] cuda: the multi-token MoE mat-vec reads each routed expert
+ once per batch
+
+mul_mat_vec_q_moe gives every expert slot a block row and every token a warp,
+so a batch of T tokens with k experts each streams T*k expert row blocks even
+when the tokens share experts. Inkling 2 verify batches of 8 tokens route to
+about 30 distinct experts per layer out of 64 pairs, and the NVFP4 expert
+mat-vecs were 33 of the 54 ms of an 8-token verify on GB10.
+
+The grouped launch gives each distinct expert of the batch a block row instead;
+each warp runs its token's slot of that expert, if the token was routed there,
+with the same K loop as before, so results are bit-identical. The tokens of one
+expert then read its rows once between them. Shared-expert and gate/GLU fusion
+are unchanged. GGML_CUDA_MOE_GROUP_OFF keeps one block row per slot.
+---
+ ggml/src/ggml-cuda/mmvq.cu | 102 +++++++++++++++++++++++++++++++++----
+ 1 file changed, 92 insertions(+), 10 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/mmvq.cu b/ggml/src/ggml-cuda/mmvq.cu
+index fad806d76..6df404890 100644
+--- a/ggml/src/ggml-cuda/mmvq.cu
++++ b/ggml/src/ggml-cuda/mmvq.cu
+@@ -961,7 +961,12 @@ static __global__ void mul_mat_vec_q(
+ // Grid: (ceil(nrows_x / c_rows_per_block), nchannels_dst)
+ // Block: (warp_size, ncols_dst) - each warp handles one token independently.
+ // No shared memory reduction needed since each warp works alone.
+-template <ggml_type type, int c_rows_per_block, bool has_fusion = false>
++// c_grouped: block row u of the grid takes the u-th distinct expert of the batch (in order of first use) instead of
++// expert slot u, and each warp computes its token's slot of that expert, if the token was routed there. Every
++// (token, slot) pair still runs the same K loop as without grouping, so the results are bit-identical, but the
++// tokens routed to one expert read its rows once between them instead of once each.
++#define MMVQ_MOE_GROUP_MAX_PAIRS 256
++template <ggml_type type, int c_rows_per_block, bool has_fusion = false, bool c_grouped = false>
+ __launch_bounds__(get_mmvq_mmid_max_batch_for_device<type>()*ggml_cuda_get_physical_warp_size(), 1)
+ static __global__ void mul_mat_vec_q_moe(
+         const void * vx_ptr, const void * vy_ptr, const int32_t * ids_ptr, const ggml_cuda_mm_fusion_args_device fusion,
+@@ -1017,14 +1022,66 @@ static __global__ void mul_mat_vec_q_moe(
+     const int      blocks_per_row_x = ncols_x / qk;
+     constexpr int  blocks_per_iter  = vdr * warp_size / qi;
+ 
+-    const uint32_t channel_dst = shared_expert ? 0 : blockIdx.y;
+-
+-    if (token_idx >= ncols_dst) {
+-        return;
++    uint32_t channel_dst = shared_expert ? 0 : blockIdx.y;
++    uint32_t channel_x   = 0;
++
++    if constexpr (c_grouped) {
++        // ids as [token][slot] in shared memory; all threads take part before any of them leaves
++        __shared__ int32_t s_ids[MMVQ_MOE_GROUP_MAX_PAIRS];
++        // the grid has one block row per (token, slot) pair, the most distinct experts there can be
++        const uint32_t npairs = gridDim.y - (has_fusion && fusion.shared_up ? 1 : 0);
++        const uint32_t nslots = npairs/ncols_dst;
++        ggml_cuda_pdl_sync();
++        if (!shared_expert) {
++            for (uint32_t k = threadIdx.y*warp_size + threadIdx.x; k < npairs; k += blockDim.x*blockDim.y) {
++                s_ids[k] = ids[(k % nslots) + (k / nslots)*ids_stride];
++            }
++        }
++        __syncthreads();
++        if (token_idx >= ncols_dst) {
++            return;
++        }
++        if (!shared_expert) {
++            // the blockIdx.y-th distinct expert, in order of first use
++            int32_t  expert = -1;
++            uint32_t seen   = 0;
++            for (uint32_t k = 0; k < npairs && expert < 0; ++k) {
++                const int32_t v = s_ids[k];
++                bool first = true;
++                for (uint32_t m = 0; m < k; ++m) {
++                    first = first && s_ids[m] != v;
++                }
++                if (first) {
++                    if (seen == blockIdx.y) {
++                        expert = v;
++                    }
++                    ++seen;
++                }
++            }
++            if (expert < 0) {
++                return;
++            }
++            // this token's slot of the expert, if it was routed there
++            uint32_t slot = nslots;
++            for (uint32_t m = 0; m < nslots; ++m) {
++                if (s_ids[token_idx*nslots + m] == expert) {
++                    slot = m;
++                    break;
++                }
++            }
++            if (slot == nslots) {
++                return;
++            }
++            channel_dst = slot;
++            channel_x   = expert;
++        }
++    } else {
++        if (token_idx >= ncols_dst) {
++            return;
++        }
++        ggml_cuda_pdl_sync();
++        channel_x = shared_expert ? 0 : ids[channel_dst + token_idx * ids_stride];
+     }
+-
+-    ggml_cuda_pdl_sync();
+-    const uint32_t channel_x = shared_expert ? 0 : ids[channel_dst + token_idx * ids_stride];
+     const uint32_t channel_y = fastmodulo(channel_dst, nchannels_y);
+ 
+     const block_q8_1 * y = ((const block_q8_1 *) vy) + channel_y*stride_channel_y + token_idx*stride_col_y;
+@@ -1170,13 +1227,38 @@ static void mul_mat_vec_q_moe_launch(
+ 
+     constexpr int rows_per_block = 2; // 2 gives best perf based on tuning
+     const int64_t nblocks_rows = (nrows_x + rows_per_block - 1) / rows_per_block;
+-    const dim3 block_nums(nblocks_rows, nchannels_dst + (fusion.shared_up != nullptr));
+     const dim3 block_dims(warp_size, ncols_dst);
+-    const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
+ 
+     const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr ||
+                             fusion.x_scale != nullptr || fusion.gate_scale != nullptr;
+ 
++    // grouped by expert: one block row per distinct expert, at most ncols_dst*nchannels_dst of them.
++    // GGML_CUDA_MOE_GROUP_OFF keeps one block row per expert slot.
++    static const bool group_off = getenv("GGML_CUDA_MOE_GROUP_OFF") != nullptr;
++    const int npairs = (int) ncols_dst*nchannels_dst;
++    if (!group_off && ncols_dst >= 2 && npairs <= MMVQ_MOE_GROUP_MAX_PAIRS) {
++        const dim3 block_nums_g(nblocks_rows, npairs + (fusion.shared_up != nullptr));
++        const ggml_cuda_kernel_launch_params launch_params_g = ggml_cuda_kernel_launch_params(block_nums_g, block_dims, 0, stream);
++        // the kernel derives the slot count from gridDim.y: npairs/ncols_dst == nchannels_dst
++        if (has_fusion) {
++            ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, true, true>, launch_params_g,
++                vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
++                stride_row_x, stride_col_y, stride_col_dst,
++                stride_channel_x, stride_channel_y, stride_channel_dst,
++                ncols_dst, ids_stride);
++        } else {
++            ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, false, true>, launch_params_g,
++                vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
++                stride_row_x, stride_col_y, stride_col_dst,
++                stride_channel_x, stride_channel_y, stride_channel_dst,
++                ncols_dst, ids_stride);
++        }
++        return;
++    }
++
++    const dim3 block_nums(nblocks_rows, nchannels_dst + (fusion.shared_up != nullptr));
++    const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(block_nums, block_dims, 0, stream);
++
+     if (has_fusion) {
+         ggml_cuda_kernel_launch(mul_mat_vec_q_moe<type, rows_per_block, true>, launch_params,
+             vx, vy, ids, fusion, dst, ncols_x, nchannels_y, nrows_x,
+-- 
+2.54.0 (Apple Git-157)
+
