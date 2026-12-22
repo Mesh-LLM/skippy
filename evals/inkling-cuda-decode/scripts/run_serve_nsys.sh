@@ -15,9 +15,16 @@ log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 timeout 2400 env INKLING_MODEL_DIR="$MODELS" INKLING_STAGE_DRAFT=1 bash "$HERE/stage_model.sh" || exit 1
 (cd "$SR" && just build backend=cuda cuda_arch=121) >"$OUT/just-build.log" 2>&1 || { grep -m 20 error "$OUT/just-build.log"; exit 1; }
 command -v nsys >/dev/null || { log "nsys missing"; exit 1; }
-export ${NSYS_ENV:-SKIPPY_DFLASH_CHOOSER=0}
+# NSYS_RELEASE=1 (default): the optimized Rust frontend, as in the benchmarks
+if [[ "${NSYS_RELEASE:-1}" == 1 ]]; then
+  (cd "$SR" && cargo build --release --locked -p skippy-cli --features dynamic-native-runtime) >"$OUT/cargo-release.log" 2>&1 || { grep -m 20 error "$OUT/cargo-release.log"; exit 1; }
+  SKIPPY_BIN="$SR/target/release/skippy"
+else
+  SKIPPY_BIN="$SR/target/debug/skippy"
+fi
+export ${NSYS_ENV:-"SKIPPY_DFLASH_CHOOSER=0 LLAMA_GRAPH_SLOTS=8 LLAMA_GRAPH_SLOTS_MIN_NODES=0 GGML_CUDA_MMQ_FEW_TAIL_OFF=1"}
 nsys profile -t cuda,nvtx,osrt --cuda-graph-trace=node -o "$OUT/serve" -f true \
-  "$SR/target/debug/skippy" --runtime-bundle "$SR/target/debug/native-runtimes" serve --model-path "$M" --model-id inkling-2-mini \
+  "$SKIPPY_BIN" --runtime-bundle "$SR/target/debug/native-runtimes" serve --model-path "$M" --model-id inkling-2-mini \
   --ctx-size 16384 --n-gpu-layers 999 --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 --startup-timeout-secs 1500 \
   --speculative-strategy dflash --draft-model-path "$D" >"$OUT/srv.out" 2>"$OUT/srv.err" &
 NP=$!
