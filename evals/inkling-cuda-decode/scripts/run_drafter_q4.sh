@@ -17,7 +17,7 @@ if [[ ! -s "$D1" ]]; then
   cmake -S "$Q" -B "$Q/build" -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF >"$OUT/qcmake.log" 2>&1 || { tail -n 20 "$OUT/qcmake.log"; exit 1; }
   cmake --build "$Q/build" --target llama-quantize -j 16 >"$OUT/qbuild.log" 2>&1 || { grep -m 20 -E 'error' "$OUT/qbuild.log"; exit 1; }
   log "quantize the drafter to Q4_0"
-  "$Q/build/bin/llama-quantize" --pure "$D0" Q4_0 "$D1" >"$OUT/quantize.log" 2>&1 || { tail -n 20 "$OUT/quantize.log"; exit 1; }
+  "$Q/build/bin/llama-quantize" --pure "$D0" "$D1" Q4_0 >"$OUT/quantize.log" 2>&1 || { tail -n 20 "$OUT/quantize.log"; exit 1; }
   grep -E 'llama_model_loader: - type' "$OUT/quantize.log" | sed 's/.*- type *//' | awk '{print $1}' | sort | uniq -c
   ls -la "$D0" "$D1"
 fi
