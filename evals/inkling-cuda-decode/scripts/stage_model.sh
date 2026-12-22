@@ -7,9 +7,41 @@ set -uo pipefail
 MODELS="${INKLING_MODEL_DIR:-/var/tmp/inkling-cuda/models}"
 mkdir -p "$MODELS"
 log() { printf '[%s] stage: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+# The lab model store (NFS, mounted by Fleet). Verified downloads are published to
+# $STORE/gi-models/<repo>/<rev>/<file> so the next machine copies them over the LAN instead of downloading.
+# Writes to the store have corrupted large files before, so a copy is written under a temporary name, read back
+# past the page cache (O_DIRECT) and checked against the pinned sha256, and only then renamed into place.
+# INKLING_STORE_PUBLISH=0 turns publishing off.
+STORE="${INKLING_STORE:-/mnt/model-store}"
+publish() { # REPO REV FILE SHA LOCAL_PATH
+  local repo="$1" rev="$2" f="$3" sha="$4" src="$5"
+  [[ "${INKLING_STORE_PUBLISH:-1}" == 1 ]] || return 0
+  local dir="$STORE/gi-models/$repo/$rev"
+  [[ -f "$dir/$f" ]] && { log "$f already in the store"; return 0; }
+  mkdir -p "$dir" 2>/dev/null || { log "store not writable ($dir), not publishing"; return 0; }
+  local tmp="$dir/.$f.$(hostname).$$.partial"
+  log "publishing $f to $dir"
+  if ! cp "$src" "$tmp"; then log "copy to the store failed"; rm -f "$tmp"; return 0; fi
+  sync
+  local got
+  got=$(dd if="$tmp" iflag=direct bs=16M status=none | sha256sum | cut -d' ' -f1)
+  if [[ "$got" != "$sha" ]]; then
+    log "store copy of $f read back as $got, expected $sha: deleting it"; rm -f "$tmp"; return 0
+  fi
+  mv -n "$tmp" "$dir/$f" && log "published $dir/$f"
+  rm -f "$tmp"
+}
 stage() { # REPO REV FILE SHA
   local repo="$1" rev="$2" f="$3" sha="$4" n=0 src
-  [[ -f "$MODELS/$f.ok" ]] && { log "$f already staged"; return 0; }
+  [[ -f "$MODELS/$f.ok" ]] && { log "$f already staged"; publish "$repo" "$rev" "$f" "$sha" "$MODELS/$f"; return 0; }
+  if [[ -f "$STORE/gi-models/$repo/$rev/$f" ]]; then
+    local cand="$STORE/gi-models/$repo/$rev/$f"
+    log "copying from the store: $cand"
+    if cp "$cand" "$MODELS/$f.partial" && echo "$sha  $MODELS/$f.partial" | sha256sum -c - >/dev/null 2>&1; then
+      mv "$MODELS/$f.partial" "$MODELS/$f"; touch "$MODELS/$f.ok"; log "$f from the store"; return 0
+    fi
+    log "store copy of $f failed its sha256, ignoring it"; rm -f "$MODELS/$f.partial"
+  fi
   for src in /mnt/model-store/huggingface/hub /mnt/*/huggingface/hub "$HOME/.cache/huggingface/hub"; do
     for cand in "$src"/models--${repo//\//--}/snapshots/*/"$f"; do
       [[ -e "$cand" ]] || continue
@@ -30,7 +62,8 @@ stage() { # REPO REV FILE SHA
     for t in $(seq 1 60); do
       if curl -fsS --connect-timeout 10 -o "$MODELS/$f.mirror" "$INKLING_MIRROR/$f"; then
         if echo "$sha  $MODELS/$f.mirror" | sha256sum -c - >/dev/null 2>&1; then
-          mv "$MODELS/$f.mirror" "$MODELS/$f"; touch "$MODELS/$f.ok"; log "$f from mirror $INKLING_MIRROR"; return 0
+          mv "$MODELS/$f.mirror" "$MODELS/$f"; touch "$MODELS/$f.ok"; log "$f from mirror $INKLING_MIRROR"
+          publish "$repo" "$rev" "$f" "$sha" "$MODELS/$f"; return 0
         fi
         log "mirror copy of $f failed its sha256"; rm -f "$MODELS/$f.mirror"; break
       fi
@@ -44,7 +77,7 @@ stage() { # REPO REV FILE SHA
     [[ $n -ge 30 ]] && return 1; sleep 5
   done
   mv "$MODELS/$f.partial" "$MODELS/$f"
-  if echo "$sha  $MODELS/$f" | sha256sum -c -; then touch "$MODELS/$f.ok"; return 0; fi
+  if echo "$sha  $MODELS/$f" | sha256sum -c -; then touch "$MODELS/$f.ok"; publish "$repo" "$rev" "$f" "$sha" "$MODELS/$f"; return 0; fi
   rm -f "$MODELS/$f"; return 1
 }
 if [[ "${INKLING_QUANT:-UD-Q4_K_M}" == NVFP4 ]]; then
