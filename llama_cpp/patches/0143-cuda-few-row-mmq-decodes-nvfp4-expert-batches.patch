@@ -1,0 +1,138 @@
+From 51d4e3351eb4c87a0ede92a5492d081b84bbd1d0 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Tue, 22 Dec 2026 17:47:39 +1100
+Subject: [PATCH] cuda: few-row MMQ decodes NVFP4 expert batches
+
+Few-row MMQ already groups the tokens of a MUL_MAT_ID batch by expert and runs
+them through int8 tensor-core MMAs, but had no NVFP4 decoder, so NVFP4 expert
+batches of 2-8 tokens (speculative verify) stayed on the per-pair MMVQ kernel,
+which streams the expert rows at about 180 GB/s on GB10.
+
+The decoder maps each 16-value half of a 32-value sub-block through the E2M1
+table with its own UE4M3 scale (one k=16 MMA per half). NVFP4 stages one unit
+of 256 values, so expert rows of an odd number of units (2304 values) fit;
+rows that are not whole units (1152 values) stay on MMVQ. Only MUL_MAT_ID takes
+it; GGML_CUDA_MMQ_FEW_NVFP4_OFF keeps NVFP4 expert batches on MMVQ.
+---
+ ggml/src/ggml-cuda/mmq-few.cu | 63 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 62 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-cuda/mmq-few.cu b/ggml/src/ggml-cuda/mmq-few.cu
+index e4a85297b..ecf1b9598 100644
+--- a/ggml/src/ggml-cuda/mmq-few.cu
++++ b/ggml/src/ggml-cuda/mmq-few.cu
+@@ -36,6 +36,7 @@ static constexpr __host__ __device__ int mmq_few_unit_size(const ggml_type type)
+         case GGML_TYPE_IQ3_S:  return mmq_few_unit_size_of<GGML_TYPE_IQ3_S>();
+         case GGML_TYPE_IQ4_NL: return mmq_few_unit_size_of<GGML_TYPE_IQ4_NL>();
+         case GGML_TYPE_IQ4_XS: return mmq_few_unit_size_of<GGML_TYPE_IQ4_XS>();
++        case GGML_TYPE_NVFP4:  return mmq_few_unit_size_of<GGML_TYPE_NVFP4>();
+         default:               return 0;
+     }
+ }
+@@ -47,7 +48,8 @@ static constexpr __host__ __device__ mmq_q8_1_ds_layout mmq_few_ds_layout(const
+ 
+ // Units of 256 values per ring stage: 1 for Q6_K, 3 column groups (fewer free registers) and 32-row tiles (2 blocks per SM), else 2.
+ static constexpr __host__ __device__ int mmq_few_nunits_stage(const ggml_type type, const int ncg, const int nmt) {
+-    return type == GGML_TYPE_Q6_K || ncg > 2 || nmt > 1 ? 1 : 2;
++    // NVFP4: also so that expert rows of an odd number of units (2304 values) fit
++    return type == GGML_TYPE_Q6_K || type == GGML_TYPE_NVFP4 || ncg > 2 || nmt > 1 ? 1 : 2;
+ }
+ 
+ // A third ring stage only makes Q6_K faster, the other types get slower on large matrices.
+@@ -189,6 +191,25 @@ static __device__ __forceinline__ void mmq_few_mma_k16_add(
+     }
+ }
+ 
++// Same with float scales per half of sub-block s: f_lo and f_hi are the scales of rows g and g+8.
++template <ggml_type type, int ncg>
++static __device__ __forceinline__ void mmq_few_mma_k16_addf(
++        const int (&lo)[2], const int (&hi)[2], const float (&f_lo)[2], const float (&f_hi)[2], const mmq_few_y_frag (&yf)[ncg], const int s,
++        float (&sum)[ncg][4]) {
++#pragma unroll
++    for (int c = 0; c < ncg; ++c) {
++        const int2 b = mmq_few_get_b(yf[c], s);
++        const tile<16, 8, int> C_lo = mmq_few_mma_k16(lo, b.x);
++        const tile<16, 8, int> C_hi = mmq_few_mma_k16(hi, b.y);
++
++        const float2 d = mmq_few_get_d<mmq_few_ds_layout(type)>(yf[c], s);
++        sum[c][0] += d.x * (float(C_lo.x[0])*f_lo[0] + float(C_hi.x[0])*f_hi[0]);
++        sum[c][1] += d.y * (float(C_lo.x[1])*f_lo[0] + float(C_hi.x[1])*f_hi[0]);
++        sum[c][2] += d.x * (float(C_lo.x[2])*f_lo[1] + float(C_hi.x[2])*f_hi[1]);
++        sum[c][3] += d.y * (float(C_lo.x[3])*f_lo[1] + float(C_hi.x[3])*f_hi[1]);
++    }
++}
++
+ template <int ncg>
+ static __device__ __forceinline__ void mmq_few_add_scaled(float (&sum)[ncg][4], const float (&d)[2], const float (&sum_d)[ncg][4]) {
+ #pragma unroll
+@@ -432,6 +453,34 @@ static __device__ __forceinline__ void mmq_few_vec_dot_q8_0_iq4_nl(const char *
+     }
+ }
+ 
++// NVFP4: blocks of 64 values in 4 sub-blocks of 16, each with a UE4M3 scale and 8 bytes of E2M1 codes (value j in the low
++// nibble of byte j, value j + 8 in its high nibble). Sub-block s of 32 values is the halves 2*(s%2) and 2*(s%2) + 1 of block
++// s/2; lane t takes values 4t..4t+3 of each half: the low nibbles of bytes 4*(t%2).. for t < 2, the high nibbles for t >= 2.
++template <int ncg>
++static __device__ __forceinline__ void mmq_few_vec_dot_nvfp4(const char * const (&x)[2], const mmq_few_y_frag (&yf)[ncg], float (&sum)[ncg][4]) {
++    const int t = threadIdx.x % 4;
++
++#pragma unroll
++    for (int s = 0; s < 8; ++s) {
++        int   lo[2];
++        int   hi[2];
++        float f_lo[2];
++        float f_hi[2];
++        const int h = 2*(s % 2);
++#pragma unroll
++        for (int r = 0; r < 2; ++r) {
++            const block_nvfp4 * bx = (const block_nvfp4 *) x[r] + s/2;
++            const int2 v_lo = get_int_from_table_16(get_int_b4(bx->qs, 2*h       + (t & 1)), kvalues_mxfp4);
++            const int2 v_hi = get_int_from_table_16(get_int_b4(bx->qs, 2*(h + 1) + (t & 1)), kvalues_mxfp4);
++            lo[r]   = t < 2 ? v_lo.x : v_lo.y;
++            hi[r]   = t < 2 ? v_hi.x : v_hi.y;
++            f_lo[r] = ggml_cuda_ue4m3_to_fp32(bx->d[h]);
++            f_hi[r] = ggml_cuda_ue4m3_to_fp32(bx->d[h + 1]);
++        }
++        mmq_few_mma_k16_addf<GGML_TYPE_NVFP4>(lo, hi, f_lo, f_hi, yf, s, sum);
++    }
++}
++
+ template <int ncg>
+ static __device__ __forceinline__ void mmq_few_vec_dot_iq3_s(const char * const (&x)[2], const mmq_few_y_frag (&yf)[ncg], float (&sum)[ncg][4]) {
+     const int t = threadIdx.x % 4;
+@@ -484,6 +533,8 @@ static __device__ __forceinline__ void mmq_few_vec_dot(const char * const (&x)[2
+         mmq_few_vec_dot_iq3_s<ncg>(x, yf, sum);
+     } else if constexpr (type == GGML_TYPE_IQ4_XS) {
+         mmq_few_vec_dot_iq4_xs<ncg>(x, yf, sum);
++    } else if constexpr (type == GGML_TYPE_NVFP4) {
++        mmq_few_vec_dot_nvfp4<ncg>(x, yf, sum);
+     } else {
+         static_assert(type == GGML_TYPE_COUNT, "unsupported type");
+     }
+@@ -1309,6 +1360,9 @@ void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor
+         case GGML_TYPE_IQ4_XS:
+             launch_mul_mat_q_few_switch_ncg<GGML_TYPE_IQ4_XS>(src0, src1, dst, src1_q.get(), pairs.get(), npairs_max, ncg, stream);
+             break;
++        case GGML_TYPE_NVFP4:
++            launch_mul_mat_q_few_switch_ncg<GGML_TYPE_NVFP4>(src0, src1, dst, src1_q.get(), pairs.get(), npairs_max, ncg, stream);
++            break;
+         default:
+             GGML_ABORT("unsupported type for few-row MMQ");
+     }
+@@ -1336,6 +1390,13 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int cc, const
+     if (mmq_few_unit_size(type) == 0 || (!has_ids && ne00 < 8*QK_K)) {
+         return 0;
+     }
++    // NVFP4 is measured on expert batches only; GGML_CUDA_MMQ_FEW_NVFP4_OFF keeps them on MMVQ
++    if (type == GGML_TYPE_NVFP4) {
++        static const bool nvfp4_off = getenv("GGML_CUDA_MMQ_FEW_NVFP4_OFF") != nullptr;
++        if (!has_ids || nvfp4_off) {
++            return 0;
++        }
++    }
+     if (cc == GGML_CUDA_CC_GB10) { // tuned on DGX Spark GB10, also for MUL_MAT_ID
+         return type == GGML_TYPE_IQ4_XS || type == GGML_TYPE_IQ4_NL ? 8 : 2;
+     }
+-- 
+2.54.0 (Apple Git-157)
+
