@@ -398,31 +398,52 @@ impl NativeRuntimeCache {
         if target.try_exists()? {
             return existing();
         }
+        let published = self.publish_runtime(
+            release_version,
+            manifest.runtime.native_runtime_id(),
+            |staged| {
+                copy_dir_recursive(source_dir, staged)?;
+                installed_runtime_from_dir(staged)?
+                    .context("installed native runtime manifest missing")?;
+                Ok(())
+            },
+        )?;
+        match published {
+            PublishedRuntime::AlreadyPresent => existing(),
+            PublishedRuntime::Published => installed_runtime_from_dir(&target)?
+                .context("installed native runtime manifest missing"),
+        }
+    }
+
+    /// Fill an empty directory next to a cache entry, then rename it into place.
+    /// A writer that is killed halfway never leaves a partial entry under the
+    /// final name, and an entry that is already there is left as it is.
+    ///
+    /// Every writer has to go through here: a rename replaces an empty directory
+    /// on Unix, so none may create the entry first and fill it afterwards.
+    pub fn publish_runtime(
+        &self,
+        release_version: &str,
+        native_runtime_id: &str,
+        fill: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<PublishedRuntime> {
+        let target = self.checked_runtime_dir(release_version, native_runtime_id)?;
         self.ensure_runtime_parent(&target)?;
-        // Copy next to the entry and rename it into place, so an install that is
-        // killed halfway never leaves a partial entry under the final name. The
-        // copy sits one level down: a cache scan skips a directory without a
-        // manifest of its own.
         let staging = create_staging_dir(&target)?;
+        // One level down: a cache scan skips a directory without a manifest of
+        // its own.
         let staged = staging.join("runtime");
-        let result = copy_dir_recursive(source_dir, &staged)
+        let result = fs::create_dir(&staged)
+            .with_context(|| format!("create {}", staged.display()))
+            .and_then(|()| fill(&staged))
             .and_then(|()| {
-                installed_runtime_from_dir(&staged)?
-                    .context("installed native runtime manifest missing")
-            })
-            .and_then(|_| {
                 rename_into_place(&staged, &target)
                     .with_context(|| format!("move native runtime to {}", target.display()))
             });
-        // A leftover copy only costs disk space: it must not fail an install
-        // that succeeded, nor hide why one failed.
+        // A leftover copy only costs disk space: it must not fail a write that
+        // succeeded, nor hide why one failed.
         let _ = fs::remove_dir_all(&staging);
-        match result? {
-            // A concurrent installer got there first and is not overwritten.
-            Renamed::TargetExists => existing(),
-            Renamed::Moved => installed_runtime_from_dir(&target)?
-                .context("installed native runtime manifest missing"),
-        }
+        result
     }
 
     pub fn remove(&self, release_version: &str, native_runtime_id: &str) -> Result<bool> {
@@ -537,22 +558,23 @@ fn installed_in_version_dir(version_dir: &Path) -> Result<Vec<InstalledNativeRun
 /// scanner that has a freshly copied library open blocks its directory briefly.
 const RENAME_PATIENCE: Duration = Duration::from_secs(10);
 
-enum Renamed {
-    Moved,
-    TargetExists,
+/// What became of an entry written with [`NativeRuntimeCache::publish_runtime`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PublishedRuntime {
+    Published,
+    /// Another writer got there first and was not overwritten.
+    AlreadyPresent,
 }
 
 fn create_staging_dir(target: &Path) -> Result<PathBuf> {
     let parent = target
         .parent()
         .context("native runtime cache entry has no parent")?;
-    let name = target
-        .file_name()
-        .context("native runtime cache entry has no name")?
-        .to_string_lossy();
     let mut attempt = 0_u32;
     loop {
-        let staging = parent.join(format!(".{name}.incoming-{}-{attempt}", std::process::id()));
+        // Without the runtime id: one near the length limit of a file name
+        // would not fit with anything added to it.
+        let staging = parent.join(format!(".incoming-{}-{attempt}", std::process::id()));
         match fs::create_dir(&staging) {
             Ok(()) => return Ok(staging),
             Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < 1000 => {
@@ -565,14 +587,14 @@ fn create_staging_dir(target: &Path) -> Result<PathBuf> {
     }
 }
 
-fn rename_into_place(staged: &Path, target: &Path) -> std::io::Result<Renamed> {
+fn rename_into_place(staged: &Path, target: &Path) -> std::io::Result<PublishedRuntime> {
     let deadline = Instant::now() + RENAME_PATIENCE;
     loop {
         if target.try_exists()? {
-            return Ok(Renamed::TargetExists);
+            return Ok(PublishedRuntime::AlreadyPresent);
         }
         match fs::rename(staged, target) {
-            Ok(()) => return Ok(Renamed::Moved),
+            Ok(()) => return Ok(PublishedRuntime::Published),
             Err(error) => {
                 let retry = matches!(
                     error.kind(),
@@ -741,9 +763,53 @@ mod tests {
 
         assert!(matches!(
             rename_into_place(&staged, &target).unwrap(),
-            Renamed::TargetExists
+            PublishedRuntime::AlreadyPresent
         ));
         assert_eq!(fs::read_to_string(target.join("theirs")).unwrap(), "kept");
+    }
+
+    #[test]
+    fn a_failed_or_beaten_writer_leaves_the_entry_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        let target = cache.runtime_dir("0.68.0", "runtime-a");
+        let error = cache
+            .publish_runtime("0.68.0", "runtime-a", |staged| {
+                fs::write(staged.join("half"), "copied")?;
+                // Nothing is there before the copy is whole, not even a directory.
+                assert!(!target.exists());
+                anyhow::bail!("disk full")
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("disk full"));
+        let version_dir = target.parent().unwrap();
+        assert_eq!(fs::read_dir(version_dir).unwrap().count(), 0);
+
+        let published = cache
+            .publish_runtime("0.68.0", "runtime-a", |staged| {
+                fs::write(staged.join("payload"), "late")?;
+                cache.publish_runtime("0.68.0", "runtime-a", |first| {
+                    Ok(fs::write(first.join("payload"), "first")?)
+                })?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(published, PublishedRuntime::AlreadyPresent);
+        assert_eq!(fs::read_to_string(target.join("payload")).unwrap(), "first");
+        assert_eq!(fs::read_dir(version_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_runtime_id_near_the_file_name_limit_can_be_installed() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let id = "r".repeat(250);
+        write_runtime(&source, "0.68.0", &id);
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        assert_eq!(
+            cache.install_from_dir(&source).unwrap().native_runtime_id,
+            id
+        );
     }
 
     #[test]
