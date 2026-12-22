@@ -174,7 +174,10 @@ pub(super) async fn forward(root: &Path, command: &Operation) -> Result<Option<R
     let Some(endpoint) = discover(root).context("locate the disk KV cache owner")? else {
         return Ok(None);
     };
-    let mut stream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(endpoint.address)).await? {
+    let mut stream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(endpoint.address))
+        .await
+        .context("connect to the disk KV cache owner")?
+    {
         Ok(stream) => stream,
         // An owner interrupted before cleanup can leave a stale endpoint.
         // Offline execution still has to acquire the store's exclusive lock.
