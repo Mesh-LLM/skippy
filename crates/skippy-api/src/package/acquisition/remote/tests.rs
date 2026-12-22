@@ -395,23 +395,28 @@ fn a_package_larger_than_the_free_disk_is_refused_before_any_file_download() {
 #[test]
 fn a_partially_downloaded_artifact_is_not_refused_for_bytes_it_already_has() {
     let mut files = fixture_files();
-    // 1 TiB layer, bigger than any test disk; only its remainder is fetched.
+    let cache = tempfile::tempdir().unwrap();
+    // Declared bigger than any host's free space, so reverting to full-size
+    // counting is a refusal everywhere; only the remainder is fetched.
+    let declared = skippy_cache::fsinfo::available_bytes(cache.path()).unwrap() + 1099511627776;
     let manifest = String::from_utf8(files["model-package.json"].clone())
         .unwrap()
-        .replace("\"artifact_bytes\": 5", "\"artifact_bytes\": 1099511627776");
+        .replace(
+            "\"artifact_bytes\": 5",
+            &format!("\"artifact_bytes\": {declared}"),
+        );
     assert!(manifest != String::from_utf8(files["model-package.json"].clone()).unwrap());
     files.insert("model-package.json".to_string(), manifest.into_bytes());
 
     let server = PackageServer::new(files);
-    let cache = tempfile::tempdir().unwrap();
     // A sparse `.incomplete` blob (the HF cache layout cache::blob_path uses)
-    // holding all but 5 bytes of the 1 TiB layer, keyed by its sha256.
+    // holding all but 5 bytes of the layer, keyed by its sha256.
     let blob_dir = cache.path().join("models--owner--repo/blobs");
     fs::create_dir_all(&blob_dir).unwrap();
     let incomplete = blob_dir.join(format!("{}.incomplete", sha256_hex(b"layer")));
     fs::File::create(&incomplete)
         .unwrap()
-        .set_len(1099511627776 - 5)
+        .set_len(declared - 5)
         .unwrap();
 
     let acquisition = acquisition(cache.path(), &server.endpoint);

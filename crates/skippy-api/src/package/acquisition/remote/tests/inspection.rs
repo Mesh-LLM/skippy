@@ -587,7 +587,10 @@ fn stage_load_refuses_a_package_larger_than_the_free_disk() {
 fn stage_load_counts_only_the_bytes_still_to_fetch_for_a_partial_payload() {
     let cache = tempfile::tempdir().unwrap();
     let (mut manifest, mut files) = v2_files();
-    manifest.artifact_catalog.entries[1].byte_size = 1099511627776; // 1 TiB
+    // Declared bigger than any host's free space, so full-size counting is a
+    // refusal everywhere; only the remainder is fetched.
+    let declared = skippy_cache::fsinfo::available_bytes(cache.path()).unwrap() + 1099511627776;
+    manifest.artifact_catalog.entries[1].byte_size = declared;
     manifest.package_id = manifest.computed_package_id().unwrap();
     files.insert(
         "model-package.json".into(),
@@ -596,14 +599,14 @@ fn stage_load_counts_only_the_bytes_still_to_fetch_for_a_partial_payload() {
     let mut cached = files.clone();
     cached.remove(PAYLOAD);
     cache_ref(cache.path(), COMMIT, &cached);
-    // A sparse `.incomplete` blob holding all but 5 bytes of the 1 TiB
-    // payload, keyed by its sha256 (the HF cache's blob layout).
+    // A sparse `.incomplete` blob holding all but 5 bytes of the payload,
+    // keyed by its sha256 (the HF cache's blob layout).
     let blob_dir = cache.path().join("models--owner--repo/blobs");
     fs::create_dir_all(&blob_dir).unwrap();
     let sha256 = &manifest.artifact_catalog.entries[1].sha256;
     fs::File::create(blob_dir.join(format!("{sha256}.incomplete")))
         .unwrap()
-        .set_len(1099511627776 - 5)
+        .set_len(declared - 5)
         .unwrap();
     let server = PackageServer::new(files);
     let (acquisition, _) = counted_acquisition(cache.path(), &server);

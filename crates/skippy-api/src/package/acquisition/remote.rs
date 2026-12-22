@@ -313,7 +313,13 @@ impl PackageAcquisition {
         // blob already holds part of the file, and only the rest hits the
         // disk. Without a digest the full size is the best known bound.
         let mut needed_bytes = 0_u64;
+        let mut counted = std::collections::HashSet::new();
         for (file, size, sha256) in &missing_files {
+            // The legacy list can name one path several times (metadata,
+            // embeddings and output may share it); count each file once.
+            if !counted.insert(file) {
+                continue;
+            }
             let to_fetch = match (size, sha256) {
                 (Some(size), Some(sha256)) => model_api
                     .cached_bytes_to_fetch(commit, &file.to_string_lossy(), sha256, *size)
