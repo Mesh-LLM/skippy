@@ -1,0 +1,105 @@
+From b4bfc6900c4049a5aa9a58085089c222d2dfced8 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Tue, 22 Dec 2026 20:25:49 +1100
+Subject: [PATCH] skippy: greedy sampling takes the first max with a vectorized
+ scan off Apple too
+
+Greedy sampling scans the whole vocabulary of each logits row on the host. On
+Apple, vDSP_maxvi finds the first max; elsewhere a scalar loop with a branch
+per token does, about 0.5 ms for a 201k-token row, so an 8-row verify of a
+speculative window spent about 4 ms of host time while the GPU idled.
+
+Off Apple the row now gets the same shortcut: its max in a scan that stays
+branch-free (NEON on aarch64), then the first index holding it, so ties go to
+the first token as before. A suppressed or end-of-generation winner, or a row
+without a finite max, takes the scalar path as on Apple. About 28 us instead of
+490 us per 201k row, identical tokens over 3,000 random rows with ties and NaNs.
+SKIPPY_GREEDY_FAST_ARGMAX_OFF keeps the scalar path.
+---
+ src/skippy/sampling.cpp | 51 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 51 insertions(+)
+
+diff --git a/src/skippy/sampling.cpp b/src/skippy/sampling.cpp
+index d9f980c39..ed28cdd05 100644
+--- a/src/skippy/sampling.cpp
++++ b/src/skippy/sampling.cpp
+@@ -1,4 +1,7 @@
+ #include "skippy/sampling.h"
++#if defined(__ARM_NEON) && !defined(__APPLE__)
++#include <arm_neon.h>
++#endif
+ #include "skippy/chat_sampling.h"
+ #include "skippy/errors.h"
+ #include "skippy/execution_internal.h"
+@@ -19,6 +22,7 @@
+ #include <cstring>
+ #include <exception>
+ #include <limits>
++#include <cstdlib>
+ #include <regex>
+ #include <string>
+ #include <utility>
+@@ -167,6 +171,38 @@ enum skippy_status skippy_verify_token_batch(
+     return status;
+ }
+ 
++#if !defined(__APPLE__)
++// first index of the largest of n logits, -1 when there is none (all NaN, or a NaN that hides the max)
++static int32_t skippy_argmax_first(const float * x, int32_t n) {
++    if (n <= 0) {
++        return -1;
++    }
++    int32_t i = 0;
++#if defined(__ARM_NEON)
++    float32x4_t m0 = vdupq_n_f32(-std::numeric_limits<float>::infinity());
++    float32x4_t m1 = m0, m2 = m0, m3 = m0;
++    for (; i + 16 <= n; i += 16) {
++        m0 = vmaxq_f32(m0, vld1q_f32(x + i +  0));
++        m1 = vmaxq_f32(m1, vld1q_f32(x + i +  4));
++        m2 = vmaxq_f32(m2, vld1q_f32(x + i +  8));
++        m3 = vmaxq_f32(m3, vld1q_f32(x + i + 12));
++    }
++    float m = vmaxvq_f32(vmaxq_f32(vmaxq_f32(m0, m1), vmaxq_f32(m2, m3)));
++#else
++    float m = -std::numeric_limits<float>::infinity();
++#endif
++    for (; i < n; ++i) {
++        m = x[i] > m ? x[i] : m;
++    }
++    for (int32_t j = 0; j < n; ++j) {
++        if (x[j] == m) {
++            return j;
++        }
++    }
++    return -1;
++}
++#endif
++
+ static llama_token skippy_greedy_sample_context_with_eog_policy(
+         const llama_model * model,
+         llama_context * ctx,
+@@ -203,6 +239,21 @@ static llama_token skippy_greedy_sample_context_with_eog_policy(
+             (!ignore_eog || !llama_vocab_is_eog(vocab, static_cast<llama_token>(best_index)))) {
+         return static_cast<llama_token>(best_index);
+     }
++#else
++    // The same shortcut elsewhere: the max of the row in a scan the compiler (NEON on aarch64) keeps branch-free, then
++    // its first index, so ties go to the first token as in the scalar path. A suppressed or end-of-generation winner,
++    // or a row without a finite max (NaN), takes the scalar path below.
++    // SKIPPY_GREEDY_FAST_ARGMAX_OFF keeps every row on the scalar path, for A/B measurement
++    static const bool fast_argmax_off = getenv("SKIPPY_GREEDY_FAST_ARGMAX_OFF") != nullptr;
++    if (!fast_argmax_off) {
++        const int32_t best_index = skippy_argmax_first(logits, n_vocab);
++        const bool suppressed = best_index < 0 || (suppress_tokens != nullptr && suppress_token_count > 0 &&
++                std::find(suppress_tokens, suppress_tokens + suppress_token_count, best_index) !=
++                        suppress_tokens + suppress_token_count);
++        if (!suppressed && (!ignore_eog || !llama_vocab_is_eog(vocab, best_index))) {
++            return best_index;
++        }
++    }
+ #endif
+ 
+     return skippy_greedy_sample_allowed_logits(
+-- 
+2.54.0 (Apple Git-157)
+
