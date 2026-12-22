@@ -19,7 +19,7 @@ export ${TRACE_ENV:-SKIPPY_DFLASH_CHOOSER=0}
 export SKIPPY_TELEMETRY_OTLP_FILE="$OUT/spans.otlp.jsonl"
 "$SR/target/debug/skippy" --runtime-bundle "$SR/target/debug/native-runtimes" serve --model-path "$M" --model-id inkling-2-mini \
   --ctx-size 16384 --n-gpu-layers 999 --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 --startup-timeout-secs 1500 \
-  --speculative-strategy dflash --draft-model-path "$D" >"$OUT/srv.out" 2>"$OUT/srv.err" &
+  --speculative-strategy dflash --draft-model-path "$D" --telemetry-level debug >"$OUT/srv.out" 2>"$OUT/srv.err" &
 SP=$!
 for i in $(seq 1 1800); do curl -sf -m 5 "$BASE/v1/models" >/dev/null 2>&1 && break; sleep 1; done
 curl -sf -m 300 "$BASE/v1/chat/completions" -H 'content-type: application/json' \
