@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Count the distinct experts of each CUDA MUL_MAT_ID by batch size (kit-only instrumentation): with GI_ROUTE=1 each
 MUL_MAT_ID of a 128-expert weight syncs, copies its ids to the host and adds to a per-token-count tally, printed to
-stderr every GI_ROUTE_EVERY (default 5000) calls as `GI_ROUTE ntok=N calls=C pairs=P distinct=D` (means per call).
+stderr every GI_ROUTE_EVERY (default 1000) calls as `GI_ROUTE ntok=N calls=C pairs=P distinct=D` (means per call).
 Run it with GGML_CUDA_DISABLE_GRAPHS=1: the sync can't be captured."""
 import sys
 p = sys.argv[1] + "/ggml/src/ggml-cuda/ggml-cuda.cu"
@@ -16,13 +16,17 @@ anchor = "static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx,
 assert s.count(anchor) == 1
 s = s.replace(anchor, r'''static void gi_route_count(ggml_backend_cuda_context & ctx, const ggml_tensor * dst) {
     static const bool on = getenv("GI_ROUTE") != nullptr;
-    static const long every = getenv("GI_ROUTE_EVERY") ? atol(getenv("GI_ROUTE_EVERY")) : 5000;
+    static const long every = getenv("GI_ROUTE_EVERY") ? atol(getenv("GI_ROUTE_EVERY")) : 1000;
     if (!on || dst->src[0]->ne[2] != 128) {
         return;
     }
     static long calls = 0;
     static long n_calls[65] = {0}, n_pairs[65] = {0}, n_distinct[65] = {0};
     const ggml_tensor * ids = dst->src[2];
+    if (calls == 0) {
+        fprintf(stderr, "GI_ROUTE first src0=[%ld,%ld,%ld,%ld] ids=[%ld,%ld]\n", (long) dst->src[0]->ne[0], (long) dst->src[0]->ne[1],
+                (long) dst->src[0]->ne[2], (long) dst->src[0]->ne[3], (long) ids->ne[0], (long) ids->ne[1]);
+    }
     const int64_t n_used = ids->ne[0], ntok = ids->ne[1];
     std::vector<int32_t> h(ggml_nbytes(ids)/sizeof(int32_t));
     CUDA_CHECK(cudaStreamSynchronize(ctx.stream()));
