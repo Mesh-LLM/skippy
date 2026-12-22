@@ -40,3 +40,7 @@ else
   stage unsloth/Inkling-2-Mini-GGUF 8078d149286eec7193795413b9e0643da6d11fa1 Inkling-2-Mini-UD-Q4_K_M.gguf \
     78fcedcf93c5d1bfe83e225513b71392bb52259be0eaa5f8899c856a2e5834ae
 fi
+if [[ "${INKLING_STAGE_DRAFT:-0}" == 1 ]]; then
+  stage maternion/Inkling-2-Mini-DFlash2-GGUF 376876d5c1a89df5d7987fa0c2bcbf125e920f3d Inkling-2-Mini-DFlash2-Draft-Q8_0.gguf \
+    fb1401ea63549d7f669d2b7a676ef364b09b6866464478d9303e333631a7b168
+fi
