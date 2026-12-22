@@ -54,3 +54,4 @@
 0054-feat-cuda-turbo4-value-cache.patch
 0055-test-cuda-turbo4-centroids.patch
 0056-perf-cuda-turbo4-centroid-shuffle.patch
+0057-perf-cuda-group-long-turbo4-heads-by-kv-partition.patch
