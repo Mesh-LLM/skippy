@@ -14,6 +14,8 @@ M="$MODELS/Inkling-2-Mini-${INKLING_QUANT:-UD-Q4_K_M}.gguf"; D="$MODELS/Inkling-
 PORT=19418; BASE="http://127.0.0.1:$PORT"; MODEL_ID=inkling-2-mini
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 timeout 2400 env INKLING_MODEL_DIR="$MODELS" INKLING_STAGE_DRAFT=1 bash "$HERE/stage_model.sh" || { log "model staging failed"; exit 1; }
+# kit-only instrumentation of the prepared tree before the build: SERVE_INSTR="script.py ..." (in instr/)
+for ins in ${SERVE_INSTR:-}; do python3 "$HERE/../instr/$ins" "${LLAMA_WORKDIR:-$SR/.deps/llama.cpp}" || exit 1; done
 log "build"
 (cd "$SR" && just build backend=cuda cuda_arch=121) >"$OUT/just-build.log" 2>&1 || { grep -m 20 -E 'error' "$OUT/just-build.log"; tail -n 30 "$OUT/just-build.log"; exit 1; }
 SKIPPY="$SR/target/debug/skippy"; BUNDLE="$SR/target/debug/native-runtimes"
