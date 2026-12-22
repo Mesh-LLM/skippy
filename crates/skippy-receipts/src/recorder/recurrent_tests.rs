@@ -239,6 +239,59 @@ fn one_long_chat_on_a_hybrid_stage_keeps_its_receipts() {
 }
 
 #[test]
+fn spaced_state_eviction_bounds_prefix_replay_length_on_long_chats() {
+    // Same scaled Qwen3.5-35B-A3B state (~63 KiB) against a 1 MiB budget
+    // (16 states), run out to 64 turns. Spacing out evicted states keeps the
+    // worst-case prefix replay chain short instead of replaying from pos 0.
+    let state_bytes = 30 * (32 * 128 * 128 + 3 * (32 * 128 + 2 * 16 * 128)) * 4 / 1024;
+    let recorder = Recorder::new(0, STAGES[0].clone(), "cpu").with_lineage_input_bytes(1 << 20);
+    recorder.set_recurrent(true);
+    let stage = Stage::new(0);
+    for turn in 0..64 {
+        recorder.record_state(1, Some(&vec![turn as u8; state_bytes]));
+        let mut one = ubatch(&[(1, turn)], &[turn as u32], true);
+        one.input = None;
+        record_on(&recorder, &stage, one);
+        let id = format!("r{turn}");
+        recorder
+            .commit(&id, 1, TurnId::default(), turn as u32..turn as u32 + 1)
+            .unwrap();
+        if turn < 63 {
+            recorder.release_pin(&id);
+        }
+    }
+    let mut worst_chain = 0usize;
+    let mut kept_checkpoints = 0usize;
+    {
+        let guard = recorder.lock();
+        let turn = guard.committed.back().unwrap();
+        for pos in 0..63u32 {
+            let (chain, state) = guard
+                .cells
+                .recurrent_lineage_chain(&turn.prefix, pos)
+                .unwrap();
+            worst_chain = worst_chain.max(chain.len());
+            if pos > 0 && chain.len() == 1 && state.is_some() {
+                kept_checkpoints += 1;
+            }
+        }
+    }
+    assert!(
+        worst_chain <= 6,
+        "expected spaced checkpoints to keep worst replay <= 6 ubatches, got {worst_chain}"
+    );
+    assert!(
+        kept_checkpoints >= 15,
+        "expected spaced checkpoints retained within the budget, got {kept_checkpoints}"
+    );
+    let replayer = FakeReplayer::for_stage(0);
+    let mut ch = challenge(&[(0, &[1, 31, 63])]);
+    ch.receipt_id = "r63".into();
+    let opened = recorder.open(&ch, &replayer).unwrap();
+    assert_eq!(opened.prefix.len(), 2);
+}
+
+#[test]
 fn prefix_is_replayable_rejects_dropped_or_tainted_prefixes() {
     // Later-stage input budget eviction drops `run.record` for old runs.
     let recorder = Recorder::new(1, STAGES[1].clone(), "cpu").with_lineage_input_bytes(8);

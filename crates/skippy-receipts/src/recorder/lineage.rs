@@ -24,10 +24,11 @@
 //! A stage after the first keeps the input rows of every recorded ubatch,
 //! one residual row per token, and a recurrent stage keeps the starting
 //! recurrent state of continuation turns. Both share a byte budget: past it,
-//! the oldest unprotected starting states are dropped first (leaving their
-//! ubatch records intact so contiguous chains can still replay from an
-//! earlier checkpoint or position 0), and only then are the oldest ubatches
-//! with later-stage input rows dropped.
+//! unprotected starting states are thinned first by dropping the state whose
+//! removal leaves the smallest replay gap between its neighbouring
+//! checkpoints (keeping ubatch records intact so contiguous chains still
+//! replay from an earlier checkpoint or position 0), and only then are the
+//! oldest ubatches with later-stage input rows dropped.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
@@ -221,40 +222,130 @@ impl Runs {
     /// Enforces the lineage byte budget, skipping runs in `protected` (the
     /// lineage of turns a client can still challenge).
     ///
-    /// Drops oldest unprotected starting recurrent states first while keeping
-    /// their ubatch records intact so contiguous runs can still replay from
-    /// an earlier checkpoint or position 0. Drops oldest unprotected ubatch
-    /// records with later-stage input rows only if the budget is still
-    /// exceeded afterward.
+    /// Drops unprotected starting recurrent states first—preferring the state
+    /// whose removal leaves the smallest replay gap between its neighbouring
+    /// checkpoints—while keeping their ubatch records intact so contiguous
+    /// runs can still replay from an earlier checkpoint or position 0. Drops
+    /// oldest unprotected ubatch records with later-stage input rows only if
+    /// the budget is still exceeded afterward.
     pub fn enforce_budget(&mut self, protected: &BTreeSet<u64>) {
         self.evict_states(protected);
         self.evict_input_rows(protected);
     }
 
     fn evict_states(&mut self, protected: &BTreeSet<u64>) {
-        let mut kept = Vec::new();
         while self.input_bytes > self.input_budget {
-            let Some(id) = self.with_state.pop_front() else {
+            let Some(victim) = self.pick_state_victim(protected) else {
                 break;
             };
-            if protected.contains(&id) {
-                kept.push(id);
-                continue;
-            }
-            if let Some(run) = self.runs.get_mut(&id)
+            if let Some(run) = self.runs.get_mut(&victim)
                 && run.start_state.take().is_some()
             {
                 self.input_bytes -= run.state_bytes;
                 run.state_bytes = 0;
             }
         }
-        for id in kept.into_iter().rev() {
-            self.with_state.push_front(id);
-        }
         if self.with_state.len() > 2 * self.runs.len() + 64 {
             self.with_state
                 .retain(|id| self.runs.get(id).is_some_and(|run| run.state_bytes > 0));
         }
+    }
+
+    /// Picks the unprotected run whose `start_state` removal leaves the
+    /// smallest replay span (fewest runs, then fewest tokens, then oldest id)
+    /// between its nearest earlier checkpoint (or position 0) and the next
+    /// later checkpoint or live chain tip. A state with no contiguous anchor
+    /// below it is only evicted if no replaceable state exists.
+    fn pick_state_victim(&self, protected: &BTreeSet<u64>) -> Option<u64> {
+        let mut by_after: HashMap<Stamp, u64> = HashMap::with_capacity(self.runs.len());
+        for (&id, run) in &self.runs {
+            if run.record.is_some() {
+                by_after.insert(run.after, id);
+            }
+        }
+        let mut parent: HashMap<u64, u64> = HashMap::new();
+        let mut children: HashMap<u64, Vec<u64>> = HashMap::new();
+        for (&id, run) in &self.runs {
+            if let Some(before) = run.before
+                && let Some(&prev) = by_after.get(&before)
+                && self.runs[&prev].positions.end == run.positions.start
+            {
+                parent.insert(id, prev);
+                children.entry(prev).or_default().push(id);
+            }
+        }
+
+        let mut best: Option<((bool, usize, i64, u64), u64)> = None;
+        for &id in &self.with_state {
+            if protected.contains(&id) {
+                continue;
+            }
+            let Some(run) = self.runs.get(&id) else {
+                continue;
+            };
+            if run.state_bytes == 0 || run.start_state.is_none() {
+                continue;
+            }
+            let (irreplaceable, left_runs, left_tokens) = self.left_anchor_gap(id, &parent);
+            let (right_runs, right_tokens) = self.right_span_gap(id, &children);
+            let key = (
+                irreplaceable,
+                left_runs.saturating_add(right_runs),
+                left_tokens.saturating_add(right_tokens),
+                id,
+            );
+            if best.is_none_or(|(best_key, _)| key < best_key) {
+                best = Some((key, id));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// Walks backward along contiguous parent runs from `id` to the nearest
+    /// earlier kept checkpoint or position 0. Returns `(irreplaceable, runs, tokens)`.
+    fn left_anchor_gap(&self, id: u64, parent: &HashMap<u64, u64>) -> (bool, usize, i64) {
+        let start_pos = i64::from(self.runs[&id].positions.start);
+        if start_pos == 0 {
+            return (false, 0, 0);
+        }
+        let mut runs = 0usize;
+        let mut cur = id;
+        loop {
+            let Some(&prev) = parent.get(&cur) else {
+                return (true, usize::MAX, i64::MAX);
+            };
+            let prev_run = &self.runs[&prev];
+            runs += 1;
+            if prev_run.start_state.is_some() || prev_run.positions.start == 0 {
+                let tokens = start_pos.saturating_sub(i64::from(prev_run.positions.start));
+                return (false, runs, tokens);
+            }
+            cur = prev;
+        }
+    }
+
+    /// Computes the longest uncheckpointed forward path starting at `id`
+    /// (inclusive) before hitting a child that holds its own `start_state`.
+    fn right_span_gap(&self, id: u64, children: &HashMap<u64, Vec<u64>>) -> (usize, i64) {
+        let start_pos = i64::from(self.runs[&id].positions.start);
+        let mut stack = vec![(id, 1usize)];
+        let mut max_runs = 1usize;
+        let mut max_tokens = i64::from(self.runs[&id].positions.end).saturating_sub(start_pos);
+        while let Some((cur, depth)) = stack.pop() {
+            let cur_tokens = i64::from(self.runs[&cur].positions.end).saturating_sub(start_pos);
+            if depth > max_runs || (depth == max_runs && cur_tokens > max_tokens) {
+                max_runs = depth;
+                max_tokens = cur_tokens;
+            }
+            if let Some(kids) = children.get(&cur) {
+                for &kid in kids {
+                    if self.runs[&kid].start_state.is_none() {
+                        stack.push((kid, depth + 1));
+                    }
+                }
+            }
+        }
+        (max_runs, max_tokens)
     }
 
     fn evict_input_rows(&mut self, protected: &BTreeSet<u64>) {
