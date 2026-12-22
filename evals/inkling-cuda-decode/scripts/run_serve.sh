@@ -19,6 +19,13 @@ for ins in ${SERVE_INSTR:-}; do python3 "$HERE/../instr/$ins" "${LLAMA_WORKDIR:-
 log "build"
 (cd "$SR" && just build backend=cuda cuda_arch=121) >"$OUT/just-build.log" 2>&1 || { grep -m 20 -E 'error' "$OUT/just-build.log"; tail -n 30 "$OUT/just-build.log"; exit 1; }
 SKIPPY="$SR/target/debug/skippy"; BUNDLE="$SR/target/debug/native-runtimes"
+# SERVE_RELEASE=1: an optimized Rust frontend (the native runtime is optimized either way)
+if [[ "${SERVE_RELEASE:-0}" == 1 ]]; then
+  log "release build of the CLI"
+  (cd "$SR" && cargo build --release --locked -p skippy-cli --features dynamic-native-runtime) >"$OUT/cargo-release.log" 2>&1 || { grep -m 20 error "$OUT/cargo-release.log"; exit 1; }
+  SKIPPY="$SR/target/release/skippy"
+fi
+log "skippy binary: $SKIPPY"
 SP=""
 start() { local tag="$1"; shift; local i ready=0
   "$SKIPPY" --runtime-bundle "$BUNDLE" serve --model-path "$M" --model-id "$MODEL_ID" --ctx-size 16384 --n-gpu-layers 999 \
