@@ -107,7 +107,7 @@ pub fn unused_gpu_warning(args: &NativeRuntimeOptions) -> Option<String> {
     )
     .map(|reason| {
         format!(
-            "{reason}; using the {} runtime instead. Try `skippy runtime install`, or `skippy runtime list --available` to see every runtime.",
+            "{reason}; using the {} runtime instead. `skippy runtime list --available` shows which runtimes fit this machine; if a better one does, `skippy runtime install` installs it.",
             selected.manifest.runtime.backend.kind
         )
     })
