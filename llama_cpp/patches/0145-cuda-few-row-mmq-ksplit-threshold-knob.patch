@@ -1,0 +1,70 @@
+From 90e3052b49ba253c71135a612f66e11ef31569df Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 08:46:02 +1100
+Subject: [PATCH] cuda: few-row MMQ K-split threshold for MUL_MAT_ID is tunable
+ (GGML_CUDA_MMQ_FEW_KSPLIT_MIN)
+
+---
+ ggml/src/ggml-cuda/mmq-few.cu | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/mmq-few.cu b/ggml/src/ggml-cuda/mmq-few.cu
+index ac569fe83..5ba119564 100644
+--- a/ggml/src/ggml-cuda/mmq-few.cu
++++ b/ggml/src/ggml-cuda/mmq-few.cu
+@@ -85,8 +85,8 @@ static constexpr __host__ __device__ bool mmq_few_tall_supported(const ggml_type
+ }
+ 
+ // MUL_MAT_ID with fewer than 2 units of 256 values per warp: the warps split the rows, each warp has its own 16 rows.
+-static constexpr __host__ __device__ bool mmq_few_ksplit(const bool has_ids, const int nunits) {
+-    return !has_ids || nunits >= 2*MMQ_FEW_NWARPS;
++static constexpr __host__ __device__ bool mmq_few_ksplit(const bool has_ids, const int nunits, const int ksplit_min = 2*MMQ_FEW_NWARPS) {
++    return !has_ids || nunits >= ksplit_min;
+ }
+ 
+ #if defined(CP_ASYNC_AVAILABLE)
+@@ -549,7 +549,8 @@ static __global__ void mul_mat_q_few(
+         const char * x, const int4 * y_ptr, float * dst,
+         const int nunits, const int nrows_x, const int ncols_dst, const int64_t stride_row_x, const int stride_col_dst,
+         const int channel_ratio, const int64_t stride_channel_x, const int stride_channel_dst,
+-        const int sample_ratio, const int64_t stride_sample_x, const int stride_sample_dst, const bool x_is_constant, const int * pairs) {
++        const int sample_ratio, const int64_t stride_sample_x, const int stride_sample_dst, const bool x_is_constant, const int * pairs,
++        const int ksplit_min) {
+ #if defined(CP_ASYNC_AVAILABLE)
+     constexpr int nwarps    = MMQ_FEW_NWARPS;
+     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+@@ -570,7 +571,7 @@ static __global__ void mul_mat_q_few(
+     extern __shared__ char data_mmq_few[];
+     char * ring = data_mmq_few + threadIdx.y*nstages*nbytes_stage;
+ 
+-    const bool ksplit   = mmq_few_ksplit(has_ids, nunits);
++    const bool ksplit   = mmq_few_ksplit(has_ids, nunits, ksplit_min);
+     const int  row0_blk = blockIdx.x*(ksplit ? nrows : nwarps*nrows);
+     const int  row0     = ksplit ? row0_blk : row0_blk + threadIdx.y*nrows;
+     const int  iu_begin = ksplit ? nunits_stage*threadIdx.y : 0;
+@@ -1139,7 +1140,12 @@ static void launch_mul_mat_q_few(const ggml_tensor * src0, const ggml_tensor * s
+ 
+     const bool x_is_constant = mmq_few_is_constant(src0);
+ 
+-    const int  nrows_blk = (mmq_few_ksplit(has_ids, nunits) ? 1 : MMQ_FEW_NWARPS)*nmt*MMQ_FEW_NROWS;
++    // GGML_CUDA_MMQ_FEW_KSPLIT_MIN: MUL_MAT_ID splits K over the warps of a block from this many units (default 8)
++    static const int ksplit_min = [] {
++        const char * e = getenv("GGML_CUDA_MMQ_FEW_KSPLIT_MIN");
++        return e ? atoi(e) : 2*MMQ_FEW_NWARPS;
++    }();
++    const int  nrows_blk = (mmq_few_ksplit(has_ids, nunits, ksplit_min) ? 1 : MMQ_FEW_NWARPS)*nmt*MMQ_FEW_NROWS;
+     const dim3 block_nums((ne01 + nrows_blk - 1) / nrows_blk, has_ids ? npairs_max : ne12, ne13);
+     const dim3 block_dims(warp_size, MMQ_FEW_NWARPS, 1);
+     const ggml_cuda_kernel_launch_params params(block_nums, block_dims, nbytes_shared, stream);
+@@ -1147,7 +1153,7 @@ static void launch_mul_mat_q_few(const ggml_tensor * src0, const ggml_tensor * s
+         (const char *) src0->data, src1_q, (float *) dst->data,
+         nunits, (int) ne01, (int) ne1, (int64_t) nb01, (int) (nb1/sizeof(float)),
+         (int) (ne12/ne02), (int64_t) nb02, (int) (nb2/sizeof(float)),
+-        (int) (ne13/ne03), (int64_t) nb03, (int) (nb3/sizeof(float)), x_is_constant, pairs);
++        (int) (ne13/ne03), (int64_t) nb03, (int) (nb3/sizeof(float)), x_is_constant, pairs, ksplit_min);
+ }
+ 
+ static int mmq_few_ncg(const int64_t ncols) {
+-- 
+2.54.0 (Apple Git-157)
+
