@@ -21,7 +21,7 @@ s = s.replace(anchor, r'''static void gi_route_count(ggml_backend_cuda_context &
     static bool any = false;
     if (!any) {
         any = true;
-        fprintf(stderr, "GI_ROUTE seen src0=[%ld,%ld,%ld,%ld] ids=[%ld,%ld,%ld]\n", (long) dst->src[0]->ne[0], (long) dst->src[0]->ne[1],
+        GGML_LOG_ERROR("GI_ROUTE seen src0=[%ld,%ld,%ld,%ld] ids=[%ld,%ld,%ld]\n", (long) dst->src[0]->ne[0], (long) dst->src[0]->ne[1],
                 (long) dst->src[0]->ne[2], (long) dst->src[0]->ne[3], (long) dst->src[2]->ne[0], (long) dst->src[2]->ne[1], (long) dst->src[2]->ne[2]);
     }
     if (!on || dst->src[0]->ne[2] != 128) {
@@ -30,10 +30,10 @@ s = s.replace(anchor, r'''static void gi_route_count(ggml_backend_cuda_context &
     static long n_calls[65] = {0}, n_pairs[65] = {0}, n_distinct[65] = {0};
     const ggml_tensor * ids = dst->src[2];
     if (calls == 0) {
-        fprintf(stderr, "GI_ROUTE hook on=%d\n", (int) on);
+        GGML_LOG_ERROR("GI_ROUTE hook on=%d\n", (int) on);
     }
     if (calls == 0) {
-        fprintf(stderr, "GI_ROUTE first src0=[%ld,%ld,%ld,%ld] ids=[%ld,%ld]\n", (long) dst->src[0]->ne[0], (long) dst->src[0]->ne[1],
+        GGML_LOG_ERROR("GI_ROUTE first src0=[%ld,%ld,%ld,%ld] ids=[%ld,%ld]\n", (long) dst->src[0]->ne[0], (long) dst->src[0]->ne[1],
                 (long) dst->src[0]->ne[2], (long) dst->src[0]->ne[3], (long) ids->ne[0], (long) ids->ne[1]);
     }
     const int64_t n_used = ids->ne[0], ntok = ids->ne[1];
@@ -55,7 +55,7 @@ s = s.replace(anchor, r'''static void gi_route_count(ggml_backend_cuda_context &
     if (++calls % every == 0) {
         for (int i = 1; i <= 64; ++i) {
             if (n_calls[i]) {
-                fprintf(stderr, "GI_ROUTE ntok=%d calls=%ld pairs=%.2f distinct=%.2f\n", i, n_calls[i],
+                GGML_LOG_ERROR("GI_ROUTE ntok=%d calls=%ld pairs=%.2f distinct=%.2f\n", i, n_calls[i],
                         double(n_pairs[i])/n_calls[i], double(n_distinct[i])/n_calls[i]);
             }
         }
