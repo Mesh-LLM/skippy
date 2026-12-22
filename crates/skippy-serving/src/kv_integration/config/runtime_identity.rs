@@ -9,16 +9,20 @@ impl KvStageIntegration {
         manager: Option<L3CacheManager>,
         observer: Option<Arc<dyn KvLifecycleObserver>>,
     ) -> Result<Option<Self>> {
-        let (kind, memory) = {
+        let (kind, memory, receipts_active) = {
             let runtime = crate::runtime_state::panic_recovery::lock_runtime(runtime);
             let capability = runtime.model.capability();
             (
                 capability.as_ref().map(|value| value.state_kind),
                 capability.as_ref().map(|value| value.cache_capabilities),
+                runtime.receipts().is_some(),
             )
         };
-        let integration =
+        let mut integration =
             Self::from_loaded_model_with_l3_manager(config, kind, memory, manager, observer)?;
+        if let Some(kv) = integration.as_mut() {
+            kv.receipts_active = receipts_active;
+        }
         if let Some(max_bytes) = integration
             .as_ref()
             .and_then(Self::resident_checkpoint_reservation)
