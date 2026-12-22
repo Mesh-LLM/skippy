@@ -33,7 +33,11 @@ stage() { # REPO REV FILE SHA
   if echo "$sha  $MODELS/$f" | sha256sum -c -; then touch "$MODELS/$f.ok"; return 0; fi
   rm -f "$MODELS/$f"; return 1
 }
-if [[ "${INKLING_QUANT:-UD-Q4_K_M}" == IQ4_NL ]]; then
+if [[ "${INKLING_QUANT:-UD-Q4_K_M}" == NVFP4 ]]; then
+  # ggml-org: as UD-Q4_K_M but the gate/up experts of layers 20-23 are Q8_0 (native MXFP8) instead of Q5_K
+  stage ggml-org/Inkling-2-Mini-GGUF 0bdc580634ceac4c4d921f452777bf44228de9af Inkling-2-Mini-NVFP4.gguf \
+    d4fcaf47c7f3efbbe057bcf2e516076b7a517017308284b2032c92851edfbd37
+elif [[ "${INKLING_QUANT:-UD-Q4_K_M}" == IQ4_NL ]]; then
   stage ggml-org/Inkling-2-Mini-GGUF 0bdc580634ceac4c4d921f452777bf44228de9af Inkling-2-Mini-IQ4_NL.gguf \
     cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4
 else
