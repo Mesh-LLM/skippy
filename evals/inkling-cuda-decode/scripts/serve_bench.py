@@ -43,7 +43,9 @@ def stream(b):
     return {"n": n, "ttft_s": round(first - start, 3) if first else None,
             "decode_tps": round((n - 1) / (last - first), 2) if first and last and last > first and n > 1 else None,
             "draft_n": (timings or {}).get("draft_n"), "draft_accepted": (timings or {}).get("draft_n_accepted"),
-            "sha": hashlib.sha256((thoughts + "\0" + text).encode()).hexdigest()[:16], "thoughts": thoughts, "text": text}
+            "sha": hashlib.sha256((thoughts + "\0" + text).encode()).hexdigest()[:16], "thoughts": thoughts, "text": text,
+            "spec": {k: v for k, v in (timings or {}).items()
+                     if any(w in k for w in ("verify", "draft", "window", "speculative", "predicted"))}}
 stream(body("Explain why fresh snow looks white."))
 rows = []
 for rep in range(repeats):
