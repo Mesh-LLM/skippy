@@ -17,12 +17,21 @@ assert s.count(anchor) == 1
 s = s.replace(anchor, r'''static void gi_route_count(ggml_backend_cuda_context & ctx, const ggml_tensor * dst) {
     static const bool on = getenv("GI_ROUTE") != nullptr;
     static const long every = getenv("GI_ROUTE_EVERY") ? atol(getenv("GI_ROUTE_EVERY")) : 1000;
+    static long calls = 0;
+    static bool any = false;
+    if (!any) {
+        any = true;
+        fprintf(stderr, "GI_ROUTE seen src0=[%ld,%ld,%ld,%ld] ids=[%ld,%ld,%ld]\n", (long) dst->src[0]->ne[0], (long) dst->src[0]->ne[1],
+                (long) dst->src[0]->ne[2], (long) dst->src[0]->ne[3], (long) dst->src[2]->ne[0], (long) dst->src[2]->ne[1], (long) dst->src[2]->ne[2]);
+    }
     if (!on || dst->src[0]->ne[2] != 128) {
         return;
     }
-    static long calls = 0;
     static long n_calls[65] = {0}, n_pairs[65] = {0}, n_distinct[65] = {0};
     const ggml_tensor * ids = dst->src[2];
+    if (calls == 0) {
+        fprintf(stderr, "GI_ROUTE hook on=%d\n", (int) on);
+    }
     if (calls == 0) {
         fprintf(stderr, "GI_ROUTE first src0=[%ld,%ld,%ld,%ld] ids=[%ld,%ld]\n", (long) dst->src[0]->ne[0], (long) dst->src[0]->ne[1],
                 (long) dst->src[0]->ne[2], (long) dst->src[0]->ne[3], (long) ids->ne[0], (long) ids->ne[1]);
