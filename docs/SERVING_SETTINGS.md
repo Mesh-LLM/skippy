@@ -360,6 +360,23 @@ runtime. Precision and KV offload are supplied to local memory planning before
 context selection. Unified KV is mandatory, so the effective-config report
 states this constraint rather than advertising a switch to disable it.
 
+Use `--swa-full=false` or set `swa_full = false` under `[kv]` to bound
+the live KV cache for sliding-window attention. The native runtime sizes it
+for the model's window per native sequence plus room for a physical
+microbatch, capped by the full pool and rounded up for alignment.
+Full-attention layers still reserve the full KV pool.
+For example, Inkling 2 Mini reserves two native sequences for one serving
+lane. Its 1,024-token window and a 512-token microbatch require 2,560
+sliding-window cells at an 8K context. Automatic context sizing still
+budgets for a full pool across all layers. Use `--ctx-size` to select a
+larger context explicitly when the smaller cache frees memory.
+
+With Flash Attention and KV offload on Metal, Inkling 2 reads the compact
+cache in token-position order. It reorders the packed KV rows along with the
+attention mask and relative bias so physical slot rollover cannot permute
+the attention window. Floating-point scores can still differ from the
+full-cache layout.
+
 `turbo4` is a Metal-only value-cache precision. It requires `q8_0` keys,
 enabled Flash Attention, GPU layer placement with KV offload, and no tensor
 split or `kv_row_attention`. Metal requires Q, K, and V attention head widths
