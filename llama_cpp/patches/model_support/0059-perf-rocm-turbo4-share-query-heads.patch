@@ -1,0 +1,155 @@
+From e408df3d45fd226bc5cfb67dcf0a45403a15ff54 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Tue, 22 Dec 2026 01:49:53 +0000
+Subject: [PATCH] perf(rocm): share Turbo4 rows across query heads
+
+---
+ ggml/src/ggml-cuda/fattn-vec.cuh | 56 +++++++++++++++++++++++---------
+ 1 file changed, 41 insertions(+), 15 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/fattn-vec.cuh b/ggml/src/ggml-cuda/fattn-vec.cuh
+index 69ce40d..47d2748 100644
+--- a/ggml/src/ggml-cuda/fattn-vec.cuh
++++ b/ggml/src/ggml-cuda/fattn-vec.cuh
+@@ -16,7 +16,7 @@ static constexpr __device__ int ggml_cuda_fattn_vec_get_nthreads_device() {
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wpass-failed"
+ #endif // __clang__
+-template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, bool indexed_bias, bool use_kv_rows> // D == head size
++template<int D, int ncols, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, bool indexed_bias, bool use_kv_rows, int heads_per_block = 1> // D == head size
+ __launch_bounds__(ggml_cuda_fattn_vec_get_nthreads_device(), 1)
+ static __global__ void flash_attn_ext_vec(
+         const float2 * Q_ptr,
+@@ -108,10 +108,15 @@ static __global__ void flash_attn_ext_vec(
+     using value_pair = std::conditional_t<use_half_V, half2, float2>;
+     constexpr dequantize_V_t dequantize_V = get_dequantize_V<type_V, value_type, V_rows_per_thread>();
+ 
+-    const int ic0 = blockIdx.x * ncols; // Index of the Q/QKV column to work on.
++    static_assert(ncols % heads_per_block == 0);
++    static_assert(heads_per_block == 1 ||
++        (Q_q8_1 && !indexed_bias && !use_kv_rows && !use_logit_softcap));
++    constexpr int queries_per_block = ncols / heads_per_block;
++    const int ic0 = blockIdx.x * queries_per_block;
+ 
+-    const int sequence = blockIdx.z / ne02;
+-    const int head = blockIdx.z - sequence*ne02;
++    const int head_blocks = ne02 / heads_per_block;
++    const int sequence = blockIdx.z / head_blocks;
++    const int head = (blockIdx.z - sequence*head_blocks)*heads_per_block;
+     const fattn_indexed_bias head_bias = indexed_bias ? bias.for_head(int64_t(sequence)*ne01.z, head) : bias;
+     const int gqa_ratio = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
+     Q += s03*sequence + s02* head              + s01*ic0;
+@@ -164,7 +169,7 @@ static __global__ void flash_attn_ext_vec(
+             float2 * tmp_q_ds  = (float2 *) (tmp_q_i32 + D/sizeof(int));
+ 
+             // Set memory to zero if out of bounds:
+-            if (ncols > 1 && ic0 + j >= int(ne01.z)) {
++            if (queries_per_block > 1 && ic0 + j/heads_per_block >= int(ne01.z)) {
+ #pragma unroll
+                 for (int i0 = 0; i0 < int(D/sizeof(int)); i0 += WARP_SIZE) {
+                     const int i = i0 + threadIdx.x;
+@@ -177,7 +182,7 @@ static __global__ void flash_attn_ext_vec(
+                     tmp_q_ds[threadIdx.x] = make_float2(0.0f, 0.0f);
+                 }
+             } else {
+-                const float * Q_f = (const float *) (Q + j*s01);
++                const float * Q_f = (const float *) (Q + (j/heads_per_block)*s01 + (j%heads_per_block)*s02);
+                 constexpr int nthreads_quantize = D/sizeof(int) < WARP_SIZE ? D/sizeof(int) : WARP_SIZE;
+ #pragma unroll
+                 for (int i0 = 0; i0 < int(D/sizeof(int)); i0 += nthreads_quantize) {
+@@ -306,8 +311,8 @@ static __global__ void flash_attn_ext_vec(
+                 }
+ 
+                 if constexpr (!indexed_bias) {
+-                    if (mask && (ncols == 1 || ic0 + j < int(ne01.z))) {
+-                        sum += slope*__half2float(maskh[j*ne11 + i_KQ]);
++                    if (mask && (queries_per_block == 1 || ic0 + j/heads_per_block < int(ne01.z))) {
++                        sum += slope*__half2float(maskh[(j/heads_per_block)*ne11 + i_KQ]);
+                     }
+ 
+                     KQ_max_new[j] = fmaxf(KQ_max_new[j], sum + FATTN_KQ_MAX_OFFSET);
+@@ -462,7 +467,7 @@ static __global__ void flash_attn_ext_vec(
+ 
+ #pragma unroll
+     for (int j_VKQ = 0; j_VKQ < ncols; ++j_VKQ) {
+-        if (ncols > 1 && ic0 + j_VKQ >= int(ne01.z)) {
++        if (queries_per_block > 1 && ic0 + j_VKQ/heads_per_block >= int(ne01.z)) {
+             break;
+         }
+ 
+@@ -529,7 +534,9 @@ static __global__ void flash_attn_ext_vec(
+                 if (gridDim.y == 1) {
+                     dst_val = fattn_normalize(dst_val, KQ_sum[j_VKQ]);
+                 }
+-                dst[(((sequence*int(ne01.z) + ic0 + j_VKQ)*ne02 + head)*gridDim.y + blockIdx.y)*D + i0 + tid] = dst_val;
++                const int dst_query = sequence*int(ne01.z) + ic0 + j_VKQ/heads_per_block;
++                const int dst_head = head + j_VKQ%heads_per_block;
++                dst[((dst_query*ne02 + dst_head)*gridDim.y + blockIdx.y)*D + i0 + tid] = dst_val;
+             }
+         }
+ 
+@@ -539,8 +546,10 @@ static __global__ void flash_attn_ext_vec(
+ 
+     }
+ 
+-    if (gridDim.y != 1 && tid < ncols && (ncols == 1 || ic0 + tid < int(ne01.z))) {
+-        dst_meta[((sequence*int(ne01.z) + ic0 + tid)*ne02 + head)*gridDim.y + blockIdx.y] = make_float2(KQ_max[tid], KQ_sum[tid]);
++    if (gridDim.y != 1 && tid < ncols && (queries_per_block == 1 || ic0 + tid/heads_per_block < int(ne01.z))) {
++        const int dst_query = sequence*int(ne01.z) + ic0 + tid/heads_per_block;
++        const int dst_head = head + tid%heads_per_block;
++        dst_meta[(dst_query*ne02 + dst_head)*gridDim.y + blockIdx.y] = make_float2(KQ_max[tid], KQ_sum[tid]);
+     }
+ #else
+     GGML_UNUSED_VARS(Q_ptr, K_ptr, V_ptr, mask_ptr, sinks_ptr, KV_max_ptr, KV_rows_ptr, dst_ptr, dst_meta_ptr, scale,
+@@ -559,13 +568,13 @@ static __global__ void flash_attn_ext_vec(
+ #pragma clang diagnostic pop
+ #endif // __clang__
+ 
+-template <int D, int cols_per_block, ggml_type type_K, ggml_type type_V, bool use_logit_softcap>
++template <int D, int cols_per_block, ggml_type type_K, ggml_type type_V, bool use_logit_softcap, int heads_per_block = 1>
+ void ggml_cuda_flash_attn_ext_vec_case_impl(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
+ 
+     const int nthreads = ggml_cuda_fattn_vec_get_nthreads_host(cc);
+     const int nwarps   = nthreads / WARP_SIZE;
+-    fattn_kernel_t fattn_kernel = flash_attn_ext_vec<D, cols_per_block, type_K, type_V, use_logit_softcap, false, false>;
++    fattn_kernel_t fattn_kernel = flash_attn_ext_vec<D, cols_per_block, type_K, type_V, use_logit_softcap, false, false, heads_per_block>;
+     if constexpr (cols_per_block == 1 && (D == 64 || D == 128) && !use_logit_softcap) {
+         if (ggml_flash_attn_ext_has_indexed_bias(dst)) {
+             fattn_kernel = dst->src[5] ? flash_attn_ext_vec<D, cols_per_block, type_K, type_V, use_logit_softcap, true, true>
+@@ -575,7 +584,8 @@ void ggml_cuda_flash_attn_ext_vec_case_impl(ggml_backend_cuda_context & ctx, ggm
+     const bool need_f16_K = type_K == GGML_TYPE_F16;
+     const bool need_f16_V = type_V == GGML_TYPE_F16;
+     constexpr size_t nbytes_shared = 0;
+-    launch_fattn<D, cols_per_block, 1, char, char>(ctx, dst, fattn_kernel, nwarps, nbytes_shared, D, need_f16_K, need_f16_V, false, false);
++    launch_fattn<D, cols_per_block/heads_per_block, heads_per_block, char, char>(
++        ctx, dst, fattn_kernel, nwarps, nbytes_shared, D, need_f16_K, need_f16_V, false, false);
+ }
+ 
+ template <int D, ggml_type type_K, ggml_type type_V>
+@@ -586,6 +596,22 @@ void ggml_cuda_flash_attn_ext_vec_case(ggml_backend_cuda_context & ctx, ggml_ten
+     float logit_softcap;
+     memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
+ 
++#ifdef GGML_USE_HIP
++    if constexpr (D == 128 && type_K == GGML_TYPE_Q8_0 && type_V == GGML_TYPE_TURBO4_0) {
++        const ggml_tensor * K = dst->src[1];
++        const ggml_tensor * mask = dst->src[3];
++        float max_bias;
++        memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
++        if (Q->ne[1] == 1 && Q->ne[2] % (2*K->ne[2]) == 0 &&
++                mask && mask->ne[2] == 1 && max_bias == 0.0f && logit_softcap == 0.0f &&
++                !dst->src[4] && !dst->src[5] && !ggml_flash_attn_ext_has_indexed_bias(dst)) {
++            // Adjacent Q heads in the same KV group share the packed rows.
++            ggml_cuda_flash_attn_ext_vec_case_impl<D, 2, type_K, type_V, false, 2>(ctx, dst);
++            return;
++        }
++    }
++#endif // GGML_USE_HIP
++
+     if (Q->ne[1] == 1) {
+         constexpr int cols_per_block = 1;
+         if (logit_softcap == 0.0f) {
+-- 
+2.43.0
+

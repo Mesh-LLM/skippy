@@ -56,3 +56,4 @@
 0056-perf-cuda-turbo4-centroid-shuffle.patch
 0057-feat-rocm-turbo4-value-cache.patch
 0058-perf-rocm-turbo4-two-value-rows.patch
+0059-perf-rocm-turbo4-share-query-heads.patch
