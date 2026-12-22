@@ -1,0 +1,331 @@
+From a0512f7f395f6505f9db056c9b057c03d44488aa Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 09:49:15 +1100
+Subject: [PATCH] cuda: few-row MMQ takes NVFP4 rows that end in a half unit
+
+The NVFP4 decoder of few-row MMQ reads units of 256 values, so expert rows of
+1152 values (the down projections of Inkling 2 Mini) stayed on the per-pair MMVQ
+kernel although they are a third of the expert weights. MUL_MAT_ID now takes
+such rows from the same token threshold as whole rows.
+
+The last ring stage of the row is a half unit: src1 is zero past the end of the
+row and the weights of the stage are zero-filled past their bytes, so the MMAs of
+the second half add zero. The rows of 1152 values are 216 bytes long and do not
+start on 16 byte boundaries, the copies of the ring stages start at the
+preceding boundary as for the types whose units do not fill whole 16 byte
+chunks.
+
+GGML_CUDA_MMQ_FEW_TAIL_OFF keeps such rows on MMVQ.
+---
+ ggml/src/ggml-cuda/cp-async.cuh | 14 +++++
+ ggml/src/ggml-cuda/mmq-few.cu   | 94 ++++++++++++++++++++++-----------
+ ggml/src/ggml-cuda/quantize.cu  | 12 +++--
+ tests/test-backend-ops.cpp      |  4 ++
+ 4 files changed, 88 insertions(+), 36 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/cp-async.cuh b/ggml/src/ggml-cuda/cp-async.cuh
+index bbef1c7d3..13324817d 100644
+--- a/ggml/src/ggml-cuda/cp-async.cuh
++++ b/ggml/src/ggml-cuda/cp-async.cuh
+@@ -15,6 +15,20 @@ static __device__ __forceinline__ unsigned int ggml_cuda_cvta_generic_to_shared(
+ #endif // CP_ASYNC_AVAILABLE
+ }
+ 
++// Like cp_async_cg_16 with the default cache hint, but only src_size bytes (0 < src_size < 16) are read from the
++// global memory, the remaining bytes of the 16 byte chunk are zero-filled.
++static __device__ __forceinline__ void cp_async_cg_16_src_size(const unsigned int dst, const void * src, const int src_size) {
++#ifdef CP_ASYNC_AVAILABLE
++    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;"
++        : : "r"(dst), "l"(src), "r"(src_size));
++#else
++    GGML_UNUSED(dst);
++    GGML_UNUSED(src);
++    GGML_UNUSED(src_size);
++    NO_DEVICE_CODE;
++#endif // CP_ASYNC_AVAILABLE
++}
++
+ // Copies data from global to shared memory, cg == cache global.
+ // Both the src and dst pointers must be aligned to 16 bit.
+ // Shared memory uses 32 bit addressing, the pointer is passed as unsigned int.
+diff --git a/ggml/src/ggml-cuda/mmq-few.cu b/ggml/src/ggml-cuda/mmq-few.cu
+index 5ba119564..8fdacec66 100644
+--- a/ggml/src/ggml-cuda/mmq-few.cu
++++ b/ggml/src/ggml-cuda/mmq-few.cu
+@@ -57,25 +57,38 @@ static constexpr __host__ __device__ int mmq_few_nstages(const ggml_type type) {
+     return type == GGML_TYPE_Q6_K ? 3 : 2;
+ }
+ 
+-// The src0 data of a ring stage does not fill whole 16 byte chunks, it is copied from the preceding 16 byte boundary.
+-static constexpr __host__ __device__ bool mmq_few_unaligned(const ggml_type type, const int nunits_stage) {
+-    return (nunits_stage*mmq_few_unit_size(type)) % 16 != 0;
++// The src0 data of a ring stage does not start on 16 byte boundaries: the unit does not fill whole 16 byte chunks, or
++// (rows_unaligned) the rows do not, e.g. the 1152 values of NVFP4 down projections. It is copied from the preceding boundary.
++static constexpr __host__ __device__ bool mmq_few_unaligned(const ggml_type type, const int nunits_stage, const bool rows_unaligned = false) {
++    return rows_unaligned || (nunits_stage*mmq_few_unit_size(type)) % 16 != 0;
++}
++
++// Rows of an odd number of half units of 256 values (NVFP4, one unit per ring stage): the last ring stage is a half unit.
++static constexpr __host__ __device__ bool mmq_few_half_unit_tail(const ggml_type type, const int64_t ne00, const int nunits_stage) {
++    return nunits_stage == 1 && type == GGML_TYPE_NVFP4 && ne00 % QK_K == QK_K/2;
++}
++
++// src0 bytes of the last, half unit of such a row
++template <ggml_type type>
++static constexpr __host__ __device__ int mmq_few_tail_bytes(const int64_t ne00) {
++    return ne00 % QK_K == 0 ? 0 : int((ne00 % QK_K)/ggml_cuda_type_traits<type>::qk*ggml_cuda_type_traits<type>::bs);
+ }
+ 
+ // for unaligned data the max. over the 8 possible start offsets
+-static constexpr __host__ __device__ int mmq_few_nchunks(const ggml_type type, const int nunits_stage) {
++static constexpr __host__ __device__ int mmq_few_nchunks(const ggml_type type, const int nunits_stage, const bool unaligned) {
+     const int nbytes = nunits_stage*mmq_few_unit_size(type);
+-    return mmq_few_unaligned(type, nunits_stage) ? (14 + nbytes + 15)/16 : nbytes/16;
++    return unaligned ? (14 + nbytes + 15)/16 : nbytes/16;
+ }
+ 
+ // Unaligned rows are padded to an odd number of 16 byte chunks against bank conflicts, for aligned rows the padding costs more than it saves.
+-static constexpr __host__ __device__ int mmq_few_sram_stride(const ggml_type type, const int nunits_stage) {
+-    const int nchunks = mmq_few_nchunks(type, nunits_stage);
+-    return mmq_few_unaligned(type, nunits_stage) && nchunks % 2 == 0 ? 16*(nchunks + 1) : 16*nchunks;
++static constexpr __host__ __device__ int mmq_few_sram_stride(const ggml_type type, const int nunits_stage, const bool unaligned) {
++    const int nchunks = mmq_few_nchunks(type, nunits_stage, unaligned);
++    return unaligned && nchunks % 2 == 0 ? 16*(nchunks + 1) : 16*nchunks;
+ }
+ 
+-static constexpr __host__ __device__ int mmq_few_nbytes_shared(const ggml_type type, const int ncg, const int nmt) {
+-    return MMQ_FEW_NWARPS*mmq_few_nstages(type)*nmt*MMQ_FEW_NROWS*mmq_few_sram_stride(type, mmq_few_nunits_stage(type, ncg, nmt));
++static constexpr __host__ __device__ int mmq_few_nbytes_shared(const ggml_type type, const int ncg, const int nmt, const bool rows_unaligned = false) {
++    const int nunits_stage = mmq_few_nunits_stage(type, ncg, nmt);
++    return MMQ_FEW_NWARPS*mmq_few_nstages(type)*nmt*MMQ_FEW_NROWS*mmq_few_sram_stride(type, nunits_stage, mmq_few_unaligned(type, nunits_stage, rows_unaligned));
+ }
+ 
+ // With Q6_K and Q8_0 two CUDA blocks with 32-row tiles would not fit into an SM.
+@@ -543,14 +556,14 @@ static __device__ __forceinline__ void mmq_few_vec_dot(const char * const (&x)[2
+ #endif // defined(CP_ASYNC_AVAILABLE)
+ 
+ // has_ids: MUL_MAT_ID, blockIdx.y is a pair of quantize_mmq_few_id_q8_1, its expert is the src0 channel and dst dims 1 and 2 are slot and token.
+-template <ggml_type type, int ncg, int nmt, bool has_ids>
++template <ggml_type type, int ncg, int nmt, bool has_ids, bool rows_unaligned = false>
+ __launch_bounds__(MMQ_FEW_NWARPS*ggml_cuda_get_physical_warp_size(), 1)
+ static __global__ void mul_mat_q_few(
+         const char * x, const int4 * y_ptr, float * dst,
+         const int nunits, const int nrows_x, const int ncols_dst, const int64_t stride_row_x, const int stride_col_dst,
+         const int channel_ratio, const int64_t stride_channel_x, const int stride_channel_dst,
+         const int sample_ratio, const int64_t stride_sample_x, const int stride_sample_dst, const bool x_is_constant, const int * pairs,
+-        const int ksplit_min) {
++        const int ksplit_min, const int tail_bytes) {
+ #if defined(CP_ASYNC_AVAILABLE)
+     constexpr int nwarps    = MMQ_FEW_NWARPS;
+     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
+@@ -561,9 +574,9 @@ static __global__ void mul_mat_q_few(
+     constexpr int  nrows        = nmt*MMQ_FEW_NROWS;
+     constexpr int  nunits_stage = mmq_few_nunits_stage(type, ncg, nmt);
+     constexpr int  nstages      = mmq_few_nstages(type);
+-    constexpr bool unaligned    = mmq_few_unaligned(type, nunits_stage);
+-    constexpr int  nchunks      = mmq_few_nchunks(type, nunits_stage);
+-    constexpr int  sram_stride  = mmq_few_sram_stride(type, nunits_stage);
++    constexpr bool unaligned    = mmq_few_unaligned(type, nunits_stage, rows_unaligned);
++    constexpr int  nchunks      = mmq_few_nchunks(type, nunits_stage, unaligned);
++    constexpr int  sram_stride  = mmq_few_sram_stride(type, nunits_stage, unaligned);
+     constexpr int  nbytes_stage = nrows*sram_stride;
+     constexpr int  ncopies      = nrows*nchunks;
+     static_assert(unit_size > 0, "unsupported type");
+@@ -599,8 +612,12 @@ static __global__ void mul_mat_q_few(
+ 
+     // No bounds check for the units, the gate makes nunits a multiple of nunits_stage.
+     // The extra bytes of unaligned data are inside the allocation, which ggml aligns and pads to 128 bytes.
++    // A row that ends in a half unit has tail_bytes in its last unit: the partial 16 byte chunk is zero-filled and the chunks
++    // after it are zeroed, so the decoders see zero scales and codes where the row has no values (src1 is zero there too).
++    const int tail_stage = tail_bytes > 0 ? nunits - 1 : -1;
+     auto load_stage = [&](const int stage, const int iu0) {
+         const unsigned int dst_stage = ggml_cuda_cvta_generic_to_shared(ring + stage*nbytes_stage);
++        const int nbytes_row = iu0 == tail_stage ? tail_bytes : nunits_stage*unit_size;
+ #pragma unroll
+         for (int c0 = 0; c0 < ncopies; c0 += warp_size) {
+             const int c  = c0 + threadIdx.x;
+@@ -609,13 +626,16 @@ static __global__ void mul_mat_q_few(
+             if (ncopies % warp_size == 0 || c < ncopies) {
+                 const int row = min(row0 + i, nrows_x - 1);
+                 const char * src = x + int64_t(row)*stride_row_x + int64_t(iu0)*unit_size;
+-                if constexpr (unaligned) {
+-                    const int off = (uintptr_t) src % 16;
+-                    if (16*ic < off + nunits_stage*unit_size) {
++                const int off    = unaligned ? int((uintptr_t) src % 16) : 0;
++                const int nvalid = nbytes_row + off - 16*ic; // bytes of the row in this chunk
++                if (nvalid >= 16 || iu0 != tail_stage) {    // the chunks of a whole unit may read a few bytes past it
++                    if (nvalid > 0) {
+                         cp_async_cg_16<0>(dst_stage + i*sram_stride + 16*ic, src - off + 16*ic);
+                     }
++                } else if (nvalid > 0) {
++                    cp_async_cg_16_src_size(dst_stage + i*sram_stride + 16*ic, src - off + 16*ic, nvalid);
+                 } else {
+-                    cp_async_cg_16<0>(dst_stage + i*sram_stride + 16*ic, src + 16*ic);
++                    *(int4 *) (ring + stage*nbytes_stage + i*sram_stride + 16*ic) = make_int4(0, 0, 0, 0);
+                 }
+             }
+         }
+@@ -641,7 +661,7 @@ static __global__ void mul_mat_q_few(
+     {
+         const int     tid       = threadIdx.y*warp_size + threadIdx.x;
+         const int     nrows_blk = min(ksplit ? nrows : nwarps*nrows, nrows_x - row0_blk);
+-        const int64_t row_bytes = int64_t(nunits)*unit_size;
++        const int64_t row_bytes = int64_t(tail_bytes > 0 ? nunits - 1 : nunits)*unit_size + tail_bytes;
+         const bool    contig    = stride_row_x == row_bytes;
+         for (int ir = 0; ir < (contig ? 1 : nrows_blk); ++ir) {
+             const uintptr_t p0 = (uintptr_t) (x + int64_t(row0_blk + ir)*stride_row_x);
+@@ -1126,17 +1146,18 @@ static bool mmq_few_is_constant(const ggml_tensor * src0) {
+ }
+ 
+ // MUL_MAT_ID: grid y is the pairs, the kernel takes the expert from the pair and does not use the channel and sample ratios.
+-template <ggml_type type, int ncg, int nmt, bool has_ids = false>
++template <ggml_type type, int ncg, int nmt, bool has_ids = false, bool rows_unaligned = false>
+ static void launch_mul_mat_q_few(const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
+         const int4 * src1_q, cudaStream_t stream, const int * pairs = nullptr, const int npairs_max = 0) {
+     GGML_TENSOR_BINARY_OP_LOCALS;
+ 
+-    const int nunits = ne00 / QK_K;
++    const int tail_bytes = mmq_few_tail_bytes<type>(ne00);
++    const int nunits     = tail_bytes > 0 ? int(ne00/QK_K) + 1 : int(ne00/QK_K);
+     GGML_ASSERT(nunits % mmq_few_nunits_stage(type, ncg, nmt) == 0);
+ 
+     const int warp_size     = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
+-    const int nbytes_shared = mmq_few_nbytes_shared(type, ncg, nmt);
+-    CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q_few<type, ncg, nmt, has_ids>), nbytes_shared);
++    const int nbytes_shared = mmq_few_nbytes_shared(type, ncg, nmt, rows_unaligned);
++    CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q_few<type, ncg, nmt, has_ids, rows_unaligned>), nbytes_shared);
+ 
+     const bool x_is_constant = mmq_few_is_constant(src0);
+ 
+@@ -1149,11 +1170,11 @@ static void launch_mul_mat_q_few(const ggml_tensor * src0, const ggml_tensor * s
+     const dim3 block_nums((ne01 + nrows_blk - 1) / nrows_blk, has_ids ? npairs_max : ne12, ne13);
+     const dim3 block_dims(warp_size, MMQ_FEW_NWARPS, 1);
+     const ggml_cuda_kernel_launch_params params(block_nums, block_dims, nbytes_shared, stream);
+-    ggml_cuda_kernel_launch(mul_mat_q_few<type, ncg, nmt, has_ids>, params,
++    ggml_cuda_kernel_launch(mul_mat_q_few<type, ncg, nmt, has_ids, rows_unaligned>, params,
+         (const char *) src0->data, src1_q, (float *) dst->data,
+         nunits, (int) ne01, (int) ne1, (int64_t) nb01, (int) (nb1/sizeof(float)),
+         (int) (ne12/ne02), (int64_t) nb02, (int) (nb2/sizeof(float)),
+-        (int) (ne13/ne03), (int64_t) nb03, (int) (nb3/sizeof(float)), x_is_constant, pairs, ksplit_min);
++        (int) (ne13/ne03), (int64_t) nb03, (int) (nb3/sizeof(float)), x_is_constant, pairs, ksplit_min, tail_bytes);
+ }
+ 
+ static int mmq_few_ncg(const int64_t ncols) {
+@@ -1182,6 +1203,13 @@ template <ggml_type type>
+ static void launch_mul_mat_q_few_switch_ncg(const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
+         const int4 * src1_q, const int * pairs, const int npairs_max, const int ncg, cudaStream_t stream) {
+     if (pairs) {
++        // the rows of a half unit tail (NVFP4 down projections) do not start on 16 byte boundaries
++        if constexpr (type == GGML_TYPE_NVFP4) {
++            if (mmq_few_half_unit_tail(type, src0->ne[0], mmq_few_nunits_stage(type, 1, 1))) {
++                launch_mul_mat_q_few<type, 1, 1, true, true>(src0, src1, dst, src1_q, stream, pairs, npairs_max);
++                return;
++            }
++        }
+         launch_mul_mat_q_few<type, 1, 1, true>(src0, src1, dst, src1_q, stream, pairs, npairs_max);
+         return;
+     }
+@@ -1300,7 +1328,7 @@ void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor
+     GGML_ASSERT(nb00 == ggml_type_size(src0->type));
+     GGML_ASSERT(nb10 == ggml_type_size(src1->type));
+     GGML_ASSERT(nb0  == sizeof(float));
+-    GGML_ASSERT(ne00 % QK_K == 0);
++    GGML_ASSERT(ne00 % QK_K == 0 || (ids && src0->type == GGML_TYPE_NVFP4 && ne00 % QK_K == QK_K/2)); // the latter end in a half unit
+ 
+     if (mmq_few_use_wmma(ggml_cuda_info().devices[ctx.device].cc)) {
+         GGML_ASSERT(!ids);
+@@ -1310,7 +1338,7 @@ void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor
+ 
+     cudaStream_t stream = ctx.stream();
+ 
+-    const int nunits = ne00 / QK_K;
++    const int nunits = (ne00 + QK_K - 1) / QK_K; // rows that end in a half unit take a whole, zero-padded unit of src1
+     const int ncg    = ids ? 1 : mmq_few_ncg(ne11);
+ 
+     ggml_cuda_pool_alloc<int>  pairs(ctx.pool());
+@@ -1446,15 +1474,19 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor *
+         const int x_alignment = mmq_few_unaligned(src0->type, 1) ? 2 : 16;
+         return ggml_cuda_is_aligned(src0, x_alignment) && ggml_cuda_is_aligned(src1, 16);
+     }
+-    // the row must hold a whole number of ring stages of the launched kernel
++    // The row must hold a whole number of ring stages of the launched kernel, or (MUL_MAT_ID, NVFP4) end in a half unit:
++    // the 1152 values of the Inkling 2 Mini down projections take few-row MMQ too, the half unit costs one more MMA per row.
++    // GGML_CUDA_MMQ_FEW_TAIL_OFF keeps such rows on MMVQ.
++    static const bool tail_off = getenv("GGML_CUDA_MMQ_FEW_TAIL_OFF") != nullptr;
+     const int ncg          = ids ? 1 : mmq_few_ncg(ncols);
+     const int nmt          = ids ? 1 : mmq_few_nmt(src0->type, ncg, src0->ne[1]);
+     const int nunits_stage = mmq_few_nunits_stage(src0->type, ncg, nmt);
+-    if (src0->ne[0] % (nunits_stage*QK_K) != 0) {
++    const bool half_unit_tail = ids && !tail_off && mmq_few_half_unit_tail(src0->type, src0->ne[0], nunits_stage);
++    if (src0->ne[0] % (nunits_stage*QK_K) != 0 && !half_unit_tail) {
+         return false;
+     }
+     // unaligned data needs the alignment of the decoder loads
+-    const int x_alignment = mmq_few_unaligned(src0->type, nunits_stage) ? (ggml_type_size(src0->type) % 4 == 0 ? 4 : 2) : 16;
++    const int x_alignment = (mmq_few_unaligned(src0->type, nunits_stage) || half_unit_tail) ? (ggml_type_size(src0->type) % 4 == 0 ? 4 : 2) : 16;
+     return ggml_cuda_is_aligned(src0, x_alignment) && ggml_cuda_is_aligned(src1, 16);
+ }
+ 
+diff --git a/ggml/src/ggml-cuda/quantize.cu b/ggml/src/ggml-cuda/quantize.cu
+index 9d89d6a41..e95a0fb5a 100644
+--- a/ggml/src/ggml-cuda/quantize.cu
++++ b/ggml/src/ggml-cuda/quantize.cu
+@@ -750,6 +750,8 @@ static __global__ void quantize_mmq_few_id_q8_1(
+     // per expert: bit t set if token t uses it and the index of its first pair; then the total number of pairs
+     extern __shared__ unsigned int data_mmq_few_id[];
+     unsigned int * tokens = data_mmq_few_id;
++    // rows that end in a half unit take a whole unit: their values past ne00 are zero
++    const int64_t ne00q = ((ne00 + QK_K - 1)/QK_K)*QK_K;
+     int          * pair0  = (int *) (tokens + n_experts);
+     int          & npairs = pair0[n_experts];
+ 
+@@ -819,15 +821,15 @@ static __global__ void quantize_mmq_few_id_q8_1(
+ 
+     const int     e  = expert_of(blockIdx.x);
+     const int64_t i0 = ((int64_t)blockDim.x*blockIdx.y + threadIdx.x)*4;
+-    if (e < 0 || i0 >= ne00) {
++    if (e < 0 || i0 >= ne00q) {
+         return;
+     }
+     const int    it = blockIdx.x / n_expert_used;
+     const int    is = blockIdx.x % n_expert_used;
+-    const float4 xi = quantize_load4(x + it*s12 + (is % ne11)*s11 + i0, 0);
++    const float4 xi = i0 < ne00 ? quantize_load4(x + it*s12 + (is % ne11)*s11 + i0, 0) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+ 
+     const int r = rank(blockIdx.x, e);
+-    int4 * yg = vy + (int64_t(pair0[e] + r/MMQ_FEW_NCOLS)*(ne00/QK_K) + i0/QK_K)*MMQ_FEW_Q8_1_INT4;
++    int4 * yg = vy + (int64_t(pair0[e] + r/MMQ_FEW_NCOLS)*(ne00q/QK_K) + i0/QK_K)*MMQ_FEW_Q8_1_INT4;
+     quantize_mmq_few_store<ds_layout, false>(xi, yg, i0 % QK_K, r % MMQ_FEW_NCOLS);
+ }
+ 
+@@ -875,10 +877,10 @@ template <typename src_t>
+ static void quantize_mmq_few_id_q8_1_cuda(
+         const src_t * x, const int32_t * ids, void * vy, int * pairs, const mmq_q8_1_ds_layout ds_layout, const int64_t ne00, const int64_t s11, const int64_t s12,
+         const int64_t ne11, const int64_t n_experts, const int64_t n_expert_used, const int64_t n_tokens, const int64_t si1, const int64_t npairs_max, cudaStream_t stream) {
+-    GGML_ASSERT(ne00 % QK_K == 0);
++    GGML_ASSERT(ne00 % QK_K == 0 || ne00 % QK_K == QK_K/2); // the latter end in a half unit
+     GGML_ASSERT(n_tokens <= 32); // one bit per token
+ 
+-    const int64_t block_num_y   = (ne00 + 4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ - 1) / (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ);
++    const int64_t block_num_y   = (((ne00 + QK_K - 1)/QK_K)*QK_K + 4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ - 1) / (4*CUDA_QUANTIZE_BLOCK_SIZE_MMQ);
+     const size_t  nbytes_shared = (2*n_experts + 1)*sizeof(int);
+     GGML_ASSERT(nbytes_shared <= ggml_cuda_info().devices[ggml_cuda_get_device()].smpb);
+     const dim3 num_blocks(n_tokens*n_expert_used, block_num_y, 1);
+diff --git a/tests/test-backend-ops.cpp b/tests/test-backend-ops.cpp
+index 09a840ae1..45bd88a71 100644
+--- a/tests/test-backend-ops.cpp
++++ b/tests/test-backend-ops.cpp
+@@ -14806,6 +14806,10 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
+     // Metal NVFP4 expert tiles of 1-2 entries (dot-product path), 3-4 and 5-8 entries, rows not a multiple of 16, 1 and 2 simdgroups
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_NVFP4, GGML_TYPE_F32, 16, 4, false, 200, 4, 1152));
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_NVFP4, GGML_TYPE_F32, 8, 4, true,  2304, 8, 2304));
++    // CUDA few-row MMQ for MUL_MAT_ID: rows that end in a half unit (the 1152-wide down projections) at 3, 4 and 8 tokens
++    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_NVFP4, GGML_TYPE_F32, 8, 4, true,  2304, 3, 1152));
++    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_NVFP4, GGML_TYPE_F32, 8, 4, true,  2304, 4, 1152));
++    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_NVFP4, GGML_TYPE_F32, 8, 4, false, 2304, 8, 1152));
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_NVFP4, GGML_TYPE_F32, 4, 4, false, 72, 8, 512));
+     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_NVFP4, GGML_TYPE_F32, 32, 2, false, 40, 3, 128));
+     // CUDA few-row MMQ for MUL_MAT_ID: strided experts, more than 32 experts
+-- 
+2.54.0 (Apple Git-157)
+
