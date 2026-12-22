@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Skippy serve on a DGX Spark, speculation off vs DFlash2 (maternion Q8_0 draft), with serve_bench.py
+# (the public vLLM Inkling-on-Spark recipe's protocol). Builds Skippy with `just build backend=cuda`.
+# SERVE_ROUNDS interleaved rounds (default 2); SERVE_EXTRA adds serve arguments to both arms;
+# SERVE_DFLASH_EXTRA adds arguments to the DFlash2 arm only.
+set +e
+set -uo pipefail
+export PATH="/usr/local/cuda/bin:/opt/cuda/bin:$HOME/.cargo/bin:$PATH"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SR="$(cd "$HERE/../../.." && pwd)"
+OUT="${JIANYANG_ARTIFACT_DIR:-/tmp/inkling-cuda-out}"; mkdir -p "$OUT"
+MODELS="${INKLING_MODEL_DIR:-/var/tmp/inkling-cuda/models}"
+M="$MODELS/Inkling-2-Mini-${INKLING_QUANT:-UD-Q4_K_M}.gguf"; D="$MODELS/Inkling-2-Mini-DFlash2-Draft-Q8_0.gguf"
+PORT=19418; BASE="http://127.0.0.1:$PORT"; MODEL_ID=inkling-2-mini
+log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+timeout 2400 env INKLING_MODEL_DIR="$MODELS" INKLING_STAGE_DRAFT=1 bash "$HERE/stage_model.sh" || { log "model staging failed"; exit 1; }
+log "build"
+(cd "$SR" && just build backend=cuda cuda_arch=121) >"$OUT/just-build.log" 2>&1 || { grep -m 20 -E 'error' "$OUT/just-build.log"; tail -n 30 "$OUT/just-build.log"; exit 1; }
+SKIPPY="$SR/target/debug/skippy"; BUNDLE="$SR/target/debug/native-runtimes"
+SP=""
+start() { local tag="$1"; shift; local i ready=0
+  "$SKIPPY" --runtime-bundle "$BUNDLE" serve --model-path "$M" --model-id "$MODEL_ID" --ctx-size 16384 --n-gpu-layers 999 \
+    --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 --startup-timeout-secs 1500 ${SERVE_EXTRA:-} "$@" >"$OUT/srv_$tag.out" 2>"$OUT/srv_$tag.err" &
+  SP=$!; for i in $(seq 1 1800); do curl -sf -m 5 "$BASE/v1/models" >/dev/null 2>&1 && { ready=1; break; }; kill -0 $SP 2>/dev/null || break; sleep 1; done
+  [[ "$ready" == 1 ]] || { log "server $tag not ready"; tail -n 20 "$OUT/srv_$tag.out" "$OUT/srv_$tag.err" | cut -c1-250; SP=""; return 1; }
+}
+stop() { [[ -n "$SP" ]] || return 0; kill -INT $SP 2>/dev/null; local i; for i in $(seq 1 90); do kill -0 $SP 2>/dev/null || break; sleep 1; done; kill -KILL $SP 2>/dev/null; wait $SP 2>/dev/null; SP=""; }
+trap stop EXIT
+arm() { local tag="$1"; shift; start "$tag" "$@" && { python3 "$HERE/serve_bench.py" "$BASE" "$MODEL_ID" "$tag" "$OUT/texts" 3 | tee -a "$OUT/serve.txt" | grep SUMMARY; stop; }; }
+for r in $(seq 1 "${SERVE_ROUNDS:-2}"); do
+  arm "off_r$r" --speculative-strategy disabled
+  arm "dflash_r$r" --speculative-strategy dflash --draft-model-path "$D" ${SERVE_DFLASH_EXTRA:-}
+done
+grep -hiE 'dflash|draft|verify|block' "$OUT"/srv_dflash_r1.err "$OUT"/srv_dflash_r1.out 2>/dev/null | head -n 40 > "$OUT/dflash_log_excerpt.txt"
+tar -czf "$OUT/texts.tgz" -C "$OUT" texts 2>/dev/null
+log done
