@@ -570,6 +570,13 @@ impl StageReceipts {
         self.reports.begin_turn(turn.seq, turn.turn);
     }
 
+    /// Whether `seq` holds a cached prefix of `positions` tokens whose
+    /// lineage can still be opened for a receipt.
+    pub(crate) fn prefix_is_replayable(&self, seq: i32, positions: u32) -> bool {
+        self.reports.wait_applied();
+        self.reports.recorder().prefix_is_replayable(seq, positions)
+    }
+
     /// Pins the cells of the turns a client may still challenge at `now`,
     /// in place of those pinned before, and notes when the next pin runs
     /// out. A stage that cannot pin still opens a turn whose cells nothing

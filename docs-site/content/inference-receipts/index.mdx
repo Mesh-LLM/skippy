@@ -189,10 +189,11 @@ Notes on model and runtime compatibility:
   use `f16` (the default; while the auditor covers `f16` and `f32` rows, only
   `f16`, `q8_0`, and `q4_0` are selectable when serving). Quantized KV caches
   (`q8_0` or `q4_0`) keep receipts off.
-- **Hybrid and recurrent models.** Hybrid attention/recurrent models (such as
-  Qwen3.5) issue receipts on turns starting at position 0, but cannot issue
-  receipts on turns that continue a cached prefix. Purely recurrent models with
-  no attention KV cache fail at startup when receipts are enabled.
+- **Hybrid and recurrent models.** Hybrid attention/recurrent, looped,
+  pure-recurrent, and DSA sparse models issue verifiable receipts on both cold
+  turns and cached-prefix continuations. When a cached prefix's lineage is no
+  longer replayable, the stage falls back to prefill from position 0 instead of
+  serving an unreceipted turn.
 - **Exact runtime match.** A bound receipt records the `skippy-abi` version,
   `llama.cpp` commit, and patch-queue hash. The auditor must run the exact same
   Skippy build, or the audit ends with `NO AUDIT`.

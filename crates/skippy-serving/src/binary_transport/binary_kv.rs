@@ -182,7 +182,8 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
     match message.kind {
         WireMessageKind::ProbePrefill => {
             if let Some(probed) = kv.probe_resident_prefix(&identity) {
-                result.hit = probed.token_count >= token_ids.len();
+                result.hit = probed.token_count >= token_ids.len()
+                    && runtime.prefix_is_receiptable(probed.seq_id, token_ids.len());
                 if result.hit {
                     result.stats.kv_lookup_hits += 1;
                     result.stats.kv_hit_stage_mask |= stage_mask(config.stage_index);

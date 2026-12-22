@@ -22,9 +22,12 @@
 //! the stamp its ubatch found is the stamp of the cells below it now.
 //!
 //! A stage after the first keeps the input rows of every recorded ubatch,
-//! one residual row per token. The cells hold those ubatches alive, so the
-//! rows are kept within a byte budget: past it, the oldest ubatch is
-//! dropped, and its cells can no longer be opened as a prefix.
+//! one residual row per token, and a recurrent stage keeps the starting
+//! recurrent state of continuation turns. Both share a byte budget: past it,
+//! the oldest unprotected starting states are dropped first (leaving their
+//! ubatch records intact so contiguous chains can still replay from an
+//! earlier checkpoint or position 0), and only then are the oldest ubatches
+//! with later-stage input rows dropped.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::ops::Range;
@@ -87,9 +90,10 @@ pub(super) struct Run {
     /// Recurrent state before this run's first position, when this run
     /// started a turn after position 0 on a hybrid stage.
     pub start_state: Option<Arc<[u8]>>,
-    /// Bytes of input rows and starting recurrent state the run counts
-    /// against the budget.
-    input_bytes: usize,
+    /// Bytes of later-stage input rows held by `record`.
+    row_input_bytes: usize,
+    /// Bytes of starting recurrent state held by `start_state`.
+    state_bytes: usize,
 }
 
 /// The runs that wrote the cells of a mirror, by an id that grows with
@@ -97,9 +101,12 @@ pub(super) struct Run {
 pub(super) struct Runs {
     runs: HashMap<u64, Run>,
     next: u64,
-    /// Runs that hold input rows, oldest first. An id may name a run that
-    /// is gone.
+    /// Runs that hold later-stage input rows, oldest first. An id may name
+    /// a run that is gone.
     with_input: VecDeque<u64>,
+    /// Runs that hold a starting recurrent state, oldest first. An id may
+    /// name a run that is gone.
+    with_state: VecDeque<u64>,
     input_bytes: usize,
     input_budget: usize,
 }
@@ -110,6 +117,7 @@ impl Default for Runs {
             runs: HashMap::new(),
             next: 0,
             with_input: VecDeque::new(),
+            with_state: VecDeque::new(),
             input_bytes: 0,
             input_budget: super::DEFAULT_LINEAGE_INPUT_BYTES,
         }
@@ -130,6 +138,7 @@ impl Runs {
     pub fn clear(&mut self) {
         self.runs.clear();
         self.with_input.clear();
+        self.with_state.clear();
         self.input_bytes = 0;
     }
 
@@ -150,15 +159,18 @@ impl Runs {
             Some(before) => stamp(APPENDED, before, id),
             None => stamp(UNFOLLOWED, id, 0),
         };
-        let input_bytes = record
+        let row_input_bytes = record
             .input
             .as_ref()
-            .map_or(0, |input| columns * input.row_bytes)
-            + start_state.as_ref().map_or(0, |state| state.len());
-        if input_bytes > 0 {
-            self.input_bytes += input_bytes;
+            .map_or(0, |input| columns * input.row_bytes);
+        let state_bytes = start_state.as_ref().map_or(0, |state| state.len());
+        if row_input_bytes > 0 {
             self.with_input.push_back(id);
         }
+        if state_bytes > 0 {
+            self.with_state.push_back(id);
+        }
+        self.input_bytes += row_input_bytes + state_bytes;
         self.runs.insert(
             id,
             Run {
@@ -168,7 +180,8 @@ impl Runs {
                 after,
                 cells: 0,
                 start_state,
-                input_bytes,
+                row_input_bytes,
+                state_bytes,
             },
         );
         (id, after)
@@ -189,9 +202,7 @@ impl Runs {
         };
         entry.cells = entry.cells.saturating_sub(1);
         if entry.cells == 0 {
-            if entry.record.is_some() {
-                self.input_bytes -= entry.input_bytes;
-            }
+            self.input_bytes -= entry.row_input_bytes + entry.state_bytes;
             self.runs.remove(&run);
         }
     }
@@ -207,12 +218,46 @@ impl Runs {
         })
     }
 
-    /// Drops the recorded ubatch of the oldest runs while the input rows
-    /// the runs hold are past the budget, except those of `protected`: the
-    /// lineage of a turn a client can still challenge. Past the budget with
-    /// only those left, the newest run loses its ubatch, so a later turn
-    /// that reads its cells as its prefix gets no receipt.
+    /// Enforces the lineage byte budget, skipping runs in `protected` (the
+    /// lineage of turns a client can still challenge).
+    ///
+    /// Drops oldest unprotected starting recurrent states first while keeping
+    /// their ubatch records intact so contiguous runs can still replay from
+    /// an earlier checkpoint or position 0. Drops oldest unprotected ubatch
+    /// records with later-stage input rows only if the budget is still
+    /// exceeded afterward.
     pub fn enforce_budget(&mut self, protected: &BTreeSet<u64>) {
+        self.evict_states(protected);
+        self.evict_input_rows(protected);
+    }
+
+    fn evict_states(&mut self, protected: &BTreeSet<u64>) {
+        let mut kept = Vec::new();
+        while self.input_bytes > self.input_budget {
+            let Some(id) = self.with_state.pop_front() else {
+                break;
+            };
+            if protected.contains(&id) {
+                kept.push(id);
+                continue;
+            }
+            if let Some(run) = self.runs.get_mut(&id)
+                && run.start_state.take().is_some()
+            {
+                self.input_bytes -= run.state_bytes;
+                run.state_bytes = 0;
+            }
+        }
+        for id in kept.into_iter().rev() {
+            self.with_state.push_front(id);
+        }
+        if self.with_state.len() > 2 * self.runs.len() + 64 {
+            self.with_state
+                .retain(|id| self.runs.get(id).is_some_and(|run| run.state_bytes > 0));
+        }
+    }
+
+    fn evict_input_rows(&mut self, protected: &BTreeSet<u64>) {
         let mut kept = Vec::new();
         while self.input_bytes > self.input_budget {
             let Some(id) = self.with_input.pop_front() else {
@@ -226,7 +271,9 @@ impl Runs {
                 && run.record.take().is_some()
             {
                 run.start_state = None;
-                self.input_bytes -= run.input_bytes;
+                self.input_bytes -= run.row_input_bytes + run.state_bytes;
+                run.row_input_bytes = 0;
+                run.state_bytes = 0;
             }
         }
         for id in kept.into_iter().rev() {
@@ -237,7 +284,7 @@ impl Runs {
             self.with_input.retain(|id| {
                 self.runs
                     .get(id)
-                    .is_some_and(|run| run.record.is_some() && run.input_bytes > 0)
+                    .is_some_and(|run| run.record.is_some() && run.row_input_bytes > 0)
             });
         }
     }
@@ -328,5 +375,44 @@ mod tests {
         // a dropped run frees nothing twice
         runs.release(ids[0]);
         assert_eq!(runs.input_bytes(), 32);
+    }
+
+    #[test]
+    fn state_eviction_keeps_ubatch_records_and_later_stage_inputs() {
+        let mut runs = Runs::default();
+        runs.set_input_budget(40);
+        // stage 0 continuation runs hold only start_state (no input rows)
+        let (a, _) = runs.begin(
+            &record(2, 0),
+            2,
+            0..2,
+            Some(EMPTY),
+            Some(Arc::from([1u8; 24])),
+        );
+        runs.hold(a);
+        let (b, _) = runs.begin(&record(2, 8), 2, 2..4, None, Some(Arc::from([2u8; 20])));
+        runs.hold(b);
+        runs.enforce_budget(&BTreeSet::new());
+        // `a`'s start_state is dropped first while its ubatch record stays intact
+        assert!(runs.get(a).unwrap().record.is_some());
+        assert!(runs.get(a).unwrap().start_state.is_none());
+        // `b` keeps both its input rows (16 B) and start_state (20 B) = 36 B <= 40 B
+        assert!(runs.get(b).unwrap().record.is_some());
+        assert!(runs.get(b).unwrap().start_state.is_some());
+        assert_eq!(runs.input_bytes(), 36);
+
+        // protected states are preserved while unprotected states are evicted
+        let (c, _) = runs.begin(&record(2, 0), 2, 4..6, None, Some(Arc::from([3u8; 20])));
+        runs.hold(c);
+        runs.enforce_budget(&BTreeSet::from([b]));
+        assert!(runs.get(b).unwrap().start_state.is_some());
+        assert!(runs.get(c).unwrap().start_state.is_none());
+        assert!(runs.get(c).unwrap().record.is_some());
+        assert_eq!(runs.input_bytes(), 36);
+
+        runs.release(a);
+        runs.release(b);
+        runs.release(c);
+        assert_eq!(runs.input_bytes(), 0);
     }
 }
