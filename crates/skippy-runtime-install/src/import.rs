@@ -216,6 +216,41 @@ mod tests {
         assert_eq!(cache.installed().unwrap().len(), 1);
     }
 
+    #[test]
+    fn a_failed_import_was_not_writing_under_the_final_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("legacy");
+        let mut manifest = fixture(&source);
+        // A payload that copies and verifies, then is in the way of the manifest.
+        fs::remove_file(source.join("manifest.json")).unwrap();
+        fs::create_dir(source.join("manifest.json")).unwrap();
+        fs::copy(
+            source.join("lib/runtime.bin"),
+            source.join("manifest.json/runtime.bin"),
+        )
+        .unwrap();
+        let checksum = manifest.runtime.files["lib/runtime.bin"].clone();
+        manifest
+            .runtime
+            .files
+            .insert("manifest.json/runtime.bin".into(), checksum);
+        let cache = NativeRuntimeCache::new(temp.path().join("new-cache"));
+        let destination = cache.runtime_dir("1.2.3", "test-runtime");
+        let version_dir = destination.parent().unwrap();
+
+        let error = import_runtime_copy(&source, &manifest, &cache, false)
+            .unwrap_err()
+            .to_string();
+
+        // The error names the file being written, which tells where the copy goes.
+        let staged = format!(
+            "write native runtime manifest {}",
+            version_dir.join(".incoming-").display()
+        );
+        assert!(error.starts_with(&staged), "{error}");
+        assert_eq!(fs::read_dir(version_dir).unwrap().count(), 0);
+    }
+
     #[cfg(unix)]
     #[test]
     fn copy_import_rejects_payload_symlinks_outside_source() {

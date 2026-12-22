@@ -808,6 +808,41 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_install_was_not_writing_under_the_final_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        write_runtime(&source, "0.68.0", "runtime-a");
+        // Not in the manifest, so only the copy trips over it.
+        let blocked = source.join("blocked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("missing", &blocked).unwrap();
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(&blocked)
+                .unwrap()
+        };
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        let target = cache.runtime_dir("0.68.0", "runtime-a");
+        let version_dir = target.parent().unwrap();
+
+        let error = cache.install_from_dir(&source).unwrap_err().to_string();
+
+        // The error names the file being written, which tells where the copy goes.
+        let staged = format!(
+            "copy {} to {}",
+            blocked.display(),
+            version_dir.join(".incoming-").display()
+        );
+        assert!(error.starts_with(&staged), "{error}");
+        assert_eq!(fs::read_dir(version_dir).unwrap().count(), 0);
+    }
+
+    #[test]
     fn a_staging_directory_is_never_the_entry_itself() {
         let temp = tempfile::tempdir().unwrap();
         let target = temp
