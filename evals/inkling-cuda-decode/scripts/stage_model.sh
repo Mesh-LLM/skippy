@@ -23,6 +23,20 @@ stage() { # REPO REV FILE SHA
       fi
     done
   done
+  # a lab machine that already has the file can serve it over the LAN (INKLING_MIRROR=http://host:port, see
+  # run_mirror.sh); the copy is used only if its sha256 matches
+  if [[ -n "${INKLING_MIRROR:-}" ]]; then
+    local t
+    for t in $(seq 1 60); do
+      if curl -fsS --connect-timeout 10 -o "$MODELS/$f.mirror" "$INKLING_MIRROR/$f"; then
+        if echo "$sha  $MODELS/$f.mirror" | sha256sum -c - >/dev/null 2>&1; then
+          mv "$MODELS/$f.mirror" "$MODELS/$f"; touch "$MODELS/$f.ok"; log "$f from mirror $INKLING_MIRROR"; return 0
+        fi
+        log "mirror copy of $f failed its sha256"; rm -f "$MODELS/$f.mirror"; break
+      fi
+      log "mirror $INKLING_MIRROR not reachable yet ($t/60)"; sleep 30
+    done
+  fi
   local url="https://huggingface.co/$repo/resolve/$rev/$f"
   log "downloading $url"
   until curl -fSL --connect-timeout 30 --speed-limit 1048576 --speed-time 60 --progress-bar -C - "$url" -o "$MODELS/$f.partial" 2> >(tr '\r' '\n' | awk 'NR % 400 == 0' >&2); do
