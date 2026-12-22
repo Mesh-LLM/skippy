@@ -60,6 +60,20 @@ PY
 else
   echo "INKLING_CUDA_KERN nsys missing"
 fi
+# dispatch sequence of 4 decode tokens (graphs off so each step is evaluated), and a per-pattern count
+GI_TRACE=1 GGML_CUDA_DISABLE_GRAPHS=1 "$BS" -m "$M" -ngl 999 -fa 1 -p 0 -n 4 -r 1 2>"$OUT/trace.txt" >/dev/null
+python3 - "$OUT/trace.txt" <<'PY'
+import collections, re, sys
+c = collections.Counter(); total = 0
+for l in open(sys.argv[1]):
+    m = re.match(r"GI_DISPATCH n=(\d+) first=([^:]+):\S* last=([^:]+):", l)
+    if m:
+        total += 1; c[(int(m[1]), m[2], m[3])] += 1
+print(f"INKLING_CUDA_TRACE dispatches={total} (warm-up + 4 tokens + graph reserve passes)")
+for (n, a, b), k in c.most_common(60):
+    print(f"INKLING_CUDA_TRACE {k:6d} n={n:2d} {a} .. {b}")
+PY
+gzip -f "$OUT/trace.txt"
 UNARY="UNARY,GLU,SCALE,SOFT_MAX"
 STATE="GET_ROWS,CPY,CONCAT,SET_ROWS,CONT,REPEAT"
 ELEM="MUL,ADD,SUB,RMS_NORM,L2_NORM,SQR,SUM_ROWS,CLAMP"
