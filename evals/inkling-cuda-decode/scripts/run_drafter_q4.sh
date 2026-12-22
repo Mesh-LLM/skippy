@@ -12,7 +12,7 @@ L="$LLAMA_WORKDIR"
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 timeout 2400 env INKLING_MODEL_DIR="$MODELS" INKLING_STAGE_DRAFT=1 bash "$HERE/stage_model.sh" || { log "model staging failed"; exit 1; }
 if [[ ! -s "$D1" ]]; then
-  Q="$PWD/inkling-work/llama-quant"; rm -rf "$Q"; cp -a "$L" "$Q"; rm -rf "$Q"/build*
+  mkdir -p "$PWD/inkling-work"; Q="$PWD/inkling-work/llama-quant"; rm -rf "$Q"; cp -a "$L" "$Q"; rm -rf "$Q"/build*
   log "build llama-quantize"
   cmake -S "$Q" -B "$Q/build" -DCMAKE_BUILD_TYPE=Release -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF >"$OUT/qcmake.log" 2>&1 || { tail -n 20 "$OUT/qcmake.log"; exit 1; }
   cmake --build "$Q/build" --target llama-quantize -j 16 >"$OUT/qbuild.log" 2>&1 || { grep -m 20 -E 'error' "$OUT/qbuild.log"; exit 1; }
