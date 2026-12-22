@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# CPU profile of Skippy serve during DFlash2 decode: where the host spends a speculative window while the GPU waits.
+# perf record -g on the server while serve_bench runs (nsys CPU sampling when perf is unavailable).
+#   PROF_ENV  server environment (default SKIPPY_DFLASH_CHOOSER=0)
+set +e
+set -uo pipefail
+export PATH="/usr/local/cuda/bin:/opt/cuda/bin:$HOME/.cargo/bin:$PATH"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SR="$(cd "$HERE/../../.." && pwd)"
+OUT="${JIANYANG_ARTIFACT_DIR:-/tmp/inkling-cuda-out}"; mkdir -p "$OUT"
+MODELS="${INKLING_MODEL_DIR:-/var/tmp/inkling-cuda/models}"
+M="$MODELS/Inkling-2-Mini-${INKLING_QUANT:-UD-Q4_K_M}.gguf"; D="$MODELS/Inkling-2-Mini-DFlash2-Draft-Q8_0.gguf"
+PORT=19420; BASE="http://127.0.0.1:$PORT"
+log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+timeout 2400 env INKLING_MODEL_DIR="$MODELS" INKLING_STAGE_DRAFT=1 bash "$HERE/stage_model.sh" || exit 1
+(cd "$SR" && just build backend=cuda cuda_arch=121) >"$OUT/just-build.log" 2>&1 || { grep -m 20 error "$OUT/just-build.log"; exit 1; }
+export ${PROF_ENV:-SKIPPY_DFLASH_CHOOSER=0}
+"$SR/target/debug/skippy" --runtime-bundle "$SR/target/debug/native-runtimes" serve --model-path "$M" --model-id inkling-2-mini \
+  --ctx-size 16384 --n-gpu-layers 999 --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 --startup-timeout-secs 1500 \
+  --speculative-strategy dflash --draft-model-path "$D" >"$OUT/srv.out" 2>"$OUT/srv.err" &
+SP=$!; trap 'kill -INT $SP 2>/dev/null' EXIT
+for i in $(seq 1 1800); do curl -sf -m 5 "$BASE/v1/models" >/dev/null 2>&1 && break; sleep 1; done
+# warm-up request before the profile
+curl -sf -m 300 "$BASE/v1/chat/completions" -H 'content-type: application/json' \
+  -d '{"model":"inkling-2-mini","messages":[{"role":"user","content":"Say hi."}],"max_tokens":32,"temperature":0}' >/dev/null
+PERF=$(command -v perf || true)
+if [[ -n "$PERF" ]] && "$PERF" record -F 999 -g -p $SP -o "$OUT/perf.data" -- sleep 1 >/dev/null 2>&1; then
+  log "perf on pid $SP"
+  "$PERF" record -F 999 -g -p $SP -o "$OUT/perf.data" >"$OUT/perf-record.log" 2>&1 &
+  PP=$!
+  python3 "$HERE/serve_bench.py" "$BASE" inkling-2-mini prof "$OUT/texts" 1 | tee "$OUT/serve.txt" | grep SUMMARY
+  kill -INT $PP; wait $PP
+  "$PERF" report -i "$OUT/perf.data" --stdio --no-children --sort comm,dso,symbol --percent-limit 0.5 2>/dev/null | grep -v '^$' | head -n 120 | sed 's/^/INKLING_PROF /'
+  "$PERF" report -i "$OUT/perf.data" --stdio --no-children --sort tid --percent-limit 1 2>/dev/null | grep -v '^#' | grep -v '^$' | head -n 20 | sed 's/^/INKLING_PROF_TID /'
+else
+  log "perf unavailable (perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)); using nsys CPU sampling"
+  nsys profile -s cpu --cpuctxsw=process-tree -t osrt -p none --attach-pid=$SP -o "$OUT/cpu" -f true -- sleep 1 >/dev/null 2>&1 || true
+  python3 "$HERE/serve_bench.py" "$BASE" inkling-2-mini prof "$OUT/texts" 1 | tee "$OUT/serve.txt" | grep SUMMARY
+  echo "INKLING_PROF nsys attach not supported here; see $OUT"
+fi
+log done
