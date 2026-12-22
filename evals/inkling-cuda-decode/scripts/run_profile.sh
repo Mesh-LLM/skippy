@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Where Inkling 2 Mini decode time goes on a DGX Spark (CUDA), to pick the next fused kernel.
+# Expects a prepared tree at $LLAMA_WORKDIR. Builds a plain and a skip-hook copy of llama-bench,
+# then reports:
+#   INKLING_CUDA_TG     llama-bench tg128 / 2-row verify @1K / pp2048 for default, fusion off, graphs off
+#   nsys kernel table   per-kernel time and launches for 64 decode tokens (cuda_gpu_kern_sum)
+#   INKLING_CUDA_SKIP   tokens/s with op classes skipped: upper bound for removing or fusing them
+set +e
+set -uo pipefail
+export PATH="/usr/local/cuda/bin:/opt/cuda/bin:$PATH"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OUT="${JIANYANG_ARTIFACT_DIR:-/tmp/inkling-cuda-out}"; mkdir -p "$OUT"
+MODELS="${INKLING_MODEL_DIR:-/var/tmp/inkling-cuda/models}"
+M="$MODELS/Inkling-2-Mini-${INKLING_QUANT:-UD-Q4_K_M}.gguf"
+L="$LLAMA_WORKDIR"; WORK="${INKLING_WORK:-$PWD/inkling-work}"; mkdir -p "$WORK"
+log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+nvidia-smi --query-gpu=name,driver_version,clocks.max.sm,clocks.max.memory --format=csv,noheader | tee "$OUT/device.txt"
+INKLING_MODEL_DIR="$MODELS" bash "$HERE/stage_model.sh" || { log "model staging failed"; exit 1; }
+build() { # SRC BUILD_DIR LOGNAME
+  cmake -S "$1" -B "$2" -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121 \
+    -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF >"$OUT/cmake-$3.log" 2>&1 || return 1
+  cmake --build "$2" --target llama-bench llama-completion -j 16 >"$OUT/build-$3.log" 2>&1 || { grep -m 20 error "$OUT/build-$3.log"; return 1; }
+}
+log "build plain"
+build "$L" "$WORK/build" plain || exit 1
+S="$WORK/llama-skip"; rm -rf "$S"; cp -a "$L" "$S"; rm -rf "$S"/build*
+python3 "$HERE/../instr/skip_cuda.py" "$S" || exit 1
+log "build skip"
+build "$S" "$S/build" skip || exit 1
+B="$WORK/build/bin/llama-bench"; BS="$S/build/bin/llama-bench"
+lb() { # BIN CFG [ENV...]
+  local bin="$1" cfg="$2"; shift 2
+  env "$@" "$bin" -m "$M" -ngl 999 -fa 1 $cfg -r 3 -o csv 2>>"$OUT/bench.err" | tail -n 1 | awk -F, '{gsub(/"/,""); print $(NF-1)}'
+}
+"$B" -m "$M" -ngl 999 -fa 1 -p 0 -n 16 -r 1 >/dev/null 2>&1  # warm the page cache
+for round in 1 2; do
+  for cfg in "-p 0 -n 128" "-p 2 -n 0 -d 1024" "-p 0 -n 128 -d 16384" "-p 2048 -n 0"; do
+    for arm in DEFAULT=1 GGML_CUDA_DISABLE_FUSION=1 GGML_CUDA_DISABLE_GRAPHS=1; do
+      echo "INKLING_CUDA_TG round=$round cfg=[$cfg] arm=$arm ts=$(lb "$B" "$cfg" "$arm")"
+    done
+  done
+done
+# greedy reference output, so a fused kernel can be checked against it
+"$WORK/build/bin/llama-completion" -m "$M" -ngl 999 -fa on --temp 0 -n 128 -no-cnv --no-display-prompt \
+  -p "Write a Python function that parses an ISO 8601 date and explain edge cases." >"$OUT/greedy.txt" 2>"$OUT/greedy.err"
+md5sum "$OUT/greedy.txt"
+if command -v nsys >/dev/null 2>&1; then
+  log "nsys decode profile"
+  nsys profile -t cuda --cuda-graph-trace=node -o "$OUT/decode" -f true \
+    "$B" -m "$M" -ngl 999 -fa 1 -p 0 -n 64 -r 1 >"$OUT/nsys.log" 2>&1
+  nsys stats -q -r cuda_gpu_kern_sum -f csv -o "$OUT/kern" "$OUT/decode.nsys-rep" >>"$OUT/nsys.log" 2>&1
+  python3 - "$OUT"/kern*cuda_gpu_kern_sum*.csv <<'PY'
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1])))
+tot = sum(float(r["Total Time (ns)"]) for r in rows); n = sum(int(r["Instances"]) for r in rows)
+print(f"INKLING_CUDA_KERN total_ms={tot/1e6:.1f} launches={n}")
+for r in rows[:40]:
+    print(f"INKLING_CUDA_KERN {float(r['Time (%)']):5.1f}% {float(r['Total Time (ns)'])/1e6:8.2f}ms n={r['Instances']:>7} avg_us={float(r['Avg (ns)'])/1e3:7.2f} {r['Name'][:150]}")
+PY
+else
+  echo "INKLING_CUDA_KERN nsys missing"
+fi
+UNARY="UNARY,GLU,SCALE,SOFT_MAX"
+STATE="GET_ROWS,CPY,CONCAT,SET_ROWS,CONT,REPEAT"
+ELEM="MUL,ADD,SUB,RMS_NORM,L2_NORM,SQR,SUM_ROWS,CLAMP"
+CONV="SSM_CONV,SSM_CONV_UPDATE"
+ATTN="FLASH_ATTN_EXT,ROPE"
+SMALL="$UNARY,$STATE,$ELEM,$CONV"
+for cfg in "-p 0 -n 128" "-p 2 -n 0 -d 1024"; do
+  for arm in "" "$UNARY" "$STATE" "$ELEM" "$CONV" "$ATTN" "$SMALL" "MUL_MAT_ID" "MUL_MAT" "$SMALL,$ATTN" "$SMALL,$ATTN,MUL_MAT" "$SMALL,$ATTN,MUL_MAT_ID"; do
+    echo "INKLING_CUDA_SKIP cfg=[$cfg] skip=[${arm:-none}] ts=$(lb "$BS" "$cfg" "GI_SKIP_OP=$arm")"
+    echo "INKLING_CUDA_SKIP_NOFUSE cfg=[$cfg] skip=[${arm:-none}] ts=$(lb "$BS" "$cfg" "GI_SKIP_OP=$arm" GGML_CUDA_DISABLE_FUSION=1)"
+  done
+done
+log done
