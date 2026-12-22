@@ -1,23 +1,42 @@
 #!/usr/bin/env bash
-# Stage the pinned Inkling 2 Mini GGUF on local disk (Linux), verified by sha256. Local disk only:
-# the lab NAS corrupts large writes. INKLING_QUANT=UD-Q4_K_M (default) or IQ4_NL.
+# Stage the pinned Inkling 2 Mini GGUF on local disk (Linux), verified by sha256. Takes it from a
+# lab Hugging Face store when one has it (read, then checked), else downloads it with visible
+# progress and per-attempt timeouts. Local disk only: the lab NAS corrupts large writes.
+# INKLING_QUANT=UD-Q4_K_M (default) or IQ4_NL.
 set -uo pipefail
 MODELS="${INKLING_MODEL_DIR:-/var/tmp/inkling-cuda/models}"
 mkdir -p "$MODELS"
-stage() { # URL FILE SHA
-  local url="$1" f="$2" sha="$3" n=0
-  [[ -f "$MODELS/$f.ok" ]] && return 0
-  until curl -fsSL --speed-limit 102400 --speed-time 60 -C - "$url" -o "$MODELS/$f.partial"; do
-    n=$((n + 1)); [[ $n -ge 100 ]] && return 1; sleep 5
+log() { printf '[%s] stage: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+stage() { # REPO REV FILE SHA
+  local repo="$1" rev="$2" f="$3" sha="$4" n=0 src
+  [[ -f "$MODELS/$f.ok" ]] && { log "$f already staged"; return 0; }
+  for src in /mnt/model-store/huggingface/hub /mnt/*/huggingface/hub "$HOME/.cache/huggingface/hub"; do
+    for cand in "$src"/models--${repo//\//--}/snapshots/*/"$f"; do
+      [[ -e "$cand" ]] || continue
+      log "checking $cand"
+      if echo "$sha  $cand" | sha256sum -c - >/dev/null 2>&1; then
+        log "copying from $cand"; cp "$cand" "$MODELS/$f.partial" && mv "$MODELS/$f.partial" "$MODELS/$f"
+        if echo "$sha  $MODELS/$f" | sha256sum -c -; then touch "$MODELS/$f.ok"; return 0; fi
+        rm -f "$MODELS/$f"
+      else
+        log "sha256 mismatch in $cand, skipping"
+      fi
+    done
+  done
+  local url="https://huggingface.co/$repo/resolve/$rev/$f"
+  log "downloading $url"
+  until curl -fSL --connect-timeout 30 --speed-limit 1048576 --speed-time 60 --progress-bar -C - "$url" -o "$MODELS/$f.partial" 2> >(tr '\r' '\n' | awk 'NR % 400 == 0' >&2); do
+    n=$((n + 1)); log "attempt $n stopped at $(stat -c %s "$MODELS/$f.partial" 2>/dev/null || echo 0) bytes"
+    [[ $n -ge 30 ]] && return 1; sleep 5
   done
   mv "$MODELS/$f.partial" "$MODELS/$f"
   if echo "$sha  $MODELS/$f" | sha256sum -c -; then touch "$MODELS/$f.ok"; return 0; fi
   rm -f "$MODELS/$f"; return 1
 }
 if [[ "${INKLING_QUANT:-UD-Q4_K_M}" == IQ4_NL ]]; then
-  stage "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/resolve/0bdc580634ceac4c4d921f452777bf44228de9af/Inkling-2-Mini-IQ4_NL.gguf" \
-    Inkling-2-Mini-IQ4_NL.gguf cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4
+  stage ggml-org/Inkling-2-Mini-GGUF 0bdc580634ceac4c4d921f452777bf44228de9af Inkling-2-Mini-IQ4_NL.gguf \
+    cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4
 else
-  stage "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/8078d149286eec7193795413b9e0643da6d11fa1/Inkling-2-Mini-UD-Q4_K_M.gguf" \
-    Inkling-2-Mini-UD-Q4_K_M.gguf 78fcedcf93c5d1bfe83e225513b71392bb52259be0eaa5f8899c856a2e5834ae
+  stage unsloth/Inkling-2-Mini-GGUF 8078d149286eec7193795413b9e0643da6d11fa1 Inkling-2-Mini-UD-Q4_K_M.gguf \
+    78fcedcf93c5d1bfe83e225513b71392bb52259be0eaa5f8899c856a2e5834ae
 fi
