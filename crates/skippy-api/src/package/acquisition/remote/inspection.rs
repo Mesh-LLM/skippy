@@ -231,11 +231,19 @@ impl PackageAcquisition {
             Some(path) => path,
             None => {
                 let scope = self.progress.batch(&label, 2);
-                super::ensure_download_fits(
-                    &format!("{repo}@{commit}"),
-                    artifact.byte_size,
-                    &snapshot.dir,
-                )?;
+                // Bytes still to fetch: a resumable `.incomplete` blob already
+                // holds part of the artifact, and only the rest hits the disk.
+                let to_fetch = model_api
+                    .cached_bytes_to_fetch(
+                        commit,
+                        &artifact.path,
+                        &artifact.sha256,
+                        artifact.byte_size,
+                    )
+                    .with_context(|| {
+                        format!("check the cache for {repo}@{commit}/{}", artifact.path)
+                    })?;
+                super::ensure_download_fits(&format!("{repo}@{commit}"), to_fetch, &snapshot.dir)?;
                 download_layer_package_file(
                     &model_api,
                     commit,

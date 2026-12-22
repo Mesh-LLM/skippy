@@ -387,3 +387,45 @@ fn a_package_larger_than_the_free_disk_is_refused_before_any_file_download() {
         "a package file was requested before the refusal: {requests:?}"
     );
 }
+
+/// The preflight counts the bytes still to fetch, so an artifact whose
+/// `.incomplete` blob already holds all but a few bytes is not refused for
+/// space it already occupies. Counting full artifact sizes instead (the
+/// review's case) turns this back into the disk refusal.
+#[test]
+fn a_partially_downloaded_artifact_is_not_refused_for_bytes_it_already_has() {
+    let mut files = fixture_files();
+    // 1 TiB layer, bigger than any test disk; only its remainder is fetched.
+    let manifest = String::from_utf8(files["model-package.json"].clone())
+        .unwrap()
+        .replace("\"artifact_bytes\": 5", "\"artifact_bytes\": 1099511627776");
+    assert!(manifest != String::from_utf8(files["model-package.json"].clone()).unwrap());
+    files.insert("model-package.json".to_string(), manifest.into_bytes());
+
+    let server = PackageServer::new(files);
+    let cache = tempfile::tempdir().unwrap();
+    // A sparse `.incomplete` blob (the HF cache layout cache::blob_path uses)
+    // holding all but 5 bytes of the 1 TiB layer, keyed by its sha256.
+    let blob_dir = cache.path().join("models--owner--repo/blobs");
+    fs::create_dir_all(&blob_dir).unwrap();
+    let incomplete = blob_dir.join(format!("{}.incomplete", sha256_hex(b"layer")));
+    fs::File::create(&incomplete)
+        .unwrap()
+        .set_len(1099511627776 - 5)
+        .unwrap();
+
+    let acquisition = acquisition(cache.path(), &server.endpoint);
+    let error = acquisition
+        .resolve_hf_package_to_local("hf://owner/repo", 0, 1, false, false)
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("not enough disk space"), "{error}");
+    // The download ran: the layer was requested and the inflated manifest size
+    // then failed verification, not the disk check.
+    assert!(error.contains("package part size mismatch"), "{error}");
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(
+        requests.iter().any(|path| path.contains("layer-000")),
+        "{requests:?}"
+    );
+}
