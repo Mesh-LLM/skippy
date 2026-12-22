@@ -128,15 +128,12 @@ fn standalone_rejects_missing_runtime_before_reading_stage_config() {
     assert!(std::fs::read_dir(temp.path()).unwrap().next().is_none());
 }
 
-#[test]
-fn standalone_selection_uses_verified_bundle_and_rejects_abi_mismatch() {
-    use skippy_api::native_runtime::{NativeRuntimeOptions, local_native_runtime_plan};
-    let temp = tempfile::tempdir().unwrap();
-    let bundle = temp.path().join("runtime");
-    std::fs::create_dir_all(bundle.join("lib")).unwrap();
-    std::fs::write(bundle.join("lib/runtime.bin"), b"fixture, never executed").unwrap();
+/// A verified CPU runtime for this machine, of release `999.999.999-test`.
+fn write_cpu_runtime(dir: &std::path::Path) -> skippy_native_runtime::NativeRuntimeManifest {
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("lib/runtime.bin"), b"fixture, never executed").unwrap();
     let profile = skippy_runtime_install::host_runtime_profile();
-    let mut manifest: skippy_native_runtime::NativeRuntimeManifest = serde_json::from_value(
+    let manifest: skippy_native_runtime::NativeRuntimeManifest = serde_json::from_value(
         serde_json::json!({"schema_version": 2, "runtime": {
             "id": "standalone-test-runtime", "release_version": "999.999.999-test",
             "skippy_abi": skippy_runtime_install::current_skippy_abi_version(),
@@ -144,7 +141,16 @@ fn standalone_selection_uses_verified_bundle_and_rejects_abi_mismatch() {
             "backend": {"kind": "cpu"}, "libraries": ["lib/runtime.bin"]
         }})
     ).unwrap();
-    manifest.write_to_dir(&bundle).unwrap();
+    manifest.write_to_dir(dir).unwrap();
+    manifest
+}
+
+#[test]
+fn standalone_selection_uses_verified_bundle_and_rejects_abi_mismatch() {
+    use skippy_api::native_runtime::{NativeRuntimeOptions, local_native_runtime_plan};
+    let temp = tempfile::tempdir().unwrap();
+    let bundle = temp.path().join("runtime");
+    let mut manifest = write_cpu_runtime(&bundle);
     let args = NativeRuntimeOptions {
         bundle_dirs: vec![bundle.clone()],
         cache_dir: Some(temp.path().join("empty-cache")),
@@ -344,6 +350,41 @@ fn runtime_uses_shared_mesh_cache_override_without_loading_native_code() {
         dir.path().join("empty").to_string_lossy().as_ref()
     );
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn doctor_names_a_gpu_that_the_selected_runtime_leaves_unused() {
+    let temp = tempfile::tempdir().unwrap();
+    let release = "999.999.999-test";
+    write_cpu_runtime(&temp.path().join(release).join("standalone-test-runtime"));
+    let doctor = |options: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+            // Declares an AMD GPU, so the test does not depend on the machine.
+            .env("SKIPPY_ROCM_GPU_ARCHES", "gfx1100")
+            .args(["--runtime-release", release, "--runtime-cache"])
+            .arg(temp.path())
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let report = |options: &[&str]| -> serde_json::Value {
+        let report: serde_json::Value = serde_json::from_str(&doctor(options)).unwrap();
+        assert_eq!(report["native_runtime"]["id"], "standalone-test-runtime");
+        report
+    };
+
+    let warned = report(&["doctor"]);
+    let warning = warned["unused_gpu"].as_str().unwrap();
+    assert!(warning.contains("rocm"), "{warning}");
+    let human = doctor(&["--output", "human", "doctor"]);
+    assert!(human.contains("using the cpu runtime instead"), "{human}");
+
+    // Choosing the CPU runtime is not a mistake to point out.
+    let chosen = report(&["--runtime-selection", "cpu", "doctor"]);
+    assert!(chosen["unused_gpu"].is_null(), "{chosen}");
 }
 
 #[test]
