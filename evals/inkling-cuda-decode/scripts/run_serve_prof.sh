@@ -32,9 +32,15 @@ for i in $(seq 1 1800); do curl -sf -m 5 "$BASE/v1/models" >/dev/null 2>&1 && br
 curl -sf -m 300 "$BASE/v1/chat/completions" -H 'content-type: application/json' \
   -d '{"model":"inkling-2-mini","messages":[{"role":"user","content":"Say hi."}],"max_tokens":32,"temperature":0}' >/dev/null
 PERF=$(command -v perf || true)
-if [[ -n "$PERF" ]] && "$PERF" record -F 999 -g -p $SP -o "$OUT/perf.data" -- sleep 1 >/dev/null 2>&1; then
-  log "perf on pid $SP"
-  "$PERF" record -F 999 -g -p $SP -o "$OUT/perf.data" >"$OUT/perf-record.log" 2>&1 &
+PROBE=""
+for opts in "-F 999 -g" "-g" "-e cpu-clock:u -g"; do
+  # shellcheck disable=SC2086
+  if [[ -n "$PERF" ]] && "$PERF" record $opts -p $SP -o "$OUT/perf-probe.data" -- sleep 1 >>"$OUT/perf-probe.log" 2>&1; then PROBE="$opts"; break; fi
+done
+if [[ -n "$PROBE" ]]; then
+  log "perf on pid $SP with [$PROBE]"
+  # shellcheck disable=SC2086
+  "$PERF" record $PROBE -p $SP -o "$OUT/perf.data" >"$OUT/perf-record.log" 2>&1 &
   PP=$!
   python3 "$HERE/serve_bench.py" "$BASE" inkling-2-mini prof "$OUT/texts" 1 | tee "$OUT/serve.txt" | grep SUMMARY
   kill -INT $PP; wait $PP
