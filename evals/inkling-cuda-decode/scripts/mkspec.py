@@ -12,6 +12,11 @@ cmd = f"""set +e
 export PATH="/usr/local/cuda/bin:/opt/cuda/bin:$HOME/.cargo/bin:$PATH"
 J="$PWD"; A="${{JIANYANG_ARTIFACT_DIR:-/tmp}}"
 export LLAMA_WORKDIR="$J/llama" WHISPER_WORKDIR="$J/whisper" INKLING_WORK="$J/work"
+# some lab machines lack patchelf, which `just build` needs: take it from PyPI into a job-local venv
+if ! command -v patchelf >/dev/null 2>&1; then
+  python3 -m venv "$J/pe" && "$J/pe/bin/pip" install -q patchelf && export PATH="$J/pe/bin:$PATH"
+  command -v patchelf || echo "patchelf still missing"
+fi
 cd skippy || exit 1
 git rev-parse HEAD
 nvidia-smi
