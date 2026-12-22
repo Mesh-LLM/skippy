@@ -575,6 +575,10 @@ fn create_staging_dir(target: &Path) -> Result<PathBuf> {
         // Without the runtime id: one near the length limit of a file name
         // would not fit with anything added to it.
         let staging = parent.join(format!(".incoming-{}-{attempt}", std::process::id()));
+        if staging == target {
+            attempt += 1;
+            continue;
+        }
         match fs::create_dir(&staging) {
             Ok(()) => return Ok(staging),
             Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < 1000 => {
@@ -596,6 +600,10 @@ fn rename_into_place(staged: &Path, target: &Path) -> std::io::Result<PublishedR
         match fs::rename(staged, target) {
             Ok(()) => return Ok(PublishedRuntime::Published),
             Err(error) => {
+                // Another writer may have got there since the check above.
+                if target.try_exists()? {
+                    return Ok(PublishedRuntime::AlreadyPresent);
+                }
                 let retry = matches!(
                     error.kind(),
                     ErrorKind::PermissionDenied
@@ -797,6 +805,16 @@ mod tests {
         assert_eq!(published, PublishedRuntime::AlreadyPresent);
         assert_eq!(fs::read_to_string(target.join("payload")).unwrap(), "first");
         assert_eq!(fs::read_dir(version_dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_staging_directory_is_never_the_entry_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp
+            .path()
+            .join(format!(".incoming-{}-0", std::process::id()));
+        assert_ne!(create_staging_dir(&target).unwrap(), target);
+        assert!(!target.exists());
     }
 
     #[test]
