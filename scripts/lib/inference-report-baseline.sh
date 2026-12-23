@@ -67,7 +67,7 @@ prepare_baseline() {
   if ! gh api "$repository/actions/runs/$baseline_run/attempts/$baseline_attempt/jobs?per_page=100" \
       --paginate --slurp | jq -e '[.[] | .jobs[]]' > "$temporary/main-jobs.json" ||
      ! gh run download "$baseline_run" --repo Mesh-LLM/skippy \
-       --pattern "inference-*-$baseline_run-$baseline_attempt" --dir "$temporary/baseline"; then
+       --pattern "inference-*-$baseline_run-*" --dir "$temporary/baseline"; then
     baseline_note+=' Comparison unavailable: saved evidence is missing, expired or unreadable.'
     return
   fi
@@ -78,9 +78,17 @@ baseline_for_row() {
   [[ $baseline_ready == true ]] || return 1
   local id=$1 candidate found='' name
   # Nightly adds smoke-$id artifacts; AgentX artifacts must never supply PR rates.
+  local number
   for name in "$id" "smoke-$id"; do
-    candidate="$temporary/baseline/inference-$name-$baseline_run-$baseline_attempt"
-    [[ -f $candidate/$id-throughput.json ]] || continue
+    # A leg inherited by a re-run keeps its earlier attempt's artifact.
+    candidate=''
+    for (( number = baseline_attempt; number >= 1; number-- )); do
+      if [[ -d $temporary/baseline/inference-$name-$baseline_run-$number ]]; then
+        candidate="$temporary/baseline/inference-$name-$baseline_run-$number"
+        break
+      fi
+    done
+    [[ -n $candidate && -f $candidate/$id-throughput.json ]] || continue
     [[ -z $found ]] || return 1
     jq -e --arg name "qualification ($name)" '
       any(.[]; .name == $name and .conclusion == "success")
