@@ -786,6 +786,54 @@ fn message_content_to_generation_text_inserts_media_markers() {
 }
 
 #[test]
+fn tool_emulation_keeps_the_media_of_every_rewritten_message() {
+    let image =
+        json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}});
+    let text = |text: &str| json!({"type": "text", "text": text});
+    let messages: Vec<skippy_inference_api::generation::GenerationMessage> =
+        serde_json::from_value(json!([
+            {"role": "system", "content": [text("Be brief."), image]},
+            {"role": "user", "content": [text("compare"), image, text("with"), image]},
+            {"role": "assistant", "content": [image], "tool_calls": [
+                {"type": "function", "function": {"name": "screenshot", "arguments": "{}"}}
+            ]},
+            {"role": "tool", "content": [image, text("done")]}
+        ]))
+        .unwrap();
+
+    let rewritten = tool_emulation::rewrite_history_for_emulation(&messages, "TOOLS");
+    let call = json!({"name": "screenshot", "arguments": {}});
+    let mut media = Vec::new();
+    let rendered = rewritten
+        .iter()
+        .map(|message| {
+            let value = chat_message_generation_value(message, "<__media__>", &mut media).unwrap();
+            (value["role"].clone(), value["content"].clone())
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        [
+            (
+                json!("system"),
+                json!("TOOLS\n\n# Task context\n\nBe brief.\n<__media__>")
+            ),
+            (
+                json!("user"),
+                json!("compare\n<__media__>\nwith\n<__media__>")
+            ),
+            (
+                json!("assistant"),
+                json!(format!("<__media__>\nTOOL_CALL {call}"))
+            ),
+            (json!("user"), json!("Tool result:\n<__media__>\ndone")),
+        ]
+    );
+    assert_eq!(media.len(), 5);
+}
+
+#[test]
 fn message_content_to_generation_text_caps_media_parts_per_request() {
     let image =
         json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,aGVsbG8="}});

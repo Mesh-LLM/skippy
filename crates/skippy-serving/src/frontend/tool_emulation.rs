@@ -26,7 +26,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
-use skippy_inference_api::{MessageContent, generation::GenerationMessage};
+use skippy_inference_api::{MessageContent, MessageContentPart, generation::GenerationMessage};
 
 /// Marker a model is instructed to emit, on its own line, to request a tool
 /// call. The remainder of the line is a JSON object `{"name", "arguments"}`.
@@ -348,50 +348,100 @@ pub(super) fn rewrite_history_for_emulation(
         match message.role.as_str() {
             "system" if !instruction_placed => {
                 instruction_placed = true;
-                let existing = content_text(message.content.as_ref());
-                let merged = if existing.trim().is_empty() {
-                    instruction.to_string()
+                let content = message.content.as_ref();
+                let merged = if content_is_blank(content) {
+                    MessageContent::Text(instruction.to_string())
                 } else {
                     // Emulation frame takes the dominant leading position; the
                     // client's system content is preserved below it as context.
-                    format!("{instruction}\n\n# Task context\n\n{existing}")
+                    content_with_lead(&format!("{instruction}\n\n# Task context\n\n"), content)
                 };
                 rewritten.push(plain_message("system", merged));
             }
             "tool" => {
-                let result = content_text(message.content.as_ref());
-                rewritten.push(plain_message("user", format!("Tool result: {result}")));
+                let result = content_with_lead("Tool result: ", message.content.as_ref());
+                rewritten.push(plain_message("user", result));
             }
             "assistant" => {
-                let mut text = content_text(message.content.as_ref());
-                if let Some(tool_text) = assistant_tool_calls_as_text(&message.extra) {
-                    if text.trim().is_empty() {
-                        text = tool_text;
-                    } else {
-                        text = format!("{text}\n{tool_text}");
-                    }
-                }
-                rewritten.push(plain_message("assistant", text));
+                let content = message.content.as_ref();
+                let content = match assistant_tool_calls_as_text(&message.extra) {
+                    Some(tool_text) if content_is_blank(content) => MessageContent::Text(tool_text),
+                    Some(tool_text) => content_with_tail(content, tool_text),
+                    None => content_with_lead("", content),
+                };
+                rewritten.push(plain_message("assistant", content));
             }
             role => {
-                rewritten.push(plain_message(role, content_text(message.content.as_ref())));
+                rewritten.push(plain_message(
+                    role,
+                    content_with_lead("", message.content.as_ref()),
+                ));
             }
         }
     }
 
     if !instruction_placed {
-        rewritten.insert(0, plain_message("system", instruction.to_string()));
+        let instruction = MessageContent::Text(instruction.to_string());
+        rewritten.insert(0, plain_message("system", instruction));
     }
 
     rewritten
 }
 
-/// Builds a minimal `GenerationMessage` with plain text content and no extra fields,
-/// so the downstream template sees only `role` + `content`.
-fn plain_message(role: &str, content: String) -> GenerationMessage {
+/// Builds a minimal `GenerationMessage` with no extra fields, so the downstream
+/// template sees only `role` + `content`.
+fn plain_message(role: &str, content: MessageContent) -> GenerationMessage {
     GenerationMessage {
         role: role.to_string(),
-        content: Some(MessageContent::Text(content)),
+        content: Some(content),
+        extra: BTreeMap::new(),
+    }
+}
+
+/// Whether the content has neither text nor any other part.
+fn content_is_blank(content: Option<&MessageContent>) -> bool {
+    let only_text = match content {
+        Some(MessageContent::Parts(parts)) => parts.iter().all(is_text_part),
+        _ => true,
+    };
+    only_text && content_text(content).trim().is_empty()
+}
+
+/// `content` with `lead` in front of it. Parts are kept in order, so an image
+/// still reaches the model where the client placed it.
+fn content_with_lead(lead: &str, content: Option<&MessageContent>) -> MessageContent {
+    let mut parts = match content {
+        Some(MessageContent::Parts(parts)) if !parts.iter().all(is_text_part) => parts.clone(),
+        _ => return MessageContent::Text(format!("{lead}{}", content_text(content))),
+    };
+    if !lead.is_empty() {
+        // Rendering joins the parts with a newline, which replaces the
+        // separator that ends `lead`.
+        let lead = lead.strip_suffix(['\n', ' ']).unwrap_or(lead);
+        parts.insert(0, text_part(lead.to_string()));
+    }
+    MessageContent::Parts(parts)
+}
+
+/// `content` followed by `text`, keeping parts as [`content_with_lead`] does.
+fn content_with_tail(content: Option<&MessageContent>, text: String) -> MessageContent {
+    match content_with_lead("", content) {
+        MessageContent::Parts(mut parts) => {
+            parts.push(text_part(text));
+            MessageContent::Parts(parts)
+        }
+        _ => MessageContent::Text(format!("{}\n{text}", content_text(content))),
+    }
+}
+
+fn is_text_part(part: &MessageContentPart) -> bool {
+    part.content_type == "text"
+}
+
+fn text_part(text: String) -> MessageContentPart {
+    MessageContentPart {
+        content_type: "text".to_string(),
+        text: Some(text),
         extra: BTreeMap::new(),
     }
 }
