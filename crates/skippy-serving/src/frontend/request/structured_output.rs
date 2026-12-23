@@ -79,12 +79,11 @@ fn response_schema(format: &ResponseFormat) -> InferenceResult<&str> {
     {
         return Err(invalid("json_schema format requires a nonempty name"));
     }
-    if wrapper
-        .get("strict")
-        .is_some_and(|v| !v.is_null() && !v.is_boolean())
-    {
-        return Err(invalid("json_schema strict must be a boolean"));
-    }
+    let strict = match wrapper.get("strict") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(strict)) => *strict,
+        Some(_) => return Err(invalid("json_schema strict must be a boolean")),
+    };
     let (Some(schema), Some(text)) = (wrapper.get("schema"), format.schema_json()) else {
         return Ok(ANY_JSON_SCHEMA);
     };
@@ -93,8 +92,8 @@ fn response_schema(format: &ResponseFormat) -> InferenceResult<&str> {
     }
     ensure_native_parser_bound("response_format", text)
         .map_err(|error| error.with_param("response_format"))?;
-    schema::validate(schema)?;
-    if schema.get("type").is_none() {
+    schema::validate(schema, strict)?;
+    if schema::accepts_any_value(schema) {
         return Ok(ANY_JSON_SCHEMA);
     }
     Ok(text)
@@ -165,6 +164,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(options.json_schema.as_deref(), Some(schema));
+    }
+
+    #[test]
+    fn strictness_and_references_shape_the_native_schema() {
+        let resolve_schema = |strict: Value, schema: Value| {
+            resolve(&request(json!({"response_format":{"type":"json_schema",
+                "json_schema":{"name":"x","strict":strict,"schema":schema}}})))
+        };
+        let open = json!({"type":"object"});
+        for strict in [json!(null), json!(false)] {
+            let (_, schema) = resolve_schema(strict, open.clone()).unwrap();
+            assert_eq!(schema.as_deref(), Some(r#"{"type":"object"}"#));
+        }
+        let refused = resolve_schema(json!(true), open).unwrap_err();
+        assert_eq!(refused.status(), 400);
+        assert_eq!(
+            refused.body().error.param.as_deref(),
+            Some("response_format")
+        );
+
+        let referenced = json!({"$ref":"#/$defs/A","$defs":{"A":{"type":"string"}}});
+        let (_, schema) = resolve_schema(json!(true), referenced.clone()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&schema.unwrap()).unwrap(),
+            referenced
+        );
     }
 
     #[test]

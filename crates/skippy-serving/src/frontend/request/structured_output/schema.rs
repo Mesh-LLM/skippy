@@ -1,155 +1,474 @@
-//! Conservative schema shapes whose assertions the packaged GBNF converter enforces.
+//! Schema shapes whose assertions the packaged GBNF converter enforces.
 use super::*;
+use serde_json::Map;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
-pub(super) fn validate(schema: &Value) -> InferenceResult<()> {
-    visit(schema, "#", 0, &mut 4096)
-}
+/// Levels a schema may nest, counted through its references.
+const MAX_DEPTH: usize = 32;
+/// Schemas and enum values one response format may hold.
+const MAX_NODES: usize = 4096;
+/// Longest name the converter can keep out of an open object's other keys.
+const MAX_OPEN_OBJECT_NAME_CHARS: usize = 128;
+/// Types an `enum` or `const` value may have.
+const SCALAR_KINDS: [&str; 5] = ["string", "number", "integer", "boolean", "null"];
 
-fn invalid(path: &str, message: &str) -> InferenceError {
-    InferenceError::invalid_request(format!("JSON schema at {path}: {message}"))
-        .with_param("response_format")
-}
-
-fn visit(schema: &Value, path: &str, depth: usize, budget: &mut usize) -> InferenceResult<()> {
-    if depth > 32 || *budget == 0 {
-        return Err(invalid(path, "schema exceeds depth or node limit"));
-    }
-    *budget -= 1;
-    let object = schema
-        .as_object()
-        .ok_or_else(|| invalid(path, "expected a schema object"))?;
-    if object
-        .iter()
-        .all(|(key, value)| matches!(key.as_str(), "title" | "description") && value.is_string())
-    {
-        return Ok(());
-    }
-    let kind = object
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid(path, "an explicit single type is required"))?;
-    let assertions: &[&str] = match kind {
-        "object" => &["properties", "required", "additionalProperties"],
-        "array" => &["items"],
-        "string" | "number" | "integer" | "boolean" | "null" => &["const", "enum"],
-        _ => return Err(invalid(path, "unsupported schema type")),
+/// Accepts a schema the converter enforces in full. `strict` also requires
+/// every object to be closed.
+pub(super) fn validate(schema: &Value, strict: bool) -> InferenceResult<()> {
+    let mut check = SchemaCheck {
+        root: schema,
+        strict,
+        nodes_left: MAX_NODES,
+        references: HashMap::new(),
+        reference_rules: HashSet::new(),
+        nested_rules: HashSet::new(),
     };
-    for (key, value) in object {
-        match key.as_str() {
-            "type" => {}
-            "title" | "description" if value.is_string() => {}
-            _ if assertions.contains(&key.as_str()) => {}
-            _ => {
-                return Err(invalid(
-                    path,
-                    &format!("unsupported or malformed keyword {key:?}"),
-                ));
-            }
-        }
-    }
-    match kind {
-        "object" => object_schema(object, path, depth, budget),
-        "array" => visit(
-            object
-                .get("items")
-                .ok_or_else(|| invalid(path, "items is required"))?,
-            &format!("{path}/items"),
-            depth + 1,
-            budget,
-        ),
-        _ => scalar_schema(object, kind, path, budget),
+    let root = Place {
+        pointer: "#".to_string(),
+        rule: String::new(),
+    };
+    check.node(schema, &root, 0)?;
+    // The converter takes any rule that has a reference's name for its target.
+    match check
+        .reference_rules
+        .iter()
+        .find(|rule| check.nested_rules.contains(&fingerprint(rule)))
+    {
+        Some(rule) => Err(root.invalid(&format!(
+            "a definition and a nested schema share the grammar rule {rule:?}; rename one"
+        ))),
+        None => Ok(()),
     }
 }
 
-fn object_schema(
-    object: &serde_json::Map<String, Value>,
-    path: &str,
-    depth: usize,
-    budget: &mut usize,
-) -> InferenceResult<()> {
-    if object.get("additionalProperties") != Some(&Value::Bool(false)) {
-        return Err(invalid(
-            path,
-            "only closed objects (additionalProperties:false) are supported",
-        ));
-    }
-    let properties = object
-        .get("properties")
-        .and_then(Value::as_object)
-        .ok_or_else(|| invalid(path, "properties must be an object"))?;
-    if let Some(required) = object.get("required") {
-        let required = required
-            .as_array()
-            .ok_or_else(|| invalid(path, "required must be an array"))?;
-        let mut names = std::collections::HashSet::new();
-        for name in required {
-            let name = name
-                .as_str()
-                .ok_or_else(|| invalid(path, "required entries must be strings"))?;
-            if !properties.contains_key(name) || !names.insert(name) {
-                return Err(invalid(
-                    path,
-                    "required names must be unique declared properties",
-                ));
-            }
+/// Whether a checked root schema constrains nothing.
+pub(super) fn accepts_any_value(schema: &Value) -> bool {
+    schema
+        .as_object()
+        .is_some_and(|object| asserted(object, 0).is_empty())
+}
+
+/// Where a schema sits: its JSON pointer, for errors, and the name of the
+/// grammar rule the converter renders it as.
+struct Place {
+    pointer: String,
+    rule: String,
+}
+
+impl Place {
+    fn child(&self, pointer: &str, rule: &str) -> Self {
+        let separator = if self.rule.is_empty() { "" } else { "-" };
+        Self {
+            pointer: format!("{}/{pointer}", self.pointer),
+            rule: format!("{}{separator}{rule}", self.rule),
         }
     }
-    for (name, child) in properties {
-        let escaped = name.replace('~', "~0").replace('/', "~1");
-        visit(
-            child,
-            &format!("{path}/properties/{escaped}"),
-            depth + 1,
-            budget,
-        )?;
+
+    /// The place of one alternative of an `anyOf` or of a list of types.
+    fn alternative(&self, pointer: &str, index: usize) -> Self {
+        let rule = if self.rule.is_empty() {
+            format!("alternative-{index}")
+        } else {
+            index.to_string()
+        };
+        self.child(pointer, &rule)
+    }
+
+    fn invalid(&self, message: &str) -> InferenceError {
+        super::invalid(&format!("JSON schema at {}: {message}", self.pointer))
+    }
+}
+
+struct SchemaCheck<'a> {
+    root: &'a Value,
+    strict: bool,
+    nodes_left: usize,
+    /// Levels below each reference target, or `None` while it is checked.
+    references: HashMap<&'a str, Option<usize>>,
+    reference_rules: HashSet<String>,
+    /// Fingerprints, since a rule name repeats every name on its path.
+    nested_rules: HashSet<u64>,
+}
+
+impl<'a> SchemaCheck<'a> {
+    /// Checks one schema and returns the levels nested below it.
+    fn node(&mut self, schema: &'a Value, place: &Place, depth: usize) -> InferenceResult<usize> {
+        within_depth(depth, place)?;
+        self.spend(1, place)?;
+        let object = schema
+            .as_object()
+            .ok_or_else(|| place.invalid("expected a schema object"))?;
+        let asserted = asserted(object, depth);
+        if asserted.is_empty() {
+            return Ok(0);
+        }
+        if let Some(reference) = object.get("$ref") {
+            only(&asserted, &["$ref"], place)?;
+            return self.reference(reference, place, depth);
+        }
+        if let Some(branches) = object.get("anyOf") {
+            only(&asserted, &["anyOf"], place)?;
+            return self.any_of(branches, place, depth);
+        }
+        if let Some(kinds) = object.get("type") {
+            let kinds = kinds_of(kinds, place)?;
+            only(&asserted, &assertions_of(&kinds), place)?;
+            self.literals(object, &kinds, place)?;
+            return self.structure(object, &kinds, place, depth);
+        }
+        if object.contains_key("enum") || object.contains_key("const") {
+            only(&asserted, &["enum", "const"], place)?;
+            self.literals(object, &SCALAR_KINDS, place)?;
+            return Ok(0);
+        }
+        Err(place.invalid("a type, enum, const, $ref or anyOf is required"))
+    }
+
+    /// Checks the members and items of every listed type that has some.
+    fn structure(
+        &mut self,
+        object: &'a Map<String, Value>,
+        kinds: &[&str],
+        place: &Place,
+        depth: usize,
+    ) -> InferenceResult<usize> {
+        if let [kind] = kinds {
+            return self.structure_of(object, kind, place, depth);
+        }
+        self.spend(kinds.len(), place)?;
+        let mut height = 0;
+        for (index, kind) in kinds.iter().enumerate() {
+            let alternative = place.alternative("type", index);
+            height = height.max(self.structure_of(object, kind, &alternative, depth)?);
+            self.claim(&alternative);
+        }
+        Ok(height)
+    }
+
+    fn structure_of(
+        &mut self,
+        object: &'a Map<String, Value>,
+        kind: &str,
+        place: &Place,
+        depth: usize,
+    ) -> InferenceResult<usize> {
+        match kind {
+            "object" => self.object(object, place, depth),
+            "array" => {
+                let items = object
+                    .get("items")
+                    .ok_or_else(|| place.invalid("items is required"))?;
+                self.nested(items, place.child("items", "item"), depth)
+            }
+            _ => Ok(0),
+        }
+    }
+
+    /// Checks a schema inside another one and returns the levels it adds.
+    fn nested(&mut self, schema: &'a Value, place: Place, depth: usize) -> InferenceResult<usize> {
+        let height = self.node(schema, &place, depth + 1)?;
+        self.claim(&place);
+        Ok(height + 1)
+    }
+
+    fn claim(&mut self, place: &Place) {
+        self.nested_rules
+            .insert(fingerprint(&rule_name(&place.rule)));
+    }
+
+    /// Checks the target of a local reference once, however often it is named.
+    fn reference(
+        &mut self,
+        reference: &'a Value,
+        place: &Place,
+        depth: usize,
+    ) -> InferenceResult<usize> {
+        let reference = reference
+            .as_str()
+            .filter(|reference| reference.starts_with("#/"))
+            .ok_or_else(|| place.invalid("$ref must point inside this schema (#/...)"))?;
+        match self.references.get(reference) {
+            // The target contains this reference. The generated value ends the
+            // recursion, not the schema.
+            Some(None) => return Ok(0),
+            Some(Some(height)) => {
+                within_depth(depth + 1 + height, place)?;
+                return Ok(height + 1);
+            }
+            None => {}
+        }
+        let target = self
+            .resolve(reference)
+            .ok_or_else(|| place.invalid(&format!("cannot resolve $ref {reference:?}")))?;
+        let target_place = Place {
+            pointer: reference.to_string(),
+            rule: format!("ref{}", &reference[1..]),
+        };
+        if !self.reference_rules.insert(rule_name(&target_place.rule)) {
+            return Err(place.invalid(&format!(
+                "$ref {reference:?} must differ from the other references by an ASCII letter or digit"
+            )));
+        }
+        self.references.insert(reference, None);
+        let height = self.node(target, &target_place, depth + 1)?;
+        self.references.insert(reference, Some(height));
+        Ok(height + 1)
+    }
+
+    /// Follows a pointer as the converter does, without decoding escapes.
+    fn resolve(&self, reference: &str) -> Option<&'a Value> {
+        reference
+            .split('/')
+            .skip(1)
+            .try_fold(self.root, |node, segment| match node {
+                Value::Object(members) => members.get(segment),
+                Value::Array(items) => items.get(segment.parse::<usize>().ok()?),
+                _ => None,
+            })
+    }
+
+    fn any_of(
+        &mut self,
+        branches: &'a Value,
+        place: &Place,
+        depth: usize,
+    ) -> InferenceResult<usize> {
+        let branches = branches
+            .as_array()
+            .filter(|branches| !branches.is_empty())
+            .ok_or_else(|| place.invalid("anyOf must be a nonempty array"))?;
+        let mut height = 0;
+        for (index, branch) in branches.iter().enumerate() {
+            let branch_place = place.alternative(&format!("anyOf/{index}"), index);
+            height = height.max(self.nested(branch, branch_place, depth)?);
+        }
+        Ok(height)
+    }
+
+    fn object(
+        &mut self,
+        object: &'a Map<String, Value>,
+        place: &Place,
+        depth: usize,
+    ) -> InferenceResult<usize> {
+        let additional = object.get("additionalProperties");
+        if self.strict && additional != Some(&Value::Bool(false)) {
+            return Err(place.invalid("strict requires additionalProperties:false"));
+        }
+        let mut height = 0;
+        let open = match additional {
+            // Without the keyword the converter writes the declared properties
+            // only, which the open object admits too.
+            None | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            Some(schema) => {
+                let values = place.child("additionalProperties", "additional-value");
+                height = self.nested(schema, values, depth)?;
+                true
+            }
+        };
+        let properties = object
+            .get("properties")
+            .map(|properties| {
+                properties
+                    .as_object()
+                    .ok_or_else(|| place.invalid("properties must be an object"))
+            })
+            .transpose()?;
+        required_names(object.get("required"), properties, place)?;
+        for (name, child) in properties.into_iter().flatten() {
+            if open {
+                name_beside_other_keys(name, place)?;
+            }
+            let escaped = name.replace('~', "~0").replace('/', "~1");
+            let property = place.child(&format!("properties/{escaped}"), name);
+            height = height.max(self.nested(child, property, depth)?);
+        }
+        Ok(height)
+    }
+
+    fn literals(
+        &mut self,
+        object: &Map<String, Value>,
+        kinds: &[&str],
+        place: &Place,
+    ) -> InferenceResult<()> {
+        if object.contains_key("const") && object.contains_key("enum") {
+            return Err(place.invalid("const and enum cannot be combined"));
+        }
+        if let Some(value) = object.get("const") {
+            literal(value, kinds, place)?;
+        }
+        if let Some(values) = object.get("enum") {
+            let values = values
+                .as_array()
+                .filter(|values| !values.is_empty())
+                .ok_or_else(|| place.invalid("enum must be a nonempty array"))?;
+            self.spend(values.len(), place)?;
+            for value in values {
+                literal(value, kinds, place)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn spend(&mut self, nodes: usize, place: &Place) -> InferenceResult<()> {
+        self.nodes_left = self
+            .nodes_left
+            .checked_sub(nodes)
+            .ok_or_else(|| place.invalid("schema exceeds depth or node limit"))?;
+        Ok(())
+    }
+}
+
+fn within_depth(depth: usize, place: &Place) -> InferenceResult<()> {
+    if depth > MAX_DEPTH {
+        return Err(place.invalid("schema exceeds depth or node limit"));
     }
     Ok(())
 }
 
-fn scalar_schema(
-    object: &serde_json::Map<String, Value>,
-    kind: &str,
-    path: &str,
-    budget: &mut usize,
+/// Keywords that describe a value without constraining it. `nullable` comes from
+/// OpenAPI: the converter ignores it, so the reply holds the declared type and
+/// never `null`, which the client accepts too.
+fn is_annotation(key: &str, value: &Value) -> bool {
+    match key {
+        "nullable" => value.is_boolean(),
+        "title" | "description" => value.is_string(),
+        "default" | "examples" => true,
+        _ => false,
+    }
+}
+
+/// Root keywords that belong to the document. A definition is checked where it
+/// is referenced.
+fn is_document_keyword(key: &str, value: &Value) -> bool {
+    match key {
+        "$schema" => value.is_string(),
+        "$defs" | "definitions" => value.is_object(),
+        _ => false,
+    }
+}
+
+/// The keywords of a schema that constrain its value.
+fn asserted(object: &Map<String, Value>, depth: usize) -> Vec<&str> {
+    object
+        .iter()
+        .filter(|(key, value)| {
+            !(is_annotation(key, value) || depth == 0 && is_document_keyword(key, value))
+        })
+        .map(|(key, _)| key.as_str())
+        .collect()
+}
+
+fn only(asserted: &[&str], supported: &[&str], place: &Place) -> InferenceResult<()> {
+    match asserted.iter().find(|key| !supported.contains(key)) {
+        Some(key) => Err(place.invalid(&format!("unsupported or malformed keyword {key:?}"))),
+        None => Ok(()),
+    }
+}
+
+fn kinds_of<'a>(kinds: &'a Value, place: &Place) -> InferenceResult<Vec<&'a str>> {
+    let names: Option<Vec<&str>> = match kinds {
+        Value::Array(kinds) => kinds.iter().map(Value::as_str).collect(),
+        kind => kind.as_str().map(|kind| vec![kind]),
+    };
+    names
+        .filter(|names| {
+            let distinct: HashSet<_> = names.iter().collect();
+            let known =
+                |name: &&str| matches!(*name, "object" | "array") || SCALAR_KINDS.contains(name);
+            !names.is_empty() && distinct.len() == names.len() && names.iter().all(known)
+        })
+        .ok_or_else(|| place.invalid("unsupported schema type"))
+}
+
+/// The keywords that at least one of the listed types enforces.
+fn assertions_of(kinds: &[&str]) -> Vec<&'static str> {
+    let mut supported = vec!["type"];
+    for kind in kinds {
+        supported.extend(match *kind {
+            "object" => &["properties", "required", "additionalProperties"][..],
+            "array" => &["items"],
+            _ => &["const", "enum"],
+        });
+    }
+    supported
+}
+
+/// The converter spells the declared names of an open object as character
+/// classes to tell the other keys apart.
+fn name_beside_other_keys(name: &str, place: &Place) -> InferenceResult<()> {
+    if name.chars().count() > MAX_OPEN_OBJECT_NAME_CHARS || name.contains(['"', '\\', ']', '^']) {
+        return Err(place.invalid(&format!(
+            "a property name beside additionalProperties is limited to \
+             {MAX_OPEN_OBJECT_NAME_CHARS} characters without \", \\, ] or ^"
+        )));
+    }
+    Ok(())
+}
+
+fn required_names(
+    required: Option<&Value>,
+    properties: Option<&Map<String, Value>>,
+    place: &Place,
 ) -> InferenceResult<()> {
-    if object.contains_key("const") && object.contains_key("enum") {
-        return Err(invalid(path, "const and enum cannot be combined"));
-    }
-    if let Some(value) = object.get("const") {
-        literal(value, kind, path)?;
-    }
-    if let Some(values) = object.get("enum") {
-        let values = values
-            .as_array()
-            .filter(|values| !values.is_empty())
-            .ok_or_else(|| invalid(path, "enum must be a nonempty array"))?;
-        if values.len() > *budget {
-            return Err(invalid(path, "enum exceeds schema node limit"));
-        }
-        *budget -= values.len();
-        for value in values {
-            literal(value, kind, path)?;
+    let Some(required) = required else {
+        return Ok(());
+    };
+    let required = required
+        .as_array()
+        .ok_or_else(|| place.invalid("required must be an array"))?;
+    let mut names = HashSet::new();
+    for name in required {
+        let name = name
+            .as_str()
+            .ok_or_else(|| place.invalid("required entries must be strings"))?;
+        let declared = properties.is_some_and(|properties| properties.contains_key(name));
+        if !declared || !names.insert(name) {
+            return Err(place.invalid("required names must be unique declared properties"));
         }
     }
     Ok(())
 }
 
-fn literal(value: &Value, kind: &str, path: &str) -> InferenceResult<()> {
-    let matches = match kind {
+fn literal(value: &Value, kinds: &[&str], place: &Place) -> InferenceResult<()> {
+    let matches = kinds.iter().any(|kind| match *kind {
         "string" => value.as_str().is_some_and(|s| s.len() <= 8192),
         "number" => value.is_number(),
         "integer" => value.is_i64() || value.is_u64(),
         "boolean" => value.is_boolean(),
         "null" => value.is_null(),
         _ => false,
-    };
+    });
     if !matches {
-        return Err(invalid(
-            path,
-            "literal must match its declared type and size limit",
-        ));
+        return Err(place.invalid("literal must match its declared type and size limit"));
     }
     Ok(())
+}
+
+/// The converter's spelling of a rule name: each run of characters other than
+/// ASCII letters, digits and `-` becomes one `-`.
+fn rule_name(name: &str) -> String {
+    let mut rule = String::with_capacity(name.len());
+    let mut in_run = false;
+    for c in name.chars() {
+        let kept = c.is_ascii_alphanumeric() || c == '-';
+        if kept {
+            rule.push(c);
+        } else if !in_run {
+            rule.push('-');
+        }
+        in_run = !kept;
+    }
+    rule
+}
+
+fn fingerprint(rule: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    rule.hash(&mut hasher);
+    hasher.finish()
 }
 
 #[cfg(test)]
@@ -157,9 +476,35 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn strict(schema: &Value) -> InferenceResult<()> {
+        validate(schema, true)
+    }
+
+    fn message(result: InferenceResult<()>) -> String {
+        result.unwrap_err().body().error.message
+    }
+
+    /// An object with one property per definition, each a reference to it.
+    fn referencing(definitions: &Value) -> Value {
+        let properties: Map<String, Value> = definitions
+            .as_object()
+            .unwrap()
+            .keys()
+            .enumerate()
+            .map(|(index, name)| {
+                (
+                    format!("p{index}"),
+                    json!({"$ref": format!("#/$defs/{name}")}),
+                )
+            })
+            .collect();
+        json!({"type":"object","properties":properties,"additionalProperties":false,
+            "$defs":definitions})
+    }
+
     #[test]
     fn admits_closed_objects_arrays_and_typed_scalar_literals() {
-        validate(&json!({"type":"object","additionalProperties":false,
+        strict(&json!({"type":"object","additionalProperties":false,
             "required":["answer"], "properties":{"answer":{"type":"integer","const":7},
                 "tags":{"type":"array","items":{"type":"string","enum":["a","b"]}}}}))
         .unwrap();
@@ -169,12 +514,180 @@ mod tests {
     fn admits_nested_unconstrained_and_annotated_schemas() {
         for child in [
             json!({}),
-            json!({"title":"Any JSON","description":"Any value"}),
+            json!({"title":"Any JSON","description":"Any value","default":{},"examples":[1]}),
         ] {
-            validate(&json!({"type":"array","items":child})).unwrap();
-            validate(&json!({"type":"object","additionalProperties":false,
+            strict(&json!({"type":"array","items":child})).unwrap();
+            strict(&json!({"type":"object","additionalProperties":false,
                 "properties":{"value":child},"required":["value"]}))
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn admits_the_schemas_client_libraries_send() {
+        let clients: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/client-response-schemas.json"
+        ))
+        .unwrap();
+        assert_eq!(clients.len(), 15);
+        for client in &clients {
+            strict(&client["schema"])
+                .unwrap_or_else(|error| panic!("{}: {error}", client["source"]));
+        }
+    }
+
+    #[test]
+    fn admits_unions_and_lists_of_types() {
+        for schema in [
+            json!({"type":["string","null"]}),
+            json!({"type":["string","null"],"enum":["a",null]}),
+            json!({"type":["object","null"],"properties":{"a":{"type":"string"}},
+                "additionalProperties":false}),
+            json!({"type":["array","null"],"items":{"type":"integer"}}),
+            json!({"enum":["a",1,null]}),
+            json!({"anyOf":[{"type":"integer"},{"type":"null"}],"title":"Count","default":null}),
+        ] {
+            strict(&schema).unwrap_or_else(|error| panic!("{schema}: {error}"));
+        }
+        for schema in [
+            json!({"type":[]}),
+            json!({"type":["string","string"]}),
+            json!({"type":["string","date"]}),
+            json!({"type":["string","null"],"enum":["a",1]}),
+            json!({"type":["string","null"],"properties":{}}),
+            json!({"enum":[{"a":1}]}),
+            json!({"anyOf":[]}),
+            json!({"anyOf":{"type":"string"}}),
+            json!({"anyOf":[{"type":"string"},{"type":"string","pattern":"^a$"}]}),
+            json!({"type":"string","anyOf":[{"type":"string"}]}),
+        ] {
+            assert!(strict(&schema).is_err(), "{schema}");
+        }
+    }
+
+    #[test]
+    fn open_objects_require_a_format_that_is_not_strict() {
+        for schema in [
+            json!({"type":"object"}),
+            json!({"type":"object","additionalProperties":true}),
+            json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}),
+            json!({"type":"object","properties":{"a":{"type":"string"}},
+                "additionalProperties":{"type":"integer"}}),
+        ] {
+            validate(&schema, false).unwrap_or_else(|error| panic!("{schema}: {error}"));
+            assert!(message(strict(&schema)).contains("additionalProperties:false"));
+        }
+        for schema in [
+            json!({"type":"object","required":["undeclared"]}),
+            json!({"type":"object","additionalProperties":{"type":"string","pattern":"^a$"}}),
+            json!({"type":"object","additionalProperties":1}),
+        ] {
+            assert!(validate(&schema, false).is_err(), "{schema}");
+        }
+        let named = |length: usize| {
+            json!({"type":"object","properties":{"é".repeat(length):{"type":"string"}},
+                "additionalProperties":true})
+        };
+        validate(&named(128), false).unwrap();
+        assert!(validate(&named(129), false).is_err());
+        for name in ["a\"b", "a\\b", "a]b", "^a"] {
+            let mut schema = json!({"type":"object","properties":{name:{"type":"string"}},
+                "additionalProperties":true});
+            assert!(validate(&schema, false).is_err(), "{schema}");
+            schema["additionalProperties"] = json!(false);
+            strict(&schema).unwrap();
+        }
+    }
+
+    #[test]
+    fn resolves_local_references_only() {
+        strict(&json!({"type":"object","additionalProperties":false,
+            "properties":{"a":{"type":"string"},"b":{"$ref":"#/properties/a","title":"B"},
+                "c":{"anyOf":[{"type":"null"},{"$ref":"#/properties/c/anyOf/0"}]}}}))
+        .unwrap();
+        for reference in [
+            json!("#"),
+            json!("#/$defs/Missing"),
+            json!("#/properties/a/type/x"),
+            json!("other.json#/$defs/A"),
+            json!("https://example.com/schema"),
+            json!(1),
+        ] {
+            let schema = json!({"type":"object","additionalProperties":false,
+                "properties":{"a":{"type":"string"},"b":{"$ref":reference}}});
+            assert!(message(strict(&schema)).contains("$ref"), "{schema}");
+        }
+        let constrained = json!({"type":"array","items":{"$ref":"#/$defs/A","pattern":"^a$"},
+            "$defs":{"A":{"type":"string"}}});
+        assert!(message(strict(&constrained)).contains("pattern"));
+    }
+
+    #[test]
+    fn tells_an_unconstrained_root_from_a_reference_or_a_union() {
+        for schema in [
+            json!({}),
+            json!({"$schema":"http://json-schema.org/draft-07/schema#","title":"Any","$defs":{}}),
+        ] {
+            strict(&schema).unwrap();
+            assert!(accepts_any_value(&schema), "{schema}");
+        }
+        for schema in [
+            json!({"$ref":"#/$defs/A","$defs":{"A":{"type":"string"}}}),
+            json!({"anyOf":[{"type":"string"}]}),
+            json!({"enum":["a"]}),
+            json!({"type":"string"}),
+        ] {
+            strict(&schema).unwrap();
+            assert!(!accepts_any_value(&schema), "{schema}");
+        }
+    }
+
+    #[test]
+    fn checks_a_definition_where_it_is_referenced() {
+        let unsupported = json!({"A":{"type":"string","pattern":"^a$"}});
+        assert!(message(strict(&referencing(&unsupported))).contains("#/$defs/A"));
+        strict(&json!({"type":"null","$defs":unsupported})).unwrap();
+        assert!(strict(&json!({"type":"array","items":{"type":"null","$defs":{}}})).is_err());
+    }
+
+    #[test]
+    fn bounds_recursion_and_depth_through_references() {
+        let tree = json!({"Tree":{"type":"object","additionalProperties":false,
+            "properties":{"value":{"type":"integer"},
+                "children":{"type":"array","items":{"$ref":"#/$defs/Tree"}}}}});
+        strict(&referencing(&tree)).unwrap();
+
+        // Each link adds two levels: the reference and the array around it.
+        let chain = |links: usize| {
+            let mut definitions = json!({"D0":{"type":"null"}});
+            for link in 1..links {
+                definitions[format!("D{link}")] = json!({"type":"array",
+                    "items":{"$ref":format!("#/$defs/D{}", link - 1)}});
+            }
+            json!({"$ref":format!("#/$defs/D{}", links - 1),"$defs":definitions})
+        };
+        strict(&chain(16)).unwrap();
+        assert!(message(strict(&chain(17))).contains("depth"));
+        // The bound holds when shallow definitions were checked first.
+        let mut warm = chain(17);
+        let entry = warm.as_object_mut().unwrap().remove("$ref").unwrap();
+        warm["anyOf"] = json!([{"$ref":"#/$defs/D8"},{"$ref":entry}]);
+        assert!(message(strict(&warm)).contains("depth"));
+    }
+
+    #[test]
+    fn refuses_definitions_the_converter_would_confuse() {
+        let text = json!({"type":"string"});
+        strict(&referencing(&json!({"Order":text,"OrderItem":text}))).unwrap();
+        for definitions in [
+            json!({"a.b":text,"a-b":text}),
+            json!({"订单":text,"客户":text}),
+            json!({"Order":{"type":"object","additionalProperties":false,
+                "properties":{"item":text}},"Order_item":text}),
+            json!({"Order":{"type":["null","object"],"additionalProperties":false,
+                "properties":{"item":text}},"Order_1_item":text}),
+        ] {
+            assert!(strict(&referencing(&definitions)).is_err(), "{definitions}");
         }
     }
 
@@ -184,20 +697,20 @@ mod tests {
         for _ in 0..32 {
             schema = json!({"type":"array","items":schema});
         }
-        validate(&schema).unwrap();
-        assert!(validate(&json!({"type":"array","items":schema})).is_err());
-        validate(&json!({"type":"string","const":"x".repeat(8192)})).unwrap();
-        assert!(validate(&json!({"type":"string","const":"x".repeat(8193)})).is_err());
-        validate(&json!({"type":"integer","enum":vec![0;4095]})).unwrap();
-        assert!(validate(&json!({"type":"integer","enum":vec![0;4096]})).is_err());
+        strict(&schema).unwrap();
+        assert!(strict(&json!({"type":"array","items":schema})).is_err());
+        strict(&json!({"type":"string","const":"x".repeat(8192)})).unwrap();
+        assert!(strict(&json!({"type":"string","const":"x".repeat(8193)})).is_err());
+        strict(&json!({"type":"integer","enum":vec![0;4095]})).unwrap();
+        assert!(strict(&json!({"type":"integer","enum":vec![0;4096]})).is_err());
         assert!(
-            validate(&json!({"type":"array","items":{
+            strict(&json!({"type":"array","items":{
                 "type":"integer","enum":vec![0;4095]
             }}))
             .is_err()
         );
         assert!(
-            validate(&json!({"type":"array","items":{
+            strict(&json!({"type":"array","items":{
                 "type":"integer","minimum":100
             }}))
             .is_err()
@@ -209,6 +722,7 @@ mod tests {
         for schema in [
             json!({"type":42}),
             json!({"type":"not-a-type"}),
+            json!({"type":"string","nullable":"yes"}),
             json!({"type":"number","minimum":100}),
             json!({"type":"integer","const":"wrong"}),
             json!({"type":"string","pattern":"^a$"}),
@@ -220,7 +734,7 @@ mod tests {
             json!({"type":"object","properties":{},"additionalProperties":true}),
             json!({"oneOf":[{"type":"integer"},{"type":"number"}]}),
         ] {
-            assert!(validate(&schema).is_err(), "{schema}");
+            assert!(strict(&schema).is_err(), "{schema}");
         }
     }
 }
