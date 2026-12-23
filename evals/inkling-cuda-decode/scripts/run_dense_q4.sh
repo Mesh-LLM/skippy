@@ -53,7 +53,7 @@ for spec in "${ARMS[@]}"; do
   [[ -n "$envs" ]] && tag="$tag-$(echo "$envs" | tr ' =.' '___' | tr -c 'A-Za-z0-9_-' '_' | cut -c1-60)"
   [[ -s "$m" ]] || { log "missing target $m"; exit 1; }; [[ -s "$dr" ]] || { log "missing drafter $dr"; exit 1; }
   rm -f "$OUT/serve.txt"; log "arm $tag"
-  SERVE_MODEL="$m" SERVE_DRAFT="$dr" SERVE_RELEASE=1 SERVE_SKIP_OFF=1 SERVE_ROUNDS="${DENSE_ROUNDS:-1}" SERVE_REPEATS="${DENSE_REPEATS:-3}" INKLING_PROMPTS=wide     SERVE_DFLASH_ENVS="SKIPPY_DFLASH_CHOOSER=0 LLAMA_GRAPH_SLOTS=8 LLAMA_GRAPH_SLOTS_MIN_NODES=0 GGML_CUDA_MMQ_FEW_TAIL_OFF=1 ${DENSE_EXTRA_ENV:-DEFAULT=1} ${envs:-DEFAULT=1}"     bash "$HERE/run_serve.sh"
+  SERVE_MODEL="$m" SERVE_DRAFT="$dr" SERVE_RELEASE=1 SERVE_SKIP_OFF=1 SERVE_ROUNDS="${DENSE_ROUNDS:-1}" SERVE_REPEATS="${DENSE_REPEATS:-3}" INKLING_PROMPTS="${DENSE_PROMPTS:-wide}"     SERVE_DFLASH_ENVS="SKIPPY_DFLASH_CHOOSER=0 LLAMA_GRAPH_SLOTS=8 LLAMA_GRAPH_SLOTS_MIN_NODES=0 GGML_CUDA_MMQ_FEW_TAIL_OFF=1 ${DENSE_EXTRA_ENV:-DEFAULT=1} ${envs:-DEFAULT=1}"     bash "$HERE/run_serve.sh"
   [[ -s "$OUT/serve.txt" ]] && cp "$OUT/serve.txt" "$OUT/serve-$tag.txt"
 done
 log done
