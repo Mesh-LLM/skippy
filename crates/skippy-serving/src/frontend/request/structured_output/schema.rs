@@ -1,7 +1,7 @@
 //! Schema shapes whose assertions the packaged GBNF converter enforces.
 use super::*;
 use serde_json::Map;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// Levels a schema may nest, counted through its references.
@@ -22,7 +22,7 @@ pub(super) fn validate(schema: &Value, strict: bool) -> InferenceResult<()> {
         root: schema,
         strict,
         nodes_left: MAX_NODES,
-        references: HashMap::new(),
+        references: BTreeMap::new(),
         reference_rules: HashSet::new(),
         nested_rules: HashSet::new(),
     };
@@ -31,6 +31,10 @@ pub(super) fn validate(schema: &Value, strict: bool) -> InferenceResult<()> {
         rule: String::new(),
     };
     check.node(schema, &root, 0)?;
+    let mut followed = HashMap::new();
+    for reference in check.references.keys() {
+        check.follow(reference, 0, &mut followed)?;
+    }
     // The converter takes any rule that has a reference's name for its target.
     match check
         .reference_rules
@@ -87,7 +91,7 @@ struct SchemaCheck<'a> {
     strict: bool,
     nodes_left: usize,
     /// Levels below each reference target, or `None` while it is checked.
-    references: HashMap<&'a str, Option<usize>>,
+    references: BTreeMap<&'a str, Option<usize>>,
     reference_rules: HashSet<String>,
     /// Fingerprints, since a rule name repeats every name on its path.
     nested_rules: HashSet<u64>,
@@ -221,6 +225,38 @@ impl<'a> SchemaCheck<'a> {
         let height = self.node(target, &target_place, depth + 1)?;
         self.references.insert(reference, Some(height));
         Ok(height + 1)
+    }
+
+    /// Refuses a reference that leads back to itself with no object or array
+    /// on the way: its grammar rule would start with itself, which llama.cpp
+    /// refuses. `followed` holds `false` for the references on the way.
+    fn follow(
+        &self,
+        reference: &'a str,
+        depth: usize,
+        followed: &mut HashMap<&'a str, bool>,
+    ) -> InferenceResult<()> {
+        let place = Place {
+            pointer: reference.to_string(),
+            rule: String::new(),
+        };
+        within_depth(depth, &place)?;
+        match followed.get(reference) {
+            Some(true) => return Ok(()),
+            Some(false) => return Err(place.invalid("the definition only refers to itself")),
+            None => {}
+        }
+        followed.insert(reference, false);
+        let mut starts: Vec<&Value> = self.resolve(reference).into_iter().collect();
+        while let Some(schema) = starts.pop() {
+            if let Some(next) = schema.get("$ref").and_then(Value::as_str) {
+                self.follow(next, depth + 1, followed)?;
+            } else if let Some(Value::Array(branches)) = schema.get("anyOf") {
+                starts.extend(branches);
+            }
+        }
+        followed.insert(reference, true);
+        Ok(())
     }
 
     /// Follows a pointer as the converter does, without decoding escapes.
@@ -814,6 +850,26 @@ mod tests {
         let entry = warm.as_object_mut().unwrap().remove("$ref").unwrap();
         warm["anyOf"] = json!([{"$ref":"#/$defs/D8"},{"$ref":entry}]);
         assert!(message(strict(&warm)).contains("depth"));
+    }
+
+    #[test]
+    fn refuses_a_definition_that_only_refers_to_itself() {
+        let list = |name: &str| json!({"type":"array","items":{"$ref":format!("#/$defs/{name}")}});
+        for definitions in [
+            json!({"A":{"$ref":"#/$defs/A"}}),
+            json!({"A":{"$ref":"#/$defs/B"},"B":{"$ref":"#/$defs/A"}}),
+            json!({"A":{"anyOf":[{"type":"null"},{"$ref":"#/$defs/A"}]}}),
+            // The list reaches B first, through a value that ends the recursion.
+            json!({"A":{"anyOf":[list("B"),{"$ref":"#/$defs/B"}]},"B":{"$ref":"#/$defs/A"}}),
+        ] {
+            let message = message(strict(&referencing(&definitions)));
+            assert!(
+                message.contains("only refers to itself"),
+                "{definitions}: {message}"
+            );
+        }
+        let ends = json!({"A":{"anyOf":[{"type":"null"},list("B")]},"B":{"$ref":"#/$defs/A"}});
+        strict(&referencing(&ends)).unwrap();
     }
 
     #[test]
