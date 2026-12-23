@@ -41,6 +41,57 @@ const MISS_LIMIT: u32 = 2;
 const FIRST_BACKOFF_TOKENS: usize = 4;
 const MAX_BACKOFF_TOKENS: usize = 64;
 
+/// The back-off a request takes, from [`MISS_LIMIT`], [`FIRST_BACKOFF_TOKENS`]
+/// and [`MAX_BACKOFF_TOKENS`] unless `SKIPPY_DFLASH_BACKOFF` sets them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DFlashBackoffTuning {
+    enabled: bool,
+    miss_limit: u32,
+    first: usize,
+    max: usize,
+}
+
+/// `SKIPPY_DFLASH_BACKOFF=0` never decodes serially between windows: every
+/// step drafts. `miss_limit,first,max` (for example `4,1,16`) sets the
+/// consecutive empty windows that start a back-off, the serial tokens after
+/// the first one, and the cap the doubling stops at. Anything else keeps the
+/// defaults.
+fn backoff_tuning() -> DFlashBackoffTuning {
+    static SETTING: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    backoff_tuning_by(
+        SETTING
+            .get_or_init(|| std::env::var("SKIPPY_DFLASH_BACKOFF").ok())
+            .as_deref(),
+    )
+}
+
+fn backoff_tuning_by(setting: Option<&str>) -> DFlashBackoffTuning {
+    let defaults = DFlashBackoffTuning {
+        enabled: true,
+        miss_limit: MISS_LIMIT,
+        first: FIRST_BACKOFF_TOKENS,
+        max: MAX_BACKOFF_TOKENS,
+    };
+    let Some(raw) = setting.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return defaults;
+    };
+    if raw == "0" || raw.eq_ignore_ascii_case("off") || raw.eq_ignore_ascii_case("false") {
+        return DFlashBackoffTuning { enabled: false, ..defaults };
+    }
+    let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+    let (Ok(miss_limit), Ok(first), Ok(max)) = (
+        parts.first().copied().unwrap_or_default().parse::<u32>(),
+        parts.get(1).copied().unwrap_or_default().parse::<usize>(),
+        parts.get(2).copied().unwrap_or_default().parse::<usize>(),
+    ) else {
+        return defaults;
+    };
+    if miss_limit == 0 || first == 0 || max < first {
+        return defaults;
+    }
+    DFlashBackoffTuning { enabled: true, miss_limit, first, max }
+}
+
 /// Serial tokens decoded before an adaptive request that chose serial decoding
 /// probes with a block again, so a change in the text can be noticed.
 /// Probes alternate between a short block and the longest allowed one: short
@@ -301,7 +352,7 @@ impl Default for DFlashBackoff {
     fn default() -> Self {
         Self {
             misses: 0,
-            next_backoff_tokens: FIRST_BACKOFF_TOKENS,
+            next_backoff_tokens: backoff_tuning().first,
             serial_tokens_remaining: 0,
         }
     }
@@ -310,6 +361,10 @@ impl Default for DFlashBackoff {
 impl DFlashBackoff {
     /// Whether the next token should decode serially instead of drafting.
     fn take_serial_token(&mut self) -> bool {
+        if !backoff_tuning().enabled {
+            self.serial_tokens_remaining = 0;
+            return false;
+        }
         let serial = self.serial_tokens_remaining > 0;
         self.serial_tokens_remaining = self.serial_tokens_remaining.saturating_sub(1);
         serial
@@ -321,13 +376,14 @@ impl DFlashBackoff {
             return;
         }
         self.misses += 1;
-        if self.misses < MISS_LIMIT {
+        let tuning = backoff_tuning();
+        if !tuning.enabled || self.misses < tuning.miss_limit {
             return;
         }
         self.serial_tokens_remaining = self.next_backoff_tokens;
-        self.next_backoff_tokens = (self.next_backoff_tokens * 2).min(MAX_BACKOFF_TOKENS);
+        self.next_backoff_tokens = (self.next_backoff_tokens * 2).min(tuning.max);
         // A window that misses right after a back-off backs off again, longer.
-        self.misses = MISS_LIMIT - 1;
+        self.misses = tuning.miss_limit - 1;
     }
 }
 
@@ -1176,5 +1232,36 @@ mod tests {
         let verify_us = window.verification_elapsed_us as f64;
         assert_eq!(window_verify_micros(&window, true), verify_us);
         assert_eq!(window_verify_micros(&window, false), verify_us);
+    }
+
+    #[test]
+    fn backoff_tuning_reads_the_setting() {
+        let defaults = backoff_tuning_by(None);
+        assert_eq!(defaults, backoff_tuning_by(Some("")));
+        assert!(defaults.enabled);
+        assert_eq!((defaults.miss_limit, defaults.first, defaults.max), (2, 4, 64));
+        let off = backoff_tuning_by(Some("off"));
+        assert!(!off.enabled);
+        assert_eq!(backoff_tuning_by(Some("0")), off);
+        let tuned = backoff_tuning_by(Some(" 4, 1, 16 "));
+        assert_eq!((tuned.miss_limit, tuned.first, tuned.max), (4, 1, 16));
+        for bad in ["3,0,8", "0,1,8", "3,8,4", "3,1", "x"] {
+            assert_eq!(backoff_tuning_by(Some(bad)), defaults, "{bad}");
+        }
+    }
+
+    #[test]
+    fn backoff_takes_serial_tokens_only_after_the_miss_limit() {
+        // The tuning is read from the environment once, so this exercises the
+        // default schedule: two empty windows, then four serial tokens.
+        let mut backoff = DFlashBackoff::default();
+        assert!(!backoff.take_serial_token());
+        backoff.record_window(0);
+        backoff.record_window(0);
+        assert_eq!(backoff.serial_tokens_remaining, 4);
+        assert!(backoff.take_serial_token());
+        assert!(backoff.take_serial_token());
+        backoff.record_window(1);
+        assert!(!backoff.take_serial_token());
     }
 }

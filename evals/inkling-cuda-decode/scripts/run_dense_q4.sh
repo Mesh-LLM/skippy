@@ -4,8 +4,9 @@
 # The kit patches llama-quantize so a tensor keeps its type unless a --tensor-type pattern names it (stock
 # llama-quantize would also requantize everything else to the ftype's rules). Same server config as the
 # standing best (release CLI, chooser off, graph slots 8/0, few-row tail off). Reports INKLING_SERVE_SUMMARY
-# per target in serve-<file>.txt; the quantize log lists every tensor with its shape and type.
-# DENSE_COMBO_DRAFT=<path> adds a third arm: the requantized target with that drafter.
+# per arm in serve-<arm>.txt; the quantize log lists every tensor with its shape and type.
+# DENSE_ARMS: ';'-separated arms `target|drafter|ENV=VAL ...` (default `base|q8|;dense|q8|;dense|q4mix|`);
+# target = base | dense | path, drafter = q8 | q4mix | path. Example: `dense|q4mix|SKIPPY_DFLASH_BACKOFF=0`.
 set +e
 set -uo pipefail
 export PATH="/usr/local/cuda/bin:/opt/cuda/bin:$HOME/.cargo/bin:$PATH"
@@ -13,10 +14,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${JIANYANG_ARTIFACT_DIR:-/tmp/inkling-cuda-out}"; mkdir -p "$OUT"
 MODELS="${INKLING_MODEL_DIR:-/var/tmp/inkling-cuda/models}"
 SRC_NAME="Inkling-2-Mini-${INKLING_QUANT:-UD-Q4_K_M}"
-M0="$MODELS/$SRC_NAME.gguf"; M1="$MODELS/$SRC_NAME-dense${DENSE_TYPE:-q4_K}.gguf"
+M0="$MODELS/$SRC_NAME.gguf"; M1="$MODELS/$SRC_NAME${DENSE_SUFFIX:--dense${DENSE_TYPE:-q4_K}}.gguf"
+D_Q8="$MODELS/Inkling-2-Mini-DFlash2-Draft-Q8_0.gguf"; D_Q4="$MODELS/Inkling-2-Mini-DFlash2-Draft-Q4_0${Q4_TAG:--mix}.gguf"
 TYPE="${DENSE_TYPE:-q4_K}"
 # the matmul weights of every block that are not experts, routers, conv kernels, clip scales or loop tensors
-PATTERN="${DENSE_PATTERN:-^blk\.[0-9]+\.(attn_(gate|k|out|post_conv|q|rel|sink_proj|v|k_conv_proj|v_conv_proj)|ffn_(gate|down|up))\.weight$}"
+PATTERN="${DENSE_PATTERN:-^blk\.[0-9]+\.(attn_(gate|k|output|post_conv|q|rel|sink_proj|v|k_conv_proj|v_conv_proj)|ffn_(gate|down|up))\.weight$}"
 PATTERNS=(--tensor-type "$PATTERN=$TYPE")
 [[ "${DENSE_OUTPUT_HEAD:-1}" == 1 ]] && PATTERNS+=(--tensor-type "^output\.weight$=$TYPE")
 L="$LLAMA_WORKDIR"
@@ -43,13 +45,15 @@ EOF
   log "fallbacks:"; grep -c 'falling back' "$OUT/quantize-dense.log"
   ls -la "$M0" "$M1"
 fi
-run() { local m="$1" d="${2:-}"; rm -f "$OUT/serve.txt"
-  log "serve with $(basename "$m")${d:+ + $(basename "$d")}"
-  SERVE_MODEL="$m" SERVE_RELEASE=1 SERVE_SKIP_OFF=1 SERVE_ROUNDS="${DENSE_ROUNDS:-1}" SERVE_REPEATS="${DENSE_REPEATS:-3}" INKLING_PROMPTS=wide \
-    SERVE_DFLASH_ENVS="SKIPPY_DFLASH_CHOOSER=0 LLAMA_GRAPH_SLOTS=8 LLAMA_GRAPH_SLOTS_MIN_NODES=0 GGML_CUDA_MMQ_FEW_TAIL_OFF=1 ${DENSE_EXTRA_ENV:-DEFAULT=1}" \
-    SERVE_DRAFT="${d:-$MODELS/Inkling-2-Mini-DFlash2-Draft-Q8_0.gguf}" bash "$HERE/run_serve.sh"
-  [[ -s "$OUT/serve.txt" ]] && cp "$OUT/serve.txt" "$OUT/serve-$(basename "$m" .gguf)$( [[ -n "$d" ]] && echo "-$(basename "$d" .gguf | sed 's/.*Draft-//')" ).txt"
-}
-run "$M0"; run "$M1"
-[[ -n "${DENSE_COMBO_DRAFT:-}" ]] && run "$M1" "$DENSE_COMBO_DRAFT"
+resolve() { case "$1" in base) echo "$M0";; dense) echo "$M1";; q8) echo "$D_Q8";; q4mix) echo "$D_Q4";; *) echo "$1";; esac; }
+IFS=';' read -r -a ARMS <<< "${DENSE_ARMS:-base|q8|;dense|q8|;dense|q4mix|}"
+for spec in "${ARMS[@]}"; do
+  IFS='|' read -r t d envs <<< "$spec"; m="$(resolve "$t")"; dr="$(resolve "$d")"; envs="${envs:-}"
+  tag="$(basename "$m" .gguf | sed 's/Inkling-2-Mini-//')-$(basename "$dr" .gguf | sed 's/Inkling-2-Mini-DFlash2-Draft-//')"
+  [[ -n "$envs" ]] && tag="$tag-$(echo "$envs" | tr ' =.' '___' | tr -c 'A-Za-z0-9_-' '_' | cut -c1-60)"
+  [[ -s "$m" ]] || { log "missing target $m"; exit 1; }; [[ -s "$dr" ]] || { log "missing drafter $dr"; exit 1; }
+  rm -f "$OUT/serve.txt"; log "arm $tag"
+  SERVE_MODEL="$m" SERVE_DRAFT="$dr" SERVE_RELEASE=1 SERVE_SKIP_OFF=1 SERVE_ROUNDS="${DENSE_ROUNDS:-1}" SERVE_REPEATS="${DENSE_REPEATS:-3}" INKLING_PROMPTS=wide     SERVE_DFLASH_ENVS="SKIPPY_DFLASH_CHOOSER=0 LLAMA_GRAPH_SLOTS=8 LLAMA_GRAPH_SLOTS_MIN_NODES=0 GGML_CUDA_MMQ_FEW_TAIL_OFF=1 ${DENSE_EXTRA_ENV:-DEFAULT=1} ${envs:-DEFAULT=1}"     bash "$HERE/run_serve.sh"
+  [[ -s "$OUT/serve.txt" ]] && cp "$OUT/serve.txt" "$OUT/serve-$tag.txt"
+done
 log done
