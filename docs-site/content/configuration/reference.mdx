@@ -79,6 +79,7 @@ The environment overrides are `SKIPPY_SERVE_ON_DEMAND`,
 | `kv_cache_type_k`, `kv_cache_type_v` | Select `f16`, `q8_0`, or `q4_0` live KV precision. On Metal, `turbo4` values require `q8_0` keys, enabled Flash Attention, GPU layer placement with KV offload, and Q, K, and V head widths of exactly 128. Use a native runtime that advertises Turbo4 support, with tensor splitting and `kv_row_attention` disabled. On M3 Ultra, prefer `f16` for accuracy-sensitive workloads with long prompts. |
 | `kv_cache_offload` | Offload supported KV work to the backend |
 | `flash_attention` | Select automatic, enabled, or disabled Flash Attention |
+| `swa_full` | Set to `false` to reserve sliding-window KV for the model's window per native sequence plus microbatch headroom. Full-attention layers retain the full KV pool. Automatic context sizing still budgets for full-size KV across all layers. |
 | `cache_idle_slots` | Limit retained idle sessions |
 | `kv_pool_tokens` | Bound the shared pool; at least one request's context window |
 | `kv_lazy_clear`, `kv_release_pages` | Control incremental zeroing and release of unused host-visible KV pages |

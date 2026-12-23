@@ -67,3 +67,4 @@
 0067-models-inkling2-runs-the-short-conv-of-a-verify-batch-as-one-step.patch
 0068-models-inkling2-lays-the-depth-mix-of-a-batch-out-by-query.patch
 0069-feat-kv-add-turbo4-value-cache-precision-on-metal.patch
+0070-models-order-inkling-compact-swa-reads-on-metal.patch

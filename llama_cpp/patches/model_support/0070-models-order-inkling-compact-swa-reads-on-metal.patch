@@ -1,0 +1,240 @@
+From: Skippy CI <ci@skippy.local>
+Date: Tue, 22 Dec 2026 10:00:00 +0000
+Subject: [PATCH] models: order Inkling compact SWA reads on Metal
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index aa84302..6b430e6 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1651,7 +1651,7 @@ void llm_graph_input_mem_hybrid_iswa_rel::set_input(const llama_ubatch * ubatch)
+     }
+ 
+     if (self_rel_pos_swa->buffer) {
+-        attn_ctx->get_swa()->set_input_relative_pos(self_rel_pos_swa, ubatch, extent_swa);
++        attn_ctx->get_swa()->set_input_relative_pos(self_rel_pos_swa, ubatch, extent_swa, inp_attn->self_attn_mask_swa.rows);
+     }
+ 
+     const int64_t n_rs = mctx->get_recr()->get_n_rs();
+@@ -4653,6 +4653,32 @@ ggml_tensor * llm_graph_context::build_attn(
+     return cur;
+ }
+ 
++// Copy whole cache rows as words. Treating the words as integers preserves
++// F16 and quantized data exactly, including the scales of packed blocks.
++static ggml_tensor * gather_packed_kv_rows(ggml_context * ctx, ggml_tensor * src, ggml_tensor * rows) {
++    const int64_t elements = src->ne[0] * src->ne[1];
++    const size_t row_bytes = ggml_row_size(src->type, elements);
++    GGML_ASSERT(src->ne[3] == 1 && row_bytes % sizeof(int32_t) == 0);
++    GGML_ASSERT(src->nb[1] == ggml_row_size(src->type, src->ne[0]));
++
++    auto * words = ggml_view_2d(ctx, src, elements, src->ne[2], src->nb[2], 0);
++    words->type  = GGML_TYPE_I32;
++    words->ne[0] = row_bytes / sizeof(int32_t);
++    words->nb[0] = sizeof(int32_t);
++
++    auto * gathered = ggml_get_rows(ctx, words, rows);
++    auto * view = ggml_view_2d(ctx, gathered, gathered->ne[0], gathered->ne[1], gathered->nb[1], 0);
++    view->type  = src->type;
++    view->ne[0] = src->ne[0];
++    view->ne[1] = src->ne[1];
++    view->ne[2] = rows->ne[0];
++    view->nb[0] = src->nb[0];
++    view->nb[1] = src->nb[1];
++    view->nb[2] = gathered->nb[1];
++    view->nb[3] = gathered->nb[2];
++    return view;
++}
++
+ // the iswa build_attn with the KQ mask and kv_rows given by the caller, which has to keep them in sync
+ static ggml_tensor * build_attn_iswa_impl(
+         const llm_graph_context & gctx,
+@@ -4670,7 +4696,8 @@ static ggml_tensor * build_attn_iswa_impl(
+             float     kq_scale,
+             int       il,
+         ggml_tensor * bias_table = nullptr,
+-        ggml_tensor * bias_indices = nullptr) {
++        ggml_tensor * bias_indices = nullptr,
++        ggml_tensor * position_rows = nullptr) {
+     ggml_context * ctx0 = gctx.ctx0;
+     ggml_cgraph  * gf   = gctx.gf;
+ 
+@@ -4743,6 +4770,12 @@ static ggml_tensor * build_attn_iswa_impl(
+     gctx.state_read(skippy_state_kind::kv_key,   k, il);
+     gctx.state_read(skippy_state_kind::kv_value, v, il);
+ 
++    if (position_rows) {
++        GGML_ASSERT(kv_rows == nullptr && !use_kv_cur);
++        k = gather_packed_kv_rows(ctx0, k, position_rows);
++        v = gather_packed_kv_rows(ctx0, v, position_rows);
++    }
++
+     ggml_tensor * cur = gctx.build_attn_mha(q, k, v, kq_b, kq_mask, kv_rows, sinks, v_mla, 0, kq_scale, il, bias_table, bias_indices,
+             mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
+     gctx.cb(cur, "kqv_out", il);
+@@ -5561,6 +5594,28 @@ llm_graph_input_mem_hybrid_iswa_rel * llm_graph_context::build_inp_mem_hybrid_is
+         inp_attn->self_attn_mask_swa.raw = build_attn_inp_kq_mask(ctx0, attn_ctx->get_swa(), ubatch, cparams);
+     }
+ 
++    // Compact Inkling caches can wrap. Use token order for the relative bias,
++    // mask and packed K/V together, so Metal does not reduce a permuted window.
++    const auto metal = ggml_backend_reg_by_name("MTL");
++    const auto * swa = attn_ctx->get_swa();
++    bool order_swa = metal && cparams.kv_unified && cparams.flash_attn && cparams.offload_kqv &&
++            !cparams.training && !cparams.receipt_capture &&
++            swa->get_capacity() < attn_ctx->get_base()->get_capacity();
++    for (uint32_t il = 0; order_swa && il < hparams.n_layer(); ++il) {
++        if (hparams.is_swa(il)) {
++            order_swa = ggml_backend_dev_backend_reg(model.dev_layer(il)) == metal &&
++                    ggml_row_size(swa->type_k(), hparams.n_embd_k_gqa(il)) % sizeof(int32_t) == 0 &&
++                    ggml_row_size(swa->type_v(), hparams.n_embd_v_gqa(il)) % sizeof(int32_t) == 0;
++        }
++    }
++    if (order_swa) {
++        auto & mask = inp_attn->self_attn_mask_swa;
++        mask.rows = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, attn_ctx->get_swa()->get_n_kv(), 1);
++        ggml_set_input(mask.rows);
++        ggml_set_name(mask.rows, "inkling_swa_position_order");
++        mask.position_order = true;
++    }
++
+     inp_attn->self_k_rot = attn_ctx->get_base()->get_k_rot();
+     inp_attn->self_v_rot = attn_ctx->get_base()->get_v_rot();
+ 
+@@ -5602,11 +5657,10 @@ ggml_tensor * llm_graph_context::build_attn(
+ 
+     const auto & attn_mask = is_swa ? inp_attn->self_attn_mask_swa : inp_attn->self_attn_mask;
+ 
+-    GGML_ASSERT(attn_mask.rows == nullptr);
+     ggml_tensor * indices = is_swa ? inp->self_rel_pos_swa : inp->self_rel_pos;
+ 
+     return build_attn_iswa_impl(*this, inp_attn, wo, wo_b, q_cur, k_cur, v_cur, nullptr, attn_mask.raw, nullptr,
+-            sinks, nullptr, kq_scale, il, bias_table, indices);
++            sinks, nullptr, kq_scale, il, bias_table, indices, attn_mask.rows);
+ }
+ 
+ void llm_graph_context::build_dense_out(
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index a7ea075..1b980e1 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -482,6 +482,7 @@ struct llm_attn_mask {
+ 
+     // fill every token of a sequence with the mask row of its first token (dspark draft blocks)
+     bool block_uniform = false;
++    bool position_order = false;
+ };
+ 
+ class llm_graph_input_attn_no_cache : public llm_graph_input_i {
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 19567d2..d9721cd 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -3902,11 +3902,33 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
+         const auto & cells = v_cells[0];
+         int32_t * data = (int32_t *) attn_mask.rows->data;
+ 
+-        const auto slices = get_kv_rows_slices(*ubatch, n_slices, n_swa, swa_type);
+-
+-        // the runs start on the attention kernels' block whenever get_n_kv_rows made room for that
+-        if (!cells.get_seq_cells_aligned(slices, data, n_rows, kv_rows_block)) {
+-            cells.get_seq_cells(slices, data, n_rows);
++        if (attn_mask.position_order) {
++            GGML_ASSERT(n_slices == 1 && n_rows <= cells.size());
++            std::vector<std::pair<llama_pos, int32_t>> ordered;
++            ordered.reserve(n_rows);
++            for (int32_t cell = 0; cell < n_rows; ++cell) {
++                if (!cells.is_empty(cell)) {
++                    ordered.emplace_back(cells.pos_get(cell), cell);
++                }
++            }
++            if (!std::is_sorted(ordered.begin(), ordered.end())) {
++                std::sort(ordered.begin(), ordered.end());
++            }
++            for (size_t i = 0; i < ordered.size(); ++i) {
++                data[i] = ordered[i].second;
++            }
++            int64_t tail = ordered.size();
++            for (int32_t cell = 0; cell < n_rows; ++cell) {
++                if (cells.is_empty(cell)) {
++                    data[tail++] = cell;
++                }
++            }
++        } else {
++            const auto slices = get_kv_rows_slices(*ubatch, n_slices, n_swa, swa_type);
++            // The row counts include padding so runs can start on a kernel block.
++            if (!cells.get_seq_cells_aligned(slices, data, n_rows, kv_rows_block)) {
++                cells.get_seq_cells(slices, data, n_rows);
++            }
+         }
+         skippy_trace_kv_rows(data, n_rows, n_slices);
+     }
+@@ -4163,14 +4185,15 @@ bool llama_kv_cache::has_cell_ext() const {
+     return hparams.n_pos_per_embd() > 1 || hparams.ple_n_heads > 0;
+ }
+ 
+-void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const {
++void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent, const ggml_tensor * rows) const {
+     GGML_ASSERT(dst->type == GGML_TYPE_I32);
+     const int64_t n_kv = dst->ne[0];
+     std::vector<int32_t> data(n_kv * ubatch->n_tokens);
+     for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+         const auto & cells = v_cells.at(seq_to_stream.at(ubatch->seq_id[i][0]));
+         for (int64_t j = 0; j < n_kv; ++j) {
+-            const int64_t distance = cells.is_empty(j) ? -1 : int64_t(ubatch->pos[i]) - cells.pos_get(j);
++            const int32_t cell = rows ? static_cast<const int32_t *>(rows->data)[j] : (int32_t) j;
++            const int64_t distance = cell < 0 || cells.is_empty(cell) ? -1 : int64_t(ubatch->pos[i]) - cells.pos_get(cell);
+             data[i*n_kv + j] = distance >= 0 && distance < extent ? distance : extent;
+         }
+     }
+@@ -5324,6 +5347,10 @@ uint32_t llama_kv_cache_context::get_n_kv() const {
+     return n_kv;
+ }
+ 
++uint32_t llama_kv_cache_context::get_capacity() const {
++    return kv->get_size();
++}
++
+ uint32_t llama_kv_cache_context::get_n_kv_rows() const {
+     return n_kv_rows;
+ }
+@@ -5454,8 +5481,8 @@ void llama_kv_cache_context::set_input_kpool(ggml_tensor * pool_idxs, ggml_tenso
+     kv->set_input_kpool(pool_idxs, pool_pos, pool_mask, tail_idxs, ubatch, sinfos[i_cur], kpool, n_kv);
+ }
+ 
+-void llama_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const {
+-    kv->set_input_relative_pos(dst, ubatch, extent);
++void llama_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent, const ggml_tensor * rows) const {
++    kv->set_input_relative_pos(dst, ubatch, extent, rows);
+ }
+ 
+ void llama_kv_cache_context::set_input_pos_rel_flat(
+diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
+index 4c492b5..395aa17 100644
+--- a/src/llama-kv-cache.h
++++ b/src/llama-kv-cache.h
+@@ -373,7 +373,7 @@ public:
+     //   tail_idxs [kpool, n_tokens]        I32: cells of the token's own pool, the token's cell for the members it does not have yet
+     void set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool_pos, ggml_tensor * pool_mask, ggml_tensor * tail_idxs,
+             const llama_ubatch * ubatch, const slot_info & sinfo, uint32_t kpool, uint32_t n_kv) const;
+-    void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
++    void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent, const ggml_tensor * rows = nullptr) const;
+ 
+     // inkling: fill dst I32 [n_kv, n_tokens] with flat rel-bias gather indices,
+     // idx(i, j) = i*(extent + 1) + rel; empty/out-of-band cells map to the zero-bias column `extent`
+@@ -601,6 +601,7 @@ public:
+     //
+ 
+     uint32_t get_n_kv() const;
++    uint32_t get_capacity() const;
+     uint32_t get_n_kv_rows() const;
+ 
+     // receipts: the cell of each token of the current ubatch, in its sequence's stream,
+@@ -654,7 +655,7 @@ public:
+     void set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch * ubatch) const;
+     void set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool_pos, ggml_tensor * pool_mask, ggml_tensor * tail_idxs,
+             const llama_ubatch * ubatch, uint32_t kpool) const;
+-    void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const;
++    void set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent, const ggml_tensor * rows = nullptr) const;
+     void set_input_pos_rel_flat(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent, const ggml_tensor * rows = nullptr) const; // inkling
+ 
+     // see llama_kv_cache::get_prev_tokens()
