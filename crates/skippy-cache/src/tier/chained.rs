@@ -121,7 +121,7 @@ impl<'store> ChainedSpill<'store> {
             kv_bytes: delta_kv_bytes,
             recurrent_bytes: child.recurrent_bytes,
             native_kv: true,
-            cachegen: None,
+            archive: None,
         }
         .cuts(Some(delta));
         ensure!(

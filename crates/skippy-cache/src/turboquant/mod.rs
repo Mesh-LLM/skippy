@@ -11,7 +11,9 @@
 pub mod archive;
 mod value;
 
-pub use archive::{ARCHIVE_MAGIC, ARCHIVE_VERSION, TurboQuantArchive, decode_page, encode_page};
+pub use archive::{
+    ARCHIVE_MAGIC, ARCHIVE_VERSION, TurboQuantArchive, decode_page, encode_page, validate_archive,
+};
 
 /// Segment codec name stamped into L3 manifests.
 pub const CODEC_NAME: &str = "turboquant-kv-archive";

@@ -433,7 +433,10 @@ struct StoredComponent {
     v_type: ValueType,
 }
 
-fn validate_archive(archive: &[u8], expected_raw_len: usize) -> Result<Vec<StoredComponent>> {
+fn validate_archive_components(
+    archive: &[u8],
+    expected_raw_len: usize,
+) -> Result<Vec<StoredComponent>> {
     ensure!(
         archive.len() >= ARCHIVE_HEADER_BYTES,
         "TurboQuant archive is shorter than its header"
@@ -587,10 +590,16 @@ fn stored_geometry(component: &StoredComponent) -> Result<Geometry> {
     })
 }
 
+/// Checks that `archive` is a complete TurboQuant archive of a page with
+/// `expected_raw_len` bytes, without decoding it.
+pub fn validate_archive(archive: &[u8], expected_raw_len: usize) -> Result<()> {
+    validate_archive_components(archive, expected_raw_len).map(|_| ())
+}
+
 /// Decodes a valid archive into the page bytes of the layout it was encoded
 /// with.
 pub fn decode_page(archive: &[u8], expected_raw_len: usize) -> Result<Vec<u8>> {
-    let components = validate_archive(archive, expected_raw_len)?;
+    let components = validate_archive_components(archive, expected_raw_len)?;
     let mut raw = vec![0_u8; expected_raw_len];
     let mut row: Vec<f32> = Vec::new();
     let mut cursor = ARCHIVE_HEADER_BYTES;
