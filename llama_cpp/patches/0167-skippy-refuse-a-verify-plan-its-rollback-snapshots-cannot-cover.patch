@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 01:19:24 -0500
+Subject: [PATCH] skippy: refuse a verify plan its rollback snapshots cannot
+ cover
+
+The rollback depth of a recurrent or hybrid model is sized from the caller's
+speculative plan, keeps at most 64 snapshots, and can be replaced through
+SKIPPY_RS_SEQ. A hybrid or recurrent memory verifies a window deeper than that
+through a host checkpoint, so any depth is safe there. DeepSeek-V4's memory
+rewinds through its own snapshots alone: with fewer than the plan needs the
+model opened, and the first draft rejected early failed its trim, which ends
+the request and retires the session.
+
+The open now fails with an invalid-argument error. For an override below the
+plan it names the depth the plan needs. For a plan above 64 it asks for a
+smaller speculative window, because no override can keep more. The check asks
+the opened context's memory whether it takes host checkpoints, so every model
+with such a memory is covered. Every other one still opens, a decision model
+that keeps no memory included. A NULL configuration states no plan and keeps
+opening at any depth, as does a depth of 0.
+
+skippy-verify-rollback opens every fixture with an override at the planned
+depth and below it, and with a plan above 64, and opens an LFM3 decision model
+with no snapshots at all.
+
+No ABI change: only the comment on recurrent_rollback_tokens.
+---
+ include/skippy/runtime.h             |  2 +-
+ src/CMakeLists.txt                   |  2 +
+ src/skippy/model_loading.cpp         | 24 ++++++-
+ src/skippy/tests/verify_rollback.cpp | 97 +++++++++++++++++++++++++++-
+ 4 files changed, 119 insertions(+), 6 deletions(-)
+
+diff --git a/include/skippy/runtime.h b/include/skippy/runtime.h
+index 58b157319..f28cbf801 100644
+--- a/include/skippy/runtime.h
++++ b/include/skippy/runtime.h
+@@ -138,7 +138,7 @@ struct skippy_runtime_config {
+     int32_t host_expert_layer_end;
+ 
+     // Speculative-decoding controls resolved from the attached plan.
+-    /** @brief Recurrent-state rollback depth (mirrors upstream `n_rs_seq`) for recurrent and hybrid models. 0 disables rollback snapshots; positive values request that depth, bounded to 64. Verifying an N-token speculative input window, including its committed anchor, in place needs at least N; otherwise verification uses a host checkpoint and replay while model computation remains on its selected backend. `SKIPPY_RS_SEQ` overrides the depth, including explicit 0. The native default configuration and a NULL configuration request 2 for legacy C callers. */
++    /** @brief Recurrent-state rollback depth (mirrors upstream `n_rs_seq`) for recurrent and hybrid models. 0 disables rollback snapshots; positive values request that depth, bounded to 64. Verifying an N-token speculative input window, including its committed anchor, in place needs at least N; otherwise verification uses a host checkpoint and replay while model computation remains on its selected backend. `SKIPPY_RS_SEQ` overrides the depth, including explicit 0; a model whose memory has no host checkpoint to fall back on (DeepSeek-V4) refuses to open when fewer snapshots than requested would be kept: the override is below the requested depth, or that depth is above 64. The native default configuration and a NULL configuration request 2 for legacy C callers. */
+     uint32_t recurrent_rollback_tokens;
+ };
+ 
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index dabfe8b54..8f70bdabe 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -448,6 +448,8 @@ if (LLAMA_STAGE_BUILD_TESTS)
+         set_tests_properties(skippy_verify_rollback_${arch} PROPERTIES
+             FIXTURES_REQUIRED verify-rollback-${arch})
+     endfunction()
++    # The causal lfm3 fixture is turned into a decision model, which keeps no memory.
++    add_skippy_verify_rollback_test(lfm3 lfm3-dense.gguf no-memory)
+     # lfm2 and inkling2 slide their attention window. Over a windowed SWA cache
+     # they checkpoint every window; over a full-size one they roll back in place.
+     function(add_skippy_verify_rollback_full_size_window arch fixture)
+diff --git a/src/skippy/model_loading.cpp b/src/skippy/model_loading.cpp
+index 8f3642560..1cdcb151f 100644
+--- a/src/skippy/model_loading.cpp
++++ b/src/skippy/model_loading.cpp
+@@ -791,15 +791,17 @@ enum skippy_status skippy_finish_model_open(
+         params.cb_eval_user_data = stage_model;
+     }
+     uint32_t n_rs_resident = 0;
++    constexpr uint32_t kSkippyMaxRollbackSnapshots = 64u;
++    uint32_t planned_rs_seq = 0;
+     if (llm_arch_is_recurrent(model->arch) || llm_arch_is_hybrid(model->arch)) {
+         params.n_seq_max = std::max<uint32_t>(params.n_seq_max, std::max<uint32_t>(2, stage_model->lane_count * 2));
+         // Rollback snapshots for in-place speculative verify: a window of N
+         // tokens needs N, or verify falls back to a host copy. Each snapshot
+         // is another copy of the recurrent state per sequence, so the caller
+         // sizes it from its speculative plan. SKIPPY_RS_SEQ overrides it.
+-        const uint32_t planned_rs_seq = config != nullptr ? config->recurrent_rollback_tokens : 2;
+-        const uint32_t default_rs_seq = std::min<uint32_t>(planned_rs_seq, 64);
+-        params.n_rs_seq = skippy_env_u32("SKIPPY_RS_SEQ", default_rs_seq, 0, 64);
++        planned_rs_seq = config != nullptr ? config->recurrent_rollback_tokens : 2;
++        params.n_rs_seq = skippy_env_u32(
++                "SKIPPY_RS_SEQ", std::min(planned_rs_seq, kSkippyMaxRollbackSnapshots), 0, kSkippyMaxRollbackSnapshots);
+         // Recurrent cells for resident checkpoints, by default only on unified-memory
+         // devices (IGPU or Metal with unified memory): each costs a state and its
+         // rollback rows, which are snapshots, or with rs_replay the pending inputs.
+@@ -853,6 +855,22 @@ enum skippy_status skippy_finish_model_open(
+         skippy_set_error(out_error, SKIPPY_STATUS_RUNTIME_ERROR, message);
+         return SKIPPY_STATUS_RUNTIME_ERROR;
+     }
++    // Memory without a host checkpoint rewinds a rejected window through its
++    // snapshots alone: with fewer than the plan needs, a draft rejected early
++    // would fail its request. A decision model keeps no memory to rewind.
++    llama_memory_t memory = stage_model->ctx->get_memory();
++    if (config != nullptr && params.n_rs_seq < planned_rs_seq && memory != nullptr &&
++            !skippy_memory_needs_verify_checkpoint(memory)) {
++        llama_free(stage_model->ctx);
++        const std::string needed = std::to_string(planned_rs_seq);
++        const std::string message = planned_rs_seq > kSkippyMaxRollbackSnapshots
++                ? "this model's planned verify window needs " + needed + " rollback snapshots and at most " +
++                        std::to_string(kSkippyMaxRollbackSnapshots) + " can be kept; reduce the speculative window"
++                : "SKIPPY_RS_SEQ=" + std::to_string(params.n_rs_seq) +
++                        " keeps too few rollback snapshots: this model's planned verify window needs " + needed +
++                        "; set SKIPPY_RS_SEQ to at least " + needed + " or unset it";
++        return reject_configuration(message.c_str());
++    }
+     skippy_apply_kv_memory_config(stage_model->ctx->get_memory(), config);
+     if (const auto * recurrent = skippy_memory_recurrent_adapter(stage_model->ctx->get_memory())) {
+         auto * pinned = skippy_checkpoint_pinned_type(*recurrent);
+diff --git a/src/skippy/tests/verify_rollback.cpp b/src/skippy/tests/verify_rollback.cpp
+index 5f08abcb0..46a4f4af1 100644
+--- a/src/skippy/tests/verify_rollback.cpp
++++ b/src/skippy/tests/verify_rollback.cpp
+@@ -22,6 +22,9 @@ static const skippy::log_gate::installer skippy_log_gate_installer{};
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <fstream>
++#include <iterator>
++#include <string>
+ #include <vector>
+ 
+ #define CHECK(condition) do { if (!(condition)) { \
+@@ -45,16 +48,21 @@ void ok(skippy_status status, skippy_error * error) {
+     skippy_error_free(error);
+ }
+ 
+-skippy_model * open(const char * path, uint32_t rollback_tokens, int32_t swa_full, int32_t lanes = 1) {
++skippy_status try_open(const char * path, uint32_t rollback_tokens, int32_t swa_full, int32_t lanes,
++        skippy_model ** model, skippy_error ** error) {
+     auto config = skippy_runtime_config_default();
+     config.selected_backend_device = "CPU";
+     config.ctx_size = 256;
+     config.recurrent_rollback_tokens = rollback_tokens;
+     config.swa_full = swa_full;
+     config.lane_count = lanes;
++    return skippy_model_open(path, &config, model, error);
++}
++
++skippy_model * open(const char * path, uint32_t rollback_tokens, int32_t swa_full, int32_t lanes = 1) {
+     skippy_model * model = nullptr;
+     skippy_error * error = nullptr;
+-    ok(skippy_model_open(path, &config, &model, &error), error);
++    ok(try_open(path, rollback_tokens, swa_full, lanes, &model, &error), error);
+     return model;
+ }
+ 
+@@ -393,6 +401,85 @@ void rollback_deeper_than_snapshots_is_refused(skippy_model * model, const std::
+     ok(skippy_session_free(session, &error), error);
+ }
+ 
++// Sets SKIPPY_RS_SEQ; an empty value counts as unset.
++void override_depth(const std::string & value) {
++    setenv("SKIPPY_RS_SEQ", value.c_str(), 1);
++}
++
++// Opening under this plan fails, and the error names the remedy.
++void open_is_refused(const char * path, uint32_t planned, int32_t swa_full, const std::string & remedy) {
++    skippy_model * model = nullptr;
++    skippy_error * error = nullptr;
++    const skippy_status status = try_open(path, planned, swa_full, 1, &model, &error);
++    if (status != SKIPPY_STATUS_INVALID_ARGUMENT) {
++        std::fprintf(stderr, "opening with SKIPPY_RS_SEQ='%s' under a planned depth of %u returned %d, want invalid argument\n",
++                std::getenv("SKIPPY_RS_SEQ"), planned, static_cast<int>(status));
++        std::exit(1);
++    }
++    CHECK(model == nullptr && error != nullptr);
++    std::fprintf(stderr, "refused: %s\n", error->message);
++    CHECK(std::strstr(error->message, remedy.c_str()) != nullptr);
++    skippy_error_free(error);
++}
++
++// The depth a model opens with against the planned one. An override at the plan
++// changes nothing. With fewer snapshots than planned, by override or because the
++// plan is deeper than the most that are kept, memory with a host checkpoint falls
++// back to that, and memory with native rollback alone is refused at open.
++void depth_must_cover_the_plan(const char * path, const Reference & reference_run, int32_t swa_full, Rollback planned_rollback) {
++    constexpr uint32_t PLANNED = WINDOW + 2;
++    constexpr uint32_t MOST_KEPT = 64;
++    override_depth(std::to_string(PLANNED));
++    skippy_model * model = open(path, PLANNED, swa_full);
++    speculate(model, reference_run, planned_rollback);
++    release(model);
++    if (planned_rollback == Rollback::native) {
++        override_depth(std::to_string(PLANNED - 1));
++        open_is_refused(path, PLANNED, swa_full, "at least " + std::to_string(PLANNED));
++        // Neither a depth of 0 nor a NULL configuration states a window to cover.
++        release(open(path, 0, swa_full));
++        skippy_error * error = nullptr;
++        ok(skippy_model_open(path, nullptr, &model, &error), error);
++        release(model);
++        // No override keeps more than MOST_KEPT, so only a smaller window helps.
++        for (const char * depth : {"", "80"}) {
++            override_depth(depth);
++            release(open(path, MOST_KEPT, swa_full));
++            open_is_refused(path, MOST_KEPT + 1, swa_full, "reduce the speculative window");
++        }
++    } else {
++        override_depth("1");
++        model = open(path, PLANNED, swa_full);
++        const Reference shallow_run = reference(model);
++        CHECK(shallow_run.tokens == reference_run.tokens);
++        speculate(model, shallow_run, Rollback::checkpointed);
++        release(model);
++        override_depth("");
++        release(open(path, MOST_KEPT + 1, swa_full));
++    }
++    override_depth("");
++}
++
++// An LFM3 decision model reads its whole prompt in one batch and keeps no
++// memory. Nothing is ever rolled back, so it opens at any depth. The fixture is
++// the causal model, whose flag is cleared in a copy.
++void any_depth_opens_without_memory(const std::string & path) {
++    std::ifstream causal(path, std::ios::binary);
++    std::string bytes((std::istreambuf_iterator<char>(causal)), std::istreambuf_iterator<char>());
++    const std::string key = "lfm3.attention.causal";
++    const size_t found = bytes.find(key);
++    CHECK(found != std::string::npos);
++    char & flag = bytes.at(found + key.size() + sizeof(uint32_t)); // after the value's type
++    CHECK(flag == 1);
++    flag = 0;
++    const std::string decision = path + ".decision.gguf";
++    std::ofstream(decision, std::ios::binary) << bytes;
++    override_depth("0");
++    skippy_model * model = open(decision.c_str(), 2, SKIPPY_TRISTATE_AUTO);
++    CHECK(model->ctx->get_memory() == nullptr);
++    release(model);
++}
++
+ // A row's bits may depend on the size of the batch it was decoded in: the
+ // CPU kernels here round a row differently in a batch of fewer than four
+ // rows. A byte-for-byte comparison therefore keeps every decode on either side
+@@ -678,7 +765,12 @@ int main(int argc, char ** argv) {
+     // `full-size-window`: the same attention over a full-size SWA cache, where
+     // every window rolls back in place.
+     // `native-rollback`: the memory rewinds through its own seq_rm.
++    // `no-memory`: a model that keeps none.
+     const char * mode = argc == 3 ? argv[2] : "";
++    if (std::strcmp(mode, "no-memory") == 0) {
++        any_depth_opens_without_memory(argv[1]);
++        return 0;
++    }
+     const bool sliding_window = std::strcmp(mode, "sliding-window") == 0;
+     const bool full_size_window = std::strcmp(mode, "full-size-window") == 0;
+     const bool native_rollback = std::strcmp(mode, "native-rollback") == 0;
+@@ -716,6 +808,7 @@ int main(int argc, char ** argv) {
+         speculate_pipelined(shallow, shallow_reference);
+     }
+     release(shallow);
++    depth_must_cover_the_plan(argv[1], deep_reference, swa_full, deep_rollback);
+     if (full_size_window) {
+         skippy_model * wide = open(argv[1], WIDE + 2, swa_full);
+         const auto wide_tokens = reference(wide, (EXACT_REJECTIONS.size() + 1) * WIDE).tokens;
