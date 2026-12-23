@@ -1,7 +1,9 @@
 use hf_hub::cache::{CachedFileInfo, CachedRepoInfo, CachedRevisionInfo, HFCacheInfo};
 use hf_hub::{RepoType, RepoTypeModel};
 use sha2::{Digest, Sha256};
+use skippy_model_artifact::gguf::is_mtp_companion;
 use skippy_model_artifact::onnx::{OnnxBundle, is_onnx_selector};
+use skippy_model_artifact::selection::is_primary_gguf_file;
 use skippy_model_ref::{
     format_model_ref, gguf_matches_quant_selector, normalize_gguf_distribution_id,
 };
@@ -480,7 +482,7 @@ fn push_model_name(
         return;
     }
     let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-    if size <= min_size_bytes {
+    if size <= min_size_bytes || is_mtp_companion(path) {
         return;
     }
     let name = model_ref_for_path(path);
@@ -711,7 +713,15 @@ fn synthetic_local_gguf_model_ref(path: &Path) -> String {
 
 pub fn model_ref_for_path(path: &Path) -> String {
     let model_ref = huggingface_identity_for_path(path)
-        .map(|identity| hf_identity_model_ref(&identity))
+        .map(|identity| {
+            // Under a quantization, an MTP companion would claim its model's ref.
+            if is_mtp_companion(path) {
+                let name = normalize_gguf_distribution_id(&identity.file);
+                format_model_ref(&identity.repo_id, None, name.as_deref())
+            } else {
+                hf_identity_model_ref(&identity)
+            }
+        })
         .unwrap_or_else(|| synthetic_local_gguf_model_ref(path));
     remember_model_ref_path(&model_ref, path);
     model_ref
@@ -720,6 +730,7 @@ pub fn model_ref_for_path(path: &Path) -> String {
 fn find_hf_cache_model_ref_path(
     root: &Path,
     model: &skippy_model_ref::ModelRef,
+    accept_companions: bool,
 ) -> Option<PathBuf> {
     if model.repo.starts_with("local-gguf/") {
         return find_synthetic_local_gguf_path(root, model);
@@ -729,6 +740,7 @@ fn find_hf_cache_model_ref_path(
     // cost of a lookup when the cache is large or on network storage.
     let repo = hf_hub::cache::scan_cached_repo(root, &model.repo, RepoTypeModel)?;
     let selector = model.selector.as_deref();
+    let is_accepted = |path: &Path| accept_companions || !is_mtp_companion(path);
     let mut candidates = Vec::new();
     let mut onnx_candidates = Vec::new();
     for revision in &repo.revisions {
@@ -758,6 +770,7 @@ fn find_hf_cache_model_ref_path(
             .map(|file| skippy_model_artifact::ModelArtifactFile::new(&file.file_name))
             .collect::<Vec<_>>();
         for file in &revision.files {
+            let path = cache_scanned_file_path(root, &repo, revision, file);
             let matches = match model.selector.as_deref() {
                 Some(selector) if skippy_model_ref::is_speech_ggml_reference(selector) => {
                     // A speech reference names one exact whisper.cpp file;
@@ -768,22 +781,19 @@ fn find_hf_cache_model_ref_path(
                         .and_then(|name| name.to_str())
                         .is_some_and(|name| name.to_ascii_lowercase() == selector_lower)
                 }
+                // An MTP companion is no model: only its own name finds it.
                 Some(selector) => {
-                    skippy_model_artifact::selection::is_gguf_model_candidate(
-                        &file.file_name,
-                        &files,
-                    ) && (file.file_name == selector
-                        || gguf_matches_quant_selector(&file.file_name, selector)
-                        || normalize_gguf_distribution_id(&file.file_name).as_deref()
-                            == Some(selector))
+                    is_primary_gguf_file(&file.file_name, &files)
+                        && (file.file_name == selector
+                            || normalize_gguf_distribution_id(&file.file_name).as_deref()
+                                == Some(selector)
+                            || (gguf_matches_quant_selector(&file.file_name, selector)
+                                && is_accepted(&path)))
                 }
-                None => skippy_model_artifact::selection::is_gguf_model_candidate(
-                    &file.file_name,
-                    &files,
-                ),
+                None => is_primary_gguf_file(&file.file_name, &files) && is_accepted(&path),
             };
             if matches {
-                candidates.push(cache_scanned_file_path(root, &repo, revision, file));
+                candidates.push(path);
             }
         }
     }
@@ -888,7 +898,7 @@ pub fn find_model_path(model_ref: &str) -> PathBuf {
     }
     let canonical_dir = huggingface_hub_cache_dir();
     if let Ok(parsed) = skippy_model_ref::ModelRef::parse(model_ref)
-        && let Some(found) = find_hf_cache_model_ref_path(&canonical_dir, &parsed)
+        && let Some(found) = find_hf_cache_model_ref_path(&canonical_dir, &parsed, false)
     {
         return found;
     }
@@ -898,6 +908,21 @@ pub fn find_model_path(model_ref: &str) -> PathBuf {
     }
 
     canonical_dir.join(format!("{model_ref}.gguf"))
+}
+
+/// Find a draft's file like [`find_model_path`]. Where no cached model matches
+/// the reference, an MTP companion may.
+pub fn find_draft_model_path(model_ref: &str) -> PathBuf {
+    let path = find_model_path(model_ref);
+    if path.exists() {
+        return path;
+    }
+    skippy_model_ref::ModelRef::parse(model_ref)
+        .ok()
+        .and_then(|parsed| {
+            find_hf_cache_model_ref_path(&huggingface_hub_cache_dir(), &parsed, true)
+        })
+        .unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -1451,7 +1476,7 @@ mod tests {
         let parsed_ref =
             skippy_model_ref::ModelRef::parse("meshllm/DeepSeek-V3.2-UD-Q4_K_XL-layers").unwrap();
         assert_eq!(
-            find_hf_cache_model_ref_path(&temp, &parsed_ref),
+            find_hf_cache_model_ref_path(&temp, &parsed_ref, false),
             Some(shared.clone())
         );
         assert_eq!(layered_package_layer_count_for_path(&layer_000), Some(3));

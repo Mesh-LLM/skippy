@@ -1,6 +1,8 @@
 //! Automatic draft discovery and conservative pairing shared by serving products.
 use crate::serving::InferenceOptions;
-use skippy_model_artifact::gguf::{GgufCompactMeta, scan_gguf_compact_meta};
+use skippy_model_artifact::gguf::{
+    GgufCompactMeta, is_mtp_companion, scan_gguf_compact_meta, supports_native_mtp,
+};
 use std::path::{Path, PathBuf};
 
 mod acquisition;
@@ -43,17 +45,9 @@ pub fn apply_auto_speculation(options: &mut InferenceOptions, model_path: &Path)
 }
 
 /// Locate a sibling GGUF draft using the same deterministic ordering in both products.
+/// An MTP companion is no such draft: see [`discover_mtp_companion`].
 pub fn discover_sibling_draft_model(model_path: &Path) -> Option<PathBuf> {
-    let mut candidates = std::fs::read_dir(model_path.parent()?)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path != model_path)
-        .filter(|path| {
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"))
-        })
+    sibling_ggufs(model_path)?
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
@@ -62,9 +56,39 @@ pub fn discover_sibling_draft_model(model_path: &Path) -> Option<PathBuf> {
                     name.contains("draft") || name.contains("eagle")
                 })
         })
-        .collect::<Vec<_>>();
-    candidates.sort();
-    candidates.into_iter().next()
+        .filter(|path| !is_mtp_companion(path))
+        .min()
+}
+
+/// Locate the MTP companion published beside a model that has no MTP blocks of
+/// its own: same architecture, hidden width and trunk depth. For callers whose
+/// user asked for MTP: memory planning does not count a companion, and a load
+/// fails if it cannot attach.
+pub fn discover_mtp_companion(model_path: &Path) -> Option<PathBuf> {
+    let target = scan_gguf_compact_meta(model_path).filter(|_| !supports_native_mtp(model_path))?;
+    let fits = |meta: GgufCompactMeta| {
+        meta.architecture == target.architecture
+            && meta.embedding_size == target.embedding_size
+            && meta.executable_layer_count() == target.executable_layer_count()
+    };
+    sibling_ggufs(model_path)?
+        .filter(|path| is_mtp_companion(path) && scan_gguf_compact_meta(path).is_some_and(fits))
+        .min()
+}
+
+fn sibling_ggufs(model_path: &Path) -> Option<impl Iterator<Item = PathBuf>> {
+    Some(
+        std::fs::read_dir(model_path.parent()?)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(move |path| path != model_path)
+            .filter(|path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"))
+            }),
+    )
 }
 
 /// Explain why automatic draft pairing cannot be enabled.
@@ -131,6 +155,101 @@ mod tests {
             Some(directory.path().join("a-eagle.GGUF"))
         );
         assert!(discover_sibling_draft_model(Path::new("/missing/model.gguf")).is_none());
+    }
+
+    /// A GGUF header with a `trunk`-block model's shape and `nextn` MTP blocks.
+    fn gguf(trunk: u32, nextn: u32, embedding: u32, tensors: &[&str]) -> Vec<u8> {
+        fn string(bytes: &mut Vec<u8>, value: &str) {
+            bytes.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(value.as_bytes());
+        }
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&4u64.to_le_bytes());
+        string(&mut bytes, "general.architecture");
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        string(&mut bytes, "qwen3moe");
+        for (key, value) in [
+            ("qwen3moe.block_count", trunk + nextn),
+            ("qwen3moe.embedding_length", embedding),
+            ("qwen3moe.nextn_predict_layers", nextn),
+        ] {
+            string(&mut bytes, key);
+            bytes.extend_from_slice(&4u32.to_le_bytes());
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        for tensor in tensors {
+            string(&mut bytes, tensor);
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&1u64.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+        }
+        bytes
+    }
+
+    const TRUNK: &str = "blk.0.attn_norm.weight";
+    const HEAD: &str = "blk.2.nextn.eh_proj.weight";
+
+    fn options(native_mtp: bool) -> InferenceOptions {
+        InferenceOptions::direct_single_stage_defaults(
+            "model".into(),
+            skippy_config::local_serving::MAX_OUTPUT_TOKENS,
+            4,
+            native_mtp,
+        )
+    }
+
+    #[test]
+    fn a_companion_beside_the_model_changes_nothing_by_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("qwen3-Q4_K_M.gguf");
+        for (model, name) in [
+            (gguf(2, 0, 64, &[TRUNK]), "mtp-qwen3-BF16.gguf"),
+            (gguf(2, 0, 64, &[TRUNK]), "mtp-draft-qwen3.gguf"),
+            (gguf(2, 1, 64, &[TRUNK, HEAD]), "mtp-draft-qwen3.gguf"),
+        ] {
+            let companion = directory.path().join(name);
+            std::fs::write(&target, model).unwrap();
+            std::fs::write(&companion, gguf(2, 1, 64, &[HEAD])).unwrap();
+
+            assert_eq!(discover_sibling_draft_model(&target), None, "{name}");
+            for native_mtp in [true, false] {
+                let mut automatic = options(native_mtp);
+                apply_auto_speculation(&mut automatic, &target);
+                assert_eq!(automatic, options(native_mtp), "{name}");
+            }
+            std::fs::remove_file(companion).unwrap();
+        }
+    }
+
+    #[test]
+    fn companion_discovery_finds_the_one_made_for_the_model() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("qwen3-Q4_K_M.gguf");
+        let companion = directory.path().join("mtp-qwen3-BF16.gguf");
+        let plain = gguf(2, 0, 64, &[TRUNK]);
+        let integrated = gguf(2, 1, 64, &[TRUNK, HEAD]);
+        for (model, heads, fits) in [
+            (&plain, gguf(2, 1, 64, &[HEAD]), true),
+            (&plain, gguf(2, 1, 128, &[HEAD]), false),
+            (
+                &plain,
+                gguf(4, 1, 64, &["blk.4.nextn.eh_proj.weight"]),
+                false,
+            ),
+            (&plain, b"unreadable".to_vec(), false),
+            // The model's own heads need no companion.
+            (&integrated, gguf(2, 1, 64, &[HEAD]), false),
+        ] {
+            std::fs::write(&target, model).unwrap();
+            std::fs::write(&companion, heads).unwrap();
+            assert_eq!(
+                discover_mtp_companion(&target),
+                fits.then(|| companion.clone())
+            );
+        }
     }
 
     #[test]

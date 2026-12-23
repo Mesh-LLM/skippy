@@ -6,6 +6,7 @@ use hf_hub::cache::{CachedFileInfo, CachedRevisionInfo, HFCacheInfo};
 use hf_hub::{RepoType, RepoTypeModel};
 use skippy_model_artifact::{
     ModelArtifactFile,
+    gguf::is_mtp_companion,
     onnx::{OnnxBundle, is_onnx_selector},
     select_primary_artifact_file,
 };
@@ -254,6 +255,12 @@ async fn resolve_cached_hf_ref(
             let sibling_entries: Vec<(String, Option<u64>)> = cached_revision
                 .files
                 .iter()
+                .filter(|entry| {
+                    // Only its own name deletes an MTP companion.
+                    normalized_gguf_stem(&entry.file_name)
+                        .eq_ignore_ascii_case(normalized_gguf_stem(file))
+                        || !is_mtp_companion(&entry.file_path)
+                })
                 .map(|entry| {
                     let size = std::fs::metadata(&entry.file_path)
                         .ok()
@@ -266,6 +273,9 @@ async fn resolve_cached_hf_ref(
                     (relative, size)
                 })
                 .collect();
+            if sibling_entries.is_empty() {
+                continue;
+            }
             let resolved_file = resolve_huggingface_file_from_sibling_entries(
                 repo_id,
                 revision.or_else(|| cached_revision.refs.first().map(String::as_str)),

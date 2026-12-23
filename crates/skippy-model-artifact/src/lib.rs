@@ -395,10 +395,14 @@ fn select_primary_file(selector: &str, files: &[ModelArtifactFile]) -> Result<Mo
         if lower == selector_lower || basename == selector_lower {
             return selection::has_complete_gguf_parts(&file.path, files).then_some(0);
         }
-        if !selection::is_gguf_model_candidate(&file.path, files) {
+        if !selection::is_primary_gguf_file(&file.path, files) {
             return None;
         }
-        if gguf_matches_quant_selector(&file.path, selector) {
+        // An MTP companion shares its model's quantization names, so only its
+        // own name selects it.
+        if gguf_matches_quant_selector(&file.path, selector)
+            && selection::is_gguf_model_candidate(&file.path, files)
+        {
             Some(1)
         } else if basename == gguf_exact {
             Some(2)
@@ -736,6 +740,42 @@ mod tests {
         let error = select_primary_artifact_file(None, &files).unwrap_err();
 
         assert!(error.to_string().contains("no runnable GGUF model files"));
+    }
+
+    #[test]
+    fn an_mtp_companion_is_selected_only_by_its_own_name() {
+        let files = files(&[
+            "mtp-qwen3-BF16.gguf",
+            "mtp-qwen3-Q4_K_M.gguf",
+            "qwen3-Q4_K_M.gguf",
+            "qwen3-MTP-Q6_K.gguf",
+        ]);
+        let select = |selector| {
+            select_primary_artifact_file(selector, &files)
+                .map(|file| file.path)
+                .ok()
+        };
+
+        assert_eq!(select(None).as_deref(), Some("qwen3-Q4_K_M.gguf"));
+        assert_eq!(select(Some("Q4_K_M")).as_deref(), Some("qwen3-Q4_K_M.gguf"));
+        assert_eq!(select(Some("Q6_K")).as_deref(), Some("qwen3-MTP-Q6_K.gguf"));
+        assert_eq!(select(Some("BF16")), None);
+        for exact in ["mtp-qwen3-BF16.gguf", "mtp-qwen3-BF16"] {
+            assert_eq!(select(Some(exact)).as_deref(), Some("mtp-qwen3-BF16.gguf"));
+        }
+    }
+
+    #[test]
+    fn a_repository_of_models_named_mtp_offers_them() {
+        let files = files(&["mtp-7b-Q4_K_M.gguf", "mtp-7b-Q8_0.gguf"]);
+
+        for (selector, expected) in [
+            (None, "mtp-7b-Q4_K_M.gguf"),
+            (Some("Q8_0"), "mtp-7b-Q8_0.gguf"),
+        ] {
+            let selected = select_primary_artifact_file(selector, &files).unwrap();
+            assert_eq!(selected.path, expected);
+        }
     }
 
     #[test]

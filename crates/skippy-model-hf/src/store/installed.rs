@@ -104,6 +104,7 @@ fn is_primary_gguf(path: &Path) -> bool {
     name.ends_with(".gguf")
         && !name.starts_with("mmproj")
         && skippy_model_ref::split_gguf_shard_info(&name).is_none_or(|shard| shard.part == "00001")
+        && !skippy_model_artifact::gguf::is_mtp_companion(path)
 }
 
 fn is_primary_speech_ggml(path: &Path) -> bool {
