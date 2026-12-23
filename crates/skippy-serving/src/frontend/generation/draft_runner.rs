@@ -215,6 +215,8 @@ pub(in crate::frontend) fn open_draft_runner(
     )?))))
 }
 
+/// Attaches the external MTP draft model, if there is one, to the target.
+/// A failure carries [`crate::NativeMtpDraftAttachFailed`].
 pub(in crate::frontend) fn attach_native_mtp_draft_model(
     path: Option<&Path>,
     runtime: &Arc<Mutex<RuntimeState>>,
@@ -225,6 +227,17 @@ pub(in crate::frontend) fn attach_native_mtp_draft_model(
     let Some(path) = path else {
         return Ok(());
     };
+    attach_mtp_draft_file(path, runtime, config, n_gpu_layers, speculative)
+        .context(crate::NativeMtpDraftAttachFailed)
+}
+
+fn attach_mtp_draft_file(
+    path: &Path,
+    runtime: &Arc<Mutex<RuntimeState>>,
+    config: &StageConfig,
+    n_gpu_layers: Option<i32>,
+    speculative: &SpeculativeDecodeConfig,
+) -> Result<()> {
     if !path.is_file() {
         bail!("MTP draft model does not exist: {}", path.display());
     }
@@ -417,6 +430,49 @@ mod tests {
     use super::*;
 
     const DRAFT_SYNC_TEST_MODEL: &str = "SKIPPY_DRAFT_SYNC_TEST_MODEL";
+
+    /// Both files fail before the native attach, which adds a context of its own.
+    #[test]
+    fn an_mtp_draft_model_that_cannot_attach_is_recognised_under_later_context() {
+        let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.gguf");
+        let unreadable = directory.path().join("unreadable.gguf");
+        std::fs::write(&unreadable, "not a GGUF").unwrap();
+        let config: StageConfig = serde_json::from_value(serde_json::json!({
+            "run_id": "run",
+            "topology_id": "topology",
+            "model_id": "model",
+            "stage_id": "stage-0",
+            "stage_index": 0,
+            "layer_start": 0,
+            "layer_end": 1,
+            "load_mode": "runtime-slice",
+            "execution_contract": "",
+            "bind_addr": "127.0.0.1:0",
+        }))
+        .unwrap();
+        let attach = |path| {
+            attach_native_mtp_draft_model(
+                path,
+                &runtime,
+                &config,
+                None,
+                &SpeculativeDecodeConfig::default(),
+            )
+        };
+
+        for path in [&missing, &unreadable] {
+            let error = attach(Some(path)).context("load model").unwrap_err();
+            assert!(
+                crate::NativeMtpDraftAttachFailed::caused(&error),
+                "{error:#}"
+            );
+        }
+        attach(None).unwrap();
+        let other = anyhow::anyhow!("failed to open target").context("load model");
+        assert!(!crate::NativeMtpDraftAttachFailed::caused(&other));
+    }
 
     fn state(tokens: &[i32]) -> DraftSyncState {
         DraftSyncState {
