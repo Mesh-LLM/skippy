@@ -11,7 +11,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SR="$(cd "$HERE/../../.." && pwd)"
 OUT="${JIANYANG_ARTIFACT_DIR:-/tmp/inkling-cuda-out}"; mkdir -p "$OUT"
 MODELS="${INKLING_MODEL_DIR:-/var/tmp/inkling-cuda/models}"
-M="$MODELS/Inkling-2-Mini-${INKLING_QUANT:-UD-Q4_K_M}.gguf"; D="${SERVE_DRAFT:-$MODELS/Inkling-2-Mini-DFlash2-Draft-Q8_0.gguf}" # SERVE_DRAFT: another drafter file, e.g. a 4-bit requant
+M="${SERVE_MODEL:-$MODELS/Inkling-2-Mini-${INKLING_QUANT:-UD-Q4_K_M}.gguf}"; D="${SERVE_DRAFT:-$MODELS/Inkling-2-Mini-DFlash2-Draft-Q8_0.gguf}" # SERVE_DRAFT / SERVE_MODEL: another drafter or target file, e.g. a requant
 PORT=19418; BASE="http://127.0.0.1:$PORT"; MODEL_ID=inkling-2-mini
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 timeout 2400 env INKLING_MODEL_DIR="$MODELS" INKLING_STAGE_DRAFT=1 bash "$HERE/stage_model.sh" || { log "model staging failed"; exit 1; }
