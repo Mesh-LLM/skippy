@@ -1,4 +1,5 @@
 use super::*;
+use skippy_inference_api::generation::ResponseFormat;
 
 mod schema;
 
@@ -50,36 +51,10 @@ pub(super) fn resolve(
     let Some(format) = request.response_format.as_ref().filter(|v| !v.is_null()) else {
         return Ok((grammar, legacy_schema));
     };
-    let invalid = |message: &str| {
-        InferenceError::invalid_request(message.to_string()).with_param("response_format")
-    };
     let schema = match format.get("type").and_then(Value::as_str) {
         Some("text") => return Ok((grammar, legacy_schema)),
-        Some("json_object") => serde_json::json!({"type": "object"}),
-        Some("json_schema") => {
-            let wrapper = format
-                .get("json_schema")
-                .filter(|v| v.is_object())
-                .ok_or_else(|| invalid("json_schema format requires a json_schema object"))?;
-            if wrapper
-                .get("name")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-            {
-                return Err(invalid("json_schema format requires a nonempty name"));
-            }
-            if wrapper
-                .get("strict")
-                .is_some_and(|v| !v.is_null() && !v.is_boolean())
-            {
-                return Err(invalid("json_schema strict must be a boolean"));
-            }
-            match wrapper.get("schema") {
-                None => serde_json::json!({}),
-                Some(schema) if schema.is_object() => schema.clone(),
-                _ => return Err(invalid("json_schema format requires a schema object")),
-            }
-        }
+        Some("json_object") => r#"{"type":"object"}"#,
+        Some("json_schema") => response_schema(format)?,
         _ => return Err(invalid("unsupported response_format type")),
     };
     if grammar.is_some() || legacy_schema.is_some() {
@@ -87,24 +62,50 @@ pub(super) fn resolve(
             "response_format cannot be combined with grammar or json_schema",
         ));
     }
-    let serialized = serialize_bounded_native_parser_json("response_format", &schema)
-        .map_err(|error| error.with_param("response_format"))?;
-    if format.get("type").and_then(Value::as_str) == Some("json_schema") {
-        schema::validate(&schema)?;
-        if schema.get("type").is_none() {
-            // The native chat path treats an empty root schema as no constraint.
-            return Ok((
-                None,
-                Some(
-                    serde_json::json!({
-                        "type":["object","array","string","number","boolean","null"]
-                    })
-                    .to_string(),
-                ),
-            ));
-        }
+    Ok((None, Some(schema.to_string())))
+}
+
+/// The schema of a `json_schema` format as native JSON text, with its members
+/// in client order: the converter writes object members in that order.
+fn response_schema(format: &ResponseFormat) -> InferenceResult<&str> {
+    let wrapper = format
+        .get("json_schema")
+        .filter(|v| v.is_object())
+        .ok_or_else(|| invalid("json_schema format requires a json_schema object"))?;
+    if wrapper
+        .get("name")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(invalid("json_schema format requires a nonempty name"));
     }
-    Ok((None, Some(serialized)))
+    if wrapper
+        .get("strict")
+        .is_some_and(|v| !v.is_null() && !v.is_boolean())
+    {
+        return Err(invalid("json_schema strict must be a boolean"));
+    }
+    let (Some(schema), Some(text)) = (wrapper.get("schema"), format.schema_json()) else {
+        return Ok(ANY_JSON_SCHEMA);
+    };
+    if !schema.is_object() {
+        return Err(invalid("json_schema format requires a schema object"));
+    }
+    ensure_native_parser_bound("response_format", text)
+        .map_err(|error| error.with_param("response_format"))?;
+    schema::validate(schema)?;
+    if schema.get("type").is_none() {
+        return Ok(ANY_JSON_SCHEMA);
+    }
+    Ok(text)
+}
+
+/// Any JSON value. The native chat path reads an empty root schema as no
+/// constraint at all.
+const ANY_JSON_SCHEMA: &str = r#"{"type":["object","array","string","number","boolean","null"]}"#;
+
+fn invalid(message: &str) -> InferenceError {
+    InferenceError::invalid_request(message.to_string()).with_param("response_format")
 }
 
 #[cfg(test)]
@@ -147,6 +148,23 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(schema.as_deref(), Some("{\"type\":\"object\"}"));
+    }
+
+    #[test]
+    fn schema_members_reach_native_options_in_client_order() {
+        let schema = r#"{"type":"object","properties":{"steps":{"type":"string"},"final_answer":{"type":"boolean"}},"required":["steps","final_answer"],"additionalProperties":false}"#;
+        let body = format!(
+            r#"{{"model":"test","messages":[{{"role":"user","content":"hi"}}],"response_format":{{"type":"json_schema","json_schema":{{"name":"r","strict":true,"schema":{schema}}}}}}}"#
+        );
+        let request: GenerationRequest = serde_json::from_str::<ChatCompletionRequest>(&body)
+            .unwrap()
+            .into();
+        let options = super::super::chat_template_options(
+            &request,
+            &EmbeddedOpenAiRequestDefaults::default(),
+        )
+        .unwrap();
+        assert_eq!(options.json_schema.as_deref(), Some(schema));
     }
 
     #[test]

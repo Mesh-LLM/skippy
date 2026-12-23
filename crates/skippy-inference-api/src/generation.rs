@@ -6,6 +6,7 @@
 pub mod content;
 mod request;
 pub mod response;
+mod response_format;
 pub(crate) mod validation;
 
 pub use content::{
@@ -17,6 +18,7 @@ pub use response::{
     CapsuleMarker, GeneratedMessage, GenerationChoice, GenerationDelta, GenerationEvent,
     GenerationEventChoice, GenerationResponse, capsule_id_is_valid,
 };
+pub use response_format::ResponseFormat;
 
 pub type GenerationEventStream = std::pin::Pin<
     Box<

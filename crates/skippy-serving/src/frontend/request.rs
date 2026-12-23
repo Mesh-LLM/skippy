@@ -791,7 +791,10 @@ fn apply_chat_only_request_defaults(
             request.extra.insert(name.to_string(), value);
         }
     }
-    if request.response_format.as_ref().is_none_or(Value::is_null)
+    if request
+        .response_format
+        .as_deref()
+        .is_none_or(Value::is_null)
         && extra_value_is_omitted(&request.extra, "grammar")
         && extra_value_is_omitted(&request.extra, "json_schema")
         && let Some((name, value)) = [
@@ -1411,12 +1414,17 @@ fn serialize_bounded_native_parser_json(
 ) -> InferenceResult<String> {
     let serialized = serde_json::to_string(value)
         .map_err(|error| InferenceError::invalid_request(format!("serialize {name}: {error}")))?;
-    if serialized.len() > MAX_NATIVE_PARSER_INPUT_BYTES {
+    ensure_native_parser_bound(name, &serialized)?;
+    Ok(serialized)
+}
+
+fn ensure_native_parser_bound(name: &str, text: &str) -> InferenceResult<()> {
+    if text.len() > MAX_NATIVE_PARSER_INPUT_BYTES {
         return Err(InferenceError::invalid_request(format!(
             "{name} exceeds the {MAX_NATIVE_PARSER_INPUT_BYTES}-byte limit"
         )));
     }
-    Ok(serialized)
+    Ok(())
 }
 
 fn default_reasoning_enabled(value: Option<EmbeddedReasoningEnabled>) -> Option<bool> {

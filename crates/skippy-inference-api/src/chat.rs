@@ -11,6 +11,7 @@ use crate::{
         StreamOptions, Usage, agent_session_metadata, agent_session_source_metadata,
     },
     errors::InferenceError,
+    generation::ResponseFormat,
 };
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
@@ -36,7 +37,7 @@ pub struct ChatCompletionRequest {
     pub presence_penalty: Option<f32>,
     pub frequency_penalty: Option<f32>,
     pub logit_bias: Option<BTreeMap<String, Value>>,
-    pub response_format: Option<Value>,
+    pub response_format: Option<ResponseFormat>,
     pub tools: Option<Value>,
     pub tool_choice: Option<Value>,
     pub parallel_tool_calls: Option<bool>,
@@ -108,7 +109,7 @@ impl ChatCompletionRequest {
             logprobs: self.logprobs,
             top_logprobs: self.top_logprobs,
             tools: self.tools.as_ref(),
-            response_format: self.response_format.as_ref(),
+            response_format: self.response_format.as_deref(),
             temperature: self.temperature,
             top_p: self.top_p,
             presence_penalty: self.presence_penalty,
