@@ -10,6 +10,8 @@ const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 4096;
 /// Longest name the converter can keep out of an open object's other keys.
 const MAX_OPEN_OBJECT_NAME_CHARS: usize = 128;
+/// Largest bound of an integer: every client reads integers up to it exactly.
+const MAX_INTEGER_BOUND: u64 = (1 << 53) - 1;
 /// Types an `enum` or `const` value may have.
 const SCALAR_KINDS: [&str; 5] = ["string", "number", "integer", "boolean", "null"];
 
@@ -115,6 +117,7 @@ impl<'a> SchemaCheck<'a> {
             let kinds = kinds_of(kinds, place)?;
             only(&asserted, &assertions_of(&kinds), place)?;
             self.literals(object, &kinds, place)?;
+            integer_range(object, &kinds, place)?;
             return self.structure(object, &kinds, place, depth);
         }
         if object.contains_key("enum") || object.contains_key("const") {
@@ -391,6 +394,14 @@ fn assertions_of(kinds: &[&str]) -> Vec<&'static str> {
         supported.extend(match *kind {
             "object" => &["properties", "required", "additionalProperties"][..],
             "array" => &["items"],
+            "integer" => &[
+                "const",
+                "enum",
+                "minimum",
+                "maximum",
+                "exclusiveMinimum",
+                "exclusiveMaximum",
+            ],
             _ => &["const", "enum"],
         });
     }
@@ -446,6 +457,65 @@ fn literal(value: &Value, kinds: &[&str], place: &Place) -> InferenceResult<()> 
         return Err(place.invalid("literal must match its declared type and size limit"));
     }
     Ok(())
+}
+
+/// Checks the bounds of an integer. The converter writes a range with two ends
+/// exactly. With one end, it lets numbers below a minimum such as 100 through,
+/// and gets a negative maximum wrong too.
+fn integer_range(
+    object: &Map<String, Value>,
+    kinds: &[&str],
+    place: &Place,
+) -> InferenceResult<()> {
+    let low = integer_bound(object, "minimum", "exclusiveMinimum", 1, place)?;
+    let high = integer_bound(object, "maximum", "exclusiveMaximum", -1, place)?;
+    if low.is_none() && high.is_none() {
+        return Ok(());
+    }
+    // The converter bounds neither a number nor a literal.
+    if kinds.contains(&"number") || object.contains_key("enum") || object.contains_key("const") {
+        return Err(place.invalid("bounds need an integer without number, enum or const"));
+    }
+    match (low, high) {
+        (Some(low), Some(high)) if low > high => {
+            Err(place.invalid("no integer fits between the bounds"))
+        }
+        (Some(low), None) if low > 99 => {
+            Err(place.invalid("an integer minimum above 99 needs a maximum"))
+        }
+        (None, Some(high)) if high < 0 => {
+            Err(place.invalid("a negative integer maximum needs a minimum"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// One end of an integer's range, `step` inside an exclusive bound. The
+/// converter reads the exclusive bound only when there is no inclusive one.
+fn integer_bound(
+    object: &Map<String, Value>,
+    inclusive: &str,
+    exclusive: &str,
+    step: i64,
+    place: &Place,
+) -> InferenceResult<Option<i64>> {
+    let (bound, step) = match (object.get(inclusive), object.get(exclusive)) {
+        (None, None) => return Ok(None),
+        (Some(bound), None) => (bound, 0),
+        (None, Some(bound)) => (bound, step),
+        (Some(_), Some(_)) => {
+            return Err(place.invalid(&format!("{inclusive} and {exclusive} cannot be combined")));
+        }
+    };
+    bound
+        .as_i64()
+        .filter(|bound| bound.unsigned_abs() <= MAX_INTEGER_BOUND)
+        .map(|bound| Some(bound + step))
+        .ok_or_else(|| {
+            place.invalid(&format!(
+                "integer bounds must be integers from -{MAX_INTEGER_BOUND} to {MAX_INTEGER_BOUND}"
+            ))
+        })
 }
 
 /// The converter's spelling of a rule name: each run of characters other than
@@ -529,7 +599,7 @@ mod tests {
             "../../../../tests/fixtures/client-response-schemas.json"
         ))
         .unwrap();
-        assert_eq!(clients.len(), 15);
+        assert_eq!(clients.len(), 16);
         for client in &clients {
             strict(&client["schema"])
                 .unwrap_or_else(|error| panic!("{}: {error}", client["source"]));
@@ -560,6 +630,73 @@ mod tests {
             json!({"anyOf":{"type":"string"}}),
             json!({"anyOf":[{"type":"string"},{"type":"string","pattern":"^a$"}]}),
             json!({"type":"string","anyOf":[{"type":"string"}]}),
+        ] {
+            assert!(strict(&schema).is_err(), "{schema}");
+        }
+    }
+
+    #[test]
+    fn admits_the_integer_bounds_the_converter_writes_exactly() {
+        let bounded = |bounds: Value| {
+            let mut schema = json!({"type":"integer"});
+            schema
+                .as_object_mut()
+                .unwrap()
+                .extend(bounds.as_object().unwrap().clone());
+            schema
+        };
+        for bounds in [
+            json!({"minimum":-9007199254740991_i64,"maximum":9007199254740991_i64}),
+            json!({"exclusiveMinimum":0,"maximum":9007199254740991_i64}),
+            json!({"minimum":100,"maximum":100}),
+            json!({"exclusiveMinimum":99,"exclusiveMaximum":101}),
+            json!({"minimum":-9,"maximum":-1}),
+            json!({"minimum":99}),
+            json!({"exclusiveMinimum":98}),
+            json!({"minimum":-1000}),
+            json!({"maximum":0}),
+            json!({"exclusiveMaximum":1}),
+        ] {
+            strict(&bounded(bounds.clone())).unwrap_or_else(|error| panic!("{bounds}: {error}"));
+        }
+        strict(&json!({"type":["integer","null"],"minimum":0,"maximum":9})).unwrap();
+        for (bounds, reason) in [
+            (json!({"minimum":100}), "needs a maximum"),
+            (json!({"exclusiveMinimum":99}), "needs a maximum"),
+            (json!({"maximum":-1}), "needs a minimum"),
+            (json!({"exclusiveMaximum":0}), "needs a minimum"),
+            (json!({"minimum":2,"maximum":1}), "no integer fits"),
+            (
+                json!({"exclusiveMinimum":1,"exclusiveMaximum":2}),
+                "no integer fits",
+            ),
+            (
+                json!({"minimum":1,"exclusiveMinimum":5}),
+                "cannot be combined",
+            ),
+            (
+                json!({"minimum":0,"exclusiveMinimum":true}),
+                "cannot be combined",
+            ),
+            (json!({"minimum":0.5}), "must be integers"),
+            (
+                json!({"minimum":0,"maximum":9007199254740992_i64}),
+                "must be integers",
+            ),
+            (
+                json!({"minimum":0,"maximum":18446744073709551615_u64}),
+                "must be integers",
+            ),
+            (json!({"minimum":1,"enum":[1,2]}), "without number, enum"),
+            (json!({"maximum":1,"const":1}), "without number, enum"),
+            (json!({"multipleOf":2}), "multipleOf"),
+        ] {
+            let message = message(strict(&bounded(bounds.clone())));
+            assert!(message.contains(reason), "{bounds}: {message}");
+        }
+        for schema in [
+            json!({"type":["integer","number"],"minimum":0}),
+            json!({"type":"string","minimum":0}),
         ] {
             assert!(strict(&schema).is_err(), "{schema}");
         }
