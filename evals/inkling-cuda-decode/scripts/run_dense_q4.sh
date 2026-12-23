@@ -5,7 +5,7 @@
 # llama-quantize would also requantize everything else to the ftype's rules). Same server config as the
 # standing best (release CLI, chooser off, graph slots 8/0, few-row tail off). Reports INKLING_SERVE_SUMMARY
 # per arm in serve-<arm>.txt; the quantize log lists every tensor with its shape and type.
-# DENSE_ARMS: ';'-separated arms `target|drafter|ENV=VAL ...` (default `base|q8|;dense|q8|;dense|q4mix|`);
+# DENSE_ARMS: ";-separated arms target|drafter|ENV=VAL (default base|q8|;dense|q8|;dense|q4mix|); DENSE_PROMPTS=recipe runs the 3 recipe prompts;
 # target = base | dense | path, drafter = q8 | q4mix | path. Example: `dense|q4mix|SKIPPY_DFLASH_BACKOFF=0`.
 set +e
 set -uo pipefail
