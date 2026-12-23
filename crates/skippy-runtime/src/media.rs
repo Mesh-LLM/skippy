@@ -209,12 +209,19 @@ impl Drop for MediaChunks {
 /// Own the native chunks and the inputs from which they were tokenized.
 /// Fields are dropped in reverse construction order, with bitmap storage
 /// remaining live until the chunks have been released.
-struct TokenizedMedia {
+pub struct TokenizedMedia {
     _bitmap_ptrs: Vec<*const skippy_ffi::MtmdBitmap>,
     _prompt: CString,
     chunks: MediaChunks,
     _bitmaps: Vec<MediaBitmap>,
     token_count: usize,
+}
+
+impl TokenizedMedia {
+    /// The KV cells the prompt fills, for its text and its media together.
+    pub fn token_count(&self) -> usize {
+        self.token_count
+    }
 }
 
 fn tokenize_media(
@@ -618,24 +625,30 @@ impl StageModel {
         Ok(audio)
     }
 
-    fn eval_media(
-        &self,
-        session: &mut StageSession,
-        prompt: &str,
-        media: &[MediaInput],
-    ) -> Result<(usize, u64)> {
-        let projector = self
-            .media
+    fn media_projector(&self) -> Result<&MediaProjector> {
+        self.media
             .as_ref()
-            .ok_or_else(|| anyhow!("model was not loaded with a multimodal projector"))?;
+            .ok_or_else(|| anyhow!("model was not loaded with a multimodal projector"))
+    }
+
+    /// Tokenize a prompt with media, without running it.
+    pub fn tokenize_media(&self, prompt: &str, media: &[MediaInput]) -> Result<TokenizedMedia> {
+        let projector = self.media_projector()?;
         if media.is_empty() {
             return Err(anyhow!("media prefill requires at least one media item"));
         }
         if prompt.is_empty() {
             return Err(anyhow!("media prompt must not be empty"));
         }
+        tokenize_media(projector, prompt, media)
+    }
 
-        let media = tokenize_media(projector, prompt, media)?;
+    fn eval_media(
+        &self,
+        session: &mut StageSession,
+        media: &TokenizedMedia,
+    ) -> Result<(usize, u64)> {
+        let projector = self.media_projector()?;
         let token_count = media.token_count;
         let n_past = unsafe { skippy_ffi::skippy_session_position(session.raw) };
         if n_past < 0 {
@@ -713,19 +726,9 @@ impl StageModel {
     fn eval_media_frame(
         &self,
         session: &mut StageSession,
-        prompt: &str,
-        media: &[MediaInput],
+        media: &TokenizedMedia,
     ) -> Result<MediaFrameEval> {
-        let projector = self
-            .media
-            .as_ref()
-            .ok_or_else(|| anyhow!("model was not loaded with a multimodal projector"))?;
-        if media.is_empty() {
-            return Err(anyhow!("media prefill requires at least one media item"));
-        }
-        if prompt.is_empty() {
-            return Err(anyhow!("media prompt must not be empty"));
-        }
+        let projector = self.media_projector()?;
 
         struct ExternalDecodeGuard(*mut skippy_ffi::Session);
         impl Drop for ExternalDecodeGuard {
@@ -738,7 +741,6 @@ impl StageModel {
             }
         }
 
-        let media = tokenize_media(projector, prompt, media)?;
         let token_count = media.token_count;
         let mut n_past = unsafe { skippy_ffi::skippy_session_position(session.raw) };
         if n_past < 0 {
@@ -911,14 +913,14 @@ impl StageModel {
         ))
     }
 
+    /// `media` comes from this model's [`Self::tokenize_media`].
     pub fn prefill_media(
         &self,
         session: &mut StageSession,
-        prompt: &str,
-        media: &[MediaInput],
+        media: &TokenizedMedia,
         sampling: Option<&SamplingConfig>,
     ) -> Result<MediaPrefill> {
-        let (token_count, position) = self.eval_media(session, prompt, media)?;
+        let (token_count, position) = self.eval_media(session, media)?;
 
         let first_token = session.sample_current(sampling)?;
 
@@ -929,14 +931,14 @@ impl StageModel {
         })
     }
 
+    /// `media` comes from this model's [`Self::tokenize_media`].
     pub fn prefill_media_frame(
         &self,
         session: &mut StageSession,
-        prompt: &str,
-        media: &[MediaInput],
+        media: &TokenizedMedia,
     ) -> Result<MediaPrefillFrame> {
         let (token_count, position, positions, output, chunks) =
-            self.eval_media_frame(session, prompt, media)?;
+            self.eval_media_frame(session, media)?;
         Ok(MediaPrefillFrame {
             token_count,
             position,

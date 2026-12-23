@@ -14,7 +14,7 @@ use skippy_runtime::{
     ModelStateKind, ModelWorkload, MtpSource, NativeMtpDraft, RuntimeConfig, RuntimeKvPage,
     RuntimeKvPageDesc, RuntimeLoadMode, SamplingConfig, SpeechAudio, SpeechSynthesisConfig,
     SplitMode as RuntimeSplitMode, StageModel, StageSession, TokenLogprobs, TokenSignal,
-    WorkloadInfo, parse_cache_type,
+    TokenizedMedia, WorkloadInfo, parse_cache_type,
 };
 
 mod context_capacity;

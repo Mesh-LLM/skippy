@@ -1,9 +1,10 @@
 //! Local multimodal prefill, streamed decode, and receipt finalization.
 
 use super::*;
-use crate::runtime_state::RuntimeSessionStats;
+use crate::kv_integration::KvStageIntegration;
+use crate::runtime_state::{RuntimeSessionStats, RuntimeState};
 use skippy_inference_api::CancellationToken;
-use skippy_runtime::{GenerationSignalWindow, MediaPrefill, TokenSignal};
+use skippy_runtime::{GenerationSignalWindow, MediaPrefill, TokenSignal, TokenizedMedia};
 
 struct LocalMediaSample {
     token: i32,
@@ -31,6 +32,24 @@ struct LocalDecodeMetrics {
     runtime_lock_acquires: usize,
     runtime_sessions_before: Option<RuntimeSessionStats>,
     runtime_sessions_after: Option<RuntimeSessionStats>,
+}
+
+/// Tokenize a media prompt and evict the resident prefixes that hold the KV
+/// cells it needs, as a text prompt does before its prefill.
+pub(super) fn tokenize_media_with_room(
+    runtime: &mut RuntimeState,
+    kv: Option<&KvStageIntegration>,
+    session_id: &str,
+    prompt: &PreparedGenerationPrompt,
+) -> InferenceResult<TokenizedMedia> {
+    let media = runtime
+        .tokenize_media(&prompt.text, &prompt.media)
+        .map_err(openai_media_error)?;
+    if let Some(kv) = kv {
+        kv.evict_resident_prefix_for_media(runtime, session_id, media.token_count() as u64)
+            .map_err(openai_backend_error)?;
+    }
+    Ok(media)
 }
 
 impl StageOpenAiBackend {
@@ -255,6 +274,7 @@ impl StageOpenAiBackend {
         let scheduler_session_id = session_id.to_owned();
         let scheduler_prompt = prompt.clone();
         let scheduler_sampling = sampling.clone();
+        let scheduler_kv = self.kv.clone();
         let outcome = self.iteration_scheduler.execute_runtime_timed(
             "openai-media-prefill",
             move |runtime| {
@@ -264,11 +284,16 @@ impl StageOpenAiBackend {
                     ));
                 }
                 let runtime_sessions_before = runtime.session_stats();
+                let media = tokenize_media_with_room(
+                    runtime,
+                    scheduler_kv.as_deref(),
+                    &scheduler_session_id,
+                    &scheduler_prompt,
+                )?;
                 let prefill = runtime
                     .prefill_media(
                         &scheduler_session_id,
-                        &scheduler_prompt.text,
-                        &scheduler_prompt.media,
+                        &media,
                         scheduler_sampling.enabled.then_some(&scheduler_sampling),
                     )
                     .map_err(openai_media_error)?;

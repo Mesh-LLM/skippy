@@ -63,11 +63,15 @@ impl RuntimeState {
         unsafe { (&*model).synthesize_speech(session, config, cancellation_requested) }
     }
 
+    /// Tokenize a prompt with media, without running it.
+    pub fn tokenize_media(&self, prompt: &str, media: &[MediaInput]) -> Result<TokenizedMedia> {
+        self.model.tokenize_media(prompt, media)
+    }
+
     pub fn prefill_media(
         &mut self,
         session_id: &str,
-        prompt: &str,
-        media: &[MediaInput],
+        media: &TokenizedMedia,
         sampling: Option<&SamplingConfig>,
     ) -> Result<MediaPrefill> {
         let model = &self.model as *const StageModel;
@@ -75,7 +79,7 @@ impl RuntimeState {
         // `session()` mutably borrows the session map, while the projector lives
         // on the same RuntimeState. RuntimeState serializes access behind one
         // outer mutex, so this split borrow only aliases immutable model state.
-        let prefill = unsafe { (&*model).prefill_media(session, prompt, media, sampling) }?;
+        let prefill = unsafe { (&*model).prefill_media(session, media, sampling) }?;
         self.session_token_counts
             .insert(session_id.to_string(), prefill.position);
         Ok(prefill)
@@ -84,15 +88,14 @@ impl RuntimeState {
     pub fn prefill_media_frame(
         &mut self,
         session_id: &str,
-        prompt: &str,
-        media: &[MediaInput],
+        media: &TokenizedMedia,
     ) -> Result<MediaPrefillFrame> {
         let model = &self.model as *const StageModel;
         let session = self.session(session_id)?;
         // `session()` mutably borrows the session map, while the projector lives
         // on the same RuntimeState. RuntimeState serializes access behind one
         // outer mutex, so this split borrow only aliases immutable model state.
-        let prefill = unsafe { (&*model).prefill_media_frame(session, prompt, media) }?;
+        let prefill = unsafe { (&*model).prefill_media_frame(session, media) }?;
         self.session_token_counts
             .insert(session_id.to_string(), prefill.position);
         Ok(prefill)

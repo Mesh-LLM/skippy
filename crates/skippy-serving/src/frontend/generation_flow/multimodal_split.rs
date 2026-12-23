@@ -176,6 +176,7 @@ impl StageOpenAiBackend {
         let prefill_timer = PhaseTimer::start();
         let scheduler_session_key = session_key.to_owned();
         let scheduler_prompt = request.prompt.clone();
+        let scheduler_kv = self.kv.clone();
         let outcome = self.iteration_scheduler.execute_runtime_timed(
             "embedded-media-prefill",
             move |runtime| {
@@ -185,12 +186,14 @@ impl StageOpenAiBackend {
                     ));
                 }
                 let runtime_sessions_before = runtime.session_stats();
+                let media = multimodal_local::tokenize_media_with_room(
+                    runtime,
+                    scheduler_kv.as_deref(),
+                    &scheduler_session_key,
+                    &scheduler_prompt,
+                )?;
                 let prefill = runtime
-                    .prefill_media_frame(
-                        &scheduler_session_key,
-                        &scheduler_prompt.text,
-                        &scheduler_prompt.media,
-                    )
+                    .prefill_media_frame(&scheduler_session_key, &media)
                     .map_err(openai_media_error)?;
                 let runtime_sessions_after = runtime.session_stats();
                 Ok((prefill, runtime_sessions_before, runtime_sessions_after))

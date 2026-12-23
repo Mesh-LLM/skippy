@@ -624,6 +624,23 @@ impl KvStageIntegration {
             evicted_tokens: decision.evicted_tokens,
         })
     }
+
+    /// Evict the resident prefixes that hold the cells a media prompt of
+    /// `tokens` needs, and no more. The native prefill reports a prompt that
+    /// does not fit even then.
+    pub fn evict_resident_prefix_for_media(
+        &self,
+        runtime: &mut RuntimeState,
+        session_id: &str,
+        tokens: u64,
+    ) -> Result<ResidentPrefixEviction> {
+        let decision = self.admit_resident_capacity(runtime, session_id, tokens, 0, 0, None)?;
+        Ok(ResidentPrefixEviction {
+            target_tokens: decision.required_eviction_tokens,
+            evicted_entries: decision.evicted_entries,
+            evicted_tokens: decision.evicted_tokens,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -893,6 +910,81 @@ mod proactive_eviction_tests {
                 evicted_tokens: 8,
             }]
         );
+    }
+
+    #[test]
+    fn media_evicts_only_the_prefixes_whose_cells_it_needs() {
+        let config = StageConfig {
+            ctx_size: 32,
+            lane_count: 1,
+            kv_cache: Some(StageKvCacheConfig {
+                exact_max_bytes: None,
+                mode: StageKvCacheMode::LookupRecord,
+                max_entries: 4,
+                max_bytes: 0,
+                l2_max_bytes: 0,
+                l1_checkpoint_max_bytes: None,
+                codec: skippy_protocol::StageKvCacheCodec::Native,
+                min_tokens: 1,
+                shared_prefix_stride_tokens: 1,
+                shared_prefix_record_limit: 1,
+                prefill_admission: Default::default(),
+                retention: Default::default(),
+                persistence: None,
+            }),
+            ..StageConfig::default()
+        };
+        let integration = KvStageIntegration::from_loaded_model(
+            &config,
+            Some(ModelStateKind::Dense),
+            Some(skippy_runtime::MemoryCacheCapabilities {
+                resident_attention: true,
+                resident_checkpoint: false,
+                resident: true,
+                kv_recurrent: true,
+                full_state: true,
+            }),
+            None,
+        )
+        .unwrap()
+        .expect("resident cache should be enabled");
+        // Three finished conversations keep 24 of the 32 cells.
+        for first in [10, 20, 30] {
+            let seq_id = lock_resident_sequences(&integration.resident_sequences)
+                .allocate()
+                .unwrap();
+            let tokens = (first..first + 8).collect::<Vec<i32>>();
+            integration
+                .radix
+                .lock()
+                .unwrap()
+                .insert_resident(
+                    "stage",
+                    &tokens,
+                    8,
+                    RadixResidentEntry {
+                        page_id: format!("page-{first}"),
+                        seq_id,
+                        token_count: 8,
+                        recompute_cost: 8,
+                        retention_priority: 0,
+                    },
+                )
+                .unwrap();
+        }
+        let mut runtime =
+            crate::runtime_state::RuntimeState::new_modelless_with_capacity_for_test(1, 32);
+        let mut evicted = |tokens| {
+            integration
+                .evict_resident_prefix_for_media(&mut runtime, "session", tokens)
+                .unwrap()
+                .evicted_entries
+        };
+
+        assert_eq!(evicted(8), 0, "the free cells are enough");
+        assert_eq!(evicted(12), 1, "four cells are missing");
+        // The native prefill reports a prompt that is larger than the pool.
+        assert_eq!(evicted(40), 2);
     }
 
     #[test]
