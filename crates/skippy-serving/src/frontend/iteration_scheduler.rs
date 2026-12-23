@@ -2858,7 +2858,16 @@ impl SchedulerWorker {
         let executed = match result {
             Ok(executed) => executed,
             Err(error) => {
-                self.fail_all(error);
+                // Only this batch ran. Requests outside it and queued direct
+                // iterations keep their turn, as after a failed direct batch.
+                let batch = plan
+                    .work
+                    .iter()
+                    .map(|work| work.sequence_id.as_str())
+                    .collect::<BTreeSet<_>>();
+                for id in batch {
+                    self.fail_request(id, error.clone());
+                }
                 return;
             }
         };

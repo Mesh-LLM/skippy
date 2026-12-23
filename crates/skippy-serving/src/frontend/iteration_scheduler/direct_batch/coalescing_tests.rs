@@ -196,6 +196,48 @@ fn verification_interrupts_direct_gather_without_waiting_for_its_target() {
 }
 
 #[test]
+fn a_failed_planned_batch_fails_only_its_own_requests() {
+    let (_commands, receiver) = std_mpsc::channel();
+    let mut worker = worker(receiver);
+    let mut submit = |id: &str, prompt_tokens: usize| {
+        let (reply, events) = std_mpsc::channel();
+        worker.submit(ScheduledRequest {
+            id: id.into(),
+            priority: 0,
+            prompt_tokens: vec![1; prompt_tokens],
+            max_tokens: 4,
+            sampling: None,
+            chat_sampling_metadata: None,
+            generated_tokens: Vec::new(),
+            // Skip the session setup, so that the batch itself fails.
+            runtime_configured: true,
+            retain_runtime: false,
+            reply,
+        });
+        events
+    };
+    // The first prompt fills the eight tokens of a batch on its own.
+    let in_batch = submit("1-in-batch", 8);
+    let next = submit("2-next", 2);
+    worker
+        .direct_iterations
+        .push_back(tests::direct_iteration("direct", 1));
+
+    worker.run_iteration();
+
+    let SchedulerEvent::Error(error) = in_batch.try_recv().unwrap() else {
+        panic!("the request in the failed batch must get its error");
+    };
+    assert!(error.to_string().contains("lanes"), "{error}");
+    assert!(matches!(
+        next.try_recv(),
+        Err(std_mpsc::TryRecvError::Empty)
+    ));
+    assert_eq!(worker.requests.keys().collect::<Vec<_>>(), ["2-next"]);
+    assert_eq!(worker.direct_iterations.len(), 1);
+}
+
+#[test]
 fn coalesce_preserves_cold_wave_while_scheduled_request_is_prefilling() {
     for kind in [
         skippy_protocol::BatchPolicyKind::ArrivalOrder,
