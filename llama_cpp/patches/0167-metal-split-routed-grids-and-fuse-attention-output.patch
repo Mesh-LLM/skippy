@@ -1,0 +1,674 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 11:34:00 +1300
+Subject: [PATCH] perf(metal): split routed grids and fuse attention output
+
+Use the existing route allocation to dispatch only nonempty expert tiles
+and gather contiguous ranges of live rows. Start the longer query scans
+first and apply the Hadamard transform and sigmoid gate while the
+attention output is still in registers. Fall back on unsafe overlaps,
+and preserve small relative inputs in the unused attention buffer.
+Exercise partially masked and empty grids and the attention epilogue.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp       |   7 +-
+ ggml/src/ggml-metal/ggml-metal-device.h         |   2 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp          | 153 ++++++++++++++++++++++--
+ ggml/src/ggml-metal/kernels/fa_tensor.metal     |  54 ++++++++-
+ ggml/src/ggml-metal/kernels/mul_mm.metal        |  51 +++++++-
+ ggml/src/ggml-metal/kernels/mul_mm_tensor.metal |  14 ++-
+ tests/test-skippy-prefill-metal.cpp             |  37 +++++-
+ 7 files changed, 282 insertions(+), 36 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 0ffc42d4c..f7ccd27ad 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2100,7 +2100,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap, bool project, bool grouped, bool classify) {
++        bool has_scap, bool project, bool grouped, bool classify, bool gated) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+ 
+     char base[256];
+@@ -2116,8 +2116,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+     snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d%s", type, dk, dv, grouped ? "_gqa3" : "");
+     const bool stage_bias = classify && !getenv("GGML_METAL_INKLING_V14_OFF");
+     const bool trim_mask = stage_bias && !getenv("GGML_METAL_INKLING_V18_OFF");
+-    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_ibias=%d_project=%d_classify=%d_stage=%d_trim=%d",
+-            base, has_mask, has_sinks, has_bias, has_scap, has_ibias, project, classify, stage_bias, trim_mask);
++    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_ibias=%d_project=%d_classify=%d_stage=%d_trim=%d_gate=%d",
++            base, has_mask, has_sinks, has_bias, has_scap, has_ibias, project, classify, stage_bias, trim_mask, gated);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+@@ -2132,6 +2132,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+         ggml_metal_cv_set_bool(cv, classify,  FC_FLASH_ATTN_EXT_TENSOR + 6);
+         ggml_metal_cv_set_bool(cv, stage_bias, FC_FLASH_ATTN_EXT_TENSOR + 7);
+         ggml_metal_cv_set_bool(cv, trim_mask,  FC_FLASH_ATTN_EXT_TENSOR + 8);
++        ggml_metal_cv_set_bool(cv, gated,      FC_FLASH_ATTN_EXT_TENSOR + 9);
+ 
+         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index f64631ca4..2db2ea251 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -228,7 +228,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_att
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap, bool project, bool grouped, bool classify);
++        bool has_scap, bool project, bool grouped, bool classify, bool gated);
+ 
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_mrow(
+         ggml_metal_library_t lib,
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 65bd348b8..eb0047545 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -160,6 +160,7 @@ struct ggml_metal_op {
+         return ggml_graph_node(gf, idxs[i]);
+     }
+ 
++    bool can_gate_attention(int i, unsigned & copies);
+     void group_relative_bias(int i);
+ 
+     // consult the fusion table for the longest pattern starting at i0
+@@ -3848,6 +3849,13 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         const bool register_tiles = down && ne21 >= 128 && !getenv("GGML_METAL_INKLING_V17_OFF") &&
+             !getenv("GGML_METAL_INKLING_V4_OFF");
+         const bool split_small_tiles = (small && compact) || register_tiles;
++        // The route buffer already has space for the 8-row MMA map.
++        // Use it for two indirect grids, the 64-row map, and at most one
++        // short tile per expert. Leave the gathered row indices in place.
++        const size_t list_words = GGML_PAD(1 + 3*ggml_metal_op_mul_mat_id_max_tiles(op, 64), 4);
++        const bool split_grid = register_tiles && ne21 >= 512 && ne01 == 2304 &&
++            list_words <= INT32_MAX && (8 + list_words + 1 + 3*128)*sizeof(uint32_t) <= ggml_metal_op_mul_mat_id_extra_tpe(op) &&
++            !getenv("GGML_METAL_INKLING_PREFILL_GRID_OFF");
+ 
+         {
+             ggml_metal_kargs_mul_mm_id_map0 args = {
+@@ -3863,7 +3871,10 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+             ggml_metal_pipeline_with_params pipeline;
+             if (compact) {
+-                const char * name = "kernel_mul_mm_id_map_128x8";
++                const char * name = split_grid ? "kernel_mul_mm_id_map_split64" : "kernel_mul_mm_id_map_128x8";
++                if (split_grid) {
++                    args.ind_nx = (int)list_words;
++                }
+                 pipeline = ggml_metal_library_get_pipeline(lib, name);
+                 if (!pipeline.pipeline) {
+                     pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+@@ -3916,7 +3927,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+         {
+             if (packed) {
+-                const char * name = q5_pair ? "kernel_pack_expert_half" : "kernel_pack_expert_rows_2304";
++                const char * name = split_grid ? "kernel_pack_expert_ranges" :
++                                   q5_pair ? "kernel_pack_expert_half" : "kernel_pack_expert_rows_2304";
+                 auto gather = ggml_metal_library_get_pipeline(lib, name);
+                 if (!gather.pipeline) {
+                     gather = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+@@ -3926,7 +3938,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 ggml_metal_encoder_set_buffer(enc, bid_tpe,  1);
+                 ggml_metal_encoder_set_buffer(enc, bid_ids,  2);
+                 ggml_metal_encoder_set_buffer(enc, scratch,  3);
+-                ggml_metal_encoder_dispatch_threadgroups(enc, 9, ggml_metal_op_mul_mat_id_max_tiles(op, tile_rows), 1, 64, 4, 1);
++                const int64_t groups = split_grid ? (ne21 + 1)/2 : ggml_metal_op_mul_mat_id_max_tiles(op, tile_rows);
++                ggml_metal_encoder_dispatch_threadgroups(enc, 9, groups, 1, 64, 4, 1);
+                 ggml_metal_op_concurrency_reset(ctx);
+                 bid_src1 = scratch;
+             }
+@@ -3954,12 +3967,16 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             };
+ 
+             const int max_tiles = (int) ggml_metal_op_mul_mat_id_max_tiles(op, compact ? tile_rows : ggml_metal_op_mul_mat_id_nr1(op));
+-            auto dispatch = [&](ggml_metal_pipeline_with_params pass, int columns) {
++            auto dispatch = [&](ggml_metal_pipeline_with_params pass, int columns, bool narrow = false) {
+                 ggml_metal_encoder_set_pipeline(enc, pass);
+                 ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+                 ggml_metal_encoder_set_buffer  (enc, bid_src0, 1);
+                 ggml_metal_encoder_set_buffer  (enc, bid_src1, 2);
+-                ggml_metal_encoder_set_buffer  (enc, bid_tpe,  3);
++                auto list = bid_tpe;
++                if (split_grid) {
++                    list.offs += (8 + (narrow ? list_words : 0))*sizeof(uint32_t);
++                }
++                ggml_metal_encoder_set_buffer  (enc, list, 3);
+                 ggml_metal_encoder_set_buffer  (enc, bid_ids,  4);
+                 ggml_metal_encoder_set_buffer  (enc, bid_dst,  5);
+                 if (scale_in_store) {
+@@ -3969,7 +3986,13 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                     GGML_ASSERT(pass.smem <= props_dev->max_theadgroup_memory_size);
+                     ggml_metal_encoder_set_threadgroup_memory_size(enc, pass.smem, 0);
+                 }
+-                ggml_metal_encoder_dispatch_threadgroups(enc, max_tiles, columns, 1, 128, 1, 1);
++                if (split_grid) {
++                    auto ind = bid_tpe;
++                    ind.offs += narrow ? 16 : 0;
++                    ggml_metal_encoder_dispatch_threadgroups_indirect(enc, ind, 128, 1, 1);
++                } else {
++                    ggml_metal_encoder_dispatch_threadgroups(enc, max_tiles, columns, 1, 128, 1, 1);
++                }
+             };
+ 
+             // The two passes write disjoint routes in the same output.
+@@ -3978,7 +4001,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 if (!small.pipeline) {
+                     small = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+                 }
+-                dispatch(small, ne01/128);
++                dispatch(small, ne01/128, true);
+             };
+             const bool exchange = split_small_tiles && down && !getenv("GGML_METAL_INKLING_V16_OFF");
+             dispatch(pipeline, (ne01 + 63)/64);
+@@ -4699,6 +4722,73 @@ void ggml_metal_op::group_relative_bias(int i) {
+     }
+ }
+ 
++// Recognize the two reshapes between projected attention and the validated
++// FWHT + sigmoid gate without changing the graph or its buffer lifetimes.
++// The relative-query and sink inputs can overlap the later output. Preserve
++// those in the unused attention result before writing the final result.
++bool ggml_metal_op::can_gate_attention(int i, unsigned & copies) {
++    if (i + 3 >= n_nodes() || node(i + 1)->op != GGML_OP_MUL_MAT || getenv("GGML_METAL_INKLING_PREFILL_GRID_OFF")) {
++        return false;
++    }
++    int count;
++    const auto * f = can_fuse(i + 1, GGML_METAL_FUSION_FULL, &count);
++    if (!f || ggml_metal_fusion_get_id(f) != GGML_METAL_FUSION_FWHT_GATE || count != 3) {
++        return false;
++    }
++    const int start = idxs[i];
++    const int raw[] = {start, start + 1, start + 2, start + 3, start + 4, start + 5, start + 6};
++    const enum ggml_op ops[] = {GGML_OP_FLASH_ATTN_EXT, GGML_OP_RESHAPE, GGML_OP_RESHAPE,
++        GGML_OP_MUL_MAT, GGML_OP_RESHAPE, GGML_OP_UNARY, GGML_OP_MUL};
++    if (idxs[i + 1] != raw[3] || idxs[i + 2] != raw[5] || idxs[i + 3] != raw[6] ||
++        !ggml_can_fuse_subgraph_ext(gf, raw, 7, ops, raw + 6, 1)) {
++        return false;
++    }
++    const auto * fa = node(i);
++    const auto * mm = node(i + 1);
++    const auto * gate = node(i + 2)->src[0];
++    const auto * out = node(i + 3);
++    if (mm->src[1] != gf->nodes[start + 2] || mm->src[1]->src[0] != gf->nodes[start + 1] ||
++        gf->nodes[start + 1]->src[0] != fa || mm->src[1]->view_offs || gf->nodes[start + 1]->view_offs ||
++        !ggml_is_contiguous(fa) || !ggml_is_contiguous(out) || !ggml_is_contiguous(gate) ||
++        ggml_nelements(fa) != ggml_nelements(out) || ggml_nelements(gate) != ggml_nelements(out)) {
++        return false;
++    }
++    const auto dst = ggml_metal_get_buffer_id(out);
++    const auto scratch = ggml_metal_get_buffer_id(fa);
++    const auto in = ggml_metal_get_buffer_id(gate);
++    const size_t spare = ggml_nbytes(fa)/2;
++    const size_t bytes = ggml_nbytes(fa) + ggml_metal_op_flash_attn_ext_extra_pad(fa) +
++        ggml_metal_op_flash_attn_ext_extra_blk(fa) + ggml_metal_op_flash_attn_ext_extra_tmp(fa) +
++        ggml_metal_op_flash_attn_ext_extra_kv_f16(fa);
++    auto overlap = [](ggml_metal_buffer_id a, size_t na, ggml_metal_buffer_id b, size_t nb) {
++        return a.metal == b.metal && (a.offs < b.offs ? b.offs - a.offs < na : a.offs - b.offs < nb);
++    };
++    if (dst.offs % 16 || in.offs % 16 || overlap(scratch, bytes, dst, ggml_nbytes(out)) ||
++        overlap(scratch, bytes, in, ggml_nbytes(gate))) {
++        return false;
++    }
++    unsigned preserve = 0;
++    for (int j = i - 2; j <= i; ++j) {
++        for (const auto * src : node(j)->src) {
++            if (!src || src == node(i - 2) || src == node(i - 1)) {
++                continue;
++            }
++            const auto bid = ggml_metal_get_buffer_id(src);
++            const size_t n = ggml_nbytes(src);
++            if (!overlap(dst, ggml_nbytes(out), bid, n)) {
++                continue;
++            }
++            if (j == i || src != node(j)->src[1] || !ggml_is_contiguous(src) || n > spare ||
++                n % 16 || bid.offs % 16 || scratch.offs % 16 || n/16 > UINT32_MAX - 127) {
++                return false;
++            }
++            preserve |= 1u << (j - i + 2);
++        }
++    }
++    copies = preserve;
++    return true;
++}
++
+ static int ggml_metal_try_projected_attention(ggml_metal_op_t ctx, int idx) {
+     int n;
+     const auto * pattern = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
+@@ -4716,8 +4806,7 @@ static int ggml_metal_try_projected_attention(ggml_metal_op_t ctx, int idx) {
+         }
+     }
+     ctx->count_fusions(pattern);
+-    ggml_metal_encode_attention(ctx, idx + 2, true);
+-    return n;
++    return n - 1 + ggml_metal_encode_attention(ctx, idx + 2, true);
+ }
+ 
+ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool project) {
+@@ -4851,6 +4940,13 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+     ggml_metal_buffer_id bid_ib_table = has_ibias ? ggml_metal_get_buffer_id(op->src[6]) : bid_src0;
+     ggml_metal_buffer_id bid_ib_idx   = has_ibias ? ggml_metal_get_buffer_id(op->src[7]) : bid_src0;
+ 
++    unsigned copies = 0;
++    auto preserved = [&](int k) {
++        auto bid = ggml_metal_get_buffer_id(op);
++        bid.offs += k*(ggml_nbytes(op)/2);
++        return bid;
++    };
++    bool gated = false;
+     auto bind_projection = [&](int slot) {
+         if (project) {
+             const auto * mm = ctx->node(idx - 2);
+@@ -4861,10 +4957,11 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+             uint64_t strides[] = {
+                 r->nb[1], r->nb[2], s->ne[1] == 1 ? 0 : s->nb[1], s->ne[2] == 1 ? 0 : s->nb[2],
+                 (uint64_t) mm->src[0]->ne[0]/4,
++                uint64_t(!getenv("GGML_METAL_INKLING_PREFILL_GRID_OFF")),
+             };
+             ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(mm->src[0]), slot + 0);
+-            ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(r), slot + 1);
+-            ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(s), slot + 2);
++            ggml_metal_encoder_set_buffer(enc, (copies & 1) ? preserved(0) : ggml_metal_get_buffer_id(r), slot + 1);
++            ggml_metal_encoder_set_buffer(enc, (copies & 2) ? preserved(1) : ggml_metal_get_buffer_id(s), slot + 2);
+             ggml_metal_encoder_set_bytes(enc, strides, sizeof(strides), slot + 3);
+         }
+     };
+@@ -5209,6 +5306,33 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+             bid_ib_idx.offs % 16 == 0 &&
+             ggml_is_contiguous(op->src[7]) && ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[0]).offs % 16 == 0 &&
+             ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[1]).offs % 16 == 0;
++        gated = grouped && ctx->can_gate_attention(idx, copies);
++        if (gated) {
++            for (int j = 1; j <= 3; ++j) {
++                if (!ggml_metal_op_concurrency_check(ctx, ctx->node(idx + j))) {
++                    ggml_metal_op_concurrency_reset(ctx);
++                    break;
++                }
++            }
++            for (int k = 0; k < 2; ++k) {
++                if (!(copies & (1u << k))) {
++                    continue;
++                }
++                const auto * src = ctx->node(idx - 2 + k)->src[1];
++                uint32_t size = (uint32_t) (ggml_nbytes(src)/16);
++                const char * name = "kernel_preserve_bias";
++                auto copy = ggml_metal_library_get_pipeline(lib, name);
++                if (!copy.pipeline) {
++                    copy = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++                }
++                ggml_metal_encoder_set_pipeline(enc, copy);
++                ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(src), 0);
++                ggml_metal_encoder_set_buffer(enc, preserved(k), 1);
++                ggml_metal_encoder_set_bytes(enc, &size, sizeof(size), 2);
++                ggml_metal_encoder_dispatch_threadgroups(enc, (size + 127)/128, 1, 1, 128, 1, 1);
++            }
++            bid_dst = ggml_metal_get_buffer_id(ctx->node(idx + 3));
++        }
+         const bool classify = grouped && ne11 >= (getenv("GGML_METAL_INKLING_V14_OFF") ? 1024 : 512) && !getenv("GGML_METAL_INKLING_V3_OFF") &&
+             nqptg == 32 && ncpsg == 64 && op->src[7]->ne[1] >= ne01 && bid_src3.offs % 8 == 0;
+ 
+@@ -5299,7 +5423,7 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         // shared memory layout: queries (16-bit), scores (float), probabilities (16-bit), row scale (float), rescale flag (int)
+         const size_t smem = GGML_PAD(nqptg*ne00*sizeof(ggml_fp16_t) + nqptg*ncpsg*(sizeof(float) + sizeof(ggml_fp16_t)) + nqptg*sizeof(float) + sizeof(int32_t), 16);
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap, project, grouped, classify);
++        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap, project, grouped, classify, gated);
+ 
+         GGML_ASSERT((grouped ? 3 : nsg)*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+@@ -5316,6 +5440,9 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         ggml_metal_encoder_set_buffer  (enc, bid_ib_table, 8);
+         ggml_metal_encoder_set_buffer  (enc, bid_ib_idx,   9);
+ 
++        if (grouped) {
++            ggml_metal_encoder_set_buffer(enc, gated ? ggml_metal_get_buffer_id(ctx->node(idx + 2)->src[0]) : bid_src0, 14);
++        }
+         bind_projection(10);
+ 
+         if (!grouped) {
+@@ -5755,7 +5882,7 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         }
+     }
+ 
+-    return 1;
++    return gated ? 4 : 1;
+ }
+ 
+ static int ggml_metal_op_l2_norm_impl(ggml_metal_op_t ctx, int idx, int n_mul, bool rotate = false);
+diff --git a/ggml/src/ggml-metal/kernels/fa_tensor.metal b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+index e0eae7d0f..5b30bd681 100644
+--- a/ggml/src/ggml-metal/kernels/fa_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+@@ -11,6 +11,7 @@ constant bool FC_flash_attn_ext_tensor_has_ibias [[function_constant(FC_FLASH_AT
+ constant bool FC_flash_attn_ext_project  [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 5)]];
+ constant bool FC_flash_attn_ext_classify [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 6)]];
+ constant bool FC_flash_attn_ext_stage_bias [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 7)]];
++constant bool FC_flash_attn_gate [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 9)]];
+ constant bool FC_flash_attn_ext_trim_mask [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 8)]];
+ 
+ // ref: https://arxiv.org/pdf/2307.08691.pdf
+@@ -344,6 +345,11 @@ static inline float ordered_attention_sum(float4 a, float4 b, float4 c, float4 d
+     return sum.x + sum.y;
+ }
+ 
++kernel void kernel_preserve_bias(device const float4 * src, device float4 * dst,
++                                 constant uint & size, uint index [[thread_position_in_grid]]) {
++    if (index < size) dst[index] = src[index];
++}
++
+ // Apple10 tensor layout. One SIMD group consumes a 16-row query tile.
+ // Four lanes hold each row in runs of four columns, 16 columns apart.
+ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+@@ -361,12 +367,16 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+         device const char * rel_q,
+         device const char * rel_sink,
+         constant ulong * strides,
++        device const float * gate,
+         uint3  group [[threadgroup_position_in_grid]],
+         ushort lane [[thread_index_in_simdgroup]],
+         ushort sg [[simdgroup_index_in_threadgroup]]) {
+     using namespace mpp::tensor_ops;
+     const int h = 3*group.y + sg;
+-    const int base = 16*group.x;
++    // Start the longest causal scans first. Each row still visits its
++    // key blocks in the original order.
++    const int tile = strides[5] ? (args.ne01 - 1)/16 - int(group.x) : int(group.x);
++    const int base = 16*tile;
+     const int x = (lane & 1)*4 + (lane & 8);
+     const int y = ((lane >> 1) & 3) + ((lane & 16) >> 2);
+     const int nblocks = (args.ne11 + 63)/64;
+@@ -545,9 +555,45 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+         const float inv = d == 0 ? 0 : scale/d;
+         if (row < args.ne01) {
+             device float * dest = (device float *)dst + ((ulong) row*args.ne1 + h)*128;
+-            FOR_UNROLL (int j = 0; j < 8; ++j) {
+-                FOR_UNROLL (int u = 0; u < 4; ++u) {
+-                    dest[x + 16*j + u] = out[8*j + 4*r + u]*inv;
++            if (!FC_flash_attn_gate) {
++                FOR_UNROLL (int j = 0; j < 8; ++j) {
++                    FOR_UNROLL (int u = 0; u < 4; ++u) {
++                        dest[x + 16*j + u] = out[8*j + 4*r + u]*inv;
++                    }
++                }
++                continue;
++            }
++
++            // Two independent 64-column Hadamard transforms. Lane bits 0
++            // and 3 own columns 4 and 8. Swap the first lane pair before
++            // the butterflies to round the attention result to float.
++            device const float * gates = gate + ((ulong) row*args.ne1 + h)*128;
++            FOR_UNROLL (int part = 0; part < 2; ++part) {
++                float4 values[4];
++                FOR_UNROLL (int i = 0; i < 4; ++i) {
++                    float4 a;
++                    FOR_UNROLL (int u = 0; u < 4; ++u) {
++                        a[u] = (out[8*(part*4 + i) + 4*r + u]*inv)*0.125f;
++                    }
++                    a = simd_shuffle_xor(a, 1);
++                    a = a.yxwz - a + float4(2, 0, 2, 0)*a;
++                    a = a.zwxy - a + float4(2, 2, 0, 0)*a;
++                    a = simd_shuffle_xor(a, 1) + ((lane & 1) ? a : -a);
++                    a = simd_shuffle_xor(a, 8) + ((lane & 8) ? -a : a);
++                    values[i] = a;
++                }
++                FOR_UNROLL (int i = 0; i < 4; i += 2) {
++                    // Match the rounding of the last shuffle in fwht_row.
++#pragma clang fp reassociate(off)
++                    const float4 a = values[i], b = values[i + 1];
++                    values[i] = (b - a) + 2*a;
++                    values[i + 1] = a - b;
++                }
++                FOR_UNROLL (int i = 0; i < 4; ++i) {
++                    const int at = part*64 + 16*i + (x ^ 4);
++                    const float4 value = i < 2 ? values[i] + values[i + 2] : values[i - 2] - values[i];
++                    const float4 sigmoid = 1/(1 + exp(-*(device const float4 *)(gates + at)));
++                    *(device float4 *)(dest + at) = value*sigmoid;
+                 }
+             }
+         }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
+index 5cf78316c..b0cb43a91 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
+@@ -406,7 +406,11 @@ kernel void kernel_mul_mm_id_map0(
+ // product at its original row without reducing across rows.
+ // Count each live route once. The row key includes the slot, so repeated
+ // experts for one token still write to distinct rows in the projection.
+-kernel void kernel_mul_mm_id_map_128x8(
++// Split maps keep the original row order for the gather. Each expert
++// contributes at most one tile of 32 or fewer rows. Its prefix count
++// also gives the number to subtract from the combined tile index.
++template <bool Split>
++kernel void kernel_mul_mm_id_map_routes(
+         constant ggml_metal_kargs_mul_mm_id_map0 & args,
+         device const char * src2,
+         device uint * tiles,
+@@ -418,6 +422,7 @@ kernel void kernel_mul_mm_id_map_128x8(
+     threadgroup atomic_uint cursor[128];
+     threadgroup uint bases[4];
+     threadgroup uint offsets[4];
++    threadgroup uint tails[4];
+     if (tid < 128) {
+         atomic_store_explicit(cursor + tid, 0u, memory_order_relaxed);
+     }
+@@ -434,17 +439,25 @@ kernel void kernel_mul_mm_id_map_128x8(
+     }
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+-    uint n = 0, base = 0, off = 0;
++    uint n = 0, base = 0, off = 0, short_off = 0;
++    device uint * large = Split ? tiles + 8 : tiles;
++    device uint * small = large + args.ind_nx;
+     if (tid < 128) {
+         n = atomic_load_explicit(cursor + tid, memory_order_relaxed);
+         const uint count = (n + 63)/64;
+         base = simd_prefix_exclusive_sum(n);
+         off = simd_prefix_exclusive_sum(count);
++        const uint tail = Split && n%64 > 0 && n%64 <= 32 ? 1 : 0;
++        short_off = simd_prefix_exclusive_sum(tail);
++        const uint ntail = simd_sum(tail);
+         const uint nr = simd_sum(n);
+         const uint nk = simd_sum(count);
+         if (lane == 0) {
+             bases[sg] = nr;
+             offsets[sg] = nk;
++            if constexpr (Split) {
++                tails[sg] = ntail;
++            }
+         }
+     }
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+@@ -452,15 +465,37 @@ kernel void kernel_mul_mm_id_map_128x8(
+         for (ushort s = 0; s < sg; ++s) {
+             base += bases[s];
+             off += offsets[s];
++            if constexpr (Split) {
++                short_off += tails[s];
++            }
+         }
+         atomic_store_explicit(cursor + tid, base, memory_order_relaxed);
+         for (uint k = 0; k < n; k += 64, ++off) {
+-            tiles[1 + 3*off] = tid;
+-            tiles[2 + 3*off] = base + k;
+-            tiles[3 + 3*off] = min(n - k, 64u);
++            const uint live = min(n - k, 64u);
++            device uint * dst = large + 3*(off - short_off);
++            if constexpr (Split) {
++                if (live <= 32) {
++                    dst = small + 3*short_off++;
++                }
++            }
++            dst[1] = tid;
++            dst[2] = base + k;
++            dst[3] = live;
+         }
+         if (tid == 127) {
+-            tiles[0] = off;
++            large[0] = off - short_off;
++            if constexpr (Split) {
++                small[0] = short_off;
++                // Use one no-op group for an empty grid. The spare word
++                // after the first grid holds the dense gather length.
++                tiles[3] = base + n;
++                tiles[0] = max(off - short_off, 1u);
++                tiles[1] = 36;
++                tiles[2] = 1;
++                tiles[4] = max(short_off, 1u);
++                tiles[5] = 18;
++                tiles[6] = 1;
++            }
+         }
+     }
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+@@ -474,6 +509,10 @@ kernel void kernel_mul_mm_id_map_128x8(
+     }
+ }
+ 
++typedef decltype(kernel_mul_mm_id_map_routes<false>) route_map_t;
++template [[host_name("kernel_mul_mm_id_map_128x8")]] kernel route_map_t kernel_mul_mm_id_map_routes<false>;
++template [[host_name("kernel_mul_mm_id_map_split64")]] kernel route_map_t kernel_mul_mm_id_map_routes<true>;
++
+ // kernel_mul_mm_id only writes the rows that an expert owns, so the skipped rows are zeroed here
+ kernel void kernel_mul_mm_id_zero(
+         constant ggml_metal_kargs_mul_mm_id_zero & args,
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 29453fbda..ab0430eff 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -938,7 +938,7 @@ template [[host_name("kernel_expert_chain_down")]] kernel expert_lanes_t kernel_
+ template [[host_name("kernel_expert_lanes_pair")]] kernel expert_lanes_t kernel_expert_lanes<true>;
+ template [[host_name("kernel_expert_lanes_down")]] kernel expert_lanes_t kernel_expert_lanes<false>;
+ 
+-template <typename T>
++template <typename T, bool Ranges = false>
+ kernel void kernel_pack_expert_rows(
+         device const float4 * src,
+         device const uint   * tiles,
+@@ -946,19 +946,23 @@ kernel void kernel_pack_expert_rows(
+         device      T * dst,
+         uint2 group [[threadgroup_position_in_grid]],
+         ushort2 tid [[thread_position_in_threadgroup]]) {
+-    if (group.y >= tiles[0]) {
++    // The gather only needs the dense row indices, independent of expert
++    // boundaries. Take 16 routes per group when the map provides a total.
++    const uint first = Ranges ? 16*group.y : 0;
++    if (Ranges ? first >= tiles[3] : group.y >= tiles[0]) {
+         return;
+     }
+-    const uint first = tiles[2 + 3*group.y];
+-    const uint count = tiles[3 + 3*group.y];
++    const uint start = Ranges ? first : tiles[2 + 3*group.y];
++    const uint count = Ranges ? min(16u, tiles[3] - first) : tiles[3 + 3*group.y];
+     const uint col = 64*group.x + tid.x;
+     for (uint j = tid.y; j < count; j += 4) {
+-        const uint row = first + j;
++        const uint row = start + j;
+         const uint token = (uint) ids[row]/8;
+         dst[row*576 + col] = T(src[token*576 + col]);
+     }
+ }
+ 
++template [[host_name("kernel_pack_expert_ranges")]] kernel decltype(kernel_pack_expert_rows<bfloat4>) kernel_pack_expert_rows<bfloat4, true>;
+ template [[host_name("kernel_pack_expert_rows_2304")]] kernel decltype(kernel_pack_expert_rows<bfloat4>) kernel_pack_expert_rows<bfloat4>;
+ template [[host_name("kernel_pack_expert_half")]] kernel decltype(kernel_pack_expert_rows<half4>) kernel_pack_expert_rows<half4>;
+ 
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index b175a5735..42362f0c2 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -141,7 +141,7 @@ static bool check_controller(ggml_backend_t backend, int tokens) {
+ 
+ // A regular tile, a constant bucket (with a nonzero last weight row),
+ // a hole, a nonzero mask, an empty tile and a partial final query group.
+-static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145) {
++static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false) {
+     constexpr int heads = 24;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+@@ -172,11 +172,24 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+                                ggml_new_tensor_1d(c, GGML_TYPE_F32, 128));
+         ggml_build_forward_expand(graph, gate);
+     }
++    ggml_tensor * logits = nullptr;
++    if (gated) {
++        auto * flat = ggml_reshape_2d(c, out, 128*heads, queries);
++        auto * rows = ggml_reshape_2d(c, flat, 64, 2*heads*queries);
++        auto * basis = ggml_new_tensor_2d(c, GGML_TYPE_F32, 64, 64);
++        auto * rotated = ggml_mul_mat(c, basis, rows);
++        ggml_mul_mat_set_hint(rotated, GGML_HINT_SRC0_IS_HADAMARD);
++        logits = ggml_new_tensor_2d(c, GGML_TYPE_F32, 128*heads, queries);
++        out = ggml_mul(c, ggml_reshape_2d(c, rotated, 128*heads, queries), ggml_sigmoid(c, logits));
++    }
+     ggml_build_forward_expand(graph, out);
+     ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
+     if (!buffer) {
+         return false;
+     }
++    if (logits) {
++        init(logits, 19);
++    }
+     init(q, 13, 96.1f);
+     init(weights, 23, 97.7f);
+     init(rel, 31, 80.3f);
+@@ -239,7 +252,8 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     ggml_backend_tensor_set(mask, m.data(), 0, ggml_nbytes(mask));
+     ggml_backend_tensor_set(bins, indices.data(), 0, ggml_nbytes(bins));
+     std::vector<float> reference;
+-    const char * flag = decode ? "GGML_METAL_INKLING_V36_OFF" : "GGML_METAL_INKLING_V3_OFF";
++    const char * flag = gated ? "GGML_METAL_INKLING_PREFILL_GRID_OFF" :
++                        decode ? "GGML_METAL_INKLING_V36_OFF" : "GGML_METAL_INKLING_V3_OFF";
+     const int runs = keys == 512 ? 25 : keys > 2048 ? 9 : 2;
+     for (int run = 0; run < runs; ++run) {
+         const bool off = run == 0;
+@@ -272,8 +286,11 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+ 
+ // Mix small tiles with full tiles and tails of the same expert. Compare
+ // every output with the matching reference path for its weight format.
++enum class route_pattern { mixed, uniform, masked };
++
+ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int tokens,
+-                          bool chain = false, bool expose = false, const char * compare = nullptr) {
++                          bool chain = false, bool expose = false, const char * compare = nullptr,
++                          route_pattern pattern = route_pattern::mixed) {
+     constexpr int slots = 8, experts = 128, channels = 2304;
+     const bool scaled = type == GGML_TYPE_NVFP4;
+     const char * toggle = compare ? compare :
+@@ -373,7 +390,11 @@ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int
+     if (tokens == 1) {
+         routes = { 127, 62, 16, 87, 0, 50, 76, 13 };
+     }
+-    if (chain) {
++    if (pattern != route_pattern::mixed) {
++        for (size_t i = 0; i < routes.size(); ++i) {
++            routes[i] = pattern == route_pattern::masked ? -1 : int(i % experts);
++        }
++    } else if (chain) {
+         // Exercise skipped routes in both small and full tiles.
+         routes[slots*5 + 1] = -1;
+         routes[slots*31 + 5] = -1;
+@@ -748,6 +769,7 @@ int main() {
+         }
+     }
+     if (!backend || !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
++            !check_attention(backend.get(), 1024, 145, true) || !check_attention(backend.get(), 37*64, 227, true) ||
+             !check_attention(backend.get(), 768, 1) || !check_attention(backend.get(), 4096, 1) ||
+             !check_attention(backend.get(), 37*64, 227) ||
+             !check_controller(backend.get(), 1) ||
+@@ -771,6 +793,13 @@ int main() {
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 257) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 128, true, false, "GGML_METAL_INKLING_V16_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V16_OFF") ||
++            // Exactly 32 or 64 rows per expert leaves one grid empty.
++            // A fully masked batch leaves both grids empty.
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::uniform) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1024, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::uniform) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::masked) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF") ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1031, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V42_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1031, true, false, "GGML_METAL_INKLING_V42_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V17_OFF") ||
