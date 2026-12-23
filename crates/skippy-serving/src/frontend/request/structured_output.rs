@@ -84,16 +84,18 @@ fn response_schema(format: &ResponseFormat) -> InferenceResult<&str> {
         Some(Value::Bool(strict)) => *strict,
         Some(_) => return Err(invalid("json_schema strict must be a boolean")),
     };
-    let (Some(schema), Some(text)) = (wrapper.get("schema"), format.schema_json()) else {
+    let Some(text) = format.schema_json() else {
         return Ok(ANY_JSON_SCHEMA);
     };
-    if !schema.is_object() {
-        return Err(invalid("json_schema format requires a schema object"));
-    }
     ensure_native_parser_bound("response_format", text)
         .map_err(|error| error.with_param("response_format"))?;
-    schema::validate(schema, strict)?;
-    if schema::accepts_any_value(schema) {
+    // The check reads what the converter gets, not the schema as sent.
+    let schema: Value = serde_json::from_str(text)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| invalid("json_schema format requires a schema object"))?;
+    schema::validate(&schema, strict)?;
+    if schema::accepts_any_value(&schema) {
         return Ok(ANY_JSON_SCHEMA);
     }
     Ok(text)
@@ -190,6 +192,34 @@ mod tests {
             serde_json::from_str::<Value>(&schema.unwrap()).unwrap(),
             referenced
         );
+    }
+
+    #[test]
+    fn a_nullable_type_admits_null_in_the_native_schema() {
+        let resolve_schema = |schema: Value| {
+            resolve(&request(json!({"response_format":{"type":"json_schema",
+                "json_schema":{"name":"x","strict":true,"schema":schema}}})))
+            .map(|(_, schema)| serde_json::from_str::<Value>(&schema.unwrap()).unwrap())
+        };
+        let person = |phone: Value| {
+            json!({"type":"object","properties":{"phone":phone},"required":["phone"],
+                "additionalProperties":false})
+        };
+        assert_eq!(
+            resolve_schema(person(json!({"type":"string","nullable":true}))).unwrap(),
+            person(json!({"type":["string","null"]}))
+        );
+        for unsupported in [
+            json!({"nullable":true}),
+            json!({"enum":["a"],"nullable":true}),
+            json!({"type":["string","null"],"nullable":true}),
+            json!({"anyOf":[{"type":"string"}],"nullable":true}),
+        ] {
+            let refused = resolve_schema(person(unsupported.clone())).unwrap_err();
+            assert_eq!(refused.status(), 400, "{unsupported}");
+            let message = refused.body().error.message;
+            assert!(message.contains("nullable"), "{unsupported}: {message}");
+        }
     }
 
     #[test]

@@ -105,6 +105,10 @@ impl<'a> SchemaCheck<'a> {
         if asserted.is_empty() {
             return Ok(0);
         }
+        // `ResponseFormat` has already spelled the ones beside a single type.
+        if object.get("nullable") == Some(&Value::Bool(true)) {
+            return Err(place.invalid("nullable is only supported beside a single type"));
+        }
         if let Some(reference) = object.get("$ref") {
             only(&asserted, &["$ref"], place)?;
             return self.reference(reference, place, depth);
@@ -332,12 +336,10 @@ fn within_depth(depth: usize, place: &Place) -> InferenceResult<()> {
     Ok(())
 }
 
-/// Keywords that describe a value without constraining it. `nullable` comes from
-/// OpenAPI: the converter ignores it, so the reply holds the declared type and
-/// never `null`, which the client accepts too.
+/// Keywords that describe a value without changing which ones are valid.
 fn is_annotation(key: &str, value: &Value) -> bool {
     match key {
-        "nullable" => value.is_boolean(),
+        "nullable" => value == false,
         "title" | "description" => value.is_string(),
         "default" | "examples" => true,
         _ => false,
@@ -601,7 +603,9 @@ mod tests {
         .unwrap();
         assert_eq!(clients.len(), 16);
         for client in &clients {
-            strict(&client["schema"])
+            let format = ResponseFormat::from(json!({"type":"json_schema",
+                "json_schema":{"name":"r","strict":true,"schema":client["schema"]}}));
+            response_schema(&format)
                 .unwrap_or_else(|error| panic!("{}: {error}", client["source"]));
         }
     }

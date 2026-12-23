@@ -15,7 +15,8 @@ use std::{
 ///
 /// `Value` sorts object members, while a constrained reply writes its members
 /// in the order of the schema it is decoded with. This type reads as a `Value`
-/// and also keeps `json_schema.schema` in the order it arrived in.
+/// and also keeps `json_schema.schema` in the order it arrived in, with
+/// OpenAPI's `nullable` spelled in JSON Schema.
 ///
 /// It serializes as the sorted `Value`: plugins digest those bytes.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,7 +27,8 @@ pub struct ResponseFormat {
 
 impl ResponseFormat {
     /// Compact JSON of `json_schema.schema` with its members in client order,
-    /// or `None` when the format carries no schema.
+    /// or `None` when the format carries no schema. A type marked
+    /// `"nullable": true` reads as the list of that type and `"null"`.
     #[must_use]
     pub fn schema_json(&self) -> Option<&str> {
         self.schema_json.as_deref()
@@ -47,7 +49,11 @@ impl From<Value> for ResponseFormat {
         let schema_json = value
             .get("json_schema")
             .and_then(|format| format.get("schema"))
-            .map(Value::to_string);
+            .map(|schema| {
+                let mut schema = OrderedJson::from(schema.clone());
+                schema.spell_nullable();
+                Value::from(schema).to_string()
+            });
         Self { value, schema_json }
     }
 }
@@ -64,7 +70,11 @@ impl<'de> Deserialize<'de> for ResponseFormat {
         let schema_json = format
             .get("json_schema")
             .and_then(|format| format.get("schema"))
-            .map(serde_json::to_string)
+            .map(|schema| {
+                let mut schema = schema.clone();
+                schema.spell_nullable();
+                serde_json::to_string(&schema)
+            })
             .transpose()
             .map_err(D::Error::custom)?;
         Ok(Self {
@@ -77,6 +87,7 @@ impl<'de> Deserialize<'de> for ResponseFormat {
 /// JSON whose object members stay in document order. A repeated member keeps
 /// its first position and its last value, so the names are unique and the
 /// values are the ones `Value` holds for the same document.
+#[derive(Clone)]
 enum OrderedJson {
     Scalar(Value),
     Array(Vec<OrderedJson>),
@@ -91,6 +102,57 @@ impl OrderedJson {
         members
             .iter()
             .find_map(|(member, value)| (member == name).then_some(value))
+    }
+
+    /// Replaces `"type": T, "nullable": true` by `"type": [T, "null"]` in this
+    /// schema and the ones inside it. An `enum` still has to list `null`, as in
+    /// OpenAPI.
+    fn spell_nullable(&mut self) {
+        let Self::Object(members) = self else {
+            return;
+        };
+        for (name, value) in members.iter_mut() {
+            match (name.as_str(), value) {
+                ("items" | "additionalProperties", schema) => schema.spell_nullable(),
+                ("anyOf", Self::Array(schemas)) => {
+                    schemas.iter_mut().for_each(Self::spell_nullable);
+                }
+                ("properties" | "$defs" | "definitions", Self::Object(schemas)) => {
+                    schemas
+                        .iter_mut()
+                        .for_each(|(_, schema)| schema.spell_nullable());
+                }
+                _ => {}
+            }
+        }
+        let is_nullable = |(name, value): &(String, Self)| {
+            name == "nullable" && matches!(value, Self::Scalar(Value::Bool(true)))
+        };
+        if let Some(nullable) = members.iter().position(is_nullable)
+            && let Some((_, kind)) = members.iter_mut().find(|(name, _)| name == "type")
+            && let Self::Scalar(Value::String(name)) = kind
+        {
+            *kind = Self::Array(vec![
+                Self::Scalar(std::mem::take(name).into()),
+                Self::Scalar("null".into()),
+            ]);
+            members.remove(nullable);
+        }
+    }
+}
+
+impl From<Value> for OrderedJson {
+    fn from(value: Value) -> Self {
+        match value {
+            Value::Array(items) => Self::Array(items.into_iter().map(Self::from).collect()),
+            Value::Object(members) => Self::Object(
+                members
+                    .into_iter()
+                    .map(|(name, value)| (name, value.into()))
+                    .collect(),
+            ),
+            scalar => Self::Scalar(scalar),
+        }
     }
 }
 
@@ -225,6 +287,54 @@ mod tests {
             format["json_schema"]["schema"]["additionalProperties"],
             true
         );
+    }
+
+    #[test]
+    fn a_nullable_type_reads_as_a_list_of_types() {
+        let text = r#"{"type":"string","nullable":true}"#;
+        let list = r#"{"type":["string","null"]}"#;
+        for (sent, read) in [
+            (text, list),
+            (
+                r#"{"nullable":true,"minimum":0,"type":"integer","title":"t"}"#,
+                r#"{"minimum":0,"type":["integer","null"],"title":"t"}"#,
+            ),
+            (r#"{"items":T}"#, r#"{"items":L}"#),
+            (
+                r#"{"additionalProperties":T}"#,
+                r#"{"additionalProperties":L}"#,
+            ),
+            (r#"{"anyOf":[{},T]}"#, r#"{"anyOf":[{},L]}"#),
+            (
+                r#"{"properties":{"z":T,"nullable":T}}"#,
+                r#"{"properties":{"z":L,"nullable":L}}"#,
+            ),
+            (r#"{"$defs":{"A":T}}"#, r#"{"$defs":{"A":L}}"#),
+            (r#"{"definitions":{"A":T}}"#, r#"{"definitions":{"A":L}}"#),
+            // Values and types without a single name stay as sent.
+            (r#"{"default":T,"enum":[T]}"#, r#"{"default":T,"enum":[T]}"#),
+            (
+                r#"{"type":"string","nullable":false}"#,
+                r#"{"type":"string","nullable":false}"#,
+            ),
+            (
+                r#"{"anyOf":[T],"nullable":true}"#,
+                r#"{"anyOf":[L],"nullable":true}"#,
+            ),
+        ] {
+            let sent = sent.replace('T', text);
+            let read = read.replace('T', text).replace('L', list);
+            let body = format!(r#"{{"type":"json_schema","json_schema":{{"schema":{sent}}}}}"#);
+            let format = parse(&body);
+            assert_eq!(format.schema_json(), Some(read.as_str()));
+            let value: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(*format, value);
+            let read: Value = serde_json::from_str(&read).unwrap();
+            assert_eq!(
+                ResponseFormat::from(value).schema_json(),
+                Some(read.to_string().as_str())
+            );
+        }
     }
 
     #[test]
