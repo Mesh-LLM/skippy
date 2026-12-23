@@ -13,6 +13,7 @@ pub mod radix;
 pub mod resident;
 pub mod source;
 pub mod tier;
+pub mod turboquant;
 
 pub use config::{ResidentCacheConfig, SparseCheckpointPolicy};
 pub use identity::{
