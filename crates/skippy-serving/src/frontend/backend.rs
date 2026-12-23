@@ -683,6 +683,9 @@ impl StageOpenAiBackend {
             output.prompt_ms,
             output.predicted_ms,
         );
+        let (executed_prompt_tokens, executed_prompt_ms) = output.executed_prefill();
+        self.generation_service_estimator
+            .observe_executed_prefill(executed_prompt_tokens, executed_prompt_ms);
         let completed_tokens = work.prompt_tokens.saturating_add(work.decode_tokens);
         let executed_tokens =
             u64::from(output.suffix_prefill_tokens).saturating_add(work.decode_tokens);

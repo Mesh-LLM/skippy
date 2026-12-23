@@ -683,6 +683,18 @@ pub(in crate::frontend) struct GeneratedLogprobCandidate {
 }
 
 impl GeneratedText {
+    /// The prompt tokens the model ran, and the time it spent on them. Tokens
+    /// restored from a prefix cache, and the restore, are left out.
+    pub(in crate::frontend) fn executed_prefill(&self) -> (u32, f64) {
+        let tokens = if self.cached_prompt_tokens == 0 && self.suffix_prefill_tokens == 0 {
+            // Paths without a prefix cache report no suffix.
+            self.prompt_tokens
+        } else {
+            self.suffix_prefill_tokens
+        };
+        (tokens, self.prompt_ms - self.restore_ms)
+    }
+
     pub(in crate::frontend) fn usage(&self) -> Usage {
         Usage::new(self.prompt_tokens, self.completion_tokens)
             .with_cached_tokens(self.cached_prompt_tokens)

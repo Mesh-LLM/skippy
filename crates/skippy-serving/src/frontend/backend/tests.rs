@@ -419,6 +419,76 @@ fn text_with_a_nul_character_is_the_clients_error() {
     }
 }
 
+/// A finished generation with a prompt of 8,000 tokens, `cached` of them
+/// restored from a prefix cache, on a machine that runs 20 tokens per second.
+fn generated_after_restoring(cached: u32) -> GeneratedText {
+    let executed = 8_000 - cached;
+    let restore_ms = if cached == 0 { 0.0 } else { 30.0 };
+    GeneratedText {
+        prompt_tokens: 8_000,
+        completion_tokens: 10,
+        cache_status: "hit",
+        cached_prompt_tokens: cached,
+        matched_prefix_tokens: cached,
+        suffix_prefill_tokens: executed,
+        cache_hit_kind: None,
+        native_mtp_stats: Default::default(),
+        native_mtp_decode_telemetry: None,
+        verify_window_pipeline_stats: None,
+        speculative_stats: None,
+        prompt_ms: f64::from(executed) * 50.0 + restore_ms,
+        predicted_ms: 500.0,
+        queue_wait_ms: 0.0,
+        restore_ms,
+        split_prefix_cache: None,
+        text: String::new(),
+        finish_reason: FinishReason::Stop,
+        stop_sequence: None,
+        detokenize_ms: 0.0,
+        text_emit_ms: 0.0,
+        eog_check_ms: 0.0,
+        token_logprobs: None,
+        receipt: None,
+        activation_wire: None,
+        generation_stats: None,
+    }
+}
+
+#[test]
+fn cache_hits_do_not_lower_the_cold_prefill_estimate() {
+    let backend = hooks_test_backend(None);
+    let complete = |cached| {
+        backend.observe_generation_completed(
+            &generated_after_restoring(cached),
+            GenerationDemandObservation {
+                demand_epoch: 0,
+                queued_at_start: false,
+                waited_for_lane: false,
+                at_capacity_at_start: false,
+                started_at: Instant::now(),
+            },
+        );
+    };
+    let estimate = || {
+        backend
+            .generation_service_estimator
+            .estimated_prefill_ms(8_000)
+            .expect("a finished generation sets the estimate")
+    };
+
+    complete(0);
+    let cold = estimate();
+    assert!((cold - 400_000.0).abs() < 1.0, "{cold}");
+
+    // Ten follow-up turns that each run 100 new tokens, then one that runs none.
+    for _ in 0..10 {
+        complete(7_900);
+    }
+    complete(8_000);
+    let after_hits = estimate();
+    assert!((after_hits - cold).abs() < 1.0, "{after_hits}");
+}
+
 /// Construct a stage-zero embedded topology for non-chat admission tests.
 fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> InferenceBackendMode {
     let upstream_return_target =
