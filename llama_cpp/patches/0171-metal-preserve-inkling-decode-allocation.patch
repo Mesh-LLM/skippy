@@ -1,0 +1,141 @@
+From d0d7567ba497256b59532aa6064b5479c0702bbf Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 12:50:23 +1300
+Subject: [PATCH] fix(metal): preserve the Inkling decode buffer layout
+
+Keep prompt grouping out of the one-token clip and value projection
+schedule. Delay the vector attention and value rotation matches until
+buffers are allocated. This lets the final residual mix use the same
+normalization order as the original graph even at cache boundaries.
+---
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp | 16 +++++++++++
+ src/models/inkling2.cpp                   | 14 +++++++---
+ tests/test-metal-graph-optimize.cpp       | 34 ++++++++++++++++++++++-
+ 3 files changed, 59 insertions(+), 5 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index e3b75dba5..1f302004f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -1631,12 +1631,21 @@ static bool ggml_metal_fusion_check_sigmoid_mul(
+     return true;
+ }
+ 
++static bool ggml_metal_single_value_row(const ggml_tensor * norm) {
++    return norm->ne[0] == 128 && norm->ne[1] == 8 && norm->ne[2] == 1 && norm->ne[3] == 1;
++}
++
+ static bool ggml_metal_fusion_check_rms_fwht(
+         const ggml_metal_fusion * fusion, const ggml_tensor * const * nodes,
+         const ggml_cgraph * gf, const int * node_idxs, int idx, ggml_metal_fusion_mode mode) {
+     const ggml_tensor * norm = nodes[0];
+     const ggml_tensor * mm = nodes[1];
+     const ggml_tensor * x = norm->src[0];
++    // Keep vector decode in its original order. Match only at encode time
++    // if the rotation is adjacent and the allocated buffers are disjoint.
++    if (ggml_metal_single_value_row(norm) && mode != GGML_METAL_FUSION_FULL) {
++        return false;
++    }
+     if (norm->ne[0] != 128 || mm->ne[0] != 64 || mm->src[1]->op != GGML_OP_RESHAPE ||
+         mm->src[1]->src[0] != norm || !ggml_metal_op_mul_mat_use_fwht(mm, 0) ||
+         !ggml_is_contiguous(norm) || !ggml_is_contiguous(x) || x->type != GGML_TYPE_F32 ||
+@@ -2948,6 +2957,13 @@ void ggml_metal_fusion_add_alloc_deps(
+                 continue;
+             }
+             if (ggml_metal_fusion_match_raw_pattern(gf, i, fusion.ops_all)) {
++                // Vector attention and its value rotation are encode-time
++                // matches. Extending their inputs here changes whether the
++                // final depth mix can include RMS normalization during decode.
++                if ((fusion.id == GGML_METAL_FUSION_RMS_FWHT && ggml_metal_single_value_row(gf->nodes[i])) ||
++                    (fusion.id == GGML_METAL_FUSION_REL_ATTN && gf->nodes[i + 2]->src[0]->ne[1] == 1)) {
++                    continue;
++                }
+                 best = &fusion;
+                 best_raw = (int) fusion.ops_all.size();
+             }
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 5bc124333..afe98807c 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -395,9 +395,13 @@ ggml_tensor * llama_model_inkling2::graph::clip(ggml_tensor * cur, ggml_tensor *
+     }
+ 
+     // x*min(1, t/|x|) = t*x/max(|x|, t), and l2_norm(x, eps) = x/max(|x|, eps)
+-    // Expand Q and K with their cache rotations so the backend sees each clip
+-    // immediately before its reshape and Hadamard product.
+-    return ggml_scale(ctx0, ggml_l2_norm(ctx0, cur, threshold), threshold);
++    // Group prompt clips with their cache rotations. For decode keep the
++    // original projection order so the allocator can reuse the same rows.
++    ggml_tensor * res = ggml_scale(ctx0, ggml_l2_norm(ctx0, cur, threshold), threshold);
++    if (n_tokens == 1) {
++        ggml_build_forward_expand(gf, res);
++    }
++    return res;
+ }
+ 
+ // the normalized states of list, last first: [norm(l_n-1), ..., norm(l_0)]
+@@ -740,7 +744,9 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+         Kcur = clip(ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens), nullptr,           hparams.f_qk_clip);
+         Vcur = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens), hparams.f_norm_rms_eps);
+         Rcur = clip(Rcur, layer.attn_rel_clip, hparams.f_relative_clip);
+-        ggml_build_forward_expand(gf, Rcur);
++        if (n_tokens != 1) {
++            ggml_build_forward_expand(gf, Rcur);
++        }
+ 
+         if (!is_swa) {
+             Qcur = ggml_mul(ctx0, Qcur, tau);
+diff --git a/tests/test-metal-graph-optimize.cpp b/tests/test-metal-graph-optimize.cpp
+index e080f624a..f39c72480 100644
+--- a/tests/test-metal-graph-optimize.cpp
++++ b/tests/test-metal-graph-optimize.cpp
+@@ -321,13 +321,45 @@ static bool check_expert_situ() {
+     return ok;
+ }
+ 
++// A one-token value rotation can fuse after allocation. Packing it earlier
++// changes buffer reuse in the final residual mix.
++static bool check_value_rotation(int tokens) {
++    auto * ctx = graph_ctx();
++    auto * graph = ggml_new_graph(ctx);
++    auto * x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 128, 8, tokens);
++    auto * basis = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 64, 64);
++    auto * norm = ggml_rms_norm(ctx, x, norm_eps);
++    auto * out = ggml_mul_mat(ctx, basis, ggml_reshape_2d(ctx, norm, 64, 16*tokens));
++    ggml_mul_mat_set_hint(out, GGML_HINT_SRC0_IS_HADAMARD);
++    ggml_build_forward_expand(graph, out);
++
++    const int idxs[] = { node_index(graph, norm), node_index(graph, out) };
++    int n = 0;
++    const auto * f = ggml_metal_fusion_next(graph, idxs, 2, 0, GGML_METAL_FUSION_STRUCTURAL, &n);
++    const bool packed = f && ggml_metal_fusion_get_id(f) == GGML_METAL_FUSION_RMS_FWHT && n == 2;
++    struct deps {
++        ggml_tensor * x;
++        ggml_tensor * out;
++        bool live;
++    } seen = { x, out, false };
++    ggml_metal_fusion_add_alloc_deps(&seen, [](void * data, ggml_tensor * src, ggml_tensor * dst) {
++        auto & d = *static_cast<deps *>(data);
++        d.live |= src == d.x && dst == d.out;
++    }, graph);
++    const bool ok = packed == (tokens > 1) && seen.live == (tokens > 1);
++    ggml_free(ctx);
++    std::printf("value rotation scheduling for %d tokens: %s\n", tokens, ok ? "OK" : "FAIL");
++    return ok;
++}
++
+ int main() {
+     const std::vector<device_case> devices = {
+         { "native simdgroup matrices",       true,  true },
+         { "probed or no simdgroup matrices", false, true },
+     };
+     const int failures = run_pack_cases(devices) + (check_chained_pack_reader() ? 0 : 1) + run_row_independent_pack_cases() +
+-        (check_encoder_skips_weight_residual() ? 0 : 1) + (check_expert_situ() ? 0 : 1);
++        (check_encoder_skips_weight_residual() ? 0 : 1) + (check_expert_situ() ? 0 : 1) +
++        (check_value_rotation(1) ? 0 : 1) + (check_value_rotation(32) ? 0 : 1);
+ 
+     return failures == 0 ? 0 : 1;
+ }
+-- 
+2.54.0 (Apple Git-157)
+
