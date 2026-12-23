@@ -11,14 +11,17 @@ use std::time::Instant;
 use skippy_inference_api::{InferenceError, InferenceResult};
 
 use crate::frontend::generation::{LocalGeneration, StageOpenAiBackend, TokenControl};
+use crate::frontend::iteration_scheduler::{IterationScheduler, PendingRuntime};
 use crate::frontend::linear_proposal::{LinearProposalExecution, LinearProposalExecutionParams};
 use crate::frontend::speculative::InferenceSpeculativeStats;
 use crate::frontend::util::openai_backend_error;
+use crate::runtime_state::RuntimeState;
 
 use super::dflash_block_size::{
-    Acceptance, BlockCost, adaptive_enabled, choose_block, record_shared, record_shared_serial,
-    shared_model,
+    Acceptance, BlockCost, WindowSizing, adaptive_enabled, choose_block, record_shared,
+    record_shared_serial, shared_model, window_sizing,
 };
+use super::dflash_verify_rows::AdaptiveRows;
 use super::token_generation::DecodeState;
 
 /// Outcome of one DFlash block attempt.
@@ -48,11 +51,123 @@ const MAX_BACKOFF_TOKENS: usize = 64;
 const ADAPTIVE_PROBE_INTERVAL: usize = 16;
 const ADAPTIVE_PROBE_DRAFTS: usize = 2;
 
+/// Whether the next block is drafted while the tokens just decoded are handed
+/// to the caller, instead of after. On by default only for a draft that
+/// reports its confidence in each token (a DFlash2 selector), whose windows
+/// are sized after drafting. `SKIPPY_DFLASH_DRAFT_OVERLAP=0` drafts each
+/// block at the start of its own step, and `=1` overlaps for every draft
+/// whose windows are sized after drafting.
+fn draft_overlap(reports_confidences: bool) -> bool {
+    static SETTING: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    draft_overlap_by(
+        SETTING
+            .get_or_init(|| std::env::var("SKIPPY_DFLASH_DRAFT_OVERLAP").ok())
+            .as_deref(),
+        reports_confidences,
+    )
+}
+
+fn draft_overlap_by(setting: Option<&str>, reports_confidences: bool) -> bool {
+    match setting {
+        Some("0") => false,
+        Some("1") => true,
+        _ => reports_confidences,
+    }
+}
+
+/// A block queued to draft while the step before it emits its tokens.
+/// Dropping it unread, because its decision went stale or its request ended,
+/// skips the draft when it has not started yet. One that already ran is
+/// harmless: it only cut the draft back to its anchor, which a later rewind
+/// of the target or the next proposal cuts back further, and the scheduler
+/// runs it before anything queued after it, the session's release included.
+struct QueuedBlock {
+    pending: Option<PendingRuntime<Option<skippy_runtime::DFlashProposal>>>,
+    abandoned: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl QueuedBlock {
+    fn start(
+        scheduler: &IterationScheduler,
+        propose: impl FnOnce(
+            &mut RuntimeState,
+        ) -> InferenceResult<Option<skippy_runtime::DFlashProposal>>
+        + Send
+        + 'static,
+    ) -> InferenceResult<Self> {
+        let abandoned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let skip = std::sync::Arc::clone(&abandoned);
+        let pending = scheduler.start_runtime("dflash-propose", move |runtime| {
+            if skip.load(std::sync::atomic::Ordering::Acquire) {
+                return Ok(None);
+            }
+            propose(runtime)
+        })?;
+        Ok(Self {
+            pending: Some(pending),
+            abandoned,
+        })
+    }
+
+    fn wait(mut self) -> InferenceResult<Option<skippy_runtime::DFlashProposal>> {
+        self.pending.take().map_or(Ok(None), PendingRuntime::wait)
+    }
+}
+
+impl Drop for QueuedBlock {
+    fn drop(&mut self) {
+        self.abandoned
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The block that follows a verify window, drafted beside its emit: its
+/// anchor is the window's last committed token, and the request will have
+/// decoded `decoded_before` plus the committed tokens. `None` when the window
+/// commits nothing. Every row the window verified past that token was
+/// rejected, and sits at or after the anchor's position, which is where the
+/// draft drops its rows before it drafts.
+fn block_after_window(
+    predictions: &[i32],
+    decision: &crate::frontend::NativeMtpVerifyWindowDecision,
+    decoded_before: usize,
+) -> Option<(i32, usize)> {
+    let last = decision.commit_count.checked_sub(1)?;
+    let anchor = *predictions.get(last)?;
+    Some((anchor, decoded_before + decision.commit_count))
+}
+
+/// The draft decision for the step that starts at `anchor`, taken while the
+/// step before it emitted its tokens, and the block if one was started.
+struct NextDraft {
+    anchor: i32,
+    position: u64,
+    limit: usize,
+    started: Instant,
+    /// Time the tokens of the step before took to emit, when it measured it.
+    emit_micros: Option<f64>,
+    /// `None` when the step decodes plainly.
+    block: Option<QueuedBlock>,
+}
+
+impl NextDraft {
+    /// Whether this decision was taken for the step about to run.
+    fn is_for(&self, anchor: i32, position: u64, limit: usize) -> bool {
+        self.anchor == anchor && self.position == position && self.limit == limit
+    }
+}
+
 /// Request-local DFlash bounds and counters.
 pub(super) struct DFlashDecodeState {
     max_draft_tokens: usize,
+    next_draft: Option<NextDraft>,
     backoff: DFlashBackoff,
     adaptive: Option<AdaptiveBlocks>,
+    /// Sizes each window after its block is drafted. Never set together with
+    /// `adaptive`, which sizes the block before drafting it.
+    rows: Option<AdaptiveRows>,
+    /// Drafts the next block while a step emits; see [`draft_overlap`].
+    overlap: bool,
     pub(super) stats: InferenceSpeculativeStats,
 }
 
@@ -230,11 +345,33 @@ impl DFlashDecodeState {
         let dflash = request.speculative.dflash.as_ref()?;
         (speculation_admitted && !generation_hooks_active).then(|| Self {
             max_draft_tokens: dflash.max_draft_tokens.unwrap_or(usize::MAX),
+            next_draft: None,
             backoff: DFlashBackoff::default(),
-            adaptive: adaptive_enabled()
-                .then(|| AdaptiveBlocks::new(dflash.draft_model_path.clone())),
+            adaptive: None,
+            rows: None,
+            overlap: false,
             stats: InferenceSpeculativeStats::default(),
         })
+    }
+
+    /// Chooses how windows are sized, and whether blocks are drafted beside
+    /// the emit, for the attached draft. The defaults that size windows
+    /// after drafting and overlap the draft apply only to a draft that
+    /// reports its confidence in each token; every other draft keeps block
+    /// lengths chosen before drafting, with no overlap, unless the settings
+    /// ask otherwise.
+    fn for_draft(
+        mut self,
+        sizing: WindowSizing,
+        overlap: bool,
+        draft_model_path: &std::path::Path,
+    ) -> Self {
+        self.adaptive = (sizing == WindowSizing::BlockLength)
+            .then(|| AdaptiveBlocks::new(draft_model_path.to_path_buf()));
+        self.rows = (sizing == WindowSizing::VerifyRows)
+            .then(|| AdaptiveRows::new(draft_model_path.to_path_buf()));
+        self.overlap = overlap && self.rows.is_some();
+        self
     }
 
     /// The target verifies the anchor plus every draft in one batch, so a
@@ -297,14 +434,144 @@ impl StageOpenAiBackend {
             return Ok(None);
         };
         let scheduler_session_id = session_id.to_string();
-        let batch_size =
+        let (batch_size, reports_confidences) =
             self.iteration_scheduler
                 .execute_runtime("dflash-admission", move |runtime| {
-                    runtime
+                    let batch_size = runtime
                         .admit_session_batch_size(&scheduler_session_id)
+                        .map_err(openai_backend_error)?;
+                    Ok((batch_size, runtime.dflash_reports_confidences()))
+                })?;
+        let draft_model_path = request
+            .speculative
+            .dflash
+            .as_ref()
+            .map(|dflash| dflash.draft_model_path.as_path())
+            .unwrap_or(std::path::Path::new(""));
+        Ok(dflash
+            .for_draft(
+                window_sizing(reports_confidences),
+                draft_overlap(reports_confidences),
+                draft_model_path,
+            )
+            .capped_to_batch(batch_size))
+    }
+
+    /// Decides, as soon as a step has its tokens, whether the step after it
+    /// drafts, and starts that block so it runs while the tokens are emitted.
+    /// `anchor` is the last token the step commits and `decoded_tokens` the
+    /// request's count with it. Does nothing unless the request weighs
+    /// drafting block by block: other requests decide at the start of a step.
+    fn decide_next_dflash_draft(
+        &self,
+        request: &LocalGeneration<'_>,
+        session_id: &str,
+        dflash: Option<&mut DFlashDecodeState>,
+        anchor: i32,
+        decoded_tokens: usize,
+    ) {
+        let Some(dflash) = dflash else {
+            return;
+        };
+        dflash.next_draft = None;
+        if !dflash.overlap {
+            return;
+        }
+        let Some(rows) = dflash.rows.as_mut().filter(|rows| rows.weighs_blocks()) else {
+            return;
+        };
+        let remaining = (request.max_tokens as usize).saturating_sub(decoded_tokens);
+        let limit = dflash_block_limit(dflash.max_draft_tokens, remaining);
+        let Some(position) = request
+            .prompt_token_ids
+            .len()
+            .saturating_sub(1)
+            .checked_add(decoded_tokens)
+            .and_then(|position| u64::try_from(position).ok())
+            .filter(|_| limit > 0)
+        else {
+            return;
+        };
+        let started = Instant::now();
+        let block = if rows.wants_draft() {
+            let owned_session_id = session_id.to_string();
+            // The target may still hold rows past the anchor that the step
+            // is about to trim; the draft drops its copies of them first.
+            // A session already released is not active, so a block that
+            // outlives its request fails here and touches no lane.
+            match QueuedBlock::start(&self.iteration_scheduler, move |runtime| {
+                runtime
+                    .dflash_propose_at(&owned_session_id, anchor, position, limit)
+                    .map_err(openai_backend_error)
+            }) {
+                Ok(block) => Some(block),
+                // The step that follows decides again and reports the error.
+                Err(_) => return,
+            }
+        } else {
+            None
+        };
+        dflash.next_draft = Some(NextDraft {
+            anchor,
+            position,
+            limit,
+            started,
+            emit_micros: None,
+            block,
+        });
+    }
+
+    /// The plain-step form of [`Self::decide_next_dflash_draft`]: called with
+    /// the token a plain step decoded, before it is emitted.
+    pub(super) fn decide_dflash_draft_after_plain_step(
+        &self,
+        request: &LocalGeneration<'_>,
+        session_id: &str,
+        state: &mut DecodeState,
+    ) {
+        let (anchor, decoded_tokens) = (state.current, state.decoded_tokens);
+        self.decide_next_dflash_draft(
+            request,
+            session_id,
+            state.dflash.as_mut(),
+            anchor,
+            decoded_tokens,
+        );
+    }
+
+    /// The block for a step anchored at `anchor`, and the time it held the
+    /// request up: the one `decided` started, or else one drafted now.
+    fn dflash_block(
+        &self,
+        session_id: &str,
+        anchor: i32,
+        limit: usize,
+        decided: Option<NextDraft>,
+    ) -> InferenceResult<(Option<skippy_runtime::DFlashProposal>, f64)> {
+        let started = Instant::now();
+        if let Some(next) = decided
+            && let Some(block) = next.block
+        {
+            // The block ran beside the emit: only the rest of it held this
+            // request up.
+            let emit_micros = next
+                .emit_micros
+                .unwrap_or_else(|| next.started.elapsed().as_secs_f64() * 1_000_000.0);
+            let proposal = block.wait()?;
+            let compute_micros = proposal
+                .as_ref()
+                .map_or(0.0, |proposal| proposal.proposal_compute_us as f64);
+            return Ok((proposal, (compute_micros - emit_micros).max(0.0)));
+        }
+        let owned_session_id = session_id.to_string();
+        let proposal =
+            self.iteration_scheduler
+                .execute_runtime("dflash-propose", move |runtime| {
+                    runtime
+                        .dflash_propose(&owned_session_id, anchor, limit)
                         .map_err(openai_backend_error)
                 })?;
-        Ok(dflash.capped_to_batch(batch_size))
+        Ok((proposal, started.elapsed().as_secs_f64() * 1_000_000.0))
     }
 
     /// Drafts one DFlash block and commits its verified prefix.
@@ -324,8 +591,12 @@ impl StageOpenAiBackend {
         if let Some(adaptive) = dflash.adaptive.as_mut() {
             adaptive.finish_serial_step();
         }
-        // The adaptive chooser already weighs misses against serial steps.
-        if dflash.adaptive.is_none() && dflash.backoff.take_serial_token() {
+        if let Some(rows) = dflash.rows.as_mut() {
+            rows.begin_cycle(state.decoded_tokens);
+        }
+        // The adaptive choosers already weigh misses against serial steps.
+        if dflash.adaptive.is_none() && dflash.rows.is_none() && dflash.backoff.take_serial_token()
+        {
             return Ok(DFlashSpanProgress::NotUsed);
         }
         let max_draft_tokens = dflash.max_draft_tokens;
@@ -334,27 +605,6 @@ impl StageOpenAiBackend {
         if let Some(adaptive) = dflash.adaptive.as_mut() {
             limit = adaptive.next_drafts(limit);
         }
-        if limit == 0 {
-            return Ok(DFlashSpanProgress::NotUsed);
-        }
-        let propose_started = Instant::now();
-        let owned_session_id = session_id.to_string();
-        let anchor = state.current;
-        let proposal =
-            self.iteration_scheduler
-                .execute_runtime("dflash-propose", move |runtime| {
-                    runtime
-                        .dflash_propose(&owned_session_id, anchor, limit)
-                        .map_err(openai_backend_error)
-                })?;
-        let draft_micros = propose_started.elapsed().as_secs_f64() * 1_000_000.0;
-        if let Some(dflash) = state.dflash.as_mut() {
-            dflash.stats.draft_propose_ms += draft_micros / 1_000.0;
-        }
-        let Some(proposal) = proposal.filter(|proposal| !proposal.tokens.is_empty()) else {
-            return Ok(DFlashSpanProgress::NotUsed);
-        };
-
         // Prefill leaves the final prompt token undecoded; see the linear
         // proposal path for the shared position contract.
         let base_position = request
@@ -364,9 +614,55 @@ impl StageOpenAiBackend {
             .checked_add(state.decoded_tokens)
             .and_then(|position| u64::try_from(position).ok())
             .ok_or_else(|| InferenceError::backend("DFlash base position overflow"))?;
+        // The step before may have decided this one already, and started its
+        // block. A decision for another anchor is stale: its block is left
+        // to finish unread.
+        let decided = dflash
+            .next_draft
+            .take()
+            .filter(|next| next.is_for(state.current, base_position, limit));
+        let wants_draft = match &decided {
+            Some(next) => next.block.is_some(),
+            None => limit > 0 && dflash.rows.as_mut().is_none_or(|rows| rows.wants_draft()),
+        };
+        // A block is drafted whole or not at all; its window is sized below.
+        if limit == 0 || !wants_draft {
+            return Ok(DFlashSpanProgress::NotUsed);
+        }
+        let (proposal, draft_micros) =
+            self.dflash_block(session_id, state.current, limit, decided)?;
+        let mut verify_drafts = None;
+        if let Some(dflash) = state.dflash.as_mut() {
+            dflash.stats.draft_propose_ms += draft_micros / 1_000.0;
+            dflash.stats.draft_blocks += usize::from(
+                proposal
+                    .as_ref()
+                    .is_some_and(|proposal| !proposal.tokens.is_empty()),
+            );
+            if let (Some(rows), Some(proposal)) = (dflash.rows.as_mut(), proposal.as_ref()) {
+                rows.drafted(draft_micros);
+                let chosen = rows.rows_for(&proposal.confidences, proposal.tokens.len());
+                verify_drafts = Some(chosen.saturating_sub(1));
+            }
+        }
+        let Some(mut proposal) = proposal.filter(|proposal| !proposal.tokens.is_empty()) else {
+            return Ok(DFlashSpanProgress::NotUsed);
+        };
+        if let Some(drafts) = verify_drafts {
+            // No draft is worth a row: this token is a plain step.
+            if drafts == 0 {
+                return Ok(DFlashSpanProgress::NotUsed);
+            }
+            proposal.tokens.truncate(drafts);
+            if proposal.confidences.len() > drafts {
+                proposal.confidences.truncate(drafts);
+            }
+        }
+
         let mut verify_inputs = Vec::with_capacity(proposal.tokens.len() + 1);
         verify_inputs.push(state.current);
         verify_inputs.extend_from_slice(&proposal.tokens);
+        let decoded_before = state.decoded_tokens;
         let Some(execution) = self.execute_local_linear_proposal_inner(
             LinearProposalExecutionParams {
                 request_id: request.ids.request_id,
@@ -383,11 +679,35 @@ impl StageOpenAiBackend {
             &proposal.tokens,
             &verify_inputs,
             request.cancellation,
+            &mut |predictions, decision| {
+                let Some((anchor, decoded_tokens)) =
+                    block_after_window(predictions, decision, decoded_before)
+                else {
+                    return;
+                };
+                self.decide_next_dflash_draft(
+                    request,
+                    session_id,
+                    state.dflash.as_mut(),
+                    anchor,
+                    decoded_tokens,
+                );
+            },
             emit_token,
         )?
         else {
             return Ok(DFlashSpanProgress::NotUsed);
         };
+        let mut next_block_started = false;
+        if let Some(next) = state
+            .dflash
+            .as_mut()
+            .and_then(|dflash| dflash.next_draft.as_mut())
+        {
+            next.emit_micros = Some(execution.emit_elapsed_us as f64);
+            next_block_started = next.block.is_some();
+        }
+        let window_micros = window_verify_micros(&execution, next_block_started);
         if let Some(dflash) = state.dflash.as_mut() {
             let accepted = record_window(
                 &mut dflash.stats,
@@ -399,8 +719,17 @@ impl StageOpenAiBackend {
             if let Some(adaptive) = dflash.adaptive.as_mut() {
                 adaptive.record(
                     verify_inputs.len(),
-                    (execution.verification_elapsed_us + execution.repair_elapsed_us) as f64,
+                    window_micros,
                     draft_micros,
+                    proposal.tokens.len(),
+                    accepted,
+                );
+            }
+            if let Some(rows) = dflash.rows.as_mut() {
+                rows.verified(
+                    verify_inputs.len(),
+                    window_micros,
+                    &proposal.confidences,
                     proposal.tokens.len(),
                     accepted,
                 );
@@ -413,6 +742,19 @@ impl StageOpenAiBackend {
             Ok(DFlashSpanProgress::Continue)
         }
     }
+}
+
+/// What a verify window cost: its verification and its repair. A window
+/// whose step started the next block queues its repair behind that draft; the
+/// wait is the draft's time, counted there, so only the repair's own work
+/// joins the window.
+fn window_verify_micros(execution: &LinearProposalExecution, next_block_started: bool) -> f64 {
+    let repair_us = if next_block_started {
+        execution.repair_executed_us
+    } else {
+        execution.repair_elapsed_us
+    };
+    execution.verification_elapsed_us.saturating_add(repair_us) as f64
 }
 
 fn apply_committed_tokens(
@@ -447,6 +789,7 @@ fn apply_committed_tokens(
 mod tests {
     use super::*;
     use crate::frontend::NativeMtpVerifyWindowDecision;
+    use std::path::Path;
 
     #[test]
     fn serial_choices_pause_drafting_until_a_probe_is_due() {
@@ -500,8 +843,11 @@ mod tests {
     fn blocks_fit_the_target_batch_with_the_anchor() {
         let state = |max_draft_tokens| DFlashDecodeState {
             max_draft_tokens,
+            next_draft: None,
             backoff: DFlashBackoff::default(),
             adaptive: None,
+            rows: None,
+            overlap: false,
             stats: InferenceSpeculativeStats::default(),
         };
 
@@ -555,7 +901,9 @@ mod tests {
             position_after_verification: 0,
             canonical_position: 0,
             verification_elapsed_us: 2_000,
+            emit_elapsed_us: 0,
             repair_elapsed_us: 0,
+            repair_executed_us: 0,
             runtime_lock_wait_us: 0,
             runtime_lock_hold_us: 0,
             runtime_lock_acquires: 1,
@@ -578,5 +926,255 @@ mod tests {
         assert_eq!(stats.first_reject_position_sum, 3);
         assert_eq!(stats.primary_verify_tokens, 18);
         assert!((stats.primary_verify_elapsed_ms - 4.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn only_a_draft_that_scores_its_tokens_overlaps_by_default() {
+        assert!(draft_overlap_by(None, true));
+        assert!(!draft_overlap_by(None, false));
+        assert!(!draft_overlap_by(Some("0"), true));
+        assert!(draft_overlap_by(Some("1"), false));
+    }
+
+    fn admitted_state() -> DFlashDecodeState {
+        DFlashDecodeState {
+            max_draft_tokens: 15,
+            next_draft: None,
+            backoff: DFlashBackoff::default(),
+            adaptive: None,
+            rows: None,
+            overlap: false,
+            stats: InferenceSpeculativeStats::default(),
+        }
+    }
+
+    #[test]
+    fn a_draft_without_confidences_keeps_block_lengths_and_drafts_in_its_own_step() {
+        let path = Path::new("/test/no-confidences.gguf");
+        // Unset settings for a draft that reports no confidences: block
+        // lengths chosen before drafting, and no block drafted beside the
+        // emit, as before the row chooser.
+        let state = admitted_state().for_draft(
+            WindowSizing::BlockLength,
+            draft_overlap_by(None, false),
+            path,
+        );
+        assert!(state.adaptive.is_some());
+        assert!(state.rows.is_none());
+        assert!(!state.overlap);
+        // Overlap needs windows sized after drafting; asked for on block
+        // lengths, it stays off.
+        let state = admitted_state().for_draft(WindowSizing::BlockLength, true, path);
+        assert!(!state.overlap);
+        let state = admitted_state().for_draft(WindowSizing::VerifyRows, true, path);
+        assert!(state.rows.is_some() && state.adaptive.is_none() && state.overlap);
+        let state = admitted_state().for_draft(WindowSizing::Fixed, false, path);
+        assert!(state.rows.is_none() && state.adaptive.is_none() && !state.overlap);
+    }
+
+    #[test]
+    fn the_block_after_a_rejected_suffix_starts_where_the_serial_step_would() {
+        // A window at base 20 verifies [anchor, 11, 12, 13, 14]: the target
+        // accepts 11 and 12, predicts 99 where the draft said 13, and the
+        // rows of 13 and 14 are the rejected suffix.
+        let proposal = [11, 12, 13, 14];
+        let predictions = [11, 12, 99, 5, 6];
+        let decision = crate::frontend::classify_native_mtp_verify_window(
+            &proposal,
+            &predictions,
+            0,
+            64,
+            |_| Ok(false),
+        )
+        .unwrap();
+        assert_eq!(decision.commit_count, 3);
+        let decoded_before = 7;
+        let (anchor, decoded) =
+            block_after_window(&predictions, &decision, decoded_before).unwrap();
+        // Overlap off, the step after the window drafts from the session
+        // the window left: its last committed token, at the position after
+        // the committed tokens. The block drafted beside the emit has the
+        // same anchor, position and length, so it drafts the same block.
+        let committed = &predictions[..decision.commit_count];
+        assert_eq!(anchor, *committed.last().unwrap());
+        assert_eq!(decoded, decoded_before + committed.len());
+        let prompt_tokens = 14;
+        let position = (prompt_tokens - 1 + decoded) as u64;
+        let base = (prompt_tokens - 1 + decoded_before) as u64;
+        let decided = NextDraft {
+            anchor,
+            position,
+            limit: 8,
+            started: Instant::now(),
+            emit_micros: None,
+            block: None,
+        };
+        assert!(decided.is_for(anchor, position, 8));
+        // The window verified rows base..base+5; the ones the target keeps
+        // end right before the anchor's position, where the draft drops its
+        // rows before it drafts, so no rejected row survives into the block.
+        let kept_end = base + decision.commit_count as u64;
+        assert_eq!(position, kept_end);
+        assert!(base + proposal.len() as u64 >= position);
+
+        // A stop on the first committed token leaves the session at 11: the
+        // decision is for a later step and is never used.
+        assert!(!decided.is_for(11, base + 1, 8));
+    }
+
+    fn scheduler() -> IterationScheduler {
+        let config = skippy_protocol::StageConfig::default();
+        let runtime = std::sync::Arc::new(std::sync::Mutex::new(
+            RuntimeState::new_modelless_for_test(1),
+        ));
+        let telemetry = crate::telemetry::Telemetry::new(
+            None,
+            1,
+            config.clone(),
+            crate::telemetry::TelemetryLevel::Off,
+        );
+        IterationScheduler::new(runtime, &config, 8, true, None, telemetry).unwrap()
+    }
+
+    /// Holds the scheduler's worker until the returned sender is used.
+    fn hold_worker(scheduler: &IterationScheduler) -> std::sync::mpsc::SyncSender<()> {
+        let (release, held) = std::sync::mpsc::sync_channel::<()>(1);
+        let (started, running) = std::sync::mpsc::sync_channel::<()>(1);
+        drop(scheduler.start_runtime("hold", move |_| {
+            started.send(()).unwrap();
+            held.recv().unwrap();
+            Ok(())
+        }));
+        running.recv().unwrap();
+        release
+    }
+
+    #[test]
+    fn an_abandoned_block_that_has_not_started_never_drafts() {
+        let scheduler = scheduler();
+        let release = hold_worker(&scheduler);
+        let drafted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = std::sync::Arc::clone(&drafted);
+        let block = QueuedBlock::start(&scheduler, move |_| {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(None)
+        })
+        .unwrap();
+        // The request ended, or the next step was not the one decided for.
+        drop(block);
+        release.send(()).unwrap();
+        scheduler.execute_runtime("barrier", |_| Ok(())).unwrap();
+        assert_eq!(drafted.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_queued_block_runs_before_the_release_queued_after_it() {
+        let scheduler = scheduler();
+        let release = hold_worker(&scheduler);
+        let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let drafted = std::sync::Arc::clone(&order);
+        let block = QueuedBlock::start(&scheduler, move |_| {
+            drafted.lock().unwrap().push("propose");
+            Ok(Some(skippy_runtime::DFlashProposal::default()))
+        })
+        .unwrap();
+        let released = std::sync::Arc::clone(&order);
+        let waiter = std::thread::spawn({
+            let scheduler = scheduler.clone();
+            move || {
+                scheduler
+                    .execute_runtime("local-session-drop", move |_| {
+                        released.lock().unwrap().push("release");
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        });
+        // Let the release reach the queue behind the block.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        release.send(()).unwrap();
+        assert_eq!(block.wait().unwrap(), Some(Default::default()));
+        waiter.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), ["propose", "release"]);
+    }
+
+    #[test]
+    fn a_block_for_a_released_session_touches_no_lane() {
+        let scheduler = scheduler();
+        let block = QueuedBlock::start(&scheduler, |runtime| {
+            let proposal = runtime
+                .dflash_propose_at("released-session", 5, 9, 4)
+                .map_err(openai_backend_error);
+            assert_eq!(runtime.active_session_count(), 0);
+            proposal
+        })
+        .unwrap();
+        let error = block.wait().unwrap_err();
+        assert!(error.to_string().contains("not active"), "{error}");
+    }
+
+    #[test]
+    fn an_overlapped_window_keeps_its_repair_work_and_not_the_draft_ahead_of_it() {
+        const DRAFT: std::time::Duration = std::time::Duration::from_millis(60);
+        const REPAIR: std::time::Duration = std::time::Duration::from_millis(5);
+        let scheduler = scheduler();
+        let release = hold_worker(&scheduler);
+        // The next block is queued first, as the window's emit starts it.
+        let block = QueuedBlock::start(&scheduler, |_| {
+            std::thread::sleep(DRAFT);
+            Ok(None)
+        })
+        .unwrap();
+        let repair = std::thread::spawn({
+            let scheduler = scheduler.clone();
+            move || {
+                let timer = std::time::Instant::now();
+                let outcome = scheduler
+                    .execute_runtime_timed("linear-proposal-repair", |_| {
+                        std::thread::sleep(REPAIR);
+                        Ok(())
+                    })
+                    .unwrap();
+                (
+                    crate::frontend::linear_proposal::elapsed_us(timer),
+                    outcome.executed_us(),
+                )
+            }
+        });
+        // Let the repair reach the queue behind the block.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        release.send(()).unwrap();
+        block.wait().unwrap();
+        let (repair_elapsed_us, repair_executed_us) = repair.join().unwrap();
+        let draft_us = DRAFT.as_micros() as u64;
+        let repair_us = REPAIR.as_micros() as u64;
+        assert!(
+            repair_elapsed_us >= draft_us + repair_us,
+            "{repair_elapsed_us}"
+        );
+        assert!(repair_executed_us >= repair_us, "{repair_executed_us}");
+        assert!(repair_executed_us < draft_us, "{repair_executed_us}");
+
+        let mut window = execution(1, true, false);
+        window.repair_elapsed_us = repair_elapsed_us;
+        window.repair_executed_us = repair_executed_us;
+        let verify_us = window.verification_elapsed_us;
+        let overlapped = window_verify_micros(&window, true);
+        assert_eq!(overlapped, (verify_us + repair_executed_us) as f64);
+        assert!(overlapped >= (verify_us + repair_us) as f64);
+        assert!(overlapped < (verify_us + draft_us) as f64);
+        // Without a block ahead of it, the repair's wall time is its cost.
+        assert_eq!(
+            window_verify_micros(&window, false),
+            (verify_us + repair_elapsed_us) as f64
+        );
+    }
+
+    #[test]
+    fn a_window_without_repair_costs_its_verification() {
+        let window = execution(4, false, false);
+        let verify_us = window.verification_elapsed_us as f64;
+        assert_eq!(window_verify_micros(&window, true), verify_us);
+        assert_eq!(window_verify_micros(&window, false), verify_us);
     }
 }
