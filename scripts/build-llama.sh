@@ -612,6 +612,7 @@ if [[ "$LLAMA_STAGE_BUILD_TESTS" == "ON" ]]; then
     skippy-hardware-application-probe
     skippy-model-fixture-generator
     skippy-model-loader-accounting
+    skippy-mtmd-impl
     skippy-runtime-events-test
     skippy-sampling-history
     skippy-concurrent-sampling
