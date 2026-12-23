@@ -71,3 +71,4 @@
 0071-models-vectorize-dense-prompt-position-inputs.patch
 0072-models-batch-reclaimed-kv-cache-ranges.patch
 0073-inkling-cap-image-tokens-before-creating-patch-entries.patch
+0074-skippy-free-a-kept-sampler-before-a-decode-it-cannot-serve.patch

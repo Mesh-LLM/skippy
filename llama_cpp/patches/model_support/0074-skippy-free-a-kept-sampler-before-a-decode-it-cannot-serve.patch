@@ -1,0 +1,343 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 01:19:36 -0500
+Subject: [PATCH] skippy: free a lane's kept sampler before a decode it cannot
+ serve
+
+Reset keeps a greedy chat's backend sampler attached to its lane. A plain
+request configures its own sampler only at its first sample, after the decode,
+so the kept greedy chain processed the row and left no raw logits for it. The
+request replaced the chain and got no token.
+
+Each sampled decode now drops a chain that cannot serve the request before it
+decodes, and an external decode drops one that no request has configured.
+---
+ src/skippy/execution-batch.cpp               |   6 +-
+ src/skippy/execution-single.cpp              |  14 +-
+ src/skippy/sampling.cpp                      |  23 ++-
+ src/skippy/sampling_internal.h               |   2 +-
+ src/skippy/session.cpp                       |   5 +
+ src/skippy/tests/backend_sample_capacity.cpp | 160 +++++++++++++++++++
+ 6 files changed, 192 insertions(+), 18 deletions(-)
+
+diff --git a/src/skippy/execution-batch.cpp b/src/skippy/execution-batch.cpp
+index 5007e2609..e4adb6bda 100644
+--- a/src/skippy/execution-batch.cpp
++++ b/src/skippy/execution-batch.cpp
+@@ -395,10 +395,10 @@ enum skippy_status skippy_iteration_batch_sampled(
+                 return SKIPPY_STATUS_RUNTIME_ERROR;
+             }
+         } else if (requests[index].sample_last) {
+-            const enum skippy_status logprobs_status = skippy_retire_backend_sampling_for_logprobs(
++            const enum skippy_status sampling_status = skippy_prepare_decode_sampling(
+                     session, requests[index].sampling, out_error);
+-            if (logprobs_status != SKIPPY_STATUS_OK) {
+-                return logprobs_status;
++            if (sampling_status != SKIPPY_STATUS_OK) {
++                return sampling_status;
+             }
+         }
+     }
+diff --git a/src/skippy/execution-single.cpp b/src/skippy/execution-single.cpp
+index a698dae30..a10e3ade0 100644
+--- a/src/skippy/execution-single.cpp
++++ b/src/skippy/execution-single.cpp
+@@ -107,7 +107,7 @@ enum skippy_status skippy_decode_step_sampled(
+         *out_output_activation_bytes = 0;
+     }
+ 
+-    enum skippy_status status = skippy_retire_backend_sampling_for_logprobs(session, sampling, out_error);
++    enum skippy_status status = skippy_prepare_decode_sampling(session, sampling, out_error);
+     if (status != SKIPPY_STATUS_OK) {
+         return status;
+     }
+@@ -228,11 +228,11 @@ enum skippy_status skippy_decode_batch_sampled(
+             return SKIPPY_STATUS_UNSUPPORTED;
+         }
+         const skippy_sampling_config * request_sampling = sampling != nullptr ? sampling[i] : nullptr;
+-        const enum skippy_status logprobs_status =
+-                skippy_retire_backend_sampling_for_logprobs(session, request_sampling, out_error);
+-        if (logprobs_status != SKIPPY_STATUS_OK) {
++        const enum skippy_status sampling_status =
++                skippy_prepare_decode_sampling(session, request_sampling, out_error);
++        if (sampling_status != SKIPPY_STATUS_OK) {
+             llama_batch_free(batch);
+-            return logprobs_status;
++            return sampling_status;
+         }
+         const enum skippy_status settle_status = skippy_settle_inplace_verify_window(session, out_error);
+         if (settle_status != SKIPPY_STATUS_OK) {
+@@ -394,7 +394,7 @@ static enum skippy_status skippy_prefill_chunk_frame_impl(
+     }
+ 
+     if (request_logits) {
+-        status = skippy_retire_backend_sampling_for_logprobs(session, sampling, out_error);
++        status = skippy_prepare_decode_sampling(session, sampling, out_error);
+         if (status != SKIPPY_STATUS_OK) {
+             return status;
+         }
+@@ -601,7 +601,7 @@ enum skippy_status skippy_decode_step_frame_sampled(
+         return status;
+     }
+ 
+-    status = skippy_retire_backend_sampling_for_logprobs(session, sampling, out_error);
++    status = skippy_prepare_decode_sampling(session, sampling, out_error);
+     if (status != SKIPPY_STATUS_OK) {
+         return status;
+     }
+diff --git a/src/skippy/sampling.cpp b/src/skippy/sampling.cpp
+index b7aaee4ea..608467664 100644
+--- a/src/skippy/sampling.cpp
++++ b/src/skippy/sampling.cpp
+@@ -601,17 +601,26 @@ static bool skippy_sampling_config_supports_backend(
+     return skippy_sampling_is_greedy_equivalent(sampling);
+ }
+ 
+-enum skippy_status skippy_retire_backend_sampling_for_logprobs(
++// A backend sampler processes the row inside the decode, so one that cannot
++// serve this request has to leave the graph before the decode runs.
++enum skippy_status skippy_prepare_decode_sampling(
+         skippy_session * session,
+         const skippy_sampling_config * sampling,
+         skippy_error ** out_error) {
+-    if (session == nullptr || !session->sampling_backend_enabled ||
+-            !skippy_sampling_wants_logprobs(sampling)) {
++    if (session == nullptr || !session->sampling_backend_enabled) {
+         return SKIPPY_STATUS_OK;
+     }
+-    return skippy_retire_backend_sampling(session, out_error)
+-            ? SKIPPY_STATUS_OK
+-            : SKIPPY_STATUS_RUNTIME_ERROR;
++    if (skippy_sampling_wants_logprobs(sampling)) {
++        return skippy_retire_backend_sampling(session, out_error)
++                ? SKIPPY_STATUS_OK
++                : SKIPPY_STATUS_RUNTIME_ERROR;
++    }
++    if (!skippy_uses_session_sampler(session, sampling) &&
++            !skippy_sampling_chain_is_reusable_for(session, sampling)) {
++        // Reset kept the lane's previous chain; this request builds its own.
++        skippy_clear_chat_sampling(session);
++    }
++    return SKIPPY_STATUS_OK;
+ }
+ 
+ void skippy_refresh_backend_sampling(
+@@ -668,7 +677,7 @@ enum skippy_status skippy_prepare_verify_sampling(
+     }
+ 
+     if (skippy_sampling_wants_logprobs(sampling)) {
+-        return skippy_retire_backend_sampling_for_logprobs(session, sampling, out_error);
++        return skippy_prepare_decode_sampling(session, sampling, out_error);
+     }
+ 
+     try {
+diff --git a/src/skippy/sampling_internal.h b/src/skippy/sampling_internal.h
+index 4d30b2950..0869caa7f 100644
+--- a/src/skippy/sampling_internal.h
++++ b/src/skippy/sampling_internal.h
+@@ -61,7 +61,7 @@ std::vector<llama_logit_bias> skippy_add_vocab_suppress_token_biases(
+         int32_t suppress_token_count);
+ void skippy_refresh_backend_sampling(skippy_session * session, const skippy_sampling_config * sampling);
+ bool skippy_retire_backend_sampling(skippy_session * session, skippy_error ** out_error);
+-enum skippy_status skippy_retire_backend_sampling_for_logprobs(
++enum skippy_status skippy_prepare_decode_sampling(
+         skippy_session * session,
+         const skippy_sampling_config * sampling,
+         skippy_error ** out_error);
+diff --git a/src/skippy/session.cpp b/src/skippy/session.cpp
+index 98a3d4439..b310ea943 100644
+--- a/src/skippy/session.cpp
++++ b/src/skippy/session.cpp
+@@ -201,6 +201,11 @@ enum skippy_status skippy_session_begin_external_decode(
+         return status;
+     }
+     session->pending_activation_exports.clear();
++    // The caller's request brings its sampling only after the decode, so a chain
++    // reset kept from the lane's previous request must not process its row.
++    if (session->sampling_backend_enabled && session->chat_sampling_metadata.empty()) {
++        skippy_clear_chat_sampling(session);
++    }
+ 
+     g_skippy_external_decode_session = session;
+ 
+diff --git a/src/skippy/tests/backend_sample_capacity.cpp b/src/skippy/tests/backend_sample_capacity.cpp
+index 91bc3181c..16f8f02f4 100644
+--- a/src/skippy/tests/backend_sample_capacity.cpp
++++ b/src/skippy/tests/backend_sample_capacity.cpp
+@@ -258,6 +258,165 @@ llama_token decode_one_sampled(skippy_session * session, llama_token token, cons
+     return predicted;
+ }
+ 
++llama_token prefill_two_sampled(skippy_session * session, const skippy_sampling_config & sampling) {
++    const llama_token tokens[] = {1, 2};
++    llama_token predicted = LLAMA_TOKEN_NULL;
++    size_t bytes = 0;
++    skippy_error * error = nullptr;
++    const auto status = skippy_prefill_chunk_frame_sampled(session, tokens, 2, &sampling,
++            nullptr, nullptr, nullptr, nullptr, 0, &bytes, &predicted, &error);
++    ok(status, error);
++    return predicted;
++}
++
++llama_token decode_one_frame_sampled(skippy_session * session, const skippy_sampling_config & sampling) {
++    llama_token predicted = LLAMA_TOKEN_NULL;
++    size_t bytes = 0;
++    skippy_error * error = nullptr;
++    const auto status = skippy_decode_step_frame_sampled(session, 1, &sampling,
++            nullptr, nullptr, nullptr, nullptr, 0, &bytes, &predicted, &error);
++    ok(status, error);
++    return predicted;
++}
++
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
++llama_token decode_legacy_batch_sampled(skippy_session * session, const skippy_sampling_config & sampling) {
++    const llama_token token = 1;
++    const skippy_sampling_config * config = &sampling;
++    llama_token predicted = LLAMA_TOKEN_NULL;
++    skippy_error * error = nullptr;
++    const auto status = skippy_decode_batch_sampled(
++            &session, &token, &config, 1, &predicted, 1, &error);
++    ok(status, error);
++    return predicted;
++}
++#pragma GCC diagnostic pop
++
++llama_token verify_two_sampled(skippy_session * session, const skippy_sampling_config & sampling) {
++    return verify_sampled_window(session, {1, 2}, sampling).back();
++}
++
++llama_token iterate_two_sampled(skippy_session * session, const skippy_sampling_config & sampling) {
++    const llama_token tokens[] = {1, 2};
++    skippy_iteration_request request{};
++    request.session = session;
++    request.token_ids = tokens;
++    request.token_count = 2;
++    request.sampling = &sampling;
++    request.sample_last = true;
++    size_t index = 0;
++    size_t count = 0;
++    llama_token predicted = LLAMA_TOKEN_NULL;
++    skippy_error * error = nullptr;
++    const auto status = skippy_iteration_batch_sampled(&request, 1,
++            nullptr, nullptr, nullptr, nullptr, &index, &predicted, 1, &count, &error);
++    ok(status, error);
++    return predicted;
++}
++
++// The caller decodes the prompt itself, as a media prefill does.
++llama_token decode_two_externally(skippy_session * session, const skippy_sampling_config & sampling) {
++    skippy_error * error = nullptr;
++    ok(skippy_session_begin_external_decode(session, &error), error);
++    llama_batch batch = llama_batch_init(2, 0, 1);
++    batch.n_tokens = 2;
++    for (int row = 0; row < 2; ++row) {
++        batch.token[row] = 1 + row;
++        batch.pos[row] = row;
++        batch.n_seq_id[row] = 1;
++        batch.seq_id[row][0] = session->seq_id;
++        batch.logits[row] = row == 1;
++    }
++    CHECK(session->ctx->decode(batch) == 0);
++    llama_batch_free(batch);
++    error = nullptr;
++    ok(skippy_session_end_external_decode(session, &error), error);
++    error = nullptr;
++    ok(skippy_session_set_position(session, 2, &error), error);
++    llama_token predicted = LLAMA_TOKEN_NULL;
++    error = nullptr;
++    ok(skippy_session_sample_current(session, &sampling, &predicted, &error), error);
++    return predicted;
++}
++
++// Reset keeps a greedy chat's in-graph sampler attached to the lane. A plain
++// request never configures its sampler before it decodes, so the row it samples
++// must match the one a lane without a kept sampler gives.
++void plain_request_after_greedy_chat(skippy_session * chat_lane, skippy_session * plain_lane) {
++    const auto chat = greedy();
++    const auto greedy_chat_then_reset = [&] {
++        skippy_error * error = nullptr;
++        ok(skippy_session_configure_chat_sampling(
++                chat_lane, &chat, "{\"grammar\":\"\"}", 0, &error), error);
++        prefill(chat_lane);
++        decode_one_sampled(chat_lane, 3, chat);
++        CHECK(chat_lane->sampling_backend_enabled);
++        error = nullptr;
++        ok(skippy_session_reset(chat_lane, &error), error);
++    };
++    const auto decode_step = [](skippy_session * session, const skippy_sampling_config & sampling) {
++        return decode_one_sampled(session, 1, sampling);
++    };
++    using sampled_request = llama_token (*)(skippy_session *, const skippy_sampling_config &);
++    const sampled_request requests[] = {
++        decode_step, decode_one_frame_sampled, prefill_two_sampled, decode_legacy_batch_sampled,
++        iterate_two_sampled, verify_two_sampled, decode_two_externally,
++    };
++    for (const auto request : requests) {
++        for (const auto & sampling : {stochastic(42), greedy()}) {
++            greedy_chat_then_reset();
++            const llama_token predicted = request(chat_lane, sampling);
++            CHECK(valid_token(chat_lane, predicted));
++            CHECK(predicted == request(plain_lane, sampling));
++            for (auto * lane : {chat_lane, plain_lane}) {
++                skippy_error * error = nullptr;
++                ok(skippy_session_reset(lane, &error), error);
++            }
++            CHECK(!plain_lane->sampling_backend_enabled);
++        }
++    }
++
++    // A plain greedy request keeps the sampler and needs no scheduler reserve.
++    greedy_chat_then_reset();
++    const auto reserves = chat_lane->ctx->get_sched_reserve_count();
++    prefill_two_sampled(chat_lane, chat);
++    decode_one_sampled(chat_lane, 3, chat);
++    CHECK(chat_lane->sampling_backend_enabled);
++    CHECK(chat_lane->ctx->get_sched_reserve_count() == reserves);
++    skippy_error * error = nullptr;
++    ok(skippy_session_reset(chat_lane, &error), error);
++
++    // A chat in progress on the other lane keeps its sampler when a plain
++    // request in the same decode drops the kept one.
++    greedy_chat_then_reset();
++    ok(skippy_session_configure_chat_sampling(
++            plain_lane, &chat, "{\"grammar\":\"\"}", 0, &error), error);
++    decode_one_sampled(plain_lane, 1, chat);
++    const auto sampling = stochastic(42);
++    const llama_token tokens[] = {1, 2};
++    std::array<skippy_iteration_request, 2> batch{};
++    batch[0].session = chat_lane;
++    batch[0].token_ids = &tokens[0];
++    batch[0].token_count = 1;
++    batch[0].sampling = &sampling;
++    batch[0].sample_last = true;
++    batch[1] = batch[0];
++    batch[1].session = plain_lane;
++    batch[1].token_ids = &tokens[1];
++    batch[1].sampling = &chat;
++    std::array<size_t, 2> indexes{};
++    std::array<llama_token, 2> predicted{};
++    size_t count = 0;
++    ok(skippy_iteration_batch_sampled(batch.data(), batch.size(), nullptr, nullptr, nullptr, nullptr,
++            indexes.data(), predicted.data(), predicted.size(), &count, &error), error);
++    CHECK(count == 2 && valid_token(chat_lane, predicted[0]));
++    CHECK(predicted[1] == llama_get_sampled_token_ith(plain_lane->ctx, 1));
++    CHECK(!chat_lane->sampling_backend_enabled && plain_lane->sampling_backend_enabled);
++    ok(skippy_session_reset(chat_lane, &error), error);
++    ok(skippy_session_reset(plain_lane, &error), error);
++}
++
+ void trim_to(skippy_session * session, uint64_t pos) {
+     skippy_error * error = nullptr;
+     ok(skippy_trim_session(session, pos, &error), error);
+@@ -748,6 +907,7 @@ int main(int argc, char ** argv) {
+     CHECK(model->ctx->get_cparams().n_outputs_max_per_seq == 1);
+     auto * a = create(model);
+     auto * b = create(model);
++    plain_request_after_greedy_chat(a, b);
+     prefill(a);
+     prefill(b);
+     sampled_multirow(a, b);
+-- 
+2.54.0 (Apple Git-157)
+
