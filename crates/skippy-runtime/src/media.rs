@@ -215,12 +215,19 @@ pub struct TokenizedMedia {
     chunks: MediaChunks,
     _bitmaps: Vec<MediaBitmap>,
     token_count: usize,
+    position_count: usize,
 }
 
 impl TokenizedMedia {
     /// The KV cells the prompt fills, for its text and its media together.
     pub fn token_count(&self) -> usize {
         self.token_count
+    }
+
+    /// The positions the prompt takes in the context window. An image can take
+    /// fewer positions than cells.
+    pub fn position_count(&self) -> usize {
+        self.position_count
     }
 }
 
@@ -302,12 +309,15 @@ fn tokenize_media(
     if token_count == 0 {
         return Err(anyhow!("multimodal prompt produced no tokens"));
     }
+    let position_count = usize::try_from(unsafe { skippy_ffi::mtmd_helper_get_n_pos(chunks.raw) })
+        .context("multimodal position count is negative")?;
     Ok(TokenizedMedia {
         _bitmap_ptrs: bitmap_ptrs,
         _prompt: prompt,
         chunks,
         _bitmaps: bitmaps,
         token_count,
+        position_count,
     })
 }
 

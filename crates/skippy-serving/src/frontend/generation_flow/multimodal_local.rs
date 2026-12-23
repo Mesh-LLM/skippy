@@ -45,11 +45,38 @@ pub(super) fn tokenize_media_with_room(
     let media = runtime
         .tokenize_media(&prompt.text, &prompt.media)
         .map_err(openai_media_error)?;
+    make_room_for_media(
+        runtime,
+        kv,
+        session_id,
+        media.token_count(),
+        media.position_count(),
+    )?;
+    Ok(media)
+}
+
+/// Evict the resident prefixes that hold the `cells` a media prompt needs. A
+/// prompt past its context window or the whole pool is refused first: it would
+/// empty the cache of other conversations and still fail.
+pub(in crate::frontend) fn make_room_for_media(
+    runtime: &mut RuntimeState,
+    kv: Option<&KvStageIntegration>,
+    session_id: &str,
+    cells: usize,
+    positions: usize,
+) -> InferenceResult<()> {
+    context_budget_completion_tokens(positions, runtime.context_tokens_per_lane() as usize)?;
+    let pool_cells = runtime.kv_pool_tokens() as usize;
+    if cells > pool_cells {
+        return Err(InferenceError::context_length_exceeded(format!(
+            "request requires {cells} KV tokens but the runtime pool holds {pool_cells}"
+        )));
+    }
     if let Some(kv) = kv {
-        kv.evict_resident_prefix_for_media(runtime, session_id, media.token_count() as u64)
+        kv.evict_resident_prefix_for_media(runtime, session_id, cells as u64)
             .map_err(openai_backend_error)?;
     }
-    Ok(media)
+    Ok(())
 }
 
 impl StageOpenAiBackend {

@@ -1,5 +1,6 @@
 use super::support::*;
 use super::*;
+use crate::frontend::generation_flow::make_room_for_media;
 
 #[test]
 fn proactive_eviction_attrs_are_bounded_and_request_free() {
@@ -204,6 +205,51 @@ fn resident_capacity_yields_the_cells_promised_to_admitted_generations() {
     assert!(decision.admitted);
     assert_eq!(decision.request_tokens, 128);
     assert_eq!(decision.evicted_entries, 1);
+}
+
+/// Five finished conversations keep 8,160 of the pool's 8,192 cells.
+fn pool_of_finished_conversations() -> (KvStageIntegration, crate::runtime_state::RuntimeState) {
+    let config = prefix_cache_test_config();
+    let kv = KvStageIntegration::from_test_state(&config, skippy_runtime::ModelStateKind::Dense)
+        .unwrap()
+        .expect("resident prefix cache enabled");
+    for index in 0..5 {
+        let mut base = prefix_cache_test_base();
+        base.chat_template_id = Some(format!("finished-{index}"));
+        let tokens = (0..1_632).collect::<Vec<_>>();
+        seed_resident_prefix(&kv, &kv.prefill_identity(&config, &base, 0, &tokens));
+    }
+    let runtime = crate::runtime_state::RuntimeState::new_modelless_with_capacity_for_test(
+        config.lane_count,
+        8_192,
+    );
+    (kv, runtime)
+}
+
+#[test]
+fn a_media_prompt_evicts_the_cells_it_needs() {
+    let (kv, mut runtime) = pool_of_finished_conversations();
+
+    make_room_for_media(&mut runtime, Some(&kv), "image", 1_024, 1_024).unwrap();
+
+    assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 4);
+}
+
+#[test]
+fn a_media_prompt_that_can_never_fit_evicts_nothing() {
+    let (kv, mut runtime) = pool_of_finished_conversations();
+
+    // More cells than the pool, then more positions than the context window.
+    for (cells, positions) in [(8_193, 64), (8_192, 8_193)] {
+        let error = make_room_for_media(&mut runtime, Some(&kv), "image", cells, positions)
+            .expect_err("the prompt cannot fit");
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            unsupported_code(error).as_deref(),
+            Some("context_length_exceeded")
+        );
+        assert_eq!(kv.radix.lock().unwrap().stats().resident_entries, 5);
+    }
 }
 
 #[test]

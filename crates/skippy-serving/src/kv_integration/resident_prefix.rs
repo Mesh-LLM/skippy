@@ -625,9 +625,9 @@ impl KvStageIntegration {
         })
     }
 
-    /// Evict the resident prefixes that hold the cells a media prompt of
-    /// `tokens` needs, and no more. The native prefill reports a prompt that
-    /// does not fit even then.
+    /// Evict resident prefixes until a media prompt of `tokens` cells fits. The
+    /// caller has refused a prompt larger than the pool. The native prefill
+    /// reports one that does not fit beside the active sessions.
     pub fn evict_resident_prefix_for_media(
         &self,
         runtime: &mut RuntimeState,
@@ -983,8 +983,6 @@ mod proactive_eviction_tests {
 
         assert_eq!(evicted(8), 0, "the free cells are enough");
         assert_eq!(evicted(12), 1, "four cells are missing");
-        // The native prefill reports a prompt that is larger than the pool.
-        assert_eq!(evicted(40), 2);
     }
 
     #[test]
