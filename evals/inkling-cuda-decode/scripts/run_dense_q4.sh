@@ -45,6 +45,8 @@ EOF
   log "fallbacks:"; grep -c 'falling back' "$OUT/quantize-dense.log"
   ls -la "$M0" "$M1"
 fi
+# the few-row MMQ down-projection tail is off in the arms unless DENSE_TAIL_OFF=0 (the env switch is presence-based)
+TAIL_OFF_ENV=""; [[ "${DENSE_TAIL_OFF:-1}" == 1 ]] && TAIL_OFF_ENV="GGML_CUDA_MMQ_FEW_TAIL_OFF=1"
 resolve() { case "$1" in base) echo "$M0";; dense) echo "$M1";; q8) echo "$D_Q8";; q4mix) echo "$D_Q4";; *) echo "$1";; esac; }
 IFS=';' read -r -a ARMS <<< "${DENSE_ARMS:-base|q8|;dense|q8|;dense|q4mix|}"
 for spec in "${ARMS[@]}"; do
@@ -53,7 +55,7 @@ for spec in "${ARMS[@]}"; do
   [[ -n "$envs" ]] && tag="$tag-$(echo "$envs" | tr ' =.' '___' | tr -c 'A-Za-z0-9_-' '_' | cut -c1-60)"
   [[ -s "$m" ]] || { log "missing target $m"; exit 1; }; [[ -s "$dr" ]] || { log "missing drafter $dr"; exit 1; }
   rm -f "$OUT/serve.txt"; log "arm $tag"
-  SERVE_MODEL="$m" SERVE_DRAFT="$dr" SERVE_RELEASE=1 SERVE_SKIP_OFF=1 SERVE_ROUNDS="${DENSE_ROUNDS:-1}" SERVE_REPEATS="${DENSE_REPEATS:-3}" INKLING_PROMPTS="${DENSE_PROMPTS:-wide}"     SERVE_DFLASH_ENVS="SKIPPY_DFLASH_CHOOSER=0 LLAMA_GRAPH_SLOTS=8 LLAMA_GRAPH_SLOTS_MIN_NODES=0 GGML_CUDA_MMQ_FEW_TAIL_OFF=1 ${DENSE_EXTRA_ENV:-DEFAULT=1} ${envs:-DEFAULT=1}"     bash "$HERE/run_serve.sh"
+  SERVE_MODEL="$m" SERVE_DRAFT="$dr" SERVE_RELEASE=1 SERVE_SKIP_OFF=1 SERVE_ROUNDS="${DENSE_ROUNDS:-1}" SERVE_REPEATS="${DENSE_REPEATS:-3}" INKLING_PROMPTS="${DENSE_PROMPTS:-wide}"     SERVE_DFLASH_ENVS="SKIPPY_DFLASH_CHOOSER=0 LLAMA_GRAPH_SLOTS=8 LLAMA_GRAPH_SLOTS_MIN_NODES=0 ${TAIL_OFF_ENV} ${DENSE_EXTRA_ENV:-DEFAULT=1} ${envs:-DEFAULT=1}"     bash "$HERE/run_serve.sh"
   [[ -s "$OUT/serve.txt" ]] && cp "$OUT/serve.txt" "$OUT/serve-$tag.txt"
 done
 log done
