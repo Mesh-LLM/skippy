@@ -13,21 +13,22 @@ M="$MODELS/Inkling-2-Mini-${INKLING_QUANT:-UD-Q4_K_M}.gguf"; D="$MODELS/Inkling-
 PORT=19420; BASE="http://127.0.0.1:$PORT"
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 timeout 2400 env INKLING_MODEL_DIR="$MODELS" INKLING_STAGE_DRAFT=1 bash "$HERE/stage_model.sh" || exit 1
-# PROF_RELEASE=1 (default): the optimized Rust frontend, the one the benchmarks use
+# `just build` makes the native runtime bundle the server loads (target/debug/native-runtimes) as well as
+# the debug CLI; PROF_RELEASE=1 (default) then adds the optimized Rust frontend the benchmarks use.
+(cd "$SR" && just build backend=cuda cuda_arch=121) >"$OUT/just-build.log" 2>&1 || { grep -m 20 error "$OUT/just-build.log"; tail -n 20 "$OUT/just-build.log"; exit 1; }
+SKIPPY_BIN="$SR/target/debug/skippy"
 if [[ "${PROF_RELEASE:-1}" == 1 ]]; then
   log "release build of the CLI"
   (cd "$SR" && cargo build --release --locked -p skippy-cli --features dynamic-native-runtime) >"$OUT/cargo-release.log" 2>&1 || { grep -m 20 error "$OUT/cargo-release.log"; exit 1; }
   SKIPPY_BIN="$SR/target/release/skippy"
-else
-  (cd "$SR" && just build backend=cuda cuda_arch=121) >"$OUT/just-build.log" 2>&1 || { grep -m 20 error "$OUT/just-build.log"; exit 1; }
-  SKIPPY_BIN="$SR/target/debug/skippy"
 fi
 export ${PROF_ENV:-"SKIPPY_DFLASH_CHOOSER=0 LLAMA_GRAPH_SLOTS=8 LLAMA_GRAPH_SLOTS_MIN_NODES=0"}
 "$SKIPPY_BIN" --runtime-bundle "$SR/target/debug/native-runtimes" serve --model-path "$M" --model-id inkling-2-mini \
   --ctx-size 16384 --n-gpu-layers 999 --bind-addr "127.0.0.1:$PORT" --generation-concurrency 1 --startup-timeout-secs 1500 \
   --speculative-strategy dflash --draft-model-path "$D" >"$OUT/srv.out" 2>"$OUT/srv.err" &
 SP=$!; trap 'kill -INT $SP 2>/dev/null' EXIT
-for i in $(seq 1 1800); do curl -sf -m 5 "$BASE/v1/models" >/dev/null 2>&1 && break; sleep 1; done
+for i in $(seq 1 1800); do curl -sf -m 5 "$BASE/v1/models" >/dev/null 2>&1 && break; kill -0 $SP 2>/dev/null || break; sleep 1; done
+kill -0 $SP 2>/dev/null || { log "server pid $SP is gone"; tail -n 5 "$OUT/srv.out" "$OUT/srv.err" | cut -c1-300; ps -ef | grep -E 'skippy|llama' | grep -v grep | head; exit 1; }
 # warm-up request before the profile
 curl -sf -m 300 "$BASE/v1/chat/completions" -H 'content-type: application/json' \
   -d '{"model":"inkling-2-mini","messages":[{"role":"user","content":"Say hi."}],"max_tokens":32,"temperature":0}' >/dev/null
