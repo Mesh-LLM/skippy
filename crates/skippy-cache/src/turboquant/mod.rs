@@ -18,7 +18,8 @@ mod samples;
 mod value;
 
 pub use archive::{
-    ARCHIVE_MAGIC, ARCHIVE_VERSION, TurboQuantArchive, decode_page, encode_page, validate_archive,
+    ARCHIVE_MAGIC, ARCHIVE_VERSION, TurboQuantArchive, decode_page, decode_page_tokens,
+    encode_page, validate_archive,
 };
 
 /// Segment codec name stamped into L3 manifests.

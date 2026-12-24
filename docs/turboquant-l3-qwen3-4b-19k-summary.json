@@ -1,40 +1,6 @@
 {
-  "evaluation": "lossy L3 KV archive codecs against the exact native KV page",
-  "measured_on": "2026-12-24",
   "branch": "feat/turbo4-l3-codec",
   "build_profile": "ci-perf",
-  "command": "skippy-correctness state-handoff --state-payload-kind kv-recurrent --prefix-token-count 19000 --cache-hit-repeats 3 [--cachegen-gate | --turboquant-gate]",
-  "hardware": {
-    "host": "Apple M5 Max",
-    "memory_gib": 128,
-    "backend": "Metal"
-  },
-  "model": {
-    "model_id": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M",
-    "gguf_sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
-    "layers": 36,
-    "kv_channels": 1024
-  },
-  "workload": {
-    "prefix_tokens": 19000,
-    "continuation_steps": 64,
-    "cache_type_k": "f16",
-    "cache_type_v": "f16",
-    "kv_page_tokens": 19001
-  },
-  "turboquant_codec": {
-    "current": "layers converted in parallel across the cores, half floats written by the hardware conversion on AArch64",
-    "superseded": "every layer converted in sequence on one thread, half floats written in software"
-  },
-  "native_kv_page": {
-    "state_bytes": 2801664000,
-    "cache_hit_speedup": 66.00453616487265,
-    "recompute_total_ms": 10273.037667,
-    "cache_hit_total_ms": 155.64138866666667,
-    "export_ms": 255.503166,
-    "import_ms": 140.602916,
-    "decode_ms": 16.381458000000002
-  },
   "cachegen_gate": {
     "codec": "cachegen",
     "passed": true,
@@ -76,7 +42,113 @@
     "min_token_agreement": 0.95,
     "max_p99_decode_regression": 0.05
   },
+  "command": "skippy-correctness state-handoff --state-payload-kind kv-recurrent --prefix-token-count 19000 --cache-hit-repeats 3 [--cachegen-gate | --turboquant-gate]",
+  "evaluation": "lossy L3 KV archive codecs against the exact native KV page",
+  "hardware": {
+    "host": "Apple M5 Max",
+    "memory_gib": 128,
+    "backend": "Metal"
+  },
+  "measured_on": "2026-12-24",
+  "model": {
+    "model_id": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M",
+    "gguf_sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+    "layers": 36,
+    "kv_channels": 1024
+  },
+  "native_kv_page": {
+    "state_bytes": 2801664000,
+    "cache_hit_speedup": 66.00453616487265,
+    "recompute_total_ms": 10273.037667,
+    "cache_hit_total_ms": 155.64138866666667,
+    "export_ms": 255.503166,
+    "import_ms": 140.602916,
+    "decode_ms": 16.381458000000002
+  },
+  "turboquant_codec": {
+    "current": "layers converted in parallel across the cores, half floats written by the hardware conversion on AArch64",
+    "superseded": "every layer converted in sequence on one thread, half floats written in software"
+  },
   "turboquant_gate": {
+    "codec": "turboquant",
+    "passed": true,
+    "failure_reasons": [],
+    "restore_path": "host-decode+native-page-import",
+    "cache_type_k": "f16",
+    "cache_type_v": "f16",
+    "continuation_steps": 64,
+    "native_storage_bytes": 2801664000,
+    "archive_storage_bytes": 1105344080,
+    "compression_ratio": 0.3945312785544591,
+    "tile_count": null,
+    "decoded_page_key_nmse": 0.0007994199071097799,
+    "decoded_page_value_nmse": 0.002191444307564138,
+    "encode_ms": 359.635042,
+    "scalar_oracle_decode_ms": 129.59087499999998,
+    "native_write_ms": 243.677042,
+    "archive_write_ms": 159.762875,
+    "native_persist_ms": 243.677042,
+    "archive_persist_ms": 519.397917,
+    "native_read_ms": 180.809167,
+    "archive_read_ms": 71.459042,
+    "native_import_ms": 230.00025,
+    "archive_import_ms": 175.669542,
+    "native_ttft_ms": 435.420375,
+    "archive_ttft_ms": 261.99370899999997,
+    "native_decode_tokens_per_second": 79.4723204811922,
+    "archive_decode_tokens_per_second": 80.51209861218454,
+    "native_p99_decode_ms": 24.610958,
+    "archive_p99_decode_ms": 14.865124999999999,
+    "p99_decode_regression": -0.39599567802277347,
+    "matching_tokens": 64,
+    "token_agreement": 1.0,
+    "mean_entropy_abs_drift": 0.0000017258361165858535,
+    "max_entropy_abs_drift": 0.000021833169739693403,
+    "mean_top_logprob_abs_drift": 1.457671546800654E-7,
+    "max_top_logprob_abs_drift": 0.0000019022718333872035,
+    "estimated_peak_codec_working_bytes": null,
+    "min_token_agreement": 0.95,
+    "max_p99_decode_regression": 0.05
+  },
+  "turboquant_restore_range_trials": [
+    {
+      "token_ranges": 2,
+      "archive_import_ms": 297.36454200000003,
+      "archive_ttft_ms": 385.03625000000005,
+      "passed": true
+    },
+    {
+      "token_ranges": 4,
+      "archive_import_ms": 222.472083,
+      "archive_ttft_ms": 309.073124,
+      "passed": true
+    },
+    {
+      "token_ranges": 8,
+      "archive_import_ms": 211.310708,
+      "archive_ttft_ms": 298.471958,
+      "passed": true
+    },
+    {
+      "token_ranges": 16,
+      "archive_import_ms": 178.00008400000002,
+      "archive_ttft_ms": 263.722416,
+      "passed": true
+    },
+    {
+      "token_ranges": 32,
+      "archive_import_ms": 171.583292,
+      "archive_ttft_ms": 258.874708,
+      "passed": true
+    },
+    {
+      "token_ranges": 64,
+      "archive_import_ms": 179.213208,
+      "archive_ttft_ms": 269.214458,
+      "passed": false
+    }
+  ],
+  "turboquant_gate_whole_page_import_superseded": {
     "codec": "turboquant",
     "passed": true,
     "failure_reasons": [],
@@ -109,13 +181,14 @@
     "p99_decode_regression": -0.44465732394869234,
     "matching_tokens": 64,
     "token_agreement": 1.0,
-    "mean_entropy_abs_drift": 1.7258361165858535e-06,
-    "max_entropy_abs_drift": 2.1833169739693403e-05,
-    "mean_top_logprob_abs_drift": 1.457671546800654e-07,
-    "max_top_logprob_abs_drift": 1.9022718333872035e-06,
+    "mean_entropy_abs_drift": 0.0000017258361165858535,
+    "max_entropy_abs_drift": 0.000021833169739693403,
+    "mean_top_logprob_abs_drift": 1.457671546800654E-7,
+    "max_top_logprob_abs_drift": 0.0000019022718333872035,
     "estimated_peak_codec_working_bytes": null,
     "min_token_agreement": 0.95,
-    "max_p99_decode_regression": 0.05
+    "max_p99_decode_regression": 0.05,
+    "superseded": "the whole page decoded in one pass, then imported in one call"
   },
   "turboquant_gate_single_threaded_superseded": {
     "codec": "turboquant",
@@ -152,12 +225,19 @@
     "p99_decode_regression": 0.03682698616324823,
     "matching_tokens": 64,
     "token_agreement": 1.0,
-    "mean_entropy_abs_drift": 1.7258361165858535e-06,
-    "max_entropy_abs_drift": 2.1833169739693403e-05,
-    "mean_top_logprob_abs_drift": 1.457671546800654e-07,
-    "max_top_logprob_abs_drift": 1.9022718333872035e-06,
+    "mean_entropy_abs_drift": 0.0000017258361165858535,
+    "max_entropy_abs_drift": 0.000021833169739693403,
+    "mean_top_logprob_abs_drift": 1.457671546800654E-7,
+    "max_top_logprob_abs_drift": 0.0000019022718333872035,
     "estimated_peak_codec_working_bytes": null,
     "min_token_agreement": 0.95,
     "max_p99_decode_regression": 0.05
+  },
+  "workload": {
+    "prefix_tokens": 19000,
+    "continuation_steps": 64,
+    "cache_type_k": "f16",
+    "cache_type_v": "f16",
+    "kv_page_tokens": 19001
   }
 }

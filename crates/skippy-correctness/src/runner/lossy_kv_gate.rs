@@ -338,12 +338,12 @@ fn import_archive_session(
                 .import_cachegen_kv_page(kv_desc, archive)
                 .context("import CacheGen archive directly into resident KV")?;
         }
-        // TurboQuant is decoded on the host into the page the runtime imports.
+        // TurboQuant is decoded on the host into the pages the runtime
+        // imports, a token range at a time, as serving restores it.
         KvArchiveCodec::TurboQuant => {
-            let page = decode_archive(codec, kv_desc, archive)?;
             session
-                .import_kv_page(kv_desc, page.as_slice())
-                .context("import the decoded TurboQuant KV page")?;
+                .import_turboquant_kv_page(kv_desc, archive)
+                .context("import the TurboQuant KV archive")?;
         }
     }
     session

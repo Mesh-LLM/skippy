@@ -15,6 +15,15 @@ use crate::{
     KV_PAGE_FLAG_V_TRANSPOSED,
 };
 
+/// Fewest tokens a TurboQuant restore imports at a time. Smaller ranges
+/// overlap more of the decode with the import, at the cost of an import call
+/// and its cell scan per range.
+const TURBOQUANT_IMPORT_MIN_TOKENS: usize = 1024;
+
+/// Most ranges a TurboQuant restore is divided into, so a long prefix does not
+/// pay the per-import cost for every `TURBOQUANT_IMPORT_MIN_TOKENS`.
+const TURBOQUANT_IMPORT_MAX_RANGES: usize = 32;
+
 /// One stage checkpoint, built to the stage's [`CheckpointShape`]: a hybrid
 /// checkpoint cannot be built without both its KV page and its recurrent state.
 #[derive(Debug, Clone, Copy)]
@@ -648,6 +657,60 @@ impl StageSession {
         ensure_ok(status, error)?;
         self.finish_kv_page_import(desc);
         Ok(true)
+    }
+
+    /// Restores a TurboQuant archive into the session one range of tokens at
+    /// a time: while the runtime imports one range, the next is decoded on the
+    /// other cores. Each range fills its own token positions, as successive
+    /// decode steps do. A composite page is imported whole.
+    pub fn import_turboquant_kv_page(
+        &mut self,
+        desc: &RuntimeKvPageDesc,
+        archive: &[u8],
+    ) -> Result<()> {
+        let raw_len = usize::try_from(desc.payload_bytes)?;
+        desc.validate_payload(raw_len)?;
+        if desc.component_count != 0 {
+            let page = skippy_cache::turboquant::decode_page(archive, raw_len)?;
+            return self.import_kv_page(desc, page.as_slice());
+        }
+        let token_count = usize::try_from(desc.token_count)?;
+        let range = token_count
+            .div_ceil(TURBOQUANT_IMPORT_MAX_RANGES)
+            .max(TURBOQUANT_IMPORT_MIN_TOKENS)
+            .min(token_count);
+        let decode = |start: usize| -> Result<(RuntimeKvPageDesc, Vec<u8>)> {
+            let count = range.min(token_count - start);
+            let mut window = desc.clone();
+            window.token_start += u64::try_from(start)?;
+            window.token_count = count as u64;
+            let page =
+                skippy_cache::turboquant::decode_page_tokens(archive, raw_len, start, count)?;
+            window.payload_bytes = u64::try_from(page.len())?;
+            Ok((window, page))
+        };
+        let mut pending = Some(decode(0)?);
+        let mut start = range;
+        while let Some((window, page)) = pending.take() {
+            if start < token_count {
+                // The next range decodes on the other cores while this range
+                // is imported.
+                let (imported, decoded) = std::thread::scope(|scope| {
+                    let decoder = scope.spawn(|| decode(start));
+                    (
+                        self.import_kv_page(&window, page.as_slice()),
+                        decoder.join(),
+                    )
+                });
+                imported?;
+                pending =
+                    Some(decoded.map_err(|_| anyhow::Error::msg("TurboQuant decode panicked"))??);
+            } else {
+                self.import_kv_page(&window, page.as_slice())?;
+            }
+            start += range;
+        }
+        Ok(())
     }
 
     fn finish_kv_page_import(&mut self, desc: &RuntimeKvPageDesc) {

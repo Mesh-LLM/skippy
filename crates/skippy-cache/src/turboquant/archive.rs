@@ -515,57 +515,110 @@ pub fn validate_archive(archive: &[u8], expected_raw_len: usize) -> Result<()> {
 /// does not depend on how the work is divided.
 pub fn decode_page(archive: &[u8], expected_raw_len: usize) -> Result<Vec<u8>> {
     let components = validate_archive_components(archive, expected_raw_len)?;
-    let mut raw = vec![0_u8; expected_raw_len];
+    decode_window(archive, &components, 0, usize::MAX)
+}
+
+/// Decodes the rows of `token_count` tokens from `token_start` in every layer
+/// into a page holding only those rows, laid out as a page of that token range.
+pub fn decode_page_tokens(
+    archive: &[u8],
+    expected_raw_len: usize,
+    token_start: usize,
+    token_count: usize,
+) -> Result<Vec<u8>> {
+    let components = validate_archive_components(archive, expected_raw_len)?;
+    ensure!(token_count > 0, "TurboQuant decode needs a token");
+    decode_window(archive, &components, token_start, token_count)
+}
+
+/// Decodes the rows of `token_count` tokens after `token_start`, capped at the
+/// stored tokens; `usize::MAX` decodes every row of the page.
+fn decode_window(
+    archive: &[u8],
+    components: &[StoredComponent],
+    token_start: usize,
+    token_count: usize,
+) -> Result<Vec<u8>> {
+    // Geometry of the rows written to the output page, per component.
+    let mut pages = Vec::with_capacity(components.len());
+    let mut stored: Vec<Geometry> = Vec::with_capacity(components.len());
+    let mut raw_len = 0;
+    for component in components {
+        ensure!(
+            token_start < component.token_count,
+            "TurboQuant decode starts past the last token"
+        );
+        let count = token_count.min(component.token_count - token_start);
+        let geometry = stored_geometry(component)?;
+        let value_bytes = geometry.v_layer_bytes / geometry.token_count * count;
+        let k_idx_bytes = geometry.layer_count * count * component.k_idx_row;
+        let page = Geometry {
+            base: raw_len,
+            token_count: count,
+            k_bytes: geometry.layer_count * count * geometry.k_row,
+            k_idx_bytes,
+            v_layer_bytes: if component.has_values { value_bytes } else { 0 },
+            ..geometry
+        };
+        raw_len += page.k_bytes + page.layer_count * page.v_layer_bytes + page.k_idx_bytes;
+        stored.push(geometry);
+        pages.push(page);
+    }
+    let mut raw = vec![0_u8; raw_len];
+
     let mut plans = Vec::new();
     let mut page_ranges = Vec::new();
     let mut cursor = ARCHIVE_HEADER_BYTES;
-    for component in &components {
-        let geometry = stored_geometry(component)?;
+    for ((component, stored), page) in components.iter().zip(stored).zip(&pages) {
         let body = cursor + COMPONENT_HEADER_BYTES;
-        // Key-index rows are stored verbatim after the value stream.
-        let source = body + geometry.key_bytes() + geometry.value_bytes();
-        let target =
-            geometry.base + geometry.k_bytes + geometry.layer_count * geometry.v_layer_bytes;
-        raw[target..target + geometry.k_idx_bytes]
-            .copy_from_slice(&archive[source..source + geometry.k_idx_bytes]);
-        for layer in 0..geometry.layer_count {
-            let keys_at = body + layer * geometry.encoded_layer_key_bytes();
-            let values_at =
-                body + geometry.key_bytes() + layer * geometry.encoded_layer_value_bytes();
+        let count = page.token_count;
+        for layer in 0..page.layer_count {
+            let keys_at = body + layer * stored.encoded_layer_key_bytes();
+            let keys_at = keys_at + token_start * stored.encoded_key_row_bytes();
+            let values_at = body + stored.key_bytes() + layer * stored.encoded_layer_value_bytes();
+            let values_at = values_at + token_start * stored.encoded_value_row_bytes();
             plans.push(DecodeLayer {
-                geometry,
+                geometry: *page,
                 k_type: component.k_type,
                 v_type: component.v_type,
-                layer,
-                encoded_keys: &archive[keys_at..keys_at + geometry.encoded_layer_key_bytes()],
-                encoded_values: geometry
-                    .has_values()
-                    .then(|| &archive[values_at..values_at + geometry.encoded_layer_value_bytes()]),
+                encoded_keys: &archive[keys_at..keys_at + count * stored.encoded_key_row_bytes()],
+                encoded_values: stored.has_values().then(|| {
+                    &archive[values_at..values_at + count * stored.encoded_value_row_bytes()]
+                }),
             });
-            page_ranges.push(geometry.page_key_range(layer));
+            page_ranges.push(page.page_key_range(layer));
+            if let Some(range) = page.page_value_range(layer) {
+                page_ranges.push(range);
+            }
         }
-        cursor = body + geometry.encoded_bytes();
-    }
-    // Page key ranges are listed before page value ranges so the parts stay
-    // in ascending order.
-    let value_parts_at = page_ranges.len();
-    for plan in &plans {
-        if let Some(range) = plan.geometry.page_value_range(plan.layer) {
-            page_ranges.push(range);
+        // Key-index rows are stored verbatim after the value stream.
+        if component.k_idx_row != 0 {
+            let source = body + stored.key_bytes() + stored.value_bytes();
+            let rows = count * component.k_idx_row;
+            let target = page.base + page.k_bytes + page.layer_count * page.v_layer_bytes;
+            for layer in 0..page.layer_count {
+                let from = source
+                    + layer * component.token_count * component.k_idx_row
+                    + token_start * component.k_idx_row;
+                raw[target + layer * rows..target + (layer + 1) * rows]
+                    .copy_from_slice(&archive[from..from + rows]);
+            }
         }
+        cursor = body + stored.encoded_bytes();
     }
-    let mut parts = parallel::split_disjoint(&mut raw, &page_ranges);
-    let (parts, value_range_parts) = parts.split_at_mut(value_parts_at);
-    let mut value_parts = value_range_parts.iter_mut();
-    let mut plans = plans.into_iter();
+    let parts = parallel::split_disjoint(&mut raw, &page_ranges);
+    // Key and value ranges were listed per layer, so each plan takes the
+    // next two parts.
+    debug_assert_eq!(page_ranges.len(), 2 * plans.len());
     let mut jobs = Vec::with_capacity(plans.len());
-    for out_keys in parts.iter_mut() {
-        let plan = plans.next().expect("a plan per key part");
-        let out_values = plan.encoded_values.is_some().then(|| {
-            &mut **value_parts
-                .next()
-                .expect("a page part per layer with values")
-        });
+    let mut ranges = parts.into_iter();
+    for plan in plans {
+        let out_keys = ranges.next().expect("a page part per key range");
+        let out_values = if plan.geometry.has_values() {
+            Some(ranges.next().expect("a page part per value range"))
+        } else {
+            None
+        };
         jobs.push(DecodeJob {
             plan,
             out_keys,
@@ -596,7 +649,6 @@ struct DecodeLayer<'a> {
     geometry: Geometry,
     k_type: ValueType,
     v_type: ValueType,
-    layer: usize,
     encoded_keys: &'a [u8],
     /// `None` when the component has no value stream.
     encoded_values: Option<&'a [u8]>,
@@ -747,6 +799,69 @@ mod tests {
         let archive = encode_page(&layout, &raw).expect("encode");
         let decoded = decode_page(&archive.bytes, raw.len()).expect("decode");
         assert_eq!(decoded.len(), raw.len());
+    }
+
+    #[test]
+    fn token_window_decodes_to_the_rows_of_the_full_page() {
+        const ROW: usize = K_CHANNELS * 2;
+        const VALUE_ROW: usize = V_CHANNELS * 2;
+        const K_IDX: usize = 3;
+        for v_transposed in [false, true] {
+            let (layout, raw) = page(v_transposed, ValueType::F16, K_IDX as u32);
+            let archive = encode_page(&layout, &raw).expect("encode");
+            let bytes = archive.bytes.as_slice();
+            let full = decode_page(bytes, raw.len()).expect("decode");
+            assert_eq!(
+                decode_page_tokens(bytes, raw.len(), 0, usize::MAX).expect("whole range"),
+                full,
+                "v_transposed {v_transposed}"
+            );
+            let (start, count) = (2_usize, 3_usize);
+            let window = decode_page_tokens(bytes, raw.len(), start, count).expect("token window");
+            let tokens = TOKENS as usize;
+            let layer = tokens * (ROW + VALUE_ROW + K_IDX);
+            let window_layer = count * (ROW + VALUE_ROW + K_IDX);
+            assert_eq!(window.len(), raw.len() / layer * window_layer);
+            for base in (0..raw.len()).step_by(layer) {
+                let rows = &full[base..base + layer];
+                let window_rows = &window[base / layer * window_layer..][..window_layer];
+                for i in 0..count {
+                    let token = start + i;
+                    assert_eq!(&window_rows[i * ROW..][..ROW], &rows[token * ROW..][..ROW]);
+                    let keys_at = tokens * (ROW + VALUE_ROW) + token * K_IDX;
+                    assert_eq!(
+                        &window_rows[count * (ROW + VALUE_ROW) + i * K_IDX..][..K_IDX],
+                        &rows[keys_at..][..K_IDX]
+                    );
+                }
+                let values = &rows[tokens * ROW..][..tokens * VALUE_ROW];
+                let window_values = &window_rows[count * ROW..][..count * VALUE_ROW];
+                let columns = v_transposed.then_some((tokens, count));
+                for (index, rebuilt) in window_values.as_chunks::<2>().0.iter().enumerate() {
+                    let offset = match columns {
+                        // channel x tokens: row `index / count`, token `index % count`.
+                        Some((tokens, count)) => {
+                            ((index / count) * tokens + start + index % count) * 2
+                        }
+                        None => start * VALUE_ROW + index * 2,
+                    };
+                    assert_eq!(
+                        rebuilt,
+                        &values[offset..][..2],
+                        "v_transposed {v_transposed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn token_window_outside_the_page_is_refused() {
+        let (layout, raw) = page(false, ValueType::F16, 0);
+        let archive = encode_page(&layout, &raw).expect("encode");
+        let bytes = archive.bytes.as_slice();
+        assert!(decode_page_tokens(bytes, raw.len(), TOKENS as usize, 1).is_err());
+        assert!(decode_page_tokens(bytes, raw.len(), 0, 0).is_err());
     }
 
     #[test]

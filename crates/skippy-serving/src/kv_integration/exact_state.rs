@@ -1349,12 +1349,10 @@ impl KvStageIntegration {
                         Some(skippy_cache::KvArchiveCodec::CacheGen) => {
                             runtime.import_cachegen_kv_page(session_id, desc, kv.as_ref())?;
                         }
-                        // TurboQuant decodes on the host into the native page
-                        // the runtime imports.
+                        // TurboQuant decodes on the host, a token range at a time,
+                        // into native pages the runtime imports.
                         Some(skippy_cache::KvArchiveCodec::TurboQuant) => {
-                            let page =
-                                skippy_runtime::decode_turboquant_kv_page(desc, kv.as_ref())?;
-                            runtime.import_kv_page(session_id, desc, page.as_slice())?;
+                            runtime.import_turboquant_kv_page(session_id, desc, kv.as_ref())?;
                         }
                         None => runtime.import_kv_page(session_id, desc, kv.as_ref())?,
                     }

@@ -62,13 +62,13 @@ recompute the prefix (66x).
 |---|---:|---:|---:|
 | Stored bytes | 2,801,664,000 | 735,439,216 | 1,105,344,080 |
 | Fraction of native bytes | 1.000 | 0.263 | 0.395 |
-| Encode | not needed | 2,770 ms | 364 ms |
-| Host decode of the archive | not needed | not decoded on the host | 129 ms |
-| Persist, including encode | 289 ms | 2,874 ms | 474 ms |
-| Read from disk | 182 ms | 48 ms | 70 ms |
-| Import into the runtime | 233 ms | 166 ms | 256 ms |
-| Restore to first token | 441 ms | 229 ms | 340 ms |
-| p99 decode | 26.2 ms | 14.7 ms | 14.6 ms |
+| Encode | not needed | 2,770 ms | 360 ms |
+| Host decode of the whole archive, timed on its own | not needed | not decoded on the host | 130 ms |
+| Persist, including encode | 244 ms | 2,874 ms | 519 ms |
+| Read from disk | 181 ms | 48 ms | 71 ms |
+| Decode and import into the runtime | 230 ms | 166 ms | 176 ms |
+| Restore to first token | 435 ms | 229 ms | 262 ms |
+| p99 decode | 24.6 ms | 14.7 ms | 14.9 ms |
 | Key NMSE against the exported page | 0 | 0.0366 | 0.00080 |
 | Value NMSE against the exported page | 0 | 0.0705 | 0.0022 |
 | Greedy tokens agreeing with the exact page | 64 of 64 | 64 of 64 | 64 of 64 |
@@ -83,8 +83,23 @@ imported in 239 ms and reached its first token in 448 ms. The exact page's disk
 timings move between runs because its 2.8 GB write competes with other disk
 traffic.
 
-The TurboQuant import is its host decode followed by the native page import.
-The host decode is also timed on its own above.
+The TurboQuant import decodes and imports the page a range of tokens at a
+time: while the runtime imports one range, the next is decoded on the other
+cores. Each range is at least 1,024 tokens and a page is divided into at most 32
+ranges, so this page is restored in 19 ranges. No more than one range of the
+decoded page is held at a time, not the whole 2.8 GB page. The host decode of
+the whole page is also timed on its own above.
+
+Restoring the page in one decode and one import took 256 ms to decode and
+import and reached the first token in 340 ms. Split into two ranges it was
+slower than that, at 385 ms, and it improved as the ranges shrank: 309 ms in
+four ranges, 298 ms in eight and 262 ms in nineteen. In sixty-four ranges it
+got slower again, at 269 ms.
+
+The p99 decode of a run varies more than the restore timings. Across the
+runs of this change the TurboQuant arm measured between 14.9 ms and 33.5 ms
+with the same configuration, and the whole-page import measured 23.1 ms; one
+run failed the gate on this metric alone.
 
 ## Reading the result
 
@@ -93,12 +108,14 @@ The host decode is also timed on its own above.
   CacheGen, and next-token drift about three orders of magnitude smaller.
 - **Size.** TurboQuant stores 39.5% of the exact page and CacheGen 26.3%. Both
   also shrink the read and write traffic to and from disk by the same factor.
-- **Restore latency.** TurboQuant restores to the first token 1.3 times faster
-  than the exact page and CacheGen 1.9 times faster. TurboQuant decodes at
-  about 20 GB/s of KV page across the cores of this host, so its restore costs
-  the smaller read, a short decode and the same page import as the exact page.
-- **Persist latency.** Writing a TurboQuant segment takes 1.6 times as long as
-  writing the exact page: the 364 ms encode costs more than the 2.8 GB to
+- **Restore latency.** TurboQuant restores to the first token 1.7 times faster
+  than the exact page. It is close to CacheGen (229 ms, measured in another
+  run), which stores fewer bytes and decodes on the device. TurboQuant decodes
+  at about 20 GB/s of KV page across the cores of this host, and its restore
+  overlaps that decode with the page import, so its restore costs the smaller
+  read, then about the import time of one range beyond the decode.
+- **Persist latency.** Writing a TurboQuant segment takes 2.1 times as long as
+  writing the exact page: the 360 ms encode costs more than the 2.8 GB to
   1.1 GB reduction saves on a disk this fast. CacheGen encoding is slower still.
 
 The first implementation of the codec converted every layer in sequence on one
@@ -106,6 +123,11 @@ thread and wrote each half float in software. It took 7,149 ms to encode and
 6,752 ms to decode this page, so a restore reached its first token in 6,989 ms
 against 638 ms for the exact page and failed the gate. Those figures are kept
 in the summary file as `turboquant_gate_single_threaded_superseded`.
+
+The codec then converted the layers in parallel. Restoring the page with one
+decode of the whole page followed by one import reached the first token in 340
+ms; the summary file keeps that run as
+`turboquant_gate_whole_page_import_superseded`.
 
 ## Follow-ups not covered
 
