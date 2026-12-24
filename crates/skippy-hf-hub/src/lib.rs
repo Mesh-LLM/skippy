@@ -228,7 +228,7 @@ pub(crate) mod xet;
 pub use blocking::{HFBucketSync, HFClientSync, HFRepositorySync};
 #[doc(inline)]
 pub use buckets::HFBucket;
-pub use client::{HFClient, HFClientBuilder, split_id};
+pub use client::{HFClient, HFClientBuilder, MAX_METADATA_JSON_BYTES, json_capped, split_id};
 pub use error::{HFError, HFResult, XetOperation};
 #[doc(inline)]
 pub use repository::{

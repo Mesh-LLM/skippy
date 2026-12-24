@@ -268,3 +268,14 @@ async fn show_model_variants_requests_the_pinned_revision_for_an_unrecognized_qu
         variant.exact_ref == format!("ggml-org/gpt-oss-20b-GGUF@{REVISION}:Q4_K_M")
     }));
 }
+
+/// The tree listing must stay capped: a bare `.json::<Vec<HfTreeEntry>>()`
+/// buffers the whole body again.
+#[test]
+fn tree_listing_has_not_reverted_to_uncapped_json() {
+    let source = include_str!("../details.rs");
+    assert!(
+        !source.contains(".json::<Vec<HfTreeEntry>>()"),
+        "the tree listing went back to uncapped Response::json"
+    );
+}

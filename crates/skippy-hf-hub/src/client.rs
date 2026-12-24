@@ -72,6 +72,33 @@ pub fn split_id(id: &str) -> (&str, &str) {
     }
 }
 
+/// Hub metadata (listings, trees, paginated items) is buffered whole before
+/// parsing. A body larger than this is refused instead of held, so a
+/// peer-controlled listing cannot grow memory without bound.
+pub const MAX_METADATA_JSON_BYTES: usize = 64 * 1024 * 1024;
+
+/// Reads a successful response's JSON metadata body with a byte cap applied,
+/// replacing `Response::json`, which buffers the whole body uncapped.
+pub async fn json_capped<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+    cap: usize,
+) -> HFResult<T> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > cap {
+            return Err(HFError::Io(std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                format!(
+                    "Hub metadata response exceeds the {} MiB read cap",
+                    cap / (1024 * 1024)
+                ),
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(serde_json::from_slice(&body)?)
+}
+
 /// Whether a `Location` header value is a relative reference (no scheme, no
 /// host), like `/Snowflake/repo/resolve/main/config.json`. Protocol-relative
 /// URLs (`//host/path`) carry a host and are treated as absolute.
@@ -659,8 +686,65 @@ mod tests {
     use url::Url;
 
     use super::{
-        HFClientBuilder, append_path_segments, encode_ref, is_relative_location, split_id,
+        HFClientBuilder, append_path_segments, encode_ref, is_relative_location, json_capped,
+        split_id,
     };
+
+    /// Serves `requests` HTTP requests with `body`, one per connection, enough
+    /// for the metadata cap test.
+    async fn serve(body: &'static str, requests: usize) -> reqwest::Url {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for _ in 0..requests {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut request = [0; 1024];
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let _ = socket.read(&mut request).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        reqwest::Url::parse(&url).unwrap()
+    }
+
+    #[tokio::test]
+    async fn json_capped_refuses_a_body_over_the_cap_and_parses_one_under_it() {
+        let url = serve("[0,1,1,2,3,5,8,13,21,34,55,89]", 2).await;
+        let client = reqwest::Client::new();
+        let response = client.get(url.clone()).send().await.unwrap();
+        let error = json_capped::<Vec<u64>>(response, 16)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("read cap"), "{error}");
+        let response = client.get(url).send().await.unwrap();
+        assert_eq!(
+            json_capped::<Vec<u64>>(response, 64).await.unwrap(),
+            vec![0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89]
+        );
+    }
+
+    /// The converted metadata reads must stay capped: a bare
+    /// `response.json().await` buffers the whole body again.
+    #[test]
+    fn metadata_reads_have_not_reverted_to_uncapped_json() {
+        for source in [
+            include_str!("pagination.rs"),
+            include_str!("buckets/mod.rs"),
+        ] {
+            assert!(
+                !source.contains("response.json().await"),
+                "a metadata read went back to uncapped Response::json"
+            );
+        }
+    }
 
     /// A `resolve` URL built from a bracketed filename must still be redirect-followable.
     /// reqwest delegates redirect handling to `tower-http`, which before 0.6.9 resolved
