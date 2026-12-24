@@ -26,6 +26,8 @@ pub mod bindings;
 
 mod abi;
 mod activation;
+#[cfg(any(feature = "dynamic-runtime", test))]
+mod cpu_features;
 #[cfg(feature = "dynamic-runtime")]
 mod dynamic;
 pub mod llama_draft;

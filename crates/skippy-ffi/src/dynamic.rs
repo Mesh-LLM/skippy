@@ -84,6 +84,20 @@ fn symbols() -> &'static Symbols {
         .expect("Skippy native runtime library has not been loaded")
 }
 
+/// Runs before any other call into the runtime. Opening the libraries is safe:
+/// only ggml's CPU backend is compiled for these features, and it has no
+/// load-time code.
+fn check_cpu_features(libraries: &[Library]) -> Result<(), NativeRuntimeLoadError> {
+    crate::cpu_features::check(&crate::cpu_features::this_cpu(), |query| {
+        libraries.iter().any(|library| {
+            // SAFETY: each query takes nothing and returns a compile-time constant.
+            unsafe { library.get::<unsafe extern "C" fn() -> c_int>(query) }
+                .is_ok_and(|compiled_for| unsafe { compiled_for() } != 0)
+        })
+    })
+    .map_err(NativeRuntimeLoadError::Load)
+}
+
 type SkippyAbiVersionFn = unsafe extern "C" fn() -> AbiVersion;
 
 fn check_runtime_abi(libraries: &[Library]) -> Result<(), NativeRuntimeLoadError> {
@@ -138,6 +152,7 @@ macro_rules! dynamic_symbols {
                             .map_err(|err| NativeRuntimeLoadError::Load(err.to_string()))?,
                     );
                 }
+                check_cpu_features(&libraries)?;
                 check_runtime_abi(&libraries)?;
                 $(
                     let mut $name = None;

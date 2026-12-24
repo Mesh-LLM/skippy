@@ -138,6 +138,43 @@ fn linked_native_abi_matches_the_rust_facade() {
     assert_eq!(native.patch, ABI_VERSION_PATCH);
 }
 
+/// The dynamic loader finds these functions by name and reads a missing one as
+/// "not compiled for it". One that ggml no longer has fails the link here.
+#[test]
+#[cfg(not(feature = "dynamic-runtime"))]
+fn ggml_answers_every_cpu_feature_query_of_the_loader() {
+    use std::ffi::c_int;
+    // The build script links this library itself only for static archives.
+    #[link(name = "ggml-cpu")]
+    unsafe extern "C" {
+        fn ggml_cpu_has_avx() -> c_int;
+        fn ggml_cpu_has_avx2() -> c_int;
+        fn ggml_cpu_has_avx512() -> c_int;
+        fn ggml_cpu_has_bmi2() -> c_int;
+        fn ggml_cpu_has_f16c() -> c_int;
+        fn ggml_cpu_has_fma() -> c_int;
+    }
+    let linked: [(&[u8], unsafe extern "C" fn() -> c_int); 6] = [
+        (b"ggml_cpu_has_avx\0", ggml_cpu_has_avx),
+        (b"ggml_cpu_has_avx2\0", ggml_cpu_has_avx2),
+        (b"ggml_cpu_has_avx512\0", ggml_cpu_has_avx512),
+        (b"ggml_cpu_has_bmi2\0", ggml_cpu_has_bmi2),
+        (b"ggml_cpu_has_f16c\0", ggml_cpu_has_f16c),
+        (b"ggml_cpu_has_fma\0", ggml_cpu_has_fma),
+    ];
+
+    let runs_here = crate::cpu_features::check(&crate::cpu_features::this_cpu(), |query| {
+        let (_, compiled_for) = linked
+            .iter()
+            .find(|(name, _)| *name == query)
+            .expect("the loader asks for a function this test doesn't link");
+        // SAFETY: each query takes nothing and returns a compile-time constant.
+        unsafe { compiled_for() != 0 }
+    });
+
+    assert_eq!(runs_here, Ok(()));
+}
+
 #[test]
 #[cfg(not(feature = "dynamic-runtime"))]
 fn native_quantize_defaults_cross_the_ffi_boundary() {
