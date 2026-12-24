@@ -285,6 +285,102 @@ mod tests {
         }
     }
 
+    /// The native encoder (`quantize_row_turbo4_0_ref`) and decoder
+    /// (`dequantize_row_turbo4_0` followed by the inverse `turbo_wht`) applied
+    /// to 512 generated groups spanning eight value families. One line per
+    /// group: the family, the 66 encoded bytes, an FNV-1a hash over the native
+    /// decoded f32 bits, and the largest absolute error against the input.
+    const NATIVE_ORACLE: &str = include_str!("fixtures/turbo4_native_oracle.txt");
+
+    /// The oracle harness's `uint64_t` LCG; one stream shared by every group.
+    struct OracleLcg(u64);
+
+    impl OracleLcg {
+        fn next(&mut self) -> f32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) & 0xFF_FFFF) as f32 / 8_388_608.0 - 1.0
+        }
+    }
+
+    /// The harness draws three values per element and keeps one per family.
+    fn oracle_input(lcg: &mut OracleLcg, index: usize) -> [f32; GROUP] {
+        let mut values = [0.0_f32; GROUP];
+        for value in &mut values {
+            let (a, b, c) = (lcg.next(), lcg.next(), lcg.next());
+            *value = match index % 8 {
+                0 => a,
+                1 => (a + b + c) * 0.577,
+                2 => a * 0.01,
+                3 => a * 1000.0,
+                4 => a * 0.001,
+                5 => 0.0,
+                6 => a * 0.05,
+                _ => a * 1e-6,
+            };
+        }
+        if index % 8 == 4 && index % 16 == 4 {
+            values[7] = 3.0;
+        }
+        values
+    }
+
+    fn fnv1a_over_f32(values: &[f32]) -> u64 {
+        values
+            .iter()
+            .flat_map(|value| value.to_bits().to_le_bytes())
+            .fold(1_469_598_103_934_665_603_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(1_099_511_628_211)
+            })
+    }
+
+    #[test]
+    fn encode_and_decode_match_the_native_oracle_on_generated_groups() {
+        let mut lcg = OracleLcg(0x9E37_79B9);
+        for (index, line) in NATIVE_ORACLE.lines().enumerate() {
+            let mut fields = line.split(' ');
+            let family: usize = fields.next().unwrap().parse().unwrap();
+            let payload_hex = fields.next().unwrap();
+            assert_eq!(
+                payload_hex.len(),
+                BLOCK_BYTES * 2,
+                "group {index} payload length"
+            );
+            let payload: Vec<u8> = (0..BLOCK_BYTES)
+                .map(|byte| u8::from_str_radix(&payload_hex[byte * 2..byte * 2 + 2], 16).unwrap())
+                .collect();
+            let native_hash = u64::from_str_radix(fields.next().unwrap(), 16).unwrap();
+            let native_max_error =
+                f32::from_bits(u32::from_str_radix(fields.next().unwrap(), 16).unwrap());
+            assert_eq!(family, index % 8);
+
+            let src = oracle_input(&mut lcg, index);
+            let encoded = encode_group_bytes(&src);
+            assert_eq!(encoded, payload, "group {index} (family {family}) payload");
+
+            let mut decoded = Vec::with_capacity(GROUP);
+            decode_block(&payload, &mut decoded).unwrap();
+            assert_eq!(decoded.len(), GROUP);
+            assert_eq!(
+                fnv1a_over_f32(&decoded),
+                native_hash,
+                "group {index} (family {family}) decoded values"
+            );
+            let max_error = decoded
+                .iter()
+                .zip(&src)
+                .map(|(decoded, source)| (decoded - source).abs())
+                .fold(0.0_f32, f32::max);
+            assert_eq!(
+                max_error.to_bits(),
+                native_max_error.to_bits(),
+                "group {index} (family {family}) max error"
+            );
+        }
+    }
+
     fn sqrt_norm(src: &[f32; GROUP]) -> f32 {
         src.iter()
             .fold(0.0_f32, |sum, value| sum + value * value)
