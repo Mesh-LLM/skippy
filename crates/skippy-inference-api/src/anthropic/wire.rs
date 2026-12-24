@@ -25,7 +25,8 @@ fn has_error(value: &Value) -> bool {
 }
 
 pub fn translate_chat_value(value: &Value) -> Result<Value, InferenceError> {
-    if has_error(value) {
+    // An `error` field without an answer reports a failure, even when it is null.
+    if has_error(value) || (value.get("error").is_some() && value["choices"][0].is_null()) {
         let event = translate_stream_error_body(value);
         return serde_json::to_value(event)
             .map_err(|error| InferenceError::internal(error.to_string()));
@@ -220,6 +221,21 @@ mod tests {
             completion_events(&with_error("message", Value::Null)).unwrap(),
             completion_events(&completion("message")).unwrap()
         );
+    }
+
+    #[test]
+    fn a_null_error_without_a_choice_is_an_error_message() {
+        for body in [
+            json!({"error": null}),
+            json!({"error": null, "choices": []}),
+        ] {
+            assert_eq!(
+                translate_chat_value(&body).unwrap(),
+                json!(translate_stream_error_body(&body)),
+                "{body}"
+            );
+        }
+        assert!(translate_chat_value(&json!({})).is_err());
     }
 
     #[test]
