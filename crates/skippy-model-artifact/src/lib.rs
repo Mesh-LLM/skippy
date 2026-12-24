@@ -269,7 +269,11 @@ pub async fn resolve_model_artifact_with_budget(
     let onnx_requested = selector.is_some_and(onnx::is_onnx_selector);
     let gguf = match selector {
         _ if speech_selector.is_some() || onnx_requested => None,
-        Some(selector) => Some(select_primary_file(selector, &repo_files)?),
+        Some(selector) => Some(select_primary_file(
+            selector,
+            &repo_files,
+            selection::is_gguf_model_candidate,
+        )?),
         None => selection::select_default_gguf_file(&repo_files, available_bytes),
     };
     let (format, primary_file, files, distribution_id) = if let Some(selector) = speech_selector {
@@ -346,14 +350,32 @@ pub fn select_primary_artifact_file(
     selector: Option<&str>,
     files: &[ModelArtifactFile],
 ) -> Result<ModelArtifactFile> {
+    select_primary_artifact_file_by(selector, files, selection::is_gguf_model_candidate)
+}
+
+/// [`select_primary_artifact_file`] for files at hand, of which the caller has
+/// left out the MTP companions by their headers
+/// ([`is_mtp_companion`](gguf::is_mtp_companion)). A model may be named like one.
+pub fn select_primary_cached_file(
+    selector: Option<&str>,
+    files: &[ModelArtifactFile],
+) -> Result<ModelArtifactFile> {
+    select_primary_artifact_file_by(selector, files, selection::is_primary_gguf_file)
+}
+
+fn select_primary_artifact_file_by(
+    selector: Option<&str>,
+    files: &[ModelArtifactFile],
+    is_model: selection::IsModel,
+) -> Result<ModelArtifactFile> {
     match selector {
         Some(selector) if onnx::is_onnx_selector(selector) => {
             let (_, files) = onnx::OnnxBundle::resolve(files, Some(selector))
                 .ok_or_else(|| anyhow::anyhow!("no complete supported ONNX bundle matching '{selector}'"))?;
             files.into_iter().next().ok_or_else(|| anyhow::anyhow!("empty ONNX bundle"))
         }
-        Some(selector) => select_primary_file(selector, files),
-        None => selection::select_default_gguf_file(files, 0).or_else(|| {
+        Some(selector) => select_primary_file(selector, files, is_model),
+        None => selection::select_default_gguf_file_by(files, 0, is_model).or_else(|| {
             let (_, files) = onnx::OnnxBundle::resolve(files, None)?;
             files.into_iter().next()
         }).ok_or_else(|| {
@@ -379,7 +401,11 @@ pub fn artifact_files_for_primary(
     }
 }
 
-fn select_primary_file(selector: &str, files: &[ModelArtifactFile]) -> Result<ModelArtifactFile> {
+fn select_primary_file(
+    selector: &str,
+    files: &[ModelArtifactFile],
+    is_model: selection::IsModel,
+) -> Result<ModelArtifactFile> {
     if is_safetensors_model_ref(selector) {
         bail!("{selector}: {SAFETENSORS_SERVING_GUIDANCE}");
     }
@@ -400,9 +426,7 @@ fn select_primary_file(selector: &str, files: &[ModelArtifactFile]) -> Result<Mo
         }
         // An MTP companion shares its model's quantization names, so only its
         // own name selects it.
-        if gguf_matches_quant_selector(&file.path, selector)
-            && selection::is_gguf_model_candidate(&file.path, files)
-        {
+        if gguf_matches_quant_selector(&file.path, selector) && is_model(&file.path, files) {
             Some(1)
         } else if basename == gguf_exact {
             Some(2)

@@ -124,13 +124,24 @@ pub(crate) fn has_complete_gguf_parts(file: &str, files: &[ModelArtifactFile]) -
     total > 0 && parts.len() == total
 }
 
+/// Whether a file, by its name and the names around it, is a model.
+pub(crate) type IsModel = fn(&str, &[ModelArtifactFile]) -> bool;
+
 pub fn select_default_gguf_file(
     files: &[ModelArtifactFile],
     available_bytes: u64,
 ) -> Option<ModelArtifactFile> {
+    select_default_gguf_file_by(files, available_bytes, is_gguf_model_candidate)
+}
+
+pub(crate) fn select_default_gguf_file_by(
+    files: &[ModelArtifactFile],
+    available_bytes: u64,
+    is_model: IsModel,
+) -> Option<ModelArtifactFile> {
     let mut candidates = files
         .iter()
-        .filter(|file| is_gguf_model_candidate(&file.path, files))
+        .filter(|file| is_model(&file.path, files))
         .map(|file| (file.clone(), gguf_variant_size_bytes(&file.path, files)))
         .collect::<Vec<_>>();
     candidates.sort_by(|left, right| {

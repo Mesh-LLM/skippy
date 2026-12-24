@@ -218,3 +218,57 @@ async fn a_model_named_like_a_companion_is_deleted_by_its_reference() {
         [named.canonicalize().unwrap()]
     );
 }
+
+#[tokio::test]
+#[serial]
+async fn deleting_takes_the_model_that_loading_takes() {
+    let cache = Cache::new();
+    cache.add("owner/two", 'a', "zeta-Q4_K_M.gguf", &model());
+    let named = cache.add("owner/two", 'a', "mtp-a-Q4_K_M.gguf", &model());
+
+    for reference in ["owner/two:Q4_K_M", "owner/two"] {
+        assert_eq!(local::find_model_path(reference), named);
+        assert_eq!(
+            delete_paths(reference).await,
+            [named.canonicalize().unwrap()],
+            "{reference}"
+        );
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn companions_that_share_a_file_name_are_told_apart_by_their_path() {
+    let cache = Cache::new();
+    for folder in ["BF16", "Q8_0"] {
+        let file = format!("{folder}/mtp-qwen3.gguf");
+        let heads = cache.add("owner/same", 'a', &file, &companion());
+        assert_eq!(local::find_model_path(&format!("owner/same:{file}")), heads);
+        assert_eq!(
+            delete_paths(&format!("owner/same/{file}")).await,
+            [heads.canonicalize().unwrap()]
+        );
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn deleting_what_was_resolved_leaves_other_revisions_alone() {
+    let cache = Cache::new();
+    let first = cache.add("owner/moved", 'a', "qwen3-Q4_K_M.gguf", &model());
+    let other = cache.add("owner/moved", 'b', "qwen3-Q4_K_M.gguf", &model());
+    let resolved = delete::resolve_model_identifier("owner/moved:Q4_K_M")
+        .await
+        .unwrap();
+    let (gone, stays) = if resolved[0].canonicalize().unwrap() == first.canonicalize().unwrap() {
+        (first, other)
+    } else {
+        (other, first)
+    };
+    // Someone else removes it in the meantime.
+    std::fs::remove_file(gone).unwrap();
+
+    // With nothing left to delete, this may be an error.
+    let _ = delete::delete_model_files_in(&resolved, cache.root());
+    assert!(stays.exists());
+}

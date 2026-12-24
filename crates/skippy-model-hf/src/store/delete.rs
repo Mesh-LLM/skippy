@@ -7,9 +7,9 @@ use hf_hub::{RepoType, RepoTypeModel};
 use skippy_model_artifact::{
     ModelArtifactFile,
     onnx::{OnnxBundle, is_onnx_selector},
-    select_primary_artifact_file,
+    select_primary_artifact_file, select_primary_cached_file,
 };
-use skippy_model_ref::{has_mtp_companion_name, normalize_gguf_distribution_id};
+use skippy_model_ref::normalize_gguf_distribution_id;
 
 use super::local::{
     find_model_path, gguf_metadata_cache_path_in, huggingface_hub_cache_dir,
@@ -150,6 +150,17 @@ pub async fn resolve_huggingface_file_from_sibling_entries(
     file: &str,
     sibling_entries: &[(String, Option<u64>)],
 ) -> Result<String> {
+    let select = select_primary_artifact_file;
+    resolve_file_from_entries(repo, revision, file, sibling_entries, select)
+}
+
+fn resolve_file_from_entries(
+    repo: &str,
+    revision: Option<&str>,
+    file: &str,
+    sibling_entries: &[(String, Option<u64>)],
+    select: fn(Option<&str>, &[ModelArtifactFile]) -> Result<ModelArtifactFile>,
+) -> Result<String> {
     if file.ends_with(".gguf")
         || file.ends_with(".safetensors")
         || file.ends_with(".safetensors.index.json")
@@ -166,7 +177,7 @@ pub async fn resolve_huggingface_file_from_sibling_entries(
         })
         .collect::<Vec<_>>();
     let selector = (!file.is_empty()).then_some(file);
-    let selected = select_primary_artifact_file(selector, &siblings).with_context(|| {
+    let selected = select(selector, &siblings).with_context(|| {
         let revision = revision.unwrap_or("main");
         if file.is_empty() {
             format!("No model files found in {repo}@{revision}")
@@ -256,7 +267,7 @@ async fn resolve_cached_hf_ref(
             }
             let revision_name =
                 revision.or_else(|| cached_revision.refs.first().map(String::as_str));
-            let resolved = resolve_cached_file(cached_revision, repo_id, revision_name, file).await;
+            let resolved = resolve_cached_file(cached_revision, repo_id, revision_name, file);
             let resolved_file = match resolved {
                 Ok(resolved_file) => resolved_file,
                 // Another cached revision may hold the file.
@@ -300,14 +311,14 @@ async fn resolve_cached_hf_ref(
 /// The file that `file` selects in a cached revision. Its headers tell the MTP
 /// companions from the models: a companion is selected only by its own name, and
 /// a model may be named like one.
-async fn resolve_cached_file(
+fn resolve_cached_file(
     revision: &CachedRevisionInfo,
     repo_id: &str,
     revision_name: Option<&str>,
     file: &str,
 ) -> Result<String> {
     let requested = normalized_gguf_stem(file.rsplit('/').next().unwrap_or(file));
-    let mut entries: Vec<(String, Option<u64>)> = revision
+    let entries: Vec<(String, Option<u64>)> = revision
         .files
         .iter()
         .filter(|entry| {
@@ -327,15 +338,8 @@ async fn resolve_cached_file(
             (relative, size)
         })
         .collect();
-    let select = async |entries: &[(String, Option<u64>)]| {
-        resolve_huggingface_file_from_sibling_entries(repo_id, revision_name, file, entries).await
-    };
-    if let Ok(selected) = select(&entries).await {
-        return Ok(selected);
-    }
-    // Beside other models, selection takes a name like a companion's for one.
-    entries.retain(|(path, _)| has_mtp_companion_name(path));
-    select(&entries).await
+    let select = select_primary_cached_file;
+    resolve_file_from_entries(repo_id, revision_name, file, &entries, select)
 }
 
 fn layered_package_owned_paths(revision: &CachedRevisionInfo) -> Vec<PathBuf> {
@@ -490,13 +494,19 @@ pub async fn delete_model_by_identifier_with_catalog_in(
         bail!("Model not found: {}", identifier);
     }
 
-    let all_paths = collect_delete_paths_in(&resolved_paths, cache_root)?;
+    delete_model_files_in(&resolved_paths, cache_root)
+}
+
+/// Deletes what [`resolve_model_identifier`] found. A caller that has done
+/// something with those paths deletes them, not what the identifier finds by then.
+pub fn delete_model_files_in(
+    resolved_paths: &[PathBuf],
+    cache_root: &Path,
+) -> Result<DeleteResult> {
+    let all_paths = collect_delete_paths_in(resolved_paths, cache_root)?;
 
     if all_paths.is_empty() {
-        bail!(
-            "No model files found at resolved path: {}",
-            resolved_paths[0].display()
-        );
+        bail!("No model files found at resolved paths: {resolved_paths:?}");
     }
 
     let mut reclaimed_bytes: u64 = 0;
@@ -549,7 +559,7 @@ pub async fn delete_model_by_identifier_with_catalog_in(
     // hf_hub cache still reports the revision as "ready" on re-download but
     // the actual files are gone, causing a "No such file" error.
     let hf_cache_root = huggingface_hub_cache_dir();
-    for path in &resolved_paths {
+    for path in resolved_paths {
         // symlink_metadata succeeds for real files AND broken symlinks;
         // exists() returns false for broken symlinks. Combined they identify
         // symlinks whose blob target no longer exists.

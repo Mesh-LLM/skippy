@@ -69,12 +69,10 @@ pub(super) mod delete {
         )
         .await
     }
-    pub(in crate::models) async fn delete_model_by_identifier(model: &str) -> Result<DeleteResult> {
-        skippy_model_hf::store::delete::delete_model_by_identifier_with_catalog_in(
-            model,
-            &skippy_model_hf::store::delete::CuratedDeleteCatalog,
+    pub(in crate::models) fn delete_model_files(paths: &[PathBuf]) -> Result<DeleteResult> {
+        skippy_model_hf::store::delete::delete_model_files_in(
+            paths,
             &super::super::output::cache_root(),
         )
-        .await
     }
 }

@@ -49,6 +49,8 @@ fn holds_only_mtp_blocks(path: &Path) -> Option<bool> {
 
 /// Stops at the tokenizer that follows the hyperparameters: its arrays are most
 /// of a header, and a listing asks this of every file.
+// shortcut: a companion that names its MTP blocks after the tokenizer counts as a
+// model. Read on once a converter writes that; it takes about 60 ms per file.
 fn declares_mtp_blocks(path: &Path) -> Option<bool> {
     let GgufHeader {
         file: mut reader,
