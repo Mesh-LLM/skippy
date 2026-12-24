@@ -19,8 +19,13 @@ fn usage(value: &Value) -> Usage {
     usage
 }
 
+/// `"error": null` means the same as no `error` field.
+fn has_error(value: &Value) -> bool {
+    !value["error"].is_null()
+}
+
 pub fn translate_chat_value(value: &Value) -> Result<Value, InferenceError> {
-    if value.get("error").is_some() {
+    if has_error(value) {
         let event = translate_stream_error_body(value);
         return serde_json::to_value(event)
             .map_err(|error| InferenceError::internal(error.to_string()));
@@ -73,7 +78,7 @@ impl MessagesWireStream {
         }
         let value: Value = serde_json::from_str(data)
             .map_err(|error| InferenceError::internal(error.to_string()))?;
-        if value.get("error").is_some() {
+        if has_error(&value) {
             self.assembler.fail();
             self.ended = true;
             return Ok(vec![translate_stream_error_body(&value)]);
@@ -129,7 +134,7 @@ pub fn completion_events(
     value: &Value,
 ) -> Result<Vec<AnthropicMessagesStreamEvent>, InferenceError> {
     let mut stream = MessagesWireStream::new();
-    if value.get("error").is_some() {
+    if has_error(value) {
         return stream.push(&value.to_string());
     }
     let choice = &value["choices"][0];
@@ -161,5 +166,73 @@ mod tests {
             events.last(),
             Some(AnthropicMessagesStreamEvent::MessageStop {})
         ));
+    }
+
+    /// A good completion. `part` is `message` in an answer, `delta` in a chunk.
+    fn completion(part: &str) -> Value {
+        json!({
+            "id": "chatcmpl-1",
+            "model": "m",
+            "choices": [{
+                "index": 0,
+                part: {"role": "assistant", "content": "hi"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1}
+        })
+    }
+
+    fn with_error(part: &str, error: Value) -> Value {
+        let mut value = completion(part);
+        value["error"] = error;
+        value
+    }
+
+    fn streamed(chunk: &Value) -> Vec<AnthropicMessagesStreamEvent> {
+        let mut stream = MessagesWireStream::new();
+        let mut events = stream.push(&chunk.to_string()).unwrap();
+        events.extend(stream.push("[DONE]").unwrap());
+        events
+    }
+
+    #[test]
+    fn a_null_error_leaves_an_answer_unchanged() {
+        let message = translate_chat_value(&with_error("message", Value::Null)).unwrap();
+        assert_eq!(message["content"][0]["text"], "hi");
+        assert_eq!(
+            message,
+            translate_chat_value(&completion("message")).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_null_error_leaves_a_stream_chunk_unchanged() {
+        assert_eq!(
+            streamed(&with_error("delta", Value::Null)),
+            streamed(&completion("delta"))
+        );
+    }
+
+    #[test]
+    fn a_null_error_leaves_a_replayed_answer_unchanged() {
+        assert_eq!(
+            completion_events(&with_error("message", Value::Null)).unwrap(),
+            completion_events(&completion("message")).unwrap()
+        );
+    }
+
+    #[test]
+    fn any_other_error_value_fails_the_answer() {
+        for error in [
+            json!({"type": "overloaded_error", "message": "busy"}),
+            json!("text"),
+            json!({}),
+        ] {
+            let expected = [translate_stream_error_body(&json!({"error": error}))];
+            let answer = with_error("message", error.clone());
+            assert_eq!(translate_chat_value(&answer).unwrap(), json!(expected[0]));
+            assert_eq!(completion_events(&answer).unwrap(), expected);
+            assert_eq!(streamed(&with_error("delta", error)), expected);
+        }
     }
 }
