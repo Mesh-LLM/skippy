@@ -57,7 +57,7 @@ fn link_main() {
     let backend = std::env::var("LLAMA_STAGE_BACKEND")
         .or_else(|_| std::env::var("SKIPPY_LLAMA_BACKEND"))
         .unwrap_or_else(|_| default_backend(&target).to_string());
-    let build_dir = std::env::var("LLAMA_STAGE_BUILD_DIR")
+    let configured_build_dir = std::env::var("LLAMA_STAGE_BUILD_DIR")
         .or_else(|_| std::env::var("SKIPPY_LLAMA_BUILD_DIR"))
         .map(std::path::PathBuf::from)
         .map(|path| {
@@ -66,11 +66,12 @@ fn link_main() {
             } else {
                 workspace_root.join(path)
             }
-        })
-        .unwrap_or_else(|_| default_build_dir(&workspace_root, &backend));
+        });
     let link_mode =
         std::env::var("LLAMA_STAGE_LINK_MODE").or_else(|_| std::env::var("SKIPPY_LLAMA_LINK_MODE"));
     if link_mode.as_deref() == Ok("dynamic") {
+        let build_dir =
+            configured_build_dir.unwrap_or_else(|_| default_build_dir(&workspace_root, &backend));
         if let Ok(lib_dir) =
             std::env::var("LLAMA_STAGE_LIB_DIR").or_else(|_| std::env::var("SKIPPY_LLAMA_LIB_DIR"))
         {
@@ -94,6 +95,12 @@ fn link_main() {
         }
         return;
     }
+    let build_dir = configured_build_dir.unwrap_or_else(|_| {
+        // The default directory is named after the pin that prepare-llama.sh
+        // records, so the checkout is prepared before its name is asked for.
+        ensure_patched_source(&workspace_root, &target, &backend);
+        default_build_dir(&workspace_root, &backend)
+    });
     ensure_static_native_ready(&workspace_root, &build_dir, &target, &backend);
     link_static_native(&build_dir, &target, &backend);
 }
@@ -432,6 +439,43 @@ fn default_backend(target: &str) -> &'static str {
     } else {
         "cpu"
     }
+}
+
+/// Prepares the patched llama.cpp checkout when no prepared one exists, so that
+/// the default build directory carries its pin from the first build on.
+fn ensure_patched_source(workspace_root: &std::path::Path, target: &str, backend: &str) {
+    let prepare = workspace_root.join("scripts/prepare-llama.sh");
+    let pin_recorded = workspace_root
+        .join(".deps/llama.cpp/.skippy-patched-sha")
+        .exists();
+    if !needs_patched_source(
+        target,
+        prepare.exists(),
+        native_auto_build_enabled(),
+        pin_recorded,
+    ) {
+        return;
+    }
+    eprintln!("preparing patched llama.cpp source for Skippy SDK ({backend})");
+    run_native_script(
+        workspace_root,
+        &prepare,
+        ["pinned"].as_slice(),
+        backend,
+        &[("LLAMA_WORKDIR", workspace_root.join(".deps/llama.cpp"))],
+    );
+}
+
+/// `true` when this script has to run `prepare-llama.sh`. Windows, a missing
+/// script, auto-build switched off and an already prepared checkout are left
+/// to `ensure_static_native_ready`, which reports them.
+pub(super) fn needs_patched_source(
+    target: &str,
+    prepare_exists: bool,
+    auto_build: bool,
+    pin_recorded: bool,
+) -> bool {
+    !target.contains("windows") && prepare_exists && auto_build && !pin_recorded
 }
 
 fn ensure_static_native_ready(
