@@ -169,6 +169,69 @@ fn immutable_hf_source_uses_supplied_snapshot_without_constructing_client() {
     );
 }
 
+/// A client for a local server that answers every request with `status`.
+fn hub_answering(status: &'static str) -> HFClientSync {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+        }
+    });
+    hf_hub::HFClientBuilder::new()
+        .endpoint(endpoint)
+        .retry_max_attempts(0)
+        .build_sync()
+        .unwrap()
+}
+
+/// Without symlink rights, Windows caches the weights as a plain snapshot file
+/// and leaves `blobs` empty.
+#[test]
+fn unlinked_hf_source_is_hashed_only_when_the_hub_is_unreachable() {
+    let cache = tempfile::tempdir().unwrap();
+    let repo = cache.path().join("models--owner--model");
+    let snapshot = repo.join("snapshots").join("c".repeat(40));
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    let mut identity = hf_identity("owner/model", &"c".repeat(40));
+    identity.file = "model.gguf".to_string();
+    let weights = snapshot.join(&identity.file);
+    write_test_metadata_gguf(&weights, 4096);
+    let digest = crate::package::file_sha256(&weights).unwrap();
+    let package = |status| {
+        super::super::synthetic_huggingface_gguf_package("model", &identity, &snapshot, || {
+            Ok(hub_answering(status))
+        })
+    };
+
+    let offline = package("503 Service Unavailable").unwrap();
+    assert_eq!(offline.source_files[0].sha256, digest);
+    let expected = huggingface_identity_sha256(
+        &identity,
+        &[HuggingFaceGgufIdentityFile {
+            path: identity.file.clone(),
+            bytes: weights.metadata().unwrap().len(),
+            sha256: digest,
+        }],
+    )
+    .unwrap();
+    assert_eq!(offline.source_model_sha256, expected);
+
+    let refused = package("404 Not Found").unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("fetch Hugging Face file metadata"),
+        "{refused:#}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn shared_hf_source_uses_repo_etag_and_keeps_shard_names() {

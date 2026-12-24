@@ -142,7 +142,13 @@ pub(super) fn huggingface_source_files(
                     let sha256 = managed_hf_blob_etag(&snapshot_path, &blob, &blobs)?;
                     (sha256, local_metadata.len())
                 }
-                None => hub_file_identity(&mut api, identity, &relative_file, &mut build_client)?,
+                None => hub_file_identity(
+                    &mut api,
+                    identity,
+                    &relative_file,
+                    &local_path,
+                    &mut build_client,
+                )?,
             };
             anyhow::ensure!(
                 local_metadata.len() == bytes,
@@ -228,10 +234,17 @@ fn managed_hf_blob_etag(
         })
 }
 
+/// Identify a snapshot entry that is a plain file instead of a blob link, which
+/// is how the cache stores files on Windows when it may not create symlinks.
+///
+/// The Hub knows the digest without reading the weights. When it can't be
+/// reached, hash the cached file: a large file's ETag is its SHA-256, so both
+/// give the same identity.
 fn hub_file_identity(
     api: &mut Option<HFClientSync>,
     identity: &skippy_model_hf::store::local::HuggingFaceModelIdentity,
     file: &str,
+    local_path: &Path,
     build_client: &mut impl FnMut() -> Result<HFClientSync>,
 ) -> Result<(String, u64)> {
     let api = match api {
@@ -242,18 +255,29 @@ fn hub_file_identity(
         .repo_id
         .split_once('/')
         .unwrap_or(("", identity.repo_id.as_str()));
-    let metadata = api
+    let response = api
         .model(owner, name)
         .get_file_metadata()
         .filepath(file.to_string())
         .revision(identity.revision.as_str())
-        .send()
-        .with_context(|| {
-            format!(
-                "fetch Hugging Face file metadata for {}@{}/{}",
-                identity.repo_id, identity.revision, file
-            )
-        })?;
+        .send();
+    if let Err(error) = &response
+        && error.is_transient()
+    {
+        tracing::warn!(
+            path = %local_path.display(),
+            error = %error,
+            "Hugging Face is unreachable; hashing the cached GGUF instead"
+        );
+        let local = crate::package::source_file_with_cache_status(local_path, None)?.file;
+        return Ok((local.sha256, local.bytes));
+    }
+    let metadata = response.with_context(|| {
+        format!(
+            "fetch Hugging Face file metadata for {}@{}/{}",
+            identity.repo_id, identity.revision, file
+        )
+    })?;
     anyhow::ensure!(
         metadata.commit_hash == identity.revision,
         "Hugging Face metadata resolved to commit {}, expected {}",

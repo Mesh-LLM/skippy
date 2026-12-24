@@ -361,7 +361,7 @@ impl HFError {
 
     /// Returns true for errors that indicate transient network/server issues
     /// where falling back to a cached version is appropriate.
-    pub(crate) fn is_transient(&self) -> bool {
+    pub fn is_transient(&self) -> bool {
         match self {
             // `reqwest::Error::is_connect` is not available on the wasm32 backend.
             HFError::Request { source, .. } => {
