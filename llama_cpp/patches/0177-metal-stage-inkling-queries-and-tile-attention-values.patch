@@ -1,0 +1,94 @@
+From d448baa345c421793b5caf06510e269998212bc5 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 14:48:53 +1300
+Subject: [PATCH] perf(metal): stage Inkling queries and tile attention values
+
+Keep the half-precision scaled queries in separate shared tiles for
+each SIMD group. Update independent 32-channel pieces of the output
+while retaining the same per-channel reduction and FP32 rescaling.
+Exercise both output paths with partially populated query tiles.
+---
+ ggml/src/ggml-metal/kernels/fa_tensor.metal | 31 ++++++++++++++++-----
+ tests/test-skippy-prefill-metal.cpp         |  2 ++
+ 2 files changed, 26 insertions(+), 7 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/kernels/fa_tensor.metal b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+index 5b30bd681..92dbe8c97 100644
+--- a/ggml/src/ggml-metal/kernels/fa_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+@@ -384,14 +384,17 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+     v += group.y*args.nb22;
+     blk += (base/32)*nblocks;
+     matmul2d<matmul2d_descriptor(16,64,128,false,true,false,matmul2d_descriptor::mode::multiply), execution_simdgroup> qk;
+-    matmul2d<matmul2d_descriptor(16,128,64,false,false,false,matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> pv;
++    matmul2d<matmul2d_descriptor(16,32,64,false,false,false,matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> pv;
+ 
+-    auto query = qk.get_left_input_cooperative_tensor<half,half,float>();
++    // The three SIMD groups own disjoint 16-row query tiles. Keep
++    // the scaled queries in shared memory across the full key scan.
++    threadgroup half queries[3][16*128];
++    auto query = tensor(queries[sg], dextents<int32_t,2>(128,16));
+     auto prob = pv.get_left_input_cooperative_tensor<half,half,float>();
+     auto keys0 = tensor((device half *)k, dextents<int32_t,2>(128,64), array<int,2>({1,args.ns10}));
+-    auto vals0 = tensor((device half *)v, dextents<int32_t,2>(128,64), array<int,2>({1,args.ns20}));
++    auto vals0 = tensor((device half *)v, dextents<int32_t,2>(32,64), array<int,2>({1,args.ns20}));
+     auto score = qk.get_destination_cooperative_tensor<decltype(query),decltype(keys0),float>();
+-    auto out = pv.get_destination_cooperative_tensor<decltype(prob),decltype(vals0),float>();
++    float out[64];
+     float2 peak = -FLT_MAX/2;
+     float2 denom = 0.0f;
+     FOR_UNROLL (int r = 0; r < 2; ++r) {
+@@ -399,11 +402,13 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+         device const float * src = (device const float *)(q + row*args.nb01 + h*args.nb02);
+         FOR_UNROLL (int j = 0; j < 8; ++j) {
+             FOR_UNROLL (int u = 0; u < 4; ++u) {
+-                query[8*j + 4*r + u] = half(src[x + 16*j + u]*args.scale);
++                queries[sg][(y + 8*r)*128 + x + 16*j + u] = half(src[x + 16*j + u]*args.scale);
+                 out[8*j + 4*r + u] = 0.0f;
+             }
+         }
+     }
++    simdgroup_barrier(mem_flags::mem_threadgroup);
++
+     // A type-3 block has 16 consecutive queries against 64 keys, hence
+     // 79 distinct distances. Share their four float4 vectors across the
+     // three query heads, laid out by feature for adjacent distance reads.
+@@ -542,8 +547,20 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+             const float sum = ordered_attention_sum(partial[0], partial[1], partial[2], partial[3]);
+             denom[r] = denom[r]*factor + sum;
+         }
+-        auto vals = tensor((device half *)(v + (b*64)*args.nb21), dextents<int32_t,2>(128,64), array<int,2>({1,args.ns20}));
+-        pv.run(prob, vals, out);
++        // Process the value channels in four independent groups. Each
++        // group keeps the same 64-key reduction and FP32 accumulator.
++        FOR_UNROLL (int part = 0; part < 4; ++part) {
++            auto tile = pv.get_destination_cooperative_tensor<decltype(prob),decltype(vals0),float>();
++            FOR_UNROLL (int i = 0; i < 16; ++i) {
++                tile[i] = out[part*16 + i];
++            }
++            auto vals = tensor((device half *)(v + (b*64)*args.nb21) + part*32,
++                               dextents<int32_t,2>(32,64), array<int,2>({1,args.ns20}));
++            pv.run(prob, vals, tile);
++            FOR_UNROLL (int i = 0; i < 16; ++i) {
++                out[part*16 + i] = tile[i];
++            }
++        }
+     }
+ 
+     FOR_UNROLL (int r = 0; r < 2; ++r) {
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 36d3290da..52dfd51e6 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -864,6 +864,8 @@ int main() {
+         }
+     }
+     if (!backend || !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
++            !check_attention(backend.get(), 2048, 257) ||
++            !check_attention(backend.get(), 4096, 2033, true) ||
+             !check_attention(backend.get(), 512, 33, true) ||
+             !check_attention(backend.get(), 1024, 145, true) || !check_attention(backend.get(), 37*64, 227, true) ||
+             !check_attention(backend.get(), 1024, 1, false, true) ||
+-- 
+2.54.0 (Apple Git-157)
+
