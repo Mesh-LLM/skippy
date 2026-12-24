@@ -133,11 +133,12 @@ impl MessagesWireStream {
 pub fn completion_events(
     value: &Value,
 ) -> Result<Vec<AnthropicMessagesStreamEvent>, InferenceError> {
-    let mut stream = MessagesWireStream::new();
-    if has_error(value) {
-        return stream.push(&value.to_string());
-    }
     let choice = &value["choices"][0];
+    // Without a choice there is no answer, so the stream must not end like a finished message.
+    if has_error(value) || choice.is_null() {
+        return Ok(vec![translate_stream_error_body(value)]);
+    }
+    let mut stream = MessagesWireStream::new();
     let mut delta = choice["message"].clone();
     if let Some(calls) = delta.get_mut("tool_calls").and_then(Value::as_array_mut) {
         for (index, call) in calls.iter_mut().enumerate() {
@@ -219,6 +220,22 @@ mod tests {
             completion_events(&with_error("message", Value::Null)).unwrap(),
             completion_events(&completion("message")).unwrap()
         );
+    }
+
+    #[test]
+    fn a_replayed_body_without_a_choice_is_an_error() {
+        for body in [
+            json!({"error": null}),
+            json!({"error": null, "choices": []}),
+            json!({"choices": []}),
+            json!({}),
+        ] {
+            assert_eq!(
+                completion_events(&body).unwrap(),
+                [translate_stream_error_body(&json!({}))],
+                "{body}"
+            );
+        }
     }
 
     #[test]
