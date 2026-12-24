@@ -136,6 +136,18 @@ impl RuntimeState {
         self.receipts.is_none()
     }
 
+    /// Whether restoring `token_count` tokens from cached sequence `seq`
+    /// keeps the next turn receiptable. Always true when receipts are off.
+    pub(crate) fn prefix_is_receiptable(&self, seq: i32, token_count: usize) -> bool {
+        let Some(receipts) = &self.receipts else {
+            return true;
+        };
+        let Ok(positions) = u32::try_from(token_count) else {
+            return false;
+        };
+        receipts.prefix_is_replayable(seq, positions)
+    }
+
     /// The turn a session computes, or computed last.
     pub fn receipt_turn(&self, session_id: &str) -> Option<SessionTurn> {
         self.receipt_turns.turn(session_id)
@@ -180,5 +192,16 @@ mod tests {
         assert_eq!(turns.turn("session-0"), None);
         let last = format!("session-{}", 10 * RELEASED_TURNS - 1);
         assert!(turns.turn(&last).is_some());
+    }
+
+    #[test]
+    fn prefix_is_receiptable_gates_only_when_receipts_are_active() {
+        let mut runtime = RuntimeState::new_modelless_for_test(1);
+        assert!(runtime.prefix_is_receiptable(7, 4));
+        runtime.set_receipts(Arc::new(crate::receipts::StageReceipts::for_test(0)));
+        // Sequence 7 has no recorded cells, so restoring it would not be receiptable.
+        assert!(!runtime.prefix_is_receiptable(7, 4));
+        // An empty prefix requires no cached cells.
+        assert!(runtime.prefix_is_receiptable(7, 0));
     }
 }

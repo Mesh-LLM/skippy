@@ -1199,13 +1199,13 @@ places:
 | `a token whose positions are not a text token's cannot be receipted` | The turn has image tokens | None. Such a turn gets no receipt |
 | `a ubatch of embeddings cannot be receipted` | Stage 0 got embeddings and not tokens as its input | None |
 | `a token shared by several sequences cannot be receipted` | One ubatch token belongs to more than one sequence | None |
-| `the sequence's KV cells were loaded from saved state` | The stage restored a state. A hybrid stage does this for a cached prefix | None. The next turn that starts at position 0 gets a receipt |
+| `the sequence's KV cells were loaded from saved state` | The stage imported serialized KV cells from outside the recorder | None. The next turn that starts at position 0 gets a receipt |
 | `the sequence's positions were shifted` | A context shift moved the positions of the sequence | None |
 | `the KV cache was compacted` | A compaction moved the cells | None |
 | `the sequence took KV cells from another sequence mid-turn` | A copy between sequences occurred after the turn started | None |
 | `the turn's cached prefix is unknown` | The stage does not know what a cell of the prefix holds, or cannot replay the ubatch that wrote it. The text after it gives the cause | None. The next turn that starts at position 0 gets a receipt. See [The cached prefix](#the-cached-prefix) |
 | `the ubatch that wrote position N of the cached prefix is no longer held` | A stage after the first dropped the input rows of that ubatch, past 1 GiB | None |
-| `a stage with recurrent state cannot open the cached prefix of a turn` | A hybrid stage continued a sequence that it kept | None |
+| `position N of the cached prefix has no replayable recurrent state checkpoint` | A recurrent prefix crossed a non-contiguous cut without a recorded starting state | None. The next turn that starts at position 0 gets a receipt |
 | `the recurrent state the turn started from is unknown` | A hybrid stage could not read the state | Read the stage log for the native error |
 | `the turn recorded nothing` | No ubatch of the turn was recorded. The text after it gives the cause | Use the cause in the text |
 | `the stage keeps ... bytes of receipts clients are challenging or may challenge at once` | The receipts of turns from the last 12 seconds, and of challenged turns, fill the 64 MiB | Send fewer bound requests at one time |

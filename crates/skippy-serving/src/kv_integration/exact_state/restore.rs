@@ -34,6 +34,11 @@ impl KvStageIntegration {
         prepared: &PreparedExactStateRestore,
         cold_prefill_cost: Option<f64>,
     ) -> Result<Option<ExactStateRestore>> {
+        // Serialized exact-state imports load KV cells outside the receipt
+        // recorder and cannot be opened for a receipt.
+        if runtime.receipts().is_some() {
+            return Ok(None);
+        }
         runtime.restore_transaction(session_id, |runtime| {
             self.restore_exact_state_inner(runtime, session_id, prepared, cold_prefill_cost)
         })

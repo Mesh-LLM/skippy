@@ -41,7 +41,10 @@ impl KvStageIntegration {
         let probes: Vec<_> = identities
             .iter()
             .map(|identity| {
-                if !self.should_lookup() || self.exact_state_payload().is_none() {
+                if self.receipts_active
+                    || !self.should_lookup()
+                    || self.exact_state_payload().is_none()
+                {
                     return None;
                 }
                 let l3 = self.l3.as_ref()?;

@@ -187,6 +187,9 @@ pub struct KvStageIntegration {
     /// separate from `payload` because resident KV is native and borrow-only.
     pub(crate) durable_payload: Option<StagePrefixCachePayload>,
     pub(crate) correctness_mode: bool,
+    /// When true, inference receipts are active on this stage so serialized
+    /// exact-state lookups (which cannot be opened for a receipt) are skipped.
+    pub(crate) receipts_active: bool,
     pub(crate) trust_local_writes: bool,
     pub(crate) checkpoint_policy: SparseCheckpointPolicy,
     /// The grid the shared-prefix checkpoint moves down to; one token leaves it

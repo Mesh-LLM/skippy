@@ -182,7 +182,9 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
     match message.kind {
         WireMessageKind::ProbePrefill => {
             if let Some(probed) = kv.probe_resident_prefix(&identity) {
-                result.hit = probed.token_count >= token_ids.len();
+                let enough_tokens = probed.token_count >= token_ids.len();
+                result.hit =
+                    enough_tokens && runtime.prefix_is_receiptable(probed.seq_id, token_ids.len());
                 if result.hit {
                     result.stats.kv_lookup_hits += 1;
                     result.stats.kv_hit_stage_mask |= stage_mask(config.stage_index);
@@ -202,7 +204,12 @@ pub(in crate::binary_transport) fn maybe_prefix_cache_control(
                     );
                 } else {
                     result.stats.kv_lookup_misses += 1;
-                    attrs.insert("skippy.kv.decision".to_string(), json!("probe_short"));
+                    let decision = if enough_tokens {
+                        "probe_unreceiptable"
+                    } else {
+                        "probe_short"
+                    };
+                    attrs.insert("skippy.kv.decision".to_string(), json!(decision));
                     attrs.insert(
                         "skippy.kv.restored_tokens".to_string(),
                         json!(probed.token_count),
