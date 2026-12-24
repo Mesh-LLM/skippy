@@ -1,0 +1,218 @@
+From f80f949150a7e41ee9ad6be06069131f19671806 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 02:12:43 +1300
+Subject: [PATCH] perf(metal): batch short Inkling controller gates
+
+Reuse rank-64 gate loads across two tokens from 8 to 32 rows.
+At 17 rows the original projection already uses tensor operations,
+so share normalization and group compatible QKV projections there
+as well. Keep matrix-vector reduction for the shorter inputs.
+
+Compare the Metal paths around the thresholds, including odd tails,
+an exposed intermediate and the original FP32 fallback.
+---
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp |  6 ++-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 19 +++++---
+ ggml/src/ggml-metal/kernels/misc.metal    | 58 +++++++++++++----------
+ tests/test-skippy-prefill-metal.cpp       | 13 +++++
+ 4 files changed, 64 insertions(+), 32 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index ad92820dc..ab61f34b7 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -1159,7 +1159,11 @@ static bool ggml_metal_fusion_check_ctl_down(
+     static const int64_t max_tokens = getenv("GGML_METAL_CTL_DOWN_MAX_TOKENS") ? atoi(getenv("GGML_METAL_CTL_DOWN_MAX_TOKENS")) : 4;
+     const bool scaled = fusion->id == GGML_METAL_FUSION_CTL_SCALED;
+     if (scaled) {
+-        if (E != 2304 || w->ne[1] != 64 || !ggml_metal_inkling_prefill_batch(T) || T > 65536 ||
++        // The unfused controller uses a matrix product from 17 rows on.
++        // Keep its matrix-vector reduction for smaller inputs.
++        const bool small = T > 16 && T <= 32 && !getenv("GGML_METAL_SHORT_PREFILL_OFF") &&
++            !getenv("GGML_METAL_INKLING_SHORT_F32");
++        if (E != 2304 || w->ne[1] != 64 || (!small && !ggml_metal_inkling_prefill_batch(T)) || T > 65536 ||
+             !ggml_is_contiguous(a) || !ggml_is_contiguous(b) || !ggml_is_contiguous(rms) ||
+             !ggml_is_contiguous(x) || x->view_offs != 0 ||
+             ggml_prec_get_src(mm, 1) == GGML_PREC_F32 || ggml_prec_get_src(mm, 1) == GGML_PREC_BF16 ||
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 2310d5da5..0f18d0efc 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -7935,7 +7935,7 @@ bool ggml_metal_op::try_ctl_qkv(int idx) {
+         return false;
+     }
+     const bool wide = nt >= 768;
+-    bool staged = nt >= 33 && nt <= 96 && !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
++    bool staged = nt >= 17 && nt <= 96 && !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
+         ggml_metal_device_get_props(dev)->max_theadgroup_memory_size >= 24*1024 &&
+         ggml_metal_get_buffer_id(current).offs % 16 == 0 && messages.offs % 16 == 0;
+     for (const auto * w : weights) {
+@@ -8040,7 +8040,7 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+         const int tiles = (nt + 15)/16;
+         const bool wide = props->gpu_core_count && 2u*tiles >= 12*props->gpu_core_count;
+         const auto * copy = wide ? ggml_metal_controller_copy(ctx, mm) : nullptr;
+-        bool staged = !copy && nt >= 33 && nt <= 96 && !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
++        bool staged = !copy && nt >= 17 && nt <= 96 && !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
+             props->max_theadgroup_memory_size >= 24*1024 && ggml_metal_get_buffer_id(w).offs % 16 == 0 &&
+             ggml_metal_get_buffer_id(a).offs % 16 == 0 && ggml_metal_get_buffer_id(b).offs % 16 == 0;
+         ggml_metal_pipeline_with_params project;
+@@ -8178,13 +8178,18 @@ static int ggml_metal_encode_ctl_up(ggml_metal_op_t ctx, int idx, ggml_metal_buf
+         ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
+         !getenv("GGML_METAL_INKLING_V49_OFF");
+     const bool prefill = args.nt > 32 && ggml_metal_device_get_props(ctx->dev)->gpu_family == 10;
+-    const auto * copy = (quad || prefill) ? ggml_metal_controller_copy(ctx, mm) : nullptr;
++    const bool small = args.nt >= 8 && args.nt <= 32 && args.ne == 2304 && args.nr == 64 &&
++        ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
++        !getenv("GGML_METAL_PREFILL_OFF") && !getenv("GGML_METAL_SHORT_PREFILL_OFF") &&
++        !getenv("GGML_METAL_INKLING_V49_OFF");
++    const auto * copy = (quad || small || prefill) ? ggml_metal_controller_copy(ctx, mm) : nullptr;
++    const bool paired = small && copy;
+     if (copy) {
+         args.nb_w = copy->nb[1];
+     }
+     ggml_metal_pipeline_with_params pipeline;
+-    if (args.nt > 32 || quad) {
+-        const char * name = quad
++    if (args.nt > 32 || quad || paired) {
++        const char * name = paired ? "kernel_ctl_up_pair_bf16" : quad
+             ? (copy ? "kernel_ctl_up_quad_bf16" : "kernel_ctl_up_quad")
+             : (copy ? "kernel_ctl_pair_apply_64_bf16" : "kernel_ctl_pair_apply_64");
+         pipeline = ggml_metal_library_get_pipeline(lib, name);
+@@ -8203,8 +8208,8 @@ static int ggml_metal_encode_ctl_up(ggml_metal_op_t ctx, int idx, ggml_metal_buf
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(msg), 4);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(add), 5);
+ 
+-    if (quad) {
+-        ggml_metal_encoder_dispatch_threadgroups(enc, args.ne/32, 1, 1, 128, 1, 1);
++    if (quad || paired) {
++        ggml_metal_encoder_dispatch_threadgroups(enc, args.ne/32, (args.nt + 1)/2, 1, 128, 1, 1);
+     } else if (args.nt > 32) {
+         ggml_metal_encoder_dispatch_threadgroups(enc, args.ne/(copy ? 64 : 128), (args.nt + 15)/16, 1, 128, 1, 1);
+     } else {
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index 6e170b412..b2cd45e3c 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -749,9 +749,9 @@ typedef decltype(kernel_ctl_down<false>) ctl_down_t;
+ template [[host_name("kernel_ctl_down_f32")]] kernel ctl_down_t kernel_ctl_down<false>;
+ template [[host_name("kernel_ctl_down_2304")]] kernel ctl_down_t kernel_ctl_down<true>;
+ 
+-// Single-token, rank-64 controller. Each lane accumulates one component
+-// of the original float4 dot products for both gates.
+-template <typename W>
++// Each lane accumulates one component of both rank-64 gate products.
++// Short prompts share the weight loads between two consecutive tokens.
++template <typename W, int Rows = 1>
+ kernel void kernel_ctl_up_quad_impl(
+         constant ggml_metal_kargs_ctl_up & args,
+         device const char * src_w,
+@@ -766,41 +766,51 @@ kernel void kernel_ctl_up_quad_impl(
+     const int lane = tpitg.x % 4;
+     device const W * wg = (device const W *) (src_w + (args.og + i)*args.nb_w);
+     device const W * wf = (device const W *) (src_w + (args.of + i)*args.nb_w);
+-    device const float * h  = (device const float *) src_h;
+-
+-    float2 acc = 0;
++    const int base = Rows == 1 ? 0 : tgpig.y*Rows;
++    float2 acc[Rows] = {};
+     #pragma clang loop unroll_count(16)
+     for (int k = 0; k < 16; ++k) {
+         #pragma clang fp reassociate(off)
+         const int j = 4*k + lane;
+-        acc = fma(float2(wg[j], wf[j]), float2(h[j]), acc);
++        const float2 weight = float2(wg[j], wf[j]);
++        FOR_UNROLL (int r = 0; r < Rows; ++r) {
++            const int token = Rows == 1 ? 0 : min(base + r, args.nt - 1);
++            device const float * h = (device const float *) (src_h + token*args.nb_h);
++            acc[r] = fma(weight, float2(h[j]), acc[r]);
++        }
+     }
+ 
+-    const float2 y = simd_shuffle_xor(acc, 1);
+-    const float2 z = simd_shuffle_xor(acc, 2);
+-    const float2 w = simd_shuffle_xor(acc, 3);
+-    if (lane != 0) {
+-        return;
+-    }
+-    float2 gates;
+-    {
+-        // Match the Apple10 fast-math reduction in kernel_ctl_up_f32.
+-        #pragma clang fp reassociate(off)
+-        gates = ((acc + y) + z) + w;
++    FOR_UNROLL (int r = 0; r < Rows; ++r) {
++        const int it = base + r;
++        if (Rows > 1 && it >= args.nt) {
++            break;
++        }
++        const float2 x = acc[r];
++        const float2 y = simd_shuffle_xor(x, 1);
++        const float2 z = simd_shuffle_xor(x, 2);
++        const float2 w = simd_shuffle_xor(x, 3);
++        if (lane == 0) {
++            float2 gates;
++            {
++                // Match the Apple10 fast-math reduction in kernel_ctl_up_f32.
++                #pragma clang fp reassociate(off)
++                gates = ((x + y) + z) + w;
++            }
++            const float g = tanh(gates.x);
++            const float f = tanh(gates.y);
++            const float c = ((device const float *) (src_cur + it*args.nb_c))[i];
++            const float m = ((device const float *) (src_msg + it*args.nb_m))[i];
++            ((device float *) (dst + it*args.nb_d))[i] = (c - f*c) + g*m;
++        }
+     }
+-    const float g = tanh(gates.x);
+-    const float f = tanh(gates.y);
+-    const float c = ((device const float *) src_cur)[i];
+-    const float m = ((device const float *) src_msg)[i];
+-    ((device float *) dst)[i] = (c - f*c) + g*m;
+ }
+ 
+-
+ typedef decltype(kernel_ctl_up_quad_impl<float>) ctl_up_quad_t;
+ template [[host_name("kernel_ctl_up_quad")]] kernel ctl_up_quad_t kernel_ctl_up_quad_impl<float>;
+ #if defined(GGML_METAL_HAS_BF16)
+ template [[host_name("kernel_ctl_down_2304_bf16")]] kernel ctl_down_t kernel_ctl_down<true, bfloat>;
+ template [[host_name("kernel_ctl_up_quad_bf16")]] kernel ctl_up_quad_t kernel_ctl_up_quad_impl<bfloat>;
++template [[host_name("kernel_ctl_up_pair_bf16")]] kernel ctl_up_quad_t kernel_ctl_up_quad_impl<bfloat, 2>;
+ #endif
+ 
+ // the gates of inkling2 control() and their blend, one output element per thread:
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 0d53fcadb..ce093623d 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1344,9 +1344,19 @@ int main() {
+             !check_attention(backend.get(), 8192, 1, false, 0, true) ||
+             !check_attention(backend.get(), 16384, 1, false, 1, true) ||
+             !check_attention(backend.get(), 37*64, 227) ||
++            !check_grouped_controls(backend.get(), 17, false) ||
++            !check_grouped_controls(backend.get(), 31, true) ||
++            !check_grouped_controls(backend.get(), 32, false) ||
+             !check_grouped_controls(backend.get(), 127, false) ||
+             !check_grouped_controls(backend.get(), 257, true) ||
+             !check_grouped_controls(backend.get(), 769, false) ||
++            !check_controller(backend.get(), 7, true) ||
++            !check_controller(backend.get(), 8, true) ||
++            !check_controller(backend.get(), 15, true) ||
++            !check_controller(backend.get(), 16, true) ||
++            !check_controller(backend.get(), 17, true) ||
++            !check_controller(backend.get(), 31, true) ||
++            !check_controller(backend.get(), 32, true) ||
+             !check_controller(backend.get(), 33, true) ||
+             !check_controller(backend.get(), 512, true) ||
+             !check_controller(backend.get(), 2033, true) ||
+@@ -1355,6 +1365,9 @@ int main() {
+             !check_controller_input(backend.get(), 1, false, true) ||
+             !check_controller(backend.get(), 1) ||
+             !check_controller_input(backend.get(), 1, false) ||
++            !check_controller_input(backend.get(), 17, false) ||
++            !check_controller_input(backend.get(), 31, true) ||
++            !check_controller_input(backend.get(), 32, false) ||
+             !check_controller_input(backend.get(), 33, false) ||
+             !check_controller_input(backend.get(), 64, true) ||
+             !check_controller_input(backend.get(), 47, false) ||
+-- 
+2.54.0 (Apple Git-157)
+
