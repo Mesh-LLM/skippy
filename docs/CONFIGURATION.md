@@ -70,6 +70,28 @@ The on-disk GGUF is unchanged. Single-token decoding uses the existing
 kernels, but its prompt state can differ. Only single-device inference has
 been measured with these settings.
 
+#### Repeated prompt shapes with plain decoding
+
+If requests often have the same prompt length and use one sequence, try
+these settings in a dedicated process before loading the model.
+
+```sh
+export LLAMA_GRAPH_SLOTS=1
+export LLAMA_GRAPH_SLOT_TOKENS=1
+```
+
+This gives single-token decode a separate scheduler. The main scheduler
+can then reuse the previous prompt graph when the input shape and memory
+layout match. Every prompt token is processed again. Changing the prompt
+length can require a rebuild.
+
+With a 4,608-token context and Q8_0 keys and values, the extra scheduler
+reserved about 20 MiB of compute buffers outside the panel cache limit.
+Check the load log for `parked decode graphs`. Both variables override
+[graph settings](SERVING_SETTINGS.md#mode-and-resource-constraints) for every
+context in the process, including speculative verification. Unset both
+to restore the runtime's choice.
+
 ## Repository automation
 
 Build, test, and release settings are expressed through the root `Justfile` and
