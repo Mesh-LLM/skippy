@@ -1607,6 +1607,19 @@ impl<T: RepoType> HFRepository<T> {
 #[cfg(all(feature = "blocking", not(target_family = "wasm")))]
 #[bon]
 impl<T: RepoType> crate::blocking::HFRepositorySync<T> {
+    /// Blocking counterpart of [`HFRepository::cached_bytes_to_fetch`]. Only
+    /// cache lookups, so it never waits on the network.
+    pub fn cached_bytes_to_fetch(
+        &self,
+        commit: &str,
+        filename: &str,
+        blob_id: &str,
+        size: u64,
+    ) -> HFResult<u64> {
+        self.inner
+            .cached_bytes_to_fetch(commit, filename, blob_id, size)
+    }
+
     /// Blocking counterpart of [`HFRepository::download_file`]. See the async method for
     /// parameters and behavior.
     #[builder(finish_fn = send, derive(Debug, Clone))]

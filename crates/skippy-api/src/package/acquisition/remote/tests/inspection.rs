@@ -544,6 +544,121 @@ fn stage_load_rejects_a_downloaded_payload_that_fails_its_digest() {
     );
 }
 
+/// Same guard as the layer-package path, through package-v2 stage admission:
+/// a manifest declaring more bytes than the disk holds is refused before the
+/// payload is requested, so this call site cannot silently lose its check.
+#[test]
+fn stage_load_refuses_a_package_larger_than_the_free_disk() {
+    let cache = tempfile::tempdir().unwrap();
+    let (mut manifest, mut files) = v2_files();
+    // The payload artifact is the catalog's second entry; keep its digest and
+    // recompute the content-derived package identity over the inflated size.
+    manifest.artifact_catalog.entries[1].byte_size = i64::MAX as u64;
+    manifest.package_id = manifest.computed_package_id().unwrap();
+    files.insert(
+        "model-package.json".into(),
+        serde_json::to_vec(&manifest).unwrap(),
+    );
+    let mut cached = files.clone();
+    cached.remove(PAYLOAD);
+    cache_ref(cache.path(), COMMIT, &cached);
+    let server = PackageServer::new(files);
+    let (acquisition, _) = counted_acquisition(cache.path(), &server);
+    let error = acquisition
+        .resolve_package_v2_stage_to_local(
+            &format!("{REFERENCE}@{COMMIT}"),
+            &payload_admission(&manifest),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not enough disk space"), "{error}");
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(
+        !requests.iter().any(|path| path.contains(PAYLOAD)),
+        "the payload was requested before the refusal: {requests:?}"
+    );
+}
+
+/// The preflight counts the bytes still to fetch, so the reviewer's case — a
+/// payload whose `.incomplete` blob already holds all but a few bytes — is
+/// not refused for space it already occupies. Counting full artifact sizes
+/// instead turns this back into the disk refusal.
+#[test]
+fn stage_load_counts_only_the_bytes_still_to_fetch_for_a_partial_payload() {
+    let cache = tempfile::tempdir().unwrap();
+    let (mut manifest, mut files) = v2_files();
+    // Declared bigger than any host's free space, so full-size counting is a
+    // refusal everywhere; only the remainder is fetched.
+    let declared = skippy_cache::fsinfo::available_bytes(cache.path()).unwrap() + 1099511627776;
+    manifest.artifact_catalog.entries[1].byte_size = declared;
+    manifest.package_id = manifest.computed_package_id().unwrap();
+    files.insert(
+        "model-package.json".into(),
+        serde_json::to_vec(&manifest).unwrap(),
+    );
+    let mut cached = files.clone();
+    cached.remove(PAYLOAD);
+    cache_ref(cache.path(), COMMIT, &cached);
+    // A sparse `.incomplete` blob holding all but 5 bytes of the payload,
+    // keyed by its sha256 (the HF cache's blob layout).
+    let blob_dir = cache.path().join("models--owner--repo/blobs");
+    fs::create_dir_all(&blob_dir).unwrap();
+    let sha256 = &manifest.artifact_catalog.entries[1].sha256;
+    fs::File::create(blob_dir.join(format!("{sha256}.incomplete")))
+        .unwrap()
+        .set_len(declared - 5)
+        .unwrap();
+    let server = PackageServer::new(files);
+    let (acquisition, _) = counted_acquisition(cache.path(), &server);
+    let error = acquisition
+        .resolve_package_v2_stage_to_local(
+            &format!("{REFERENCE}@{COMMIT}"),
+            &payload_admission(&manifest),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("not enough disk space"), "{error}");
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(
+        requests.iter().any(|path| path.contains(PAYLOAD)),
+        "the partial payload was never requested: {requests:?}"
+    );
+}
+
+/// An artifact that is present but fails verification is fetched again with
+/// force_download, which writes the whole file beside the old blob until the
+/// final rename: its preflight entry is the full size, not the zero the
+/// snapshot pointer alone would report.
+#[test]
+fn stage_load_refuses_a_corrupt_artifact_that_must_be_fetched_whole() {
+    let cache = tempfile::tempdir().unwrap();
+    let (mut manifest, mut files) = v2_files();
+    manifest.artifact_catalog.entries[1].byte_size = i64::MAX as u64;
+    manifest.package_id = manifest.computed_package_id().unwrap();
+    files.insert(
+        "model-package.json".into(),
+        serde_json::to_vec(&manifest).unwrap(),
+    );
+    // The payload snapshot exists (so it counts as cached) but its 32 real
+    // bytes cannot verify against the inflated manifest size.
+    cache_ref(cache.path(), COMMIT, &files);
+    let server = PackageServer::new(files);
+    let (acquisition, _) = counted_acquisition(cache.path(), &server);
+    let error = acquisition
+        .resolve_package_v2_stage_to_local(
+            &format!("{REFERENCE}@{COMMIT}"),
+            &payload_admission(&manifest),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not enough disk space"), "{error}");
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(
+        !requests.iter().any(|path| path.contains(PAYLOAD)),
+        "the corrupt payload was requested before the refusal: {requests:?}"
+    );
+}
+
 #[test]
 fn cached_stage_load_hashes_each_required_artifact_once() {
     let cache = tempfile::tempdir().unwrap();

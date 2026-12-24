@@ -329,3 +329,108 @@ fn failed_transfer_drops_observer_without_ready_and_releases_download_lock() {
         .unwrap_err();
     assert_eq!(error.to_string(), "next acquisition reached client");
 }
+
+#[test]
+fn a_download_larger_than_the_free_disk_is_refused_before_any_request() {
+    let dir = tempfile::tempdir().unwrap();
+    // u64::MAX, not free + 1: the volume's free count moves between reads.
+    let error = ensure_download_fits("org/model@main", u64::MAX, dir.path()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("not enough disk space to download")
+    );
+    // A needed sum of zero never consults the disk, and a small sum fits.
+    ensure_download_fits("org/model@main", 0, dir.path()).unwrap();
+    ensure_download_fits("org/model@main", 1, dir.path()).unwrap();
+}
+
+/// Through the real resolve path: a manifest whose layer declares more bytes
+/// than the disk holds is refused after the manifest fetch and before any
+/// package file is requested. Deleting any ensure_download_fits call site
+/// turns this into a download (and a different failure), so the guard cannot
+/// silently disappear.
+#[test]
+fn a_package_larger_than_the_free_disk_is_refused_before_any_file_download() {
+    let mut files = fixture_files();
+    // The layer block is the only manifest entry with artifact_bytes 5.
+    let manifest = String::from_utf8(files["model-package.json"].clone())
+        .unwrap()
+        .replace(
+            "\"artifact_bytes\": 5",
+            "\"artifact_bytes\": 9223372036854775807",
+        );
+    assert!(manifest != String::from_utf8(files["model-package.json"].clone()).unwrap());
+    files.insert("model-package.json".to_string(), manifest.into_bytes());
+
+    let server = PackageServer::new(files);
+    let cache = tempfile::tempdir().unwrap();
+    let acquisition = acquisition(cache.path(), &server.endpoint);
+    let error = acquisition
+        .resolve_hf_package_to_local("hf://owner/repo", 0, 1, false, false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("not enough disk space to download owner/repo@main"),
+        "{error}"
+    );
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(
+        requests
+            .iter()
+            .any(|path| path.ends_with("/resolve/main/model-package.json")),
+        "{requests:?}"
+    );
+    assert!(
+        !requests.iter().any(|path| path.contains("layer-000")
+            || path.ends_with("/resolve/main/shared/metadata.gguf")),
+        "a package file was requested before the refusal: {requests:?}"
+    );
+}
+
+/// The preflight counts the bytes still to fetch, so an artifact whose
+/// `.incomplete` blob already holds all but a few bytes is not refused for
+/// space it already occupies. Counting full artifact sizes instead (the
+/// review's case) turns this back into the disk refusal.
+#[test]
+fn a_partially_downloaded_artifact_is_not_refused_for_bytes_it_already_has() {
+    let mut files = fixture_files();
+    let cache = tempfile::tempdir().unwrap();
+    // Declared bigger than any host's free space, so reverting to full-size
+    // counting is a refusal everywhere; only the remainder is fetched.
+    let declared = skippy_cache::fsinfo::available_bytes(cache.path()).unwrap() + 1099511627776;
+    let manifest = String::from_utf8(files["model-package.json"].clone())
+        .unwrap()
+        .replace(
+            "\"artifact_bytes\": 5",
+            &format!("\"artifact_bytes\": {declared}"),
+        );
+    assert!(manifest != String::from_utf8(files["model-package.json"].clone()).unwrap());
+    files.insert("model-package.json".to_string(), manifest.into_bytes());
+
+    let server = PackageServer::new(files);
+    // A sparse `.incomplete` blob (the HF cache layout cache::blob_path uses)
+    // holding all but 5 bytes of the layer, keyed by its sha256.
+    let blob_dir = cache.path().join("models--owner--repo/blobs");
+    fs::create_dir_all(&blob_dir).unwrap();
+    let incomplete = blob_dir.join(format!("{}.incomplete", sha256_hex(b"layer")));
+    fs::File::create(&incomplete)
+        .unwrap()
+        .set_len(declared - 5)
+        .unwrap();
+
+    let acquisition = acquisition(cache.path(), &server.endpoint);
+    let error = acquisition
+        .resolve_hf_package_to_local("hf://owner/repo", 0, 1, false, false)
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("not enough disk space"), "{error}");
+    // The download ran: the layer was requested and the inflated manifest size
+    // then failed verification, not the disk check.
+    assert!(error.contains("package part size mismatch"), "{error}");
+    let requests = server.requests.lock().unwrap().clone();
+    assert!(
+        requests.iter().any(|path| path.contains("layer-000")),
+        "{requests:?}"
+    );
+}
