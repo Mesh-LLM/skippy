@@ -1,4 +1,5 @@
 From: MeshLLM Contributors <meshllm@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 14:52:32 +1100
 Subject: [PATCH] skippy: read native shared KV pool occupancy
 
 diff --git a/include/skippy/state.h b/include/skippy/state.h

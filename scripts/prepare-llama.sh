@@ -240,6 +240,19 @@ if [[ -f "$GENERATED_SERIES" ]]; then
   fi
 fi
 
+# Without a Date header git am stamps the current time, so the patched commit,
+# which names the build directory and stamp, would change on every prepare.
+for patch in "${PATCHES[@]}"; do
+  dated=""
+  while IFS= read -r line && [[ -n "${line%$'\r'}" ]]; do
+    if [[ "$line" == "Date: "* ]]; then dated=1; break; fi
+  done < "$patch"
+  if [[ -z "$dated" ]]; then
+    echo "llama patch has no Date header: $patch" >&2
+    exit 1
+  fi
+done
+
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'

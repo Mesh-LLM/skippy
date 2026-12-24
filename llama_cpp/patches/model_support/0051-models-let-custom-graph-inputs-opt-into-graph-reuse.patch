@@ -1,4 +1,5 @@
 From: MeshLLM Contributors <meshllm@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:08:05 +1100
 Subject: [PATCH] models: let custom graph inputs opt into graph reuse
 
 inkling, granite-switch, lfm2 (conv mask) and tiny-voca added graph inputs
