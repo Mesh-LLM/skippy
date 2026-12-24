@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 18:39:00 +1100
+Subject: [PATCH] models: keep Inkling Q and K clips with their cache rotations
+
+Expand the relative states before the sinks. Let the attention builder
+expand each Q and K clip with its consumer so the Metal scheduler can
+keep the Hadamard product adjacent to the clipped row.
+---
+ src/models/inkling2.cpp | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 86ab87137..4160f31dc 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -395,10 +395,9 @@ ggml_tensor * llama_model_inkling2::graph::clip(ggml_tensor * cur, ggml_tensor *
+     }
+ 
+     // x*min(1, t/|x|) = t*x/max(|x|, t), and l2_norm(x, eps) = x/max(|x|, eps)
+-    // added at once so the norm and its scale are consecutive and a backend can fuse them
+-    ggml_tensor * res = ggml_scale(ctx0, ggml_l2_norm(ctx0, cur, threshold), threshold);
+-    ggml_build_forward_expand(gf, res);
+-    return res;
++    // Expand Q and K with their cache rotations so the backend sees each clip
++    // immediately before its reshape and Hadamard product.
++    return ggml_scale(ctx0, ggml_l2_norm(ctx0, cur, threshold), threshold);
+ }
+ 
+ // the normalized states of list, last first: [norm(l_n-1), ..., norm(l_0)]
+@@ -729,6 +728,7 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+         Kcur = clip(ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens), nullptr,           hparams.f_qk_clip);
+         Vcur = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens), hparams.f_norm_rms_eps);
+         Rcur = clip(Rcur, layer.attn_rel_clip, hparams.f_relative_clip);
++        ggml_build_forward_expand(gf, Rcur);
+ 
+         if (!is_swa) {
+             Qcur = ggml_mul(ctx0, Qcur, tau);

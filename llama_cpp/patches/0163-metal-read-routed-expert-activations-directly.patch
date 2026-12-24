@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 09:32:00 +1300
+Subject: [PATCH] perf(metal): read routed expert activations directly
+
+The NVFP4 expert pair already stores its BF16 input and intermediate
+activation in route order. Feed both products from those rows and reserve
+threadgroup memory only for two alternating panels of decoded weights.
+Use a constant row count for full tiles and bound the last tile by the
+number of assignments remaining for the expert.
+
+Compare both projections against the staged implementation with full
+and partial tiles. GGML_METAL_INKLING_V42_OFF selects that implementation.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp       |  6 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp          |  2 +-
+ ggml/src/ggml-metal/kernels/mul_mm_tensor.metal | 79 ++++++++++++++++++-------
+ tests/test-skippy-prefill-metal.cpp             |  2 +
+ 4 files changed, 63 insertions(+), 26 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index ff285e106..cde536fe9 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1469,7 +1469,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     const bool use_tensor = props_dev->has_tensor && !prec_f32;
+ 
+     const char * infix = use_tensor ? "_tensor" : "";
+-    const char * suffix = register_tiles ? "_registers" : chain ? "_chain" : packed && tsrc0 == GGML_TYPE_Q5_K ? "_routed" :
++    const bool direct = register_tiles && !getenv("GGML_METAL_INKLING_V42_OFF");
++    const char * suffix = direct ? "_direct" : register_tiles ? "_registers" : chain ? "_chain" : packed && tsrc0 == GGML_TYPE_Q5_K ? "_routed" :
+         vector_weights ? "_vec" : prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
+     snprintf(base, 256, "kernel_mul_mm_id%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+     snprintf(name, 256, "%s_bci=%d_nr1=%d_scale=%d_situ=%d", base, bc_inp, nr1, scale, situ);
+@@ -1493,7 +1494,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     const size_t s_size = prec_f32 ? sizeof(float) : sizeof(ggml_fp16_t);
+     const size_t ab_bytes = (size_t) (64*32 + nr1*32)*s_size;
+     const size_t c_bytes  = (size_t) 64*nr1*sizeof(float);
+-    res.smem = std::max(ab_bytes, c_bytes);
++    // The direct kernel stages two weight panels and reads the routed rows in place.
++    res.smem = direct ? 2*64*32*s_size : std::max(ab_bytes, c_bytes);
+ 
+     return res;
+ }
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 29a217161..69db19af6 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3842,7 +3842,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+         // The chain validates both contiguous weight layouts, the BF16
+         // rounding contract and the private route buffer. The register
+-        // kernel uses the same 64-row map and 16 KiB scratch allocation.
++        // kernel uses the same 64-row map for both products.
+         const bool register_tiles = down && ne21 >= 128 && !getenv("GGML_METAL_INKLING_V17_OFF") &&
+             !getenv("GGML_METAL_INKLING_V4_OFF");
+         const bool split_small_tiles = (small && compact) || register_tiles;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 011ad5c77..29453fbda 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -652,11 +652,34 @@ void dequantize_nvfp4_vec(device const block_nvfp4 * x, short il, thread type4x4
+     reg = (type4x4) tile;
+ }
+ 
++// A routed activation tile is already contiguous in device memory. Use
++// its true row extent for the tail so no load reaches the next expert.
++// Alternate two 4 KiB weight panels. Each barrier publishes one panel
++// and retires the other before its storage is reused.
++template <bool Full, typename Op, typename Acc>
++static inline void nvfp4_routed_product(
++        thread Op & mm, thread Acc & acc, device const bfloat * rows,
++        device const block_nvfp4 * w, threadgroup bfloat * buf,
++        int live, int K, ushort tid) {
++    #pragma clang loop unroll_count(2)
++    for (int k = 0; k < K; k += 32) {
++        threadgroup bfloat * sw = buf + (k & 32)*64;
++        bfloat4x4 values;
++        dequantize_nvfp4_vec(w + (k >> 6), (tid & 1) + ((k >> 4) & 2), values);
++        *(threadgroup bfloat4x4 *)(sw + tid*16) = values;
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        auto a = tensor((device bfloat *) rows + k, dextents<int, 2>(32, Full ? 64 : live), array<int, 2>({1, K}));
++        auto b = tensor(sw, dextents<int, 2>(32, 64));
++        mm.run(a, b, acc);
++    }
++}
++
+ // In a 64 x 64 Apple10 result fragment each lane owns four groups of
+ // four values and their partners 32 columns to the right. Keep the two
+ // projections in registers until SiTU, and scatter only the final down
+ // projection. The companion lane kernel handles tiles of up to 32 rows.
+-kernel void kernel_mul_mm_id_tensor_nvfp4_bf16_registers(
++template <bool Direct>
++kernel void kernel_nvfp4_routed(
+         constant ggml_metal_kargs_mul_mm_id & args,
+         device const char * weights,
+         device const bfloat * rows,
+@@ -682,10 +705,6 @@ kernel void kernel_mul_mm_id_tensor_nvfp4_bf16_registers(
+     const int col = group.y*(FC_mul_mm_id_situ ? 32 : 64);
+     const int ch = col + tid/2 + (FC_mul_mm_id_situ && tid >= 64 ? args.ne0/2 - 32 : 0);
+     device const block_nvfp4 * w = (device const block_nvfp4 *)(weights + im*args.nb02 + ch*args.nb01);
+-    rows += (ulong)idb*K + (tid%4)*8;
+-    device const bfloat * x = rows + (tid/4)*K;
+-    device const bfloat * y = rows + min(int(tid/4) + 32, live - 1)*K;
+-
+     matmul2d<matmul2d_descriptor(64, 64, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate),
+              execution_simdgroups<4>> mm;
+     auto tile = tensor(buf, dextents<int, 2>(32, 64));
+@@ -694,24 +713,34 @@ kernel void kernel_mul_mm_id_tensor_nvfp4_bf16_registers(
+         acc[i] = 0;
+     }
+ 
+-    // Alternate two 8 KiB stages in the space formerly needed by the
+-    // float result. The barrier publishes both inputs and retires the
+-    // previous stage before its storage can be reused two iterations later.
+-    #pragma clang loop unroll_count(2)
+-    for (int k = 0; k < K; k += 32) {
+-        threadgroup bfloat * sw = buf + (k & 32)*128;
+-        threadgroup bfloat * sx = sw + 64*32;
+-        bfloat4x4 values;
+-        dequantize_nvfp4_vec(w + (k >> 6), (tid & 1) + ((k >> 4) & 2), values);
+-        const bfloat2x4 row0 = *(device const bfloat2x4 *)(x + k);
+-        const bfloat2x4 row1 = *(device const bfloat2x4 *)(y + k);
+-        *(threadgroup bfloat4x4 *)(sw + tid*16) = values;
+-        *(threadgroup bfloat2x4 *)(sx + tid*8) = row0;
+-        *(threadgroup bfloat2x4 *)(sx + tid*8 + 1024) = row1;
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
+-        auto a = tensor(sx, dextents<int, 2>(32, 64));
+-        auto b = tensor(sw, dextents<int, 2>(32, 64));
+-        mm.run(a, b, acc);
++    if constexpr (Direct) {
++        rows += (ulong)idb*K;
++        if (live == 64) {
++            nvfp4_routed_product<true>(mm, acc, rows, w, buf, live, K, tid);
++        } else {
++            nvfp4_routed_product<false>(mm, acc, rows, w, buf, live, K, tid);
++        }
++    } else {
++        rows += (ulong)idb*K + (tid%4)*8;
++        device const bfloat * x = rows + (tid/4)*K;
++        device const bfloat * y = rows + min(int(tid/4) + 32, live - 1)*K;
++
++        #pragma clang loop unroll_count(2)
++        for (int k = 0; k < K; k += 32) {
++            threadgroup bfloat * sw = buf + (k & 32)*128;
++            threadgroup bfloat * sx = sw + 64*32;
++            bfloat4x4 values;
++            dequantize_nvfp4_vec(w + (k >> 6), (tid & 1) + ((k >> 4) & 2), values);
++            const bfloat2x4 row0 = *(device const bfloat2x4 *)(x + k);
++            const bfloat2x4 row1 = *(device const bfloat2x4 *)(y + k);
++            *(threadgroup bfloat4x4 *)(sw + tid*16) = values;
++            *(threadgroup bfloat2x4 *)(sx + tid*8) = row0;
++            *(threadgroup bfloat2x4 *)(sx + tid*8 + 1024) = row1;
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            auto a = tensor(sx, dextents<int, 2>(32, 64));
++            auto b = tensor(sw, dextents<int, 2>(32, 64));
++            mm.run(a, b, acc);
++        }
+     }
+ 
+     const float scale = scales[im];
+@@ -745,6 +774,10 @@ kernel void kernel_mul_mm_id_tensor_nvfp4_bf16_registers(
+     }
+ }
+ 
++typedef decltype(kernel_nvfp4_routed<false>) nvfp4_routed_t;
++template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_registers")]] kernel nvfp4_routed_t kernel_nvfp4_routed<false>;
++template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_direct")]]    kernel nvfp4_routed_t kernel_nvfp4_routed<true>;
++
+ // The four lanes with the same y read one 32-weight row apiece. Each
+ // word pairs the two K halves of a tensor fragment in its nibble planes.
+ // Exchange odd/even words, then low/high pairs, to transpose the four
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index bf37e762d..88ba0fcf3 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -765,6 +765,8 @@ int main() {
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 257) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 128, true, false, "GGML_METAL_INKLING_V16_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V16_OFF") ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V42_OFF") ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1031, true, false, "GGML_METAL_INKLING_V42_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V17_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1031, true, false, "GGML_METAL_INKLING_V17_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257, true) ||

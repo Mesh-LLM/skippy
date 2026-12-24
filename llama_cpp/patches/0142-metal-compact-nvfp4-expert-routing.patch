@@ -1,0 +1,288 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 16:20:00 +1100
+Subject: [PATCH] perf(metal): build NVFP4 prefill tiles from compact expert counts
+
+Count and scatter the selected rows in one threadgroup for 128 experts,
+eight routes and 64-row tiles. Preserve slot identity for duplicate
+experts, skip masked entries and use the actual top-k view stride. Size
+the projection grid using the same tile height as the map. Keep the
+existing mapper for other shapes and GGML_METAL_EXPERT_ROUTING_OFF.
+
+Cover broadcast and per-route inputs, strided and contiguous views,
+empty and skewed maps and the transition to 64-row tiles.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 41 +++++++++-----
+ ggml/src/ggml-metal/kernels/mul_mm.metal  | 73 ++++++++++++++++++++++++
+ tests/CMakeLists.txt                      |  1 +
+ tests/test-skippy-nvfp4-routing-metal.cpp | 94 +++++++++++++++++++++++++++++++
+ 4 files changed, 195 insertions(+), 14 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 89024b212..698523d83 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3578,6 +3578,12 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             }
+         }
+ 
++        const int tile_rows = ggml_metal_op_mul_mat_id_nr1_dev(op, props_dev->has_tensor);
++        // The compact mapper uses 32-bit element offsets into a possibly strided top-k view.
++        const bool compact = tile_rows == 64 && ne02 == 128 && ne20 == 8 &&
++            op->src[0]->type == GGML_TYPE_NVFP4 && nb21 % sizeof(int32_t) == 0 &&
++            ne21 > 0 && nb21 <= UINT32_MAX/uint64_t(ne21) &&
++            !getenv("GGML_METAL_EXPERT_ROUTING_OFF");
+         {
+             ggml_metal_kargs_mul_mm_id_map0 args = {
+                 ne10,
+@@ -3590,25 +3596,32 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 0,
+             };
+ 
+-            auto pipeline = ggml_metal_library_get_pipeline_mul_mm_id_map0(lib, ne02, ne20,
+-                    ggml_metal_op_mul_mat_id_nr1_dev(op, ggml_metal_device_get_props(ctx->dev)->has_tensor));
+-
+-            const size_t smem = pipeline.smem;
+-
+-            GGML_ASSERT(ne02 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+-
+-            GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
++            ggml_metal_pipeline_with_params pipeline;
++            if (compact) {
++                const char * name = "kernel_mul_mm_id_map_128x8";
++                pipeline = ggml_metal_library_get_pipeline(lib, name);
++                if (!pipeline.pipeline) {
++                    pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++                }
++            } else {
++                pipeline = ggml_metal_library_get_pipeline_mul_mm_id_map0(lib, ne02, ne20, tile_rows);
++            }
++            const int limit = ggml_metal_pipeline_max_theads_per_threadgroup(pipeline);
++            GGML_ASSERT(ne02 <= limit);
+ 
+             ggml_metal_encoder_set_pipeline(enc, pipeline);
+             ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+             ggml_metal_encoder_set_buffer  (enc, bid_src2, 1);
+             ggml_metal_encoder_set_buffer  (enc, bid_tpe,  2);
+             ggml_metal_encoder_set_buffer  (enc, bid_ids,  3);
+-            ggml_metal_encoder_set_buffer  (enc, bid_tpe,  4); // unused (ind_nx = 0)
+-
+-            ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+-
+-            ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, ne02, 1, 1);
++            if (compact) {
++                ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, std::min(1024, limit), 1, 1);
++            } else {
++                GGML_ASSERT(pipeline.smem <= props_dev->max_theadgroup_memory_size);
++                ggml_metal_encoder_set_buffer(enc, bid_tpe, 4); // unused (ind_nx = 0)
++                ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
++                ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, ne02, 1, 1);
++            }
+         }
+ 
+         // zero the rows that no expert owns - disjoint from what kernel_mul_mm_id writes
+@@ -3672,7 +3685,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+             ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+ 
+-            const int max_tiles = (int) ggml_metal_op_mul_mat_id_max_tiles(op, ggml_metal_op_mul_mat_id_nr1(op));
++            const int max_tiles = (int) ggml_metal_op_mul_mat_id_max_tiles(op, compact ? tile_rows : ggml_metal_op_mul_mat_id_nr1(op));
+ 
+             ggml_metal_encoder_dispatch_threadgroups(enc, max_tiles, (ne01 + 63)/64, 1, 128, 1, 1);
+         }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
+index 27c0619e7..5cf78316c 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
+@@ -401,6 +401,79 @@ kernel void kernel_mul_mm_id_map0(
+     }
+ }
+ 
++// One threadgroup builds 64-row tiles for eight routes and 128 experts.
++// The order within an expert can vary. The projection stores each dot
++// product at its original row without reducing across rows.
++// Count each live route once. The row key includes the slot, so repeated
++// experts for one token still write to distinct rows in the projection.
++kernel void kernel_mul_mm_id_map_128x8(
++        constant ggml_metal_kargs_mul_mm_id_map0 & args,
++        device const char * src2,
++        device uint * tiles,
++        device uint * rows,
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]],
++        ushort nt [[threads_per_threadgroup]]) {
++    threadgroup atomic_uint cursor[128];
++    threadgroup uint bases[4];
++    threadgroup uint offsets[4];
++    if (tid < 128) {
++        atomic_store_explicit(cursor + tid, 0u, memory_order_relaxed);
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    const uint size = uint(args.ne21)*8;
++    const uint stride = uint(args.nb21/sizeof(uint));
++    device const uint * ids = (device const uint *) src2;
++    for (uint r = tid; r < size; r += nt) {
++        const uint e = ids[(r/8)*stride + r%8];
++        if (e < 128) {
++            atomic_fetch_add_explicit(cursor + e, 1u, memory_order_relaxed);
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    uint n = 0, base = 0, off = 0;
++    if (tid < 128) {
++        n = atomic_load_explicit(cursor + tid, memory_order_relaxed);
++        const uint count = (n + 63)/64;
++        base = simd_prefix_exclusive_sum(n);
++        off = simd_prefix_exclusive_sum(count);
++        const uint nr = simd_sum(n);
++        const uint nk = simd_sum(count);
++        if (lane == 0) {
++            bases[sg] = nr;
++            offsets[sg] = nk;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (tid < 128) {
++        for (ushort s = 0; s < sg; ++s) {
++            base += bases[s];
++            off += offsets[s];
++        }
++        atomic_store_explicit(cursor + tid, base, memory_order_relaxed);
++        for (uint k = 0; k < n; k += 64, ++off) {
++            tiles[1 + 3*off] = tid;
++            tiles[2 + 3*off] = base + k;
++            tiles[3 + 3*off] = min(n - k, 64u);
++        }
++        if (tid == 127) {
++            tiles[0] = off;
++        }
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    for (uint r = tid; r < size; r += nt) {
++        const uint e = ids[(r/8)*stride + r%8];
++        if (e < 128) {
++            const uint i = atomic_fetch_add_explicit(cursor + e, 1u, memory_order_relaxed);
++            rows[i] = r;
++        }
++    }
++}
++
+ // kernel_mul_mm_id only writes the rows that an expert owns, so the skipped rows are zeroed here
+ kernel void kernel_mul_mm_id_zero(
+         constant ggml_metal_kargs_mul_mm_id_zero & args,
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 6580413ec..17ef94313 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -368,6 +368,7 @@ if (GGML_METAL)
+     llama_build_and_test(test-skippy-cachegen-metal.cpp)
+     llama_build_and_test(test-skippy-tracing-metal.cpp)
+     llama_build_and_test(test-skippy-q4-scale-metal.cpp)
++    llama_build_and_test(test-skippy-nvfp4-routing-metal.cpp)
+     llama_build_and_test(test-skippy-metal-hw-policy.cpp)
+ endif()
+ # debug tool for chat template differential analysis (not registered as a test, run it manually)
+diff --git a/tests/test-skippy-nvfp4-routing-metal.cpp b/tests/test-skippy-nvfp4-routing-metal.cpp
+new file mode 100644
+index 000000000..fd6847130
+--- /dev/null
++++ b/tests/test-skippy-nvfp4-routing-metal.cpp
+@@ -0,0 +1,94 @@
++// Check every routed row against a one-term FP32 oracle, including untouched
++// slots in a strided top-k view and repeated selections of the same expert.
++#include "ggml-cpp.h"
++#include "ggml-metal.h"
++
++#include <cstdio>
++#include <vector>
++
++static bool check(ggml_backend_t backend, int tokens, int stride, int inputs) {
++    constexpr int experts = 128, slots = 8, k = 64, channels = 64;
++    ggml_context_ptr ctx(ggml_init({ 16*ggml_tensor_overhead() + ggml_graph_overhead_custom(16, false), nullptr, true }));
++    if (!ctx) {
++        return false;
++    }
++    auto * weights = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_NVFP4, k, channels, experts);
++    auto * x       = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, k, inputs, tokens);
++    auto * storage = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, stride, tokens);
++    auto * ids     = ggml_view_2d(ctx.get(), storage, slots, tokens, storage->nb[1], 0);
++    auto * scale   = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, experts);
++    auto * y       = ggml_mul_mat_id_ext(ctx.get(), weights, x, ids, scale, nullptr);
++    ggml_prec_set_acc(y, GGML_PREC_BF16);
++    auto * graph   = ggml_new_graph_custom(ctx.get(), 16, false);
++    ggml_build_forward_expand(graph, y);
++    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(ctx.get(), backend));
++    if (!buffer) {
++        return false;
++    }
++
++    // Each row has a single nonzero nibble. Powers of two and small integers
++    // are exact in every input format used by the Metal projection.
++    std::vector<float> scales(experts);
++    for (int e = 0; e < experts; ++e) {
++        scales[e] = float(e + 1);
++    }
++    ggml_backend_tensor_set(scale, scales.data(), 0, ggml_nbytes(scale));
++    std::vector<uint8_t> packed(ggml_nbytes(weights), 0);
++    std::vector<float> expected(experts*channels);
++    for (int i = 0; i < experts*channels; ++i) {
++        auto * block = packed.data() + i*weights->nb[1];
++        block[0] = 48 + 8*((i/channels)/32);
++        block[4] = 1 + ((i/channels + i%channels) % 7);
++        float row[k];
++        ggml_get_type_traits(GGML_TYPE_NVFP4)->to_float(block, row, k);
++        expected[i] = row[0]*scales[i/channels];
++    }
++    std::vector<float> input(k*inputs*tokens, 0.0f);
++    for (int i = 0; i < inputs*tokens; ++i) {
++        input[i*k] = float(1 + i%31);
++    }
++    ggml_backend_tensor_set(weights, packed.data(), 0, packed.size());
++    ggml_backend_tensor_set(x, input.data(), 0, ggml_nbytes(x));
++
++    std::vector<int32_t> routes(tokens*stride, 0);
++    std::vector<float> result(ggml_nelements(y));
++    for (int pattern = 0; pattern < 3; ++pattern) {
++        for (int i = 0; i < tokens*slots; ++i) {
++            const int expert = (i/slots + 7*((i%slots)/2)) % experts;
++            routes[i/slots*stride + i%slots] = pattern == 0 ? (i%37 == 0 ? -1 : expert) : (pattern == 1 ? 127 : -1);
++        }
++        ggml_backend_tensor_set(storage, routes.data(), 0, ggml_nbytes(storage));
++        ggml_backend_tensor_memset(y, 0xff, 0, ggml_nbytes(y));
++        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
++            return false;
++        }
++        ggml_backend_tensor_get(y, result.data(), 0, ggml_nbytes(y));
++        for (int i = 0; i < tokens*slots; ++i) {
++            const int expert = routes[i/slots*stride + i%slots];
++            const float value = input[(i/slots*inputs + i%inputs)*k];
++            for (int c = 0; c < channels; ++c) {
++                const float want = expert < 0 ? 0.0f : value*expected[expert*channels + c];
++                if (result[i*channels + c] != want) {
++                    std::fprintf(stderr, "tokens=%d stride=%d inputs=%d pattern=%d route=%d channel=%d got=%g expected=%g\n",
++                            tokens, stride, inputs, pattern, i, c, result[i*channels + c], want);
++                    return false;
++                }
++            }
++        }
++    }
++    return true;
++}
++
++int main() {
++    ggml_backend_ptr backend(ggml_backend_metal_init());
++    if (!backend) {
++        std::fprintf(stderr, "No Metal device\n");
++        return 1;
++    }
++    for (int tokens : { 383, 384, 513, 2048 }) {
++        if (!check(backend.get(), tokens, 128, 1) || !check(backend.get(), tokens, 8, 8)) {
++            return 1;
++        }
++    }
++    return 0;
++}
