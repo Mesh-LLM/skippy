@@ -2,7 +2,7 @@ use crate::{
     HostCudaProfile, HostRuntimeProfile, NativeRuntimeArtifact, NativeRuntimeBackendKind,
     NativeRuntimeCache, NativeRuntimeReleaseManifest,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, path::PathBuf};
 
@@ -360,10 +360,15 @@ impl NativeRuntimeResolver {
                 return Ok(NativeRuntimeSource::Bundle { path: dir.clone() });
             }
         }
-        let installed = self.cache.find_installed(
-            artifact.release_version_or(&self.release_version),
-            artifact.native_runtime_id(),
-        )?;
+        let id = artifact.native_runtime_id();
+        let installed = self
+            .cache
+            .find_installed(artifact.release_version_or(&self.release_version), id)
+            .with_context(|| {
+                format!(
+                    "installed native runtime {id} is damaged: remove it, then install it again"
+                )
+            })?;
         if let Some(installed) = installed
             && installed.manifest.runtime.same_runtime_contract(artifact)
         {

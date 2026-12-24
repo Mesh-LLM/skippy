@@ -18,8 +18,16 @@ pub fn resolve_options(args: NativeRuntimeArgs) -> Result<NativeRuntimeOptions> 
         .release
         .as_deref()
         .unwrap_or(skippy_runtime_install::runtime_release_version());
-    options.bundle_dirs =
-        skippy_runtime_install::discover_native_runtime_bundle_dirs(&options.bundle_dirs, release)?;
+    let bundles =
+        skippy_runtime_install::discover_native_runtime_bundles(&options.bundle_dirs, release)?;
+    for bundle in &bundles.skipped {
+        skippy_commands::console::status(&format!(
+            "⚠️  {} is damaged and was left out: {}",
+            bundle.path.display(),
+            bundle.reason
+        ))?;
+    }
+    options.bundle_dirs = bundles.dirs;
     Ok(options)
 }
 
@@ -36,6 +44,8 @@ pub fn command_options(options: &NativeRuntimeOptions) -> RuntimeRunOptions {
 }
 
 pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<()> {
+    // An unreadable cache is part of the report below.
+    let _ = skippy_commands::runtime::report_damaged(&command_options(options));
     let hardware = skippy_api::hardware::physical_hardware();
     let profile = skippy_runtime_install::host_runtime_profile();
     let runtime = skippy_api::native_runtime::local_native_runtime_plan_on(options, &profile);
@@ -118,6 +128,7 @@ pub async fn prepare_native_runtime(options: &NativeRuntimeOptions, automatic: b
         use skippy_runtime_install::{
             NativeRuntimeInstallOptions, RuntimeSelection, install_native_runtime,
         };
+        skippy_commands::runtime::report_damaged(&command_options(options))?;
         let release = skippy_runtime_install::runtime_release_version();
         let build = option_env!("SKIPPY_BUILD_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
         let catalog =

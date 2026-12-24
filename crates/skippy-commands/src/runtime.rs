@@ -4,9 +4,9 @@ use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result};
 use skippy_runtime_install::{
-    NativeRuntimeBundleInstallPolicy, NativeRuntimeCache, NativeRuntimeCatalog,
-    NativeRuntimeInstallOptions, NativeRuntimeManifestOptions, NativeRuntimePruneMode,
-    NativeRuntimeResolutionError, NativeRuntimeResolver, RuntimeSelection,
+    InstalledNativeRuntime, NativeRuntimeBundleInstallPolicy, NativeRuntimeCache,
+    NativeRuntimeCatalog, NativeRuntimeInstallOptions, NativeRuntimeManifestOptions,
+    NativeRuntimePruneMode, NativeRuntimeResolutionError, NativeRuntimeResolver, RuntimeSelection,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -90,6 +90,7 @@ async fn list(
             release,
             |_| true,
         )?;
+        name_damaged(&cache, None, &installed)?;
         return crate::console::present(&installed, |output| {
             if installed.is_empty() {
                 writeln!(output, "No native runtimes installed.")?;
@@ -137,11 +138,39 @@ async fn list(
     })
 }
 
+/// Name the damaged cache entries of the release in use. Another runtime can be
+/// chosen in their place, so the user has to know.
+pub fn report_damaged(options: &RuntimeRunOptions) -> Result<()> {
+    name_damaged(&cache(options)?, Some(release(options, None)), &[])
+}
+
+fn name_damaged(
+    cache: &NativeRuntimeCache,
+    release: Option<&str>,
+    readable: &[InstalledNativeRuntime],
+) -> Result<()> {
+    for entry in cache.damaged(release, readable)? {
+        let mut message = format!("⚠️  {} is damaged: {}", entry.path.display(), entry.reason);
+        let names = entry.path.strip_prefix(cache.root()).ok().map(|path| {
+            path.iter()
+                .map(|name| name.to_string_lossy())
+                .collect::<Vec<_>>()
+        });
+        if let Some([release, id]) = names.as_deref() {
+            message +=
+                &format!("\n   To delete it: skippy runtime remove {id} --release {release}");
+        }
+        crate::console::write_status(&message)?;
+    }
+    Ok(())
+}
+
 async fn install(
     runtime: Option<&str>,
     manifest: Option<PathBuf>,
     options: &RuntimeRunOptions,
 ) -> Result<()> {
+    report_damaged(options)?;
     let release = release(options, None);
     let mut install = NativeRuntimeInstallOptions::new(release, catalog(release));
     install.manifest_path = manifest;

@@ -566,3 +566,66 @@ fn a_runtime_install_without_network_reports_the_download() {
     // Releases are public, so a GitHub login is not the way out.
     assert!(!error.contains("gh release download"), "{error}");
 }
+
+#[test]
+fn a_damaged_cache_entry_is_named_on_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let release = "999.999.999-test";
+    let entry = dir.path().join(release).join("damaged-runtime");
+    std::fs::create_dir_all(&entry).unwrap();
+    std::fs::write(entry.join("manifest.json"), "{").unwrap();
+    for (command, succeeds) in [
+        (&["runtime", "list"][..], true),
+        (&["doctor"], true),
+        (&["runtime", "install"], false),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+            .env(
+                "SKIPPY_NATIVE_RUNTIME_MANIFEST_URL",
+                "http://127.0.0.1:1/manifest.json",
+            )
+            .args(["--runtime-release", release, "--runtime-cache"])
+            .arg(dir.path())
+            .args(command)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), succeeds, "{output:?}");
+        let warnings = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            warnings.contains("skippy runtime remove damaged-runtime --release 999.999.999-test"),
+            "{warnings}"
+        );
+        // Programs that read stdout get the same JSON as before.
+        if succeeds {
+            let report = String::from_utf8(output.stdout).unwrap();
+            serde_json::from_str::<serde_json::Value>(&report).unwrap();
+            assert!(!report.contains("damaged-runtime"), "{report}");
+        }
+    }
+}
+
+#[test]
+fn a_damaged_bundle_next_to_the_program_is_named_and_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let skippy = dir
+        .path()
+        .join(format!("skippy{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_skippy"), &skippy).unwrap();
+    let bundle = dir.path().join("native-runtimes/damaged-bundle");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(bundle.join("manifest.json"), "{").unwrap();
+    let output = std::process::Command::new(&skippy)
+        .env_remove("SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR")
+        .arg("--runtime-cache")
+        .arg(dir.path().join("empty"))
+        .args(["runtime", "list"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(listed, serde_json::json!([]));
+    let warnings = String::from_utf8_lossy(&output.stderr);
+    assert!(warnings.contains("damaged-bundle"), "{warnings}");
+    assert!(warnings.contains("left out"), "{warnings}");
+}

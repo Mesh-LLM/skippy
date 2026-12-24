@@ -1,25 +1,42 @@
 use anyhow::{Context, Result, bail};
 use skippy_native_runtime::{
-    InstalledNativeRuntime, NATIVE_RUNTIME_MANIFEST_FILE, NativeRuntimeCache, NativeRuntimeManifest,
+    InstalledNativeRuntime, NATIVE_RUNTIME_MANIFEST_FILE, NativeRuntimeCache,
+    NativeRuntimeManifest, SkippedNativeRuntime,
 };
-use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const NATIVE_RUNTIME_BUNDLE_DIR_ENV: &str = "SKIPPY_NATIVE_RUNTIME_BUNDLE_DIR";
 
+/// The usable bundles, and the damaged ones that were left out.
+#[derive(Debug, Default)]
+pub struct DiscoveredBundles {
+    pub dirs: Vec<PathBuf>,
+    pub skipped: Vec<SkippedNativeRuntime>,
+}
+
 /// Discovers bundles using the requested release for versioned installation paths.
 pub fn discover_native_runtime_bundle_dirs(
     explicit_dirs: &[PathBuf],
     release: &str,
 ) -> Result<Vec<PathBuf>> {
+    Ok(discover_native_runtime_bundles(explicit_dirs, release)?.dirs)
+}
+
+/// Like [`discover_native_runtime_bundle_dirs`], and names what it left out. A
+/// damaged bundle that was asked for, by option or by variable, is an error.
+pub fn discover_native_runtime_bundles(
+    explicit_dirs: &[PathBuf],
+    release: &str,
+) -> Result<DiscoveredBundles> {
     let environment_dirs = environment_bundle_dirs(env::var_os(NATIVE_RUNTIME_BUNDLE_DIR_ENV));
-    discover_native_runtime_bundle_dirs_from(
+    discover_bundles_with_policy(
         explicit_dirs,
         &environment_dirs,
         env::current_exe().ok().as_deref(),
         release,
+        InvalidManifestPolicy::Reject,
     )
 }
 
@@ -73,14 +90,14 @@ pub fn discover_local_native_runtimes_in(
     release: &str,
     include: impl Fn(&InstalledNativeRuntime) -> bool,
 ) -> Result<Vec<InstalledNativeRuntime>> {
-    let bundle_dirs = discover_native_runtime_bundle_dirs_from_with_policy(
+    let bundles = discover_bundles_with_policy(
         explicit_dirs,
         &[],
         None,
         release,
         InvalidManifestPolicy::WarnAndSkip,
     )?;
-    collect_local_native_runtimes(bundle_dirs, cache, include)
+    collect_local_native_runtimes(bundles.dirs, cache, include)
 }
 
 fn collect_local_native_runtimes(
@@ -117,13 +134,14 @@ fn discover_native_runtime_bundle_dirs_lenient(
     release: &str,
 ) -> Result<Vec<PathBuf>> {
     let environment_dirs = environment_bundle_dirs(env::var_os(NATIVE_RUNTIME_BUNDLE_DIR_ENV));
-    discover_native_runtime_bundle_dirs_from_with_policy(
+    discover_bundles_with_policy(
         explicit_dirs,
         &environment_dirs,
         env::current_exe().ok().as_deref(),
         release,
         InvalidManifestPolicy::WarnAndSkip,
     )
+    .map(|bundles| bundles.dirs)
 }
 
 fn append_cache_runtimes_lenient(
@@ -188,13 +206,14 @@ fn discover_native_runtime_bundle_dirs_from(
     executable_path: Option<&Path>,
     release: &str,
 ) -> Result<Vec<PathBuf>> {
-    discover_native_runtime_bundle_dirs_from_with_policy(
+    discover_bundles_with_policy(
         explicit_dirs,
         environment_dirs,
         executable_path,
         release,
         InvalidManifestPolicy::Reject,
     )
+    .map(|bundles| bundles.dirs)
 }
 
 #[derive(Clone, Copy)]
@@ -203,42 +222,23 @@ enum InvalidManifestPolicy {
     WarnAndSkip,
 }
 
-fn discover_native_runtime_bundle_dirs_from_with_policy(
+fn discover_bundles_with_policy(
     explicit_dirs: &[PathBuf],
     environment_dirs: &[PathBuf],
     executable_path: Option<&Path>,
     release: &str,
     invalid_manifest_policy: InvalidManifestPolicy,
-) -> Result<Vec<PathBuf>> {
-    let mut discovered = Vec::new();
-    let mut seen = BTreeSet::new();
-    for path in explicit_dirs {
-        append_candidate(
-            path,
-            true,
-            invalid_manifest_policy,
-            &mut discovered,
-            &mut seen,
-        )?;
-    }
-    for path in environment_dirs {
-        append_candidate(
-            path,
-            true,
-            invalid_manifest_policy,
-            &mut discovered,
-            &mut seen,
-        )?;
+) -> Result<DiscoveredBundles> {
+    let mut discovered = DiscoveredBundles::default();
+    for path in explicit_dirs.iter().chain(environment_dirs) {
+        append_candidate(path, true, invalid_manifest_policy, &mut discovered)?;
     }
     if let Some(executable_path) = executable_path {
         for path in executable_candidates(executable_path, release) {
-            append_candidate(
-                &path,
-                false,
-                invalid_manifest_policy,
-                &mut discovered,
-                &mut seen,
-            )?;
+            // Nobody asked for these: a damaged one must not block the commands
+            // that diagnose or replace it.
+            let policy = InvalidManifestPolicy::WarnAndSkip;
+            append_candidate(&path, false, policy, &mut discovered)?;
         }
     }
     Ok(discovered)
@@ -270,8 +270,7 @@ fn append_candidate(
     candidate: &Path,
     required: bool,
     invalid_manifest_policy: InvalidManifestPolicy,
-    discovered: &mut Vec<PathBuf>,
-    seen: &mut BTreeSet<PathBuf>,
+    discovered: &mut DiscoveredBundles,
 ) -> Result<()> {
     if !candidate.exists() {
         if required {
@@ -286,7 +285,7 @@ fn append_candidate(
         .canonicalize()
         .with_context(|| format!("canonicalize native runtime path {}", candidate.display()))?;
     if candidate.join(NATIVE_RUNTIME_MANIFEST_FILE).is_file() {
-        append_runtime_dir(&candidate, invalid_manifest_policy, discovered, seen)?;
+        append_runtime_dir(&candidate, invalid_manifest_policy, discovered)?;
         return Ok(());
     }
     let root = if candidate.join("native-runtimes").is_dir() {
@@ -314,7 +313,7 @@ fn append_candidate(
         );
     }
     for runtime_dir in runtime_dirs {
-        append_runtime_dir(&runtime_dir, invalid_manifest_policy, discovered, seen)?;
+        append_runtime_dir(&runtime_dir, invalid_manifest_policy, discovered)?;
     }
     Ok(())
 }
@@ -322,8 +321,7 @@ fn append_candidate(
 fn append_runtime_dir(
     runtime_dir: &Path,
     invalid_manifest_policy: InvalidManifestPolicy,
-    discovered: &mut Vec<PathBuf>,
-    seen: &mut BTreeSet<PathBuf>,
+    discovered: &mut DiscoveredBundles,
 ) -> Result<()> {
     let runtime_dir = runtime_dir
         .canonicalize()
@@ -339,12 +337,16 @@ fn append_runtime_dir(
                     "warning: skipping malformed native runtime {}: {error:#}",
                     runtime_dir.display()
                 );
+                discovered.skipped.push(SkippedNativeRuntime {
+                    path: runtime_dir,
+                    reason: format!("{error:#}"),
+                });
                 return Ok(());
             }
         }
     }
-    if seen.insert(runtime_dir.clone()) {
-        discovered.push(runtime_dir);
+    if !discovered.dirs.contains(&runtime_dir) {
+        discovered.dirs.push(runtime_dir);
     }
     Ok(())
 }
@@ -443,6 +445,46 @@ mod tests {
                 homebrew.canonicalize().unwrap(),
             ]
         );
+    }
+
+    #[test]
+    fn a_damaged_bundle_is_skipped_unless_it_was_asked_for() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("bin/skippy");
+        let bundles = temp.path().join("bin/native-runtimes");
+        let (damaged, intact) = (bundles.join("damaged"), bundles.join("intact"));
+        write_runtime(&damaged, "damaged");
+        write_runtime(&intact, "intact");
+        fs::write(&executable, b"host").unwrap();
+        fs::remove_file(damaged.join("lib/libllama.so")).unwrap();
+
+        let discovered = discover_bundles_with_policy(
+            &[],
+            &[],
+            Some(&executable),
+            "0.75.0",
+            InvalidManifestPolicy::Reject,
+        )
+        .unwrap();
+        assert_eq!(discovered.dirs, vec![intact.canonicalize().unwrap()]);
+        // The caller can say which one it left out, and why.
+        assert_eq!(discovered.skipped.len(), 1);
+        assert_eq!(discovered.skipped[0].path, damaged.canonicalize().unwrap());
+        assert!(!discovered.skipped[0].reason.is_empty());
+
+        for (explicit, environment) in [(vec![damaged.clone()], vec![]), (vec![], vec![damaged])] {
+            let error = discover_native_runtime_bundle_dirs_from(
+                &explicit,
+                &environment,
+                Some(&executable),
+                "0.75.0",
+            )
+            .unwrap_err();
+            assert!(
+                error.to_string().contains("validate native runtime"),
+                "{error:?}"
+            );
+        }
     }
 
     #[test]
