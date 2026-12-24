@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 19:32:00 +1100
+Subject: [PATCH] perf(metal): tile four-tap prompt convolutions across time
+
+Slide an eight-token register window per channel. Only the first tile
+reads or updates the history. Accumulate the four dynamic terms in
+lag order after the static dot product, then apply the skip connection.
+Cover in-place cache updates with two sequences, three heads, partial
+tiles and optional residuals against the generic update kernel.
+---
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp |  2 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 22 ++++++++++++
+ ggml/src/ggml-metal/kernels/ssm.metal     | 59 +++++++++++++++++++++++++++++++
+ tests/test-skippy-prefill-metal.cpp       | 20 ++++++++---
+ 4 files changed, 97 insertions(+), 6 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index 5826ae8be..9e4834f72 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -502,7 +502,7 @@ static bool ggml_metal_fusion_check_ssm_conv_update_epi(
+     // the chain to one token
+     static const bool rows_off = getenv("GGML_METAL_CONV_EPI_ROWS_OFF") != nullptr;
+     const bool prefill = !rows_off && x->ne[1] >= 32 && x->ne[1] <= 65536 &&
+-        conv->src[2]->ne[0] == 4 && !conv->src[3] && ggml_get_op_params_i32(conv, 1) <= 1 &&
++        conv->src[2]->ne[0] == 4 && ggml_get_op_params_i32(conv, 1) <= 1 &&
+         ggml_get_op_params_i32(conv, 0) == 0 && ggml_is_contiguous(x) &&
+         (mode == GGML_METAL_FUSION_STRUCTURAL || !getenv("GGML_METAL_PREFILL_OFF"));
+     if ((!prefill && x->ne[1] > (rows_off ? 1 : 16)) || (rows_off && x->ne[2] != 1) || x->type != GGML_TYPE_F32 || x->nb[0] != sizeof(float)) {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index bead9a10b..478079bfa 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2222,6 +2222,28 @@ int ggml_metal_op_ssm_conv_update(ggml_metal_op_t ctx, int idx) {
+         /*.nb_t2      =*/ taps ? taps->nb[2] : 0,
+     };
+ 
++    if (taps && nc == 4 && n_slots == 1 && n_t >= 32 && ggml_get_op_params_i32(op, 0) == 0 &&
++            !getenv("GGML_METAL_PREFILL_OFF")) {
++        const char * name = "kernel_ssm_conv_update_taps_4";
++        auto pipe = ggml_metal_library_get_pipeline(lib, name);
++        if (!pipe.pipeline) {
++            pipe = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        }
++        if (pipe.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pipe) >= 128) {
++            ggml_metal_encoder_set_pipeline(enc, pipe);
++            ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(s),    1);
++            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(x),    2);
++            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(c),    3);
++            ggml_metal_encoder_set_buffer  (enc, bid_epi,                        4);
++            ggml_metal_encoder_set_buffer  (enc, bid_next,                       5);
++            ggml_metal_encoder_set_buffer  (enc, bid_res,                        6);
++            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(taps), 7);
++            ggml_metal_encoder_dispatch_threadgroups(enc, (nr + 127)/128, n_s, (n_t + 7)/8, 128, 1, 1);
++            return n_fuse;
++        }
++    }
++
+     // Large fused batches split time into disjoint 32-token tiles.
+     const bool tiled = epi != 0 && n_t >= 32;
+     if (n_t > 1 && nc >= 2 && nc <= 16 && (epi == 0 || tiled) && n_slots == 1 && !taps) {
+diff --git a/ggml/src/ggml-metal/kernels/ssm.metal b/ggml/src/ggml-metal/kernels/ssm.metal
+index 3fd9b5542..d1c15a8ff 100644
+--- a/ggml/src/ggml-metal/kernels/ssm.metal
++++ b/ggml/src/ggml-metal/kernels/ssm.metal
+@@ -157,6 +157,65 @@ kernel void kernel_ssm_conv_update_f32(
+     }
+ }
+ 
++// A lane owns eight adjacent tokens of one channel. All tiles after the
++// first read their three leading samples from x, so only tile zero touches
++// the incoming history and can safely replace it in place.
++kernel void kernel_ssm_conv_update_taps_4(
++        constant ggml_metal_kargs_ssm_conv_update & args,
++        device const char * src0,
++        device const char * src1,
++        device const char * src2,
++        device float * dst,
++        device char * next,
++        device const float * residual,
++        device const char * taps,
++        uint3 id [[thread_position_in_grid]]) {
++    const int ir = id.x;
++    const int is = id.y;
++    if (ir >= args.nr) {
++        return;
++    }
++    const int first = 8*id.z;
++    const int end = min(first + 8, int(args.n_t));
++    device const char * x = src1 + is*args.nb12 + ir*args.nb10;
++    device const float * s = (device const float *)(src0 + is*args.nb02 + ir*args.nb01);
++    device const float * c = (device const float *)(src2 + ir*args.nb21);
++    const float4 w = float4(c[0], c[1], c[2], c[3]);
++    float4 win;
++    for (int j = 0; j < 3; ++j) {
++        win[j] = first == 0 ? s[j] : *(device const float *)(x + (first - 3 + j)*args.nb11);
++    }
++    for (int t = first; t < end; ++t) {
++        win.w = *(device const float *)(x + t*args.nb11);
++        device const float * tp = (device const float *)(taps + is*args.nb_t2 + t*args.nb_t1) + 4*(ir/args.n_per_head);
++        float value = dot(win, w);
++        // Match the unrolled graph: static dot, then separately rounded
++        // products from newest to oldest, followed by the skip connection.
++        {
++#pragma clang fp contract(off)
++#pragma clang fp reassociate(off)
++            for (int j = 3; j >= 0; --j) {
++                value += win[j]*tp[j];
++            }
++        }
++        const int64_t k = (int64_t(is)*args.n_t + t)*args.nr + ir;
++        if (args.epi) {
++            value = (win.w + value)*args.epi_scale;
++            if (args.epi == 2) {
++                value += residual[k];
++            }
++        }
++        dst[k] = value;
++        win.xyz = win.yzw;
++    }
++    if (first == 0) {
++        device float * out = (device float *)(next + args.offs_next + is*args.nb_next + ir*args.nb_chan);
++        for (int j = 0; j < 3; ++j) {
++            out[j] = *(device const float *)(x + (args.n_t - 3 + j)*args.nb11);
++        }
++    }
++}
++
+ // Multi-token ssm_conv_update: stages the nc - 1 history columns into threadgroup SRAM before
+ // processing tokens in parallel across tpitg.y and writing the final nc - 1 columns back to `next`.
+ kernel void kernel_ssm_conv_update_f32_mt(
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 56f65c6de..e52a7511c 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -16,8 +16,9 @@ static void init(ggml_tensor * t, int seed, float divisor = 64.0f) {
+     ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+ }
+ 
+-static bool check(ggml_backend_t backend, int tokens, bool residual) {
+-    constexpr int channels = 67, seqs = 2;
++static bool check(ggml_backend_t backend, int tokens, bool residual, bool dynamic = false) {
++    constexpr int seqs = 2, heads = 3;
++    const int channels = dynamic ? 67*heads : 67;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+         return false;
+@@ -29,11 +30,14 @@ static bool check(ggml_backend_t backend, int tokens, bool residual) {
+     auto * x = ggml_new_tensor_2d(c, GGML_TYPE_F32, channels, tokens*seqs);
+     auto * w = ggml_new_tensor_2d(c, GGML_TYPE_F32, 4, channels);
+     auto * r = ggml_dup_tensor(c, x);
+-    auto * step = ggml_ssm_conv_update(c, past, ggml_reshape_3d(c, x, channels, tokens, seqs), w, false);
++    auto * taps = dynamic ? ggml_new_tensor_3d(c, GGML_TYPE_F32, 4*heads, tokens, seqs) : nullptr;
++    auto * seq = ggml_reshape_3d(c, x, channels, tokens, seqs);
++    auto * step = dynamic ? ggml_ssm_conv_update_ext(c, past, seq, w, taps, 1, false)
++                          : ggml_ssm_conv_update(c, past, seq, w, false);
+     auto * next = ggml_view_2d(c, step, 3*channels, seqs, cache->nb[1], ggml_nbytes(x));
+     ggml_build_forward_expand(graph, ggml_cpy(c, next, cache));
+     auto * conv = ggml_view_2d(c, step, channels, tokens*seqs, x->nb[1], 0);
+-    auto * y = ggml_scale(c, ggml_add(c, x, conv), 1.0f/std::sqrt(5.0f));
++    auto * y = ggml_scale(c, ggml_add(c, x, conv), 1.0f/std::sqrt(dynamic ? 9.0f : 5.0f));
+     if (residual) {
+         y = ggml_add(c, r, y);
+     }
+@@ -47,6 +51,10 @@ static bool check(ggml_backend_t backend, int tokens, bool residual) {
+     if (!buffer) {
+         return false;
+     }
++    if (taps) {
++        // Dyadic inputs keep the reference's weight-plus-tap products exact.
++        init(taps, 47);
++    }
+     init(x, 19);
+     init(w, 23);
+     init(r, 43);
+@@ -582,7 +590,9 @@ int main() {
+         return 1;
+     }
+     for (int n : { 31, 32, 33, 63, 64, 129 }) {
+-        if (!check(backend.get(), n, false) || !check(backend.get(), n, true) || !check_controller(backend.get(), n)) {
++        if (!check(backend.get(), n, false) || !check(backend.get(), n, true) ||
++            !check(backend.get(), n, false, true) || !check(backend.get(), n, true, true) ||
++            !check_controller(backend.get(), n)) {
+             return 1;
+         }
+     }

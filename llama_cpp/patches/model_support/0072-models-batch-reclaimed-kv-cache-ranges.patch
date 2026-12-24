@@ -1,0 +1,219 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 20:11:00 +1100
+Subject: [PATCH] kv: batch reclaimed ranges and parallelize shared Metal clears
+
+Merge adjacent released chunks of equal overwrite coverage before
+announcing reuse and clearing. Keep the complete-overwrite exception
+restricted to full raw imports. On Apple, issue large, disjoint shared
+Metal clears together and wait for all host writes before returning.
+
+LLAMA_KV_BATCH_RECLAIM_OFF restores one synchronous clear per chunk.
+Exercise gaps, repeated and unordered indices, and raw imports on
+both sides of a page boundary.
+---
+ src/llama-kv-cache.cpp                | 62 ++++++++++++++++++++++++++++-------
+ src/skippy/tests/sampling_history.cpp | 17 +++++++---
+ tests/test-skippy-kv-page-export.cpp  | 42 ++++++++++++++++++++++++
+ 3 files changed, 105 insertions(+), 16 deletions(-)
+
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 0d2c49b33..d83379f46 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -19,6 +19,10 @@
+ #include <stdexcept>
+ #include <unordered_map>
+ 
++#if defined(__APPLE__)
++#include <dispatch/dispatch.h>
++#endif
++
+ #if !defined(_WIN32)
+ #include <sys/mman.h>
+ #include <unistd.h>
+@@ -115,10 +119,9 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
+     }
+ }
+ 
+-// Whether a buffer of this kind reads as zeros until something is written to it. Metal hands out
+-// zero-filled buffers; host memory from an allocator may be recycled, and device memory elsewhere
+-// starts undefined.
+-static bool kv_buffer_starts_zeroed(ggml_backend_buffer_t buf) {
++// Shared Metal storage starts zeroed and supports independent host
++// writes. Private and mapped buffers have different backend names.
++static bool kv_buffer_is_shared_metal(ggml_backend_buffer_t buf) {
+     const char * name = ggml_backend_buffer_name(buf);
+     return strncmp(name, "MTL", 3) == 0 && name[3] != '\0' && strspn(name + 3, "0123456789") == strlen(name + 3);
+ }
+@@ -383,7 +386,7 @@ llama_kv_cache::llama_kv_cache(
+                 return ggml_backend_buffer_has_memset(t->buffer);
+             });
+         const bool starts_zeroed = std::all_of(ctxs_bufs.begin(), ctxs_bufs.end(), [](const auto & ctx_buf) {
+-            return kv_buffer_starts_zeroed(ctx_buf.second.get());
++            return kv_buffer_is_shared_metal(ctx_buf.second.get());
+         });
+ 
+         clear_lazily = by_range && !other;
+@@ -713,18 +716,55 @@ void llama_kv_cache::reclaim_chunks(uint32_t stream, const std::vector<uint32_t>
+     // every byte itself. Other callers and partial chunks still need the clear.
+     skippy_trace::scope trace("llama.kv_reclaim_cells");
+     size_t bytes = 0;
+-    for (const uint32_t chunk : chunks) {
+-        chunk_released[base + chunk] = false;
+-        const bool fully_overwritten = overwrites_full_rows &&
+-            overwrite_masks[chunk] == std::numeric_limits<uint64_t>::max();
+-        for_each_chunk_range(stream, chunk, chunk + 1, [&](ggml_tensor * t, size_t offset, size_t size) {
++    // A gap may contain live cells. At an import boundary, only chunks
++    // with the same overwrite coverage can share a clear.
++    const bool coalesce = !getenv("LLAMA_KV_BATCH_RECLAIM_OFF");
++    const auto full = [&](uint32_t chunk) {
++        return overwrites_full_rows && overwrite_masks[chunk] == std::numeric_limits<uint64_t>::max();
++    };
++#if defined(__APPLE__)
++    struct clear_range {
++        ggml_tensor * tensor;
++        size_t offset;
++        size_t size;
++    };
++    std::vector<clear_range> pending;
++#endif
++    for (size_t i = 0; i < chunks.size();) {
++        const uint32_t start = chunks[i++];
++        const bool fully_overwritten = full(start);
++        uint32_t end = start + 1;
++        while (coalesce && i < chunks.size() && chunks[i] == end && full(end) == fully_overwritten) {
++            ++i;
++            ++end;
++        }
++        std::fill(chunk_released.begin() + base + start, chunk_released.begin() + base + end, false);
++        for_each_chunk_range(stream, start, end, [&](ggml_tensor * t, size_t offset, size_t size) {
+             skippy_kv_advise_pages((char *) t->data + offset, size, skippy_kv_reuse_advice);
+             if (!fully_overwritten) {
+-                ggml_backend_tensor_memset(t, 0, offset, size);
+                 bytes += size;
++#if defined(__APPLE__)
++                // Parallelize independent shared Metal writes. Keep small
++                // ranges and backends with their own queues on the caller.
++                if (coalesce && size >= 256*1024 && !t->view_src && kv_buffer_is_shared_metal(t->buffer)) {
++                    pending.push_back({ t, offset, size });
++                    return;
++                }
++#endif
++                ggml_backend_tensor_memset(t, 0, offset, size);
+             }
+         });
+     }
++#if defined(__APPLE__)
++    if (!pending.empty()) {
++        // Wait for every disjoint range before publishing the reclaimed rows.
++        auto queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
++        dispatch_apply_f(pending.size(), queue, pending.data(), [](void * ctx, size_t i) {
++            const auto & r = static_cast<const clear_range *>(ctx)[i];
++            ggml_backend_tensor_memset(r.tensor, 0, r.offset, r.size);
++        });
++    }
++#endif
+     trace.set_value("bytes", (int64_t) bytes);
+ }
+ 
+diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
+index 5ed521ff8..8ff51a64d 100644
+--- a/src/skippy/tests/sampling_history.cpp
++++ b/src/skippy/tests/sampling_history.cpp
+@@ -842,10 +842,10 @@ std::vector<float> decode_logits(skippy_session * session, llama_token token) {
+     return std::vector<float>(logits, logits + n_vocab);
+ }
+ 
+-// Import two complete reclaimed chunks and one partial chunk. Verify the
+-// partial chunk still clears, the logical page round trips, and decode agrees.
+-void raw_import_reclaims_chunks(skippy_model * model) {
+-    const std::vector<llama_token> prefix(129, 1);
++// Whole chunks may skip the clear, while a partially restored tail must
++// be zeroed. Verify the byte count, page contents and next decode.
++static void check_raw_reclaim(skippy_model * model, size_t count) {
++    const std::vector<llama_token> prefix(count, 1);
+     auto * source = create(model);
+     prefill(source, prefix);
+     const snapshot saved(source, false);
+@@ -867,12 +867,19 @@ void raw_import_reclaims_chunks(skippy_model * model) {
+     CHECK(skippy_set_native_span_callback(nullptr, nullptr) == SKIPPY_STATUS_OK);
+     constexpr size_t cells_per_chunk = 64;
+     CHECK(saved.payload.size() % prefix.size() == 0);
+-    CHECK(cleared_bytes == static_cast<int64_t>(saved.payload.size() / prefix.size() * cells_per_chunk));
++    const size_t cleared_cells = count % cells_per_chunk == 0 ? 0 : cells_per_chunk;
++    CHECK(cleared_bytes == static_cast<int64_t>(saved.payload.size() / prefix.size() * cleared_cells));
+     CHECK(export_page(restored, prefix.size()) == saved.payload);
+     CHECK(decode_logits(restored, 42) == expected);
+     release(restored);
+ }
+ 
++void raw_import_reclaims_chunks(skippy_model * model) {
++    for (const size_t count : { 63, 64, 127, 128, 129 }) {
++        check_raw_reclaim(model, count);
++    }
++}
++
+ // A hybrid checkpoint is the composition of an independently exported attention
+ // page and recurrent-only component. Restoring the recurrent component alone
+ // leaves no attention cells, so the import refuses either half and leaves the
+diff --git a/tests/test-skippy-kv-page-export.cpp b/tests/test-skippy-kv-page-export.cpp
+index 6e3405ee8..d0ce1bf3b 100644
+--- a/tests/test-skippy-kv-page-export.cpp
++++ b/tests/test-skippy-kv-page-export.cpp
+@@ -303,6 +303,43 @@ static bool hybrid_indexer_follows_the_attention_cells() {
+     return true;
+ }
+ 
++// Model released pages that still contain their previous bytes. Adjacent
++// claims may be cleared together, but a live chunk and an unclaimed chunk
++// between runs must both be untouched, even with duplicate, unordered ids.
++static bool reclaim_preserves_gaps(llama_model & model, const llama_hparams & hparams) {
++    constexpr uint32_t width = llama_kv_cache::kv_chunk_cells;
++    llama_kv_cache kv(model, false, hparams, GGML_TYPE_F32, GGML_TYPE_F32,
++            false, false, true, 8*width, 1, 0, LLAMA_SWA_TYPE_NONE, nullptr,
++            [](int32_t il) { return il == 0; }, {}, {});
++    if (!kv.release_pages) {
++        return true;
++    }
++    size_t checked = 0;
++    kv.for_each_chunk_range(0, 0, 8, [](ggml_tensor * t, size_t offset, size_t bytes) {
++        ggml_backend_tensor_memset(t, 0x5a, offset, bytes);
++    });
++    kv.chunk_released.assign(8, true);
++    kv.chunk_released[2] = false;
++    kv.reclaim_chunks(0, { 4*width, 3*width, 0, width + 1, width, 2*width, 6*width });
++    for (uint32_t chunk = 0; chunk < 8; ++chunk) {
++        const bool unclaimed = chunk == 5 || chunk == 7;
++        if (kv.chunk_released[chunk] != unclaimed) {
++            return false;
++        }
++        const uint8_t expected = chunk == 2 || unclaimed ? 0x5a : 0;
++        bool matches = true;
++        kv.for_each_chunk_range(0, chunk, chunk + 1, [&](ggml_tensor * t, size_t offset, size_t bytes) {
++            const auto * data = static_cast<const uint8_t *>(t->data) + offset;
++            matches &= std::all_of(data, data + bytes, [&](uint8_t v) { return v == expected; });
++            checked += bytes;
++        });
++        if (!matches) {
++            return false;
++        }
++    }
++    return checked > 0;
++}
++
+ int main() {
+     for (const auto swa : { LLAMA_SWA_TYPE_NONE, LLAMA_SWA_TYPE_STANDARD }) {
+         for (const auto type : { GGML_TYPE_F16, GGML_TYPE_F32 }) {
+@@ -342,6 +379,11 @@ int main() {
+     hparams.n_head_arr[0] = 1;
+     hparams.n_head_kv_arr[0] = 1;
+ 
++    if (!reclaim_preserves_gaps(*model, hparams)) {
++        fprintf(stderr, "KV reclaim crossed a gap or left stale rows\n");
++        return 1;
++    }
++
+     llama_kv_cache kv(
+             *model,
+             false,

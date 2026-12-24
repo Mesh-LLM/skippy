@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 09:53:00 +1300
+Subject: [PATCH] perf(metal): unroll the single-token Inkling controller projection
+
+Specialize the fused two-input projection for a 2304-wide state and
+64 output rows on Apple10. Expose all 18 iterations per thread to the
+compiler while preserving the 128-lane partition, four SIMD partials,
+and accumulation order. Leave prompt projections on their existing path.
+
+Exercise the single-token dispatch against the original controller.
+GGML_METAL_INKLING_V48_OFF selects the original kernel for comparison.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp |  4 ++--
+ ggml/src/ggml-metal/ggml-metal-device.h   |  2 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    |  5 ++++-
+ ggml/src/ggml-metal/kernels/misc.metal    | 33 ++++++++++++++++++++++++-------
+ tests/test-skippy-prefill-metal.cpp       | 10 +++++++---
+ 5 files changed, 40 insertions(+), 14 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index cde536fe9..0ffc42d4c 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2860,11 +2860,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ctl_up(ggml_meta
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ctl_down(ggml_metal_library_t lib) {
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ctl_down(ggml_metal_library_t lib, bool fixed) {
+     char base[256];
+     char name[256];
+ 
+-    snprintf(base, 256, "%s", "kernel_ctl_down_f32");
++    snprintf(base, 256, "%s", fixed ? "kernel_ctl_down_2304" : "kernel_ctl_down_f32");
+     snprintf(name, 256, "%s", base);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 1a6a5b021..f64631ca4 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -186,7 +186,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_situ(ggml
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mat_sub_bcast(ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ctl_blend          (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ctl_up             (ggml_metal_library_t lib);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ctl_down           (ggml_metal_library_t lib);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ctl_down           (ggml_metal_library_t lib, bool fixed);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_depth_mix          (ggml_metal_library_t lib, bool prefill);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sigmoid_mul        (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_sqr_sum             (ggml_metal_library_t lib);
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 69db19af6..a874d5163 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -7339,7 +7339,10 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+         /*.nb_d =*/ mm->nb[1],
+     };
+ 
+-    auto pipeline = ggml_metal_library_get_pipeline_ctl_down(lib);
++    const bool fixed = args.ne == 2304 && args.nr == 64 && mm->ne[1] == 1 &&
++        ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
++        !getenv("GGML_METAL_INKLING_V48_OFF");
++    auto pipeline = ggml_metal_library_get_pipeline_ctl_down(lib, fixed);
+ 
+     ggml_metal_encoder_set_pipeline(enc, pipeline);
+     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index ee56a8269..10e5bc447 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -682,7 +682,8 @@ kernel void kernel_ctl_blend_f32(
+ //   out[r] = dot(w[r], [rms_norm(a); rms_norm(b)])
+ // each norm is a scale of its whole row, so the kernel takes the two dots and the two sums of
+ // squares in one pass over a and b and scales the dots: nothing normalized is written
+-kernel void kernel_ctl_down_f32(
++template <bool Fixed>
++kernel void kernel_ctl_down(
+         constant ggml_metal_kargs_ctl_down & args,
+         device const char * src_a,
+         device const char * src_b,
+@@ -696,7 +697,7 @@ kernel void kernel_ctl_down_f32(
+         ushort3 ntg   [[threads_per_threadgroup]]) {
+     const int ir = tgpig.x;
+     const int it = tgpig.y;
+-    const int E  = args.ne;
++    const int E  = Fixed ? 2304 : args.ne;
+ 
+     device const float * a  = (device const float *) (src_a + it*args.nb_a);
+     device const float * b  = (device const float *) (src_b + it*args.nb_b);
+@@ -705,10 +706,23 @@ kernel void kernel_ctl_down_f32(
+ 
+     // x: sum a^2, y: sum b^2, z: dot(wa, a), w: dot(wb, b)
+     float4 acc = 0.0f;
+-    for (int e = tpitg.x; e < E; e += ntg.x) {
+-        const float av = a[e];
+-        const float bv = b[e];
+-        acc += float4(av*av, bv*bv, wa[e]*av, wb[e]*bv);
++    if constexpr (Fixed) {
++        // Preserve the 128-lane partition and accumulation order of
++        // the general kernel while issuing all 18 loads per lane.
++        #pragma clang loop unroll(full)
++        for (int j = 0; j < 18; ++j) {
++            #pragma clang fp reassociate(off)
++            const int e = tpitg.x + 128*j;
++            const float av = a[e];
++            const float bv = b[e];
++            acc = fma(float4(av, bv, wa[e], wb[e]), float4(av, bv, av, bv), acc);
++        }
++    } else {
++        for (int e = tpitg.x; e < E; e += ntg.x) {
++            const float av = a[e];
++            const float bv = b[e];
++            acc += float4(av*av, bv*bv, wa[e]*av, wb[e]*bv);
++        }
+     }
+     acc = float4(simd_sum(acc.x), simd_sum(acc.y), simd_sum(acc.z), simd_sum(acc.w));
+     if (tiisg == 0) {
+@@ -719,8 +733,9 @@ kernel void kernel_ctl_down_f32(
+ 
+     if (tpitg.x == 0) {
+         float4 sum = 0.0f;
+-        const int nsg = (ntg.x + 31)/32;
++        const int nsg = Fixed ? 4 : (ntg.x + 31)/32;
+         for (int s = 0; s < nsg; ++s) {
++            #pragma clang fp reassociate(off)
+             sum += shmem[s];
+         }
+         const float sa = 1.0f/sqrt(sum.x/E + args.eps);
+@@ -730,6 +745,10 @@ kernel void kernel_ctl_down_f32(
+     }
+ }
+ 
++typedef decltype(kernel_ctl_down<false>) ctl_down_t;
++template [[host_name("kernel_ctl_down_f32")]] kernel ctl_down_t kernel_ctl_down<false>;
++template [[host_name("kernel_ctl_down_2304")]] kernel ctl_down_t kernel_ctl_down<true>;
++
+ // the gates of inkling2 control() and their blend, one output element per thread:
+ //   gain   = tanh(dot(w[og + i], h))     forget = tanh(dot(w[of + i], h))
+ //   out[i] = (cur[i] - forget*cur[i]) + gain*message[i]
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 88ba0fcf3..75b84ce10 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -485,15 +485,18 @@ static bool check_controller_input(ggml_backend_t backend, int tokens, bool keep
+     init(a, 17, 13.25f);
+     init(b, 19, 57.37f);
+     init(w, 7, 1023.19f);
+-    ggml_backend_tensor_memset(a, 0, 0, 2304*sizeof(float));
++    if (tokens > 1) {
++        ggml_backend_tensor_memset(a, 0, 0, 2304*sizeof(float));
++    }
++    const char * toggle = tokens == 1 ? "GGML_METAL_INKLING_V48_OFF" : "GGML_METAL_INKLING_V21_OFF";
+     const size_t n = ggml_nelements(out);
+     std::vector<float> reference(n + (keep_norm ? ggml_nelements(rms) : 0));
+     std::vector<float> result(reference.size());
+     for (bool off : {true, false}) {
+         if (off) {
+-            setenv("GGML_METAL_INKLING_V21_OFF", "1", 1);
++            setenv(toggle, "1", 1);
+         } else {
+-            unsetenv("GGML_METAL_INKLING_V21_OFF");
++            unsetenv(toggle);
+         }
+         ggml_backend_tensor_memset(rms, 0xff, 0, ggml_nbytes(rms));
+         ggml_backend_tensor_memset(out, 0xff, 0, ggml_nbytes(out));
+@@ -746,6 +749,7 @@ int main() {
+     if (!backend || !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
+             !check_attention(backend.get(), 768, 1) || !check_attention(backend.get(), 4096, 1) ||
+             !check_attention(backend.get(), 37*64, 227) ||
++            !check_controller_input(backend.get(), 1, false) ||
+             !check_controller_input(backend.get(), 127, false) ||
+             !check_controller_input(backend.get(), 128, false) ||
+             !check_controller_input(backend.get(), 257, false) ||
