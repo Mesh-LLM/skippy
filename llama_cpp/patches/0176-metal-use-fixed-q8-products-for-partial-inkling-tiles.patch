@@ -1,0 +1,71 @@
+From b147e082046d8fecc778c9c71636c0ec64411865 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 14:35:48 +1300
+Subject: [PATCH] perf(metal): use fixed Q8 products for partial Inkling tiles
+
+Keep a 32-row input extent even in the final tile by backing up to
+the last 32 valid rows. Only write the suffix that the preceding
+tile does not own. Exercise both directions of the projection.
+---
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 22 +++++++++++++++----
+ tests/test-skippy-prefill-metal.cpp           |  2 ++
+ 2 files changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 0e249ce86..8ad7c9a82 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -29,7 +29,9 @@ kernel void kernel_q8_0_prompt(
+     using namespace mpp::tensor_ops;
+     const int row = group.x*32;
+     const int col = (group.y*4 + sg)*32;
+-    const int live = Full ? 32 : min(args.ne1 - row, 32);
++    // Prompt dispatch guarantees at least 33 rows. Anchor a partial
++    // tile at the end of the input so all products have fixed extents.
++    const int start = Full ? row : min(row, args.ne1 - 32);
+     const int x = (lane & 1)*4 + (lane & 8);
+     const int y = ((lane >> 1) & 3) + ((lane & 16) >> 2);
+     const int k = args.ne00;
+@@ -54,11 +56,23 @@ kernel void kernel_q8_0_prompt(
+                 }
+             }
+         }
+-        auto rows = tensor(input + row*k + t, dextents<int, 2>(32, live), array<int, 2>{1, k});
++        auto rows = tensor(input + start*k + t, dextents<int, 2>(32, 32), array<int, 2>{1, k});
+         mm.run(rows, b, acc);
+     }
+-    auto out = tensor(dst + row*n + col, dextents<int, 2>(32, live), array<int, 2>{1, n});
+-    acc.store(out);
++    if (start == row) {
++        auto out = tensor(dst + row*n + col, dextents<int, 2>(32, 32), array<int, 2>{1, n});
++        acc.store(out);
++    } else {
++        // The preceding tile owns the overlapping rows. Write each
++        // result exactly once, even for a single trailing token.
++        FOR_UNROLL (int i = 0; i < 32; ++i) {
++            const auto coord = acc.get_multidimensional_index(i);
++            const int token = start + coord[1];
++            if (token >= row) {
++                dst[token*n + col + coord[0]] = acc[i];
++            }
++        }
++    }
+ }
+ 
+ typedef decltype(kernel_q8_0_prompt<true>) q8_0_prompt_t;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index d366b0396..36d3290da 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -900,6 +900,8 @@ int main() {
+             !check_q8_projection(backend.get(), 2304, 384, 127) ||
+             !check_q8_projection(backend.get(), 2304, 384, 128) ||
+             !check_q8_projection(backend.get(), 2304, 1024, 129) ||
++            !check_q8_projection(backend.get(), 2304, 3072, 497) ||
++            !check_q8_projection(backend.get(), 3072, 2304, 65) ||
+             !check_q8_projection(backend.get(), 2304, 3072, 512) ||
+             !check_q8_projection(backend.get(), 3072, 2304, 2033) ||
+             !check_q8_projection(backend.get(), 2304, 3072, 2048) ||
+-- 
+2.54.0 (Apple Git-157)
+

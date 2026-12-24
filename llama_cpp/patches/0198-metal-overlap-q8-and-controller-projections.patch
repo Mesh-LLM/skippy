@@ -1,0 +1,396 @@
+From 445d29dba24ee88659081f296e09210ddffde4fb Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 00:41:06 +1300
+Subject: [PATCH] perf(metal): stage short Q8 and scaled Inkling projections
+
+Expand Q8_0 into alternating panels without changing the product
+order. Only use the widest grids for batches of 17 through 32 rows.
+Keep staging the two smaller projections through 48 rows.
+
+Share the staged narrow product with the fused controller on 33
+through 96 rows. Scale the input halves separately in FP32. Retain
+the previous kernels as fallbacks and test projection boundaries.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        |  59 +++++--
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 156 ++++++++++++++++--
+ tests/test-skippy-prefill-metal.cpp           |   8 +
+ 3 files changed, 195 insertions(+), 28 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index ed9ae93dc..6e70d76e8 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3595,21 +3595,31 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         const bool square = q8_prompt && ne11 <= 48;
+         // Five SIMD groups share two 16 x 128 panels per operand.
+         // The vector loads require aligned bases even for contiguous views.
+-        bool staged = narrow && ne11 >= 17 && ne11 <= 96 &&
++        const bool stage_narrow = narrow && ne11 >= 17 && ne11 <= 96 &&
+             props_dev->max_theadgroup_memory_size >= 24*1024 &&
+             ggml_metal_get_buffer_id(op->src[0]).offs % 16 == 0 &&
+             ggml_metal_get_buffer_id(op->src[1]).offs % 16 == 0 &&
+             !getenv("GGML_METAL_INKLING_STAGED_OFF");
+-        if (staged) {
+-            const char * name = controller ? "kernel_ctl_staged" : ne01 == 128 ? "kernel_router_staged" :
++        // With a third row tile the wide Q8 products have enough parallel
++        // work already. Only stage the 384- and 1024-column grids then.
++        const bool stage_q8 = square && (ne11 <= 32 || ne01 <= 1024) && ne00%128 == 0 &&
++            props_dev->max_theadgroup_memory_size >= 8*1024 && !getenv("GGML_METAL_INKLING_STAGED_OFF");
++        int staged_groups = 0;
++        if (stage_narrow || stage_q8) {
++            const bool two_loaders = stage_q8 && ne01 == 2304;
++            const char * name = stage_q8 ? (two_loaders ? "kernel_q8_0_prompt_staged_2" : "kernel_q8_0_prompt_staged_4") :
++                controller ? "kernel_ctl_staged" : ne01 == 128 ? "kernel_router_staged" :
+                 ne01 == 24 ? "kernel_head_staged" : "kernel_conv_staged";
+             pipeline = ggml_metal_library_get_pipeline(lib, name);
+             if (!pipeline.pipeline) {
+                 pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+             }
+-            staged = pipeline.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) >= 160;
++            const int groups = two_loaders ? 3 : 5;
++            if (pipeline.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) >= 32*groups) {
++                staged_groups = groups;
++            }
+         }
+-        if (!staged && (narrow || q8_prompt)) {
++        if (!staged_groups && (narrow || q8_prompt)) {
+             // Distribute short batches across more SIMD groups. The shared
+             // transpose pays off at intermediate sizes only.
+             const char * name = square ? "kernel_q8_0_prompt_16" :
+@@ -3622,7 +3632,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             if (!pipeline.pipeline) {
+                 pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+             }
+-        } else if (!staged) {
++        } else if (!staged_groups) {
+             pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op);
+         }
+ 
+@@ -3649,13 +3659,13 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+ 
+-        if (q8_prompt) {
++        if (q8_prompt && !staged_groups) {
+             const int tile = square ? 16 : 32;
+             ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + tile - 1)/tile, ne01/(4*tile), 1, 32, 4, 1);
+             return 1;
+         }
+-        if (narrow) {
+-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + 15)/16, (ne01 + 15)/16, 1, 32, staged ? 5 : 1, 1);
++        if (narrow || staged_groups) {
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + 15)/16, (ne01 + 15)/16, 1, 32, staged_groups ? staged_groups : 1, 1);
+             return 1;
+         }
+ 
+@@ -7920,7 +7930,20 @@ bool ggml_metal_op::try_ctl_qkv(int idx) {
+         return false;
+     }
+     const bool wide = nt >= 768;
+-    const auto project = get_pipe(wide ? "kernel_ctl_qkv_32" : "kernel_ctl_qkv_16");
++    bool staged = nt >= 33 && nt <= 96 && !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
++        ggml_metal_device_get_props(dev)->max_theadgroup_memory_size >= 24*1024 &&
++        ggml_metal_get_buffer_id(current).offs % 16 == 0 && messages.offs % 16 == 0;
++    for (const auto * w : weights) {
++        staged = staged && ggml_metal_get_buffer_id(w).offs % 16 == 0;
++    }
++    ggml_metal_pipeline_with_params project;
++    if (staged) {
++        project = get_pipe("kernel_ctl_qkv_staged");
++        staged = project.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(project) >= 160;
++    }
++    if (!staged) {
++        project = get_pipe(wide ? "kernel_ctl_qkv_32" : "kernel_ctl_qkv_16");
++    }
+     ggml_metal_op_concurrency_reset(this);
+     ggml_metal_encoder_set_pipeline(enc, norm);
+     ggml_metal_encoder_set_bytes(enc, &eps, sizeof(eps), 0);
+@@ -7942,7 +7965,7 @@ bool ggml_metal_op::try_ctl_qkv(int idx) {
+     ggml_metal_encoder_set_buffer(enc, dst, 5);
+     ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(weights[1]), 6);
+     ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(weights[2]), 7);
+-    ggml_metal_encoder_dispatch_threadgroups(enc, (nt + 15)/16, wide ? 2 : 4, 3, 32, 1, 1);
++    ggml_metal_encoder_dispatch_threadgroups(enc, (nt + 15)/16, wide ? 2 : 4, 3, 32, staged ? 5 : 1, 1);
+     ggml_metal_op_concurrency_reset(this);
+     for (int i = 0; i < 3; ++i) {
+         ggml_metal_encode_ctl_up(this, idx + stride*i + 3, dst);
+@@ -8012,7 +8035,17 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+         const int tiles = (nt + 15)/16;
+         const bool wide = props->gpu_core_count && 2u*tiles >= 12*props->gpu_core_count;
+         const auto * copy = wide ? ggml_metal_controller_copy(ctx, mm) : nullptr;
+-        const auto project = get_pipe(copy ? "kernel_ctl_scaled_bf16" : "kernel_ctl_scaled");
++        bool staged = !copy && nt >= 33 && nt <= 96 && !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
++            props->max_theadgroup_memory_size >= 24*1024 && ggml_metal_get_buffer_id(w).offs % 16 == 0 &&
++            ggml_metal_get_buffer_id(a).offs % 16 == 0 && ggml_metal_get_buffer_id(b).offs % 16 == 0;
++        ggml_metal_pipeline_with_params project;
++        if (staged) {
++            project = get_pipe("kernel_ctl_scaled_staged");
++            staged = project.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(project) >= 160;
++        }
++        if (!staged) {
++            project = get_pipe(copy ? "kernel_ctl_scaled_bf16" : "kernel_ctl_scaled");
++        }
+         ggml_metal_encoder_set_pipeline(enc, norm);
+         ggml_metal_encoder_set_bytes(enc, &eps, sizeof(eps), 0);
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(a), 1);
+@@ -8027,7 +8060,7 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(a), 3);
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(b), 4);
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(mm), 5);
+-        ggml_metal_encoder_dispatch_threadgroups(enc, tiles, copy ? 2 : 4, 1, 32, 1, 1);
++        ggml_metal_encoder_dispatch_threadgroups(enc, tiles, copy ? 2 : 4, 1, 32, staged ? 5 : 1, 1);
+         ctx->count_fusions(fusion);
+         return n_fuse;
+     }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 5504ba953..6062cd9ba 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -76,6 +76,71 @@ kernel void kernel_q8_0_prompt(
+     }
+ }
+ 
++// Overlap Q8_0 expansion with a single SIMD group's 16-by-16 product.
++// Each panel spans four complete quantization blocks per output channel.
++// The activation stays in device memory so both weight panels fit in 8 KiB.
++template<int Loaders>
++kernel void kernel_q8_0_prompt_staged(
++        constant ggml_metal_kargs_mul_mm & args,
++        device const block_q8_0 * weights,
++        device float * input,
++        device float * dst,
++        uint2 group [[threadgroup_position_in_grid]],
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    using namespace mpp::tensor_ops;
++    constexpr int M = 16, N = 16, K = 32, panel = 4*K;
++    const int row = group.x*M;
++    const int col = group.y*N;
++    const int start = min(row, args.ne1 - M);
++    const int inner = args.ne00;
++    matmul2d<matmul2d_descriptor(M, N, K, false, true, true,
++            matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> mm;
++    auto a = mm.get_left_input_cooperative_tensor<float, half, float>();
++    auto b = mm.get_right_input_cooperative_tensor<float, half, float>();
++    auto acc = mm.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++    FOR_UNROLL (int i = 0; i < M*N/32; ++i) {
++        acc[i] = 0.0f;
++    }
++    threadgroup half4 tiles[2][N*panel/4];
++    for (int step = 0; step <= inner/panel; ++step) {
++        if (sg != 0 && step < inner/panel) {
++            FOR_UNROLL (int j = 0; j < N/Loaders; ++j) {
++                const int pos = tid - 32 + j*32*Loaders;
++                const int channel = col + pos/32;
++                const int block = step*4 + (pos/8)%4;
++                device const block_q8_0 * w = weights + channel*(inner/K) + block;
++                const float4 q = float4(*(device const packed_char4 *)(w->qs + (pos%8)*4));
++                tiles[step & 1][pos] = half4(q*float(w->d));
++            }
++        }
++        if (sg == 0 && step > 0) {
++            threadgroup half * tile = (threadgroup half *) tiles[(step - 1) & 1];
++            FOR_UNROLL (int k = 0; k < panel; k += K) {
++                auto lhs = tensor(input + start*inner + (step - 1)*panel + k,
++                        dextents<int, 2>(K, M), array<int, 2>{1, inner});
++                auto rhs = tensor(tile + k, dextents<int, 2>(K, N), array<int, 2>{1, panel});
++                mm.run(lhs, rhs, acc);
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    if (sg == 0) {
++        // Anchor a partial tile at the end and skip the overlapping rows.
++        FOR_UNROLL (int i = 0; i < M*N/32; ++i) {
++            const auto coord = acc.get_multidimensional_index(i);
++            const int token = start + coord[1];
++            if (token >= row) {
++                dst[token*args.ne0 + col + coord[0]] = acc[i];
++            }
++        }
++    }
++}
++
++typedef decltype(kernel_q8_0_prompt_staged<2>) q8_0_staged_t;
++template [[host_name("kernel_q8_0_prompt_staged_2")]] kernel q8_0_staged_t kernel_q8_0_prompt_staged<2>;
++template [[host_name("kernel_q8_0_prompt_staged_4")]] kernel q8_0_staged_t kernel_q8_0_prompt_staged<4>;
++
+ typedef decltype(kernel_q8_0_prompt<true>) q8_0_prompt_t;
+ template [[host_name("kernel_q8_0_prompt_16")]] kernel q8_0_prompt_t kernel_q8_0_prompt<false, 16, 16>;
+ template [[host_name("kernel_q8_0_prompt_full")]] kernel q8_0_prompt_t kernel_q8_0_prompt<true>;
+@@ -1306,15 +1371,18 @@ template [[host_name("kernel_conv_project")]] kernel narrow_bf16_t kernel_narrow
+ // projection waiting for device loads. Four groups stage the next
+ // 128 columns of both operands while group zero consumes the previous
+ // panel in the same four 32-column products as kernel_narrow_project.
+-template<typename Weight, typename Operand, int Inner, int Width>
+-kernel void kernel_narrow_staged(
+-        constant ggml_metal_kargs_mul_mm & args,
++template<typename Weight, typename Operand, int Inner, int Width, int ScaleStride>
++static inline void narrow_staged_impl(
++        int nt,
+         device const Weight * w,
+         device const float * x,
+         device float * dst,
+-        uint2 gid [[threadgroup_position_in_grid]],
+-        ushort sg [[simdgroup_index_in_threadgroup]],
+-        ushort tid [[thread_index_in_threadgroup]]) {
++        uint2 gid, ushort sg, ushort tid,
++        threadgroup float4 * inputs,
++        threadgroup vec<Operand, 4> * weights,
++        device const float * message = nullptr,
++        device const float * scales = nullptr,
++        uint msg = 0) {
+     using namespace mpp::tensor_ops;
+     constexpr int M = 16, N = 16, K = 32;
+     const int row = gid.x*M;
+@@ -1329,8 +1397,6 @@ kernel void kernel_narrow_staged(
+     }
+     constexpr int panel = 4*K;
+     static_assert(Inner % panel == 0, "incomplete projection panel");
+-    threadgroup float4 inputs[2][M*panel/4];
+-    threadgroup vec<Operand, 4> weights[2][N*panel/4];
+ 
+     // Step zero fills the first slot. The last step drains the second
+     // operand pair without reading beyond the end of either matrix.
+@@ -1340,18 +1406,29 @@ kernel void kernel_narrow_staged(
+                 const int pos = tid - 32 + j*128;
+                 const int r = pos/(panel/4);
+                 const int k = step*panel + pos%(panel/4)*4;
+-                const int token = min(row + r, args.ne1 - 1);
++                const int token = min(row + r, nt - 1);
+                 const int channel = min(col + r, Width - 1);
+-                inputs[step & 1][pos] = *(device const float4 *)(x + token*Inner + k);
+-                weights[step & 1][pos] = vec<Operand, 4>(*(device const vec<Weight, 4> *)(w + channel*Inner + k));
++                const int offset = (step & 1)*(M*panel/4) + pos;
++                if constexpr (ScaleStride == 0) {
++                    inputs[offset] = *(device const float4 *)(x + token*Inner + k);
++                } else {
++                    // The fused controller projects two normalized 2304-wide
++                    // rows. Scale once in FP32 before each tensor product.
++                    static_assert(Inner == 4608, "unexpected controller width");
++                    const bool second = k >= 2304;
++                    device const float * side = second ? message : x;
++                    const int i = token*2304 + (second ? k - 2304 : k);
++                    inputs[offset] = *(device const float4 *)(side + i)*scales[token*ScaleStride + (second ? msg : 0)];
++                }
++                weights[offset] = vec<Operand, 4>(*(device const vec<Weight, 4> *)(w + channel*Inner + k));
+             }
+         }
+         if (sg == 0 && step > 0) {
+-            const int slot = (step - 1) & 1;
++            const int offset = ((step - 1) & 1)*M*panel;
+             FOR_UNROLL (int k = 0; k < panel; k += K) {
+-                auto lhs = tensor((threadgroup float *) inputs[slot] + k,
++                auto lhs = tensor((threadgroup float *) inputs + offset + k,
+                         dextents<int, 2>(K, M), array<int, 2>{1, panel});
+-                auto rhs = tensor((threadgroup Operand *) weights[slot] + k,
++                auto rhs = tensor((threadgroup Operand *) weights + offset + k,
+                         dextents<int, 2>(K, N), array<int, 2>{1, panel});
+                 mm.run(lhs, rhs, acc);
+             }
+@@ -1363,12 +1440,26 @@ kernel void kernel_narrow_staged(
+     }
+     FOR_UNROLL (ushort i = 0; i < acc.get_capacity(); ++i) {
+         const auto a = acc.get_multidimensional_index(i);
+-        if (row + a[1] < args.ne1 && col + a[0] < Width) {
++        if (row + a[1] < nt && col + a[0] < Width) {
+             dst[(row + a[1])*Width + col + a[0]] = acc[i];
+         }
+     }
+ }
+ 
++template<typename Weight, typename Operand, int Inner, int Width>
++kernel void kernel_narrow_staged(
++        constant ggml_metal_kargs_mul_mm & args,
++        device const Weight * w,
++        device const float * x,
++        device float * dst,
++        uint2 gid [[threadgroup_position_in_grid]],
++        ushort sg [[simdgroup_index_in_threadgroup]],
++        ushort tid [[thread_index_in_threadgroup]]) {
++    threadgroup float4 inputs[2*16*128/4];
++    threadgroup vec<Operand, 4> weights[2*16*128/4];
++    narrow_staged_impl<Weight, Operand, Inner, Width, 0>(args.ne1, w, x, dst, gid, sg, tid, inputs, weights);
++}
++
+ typedef decltype(kernel_narrow_staged<float, half, 4608, 64>) staged_f32_t;
+ template [[host_name("kernel_ctl_staged")]]    kernel staged_f32_t kernel_narrow_staged<float, half, 4608, 64>;
+ template [[host_name("kernel_router_staged")]] kernel staged_f32_t kernel_narrow_staged<float, half, 2304, 128>;
+@@ -1437,6 +1528,22 @@ kernel void kernel_ctl_scaled_impl(
+     ctl_project_scaled<W, N, 2>(nt, w, scales, current, message, dst, gid, 1);
+ }
+ 
++kernel void kernel_ctl_scaled_staged(
++        constant int & nt,
++        device const float * w,
++        device const float * scales,
++        device const float * current,
++        device const float * message,
++        device float * dst,
++        uint2 gid [[threadgroup_position_in_grid]],
++        ushort sg [[simdgroup_index_in_threadgroup]],
++        ushort tid [[thread_index_in_threadgroup]]) {
++    threadgroup float4 inputs[2*16*128/4];
++    threadgroup half4 weights[2*16*128/4];
++    narrow_staged_impl<float, half, 4608, 64, 2>(nt, w, current, dst, gid, sg, tid, inputs, weights,
++                                                 message, scales, 1);
++}
++
+ typedef decltype(kernel_ctl_scaled_impl<float, 16>) kernel_ctl_scaled_t;
+ template [[host_name("kernel_ctl_scaled")]] kernel kernel_ctl_scaled_t kernel_ctl_scaled_impl<float, 16>;
+ #if defined(GGML_METAL_HAS_BF16)
+@@ -1480,6 +1587,25 @@ kernel void kernel_ctl_qkv(
+                                      dst + gid.z*nt*64, gid.xy, gid.z + 1);
+ }
+ 
++kernel void kernel_ctl_qkv_staged(
++        constant int & nt,
++        device const bfloat * wq,
++        device const float * scales,
++        device const float * current,
++        device const float * messages,
++        device float * dst,
++        device const bfloat * wk,
++        device const bfloat * wv,
++        uint3 gid [[threadgroup_position_in_grid]],
++        ushort sg [[simdgroup_index_in_threadgroup]],
++        ushort tid [[thread_index_in_threadgroup]]) {
++    const auto w = gid.z == 0 ? wq : gid.z == 1 ? wk : wv;
++    threadgroup float4 inputs[2*16*128/4];
++    threadgroup half4 weights[2*16*128/4];
++    narrow_staged_impl<bfloat, half, 4608, 64, 4>(nt, w, current, dst + gid.z*nt*64, gid.xy, sg, tid,
++            inputs, weights, messages + gid.z*nt*2304, scales, gid.z + 1);
++}
++
+ typedef decltype(kernel_ctl_qkv<16>) ctl_qkv_t;
+ template [[host_name("kernel_ctl_qkv_16")]] kernel ctl_qkv_t kernel_ctl_qkv<16>;
+ template [[host_name("kernel_ctl_qkv_32")]] kernel ctl_qkv_t kernel_ctl_qkv<32>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index bf5bba4e8..94ceff949 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1348,6 +1348,9 @@ int main() {
+             !check_controller_input(backend.get(), 1, false) ||
+             !check_controller_input(backend.get(), 33, false) ||
+             !check_controller_input(backend.get(), 64, true) ||
++            !check_controller_input(backend.get(), 47, false) ||
++            !check_controller_input(backend.get(), 96, false) ||
++            !check_controller_input(backend.get(), 97, false) ||
+             !check_controller_input(backend.get(), 127, false) ||
+             !check_controller_input(backend.get(), 128, false) ||
+             !check_controller_input(backend.get(), 257, false) ||
+@@ -1382,6 +1385,11 @@ int main() {
+             !check_q8_projection(backend.get(), 2304, 1024, 24) ||
+             !check_q8_projection(backend.get(), 3072, 2304, 31) ||
+             !check_q8_projection(backend.get(), 3072, 2304, 32) ||
++            !check_q8_projection(backend.get(), 2304, 3072, 32) ||
++            !check_q8_projection(backend.get(), 3072, 2304, 33) ||
++            !check_q8_projection(backend.get(), 2304, 1024, 33) ||
++            !check_q8_projection(backend.get(), 2304, 1024, 48) ||
++            !check_q8_projection(backend.get(), 2304, 1024, 49) ||
+             !check_q8_projection(backend.get(), 2304, 3072, 33) ||
+             !check_q8_projection(backend.get(), 2304, 384, 48) ||
+             !check_q8_projection(backend.get(), 2304, 384, 49) ||
+-- 
+2.54.0 (Apple Git-157)
+

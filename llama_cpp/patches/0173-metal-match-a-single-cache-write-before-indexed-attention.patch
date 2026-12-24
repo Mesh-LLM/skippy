@@ -1,0 +1,121 @@
+From 5f2e67cb9cd39c52f8008eb27dad3fab99933225 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 13:58:43 +1300
+Subject: [PATCH] perf(metal): match one cache write before indexed attention
+
+Allow the single-token relative bias projection to cross a single
+SET_ROWS before the output gate, in addition to the existing zero
+and two write cases. Leave scheduling and allocation alone. The full
+match still checks input lifetimes, overlap and intermediate users.
+
+Exercise a Q8 cache write between the bias and gate and compare the
+cache, gate and attention outputs with the unfused projection.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp |  2 ++
+ tests/test-skippy-prefill-metal.cpp    | 32 +++++++++++++++++++++++++-
+ 2 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 64a509a70..b94a3bf7c 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4731,6 +4731,8 @@ void ggml_metal_op::group_relative_bias(int i) {
+     int gate = i + 2;
+     if (gate + 3 < n_nodes() && node(gate)->op == GGML_OP_SET_ROWS && node(gate + 1)->op == GGML_OP_SET_ROWS) {
+         gate += 2;
++    } else if (gate + 2 < n_nodes() && node(gate)->op == GGML_OP_SET_ROWS) {
++        ++gate;
+     }
+     const int j = gate + 1;
+     if (node(gate)->op != GGML_OP_MUL_MAT || node(gate)->src[0]->type != GGML_TYPE_Q8_0 ||
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 6203e0fdc..da3914501 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -141,7 +141,7 @@ static bool check_controller(ggml_backend_t backend, int tokens) {
+ 
+ // A regular tile, a constant bucket (with a nonzero last weight row),
+ // a hole, a nonzero mask, an empty tile and a partial final query group.
+-static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false) {
++static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false, bool write_cache = false) {
+     constexpr int heads = 24;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+@@ -165,9 +165,19 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     ggml_flash_attn_ext_add_indexed_bias(out, bias, bins);
+     // The single-query graph schedules an independent gate between
+     // the bias projection and attention. Verify both outputs survive.
++    ggml_tensor * cache = nullptr;
++    ggml_tensor * row = nullptr;
++    ggml_tensor * id = nullptr;
+     ggml_tensor * gate = nullptr;
+     if (decode) {
+         ggml_build_forward_expand(graph, bias);
++        // The scheduler can leave only one cache update ahead of the gate.
++        if (write_cache) {
++            cache = ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 1024, 2);
++            row = ggml_new_tensor_1d(c, GGML_TYPE_F32, 1024);
++            id = ggml_new_tensor_1d(c, GGML_TYPE_I64, 1);
++            ggml_build_forward_expand(graph, ggml_set_rows(c, cache, row, id));
++        }
+         gate = ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 128, 256),
+                                ggml_new_tensor_1d(c, GGML_TYPE_F32, 128));
+         ggml_build_forward_expand(graph, gate);
+@@ -196,6 +206,11 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     init(offset, 17);
+     init(sinks, 5);
+     if (decode) {
++        if (cache) {
++            const int64_t pos = 1;
++            init(row, 29);
++            ggml_backend_tensor_set(id, &pos, 0, sizeof(pos));
++        }
+         init(gate->src[1], 11);
+         for (auto * t : { k, v, gate->src[0] }) {
+             std::vector<uint8_t> bytes(ggml_nbytes(t));
+@@ -252,6 +267,7 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     ggml_backend_tensor_set(mask, m.data(), 0, ggml_nbytes(mask));
+     ggml_backend_tensor_set(bins, indices.data(), 0, ggml_nbytes(bins));
+     std::vector<float> reference;
++    std::vector<uint8_t> reference_cache;
+     const char * flag = gated ? "GGML_METAL_INKLING_PREFILL_GRID_OFF" :
+                         decode ? "GGML_METAL_INKLING_V36_OFF" : "GGML_METAL_INKLING_V3_OFF";
+     const int runs = keys == 512 ? 25 : keys > 2048 ? 9 : 2;
+@@ -262,6 +278,9 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+         } else {
+             unsetenv(flag);
+         }
++        if (cache) {
++            ggml_backend_tensor_memset(cache, 0xab, 0, ggml_nbytes(cache));
++        }
+         if (gate) {
+             ggml_backend_tensor_memset(gate, 0xff, 0, ggml_nbytes(gate));
+             ggml_backend_tensor_memset(bias, 0xff, 0, ggml_nbytes(bias));
+@@ -269,6 +288,16 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+         if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
+             return false;
+         }
++        if (cache) {
++            std::vector<uint8_t> bytes(ggml_nbytes(cache));
++            ggml_backend_tensor_get(cache, bytes.data(), 0, bytes.size());
++            if (off) {
++                reference_cache = bytes;
++            } else if (reference_cache != bytes) {
++                std::fprintf(stderr, "Metal indexed attention cache mismatch\n");
++                return false;
++            }
++        }
+         std::vector<float> result(ggml_nelements(out) + (gate ? ggml_nelements(gate) : 0));
+         if (gate) {
+             ggml_backend_tensor_get(gate, result.data() + ggml_nelements(out), 0, ggml_nbytes(gate));
+@@ -813,6 +842,7 @@ int main() {
+     if (!backend || !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
+             !check_attention(backend.get(), 512, 33, true) ||
+             !check_attention(backend.get(), 1024, 145, true) || !check_attention(backend.get(), 37*64, 227, true) ||
++            !check_attention(backend.get(), 1024, 1, false, true) ||
+             !check_attention(backend.get(), 768, 1) || !check_attention(backend.get(), 4096, 1) ||
+             !check_attention(backend.get(), 37*64, 227) ||
+             !check_controller(backend.get(), 1) ||
+-- 
+2.54.0 (Apple Git-157)
+

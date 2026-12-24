@@ -1,0 +1,43 @@
+From 689438497e792925e0b681392ebf23005cdae279 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 02:25:58 +1300
+Subject: [PATCH] perf(models): fold short Inkling prompt taps
+
+Select the existing four-tap Metal update for a single Inkling
+sequence of 17-31 tokens. Keep the original unrolled graph with
+rollback slots, receipt capture, adapters or unsupported layouts.
+---
+ src/models/inkling2.cpp | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 86e0543a0..ac5be9231 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -502,7 +502,7 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
+     // Folded projections supply taps in window order. Only a single token can
+     // share them across the whole batch by adding them to the weights.
+     static const bool conv_update_off = getenv("INKLING_CONV_UPDATE") && getenv("INKLING_CONV_UPDATE")[0] == '0';
+-    const bool prompt_taps = folded && n_seq_tokens >= 32;
++    const bool prompt_taps = folded && n_seq_tokens > 16;
+     if (!conv_update_off && (!dynamic || (folded && n_tokens == 1) || prompt_taps) && !conv_store_has_slots(n_seq_tokens) && weight->type == GGML_TYPE_F32 && ggml_is_contiguous(weight)) {
+         if (dynamic && !prompt_taps) {
+             const int64_t n_heads = dynamic->ne[0]/n_conv;
+@@ -722,7 +722,13 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+         // The Metal four-tap prompt kernel distributes each channel across time tiles.
+         // Keep the unrolled graph on devices which walk a channel serially.
+         auto use_prompt_taps = [&]() {
+-            if (ubatch.n_seq_tokens < 32 || hparams.n_shortconv_l_cache != 4 || cparams.receipt_capture ||
++            // The step kernel covers up to 16 tokens. A single sequence
++            // can use the prompt kernel immediately above that boundary.
++            if (ubatch.n_seq_tokens < 32 && (ubatch.n_seq_tokens <= 16 || ubatch.n_seqs != 1 ||
++                    n_embd_k_gqa != 1024 || getenv("GGML_METAL_SHORT_PREFILL_OFF"))) {
++                return false;
++            }
++            if (hparams.n_shortconv_l_cache != 4 || cparams.receipt_capture ||
+                 conv_store_has_slots(ubatch.n_seq_tokens) || getenv("LLAMA_CONV_STEP_EXT_DISABLE") ||
+                 getenv("GGML_METAL_INKLING_V12_OFF") || getenv("GGML_METAL_PREFILL_OFF")) {
+                 return false;
+-- 
+2.54.0 (Apple Git-157)
+

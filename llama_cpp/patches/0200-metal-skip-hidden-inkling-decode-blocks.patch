@@ -1,0 +1,64 @@
+From 108f4bd640ce29fea8863a77f12f44889a309a6c Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 01:20:53 +1300
+Subject: [PATCH] perf(metal): skip fully masked Inkling decode blocks
+
+Avoid reading the relative-bias index and projecting the query
+when all 32 mask entries are negative infinity. Keep the post-bias
+mask check for mixed blocks. Limit the shortcut to Q8_0 vector
+attention with at least 8192 keys.
+
+Exercise a lone visible key and a sliding window at 8K and 16K
+against the existing attention path, including one cache update.
+---
+ ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal | 6 ++++++
+ tests/test-skippy-prefill-metal.cpp           | 9 +++++++++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal b/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal
+index 01422372d..ac6fa997b 100644
+--- a/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal
++++ b/ggml/src/ggml-metal/kernels/fa_vec_q8_0.metal
+@@ -140,6 +140,12 @@ kernel void kernel_flash_attn_ext_vec_q8_exchange(
+     for (int first = 32*(wg*ns + sgitg); first < args.ne11; first += 32*nw*ns) {
+         const int key = first + tiisg;
+         half m = masks[key];
++        // At long context most sliding-window blocks are fully masked.
++        // Test for negative infinity by bits before reading the relative
++        // bias. A finite mask can still be raised by that bias.
++        if (args.ne11 >= 8192 && simd_all(as_type<ushort>(m) == 0xfc00u)) {
++            continue;
++        }
+         if (FC_flash_attn_ext_vec_project) {
+             const int bin = key < args.ib_n_keys ? ((device const int *) ib_idx)[key] : -1;
+             if (bin >= 0 && bin < args.ib_n_bins) {
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 06b5da142..0d53fcadb 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -311,6 +311,13 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+             const int at = i*keys + j;
+             if (decode) {
+                 indices[at] = j == 13 ? -1 : j == 17 ? 1025 : j%1025;
++                if (exchange && keys >= 8192) {
++                    // An isolated key before the sliding window keeps one
++                    // lane live in an otherwise fully masked block.
++                    const bool visible = j == 63 || (j >= keys - 1024 && j%37 != 0);
++                    m[at] = ggml_fp32_to_fp16(visible ? 0.0f : -INFINITY);
++                    continue;
++                }
+                 m[at] = ggml_fp32_to_fp16((j%37 == 0 || (exchange && j >= 1024 && j < 2048)) ? -INFINITY : j%11 == 0 ? -0.375f : 0.0f);
+                 continue;
+             }
+@@ -1334,6 +1341,8 @@ int main() {
+             !check_attention(backend.get(), 768, 1) || !check_attention(backend.get(), 4096, 1) ||
+             !check_attention(backend.get(), 4096, 1, false, 0, true) ||
+             !check_attention(backend.get(), 4352, 1, false, 1, true) ||
++            !check_attention(backend.get(), 8192, 1, false, 0, true) ||
++            !check_attention(backend.get(), 16384, 1, false, 1, true) ||
+             !check_attention(backend.get(), 37*64, 227) ||
+             !check_grouped_controls(backend.get(), 127, false) ||
+             !check_grouped_controls(backend.get(), 257, true) ||
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,265 @@
+From 95f81e58ff30a5e5c683317916a5f2ffa99aeb07 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 15:42:41 +1300
+Subject: [PATCH] perf(metal): combine Inkling token experts and convolution
+
+Feed eight routed expert results into a four-tap convolution without
+storing an intermediate row. Keep the original dispatches when the
+sum escapes, shapes differ or the destinations alias other inputs.
+
+Test the history after four in-place updates and the exposed sum path.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 81 +++++++++++++++++++++++
+ ggml/src/ggml-metal/kernels/argsort.metal | 33 +++++++++
+ tests/test-skippy-prefill-metal.cpp       | 81 ++++++++++++++++++++++-
+ 3 files changed, 194 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 34f26b8e8..26b4258e2 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -162,6 +162,7 @@ struct ggml_metal_op {
+ 
+     bool can_normalize_mix(int last, const ggml_tensor * a, const ggml_tensor * b, const ggml_tensor * q) const;
+     bool can_gate_attention(int i, unsigned & copies);
++    bool try_moe_conv(int last, ggml_tensor * experts, ggml_tensor * weights);
+     bool try_clip_qkr(int i);
+     void group_relative_bias(int i);
+ 
+@@ -8889,6 +8890,81 @@ int ggml_metal_op_mix_prep(ggml_metal_op_t ctx, int idx) {
+     return n_fuse;
+ }
+ 
++bool ggml_metal_op::try_moe_conv(int last, ggml_tensor * experts, ggml_tensor * weights) {
++    const int j = last + 1;
++    if (experts->ne[0] != 2304 || experts->ne[1] != 8 || experts->ne[2] != 1 || experts->ne[3] != 1 ||
++        j + 4 >= n_nodes() || node(j)->op != GGML_OP_SSM_CONV_UPDATE || getenv("GGML_METAL_INKLING_MOE_CONV_OFF")) {
++        return false;
++    }
++    int n = 0;
++    const auto * f = can_fuse(j, GGML_METAL_FUSION_FULL, &n);
++    if (!f || n != 5 || ggml_metal_fusion_get_id(f) != GGML_METAL_FUSION_SSM_CONV_UPDATE_EPI) {
++        return false;
++    }
++    auto * reduced = node(last);
++    auto * cv = node(j);
++    auto * state = cv->src[0];
++    auto * x = cv->src[1];
++    auto * filter = cv->src[2];
++    auto * cache = node(j + 1)->src[1];
++    auto * add = node(j + 2);
++    auto * scale = node(j + 3);
++    auto * out = node(j + 4);
++    auto * residual = out->src[0] == scale ? out->src[1] : out->src[0];
++    // The two consumers of the reduction must be the reshape feeding
++    // the convolution and the direct skip add. Neither may escape.
++    if (cv->src[3] || ggml_get_op_params_i32(cv, 0) != 0 || ggml_get_op_params_i32(cv, 1) > 1 ||
++        filter->ne[0] != 4 || filter->ne[1] != 2304 || filter->type != GGML_TYPE_F32 ||
++        x->ne[0] != 2304 || x->ne[1] != 1 || x->ne[2] != 1 ||
++        x->op != GGML_OP_RESHAPE || x->src[0] != reduced || x->view_src != reduced || x->view_offs ||
++        (add->src[0] != reduced && add->src[1] != reduced) ||
++        idxs[j] != idxs[last] + 2 || gf->nodes[idxs[last] + 1] != x ||
++        ((x->flags | reduced->flags) & GGML_TENSOR_FLAG_OUTPUT) ||
++        ggml_node_get_use_count(gf, idxs[last]) != 2 || ggml_node_get_use_count(gf, idxs[last] + 1) != 1 ||
++        !ggml_is_contiguous(state) || !ggml_is_contiguous(cache) || !ggml_is_contiguous(filter) ||
++        ggml_nelements(state) != 3*2304 || ggml_nelements(cache) != 3*2304) {
++        return false;
++    }
++    // Both results may reuse earlier allocations. Only the same
++    // channel of the residual or history is safe to update in place.
++    for (auto * dst : {out, cache}) {
++        auto a = ggml_metal_get_buffer_id(dst);
++        for (auto * src : {experts, weights, state, filter, residual, cache}) {
++            if (dst == cache && src == cache) {
++                continue;
++            }
++            auto b = ggml_metal_get_buffer_id(src);
++            if (a.metal == b.metal && a.offs < b.offs + ggml_nbytes(src) && b.offs < a.offs + ggml_nbytes(dst) &&
++                !(a.offs == b.offs && ((dst == out && src == residual) || (dst == cache && src == state)))) {
++                return false;
++            }
++        }
++    }
++    const char * name = "kernel_inkling_moe_conv_token";
++    auto pipe = ggml_metal_library_get_pipeline(lib, name);
++    if (!pipe.pipeline) {
++        pipe = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++    if (!pipe.pipeline || ggml_metal_pipeline_max_theads_per_threadgroup(pipe) < 32) {
++        return false;
++    }
++    for (int k = 0; k < n; ++k) {
++        if (!ggml_metal_op_concurrency_check(this, node(j + k))) {
++            ggml_metal_op_concurrency_reset(this);
++            break;
++        }
++    }
++    ggml_metal_encoder_set_pipeline(enc, pipe);
++    ggml_metal_encoder_set_bytes(enc, scale->op_params, sizeof(float), 0);
++    int slot = 1;
++    for (auto * t : {experts, weights, state, filter, residual, cache, out}) {
++        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(t), slot++);
++    }
++    ggml_metal_encoder_dispatch_threadgroups(enc, 72, 1, 1, 32, 1, 1);
++    count_fusions(f);
++    return true;
++}
++
+ int ggml_metal_op_moe_reduce(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_library_t lib = ctx->lib;
+     ggml_metal_encoder_t enc = ctx->enc;
+@@ -8904,6 +8980,11 @@ int ggml_metal_op_moe_reduce(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * weights = mul->src[1];
+     ggml_tensor * dst     = ctx->node(idx + n_fuse - 1);
+ 
++    if (ctx->try_moe_conv(idx + n_fuse - 1, experts, weights)) {
++        ctx->count_fusions(fusion);
++        return n_fuse + 5;
++    }
++
+     ggml_metal_kargs_moe_reduce args = {
+         /*.ne00 =*/ (int32_t) experts->ne[0],
+         /*.ne02 =*/ (int32_t) experts->ne[2],
+diff --git a/ggml/src/ggml-metal/kernels/argsort.metal b/ggml/src/ggml-metal/kernels/argsort.metal
+index 6c6fcb534..66fde2c5b 100644
+--- a/ggml/src/ggml-metal/kernels/argsort.metal
++++ b/ggml/src/ggml-metal/kernels/argsort.metal
+@@ -592,3 +592,36 @@ kernel void kernel_moe_reduce_f32(
+     }
+     dst[token * args.ne00 + col] = sum;
+ }
++
++kernel void kernel_inkling_moe_conv_token(
++        constant float & scale,
++        device const float * experts,
++        device const float * weights,
++        device const float * state,
++        device const float * filter,
++        device const float * residual,
++        device float * cache,
++        device float * out,
++        uint i [[thread_position_in_grid]]) {
++    float x = 0.0f;
++    FOR_UNROLL (int e = 0; e < 8; ++e) {
++        x += experts[e*2304 + i]*weights[e];
++    }
++    float a = state[3*i];
++    float b = state[3*i + 1];
++    float c = state[3*i + 2];
++    float conv = a*filter[4*i];
++    conv += b*filter[4*i + 1];
++    conv += c*filter[4*i + 2];
++    conv += x*filter[4*i + 3];
++    cache[3*i] = b;
++    cache[3*i + 1] = c;
++    cache[3*i + 2] = x;
++    // Preserve the original convolution rounding before the residual
++    // scale and add. Both shuffles stay within a full SIMD group.
++    conv = simd_shuffle_xor(simd_shuffle_xor(conv, 1), 1);
++    {
++#pragma clang fp contract(off) reassociate(off)
++        out[i] = (x + conv)*scale + residual[i];
++    }
++}
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 4ee688ad9..e2f34e538 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -787,6 +787,84 @@ static bool check_token_clips(ggml_backend_t backend, bool expose) {
+     return true;
+ }
+ 
++// Feed eight routed experts to a four-tap convolution. The cache is
++// updated in place, including when the reduction is a graph output.
++static bool check_moe_conv(ggml_backend_t backend, bool expose) {
++    constexpr int width = 2304;
++    ggml_context_ptr ctx(ggml_init({64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true}));
++    if (!ctx) {
++        return false;
++    }
++    auto * c = ctx.get();
++    auto * graph = ggml_new_graph_custom(c, 64, false);
++    auto * cache = ggml_new_tensor_2d(c, GGML_TYPE_F32, 3*width, 1);
++    auto * past = ggml_reshape_3d(c, cache, 3, width, 1);
++    ggml_build_forward_expand(graph, past);
++    auto * experts = ggml_new_tensor_3d(c, GGML_TYPE_F32, width, 8, 1);
++    auto * weights = ggml_new_tensor_3d(c, GGML_TYPE_F32, 1, 8, 1);
++    auto * weighted = ggml_mul(c, experts, weights);
++    ggml_tensor * rows[8];
++    for (int e = 0; e < 8; ++e) {
++        rows[e] = ggml_view_2d(c, weighted, width, 1, weighted->nb[2], e*weighted->nb[1]);
++        ggml_build_forward_expand(graph, rows[e]);
++    }
++    auto * sum = rows[0];
++    for (int e = 1; e < 8; ++e) {
++        sum = ggml_add(c, sum, rows[e]);
++    }
++    if (expose) {
++        ggml_set_output(sum);
++    }
++    auto * filter = ggml_new_tensor_2d(c, GGML_TYPE_F32, 4, width);
++    auto * residual = ggml_dup_tensor(c, sum);
++    auto * step = ggml_ssm_conv_update(c, past, ggml_reshape_3d(c, sum, width, 1, 1), filter, false);
++    auto * next = ggml_view_2d(c, step, 3*width, 1, cache->nb[1], ggml_nbytes(sum));
++    ggml_build_forward_expand(graph, ggml_cpy(c, next, cache));
++    auto * conv = ggml_view_2d(c, step, width, 1, sum->nb[1], 0);
++    auto * out = ggml_add(c, residual, ggml_scale(c, ggml_add(c, sum, conv), 0.371269f));
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
++    if (!buffer) {
++        return false;
++    }
++    init(experts, 17, 91.9f);
++    init(weights, 13, 102.7f);
++    init(filter, 29, 173.9f);
++    init(residual, 39, 41.4f);
++    std::vector<float> ref;
++    for (int i = 0; i < 2; ++i) {
++        if (!i) {
++            setenv("GGML_METAL_INKLING_MOE_CONV_OFF", "1", 1);
++        } else {
++            unsetenv("GGML_METAL_INKLING_MOE_CONV_OFF");
++        }
++        init(cache, 53, 87.1f);
++        std::vector<float> data;
++        for (int t = 0; t < 4; ++t) {
++            ggml_backend_tensor_memset(sum, 0xff, 0, ggml_nbytes(sum));
++            ggml_backend_tensor_memset(out, 0xff, 0, ggml_nbytes(out));
++            if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
++                return false;
++            }
++            for (auto * result : { out, cache, sum }) {
++                if (result == sum && !expose) {
++                    continue;
++                }
++                const size_t start = data.size();
++                data.resize(start + ggml_nelements(result));
++                ggml_backend_tensor_get(result, data.data() + start, 0, ggml_nbytes(result));
++            }
++        }
++        if (!i) {
++            ref = data;
++        } else if (ref != data) {
++            std::fprintf(stderr, "Metal expert convolution differs, expose=%d\n", int(expose));
++            return false;
++        }
++    }
++    return true;
++}
++
+ static bool check_attention_rows(ggml_backend_t backend, int width, bool weighted, bool keep_rotation) {
+     ggml_context_ptr ctx(ggml_init({32*ggml_tensor_overhead() + ggml_graph_overhead_custom(32, false), nullptr, true}));
+     if (!ctx) {
+@@ -945,7 +1023,8 @@ int main() {
+             }
+         }
+     }
+-    if (!backend || !check_token_clips(backend.get(), false) || !check_token_clips(backend.get(), true) ||
++    if (!backend || !check_moe_conv(backend.get(), false) || !check_moe_conv(backend.get(), true) ||
++            !check_token_clips(backend.get(), false) || !check_token_clips(backend.get(), true) ||
+             !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
+             !check_attention(backend.get(), 2048, 257) ||
+             !check_attention(backend.get(), 4096, 2033, true) ||
+-- 
+2.54.0 (Apple Git-157)
+

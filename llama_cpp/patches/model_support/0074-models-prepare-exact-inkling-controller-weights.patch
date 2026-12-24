@@ -1,0 +1,184 @@
+From 847ff580d47c2c7ee22712da370a3863d4a31b8c Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 14:10:18 +1300
+Subject: [PATCH] perf(models): read exact BF16 controller weights during
+ Inkling decode
+
+On Apple10 devices with bfloat support, prepare model-owned controller
+weights when all the original F32 values round trip exactly. Retain the
+original graph inputs for unfused operations. Fall back if any matrix is
+ineligible, a buffer cannot be allocated or the feature is disabled.
+
+Use the original F32 reduction order in both single-token kernels.
+Compare their results with and without the compact weights.
+---
+ ggml/src/ggml-metal/ggml-metal.cpp |  8 ++++
+ src/models/inkling2-loop.cpp       | 67 ++++++++++++++++++++++++++++++
+ src/models/inkling2.cpp            | 13 +++++-
+ src/models/models.h                |  4 ++
+ 4 files changed, 90 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
+index 849621fe0..66cf7e230 100644
+--- a/ggml/src/ggml-metal/ggml-metal.cpp
++++ b/ggml/src/ggml-metal/ggml-metal.cpp
+@@ -1085,7 +1085,15 @@ static bool ggml_backend_metal_receipt_digest(
+     return ggml_metal_receipt_digest(ctx, descs, n_descs, cells, n_cells, bases, out);
+ }
+ 
++static bool ggml_backend_metal_supports_compact_ctrl(ggml_backend_dev_t dev) {
++    const auto * props = ggml_metal_device_get_props((ggml_metal_device_t) dev->context);
++    return props->gpu_family == 10 && props->has_bfloat;
++}
++
+ static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const char * name) {
++    if (strcmp(name, "ggml_backend_metal_supports_compact_ctrl") == 0) {
++        return (void *) ggml_backend_metal_supports_compact_ctrl;
++    }
+     if (strcmp(name, "ggml_backend_receipt_digest") == 0) {
+         return (void *)ggml_backend_metal_receipt_digest;
+     }
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index a1cbcb756..0842683e5 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -95,10 +95,76 @@ void llama_model_inkling2_loop::post_arch_tensors(llama_model_loader &) {
+ }
+ 
+ llama_model_inkling2_loop::~llama_model_inkling2_loop() {
++    if (compact_buf) ggml_backend_buffer_free(compact_buf);
++    if (compact_ctx) ggml_free(compact_ctx);
+     if (ctrl_gf_buf) { ggml_backend_buffer_free(ctrl_gf_buf); ctrl_gf_buf = nullptr; }
+     if (ctrl_gf_ctx) { ggml_free(ctrl_gf_ctx); ctrl_gf_ctx = nullptr; }
+ }
+ 
++// Store only exact BF16 values. Leave the original F32 weights in the graph
++// so the generic matmul, adapters and non-decode paths keep their arithmetic.
++static void inkling2_compact_controllers(const llama_model_inkling2_loop & m, ggml_backend_dev_t dev) {
++    using supports_fn = bool (*)(ggml_backend_dev_t);
++    auto supports = (supports_fn) ggml_backend_reg_get_proc_address(
++        ggml_backend_dev_backend_reg(dev), "ggml_backend_metal_supports_compact_ctrl");
++    if (!supports || !supports(dev) || getenv("INKLING2_COMPACT_CTRL_DISABLE")) {
++        return;
++    }
++    struct entry {
++        const ggml_tensor * src;
++        ggml_tensor ** slot;
++        ggml_tensor * dst;
++    };
++    std::vector<entry> entries;
++    for (const auto & l : m.loop_layers) {
++        for (int i = 0; i < llama_model_inkling2::LOOP_CTRL_COUNT; ++i) {
++            entries.push_back({l.ctrl_down[i], &l.compact_down[i], nullptr});
++            entries.push_back({l.ctrl_gf[i], &l.compact_gf[i], nullptr});
++        }
++    }
++    for (const auto & e : entries) {
++        const auto * w = e.src;
++        if (!w || !w->data || !w->buffer || w->type != GGML_TYPE_F32 || !ggml_is_contiguous(w) ||
++            !ggml_is_matrix(w) || ggml_nelements(w) != 64*4608 ||
++            (w->ne[0] != 64 && w->ne[0] != 4608) ||
++            ggml_backend_buft_get_device(ggml_backend_buffer_get_type(w->buffer)) != dev) {
++            return;
++        }
++    }
++    if (entries.empty()) return;
++    ggml_context * ctx = ggml_init({ggml_tensor_overhead()*(entries.size()+1), nullptr, true});
++    if (!ctx) return;
++    for (auto & e : entries) {
++        e.dst = ggml_new_tensor_2d(ctx, GGML_TYPE_BF16, e.src->ne[0], e.src->ne[1]);
++        ggml_format_name(e.dst, "%s.bf16", e.src->name);
++    }
++    auto buffer = ggml_backend_alloc_ctx_tensors_from_buft(ctx, ggml_backend_dev_buffer_type(dev));
++    if (!buffer) {
++        ggml_free(ctx);
++        return;
++    }
++    ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    std::vector<uint32_t> bits(64*4608);
++    std::vector<uint16_t> packed(bits.size());
++    for (const auto & e : entries) {
++        ggml_backend_tensor_get(e.src, bits.data(), 0, ggml_nbytes(e.src));
++        for (size_t i = 0; i < bits.size(); ++i) {
++            const uint32_t exp = bits[i] & 0x7f800000u;
++            if ((bits[i] & 0xffffu) || exp == 0x7f800000u || (exp == 0 && (bits[i] & 0x007fffffu))) {
++                ggml_backend_buffer_free(buffer);
++                ggml_free(ctx);
++                return;
++            }
++            packed[i] = (uint16_t) (bits[i] >> 16);
++        }
++        ggml_backend_tensor_set(e.dst, packed.data(), 0, ggml_nbytes(e.dst));
++    }
++    m.compact_ctx = ctx;
++    m.compact_buf = buffer;
++    for (const auto & e : entries) *e.slot = e.dst;
++    LLAMA_LOG_INFO("inkling2: %zu lossless BF16 controller matrices prepared\n", entries.size());
++}
++
+ // stack the ctrl_gain/ctrl_forget rows into one [rank, 2*n_embd] weight so a single mm
+ // covers both tanh inputs (they share the post-ctrl_down input). built once on first graph
+ // build into a device weights buffer, after the loader has finished reading (incl. lazy maps);
+@@ -178,6 +244,7 @@ static void inkling2_ensure_ctrl_gf(const llama_model_inkling2_loop & m) {
+             bytes += rows.size();
+         }
+     }
++    inkling2_compact_controllers(m, dev);
+     LLAMA_LOG_INFO("inkling2: batched ctrl gain/forget: %zu weights, %.1f MB in one buffer\n", n_comb, bytes/1024.0/1024.0);
+ }
+ 
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index afe98807c..3c7aba3f1 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -580,17 +580,26 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
+ 
+ // mix a cross-pass message into a looped layer input: (1 - forget)*cur + gain*message, both gated on cur and message
+ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl) {
++    auto project = [&](ggml_tensor * w, ggml_tensor * x, ggml_tensor * compact) {
++        auto * mm = build_lora_mm(w, x);
++        if (n_tokens == 1 && compact && mm->op == GGML_OP_MUL_MAT && mm->src[0] == w &&
++                !mm->src[4] && mm->op_params[1] == GGML_HINT_NONE) {
++            mm->src[4] = compact;
++            ggml_mul_mat_set_hint(mm, GGML_HINT_SRC0_BF16_COPY);
++        }
++        return mm;
++    };
+     // cur and message as two rows of one rms_norm, then side by side: [norm(cur); norm(message)]
+     ggml_tensor * gate = ggml_concat(ctx0, ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens), ggml_reshape_3d(ctx0, message, n_embd, 1, n_tokens), 1);
+     gate = ggml_reshape_2d(ctx0, ggml_rms_norm(ctx0, gate, 1e-6f), 2*n_embd, n_tokens);
+-    gate = build_lora_mm(loop.ctrl_down[ctrl], gate);
++    gate = project(loop.ctrl_down[ctrl], gate, loop.compact_down[ctrl]);
+ 
+     // one batched mm covers both tanh inputs when the stacked weight is available: the first
+     // n_embd elements of each row are the gain, the rest the forget
+     ggml_tensor * gain = nullptr;
+     ggml_tensor * forget = nullptr;
+     if (loop.ctrl_gf[ctrl]) {
+-        ggml_tensor * gf = build_lora_mm(loop.ctrl_gf[ctrl], gate);
++        ggml_tensor * gf = project(loop.ctrl_gf[ctrl], gate, loop.compact_gf[ctrl]);
+         const int64_t n_out = loop.ctrl_gain[ctrl]->ne[1];
+         gain   = ggml_tanh(ctx0, ggml_view_2d(ctx0, gf, n_out, n_tokens, gf->nb[1], 0));
+         forget = ggml_tanh(ctx0, ggml_view_2d(ctx0, gf, n_out, n_tokens, gf->nb[1], n_out*ggml_type_size(gf->type)));
+diff --git a/src/models/models.h b/src/models/models.h
+index 0d97baefe..f66ce6458 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2855,6 +2855,8 @@ struct llama_model_inkling2 : public llama_model_base {
+         // gain/forget rows stacked for one batched mm: [rank, 2*n_embd]; filled lazily at
+         // first graph build (inkling2_ensure_ctrl_gf); null leaves the two separate mms
+         mutable ggml_tensor * ctrl_gf[LOOP_CTRL_COUNT] = {};
++        mutable ggml_tensor * compact_down[LOOP_CTRL_COUNT] = {};
++        mutable ggml_tensor * compact_gf[LOOP_CTRL_COUNT] = {};
+     };
+ 
+     // wq/attn_rel/attn_sink_proj rows stacked per physical layer (same input): one mm
+@@ -2946,6 +2948,8 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
+     std::vector<loop_layer> loop_layers;
+ 
+     // backing storage for the batched ctrl_gf weights, filled once on first use
++    mutable ggml_context *         compact_ctx = nullptr;
++    mutable ggml_backend_buffer_t  compact_buf = nullptr;
+     mutable ggml_context *         ctrl_gf_ctx = nullptr;
+     mutable ggml_backend_buffer_t  ctrl_gf_buf = nullptr;
+ 

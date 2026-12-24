@@ -1,0 +1,32 @@
+From 9fbc37f38857c4a1ffabfac7a3a4215eac40f2ad Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 02:12:43 +1300
+Subject: [PATCH] perf(models): reuse exact controller weights for short
+ Inkling prompts
+
+Expose the same verified BF16 copies as decode for paired gates at
+8 to 32 tokens and input projections from 17 tokens. Keep original
+weights as the first source for other backends and fallbacks.
+---
+ src/models/inkling2.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 0cec4f83b..86e0543a0 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -582,7 +582,10 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
+ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl) {
+     auto project = [&](ggml_tensor * w, ggml_tensor * x, ggml_tensor * compact) {
+         auto * mm = build_lora_mm(w, x);
+-        if ((n_tokens == 1 || n_tokens > 32) && compact && mm->op == GGML_OP_MUL_MAT && mm->src[0] == w &&
++        // Short blends can reuse the exact gate weights. The input projection
++        // only switches to tensor operations above 16 tokens.
++        const bool use_copy = n_tokens == 1 || n_tokens > 16 || (n_tokens >= 8 && w == loop.ctrl_gf[ctrl]);
++        if (use_copy && compact && mm->op == GGML_OP_MUL_MAT && mm->src[0] == w &&
+                 !mm->src[4] && mm->op_params[1] == GGML_HINT_NONE) {
+             mm->src[4] = compact;
+             ggml_mul_mat_set_hint(mm, GGML_HINT_SRC0_BF16_COPY);
+-- 
+2.54.0 (Apple Git-157)
+

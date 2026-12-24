@@ -1,0 +1,75 @@
+From 74452fbd6a0a410736a049c1556436354e5a759b Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 21:31:55 +1300
+Subject: [PATCH] perf(metal): bound large Inkling expert tiles by route count
+
+A large tile in the split map consumes at least 33 routes, even
+when the 48-row kernel is disabled. Bound its descriptor list by
+that count and reserve one separate tail per expert. The existing
+buffer now fits both indirect grids starting at 33 tokens.
+
+Cover concentrated 33- and 49-row routes, a full tail list and
+a completely masked batch. Keep the static fallback available.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 9 +++++----
+ tests/test-skippy-prefill-metal.cpp    | 9 +++++++--
+ 2 files changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 354cd4d66..b9d7b2290 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3958,10 +3958,11 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             !getenv("GGML_METAL_INKLING_V4_OFF");
+         const bool mixed_chain = down && q5_pair;
+         const bool split_small_tiles = (small && compact) || register_tiles || mixed_chain;
+-        // Use indirect dispatch whenever the existing 8-row MMA scratch
+-        // can hold both grids, the 64-row map and one tail per expert.
+-        // The size check also covers short prompts and partial batches.
+-        const size_t list_words = GGML_PAD(1 + 3*ggml_metal_op_mul_mat_id_max_tiles(op, 64), 4);
++        // The split map sends every tile of up to 32 rows to the tail
++        // list, even when the optional 48-row kernel is disabled. Each
++        // large descriptor therefore consumes at least 33 distinct routes.
++        const int64_t large_tiles = std::min(ggml_metal_op_mul_mat_id_max_tiles(op, 64), int64_t(ne20)*ne21/33);
++        const size_t list_words = GGML_PAD(1 + 3*large_tiles, 4);
+         const bool split_grid = register_tiles && ne01 == 2304 &&
+             list_words <= INT32_MAX && (8 + list_words + 1 + 3*128)*sizeof(uint32_t) <= ggml_metal_op_mul_mat_id_extra_tpe(op) &&
+             !getenv("GGML_METAL_INKLING_PREFILL_GRID_OFF");
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index b2d6ecd4c..11a6b77ca 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -376,7 +376,7 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+ 
+ // Mix small tiles with full tiles and tails of the same expert. Compare
+ // every output with the matching reference path for its weight format.
+-enum class route_pattern { mixed, uniform, masked };
++enum class route_pattern { mixed, uniform, masked, concentrated };
+ 
+ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int tokens,
+                           bool chain = false, bool expose = false, const char * compare = nullptr,
+@@ -488,8 +488,9 @@ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int
+         routes = { 127, 62, 16, 87, 0, 50, 76, 13 };
+     }
+     if (pattern != route_pattern::mixed) {
++        const int active = pattern == route_pattern::concentrated ? slots : experts;
+         for (size_t i = 0; i < routes.size(); ++i) {
+-            routes[i] = pattern == route_pattern::masked ? -1 : int(i % experts);
++            routes[i] = pattern == route_pattern::masked ? -1 : int(i % active);
+         }
+     } else if (chain) {
+         // Exercise skipped routes in both small and full tiles.
+@@ -1324,6 +1325,10 @@ int main() {
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1024, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::masked) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 33, true, false, "GGML_METAL_INKLING_MEDIUM_TILES_OFF", route_pattern::concentrated) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 33, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::masked) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 49, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::concentrated) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 128, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 148, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 149, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 256, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::masked) ||
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,183 @@
+From bd2973e9486d217845e6e1f975539912b411963d Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 14:24:34 +1300
+Subject: [PATCH] perf(metal): reuse exact Inkling controller weights in
+ prefill
+
+Use narrower tiles for the gain and forget products and share the
+scaled input across more columns in the down projection when there
+are enough tiles to keep the device busy. Preserve the conversions,
+dot products and original F32 fallback. Test partial and full tiles.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        | 20 ++++++---
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 43 +++++++++++++------
+ tests/test-skippy-prefill-metal.cpp           |  4 ++
+ 3 files changed, 47 insertions(+), 20 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 2f3f8f9b6..99621eccd 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -7474,8 +7474,13 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+         if (ggml_metal_pipeline_max_theads_per_threadgroup(norm) < 576) {
+             return 1;
+         }
+-        const auto project = get_pipe("kernel_ctl_scaled");
+         int32_t nt = (int32_t) mm->ne[1];
++        // A 32-column tile shares each scaled input across twice as many outputs.
++        // Keep the narrower grid when the wider tile would starve the GPU.
++        const int tiles = (nt + 15)/16;
++        const bool wide = props->gpu_core_count && 2u*tiles >= 12*props->gpu_core_count;
++        const auto * copy = wide ? ggml_metal_controller_copy(ctx, mm) : nullptr;
++        const auto project = get_pipe(copy ? "kernel_ctl_scaled_bf16" : "kernel_ctl_scaled");
+         ggml_metal_encoder_set_pipeline(enc, norm);
+         ggml_metal_encoder_set_bytes(enc, &eps, sizeof(eps), 0);
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(a), 1);
+@@ -7485,12 +7490,12 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_op_concurrency_reset(ctx);
+         ggml_metal_encoder_set_pipeline(enc, project);
+         ggml_metal_encoder_set_bytes(enc, &nt, sizeof(nt), 0);
+-        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(w), 1);
++        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(copy ? copy : w), 1);
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(rms), 2);
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(a), 3);
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(b), 4);
+         ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(mm), 5);
+-        ggml_metal_encoder_dispatch_threadgroups(enc, (nt + 15)/16, 4, 1, 32, 1, 1);
++        ggml_metal_encoder_dispatch_threadgroups(enc, tiles, copy ? 2 : 4, 1, 32, 1, 1);
+         ctx->count_fusions(fusion);
+         return n_fuse;
+     }
+@@ -7598,13 +7603,16 @@ int ggml_metal_op_ctl_up_fused(ggml_metal_op_t ctx, int idx) {
+     const bool quad = args.ne == 2304 && args.nr == 64 && args.nt == 1 &&
+         ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
+         !getenv("GGML_METAL_INKLING_V49_OFF");
+-    const auto * copy = quad ? ggml_metal_controller_copy(ctx, mm) : nullptr;
++    const bool prefill = args.nt > 32 && ggml_metal_device_get_props(ctx->dev)->gpu_family == 10;
++    const auto * copy = (quad || prefill) ? ggml_metal_controller_copy(ctx, mm) : nullptr;
+     if (copy) {
+         args.nb_w = copy->nb[1];
+     }
+     ggml_metal_pipeline_with_params pipeline;
+     if (args.nt > 32 || quad) {
+-        const char * name = copy ? "kernel_ctl_up_quad_bf16" : quad ? "kernel_ctl_up_quad" : "kernel_ctl_pair_apply_64";
++        const char * name = quad
++            ? (copy ? "kernel_ctl_up_quad_bf16" : "kernel_ctl_up_quad")
++            : (copy ? "kernel_ctl_pair_apply_64_bf16" : "kernel_ctl_pair_apply_64");
+         pipeline = ggml_metal_library_get_pipeline(lib, name);
+         if (!pipeline.pipeline) {
+             pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+@@ -7624,7 +7632,7 @@ int ggml_metal_op_ctl_up_fused(ggml_metal_op_t ctx, int idx) {
+     if (quad) {
+         ggml_metal_encoder_dispatch_threadgroups(enc, args.ne/32, 1, 1, 128, 1, 1);
+     } else if (args.nt > 32) {
+-        ggml_metal_encoder_dispatch_threadgroups(enc, args.ne/128, (args.nt + 15)/16, 1, 128, 1, 1);
++        ggml_metal_encoder_dispatch_threadgroups(enc, args.ne/(copy ? 64 : 128), (args.nt + 15)/16, 1, 128, 1, 1);
+     } else {
+         const int nth = 64;
+         ggml_metal_encoder_dispatch_threadgroups(enc, (args.ne + nth - 1)/nth, args.nt, 1, nth, 1, 1);
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 41cbcd17b..0e249ce86 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -1151,23 +1151,24 @@ template [[host_name("kernel_conv_project")]] kernel narrow_bf16_t kernel_narrow
+ 
+ // Project each half in its original K order. Round each normalized
+ // element before the tensor product, exactly as in kernel_ctl_project.
+-kernel void kernel_ctl_scaled(
++template<typename W, ushort N>
++kernel void kernel_ctl_scaled_impl(
+         constant int & nt,
+-        device const float * w,
++        device const W * w,
+         device const float * scales,
+         device const float * current,
+         device const float * message,
+         device float * dst,
+         uint2 gid [[threadgroup_position_in_grid]]) {
+     using namespace mpp::tensor_ops;
+-    constexpr int M = 16, N = 16, K = 32;
++    constexpr int M = 16, K = 32;
+     const int row = gid.x*M;
+     const int col = gid.y*N;
+     matmul2d<matmul2d_descriptor(M, N, K, false, true, true,
+             matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> mm;
+-    auto in = mm.get_left_input_cooperative_tensor<float,half,float>();
+-    auto wt = mm.get_right_input_cooperative_tensor<float,half,float>();
+-    auto acc = mm.get_destination_cooperative_tensor<decltype(in),decltype(wt),float>();
++    auto in = mm.template get_left_input_cooperative_tensor<float,half,float>();
++    auto wt = mm.template get_right_input_cooperative_tensor<float,half,float>();
++    auto acc = mm.template get_destination_cooperative_tensor<decltype(in),decltype(wt),float>();
+     FOR_UNROLL (ushort i = 0; i < acc.get_capacity(); ++i) {
+         acc[i] = 0.0f;
+     }
+@@ -1195,9 +1196,17 @@ kernel void kernel_ctl_scaled(
+     }
+ }
+ 
+-kernel void kernel_ctl_pair_apply_64(
++typedef decltype(kernel_ctl_scaled_impl<float, 16>) kernel_ctl_scaled_t;
++template [[host_name("kernel_ctl_scaled")]] kernel kernel_ctl_scaled_t kernel_ctl_scaled_impl<float, 16>;
++#if defined(GGML_METAL_HAS_BF16)
++typedef decltype(kernel_ctl_scaled_impl<bfloat, 32>) kernel_ctl_scaled_bf16_t;
++template [[host_name("kernel_ctl_scaled_bf16")]] kernel kernel_ctl_scaled_bf16_t kernel_ctl_scaled_impl<bfloat, 32>;
++#endif
++
++template<typename W, ushort N>
++kernel void kernel_ctl_pair_apply_64_impl(
+         constant ggml_metal_kargs_ctl_up & args,
+-        device const float * w,
++        device const W * w,
+         device const float * h,
+         device const float * cur,
+         device const float * msg,
+@@ -1205,17 +1214,16 @@ kernel void kernel_ctl_pair_apply_64(
+         uint2 gid [[threadgroup_position_in_grid]],
+         ushort sg [[simdgroup_index_in_threadgroup]]) {
+     using namespace mpp::tensor_ops;
+-    constexpr ushort N = 32;
+     const int col = (gid.x*4 + sg)*N;
+     const int row = gid.y*16;
+     // Match the generic tensor path's relaxed precision for the FP32 input.
+     matmul2d<matmul2d_descriptor(16, N, 32, false, true, true,
+             matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> mm;
+-    auto input = mm.get_left_input_cooperative_tensor<float,half,float>();
+-    auto gain = mm.get_right_input_cooperative_tensor<float,half,float>();
+-    auto forget = mm.get_right_input_cooperative_tensor<float,half,float>();
+-    auto g = mm.get_destination_cooperative_tensor<decltype(input),decltype(gain),float>();
+-    auto f = mm.get_destination_cooperative_tensor<decltype(input),decltype(forget),float>();
++    auto input = mm.template get_left_input_cooperative_tensor<float,half,float>();
++    auto gain = mm.template get_right_input_cooperative_tensor<float,half,float>();
++    auto forget = mm.template get_right_input_cooperative_tensor<float,half,float>();
++    auto g = mm.template get_destination_cooperative_tensor<decltype(input),decltype(gain),float>();
++    auto f = mm.template get_destination_cooperative_tensor<decltype(input),decltype(forget),float>();
+     FOR_UNROLL (ushort t = 0; t < g.get_capacity(); ++t) { g[t] = f[t] = 0; }
+     FOR_UNROLL (int pass = 0; pass < 2; ++pass) {
+         FOR_UNROLL (ushort i = 0; i < input.get_capacity(); ++i) {
+@@ -1241,4 +1249,11 @@ kernel void kernel_ctl_pair_apply_64(
+         }
+     }
+ }
++
++typedef decltype(kernel_ctl_pair_apply_64_impl<float, 32>) kernel_ctl_pair_apply_64_t;
++template [[host_name("kernel_ctl_pair_apply_64")]] kernel kernel_ctl_pair_apply_64_t kernel_ctl_pair_apply_64_impl<float, 32>;
++#if defined(GGML_METAL_HAS_BF16)
++typedef decltype(kernel_ctl_pair_apply_64_impl<bfloat, 16>) kernel_ctl_pair_apply_64_bf16_t;
++template [[host_name("kernel_ctl_pair_apply_64_bf16")]] kernel kernel_ctl_pair_apply_64_bf16_t kernel_ctl_pair_apply_64_impl<bfloat, 16>;
++#endif
+ #endif
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 1a9a75098..d366b0396 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -869,6 +869,10 @@ int main() {
+             !check_attention(backend.get(), 1024, 1, false, true) ||
+             !check_attention(backend.get(), 768, 1) || !check_attention(backend.get(), 4096, 1) ||
+             !check_attention(backend.get(), 37*64, 227) ||
++            !check_controller(backend.get(), 33, true) ||
++            !check_controller(backend.get(), 512, true) ||
++            !check_controller(backend.get(), 2033, true) ||
++            !check_controller_input(backend.get(), 4081, false, true) ||
+             !check_controller(backend.get(), 1, true) ||
+             !check_controller_input(backend.get(), 1, false, true) ||
+             !check_controller(backend.get(), 1) ||

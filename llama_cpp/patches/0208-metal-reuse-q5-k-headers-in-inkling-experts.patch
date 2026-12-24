@@ -1,0 +1,231 @@
+From e6f178b8fec8fc34859d96afa14cf6f917a47d6d Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 04:56:35 +1300
+Subject: [PATCH] perf(metal): share Q5_K block headers across routed gate and
+ up products
+
+Assign one scale header to each lane and share its factors within
+the four lanes reading the same rows. Reuse the high bits for all
+eight products in a block and each low byte for both nibbles.
+Keep the affine transformation in float before converting to half.
+
+Use the two halves of the 64-row route descriptor in one grid.
+Retain the existing Q8_0 down projection and the unchained path.
+Exercise a partially filled second half and a one-row tail.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp     |   6 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        |   6 +-
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 100 ++++++++++++------
+ tests/test-skippy-prefill-metal.cpp           |   3 +
+ 4 files changed, 79 insertions(+), 36 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 518d57ce3..a16e74ffd 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1511,7 +1511,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     const size_t ab_bytes = (size_t) (64*32 + nr1*32)*s_size;
+     const size_t c_bytes  = (size_t) 64*nr1*sizeof(float);
+     // The direct kernel stages two weight panels and reads the routed rows in place.
+-    const bool mixed_chain = chain && (tsrc0 == GGML_TYPE_Q5_K || tsrc0 == GGML_TYPE_Q8_0);
++    if (chain && tsrc0 == GGML_TYPE_Q5_K) {
++        res.smem = 0;
++        return res;
++    }
++    const bool mixed_chain = chain && tsrc0 == GGML_TYPE_Q8_0;
+     res.smem = direct || mixed_chain ? 2*64*32*s_size : std::max(ab_bytes, c_bytes);
+ 
+     return res;
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 1efd9f571..46d222a0c 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -4261,9 +4261,9 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                     dispatch_small("kernel_expert_medium_pair");
+                 }
+                 dispatch(pipeline, (ne01 + 63)/64);
+-                if (split_small_tiles) {
+-                    dispatch_small(mixed_chain ? "kernel_mixed_small_pair" :
+-                                   exchange    ? "kernel_expert_exchange_pair" :
++                // The Q5_K gate/up grid covers both halves in one dispatch.
++                if (split_small_tiles && !mixed_chain) {
++                    dispatch_small(exchange    ? "kernel_expert_exchange_pair" :
+                                    down        ? "kernel_expert_chain_pair" :
+                                    packed      ? "kernel_expert_lanes_pair" : "kernel_expert_lanes_down");
+                 }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 41022647c..2061455f5 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -801,9 +801,7 @@ static inline void expert_routed_product(
+         threadgroup T * sw = buf + (k & 32)*64;
+         using panel = typename value_type_4x4<T>::type;
+         panel values;
+-        if constexpr (is_same<Block, block_q5_K>::value) {
+-            dequantize_q5_k_routed(w + (k >> 8), (tid & 1) + ((k >> 4) & 14), values);
+-        } else if constexpr (is_same<Block, block_q8_0>::value) {
++        if constexpr (is_same<Block, block_q8_0>::value) {
+             dequantize_q8_0(w + (k >> 5), tid & 1, values);
+         } else {
+             dequantize_nvfp4_vec(w + (k >> 6), (tid & 1) + ((k >> 4) & 2), values);
+@@ -920,8 +918,7 @@ typedef decltype(kernel_expert_routed<false>) nvfp4_routed_t;
+ template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_registers")]] kernel nvfp4_routed_t kernel_expert_routed<false>;
+ template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_direct")]]    kernel nvfp4_routed_t kernel_expert_routed<true>;
+ 
+-typedef decltype(kernel_expert_routed<true, half, block_q5_K>) mixed_routed_t;
+-template [[host_name("kernel_mul_mm_id_tensor_q5_K_f16_chain")]] kernel mixed_routed_t kernel_expert_routed<true, half, block_q5_K>;
++typedef decltype(kernel_expert_routed<true, half, block_q8_0>) mixed_routed_t;
+ template [[host_name("kernel_mul_mm_id_tensor_q8_0_f16_chain")]] kernel mixed_routed_t kernel_expert_routed<true, half, block_q8_0>;
+ 
+ // The four lanes with the same y read one 32-weight row apiece. Each
+@@ -1172,7 +1169,7 @@ template [[host_name("kernel_pack_expert_half")]] kernel decltype(kernel_pack_ex
+ // weight fragment directly, keeping the same FP32 affine transform and
+ // half conversion as the larger tile.
+ template <bool Pair>
+-kernel void kernel_mixed_small(constant ggml_metal_kargs_mul_mm_id & args, device const char * weights, device const char * rows,
++kernel void kernel_mixed_tile(constant ggml_metal_kargs_mul_mm_id & args, device const char * weights, device const char * rows,
+                     device const uint * tiles, device const int * ids, device float * dst,
+                     device const float * scales, uint2 group [[threadgroup_position_in_grid]],
+                     ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
+@@ -1181,12 +1178,16 @@ kernel void kernel_mixed_small(constant ggml_metal_kargs_mul_mm_id & args, devic
+         return;
+     }
+     const int expert = tiles[3 * group.x + 1];
+-    const int live = min(64, int(tiles[3 * group.x + 3]));
++    // The Q5_K grid covers both halves of every 64-row descriptor.
++    // Q8_0 uses this kernel only for the tail of up to 32 rows.
++    constexpr int groups = 2304/128;
++    const int start = Pair && group.y >= groups ? 32 : 0;
++    const int live = min(Pair ? 32 : 64, int(tiles[3 * group.x + 3]) - start);
+     if (live <= 0 || live > 32) {
+         return;
+     }
+-    const int idb = tiles[3 * group.x + 2];
+-    const int col = (group.y * 4 + sg) * (Pair ? 16 : 32);
++    const int idb = tiles[3 * group.x + 2] + start;
++    const int col = ((Pair ? group.y % groups : group.y) * 4 + sg) * (Pair ? 16 : 32);
+     // Apple10 tensor fragments assign four consecutive values to each lane.
+     const int x = (lane & 1) * 4 + (lane & 8);
+     const int y = ((lane >> 1) & 3) + ((lane & 16) >> 2);
+@@ -1202,26 +1203,61 @@ kernel void kernel_mixed_small(constant ggml_metal_kargs_mul_mm_id & args, devic
+     FOR_UNROLL (int i = 0; i < 32; ++i) {
+         a[i] = 0;
+     }
+-    for (int k = 0; k < K; k += 32) {
+-        FOR_UNROLL (int j = 0; j < 4; ++j) {
+-            const int ch = col + y + (Pair && j >= 2 ? args.ne0/2 + (j-2)*8 : j*8);
+-            device const char * row = weights + ch*args.nb01;
+-            if constexpr (Pair) {
+-                device const block_q5_K * w = (device const block_q5_K *)row + (k >> 8);
+-                const int chunk = (k >> 5) & 7;
+-                const uchar2 codes = get_scale_min_k4_just2(chunk & 6, chunk & 1, w->scales);
+-                const float d = float(w->d)*codes.x;
+-                const float m = float(w->dmin)*codes.y;
+-                FOR_UNROLL (int z = 0; z < 2; ++z) {
+-                    const uchar4 lo = *(device const uchar4 *)(w->qs + (chunk >> 1)*32 + x + z*16);
+-                    const uchar4 hi = *(device const uchar4 *)(w->qh + x + z*16);
+-                    const uchar4 q = ((lo >> (4*(chunk & 1))) & 15) | (((hi >> chunk) & 1) << 4);
+-                    const half4 v = half4(float4(q)*d - m);
+-                    FOR_UNROLL (int i = 0; i < 4; ++i) {
+-                        right[16*z + 4*j + i] = v[i];
++    if constexpr (Pair) {
++        // A block spans eight 32-weight products. Each group of four
++        // lanes shares the scale headers for four output channels.
++        const int owner = x/4;
++        const int channel = col + y + (owner < 2 ? owner*8 : args.ne0/2 + (owner - 2)*8);
++        device const block_q5_K * header = (device const block_q5_K *)(weights + channel*args.nb01);
++        for (int base = 0; base < K; base += 256) {
++            device const block_q5_K * own = header + base/256;
++            const float2 dm = float2(own->d, own->dmin);
++            const uint3 codes = uint3(*(device const packed_uint3 *)own->scales);
++            uint2 high[4];
++            FOR_UNROLL (int j = 0; j < 4; ++j) {
++                const int ch = col + y + (j < 2 ? j*8 : args.ne0/2 + (j - 2)*8);
++                device const block_q5_K * w = (device const block_q5_K *)(weights + ch*args.nb01) + base/256;
++                high[j] = uint2(*(device const uint *)(w->qh + x), *(device const uint *)(w->qh + x + 16));
++            }
++            // Each byte holds the low nibbles of two adjacent products.
++            for (int block = 0; block < 4; ++block) {
++                uint2 low[4];
++                FOR_UNROLL (int j = 0; j < 4; ++j) {
++                    const int ch = col + y + (j < 2 ? j*8 : args.ne0/2 + (j - 2)*8);
++                    device const block_q5_K * w = (device const block_q5_K *)(weights + ch*args.nb01) + base/256;
++                    device const uchar * q = w->qs + 32*block + x;
++                    low[j] = uint2(*(device const uint *)q, *(device const uint *)(q + 16));
++                }
++                FOR_UNROLL (int r = 0; r < 2; ++r) {
++                    const int chunk = 2*block + r;
++                    // Unpack the same six-bit scale and minimum as get_scale_min_k4_just2.
++                    const int shift = (chunk & 3)*8;
++                    const uint2 raw = codes.xy >> shift;
++                    const uint ext = codes.z >> shift;
++                    const uint2 sc = chunk < 4 ? raw & 63u : ((raw & 192u) >> 2) | (uint2(ext, ext >> 4) & 15u);
++                    const float2 factors = dm*float2(sc);
++                    FOR_UNROLL (int j = 0; j < 4; ++j) {
++                        const ushort src = (lane & ~9) | (j & 1) | ((j & 2) << 2);
++                        const float2 f = simd_shuffle(factors, src);
++                        FOR_UNROLL (int z = 0; z < 2; ++z) {
++                            const uint lo = (low[j][z] >> (4*r)) & 0x0f0f0f0fu;
++                            const uint hi = ((high[j][z] >> chunk) & 0x01010101u) << 4;
++                            const half4 v = half4(float4(as_type<uchar4>(lo | hi))*f.x - f.y);
++                            FOR_UNROLL (int i = 0; i < 4; ++i) {
++                                right[16*z + 4*j + i] = v[i];
++                            }
++                        }
+                     }
++                    auto input = tensor((device half *)rows + (ulong)idb*K + base + 32*chunk,
++                                        dextents<int, 2>(32, live), array<int, 2>({1, K}));
++                    mm.run(input, right, a);
+                 }
+-            } else {
++            }
++        }
++    } else {
++        for (int k = 0; k < K; k += 32) {
++            FOR_UNROLL (int j = 0; j < 4; ++j) {
++                device const char * row = weights + (col + y + j*8)*args.nb01;
+                 device const block_q8_0 * w = (device const block_q8_0 *)row + (k >> 5);
+                 FOR_UNROLL (int z = 0; z < 2; ++z) {
+                     const char4 q = *(device const packed_char4 *)(w->qs + x + z*16);
+@@ -1231,9 +1267,9 @@ kernel void kernel_mixed_small(constant ggml_metal_kargs_mul_mm_id & args, devic
+                     }
+                 }
+             }
++            auto input = tensor((device half *)rows + (ulong)idb*K + k, dextents<int, 2>(32, live), array<int, 2>({1, K}));
++            mm.run(input, right, a);
+         }
+-        auto input = tensor((device half *)rows + (ulong)idb*K + k, dextents<int, 2>(32, live), array<int, 2>({1, K}));
+-        mm.run(input, right, a);
+     }
+     FOR_UNROLL (int j = 0; j < count; ++j) {
+         if (y + 8*j >= live) {
+@@ -1259,9 +1295,9 @@ kernel void kernel_mixed_small(constant ggml_metal_kargs_mul_mm_id & args, devic
+     }
+ }
+ 
+-typedef decltype(kernel_mixed_small<true>) mixed_small_t;
+-template [[host_name("kernel_mixed_small_pair")]] kernel mixed_small_t kernel_mixed_small<true>;
+-template [[host_name("kernel_mixed_small_down")]] kernel mixed_small_t kernel_mixed_small<false>;
++typedef decltype(kernel_mixed_tile<true>) mixed_tile_t;
++template [[host_name("kernel_mul_mm_id_tensor_q5_K_f16_chain")]] kernel mixed_tile_t kernel_mixed_tile<true>;
++template [[host_name("kernel_mixed_small_down")]] kernel mixed_tile_t kernel_mixed_tile<false>;
+ 
+ template [[host_name("kernel_mul_mm_id_tensor_q5_K_f16_routed")]] kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<half, half, block_q5_K, QK_NL, dequantize_q5_k_routed, float, half, true>;
+ template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_chain")]] kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<bfloat, bfloat, block_nvfp4, 4, dequantize_nvfp4_vec, float, bfloat, true>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 766652a96..2f464770e 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1511,6 +1511,9 @@ int main() {
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 513, true) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257, true, true) ||
+             !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 33, true) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 63, true, false, nullptr, route_pattern::concentrated) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 65, true, false, nullptr, route_pattern::concentrated) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 497, true, false, nullptr, route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 128, true) ||
+             !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 256, true) ||
+             !check_experts(backend.get(), true, GGML_TYPE_Q5_K, 384, true) ||
+-- 
+2.54.0 (Apple Git-157)
+

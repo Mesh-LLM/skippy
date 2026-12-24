@@ -70,3 +70,12 @@
 0070-models-pass-inkling-prompt-taps-to-metal.patch
 0071-models-vectorize-dense-prompt-position-inputs.patch
 0072-models-batch-reclaimed-kv-cache-ranges.patch
+0073-models-preserve-inkling-decode-order.patch
+0074-models-prepare-exact-inkling-controller-weights.patch
+0075-models-reuse-inkling-controller-weights-for-prefill.patch
+0076-models-keep-exact-bf16-copies-of-inkling-routers.patch
+0077-models-prepare-exact-inkling-relative-bias-copies.patch
+0078-models-share-exact-inkling-weights-for-short-prompts.patch
+0079-models-fold-short-inkling-prompt-taps.patch
+0080-models-opt-into-bounded-inkling-expert-prefill-cache.patch
+0081-models-defer-metal-mappings-for-cached-inkling-experts.patch

@@ -1,0 +1,221 @@
+From 9d04ecfea7643c352655ba948eb1218ecbb09d52 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 12:21:57 +1300
+Subject: [PATCH] perf(metal): distribute narrow projections across more SIMD
+ groups
+
+Reuse the 16 by 16 controller tile for small Inkling router and
+attention projections. Match the half and bfloat conversions of
+the generic tensor kernel. Mask the partial 24-column tile. Keep the
+existing path for larger batches, scaled inputs and explicit precision.
+
+Compare against GGML_METAL_NARROW_PROJECT_OFF at both cutoffs and
+for full and partial tiles.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        | 26 +++++++++-----
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 31 +++++++++++-----
+ tests/test-skippy-prefill-metal.cpp           | 35 ++++++++++++++-----
+ 3 files changed, 66 insertions(+), 26 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 425512a29..81d0c3cf1 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3414,14 +3414,21 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         //    default: break;
+         //}
+ 
+-        const bool narrow = props_dev->has_tensor && props_dev->gpu_family == 10 &&
+-            ne00 == 4608 && ne01 == 64 && ggml_metal_inkling_prefill_batch(ne11) && ne11 <= 65536 &&
+-            op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
++        const bool controller = ne00 == 4608 && ne01 == 64 && op->src[0]->type == GGML_TYPE_F32 &&
++            !getenv("GGML_METAL_INKLING_V5_OFF");
++        // At 256 tokens or fewer, a 64 x 64 output tile leaves only
++        // four or eight threadgroups for these projections.
++        const bool inkling_project = ne00 == 2304 && ne11 <= 256 &&
++            ((ne01 == 128 && op->src[0]->type == GGML_TYPE_F32) ||
++             ((ne01 == 24 || ne01 == 32) && props_dev->has_bfloat && op->src[0]->type == GGML_TYPE_BF16)) &&
++            !getenv("GGML_METAL_NARROW_PROJECT_OFF");
++        const bool narrow = (controller || inkling_project) && props_dev->has_tensor && props_dev->gpu_family == 10 &&
++            ggml_metal_inkling_prefill_batch(ne11) && ne11 <= 65536 &&
++            op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
+             !ggml_get_src_scale(op, 0) && !ggml_get_src_scale(op, 1) &&
+             ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
+-            ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) &&
+-            ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16 &&
+-            !getenv("GGML_METAL_INKLING_V5_OFF");
++            ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) && ggml_is_contiguous(op) &&
++            ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16;
+         const bool q8_prompt = props_dev->has_tensor && props_dev->gpu_family == 10 &&
+             ((ne00 == 2304 && (ne01 == 384 || ne01 == 1024 || ne01 == 3072)) || (ne00 == 3072 && ne01 == 2304)) &&
+             ggml_metal_inkling_prefill_batch(ne11) && ne11 <= 65536 &&
+@@ -3433,8 +3440,9 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             !getenv("GGML_METAL_INKLING_V35_OFF");
+         ggml_metal_pipeline_with_params pipeline;
+         if (narrow || q8_prompt) {
+-            const char * name = narrow ? "kernel_ctl_project" :
+-                ne11 % 32 == 0 ? "kernel_q8_0_prompt_full" : "kernel_q8_0_prompt_tail";
++            const char * name = q8_prompt ? (ne11 % 32 == 0 ? "kernel_q8_0_prompt_full" : "kernel_q8_0_prompt_tail") :
++                controller ? "kernel_ctl_project" : ne01 == 128 ? "kernel_router_project" :
++                ne01 == 24 ? "kernel_head_project" : "kernel_conv_project";
+             pipeline = ggml_metal_library_get_pipeline(lib, name);
+             if (!pipeline.pipeline) {
+                 pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+@@ -3471,7 +3479,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             return 1;
+         }
+         if (narrow) {
+-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + 15)/16, 64/16, 1, 32, 1, 1);
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + 15)/16, (ne01 + 15)/16, 1, 32, 1, 1);
+             return 1;
+         }
+ 
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index ab0430eff..ba47d3cac 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -1077,9 +1077,12 @@ template [[host_name("kernel_mul_mm_id_tensor_tq2_0_f16")]]   kernel mul_mm_id_t
+ #ifdef GGML_METAL_HAS_TENSOR
+ // Keep a narrow projection distributed across the GPU even when there
+ // are only a handful of full 64-by-64 output tiles.
+-kernel void kernel_ctl_project(
++// Keep the same operand conversions as the generic tensor path. The
++// 24-column projection has eight unused columns in its last tile.
++template<typename Weight, typename Operand, int Inner, int Width>
++kernel void kernel_narrow_project(
+         constant ggml_metal_kargs_mul_mm & args,
+-        device const float * w,
++        device const Weight * w,
+         device const float * x,
+         device float * dst,
+         uint2 gid [[threadgroup_position_in_grid]]) {
+@@ -1089,32 +1092,42 @@ kernel void kernel_ctl_project(
+     const int col = gid.y*N;
+     matmul2d<matmul2d_descriptor(M, N, K, false, true, true,
+             matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> mm;
+-    auto in = mm.get_left_input_cooperative_tensor<float,half,float>();
+-    auto wt = mm.get_right_input_cooperative_tensor<float,half,float>();
++    auto in = mm.get_left_input_cooperative_tensor<float, Operand, float>();
++    auto wt = mm.get_right_input_cooperative_tensor<float, Operand, float>();
+     auto acc = mm.get_destination_cooperative_tensor<decltype(in),decltype(wt),float>();
+     FOR_UNROLL (ushort i = 0; i < acc.get_capacity(); ++i) {
+         acc[i] = 0.0f;
+     }
+     #pragma clang loop unroll_count(4)
+-    for (int k = 0; k < 4608; k += K) {
++    for (int k = 0; k < Inner; k += K) {
+         FOR_UNROLL (ushort i = 0; i < in.get_capacity(); ++i) {
+             const auto a = in.get_multidimensional_index(i);
+-            in[i] = x[min(row + (int)a[1], args.ne1 - 1)*4608 + k + a[0]];
++            in[i] = x[min(row + (int)a[1], args.ne1 - 1)*Inner + k + a[0]];
+         }
+         FOR_UNROLL (ushort i = 0; i < wt.get_capacity(); ++i) {
+             const auto a = wt.get_multidimensional_index(i);
+-            wt[i] = half(w[(col + a[1])*4608 + k + a[0]]);
++            const int channel = min(col + int(a[1]), Width - 1);
++            wt[i] = Operand(w[channel*Inner + k + a[0]]);
+         }
+         mm.run(in, wt, acc);
+     }
+     FOR_UNROLL (ushort i = 0; i < acc.get_capacity(); ++i) {
+         const auto a = acc.get_multidimensional_index(i);
+-        if (row + a[1] < args.ne1) {
+-            dst[(row + a[1])*64 + col + a[0]] = acc[i];
++        if (row + a[1] < args.ne1 && col + a[0] < Width) {
++            dst[(row + a[1])*Width + col + a[0]] = acc[i];
+         }
+     }
+ }
+ 
++typedef decltype(kernel_narrow_project<float, half, 4608, 64>) narrow_f32_t;
++template [[host_name("kernel_ctl_project")]]    kernel narrow_f32_t kernel_narrow_project<float, half, 4608, 64>;
++template [[host_name("kernel_router_project")]] kernel narrow_f32_t kernel_narrow_project<float, half, 2304, 128>;
++#if defined(GGML_METAL_HAS_BF16)
++typedef decltype(kernel_narrow_project<bfloat, bfloat, 2304, 24>) narrow_bf16_t;
++template [[host_name("kernel_head_project")]] kernel narrow_bf16_t kernel_narrow_project<bfloat, bfloat, 2304, 24>;
++template [[host_name("kernel_conv_project")]] kernel narrow_bf16_t kernel_narrow_project<bfloat, bfloat, 2304, 32>;
++#endif
++
+ // Project each half in its original K order. Round each normalized
+ // element before the tensor product, exactly as in kernel_ctl_project.
+ kernel void kernel_ctl_scaled(
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 20374e88c..b255c8566 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -538,29 +538,41 @@ static bool check_controller_input(ggml_backend_t backend, int tokens, bool keep
+     return true;
+ }
+ 
+-static bool check_projection(ggml_backend_t backend) {
++static bool check_projection(ggml_backend_t backend, int inner, int width, int tokens, ggml_type type) {
+     ggml_context_ptr ctx(ggml_init({16*ggml_tensor_overhead() + ggml_graph_overhead_custom(16, false), nullptr, true}));
+     if (!ctx) {
+         return false;
+     }
+     auto * c = ctx.get();
+     auto * graph = ggml_new_graph_custom(c, 16, false);
+-    auto * w = ggml_new_tensor_2d(c, GGML_TYPE_F32, 4608, 64);
+-    auto * x = ggml_new_tensor_2d(c, GGML_TYPE_F32, 4608, 257);
++    auto * w = ggml_new_tensor_2d(c, type, inner, width);
++    auto * x = ggml_new_tensor_2d(c, GGML_TYPE_F32, inner, tokens);
+     auto * out = ggml_mul_mat(c, w, x);
+     ggml_build_forward_expand(graph, out);
+     ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
+     if (!buffer) {
+         return false;
+     }
+-    init(w, 11, 147.33f);
++    if (type == GGML_TYPE_BF16) {
++        if (!ggml_backend_supports_op(backend, out)) {
++            return true;
++        }
++        std::vector<ggml_bf16_t> weights(ggml_nelements(w));
++        for (size_t i = 0; i < weights.size(); ++i) {
++            weights[i] = ggml_fp32_to_bf16((int((11*i + 17)%127) - 63)/147.33f);
++        }
++        ggml_backend_tensor_set(w, weights.data(), 0, ggml_nbytes(w));
++    } else {
++        init(w, 11, 147.33f);
++    }
++    const char * flag = inner == 4608 ? "GGML_METAL_INKLING_V5_OFF" : "GGML_METAL_NARROW_PROJECT_OFF";
+     init(x, 7, 131.17f);
+     std::vector<float> reference(ggml_nelements(out)), result(reference.size());
+     for (bool off : { true, false }) {
+         if (off) {
+-            setenv("GGML_METAL_INKLING_V5_OFF", "1", 1);
++            setenv(flag, "1", 1);
+         } else {
+-            unsetenv("GGML_METAL_INKLING_V5_OFF");
++            unsetenv(flag);
+         }
+         ggml_backend_tensor_memset(out, 0xff, 0, ggml_nbytes(out));
+         if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
+@@ -569,7 +581,7 @@ static bool check_projection(ggml_backend_t backend) {
+         ggml_backend_tensor_get(out, off ? reference.data() : result.data(), 0, ggml_nbytes(out));
+     }
+     if (result != reference) {
+-        std::fprintf(stderr, "Metal narrow controller projection mismatch\n");
++        std::fprintf(stderr, "Metal narrow projection mismatch for %d x %d at %d rows\n", inner, width, tokens);
+         return false;
+     }
+     return true;
+@@ -781,7 +793,14 @@ int main() {
+             !check_controller_input(backend.get(), 128, false) ||
+             !check_controller_input(backend.get(), 257, false) ||
+             !check_controller_input(backend.get(), 257, true) ||
+-            !check_token_cache(backend.get()) || !check_projection(backend.get()) ||
++            !check_token_cache(backend.get()) ||
++            !check_projection(backend.get(), 4608, 64, 257, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 128, 33, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 128, 256, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 128, 257, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 24, 64, GGML_TYPE_BF16) ||
++            !check_projection(backend.get(), 2304, 24, 127, GGML_TYPE_BF16) ||
++            !check_projection(backend.get(), 2304, 32, 193, GGML_TYPE_BF16) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1) ||
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 1) ||
+             !check_q8_projection(backend.get(), 2304, 130, 1) ||
+-- 
+2.54.0 (Apple Git-157)
+

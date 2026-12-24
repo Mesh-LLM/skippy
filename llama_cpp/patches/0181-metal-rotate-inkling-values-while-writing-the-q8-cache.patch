@@ -1,0 +1,315 @@
+From caf9542c3daab7ea443a7608e104ba57c2960c4f Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 16:01:40 +1300
+Subject: [PATCH] perf(metal): rotate Inkling values while writing the Q8 cache
+
+Write rotated values and keys to independent Q8 rows in one dispatch.
+Retain the previous path for exposed rotations and overlapping storage.
+Compare the cache bytes, untouched rows and zero-scale blocks.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp     | 68 +++++++++++++++++++
+ ggml/src/ggml-metal/kernels/common.h       | 25 +++++++
+ ggml/src/ggml-metal/kernels/misc.metal     | 25 -------
+ ggml/src/ggml-metal/kernels/quantize.metal | 31 +++++++++
+ tests/test-skippy-prefill-metal.cpp        | 77 +++++++++++++++++++++-
+ 5 files changed, 200 insertions(+), 26 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 26b4258e2..294137f01 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -163,6 +163,7 @@ struct ggml_metal_op {
+     bool can_normalize_mix(int last, const ggml_tensor * a, const ggml_tensor * b, const ggml_tensor * q) const;
+     bool can_gate_attention(int i, unsigned & copies);
+     bool try_moe_conv(int last, ggml_tensor * experts, ggml_tensor * weights);
++    bool try_store_kv(int i);
+     bool try_clip_qkr(int i);
+     void group_relative_bias(int i);
+ 
+@@ -2933,6 +2934,69 @@ int ggml_metal_op_pool_1d(ggml_metal_op_t ctx, int idx) {
+ 
+ static int ggml_metal_op_try_fusion(ggml_metal_op_t ctx, int idx, ggml_metal_fusion_id id);
+ 
++bool ggml_metal_op::try_store_kv(int i) {
++    if (i + 2 >= n_nodes() || node(i + 1)->op != GGML_OP_SET_ROWS || node(i + 2)->op != GGML_OP_SET_ROWS ||
++        ggml_metal_device_get_props(dev)->gpu_family != 10 || getenv("GGML_METAL_INKLING_KV_STORE_OFF") ||
++        getenv("GGML_METAL_INKLING_V20_OFF")) {
++        return false;
++    }
++    auto * rotation = node(i);
++    auto * src = rotation->src[1];
++    auto * k = node(i + 1);
++    auto * v = node(i + 2);
++    auto * view = v->src[0];
++    auto * reshape = view->src[0];
++    if (src->type != GGML_TYPE_F32 || !ggml_is_contiguous(src) || view->op != GGML_OP_VIEW ||
++        !reshape || reshape->op != GGML_OP_RESHAPE || reshape->src[0] != rotation ||
++        view->view_src != rotation || view->view_offs || reshape->view_offs ||
++        !ggml_is_contiguous(reshape) || ggml_nelements(reshape) != 1024 ||
++        idxs[i + 1] != idxs[i] + 2 || idxs[i + 2] != idxs[i] + 4 ||
++        gf->nodes[idxs[i] + 1] != reshape || gf->nodes[idxs[i] + 3] != view) {
++        return false;
++    }
++    for (int pos : {idxs[i], idxs[i] + 1, idxs[i] + 3}) {
++        if ((gf->nodes[pos]->flags & GGML_TENSOR_FLAG_OUTPUT) || ggml_node_get_use_count(gf, pos) != 1) {
++            return false;
++        }
++    }
++    for (auto * dst : {k, v}) {
++        if (dst->type != GGML_TYPE_Q8_0 || dst->ne[0] != 1024 || !ggml_is_contiguous(dst) ||
++            dst->src[0]->type != GGML_TYPE_F32 || dst->src[0]->ne[0] != 1024 ||
++            ggml_nelements(dst->src[0]) != 1024 || !ggml_is_contiguous(dst->src[0]) ||
++            dst->src[1]->type != GGML_TYPE_I64 || ggml_nelements(dst->src[1]) != 1) {
++            return false;
++        }
++        const auto a = ggml_metal_get_buffer_id(dst);
++        for (auto * t : {src, k->src[0], k->src[1], v->src[1], v}) {
++            if (t == dst) {
++                continue;
++            }
++            const auto b = ggml_metal_get_buffer_id(t);
++            if (a.metal == b.metal && a.offs < b.offs + ggml_nbytes(t) && b.offs < a.offs + ggml_nbytes(dst)) {
++                return false;
++            }
++        }
++    }
++    const char * name = "kernel_fwht_store_kv";
++    auto pipe = ggml_metal_library_get_pipeline(lib, name);
++    if (!pipe.pipeline) {
++        pipe = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++    if (!pipe.pipeline) {
++        return false;
++    }
++    if (!ggml_metal_op_concurrency_check(this, k) || !ggml_metal_op_concurrency_check(this, v)) {
++        ggml_metal_op_concurrency_reset(this);
++    }
++    ggml_metal_encoder_set_pipeline(enc, pipe);
++    int slot = 0;
++    for (auto * t : {k->src[0], src, k->src[1], v->src[1], k, v}) {
++        ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(t), slot++);
++    }
++    ggml_metal_encoder_dispatch_threadgroups(enc, 48, 1, 1, 32, 1, 1);
++    return true;
++}
++
+ int ggml_metal_op_fwht(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+@@ -2944,6 +3008,10 @@ int ggml_metal_op_fwht(ggml_metal_op_t ctx, int idx) {
+     const int64_t n = src1->ne[0];
+     const int64_t nrows = ggml_nrows(src1);
+ 
++    if (n == 64 && nrows == 16 && ctx->use_fusion() && ctx->try_store_kv(idx)) {
++        return 3;
++    }
++
+     ggml_metal_kargs_fwht args = {
+         /*.nrows = */ (int32_t) nrows,
+     };
+diff --git a/ggml/src/ggml-metal/kernels/common.h b/ggml/src/ggml-metal/kernels/common.h
+index 17f22f33e..185d17add 100644
+--- a/ggml/src/ggml-metal/kernels/common.h
++++ b/ggml/src/ggml-metal/kernels/common.h
+@@ -191,3 +191,28 @@ template <> struct value_type_2<half>   { typedef half2  type; };
+ #if defined(GGML_METAL_HAS_BF16)
+ template <> struct value_type_2<bfloat> { typedef bfloat2 type; };
+ #endif
++
++template<int N>
++inline void fwht_butterflies(thread float * reg, int lane) {
++    constexpr int NW = N_SIMDWIDTH;
++    constexpr int NE = N / NW;
++    for (int i = 1; i < NW; i *= 2) {
++        for (int j = 0; j < NE; j++) {
++            const float val = reg[j];
++            const float val2 = simd_shuffle_xor(val, i);
++            reg[j] = val2 - val + 2*((lane & i) == 0)*val;
++        }
++    }
++
++    for (int i = NW; i < N; i *= 2) {
++        const int step = i / NW;
++        for (int j = 0; j < NE; j += (2 * step)) {
++            for (int k = 0; k < step; k++) {
++                const float x = reg[j + k ];
++                const float y = reg[j + k + step];
++                reg[j + k]        = x + y;
++                reg[j + k + step] = x - y;
++            }
++        }
++    }
++}
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index 7cb73ccc4..5da0bf348 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -1467,31 +1467,6 @@ kernel void kernel_l2clip_f32(
+     d[i0] = x[i0] * f;
+ }
+ 
+-template<int N>
+-inline void fwht_butterflies(thread float * reg, int lane) {
+-    constexpr int NW = N_SIMDWIDTH;
+-    constexpr int NE = N / NW;
+-    for (int i = 1; i < NW; i *= 2) {
+-        for (int j = 0; j < NE; j++) {
+-            const float val = reg[j];
+-            const float val2 = simd_shuffle_xor(val, i);
+-            reg[j] = val2 - val + 2*((lane & i) == 0)*val;
+-        }
+-    }
+-
+-    for (int i = NW; i < N; i *= 2) {
+-        const int step = i / NW;
+-        for (int j = 0; j < NE; j += (2 * step)) {
+-            for (int k = 0; k < step; k++) {
+-                const float x = reg[j + k ];
+-                const float y = reg[j + k + step];
+-                reg[j + k]        = x + y;
+-                reg[j + k + step] = x - y;
+-            }
+-        }
+-    }
+-}
+-
+ // One RMS reduction over the V head, then two independent 64-wide rotations.
+ kernel void kernel_rms_fwht_128_64(
+         constant float & eps,
+diff --git a/ggml/src/ggml-metal/kernels/quantize.metal b/ggml/src/ggml-metal/kernels/quantize.metal
+index 9cdf539c5..e8f4b6907 100644
+--- a/ggml/src/ggml-metal/kernels/quantize.metal
++++ b/ggml/src/ggml-metal/kernels/quantize.metal
+@@ -573,3 +573,34 @@ typedef decltype(kernel_set_rows_q<float, int64_t, QK_K, block_tq2_0, quantize_t
+ template [[host_name("kernel_set_rows_f32_i64_tq2_0")]]  kernel set_rows_qK_t kernel_set_rows_q<float, int64_t, QK_K, block_tq2_0, quantize_tq2_0>;
+ template [[host_name("kernel_set_rows_f32_i32_tq2_0")]]  kernel set_rows_qK_t kernel_set_rows_q<float, int32_t, QK_K, block_tq2_0, quantize_tq2_0>;
+ 
++
++static inline void inkling_store_block(device block_q8_0 * dst, float value, ushort lane) {
++#pragma METAL fp math_mode(safe)
++    const float d = simd_max(fabs(value)) / 127.0f;
++    const float id = d ? 1.0f/d : 0.0f;
++    if (lane == 0) {
++        dst->d = d;
++    }
++    dst->qs[lane] = round(value*id);
++}
++
++kernel void kernel_fwht_store_kv(
++        device const float * k,
++        device const float * v,
++        device const int64_t * ki,
++        device const int64_t * vi,
++        device block_q8_0 * keys,
++        device block_q8_0 * values,
++        uint group [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]]) {
++    if (group < 32) {
++        inkling_store_block(keys + ki[0]*32 + group, k[32*group + lane], lane);
++    } else {
++        const uint base = (group - 32)*2;
++        float reg[2] = { v[32*base + lane]*0.125f, v[32*(base + 1) + lane]*0.125f };
++        fwht_butterflies<64>(reg, lane);
++        device block_q8_0 * dst = values + vi[0]*32 + base;
++        inkling_store_block(dst, reg[0], lane);
++        inkling_store_block(dst + 1, reg[1], lane);
++    }
++}
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index e2f34e538..d94c97172 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -865,6 +865,80 @@ static bool check_moe_conv(ggml_backend_t backend, bool expose) {
+     return true;
+ }
+ 
++// The two cache row indices are independent. Check every byte, including
++// rows that should remain untouched and a block with a zero scale.
++static bool check_cache_store(ggml_backend_t backend, bool expose) {
++    ggml_context_ptr ctx(ggml_init({32*ggml_tensor_overhead() + ggml_graph_overhead_custom(32, false), nullptr, true}));
++    if (!ctx) {
++        return false;
++    }
++    auto * c = ctx.get();
++    auto * graph = ggml_new_graph_custom(c, 32, false);
++    auto * k = ggml_new_tensor_2d(c, GGML_TYPE_F32, 1024, 1);
++    auto * v = ggml_new_tensor_2d(c, GGML_TYPE_F32, 64, 16);
++    auto * basis = ggml_new_tensor_2d(c, GGML_TYPE_F32, 64, 64);
++    auto * ki = ggml_new_tensor_1d(c, GGML_TYPE_I64, 1);
++    auto * vi = ggml_dup_tensor(c, ki);
++    auto * keys = ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 1024, 5);
++    auto * values = ggml_dup_tensor(c, keys);
++    auto * mm = ggml_mul_mat(c, basis, v);
++    ggml_mul_mat_set_hint(mm, GGML_HINT_SRC0_IS_HADAMARD);
++    if (expose) {
++        ggml_set_output(mm);
++    }
++    auto * heads = ggml_reshape_3d(c, mm, 128, 8, 1);
++    ggml_build_forward_expand(graph, heads);
++    ggml_build_forward_expand(graph, ggml_set_rows(c, keys, k, ki));
++    auto * row = ggml_view_2d(c, heads, 1024, 1, 1024*sizeof(float), 0);
++    ggml_build_forward_expand(graph, ggml_set_rows(c, values, row, vi));
++    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
++    if (!buffer) {
++        return false;
++    }
++    init(k, 17, 31.9f);
++    init(v, 27, 45.1f);
++    ggml_backend_tensor_memset(k, 0, 0, 32*sizeof(float));
++    ggml_backend_tensor_memset(v, 0, 0, 64*sizeof(float));
++    std::vector<float> h(64*64);
++    for (int i = 0; i < 64*64; ++i) {
++        h[i] = (__builtin_parity((i/64) & (i%64)) ? -0.125f : 0.125f);
++    }
++    ggml_backend_tensor_set(basis, h.data(), 0, ggml_nbytes(basis));
++    const int64_t ik = 4, iv = 1;
++    ggml_backend_tensor_set(ki, &ik, 0, sizeof(ik));
++    ggml_backend_tensor_set(vi, &iv, 0, sizeof(iv));
++    std::vector<uint8_t> ref;
++    for (int i = 0; i < 3; ++i) {
++        if (i == 0) {
++            setenv("GGML_METAL_INKLING_KV_STORE_OFF", "1", 1);
++        } else {
++            unsetenv("GGML_METAL_INKLING_KV_STORE_OFF");
++        }
++        ggml_backend_tensor_memset(keys, 0x5a, 0, ggml_nbytes(keys));
++        ggml_backend_tensor_memset(values, 0xa5, 0, ggml_nbytes(values));
++        ggml_backend_tensor_memset(mm, 0xff, 0, ggml_nbytes(mm));
++        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
++            return false;
++        }
++        std::vector<uint8_t> data;
++        for (auto * result : { keys, values, mm }) {
++            if (result == mm && !expose) {
++                continue;
++            }
++            const size_t start = data.size();
++            data.resize(start + ggml_nbytes(result));
++            ggml_backend_tensor_get(result, data.data() + start, 0, ggml_nbytes(result));
++        }
++        if (!i) {
++            ref = data;
++        } else if (ref != data) {
++            std::fprintf(stderr, "Metal Q8 cache store differs, expose=%d\n", int(expose));
++            return false;
++        }
++    }
++    return true;
++}
++
+ static bool check_attention_rows(ggml_backend_t backend, int width, bool weighted, bool keep_rotation) {
+     ggml_context_ptr ctx(ggml_init({32*ggml_tensor_overhead() + ggml_graph_overhead_custom(32, false), nullptr, true}));
+     if (!ctx) {
+@@ -1023,7 +1097,8 @@ int main() {
+             }
+         }
+     }
+-    if (!backend || !check_moe_conv(backend.get(), false) || !check_moe_conv(backend.get(), true) ||
++    if (!backend || !check_cache_store(backend.get(), false) || !check_cache_store(backend.get(), true) ||
++            !check_moe_conv(backend.get(), false) || !check_moe_conv(backend.get(), true) ||
+             !check_token_clips(backend.get(), false) || !check_token_clips(backend.get(), true) ||
+             !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
+             !check_attention(backend.get(), 2048, 257) ||
+-- 
+2.54.0 (Apple Git-157)
+

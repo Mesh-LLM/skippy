@@ -1,0 +1,174 @@
+From ce4d2b999153c066e89c086e3edac162f1bca483 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 02:56:16 +1300
+Subject: [PATCH] perf(metal): reduce input copies and Inkling decode
+ submissions
+
+Write small inputs directly into shared memory while the backend is
+idle. Keep the ordered blit when a prior graph may still be reading
+the input. Exercise this ordering with a view and a partial write.
+
+On Apple10, ramp command sizes for deep single-token Inkling graphs
+with the standard automatic schedule. Preserve user chunk policies,
+warmup observation, prefill and fusion-aligned boundaries. Use the
+same schedule to count and submit the chunks when tracing.
+---
+ ggml/src/ggml-metal/ggml-metal-context.m | 52 +++++++++++++++++++++---
+ tests/test-skippy-metal-hw-policy.cpp    | 39 ++++++++++++++++++
+ 2 files changed, 86 insertions(+), 5 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
+index bf5c8d416..f10a6c9ff 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -598,6 +598,18 @@ static struct ggml_metal_buffer_id ggml_metal_get_buffer_id(const struct ggml_te
+ }
+ 
+ void ggml_metal_set_tensor_async(ggml_metal_t ctx, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
++    // Small host inputs arrive together after synchronization. On shared
++    // storage a direct copy consumes the input before return, without a
++    // staging allocation and a blit for each index, position and mask.
++    // Never overtake queued work, including a previous graph's input reads.
++    if (size > 0 && size <= 64*1024 && !ctx->has_error && !ctx->cmd_buf_last && ctx->cmd_bufs_ext.count == 0) {
++        ggml_backend_buffer_t buffer = tensor->view_src ? tensor->view_src->buffer : tensor->buffer;
++        if (ggml_metal_buffer_is_shared(buffer->context)) {
++            memmove((char *) tensor->data + offset, data, size);
++            return;
++        }
++    }
++
+     @autoreleasepool {
+         // wrap the source data into a Metal buffer
+         id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
+@@ -840,7 +852,36 @@ static enum ggml_status ggml_metal_graph_compute_by_class(ggml_metal_t ctx, stru
+     return GGML_STATUS_SUCCESS;
+ }
+ 
+-static int ggml_metal_chunk_size_for(ggml_metal_t ctx, int chunk_index) {
++// For large single-token Inkling graphs, start encoding the next chunk
++// while the first expert layer runs. Once the GPU has a backlog, use
++// larger submissions. Keep user schedules and warmup tuning authoritative.
++static bool ggml_metal_inkling_decode_ramp(ggml_metal_t ctx, const struct ggml_cgraph * gf) {
++    if (gf->n_nodes <= 4096 || ctx->chunk_policy.kind != GGML_METAL_CHUNK_POLICY_AUTO ||
++        ctx->chunk_policy.auto_warmup_observe || ctx->n_chunk_sizes != 1 || ctx->chunk_sizes[0] != 256 ||
++        ggml_metal_device_get_props(ctx->dev)->gpu_family != 10) {
++        return false;
++    }
++
++    // Inspect only the first default chunk. The gate/up projection has
++    // eight routes into 128 experts and a single input row.
++    for (int i = 0; i < 256; ++i) {
++        const struct ggml_tensor * node = gf->nodes[i];
++        if (node->op == GGML_OP_MUL_MAT_ID) {
++            const struct ggml_tensor * w = node->src[0];
++            const struct ggml_tensor * x = node->src[1];
++            const struct ggml_tensor * ids = node->src[2];
++            return w->type == GGML_TYPE_NVFP4 && w->ne[0] == 2304 && w->ne[1] == 2304 && w->ne[2] == 128 &&
++                   x->type == GGML_TYPE_F32 && ggml_nrows(x) == 1 && ids->ne[0] == 8 && ggml_nrows(ids) == 1;
++        }
++    }
++    return false;
++}
++
++static int ggml_metal_chunk_size_for(ggml_metal_t ctx, int chunk_index, bool ramp) {
++    if (ramp) {
++        static const int nodes[] = { 64, 128, 512, 1024, 4096 };
++        return nodes[MIN(chunk_index, 4)];
++    }
+     if (ctx->n_chunk_sizes == 0) {
+         return 256;
+     }
+@@ -848,9 +889,9 @@ static int ggml_metal_chunk_size_for(ggml_metal_t ctx, int chunk_index) {
+     return (int) ctx->chunk_sizes[idx];
+ }
+ 
+-static int ggml_metal_chunk_end(ggml_metal_t ctx, const struct ggml_cgraph * gf, int start, int chunk_index) {
++static int ggml_metal_chunk_end(ggml_metal_t ctx, const struct ggml_cgraph * gf, int start, int chunk_index, bool ramp) {
+     int end = start;
+-    const int limit = MIN(start + ggml_metal_chunk_size_for(ctx, chunk_index), gf->n_nodes);
++    const int limit = MIN(start + ggml_metal_chunk_size_for(ctx, chunk_index, ramp), gf->n_nodes);
+     // A fusion cannot span command buffers.
+     while (end < limit) {
+         end += ggml_metal_fusion_max(gf, end);
+@@ -976,10 +1017,11 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+         // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
+         // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
+         if (n_cb == 1 && ctx->abort_callback == NULL && !use_capture) {
++            const bool ramp = ggml_metal_inkling_decode_ramp(ctx, gf);
+             const bool time_chunks = ggml_metal_timing_enabled();
+             int n_chunks = 0;
+             if (time_chunks) {
+-                for (int i = 0; i < gf->n_nodes; i = ggml_metal_chunk_end(ctx, gf, i, n_chunks), ++n_chunks) {
++                for (int i = 0; i < gf->n_nodes; i = ggml_metal_chunk_end(ctx, gf, i, n_chunks, ramp), ++n_chunks) {
+                 }
+             }
+ 
+@@ -999,7 +1041,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+             struct ggml_metal_marks marks = { .owner = ctx };
+             int chunk_index = 0;
+             for (int i0 = 0; i0 < gf->n_nodes; ++chunk_index) {
+-                const int i1 = ggml_metal_chunk_end(ctx, gf, i0, chunk_index);
++                const int i1 = ggml_metal_chunk_end(ctx, gf, i0, chunk_index, ramp);
+ 
+                 id<MTLCommandBuffer> cmd_buf = [queue commandBufferWithUnretainedReferences];
+                 [cmd_buf retain];
+diff --git a/tests/test-skippy-metal-hw-policy.cpp b/tests/test-skippy-metal-hw-policy.cpp
+index d4c065e6a..1896e3d0a 100644
+--- a/tests/test-skippy-metal-hw-policy.cpp
++++ b/tests/test-skippy-metal-hw-policy.cpp
+@@ -46,6 +46,43 @@ void on_native_span(const skippy_native_span_v1 * span, void *) {
+     }
+ }
+ 
++// An input can be overwritten for the next graph before the previous
++// graph completes. The queued graph must see the original host snapshot.
++int check_ordered_input_uploads(ggml_backend_t backend) {
++    constexpr int n = 16384;
++    ggml_context * ctx = ggml_init({ ggml_tensor_overhead()*16 + ggml_graph_overhead(), nullptr, true });
++    CHECK(ctx != nullptr);
++    ggml_tensor * base = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n + 2);
++    ggml_tensor * view = ggml_view_1d(ctx, base, n, sizeof(float));
++    ggml_tensor * out  = ggml_sqr(ctx, view);
++    ggml_cgraph * gf   = ggml_new_graph(ctx);
++    ggml_build_forward_expand(gf, out);
++    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
++    CHECK(buf != nullptr);
++
++    std::vector<float> host(n, 2.0f);
++    std::vector<float> sentinel(n + 2, -1.0f);
++    ggml_backend_tensor_set(base, sentinel.data(), 0, ggml_nbytes(base));
++    ggml_backend_tensor_set_async(backend, view, host.data(), 0, ggml_nbytes(view));
++    const float patch = 3.0f;
++    ggml_backend_tensor_set_async(backend, view, &patch, 4*sizeof(float), sizeof(float));
++    CHECK(ggml_backend_graph_compute_async(backend, gf) == GGML_STATUS_SUCCESS);
++    std::fill(host.begin(), host.end(), 5.0f);
++    ggml_backend_tensor_set_async(backend, view, host.data(), 0, ggml_nbytes(view));
++    std::fill(host.begin(), host.end(), 7.0f);
++    ggml_backend_synchronize(backend);
++    ggml_backend_tensor_get(out, host.data(), 0, ggml_nbytes(out));
++    ggml_backend_tensor_get(base, sentinel.data(), 0, ggml_nbytes(base));
++    CHECK(sentinel.front() == -1.0f && sentinel.back() == -1.0f);
++    for (int i = 0; i < n; ++i) {
++        CHECK(host[i] == (i == 4 ? 9.0f : 4.0f));
++        CHECK(sentinel[i + 1] == 5.0f);
++    }
++    ggml_backend_buffer_free(buf);
++    ggml_free(ctx);
++    return 0;
++}
++
+ int run_chain_and_check_chunks(
+         ggml_backend_t backend,
+         struct ggml_metal_chunk_policy policy,
+@@ -273,6 +310,8 @@ int main() {
+         return 0;
+     }
+ 
++    CHECK(check_ordered_input_uploads(backend) == 0);
++
+     // 1. Hardware properties probe.
+     struct ggml_metal_hw_props props = {};
+     CHECK(!ggml_backend_metal_get_hw_props(nullptr, &props));
+-- 
+2.54.0 (Apple Git-157)
+

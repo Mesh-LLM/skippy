@@ -1,0 +1,159 @@
+From 2b17ffc959b40d9eda62b2bb540682ca2ebe1a99 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 17:59:44 +1300
+Subject: [PATCH] perf(models): prepare exact Inkling relative bias copies
+
+Validate the padded FP32 matrices separately from the controller
+and router sets. Attach lossless copies only to the original bias
+projections. Keep the original FP32 input for other backends and
+when the table contains any unrepresentable value.
+---
+ src/models/inkling2-loop.cpp | 38 +++++++++++++++++++++++++-----------
+ src/models/inkling2.cpp      |  7 +++++++
+ src/models/models.h          |  7 +++++--
+ 3 files changed, 39 insertions(+), 13 deletions(-)
+
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index e57202554..9728e2a5c 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -95,6 +95,8 @@ void llama_model_inkling2_loop::post_arch_tensors(llama_model_loader &) {
+ }
+ 
+ llama_model_inkling2_loop::~llama_model_inkling2_loop() {
++    if (rel_copy_buf) ggml_backend_buffer_free(rel_copy_buf);
++    if (rel_copy_ctx) ggml_free(rel_copy_ctx);
+     if (router_buf) ggml_backend_buffer_free(router_buf);
+     if (router_ctx) ggml_free(router_ctx);
+     if (compact_buf) ggml_backend_buffer_free(compact_buf);
+@@ -109,15 +111,20 @@ struct inkling2_copy_entry {
+     ggml_tensor * dst;
+ };
+ 
+-// Both sets use 294912 elements per matrix. Check and allocate them
+-// separately so an incompatible router cannot disable the controllers.
+-static void inkling2_pack_exact(std::vector<inkling2_copy_entry> & entries, ggml_backend_dev_t dev, bool router,
++enum class inkling2_copy_kind { controller, router, relative };
++
++// Keep each set independent when one group contains FP32-only weights.
++static void inkling2_pack_exact(std::vector<inkling2_copy_entry> & entries, ggml_backend_dev_t dev, inkling2_copy_kind kind,
+                                 ggml_context *& out_ctx, ggml_backend_buffer_t & out_buf) {
++    const bool relative = kind == inkling2_copy_kind::relative;
++    const bool router = kind == inkling2_copy_kind::router;
++    const int64_t elements = relative ? 16*1025 : 64*4608;
++    const char * name = relative ? "relative" : router ? "router" : "controller";
+     for (const auto & e : entries) {
+         const auto * w = e.src;
+         if (!w || !w->data || !w->buffer || w->type != GGML_TYPE_F32 || !ggml_is_contiguous(w) ||
+-            !ggml_is_matrix(w) || ggml_nelements(w) != 64*4608 ||
+-            (router ? w->ne[0] != 2304 : w->ne[0] != 64 && w->ne[0] != 4608) ||
++            !ggml_is_matrix(w) || ggml_nelements(w) != elements ||
++            (relative ? w->ne[0] != 16 : router ? w->ne[0] != 2304 : w->ne[0] != 64 && w->ne[0] != 4608) ||
+             ggml_backend_buft_get_device(ggml_backend_buffer_get_type(w->buffer)) != dev) {
+             return;
+         }
+@@ -135,7 +142,7 @@ static void inkling2_pack_exact(std::vector<inkling2_copy_entry> & entries, ggml
+         return;
+     }
+     ggml_backend_buffer_set_usage(buffer, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
+-    std::vector<uint32_t> bits(64*4608);
++    std::vector<uint32_t> bits(elements);
+     std::vector<uint16_t> packed(bits.size());
+     for (const auto & e : entries) {
+         ggml_backend_tensor_get(e.src, bits.data(), 0, ggml_nbytes(e.src));
+@@ -153,11 +160,11 @@ static void inkling2_pack_exact(std::vector<inkling2_copy_entry> & entries, ggml
+     out_ctx = ctx;
+     out_buf = buffer;
+     for (const auto & e : entries) *e.slot = e.dst;
+-    LLAMA_LOG_INFO("inkling2: %zu lossless BF16 %s matrices prepared\n", entries.size(), router ? "router" : "controller");
++    LLAMA_LOG_INFO("inkling2: %zu lossless BF16 %s matrices prepared\n", entries.size(), name);
+ }
+ 
+ // Store only exact BF16 values. Leave the original F32 weights in the graph
+-// so the generic matmul, adapters and non-decode paths keep their arithmetic.
++// so the generic matmul and adapters keep their arithmetic.
+ static void inkling2_compact_controllers(const llama_model_inkling2_loop & m, ggml_backend_dev_t dev) {
+     using supports_fn = bool (*)(ggml_backend_dev_t);
+     auto supports = (supports_fn) ggml_backend_reg_get_proc_address(
+@@ -172,14 +179,22 @@ static void inkling2_compact_controllers(const llama_model_inkling2_loop & m, gg
+             entries.push_back({l.ctrl_gf[i], &l.compact_gf[i], nullptr});
+         }
+     }
+-    inkling2_pack_exact(entries, dev, false, m.compact_ctx, m.compact_buf);
++    inkling2_pack_exact(entries, dev, inkling2_copy_kind::controller, m.compact_ctx, m.compact_buf);
++    if (m.rel_pad.size() >= size_t(m.n_phys) && !getenv("INKLING2_COMPACT_REL_DISABLE")) {
++        entries.clear();
++        m.compact_rel.resize(m.n_phys);
++        for (int ip = 0; ip < m.n_phys; ++ip) {
++            entries.push_back({m.rel_pad[ip], &m.compact_rel[ip], nullptr});
++        }
++        inkling2_pack_exact(entries, dev, inkling2_copy_kind::relative, m.rel_copy_ctx, m.rel_copy_buf);
++    }
+     if (!getenv("INKLING2_COMPACT_ROUTER_DISABLE")) {
+         entries.clear();
+         m.compact_router.resize(m.n_phys);
+         for (int ip = 0; ip < m.n_phys; ++ip) {
+             entries.push_back({m.layers[ip].ffn_gate_inp, &m.compact_router[ip], nullptr});
+         }
+-        inkling2_pack_exact(entries, dev, true, m.router_ctx, m.router_buf);
++        inkling2_pack_exact(entries, dev, inkling2_copy_kind::router, m.router_ctx, m.router_buf);
+     }
+ }
+ 
+@@ -273,8 +288,9 @@ std::unique_ptr<llm_graph_context> llama_model_inkling2_loop::build_arch_graph(c
+ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama_model_inkling2::graph(params, no_build{}) {
+     const auto & m = static_cast<const llama_model_inkling2_loop &>(model);
+     inkling2_ensure_attn_batch(m);
+-    inkling2_ensure_ctrl_gf(m);
++    // Prepare the padded tables before looking for exact copies.
+     inkling2_ensure_rel_pad(m);
++    inkling2_ensure_ctrl_gf(m);
+     inkling2_ensure_conv_taps(m);
+     const int start = m.core_start;
+     const int end   = m.core_end;
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 746c4de8b..0cec4f83b 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -772,6 +772,13 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+         // the sinks first, so the table and its sub are consecutive and a backend can fuse them
+         ggml_build_forward_expand(gf, sinks);
+         ggml_tensor * table = ggml_mul_mat(ctx0, rel_w, Rcur);
++        // Keep the FP32 source for non-fused projections. The Metal attention
++        // kernel can stage the exact BF16 copy once for three query heads.
++        if (n_tokens > 32 && size_t(ip) < mi.compact_rel.size() && mi.compact_rel[ip] &&
++                size_t(ip) < mi.rel_pad.size() && mi.rel_pad[ip] == rel_w) {
++            table->src[4] = mi.compact_rel[ip];
++            ggml_mul_mat_set_hint(table, GGML_HINT_SRC0_BF16_COPY);
++        }
+ 
+         // the sink logit t is per query: exp(s - t)/(1 + sum(exp(s - t))) = exp(s)/(exp(t) + sum(exp(s))), with a zero sink
+         table = ggml_sub(ctx0, table, sinks);
+diff --git a/src/models/models.h b/src/models/models.h
+index e34463bf0..50192653c 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2859,7 +2859,8 @@ struct llama_model_inkling2 : public llama_model_base {
+         mutable ggml_tensor * compact_gf[LOOP_CTRL_COUNT] = {};
+     };
+ 
+-    // Optional decode-only copies, indexed by physical layer.
++    // Optional copies for prefill attention and decode routing, indexed by physical layer.
++    mutable std::vector<ggml_tensor *> compact_rel;
+     mutable std::vector<ggml_tensor *> compact_router;
+ 
+     // wq/attn_rel/attn_sink_proj rows stacked per physical layer (same input): one mm
+@@ -2950,7 +2951,9 @@ struct llama_model_inkling2_loop : public llama_model_inkling2 {
+     // indexed by physical layer - core_start
+     std::vector<loop_layer> loop_layers;
+ 
+-    // backing storage for the batched ctrl_gf weights, filled once on first use
++    // Backing storage for batched and compact weights, filled once on first use.
++    mutable ggml_context *         rel_copy_ctx = nullptr;
++    mutable ggml_backend_buffer_t  rel_copy_buf = nullptr;
+     mutable ggml_context *         router_ctx = nullptr;
+     mutable ggml_backend_buffer_t  router_buf = nullptr;
+     mutable ggml_context *         compact_ctx = nullptr;
+-- 
+2.54.0 (Apple Git-157)
+

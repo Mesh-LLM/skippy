@@ -1,0 +1,27 @@
+From bd2973e9486d217845e6e1f975539912b411963d Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 14:24:34 +1300
+Subject: [PATCH] perf(models): reuse exact Inkling controller weights in
+ prefill
+
+Use narrower tiles for the gain and forget products and share the
+scaled input across more columns in the down projection when there
+are enough tiles to keep the device busy. Preserve the conversions,
+dot products and original F32 fallback. Test partial and full tiles.
+---
+ src/models/inkling2.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 3c7aba3f1..a6a299b1c 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -582,7 +582,7 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
+ ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl) {
+     auto project = [&](ggml_tensor * w, ggml_tensor * x, ggml_tensor * compact) {
+         auto * mm = build_lora_mm(w, x);
+-        if (n_tokens == 1 && compact && mm->op == GGML_OP_MUL_MAT && mm->src[0] == w &&
++        if ((n_tokens == 1 || n_tokens > 32) && compact && mm->op == GGML_OP_MUL_MAT && mm->src[0] == w &&
+                 !mm->src[4] && mm->op_params[1] == GGML_HINT_NONE) {
+             mm->src[4] = compact;
+             ggml_mul_mat_set_hint(mm, GGML_HINT_SRC0_BF16_COPY);

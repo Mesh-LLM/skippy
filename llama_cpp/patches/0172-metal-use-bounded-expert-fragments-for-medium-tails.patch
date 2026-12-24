@@ -1,0 +1,268 @@
+From 87b1ac7a78f1daa89a7201653b74a003d18e0169 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 13:29:36 +1300
+Subject: [PATCH] perf(metal): use bounded expert fragments for 33-48 routed
+ rows
+
+Use a single 48 by 32 fragment per simdgroup for the middle range
+of NVFP4 expert tiles. Share the existing short-list allocation and
+read packed BF16 activation rows directly. Keep full tiles on the
+64-row path and preserve the original reduction order.
+
+Check uniform 33, 48 and 49 row assignments against the original path.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        | 13 ++-
+ ggml/src/ggml-metal/kernels/mul_mm.metal      |  9 +-
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 91 ++++++++++++-------
+ tests/test-skippy-prefill-metal.cpp           |  4 +
+ 4 files changed, 77 insertions(+), 40 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 1b3580059..64a509a70 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3870,6 +3870,10 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             list_words <= INT32_MAX && (8 + list_words + 1 + 3*128)*sizeof(uint32_t) <= ggml_metal_op_mul_mat_id_extra_tpe(op) &&
+             !getenv("GGML_METAL_INKLING_PREFILL_GRID_OFF");
+ 
++        // Each expert contributes at most one tail. The two single-SIMD
++        // kernels share the tail list and write disjoint ranges of rows.
++        const bool medium = split_grid && !getenv("GGML_METAL_INKLING_V16_OFF") &&
++            !getenv("GGML_METAL_INKLING_MEDIUM_TILES_OFF");
+         {
+             ggml_metal_kargs_mul_mm_id_map0 args = {
+                 ne10,
+@@ -3884,7 +3888,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+             ggml_metal_pipeline_with_params pipeline;
+             if (compact) {
+-                const char * name = split_grid ? "kernel_mul_mm_id_map_split64" : "kernel_mul_mm_id_map_128x8";
++                const char * name = medium     ? "kernel_mul_mm_id_map_split48" :
++                                    split_grid ? "kernel_mul_mm_id_map_split64" : "kernel_mul_mm_id_map_128x8";
+                 if (split_grid) {
+                     args.ind_nx = (int)list_words;
+                 }
+@@ -4017,6 +4022,9 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 dispatch(small, ne01/128, true);
+             };
+             const bool exchange = split_small_tiles && down && !getenv("GGML_METAL_INKLING_V16_OFF");
++            if (medium) {
++                dispatch_small("kernel_expert_medium_pair");
++            }
+             dispatch(pipeline, (ne01 + 63)/64);
+             if (split_small_tiles) {
+                 dispatch_small(exchange ? "kernel_expert_exchange_pair" : down ? "kernel_expert_chain_pair" :
+@@ -4037,6 +4045,9 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 args.nb03 = down->src[0]->nb[3];
+                 clear_masked(down);
+                 auto pass = ggml_metal_library_get_pipeline_mul_mm_id(lib, down, true, false, true, true, tile_rows, false, register_tiles);
++                if (medium) {
++                    dispatch_small("kernel_expert_medium_down");
++                }
+                 dispatch(pass, ne01/64);
+                 if (split_small_tiles) {
+                     dispatch_small(exchange ? "kernel_expert_exchange_down" : "kernel_expert_chain_down");
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
+index b0cb43a91..14cb778db 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
+@@ -407,9 +407,9 @@ kernel void kernel_mul_mm_id_map0(
+ // Count each live route once. The row key includes the slot, so repeated
+ // experts for one token still write to distinct rows in the projection.
+ // Split maps keep the original row order for the gather. Each expert
+-// contributes at most one tile of 32 or fewer rows. Its prefix count
++// contributes at most one tile at or below the cutoff. Its prefix count
+ // also gives the number to subtract from the combined tile index.
+-template <bool Split>
++template <bool Split, int Limit = 32>
+ kernel void kernel_mul_mm_id_map_routes(
+         constant ggml_metal_kargs_mul_mm_id_map0 & args,
+         device const char * src2,
+@@ -447,7 +447,7 @@ kernel void kernel_mul_mm_id_map_routes(
+         const uint count = (n + 63)/64;
+         base = simd_prefix_exclusive_sum(n);
+         off = simd_prefix_exclusive_sum(count);
+-        const uint tail = Split && n%64 > 0 && n%64 <= 32 ? 1 : 0;
++        const uint tail = Split && n%64 > 0 && n%64 <= Limit ? 1 : 0;
+         short_off = simd_prefix_exclusive_sum(tail);
+         const uint ntail = simd_sum(tail);
+         const uint nr = simd_sum(n);
+@@ -474,7 +474,7 @@ kernel void kernel_mul_mm_id_map_routes(
+             const uint live = min(n - k, 64u);
+             device uint * dst = large + 3*(off - short_off);
+             if constexpr (Split) {
+-                if (live <= 32) {
++                if (live <= Limit) {
+                     dst = small + 3*short_off++;
+                 }
+             }
+@@ -512,6 +512,7 @@ kernel void kernel_mul_mm_id_map_routes(
+ typedef decltype(kernel_mul_mm_id_map_routes<false>) route_map_t;
+ template [[host_name("kernel_mul_mm_id_map_128x8")]] kernel route_map_t kernel_mul_mm_id_map_routes<false>;
+ template [[host_name("kernel_mul_mm_id_map_split64")]] kernel route_map_t kernel_mul_mm_id_map_routes<true>;
++template [[host_name("kernel_mul_mm_id_map_split48")]] kernel route_map_t kernel_mul_mm_id_map_routes<true,48>;
+ 
+ // kernel_mul_mm_id only writes the rows that an expert owns, so the skipped rows are zeroed here
+ kernel void kernel_mul_mm_id_zero(
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index ba47d3cac..41cbcd17b 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -798,9 +798,11 @@ static inline uint4 nvfp4_exchange_rows(device const uchar * bytes, ushort lane)
+     return (lane & 8) ? uint4(swap, upper) : uint4(lower, swap);
+ }
+ 
+-// One simdgroup computes up to 32 routed rows and 32 columns without
+-// threadgroup staging. A SiTU tile pairs 16 gate columns with 16 up columns.
+-template <bool Pair, bool Chain = false, bool Exchange = false>
++// Each simdgroup computes 32 columns, pairing 16 gate and 16 up
++// columns for SiTU. Small tiles use one or two 16-row fragments.
++// A 33-48 row tail uses one bounded tensor to read the packed rows
++// directly, avoiding the shared weight panel of the 64-row path.
++template <bool Pair, bool Chain = false, bool Exchange = false, bool Medium = false>
+ kernel void
+ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const char * weights, device const char * rows,
+                     device const uint * tiles, device const int * ids, device float * dst,
+@@ -811,7 +813,7 @@ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const cha
+         return;
+     const int expert = tiles[3 * group.x + 1];
+     const int live = min(64, int(tiles[3 * group.x + 3]));
+-    if (live <= 0 || live > 32)
++    if (live <= (Medium ? 32 : 0) || live > (Medium ? 48 : 32))
+         return;
+     const int idb = tiles[3 * group.x + 2];
+     const int col = (group.y * 4 + sg) * (Pair ? 16 : 32);
+@@ -821,19 +823,24 @@ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const cha
+     const int K = args.ne00;
+     const float scale = scales[expert];
+     weights += expert * args.nb02;
+-    int routes[4];
+-    FOR_UNROLL (int i = 0; i < 4; ++i)
++    static_assert(!Medium || (Chain && Exchange), "medium tiles require packed rows and exchanged weights");
++    constexpr int count = Medium ? 6 : 4;
++    int routes[count];
++    FOR_UNROLL (int i = 0; i < count; ++i)
+         routes[i] = ids[idb + min(y + 8 * i, live - 1)];
+-    matmul2d<matmul2d_descriptor(16, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate),
++    constexpr int height = Medium ? 48 : 16;
++    matmul2d<matmul2d_descriptor(height, 32, 32, false, true, false, matmul2d_descriptor::mode::multiply_accumulate),
+              execution_simdgroup>
+         mm;
+-    auto left = mm.get_left_input_cooperative_tensor<bfloat, bfloat, float>();
+-    auto right = mm.get_right_input_cooperative_tensor<bfloat, bfloat, float>();
+-    auto a = mm.get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
+-    auto b = mm.get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
+-    FOR_UNROLL (int i = 0; i < 16; ++i) {
++    auto left = mm.template get_left_input_cooperative_tensor<bfloat, bfloat, float>();
++    auto right = mm.template get_right_input_cooperative_tensor<bfloat, bfloat, float>();
++    auto a = mm.template get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
++    auto b = mm.template get_destination_cooperative_tensor<decltype(left), decltype(right), float>();
++    FOR_UNROLL (int i = 0; i < height; ++i) {
+         a[i] = 0;
+-        b[i] = 0;
++        if constexpr (!Medium) {
++            b[i] = 0;
++        }
+     }
+     for (int k = 0; k < K; k += 32) {
+         uint4 planes;
+@@ -875,38 +882,50 @@ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const cha
+                 right[16 + 4 * j + i] = bfloat(v.y);
+             }
+         }
+-        FOR_UNROLL (int part = 0; part < 2; ++part) {
+-            if (part > 0 && live <= 16 * part)
+-                break;
+-            FOR_UNROLL (int r = 0; r < 2; ++r) {
+-                const int j = part * 2 + r;
+-                FOR_UNROLL (int z = 0; z < 2; ++z) {
+-                    const int u = k + z * 16 + x;
+-                    bfloat4 v;
+-                    if constexpr (Pair || Chain) {
+-                        v = *(device const bfloat4 *)((device const bfloat *)rows +
+-                                                      (ulong)(idb + min(y + 8 * j, live - 1)) * K + u);
+-                    } else {
+-                        v = bfloat4(*(device const float4 *)((device const float *)rows + (ulong)routes[j] * K + u));
++        if constexpr (Medium) {
++            auto input = tensor((device bfloat *)rows + (ulong)idb*K + k,
++                                dextents<int, 2>(32, live), array<int, 2>({1, K}));
++            mm.run(input, right, a);
++        } else {
++            FOR_UNROLL (int part = 0; part < 2; ++part) {
++                if (part > 0 && live <= 16 * part)
++                    break;
++                FOR_UNROLL (int r = 0; r < 2; ++r) {
++                    const int j = part * 2 + r;
++                    FOR_UNROLL (int z = 0; z < 2; ++z) {
++                        const int u = k + z * 16 + x;
++                        bfloat4 v;
++                        if constexpr (Pair || Chain) {
++                            v = *(device const bfloat4 *)((device const bfloat *)rows +
++                                                          (ulong)(idb + min(y + 8 * j, live - 1)) * K + u);
++                        } else {
++                            v = bfloat4(*(device const float4 *)((device const float *)rows + (ulong)routes[j] * K + u));
++                        }
++                        FOR_UNROLL (int i = 0; i < 4; ++i)
++                            left[8 * z + 4 * r + i] = v[i];
+                     }
+-                    FOR_UNROLL (int i = 0; i < 4; ++i)
+-                        left[8 * z + 4 * r + i] = v[i];
+                 }
++                if (part == 0)
++                    mm.run(left, right, a);
++                else
++                    mm.run(left, right, b);
+             }
+-            if (part == 0)
+-                mm.run(left, right, a);
+-            else
+-                mm.run(left, right, b);
+         }
+     }
+-    FOR_UNROLL (int j = 0; j < 4; ++j) {
++    FOR_UNROLL (int j = 0; j < count; ++j) {
+         if (y + 8 * j >= live)
+             continue;
+         float4 g, u;
+         FOR_UNROLL (int i = 0; i < 4; ++i) {
+             const int idx = (j % 2) * 4 + i;
+-            g[i] = (j < 2 ? a[idx] : b[idx]) * scale;
+-            u[i] = (j < 2 ? a[idx + 8] : b[idx + 8]) * scale;
++            if constexpr (Medium) {
++                // Each consecutive 16-row band occupies 16 registers.
++                g[i] = a[(j/2)*16 + idx] * scale;
++                u[i] = a[(j/2)*16 + idx + 8] * scale;
++            } else {
++                g[i] = (j < 2 ? a[idx] : b[idx]) * scale;
++                u[i] = (j < 2 ? a[idx + 8] : b[idx + 8]) * scale;
++            }
+         }
+         device float4 * out =
+             (device float4 *)(dst + (ulong)routes[j] * (Pair ? args.ne0 / 2 : args.ne0) + col + (Pair ? (x ^ 4) : x));
+@@ -931,6 +950,8 @@ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const cha
+     }
+ }
+ typedef decltype(kernel_expert_lanes<true>) expert_lanes_t;
++template [[host_name("kernel_expert_medium_pair")]] kernel expert_lanes_t kernel_expert_lanes<true, true, true, true>;
++template [[host_name("kernel_expert_medium_down")]] kernel expert_lanes_t kernel_expert_lanes<false, true, true, true>;
+ template [[host_name("kernel_expert_exchange_pair")]] kernel expert_lanes_t kernel_expert_lanes<true, true, true>;
+ template [[host_name("kernel_expert_exchange_down")]] kernel expert_lanes_t kernel_expert_lanes<false, true, true>;
+ template [[host_name("kernel_expert_chain_pair")]] kernel expert_lanes_t kernel_expert_lanes<true, true>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 73eb7c675..6203e0fdc 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -854,6 +854,10 @@ int main() {
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V16_OFF") ||
+             // Exactly 32 or 64 rows per expert leaves one grid empty.
+             // A fully masked batch leaves both grids empty.
++            // Eight routes over 128 experts yield exactly 33, 48 and 49 rows per expert.
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 528, true, false, "GGML_METAL_INKLING_MEDIUM_TILES_OFF", route_pattern::uniform) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 768, true, false, "GGML_METAL_INKLING_MEDIUM_TILES_OFF", route_pattern::uniform) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 784, true, false, "GGML_METAL_INKLING_MEDIUM_TILES_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1024, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_PREFILL_GRID_OFF", route_pattern::masked) ||
+-- 
+2.54.0 (Apple Git-157)
+
