@@ -482,7 +482,7 @@ fn push_model_name(
         return;
     }
     let size = std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-    if size <= min_size_bytes || is_mtp_companion(path) {
+    if size <= min_size_bytes || is_cached_mtp_companion(path) {
         return;
     }
     let name = model_ref_for_path(path);
@@ -711,11 +711,20 @@ fn synthetic_local_gguf_model_ref(path: &Path) -> String {
     format_model_ref(&format!("local-gguf/sha256-{}", &digest[..16]), None, None)
 }
 
+/// Whether the cached GGUF at `path` is an MTP companion. Every file of a layer
+/// package carries its source model's header, so there the MTP layer only looks
+/// like one.
+pub(crate) fn is_cached_mtp_companion(path: &Path) -> bool {
+    let in_layer_package = identity_from_snapshot_layout_ancestors(path)
+        .is_some_and(|identity| layered_package_model_ref(&identity).is_some());
+    !in_layer_package && is_mtp_companion(path)
+}
+
 pub fn model_ref_for_path(path: &Path) -> String {
     let model_ref = huggingface_identity_for_path(path)
         .map(|identity| {
             // Under a quantization, an MTP companion would claim its model's ref.
-            if is_mtp_companion(path) {
+            if is_cached_mtp_companion(path) {
                 let name = normalize_gguf_distribution_id(&identity.file);
                 format_model_ref(&identity.repo_id, None, name.as_deref())
             } else {
@@ -740,7 +749,7 @@ fn find_hf_cache_model_ref_path(
     // cost of a lookup when the cache is large or on network storage.
     let repo = hf_hub::cache::scan_cached_repo(root, &model.repo, RepoTypeModel)?;
     let selector = model.selector.as_deref();
-    let is_accepted = |path: &Path| accept_companions || !is_mtp_companion(path);
+    let is_accepted = |path: &Path| accept_companions || !is_cached_mtp_companion(path);
     let mut candidates = Vec::new();
     let mut onnx_candidates = Vec::new();
     for revision in &repo.revisions {

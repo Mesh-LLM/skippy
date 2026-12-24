@@ -150,26 +150,71 @@ fn listings_hold_the_model_only() {
     );
 }
 
+#[test]
+#[serial]
+fn the_mtp_layer_of_a_package_belongs_to_the_package() {
+    let cache = Cache::new();
+    // Every file of a layer package carries its source model's header.
+    let layer = gguf(1, &["blk.2.nextn.eh_proj.weight"]);
+    let layer = cache.add("owner/qwen3-layers", 'a', "layers/layer-00002.gguf", &layer);
+
+    assert_eq!(local::model_ref_for_path(&layer), "owner/qwen3-layers");
+}
+
+async fn delete_paths(reference: &str) -> Vec<PathBuf> {
+    delete::resolve_model_identifier(reference)
+        .await
+        .unwrap()
+        .iter()
+        .map(|path| path.canonicalize().unwrap())
+        .collect()
+}
+
 #[tokio::test]
 #[serial]
 async fn deleting_by_quant_deletes_the_model() {
     let cache = Cache::new();
     // The Hub repository moved between the two downloads.
     let heads = cache.add("owner/delete", 'a', "mtp-qwen3-Q4_K_M.gguf", &companion());
+    cache.add("owner/delete", 'a', "README.md", b"");
     let main = cache.add("owner/delete", 'b', "qwen3-Q4_K_M.gguf", &model());
-    let same = |paths: Vec<PathBuf>, expected: &Path| {
-        assert_eq!(paths, [expected.canonicalize().unwrap()]);
-    };
-    let resolve = async |reference: &str| {
-        delete::resolve_model_identifier(reference)
-            .await
-            .unwrap()
-            .iter()
-            .map(|path| path.canonicalize().unwrap())
-            .collect::<Vec<_>>()
-    };
 
-    same(resolve("owner/delete:Q4_K_M").await, &main);
-    same(resolve("owner/delete:mtp-qwen3-Q4_K_M").await, &heads);
-    same(resolve("owner/delete/mtp-qwen3-Q4_K_M.gguf").await, &heads);
+    for (reference, expected) in [
+        ("owner/delete:Q4_K_M", &main),
+        ("owner/delete:mtp-qwen3-Q4_K_M", &heads),
+        ("owner/delete/mtp-qwen3-Q4_K_M.gguf", &heads),
+    ] {
+        let expected = expected.canonicalize().unwrap();
+        assert_eq!(delete_paths(reference).await, [expected], "{reference}");
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn a_companion_in_a_folder_is_deleted_by_its_reference() {
+    let cache = Cache::new();
+    cache.add("owner/folder", 'a', "gguf/qwen3-Q4_K_M.gguf", &model());
+    let heads = "gguf/mtp-qwen3-Q4_K_M.gguf";
+    let heads = cache.add("owner/folder", 'a', heads, &companion());
+
+    let reference = local::model_ref_for_path(&heads);
+    assert_eq!(
+        delete_paths(&reference).await,
+        [heads.canonicalize().unwrap()]
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn a_model_named_like_a_companion_is_deleted_by_its_reference() {
+    let cache = Cache::new();
+    cache.add("owner/named", 'a', "qwen3-Q4_K_M.gguf", &model());
+    let named = cache.add("owner/named", 'a', "mtp-tiny-Q8_0.gguf", &model());
+
+    let reference = local::model_ref_for_path(&named);
+    assert_eq!(reference, "owner/named:Q8_0");
+    assert_eq!(
+        delete_paths(&reference).await,
+        [named.canonicalize().unwrap()]
+    );
 }

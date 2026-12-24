@@ -1,19 +1,20 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use hf_hub::cache::{CachedFileInfo, CachedRevisionInfo, HFCacheInfo};
 use hf_hub::{RepoType, RepoTypeModel};
 use skippy_model_artifact::{
     ModelArtifactFile,
-    gguf::is_mtp_companion,
     onnx::{OnnxBundle, is_onnx_selector},
     select_primary_artifact_file,
 };
+use skippy_model_ref::{has_mtp_companion_name, normalize_gguf_distribution_id};
 
 use super::local::{
     find_model_path, gguf_metadata_cache_path_in, huggingface_hub_cache_dir,
-    huggingface_identity_for_path, scan_hf_cache_info, split_gguf_base_name,
+    huggingface_identity_for_path, is_cached_mtp_companion, scan_hf_cache_info,
+    split_gguf_base_name,
 };
 use super::usage;
 
@@ -229,6 +230,7 @@ async fn resolve_cached_hf_ref(
     let Some(cache_info) = scan_hf_cache_info(&cache_root) else {
         bail!("Model not found: {repo_id}");
     };
+    let mut not_found = anyhow!("Model not found: {repo_id}");
 
     for repo in &cache_info.repos {
         if repo.repo_type != RepoTypeModel.singular() || repo.repo_id != repo_id {
@@ -252,41 +254,17 @@ async fn resolve_cached_hf_ref(
                 }
                 bail!("Delete only supports GGUF models: {repo_id}");
             }
-            let sibling_entries: Vec<(String, Option<u64>)> = cached_revision
-                .files
-                .iter()
-                .filter(|entry| {
-                    // Only its own name deletes an MTP companion.
-                    normalized_gguf_stem(&entry.file_name)
-                        .eq_ignore_ascii_case(normalized_gguf_stem(file))
-                        || !is_mtp_companion(&entry.file_path)
-                })
-                .map(|entry| {
-                    let size = std::fs::metadata(&entry.file_path)
-                        .ok()
-                        .map(|meta| meta.len());
-                    let relative = entry
-                        .file_path
-                        .strip_prefix(&cached_revision.snapshot_path)
-                        .map(|path| path.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_else(|_| entry.file_name.clone());
-                    (relative, size)
-                })
-                .collect();
-            if sibling_entries.is_empty() {
-                continue;
-            }
-            let resolved_file = resolve_huggingface_file_from_sibling_entries(
-                repo_id,
-                revision.or_else(|| cached_revision.refs.first().map(String::as_str)),
-                file,
-                &sibling_entries,
-            )
-            .await;
-            if resolved_file.is_err() && is_onnx_selector(file) {
-                continue;
-            }
-            let resolved_file = resolved_file?;
+            let revision_name =
+                revision.or_else(|| cached_revision.refs.first().map(String::as_str));
+            let resolved = resolve_cached_file(cached_revision, repo_id, revision_name, file).await;
+            let resolved_file = match resolved {
+                Ok(resolved_file) => resolved_file,
+                // Another cached revision may hold the file.
+                Err(error) => {
+                    not_found = error;
+                    continue;
+                }
+            };
             if resolved_file.ends_with(".onnx") {
                 let directory = &cached_revision.snapshot_path;
                 let Some(bundle) = OnnxBundle::in_directory(directory, Some(&resolved_file)) else {
@@ -316,7 +294,48 @@ async fn resolve_cached_hf_ref(
         }
     }
 
-    bail!("Model not found: {repo_id}")
+    Err(not_found)
+}
+
+/// The file that `file` selects in a cached revision. Its headers tell the MTP
+/// companions from the models: a companion is selected only by its own name, and
+/// a model may be named like one.
+async fn resolve_cached_file(
+    revision: &CachedRevisionInfo,
+    repo_id: &str,
+    revision_name: Option<&str>,
+    file: &str,
+) -> Result<String> {
+    let requested = normalized_gguf_stem(file.rsplit('/').next().unwrap_or(file));
+    let mut entries: Vec<(String, Option<u64>)> = revision
+        .files
+        .iter()
+        .filter(|entry| {
+            normalize_gguf_distribution_id(&entry.file_name)
+                .is_some_and(|name| name.eq_ignore_ascii_case(requested))
+                || !is_cached_mtp_companion(&entry.file_path)
+        })
+        .map(|entry| {
+            let size = std::fs::metadata(&entry.file_path)
+                .ok()
+                .map(|meta| meta.len());
+            let relative = entry
+                .file_path
+                .strip_prefix(&revision.snapshot_path)
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| entry.file_name.clone());
+            (relative, size)
+        })
+        .collect();
+    let select = async |entries: &[(String, Option<u64>)]| {
+        resolve_huggingface_file_from_sibling_entries(repo_id, revision_name, file, entries).await
+    };
+    if let Ok(selected) = select(&entries).await {
+        return Ok(selected);
+    }
+    // Beside other models, selection takes a name like a companion's for one.
+    entries.retain(|(path, _)| has_mtp_companion_name(path));
+    select(&entries).await
 }
 
 fn layered_package_owned_paths(revision: &CachedRevisionInfo) -> Vec<PathBuf> {
