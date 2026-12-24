@@ -1,0 +1,120 @@
+From d9d7cf4e90909ec3aeb44f87df0ca10d0e186051 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 03:47:29 +1300
+Subject: [PATCH] perf(metal): skip masked key blocks in partial Inkling
+ attention tiles
+
+Inspect just the remaining queries of an eight-row tile when the
+indexed Q8_0 path has a matching mask. Skip a full 64-key block only
+if all its live FP16 mask entries are negative infinity. Preserve
+the existing path for partial key blocks and finite masks.
+
+Exercise the final key in a partial tile, sink-only rows and an
+aligned control against the original path.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp | 13 +++++++++----
+ ggml/src/ggml-metal/kernels/fa_aux.metal  | 14 ++++++++++++--
+ tests/test-skippy-prefill-metal.cpp       | 10 ++++++++++
+ 3 files changed, 31 insertions(+), 6 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 638115b7b..518d57ce3 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2074,7 +2074,12 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_b
+         int32_t nqptg,
+         int32_t ncpsg) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+-    GGML_UNUSED(op);
++
++    // A partial query tile can still have whole key blocks hidden by the mask.
++    const int64_t queries = op->src[0]->ne[1];
++    const bool partial = nqptg == 8 && ncpsg == 64 && queries % nqptg != 0 &&
++        op->src[3] && op->src[3]->ne[1] == queries && op->src[1]->type == GGML_TYPE_Q8_0 &&
++        ggml_flash_attn_ext_has_indexed_bias(op) && !getenv("GGML_METAL_INKLING_SHORT_ATTN_OFF");
+ 
+     char base[256];
+     char name[256];
+@@ -2082,16 +2087,16 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_b
+     snprintf(base, 256, "kernel_%s",
+             "flash_attn_ext_blk");
+ 
+-    snprintf(name, 256, "%s_nqptg=%d_ncpsg=%d",
++    snprintf(name, 256, "%s_nqptg=%d_ncpsg=%d%s",
+             base,
+             nqptg,
+-            ncpsg);
++            ncpsg, partial ? "_partial" : "");
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+         ggml_metal_cv_t cv = ggml_metal_cv_init();
+ 
+-        //ggml_metal_cv_set_bool(cv, has_mask,  FC_FLASH_ATTN_EXT_BLK + 0);
++        ggml_metal_cv_set_bool(cv, partial, FC_FLASH_ATTN_EXT_BLK + 0);
+         //ggml_metal_cv_set_bool(cv, has_sinks, FC_FLASH_ATTN_EXT_BLK + 1);
+         //ggml_metal_cv_set_bool(cv, has_bias,  FC_FLASH_ATTN_EXT_BLK + 2);
+         //ggml_metal_cv_set_bool(cv, has_scap,  FC_FLASH_ATTN_EXT_BLK + 3);
+diff --git a/ggml/src/ggml-metal/kernels/fa_aux.metal b/ggml/src/ggml-metal/kernels/fa_aux.metal
+index 40390ffe8..e00363613 100644
+--- a/ggml/src/ggml-metal/kernels/fa_aux.metal
++++ b/ggml/src/ggml-metal/kernels/fa_aux.metal
+@@ -192,6 +192,7 @@ kernel void kernel_flash_attn_ext_pad(
+     }
+ }
+ 
++constant bool FC_flash_attn_ext_blk_partial [[function_constant(FC_FLASH_ATTN_EXT_BLK + 0)]];
+ constant int32_t FC_flash_attn_ext_blk_nqptg [[function_constant(FC_FLASH_ATTN_EXT_BLK + 24)]];
+ constant int32_t FC_flash_attn_ext_blk_ncpsg [[function_constant(FC_FLASH_ATTN_EXT_BLK + 25)]];
+ 
+@@ -266,8 +267,17 @@ kernel void kernel_flash_attn_ext_blk(
+ 
+     device const half * mask_src = (device const half *) (mask + (i1*Q)*args.nb31 + i2*args.nb32 + i3*args.nb33) + i0*C + tiisg;
+ 
+-    // detailed check of the elements of the block
+-    if ((C > NW || Q > 1) && res == 0) {
++    if (FC_flash_attn_ext_blk_partial && i1*Q + Q > args.ne31 && i0*C + C <= args.ne30) {
++        // Only scan the live queries of this 8 x 64 tile. Skip a block
++        // only if every half is exactly -infinity. Keep partial key
++        // blocks and any finite mask (including -65504) on the full path.
++        uint visible = 0;
++        for (int j = 0; j < args.ne31 - i1*Q; ++j) {
++            device const half * row = mask_src + j*(args.nb31/2);
++            visible |= (as_type<ushort>(row[0]) ^ 0xfc00u) | (as_type<ushort>(row[NW]) ^ 0xfc00u);
++        }
++        res = simd_any(visible != 0) ? 1 : 0;
++    } else if ((C > NW || Q > 1) && res == 0) {
+         half mmin =  MAXHALF;
+         half mmax = -MAXHALF;
+ 
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 96cabf749..950877261 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -325,6 +325,12 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+                 // Include a sink-only row, the final key alone, a masked
+                 // interior block and rows with all groups contributing.
+                 indices[at] = (j + 7*i)%1025;
++                if (queries >= 20 && i >= queries - queries%8) {
++                    // Hide entire blocks of the partial query tile, leaving
++                    // just one live key in the last lane of the last row.
++                    m[at] = ggml_fp32_to_fp16(i == queries - 1 && j == keys - 1 ? -0.375f : -INFINITY);
++                    continue;
++                }
+                 const bool hidden = i == 0 || (i == 1 && j != keys - 1) || (i == 2 && j/32 == 3);
+                 m[at] = ggml_fp32_to_fp16(hidden ? -INFINITY : j%7 == 0 ? -0.375f : 0.0f);
+                 continue;
+@@ -1337,6 +1343,10 @@ int main() {
+             !check_attention(backend.get(), 512, 16, false, 0, false, false, mask_test::short_grid) ||
+             !check_attention(backend.get(), 768, 16, false, 0, false, false, mask_test::short_grid) ||
+             !check_attention(backend.get(), 512, 17, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 20, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 24, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 25, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 31, false, 0, false, false, mask_test::short_grid) ||
+             !check_attention(backend.get(), 2048, 257) ||
+             !check_attention(backend.get(), 1024, 145, false, 0, false, true) ||
+             !check_attention(backend.get(), 2048, 257, true, 0, false, true) ||
+-- 
+2.54.0 (Apple Git-157)
+
