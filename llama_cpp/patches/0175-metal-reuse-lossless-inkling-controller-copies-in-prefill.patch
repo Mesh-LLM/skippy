@@ -11,9 +11,8 @@ dot products and original F32 fallback. Test partial and full tiles.
 ---
  ggml/src/ggml-metal/ggml-metal-ops.cpp        | 20 ++++++---
  .../ggml-metal/kernels/mul_mm_tensor.metal    | 43 +++++++++++++------
- src/models/inkling2.cpp                       |  2 +-
  tests/test-skippy-prefill-metal.cpp           |  4 ++
- 4 files changed, 48 insertions(+), 21 deletions(-)
+ 3 files changed, 47 insertions(+), 20 deletions(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
 index 2f3f8f9b6..99621eccd 100644
@@ -167,19 +166,6 @@ index 41cbcd17b..0e249ce86 100644
 +template [[host_name("kernel_ctl_pair_apply_64_bf16")]] kernel kernel_ctl_pair_apply_64_bf16_t kernel_ctl_pair_apply_64_impl<bfloat, 16>;
 +#endif
  #endif
-diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 3c7aba3f1..a6a299b1c 100644
---- a/src/models/inkling2.cpp
-+++ b/src/models/inkling2.cpp
-@@ -582,7 +582,7 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
- ggml_tensor * llama_model_inkling2::graph::control(ggml_tensor * cur, ggml_tensor * message, const loop_layer & loop, int ctrl) {
-     auto project = [&](ggml_tensor * w, ggml_tensor * x, ggml_tensor * compact) {
-         auto * mm = build_lora_mm(w, x);
--        if (n_tokens == 1 && compact && mm->op == GGML_OP_MUL_MAT && mm->src[0] == w &&
-+        if ((n_tokens == 1 || n_tokens > 32) && compact && mm->op == GGML_OP_MUL_MAT && mm->src[0] == w &&
-                 !mm->src[4] && mm->op_params[1] == GGML_HINT_NONE) {
-             mm->src[4] = compact;
-             ggml_mul_mat_set_hint(mm, GGML_HINT_SRC0_BF16_COPY);
 diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
 index 1a9a75098..d366b0396 100644
 --- a/tests/test-skippy-prefill-metal.cpp
@@ -195,6 +181,3 @@ index 1a9a75098..d366b0396 100644
              !check_controller(backend.get(), 1, true) ||
              !check_controller_input(backend.get(), 1, false, true) ||
              !check_controller(backend.get(), 1) ||
--- 
-2.54.0 (Apple Git-157)
-

@@ -70,3 +70,6 @@
 0070-models-pass-inkling-prompt-taps-to-metal.patch
 0071-models-vectorize-dense-prompt-position-inputs.patch
 0072-models-batch-reclaimed-kv-cache-ranges.patch
+0073-models-preserve-inkling-decode-order.patch
+0074-models-prepare-exact-inkling-controller-weights.patch
+0075-models-reuse-inkling-controller-weights-for-prefill.patch

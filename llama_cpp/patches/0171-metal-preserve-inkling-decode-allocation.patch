@@ -9,9 +9,8 @@ buffers are allocated. This lets the final residual mix use the same
 normalization order as the original graph even at cache boundaries.
 ---
  ggml/src/ggml-metal/ggml-metal-fusion.cpp | 16 +++++++++++
- src/models/inkling2.cpp                   | 14 +++++++---
  tests/test-metal-graph-optimize.cpp       | 34 ++++++++++++++++++++++-
- 3 files changed, 59 insertions(+), 5 deletions(-)
+ 2 files changed, 49 insertions(+), 1 deletion(-)
 
 diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
 index e3b75dba5..1f302004f 100644
@@ -53,38 +52,6 @@ index e3b75dba5..1f302004f 100644
                  best = &fusion;
                  best_raw = (int) fusion.ops_all.size();
              }
-diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
-index 5bc124333..afe98807c 100644
---- a/src/models/inkling2.cpp
-+++ b/src/models/inkling2.cpp
-@@ -395,9 +395,13 @@ ggml_tensor * llama_model_inkling2::graph::clip(ggml_tensor * cur, ggml_tensor *
-     }
- 
-     // x*min(1, t/|x|) = t*x/max(|x|, t), and l2_norm(x, eps) = x/max(|x|, eps)
--    // Expand Q and K with their cache rotations so the backend sees each clip
--    // immediately before its reshape and Hadamard product.
--    return ggml_scale(ctx0, ggml_l2_norm(ctx0, cur, threshold), threshold);
-+    // Group prompt clips with their cache rotations. For decode keep the
-+    // original projection order so the allocator can reuse the same rows.
-+    ggml_tensor * res = ggml_scale(ctx0, ggml_l2_norm(ctx0, cur, threshold), threshold);
-+    if (n_tokens == 1) {
-+        ggml_build_forward_expand(gf, res);
-+    }
-+    return res;
- }
- 
- // the normalized states of list, last first: [norm(l_n-1), ..., norm(l_0)]
-@@ -740,7 +744,9 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
-         Kcur = clip(ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens), nullptr,           hparams.f_qk_clip);
-         Vcur = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens), hparams.f_norm_rms_eps);
-         Rcur = clip(Rcur, layer.attn_rel_clip, hparams.f_relative_clip);
--        ggml_build_forward_expand(gf, Rcur);
-+        if (n_tokens != 1) {
-+            ggml_build_forward_expand(gf, Rcur);
-+        }
- 
-         if (!is_swa) {
-             Qcur = ggml_mul(ctx0, Qcur, tau);
 diff --git a/tests/test-metal-graph-optimize.cpp b/tests/test-metal-graph-optimize.cpp
 index e080f624a..f39c72480 100644
 --- a/tests/test-metal-graph-optimize.cpp
@@ -136,6 +103,3 @@ index e080f624a..f39c72480 100644
  
      return failures == 0 ? 0 : 1;
  }
--- 
-2.54.0 (Apple Git-157)
-
