@@ -175,8 +175,8 @@ llama-prepare:
 llama-build: llama-prepare
     @scripts/build-llama.sh
 
-# CPU checkpoint, sampling-history and recurrent-retention CTest entries,
-# including the loop-model checkpoint over the file layer range.
+# CPU checkpoint, sampling-history, recurrent-retention and backend-sample-capacity
+# CTest entries, including the loop-model checkpoint over the file layer range.
 native-checkpoint-tests: llama-prepare
     #!/usr/bin/env bash
     set -euo pipefail
@@ -184,7 +184,7 @@ native-checkpoint-tests: llama-prepare
     scripts/build-llama.sh --build-only
     build_dir="$(scripts/build-llama.sh --print-build-dir)"
     ctest --test-dir "$build_dir" --output-on-failure --no-tests=error --timeout 900 \
-      -R '^skippy_(checkpoint|sampling_history|recurrent_retention|mtmd_impl)'
+      -R '^skippy_(checkpoint|sampling_history|recurrent_retention|mtmd_impl|backend_sample_capacity)'
 
 # Includes placement, released-page compaction, sampling-pool, and row-list
 # operator regressions. Accelerator qualification selects its backend explicitly.
