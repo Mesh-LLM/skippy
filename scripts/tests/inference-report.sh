@@ -17,7 +17,7 @@ set -euo pipefail
 if [[ $1 == run && $2 == download ]]; then
   [[ ! -f $FIXTURE/download-fails ]] || exit 1
   [[ $3 == 40 && $4 == --repo && $5 == Mesh-LLM/skippy ]] || exit 1
-  [[ $6 == --pattern && $7 == inference-*-40-3 && $8 == --dir ]] || exit 1
+  [[ $6 == --pattern && $7 == 'inference-*-40-*' && $8 == --dir ]] || exit 1
   mkdir -p "$9"
   cp -R "$FIXTURE/baseline/." "$9/"
   exit
@@ -162,6 +162,12 @@ jq --arg sha "$BASELINE_SHA" '.repo_rev=$sha' "$receipt" > "$baseline/$row-job.j
 jq --arg sha "$BASELINE_SHA" '.source_sha=$sha | .prefill_ms=1200 | .decode_ms=1920' "$rates" > "$baseline/$row-throughput.json"
 report
 jq -e '.body | contains("| 500.0 | +100.0% (main 250.0) | 100.0 | -50.0% (main 200.0) ⚠️ |") and contains("Advisory performance check:") and contains("Coarse PR trace sanity") and contains("| `qwen35-4b-standalone` | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |") and contains("/runs/40/attempts/3") and contains("commit `2222222222222222222222222222222222222222`")' "$fixture/posted.json" > /dev/null
+# A main re-run inherits legs that passed earlier: their evidence keeps attempt 1.
+inherited="$fixture/baseline/inference-$row-40-1"
+mv "$baseline" "$inherited"
+report
+jq -e '.body | contains("+100.0% (main 250.0)")' "$fixture/posted.json" > /dev/null
+mv "$inherited" "$baseline"
 cp "$baseline/$row-throughput.json" "$fixture/main-rates.json"
 cp "$baseline/plan.json" "$fixture/main-plan.json"
 cp "$baseline/$row-job.json" "$fixture/main-job.json"
@@ -239,4 +245,17 @@ jq -e '.body | contains("missing, expired or unreadable")' "$fixture/posted.json
 rm "$fixture/download-fails"
 rm "$baseline/$row-throughput.json"
 unavailable
+# The PR side: each leg's newest attempt, including legs inherited from attempt 1.
+raw="$fixture/attempts"; merged="$fixture/merged"
+mkdir -p "$raw/inference-a-standalone-42-1" "$raw/inference-b-split-42-1" "$raw/inference-b-split-42-2" \
+  "$raw/inference-c-standalone-42-3" "$raw/inference-d-standalone-41-1"
+echo first > "$raw/inference-a-standalone-42-1/a-standalone-throughput.json"
+echo stale > "$raw/inference-b-split-42-1/b-split-throughput.json"
+echo rerun > "$raw/inference-b-split-42-2/b-split-throughput.json"
+echo future > "$raw/inference-c-standalone-42-3/c-standalone-throughput.json"
+echo other > "$raw/inference-d-standalone-41-1/d-standalone-throughput.json"
+bash "$root/scripts/inference-latest-evidence.sh" "$raw" "$merged" 42 2
+[[ $(cat "$merged/a-standalone-throughput.json") == first ]]
+[[ $(cat "$merged/b-split-throughput.json") == rerun ]]
+[[ ! -e $merged/c-standalone-throughput.json && ! -e $merged/d-standalone-throughput.json ]]
 printf '%s\n' 'Inference report contracts passed'
