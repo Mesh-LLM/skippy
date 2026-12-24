@@ -38,6 +38,60 @@ Private release assets are not fetched anonymously. Download a complete bundle
 with an authenticated GitHub client, verify it, and point Skippy at the local
 runtime bundle.
 
+### Experimental Inkling 2 Mini prefill on Metal
+
+The native Metal runtime has two independent, opt-in prefill optimizations for
+Apple GPU family 10. Both can change logits and generated text. Leave them
+unset to keep the default arithmetic. Set them before loading the model and
+use a fresh process and separate prompt caches when comparing settings.
+
+- `INKLING2_PREFILL_INT8=1` quantizes eligible dense projections in groups
+  of 256 values and routed expert products by row. It needs a positive
+  `INKLING2_PREFILL_CACHE_MIB` limit. This limit covers the cached expert
+  panels, their scales and the dense copies. It excludes the original model,
+  KV cache and temporary activations. If the extra data does not fit, the
+  runtime keeps the exact panels that fit. Check the model-load log for
+  `dense matrices for INT8 prefill` to confirm that packing succeeded.
+- `INKLING2_PREFILL_SPLIT_K=1` splits eligible controller projections into
+  eight partial sums for microbatches of 64 through 512 tokens. It changes
+  the order of floating-point addition independently of the panel budget.
+
+For example, Inkling 2 Mini UD-Q4_K_M required 11,648.85 MiB for 20 expert
+pairs with scales and 144 dense copies on an M5 Max. To try both settings in
+a shell for a fresh model load, run
+
+```sh
+export INKLING2_PREFILL_CACHE_MIB=11649
+export INKLING2_PREFILL_INT8=1
+export INKLING2_PREFILL_SPLIT_K=1
+```
+
+The on-disk GGUF is unchanged. Single-token decoding uses the existing
+kernels, but its prompt state can differ. Only single-device inference has
+been measured with these settings.
+
+#### Repeated prompt shapes with plain decoding
+
+If requests often have the same prompt length and use one sequence, try
+these settings in a dedicated process before loading the model.
+
+```sh
+export LLAMA_GRAPH_SLOTS=1
+export LLAMA_GRAPH_SLOT_TOKENS=1
+```
+
+This gives single-token decode a separate scheduler. The main scheduler
+can then reuse the previous prompt graph when the input shape and memory
+layout match. Every prompt token is processed again. Changing the prompt
+length can require a rebuild.
+
+With a 4,608-token context and Q8_0 keys and values, the extra scheduler
+reserved about 20 MiB of compute buffers outside the panel cache limit.
+Check the load log for `parked decode graphs`. Both variables override
+[graph settings](SERVING_SETTINGS.md#mode-and-resource-constraints) for every
+context in the process, including speculative verification. Unset both
+to restore the runtime's choice.
+
 ## Repository automation
 
 Build, test, and release settings are expressed through the root `Justfile` and
