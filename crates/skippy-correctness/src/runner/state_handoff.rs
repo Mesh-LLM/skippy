@@ -15,7 +15,7 @@ use skippy_runtime::{
 use crate::{
     cli::{StateHandoffArgs, StatePayloadKind},
     report::{
-        CacheGenGateReport, StageModelReport, StateHandoffReport, StatePayloadBlockDigestReport,
+        LossyKvGateReport, StageModelReport, StateHandoffReport, StatePayloadBlockDigestReport,
         StatePayloadDigestReport,
     },
     support::{activation_width, generate_run_id, spawn_stage_until_ready, temp_config_path_for},
@@ -68,7 +68,7 @@ struct BinaryStateHandoffResult {
     pub(in crate::runner) restored_output_matches: Option<bool>,
     pub(in crate::runner) suffix_prefill_matches: Option<bool>,
     pub(in crate::runner) cache_hit_matches: bool,
-    pub(in crate::runner) cachegen_gate: Option<CacheGenGateReport>,
+    pub(in crate::runner) lossy_kv_gate: Option<LossyKvGateReport>,
     pub(in crate::runner) stage_models: Vec<StageModelReport>,
 }
 
@@ -223,7 +223,7 @@ pub fn state_handoff(args: StateHandoffArgs) -> Result<()> {
         skip_suffix_prefill_check: args.skip_suffix_prefill_check,
         synthetic_input_activation: args.synthetic_input_activation,
         binary_control: args.binary_control,
-        cachegen_gate: args.cachegen_gate,
+        lossy_kv_gate: lossy_kv_gate_codec(args.lossy_kv_gate, args.turboquant_gate),
         cache_type_k: args.cache_type_k.ggml_type(),
         cache_type_v: args.cache_type_v.ggml_type(),
         cachegen_continuation_steps: args.cachegen_continuation_steps,
@@ -290,7 +290,7 @@ pub fn state_handoff(args: StateHandoffArgs) -> Result<()> {
         ),
         cache_hit_import_ms: handoff.cache_hit_import_ms,
         cache_hit_decode_ms: handoff.cache_hit_decode_ms,
-        cachegen_gate: handoff.cachegen_gate,
+        lossy_kv_gate: handoff.lossy_kv_gate,
         stage_models: handoff.stage_models,
     };
     emit_report(&report, report_out.as_deref())?;
@@ -475,7 +475,7 @@ fn run_binary_state_handoff(args: BinaryStateHandoffConfig) -> Result<BinaryStat
         roundtrip_state_matches,
         restored_output_matches: None,
         suffix_prefill_matches: None,
-        cachegen_gate: None,
+        lossy_kv_gate: None,
         cache_hit_matches,
         stage_models,
     })
@@ -512,7 +512,7 @@ fn prepare_state_handoff(args: &BinaryStateHandoffConfig) -> Result<PreparedStat
     if args.cache_hit_repeats == 0 {
         bail!("cache_hit_repeats must be greater than zero");
     }
-    if args.cachegen_gate {
+    if args.lossy_kv_gate.is_some() {
         if args.binary_control
             || args.state_payload_kind != StatePayloadKind::KvRecurrent
             || args.state_layer_start != 0
@@ -913,16 +913,17 @@ fn run_local_state_handoff(
         .context("local state handoff resident KV size measurement failed")?;
     let source_guard = (args.state_payload_kind == StatePayloadKind::ResidentKv).then_some(source);
 
-    let cachegen_gate = if args.cachegen_gate {
+    let lossy_kv_gate = if let Some(codec) = args.lossy_kv_gate {
         Some(
-            super::cachegen_gate::run_cachegen_gate(
+            super::lossy_kv_gate::run_lossy_kv_gate(
+                codec,
                 &model,
                 args,
                 &state_payload,
                 &prefix,
                 continuation,
             )
-            .context("CacheGen acceptance gate failed to execute")?,
+            .context("lossy KV acceptance gate failed to execute")?,
         )
     } else {
         None
@@ -1040,13 +1041,13 @@ fn run_local_state_handoff(
             && restored_output_matches
             && suffix_prefill_matches.unwrap_or(true)
             && cache_hit_matches
-            && cachegen_gate.as_ref().is_none_or(|gate| gate.passed),
+            && lossy_kv_gate.as_ref().is_none_or(|gate| gate.passed),
         predicted_token_matches,
         roundtrip_state_matches,
         restored_output_matches: Some(restored_output_matches),
         suffix_prefill_matches,
         cache_hit_matches,
-        cachegen_gate,
+        lossy_kv_gate,
         stage_models,
     })
 }
@@ -1298,7 +1299,7 @@ fn run_local_resident_slot_handoff(
         restored_output_matches: Some(restored_output_matches),
         suffix_prefill_matches: Some(suffix_prefill_matches),
         cache_hit_matches,
-        cachegen_gate: None,
+        lossy_kv_gate: None,
         stage_models,
     })
 }
@@ -1930,6 +1931,16 @@ fn encode_handoff_activation(
         .context("failed to encode state handoff input activation")
 }
 
+/// Which lossy KV archive the acceptance gate measures, chosen by its flag.
+fn lossy_kv_gate_codec(cachegen: bool, turboquant: bool) -> Option<skippy_cache::KvArchiveCodec> {
+    if cachegen {
+        Some(skippy_cache::KvArchiveCodec::CacheGen)
+    } else if turboquant {
+        Some(skippy_cache::KvArchiveCodec::TurboQuant)
+    } else {
+        None
+    }
+}
 #[cfg(test)]
 mod tests {
     use clap::Parser;
