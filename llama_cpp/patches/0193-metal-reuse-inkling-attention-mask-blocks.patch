@@ -1,0 +1,384 @@
+From 6d3bad4ffd579ae8f807c34b92a1751b5d9f1932 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 22:06:34 +1300
+Subject: [PATCH] perf(metal): reuse Inkling attention mask blocks across
+ layers
+
+Classify each mask and relative index pair once per serial graph.
+Use fresh storage retained through synchronization and check for
+intervening writes, including through views. Keep the independent
+path for parallel or captured encoding and unsupported layouts.
+
+Skip expanding Q8 cache rows when all query tiles exclude the
+corresponding 64 keys. Cover a shared mask and a write through
+an alias between two otherwise identical readers.
+---
+ ggml/src/ggml-metal/ggml-metal-context.m |  14 +++
+ ggml/src/ggml-metal/ggml-metal-ops.cpp   | 104 ++++++++++++++++++++---
+ ggml/src/ggml-metal/ggml-metal-ops.h     |  14 +++
+ ggml/src/ggml-metal/kernels/fa_aux.metal |  26 ++++++
+ tests/test-skippy-prefill-metal.cpp      |  37 +++++++-
+ 5 files changed, 179 insertions(+), 16 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
+index 5f49ca4b3..bf5c8d416 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -858,6 +858,18 @@ static int ggml_metal_chunk_end(ggml_metal_t ctx, const struct ggml_cgraph * gf,
+     return MIN(end, gf->n_nodes);
+ }
+ 
++// The command buffers use unretained references. Keep the scratch alive
++// through synchronization, like the backend's asynchronous tensor copies.
++struct ggml_metal_buffer_id ggml_metal_mask_storage(ggml_metal_t ctx, size_t size) {
++    id<MTLDevice> device = ggml_metal_device_get_obj(ctx->dev);
++    id<MTLBuffer> buffer = [device newBufferWithLength:size options:MTLResourceStorageModePrivate];
++    if (buffer) {
++        [ctx->buf_refs addObject:buffer];
++        [buffer release];
++    }
++    return (struct ggml_metal_buffer_id) { buffer, 0 };
++}
++
+ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph * gf) {
+     if (ctx->has_error) {
+         GGML_LOG_ERROR("%s: backend is in error state from a previous command buffer failure - recreate the backend to recover\n", __func__);
+@@ -984,6 +996,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+             }
+             const bool record_this_step = observe_warmup && gf->n_nodes == ctx->warmup_n_nodes;
+ 
++            struct ggml_metal_marks marks = { .owner = ctx };
+             int chunk_index = 0;
+             for (int i0 = 0; i0 < gf->n_nodes; ++chunk_index) {
+                 const int i1 = ggml_metal_chunk_end(ctx, gf, i0, chunk_index);
+@@ -1002,6 +1015,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+                 ggml_metal_op_t ctx_op = ggml_metal_op_init(ctx->dev, cmd_buf, gf, ctx->finfo, i0, i1,
+                         ctx->use_concurrency, false, ctx->debug_graph);
+ 
++                ggml_metal_op_share(ctx_op, &marks);
+                 for (int idx = 0; idx < ggml_metal_op_n_nodes(ctx_op); ++idx) {
+                     const int res = ggml_metal_op_encode(ctx_op, idx);
+                     if (res == 0) {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index b9d7b2290..671601a88 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -160,6 +160,54 @@ struct ggml_metal_op {
+         return ggml_graph_node(gf, idxs[i]);
+     }
+ 
++    bool reuse_mask_blocks(int idx, ggml_metal_buffer_id & blocks) {
++        const auto * op = node(idx);
++        const auto * mask = op->src[3];
++        const auto * bins = op->src[7];
++        if (!marks || mask->op != GGML_OP_NONE || bins->op != GGML_OP_NONE ||
++            mask->view_src || bins->view_src || !mask->data || !bins->data) {
++            return false;
++        }
++
++        // Between two readers neither input may have been overwritten, even
++        // through an in-place operation on a view. Check across chunk boundaries.
++        const int at = idxs[idx];
++        for (size_t i = 0; i < marks->count; ++i) {
++            auto & entry = marks->entries[i];
++            if (entry.mask != mask || entry.indices != bins || entry.rows != op->src[0]->ne[1]) {
++                continue;
++            }
++            const uintptr_t m = (uintptr_t) mask->data;
++            const uintptr_t b = (uintptr_t) bins->data;
++            const uintptr_t mend = m + ggml_nbytes(mask);
++            const uintptr_t bend = b + ggml_nbytes(bins);
++            for (int j = entry.last; j < at; ++j) {
++                const auto * dst = gf->nodes[j];
++                if (ggml_op_is_empty(dst->op) || ggml_is_empty(dst)) {
++                    continue;
++                }
++                const uintptr_t start = (uintptr_t) dst->data;
++                const uintptr_t end = start + ggml_nbytes(dst);
++                if ((start < mend && m < end) || (start < bend && b < end)) {
++                    entry.mask = nullptr;
++                    return false;
++                }
++            }
++            entry.last = at;
++            blocks = entry.block;
++            return true;
++        }
++
++        if (marks->count < 2) {
++            const auto buffer = ggml_metal_mask_storage(marks->owner, ggml_metal_op_flash_attn_ext_extra_blk(op));
++            if (buffer.metal) {
++                blocks = buffer;
++                marks->entries[marks->count++] = { mask, bins, op->src[0]->ne[1], at, buffer };
++            }
++        }
++        return false;
++    }
++
+     bool can_normalize_mix(int last, const ggml_tensor * a, const ggml_tensor * b, const ggml_tensor * q) const;
+     bool can_gate_attention(int i, unsigned & copies);
+     bool try_ctl_qkv(int idx);
+@@ -218,6 +266,8 @@ struct ggml_metal_op {
+     // shared fusion debugging context
+     ggml_metal_fusion_info * finfo;
+ 
++    ggml_metal_marks * marks = nullptr;
++
+     bool use_concurrency;
+     bool use_capture;
+ 
+@@ -259,6 +309,9 @@ ggml_metal_op_t ggml_metal_op_init(
+     return res;
+ }
+ 
++void ggml_metal_op_share(ggml_metal_op_t ctx, ggml_metal_marks * marks) {
++    ctx->marks = marks;
++}
+ void ggml_metal_op_free(ggml_metal_op_t ctx) {
+     delete ctx;
+ }
+@@ -5312,6 +5365,20 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+     uint64_t nb22_attn = nb22;
+     uint64_t nb23_attn = nb23;
+ 
++    const bool grouped = use_tensor_direct && project && !getenv("GGML_METAL_INKLING_V2_OFF") &&
++        ne00 == 128 && ne20 == 128 && ne02 == 24 && ne12 == 8 && ne32 == 1 && ne03 == 1 &&
++        has_mask && has_sinks && !has_bias && !has_scap && props_dev->gpu_family == 10 &&
++        op->src[1]->type != GGML_TYPE_BF16 && ib_n_keys == ne11 && ib_n_bins == 1025 &&
++        ne11 % 64 == 0 && ne11 == ne30 && ne11_attn == ne11 && ne01 <= ne31 && ne33 == 1 &&
++        bid_ib_idx.offs % 16 == 0 &&
++        ggml_is_contiguous(op->src[7]) && ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[0]).offs % 16 == 0 &&
++        ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[1]).offs % 16 == 0;
++    const bool classify = grouped && ne11 >= (getenv("GGML_METAL_INKLING_V14_OFF") ? 1024 : 512) && !getenv("GGML_METAL_INKLING_V3_OFF") &&
++        nqptg_direct == 32 && OP_FLASH_ATTN_EXT_TENSOR_NCPSG == 64 && op->src[7]->ne[1] >= ne01 && bid_src3.offs % 8 == 0;
++
++    const bool cached = classify && !has_rows && ne11 >= 2048 && ne01 >= 512 &&
++        !getenv("GGML_METAL_INKLING_MASK_REUSE_OFF") && ctx->reuse_mask_blocks(idx, bid_blk);
++
+     if (dequant_kv) {
+         assert(ggml_metal_op_flash_attn_ext_extra_kv_f16(op) != 0);
+ 
+@@ -5327,6 +5394,19 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_kv_f16(lib, op);
+         const int nth = std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline0), 256);
+ 
++        const bool skip_empty = cached && ne11 >= 4096 && ne10 == 128 && ne21 == ne11 &&
++            ne13 == 1 && ne23 == 1 && !v_is_view_of_k && nth == 256 &&
++            op->src[1]->type == GGML_TYPE_Q8_0 && op->src[2]->type == GGML_TYPE_Q8_0;
++        uint32_t mask_groups = (ne01+31)/32;
++        if (skip_empty) {
++            const char * name = "kernel_q8_inkling_visible";
++            auto pipeline = ggml_metal_library_get_pipeline(lib, name);
++            if (!pipeline.pipeline) {
++                pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++            }
++            pipeline0 = pipeline;
++        }
++
+         // K
+         ggml_metal_kargs_flash_attn_ext_kv_f16 args_k = {
+             /*.ne0    =*/ ne10,
+@@ -5345,6 +5425,10 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         ggml_metal_encoder_set_buffer  (enc, bid_src1,        1);
+         ggml_metal_encoder_set_buffer  (enc, bid_kv_f16, 2);
+ 
++        if (skip_empty) {
++            ggml_metal_encoder_set_buffer(enc, bid_blk, 3);
++            ggml_metal_encoder_set_bytes(enc, &mask_groups, sizeof(mask_groups), 4);
++        }
+         ggml_metal_encoder_dispatch_threadgroups(enc, (nblocks1 + nth - 1)/nth, 1, 1, nth, 1, 1);
+ 
+         // V (skip when V is a view of K: the dequantized V is a view of the dequantized K)
+@@ -5370,6 +5454,10 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+             ggml_metal_encoder_set_buffer  (enc, bid_src2,        1);
+             ggml_metal_encoder_set_buffer  (enc, bid_v_f16,       2);
+ 
++            if (skip_empty) {
++                ggml_metal_encoder_set_buffer(enc, bid_blk, 3);
++                ggml_metal_encoder_set_bytes(enc, &mask_groups, sizeof(mask_groups), 4);
++            }
+             ggml_metal_encoder_dispatch_threadgroups(enc, (nblocks2 + nth - 1)/nth, 1, 1, nth, 1, 1);
+         }
+ 
+@@ -5482,14 +5570,6 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         const int nsg   = OP_FLASH_ATTN_EXT_TENSOR_NSG;
+ 
+         const int group_rows = 16;
+-        const bool grouped = project && !getenv("GGML_METAL_INKLING_V2_OFF") &&
+-            ne00 == 128 && ne20 == 128 && ne02 == 24 && ne12 == 8 && ne32 == 1 && ne03 == 1 &&
+-            has_mask && has_sinks && !has_bias && !has_scap && props_dev->gpu_family == 10 &&
+-            op->src[1]->type != GGML_TYPE_BF16 && ib_n_keys == ne11 && ib_n_bins == 1025 &&
+-            ne11 % 64 == 0 && ne11 == ne30 && ne11_attn == ne11 && ne01 <= ne31 && ne33 == 1 &&
+-            bid_ib_idx.offs % 16 == 0 &&
+-            ggml_is_contiguous(op->src[7]) && ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[0]).offs % 16 == 0 &&
+-            ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[1]).offs % 16 == 0;
+         gated = grouped && ctx->can_gate_attention(idx, copies);
+         if (gated) {
+             for (int j = 1; j <= 3; ++j) {
+@@ -5517,10 +5597,10 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+             }
+             bid_dst = ggml_metal_get_buffer_id(ctx->node(idx + 3));
+         }
+-        const bool classify = grouped && ne11 >= (getenv("GGML_METAL_INKLING_V14_OFF") ? 1024 : 512) && !getenv("GGML_METAL_INKLING_V3_OFF") &&
+-            nqptg == 32 && ncpsg == 64 && op->src[7]->ne[1] >= ne01 && bid_src3.offs % 8 == 0;
+-
+-        if (has_mask) {
++        if (cached) {
++            ggml_metal_op_concurrency_reset(ctx);
++        }
++        if (has_mask && !cached) {
+             assert(ggml_metal_op_flash_attn_ext_extra_blk(op) != 0);
+ 
+             ggml_metal_kargs_flash_attn_ext_blk args0 = {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
+index 491a19b6a..ff987f539 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.h
++++ b/ggml/src/ggml-metal/ggml-metal-ops.h
+@@ -21,6 +21,20 @@ ggml_metal_op_t ggml_metal_op_init(
+         bool use_capture,
+         int  debug_graph);
+ 
++// Local to one serially encoded graph. The sliding and full masks are separate.
++struct ggml_metal_marks {
++    struct ggml_metal * owner;
++    struct {
++        const struct ggml_tensor * mask;
++        const struct ggml_tensor * indices;
++        int64_t rows;
++        int last;
++        struct ggml_metal_buffer_id block;
++    } entries[2];
++    size_t count;
++};
++struct ggml_metal_buffer_id ggml_metal_mask_storage(struct ggml_metal * ctx, size_t size);
++void ggml_metal_op_share(ggml_metal_op_t ctx, struct ggml_metal_marks * marks);
+ void ggml_metal_op_free(ggml_metal_op_t ctx);
+ 
+ int ggml_metal_op_n_nodes(ggml_metal_op_t ctx);
+diff --git a/ggml/src/ggml-metal/kernels/fa_aux.metal b/ggml/src/ggml-metal/kernels/fa_aux.metal
+index 2fadd8b8a..6b02380ae 100644
+--- a/ggml/src/ggml-metal/kernels/fa_aux.metal
++++ b/ggml/src/ggml-metal/kernels/fa_aux.metal
+@@ -1093,3 +1093,29 @@ template [[host_name("kernel_lightning_indexer_q4_1")]] kernel kernel_lightning_
+ template [[host_name("kernel_lightning_indexer_q5_0")]] kernel kernel_lightning_indexer_t kernel_lightning_indexer<block_q5_0, 2, dequantize_q5_0>;
+ template [[host_name("kernel_lightning_indexer_q5_1")]] kernel kernel_lightning_indexer_t kernel_lightning_indexer<block_q5_1, 2, dequantize_q5_1>;
+ template [[host_name("kernel_lightning_indexer_q8_0")]] kernel kernel_lightning_indexer_t kernel_lightning_indexer<block_q8_0, 2, dequantize_q8_0>;
++
++kernel void kernel_q8_inkling_visible(
++        constant ggml_metal_kargs_flash_attn_ext_kv_f16 & args,
++        device const char * x,
++        device half * out,
++        device const char * masks,
++        constant uint & groups,
++        uint gid [[thread_position_in_grid]],
++        uint lane [[thread_index_in_simdgroup]]) {
++    const uint row = (gid/4)%args.ne1;
++    const uint ncols = args.ne1/64;
++    const uint head = gid/(4*args.ne1);
++    bool live = false;
++    for (uint i = lane; i < groups; i += 32) {
++        live |= masks[i*ncols+row/64] != 0;
++    }
++    if (!simd_any(live)) return;
++    const ulong offs = (gid%4)*args.nb0 + row*args.nb1 + head*args.nb2;
++    device const block_q8_0 * src = (device const block_q8_0 *)(x+offs);
++    device half4 * dst = (device half4 *) out + 8*gid;
++    device const packed_char4 * vals = (device const packed_char4 *) src->qs;
++    const float scale = src->d;
++    FOR_UNROLL (int i = 0; i < 8; ++i) {
++        dst[i] = half4(float4(vals[i])*scale);
++    }
++}
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 11a6b77ca..c0c2e9f6e 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -166,7 +166,10 @@ static bool check_controller(ggml_backend_t backend, int tokens, bool compact =
+ 
+ // A regular tile, a constant bucket (with a nonzero last weight row),
+ // a hole, a nonzero mask, an empty tile and a partial final query group.
+-static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false, int cache_writes = 0, bool exchange = false, bool compact = false) {
++enum class mask_test { single, repeated, overwritten };
++
++static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false, int cache_writes = 0, bool exchange = false, bool compact = false,
++                            mask_test masks = mask_test::single) {
+     constexpr int heads = 24;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+@@ -176,7 +179,8 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     auto * graph = ggml_new_graph_custom(c, 64, false);
+     auto * q = ggml_new_tensor_3d(c, GGML_TYPE_F32, 128, queries, heads);
+     const bool decode = queries == 1;
+-    auto * k = ggml_new_tensor_3d(c, decode ? GGML_TYPE_Q8_0 : GGML_TYPE_F16, 128, keys, 8);
++    const bool repeated = masks != mask_test::single;
++    auto * k = ggml_new_tensor_3d(c, decode || repeated ? GGML_TYPE_Q8_0 : GGML_TYPE_F16, 128, keys, 8);
+     auto * v = ggml_dup_tensor(c, k);
+     auto * mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, keys, queries);
+     auto * bins = ggml_new_tensor_2d(c, GGML_TYPE_I32, keys, queries);
+@@ -237,6 +241,19 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+         out = ggml_mul(c, ggml_reshape_2d(c, rotated, 128*heads, queries), ggml_sigmoid(c, logits));
+     }
+     ggml_build_forward_expand(graph, out);
++    // A second projection uses the same inputs. An intervening write
++    // through a view must invalidate the first classification.
++    auto * replacement = masks == mask_test::overwritten ? ggml_dup_tensor(c, mask) : nullptr;
++    if (repeated) {
++        if (replacement) {
++            ggml_build_forward_expand(graph, ggml_cpy(c, replacement, ggml_view_tensor(c, mask)));
++        }
++        auto * next = ggml_sub(c, ggml_mul_mat(c, weights, rel), offset);
++        out = ggml_flash_attn_ext(c, q, k, v, mask, 1.0f/std::sqrt(128.0f), 0.0f, 0.0f);
++        ggml_flash_attn_ext_add_sinks(out, sinks);
++        ggml_flash_attn_ext_add_indexed_bias(out, next, bins);
++        ggml_build_forward_expand(graph, out);
++    }
+     ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
+     if (!buffer) {
+         return false;
+@@ -265,7 +282,12 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+             ggml_backend_tensor_set(basis, h.data(), 0, ggml_nbytes(basis));
+         }
+         init(gate->src[1], 11);
+-        for (auto * t : { k, v, gate->src[0] }) {
++    }
++    if (decode || repeated) {
++        for (auto * t : { k, v, gate ? gate->src[0] : nullptr }) {
++            if (!t) {
++                continue;
++            }
+             std::vector<uint8_t> bytes(ggml_nbytes(t));
+             for (size_t i = 0; i < bytes.size(); ++i) {
+                 bytes[i] = i%34 == 1 ? 25 + i%7 : (i*(t == v ? 37 : 73) + i/53)%256;
+@@ -321,7 +343,8 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     ggml_backend_tensor_set(bins, indices.data(), 0, ggml_nbytes(bins));
+     std::vector<float> reference;
+     std::vector<uint8_t> reference_cache;
+-    const char * flag = compact ? "GGML_METAL_INKLING_COMPACT_REL_OFF" :
++    const char * flag = repeated ? "GGML_METAL_INKLING_MASK_REUSE_OFF" :
++                        compact ? "GGML_METAL_INKLING_COMPACT_REL_OFF" :
+                         exchange ? "GGML_METAL_INKLING_Q8_EXCHANGE_OFF" :
+                         gated ? "GGML_METAL_INKLING_PREFILL_GRID_OFF" :
+                         decode ? "GGML_METAL_INKLING_V36_OFF" : "GGML_METAL_INKLING_V3_OFF";
+@@ -333,6 +356,10 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+         } else {
+             unsetenv(flag);
+         }
++        if (replacement) {
++            ggml_backend_tensor_set(mask, m.data(), 0, ggml_nbytes(mask));
++            ggml_backend_tensor_memset(replacement, 0, 0, ggml_nbytes(replacement));
++        }
+         if (cache) {
+             ggml_backend_tensor_memset(cache, 0xab, 0, ggml_nbytes(cache));
+         }
+@@ -1242,6 +1269,8 @@ int main() {
+             !check_attention(backend.get(), 2048, 257) ||
+             !check_attention(backend.get(), 1024, 145, false, 0, false, true) ||
+             !check_attention(backend.get(), 2048, 257, true, 0, false, true) ||
++            !check_attention(backend.get(), 4096, 512, false, 0, false, false, mask_test::repeated) ||
++            !check_attention(backend.get(), 4096, 545, false, 0, false, false, mask_test::overwritten) ||
+             !check_attention(backend.get(), 4096, 2033, true) ||
+             !check_attention(backend.get(), 512, 33, true) ||
+             !check_attention(backend.get(), 1024, 145, true) || !check_attention(backend.get(), 37*64, 227, true) ||
+-- 
+2.54.0 (Apple Git-157)
+
