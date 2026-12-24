@@ -33,7 +33,7 @@ No ABI change: only the comment on recurrent_rollback_tokens.
  4 files changed, 119 insertions(+), 6 deletions(-)
 
 diff --git a/include/skippy/runtime.h b/include/skippy/runtime.h
-index 58b157319..f28cbf801 100644
+index 58b157319..32c9a3da2 100644
 --- a/include/skippy/runtime.h
 +++ b/include/skippy/runtime.h
 @@ -138,7 +138,7 @@ struct skippy_runtime_config {
@@ -41,7 +41,7 @@ index 58b157319..f28cbf801 100644
  
      // Speculative-decoding controls resolved from the attached plan.
 -    /** @brief Recurrent-state rollback depth (mirrors upstream `n_rs_seq`) for recurrent and hybrid models. 0 disables rollback snapshots; positive values request that depth, bounded to 64. Verifying an N-token speculative input window, including its committed anchor, in place needs at least N; otherwise verification uses a host checkpoint and replay while model computation remains on its selected backend. `SKIPPY_RS_SEQ` overrides the depth, including explicit 0. The native default configuration and a NULL configuration request 2 for legacy C callers. */
-+    /** @brief Recurrent-state rollback depth (mirrors upstream `n_rs_seq`) for recurrent and hybrid models. 0 disables rollback snapshots; positive values request that depth, bounded to 64. Verifying an N-token speculative input window, including its committed anchor, in place needs at least N; otherwise verification uses a host checkpoint and replay while model computation remains on its selected backend. `SKIPPY_RS_SEQ` overrides the depth, including explicit 0; a model whose memory has no host checkpoint to fall back on (DeepSeek-V4) refuses to open when fewer snapshots than requested would be kept: the override is below the requested depth, or that depth is above 64. The native default configuration and a NULL configuration request 2 for legacy C callers. */
++    /** @brief Recurrent-state rollback depth (mirrors upstream `n_rs_seq`) for recurrent and hybrid models. 0 disables rollback snapshots; positive values request that depth, bounded to 64. Verifying an N-token speculative input window, including its committed anchor, in place needs at least N; otherwise verification uses a host checkpoint and replay while model computation remains on its selected backend. `SKIPPY_RS_SEQ` overrides the depth, including explicit 0; a model whose memory has no host checkpoint to fall back on (DeepSeek-V4) refuses to open when fewer snapshots than requested would be kept: the override is below the requested depth, or that depth is above 64. The native default configuration and a NULL configuration request 2 for legacy C callers; a NULL configuration is never refused. */
      uint32_t recurrent_rollback_tokens;
  };
  
