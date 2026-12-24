@@ -10,9 +10,9 @@ GGML_TENSOR_FLAG_IQ4_NL_SOA selects the kernel; the flag is read from the
 view root so views of a repacked tensor stay on the SoA path.
 ---
  ggml/include/ggml.h                       |   1 +
- ggml/src/ggml-metal/ggml-metal-device.cpp |   8 ++
+ ggml/src/ggml-metal/ggml-metal-device.cpp |   9 ++
  ggml/src/ggml-metal/kernels/mul_mv.metal  | 100 ++++++++++++++++++++++
- 3 files changed, 109 insertions(+)
+ 3 files changed, 110 insertions(+)
 
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
 index de9da1a1f..90c1195c4 100644
@@ -30,7 +30,7 @@ diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggm
 index d7ed301fa..e26cd7230 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1610,6 +1610,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+@@ -1610,6 +1610,15 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
                          // the register-table dequant variant (offline experiment)
                          snprintf(suffix_buf, sizeof(suffix_buf), "_sel");
                      }
@@ -39,7 +39,8 @@ index d7ed301fa..e26cd7230 100644
 +                    while (root->view_src) {
 +                        root = root->view_src;
 +                    }
-+                    if (!nr0_ov && (root->flags & GGML_TENSOR_FLAG_IQ4_NL_SOA)) {
++                    if (root->flags & GGML_TENSOR_FLAG_IQ4_NL_SOA) {
++                        nr0 = N_R0_IQ4_NL;
 +                        snprintf(suffix_buf, sizeof(suffix_buf), "_soa");
 +                    }
                  }
