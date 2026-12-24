@@ -13,17 +13,17 @@
 use std::fmt;
 
 use anyhow::{Context, Result, bail, ensure};
-use skippy_protocol::binary::{f16_bits_to_f32, f32_to_f16_bits};
 
+use super::layers::Geometry;
+use super::layers::Q8_0_BLOCK_VALUES;
 use super::value;
+use super::{layers, parallel, samples::element_bytes};
 use crate::cachegen::archive::{ComponentLayout, PageLayout, ValueType};
 
 pub const ARCHIVE_MAGIC: [u8; 4] = *b"TQK1";
 pub const ARCHIVE_VERSION: u8 = 1;
 pub const ARCHIVE_HEADER_BYTES: usize = 16;
 const COMPONENT_HEADER_BYTES: usize = 64;
-const Q8_0_BLOCK_VALUES: usize = 32;
-const Q8_0_BLOCK_BYTES: usize = 34;
 
 const COMPONENT_FLAG_HAS_V: u8 = 1;
 const COMPONENT_FLAG_V_TRANSPOSED: u8 = 2;
@@ -42,51 +42,21 @@ impl fmt::Debug for TurboQuantArchive {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Geometry {
-    /// Offset of the component inside the page.
-    base: usize,
-    token_count: usize,
-    layer_count: usize,
-    k_row: usize,
-    k_channels: usize,
-    /// Size of the key stream: layers x tokens x row.
-    k_bytes: usize,
-    /// Size of the verbatim key-index stream after the value stream.
-    k_idx_bytes: usize,
-    /// Size of one layer's value stream; zero when the page has no values.
-    v_layer_bytes: usize,
-    /// Value channels of one token.
-    v_channels: usize,
-    v_transposed: bool,
-}
-
-impl Geometry {
-    fn has_values(&self) -> bool {
-        self.v_layer_bytes != 0
-    }
-
-    fn encoded_bytes(&self) -> usize {
-        self.key_bytes() + self.value_bytes() + self.k_idx_bytes
-    }
-
-    fn key_bytes(&self) -> usize {
-        self.k_bytes / self.k_row * (self.k_channels / Q8_0_BLOCK_VALUES * Q8_0_BLOCK_BYTES)
-    }
-
-    fn value_bytes(&self) -> usize {
-        self.layer_count * self.token_count * value::quantized_row_bytes(self.v_channels)
-    }
-}
-
 /// Encodes one complete KV page. Every key and value row must be F16 or F32;
-/// values may be stored transposed by the runtime, keys never are.
+/// values may be stored transposed by the runtime, keys never is. The layers
+/// of every component are converted in parallel; the archive does not depend
+/// on how the work is divided.
 pub fn encode_page(layout: &PageLayout, raw: &[u8]) -> Result<TurboQuantArchive> {
     ensure!(
         layout.components.is_empty() || layout.payload_bytes as usize == raw.len(),
         "TurboQuant page layout does not describe the page"
     );
-    let mut bytes = Vec::with_capacity(raw.len() / 3 + ARCHIVE_HEADER_BYTES);
+    let geometries: Vec<Geometry> = layout
+        .components
+        .iter()
+        .map(|component| geometry(component, raw))
+        .collect::<Result<_>>()?;
+    let mut bytes = Vec::new();
     bytes.extend_from_slice(&ARCHIVE_MAGIC);
     bytes.extend_from_slice(&[
         ARCHIVE_VERSION,
@@ -96,13 +66,98 @@ pub fn encode_page(layout: &PageLayout, raw: &[u8]) -> Result<TurboQuantArchive>
     ]);
     bytes.extend_from_slice(&layout.payload_bytes.to_le_bytes());
 
-    for component in &layout.components {
-        let geometry = geometry(component, raw)?;
-        let component_bytes = encode_component(&geometry, component, raw)?;
-        bytes.extend_from_slice(&component_header(&geometry, component));
-        bytes.extend_from_slice(&component_bytes);
+    // Every component header is followed by its body: the key streams of all
+    // layers, then the value streams, then the key-index rows verbatim.
+    let mut bodies = Vec::with_capacity(geometries.len());
+    for (component, geometry) in layout.components.iter().zip(&geometries) {
+        bodies.push(bytes.len() + COMPONENT_HEADER_BYTES);
+        bytes.extend_from_slice(&component_header(geometry, component));
+        bytes.resize(bytes.len() + geometry.encoded_bytes(), 0);
     }
+    for (body, geometry) in bodies.iter().zip(&geometries) {
+        let source =
+            geometry.base + geometry.k_bytes + geometry.layer_count * geometry.v_layer_bytes;
+        let target = body + geometry.key_bytes() + geometry.value_bytes();
+        bytes[target..target + geometry.k_idx_bytes]
+            .copy_from_slice(&raw[source..source + geometry.k_idx_bytes]);
+    }
+
+    // Layers are independent, so each is encoded by whichever worker takes it.
+    // Key ranges are listed before value ranges so the parts stay in order.
+    let mut plans = Vec::new();
+    let mut ranges = Vec::new();
+    for (component, (body, geometry)) in bodies.iter().zip(&geometries).enumerate() {
+        for layer in 0..geometry.layer_count {
+            let start = body + layer * geometry.encoded_layer_key_bytes();
+            ranges.push(start..start + geometry.encoded_layer_key_bytes());
+            plans.push(EncodeLayer {
+                geometry: *geometry,
+                k_type: layout.components[component].k_type,
+                v_type: layout.components[component].v_type,
+                layer,
+                body: *body,
+            });
+        }
+    }
+    let value_parts_at = ranges.len();
+    for plan in &plans {
+        let body = plan.body;
+        if plan.geometry.has_values() {
+            let start = body
+                + plan.geometry.key_bytes()
+                + plan.layer * plan.geometry.encoded_layer_value_bytes();
+            ranges.push(start..start + plan.geometry.encoded_layer_value_bytes());
+        }
+    }
+    let mut parts = parallel::split_disjoint(&mut bytes, &ranges);
+    let (parts, value_range_parts) = parts.split_at_mut(value_parts_at);
+    let mut value_parts = value_range_parts.iter_mut();
+    let mut plans = plans.into_iter();
+    let mut jobs = Vec::with_capacity(plans.len());
+    for out_keys in parts.iter_mut() {
+        let plan = plans.next().expect("a plan per key part");
+        let out_values = plan.geometry.has_values().then(|| {
+            &mut **value_parts
+                .next()
+                .expect("an encoded part per layer with values")
+        });
+        jobs.push(EncodeJob {
+            plan,
+            out_keys,
+            out_values,
+        });
+    }
+    parallel::run(jobs, |job| {
+        let out_values = job.out_values.unwrap_or(&mut []);
+        layers::encode_layer(
+            &job.plan.geometry,
+            job.plan.k_type,
+            job.plan.v_type,
+            job.plan.layer,
+            raw,
+            job.out_keys,
+            out_values,
+        );
+    });
     Ok(TurboQuantArchive { bytes })
+}
+
+/// One layer of a component queued for encoding.
+struct EncodeLayer {
+    geometry: Geometry,
+    k_type: ValueType,
+    v_type: ValueType,
+    layer: usize,
+    /// Offset of the component's encoded body.
+    body: usize,
+}
+
+/// A layer and the encoded parts it is written to.
+struct EncodeJob<'parts> {
+    plan: EncodeLayer,
+    out_keys: &'parts mut [u8],
+    /// `None` when the component has no value stream.
+    out_values: Option<&'parts mut [u8]>,
 }
 
 fn component_count(layout: &PageLayout) -> Result<u8> {
@@ -212,14 +267,6 @@ fn geometry(component: &ComponentLayout, raw: &[u8]) -> Result<Geometry> {
     })
 }
 
-fn element_bytes(value_type: ValueType) -> usize {
-    match value_type {
-        ValueType::F16 => 2,
-        ValueType::F32 => 4,
-        ValueType::Q8_0 | ValueType::Q4_0 => 0,
-    }
-}
-
 fn type_code(value_type: ValueType) -> u8 {
     match value_type {
         ValueType::F32 => 0,
@@ -242,139 +289,6 @@ fn name(value_type: ValueType) -> &'static str {
         ValueType::F16 => "F16",
         ValueType::F32 => "F32",
         ValueType::Q8_0 | ValueType::Q4_0 => "block-quantized",
-    }
-}
-
-fn encode_component(
-    geometry: &Geometry,
-    component: &ComponentLayout,
-    raw: &[u8],
-) -> Result<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(geometry.encoded_bytes());
-    let k_idx_bytes = geometry.k_idx_bytes;
-    let mut row = Vec::with_capacity(geometry.k_channels.max(geometry.v_channels));
-    // Keys: one unrotated Q8_0 stream per layer and token.
-    for layer in 0..geometry.layer_count {
-        let layer_base = geometry.base + layer * geometry.token_count * geometry.k_row;
-        for token in 0..geometry.token_count {
-            read_row(
-                &raw[layer_base + token * geometry.k_row..][..geometry.k_row],
-                component.k_type,
-                &mut row,
-            );
-            quantize_key_row(&row, &mut bytes);
-        }
-    }
-    // Values: per layer, one Turbo4 stream over tokens. A transposed layer
-    // holds `channel x total tokens` elements, so each token row is gathered
-    // from a stride before it is encoded.
-    for layer in 0..geometry.layer_count {
-        let layer_base = geometry.base + geometry.k_bytes + layer * geometry.v_layer_bytes;
-        let layer_bytes = &raw[layer_base..layer_base + geometry.v_layer_bytes];
-        for token in 0..geometry.token_count {
-            if geometry.v_transposed {
-                let element = element_bytes(component.v_type);
-                read_transposed_row(layer_bytes, geometry.token_count, token, element, &mut row);
-            } else {
-                read_row(
-                    &layer_bytes[token * row_bytes(geometry, component.v_type)..]
-                        [..row_bytes(geometry, component.v_type)],
-                    component.v_type,
-                    &mut row,
-                );
-            }
-            value::quantize_row(&row, &mut bytes);
-        }
-    }
-    bytes.extend_from_slice(
-        &raw[geometry.base + geometry.k_bytes + geometry.layer_count * geometry.v_layer_bytes..]
-            [..k_idx_bytes],
-    );
-    Ok(bytes)
-}
-
-fn row_bytes(geometry: &Geometry, value_type: ValueType) -> usize {
-    geometry.v_channels * element_bytes(value_type)
-}
-
-/// Reads one token's row out of a transposed layer.
-fn read_transposed_row(
-    layer: &[u8],
-    total_tokens: usize,
-    token: usize,
-    element: usize,
-    row: &mut Vec<f32>,
-) {
-    row.clear();
-    let channels = layer.len() / total_tokens / element;
-    for channel in 0..channels {
-        let offset = (channel * total_tokens + token) * element;
-        row.push(read_element(&layer[offset..offset + element], element));
-    }
-}
-
-/// Scatters one decoded token row back into a transposed layer.
-fn write_transposed_row(
-    layer: &mut [u8],
-    total_tokens: usize,
-    token: usize,
-    element: usize,
-    row: &[f32],
-) {
-    for (channel, value) in row.iter().enumerate() {
-        let offset = (channel * total_tokens + token) * element;
-        write_element(&mut layer[offset..offset + element], element, *value);
-    }
-}
-
-fn read_row(row: &[u8], value_type: ValueType, output: &mut Vec<f32>) {
-    output.clear();
-    let element = element_bytes(value_type);
-    for part in row.chunks_exact(element) {
-        output.push(read_element(part, element));
-    }
-}
-
-fn read_element(bytes: &[u8], element: usize) -> f32 {
-    match element {
-        2 => f16_bits_to_f32(u16::from_le_bytes([bytes[0], bytes[1]])),
-        _ => f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-    }
-}
-
-fn write_element(output: &mut [u8], element: usize, value: f32) {
-    match element {
-        2 => output[..2].copy_from_slice(&f32_to_f16_bits(value).to_le_bytes()),
-        _ => output[..4].copy_from_slice(&value.to_le_bytes()),
-    }
-}
-
-/// Appends Q8_0 blocks: a half-float scale and one signed byte per value.
-fn quantize_key_row(row: &[f32], output: &mut Vec<u8>) {
-    for block in row.as_chunks::<Q8_0_BLOCK_VALUES>().0 {
-        let amax = block
-            .iter()
-            .fold(0.0_f32, |largest, value| largest.max(value.abs()));
-        let scale = amax / 127.0;
-        let inverse = if scale == 0.0 { 0.0 } else { scale.recip() };
-        output.extend_from_slice(&f32_to_f16_bits(scale).to_le_bytes());
-        output.extend(
-            block
-                .iter()
-                .map(|value| (value * inverse).round().clamp(-127.0, 127.0) as i8 as u8),
-        );
-    }
-}
-
-/// Appends the `f32` values of one Q8_0 row.
-fn dequantize_key_row(bytes: &[u8], output: &mut Vec<f32>) {
-    for block in bytes.as_chunks::<Q8_0_BLOCK_BYTES>().0 {
-        let scale = f16_bits_to_f32(u16::from_le_bytes([block[0], block[1]]));
-        output.extend(
-            block[2..]
-                .iter()
-                .map(|value| f32::from(*value as i8) * scale),
-        );
     }
 }
 
@@ -597,99 +511,103 @@ pub fn validate_archive(archive: &[u8], expected_raw_len: usize) -> Result<()> {
 }
 
 /// Decodes a valid archive into the page bytes of the layout it was encoded
-/// with.
+/// with. The layers of every component are decoded in parallel; the result
+/// does not depend on how the work is divided.
 pub fn decode_page(archive: &[u8], expected_raw_len: usize) -> Result<Vec<u8>> {
     let components = validate_archive_components(archive, expected_raw_len)?;
     let mut raw = vec![0_u8; expected_raw_len];
-    let mut row: Vec<f32> = Vec::new();
+    let mut plans = Vec::new();
+    let mut page_ranges = Vec::new();
     let mut cursor = ARCHIVE_HEADER_BYTES;
-    for component in components {
-        cursor += COMPONENT_HEADER_BYTES;
-        let geometry = stored_geometry(&component)?;
-        raw[geometry.base + geometry.k_bytes + geometry.layer_count * geometry.v_layer_bytes..]
-            [..geometry.k_idx_bytes]
-            .copy_from_slice(
-                &archive[cursor + geometry.key_bytes() + geometry.value_bytes()..]
-                    [..geometry.k_idx_bytes],
-            );
-        decode_component(
-            &geometry,
-            component,
-            &archive[cursor..cursor + geometry.encoded_bytes()],
-            &mut raw,
-            &mut row,
-        );
-        cursor += geometry.encoded_bytes();
+    for component in &components {
+        let geometry = stored_geometry(component)?;
+        let body = cursor + COMPONENT_HEADER_BYTES;
+        // Key-index rows are stored verbatim after the value stream.
+        let source = body + geometry.key_bytes() + geometry.value_bytes();
+        let target =
+            geometry.base + geometry.k_bytes + geometry.layer_count * geometry.v_layer_bytes;
+        raw[target..target + geometry.k_idx_bytes]
+            .copy_from_slice(&archive[source..source + geometry.k_idx_bytes]);
+        for layer in 0..geometry.layer_count {
+            let keys_at = body + layer * geometry.encoded_layer_key_bytes();
+            let values_at =
+                body + geometry.key_bytes() + layer * geometry.encoded_layer_value_bytes();
+            plans.push(DecodeLayer {
+                geometry,
+                k_type: component.k_type,
+                v_type: component.v_type,
+                layer,
+                encoded_keys: &archive[keys_at..keys_at + geometry.encoded_layer_key_bytes()],
+                encoded_values: geometry
+                    .has_values()
+                    .then(|| &archive[values_at..values_at + geometry.encoded_layer_value_bytes()]),
+            });
+            page_ranges.push(geometry.page_key_range(layer));
+        }
+        cursor = body + geometry.encoded_bytes();
     }
+    // Page key ranges are listed before page value ranges so the parts stay
+    // in ascending order.
+    let value_parts_at = page_ranges.len();
+    for plan in &plans {
+        if let Some(range) = plan.geometry.page_value_range(plan.layer) {
+            page_ranges.push(range);
+        }
+    }
+    let mut parts = parallel::split_disjoint(&mut raw, &page_ranges);
+    let (parts, value_range_parts) = parts.split_at_mut(value_parts_at);
+    let mut value_parts = value_range_parts.iter_mut();
+    let mut plans = plans.into_iter();
+    let mut jobs = Vec::with_capacity(plans.len());
+    for out_keys in parts.iter_mut() {
+        let plan = plans.next().expect("a plan per key part");
+        let out_values = plan.encoded_values.is_some().then(|| {
+            &mut **value_parts
+                .next()
+                .expect("a page part per layer with values")
+        });
+        jobs.push(DecodeJob {
+            plan,
+            out_keys,
+            out_values,
+        });
+    }
+    parallel::run(jobs, |job| {
+        let (encoded_values, out_values) = match (job.plan.encoded_values, job.out_values) {
+            (Some(encoded), Some(out)) => (encoded, out),
+            // A component without values has neither stream.
+            (None, _) | (_, None) => (&[][..], &mut [][..]),
+        };
+        layers::decode_layer(
+            &job.plan.geometry,
+            job.plan.k_type,
+            job.plan.v_type,
+            job.plan.encoded_keys,
+            encoded_values,
+            job.out_keys,
+            out_values,
+        );
+    });
     Ok(raw)
 }
 
-fn decode_component(
-    geometry: &Geometry,
-    component: StoredComponent,
-    encoded: &[u8],
-    raw: &mut [u8],
-    row: &mut Vec<f32>,
-) {
-    let mut cursor = 0;
-    for layer in 0..geometry.layer_count {
-        let layer_base = geometry.base + layer * geometry.token_count * geometry.k_row;
-        for token in 0..geometry.token_count {
-            row.clear();
-            dequantize_key_row(
-                &encoded[cursor
-                    ..cursor
-                        + geometry.k_row / geometry.k_channels
-                            * Q8_0_BLOCK_BYTES
-                            * (geometry.k_channels / Q8_0_BLOCK_VALUES)],
-                row,
-            );
-            cursor += Q8_0_BLOCK_BYTES * (geometry.k_channels / Q8_0_BLOCK_VALUES);
-            write_row_into(
-                &mut raw[layer_base + token * geometry.k_row..][..geometry.k_row],
-                component.k_type,
-                row,
-            );
-        }
-    }
-    for layer in 0..geometry.layer_count {
-        let layer_base = geometry.base + geometry.k_bytes + layer * geometry.v_layer_bytes;
-        let layer_bytes = &mut raw[layer_base..layer_base + geometry.v_layer_bytes];
-        for token in 0..geometry.token_count {
-            let packed = value::quantized_row_bytes(geometry.v_channels);
-            row.clear();
-            value::dequantize_row_rotated(
-                &encoded[cursor..cursor + packed],
-                geometry.v_channels,
-                row,
-            );
-            cursor += packed;
-            value::inverse_wht_row(row);
-            if geometry.v_transposed {
-                write_transposed_row(
-                    layer_bytes,
-                    geometry.token_count,
-                    token,
-                    element_bytes(component.v_type),
-                    row,
-                );
-            } else {
-                write_row_into(
-                    &mut layer_bytes[token * row_bytes(geometry, component.v_type)..]
-                        [..row_bytes(geometry, component.v_type)],
-                    component.v_type,
-                    row,
-                );
-            }
-        }
-    }
+/// One layer of a component, with the encoded streams it is decoded from.
+struct DecodeLayer<'a> {
+    geometry: Geometry,
+    k_type: ValueType,
+    v_type: ValueType,
+    layer: usize,
+    encoded_keys: &'a [u8],
+    /// `None` when the component has no value stream.
+    encoded_values: Option<&'a [u8]>,
 }
 
-fn write_row_into(output: &mut [u8], value_type: ValueType, row: &[f32]) {
-    let element = element_bytes(value_type);
-    for (part, value) in output.chunks_exact_mut(element).zip(row) {
-        write_element(part, element, *value);
-    }
+/// A layer's encoded streams and the page parts they decode into.
+struct DecodeJob<'a, 'parts> {
+    plan: DecodeLayer<'a>,
+    out_keys: &'parts mut [u8],
+    /// `None` when the component has no value stream.
+    out_values: Option<&'parts mut [u8]>,
 }
 
 fn read_u32(bytes: &[u8], offset: usize) -> u32 {
@@ -709,7 +627,18 @@ fn read_u64(bytes: &[u8], offset: usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::layers::Q8_0_BLOCK_BYTES;
     use super::*;
+    use crate::turboquant::samples::read_element;
+    use skippy_protocol::binary::f32_to_f16_bits;
+
+    /// Writes one sample of a fixture page.
+    fn write_element(output: &mut [u8], element: usize, value: f32) {
+        match element {
+            2 => output[..2].copy_from_slice(&f32_to_f16_bits(value).to_le_bytes()),
+            _ => output[..4].copy_from_slice(&value.to_le_bytes()),
+        }
+    }
 
     const LAYERS: u32 = 2;
     const TOKENS: u64 = 5;

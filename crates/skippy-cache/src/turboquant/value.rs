@@ -28,20 +28,27 @@ const CENTROIDS: [f32; 16] = [
 
 const INV_SQRT_128: f32 = 0.088_388_35;
 
-/// Upper bounds of the centroid intervals; a rotated value selects the first
-/// interval it falls below.
-const CENTROID_UPPER_BOUNDS: [f32; 15] = [
-    -0.212_203, -0.162_947, -0.127_026, -0.097_164, -0.070_671, -0.046_174, -0.022_824, 0.0,
+/// Upper bounds of the positive centroid intervals.
+const POSITIVE_UPPER_BOUNDS: [f32; 7] = [
     0.022_824, 0.046_174, 0.070_671, 0.097_164, 0.127_026, 0.162_947, 0.212_203,
 ];
 
+/// The first of the 16 intervals a rotated value falls below, counted without
+/// a data-dependent branch. A rotated value selects its interval by comparing
+/// its magnitude with the positive bounds and then choosing the side its
+/// sign is on.
 fn nearest_centroid(value: f32) -> u8 {
-    for (index, bound) in CENTROID_UPPER_BOUNDS.iter().enumerate() {
-        if value < *bound {
-            return index as u8;
-        }
+    let magnitude = value.abs();
+    let above = POSITIVE_UPPER_BOUNDS
+        .iter()
+        .map(|bound| u8::from(magnitude > *bound))
+        .sum::<u8>();
+    // Negative zero belongs to the first positive interval, as in the scan.
+    if value < 0.0 {
+        7 - above
+    } else {
+        8 + above + u8::from(POSITIVE_UPPER_BOUNDS.contains(&magnitude))
     }
-    15
 }
 
 /// Forward rotation: sign vector 1, butterfly stages, `1/sqrt(128)` and sign
@@ -91,16 +98,17 @@ fn butterfly_stages(values: &mut [f32]) {
     }
 }
 
-/// Appends the Turbo4 blocks for one row. The row length must be a multiple of
-/// [`QK_TURBO4`].
-pub fn quantize_row(row: &[f32], output: &mut Vec<u8>) {
+/// Writes the Turbo4 blocks for one row. The row length must be a multiple of
+/// [`QK_TURBO4`] and `output` must hold [`quantized_row_bytes`] bytes for it.
+pub fn quantize_row(row: &[f32], output: &mut [u8]) {
+    let mut cursor = 0;
     for block in row.as_chunks::<QK_TURBO4>().0 {
         let mut norm_squared = 0.0_f32;
         for value in block {
             norm_squared += value * value;
         }
         let norm = norm_squared.sqrt();
-        output.extend_from_slice(&f32_to_f16_bits(norm).to_le_bytes());
+        output[cursor..cursor + 2].copy_from_slice(&f32_to_f16_bits(norm).to_le_bytes());
 
         let mut rotated = [0.0_f32; QK_TURBO4];
         if norm > 1e-10 {
@@ -111,16 +119,17 @@ pub fn quantize_row(row: &[f32], output: &mut Vec<u8>) {
         }
         forward_wht(&mut rotated);
 
-        let indices_at = output.len();
-        output.resize(indices_at + QK_TURBO4 / 2, 0);
+        let mut indices = [0_u8; QK_TURBO4 / 2];
         for (channel, value) in rotated.iter().enumerate() {
             let index = nearest_centroid(*value);
-            output[indices_at + channel / 2] |= index << ((channel % 2) * 4);
+            indices[channel / 2] |= index << ((channel % 2) * 4);
         }
+        output[cursor + 2..cursor + TURBO4_BLOCK_BYTES].copy_from_slice(&indices);
+        cursor += TURBO4_BLOCK_BYTES;
     }
 }
 
-/// Number of bytes [`quantize_row`] appends for a row of `channels` values.
+/// Number of bytes [`quantize_row`] writes for a row of `channels` values.
 pub fn quantized_row_bytes(channels: usize) -> usize {
     (channels / QK_TURBO4) * TURBO4_BLOCK_BYTES
 }
@@ -150,6 +159,43 @@ mod tests {
     use super::*;
 
     const GOLDEN_ROWS: &str = include_str!("fixtures/turbo4_rows.golden");
+    /// Every interval bound, for the reference scan.
+    const CENTROID_UPPER_BOUNDS: [f32; 15] = [
+        -0.212_203, -0.162_947, -0.127_026, -0.097_164, -0.070_671, -0.046_174, -0.022_824, 0.0,
+        0.022_824, 0.046_174, 0.070_671, 0.097_164, 0.127_026, 0.162_947, 0.212_203,
+    ];
+
+    fn encoded(row: &[f32]) -> Vec<u8> {
+        let mut bytes = vec![0_u8; quantized_row_bytes(row.len())];
+        quantize_row(row, &mut bytes);
+        bytes
+    }
+
+    /// The first interval a value falls below, found by scanning every
+    /// bound in order.
+    fn nearest_centroid_by_scan(value: f32) -> u8 {
+        for (index, bound) in CENTROID_UPPER_BOUNDS.iter().enumerate() {
+            if value < *bound {
+                return index as u8;
+            }
+        }
+        15
+    }
+
+    #[test]
+    fn interval_counting_selects_the_same_interval_as_scanning_every_bound() {
+        let mut values: Vec<f32> = (-40..=40).map(|step| step as f32 / 100.0).collect();
+        values.extend(CENTROID_UPPER_BOUNDS);
+        values.extend(CENTROID_UPPER_BOUNDS.iter().map(|bound| -bound));
+        values.extend([-0.0, 0.0, 1.0, -1.0, 0.212_203 * (1.0 + f32::EPSILON)]);
+        for value in values {
+            assert_eq!(
+                nearest_centroid(value),
+                nearest_centroid_by_scan(value),
+                "interval of {value}"
+            );
+        }
+    }
 
     #[test]
     fn sign_vectors_are_the_native_tables() {
@@ -190,8 +236,7 @@ mod tests {
     #[test]
     fn quantize_row_stores_the_row_norm_as_a_half() {
         let row = [0.5_f32; QK_TURBO4];
-        let mut bytes = Vec::new();
-        quantize_row(&row, &mut bytes);
+        let bytes = encoded(&row);
         assert_eq!(bytes.len(), TURBO4_BLOCK_BYTES);
         let norm = f16_bits_to_f32(u16::from_le_bytes([bytes[0], bytes[1]]));
         assert!((norm - (QK_TURBO4 as f32).sqrt() * 0.5).abs() < 2.0);
@@ -199,17 +244,14 @@ mod tests {
 
     #[test]
     fn partial_blocks_are_never_encoded() {
-        let mut bytes = Vec::new();
-        quantize_row(&[0.25, 0.5], &mut bytes);
-        assert!(bytes.is_empty());
+        assert!(encoded(&[0.25, 0.5]).is_empty());
     }
 
     #[test]
     fn decoded_row_returns_to_the_original_domain() {
         for seed in 1..8 {
             let row = sample_row(seed);
-            let mut bytes = Vec::new();
-            quantize_row(&row, &mut bytes);
+            let bytes = encoded(&row);
             let mut decoded = Vec::new();
             dequantize_row_rotated(&bytes, QK_TURBO4, &mut decoded);
             inverse_wht(&mut decoded);
@@ -247,8 +289,7 @@ mod tests {
                 .map(|value| value.parse().expect("fixture value"))
                 .collect();
             assert_eq!(row.len(), QK_TURBO4, "{label}");
-            let mut bytes = Vec::new();
-            quantize_row(&row, &mut bytes);
+            let bytes = encoded(&row);
             let expected: Vec<u8> = (0..expected.len())
                 .step_by(2)
                 .map(|index| {
