@@ -555,10 +555,12 @@ fn fit_candidate(
     }
 
     let mut capacities = nodes.to_vec();
+    // A required first stage leads whatever its size, as in the ring above.
+    let leads = |node: &UsableNode| required_stage0_node_id == Some(node.node_id.as_str());
     capacities.sort_by(|left, right| {
-        right
-            .usable_vram_bytes
-            .cmp(&left.usable_vram_bytes)
+        leads(right)
+            .cmp(&leads(left))
+            .then_with(|| right.usable_vram_bytes.cmp(&left.usable_vram_bytes))
             .then_with(|| left.node_id.cmp(&right.node_id))
     });
     pack_stages(
@@ -1579,6 +1581,24 @@ mod tests {
         let order = stage_order(&plan);
         assert_eq!(order[0], "c-es");
         assert_eq!(input.pairwise_rtt.unwrap().ring_rtt_ms(&order), Some(115));
+    }
+
+    #[test]
+    fn a_smaller_required_stage0_leads_without_a_full_rtt_matrix() {
+        let mut request = input(vec![node("big", 48), node("small", 24)]);
+        request.model_weight_bytes = 50 * GIB;
+        let plan = plan_topology_with_stage0(&request, "small").unwrap();
+        assert_eq!(stage_order(&plan), ["small", "big"]);
+        assert_eq!(plan.stages.last().unwrap().layer_end, 40);
+
+        // The others keep the capacity order, and so does a partial matrix.
+        request.nodes.push(node("medium", 36));
+        request.minimum_nodes = 3;
+        let mut rtt = PairwiseRtt::new();
+        rtt.insert("big", "medium", 5);
+        request.pairwise_rtt = Some(rtt);
+        let plan = plan_topology_with_stage0(&request, "small").unwrap();
+        assert_eq!(stage_order(&plan), ["small", "big", "medium"]);
     }
 
     #[test]
