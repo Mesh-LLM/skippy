@@ -96,11 +96,11 @@ fn nearest_centroid(value: f32) -> usize {
 fn encode_group(src: &[f32; GROUP], out: &mut Vec<u8>) -> io::Result<()> {
     let norm_sq = src.iter().fold(0.0_f32, |sum, value| sum + value * value);
     let norm = norm_sq.sqrt();
-    let norm_bits = f16_bits::f32_to_f16_bits(norm);
-    if !f16_bits::f16_bits_to_f32(norm_bits).is_finite() {
+    if !norm.is_finite() || norm > 65_504.0 {
         return Err(invalid_data("Turbo4 activation group norm is out of range"));
     }
 
+    let norm_bits = f16_bits::f32_to_f16_bits(norm);
     let mut rotated = [0.0_f32; GROUP];
     if norm > ZERO_NORM_FLOOR {
         let inverse_norm = 1.0 / norm;
@@ -338,6 +338,7 @@ mod tests {
 
     #[test]
     fn encode_and_decode_match_the_native_oracle_on_generated_groups() {
+        assert_eq!(NATIVE_ORACLE.lines().count(), 512);
         let mut lcg = OracleLcg(0x9E37_79B9);
         for (index, line) in NATIVE_ORACLE.lines().enumerate() {
             let mut fields = line.split(' ');
@@ -475,6 +476,19 @@ mod tests {
         let turbo =
             super::super::encoded_len(StageActivationCodec::Turbo4Group128V1, shape).unwrap();
         assert_eq!(raw * BLOCK_BYTES, turbo * GROUP * 4);
+    }
+
+    #[test]
+    fn checks_the_norm_limit_before_binary16_rounding() {
+        let shape = ActivationShape::new(1, 0, GROUP);
+        let mut values = [0.0; GROUP];
+        values[0] = 65_504.0;
+        assert!(encode(shape, &values).is_ok());
+        values[0] = 65_505.0;
+        assert_eq!(
+            encode(shape, &values).unwrap_err().to_string(),
+            "Turbo4 activation group norm is out of range"
+        );
     }
 
     #[test]
