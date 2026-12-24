@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "engines": [
+    {
+      "id": "ninfer-qwen38-27b-nvfp4-rtx5090",
+      "package": "skippy-engine-ninfer",
+      "bin": "skippy-engine-ninfer",
+      "features": ["ninfer-cuda"],
+      "recipe": "ninfer-ptx",
+      "descriptor": "crates/skippy-engine-ninfer/fixtures/descriptor.json",
+      "image_sha256": "57f94a34b6fc9cadee4b38f0cc34db1023a86c8d1349fdc67c1a1a572dc20078",
+      "notice": "crates/skippy-engine-ninfer/NOTICE",
+      "targets": ["linux-x86_64"],
+      "release": true
+    },
+    {
+      "id": "table-example-cpu",
+      "package": "skippy-engine-table",
+      "bin": "skippy-engine-table",
+      "features": [],
+      "recipe": "cargo",
+      "descriptor": "crates/skippy-engine-table/fixtures/descriptor.json",
+      "image_sha256": null,
+      "notice": null,
+      "targets": ["linux-x86_64", "macos-aarch64"],
+      "release": false
+    }
+  ]
+}

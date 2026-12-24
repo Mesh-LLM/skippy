@@ -46,7 +46,8 @@ Hugging Face cache. It reports the model ID and API address when
 `GET /v1/models` succeeds.
 
 Skippy serves GGUF models, whisper.cpp speech models, and supported ONNX
-bundles. If you have a SafeTensors checkpoint, choose a published runtime
+bundles. It refuses a `.ninfer` file, which needs a separately installed engine
+that a host such as MeshLLM starts. If you have a SafeTensors checkpoint, choose a published runtime
 bundle for the same model or convert the checkpoint offline.
 
 ```sh

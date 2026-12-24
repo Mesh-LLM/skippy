@@ -222,6 +222,7 @@ class SmokeEvidenceContract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp), \
              patch.object(release, "targets", return_value=({host_id: host}, {variant: runtime})), \
              patch.object(release.artifacts, "source", return_value=source), \
+             patch.object(release, "load_engines", return_value={}), \
              patch.object(release, "version"), patch.object(release, "github_output") as output:
             Path("llama_cpp").mkdir()
             Path("llama_cpp/upstream.txt").write_text("b" * 40)
@@ -236,12 +237,18 @@ class SmokeEvidenceContract(unittest.TestCase):
             artifacts = Path("release-artifacts")
             archive = artifacts / f"release-product-{variant}" / f"skippy-{variant}.tar.gz"
             release.artifacts.archive(product, archive)
+            engines = artifacts / release.ENGINE_INPUTS
+            engines.mkdir()
+            (engines / release.engine_release.STAGED_ROSTER).write_bytes(
+                release.engine_release.staged_roster_bytes(source, {}))
 
             release.inventory(TAG, artifacts, source)
 
             output.assert_any_call("package_only", variant)
             index = release.artifacts.read_json(Path("dist/release/release.json"))
             self.assertEqual(index["variants"], [variant])
+            self.assertEqual(json.loads(Path("dist/release/engines.json").read_bytes())["engines"], [])
+            self.assertIn(release.ENGINE_CATALOG, index["assets"])
             self.assertEqual(index["assets"][f"skippy-{TAG}-{variant}.tar.gz"],
                              release.artifacts.digest(archive))
 
@@ -389,6 +396,7 @@ class PreparedReleaseContract(unittest.TestCase):
         self.enterContext(patch.object(self.release.artifacts, "source", return_value=self.source))
         self.enterContext(patch.object(self.release, "version", return_value="true"))
         self.enterContext(patch.object(self.release, "targets", return_value=({}, {self.variant: {}})))
+        self.enterContext(patch.object(self.release, "load_engines", return_value={}))
         name = f"skippy-{TAG}-{self.variant}.tar.gz"
         # Publisher verification uses the exact compressed bytes, without extraction.
         self.archive = self.root / name
@@ -399,10 +407,14 @@ class PreparedReleaseContract(unittest.TestCase):
         }, TAG, name, digest)])
         catalog_path = self.root / self.release.CATALOG
         self.release.artifacts.write_json(catalog_path, catalog)
+        engine_catalog = self.root / self.release.ENGINE_CATALOG
+        engine_catalog.write_bytes(self.release.engine_release.catalog_bytes(
+            self.release.engine_release.catalog(TAG, self.source, {}, self.release.RELEASES_URL)))
         self.receipt = {
             "schema_version": 1, "tag": TAG, "source": self.source,
             "upstream_pin": "b" * 40, "variants": [self.variant],
-            "assets": {name: digest, self.release.CATALOG: self.release.artifacts.digest(catalog_path)},
+            "assets": {name: digest, self.release.CATALOG: self.release.artifacts.digest(catalog_path),
+                       self.release.ENGINE_CATALOG: self.release.artifacts.digest(engine_catalog)},
         }
         self.release.artifacts.write_json(self.root / "release.json", self.receipt)
         for file in list(self.root.iterdir()):

@@ -23,6 +23,7 @@ function results({ automation = true, code = true, packages = false, native = fa
   if (automation) required.push('automation');
   if (selected) required.push('plan');
   if (code) required.push('quality');
+  if (code || full) required.push('engine_products');
   if (full) required.push('native_contracts', 'smoke_linux_x86_64_vulkan_nvidia', 'smoke_linux_x86_64_vulkan_amd', ...packageJobs, ...windowsSmokes);
   else if (packages) required.push(...prPackages);
   if (native) required.push('native_contracts', ...nativePackages);
@@ -132,6 +133,8 @@ test('release publication consumes prepared assets and independently verifies th
   assert.doesNotMatch(publish, /release-prepare-candidate|release-product-/);
   assert.match(publish, /ARTIFACT_ONLY: \$\{\{ needs.verify.outputs.artifact_only \}\}/);
   assert.match(publish, /PACKAGE_ONLY: \$\{\{ needs.verify.outputs.package_only \}\}/);
+  const notes = publish.indexOf('just release-engine-notes dist/release "$body_file"');
+  assert.ok(notes > verification && notes < publish.indexOf('--notes-file "$body_file"'));
 });
 
 test('crates.io publishes from the verified stable tag when enabled', () => {
@@ -303,6 +306,58 @@ test('missing, skipped, failed and cancelled required work cannot pass full CI',
   const invalid = results({ full: true });
   invalid.plan.outputs.runtimes = JSON.stringify({ include: rows.map(() => rows[0]) });
   assert.throws(() => gate(invalid), /active runtime matrix/);
+});
+
+test('engine products run on hosted CPU for code and full CI and the gate requires them', () => {
+  const body = workflow.split('\n  engine_products:\n')[1].split(/\n  \w+:\n/)[0];
+  assert.ok(declared.includes('engine_products'));
+  assert.ok(!packageJobs.includes('engine_products'));
+  assert.match(body, /^    needs: \[changes, plan, automation\]$/m);
+  assert.match(body, /runs-on: .*'ubuntu-24.04'/);
+  assert.doesNotMatch(body, /container:|self-hosted|jy-|secrets\.|packages: read|id-token/);
+  assert.match(body, /^    permissions:\n      contents: read\n    env:/m);
+  assert.ok(body.includes('ref: ${{ env.SKIPPY_CI_SOURCE_REF }}\n'));
+  assert.ok(body.includes("allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}\n"));
+  assert.ok(body.includes('persist-credentials: false'));
+  assert.ok(body.indexOf('uses: ./.github/actions/source') < body.indexOf('just engine-toolchains'));
+  assert.ok(body.indexOf('just engine-toolchains') < body.indexOf('just engine-products'));
+  assert.match(body, /run: just engine-products dist\/release-engines\n/);
+  assert.match(body, /name: \$\{\{ env.SKIPPY_ARTIFACT_SCOPE \}\}-engines\n +path: dist\/release-engines\n +if-no-files-found: error/);
+  assert.doesNotMatch(body, /download-artifact|release-product-|dist\/products/);
+  const condition = body.match(/^    if: >-\n((?:      .+\n)+)/m)[1].replace(/\s+/g, ' ').replace('!cancelled()', 'true');
+  const selected = new Function('needs', `return (${condition});`);
+  assert.equal(selected(results()), true);
+  assert.equal(selected(results({ full: true })), true);
+  assert.equal(selected(results({ code: false, packages: true })), false);
+  assert.equal(selected(results({ code: false })), false);
+  const failedAutomation = results();
+  failedAutomation.automation.result = 'failure';
+  assert.equal(selected(failedAutomation), false);
+
+  assert.doesNotThrow(() => gate(results()));
+  assert.doesNotThrow(() => gate(results({ code: false, packages: true })));
+  for (const options of [{}, { full: true }, { full: true, release: true }]) {
+    for (const result of ['skipped', 'failure', 'cancelled', undefined]) {
+      const needs = results(options);
+      if (result === undefined) delete needs.engine_products;
+      else needs.engine_products.result = result;
+      assert.throws(() => gate(needs, options.release === true), /engine_products must be success/,
+        `${JSON.stringify(options)}: ${result}`);
+    }
+  }
+  const unexpected = results({ code: false, packages: true });
+  unexpected.engine_products.result = 'success';
+  assert.throws(() => gate(unexpected), /engine_products must be skipped/);
+});
+
+test('release verification downloads engine inputs once by exact name', () => {
+  const release = readFileSync(join(__dirname, '../workflows/release.yml'), 'utf8');
+  const verify = release.split('\n  verify:\n')[1].split('\n  publish:\n')[0];
+  assert.equal(verify.match(/name: release-engines\n/g)?.length, 1);
+  assert.match(verify, /name: release-engines\n +path: release-artifacts\/release-engines\n/);
+  assert.ok(verify.indexOf('name: release-engines') < verify.indexOf('just release-prepare-candidate'));
+  assert.doesNotMatch(verify, /pattern: release-engine/);
+  assert.match(verify, /pattern: release-product-\*\n/);
 });
 
 test('release validation requires the three other GPU smokes', () => {
@@ -597,7 +652,7 @@ test('main can reuse only a receipt for the exact release dispatch and candidate
 
 test('every candidate checkout opts in to fork code only for the approved-fork controller (real #222 context)', () => {
   const refs = workflow.match(/^ +ref: \$\{\{ env\.SKIPPY_CI_SOURCE_REF \}\}\n.*$/gm);
-  assert.equal(refs.length, 27);
+  assert.equal(refs.length, 28);
   for (const ref of refs) assert.match(ref, /\n +allow-unsafe-pr-checkout: \$\{\{ inputs\.approved_fork_pr != '' \}\}$/);
   assert.equal(workflow.match(/allow-unsafe-pr-checkout:/g).length, refs.length);
 });
