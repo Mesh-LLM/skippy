@@ -184,7 +184,7 @@ native-checkpoint-tests: llama-prepare
     scripts/build-llama.sh --build-only
     build_dir="$(scripts/build-llama.sh --print-build-dir)"
     ctest --test-dir "$build_dir" --output-on-failure --no-tests=error --timeout 900 \
-      -R '^skippy_(checkpoint|sampling_history|recurrent_retention)'
+      -R '^skippy_(checkpoint|sampling_history|recurrent_retention|mtmd_impl)'
 
 # Compose a synthetic 2-shard MTP GGUF with skippy-quantize and load it through
 # the dynamic native runtime, including malformed-metadata rejection checks.
