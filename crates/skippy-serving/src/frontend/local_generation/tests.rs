@@ -1002,6 +1002,7 @@ fn decode_headroom_evicts_idle_prefixes_without_recording_prompt_end_checkpoint(
             codec: skippy_protocol::StageKvCacheCodec::Native,
             prefill_admission: Default::default(),
             retention: Default::default(),
+            pending_record_wait: Default::default(),
             persistence: None,
         }),
         ..StageConfig::default()
@@ -1123,6 +1124,7 @@ fn tight_pool_headroom_fixture() -> (StageConfig, Arc<KvStageIntegration>) {
             codec: skippy_protocol::StageKvCacheCodec::Native,
             prefill_admission: Default::default(),
             retention: Default::default(),
+            pending_record_wait: Default::default(),
             persistence: None,
         }),
         ..StageConfig::default()
