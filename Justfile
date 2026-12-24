@@ -184,7 +184,7 @@ native-checkpoint-tests: llama-prepare
     scripts/build-llama.sh --build-only
     build_dir="$(scripts/build-llama.sh --print-build-dir)"
     ctest --test-dir "$build_dir" --output-on-failure --no-tests=error --timeout 900 \
-      -R '^skippy_(checkpoint|sampling_history|recurrent_retention)'
+      -R '^skippy_(checkpoint|sampling_history|recurrent_retention|mtmd_impl)'
 
 # Includes placement, released-page compaction, sampling-pool, and row-list
 # operator regressions. Accelerator qualification selects its backend explicitly.
