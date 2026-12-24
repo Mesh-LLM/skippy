@@ -1,0 +1,193 @@
+From 2c2900b9ed20c94321e4bf84f5550980e992d25d Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 03:25:37 +1300
+Subject: [PATCH] perf(metal): share routing maps between short Inkling
+ projections
+
+Reuse the first projection's route descriptors, indices and indirect
+grid across SiTU for eligible NVFP4 batches of two to 32 tokens. Keep
+the FP32 activation, both original products and masked output clears.
+Fall back to separate prepasses if the scratch overlaps a later tensor.
+
+Compare short batches against separate routing with uniform, concentrated,
+partially masked and fully masked IDs.
+---
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp |   6 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 102 +++++++++++++---------
+ tests/test-skippy-prefill-metal.cpp       |   5 ++
+ 3 files changed, 70 insertions(+), 43 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index cbc5d14f2..bef522675 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -959,7 +959,11 @@ static bool ggml_metal_fusion_check_expert_chain(
+     const auto * act = nodes[9];
+     const auto * down = nodes[10];
+     const auto * ids = up->src[2];
+-    if (down->src[1] != act || down->src[2] != ids || ids->ne[0] != 8 || !ggml_metal_inkling_prefill_batch(ids->ne[1]) ||
++    // The 2-32 token path keeps the FP32 activation and shares only the route map.
++    const bool short_mma = ids->ne[1] >= 2 && ids->ne[1] <= 32 && up->src[0]->type == GGML_TYPE_NVFP4 &&
++        ggml_metal_op_mul_mat_id_use_mma(up) && ggml_metal_op_mul_mat_id_use_mma(down);
++    if (down->src[1] != act || down->src[2] != ids || ids->ne[0] != 8 ||
++        (!short_mma && !ggml_metal_inkling_prefill_batch(ids->ne[1])) ||
+         ids->nb[0] != sizeof(int32_t) || up->src[1]->ne[1] != 1 || !ggml_is_contiguous(up->src[1]) ||
+         up->src[0]->ne[0] != 2304 || down->src[0]->ne[0] != 1152 ||
+         node_idxs[idx + 10] != node_idxs[idx] + 12 || !ggml_is_contiguous(act) ||
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 363480f74..fa566af5f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3859,54 +3859,40 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_encoder_set_buffer  (enc, bid_ids,  3);
+             ggml_metal_encoder_set_buffer  (enc, bid_ind,  4);
+ 
+-            if (scale_in_store) {
+-                ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(token_scale), 7);
+-            }
+             ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
+ 
+             ggml_metal_encoder_dispatch_threadgroups(enc, 1, 1, 1, ne02, 1, 1);
+         }
+ 
+-        // zero the rows that no expert owns - disjoint from what the MMA kernel writes
+-        {
+-            ggml_metal_kargs_mul_mm_id_zero args = {
+-                /*.ne0  =*/ ne0,
+-                /*.nb1  =*/ nb1,
+-                /*.nb2  =*/ nb2,
+-                /*.nb21 =*/ nb21,
+-            };
+-
+-            auto pipeline = ggml_metal_library_get_pipeline_mul_mm_id_zero(lib);
+-
+-            ggml_metal_encoder_set_pipeline(enc, pipeline);
+-            ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+-            ggml_metal_encoder_set_buffer  (enc, bid_src2, 1);
+-            ggml_metal_encoder_set_buffer  (enc, bid_dst,  2);
+-
++        // Both products of a short Inkling expert chain have the same output
++        // layout and launch dimensions. Keep each projection's original kernel,
++        // per-expert scale and masked-row clearing.
++        auto project = [&](ggml_tensor * mm, ggml_metal_pipeline_with_params pipeline) {
++            const auto output = ggml_metal_get_buffer_id(mm);
++            ggml_metal_kargs_mul_mm_id_zero zero = { ne0, nb1, nb2, nb21 };
++            ggml_metal_encoder_set_pipeline(enc, ggml_metal_library_get_pipeline_mul_mm_id_zero(lib));
++            ggml_metal_encoder_set_bytes(enc, &zero, sizeof(zero), 0);
++            ggml_metal_encoder_set_buffer(enc, bid_src2, 1);
++            ggml_metal_encoder_set_buffer(enc, output, 2);
+             ggml_metal_encoder_dispatch_threadgroups(enc, ne20, ne21, 1, 32, 1, 1);
+-        }
+ 
+-        // the MMA kernel reads the tiles of the prepass
+-        ggml_metal_op_concurrency_reset(ctx);
+-
+-        {
+-            auto & pipeline = pipeline_mma;
++            ggml_metal_op_concurrency_reset(ctx);
+ 
+             ggml_metal_kargs_mul_mv_ext args = {
+-                /*.ne00  =*/ ne00,
+-                /*.ne01  =*/ ne01,
+-                /*.ne02  =*/ ne02,
+-                /*.nb00  =*/ nb00,
+-                /*.nb01  =*/ nb01,
+-                /*.nb02  =*/ nb02,
+-                /*.nb03  =*/ nb03,
+-                /*.ne10  =*/ ne10,
+-                /*.ne11  =*/ ne11, // n_expert_used (bcast)
+-                /*.ne12  =*/ ne12,
+-                /*.nb10  =*/ nb10,
+-                /*.nb11  =*/ nb11,
+-                /*.nb12  =*/ nb12,
+-                /*.nb13  =*/ nb13,
++                /*.ne00  =*/ (int32_t) mm->src[0]->ne[0],
++                /*.ne01  =*/ (int32_t) mm->src[0]->ne[1],
++                /*.ne02  =*/ (int32_t) mm->src[0]->ne[2],
++                /*.nb00  =*/ mm->src[0]->nb[0],
++                /*.nb01  =*/ mm->src[0]->nb[1],
++                /*.nb02  =*/ mm->src[0]->nb[2],
++                /*.nb03  =*/ mm->src[0]->nb[3],
++                /*.ne10  =*/ (int32_t) mm->src[1]->ne[0],
++                /*.ne11  =*/ (int32_t) mm->src[1]->ne[1], // n_expert_used (bcast)
++                /*.ne12  =*/ (int32_t) mm->src[1]->ne[2],
++                /*.nb10  =*/ mm->src[1]->nb[0],
++                /*.nb11  =*/ mm->src[1]->nb[1],
++                /*.nb12  =*/ mm->src[1]->nb[2],
++                /*.nb13  =*/ mm->src[1]->nb[3],
+                 /*.ne0   =*/ ne0,
+                 /*.ne1   =*/ ne1,
+                 /*.r2    =*/ 1,
+@@ -3928,11 +3914,14 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_encoder_set_pipeline(enc, pipeline);
+             ggml_metal_encoder_set_bytes   (enc, &args,    sizeof(args),    0);
+             ggml_metal_encoder_set_bytes   (enc, &args_id, sizeof(args_id), 1);
+-            ggml_metal_encoder_set_buffer  (enc, bid_src0, 2);
+-            ggml_metal_encoder_set_buffer  (enc, bid_src1, 3);
+-            ggml_metal_encoder_set_buffer  (enc, bid_dst,  4);
++            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mm->src[0]), 2);
++            ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(mm->src[1]), 3);
++            ggml_metal_encoder_set_buffer  (enc, output,   4);
+             ggml_metal_encoder_set_buffer  (enc, bid_tpe,  5);
+             ggml_metal_encoder_set_buffer  (enc, bid_ids,  6);
++            if (scale_in_store) {
++                ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(ggml_get_src_scale(mm, 0)), 7);
++            }
+ 
+             ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
+ 
+@@ -3943,6 +3932,35 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             } else {
+                 ggml_metal_encoder_dispatch_threadgroups_indirect(enc, bid_ind, 32, pipeline.nsg, 1);
+             }
++        };
++        project(op, pipeline_mma);
++
++        if (scale_in_store && ne00 == 2304 && ne11 == 1 && !getenv("GGML_METAL_EXPERT_SITU_OFF")) {
++            int n;
++            const auto * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
++            if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_EXPERT_CHAIN) {
++                auto * down = ctx->node(idx + 10);
++                // The allocator can reuse the first product's scratch for the
++                // activation or final output. Fall back before either write.
++                auto disjoint = [&](const ggml_tensor * tensor) {
++                    const auto b = ggml_metal_get_buffer_id(tensor);
++                    return b.metal != bid_tpe.metal || b.offs + ggml_nbytes(tensor) <= bid_tpe.offs ||
++                           b.offs >= bid_ids.offs + ggml_metal_op_mul_mat_id_extra_ids(op);
++                };
++                if (disjoint(down->src[1]) && disjoint(down) && disjoint(down->src[0]) &&
++                        disjoint(ggml_get_src_scale(down, 0))) {
++                    bool scaled = false;
++                    const auto pass = ggml_metal_library_get_pipeline_mul_mv_mma_id(lib, down, &scaled);
++                    if (scaled && pass.nr0 == pipeline_mma.nr0 && pass.nr1 == pipeline_mma.nr1) {
++                        ggml_metal_op_concurrency_reset(ctx);
++                        ggml_metal_op_situ_fused(ctx, idx + 1);
++                        ggml_metal_op_concurrency_reset(ctx);
++                        project(down, pass);
++                        ctx->count_fusions(fusion);
++                        return n;
++                    }
++                }
++            }
+         }
+     } else if (ggml_metal_op_mul_mat_id_use_mm(op, props_dev->has_simdgroup_mm)) {
+         // some Metal matrix data types require aligned pointers
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 9e7db18bc..96cabf749 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1457,6 +1457,11 @@ int main() {
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 128, true, false, "GGML_METAL_INKLING_V16_OFF") ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, "GGML_METAL_INKLING_V16_OFF") ||
+             // Exactly 32 or 64 rows per expert leaves one grid empty.
++            // Shared MMA map, with both products retaining their FP32 activation path.
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 2, true, false, nullptr, route_pattern::uniform) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 17, true, false, nullptr, route_pattern::concentrated) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 32, true) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 32, true, false, nullptr, route_pattern::masked) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 2, true, true, "GGML_METAL_EXPERT_SCALE_OFF", route_pattern::uniform) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 17, true, true, "GGML_METAL_EXPERT_SCALE_OFF", route_pattern::concentrated) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 32, true, true, "GGML_METAL_EXPERT_SCALE_OFF") ||
+-- 
+2.54.0 (Apple Git-157)
+
