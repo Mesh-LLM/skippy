@@ -79,3 +79,4 @@
 0079-models-fold-short-inkling-prompt-taps.patch
 0080-models-opt-into-bounded-inkling-expert-prefill-cache.patch
 0081-models-defer-metal-mappings-for-cached-inkling-experts.patch
+0082-models-budget-optional-inkling-int8-prompt-mirrors.patch

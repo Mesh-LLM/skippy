@@ -1,0 +1,139 @@
+From 6d251959731b8f060a8b7d783e87cbea3769085e Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 09:10:55 +1300
+Subject: [PATCH] perf(models): budget optional Inkling INT8 prompt mirrors
+
+Only build quantized prompt mirrors for INKLING2_PREFILL_INT8=1.
+Charge every dense matrix and the expert scales against the panel
+limit. Keep the exact panels if the additional buffers do not fit.
+Retain the gate input until the fused down product has been encoded.
+---
+ src/llama-graph.cpp          | 16 ++++++++++++
+ src/models/inkling2-loop.cpp | 49 +++++++++++++++++++++++++++++++++---
+ 2 files changed, 62 insertions(+), 3 deletions(-)
+
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 6f6d5f6aa..9f1f502da 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2463,6 +2463,12 @@ ggml_tensor * llm_graph_context::build_lora_mm(
+     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
+     ggml_tensor * res = ggml_mul_mat_ext(ctx0, w, cur_mm, w_s, get_input_scale(w));
+ 
++    if (expert_panels && w->type == GGML_TYPE_Q8_0 && res->op == GGML_OP_MUL_MAT && res->src[0] == w && !res->src[5] &&
++        cur_mm->ne[1] >= 32) {
++        auto it = expert_panels->find(w);
++        if (it != expert_panels->end())
++            res->src[5] = it->second;
++    }
+     if (w->type == GGML_TYPE_NVFP4) {
+         ggml_prec_set_acc(res, GGML_PREC_BF16);
+     }
+@@ -3348,9 +3354,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+     auto build_experts = [&](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached) {
+         ggml_tensor * up = nullptr;
+ 
++        // The fused INT8 path gathers from this input before projecting down.
++        // Retain it across the fused region so graph allocation cannot reuse it.
++        ggml_tensor * kept_input = nullptr;
+         if (gate_up_exps) {
+             // merged gate_up path: one mul_mat_id, then split into gate and up views
+             ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, ids, up_exps_s, mm_ids, cached); // [n_ff*2, n_expert_used, n_tokens]
++            if (gate_up->op == GGML_OP_MUL_MAT_ID && gate_up->src[5] && gate_up->src[1]->ne[2] >= 64 &&
++                gate_up->src[5]->ne[1] == 72 * gate_up->src[0]->ne[0] / 32 + 32) {
++                kept_input = gate_up->src[1];
++            }
+             cb(gate_up, "ffn_moe_gate_up", il);
+ 
+             if (up_exps_s) {
+@@ -3497,6 +3510,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+         }
+ 
+         ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, down_exps_s, mm_ids, cached); // [n_embd, n_expert_used, n_tokens]
++        if (kept_input && experts->op == GGML_OP_MUL_MAT_ID && experts->src[5] && !experts->src[6]) {
++            experts->src[6] = kept_input;
++        }
+         cb(experts, "ffn_moe_down", il);
+ 
+         if (amax_src1.scale_s) {
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index 903e7e39e..58e22ee7a 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -238,6 +238,39 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+     if (src.empty()) {
+         return;
+     }
++    const size_t expert_count = src.size();
++    // A scaled panel is the original packed matrix followed by two FP32
++    // scales per output row and expert. One 32-row extension stores both.
++    const char * mode = getenv("INKLING2_PREFILL_INT8");
++    bool scaled = mode && mode[0] == '1' && mode[1] == 0;
++    if (scaled) {
++        size_t required = 0;
++        for (const auto * w : src) {
++            required += ggml_nbytes(w) + 2 * 2304 * 128 * sizeof(float);
++        }
++        for (int ip = 0; ip < m.n_phys; ++ip) {
++            const auto & l = m.layers[ip];
++            for (const auto * w : { l.wq, l.wk, l.wv, l.wqkv_gate, l.wo, l.attn_rel }) {
++                if (!w || w->view_src || !w->buffer || !w->data || w->type != GGML_TYPE_Q8_0 || !ggml_is_matrix(w) ||
++                    !ggml_is_contiguous(w) ||
++                    !ggml_backend_dev_supports_buft(dev, ggml_backend_buffer_get_type(w->buffer))) {
++                    continue;
++                }
++                if ((w->ne[0] == 2304 && (w->ne[1] == 384 || w->ne[1] == 1024 || w->ne[1] == 3072)) ||
++                    (w->ne[0] == 3072 && w->ne[1] == 2304)) {
++                    required += size_t(ggml_nelements(w) / 256) * 260;
++                    src.push_back(w);
++                }
++            }
++        }
++        if (required > budget || src.size() == expert_count) {
++            LLAMA_LOG_WARN(
++                "inkling2: INT8 cache needs %.2f MiB including dense matrices and scales, using exact panels\n",
++                required / 1048576.0);
++            scaled = false;
++            src.resize(expert_count);
++        }
++    }
+     auto * ctx = ggml_init({ggml_tensor_overhead()*(src.size() + 2), nullptr, true});
+     if (!ctx) {
+         return;
+@@ -245,13 +278,16 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+     std::vector<ggml_tensor *> dst;
+     size_t used = 0;
+     for (auto * w : src) {
+-        used += ggml_nbytes(w);
+-        auto * t = ggml_new_tensor_3d(ctx, GGML_TYPE_I8, 576, 72*w->ne[0]/32, 128);
++        auto * t = w->type == GGML_TYPE_Q8_0
++                       ? ggml_new_tensor_2d(ctx, GGML_TYPE_I8, w->ne[0] / 256 * 260, w->ne[1])
++                       : ggml_new_tensor_3d(ctx, GGML_TYPE_I8, 576, 72 * w->ne[0] / 32 + (scaled ? 32 : 0), 128);
++        used += ggml_nbytes(t);
+         ggml_format_name(t, "panels.%s", w->name);
+         dst.push_back(t);
+     }
+     auto * buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx, ggml_backend_dev_buffer_type(dev));
+-    if (!buf || !pack(dev, src.data(), dst.data(), src.size())) {
++    if (!buf || used > budget || ggml_backend_buffer_get_size(buf) > budget ||
++        !pack(dev, src.data(), dst.data(), src.size())) {
+         if (buf) {
+             ggml_backend_buffer_free(buf);
+         }
+@@ -265,6 +301,13 @@ static void inkling2_prepare_panels(const llama_model_inkling2_loop & m, ggml_ba
+     for (size_t i = 0; i < src.size(); ++i) {
+         m.panels.emplace(src[i], dst[i]);
+     }
++    if (scaled) {
++        LLAMA_LOG_INFO(
++            "inkling2: cached %zu expert pairs and %zu dense matrices for INT8 prefill (%.2f MiB) in %.1f ms\n",
++            expert_count / 2, src.size() - expert_count, ggml_backend_buffer_get_size(buf) / 1048576.0,
++            (ggml_time_us() - start) / 1000.0);
++        return;
++    }
+     LLAMA_LOG_INFO("inkling2: cached %zu expert pairs (%.2f MiB) in %.1f ms\n",
+                    src.size()/2, used/1048576.0, (ggml_time_us() - start)/1000.0);
+ }
+-- 
+2.54.0 (Apple Git-157)
+
