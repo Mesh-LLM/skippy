@@ -1,0 +1,433 @@
+From 974c0df3e48301b3b5d6cb7f1d970243ddd687bf Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 19:51:41 +1300
+Subject: [PATCH] perf(metal): batch shared-input Inkling controller
+ projections
+
+Three adjacent controls can share the current row's normalization
+and issue one grid over all three rank-64 down projections. Reuse
+the first private RMS allocation and keep the blends in graph order.
+
+Require consecutive message views, compatible lossless weights,
+private projections, and disjoint scratch space. Exercise both tile
+widths and an exposed middle projection on Metal.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        | 169 +++++++++++++++++-
+ .../ggml-metal/kernels/mul_mm_tensor.metal    |  64 ++++++-
+ tests/test-skippy-prefill-metal.cpp           |  87 +++++++++
+ 3 files changed, 315 insertions(+), 5 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 2771f88c7..c62a3fa4e 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -162,6 +162,7 @@ struct ggml_metal_op {
+ 
+     bool can_normalize_mix(int last, const ggml_tensor * a, const ggml_tensor * b, const ggml_tensor * q) const;
+     bool can_gate_attention(int i, unsigned & copies);
++    bool try_ctl_qkv(int idx);
+     bool try_moe_conv(int last, ggml_tensor * experts, ggml_tensor * weights);
+     bool try_store_kv(int i);
+     bool try_clip_qkr(int i);
+@@ -7672,6 +7673,164 @@ static const ggml_tensor * ggml_metal_controller_copy(ggml_metal_op_t ctx, const
+     return getenv("GGML_METAL_COMPACT_CTRL_OFF") ? nullptr : ggml_metal_exact_copy(ctx, mm);
+ }
+ 
++static int ggml_metal_encode_ctl_up(ggml_metal_op_t ctx, int idx, ggml_metal_buffer_id projected);
++
++// Three adjacent controls can share the current row's RMS and issue a
++// single grid over their rank-64 projections. Keep the blends in order.
++bool ggml_metal_op::try_ctl_qkv(int idx) {
++    constexpr int stride = 10; // concat, norm, down, then the seven gate and blend nodes
++    if (idx + 3*stride > n_nodes() || !ggml_metal_device_get_props(dev)->has_tensor ||
++        ggml_metal_device_get_props(dev)->gpu_family != 10 || getenv("GGML_METAL_INKLING_TRIPLE_OFF")) {
++        return false;
++    }
++    const auto * current = node(idx)->src[0];
++    const auto * first = node(idx)->src[1];
++    if (current->op != GGML_OP_RESHAPE || first->op != GGML_OP_RESHAPE ||
++        !current->view_src || !first->view_src) {
++        return false;
++    }
++    int32_t nt = (int32_t) current->ne[2];
++    const size_t plane = ggml_nbytes(first);
++    auto messages = ggml_metal_get_buffer_id(first);
++    const ggml_tensor * weights[3];
++    const ggml_metal_fusion * matches[6];
++    float eps;
++    memcpy(&eps, node(idx + 1)->op_params, sizeof(eps));
++    for (int i = 0; i < 3; ++i) {
++        const int j = idx + i*stride;
++        int n;
++        const auto * down = matches[2*i] = can_fuse(j, GGML_METAL_FUSION_FULL, &n);
++        if (!down || n != 3 || ggml_metal_fusion_get_id(down) != GGML_METAL_FUSION_CTL_SCALED) {
++            return false;
++        }
++        const auto * up = matches[2*i + 1] = can_fuse(j + 3, GGML_METAL_FUSION_FULL, &n);
++        if (!up || n != 7 || ggml_metal_fusion_get_id(up) != GGML_METAL_FUSION_CTL_UP) {
++            return false;
++        }
++
++        // The projection itself is private to this blend. The three
++        // messages must be consecutive views of the same live input.
++        const auto * mm = node(j + 2);
++        const auto * a = node(j)->src[0];
++        const auto * b = node(j)->src[1];
++        if (a->op != GGML_OP_RESHAPE || a->view_src != current->view_src || a->ne[2] != nt ||
++            a->view_offs != current->view_offs || a->data != current->data ||
++            b->op != GGML_OP_RESHAPE || b->view_src != first->view_src || b->ne[2] != nt ||
++            b->view_offs != first->view_offs + i*plane || node(j + 3)->src[1] != mm ||
++            (mm->flags & GGML_TENSOR_FLAG_OUTPUT) || ggml_node_get_use_count(gf, idxs[j + 2]) != 1 ||
++            memcmp(&eps, node(j + 1)->op_params, sizeof(eps)) != 0) {
++            return false;
++        }
++        // Look through reshapes only. A later control cannot supply a new
++        // value in a reused buffer that happens to have the same address.
++        const auto * input = a->src[0];
++        const auto * shared = current->src[0];
++        if (input != shared && (!input || !shared || input->op != GGML_OP_VIEW ||
++                shared->op != GGML_OP_VIEW || input->src[0] != shared->src[0])) {
++            return false;
++        }
++        const auto * message = b->src[0];
++        if (!message || message->op != GGML_OP_VIEW || message->view_src != first->view_src ||
++            message->src[0] != first->src[0]->src[0] || message->data != b->data) {
++            return false;
++        }
++        const auto bid = ggml_metal_get_buffer_id(b);
++        weights[i] = ggml_metal_controller_copy(this, mm);
++        if (bid.metal != messages.metal || bid.offs != messages.offs + i*plane ||
++            !weights[i] || weights[i]->op != GGML_OP_NONE) {
++            return false;
++        }
++        // Only the two input rows and the local gate results may feed
++        // the blend. Reject dependencies on an earlier control's output.
++        for (int k = 6; k <= 9; ++k) {
++            for (int s = 0; s < 2; ++s) {
++                const auto * t = node(j + k)->src[s];
++                bool local = t == a->src[0] || t == b->src[0];
++                for (int p = 4; !local && p < k; ++p) {
++                    local = t == node(j + p);
++                }
++                if (!local) {
++                    return false;
++                }
++            }
++        }
++    }
++
++    // The original norm has room for four inverse RMS values and three
++    // 64-channel projections per token. Later blends can reuse that
++    // allocation, so find a range disjoint from all inputs and outputs.
++    const auto * rms = node(idx + 1);
++    const size_t bytes = (4 + 3*64)*size_t(nt)*sizeof(float);
++    auto scratch = ggml_metal_get_buffer_id(rms);
++    const auto end = scratch.offs + ggml_nbytes(rms);
++    auto overlaps = [&](const ggml_tensor * t) {
++        const auto b = ggml_metal_get_buffer_id(t);
++        return scratch.metal == b.metal && scratch.offs < b.offs + ggml_nbytes(t) && b.offs < scratch.offs + bytes;
++    };
++    for (; scratch.offs + bytes <= end; scratch.offs += bytes) {
++        bool used = overlaps(current);
++        for (int i = 0; i < 3 && !used; ++i) {
++            const int j = idx + stride*i;
++            const auto * up = node(j + 3);
++            const auto * copy = ggml_metal_controller_copy(this, up);
++            used = overlaps(node(j)->src[1]) || overlaps(node(j + 9)) || overlaps(weights[i]) ||
++                   overlaps(copy ? copy : up->src[0]);
++        }
++        if (!used) {
++            break;
++        }
++    }
++    if (scratch.offs + bytes > end) {
++        return false;
++    }
++
++    auto get_pipe = [&](const char * name) {
++        auto pipeline = ggml_metal_library_get_pipeline(lib, name);
++        if (!pipeline.pipeline) {
++            pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        }
++        return pipeline;
++    };
++    const auto norm = get_pipe("kernel_ctl_qkv_scales");
++    if (ggml_metal_pipeline_max_theads_per_threadgroup(norm) < 576) {
++        return false;
++    }
++    const bool wide = nt >= 768;
++    const auto project = get_pipe(wide ? "kernel_ctl_qkv_32" : "kernel_ctl_qkv_16");
++    ggml_metal_op_concurrency_reset(this);
++    ggml_metal_encoder_set_pipeline(enc, norm);
++    ggml_metal_encoder_set_bytes(enc, &eps, sizeof(eps), 0);
++    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(current), 1);
++    ggml_metal_encoder_set_buffer(enc, messages, 2);
++    ggml_metal_encoder_set_buffer(enc, scratch, 3);
++    ggml_metal_encoder_set_bytes(enc, &nt, sizeof(nt), 4);
++    ggml_metal_encoder_dispatch_threadgroups(enc, 4, nt, 1, 576, 1, 1);
++    ggml_metal_op_concurrency_reset(this);
++
++    auto dst = scratch;
++    dst.offs += 4*nt*sizeof(float);
++    ggml_metal_encoder_set_pipeline(enc, project);
++    ggml_metal_encoder_set_bytes(enc, &nt, sizeof(nt), 0);
++    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(weights[0]), 1);
++    ggml_metal_encoder_set_buffer(enc, scratch, 2);
++    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(current), 3);
++    ggml_metal_encoder_set_buffer(enc, messages, 4);
++    ggml_metal_encoder_set_buffer(enc, dst, 5);
++    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(weights[1]), 6);
++    ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(weights[2]), 7);
++    ggml_metal_encoder_dispatch_threadgroups(enc, (nt + 15)/16, wide ? 2 : 4, 3, 32, 1, 1);
++    ggml_metal_op_concurrency_reset(this);
++    for (int i = 0; i < 3; ++i) {
++        ggml_metal_encode_ctl_up(this, idx + stride*i + 3, dst);
++        dst.offs += 64*nt*sizeof(float);
++        ggml_metal_op_concurrency_reset(this);
++    }
++    for (const auto * match : matches) {
++        count_fusions(match);
++    }
++    return true;
++}
++
+ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_library_t lib = ctx->lib;
+     ggml_metal_encoder_t enc = ctx->enc;
+@@ -7683,6 +7842,10 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+         return 1;
+     }
+ 
++    if (scaled && ctx->try_ctl_qkv(idx)) {
++        return 30;
++    }
++
+     const ggml_tensor * cat = ctx->node(idx);
+     const ggml_tensor * rms = ctx->node(idx + 1);
+     ggml_tensor       * mm  = ctx->node(idx + 2);
+@@ -7789,6 +7952,10 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+ 
+ // MUL_MAT + TANH + TANH + MUL + (SUB) + MUL + ADD in one pass (GGML_METAL_FUSION_CTL_UP)
+ int ggml_metal_op_ctl_up_fused(ggml_metal_op_t ctx, int idx) {
++    return ggml_metal_encode_ctl_up(ctx, idx, ggml_metal_get_buffer_id(ctx->node(idx)->src[1]));
++}
++
++static int ggml_metal_encode_ctl_up(ggml_metal_op_t ctx, int idx, ggml_metal_buffer_id projected) {
+     ggml_metal_library_t lib = ctx->lib;
+     ggml_metal_encoder_t enc = ctx->enc;
+ 
+@@ -7869,7 +8036,7 @@ int ggml_metal_op_ctl_up_fused(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_encoder_set_pipeline(enc, pipeline);
+     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(copy ? copy : w), 1);
+-    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(h),   2);
++    ggml_metal_encoder_set_buffer  (enc, projected,                     2);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(cur), 3);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(msg), 4);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(add), 5);
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index e3da20775..86e55b56a 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -1332,15 +1332,15 @@ template [[host_name("kernel_conv_project")]] kernel narrow_bf16_t kernel_narrow
+ 
+ // Project each half in its original K order. Round each normalized
+ // element before the tensor product, exactly as in kernel_ctl_project.
+-template<typename W, ushort N>
+-kernel void kernel_ctl_scaled_impl(
++template<typename W, ushort N, int Stride>
++static inline void ctl_project_scaled(
+         constant int & nt,
+         device const W * w,
+         device const float * scales,
+         device const float * current,
+         device const float * message,
+         device float * dst,
+-        uint2 gid [[threadgroup_position_in_grid]]) {
++        uint2 gid, uint message_index) {
+     using namespace mpp::tensor_ops;
+     constexpr int M = 16, K = 32;
+     const int row = gid.x*M;
+@@ -1360,7 +1360,7 @@ kernel void kernel_ctl_scaled_impl(
+             FOR_UNROLL (ushort i = 0; i < in.get_capacity(); ++i) {
+                 const auto a = in.get_multidimensional_index(i);
+                 const int t = min(row + (int)a[1], nt - 1);
+-                in[i] = x[t*2304 + k + a[0]] * scales[t*2 + side];
++                in[i] = x[t*2304 + k + a[0]] * scales[t*Stride + (side ? message_index : 0)];
+             }
+             FOR_UNROLL (ushort i = 0; i < wt.get_capacity(); ++i) {
+                 const auto a = wt.get_multidimensional_index(i);
+@@ -1377,9 +1377,65 @@ kernel void kernel_ctl_scaled_impl(
+     }
+ }
+ 
++template<typename W, ushort N>
++kernel void kernel_ctl_scaled_impl(
++        constant int & nt,
++        device const W * w,
++        device const float * scales,
++        device const float * current,
++        device const float * message,
++        device float * dst,
++        uint2 gid [[threadgroup_position_in_grid]]) {
++    ctl_project_scaled<W, N, 2>(nt, w, scales, current, message, dst, gid, 1);
++}
++
+ typedef decltype(kernel_ctl_scaled_impl<float, 16>) kernel_ctl_scaled_t;
+ template [[host_name("kernel_ctl_scaled")]] kernel kernel_ctl_scaled_t kernel_ctl_scaled_impl<float, 16>;
+ #if defined(GGML_METAL_HAS_BF16)
++kernel void kernel_ctl_qkv_scales(
++        constant float & eps,
++        device const float4 * a,
++        device const float4 * b,
++        device float * out,
++        constant int & nt,
++        uint2 group [[threadgroup_position_in_grid]],
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]],
++        ushort lane [[thread_index_in_simdgroup]]) {
++    threadgroup float sums[18];
++    device const float4 * row = group.x == 0 ? a : b + (group.x - 1)*576*nt;
++    const float4 v = row[group.y*576 + tid];
++    const float partial = simd_sum(dot(v,v));
++    if (lane == 0) {
++        sums[sg] = partial;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    const float norm = simd_sum(lane < 18 ? sums[lane] : 0.0f);
++    if (tid == 0) {
++        out[group.y*4 + group.x] = 1.0f/sqrt(norm/2304.0f + eps);
++    }
++}
++
++template<ushort N>
++kernel void kernel_ctl_qkv(
++        constant int & nt,
++        device const bfloat * wq,
++        device const float * scales,
++        device const float * current,
++        device const float * messages,
++        device float * dst,
++        device const bfloat * wk,
++        device const bfloat * wv,
++        uint3 gid [[threadgroup_position_in_grid]]) {
++    const auto w = gid.z == 0 ? wq : gid.z == 1 ? wk : wv;
++    ctl_project_scaled<bfloat, N, 4>(nt, w, scales, current, messages + gid.z*nt*2304,
++                                     dst + gid.z*nt*64, gid.xy, gid.z + 1);
++}
++
++typedef decltype(kernel_ctl_qkv<16>) ctl_qkv_t;
++template [[host_name("kernel_ctl_qkv_16")]] kernel ctl_qkv_t kernel_ctl_qkv<16>;
++template [[host_name("kernel_ctl_qkv_32")]] kernel ctl_qkv_t kernel_ctl_qkv<32>;
++
+ typedef decltype(kernel_ctl_scaled_impl<bfloat, 32>) kernel_ctl_scaled_bf16_t;
+ template [[host_name("kernel_ctl_scaled_bf16")]] kernel kernel_ctl_scaled_bf16_t kernel_ctl_scaled_impl<bfloat, 32>;
+ #endif
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 4e0adbfbb..cb1683a4e 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -604,6 +604,90 @@ static bool check_depth_mix(ggml_backend_t backend, int states, int queries, int
+     return true;
+ }
+ 
++// Exercise the shared input, distinct messages and all three output projections.
++// A retained rank-64 projection must remain readable outside the three controls.
++static bool check_grouped_controls(ggml_backend_t backend, int tokens, bool keep_middle) {
++    constexpr int E = 2304;
++    constexpr int R = 64;
++    ggml_context_ptr ctx(ggml_init({128*ggml_tensor_overhead() + ggml_graph_overhead_custom(128, false), nullptr, true}));
++    if (!ctx) {
++        return false;
++    }
++    auto * c = ctx.get();
++    auto * graph = ggml_new_graph_custom(c, 128, false);
++    auto * cur = ggml_new_tensor_2d(c, GGML_TYPE_F32, E, tokens);
++    auto * messages = ggml_new_tensor_3d(c, GGML_TYPE_F32, E, tokens, 4);
++    ggml_tensor * weights[6];
++    ggml_tensor * copies[6];
++    ggml_tensor * result[3];
++    ggml_tensor * middle = nullptr;
++    for (int i = 0; i < 3; ++i) {
++        auto * msg = ggml_view_2d(c, messages, E, tokens, messages->nb[1], i*messages->nb[2]);
++        auto * rows = ggml_concat(c, ggml_reshape_3d(c, cur, E, 1, tokens), ggml_reshape_3d(c, msg, E, 1, tokens), 1);
++        auto * norm = ggml_reshape_2d(c, ggml_rms_norm(c, rows, 1e-6f), 2*E, tokens);
++        weights[2*i] = ggml_new_tensor_2d(c, GGML_TYPE_F32, 2*E, R);
++        weights[2*i + 1] = ggml_new_tensor_2d(c, GGML_TYPE_F32, R, 2*E);
++        auto * h = ggml_mul_mat(c, weights[2*i], norm);
++        copies[2*i] = bf16_copy(c, h);
++        if (keep_middle && i == 1) {
++            middle = h;
++            ggml_set_output(middle);
++        }
++        auto * gf = ggml_mul_mat(c, weights[2*i + 1], h);
++        copies[2*i + 1] = bf16_copy(c, gf);
++        auto * gain = ggml_tanh(c, ggml_view_2d(c, gf, E, tokens, gf->nb[1], 0));
++        auto * forget = ggml_tanh(c, ggml_view_2d(c, gf, E, tokens, gf->nb[1], E*sizeof(float)));
++        ggml_build_forward_expand(graph, forget);
++        ggml_build_forward_expand(graph, gain);
++        result[i] = ggml_add(c, ggml_sub(c, cur, ggml_mul(c, forget, cur)), ggml_mul(c, gain, msg));
++        ggml_set_output(result[i]);
++        ggml_build_forward_expand(graph, result[i]);
++    }
++    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
++    if (!buffer) {
++        return false;
++    }
++    init(cur, 9, 147.33f);
++    init(messages, 27, 97.13f);
++    ggml_backend_tensor_memset(cur, 0, 0, E*sizeof(float));
++    for (int i = 0; i < 6; ++i) {
++        init(weights[i], 7 + i*11, i % 2 ? 131.77f : 1741.53f);
++        init_bf16_copy(weights[i], copies[i]);
++    }
++    const size_t count = size_t(E)*tokens;
++    std::vector<float> ref(3*count + (middle ? R*tokens : 0));
++    std::vector<float> test(ref.size());
++    const char * toggle = "GGML_METAL_INKLING_TRIPLE_OFF";
++    for (bool off : {true, false}) {
++        if (off) {
++            setenv(toggle, "1", 1);
++        } else {
++            unsetenv(toggle);
++        }
++        for (auto * t : result) {
++            ggml_backend_tensor_memset(t, 0xff, 0, ggml_nbytes(t));
++        }
++        if (middle) {
++            ggml_backend_tensor_memset(middle, 0xff, 0, ggml_nbytes(middle));
++        }
++        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
++            return false;
++        }
++        auto & values = off ? ref : test;
++        for (int i = 0; i < 3; ++i) {
++            ggml_backend_tensor_get(result[i], values.data() + i*count, 0, ggml_nbytes(result[i]));
++        }
++        if (middle) {
++            ggml_backend_tensor_get(middle, values.data() + 3*count, 0, ggml_nbytes(middle));
++        }
++    }
++    if (ref != test) {
++        std::fprintf(stderr, "Metal controller group mismatch at %d tokens, keep_middle=%d\n", tokens, keep_middle);
++        return false;
++    }
++    return true;
++}
++
+ static bool check_controller_input(ggml_backend_t backend, int tokens, bool keep_norm, bool compact = false) {
+     ggml_context_ptr ctx(ggml_init({32*ggml_tensor_overhead() + ggml_graph_overhead_custom(32, false), nullptr, true}));
+     if (!ctx) {
+@@ -1163,6 +1247,9 @@ int main() {
+             !check_attention(backend.get(), 4096, 1, false, 0, true) ||
+             !check_attention(backend.get(), 4352, 1, false, 1, true) ||
+             !check_attention(backend.get(), 37*64, 227) ||
++            !check_grouped_controls(backend.get(), 127, false) ||
++            !check_grouped_controls(backend.get(), 257, true) ||
++            !check_grouped_controls(backend.get(), 769, false) ||
+             !check_controller(backend.get(), 33, true) ||
+             !check_controller(backend.get(), 512, true) ||
+             !check_controller(backend.get(), 2033, true) ||
+-- 
+2.54.0 (Apple Git-157)
+
