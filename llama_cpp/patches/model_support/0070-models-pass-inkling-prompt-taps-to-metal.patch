@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 19:32:01 +1100
+Subject: [PATCH] models: pass Inkling prompt taps to the tiled Metal update
+
+Reuse the window-order projections for full-attention K and V on Metal
+with 32 or more tokens per sequence. Preserve rollback, capture, adapter
+and non-Metal fallbacks. GGML_METAL_INKLING_V12_OFF keeps the per-lag
+graph for comparisons.
+---
+ src/models/inkling2.cpp | 34 +++++++++++++++++++++++-----------
+ 1 file changed, 23 insertions(+), 11 deletions(-)
+
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index 43d120217..5bc124333 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -492,21 +492,25 @@ ggml_tensor * llama_model_inkling2::graph::convolve(
+ 
+     ggml_tensor * past = ggml_view_3d(ctx0, history, n_conv - 1, n_channels, n_seqs, history->nb[1], history->nb[2], offset*history->nb[1]);
+ 
+-    // without rollback slots or dynamic taps, one ssm_conv_update does the concat, the conv and the
++    // Without rollback slots one ssm_conv_update handles the concat, the conv and the
+     // next state; the store right after it lets a backend write that state straight into the cell.
+     // A one-row ubatch of a context with rollback has no slots to store either.
+-    // folded: dynamic holds the taps of one token in window order (see fold_taps()), so they add to the
+-    // weight of every channel of their head and the conv with the sum is the static conv plus every tap term
++    // Folded projections supply taps in window order. Only a single token can
++    // share them across the whole batch by adding them to the weights.
+     static const bool conv_update_off = getenv("INKLING_CONV_UPDATE") && getenv("INKLING_CONV_UPDATE")[0] == '0';
+-    if (!conv_update_off && (!dynamic || (folded && n_tokens == 1)) && !conv_store_has_slots(n_seq_tokens) && weight->type == GGML_TYPE_F32 && ggml_is_contiguous(weight)) {
+-        if (dynamic) {
++    const bool prompt_taps = folded && n_seq_tokens >= 32;
++    if (!conv_update_off && (!dynamic || (folded && n_tokens == 1) || prompt_taps) && !conv_store_has_slots(n_seq_tokens) && weight->type == GGML_TYPE_F32 && ggml_is_contiguous(weight)) {
++        if (dynamic && !prompt_taps) {
+             const int64_t n_heads = dynamic->ne[0]/n_conv;
+             weight = ggml_add(ctx0,
+                     ggml_reshape_3d(ctx0, weight,  n_conv, n_channels/n_heads, n_heads),
+                     ggml_reshape_3d(ctx0, dynamic, n_conv, 1,                  n_heads));
+             weight = ggml_reshape_2d(ctx0, weight, n_conv, n_channels);
+         }
+-        ggml_tensor * step = ggml_ssm_conv_update(ctx0, past, ggml_reshape_3d(ctx0, cur, n_channels, n_seq_tokens, n_seqs), weight, false);
++        ggml_tensor * x = ggml_reshape_3d(ctx0, cur, n_channels, n_seq_tokens, n_seqs);
++        ggml_tensor * step = prompt_taps
++            ? ggml_ssm_conv_update_ext(ctx0, past, x, weight, ggml_reshape_3d(ctx0, dynamic, dynamic->ne[0], n_seq_tokens, n_seqs), 1, false)
++            : ggml_ssm_conv_update(ctx0, past, x, weight, false);
+ 
+         const int64_t n_state = (n_conv - 1)*n_channels;
+         ggml_tensor * next = ggml_view_2d(ctx0, step, n_state, n_seqs,
+@@ -699,20 +703,28 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+             Rcur   = ggml_reshape_3d(ctx0, build_lora_mm(layer.attn_rel, inputs[0]), hparams.n_relative, n_head, n_tokens);
+             sinks  = ggml_reshape_3d(ctx0, build_lora_mm(layer.attn_sink_proj, inputs[0]), 1, n_head, n_tokens);
+         }
+-        // the taps of a one-token decode fold into the conv weight when the projection in window order is there
+-        // and convolve() takes its one-conv path (same conditions as there)
++        // The Metal four-tap prompt kernel distributes each channel across time tiles.
++        // Keep the unrolled graph on devices which walk a channel serially.
++        auto use_prompt_taps = [&]() {
++            if (ubatch.n_seq_tokens < 32 || hparams.n_shortconv_l_cache != 4 || cparams.receipt_capture ||
++                conv_store_has_slots(ubatch.n_seq_tokens) || getenv("LLAMA_CONV_STEP_EXT_DISABLE") ||
++                getenv("GGML_METAL_INKLING_V12_OFF") || getenv("GGML_METAL_PREFILL_OFF")) {
++                return false;
++            }
++            ggml_backend_dev_t dev = model.dev_layer(il);
++            return dev && strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "MTL") == 0;
++        };
+         auto fold_taps = [&](int j, const ggml_tensor * weight, ggml_tensor * proj) -> ggml_tensor * {
+             // the copy carries the projection's rows only: no adapter, scale or rotation that is keyed on it
+             if (!proj || !loras->empty() || get_weight_scale(proj) || get_input_scale(proj) || (hdmd && hdmd->rot.count(proj))) {
+                 return nullptr;
+             }
+             static const bool conv_update_off = getenv("INKLING_CONV_UPDATE") && getenv("INKLING_CONV_UPDATE")[0] == '0';
+-            // one token without rollback slots adds them to the weight itself, any other short batch hands them
+-            // to the conv step (see convolve())
++            // One token adds its taps directly to the weight. Larger batches pass them to the conv step.
+             const bool one_token = n_tokens == 1 && !conv_store_has_slots(ubatch.n_seq_tokens);
+             if (is_swa || il >= (int64_t) mi.conv_taps.size() ||
+                 conv_update_off || weight->type != GGML_TYPE_F32 || !ggml_is_contiguous(weight) ||
+-                (!one_token && !conv_step_ext(ubatch.n_seq_tokens, hparams.n_shortconv_l_cache, il))) {
++                (!one_token && !use_prompt_taps() && !conv_step_ext(ubatch.n_seq_tokens, hparams.n_shortconv_l_cache, il))) {
+                 return nullptr;
+             }
+             return mi.conv_taps[il][j];

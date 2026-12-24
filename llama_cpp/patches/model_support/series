@@ -66,4 +66,8 @@
 0066-models-inkling2-folds-the-conv-taps-of-a-one-token-d.patch
 0067-models-inkling2-runs-the-short-conv-of-a-verify-batch-as-one-step.patch
 0068-models-inkling2-lays-the-depth-mix-of-a-batch-out-by-query.patch
-0069-feat-kv-add-turbo4-value-cache-precision-on-metal.patch
+0069-models-keep-inkling-clips-with-cache-rotations.patch
+0070-models-pass-inkling-prompt-taps-to-metal.patch
+0071-models-vectorize-dense-prompt-position-inputs.patch
+0072-models-batch-reclaimed-kv-cache-ranges.patch
+0073-feat-kv-add-turbo4-value-cache-precision-on-metal.patch

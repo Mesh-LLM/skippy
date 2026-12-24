@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 20:26:00 +1100
+Subject: [PATCH] perf(metal): exchange NVFP4 fragments across four SIMD lanes
+
+Read all 16 packed bytes of a row together and convert its two
+scales once. Exchange the packed words and scale pair among the four
+lanes that own the same fragment row. Preserve the BF16 inputs,
+FP32 accumulators and SiTU ordering without caching a copy of weights.
+
+Use this for short expert tiles in the fused Apple10 path. Leave the
+cooperative kernel in place for large tiles and long prompts. Exercise
+the exchange directly against the original lane path at both prompt
+limits. GGML_METAL_INKLING_V16_OFF restores independent loads.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp          |  5 +-
+ ggml/src/ggml-metal/kernels/mul_mm_tensor.metal | 66 ++++++++++++++++++++-----
+ tests/test-skippy-prefill-metal.cpp             | 17 ++++++-
+ 3 files changed, 72 insertions(+), 16 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 0e811e3d1..9526e6a30 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3932,9 +3932,10 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 }
+                 dispatch(small, ne01/128);
+             };
++            const bool exchange = split_small_tiles && down && !getenv("GGML_METAL_INKLING_V16_OFF");
+             dispatch(pipeline, (ne01 + 63)/64);
+             if (split_small_tiles) {
+-                dispatch_small(down ? "kernel_expert_chain_pair" :
++                dispatch_small(exchange ? "kernel_expert_exchange_pair" : down ? "kernel_expert_chain_pair" :
+                     packed ? "kernel_expert_lanes_pair" : "kernel_expert_lanes_down");
+             }
+             if (down) {
+@@ -3954,7 +3955,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 auto pass = ggml_metal_library_get_pipeline_mul_mm_id(lib, down, true, false, true, true, tile_rows, false);
+                 dispatch(pass, ne01/64);
+                 if (split_small_tiles) {
+-                    dispatch_small("kernel_expert_chain_down");
++                    dispatch_small(exchange ? "kernel_expert_exchange_down" : "kernel_expert_chain_down");
+                 }
+             }
+         }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 2d7407006..b21c1c844 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -601,9 +601,29 @@ void dequantize_nvfp4_vec(device const block_nvfp4 * x, short il, thread type4x4
+     reg = (type4x4) tile;
+ }
+ 
++// The four lanes with the same y read one 32-weight row apiece. Each
++// word pairs the two K halves of a tensor fragment in its nibble planes.
++// Exchange odd/even words, then low/high pairs, to transpose the four
++// rows into the four words needed by each lane.
++static inline uint4 nvfp4_exchange_rows(device const uchar * bytes, ushort lane) {
++    const uint4 q = *(device const packed_uint4 *) bytes;
++    const uint2 lo = (q.xy & 0x0f0f0f0fu) | ((q.zw & 0x0f0f0f0fu) << 4);
++    const uint2 hi = ((q.xy >> 4) & 0x0f0f0f0fu) | (q.zw & 0xf0f0f0f0u);
++    const uint2 left  = uint2(lo.x, hi.x);
++    const uint2 right = uint2(lo.y, hi.y);
++    const uint2 keep = (lane & 1) ? right : left;
++    const uint2 peer = simd_shuffle_xor((lane & 1) ? left : right, 1);
++    const uint2 even = (lane & 1) ? peer : keep;
++    const uint2 odd  = (lane & 1) ? keep : peer;
++    const uint2 lower = uint2(even.x, odd.x);
++    const uint2 upper = uint2(even.y, odd.y);
++    const uint2 swap = simd_shuffle_xor((lane & 8) ? lower : upper, 8);
++    return (lane & 8) ? uint4(swap, upper) : uint4(lower, swap);
++}
++
+ // One simdgroup computes up to 32 routed rows and 32 columns without
+ // threadgroup staging. A SiTU tile pairs 16 gate columns with 16 up columns.
+-template <bool Pair, bool Chain = false>
++template <bool Pair, bool Chain = false, bool Exchange = false>
+ kernel void
+ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const char * weights, device const char * rows,
+                     device const uint * tiles, device const int * ids, device float * dst,
+@@ -639,19 +659,39 @@ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const cha
+         b[i] = 0;
+     }
+     for (int k = 0; k < K; k += 32) {
+-        FOR_UNROLL (int j = 0; j < 4; ++j) {
+-            const int ch = col + y + (Pair && j >= 2 ? args.ne0 / 2 + (j - 2) * 8 : j * 8);
+-            device const block_nvfp4 * w = (device const block_nvfp4 *)(weights + ch * args.nb01) + (k >> 6);
++        uint4 planes;
++        half2 row_scale;
++        if constexpr (Exchange) {
++            const int r = x/4;
++            const int ch = col + y + (Pair && r >= 2 ? args.ne0/2 + (r - 2)*8 : r*8);
++            device const block_nvfp4 * w = (device const block_nvfp4 *)(weights + ch*args.nb01) + (k >> 6);
+             const int sub = (k >> 4) & 2;
+-            const uint bits = *(device const uint *)(w->qs + sub * 8 + x);
+-            // Exchange one packed word to transpose the two 8-value nibble
+-            // planes into the low and high K halves of the matrix fragment.
+-            const uint other = simd_shuffle_xor(bits, 8);
+-            const uint a0 = x < 8 ? bits : (other >> 4);
+-            const uint a1 = x < 8 ? (other << 4) : bits;
+-            const uchar4 q = as_type<uchar4>((a0 & 0x0f0f0f0fU) | (a1 & 0xf0f0f0f0U));
++            planes = nvfp4_exchange_rows(w->qs + sub*8, lane);
+             const uchar2 scales2 = *(device const uchar2 *)(w->d + sub);
+-            const half2 factor = half2(ue4m3_to_fp32(scales2.x), ue4m3_to_fp32(scales2.y));
++            row_scale = half2(ue4m3_to_fp32(scales2.x), ue4m3_to_fp32(scales2.y));
++        }
++        FOR_UNROLL (int j = 0; j < 4; ++j) {
++            uchar4 q;
++            half2 factor;
++            if constexpr (Exchange) {
++                // Lane bits 0 and 3 select a row within the sharing group.
++                const ushort source = (lane & ~9) | (j & 1) | ((j & 2) << 2);
++                q = as_type<uchar4>(planes[j]);
++                factor = simd_shuffle(row_scale, source);
++            } else {
++                const int ch = col + y + (Pair && j >= 2 ? args.ne0 / 2 + (j - 2) * 8 : j * 8);
++                device const block_nvfp4 * w = (device const block_nvfp4 *)(weights + ch * args.nb01) + (k >> 6);
++                const int sub = (k >> 4) & 2;
++                const uint bits = *(device const uint *)(w->qs + sub * 8 + x);
++                // Exchange one packed word to transpose the two 8-value nibble
++                // planes into the low and high K halves of the matrix fragment.
++                const uint other = simd_shuffle_xor(bits, 8);
++                const uint a0 = x < 8 ? bits : (other >> 4);
++                const uint a1 = x < 8 ? (other << 4) : bits;
++                q = as_type<uchar4>((a0 & 0x0f0f0f0fU) | (a1 & 0xf0f0f0f0U));
++                const uchar2 scales2 = *(device const uchar2 *)(w->d + sub);
++                factor = half2(ue4m3_to_fp32(scales2.x), ue4m3_to_fp32(scales2.y));
++            }
+             FOR_UNROLL (int i = 0; i < 4; ++i) {
+                 const half2 v = factor * nvfp4_pairs[q[i]];
+                 right[4 * j + i] = bfloat(v.x);
+@@ -714,6 +754,8 @@ kernel_expert_lanes(constant ggml_metal_kargs_mul_mm_id & args, device const cha
+     }
+ }
+ typedef decltype(kernel_expert_lanes<true>) expert_lanes_t;
++template [[host_name("kernel_expert_exchange_pair")]] kernel expert_lanes_t kernel_expert_lanes<true, true, true>;
++template [[host_name("kernel_expert_exchange_down")]] kernel expert_lanes_t kernel_expert_lanes<false, true, true>;
+ template [[host_name("kernel_expert_chain_pair")]] kernel expert_lanes_t kernel_expert_lanes<true, true>;
+ template [[host_name("kernel_expert_chain_down")]] kernel expert_lanes_t kernel_expert_lanes<false, true>;
+ template [[host_name("kernel_expert_lanes_pair")]] kernel expert_lanes_t kernel_expert_lanes<true>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 784e62cef..508fa6d8e 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -226,10 +226,11 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+ // Mix small tiles with full tiles and tails of the same expert. Compare
+ // every output with the matching reference path for its weight format.
+ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int tokens,
+-                          bool chain = false, bool expose = false) {
++                          bool chain = false, bool expose = false, bool exchange = false) {
+     constexpr int slots = 8, experts = 128, channels = 2304;
+     const bool scaled = type == GGML_TYPE_NVFP4;
+-    const char * toggle = chain ? "GGML_METAL_INKLING_V10_OFF" :
++    const char * toggle = exchange ? "GGML_METAL_INKLING_V16_OFF" :
++                        chain ? "GGML_METAL_INKLING_V10_OFF" :
+                         tokens == 1 ? "GGML_METAL_INKLING_V8_OFF" :
+                         scaled ? "GGML_METAL_INKLING_V4_OFF" : "GGML_METAL_INKLING_V7_OFF";
+     const int k = pair ? 2304 : 1152;
+@@ -291,6 +292,16 @@ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int
+             seed = seed*1664525u + 1013904223u;
+             weights[i] = scaled && i%36 < 4 ? 24 + (seed >> 27) : seed >> 24;
+         }
++        if (exchange) {
++            // Give each half-block a different scale, including subnormals
++            // and the zero sentinel. The two nibble planes are independent.
++            for (size_t i = 0; i < weights.size(); i += 36) {
++                weights[i + 0] = uint8_t((i/36 + expert) % 8);
++                weights[i + 1] = uint8_t(8 + (i/36 + 5*expert) % 48);
++                weights[i + 2] = uint8_t(56 + (i/36 + 7*expert) % 16);
++                weights[i + 3] = (i/36)%2 ? 0x7f : 0x80;
++            }
++        }
+         if (!scaled) {
+             // Bound the FP16 scales and offsets, preserving random mantissas and codes.
+             for (size_t i = 0; i < weights.size(); i += ggml_type_size(type)) {
+@@ -592,6 +603,8 @@ int main() {
+             !check_decode_projection(backend.get(), 3072) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257) ||
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 257) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 128, true, false, true) ||
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 512, true, false, true) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257, true) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 513, true) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257, true, true) ||
