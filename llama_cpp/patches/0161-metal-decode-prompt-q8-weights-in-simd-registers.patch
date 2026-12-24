@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 23:40:00 +1100
+Subject: [PATCH] perf(metal): decode prompt Q8 weights in SIMD registers
+
+Use four independent SIMD groups for 32 input rows and 128 output
+columns. Decode Q8_0 weights directly into each group's right operand
+to avoid staging and barriers along the reduction dimension. Retain
+the original FP32 inputs, half weights, and FP32 accumulation.
+
+Restrict the kernel to contiguous Apple10 projection shapes used by
+Inkling. Exercise the dispatch threshold and partial row tiles against
+the generic path, selectable with GGML_METAL_INKLING_V35_OFF.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp          | 17 ++++++++-
+ ggml/src/ggml-metal/kernels/mul_mm_tensor.metal | 51 +++++++++++++++++++++++++
+ tests/test-skippy-prefill-metal.cpp             | 23 +++++++----
+ 3 files changed, 81 insertions(+), 10 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 7fd4c807b..8bdc9911a 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3415,9 +3415,18 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) &&
+             ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16 &&
+             !getenv("GGML_METAL_INKLING_V5_OFF");
++        const bool q8_prompt = props_dev->has_tensor && props_dev->gpu_family == 10 &&
++            ((ne00 == 2304 && (ne01 == 384 || ne01 == 1024 || ne01 == 3072)) || (ne00 == 3072 && ne01 == 2304)) &&
++            ne11 >= 128 && ne11 <= 65536 &&
++            op->src[0]->type == GGML_TYPE_Q8_0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
++            ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
++            ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) && ggml_is_contiguous(op) &&
++            ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16 &&
++            !getenv("GGML_METAL_INKLING_V35_OFF");
+         ggml_metal_pipeline_with_params pipeline;
+-        if (narrow) {
+-            const char * name = "kernel_ctl_project";
++        if (narrow || q8_prompt) {
++            const char * name = narrow ? "kernel_ctl_project" :
++                ne11 % 32 == 0 ? "kernel_q8_0_prompt_full" : "kernel_q8_0_prompt_tail";
+             pipeline = ggml_metal_library_get_pipeline(lib, name);
+             if (!pipeline.pipeline) {
+                 pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+@@ -3449,6 +3458,10 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+ 
++        if (q8_prompt) {
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + 31)/32, ne01/128, 1, 32, 4, 1);
++            return 1;
++        }
+         if (narrow) {
+             ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + 15)/16, 64/16, 1, 32, 1, 1);
+             return 1;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index de1d34073..011ad5c77 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -14,6 +14,57 @@ constant int32_t FC_mul_mm_id_nr1       [[function_constant(FC_MUL_MM + 8)]];
+ constant bool    FC_mul_mm_id_scale     [[function_constant(FC_MUL_MM + 9)]];
+ constant bool    FC_mul_mm_id_situ      [[function_constant(FC_MUL_MM + 10)]];
+ 
++// Four SIMD groups read the same 32 input rows. Each group decodes
++// 32 Q8_0 columns directly into its right operand. Apple10 assigns
++// each lane four consecutive values in each 16-wide half of a block.
++template<bool Full>
++kernel void kernel_q8_0_prompt(
++        constant ggml_metal_kargs_mul_mm & args,
++        device const block_q8_0 * weights,
++        device float * input,
++        device float * dst,
++        uint2 group [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    using namespace mpp::tensor_ops;
++    const int row = group.x*32;
++    const int col = (group.y*4 + sg)*32;
++    const int live = Full ? 32 : min(args.ne1 - row, 32);
++    const int x = (lane & 1)*4 + (lane & 8);
++    const int y = ((lane >> 1) & 3) + ((lane & 16) >> 2);
++    const int k = args.ne00;
++    const int n = args.ne0;
++
++    matmul2d<matmul2d_descriptor(32, 32, 32, false, true, true, matmul2d_descriptor::mode::multiply_accumulate),
++             execution_simdgroup> mm;
++    auto a = mm.get_left_input_cooperative_tensor<float, half, float>();
++    auto b = mm.get_right_input_cooperative_tensor<float, half, float>();
++    auto acc = mm.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++    FOR_UNROLL (int i = 0; i < 32; ++i) {
++        acc[i] = 0.0f;
++    }
++    for (int t = 0; t < k; t += 32) {
++        FOR_UNROLL (int j = 0; j < 4; ++j) {
++            device const block_q8_0 * w = weights + (col + y + 8*j)*(k/32) + t/32;
++            FOR_UNROLL (int z = 0; z < 2; ++z) {
++                const float4 q = float4(*(device const packed_char4 *)(w->qs + x + z*16));
++                const half4 values = half4(q*float(w->d));
++                FOR_UNROLL (int i = 0; i < 4; ++i) {
++                    b[j*4 + z*16 + i] = values[i];
++                }
++            }
++        }
++        auto rows = tensor(input + row*k + t, dextents<int, 2>(32, live), array<int, 2>{1, k});
++        mm.run(rows, b, acc);
++    }
++    auto out = tensor(dst + row*n + col, dextents<int, 2>(32, live), array<int, 2>{1, n});
++    acc.store(out);
++}
++
++typedef decltype(kernel_q8_0_prompt<true>) q8_0_prompt_t;
++template [[host_name("kernel_q8_0_prompt_full")]] kernel q8_0_prompt_t kernel_q8_0_prompt<true>;
++template [[host_name("kernel_q8_0_prompt_tail")]] kernel q8_0_prompt_t kernel_q8_0_prompt<false>;
++
+ // each block_q contains 16*nl weights
+ template<
+     typename SA, typename SB,
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 2a0c68fe5..544917527 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -516,15 +516,15 @@ static bool check_projection(ggml_backend_t backend) {
+     return true;
+ }
+ 
+-static bool check_decode_projection(ggml_backend_t backend, int width) {
++static bool check_q8_projection(ggml_backend_t backend, int width, int cols, int rows) {
+     ggml_context_ptr ctx(ggml_init({16*ggml_tensor_overhead() + ggml_graph_overhead_custom(16, false), nullptr, true}));
+     if (!ctx) {
+         return false;
+     }
+     auto * c = ctx.get();
+     auto * graph = ggml_new_graph_custom(c, 16, false);
+-    auto * w = ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, width, 130);
+-    auto * x = ggml_new_tensor_1d(c, GGML_TYPE_F32, width);
++    auto * w = ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, width, cols);
++    auto * x = ggml_new_tensor_2d(c, GGML_TYPE_F32, width, rows);
+     auto * out = ggml_mul_mat(c, w, x);
+     ggml_build_forward_expand(graph, out);
+     ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
+@@ -538,11 +538,12 @@ static bool check_decode_projection(ggml_backend_t backend, int width) {
+     }
+     ggml_backend_tensor_set(w, weights.data(), 0, weights.size());
+     std::vector<float> reference(ggml_nelements(out)), result(reference.size());
++    const char * flag = rows == 1 ? "GGML_METAL_INKLING_V8_OFF" : "GGML_METAL_INKLING_V35_OFF";
+     for (bool off : { true, false }) {
+         if (off) {
+-            setenv("GGML_METAL_INKLING_V8_OFF", "1", 1);
++            setenv(flag, "1", 1);
+         } else {
+-            unsetenv("GGML_METAL_INKLING_V8_OFF");
++            unsetenv(flag);
+         }
+         ggml_backend_tensor_memset(out, 0xff, 0, ggml_nbytes(out));
+         if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
+@@ -551,7 +552,7 @@ static bool check_decode_projection(ggml_backend_t backend, int width) {
+         ggml_backend_tensor_get(out, off ? reference.data() : result.data(), 0, ggml_nbytes(out));
+     }
+     if (result != reference) {
+-        std::fprintf(stderr, "Metal Q8_0 decode mismatch at width %d\n", width);
++        std::fprintf(stderr, "Metal Q8_0 projection mismatch at %dx%d rows=%d\n", width, cols, rows);
+         return false;
+     }
+     return true;
+@@ -717,8 +718,14 @@ int main() {
+             !check_token_cache(backend.get()) || !check_projection(backend.get()) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1) ||
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 1) ||
+-            !check_decode_projection(backend.get(), 2304) ||
+-            !check_decode_projection(backend.get(), 3072) ||
++            !check_q8_projection(backend.get(), 2304, 130, 1) ||
++            !check_q8_projection(backend.get(), 3072, 130, 1) ||
++            !check_q8_projection(backend.get(), 2304, 384, 127) ||
++            !check_q8_projection(backend.get(), 2304, 384, 128) ||
++            !check_q8_projection(backend.get(), 2304, 1024, 129) ||
++            !check_q8_projection(backend.get(), 2304, 3072, 512) ||
++            !check_q8_projection(backend.get(), 3072, 2304, 2033) ||
++            !check_q8_projection(backend.get(), 2304, 3072, 2048) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 257) ||
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 257) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 128, true, false, "GGML_METAL_INKLING_V16_OFF") ||
