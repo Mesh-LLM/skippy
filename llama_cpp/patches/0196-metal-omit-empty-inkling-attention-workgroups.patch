@@ -1,0 +1,245 @@
+From ee9bdfdab013fd16ae5e4077ee88b86423740189 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 23:51:17 +1300
+Subject: [PATCH] perf(metal): omit empty Inkling attention workgroups on short
+ prompts
+
+Issue only the 8 or 16 groups that can access keys for a single
+sequence with 256 or 512 cache positions. Keep the 32-block stride
+and scratch layout. Fill inactive SIMD lanes with the original
+empty partials in a dedicated reduction so that the full grid and
+single-token kernels stay unchanged.
+
+Compare short Q8 attention with the full grid, including sink-only
+rows, the final cache position, partial query tiles and fallbacks.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp |  5 +++--
+ ggml/src/ggml-metal/ggml-metal-device.h   |  3 ++-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 16 ++++++++++----
+ ggml/src/ggml-metal/kernels/fa_aux.metal  | 19 ++++++++++++----
+ tests/test-skippy-prefill-metal.cpp       | 27 ++++++++++++++++++-----
+ 5 files changed, 54 insertions(+), 16 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 6aaf03420..638115b7b 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2407,13 +2407,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+         ggml_metal_library_t lib,
+         const ggml_tensor * op,
+         int32_t dv,
+-        int32_t nwg) {
++        int32_t nwg,
++        bool compact) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+ 
+     char base[256];
+     char name[256];
+ 
+-    snprintf(base, 256, "kernel_flash_attn_ext_vec_reduce");
++    snprintf(base, 256, "%s", compact ? "kernel_flash_attn_ext_mrow_reduce_short" : "kernel_flash_attn_ext_vec_reduce");
+     snprintf(name, 256, "%s_dv=%d_nwg=%d", base, dv, nwg);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index caca1478e..e0ac7b2d7 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -285,7 +285,8 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_att
+         ggml_metal_library_t lib,
+         const struct ggml_tensor * op,
+         int32_t dv,
+-        int32_t nwg);
++        int32_t nwg,
++        bool compact);
+ 
+ // MTLResidencySet wrapper
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index bbb512b9d..c1b772a64 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -5244,7 +5244,15 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         GGML_ASSERT(ne01*ne02*ne03 == ne1*ne2*ne3);
+         GGML_ASSERT((uint64_t) ne1*ne2*ne3 <= (1u << 31));
+ 
++        // The producer strides by 32 blocks, each covering 32 keys. With
++        // one sequence the unused tail of the Z grid can be omitted without
++        // changing either the scratch layout or the work of any live group.
+         const int32_t nwg = mrow_nwg;
++        const bool compact = ne03 == 1 && ne02 == 24 && ne12 == 8 && ne01 >= 4 && ne01 <= 16 &&
++            (ne11 == 256 || ne11 == 512) && has_mask && has_sinks && has_ibias &&
++            op->src[1]->type == GGML_TYPE_Q8_0 && op->src[2]->type == GGML_TYPE_Q8_0 &&
++            !getenv("GGML_METAL_INKLING_SHORT_ATTN_OFF");
++        const int32_t active = compact ? int32_t(ne11/32) : nwg;
+ 
+         ggml_metal_kargs_flash_attn_ext_mrow args = {
+             /*.ne01          =*/ ne01,
+@@ -5289,7 +5297,7 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+ 
+         ggml_metal_encoder_set_threadgroup_memory_size(enc, mrow.smem, 0);
+ 
+-        ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + mrow.nrpt - 1)/mrow.nrpt, ne12, ne03*nwg, 32, 4*mrow.W, 1);
++        ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + mrow.nrpt - 1)/mrow.nrpt, ne12, ne03*active, 32, 4*mrow.W, 1);
+ 
+         // sync the 2 kernels
+         ggml_metal_op_concurrency_reset(ctx);
+@@ -5302,14 +5310,14 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+                 nrows,
+             };
+ 
+-            auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg);
++            auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg, compact);
+ 
+             ggml_metal_encoder_set_pipeline(enc, pipeline0);
+             ggml_metal_encoder_set_bytes   (enc, &args0, sizeof(args0), 0);
+             ggml_metal_encoder_set_buffer  (enc, bid_tmp, 1);
+             ggml_metal_encoder_set_buffer  (enc, bid_dst, 2);
+ 
+-            ggml_metal_encoder_dispatch_threadgroups(enc, nrows, 1, 1, 32*nwg, 1, 1);
++            ggml_metal_encoder_dispatch_threadgroups(enc, nrows, 1, 1, 32*active, 1, 1);
+         }
+ 
+         return 1;
+@@ -6153,7 +6161,7 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+                     nrows,
+                 };
+ 
+-                auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg);
++                auto pipeline0 = ggml_metal_library_get_pipeline_flash_attn_ext_vec_reduce(lib, op, ne20, nwg, false);
+ 
+                 ggml_metal_encoder_set_pipeline(enc, pipeline0);
+                 ggml_metal_encoder_set_bytes   (enc, &args0, sizeof(args0), 0);
+diff --git a/ggml/src/ggml-metal/kernels/fa_aux.metal b/ggml/src/ggml-metal/kernels/fa_aux.metal
+index 6b02380ae..40390ffe8 100644
+--- a/ggml/src/ggml-metal/kernels/fa_aux.metal
++++ b/ggml/src/ggml-metal/kernels/fa_aux.metal
+@@ -407,12 +407,14 @@ kernel void kernel_flash_attn_ext_vec_idx(
+ constant int32_t FC_flash_attn_ext_vec_reduce_DV  [[function_constant(FC_FLASH_ATTN_EXT_VEC_REDUCE + 0)]];
+ constant int32_t FC_flash_attn_ext_vec_reduce_NWG [[function_constant(FC_FLASH_ATTN_EXT_VEC_REDUCE + 1)]];
+ 
++template <bool Compact>
+ kernel void kernel_flash_attn_ext_vec_reduce(
+         constant ggml_metal_kargs_flash_attn_ext_vec_reduce & args,
+         device  const char * htmp,
+         device        char * dst,
+         uint   tgpig[[threadgroup_position_in_grid]],
+         ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgptg[[simdgroups_per_threadgroup]],
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+ #define NWG (FC_flash_attn_ext_vec_reduce_NWG)
+ #define DV  (FC_flash_attn_ext_vec_reduce_DV)
+@@ -423,8 +425,13 @@ kernel void kernel_flash_attn_ext_vec_reduce(
+ 
+     device const float  * ss    = (device const float  *) htmp + (uint64_t)args.nrows*DV*NWG;
+ 
+-    float S = ss[rid*(2*NWG) + 2*iwg + 0];
+-    float M = ss[rid*(2*NWG) + 2*iwg + 1];
++    // One SIMD group per dispatched partial. Keep all 32 lanes in the
++    // original reduction order, substituting the empty-group values for
++    // skipped lanes. Their scratch slots may contain data from a prior op.
++    const short groups = Compact ? sgptg : NWG;
++    const bool valid = !Compact || iwg < groups;
++    float S = valid ? ss[rid*(2*NWG) + 2*iwg + 0] : 0.0f;
++    float M = valid ? ss[rid*(2*NWG) + 2*iwg + 1] : -FLT_MAX/2;
+ 
+     const float m  = simd_max(M);
+     const float ms = exp(M - m);
+@@ -437,8 +444,8 @@ kernel void kernel_flash_attn_ext_vec_reduce(
+     device const float4 * htmp4 = (device const float4 *) htmp + rid*DV4*NWG;
+     device       float4 * dst4  = (device       float4 *) dst  + rid*DV4;
+ 
+-    for (short i = sgitg; i < DV4; i += NWG) {
+-        const float4 v = simd_sum(htmp4[i*NWG + iwg]*ms);
++    for (short i = sgitg; i < DV4; i += groups) {
++        const float4 v = simd_sum(valid ? htmp4[i*NWG + iwg]*ms : float4(0.0f));
+ 
+         if (iwg == 0) {
+             dst4[i] = v*S;
+@@ -449,6 +456,10 @@ kernel void kernel_flash_attn_ext_vec_reduce(
+ #undef DV
+ }
+ 
++typedef decltype(kernel_flash_attn_ext_vec_reduce<false>) fa_reduce_t;
++template [[host_name("kernel_flash_attn_ext_vec_reduce")]]        kernel fa_reduce_t kernel_flash_attn_ext_vec_reduce<false>;
++template [[host_name("kernel_flash_attn_ext_mrow_reduce_short")]] kernel fa_reduce_t kernel_flash_attn_ext_vec_reduce<true>;
++
+ // Few-row flash attention that reads the K/V cache once for all query rows.
+ //
+ // A small batch (a speculative verify of 2-16 rows) over a long cache is bound by the K/V reads
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 4f51d850a..a1c8b6bce 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -166,7 +166,7 @@ static bool check_controller(ggml_backend_t backend, int tokens, bool compact =
+ 
+ // A regular tile, a constant bucket (with a nonzero last weight row),
+ // a hole, a nonzero mask, an empty tile and a partial final query group.
+-enum class mask_test { single, repeated, overwritten };
++enum class mask_test { single, repeated, overwritten, short_grid };
+ 
+ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false, int cache_writes = 0, bool exchange = false, bool compact = false,
+                             mask_test masks = mask_test::single) {
+@@ -179,8 +179,9 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     auto * graph = ggml_new_graph_custom(c, 64, false);
+     auto * q = ggml_new_tensor_3d(c, GGML_TYPE_F32, 128, queries, heads);
+     const bool decode = queries == 1;
+-    const bool repeated = masks != mask_test::single;
+-    auto * k = ggml_new_tensor_3d(c, decode || repeated ? GGML_TYPE_Q8_0 : GGML_TYPE_F16, 128, keys, 8);
++    const bool short_grid = masks == mask_test::short_grid;
++    const bool repeated = masks == mask_test::repeated || masks == mask_test::overwritten;
++    auto * k = ggml_new_tensor_3d(c, decode || repeated || short_grid ? GGML_TYPE_Q8_0 : GGML_TYPE_F16, 128, keys, 8);
+     auto * v = ggml_dup_tensor(c, k);
+     auto * mask = ggml_new_tensor_2d(c, GGML_TYPE_F16, keys, queries);
+     auto * bins = ggml_new_tensor_2d(c, GGML_TYPE_I32, keys, queries);
+@@ -283,7 +284,7 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+         }
+         init(gate->src[1], 11);
+     }
+-    if (decode || repeated) {
++    if (decode || repeated || short_grid) {
+         for (auto * t : { k, v, gate ? gate->src[0] : nullptr }) {
+             if (!t) {
+                 continue;
+@@ -313,6 +314,14 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+                 m[at] = ggml_fp32_to_fp16((j%37 == 0 || (exchange && j >= 1024 && j < 2048)) ? -INFINITY : j%11 == 0 ? -0.375f : 0.0f);
+                 continue;
+             }
++            if (short_grid) {
++                // Include a sink-only row, the final key alone, a masked
++                // interior block and rows with all groups contributing.
++                indices[at] = (j + 7*i)%1025;
++                const bool hidden = i == 0 || (i == 1 && j != keys - 1) || (i == 2 && j/32 == 3);
++                m[at] = ggml_fp32_to_fp16(hidden ? -INFINITY : j%7 == 0 ? -0.375f : 0.0f);
++                continue;
++            }
+             if (keys > 2048) {
+                 // More blocks than lanes, with empty, disjoint and single
+                 // block windows. Include a partial final query tile.
+@@ -343,7 +352,8 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     ggml_backend_tensor_set(bins, indices.data(), 0, ggml_nbytes(bins));
+     std::vector<float> reference;
+     std::vector<uint8_t> reference_cache;
+-    const char * flag = repeated ? "GGML_METAL_INKLING_MASK_REUSE_OFF" :
++    const char * flag = short_grid ? "GGML_METAL_INKLING_SHORT_ATTN_OFF" :
++                        repeated ? "GGML_METAL_INKLING_MASK_REUSE_OFF" :
+                         compact ? "GGML_METAL_INKLING_COMPACT_REL_OFF" :
+                         exchange ? "GGML_METAL_INKLING_Q8_EXCHANGE_OFF" :
+                         gated ? "GGML_METAL_INKLING_PREFILL_GRID_OFF" :
+@@ -1304,6 +1314,13 @@ int main() {
+             !check_moe_conv(backend.get(), false) || !check_moe_conv(backend.get(), true) ||
+             !check_token_clips(backend.get(), false) || !check_token_clips(backend.get(), true) ||
+             !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
++            !check_attention(backend.get(), 256, 3, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 4, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 8, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 256, 13, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 512, 16, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 768, 16, false, 0, false, false, mask_test::short_grid) ||
++            !check_attention(backend.get(), 512, 17, false, 0, false, false, mask_test::short_grid) ||
+             !check_attention(backend.get(), 2048, 257) ||
+             !check_attention(backend.get(), 1024, 145, false, 0, false, true) ||
+             !check_attention(backend.get(), 2048, 257, true, 0, false, true) ||
+-- 
+2.54.0 (Apple Git-157)
+
