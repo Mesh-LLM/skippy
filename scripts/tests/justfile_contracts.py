@@ -17,8 +17,8 @@ class TestChangedRecipe(unittest.TestCase):
         sandbox = tempfile.TemporaryDirectory()
         self.addCleanup(sandbox.cleanup)
         self.root = Path(sandbox.name) / "checkout"
-        for path in ("Justfile", "ci/automation.just", "ci/inference.just",
-                     "scripts/lib/macos-deployment-target.txt"):
+        modules = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "ci").glob("*.just"))
+        for path in ("Justfile", *modules, "scripts/lib/macos-deployment-target.txt"):
             target = self.root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, target)

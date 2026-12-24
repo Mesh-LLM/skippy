@@ -1,0 +1,211 @@
+---
+title: "Build a model-specific engine"
+description: "Run the CPU example, write a loader for a new model file, and package a versioned Skippy engine."
+---
+
+# Build a model-specific engine
+
+A Skippy engine is a standalone program that opens a particular set of
+model files and runs them on compatible hardware. Each engine declares
+the exact model revisions, execution profiles and device requirements
+it supports.
+
+Write an engine when a new format needs its own parser, tokenizer,
+memory layout or kernels. The host can choose among compatible programs
+without embedding all of their dependencies. A new model revision with
+the same loader usually needs only another verified artifact entry
+and a qualification run.
+
+## Try a complete loader on your CPU
+
+From the root of a Skippy source checkout, run the table example's
+tests and print the compatibility descriptor.
+
+```sh
+just with-lld cargo test --locked -p skippy-engine-table
+just with-lld cargo run --quiet --locked -p skippy-engine-table -- --describe
+```
+
+The example reads a tiny UTF-8 file in its own `sktbl1` format. It
+matches the prompt `hello` and streams the answer `world`. Each Unicode
+scalar is a token. Counting, output limits and usage all use the same
+rule. The tests use the fixture in
+`crates/skippy-engine-table/fixtures/english.sktbl`. No weights,
+accelerator or separate inference service are needed.
+
+## Start with a format and an artifact
+
+A format ID identifies a layout. An engine ID identifies a program.
+A model ID identifies a model in its tokenizer and template context.
+A weights ID identifies the exact bytes of one artifact. They can
+change independently.
+
+| Change | What to update |
+| --- | --- |
+| Another file with the same model and layout | Add its full weights digest paired with the same model ID after checking the revision |
+| A new layout | Version the format, implement a parser and validate every shape, offset and length |
+| Different kernels for another device | Register a second engine for the same model digest with its own hardware checks |
+| A verified alternative execution policy | Add a named profile if it works under the same hardware and model constraints |
+
+Define a versioned prefix at offset zero. Hash the complete file,
+including any tokenizer, scale tables, quantization metadata and template.
+A host can compare just the prefix before doing a full read. A matching
+prefix is never enough to establish an exact match.
+
+In the table fixture the seven prefix bytes are `534b54424c310a`
+(`SKTBL1` and a newline). The weights ID includes all the data rows.
+Changing a single answer changes the digest. Register the new revision
+only if its parser and output tests pass.
+
+## Implement the adapter
+
+Run `just engine-new myformat` in a clean checkout. This creates a
+private crate called `skippy-engine-myformat` and adds a development
+entry to `ci/engines.json`. Run
+`just with-lld cargo check -p skippy-engine-myformat` to update the
+lockfile, then `just with-lld cargo test --locked -p skippy-engine-myformat`.
+At this point you have a second, independent copy of the CPU example.
+
+1. Replace the sample reader and fixtures with your own. Preserve the
+   contract with the host and adapt the tests to the new model.
+2. Define a descriptor. The `--describe` command must work before any
+   access to a device, credentials or model file. Keep the default
+   profile in the list of supported profiles.
+3. Implement `Adapter::load`. Open the file once. Check that it is a
+   regular file, enforce size limits, verify header and digest, parse
+   the layout and use that same opened file for inference.
+4. For an accelerator, verify its stable identifier and ordinal in
+   the visible device set. Check the actual device name, architecture,
+   driver, image and available memory before uploading the model.
+5. Implement the backend using the same tokenizer and prompt template
+   for counts and generation. Honor cancellation and return the real
+   finish reason and usage. Pass `Loaded::new` an owner that implements
+   `BackendOwner`. Its `state` returns `Failed` once no later request
+   can succeed. Its `close` stops admission, cancels outstanding work
+   and joins the owner within the 45 second shutdown limit.
+6. Return `skippy_engine::run(adapter)` from the entry point. The SDK
+   owns command parsing, input framing and the job lifecycle. The
+   worker has private pipes and opens no port.
+
+The first GPU implementation is in `crates/skippy-engine-ninfer`.
+It demonstrates a different format, device checks and a resident
+owner with embedded PTX. Start from the smaller CPU example when
+writing a new loader. Keep format-specific code in the adapter.
+
+## Register a build
+
+Edit the new entry in `ci/engines.json`. For a manually created Rust
+adapter, start from `table-example-cpu`. Use the same ID as your descriptor, the
+Cargo package, binary name and features, a path to the checked-in
+descriptor, a build recipe and the list of supported host targets.
+If the worker contains code from another project, set `notice` to a
+text file that credits it. The package's `LICENSE` then includes it.
+Start with `release` set to `false`.
+
+A host such as `linux-x86_64` identifies the operating system and CPU
+architecture on which the worker runs. Its descriptor identifies the
+hardware on which it computes. For example, the NInfer worker runs on
+Linux x86-64 and requires an RTX 5090. It also pins an embedded device
+image and enables a feature for the CUDA backend.
+
+A worker with its own device code needs a recipe that produces the image.
+Add one entry to `scripts/lib/engine_recipes.py` with the producer
+command, output path, input files, environment names and toolchain. The
+source guide `docs/design/SKIPPY_ENGINE_AUTHORING.md` lists every file
+to change and shows an example registration.
+
+MeshLLM selects CPU and CUDA engines today. CUDA is the only accelerator
+with a complete hardware identity. You can build and verify a ROCm,
+Metal or Vulkan package, but no device matches it yet.
+
+Check the registry with `just engine-check` and list local targets with
+`just engine-host`. After committing the adapter and its fixtures, build
+from the clean checkout. This example is for Linux x86-64. On Apple
+silicon, replace `linux-x86_64` with `macos-aarch64` in the filename.
+
+```sh
+just engine-build table-example-cpu
+just engine-verify dist/engines/skippy-engine-table-example-cpu-linux-x86_64.tar.gz
+```
+
+The build selects the binary that Cargo produced for the registered
+package, calls `--describe`, and compares its output byte for byte
+with the fixture. Include the final newline when you generate it.
+It writes an archive and a SHA-256 sidecar under `dist/engines/`.
+
+## Check the package and the model
+
+Run the package verifier before installing anything. It checks the
+archive structure, target, source identity and content hashes without
+running a packaged program. Keep the checksum with the original archive.
+Get the expected digest through a source you trust. An executable runs
+with the operator's privileges.
+
+Before enabling a release entry, qualify it with the exact model file
+and device. Check known prompts against a frozen reference. Verify
+output text, token IDs, usage and termination, cancellation followed by
+a new request, and clean shutdown. Save the source revision, compiler,
+archive and executable hashes, model identity, device UUID and driver
+version with the result.
+
+Keep timing and correctness evidence separate. For optimization work,
+also follow the [performance procedure](/contributing/#investigate-inference-performance-with-inferencekit).
+Measure model loading, prefill, time to first token and generation on
+matched inputs. A build check cannot establish hardware compatibility.
+
+## Distribute an engine
+
+Enable `release` in the registry after qualification. The common CI
+workflow builds registered workers on the supported host. The initial
+release target is Linux x86-64. Check that a producer exists for every
+target you select. Keep development examples out of the release. Set
+`release` back to `false` to withdraw an engine from later releases.
+
+Record the tested executable in `ci/engine-qualifications.json`. The
+release notes call an engine device qualified only when the packaged
+executable has the recorded digest. Otherwise they say that device
+qualification is pending for that build. A version bump changes the
+executable, so test the build of the version you intend to release.
+
+Release preparation checks each archive and its checksum against the
+candidate commit and registry. The publisher distributes those bytes
+with a catalog named `engines.json`. This catalog gives a host enough
+information to find compatible packages before downloading a program.
+Its entries include the descriptor, provenance, download URL, size and
+SHA-256. An operator must still trust the publisher and explicitly
+install the chosen package. The model file stays separate. When it is
+published on Hugging Face, the descriptor's `source` names its
+repository, commit, file and size, so a host can fetch it by name and
+check it against the model's digest.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| A file with the right extension fails to match | Compare the magic bytes and the entire SHA-256 with the descriptor. Renaming a file does not change either |
+| The build reports a missing toolchain or component | Run `just engine-toolchains`. It installs what each registered recipe pins |
+| A valid package matches no device | Check the backend. MeshLLM detects a complete identity only for CUDA devices |
+| An engine is available but cannot load | Verify the installed target, visible device ID, architecture, driver and live free memory |
+| The host rejects readiness | Compare model, profile, capacity and device evidence and the actual embedded image digest with the installed package |
+| Generation fails on a setting | Check whether the engine implements that option. V1 cannot execute a split stage or accept more than one active request |
+| A check passes locally but the release rejects the archive | Check the committed source, registered target and release flag. A local tree receipt is only valid for development |
+
+## Reference
+
+| Value | V1 rule |
+| --- | --- |
+| Schema, protocol | Both must be 1 |
+| Compatibility lookup | Read a 4 to 64 byte prefix, then verify the exact file digest |
+| Profiles | 1 to 32 stable IDs with an explicit default |
+| Model list | 1 to 256 distinct whole-file digests per engine |
+| Model source | Optional. One file at one commit of a Hugging Face repository, with its size |
+| Program arguments | `--describe` for one descriptor, `--stdio` for one private session |
+| Required operations | Text chat, completion, chat token count, streaming and greedy decoding |
+| Optional capabilities | Raw tokens, sampling and stop strings, declared individually |
+| Package contents | `engine.json`, `provenance.json`, `engine` and `LICENSE` |
+| Descriptor limit | 64 KiB |
+| Protocol frame | A JSON object of at most 4 MiB followed by one LF |
+
+For the full contract, read `docs/design/SKIPPY_ENGINE_V1.md` in the
+Skippy source checkout. The [contribution guide](/contributing/) covers
+the test and review workflow.

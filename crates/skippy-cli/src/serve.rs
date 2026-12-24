@@ -106,6 +106,10 @@ pub(crate) fn validate(args: &ServeCommandArgs) -> Result<()> {
 fn validate_public_settings(args: &ServeOpenAiArgs) -> Result<()> {
     if let Some(model) = args.model.as_deref() {
         skippy_commands::models::reject_safetensors_model_ref(model)?;
+        skippy_commands::models::reject_ninfer_model_ref(model)?;
+    }
+    if let Some(path) = args.model_path.as_deref() {
+        skippy_commands::models::reject_ninfer_model_ref(&path.to_string_lossy())?;
     }
     args.settings.tuning(args.openai_guardrails)?;
     let mut stage = skippy_protocol::StageConfig::default();

@@ -1,7 +1,8 @@
 use super::formatters::{
     DownloadRenderInput, InstalledRow, JsonFormatter, ModelsFormatter, SearchFormatter,
-    capabilities_json, catalog_model_capabilities, fit_code_for_size_label, format_installed_size,
-    huggingface_cache_dir, local_capacity_json, model_kind_code, print_json,
+    capabilities_json, catalog_model_capabilities, fit_code_for_size_label, fit_size_label,
+    format_generates_text, format_installed_size, huggingface_cache_dir, local_capacity_json,
+    model_kind_code, print_json,
 };
 use crate::models::search::{search_catalog_json_payload, search_huggingface_json_payload};
 use crate::models::storage::remote_catalog;
@@ -21,10 +22,7 @@ fn show_payload(details: &ModelDetails, variants: Option<&[ModelDetails]>) -> Va
         "type": model_kind_code(details.kind),
         "source": details.source,
         "size": details.size_label,
-        "fit": details
-            .size_label
-            .as_deref()
-            .and_then(fit_code_for_size_label),
+        "fit": fit_size_label(details).and_then(fit_code_for_size_label),
         "description": details.description,
         "draft": details.draft,
         "capabilities": capabilities_json(details.capabilities),
@@ -177,8 +175,7 @@ impl ModelsFormatter for JsonFormatter {
             .iter()
             .map(|row| {
                 let mut capabilities = capabilities_json(row.capabilities);
-                capabilities["text"] =
-                    (row.format == skippy_model_artifact::ModelFormat::Gguf).into();
+                capabilities["text"] = format_generates_text(row.format).into();
                 json!({
                     "name": row.name,
                     "type": row.format,
@@ -283,6 +280,28 @@ mod tests {
     use crate::models::formatters::DownloadRenderInput;
     use skippy_model_hf::capabilities::ModelCapabilities;
     use std::path::Path;
+
+    #[test]
+    fn a_ninfer_file_makes_no_claim_about_fitting_this_machine() {
+        let details = ModelDetails {
+            display_name: "model.ninfer".to_string(),
+            exact_ref: "example/model-NInfer@abc/model.ninfer".to_string(),
+            source: "huggingface",
+            kind: skippy_model_hf::details::NINFER_KIND,
+            onnx_bundle: None,
+            download_url: "https://example.invalid/model.ninfer".to_string(),
+            size_label: Some("1.0GB".to_string()),
+            description: None,
+            draft: None,
+            capabilities: ModelCapabilities::default(),
+        };
+
+        let payload = show_payload(&details, None);
+
+        assert_eq!(payload["type"], "ninfer");
+        assert_eq!(payload["size"], "1.0GB");
+        assert_eq!(payload["fit"], Value::Null);
+    }
 
     #[test]
     fn show_payload_includes_variants_for_selected_gguf_ref() {

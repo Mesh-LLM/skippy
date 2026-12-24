@@ -10,6 +10,8 @@ use skippy_model_artifact::{
     select_primary_artifact_file,
 };
 
+use skippy_model_ref::is_ninfer_reference;
+
 use super::local::{
     find_model_path, gguf_metadata_cache_path_in, huggingface_hub_cache_dir,
     huggingface_identity_for_path, scan_hf_cache_info, split_gguf_base_name,
@@ -69,7 +71,7 @@ async fn parse_delete_model_ref(
     }
 
     if let Some((repo, revision, Some(selector))) = parse_huggingface_repo_ref(input)
-        && is_onnx_selector(&selector)
+        && (is_onnx_selector(&selector) || is_ninfer_reference(&selector))
     {
         return Ok(DeleteModelRef::HuggingFace {
             repo,
@@ -273,10 +275,13 @@ async fn resolve_cached_hf_ref(
                 &sibling_entries,
             )
             .await;
-            if resolved_file.is_err() && is_onnx_selector(file) {
+            if resolved_file.is_err() && (is_onnx_selector(file) || is_ninfer_reference(file)) {
                 continue;
             }
             let resolved_file = resolved_file?;
+            if is_ninfer_reference(&resolved_file) {
+                return Ok(vec![cached_revision.snapshot_path.join(&resolved_file)]);
+            }
             if resolved_file.ends_with(".onnx") {
                 let directory = &cached_revision.snapshot_path;
                 let Some(bundle) = OnnxBundle::in_directory(directory, Some(&resolved_file)) else {
@@ -287,7 +292,7 @@ async fn resolve_cached_hf_ref(
                 return Ok(matches);
             }
             if !resolved_file.ends_with(".gguf") {
-                bail!("Delete only supports GGUF models: {repo_id}");
+                bail!("Delete only supports GGUF, ONNX and NInfer models: {repo_id}");
             }
             let expected = normalized_gguf_stem(&resolved_file);
             let mut matches: Vec<PathBuf> = cached_revision
@@ -378,11 +383,15 @@ pub fn collect_delete_paths_in(
         return Ok(Vec::new());
     }
 
-    if resolved_paths
-        .iter()
-        .any(|path| path.extension().is_some_and(|ext| ext == "onnx"))
-    {
-        return collect_onnx_delete_paths(resolved_paths, &huggingface_hub_cache_dir(), cache_root);
+    if resolved_paths.iter().any(|path| {
+        path.extension().is_some_and(|ext| ext == "onnx")
+            || is_ninfer_reference(&path.to_string_lossy())
+    }) {
+        return collect_snapshot_delete_paths(
+            resolved_paths,
+            &huggingface_hub_cache_dir(),
+            cache_root,
+        );
     }
 
     for path in resolved_paths {
@@ -404,7 +413,9 @@ pub fn collect_delete_paths_in(
     Ok(to_delete.into_iter().collect())
 }
 
-pub(super) fn collect_onnx_delete_paths(
+/// The snapshot entries of `resolved_paths`, with each stored file that no
+/// other cached revision uses.
+pub(super) fn collect_snapshot_delete_paths(
     resolved_paths: &[PathBuf],
     hub_root: &Path,
     cache_root: &Path,
@@ -623,6 +634,69 @@ mod tests {
         assert!(collect_delete_paths_in(std::slice::from_ref(&mesh_model), &mesh_root).is_ok());
         assert!(collect_delete_paths_in(std::slice::from_ref(&mesh_model), &skippy_root).is_err());
         assert!(collect_delete_paths_in(std::slice::from_ref(&skippy_model), &mesh_root).is_err());
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn a_ninfer_reference_resolves_to_its_file_in_the_named_revision() {
+        let cache = tempfile::tempdir().unwrap();
+        let snapshots = cache.path().join("models--org--repo/snapshots");
+        let (first, second) = ("a1".repeat(20), "b2".repeat(20));
+        for (revision, file) in [
+            (&first, "README.md"),
+            (&second, "text/model.ninfer"),
+            (&second, "text/other.ninfer"),
+            (&second, "model-Q4_K_M.gguf"),
+        ] {
+            let path = snapshots.join(revision).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"weights").unwrap();
+        }
+        let previous = std::env::var_os("HF_HUB_CACHE");
+        // SAFETY: the test is `#[serial]`, so this process environment
+        // mutation cannot race another test.
+        unsafe { std::env::set_var("HF_HUB_CACHE", cache.path()) };
+        let pinned = format!("org/repo@{second}:text/model.ninfer");
+        let missing = format!("org/repo@{first}:text/model.ninfer");
+        let mut found = Vec::new();
+        for reference in [pinned.as_str(), "org/repo:model.ninfer", &missing] {
+            found.push(resolve_model_identifier(reference).await.ok());
+        }
+        match previous {
+            // SAFETY: as above.
+            Some(value) => unsafe { std::env::set_var("HF_HUB_CACHE", value) },
+            // SAFETY: as above.
+            None => unsafe { std::env::remove_var("HF_HUB_CACHE") },
+        }
+        let expected = Some(vec![snapshots.join(&second).join("text/model.ninfer")]);
+        assert_eq!(found, [expected.clone(), expected, None]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stored_file_is_kept_while_another_revision_uses_it() {
+        let hub = tempfile::tempdir().unwrap();
+        let root = hub.path().canonicalize().unwrap();
+        let repo = root.join("models--org--repo");
+        let blob = repo.join("blobs/weights");
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::write(&blob, b"weights").unwrap();
+        let entries = ["a1", "b2"].map(|revision| {
+            let entry = repo
+                .join("snapshots")
+                .join(revision.repeat(20))
+                .join("model.ninfer");
+            std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("../../blobs/weights", &entry).unwrap();
+            entry
+        });
+        let collect = |entry: &PathBuf| {
+            collect_snapshot_delete_paths(std::slice::from_ref(entry), &root, &root).unwrap()
+        };
+
+        assert_eq!(collect(&entries[0]), [entries[0].clone()]);
+        std::fs::remove_file(&entries[0]).unwrap();
+        assert_eq!(collect(&entries[1]), [entries[1].clone(), blob]);
     }
 
     #[tokio::test]

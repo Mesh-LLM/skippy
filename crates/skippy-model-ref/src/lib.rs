@@ -29,6 +29,21 @@ pub fn is_speech_ggml_reference(reference: &str) -> bool {
         .ends_with(".bin")
 }
 
+/// What to do with an NInfer file on a host that has no engine for it.
+pub const NINFER_SERVING_GUIDANCE: &str = "NInfer model files run on a separately installed Skippy engine, which a host such as MeshLLM starts. Select a GGUF or ONNX model to run it here.";
+
+/// `true` when a reference or selector names an NInfer model file, which uses
+/// the `.ninfer` extension. Any query or fragment is dropped before the check.
+pub fn is_ninfer_reference(reference: &str) -> bool {
+    reference
+        .trim()
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .ends_with(".ninfer")
+}
+
 /// The stable distribution identity of a whisper.cpp speech model file: the
 /// file name without its `.bin` extension.
 pub fn normalize_speech_distribution_id(file: &str) -> Option<String> {
@@ -473,6 +488,20 @@ mod tests {
             Some("GLM-5.1-UD-IQ2_M".to_string())
         );
         assert_eq!(normalize_gguf_distribution_id("README.md"), None);
+    }
+
+    #[test]
+    fn ninfer_references_are_known_by_their_extension() {
+        for reference in [
+            "model.ninfer",
+            "org/repo@rev:nested/Model.NINFER",
+            "https://huggingface.co/org/repo/resolve/main/model.ninfer?download=true",
+        ] {
+            assert!(is_ninfer_reference(reference), "{reference}");
+        }
+        for reference in ["org/ninfer", "model.ninfer.gguf", "model.gguf", ""] {
+            assert!(!is_ninfer_reference(reference), "{reference}");
+        }
     }
 
     #[test]

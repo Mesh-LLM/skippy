@@ -21,17 +21,22 @@ directory. Every release therefore makes hosts download its runtime, and changed
 runtime contents can never ship under an earlier release's identity.
 
 `release.yml` stages the version commit, then calls the same `ci.yml` used by PRs and main in release CUDA
-architecture mode. It requires thirteen complete bundles across four hosts.
+architecture mode. [The native target list](ci/targets.json) specifies
+sixteen bundles across five hosts.
 
 | Platform | Bundles |
 | --- | --- |
 | macOS arm64 | CPU, Metal |
-| Linux x86_64 | CPU, CUDA 12, CUDA 13, ROCm 7.2.4 |
+| Linux x86_64 | CPU, CUDA 12, CUDA 13, ROCm 7.2.4, Vulkan |
 | Linux arm64 | CPU, CUDA 12, CUDA 13 |
-| Windows x86_64 | CPU, CUDA 12, CUDA 13, ROCm 7.2.0 |
+| Windows arm64 | CPU |
+| Windows x86_64 | CPU, CUDA 12, CUDA 13, ROCm 7.2.0, Vulkan |
 
-The Windows bundles and Linux ROCm bundle require archive validation. Release
-notes mark them as awaiting inference qualification.
+Windows arm64 CPU requires package validation. Windows x86-64 CPU and
+Vulkan use archive checks. Windows CUDA and ROCm require device inference.
+Linux ROCm also requires device inference and Linux Vulkan requires both
+NVIDIA and AMD evidence. See the [CI guide](ci/README.md) for the
+complete validation policy.
 
 Each `skippy-<tag>-<variant>.tar.gz` contains the backend-neutral CLI, its verified
 native runtime under `native-runtimes/`, licenses and provenance. SHA-256 sidecars
@@ -43,8 +48,51 @@ native-only CUDA products.
 The release also publishes `native-runtimes.json`, the catalog a host reads to
 download a runtime (`skippy runtime install`, and products that embed Skippy).
 Each entry names one of the release archives and its SHA-256, and `release.json`
-binds the catalog. The GitHub release contains the `skippy-*` archives, the
-catalog, `release.json` and their checksums.
+binds the catalog.
+
+### Specialized engines
+
+The [engine registry](ci/engines.json) lists separately installable
+workers. Each entry with `release` set to `true` must have a producer
+for every declared host target. A canonical release asset is named
+`skippy-engine-<id>-<os>-<arch>.tar.gz`. It contains the worker, its
+descriptor, provenance and license. Weights stay with the operator.
+
+The [engine catalog](docs/design/SKIPPY_ENGINE_V1.md#discover-a-release)
+is `engines.json`. Its URLs point at the release tag, and its entries
+identify the exact source, executable, device image where applicable,
+archive size and SHA-256. A descriptor can also name where its model file
+is published. Engines and this catalog have their own checksum
+sidecars and entries in the asset map of `release.json`. Keep the native
+variant list and `native-runtimes.json` specific to native runtimes.
+
+Before enabling a new entry, complete the
+[adapter and device checks](docs/design/SKIPPY_ENGINE_AUTHORING.md#qualifying-a-new-engine).
+The first release entry targets Linux x86-64 and the RTX 5090. A release
+run builds the package on a CPU runner. The table example is built for
+testing and excluded from the release roster. Set `release` to `false` to
+withdraw an engine. A release without engines is valid.
+
+A build does not qualify an engine on its device.
+[ci/engine-qualifications.json](ci/engine-qualifications.json) records
+the last device qualification of each engine. The release notes carry a
+line for every packaged engine. It says "device qualified" only when the
+packaged executable has the recorded digest. Otherwise it says "device
+qualification pending for this build", names the last qualified commit
+and states whether the device image is unchanged. A pending engine does
+not block the release.
+
+The workspace version is part of the executable, so the daily release
+normally reports its engines as pending. To publish a qualified build:
+
+1. Rehearse the intended version with `just release vX.Y.Z true`.
+2. Test the engine archive from the run's `release-engines` artifact on
+   the device and
+   [record the result](docs/design/SKIPPY_ENGINE_AUTHORING.md#record-a-device-qualification).
+3. Commit the record and release the same version with
+   `just release vX.Y.Z`. Check the engine line in the release notes.
+
+### Verify the release
 
 The publisher uploads to a source-bound draft, downloads every asset, checks all
 hashes and the exact roster, then publishes. A partial draft may be resumed only

@@ -46,6 +46,19 @@ pub fn scan_installed_artifacts_in(cache_root: &Path) -> Vec<InstalledModelArtif
                 local::model_ref_for_path(&path),
                 size,
             )
+        } else if skippy_model_ref::is_ninfer_reference(&path.to_string_lossy())
+            && let Some(identity) = crate::huggingface_identity_for_path_in_cache(&path, cache_root)
+        {
+            // An engine accepts one exact file, so the reference keeps the
+            // revision that holds it.
+            let model_ref = format_model_ref(
+                &identity.repo_id,
+                Some(&identity.revision),
+                Some(&identity.file),
+            );
+            local::remember_model_ref_path(&model_ref, &path);
+            let size = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
+            (ModelFormat::Ninfer, model_ref, size)
         } else if let Some((directory, bundle)) = OnnxBundle::from_local(&path)
             && let Some(identity) = crate::huggingface_identity_for_path_in_cache(&path, cache_root)
         {
@@ -143,6 +156,39 @@ mod tests {
                     .file_name()
                     .is_some_and(|name| name == "ggml-base.en.bin")
         }));
+    }
+
+    #[test]
+    fn scans_each_ninfer_file_with_a_pinned_reference() {
+        let temp = tempfile::tempdir().unwrap();
+        for (revision, file) in [
+            ("rev1", "model.ninfer"),
+            ("rev2", "model.ninfer"),
+            ("rev2", "text/other.ninfer"),
+        ] {
+            let path = temp
+                .path()
+                .join("models--org--repo/snapshots")
+                .join(revision)
+                .join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"NINFER").unwrap();
+        }
+        let found = scan_installed_artifacts_in(temp.path());
+        let refs: Vec<_> = found.iter().map(|entry| entry.model_ref.as_str()).collect();
+        assert_eq!(
+            refs,
+            [
+                "org/repo@rev1:model.ninfer",
+                "org/repo@rev2:model.ninfer",
+                "org/repo@rev2:text/other.ninfer",
+            ]
+        );
+        for entry in &found {
+            assert_eq!(entry.format, ModelFormat::Ninfer);
+            assert_eq!(entry.size_bytes, 6);
+            assert_eq!(local::find_model_path(&entry.model_ref), entry.path);
+        }
     }
 
     #[test]

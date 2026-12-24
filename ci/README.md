@@ -786,8 +786,9 @@ smoke commands use Python 3.9 or later. Release inventory uses Python
 3.11 or later for TOML parsing. With uv installed, Justfile recipes run Python
 on the interpreter `.python-version` names. Set `SKIPPY_PYTHON` to select
 another. The shell scripts read it too. Both profiles validate the full
-manifest. The short plan lists eight runtimes; the full plan adds seven
-`full_only` rows: Linux ROCm and Vulkan with GPU inference and five Windows packages.
+manifest. The short plan lists eight native runtimes. The full plan
+adds eight `full_only` rows covering Linux ROCm and Vulkan with GPU
+inference and six Windows packages.
 The three Windows CUDA/ROCm archives additionally require the two full-only Windows VM smoke jobs.
 When package checks are selected, short CI builds and runs device smoke for macOS ARM64 Metal and Linux
 ARM64 CUDA 13. The Linux x64 CUDA packages build in full CI and receive device
@@ -825,6 +826,50 @@ Native runtime manifests retain the upstream pin, patch digest, ABI and backend
 metadata. Product provenance hashes the complete file roster. Actions artifacts
 are same-run transfer inputs, never cross-run cache authority. CI has no
 publication or signing secrets.
+
+## Specialized engine packages
+
+The [engine registry](engines.json) maps each worker to a Cargo
+package, a binary, a descriptor, its build recipe and host targets.
+The engine build runs separately from the native product matrix. The
+first producer targets Linux x86-64 on Ubuntu 24.04. It builds the
+CPU example and the NInfer worker with its embedded PTX. Building the
+worker requires no model, NVIDIA driver or visible GPU. Model and
+device qualification is a separate step in the
+[author guide](../docs/design/SKIPPY_ENGINE_AUTHORING.md#qualifying-a-new-engine).
+
+The `engine_products` job runs for code changes and full CI. It
+checks out the same admitted source as the other producers, with
+read-only repository access. `just engine-toolchains` installs the
+workspace toolchain and the toolchain each registered device image
+recipe pins in [engine_recipes.py](../scripts/lib/engine_recipes.py).
+For NInfer that is a nightly with `rust-src`, `llvm-bitcode-linker` and
+`llvm-tools`. The producer checks for them before it compiles the image.
+`just engine-prepare` fetches locked dependencies. The producer runs
+`just engine-products dist/release-engines`. Its same-run artifact
+is named `release-engines` during a release. Automation exercises the
+registry, archive and catalog contracts with offline fixtures.
+
+Only entries with `release` enabled enter the release roster. The
+artifact also holds `roster.json`, which lists the staged archives. With
+no released engine it lists none, and the release publishes an empty
+catalog. A missing artifact always fails. CI
+must cover every target of every such entry. If a new target lacks
+a producer, add one to the common workflow and the required gate,
+then extend the release roster checks and test both positive and
+negative cases. Do not place a new model format in `ci/targets.json`.
+
+The release verifier checks the archive contents against the candidate
+commit, registry, license, tool inputs, descriptor and hashes. It never
+executes programs from a downloaded release artifact. It creates the
+separate `engines.json` catalog from the verified packages. It also
+compares each executable with its
+[device qualification](engine-qualifications.json), and the publisher
+puts the result in the release notes. A CPU runner cannot qualify a
+device, so a build without a matching record is reported as pending. The
+publisher checks the same bytes before and after transfer. See the
+[release procedure](../RELEASE.md#specialized-engines) for the complete
+set of assets.
 
 ## Cut a release
 

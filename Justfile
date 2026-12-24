@@ -8,7 +8,9 @@ export MACOSX_DEPLOYMENT_TARGET := if macos_target == "" { trim(read(justfile_di
 default: build
 
 import "ci/automation.just"
+import "ci/engines.just"
 import "ci/inference.just"
+import "ci/specialize.just"
 
 docs-install:
     @npm ci --prefix docs-site
@@ -741,6 +743,11 @@ release-prepare-candidate tag input_dir:
 [positional-arguments]
 release-verify directory="dist/release":
     @"{{ automation_python }}" scripts/ci-release.py verify "$@"
+
+# Add each packaged engine's device qualification status to a release body.
+[positional-arguments]
+release-engine-notes directory body:
+    @"{{ automation_python }}" scripts/ci-release.py engine-notes "$@"
 
 [positional-arguments]
 release-select tag index:

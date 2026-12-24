@@ -471,7 +471,7 @@ fn execute_model_cleanup_entries(
             .is_some_and(|ext| ext == "onnx")
         {
             let paths = onnx_cleanup_pointers(&entry.record, &hub_root);
-            super::delete::collect_onnx_delete_paths(&paths, &hub_root, cache_root)?
+            super::delete::collect_snapshot_delete_paths(&paths, &hub_root, cache_root)?
         } else {
             entry.removable_paths
         };

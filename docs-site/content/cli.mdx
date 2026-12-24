@@ -193,7 +193,7 @@ Use the separate `skippy-quantize` tool to convert or quantize local weights.
 | `search QUERY...` | Search Hugging Face for GGUF artifacts (`--gguf`) or complete ONNX bundles (`--onnx`). Defaults to `--limit 20` and `--sort trending`. Use `--catalog` to search the GGUF catalog. Sort values are `trending`, `downloads`, `likes`, `created`, `updated`, `parameters-desc`, and `parameters-asc`. |
 | `show MODEL` | Describe an exact model reference and its resolved files. |
 | `download MODEL` | Download a model. Use `--direct` to bypass catalog layer packages and `--draft` to also fetch the recommended speculative draft. |
-| `installed` | List GGUF models, ONNX bundles, and installed layer packages in the local Hugging Face cache. |
+| `installed` | List GGUF models, ONNX bundles, NInfer files, and installed layer packages in the local Hugging Face cache. |
 | `updates [REPO]` | Check for newer revisions with `--check`. To refresh cached files, name a repository or use `--all`. The alias is `update`. |
 | `delete MODEL` | Preview removal of a specific model from local storage. Apply with `--yes`. |
 | `cleanup` | Preview removal of Skippy-managed model files. Filter by age with `--unused-since 30d` or `--unused-since 12h`. Apply with `--yes`. |

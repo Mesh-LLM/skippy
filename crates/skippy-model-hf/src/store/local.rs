@@ -561,6 +561,13 @@ fn hf_identity_model_ref(identity: &HuggingFaceModelIdentity) -> String {
     if let Some(model_ref) = layered_package_model_ref(identity) {
         return model_ref;
     }
+    if skippy_model_ref::is_ninfer_reference(&identity.file) {
+        return format_model_ref(
+            &identity.repo_id,
+            Some(&identity.revision),
+            Some(&identity.file),
+        );
+    }
     let selector = skippy_model_ref::quant_selector_from_gguf_file(&identity.file)
         .or_else(|| normalize_gguf_distribution_id(&identity.file));
     format_model_ref(&identity.repo_id, None, selector.as_deref())
@@ -767,6 +774,11 @@ fn find_hf_cache_model_ref_path(
                         .file_name()
                         .and_then(|name| name.to_str())
                         .is_some_and(|name| name.to_ascii_lowercase() == selector_lower)
+                }
+                Some(selector) if skippy_model_ref::is_ninfer_reference(selector) => {
+                    let relative = cached_relative_file(revision, file);
+                    let name = relative.rsplit('/').next().unwrap_or_default();
+                    relative.eq_ignore_ascii_case(selector) || name.eq_ignore_ascii_case(selector)
                 }
                 Some(selector) => {
                     skippy_model_artifact::selection::is_gguf_model_candidate(
@@ -1257,6 +1269,38 @@ mod tests {
     }
 
     #[test]
+    fn a_ninfer_reference_finds_its_exact_file_and_revision() {
+        let cache = tempfile::tempdir().unwrap();
+        let snapshots = cache.path().join("models--org--repo/snapshots");
+        let (first, second) = ("a1".repeat(20), "b2".repeat(20));
+        for (revision, file) in [
+            (&first, "model.ninfer"),
+            (&second, "model.ninfer"),
+            (&second, "text/other.ninfer"),
+            (&second, "model-Q4_K_M.gguf"),
+        ] {
+            let path = snapshots.join(revision).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"weights").unwrap();
+        }
+        let find = |reference: &str| {
+            let model = skippy_model_ref::ModelRef::parse(reference).unwrap();
+            find_hf_cache_model_ref_path(cache.path(), &model)
+        };
+        for revision in [&first, &second] {
+            assert_eq!(
+                find(&format!("org/repo@{revision}:model.ninfer")),
+                Some(snapshots.join(revision).join("model.ninfer"))
+            );
+        }
+        let nested = Some(snapshots.join(&second).join("text/other.ninfer"));
+        assert_eq!(find("org/repo:text/other.ninfer"), nested);
+        assert_eq!(find("org/repo:other.ninfer"), nested);
+        assert_eq!(find(&format!("org/repo@{first}:text/other.ninfer")), None);
+        assert_eq!(find("org/repo:absent.ninfer"), None);
+    }
+
+    #[test]
     #[serial]
     fn huggingface_identity_for_path_parses_snapshot_path_directly() {
         let prev_hub_cache = std::env::var_os("HF_HUB_CACHE");
@@ -1479,6 +1523,22 @@ mod tests {
         assert_eq!(
             hf_identity_model_ref(&identity),
             "example/Regular-GGUF:layer-000"
+        );
+    }
+
+    #[test]
+    fn hf_identity_model_ref_keeps_the_exact_ninfer_file_and_revision() {
+        let identity = HuggingFaceModelIdentity {
+            repo_id: "example/model-NInfer".to_string(),
+            revision: "deadbeef".to_string(),
+            file: "text/model.ninfer".to_string(),
+            canonical_ref: "example/model-NInfer@deadbeef/text/model.ninfer".to_string(),
+            local_file_name: "model.ninfer".to_string(),
+        };
+
+        assert_eq!(
+            hf_identity_model_ref(&identity),
+            "example/model-NInfer@deadbeef:text/model.ninfer"
         );
     }
 
