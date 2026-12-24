@@ -191,6 +191,26 @@ fn admitted_replay_commits_both_continuation_locations() {
 }
 
 #[test]
+fn a_null_error_keeps_a_good_answer_and_any_other_error_fails_it() {
+    for (error, terminal) in [
+        (json!({"message": "unavailable"}), "response.failed"),
+        (json!("unavailable"), "response.failed"),
+        (json!({}), "response.failed"),
+        (Value::Null, "response.completed"),
+    ] {
+        let (turn, ..) = turn_with_both_continuations();
+        let mut chat = completed_chat("kept");
+        chat["error"] = error;
+        let events = stream_events_for_chat_completion(&turn, &chat);
+        assert_eq!(events.last().unwrap().event, terminal, "{chat}");
+        let kept = events
+            .iter()
+            .any(|event| event.event == "response.output_text.delta");
+        assert_eq!(kept, terminal == "response.completed");
+    }
+}
+
+#[test]
 fn whole_resource_replay_rejects_incrementally_without_partial_lifecycle() {
     let marker = "rejected-output-marker";
     let response = json!({

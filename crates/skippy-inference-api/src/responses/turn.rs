@@ -366,7 +366,7 @@ impl ResponsesTurn {
     }
 
     pub(super) fn stage_chat_completion(&self, chat: &Value) -> StagedTurnFinish<'_> {
-        if let Some(error) = chat.get("error") {
+        if let Some(error) = chat.get("error").filter(|error| !error.is_null()) {
             return self.stage_failure(
                 None,
                 ResponseError {
@@ -952,6 +952,25 @@ mod tests {
             assert_eq!(response["store"], false);
             let mut next = json!({"previous_response_id": response["id"], "input": "x"});
             assert!(ResponsesTurn::prepare(&mut next, local(&store)).is_err());
+        }
+    }
+
+    #[test]
+    fn a_null_error_keeps_a_good_answer_and_any_other_error_fails_it() {
+        for (error, status, output) in [
+            (json!({"message": "unavailable"}), "failed", json!([])),
+            (json!("unavailable"), "failed", json!([])),
+            (json!({}), "failed", json!([])),
+            (Value::Null, "completed", json!("kept")),
+        ] {
+            let mut body = json!({"model": "m", "input": "hi"});
+            let turn = ResponsesTurn::prepare(&mut body, ResponseContinuation::disabled()).unwrap();
+            let mut chat = chat("kept");
+            chat["error"] = error;
+            let response = turn.finish_chat_completion(&chat);
+            assert_eq!(response["status"], status, "{chat} gave {response}");
+            let text = response.pointer("/output/0/content/0/text");
+            assert_eq!(text.unwrap_or(&response["output"]), &output);
         }
     }
 
