@@ -18,11 +18,24 @@ codec does not accept, including a page whose V rows are block-quantized
 Each archive is recorded in the L3 manifest with its codec name and version,
 its class (`lossy`), the length of the page it decodes to, and a calibration
 digest. A lossy segment never satisfies an exact lookup, and each codec has its
-own exact-state identity namespace, so switching `kv_cache.codec` off, or
-switching between codecs, never restores a page written by the other.
+own exact-state identity, so switching `kv_cache.codec` off, or switching
+between codecs, never restores a page written by the other.
 
 TurboQuant's archive contains no tiles and no per-model calibration; the
 calibration digest is the BLAKE3 digest of the archive bytes.
+
+## How the TurboQuant codec uses the host
+
+The codec converts one layer at a time. A layer's keys and values do not depend
+on any other layer, so the layers of a page are handed to the available cores
+from a shared queue, and both encoding and decoding take all cores of the host
+while they run. The page is read and written directly; nothing but one row of
+`f32` values per core is allocated.
+
+Writing half floats is the largest single cost of a decode. On AArch64 the
+codec writes them with the hardware conversion, which rounds to nearest even
+like the software conversion it replaces; NaN samples and other architectures
+use the software conversion.
 
 ## Measurement
 
@@ -30,7 +43,7 @@ Run on 2026-12-24 from branch `feat/turbo4-l3-codec` with the `ci-perf` build
 profile. The machine-readable result is
 [`turboquant-l3-qwen3-4b-19k-summary.json`](turboquant-l3-qwen3-4b-19k-summary.json).
 
-- Hardware: Apple M5 Max, 128 GiB, Metal backend, local disk.
+- Hardware: Apple M5 Max, 128 GiB, 18 cores, Metal backend, local disk.
 - Model: `unsloth/Qwen3-4B-Instruct-2507-GGUF` `Q4_K_M`,
   `sha256:3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597`,
   all 36 layers, 1024 K and V channels per token.
@@ -42,35 +55,36 @@ profile. The machine-readable result is
   kv-recurrent --prefix-token-count 19000 --cache-hit-repeats 3` with
   `--cachegen-gate` or `--turboquant-gate`.
 
-The exact page gives a cache-hit first token in 153 ms against 9,870 ms to
-recompute the prefix (64.6x).
+The exact page gives a cache-hit first token in 156 ms against 10,273 ms to
+recompute the prefix (66x).
 
 | Metric | Exact native page | CacheGen archive | TurboQuant archive |
 |---|---:|---:|---:|
 | Stored bytes | 2,801,664,000 | 735,439,216 | 1,105,344,080 |
 | Fraction of native bytes | 1.000 | 0.263 | 0.395 |
-| Encode | not needed | 3,121 ms | 7,149 ms |
-| Persist, including encode | 239 / 827 ms | 3,241 ms | 7,510 ms |
-| Read from disk | 211 / 295 ms | 65 ms | 62 ms |
-| Import into the runtime | 279 / 316 ms | 266 ms | 6,900 ms |
-| Restore to first token | 516 / 638 ms | 347 ms | 6,989 ms |
-| Continuation decode | 74.8 / 77.9 tok/s | 75.7 tok/s | 73.7 tok/s |
-| p99 decode | 25.6 / 26.4 ms | 15.4 ms | 27.4 ms |
+| Encode | not needed | 2,770 ms | 364 ms |
+| Host decode of the archive | not needed | not decoded on the host | 129 ms |
+| Persist, including encode | 289 ms | 2,874 ms | 474 ms |
+| Read from disk | 182 ms | 48 ms | 70 ms |
+| Import into the runtime | 233 ms | 166 ms | 256 ms |
+| Restore to first token | 441 ms | 229 ms | 340 ms |
+| p99 decode | 26.2 ms | 14.7 ms | 14.6 ms |
 | Key NMSE against the exported page | 0 | 0.0366 | 0.00080 |
 | Value NMSE against the exported page | 0 | 0.0705 | 0.0022 |
 | Greedy tokens agreeing with the exact page | 64 of 64 | 64 of 64 | 64 of 64 |
 | Mean absolute entropy drift | 0 | 1.28e-3 | 1.73e-6 |
 | Maximum absolute top-logprob drift | 0 | 9.11e-3 | 1.90e-6 |
-| Acceptance gate | passes | passes | fails on restore to first token |
+| Acceptance gate | passes | passes | passes |
 
-The native column lists the arm paired with the CacheGen run, then the arm
-paired with the TurboQuant run. The exact page's persist and read times differ
-between the two runs because the 2.8 GB write competes with other disk traffic;
-the lossy archives were written in the same process as their paired native arm.
+Each lossy column is compared with the native arm of its own run, measured in
+the same process. The native column shows the arm paired with the TurboQuant
+run; the arm paired with the CacheGen run persisted in 236 ms, read in 185 ms,
+imported in 239 ms and reached its first token in 448 ms. The exact page's disk
+timings move between runs because its 2.8 GB write competes with other disk
+traffic.
 
 The TurboQuant import is its host decode followed by the native page import.
-The import alone took about as long as the encode, so the codec runs at
-roughly 390 MB/s of KV page on encode and 415 MB/s on decode on this host.
+The host decode is also timed on its own above.
 
 ## Reading the result
 
@@ -79,24 +93,26 @@ roughly 390 MB/s of KV page on encode and 415 MB/s on decode on this host.
   CacheGen, and next-token drift about three orders of magnitude smaller.
 - **Size.** TurboQuant stores 39.5% of the exact page and CacheGen 26.3%. Both
   also shrink the read and write traffic to and from disk by the same factor.
-- **Latency.** CacheGen decodes on the device and restores to the first token
-  1.5 times faster than the exact page. TurboQuant is encoded and decoded on
-  the host in a single thread, and on a host whose disk moves the exact page
-  faster than the codec converts it, encoding costs 9.1 times the exact
-  persist and restoring costs 11.0 times the exact restore to first token.
-  That is why TurboQuant fails the gate's restore-to-first-token criterion
-  here. Steady-state decoding is unaffected.
+- **Restore latency.** TurboQuant restores to the first token 1.3 times faster
+  than the exact page and CacheGen 1.9 times faster. TurboQuant decodes at
+  about 20 GB/s of KV page across the cores of this host, so its restore costs
+  the smaller read, a short decode and the same page import as the exact page.
+- **Persist latency.** Writing a TurboQuant segment takes 1.6 times as long as
+  writing the exact page: the 364 ms encode costs more than the 2.8 GB to
+  1.1 GB reduction saves on a disk this fast. CacheGen encoding is slower still.
 
-On this host TurboQuant trades restore latency for accuracy and disk space.
-It is expected to pay off where storage capacity or storage bandwidth, rather
-than host compute, limits the L3 tier: slower disks, remote or replicated L3,
-and longer prefixes. That case was not measured here.
+The first implementation of the codec converted every layer in sequence on one
+thread and wrote each half float in software. It took 7,149 ms to encode and
+6,752 ms to decode this page, so a restore reached its first token in 6,989 ms
+against 638 ms for the exact page and failed the gate. Those figures are kept
+in the summary file as `turboquant_gate_single_threaded_superseded`.
 
 ## Follow-ups not covered
 
-- Encode and decode TurboQuant archives with a thread pool. The work is
-  independent per layer, so this is the first change to make for latency.
-- Measure both codecs over a throughput-limited store and on a longer prefix.
+- Measure both codecs over a throughput-limited store, on a longer prefix, and
+  on a host with fewer cores than this one.
+- The hardware half-float conversion is implemented for AArch64 only; other
+  architectures were not measured.
 - Storing block-quantized (`q8_0` key, `turbo4` value) pages as TurboQuant
   archives. Those pages are already about 39% of the `f16` size and are exact,
   so transcoding them to the TurboQuant archive saves nothing.
