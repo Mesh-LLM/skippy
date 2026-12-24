@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 18:01:00 +1100
+Subject: [PATCH] perf(metal): distribute the narrow controller projection
+
+Distribute each 64-column result across independent 16-by-16 tiles.
+Load operands directly into cooperative tensors on Apple10 and preserve
+the relaxed float input, half weight and FP32 accumulation of the tensor
+path. Keep explicit precision requests on the generic kernel.
+
+Use GGML_METAL_INKLING_V5_OFF to restore the generic dispatch.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp          | 23 +++++++++++++-
+ ggml/src/ggml-metal/kernels/mul_mm_tensor.metal | 40 ++++++++++++++++++++++++
+ tests/test-skippy-prefill-metal.cpp             | 41 ++++++++++++++++++++++++-
+ 3 files changed, 102 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index d685fad2a..630096e01 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3358,7 +3358,23 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         //    default: break;
+         //}
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op);
++        const bool narrow = props_dev->has_tensor && props_dev->gpu_family == 10 &&
++            ne00 == 4608 && ne01 == 64 && ne11 >= 128 && ne11 <= 65536 &&
++            op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
++            ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
++            ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) &&
++            ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16 &&
++            !getenv("GGML_METAL_INKLING_V5_OFF");
++        ggml_metal_pipeline_with_params pipeline;
++        if (narrow) {
++            const char * name = "kernel_ctl_project";
++            pipeline = ggml_metal_library_get_pipeline(lib, name);
++            if (!pipeline.pipeline) {
++                pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++            }
++        } else {
++            pipeline = ggml_metal_library_get_pipeline_mul_mm(lib, op);
++        }
+ 
+         ggml_metal_kargs_mul_mm args = {
+             /*.ne00 =*/ ne00,
+@@ -3383,6 +3399,11 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+         ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+ 
++        if (narrow) {
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + 15)/16, 64/16, 1, 32, 1, 1);
++            return 1;
++        }
++
+         const size_t smem = pipeline.smem;
+ 
+         ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 8cc35dc50..a920911fe 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -815,6 +815,46 @@ template [[host_name("kernel_mul_mm_id_tensor_tq2_0_f16")]]   kernel mul_mm_id_t
+ // rounding as the generic tensor product. Keep both outputs in registers
+ // until after the gate activations and residual blend.
+ #ifdef GGML_METAL_HAS_TENSOR
++// Keep a narrow projection distributed across the GPU even when there
++// are only a handful of full 64-by-64 output tiles.
++kernel void kernel_ctl_project(
++        constant ggml_metal_kargs_mul_mm & args,
++        device const float * w,
++        device const float * x,
++        device float * dst,
++        uint2 gid [[threadgroup_position_in_grid]]) {
++    using namespace mpp::tensor_ops;
++    constexpr int M = 16, N = 16, K = 32;
++    const int row = gid.x*M;
++    const int col = gid.y*N;
++    matmul2d<matmul2d_descriptor(M, N, K, false, true, true,
++            matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> mm;
++    auto in = mm.get_left_input_cooperative_tensor<float,half,float>();
++    auto wt = mm.get_right_input_cooperative_tensor<float,half,float>();
++    auto acc = mm.get_destination_cooperative_tensor<decltype(in),decltype(wt),float>();
++    FOR_UNROLL (ushort i = 0; i < acc.get_capacity(); ++i) {
++        acc[i] = 0.0f;
++    }
++    #pragma clang loop unroll_count(4)
++    for (int k = 0; k < 4608; k += K) {
++        FOR_UNROLL (ushort i = 0; i < in.get_capacity(); ++i) {
++            const auto a = in.get_multidimensional_index(i);
++            in[i] = x[min(row + (int)a[1], args.ne1 - 1)*4608 + k + a[0]];
++        }
++        FOR_UNROLL (ushort i = 0; i < wt.get_capacity(); ++i) {
++            const auto a = wt.get_multidimensional_index(i);
++            wt[i] = half(w[(col + a[1])*4608 + k + a[0]]);
++        }
++        mm.run(in, wt, acc);
++    }
++    FOR_UNROLL (ushort i = 0; i < acc.get_capacity(); ++i) {
++        const auto a = acc.get_multidimensional_index(i);
++        if (row + a[1] < args.ne1) {
++            dst[(row + a[1])*64 + col + a[0]] = acc[i];
++        }
++    }
++}
++
+ kernel void kernel_ctl_pair_apply_64(
+         constant ggml_metal_kargs_ctl_up & args,
+         device const float * w,
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index d0311cc81..94d0247d8 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -282,9 +282,48 @@ static bool check_experts(ggml_backend_t backend, bool pair) {
+     return true;
+ }
+ 
++// The final tile contains a single live row. Preserve the generic tensor
++// product's input rounding and accumulation order across the full K loop.
++static bool check_projection(ggml_backend_t backend) {
++    ggml_context_ptr ctx(ggml_init({16*ggml_tensor_overhead() + ggml_graph_overhead_custom(16, false), nullptr, true}));
++    if (!ctx) {
++        return false;
++    }
++    auto * c = ctx.get();
++    auto * graph = ggml_new_graph_custom(c, 16, false);
++    auto * w = ggml_new_tensor_2d(c, GGML_TYPE_F32, 4608, 64);
++    auto * x = ggml_new_tensor_2d(c, GGML_TYPE_F32, 4608, 257);
++    auto * out = ggml_mul_mat(c, w, x);
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
++    if (!buffer) {
++        return false;
++    }
++    init(w, 11, 147.33f);
++    init(x, 7, 131.17f);
++    std::vector<float> reference(ggml_nelements(out)), result(reference.size());
++    for (bool off : { true, false }) {
++        if (off) {
++            setenv("GGML_METAL_INKLING_V5_OFF", "1", 1);
++        } else {
++            unsetenv("GGML_METAL_INKLING_V5_OFF");
++        }
++        ggml_backend_tensor_memset(out, 0xff, 0, ggml_nbytes(out));
++        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
++            return false;
++        }
++        ggml_backend_tensor_get(out, off ? reference.data() : result.data(), 0, ggml_nbytes(out));
++    }
++    if (result != reference) {
++        std::fprintf(stderr, "Metal narrow controller projection mismatch\n");
++        return false;
++    }
++    return true;
++}
++
+ int main() {
+     ggml_backend_ptr backend(ggml_backend_metal_init());
+-    if (!backend || !check_attention(backend.get()) ||
++    if (!backend || !check_attention(backend.get()) || !check_projection(backend.get()) ||
+             !check_experts(backend.get(), true) || !check_experts(backend.get(), false)) {
+         return 1;
+     }

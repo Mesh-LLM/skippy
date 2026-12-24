@@ -404,7 +404,8 @@ with wave32 support. It requires `q8_0` keys, enabled Flash Attention, GPU layer
 placement with KV offload, and Q, K, and V attention head widths of exactly 128.
 Tensor splitting and `kv_row_attention` must be disabled. The loaded native
 runtime must advertise Turbo4 support.
-Incompatible settings or head widths are rejected at startup.
+Incompatible settings are rejected at startup. Head widths are checked when
+the model loads. In on-demand mode, that can happen on the first request.
 It cuts reserved KV memory by 60.5% against `f16` (576 MiB to 227.25 MiB at a
 4096-token context for a Qwen3-8B Q4_K_M model). On Metal it is within the decode
 throughput gate of matched `f16` on M6 (105.50%), M4 (105.51%), M5 Pro
