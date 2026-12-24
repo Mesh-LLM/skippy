@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 19:52:00 +1100
+Subject: [PATCH] perf(metal): share relative attention weights across three query heads
+
+Use the linear block classifier to stage the 79 relative positions of a
+16 by 64 tile in feature-major order. Each of three SIMD groups then
+uses this table for its own query head. Keep both barriers uniform even
+across irregular and skipped tiles. Retain the original dot order.
+
+Apply on the Apple10 grouped path for at least 512 keys. The
+GGML_METAL_INKLING_V14_OFF override restores direct reads and the
+1024-key classifier threshold. Exercise both table boundaries, repeated
+reuse, partial query blocks and irregular masks.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp   |  5 +++-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp      |  2 +-
+ ggml/src/ggml-metal/kernels/fa_tensor.metal | 37 +++++++++++++++++++++++++++++
+ tests/test-skippy-prefill-metal.cpp         | 18 ++++++++++----
+ 4 files changed, 56 insertions(+), 6 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index dc6813ccb..48d24b901 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2112,7 +2112,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+     const bool has_ibias = ggml_flash_attn_ext_has_indexed_bias(op);
+ 
+     snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d%s", type, dk, dv, grouped ? "_gqa3" : "");
+-    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_ibias=%d_project=%d_classify=%d", base, has_mask, has_sinks, has_bias, has_scap, has_ibias, project, classify);
++    const bool stage_bias = classify && !getenv("GGML_METAL_INKLING_V14_OFF");
++    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_ibias=%d_project=%d_classify=%d_stage=%d",
++            base, has_mask, has_sinks, has_bias, has_scap, has_ibias, project, classify, stage_bias);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+@@ -2125,6 +2127,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+         ggml_metal_cv_set_bool(cv, has_ibias, FC_FLASH_ATTN_EXT_TENSOR + 4);
+         ggml_metal_cv_set_bool(cv, project,   FC_FLASH_ATTN_EXT_TENSOR + 5);
+         ggml_metal_cv_set_bool(cv, classify,  FC_FLASH_ATTN_EXT_TENSOR + 6);
++        ggml_metal_cv_set_bool(cv, stage_bias, FC_FLASH_ATTN_EXT_TENSOR + 7);
+ 
+         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 478079bfa..0e811e3d1 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -5108,7 +5108,7 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+             bid_ib_idx.offs % 16 == 0 &&
+             ggml_is_contiguous(op->src[7]) && ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[0]).offs % 16 == 0 &&
+             ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[1]).offs % 16 == 0;
+-        const bool classify = grouped && ne11 >= 1024 && !getenv("GGML_METAL_INKLING_V3_OFF") &&
++        const bool classify = grouped && ne11 >= (getenv("GGML_METAL_INKLING_V14_OFF") ? 1024 : 512) && !getenv("GGML_METAL_INKLING_V3_OFF") &&
+             nqptg == 32 && ncpsg == 64 && op->src[7]->ne[1] >= ne01 && bid_src3.offs % 8 == 0;
+ 
+         if (has_mask) {
+diff --git a/ggml/src/ggml-metal/kernels/fa_tensor.metal b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+index 686925b68..eb2cbceef 100644
+--- a/ggml/src/ggml-metal/kernels/fa_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+@@ -10,6 +10,7 @@ constant bool FC_flash_attn_ext_tensor_has_ibias [[function_constant(FC_FLASH_AT
+ 
+ constant bool FC_flash_attn_ext_project  [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 5)]];
+ constant bool FC_flash_attn_ext_classify [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 6)]];
++constant bool FC_flash_attn_ext_stage_bias [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 7)]];
+ 
+ // ref: https://arxiv.org/pdf/2307.08691.pdf
+ template<
+@@ -392,7 +393,25 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+             }
+         }
+     }
++    // A type-3 block has 16 consecutive queries against 64 keys, hence
++    // 79 distinct distances. Share their four float4 vectors across the
++    // three query heads, laid out by feature for adjacent distance reads.
++    constexpr int pitch = 80;
++    threadgroup float4 table[4*pitch];
+     for (int b = 0; b < nblocks; ++b) {
++        if (FC_flash_attn_ext_stage_bias) {
++            // Keep both barriers uniform across all iterations, including
++            // skipped and irregular tiles. No head may reuse the shared
++            // storage while another still consumes the preceding tile.
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++            if (blk[b] == 3) {
++                const int origin = ((device const int *)ib_idx)[ulong(base)*args.ib_n_keys + b*64] - 63;
++                for (int i = sg*32 + lane; i < 4*79; i += 96) {
++                    table[(i%4)*pitch + i/4] = rel_w[4*origin + i];
++                }
++            }
++            threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
+         if (blk[b] == 0) {
+             continue;
+         }
+@@ -418,6 +437,24 @@ kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
+                         high = max(high, score[at]);
+                     }
+                 }
++            } else if (FC_flash_attn_ext_stage_bias && blk[b] == 3) {
++                const int first = 63 + y + r*8 - x;
++                float4 bias[4] = {};
++                for (int z = 0; z < (int)strides[4]; ++z) {
++                    const float4 rel = rq[z];
++                    FOR_UNROLL (int j = 0; j < 4; ++j) {
++                        FOR_UNROLL (int u = 0; u < 4; ++u) {
++                            bias[j][u] += dot(table[z*pitch + first - 16*j - u], rel);
++                        }
++                    }
++                }
++                FOR_UNROLL (int j = 0; j < 4; ++j) {
++                    FOR_UNROLL (int u = 0; u < 4; ++u) {
++                        const int at = 8*j + 4*r + u;
++                        score[at] += float(half(bias[j][u] - sink));
++                        high = max(high, score[at]);
++                    }
++                }
+             } else if (FC_flash_attn_ext_classify && blk[b] == 3) {
+                 const int first = bins[b*64] - x;
+                 FOR_UNROLL (int j = 0; j < 4; ++j) {
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index e52a7511c..784e62cef 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -140,8 +140,8 @@ static bool check_controller(ggml_backend_t backend, int tokens) {
+ 
+ // A regular tile, a constant bucket (with a nonzero last weight row),
+ // a hole, a nonzero mask, an empty tile and a partial final query group.
+-static bool check_attention(ggml_backend_t backend) {
+-    constexpr int queries = 145, keys = 1024, heads = 24;
++static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145) {
++    constexpr int heads = 24;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+         return false;
+@@ -183,6 +183,13 @@ static bool check_attention(ggml_backend_t backend) {
+     for (int i = 0; i < queries; ++i) {
+         for (int j = 0; j < keys; ++j) {
+             const int at = i*keys + j;
++            // Alternate the lowest and highest legal type-3 origins
++            // across consecutive tiles. Every head must see the new table.
++            if (keys == 512) {
++                const int first = (j/64)%2 == 0 ? 63 : 993;
++                indices[at] = first + i%32 - j%64;
++                continue;
++            }
+             indices[at] = j < 64 || j >= 256 ? 1024 : 512 + i - j;
+             if (j == 147 && i % 32 == 11) {
+                 indices[at] = 7;
+@@ -193,7 +200,9 @@ static bool check_attention(ggml_backend_t backend) {
+     ggml_backend_tensor_set(mask, m.data(), 0, ggml_nbytes(mask));
+     ggml_backend_tensor_set(bins, indices.data(), 0, ggml_nbytes(bins));
+     std::vector<float> reference;
+-    for (bool off : { true, false }) {
++    const int runs = keys == 512 ? 25 : 2;
++    for (int run = 0; run < runs; ++run) {
++        const bool off = run == 0;
+         if (off) {
+             setenv("GGML_METAL_INKLING_V3_OFF", "1", 1);
+         } else {
+@@ -575,7 +584,8 @@ int main() {
+             }
+         }
+     }
+-    if (!backend || !check_attention(backend.get()) || !check_projection(backend.get()) ||
++    if (!backend || !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
++            !check_projection(backend.get()) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1) ||
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 1) ||
+             !check_decode_projection(backend.get(), 2304) ||
