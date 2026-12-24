@@ -682,20 +682,47 @@ mod tests {
     }
 
     #[test]
-    fn fp8_codecs_decode_each_token_independently_of_its_neighbours() {
-        // Token 0 is small; token 1 carries an outlier. A scale shared across
-        // tokens would quantize token 0 against the outlier.
+    fn row_scaled_codecs_decode_each_token_independently_of_its_neighbours() {
+        // Token 0 is small; token 1 carries an outlier. A scale or norm shared
+        // across tokens would quantize token 0 against the outlier.
         let token0 = [0.01_f32; 32];
         let mut token1 = [1.0_f32; 32];
         token1[0] = 1000.0;
         let both = token0.iter().chain(&token1).copied().collect::<Vec<_>>();
         for codec in crate::StageActivationCodec::ALL
             .into_iter()
-            .filter(|codec| codec.is_fp8())
+            .filter(|codec| codec.scales_row_values())
         {
             let alone = decoded_f32(codec, &f32_activation_frame(32, 1, 1, &token0));
             let together = decoded_f32(codec, &f32_activation_frame(32, 2, 1, &both));
             assert_eq!(&together[..32], alone.as_slice(), "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn turbo4_frame_rows_match_the_codec_applied_to_each_token_alone() {
+        // Qwen3.5-4B's activation width: 20 groups per row, three tokens in one
+        // frame, and the same tokens prefilled one at a time.
+        let codec = crate::StageActivationCodec::Turbo4Group128V1;
+        let mut state = 7_u32;
+        let rows: Vec<Vec<f32>> = (0..3)
+            .map(|_| {
+                (0..2560)
+                    .map(|_| {
+                        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                        (state & 0xFFFF) as f32 / 3_000.0 - 10.0
+                    })
+                    .collect()
+            })
+            .collect();
+        let flat: Vec<f32> = rows.iter().flatten().copied().collect();
+        let together = decoded_f32(codec, &f32_activation_frame(2560, 3, 1, &flat));
+        for (index, row) in rows.iter().enumerate() {
+            let alone = decoded_f32(codec, &f32_activation_frame(2560, 1, 1, row));
+            assert_eq!(
+                &together[index * 2560..(index + 1) * 2560],
+                alone.as_slice()
+            );
         }
     }
 
