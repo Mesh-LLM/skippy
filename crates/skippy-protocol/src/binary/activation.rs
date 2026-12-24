@@ -297,18 +297,19 @@ fn ggml_type_bytes(ggml_type: u32) -> io::Result<usize> {
 /// The row layout a codec encodes an F32 part with: rows run along the first
 /// dimension.
 ///
-/// FP8 codecs share one scale across a row (or a 32-value block of it), so a
-/// row must hold a single token's values; otherwise a token's decoded values
-/// would depend on its neighbours, and a cached prefix could decode
-/// differently from the same tokens prefilled in another chunking. Every
-/// other dimension can carry the token axis; the first cannot.
+/// FP8 codecs share one scale across a row (or a 32-value block of it), and
+/// Turbo4 shares one norm across 128 values of a row, so a row must hold a
+/// single token's values; otherwise a token's decoded values would depend on
+/// its neighbours, and a cached prefix could decode differently from the same
+/// tokens prefilled in another chunking. Every other dimension can carry the
+/// token axis; the first cannot.
 fn part_shape(
     codec: StageActivationCodec,
     part: &StageActivationPartDesc,
 ) -> io::Result<ActivationShape> {
-    if codec.is_fp8() && part.token_axis == 0 {
+    if codec.scales_row_values() && part.token_axis == 0 {
         return Err(invalid_data(
-            "FP8 activation codecs need the token axis outside the first dimension",
+            "FP8 and Turbo4 activation codecs need the token axis outside the first dimension",
         ));
     }
     let elements = usize::try_from(part.payload_bytes)

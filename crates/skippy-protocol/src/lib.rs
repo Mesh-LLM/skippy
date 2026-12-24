@@ -214,9 +214,9 @@ mod tests {
                     .replace('_', "-"),
                 codec.identity(),
             );
-            assert_eq!(codec.is_fp8(), wire_id >= 5, "{codec:?}");
+            assert_eq!(codec.is_fp8(), (5..=7).contains(&wire_id), "{codec:?}");
         }
-        assert_eq!(C::from_binary_wire_id(8), None);
+        assert_eq!(C::from_binary_wire_id(9), None);
         let json = serde_json::to_string(&C::Fp8E4m3Block32E8m0RneV1).unwrap();
         assert_eq!(json, "\"fp8-e4m3-block32-e8m0-rne-v1\"");
         assert_eq!(

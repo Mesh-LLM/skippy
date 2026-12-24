@@ -700,16 +700,16 @@ mod tests {
     }
 
     #[test]
-    fn fp8_codecs_refuse_parts_with_tokens_along_the_first_dimension() {
+    fn row_scaled_codecs_refuse_parts_with_tokens_along_the_first_dimension() {
         // Rows run along the first dimension, so with the token axis there one
         // row, and its scale, would span several tokens.
         let values = [0.01_f32, 1000.0, 0.02, 1.0];
         let frame = f32_activation_frame(2, 2, 0, &values);
         for codec in crate::StageActivationCodec::ALL {
-            if codec.is_fp8() {
+            if codec.scales_row_values() {
                 assert_invalid_data(
                     encode_activation_frame(codec, &frame.desc, &frame.payload),
-                    "FP8 activation codecs need the token axis outside the first dimension",
+                    "FP8 and Turbo4 activation codecs need the token axis outside the first dimension",
                 );
                 assert!(activation_frame_wire_bytes(codec, &frame.desc).is_err());
             } else {

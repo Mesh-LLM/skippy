@@ -191,11 +191,17 @@ pub enum StageActivationCodec {
     /// scale; round-to-nearest-even, saturating.
     #[serde(rename = "fp8-e5m2-row-f32-rne-v1")]
     Fp8E5m2RowF32RneV1,
+    /// TurboQuant Turbo4: per row, each run of 128 values stores a binary16
+    /// L2 norm followed by 4-bit centroids of the normed, forward
+    /// Walsh-Hadamard-rotated values (the `GGML_TYPE_TURBO4_0` block layout).
+    /// A row's last run is zero-padded to 128 values. Lossy.
+    #[serde(rename = "turbo4-group128-v1")]
+    Turbo4Group128V1,
 }
 
 impl StageActivationCodec {
     /// Every codec, in wire-id order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::RawF32V1,
         Self::F16RneV1,
         Self::Bf16RneV1,
@@ -203,6 +209,7 @@ impl StageActivationCodec {
         Self::Fp8E4m3RowF32RneV1,
         Self::Fp8E4m3Block32E8m0RneV1,
         Self::Fp8E5m2RowF32RneV1,
+        Self::Turbo4Group128V1,
     ];
 
     /// Whether this is one of the FP8 codecs.
@@ -211,6 +218,13 @@ impl StageActivationCodec {
             self,
             Self::Fp8E4m3RowF32RneV1 | Self::Fp8E4m3Block32E8m0RneV1 | Self::Fp8E5m2RowF32RneV1
         )
+    }
+
+    /// Whether this codec shares a scale or norm across the values of one row.
+    /// Such a row must hold a single token, so the token axis cannot be the
+    /// first dimension of a part.
+    pub const fn scales_row_values(self) -> bool {
+        self.is_fp8() || matches!(self, Self::Turbo4Group128V1)
     }
 
     pub const fn identity(self) -> &'static str {
@@ -222,6 +236,7 @@ impl StageActivationCodec {
             Self::Fp8E4m3RowF32RneV1 => "fp8-e4m3-row-f32-rne-v1",
             Self::Fp8E4m3Block32E8m0RneV1 => "fp8-e4m3-block32-e8m0-rne-v1",
             Self::Fp8E5m2RowF32RneV1 => "fp8-e5m2-row-f32-rne-v1",
+            Self::Turbo4Group128V1 => "turbo4-group128-v1",
         }
     }
 
@@ -234,6 +249,7 @@ impl StageActivationCodec {
             Self::Fp8E4m3RowF32RneV1 => 5,
             Self::Fp8E4m3Block32E8m0RneV1 => 6,
             Self::Fp8E5m2RowF32RneV1 => 7,
+            Self::Turbo4Group128V1 => 8,
         }
     }
 
@@ -246,6 +262,7 @@ impl StageActivationCodec {
             5 => Some(Self::Fp8E4m3RowF32RneV1),
             6 => Some(Self::Fp8E4m3Block32E8m0RneV1),
             7 => Some(Self::Fp8E5m2RowF32RneV1),
+            8 => Some(Self::Turbo4Group128V1),
             _ => None,
         }
     }
@@ -288,7 +305,7 @@ impl StageActivationCodecPolicy {
     ) -> bool {
         match self {
             Self::Fixed => configured_codec == frame_codec,
-            // S8 stays excluded until its lossy quality is qualified.
+            // S8, FP8, and Turbo4 stay excluded until their lossy quality is qualified.
             // F16/BF16 are admitted only when the producer's
             // selector proves exact round-trip for the complete frame.
             Self::AutoLosslessV1 => {
