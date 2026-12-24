@@ -74,7 +74,7 @@ fn l3_fill_claim_key(l3: &skippy_cache::L3Tier, location: &skippy_cache::L3Locat
 fn preflight_l3_kv_location(
     location: &skippy_cache::L3Location,
 ) -> Result<Option<skippy_runtime::RuntimeKvPageDesc>> {
-    if !location.native_kv_passthrough && !location.cachegen_kv {
+    if !location.native_kv_passthrough && !location.kv_archive.is_some() {
         return Ok(None);
     }
     let json = location
@@ -83,7 +83,7 @@ fn preflight_l3_kv_location(
         .context("native KV manifest has no runtime page descriptor")?;
     let desc: skippy_runtime::RuntimeKvPageDesc =
         serde_json::from_str(json).context("native KV manifest has an invalid page descriptor")?;
-    let declared_bytes = if location.cachegen_kv {
+    let declared_bytes = if location.kv_archive.is_some() {
         location.kv_decoded_bytes
     } else {
         location.kv_bytes
@@ -1130,10 +1130,10 @@ impl KvStageIntegration {
         if fill.payload.byte_len() == 0 {
             return Ok(None);
         }
-        if (location.native_kv_passthrough || location.cachegen_kv)
+        if (location.native_kv_passthrough || location.kv_archive.is_some())
             && (fill.token_count != location.token_count
                 || fill.kv_desc_json != location.kv_desc_json
-                || fill.cachegen_kv != location.cachegen_kv
+                || fill.kv_archive != location.kv_archive
                 || fill.kv_decoded_bytes != location.kv_decoded_bytes)
         {
             return Ok(None);
@@ -1154,7 +1154,7 @@ impl KvStageIntegration {
         else {
             return Ok(None);
         };
-        let logical_bytes = if fill.cachegen_kv {
+        let logical_bytes = if fill.kv_archive.is_some() {
             fill.kv_decoded_bytes.saturating_add(
                 fill.payload
                     .recurrent_state_bytes()
@@ -1187,7 +1187,7 @@ impl KvStageIntegration {
         }
         // L2 admits a fill under the key its whole payload hashes to; a chained
         // record is keyed by its chain digest instead, so it stays on disk.
-        let l2_promotion_digest = if fill.cachegen_kv || fill.chained {
+        let l2_promotion_digest = if fill.kv_archive.is_some() || fill.chained {
             None
         } else {
             self.l2.as_ref().and_then(|l2| {
@@ -1195,7 +1195,7 @@ impl KvStageIntegration {
                     .then(|| location.manifest_key.clone())
             })
         };
-        if fill.cachegen_kv || (resident && l2_promotion_digest.is_none()) {
+        if fill.kv_archive.is_some() || (resident && l2_promotion_digest.is_none()) {
             return Ok(Some(ExactStateRestore {
                 page_id: identity.page_id.clone(),
                 token_count: token_count as usize,
@@ -1208,10 +1208,10 @@ impl KvStageIntegration {
                 lookup_ms,
                 kv_import_ms,
                 recurrent_import_ms,
-                source: if fill.cachegen_kv {
-                    "l3-cachegen"
-                } else {
-                    "l3"
+                source: match fill.kv_archive {
+                    Some(skippy_cache::KvArchiveCodec::CacheGen) => "l3-cachegen",
+                    Some(skippy_cache::KvArchiveCodec::TurboQuant) => "l3-turboquant",
+                    None => "l3",
                 },
                 fill_ms,
                 rewarm_enqueued: false,
@@ -1315,13 +1315,10 @@ impl KvStageIntegration {
                         // Same fail-closed checks as a radix restore: a
                         // descriptor that does not describe these bytes, or a
                         // page that is not the whole prefix, is a miss.
-                        let payload_valid = if fill.cachegen_kv {
+                        let payload_valid = if let Some(codec) = fill.kv_archive {
                             usize::try_from(desc.payload_bytes)
                                 .ok()
-                                .is_some_and(|raw_len| {
-                                    skippy_cache::cachegen::archive::validate_archive(kv, raw_len)
-                                        .is_ok()
-                                })
+                                .is_some_and(|raw_len| archive_valid(kv, raw_len, codec))
                         } else {
                             desc.validate_payload(kv.len()).is_ok()
                         };
@@ -1346,10 +1343,20 @@ impl KvStageIntegration {
                 }
                 if let Some((kv, desc)) = kv_page {
                     let import_started = Instant::now();
-                    if fill.cachegen_kv {
-                        runtime.import_cachegen_kv_page(session_id, desc, kv.as_ref())?;
-                    } else {
-                        runtime.import_kv_page(session_id, desc, kv.as_ref())?;
+                    match fill.kv_archive {
+                        // CacheGen restores through the device importer, which
+                        // decodes its own archive format.
+                        Some(skippy_cache::KvArchiveCodec::CacheGen) => {
+                            runtime.import_cachegen_kv_page(session_id, desc, kv.as_ref())?;
+                        }
+                        // TurboQuant decodes on the host into the native page
+                        // the runtime imports.
+                        Some(skippy_cache::KvArchiveCodec::TurboQuant) => {
+                            let page =
+                                skippy_runtime::decode_turboquant_kv_page(desc, kv.as_ref())?;
+                            runtime.import_kv_page(session_id, desc, page.as_slice())?;
+                        }
+                        None => runtime.import_kv_page(session_id, desc, kv.as_ref())?,
                     }
                     kv_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
                 }
@@ -1546,7 +1553,7 @@ mod tests {
             kv_desc_json: Some(serde_json::to_string(desc).unwrap()),
             kv_bytes: desc.payload_bytes,
             native_kv_passthrough: true,
-            cachegen_kv: false,
+            kv_archive: None,
             kv_decoded_bytes: desc.payload_bytes,
             manifest_version: skippy_cache::MANIFEST_VERSION,
         }
@@ -1994,5 +2001,18 @@ mod restore_gate_tests {
             restore_beats_prefill(&cost, &TYPICAL_RESTORE, 32_768, 32_768),
             "a 32k prefill still costs more than the slow restore"
         );
+    }
+}
+
+/// Whether `kv` is a structurally complete `codec` archive of a page with
+/// `raw_len` bytes.
+fn archive_valid(kv: &[u8], raw_len: usize, codec: skippy_cache::KvArchiveCodec) -> bool {
+    match codec {
+        skippy_cache::KvArchiveCodec::CacheGen => {
+            skippy_cache::cachegen::archive::validate_archive(kv, raw_len).is_ok()
+        }
+        skippy_cache::KvArchiveCodec::TurboQuant => {
+            skippy_cache::turboquant::validate_archive(kv, raw_len).is_ok()
+        }
     }
 }

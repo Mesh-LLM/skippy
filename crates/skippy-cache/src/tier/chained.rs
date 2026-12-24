@@ -78,7 +78,7 @@ impl<'store> ChainedSpill<'store> {
             chain.parent_payload_digest
         );
         ensure!(
-            parent.uses_native_kv_passthrough() && !parent.uses_cachegen_kv(),
+            parent.uses_native_kv_passthrough() && parent.kv_archive_codec().is_none(),
             "parent {} is not a window-cut native KV record, so its segments cannot be extended in place",
             chain.parent_payload_digest
         );
