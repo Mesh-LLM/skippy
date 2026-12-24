@@ -78,3 +78,4 @@
 0078-models-share-exact-inkling-weights-for-short-prompts.patch
 0079-models-fold-short-inkling-prompt-taps.patch
 0080-models-opt-into-bounded-inkling-expert-prefill-cache.patch
+0081-models-defer-metal-mappings-for-cached-inkling-experts.patch
