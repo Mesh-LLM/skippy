@@ -1,0 +1,168 @@
+From 31f35a0094963dddd12dec352bc5293e1671e279 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 01:01:11 +1300
+Subject: [PATCH] perf(metal): share Inkling Q8 panels across prompt rows
+
+Let two SIMD groups share each expanded Q8_0 panel for prompts
+of 49 through 96 rows. Keep the 3072-wide projection on its
+previous path above 64 rows. Retain every barrier for an idle
+consumer at the tail and test the grid transitions.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp        | 17 +++++---
+ .../ggml-metal/kernels/mul_mm_tensor.metal    | 39 +++++++++++--------
+ tests/test-skippy-prefill-metal.cpp           |  8 ++++
+ 3 files changed, 42 insertions(+), 22 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 6e70d76e8..2310d5da5 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3600,21 +3600,24 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_get_buffer_id(op->src[0]).offs % 16 == 0 &&
+             ggml_metal_get_buffer_id(op->src[1]).offs % 16 == 0 &&
+             !getenv("GGML_METAL_INKLING_STAGED_OFF");
+-        // With a third row tile the wide Q8 products have enough parallel
+-        // work already. Only stage the 384- and 1024-column grids then.
+-        const bool stage_q8 = square && (ne11 <= 32 || ne01 <= 1024) && ne00%128 == 0 &&
++        // At 49-96 rows, reuse the panel across two 16-row products.
++        // The widest projection already fills the GPU beyond 64 rows.
++        const bool share_q8 = q8_prompt && ne11 > 48 && ne11 <= (ne01 == 3072 ? 64 : 96);
++        const bool single_q8 = square && (ne11 <= 32 || ne01 <= 1024);
++        const bool stage_q8 = (single_q8 || share_q8) && ne00%128 == 0 &&
+             props_dev->max_theadgroup_memory_size >= 8*1024 && !getenv("GGML_METAL_INKLING_STAGED_OFF");
+         int staged_groups = 0;
+         if (stage_narrow || stage_q8) {
+             const bool two_loaders = stage_q8 && ne01 == 2304;
+-            const char * name = stage_q8 ? (two_loaders ? "kernel_q8_0_prompt_staged_2" : "kernel_q8_0_prompt_staged_4") :
++            const char * name = share_q8 ? "kernel_q8_0_prompt_shared_2" :
++                stage_q8 ? (two_loaders ? "kernel_q8_0_prompt_staged_2" : "kernel_q8_0_prompt_staged_4") :
+                 controller ? "kernel_ctl_staged" : ne01 == 128 ? "kernel_router_staged" :
+                 ne01 == 24 ? "kernel_head_staged" : "kernel_conv_staged";
+             pipeline = ggml_metal_library_get_pipeline(lib, name);
+             if (!pipeline.pipeline) {
+                 pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+             }
+-            const int groups = two_loaders ? 3 : 5;
++            const int groups = share_q8 ? 4 : (two_loaders ? 3 : 5);
+             if (pipeline.pipeline && ggml_metal_pipeline_max_theads_per_threadgroup(pipeline) >= 32*groups) {
+                 staged_groups = groups;
+             }
+@@ -3665,7 +3668,9 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             return 1;
+         }
+         if (narrow || staged_groups) {
+-            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + 15)/16, (ne01 + 15)/16, 1, 32, staged_groups ? staged_groups : 1, 1);
++            const int tile = share_q8 ? 32 : 16;
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne11 + tile - 1)/tile, (ne01 + tile - 1)/tile,
++                    1, 32, staged_groups ? staged_groups : 1, 1);
+             return 1;
+         }
+ 
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 6062cd9ba..67e874ae7 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -76,10 +76,10 @@ kernel void kernel_q8_0_prompt(
+     }
+ }
+ 
+-// Overlap Q8_0 expansion with a single SIMD group's 16-by-16 product.
+-// Each panel spans four complete quantization blocks per output channel.
+-// The activation stays in device memory so both weight panels fit in 8 KiB.
+-template<int Loaders>
++// One or two SIMD groups multiply 16 rows each by the same Q8_0 panel.
++// The remaining groups expand the next panel while the product runs.
++// Both layouts use two 4 KiB buffers, either 16 x 128 or 32 x 64.
++template<int Loaders, bool Shared = false>
+ kernel void kernel_q8_0_prompt_staged(
+         constant ggml_metal_kargs_mul_mm & args,
+         device const block_q8_0 * weights,
+@@ -89,32 +89,38 @@ kernel void kernel_q8_0_prompt_staged(
+         ushort tid [[thread_index_in_threadgroup]],
+         ushort sg [[simdgroup_index_in_threadgroup]]) {
+     using namespace mpp::tensor_ops;
+-    constexpr int M = 16, N = 16, K = 32, panel = 4*K;
+-    const int row = group.x*M;
++    constexpr int consumers = Shared ? 2 : 1;
++    constexpr int blocks = Shared ? 2 : 4;
++    constexpr int M = 16, N = Shared ? 32 : 16, K = 32, panel = blocks*K;
++    static_assert((N*blocks) % (4*Loaders) == 0, "complete Q8 panels");
++    const int row = (group.x*consumers + sg)*M;
++    // A final tile can have work for just one consumer. Every group
++    // still participates in every barrier, including that idle group.
++    const bool active = sg < consumers && row < args.ne1;
+     const int col = group.y*N;
+     const int start = min(row, args.ne1 - M);
+     const int inner = args.ne00;
+     matmul2d<matmul2d_descriptor(M, N, K, false, true, true,
+             matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> mm;
+-    auto a = mm.get_left_input_cooperative_tensor<float, half, float>();
+-    auto b = mm.get_right_input_cooperative_tensor<float, half, float>();
+-    auto acc = mm.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++    auto a = mm.template get_left_input_cooperative_tensor<float, half, float>();
++    auto b = mm.template get_right_input_cooperative_tensor<float, half, float>();
++    auto acc = mm.template get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
+     FOR_UNROLL (int i = 0; i < M*N/32; ++i) {
+         acc[i] = 0.0f;
+     }
+     threadgroup half4 tiles[2][N*panel/4];
+     for (int step = 0; step <= inner/panel; ++step) {
+-        if (sg != 0 && step < inner/panel) {
+-            FOR_UNROLL (int j = 0; j < N/Loaders; ++j) {
+-                const int pos = tid - 32 + j*32*Loaders;
+-                const int channel = col + pos/32;
+-                const int block = step*4 + (pos/8)%4;
++        if (sg >= consumers && step < inner/panel) {
++            FOR_UNROLL (int j = 0; j < N*blocks/(4*Loaders); ++j) {
++                const int pos = tid - consumers*32 + j*32*Loaders;
++                const int channel = col + pos/(8*blocks);
++                const int block = step*blocks + (pos/8)%blocks;
+                 device const block_q8_0 * w = weights + channel*(inner/K) + block;
+                 const float4 q = float4(*(device const packed_char4 *)(w->qs + (pos%8)*4));
+                 tiles[step & 1][pos] = half4(q*float(w->d));
+             }
+         }
+-        if (sg == 0 && step > 0) {
++        if (active && step > 0) {
+             threadgroup half * tile = (threadgroup half *) tiles[(step - 1) & 1];
+             FOR_UNROLL (int k = 0; k < panel; k += K) {
+                 auto lhs = tensor(input + start*inner + (step - 1)*panel + k,
+@@ -125,7 +131,7 @@ kernel void kernel_q8_0_prompt_staged(
+         }
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+     }
+-    if (sg == 0) {
++    if (active) {
+         // Anchor a partial tile at the end and skip the overlapping rows.
+         FOR_UNROLL (int i = 0; i < M*N/32; ++i) {
+             const auto coord = acc.get_multidimensional_index(i);
+@@ -140,6 +146,7 @@ kernel void kernel_q8_0_prompt_staged(
+ typedef decltype(kernel_q8_0_prompt_staged<2>) q8_0_staged_t;
+ template [[host_name("kernel_q8_0_prompt_staged_2")]] kernel q8_0_staged_t kernel_q8_0_prompt_staged<2>;
+ template [[host_name("kernel_q8_0_prompt_staged_4")]] kernel q8_0_staged_t kernel_q8_0_prompt_staged<4>;
++template [[host_name("kernel_q8_0_prompt_shared_2")]] kernel q8_0_staged_t kernel_q8_0_prompt_staged<2, true>;
+ 
+ typedef decltype(kernel_q8_0_prompt<true>) q8_0_prompt_t;
+ template [[host_name("kernel_q8_0_prompt_16")]] kernel q8_0_prompt_t kernel_q8_0_prompt<false, 16, 16>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 94ceff949..06b5da142 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1395,6 +1395,14 @@ int main() {
+             !check_q8_projection(backend.get(), 2304, 384, 49) ||
+             !check_q8_projection(backend.get(), 3072, 2304, 64) ||
+             !check_q8_projection(backend.get(), 2304, 1024, 63) ||
++            !check_q8_projection(backend.get(), 2304, 3072, 49) ||
++            !check_q8_projection(backend.get(), 2304, 3072, 64) ||
++            !check_q8_projection(backend.get(), 2304, 3072, 65) ||
++            !check_q8_projection(backend.get(), 2304, 1024, 65) ||
++            !check_q8_projection(backend.get(), 2304, 1024, 80) ||
++            !check_q8_projection(backend.get(), 3072, 2304, 81) ||
++            !check_q8_projection(backend.get(), 2304, 384, 96) ||
++            !check_q8_projection(backend.get(), 3072, 2304, 97) ||
+             !check_q8_projection(backend.get(), 2304, 384, 97) ||
+             !check_q8_projection(backend.get(), 2304, 384, 127) ||
+             !check_q8_projection(backend.get(), 2304, 384, 128) ||
+-- 
+2.54.0 (Apple Git-157)
+
