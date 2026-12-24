@@ -86,8 +86,8 @@ traffic.
 The TurboQuant import decodes and imports the page a range of tokens at a
 time: while the runtime imports one range, the next is decoded on the other
 cores. Each range is at least 1,024 tokens and a page is divided into at most 32
-ranges, so this page is restored in 19 ranges. No more than one range of the
-decoded page is held at a time, not the whole 2.8 GB page. The host decode of
+ranges, so this page is restored in 19 ranges. Up to two decoded ranges
+can overlap in memory during import, avoiding a full 2.8 GB allocation. The host decode of
 the whole page is also timed on its own above.
 
 Restoring the page in one decode and one import took 256 ms to decode and

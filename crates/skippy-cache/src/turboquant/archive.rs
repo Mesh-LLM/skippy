@@ -198,10 +198,7 @@ fn geometry(component: &ComponentLayout, raw: &[u8]) -> Result<Geometry> {
         "key row is not {} channels",
         name(component.k_type)
     );
-    ensure!(
-        k_channels.is_multiple_of(Q8_0_BLOCK_VALUES),
-        "key channels are not a multiple of {Q8_0_BLOCK_VALUES}"
-    );
+    validate_key_channels(k_channels)?;
 
     let k_layer_bytes = token_count * k_row;
     let k_bytes = layer_count * k_layer_bytes;
@@ -233,11 +230,7 @@ fn geometry(component: &ComponentLayout, raw: &[u8]) -> Result<Geometry> {
             "value row is not {} channels",
             name(component.v_type)
         );
-        ensure!(
-            v_channels.is_multiple_of(value::QK_TURBO4),
-            "value channels are not a multiple of {}",
-            value::QK_TURBO4
-        );
+        validate_value_channels(v_channels)?;
         (v_layer_bytes, v_channels)
     };
     let v_transposed = component.v_transposed;
@@ -265,6 +258,23 @@ fn geometry(component: &ComponentLayout, raw: &[u8]) -> Result<Geometry> {
         v_channels,
         v_transposed,
     })
+}
+
+fn validate_key_channels(channels: usize) -> Result<()> {
+    ensure!(
+        channels > 0 && channels.is_multiple_of(Q8_0_BLOCK_VALUES),
+        "key channels must be a positive multiple of {Q8_0_BLOCK_VALUES}"
+    );
+    Ok(())
+}
+
+fn validate_value_channels(channels: usize) -> Result<()> {
+    ensure!(
+        channels > 0 && channels.is_multiple_of(value::QK_TURBO4),
+        "value channels must be a positive multiple of {}",
+        value::QK_TURBO4
+    );
+    Ok(())
 }
 
 fn type_code(value_type: ValueType) -> u8 {
@@ -415,9 +425,13 @@ fn validate_archive_components(
             component.token_count > 0 && component.layer_count > 0,
             "TurboQuant component has no tokens or layers"
         );
-        let stored = component.key_bytes
-            + component.value_bytes
-            + component.layer_count * component.token_count * component.k_idx_row;
+        let geometry = stored_geometry(&component)?;
+        ensure!(
+            geometry.key_bytes() == component.key_bytes
+                && geometry.value_bytes() == component.value_bytes,
+            "TurboQuant component sizes disagree with its geometry"
+        );
+        let stored = geometry.encoded_bytes();
         cursor += COMPONENT_HEADER_BYTES;
         let end = cursor
             .checked_add(stored)
@@ -436,17 +450,13 @@ fn validate_archive_components(
 
     let mut covered = 0;
     for component in &components {
-        let geometry = stored_geometry(component)?;
         ensure!(
             component.payload_offset == covered,
             "TurboQuant components are not in page order"
         );
-        ensure!(
-            geometry.key_bytes() == component.key_bytes
-                && geometry.value_bytes() == component.value_bytes,
-            "TurboQuant component sizes disagree with its geometry"
-        );
-        covered = component.payload_offset + component.payload_bytes;
+        covered = covered
+            .checked_add(component.payload_bytes)
+            .context("TurboQuant page size overflow")?;
     }
     ensure!(
         covered == payload_bytes,
@@ -460,21 +470,32 @@ fn stored_geometry(component: &StoredComponent) -> Result<Geometry> {
         component.k_row == component.k_channels * element_bytes(component.k_type),
         "TurboQuant key row is not whole elements"
     );
-    let k_bytes = component.layer_count * component.token_count * component.k_row;
-    let k_idx_bytes = component.layer_count * component.token_count * component.k_idx_row;
+    validate_key_channels(component.k_channels)?;
+    let rows = component
+        .layer_count
+        .checked_mul(component.token_count)
+        .context("TurboQuant row count overflow")?;
+    let k_bytes = rows
+        .checked_mul(component.k_row)
+        .context("TurboQuant key stream size overflow")?;
+    let k_idx_bytes = rows
+        .checked_mul(component.k_idx_row)
+        .context("TurboQuant key-index stream size overflow")?;
     let remaining = component
         .payload_bytes
         .checked_sub(k_bytes)
         .and_then(|value| value.checked_sub(k_idx_bytes))
         .context("TurboQuant component is shorter than its key stream")?;
-    let value_rows = component.layer_count * component.token_count;
+
     let v_channels = if component.has_values {
-        let v_row = remaining / value_rows;
+        let v_row = remaining / rows;
         ensure!(
             v_row.is_multiple_of(element_bytes(component.v_type)),
             "TurboQuant value row is not whole elements"
         );
-        v_row / element_bytes(component.v_type)
+        let channels = v_row / element_bytes(component.v_type);
+        validate_value_channels(channels)?;
+        channels
     } else {
         ensure!(
             remaining == 0,
@@ -483,7 +504,7 @@ fn stored_geometry(component: &StoredComponent) -> Result<Geometry> {
         0
     };
     ensure!(
-        !component.has_values || remaining.is_multiple_of(value_rows),
+        !component.has_values || remaining.is_multiple_of(rows),
         "TurboQuant value stream is not uniform"
     );
     Ok(Geometry {
@@ -607,9 +628,7 @@ fn decode_window(
         cursor = body + stored.encoded_bytes();
     }
     let parts = parallel::split_disjoint(&mut raw, &page_ranges);
-    // Key and value ranges were listed per layer, so each plan takes the
-    // next two parts.
-    debug_assert_eq!(page_ranges.len(), 2 * plans.len());
+    // Each layer has a key range followed by an optional value range.
     let mut jobs = Vec::with_capacity(plans.len());
     let mut ranges = parts.into_iter();
     for plan in plans {
@@ -625,6 +644,7 @@ fn decode_window(
             out_values,
         });
     }
+    debug_assert!(ranges.next().is_none());
     parallel::run(jobs, |job| {
         let (encoded_values, out_values) = match (job.plan.encoded_values, job.out_values) {
             (Some(encoded), Some(out)) => (encoded, out),
@@ -924,6 +944,49 @@ mod tests {
         }
         assert!(key_error < 1e-3, "keys {key_error}");
         assert!(value_error < 0.06, "values {value_error}");
+    }
+
+    #[test]
+    fn key_only_page_round_trips_with_exact_indices() {
+        let (mut layout, mut raw) = page(false, ValueType::F16, 0);
+        layout.components.truncate(1);
+        let component = &mut layout.components[0];
+        let keys = TOKENS as usize * component.k_row_bytes as usize;
+        raw.truncate(keys);
+        raw.extend_from_slice(&[1, 2, 3, 4, 5]);
+        component.v_row_bytes = 0;
+        component.k_idx_row_bytes = 1;
+        component.payload_bytes = raw.len() as u64;
+        layout.payload_bytes = raw.len() as u64;
+
+        let archive = encode_page(&layout, &raw).expect("encode");
+        let decoded = decode_page(&archive.bytes, raw.len()).expect("decode");
+        assert!(stream_error(&raw[..keys], &decoded[..keys]) < 1e-3);
+        assert_eq!(decoded[keys..], raw[keys..]);
+    }
+
+    #[test]
+    fn archive_rejects_partial_blocks_before_decoding() {
+        let (layout, raw) = page(false, ValueType::F16, 0);
+        let mut bytes = encode_page(&layout, &raw).expect("encode").bytes;
+        let header = ARCHIVE_HEADER_BYTES;
+        for (keys, values) in [(0_u32, 0_u32), (16, 0), (32, 64)] {
+            let len = u64::from(keys + values) * 2;
+            bytes.truncate(header + COMPONENT_HEADER_BYTES + (keys / 32 * 34) as usize);
+            bytes[6] = 1;
+            bytes[8..16].copy_from_slice(&len.to_le_bytes());
+            let fields = &mut bytes[header..header + COMPONENT_HEADER_BYTES];
+            fields[0..4].copy_from_slice(&1_u32.to_le_bytes());
+            fields[8..12].copy_from_slice(&(keys * 2).to_le_bytes());
+            fields[12..16].copy_from_slice(&(values * 2).to_le_bytes());
+            fields[22] = if values == 0 { 0 } else { COMPONENT_FLAG_HAS_V };
+            fields[32..40].copy_from_slice(&len.to_le_bytes());
+            fields[40..48].copy_from_slice(&(u64::from(keys / 32) * 34).to_le_bytes());
+            fields[48..56].fill(0);
+            fields[60..64].copy_from_slice(&keys.to_le_bytes());
+            assert!(validate_archive(&bytes, len as usize).is_err());
+            assert!(decode_page(&bytes, len as usize).is_err());
+        }
     }
 
     #[test]
