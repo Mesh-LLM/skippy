@@ -3,6 +3,7 @@ use crate::binary_transport::AsyncForwarder;
 use crate::binary_transport::BinaryStageExecutionOptions;
 use crate::binary_transport::PredictionReturnReceiver;
 use crate::binary_transport::forwarded_stage_message_timed;
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::binary_transport::run_binary_stage_message;
 use crate::binary_transport::stage_output_activation_capacity;
 use crate::binary_transport::write_stage_message_conditioned;
@@ -28,7 +29,6 @@ use skippy_protocol::binary::StageReplyStats;
 use skippy_protocol::binary::StageWireMessage;
 use skippy_protocol::binary::WireMessageKind;
 use skippy_protocol::binary::WireReplyKind;
-use skippy_protocol::binary::recv_reply;
 use std::net::TcpStream;
 use std::time::Duration;
 use std::time::Instant;
@@ -69,7 +69,7 @@ impl StageOpenAiBackend {
     pub(super) fn retire_verify_window(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         async_forwarder: Option<&mut AsyncForwarder>,
         session_key: &str,
         retirement: VerifyRetirement,
@@ -119,7 +119,7 @@ impl StageOpenAiBackend {
     pub(super) fn discard_stale_windows(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         async_forwarder: Option<&mut AsyncForwarder>,
         discard: StaleWindowDiscard,
     ) -> InferenceResult<()> {
@@ -151,7 +151,7 @@ impl StageOpenAiBackend {
     pub(super) fn execute_embedded_stage_message(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         session_key: &str,
         message: &StageWireMessage,
         token_ids: &[i32],
@@ -171,7 +171,7 @@ impl StageOpenAiBackend {
     pub(super) fn dispatch_embedded_stage_message(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         session_key: &str,
         message: &StageWireMessage,
         token_ids: &[i32],
@@ -332,7 +332,7 @@ impl StageOpenAiBackend {
     pub(super) fn complete_dispatched_stage_message(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         dispatched: DispatchedEmbeddedStage,
         expected_reply: WireReplyKind,
     ) -> InferenceResult<EmbeddedStageExecution> {
@@ -348,7 +348,7 @@ impl StageOpenAiBackend {
     pub(super) fn complete_dispatched_stage_message_direct(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         dispatched: DispatchedEmbeddedStage,
         expected_reply: WireReplyKind,
     ) -> InferenceResult<EmbeddedStageExecution> {
@@ -364,7 +364,7 @@ impl StageOpenAiBackend {
     fn complete_dispatched_stage_message_with_return(
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         mut dispatched: DispatchedEmbeddedStage,
         expected_reply: WireReplyKind,
         require_direct_return: bool,
@@ -433,7 +433,7 @@ fn receive_direct_prediction_return(
 }
 
 pub(crate) fn receive_embedded_stage_reply(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     prediction_return: Option<&PredictionReturnReceiver>,
     expected_reply: WireReplyKind,
     cancellation: Option<&CancellationToken>,
@@ -453,7 +453,7 @@ pub(crate) fn receive_embedded_stage_reply(
 /// has declared lost, should give its lane back without sitting out the whole
 /// stage reply timeout.
 pub(crate) fn receive_embedded_stage_reply_one_of(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     prediction_return: Option<&PredictionReturnReceiver>,
     expected_replies: &[WireReplyKind],
     cancellation: Option<&CancellationToken>,
@@ -484,7 +484,7 @@ pub(crate) fn receive_embedded_stage_reply_one_of(
 }
 
 fn poll_direct_or_downstream_reply(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     prediction_return: &PredictionReturnReceiver,
     expected_replies: &[WireReplyKind],
     cancellation: Option<&CancellationToken>,
@@ -506,7 +506,7 @@ fn poll_direct_or_downstream_reply(
 // wide peek interval proves the peek is bounded by the remaining reply deadline
 // rather than overrunning it by a fixed interval.
 fn poll_direct_or_downstream_reply_with_timeouts(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     prediction_return: &PredictionReturnReceiver,
     expected_replies: &[WireReplyKind],
     fallback_poll: Duration,
@@ -553,6 +553,7 @@ fn poll_direct_or_downstream_reply_with_timeouts(
             break Err(timeout_error());
         }
         downstream
+            .socket()
             .set_read_timeout(Some(remaining.min(peek_timeout)))
             .map_err(openai_io_error)?;
         if downstream_reply_available(downstream)? {
@@ -584,7 +585,7 @@ fn poll_direct_or_downstream_reply_with_timeouts(
 /// delayed to the slice boundary. The previous read timeout is restored on
 /// every exit.
 fn poll_downstream_reply_with_timeouts(
-    downstream: &mut TcpStream,
+    downstream: &mut FrameStream,
     expected_replies: &[WireReplyKind],
     slice: Duration,
     reply_timeout: Duration,
@@ -608,6 +609,7 @@ fn poll_downstream_reply_with_timeouts(
             break Err(timeout_error());
         }
         downstream
+            .socket()
             .set_read_timeout(Some(remaining.min(slice)))
             .map_err(openai_io_error)?;
         if downstream_reply_available(downstream)? {
@@ -636,7 +638,7 @@ fn poll_downstream_reply_with_timeouts(
 /// trickles it byte by byte, cannot hold the lane past `deadline` or past a
 /// cancellation; bytes already read stay in the decoder across slices.
 fn receive_downstream_reply_in_slices(
-    downstream: &TcpStream,
+    downstream: &FrameStream,
     expected_replies: &[WireReplyKind],
     slice: Duration,
     deadline: Instant,
@@ -644,12 +646,12 @@ fn receive_downstream_reply_in_slices(
     timeout_error: impl Fn() -> InferenceError,
 ) -> InferenceResult<StageReply> {
     let reader = SlicedReplyReader {
-        downstream,
+        downstream: downstream.socket(),
         slice,
         deadline,
         cancellation,
     };
-    match recv_reply(reader) {
+    match downstream.read_reply_through(reader) {
         Ok(reply) if expected_replies.contains(&reply.kind) => Ok(reply),
         Ok(reply) => Err(InferenceError::backend(format!(
             "expected one of {expected_replies:?} from downstream, got {:?}",
@@ -705,9 +707,9 @@ impl std::io::Read for SlicedReplyReader<'_> {
     }
 }
 
-fn downstream_reply_available(downstream: &TcpStream) -> InferenceResult<bool> {
+fn downstream_reply_available(downstream: &FrameStream) -> InferenceResult<bool> {
     let mut byte = [0u8; 1];
-    match downstream.peek(&mut byte) {
+    match downstream.socket().peek(&mut byte) {
         Ok(0) => Err(InferenceError::backend(
             "downstream closed before stage reply",
         )),
@@ -738,7 +740,7 @@ const DIRECT_RETURN_PEEK_TIMEOUT: Duration = Duration::from_millis(1);
 /// but on Windows it is a separate socket handle with its own `SO_RCVTIMEO`,
 /// so restoring through a clone left the short peek timeout on this one.
 struct DirectReturnFallbackTimeout<'a> {
-    downstream: &'a TcpStream,
+    downstream: &'a FrameStream,
     previous_timeout: Option<Duration>,
     restored: bool,
 }
@@ -747,9 +749,13 @@ impl<'a> DirectReturnFallbackTimeout<'a> {
     /// Give the downstream socket a short read timeout so availability peeks
     /// return promptly while the reply wait blocks on the direct-return channel,
     /// without toggling nonblocking mode on the shared file description.
-    fn install(downstream: &'a TcpStream, peek_timeout: Duration) -> InferenceResult<Self> {
-        let previous_timeout = downstream.read_timeout().map_err(openai_io_error)?;
+    fn install(downstream: &'a FrameStream, peek_timeout: Duration) -> InferenceResult<Self> {
+        let previous_timeout = downstream
+            .socket()
+            .read_timeout()
+            .map_err(openai_io_error)?;
         downstream
+            .socket()
             .set_read_timeout(Some(peek_timeout))
             .map_err(openai_io_error)?;
         Ok(Self {
@@ -761,6 +767,7 @@ impl<'a> DirectReturnFallbackTimeout<'a> {
 
     fn restore(&mut self) -> InferenceResult<()> {
         self.downstream
+            .socket()
             .set_read_timeout(self.previous_timeout)
             .map_err(openai_io_error)?;
         self.restored = true;
@@ -771,16 +778,19 @@ impl<'a> DirectReturnFallbackTimeout<'a> {
 impl Drop for DirectReturnFallbackTimeout<'_> {
     fn drop(&mut self) {
         if !self.restored {
-            let _ = self.downstream.set_read_timeout(self.previous_timeout);
+            let _ = self
+                .downstream
+                .socket()
+                .set_read_timeout(self.previous_timeout);
         }
     }
 }
 
 fn receive_downstream_stage_reply_one_of(
-    downstream: &TcpStream,
+    downstream: &FrameStream,
     expected_replies: &[WireReplyKind],
 ) -> InferenceResult<StageReply> {
-    let reply = recv_reply(downstream).map_err(openai_io_error)?;
+    let reply = downstream.read_reply().map_err(openai_io_error)?;
     if !expected_replies.contains(&reply.kind) {
         return Err(InferenceError::backend(format!(
             "expected one of {expected_replies:?} from downstream, got {:?}",
@@ -796,6 +806,7 @@ mod tests {
     use crate::binary_transport::PredictionReturnHub;
     use skippy_protocol::binary::StageStateHeader;
     use std::net::TcpListener;
+    use std::net::TcpStream;
     use std::sync::Arc;
 
     #[test]
@@ -863,7 +874,7 @@ mod tests {
             },
         )
         .unwrap();
-        let (mut downstream, _downstream_peer) = tcp_pair();
+        let (mut downstream, _downstream_peer) = connected_stream_pair();
         let reply = receive_embedded_stage_reply_one_of(
             &mut downstream,
             Some(&receiver),
@@ -876,11 +887,12 @@ mod tests {
         reply.kind
     }
 
-    fn tcp_pair() -> (TcpStream, TcpStream) {
-        connected_stream_pair()
+    fn connected_stream_pair() -> (FrameStream, TcpStream) {
+        let (downstream, peer) = tcp_pair();
+        (FrameStream::unobserved(downstream), peer)
     }
 
-    fn connected_stream_pair() -> (TcpStream, TcpStream) {
+    fn tcp_pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
@@ -898,7 +910,7 @@ mod tests {
         // unaffected.
         const PAYLOAD: usize = 8 * 1024 * 1024;
         let (downstream, peer) = connected_stream_pair();
-        let writer = downstream.try_clone().unwrap();
+        let writer = downstream.socket().try_clone().unwrap();
 
         // Peer starts reading only after a delay, forcing the send buffer to
         // fill so a correct blocking write_all must wait rather than error.
@@ -934,9 +946,10 @@ mod tests {
     fn direct_return_fallback_timeout_restores_on_drop_after_early_exit() {
         let (stream, _peer) = connected_stream_pair();
         stream
+            .socket()
             .set_read_timeout(Some(Duration::from_millis(123)))
             .unwrap();
-        let effective_original = stream.read_timeout().unwrap();
+        let effective_original = stream.socket().read_timeout().unwrap();
 
         {
             let _restore =
@@ -947,7 +960,7 @@ mod tests {
             // TimedOut on Windows.
             let started = Instant::now();
             let mut byte = [0u8; 1];
-            let peek = stream.peek(&mut byte);
+            let peek = stream.socket().peek(&mut byte);
             assert!(matches!(
                 peek,
                 Err(ref error)
@@ -960,10 +973,10 @@ mod tests {
         }
 
         // Drop restores blocking mode and the original read timeout.
-        assert_eq!(stream.read_timeout().unwrap(), effective_original);
+        assert_eq!(stream.socket().read_timeout().unwrap(), effective_original);
         let started = Instant::now();
         let mut byte = [0u8; 1];
-        let peek = stream.peek(&mut byte);
+        let peek = stream.socket().peek(&mut byte);
         assert!(matches!(
             peek,
             Err(ref error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
@@ -986,7 +999,7 @@ mod tests {
         // Feed replies through the real return-stream reader: the sink writer
         // half sends framed replies, the attached reader delivers them to the
         // hub channel the wait blocks on.
-        let (sink_writer, sink_reader) = connected_stream_pair();
+        let (sink_writer, sink_reader) = tcp_pair();
         receiver.attach_opened_stream(sink_reader);
         let sink_writer = Arc::new(std::sync::Mutex::new(sink_writer));
 
@@ -1090,7 +1103,7 @@ mod tests {
             elapsed < Duration::from_secs(5),
             "a cancelled request waited {elapsed:?} for a stage reply"
         );
-        assert_eq!(downstream.read_timeout().unwrap(), None);
+        assert_eq!(downstream.socket().read_timeout().unwrap(), None);
     }
 
     #[test]
@@ -1125,7 +1138,7 @@ mod tests {
             elapsed < Duration::from_millis(400),
             "reply wait took {elapsed:?} with a {REPLY_TIMEOUT:?} deadline and {WIDE_PEEK_POLL:?} peek interval; the availability peek is not bounded by the remaining budget"
         );
-        assert_eq!(downstream.read_timeout().unwrap(), None);
+        assert_eq!(downstream.socket().read_timeout().unwrap(), None);
     }
 
     /// Fallback reply handling accepts a fragmented downstream message.
@@ -1168,7 +1181,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(reply.predicted_tokens, vec![17, 23]);
-        assert_eq!(downstream.read_timeout().unwrap(), None);
+        assert_eq!(downstream.socket().read_timeout().unwrap(), None);
         writer.join().unwrap();
     }
 
@@ -1178,7 +1191,10 @@ mod tests {
     fn cancelled_request_stops_waiting_without_a_direct_return() {
         const PREVIOUS_TIMEOUT: Duration = Duration::from_secs(3);
         let (mut downstream, _peer) = connected_stream_pair();
-        downstream.set_read_timeout(Some(PREVIOUS_TIMEOUT)).unwrap();
+        downstream
+            .socket()
+            .set_read_timeout(Some(PREVIOUS_TIMEOUT))
+            .unwrap();
         let cancellation = CancellationToken::new();
         let canceller = {
             let cancellation = cancellation.clone();
@@ -1207,7 +1223,10 @@ mod tests {
             elapsed < Duration::from_secs(1),
             "a cancelled request waited {elapsed:?} for a stage reply"
         );
-        assert_eq!(downstream.read_timeout().unwrap(), Some(PREVIOUS_TIMEOUT));
+        assert_eq!(
+            downstream.socket().read_timeout().unwrap(),
+            Some(PREVIOUS_TIMEOUT)
+        );
     }
 
     /// A stage that sends the first bytes of a reply and stalls does not hold
@@ -1351,7 +1370,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(reply.predicted_tokens, vec![17, 23]);
-        assert_eq!(downstream.read_timeout().unwrap(), None);
+        assert_eq!(downstream.socket().read_timeout().unwrap(), None);
         writer.join().unwrap();
     }
 
@@ -1379,6 +1398,6 @@ mod tests {
             elapsed < Duration::from_millis(400),
             "reply wait took {elapsed:?} with a {REPLY_TIMEOUT:?} deadline; the slice is not bounded by the remaining budget"
         );
-        assert_eq!(downstream.read_timeout().unwrap(), None);
+        assert_eq!(downstream.socket().read_timeout().unwrap(), None);
     }
 }

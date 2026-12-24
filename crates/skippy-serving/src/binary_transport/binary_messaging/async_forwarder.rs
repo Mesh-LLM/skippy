@@ -1,6 +1,7 @@
 use super::STAGE_BINARY_DOWNSTREAM_FORWARD_ERROR;
 use super::downstream_forward_error_attrs;
 use crate::binary_transport::WireCondition;
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::binary_transport::stage_execution::elapsed_ms;
 use crate::binary_transport::write_stage_message_after_propagation;
 use crate::telemetry::Telemetry;
@@ -14,7 +15,6 @@ use skippy_protocol::PeerConfig;
 use skippy_protocol::binary::StageWireMessage;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
-use std::net::TcpStream;
 use std::sync::mpsc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::TryRecvError;
@@ -60,7 +60,7 @@ struct AsyncForwardJob {
 
 impl AsyncForwarder {
     pub(crate) fn new(
-        downstream: &TcpStream,
+        downstream: &FrameStream,
         downstream_config: Option<PeerConfig>,
         telemetry: Telemetry,
         queue_capacity: usize,
@@ -69,6 +69,7 @@ impl AsyncForwarder {
             .try_clone()
             .context("clone downstream stream for async activation forwarding")?;
         writer
+            .socket()
             .set_write_timeout(Some(ASYNC_FORWARD_TERMINAL_TIMEOUT))
             .context("set async activation forward write timeout")?;
         let (sender, receiver) = mpsc::sync_channel::<AsyncForwardJob>(queue_capacity.max(1));
@@ -143,7 +144,7 @@ impl AsyncForwarder {
 }
 
 fn run_forwarder(
-    writer: &mut TcpStream,
+    writer: &mut FrameStream,
     receiver: &mpsc::Receiver<AsyncForwardJob>,
     telemetry: &Telemetry,
     downstream_config: &Option<PeerConfig>,
@@ -163,7 +164,7 @@ fn time_until_ready(job: &AsyncForwardJob) -> std::time::Duration {
 }
 
 fn forward_job(
-    writer: &mut TcpStream,
+    writer: &mut FrameStream,
     telemetry: &Telemetry,
     job: AsyncForwardJob,
     downstream: Option<&PeerConfig>,
@@ -230,7 +231,7 @@ impl AsyncForwardReceipt {
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
 
     use skippy_protocol::binary::{StageStateHeader, WireMessageKind, read_stage_message};
 
@@ -273,7 +274,7 @@ mod tests {
     fn a_delayed_discard_lands_before_a_teardown_stop_on_another_clone() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let mut client = TcpStream::connect(address).unwrap();
+        let mut client = FrameStream::unobserved(TcpStream::connect(address).unwrap());
         let (mut server, _) = listener.accept().unwrap();
         let telemetry = Telemetry::new(None, 1, prefix_cache_test_config(), TelemetryLevel::Off);
         let mut forwarder = AsyncForwarder::new(&client, None, telemetry, 8).unwrap();
@@ -316,7 +317,7 @@ mod tests {
     fn a_reused_lane_carries_the_next_request_after_a_delayed_teardown() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let mut lane = TcpStream::connect(address).unwrap();
+        let mut lane = FrameStream::unobserved(TcpStream::connect(address).unwrap());
         let (mut server, _) = listener.accept().unwrap();
         let telemetry = Telemetry::new(None, 1, prefix_cache_test_config(), TelemetryLevel::Off);
         let mut forwarder = AsyncForwarder::new(&lane, None, telemetry, 8).unwrap();
@@ -370,7 +371,7 @@ mod tests {
     fn retirement_receipt_orders_all_prior_verify_writes() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let client = TcpStream::connect(address).unwrap();
+        let client = FrameStream::unobserved(TcpStream::connect(address).unwrap());
         let (mut server, _) = listener.accept().unwrap();
         let telemetry = Telemetry::new(None, 1, prefix_cache_test_config(), TelemetryLevel::Off);
         let mut forwarder = AsyncForwarder::new(&client, None, telemetry, 3).unwrap();
@@ -467,7 +468,7 @@ mod tests {
 
     #[cfg(feature = "trace")]
     fn run_forward_job(
-        client: &mut TcpStream,
+        client: &mut FrameStream,
         telemetry: &Telemetry,
     ) -> std::result::Result<f64, String> {
         let frame = message(WireMessageKind::VerifyWindow, 7);
@@ -496,7 +497,7 @@ mod tests {
     #[cfg(feature = "trace")]
     #[test]
     fn forward_failure_preserves_write_span_and_emits_identity_error_event() {
-        let mut client = failing_write_pair();
+        let mut client = FrameStream::unobserved(failing_write_pair());
         let config = prefix_cache_test_config();
         let (telemetry, rx) = Telemetry::captured(config.clone(), TelemetryLevel::Debug);
 
@@ -549,7 +550,7 @@ mod tests {
     #[cfg(feature = "trace")]
     #[test]
     fn forward_failure_event_fires_at_summary_level_without_debug_span() {
-        let mut client = failing_write_pair();
+        let mut client = FrameStream::unobserved(failing_write_pair());
         let (telemetry, rx) =
             Telemetry::captured(prefix_cache_test_config(), TelemetryLevel::Summary);
 

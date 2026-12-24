@@ -1,9 +1,10 @@
-use std::{borrow::Cow, collections::VecDeque, net::TcpStream, sync::Arc, time::Instant};
+use std::{borrow::Cow, collections::VecDeque, sync::Arc, time::Instant};
 
 use serde_json::json;
 use skippy_inference_api::{InferenceError, InferenceResult};
-use skippy_protocol::binary::{StageWireMessage, WireReplyKind, recv_reply, write_stage_message};
+use skippy_protocol::binary::{StageWireMessage, WireReplyKind};
 
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::frontend::{
     CompositeProposalPipeline, HistoryNgramProposer, NativeMtpDecodeCounters,
     NativeMtpDecodeOptions, NativeMtpDecodeTelemetry, NativeMtpStats,
@@ -15,6 +16,7 @@ use crate::frontend::{
     },
     generation_receipt::GenerationLifecycleState,
     speculative::{InferenceSpeculativeStats, SpeculativeDecodeConfig},
+    stage_execution::request_outcome,
     util::{openai_backend_error, openai_io_error},
     wire_messages::stop_message,
 };
@@ -24,14 +26,14 @@ use crate::runtime_state::RuntimeState;
 /// `draft_owed`, one draft reply from an early verdict may arrive first and is
 /// discarded.
 fn stop_lane_session(
-    stream: &mut TcpStream,
+    stream: &mut FrameStream,
     stop: &StageWireMessage,
     draft_owed: bool,
 ) -> std::io::Result<()> {
-    write_stage_message(&mut *stream, stop)?;
-    let mut kind = recv_reply(&mut *stream)?.kind;
+    stream.write_message(stop)?;
+    let mut kind = stream.read_reply()?.kind;
     if draft_owed && kind == WireReplyKind::PredictedTokens {
-        kind = recv_reply(&mut *stream)?.kind;
+        kind = stream.read_reply()?.kind;
     }
     if kind == WireReplyKind::Ack {
         Ok(())
@@ -534,6 +536,9 @@ impl StageOpenAiBackend {
         result: &InferenceResult<()>,
         session_key: &str,
     ) -> InferenceResult<()> {
+        if let Some(frames) = lane.stream.frames() {
+            frames.set_outcome(request_outcome(result, request.cancellation));
+        }
         if result.is_err() {
             // The generation error may be the downstream peer disappearing.
             // A graceful Stop/ACK exchange would then turn the bounded decode
@@ -678,7 +683,7 @@ mod tests {
     };
 
     /// A peer that answers one Stop with the given replies.
-    fn stop_peer(replies: &'static [WireReplyKind]) -> TcpStream {
+    fn stop_peer(replies: &'static [WireReplyKind]) -> FrameStream {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -698,7 +703,7 @@ mod tests {
                 }
             }
         });
-        TcpStream::connect(address).unwrap()
+        FrameStream::unobserved(std::net::TcpStream::connect(address).unwrap())
     }
 
     #[test]

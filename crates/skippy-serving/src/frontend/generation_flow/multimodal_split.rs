@@ -1,9 +1,10 @@
 //! Multimodal stage-zero prefill, downstream decode, and lane settlement.
 
 use super::*;
+use crate::binary_transport::frame_stream::FrameStream;
+use crate::frontend::stage_execution::request_outcome;
 use skippy_protocol::binary::{StageReply, StageSamplingConfig, StageWireMessage};
 use skippy_runtime::MediaPrefillFrame;
-use std::net::TcpStream;
 
 struct SplitMediaDecode<'a> {
     request: &'a SplitMultimodalGeneration<'a>,
@@ -139,6 +140,9 @@ impl StageOpenAiBackend {
             generation_succeeded,
         );
 
+        if let Some(frames) = lane.stream.frames() {
+            frames.set_outcome(request_outcome(&result, request.cancellation));
+        }
         let stop_result = self.stop_split_media_session(&request, &session_key, &mut lane.stream);
         let lane_id = lane.id;
         let stop_result = stop_result.map_err(openai_io_error);
@@ -229,7 +233,7 @@ impl StageOpenAiBackend {
         request: &SplitMultimodalGeneration<'_>,
         prefill: &MediaPrefillFrame,
         wire_sampling: &Option<StageSamplingConfig>,
-        stream: &mut TcpStream,
+        stream: &mut FrameStream,
     ) -> InferenceResult<StageReply> {
         let request_id = request.ids.request_id;
         let session_id = request.ids.session_id;
@@ -242,7 +246,7 @@ impl StageOpenAiBackend {
         )?;
         write_stage_message_conditioned(&mut *stream, &message, request.downstream_wire_condition)
             .map_err(openai_io_error)?;
-        let reply = recv_reply(&mut *stream).map_err(openai_io_error)?;
+        let reply = stream.read_reply().map_err(openai_io_error)?;
         if reply.kind != WireReplyKind::Ack {
             return Err(InferenceError::backend(format!(
                 "expected multimodal generation config ACK from downstream, got {:?}",
@@ -294,7 +298,7 @@ impl StageOpenAiBackend {
             .map_err(openai_io_error)?;
             forward_write_ms += write_timer.elapsed_ms();
             let wait_timer = PhaseTimer::start();
-            let reply = recv_reply(&mut *stream).map_err(openai_io_error)?;
+            let reply = stream.read_reply().map_err(openai_io_error)?;
             downstream_wait_ms += wait_timer.elapsed_ms();
             let expected = if is_final_chunk {
                 WireReplyKind::PredictedToken
@@ -350,7 +354,7 @@ impl StageOpenAiBackend {
     fn decode_split_media<F: FnMut(&str) -> InferenceResult<()>>(
         &self,
         execution: SplitMediaDecode<'_>,
-        stream: &mut TcpStream,
+        stream: &mut FrameStream,
         mut current: i32,
         collector: &mut TextGenerationCollector<'_, F>,
         lifecycle: &mut GenerationLifecycleState,
@@ -474,7 +478,7 @@ impl StageOpenAiBackend {
     fn decode_split_media_step(
         &self,
         execution: &SplitMediaDecode<'_>,
-        stream: &mut TcpStream,
+        stream: &mut FrameStream,
         message: &StageWireMessage,
         current: i32,
         decode_input_index: usize,
@@ -601,25 +605,27 @@ impl StageOpenAiBackend {
         &self,
         request: &SplitMultimodalGeneration<'_>,
         session_key: &str,
-        stream: &mut TcpStream,
+        stream: &mut FrameStream,
     ) -> std::io::Result<()> {
         let request_id = request.ids.request_id;
         let session_id = request.ids.session_id;
-        let stop_result = write_stage_message(
-            &mut *stream,
-            &stop_message(request_id, session_id, request.ids.request_class()),
-        )
-        .and_then(|_| recv_reply(&mut *stream).map(|reply| reply.kind))
-        .and_then(|kind| {
-            if kind == WireReplyKind::Ack {
-                Ok(())
-            } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("expected stop ACK, got {kind:?}"),
-                ))
-            }
-        });
+        let stop_result = stream
+            .write_message(&stop_message(
+                request_id,
+                session_id,
+                request.ids.request_class(),
+            ))
+            .and_then(|_| stream.read_reply().map(|reply| reply.kind))
+            .and_then(|kind| {
+                if kind == WireReplyKind::Ack {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("expected stop ACK, got {kind:?}"),
+                    ))
+                }
+            });
         let scheduler_session_key = session_key.to_owned();
         if let Ok(outcome) = self.iteration_scheduler.execute_runtime_timed(
             "openai-embedded-session-stop",

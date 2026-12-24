@@ -1093,6 +1093,7 @@ fn lane_checkout_connect_failure_emits_connect_event() {
         ),
         next_lane_id: std::sync::atomic::AtomicU64::new(0),
         capacity: 1,
+        stage_frames: None,
     };
 
     let result = pool.checkout(&ids);

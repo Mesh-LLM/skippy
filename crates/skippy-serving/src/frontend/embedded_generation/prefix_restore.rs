@@ -1,6 +1,5 @@
 use super::*;
 use crate::frontend::generation::EmbeddedFusedFirstDecode;
-use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -18,7 +17,7 @@ impl StageOpenAiBackend {
         &self,
         request: &EmbeddedStageZeroGeneration<'_>,
         session_key: &str,
-        downstream: &mut TcpStream,
+        downstream: &mut FrameStream,
         prefill_tokens: &[i32],
         wire_sampling: Option<WireSamplingConfig>,
         cache_stats: &mut GenerationCacheStats,

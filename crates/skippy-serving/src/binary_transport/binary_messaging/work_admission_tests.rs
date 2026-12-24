@@ -58,7 +58,8 @@ fn denied_work_and_failed_input_return_the_lane_without_ack_or_charge() -> Resul
         message.activation = vec![0];
         let mut peer = TcpStream::connect(listener.local_addr()?)?;
         peer.set_read_timeout(Some(Duration::from_secs(2)))?;
-        let (mut upstream, _) = listener.accept()?;
+        let (upstream, _) = listener.accept()?;
+        let mut upstream = FrameStream::unobserved(upstream);
         let error = handle_binary_connection(
             &config,
             admitted

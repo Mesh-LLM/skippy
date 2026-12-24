@@ -1,5 +1,6 @@
 use crate::binary_transport::direct_return;
-use crate::binary_transport::direct_return::PredictionReturnSinks;
+use crate::binary_transport::direct_return::{PredictionReturnSinks, PredictionReturnStreams};
+use crate::binary_transport::frame_stream::FrameStream;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -10,14 +11,11 @@ use skippy_protocol::binary::StageReplyStats;
 use skippy_protocol::binary::StageReplyWindow;
 use skippy_protocol::binary::WireMessageKind;
 use skippy_protocol::binary::WireReplyKind;
-use skippy_protocol::binary::recv_reply;
-use skippy_protocol::binary::send_reply_message;
-use std::collections::BTreeMap;
 use std::net::TcpStream;
 use std::time::Duration;
 
 pub(super) fn drain_deferred_prefill_replies(
-    downstream: Option<&mut TcpStream>,
+    downstream: Option<&mut FrameStream>,
     pending_prefill_replies: &mut usize,
     pending_reply_stats: &mut StageReplyStats,
 ) -> Result<()> {
@@ -25,8 +23,9 @@ pub(super) fn drain_deferred_prefill_replies(
         return Ok(());
     };
     while *pending_prefill_replies > 0 {
-        let reply =
-            recv_reply(&mut *downstream).context("drain deferred downstream prefill ACK")?;
+        let reply = downstream
+            .read_reply()
+            .context("drain deferred downstream prefill ACK")?;
         if reply.kind != WireReplyKind::Ack {
             bail!("expected deferred downstream ACK");
         }
@@ -44,7 +43,7 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
     session_id: u64,
     downstream_connect_timeout_secs: u64,
     prediction_return_sinks: &PredictionReturnSinks,
-    prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
+    prediction_return_streams: &mut PredictionReturnStreams,
 ) {
     if prediction_return_streams.contains_key(&(request_id, session_id)) {
         return;
@@ -92,8 +91,8 @@ fn take_prediction_return_sink(
     }
 }
 
-pub(super) fn send_stage_reply(stream: &mut TcpStream, reply: StageReply) -> Result<()> {
-    send_reply_message(stream, &reply).context("send stage reply")
+pub(super) fn send_stage_reply(stream: &mut FrameStream, reply: StageReply) -> Result<()> {
+    stream.send_reply(&reply).context("send stage reply")
 }
 
 pub(super) fn reply_window_for_message(

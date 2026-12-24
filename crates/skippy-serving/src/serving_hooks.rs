@@ -9,6 +9,7 @@ use crate::{
     },
     kv_integration::KvLifecycleObserver,
     stage_coordinator::StageCoordinator,
+    stage_frames::StageFrameObserver,
     tokenizer::TokenizerCapability,
 };
 
@@ -44,6 +45,7 @@ pub struct ModelServingHooks {
     linear_proposal_ingress: Option<LinearProposalIngressConfig>,
     kv_lifecycle_observer: Option<Arc<dyn KvLifecycleObserver>>,
     stage_coordinator: Option<Arc<dyn StageCoordinator>>,
+    stage_frames: Option<StageFrameObserver>,
 }
 
 impl ModelServingHooks {
@@ -56,6 +58,17 @@ impl ModelServingHooks {
 
     pub fn stage_coordinator(&self) -> Option<Arc<dyn StageCoordinator>> {
         self.stage_coordinator.clone()
+    }
+
+    /// Report the digests of the frames stage 0 exchanges with the rest of a split.
+    #[must_use]
+    pub fn with_stage_frames(mut self, observer: StageFrameObserver) -> Self {
+        self.stage_frames = Some(observer);
+        self
+    }
+
+    pub fn stage_frames(&self) -> Option<StageFrameObserver> {
+        self.stage_frames.clone()
     }
 
     #[must_use]
@@ -132,6 +145,10 @@ impl fmt::Debug for ModelServingHooks {
             .field(
                 "kv_lifecycle_observer",
                 &self.kv_lifecycle_observer.as_ref().map(|_| "configured"),
+            )
+            .field(
+                "stage_frames",
+                &self.stage_frames.as_ref().map(|_| "configured"),
             )
             .finish()
     }

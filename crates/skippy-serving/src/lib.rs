@@ -48,6 +48,7 @@ pub mod serving_hooks;
 pub mod settings;
 pub mod split_dflash;
 pub mod stage_coordinator;
+pub mod stage_frames;
 mod stage_request_class;
 pub mod stage_session;
 pub mod telemetry;

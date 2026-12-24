@@ -20,7 +20,8 @@ use super::summary::BinaryRequestSummary;
 use super::telemetry::emit_binary_message_received;
 use crate::binary_transport::WireCondition;
 use crate::binary_transport::direct_return;
-use crate::binary_transport::direct_return::PredictionReturnSinks;
+use crate::binary_transport::direct_return::{PredictionReturnSinks, PredictionReturnStreams};
+use crate::binary_transport::frame_stream::FrameStream;
 use crate::binary_transport::stage_execution::binary_message_session_id;
 use crate::binary_transport::stage_execution::elapsed_ms;
 use crate::binary_transport::stage_execution::last_stage_decode_batch_enabled;
@@ -39,7 +40,6 @@ use skippy_protocol::binary::WireMessageKind;
 use skippy_protocol::binary::WireReplyKind;
 use skippy_protocol::{StageConfig, StageTopology};
 use std::collections::BTreeMap;
-use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -51,8 +51,8 @@ pub(super) fn handle_binary_connection(
     iteration_scheduler: &IterationScheduler,
     kv: Option<&Arc<KvStageIntegration>>,
     telemetry: &Telemetry,
-    upstream: &mut TcpStream,
-    downstream: Option<TcpStream>,
+    upstream: &mut FrameStream,
+    downstream: Option<FrameStream>,
     input_activation_width: i32,
     output_activation_width: i32,
     max_inflight: usize,
@@ -111,8 +111,8 @@ fn handle_binary_connection_messages(
     iteration_scheduler: &IterationScheduler,
     kv: Option<&Arc<KvStageIntegration>>,
     telemetry: &Telemetry,
-    upstream: &mut TcpStream,
-    mut downstream: Option<TcpStream>,
+    upstream: &mut FrameStream,
+    mut downstream: Option<FrameStream>,
     input_activation_width: i32,
     output_activation_width: i32,
     max_inflight: usize,
@@ -134,7 +134,7 @@ fn handle_binary_connection_messages(
     let mut pending_prefill_replies = 0usize;
     let mut pending_reply_stats = StageReplyStats::default();
     let mut request_summary = BinaryRequestSummary::default();
-    let mut prediction_return_streams: BTreeMap<(u64, u64), TcpStream> = BTreeMap::new();
+    let mut prediction_return_streams = PredictionReturnStreams::new(upstream.frames());
     let mut next_message = Some(first_message);
     let discard_registry = Arc::new(StaleDiscardRegistry::default());
     let inbound_reader = spawn_message_reader(
@@ -270,13 +270,13 @@ struct BinaryMessageContext<'a> {
 }
 
 struct BinaryMessageIo<'a> {
-    upstream: &'a mut TcpStream,
-    downstream: &'a mut Option<TcpStream>,
+    upstream: &'a mut FrameStream,
+    downstream: &'a mut Option<FrameStream>,
     async_forwarder: &'a mut Option<AsyncForwarder>,
     pending_prefill_replies: &'a mut usize,
     pending_reply_stats: &'a mut StageReplyStats,
     request_summary: &'a mut BinaryRequestSummary,
-    prediction_return_streams: &'a mut BTreeMap<(u64, u64), TcpStream>,
+    prediction_return_streams: &'a mut PredictionReturnStreams,
     session_tracker: &'a mut ConnectionSessionTracker,
 }
 

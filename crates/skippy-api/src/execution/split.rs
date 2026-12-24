@@ -170,6 +170,7 @@ fn worker_options(
     let config = plan.worker.clone();
     Ok(BinaryStageOptions {
         receipts: None,
+        stage_frames: None,
         max_inflight: config.lane_count as usize,
         config,
         topology: Some(plan.topology.clone()),
