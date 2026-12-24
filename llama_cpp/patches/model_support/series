@@ -73,3 +73,4 @@
 0073-models-preserve-inkling-decode-order.patch
 0074-models-prepare-exact-inkling-controller-weights.patch
 0075-models-reuse-inkling-controller-weights-for-prefill.patch
+0076-models-keep-exact-bf16-copies-of-inkling-routers.patch
