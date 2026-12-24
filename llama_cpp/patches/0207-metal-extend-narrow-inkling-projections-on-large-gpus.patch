@@ -1,0 +1,111 @@
+From eca79244b72071b83b05b17f15295b31759e9557 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Fri, 25 Dec 2026 04:35:48 +1300
+Subject: [PATCH] perf(metal): keep narrow Inkling projections distributed on
+ larger GPUs
+
+The 64 by 64 matrix grid still uses only 10 or 20 groups for a
+640-row projection with 24, 32 or 128 columns. Keep those outputs
+on the 16-column grid longer and stage the controller through 384
+rows. Reuse Q8 panels on the narrower grids through 160 rows.
+
+Leave the existing thresholds on smaller or unidentified GPUs.
+Cover aligned and partial products around each cutoff.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 24 +++++++++++++++---------
+ tests/test-skippy-prefill-metal.cpp    |  9 +++++++++
+ 2 files changed, 24 insertions(+), 9 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 3fa530725..1efd9f571 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3559,9 +3559,10 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+ 
+         const bool controller = ne00 == 4608 && ne01 == 64 && op->src[0]->type == GGML_TYPE_F32 &&
+             !getenv("GGML_METAL_INKLING_V5_OFF");
+-        // At 256 tokens or fewer, a 64 x 64 output tile leaves only
+-        // four or eight threadgroups for these projections.
+-        const bool inkling_project = ne00 == 2304 && ne11 <= 256 &&
++        // A 64 x 64 grid for these narrow projections still has only
++        // 10 or 20 groups at 640 rows. Keep the finer grid on large GPUs.
++        const bool large_gpu = props_dev->gpu_core_count >= 32;
++        const bool inkling_project = ne00 == 2304 && ne11 <= (large_gpu ? 640 : 256) &&
+             ((ne01 == 128 && op->src[0]->type == GGML_TYPE_F32) ||
+              ((ne01 == 24 || ne01 == 32) && props_dev->has_bfloat && op->src[0]->type == GGML_TYPE_BF16)) &&
+             !getenv("GGML_METAL_NARROW_PROJECT_OFF");
+@@ -3602,9 +3603,9 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_get_buffer_id(op->src[0]).offs % 16 == 0 &&
+             ggml_metal_get_buffer_id(op->src[1]).offs % 16 == 0 &&
+             !getenv("GGML_METAL_INKLING_STAGED_OFF");
+-        // At 49-96 rows, reuse the panel across two 16-row products.
+-        // The widest projection already fills the GPU beyond 64 rows.
+-        const bool share_q8 = q8_prompt && ne11 > 48 && ne11 <= (ne01 == 3072 ? 64 : 96);
++        // Narrow output grids need more rows to fill a large GPU.
++        const int share_limit = ne01 == 3072 ? 64 : (large_gpu && ne01 <= 1024 ? 160 : 96);
++        const bool share_q8 = q8_prompt && ne11 > 48 && ne11 <= share_limit;
+         const bool single_q8 = square && (ne11 <= 32 || ne01 <= 1024);
+         const bool stage_q8 = (single_q8 || share_q8) && ne00%128 == 0 &&
+             props_dev->max_theadgroup_memory_size >= 8*1024 && !getenv("GGML_METAL_INKLING_STAGED_OFF");
+@@ -7991,8 +7992,12 @@ bool ggml_metal_op::try_ctl_qkv(int idx) {
+         return false;
+     }
+     const bool wide = nt >= 768;
+-    bool staged = nt >= 17 && nt <= 96 && !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
+-        ggml_metal_device_get_props(dev)->max_theadgroup_memory_size >= 24*1024 &&
++    // The staged kernel uses five SIMD groups per tile. With four
++    // output tiles the single-SIMD path underfills larger GPUs.
++    const auto * props = ggml_metal_device_get_props(dev);
++    bool staged = nt >= 17 && nt <= (props->gpu_core_count >= 32 ? 384 : 96) &&
++        !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
++        props->max_theadgroup_memory_size >= 24*1024 &&
+         ggml_metal_get_buffer_id(current).offs % 16 == 0 && messages.offs % 16 == 0;
+     for (const auto * w : weights) {
+         staged = staged && ggml_metal_get_buffer_id(w).offs % 16 == 0;
+@@ -8096,7 +8101,8 @@ int ggml_metal_op_ctl_down_fused(ggml_metal_op_t ctx, int idx) {
+         const int tiles = (nt + 15)/16;
+         const bool wide = props->gpu_core_count && 2u*tiles >= 12*props->gpu_core_count;
+         const auto * copy = wide ? ggml_metal_controller_copy(ctx, mm) : nullptr;
+-        bool staged = !copy && nt >= 17 && nt <= 96 && !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
++        bool staged = !copy && nt >= 17 && nt <= (props->gpu_core_count >= 32 ? 384 : 96) &&
++            !getenv("GGML_METAL_INKLING_STAGED_OFF") &&
+             props->max_theadgroup_memory_size >= 24*1024 && ggml_metal_get_buffer_id(w).offs % 16 == 0 &&
+             ggml_metal_get_buffer_id(a).offs % 16 == 0 && ggml_metal_get_buffer_id(b).offs % 16 == 0;
+         ggml_metal_pipeline_with_params project;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 950877261..766652a96 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -1396,6 +1396,8 @@ int main() {
+             !check_controller_input(backend.get(), 128, false) ||
+             !check_controller_input(backend.get(), 257, false) ||
+             !check_controller_input(backend.get(), 257, true) ||
++            !check_controller_input(backend.get(), 384, false) ||
++            !check_controller_input(backend.get(), 385, false) ||
+             !check_token_cache(backend.get()) ||
+             !check_projection(backend.get(), 4608, 64, 16, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 4608, 64, 17, GGML_TYPE_F32) ||
+@@ -1408,6 +1410,10 @@ int main() {
+             !check_projection(backend.get(), 2304, 128, 33, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 2304, 128, 256, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 2304, 128, 257, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 128, 640, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 128, 641, GGML_TYPE_F32) ||
++            !check_projection(backend.get(), 2304, 24, 511, GGML_TYPE_BF16) ||
++            !check_projection(backend.get(), 2304, 32, 513, GGML_TYPE_BF16) ||
+             !check_projection(backend.get(), 4608, 64, 17, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 4608, 64, 95, GGML_TYPE_F32) ||
+             !check_projection(backend.get(), 2304, 128, 96, GGML_TYPE_F32) ||
+@@ -1445,6 +1451,9 @@ int main() {
+             !check_q8_projection(backend.get(), 2304, 384, 96) ||
+             !check_q8_projection(backend.get(), 3072, 2304, 97) ||
+             !check_q8_projection(backend.get(), 2304, 384, 97) ||
++            !check_q8_projection(backend.get(), 2304, 384, 159) ||
++            !check_q8_projection(backend.get(), 2304, 1024, 160) ||
++            !check_q8_projection(backend.get(), 2304, 1024, 161) ||
+             !check_q8_projection(backend.get(), 2304, 384, 127) ||
+             !check_q8_projection(backend.get(), 2304, 384, 128) ||
+             !check_q8_projection(backend.get(), 2304, 1024, 129) ||
+-- 
+2.54.0 (Apple Git-157)
+
