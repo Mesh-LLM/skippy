@@ -170,7 +170,7 @@ jobs:
         run: |
           just release-verify dist/release
           cmp release-receipt/release.json dist/release/release.json
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: release-app
         # Without the release App the built-in token publishes the tag only.
         if: vars.SKIPPY_RELEASE_APP_ID != ''
