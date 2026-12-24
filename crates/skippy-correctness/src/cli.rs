@@ -302,7 +302,7 @@ pub struct StateHandoffArgs {
     /// archive against the native KV-page control. Requires a local
     /// full-model kv-recurrent handoff and direct device decode support;
     /// unsupported backends fail without a scalar restore fallback.
-    #[arg(long)]
+    #[arg(long = "cachegen-gate", conflicts_with = "turboquant_gate")]
     pub lossy_kv_gate: bool,
     /// Run the lossy KV acceptance gate with the TurboQuant archive (Q8_0
     /// keys, 4-bit rotated values, decoded on the host) instead of CacheGen.

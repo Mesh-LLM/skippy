@@ -520,7 +520,7 @@ fn prepare_state_handoff(args: &BinaryStateHandoffConfig) -> Result<PreparedStat
             || args.synthetic_input_activation
         {
             bail!(
-                "--cachegen-gate requires a local full-model --state-payload-kind kv-recurrent handoff"
+                "the lossy KV gate requires a local full-model --state-payload-kind kv-recurrent handoff"
             );
         }
         if args.cachegen_continuation_steps == 0 {
