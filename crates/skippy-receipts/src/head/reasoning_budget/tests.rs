@@ -1,6 +1,8 @@
 use anyhow::bail;
 use serde_json::json;
 
+use super::super::judge_position;
+use super::super::sampling::{DrawRule, Filter, TokenRule};
 use super::*;
 use crate::turn::TurnBinding;
 use crate::wire::{RECEIPT_VERSION, StageCommitment};
@@ -269,6 +271,59 @@ fn a_replay_names_the_positions_the_sampler_forced() {
     assert!(forcing.unjudged().is_none());
     // tokens that are not the turn's own are not the sampler's
     assert_eq!(forcing.forced_at(3), None);
+}
+
+#[test]
+fn a_zero_budget_does_not_let_the_reasoning_open_again() {
+    // the prefill opened the reasoning, so the end tag is forced first
+    let turn = receipt(&statement(0, tags()), &[END[0], END[1], 1, 2]);
+    let forcing = replay(&turn, Some(&Toy));
+    let masked: Vec<&[i32]> = (4..9).map(|p| forcing.masked_at(p)).collect();
+    assert_eq!(masked, [&[][..], &[], &[START], &[START], &[]]);
+
+    // the opener has the best logit, and the sampler left it no chance
+    let mut logits = vec![0.0; 64];
+    logits[START as usize] = 9.0;
+    logits[1] = 5.0;
+    let top_one = TokenRule::Filtered {
+        filters: vec![Filter::TopK(1)],
+        biases: Vec::new(),
+        draw: DrawRule::Single,
+    };
+    let pass = |rule: &TokenRule, forcing: &Forcing, sampled| {
+        judge_position(rule, forcing, 6, &logits, sampled)
+            .unwrap()
+            .pass
+    };
+    for rule in [&TokenRule::Greedy, &top_one] {
+        assert!(pass(rule, &forcing, 1), "{rule:?}");
+        assert!(!pass(rule, &forcing, START), "{rule:?}");
+        assert!(!pass(rule, &forcing, 2), "{rule:?}");
+        assert!(!pass(rule, &Forcing::Free, 1), "{rule:?}");
+    }
+
+    // the first block may open, and a budget lets another one open
+    let first = json!({ "start": "<think>", "ends": ["</think>"] });
+    let turn = receipt(&statement(0, first), &[1, START, END[0], END[1], 2]);
+    let forcing = replay(&turn, Some(&Toy));
+    let masked: Vec<usize> = (4..9).map(|p| forcing.masked_at(p).len()).collect();
+    assert_eq!(masked, [0, 0, 0, 0, 1]);
+    let turn = receipt(&statement(1, tags()), &[1, END[0], END[1], 2, 3]);
+    let forcing = replay(&turn, Some(&Toy));
+    assert!((4..9).all(|p| forcing.masked_at(p).is_empty()));
+}
+
+#[test]
+fn an_opener_of_two_tokens_is_masked_once_its_first_is_read() {
+    let mut machine = Machine::new(vec![vec![60, 61]], vec![vec![20]], vec![20], 0);
+    let mut whole = |_| Ok(true);
+    let mut masked = Vec::new();
+    for token in [60, 61, 20, 60, 5] {
+        machine.forcing();
+        masked.push(machine.masked());
+        machine.accept(token, &mut whole).unwrap();
+    }
+    assert_eq!(masked, [vec![], vec![], vec![], vec![], vec![61]]);
 }
 
 #[test]

@@ -676,8 +676,10 @@ Notes on the checks:
   turn at temperature 0, or with a `top_k` of 1, draws nothing.
 - In check 8, the audit replays the reasoning budget of a turn that states
   one. A token that the budget forced must be the forced token: the end
-  tag of the reasoning, one token at a time. Every other token is judged
-  as usual. The report has a line `reasoning budget of N tokens, from
+  tag of the reasoning, one token at a time. With a budget of zero, the
+  token that would open the reasoning again after its end must not be
+  sampled, and the token that was is judged among the others. Every other
+  token is judged as usual. The report has a line `reasoning budget of N tokens, from
   ... to ... as the node states them: forced M of the checked tokens`,
   and the JSON report has the stated tags in `head.verdict.reasoning` and
   the forced token of a position in `forced`. The tags are the statement

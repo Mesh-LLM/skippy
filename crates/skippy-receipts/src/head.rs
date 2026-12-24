@@ -544,7 +544,8 @@ pub fn judge(position: u32, logits: &[f64], sampled: i32) -> Result<PositionVerd
 /// Judges the token `sampled` from `logits` at a position of a turn whose
 /// reasoning budget `forcing` describes. A token the budget forced must be
 /// the forced one: the sampler left it as the only candidate, so the
-/// logits did not choose it. A budget the check could not replay leaves
+/// logits did not choose it. A token the budget took out of the candidates
+/// must not be sampled. A budget the check could not replay leaves
 /// the turn's tokens unjudged. Every other token is judged by `rule`
 /// ([`judge_with`]).
 pub(crate) fn judge_position(
@@ -575,7 +576,12 @@ fn judge_forced(
         return judge_with(&unjudged, position, logits, sampled);
     }
     let Some(forced) = forcing.forced_at(position) else {
-        return judge_with(rule, position, logits, sampled);
+        let masked = forcing.masked_at(position);
+        if masked.is_empty() {
+            return judge_with(rule, position, logits, sampled);
+        }
+        let rule = rule.clone().without(Ok(masked));
+        return judge_with(&rule, position, logits, sampled);
     };
     let mut verdict = judge(position, logits, sampled)?;
     verdict.pass = sampled == forced;

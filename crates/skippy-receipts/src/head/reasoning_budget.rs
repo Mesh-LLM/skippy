@@ -6,8 +6,9 @@
 //! budget's tokens, then forces the tag that ends the reasoning, one token
 //! at a time: it leaves the forced token as the only candidate. A forced
 //! token is not the choice of the logits, so the head check must know
-//! where the sampler forced one. Everywhere else the token is judged as in
-//! a turn without a budget.
+//! where the sampler forced one. With a budget of zero the sampler also takes
+//! out the token that would open the reasoning again once it has ended.
+//! Everywhere else the token is judged as in a turn without a budget.
 //!
 //! The sampler's state follows from what it was built from and the tokens
 //! the turn sampled, which the receipt names. The node states the first in
@@ -165,6 +166,8 @@ pub struct Replayed {
     /// By position, the token the sampler forced on the token sampled
     /// from it.
     forced: BTreeMap<u32, i32>,
+    /// By position, the tokens the sampler took out of the candidates.
+    masked: BTreeMap<u32, Vec<i32>>,
 }
 
 impl Replayed {
@@ -180,6 +183,14 @@ impl Forcing {
         match self {
             Self::Replayed(replayed) => replayed.forced_at(position),
             Self::Free | Self::Unjudged(_) => None,
+        }
+    }
+
+    /// The tokens the sampler took out of the candidates at `position`.
+    pub(crate) fn masked_at(&self, position: u32) -> &[i32] {
+        match self {
+            Self::Replayed(replayed) => replayed.masked.get(&position).map_or(&[], Vec::as_slice),
+            Self::Free | Self::Unjudged(_) => &[],
         }
     }
 
@@ -205,6 +216,7 @@ impl Forcing {
                 prefill: String::new(),
             },
             forced: forced.iter().copied().collect(),
+            masked: BTreeMap::new(),
         })
     }
 }
@@ -227,21 +239,28 @@ pub fn replay(receipt: &Receipt, vocabulary: Option<&dyn Vocabulary>) -> Forcing
             "the check has no tokenizer to replay the reasoning budget with".into(),
         );
     };
-    match forced_tokens(&statement, receipt, vocabulary) {
-        Ok(forced) => Forcing::Replayed(Replayed { statement, forced }),
+    match replay_tokens(&statement, receipt, vocabulary) {
+        Ok((forced, masked)) => Forcing::Replayed(Replayed {
+            statement,
+            forced,
+            masked,
+        }),
         Err(error) => Forcing::Unjudged(format!(
             "the claimed model's tokenizer cannot replay the reasoning budget: {error:#}"
         )),
     }
 }
 
-/// By position, the tokens the sampler of `statement` forced in the turn
-/// of `receipt`.
-fn forced_tokens(
+/// By position, the token a sampler forced, and the tokens it took out of the
+/// candidates.
+type Effects = (BTreeMap<u32, i32>, BTreeMap<u32, Vec<i32>>);
+
+/// What the sampler of `statement` did in the turn of `receipt`.
+fn replay_tokens(
     statement: &BudgetStatement,
     receipt: &Receipt,
     vocabulary: &dyn Vocabulary,
-) -> Result<BTreeMap<u32, i32>> {
+) -> Result<Effects> {
     let start = vocabulary.tokenize(&statement.start)?;
     let mut ends = Vec::with_capacity(statement.ends.len());
     for end in &statement.ends {
@@ -252,7 +271,7 @@ fn forced_tokens(
     }
     // the runtime builds no sampler from a tag that is no token
     if start.is_empty() || ends.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(Effects::default());
     }
     let forced = ends[0].clone();
     let mut machine = Machine::new(vec![start], ends, forced, statement.budget);
@@ -260,17 +279,21 @@ fn forced_tokens(
     for token in prefill_tokens(&statement.prefill, vocabulary)? {
         machine.accept(token, &mut whole)?;
     }
-    let mut out = BTreeMap::new();
+    let (mut forced, mut masked) = Effects::default();
     // the first sampled token comes from the last position of the prompt
     let mut position = receipt.generation_start.saturating_sub(1);
     for token in receipt.sampled_tokens() {
-        if let Some(forced) = machine.forcing() {
-            out.insert(position, forced);
+        if let Some(token) = machine.forcing() {
+            forced.insert(position, token);
+        }
+        let openers = machine.masked();
+        if !openers.is_empty() {
+            masked.insert(position, openers);
         }
         machine.accept(token, &mut whole)?;
         position = position.saturating_add(1);
     }
-    Ok(out)
+    Ok((forced, masked))
 }
 
 /// The tokens of the prefill the sampler reads before the turn's own: a
@@ -357,6 +380,17 @@ impl Matcher {
         matched
     }
 
+    /// The tokens that would complete one of the sequences next.
+    fn completions(&self) -> Vec<i32> {
+        self.sequences
+            .iter()
+            .filter_map(|sequence| {
+                let (last, prefix) = sequence.split_last()?;
+                self.recent.ends_with(prefix).then_some(*last)
+            })
+            .collect()
+    }
+
     fn reset(&mut self) {
         self.recent.clear();
     }
@@ -415,6 +449,16 @@ impl Machine {
         let forced = self.forced.get(self.force_position).copied()?;
         self.forcing_started = true;
         Some(forced)
+    }
+
+    /// The tokens the sampler takes out of the candidates of the next sampled
+    /// token: with no budget, those that would open the reasoning again.
+    fn masked(&self) -> Vec<i32> {
+        if self.budget == 0 && self.state == State::Done {
+            self.start.completions()
+        } else {
+            Vec::new()
+        }
     }
 
     fn begin_forcing(&mut self) {
