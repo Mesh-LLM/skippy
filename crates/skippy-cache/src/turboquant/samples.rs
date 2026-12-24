@@ -7,8 +7,6 @@
 //! the shared software conversion. NaN payloads are left to the software
 //! conversion.
 
-use std::sync::OnceLock;
-
 use skippy_protocol::binary::{f16_bits_to_f32, f32_to_f16_bits};
 
 use crate::cachegen::archive::ValueType;
@@ -129,6 +127,8 @@ fn f16x4(samples: &[f32; 4]) -> [u8; 8] {
 /// Whether the hardware half-float conversion is available.
 #[cfg(target_arch = "aarch64")]
 fn hardware_half_floats() -> bool {
+    use std::sync::OnceLock;
+
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
         std::arch::is_aarch64_feature_detected!("neon")
@@ -161,11 +161,6 @@ unsafe fn pack_f16x4(samples: &[f32; 4]) -> [u8; 8] {
         *pair = half.to_le_bytes();
     }
     bytes
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-fn hardware_half_floats() -> bool {
-    false
 }
 
 #[cfg(test)]
