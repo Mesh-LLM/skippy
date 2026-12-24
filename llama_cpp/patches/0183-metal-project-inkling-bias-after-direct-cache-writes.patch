@@ -1,0 +1,282 @@
+From b9ff9efe24bb669bd84f71cecbcb5fa6facd738e Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 16:12:21 +1300
+Subject: [PATCH] perf(metal): project Inkling bias after direct cache writes
+
+Allow the direct store to precede relative bias evaluation when the
+elided rotation would otherwise overwrite the query. Check the remaining
+writes for aliasing and commit the reorder only after encoding the store.
+Exercise the cache, gate and attention outputs together.
+---
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp | 23 ++++++++--
+ ggml/src/ggml-metal/ggml-metal-fusion.h   |  5 +++
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    | 55 +++++++++++++++++++++++
+ tests/test-skippy-prefill-metal.cpp       | 48 ++++++++++++++++----
+ 4 files changed, 120 insertions(+), 11 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index 1f302004f..83f10d7b6 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -2484,9 +2484,9 @@ static bool ggml_metal_fusion_check_pair_rms(
+ 
+ // The vector path is matched only after allocation. Grouping a single
+ // query before graph reordering can change unrelated depth-mix fusions.
+-static bool ggml_metal_fusion_check_rel_attn(
++static bool ggml_metal_fusion_check_rel_attn_impl(
+         const ggml_metal_fusion * fusion, const ggml_tensor * const * nodes,
+-        const ggml_cgraph * gf, const int * node_idxs, int idx, ggml_metal_fusion_mode mode) {
++        const ggml_cgraph * gf, const int * node_idxs, int idx, ggml_metal_fusion_mode mode, int elided) {
+     const ggml_tensor * mm = nodes[0];
+     const ggml_tensor * sub = nodes[1];
+     const ggml_tensor * fa = nodes[2];
+@@ -2515,7 +2515,7 @@ static bool ggml_metal_fusion_check_rel_attn(
+         if (single) {
+             for (int k = node_idxs[idx + 1] + 1; k < out; ++k) {
+                 const auto * write = gf->nodes[k];
+-                if (ggml_op_is_empty(write->op)) {
++                if (k == elided || ggml_op_is_empty(write->op)) {
+                     continue;
+                 }
+                 if (!write->data || (write->op != GGML_OP_SET_ROWS && write->op != GGML_OP_MUL_MAT)) {
+@@ -2537,6 +2537,12 @@ static bool ggml_metal_fusion_check_rel_attn(
+     return true;
+ }
+ 
++static bool ggml_metal_fusion_check_rel_attn(
++        const ggml_metal_fusion * fusion, const ggml_tensor * const * nodes,
++        const ggml_cgraph * gf, const int * node_idxs, int idx, ggml_metal_fusion_mode mode) {
++    return ggml_metal_fusion_check_rel_attn_impl(fusion, nodes, gf, node_idxs, idx, mode, -1);
++}
++
+ // Leave the large projection to the tensor kernel and consume its two
+ // strided gate views directly, without materializing either tanh result.
+ static bool ggml_metal_fusion_check_gate_blend(
+@@ -3199,6 +3205,17 @@ static bool ggml_metal_fusion_check_memory_ranges(
+ 
+ // find the longest pattern matching the node sequence starting at idx
+ // (idx is a position in node_idxs, which maps to graph node indices)
++const ggml_metal_fusion * ggml_metal_fusion_after_store(
++        const ggml_cgraph * gf, const int * idxs, int elided) {
++    const ggml_tensor * nodes[] = {gf->nodes[idxs[0]], gf->nodes[idxs[1]], gf->nodes[idxs[2]]};
++    for (const auto & f : ggml_metal_fusions) {
++        if (f.id == GGML_METAL_FUSION_REL_ATTN) {
++            return ggml_metal_fusion_check_rel_attn_impl(&f, nodes, gf, idxs, 0, GGML_METAL_FUSION_FULL, elided) ? &f : nullptr;
++        }
++    }
++    return nullptr;
++}
++
+ const ggml_metal_fusion * ggml_metal_fusion_next(
+         const ggml_cgraph * gf,
+         const int * node_idxs,
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
+index 13a9140da..ffa3eefcd 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.h
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
+@@ -110,6 +110,11 @@ void ggml_metal_fusion_info_stats_reset(      struct ggml_metal_fusion_info * fi
+ int  ggml_metal_fusion_info_stats_get  (const struct ggml_metal_fusion_info * finfo, const char ** labels, uint64_t * counts, int n);
+ void ggml_metal_fusion_info_labels_init(      struct ggml_metal_fusion_info * finfo);
+ 
++// Check the projected bias with the specified rotation write removed.
++// The caller must encode a fused cache store before using this match.
++const ggml_metal_fusion * ggml_metal_fusion_after_store(
++        const struct ggml_cgraph * gf, const int * idxs, int elided);
++
+ // compute phase: longest fusion starting at idx (a position in node_idxs) that matches in `mode` on a device with
+ // props. returns the matching pattern (nullptr if no fusion) and sets *n_out to the number of nodes consumed.
+ const ggml_metal_fusion * ggml_metal_fusion_next(
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 22ff53276..e12af4e34 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -165,6 +165,9 @@ struct ggml_metal_op {
+     bool try_moe_conv(int last, ggml_tensor * experts, ggml_tensor * weights);
+     bool try_store_kv(int i);
+     bool try_clip_qkr(int i);
++    int delayed_idx = -1;
++    const ggml_metal_fusion * delayed_match = nullptr;
++    bool store_before_bias(int i);
+     void group_relative_bias(int i);
+ 
+     // consult the fusion table for the longest pattern starting at i0
+@@ -173,6 +176,10 @@ struct ggml_metal_op {
+         assert(use_fusion());
+         assert(i0 >= 0 && i0 < n_nodes());
+ 
++        if (i0 == delayed_idx && mode == GGML_METAL_FUSION_FULL) {
++            *n_out = 3;
++            return delayed_match;
++        }
+         return ggml_metal_fusion_next(gf, idxs.data(), (int) idxs.size(), i0, mode, n_out);
+     }
+ 
+@@ -745,6 +752,9 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+ 
+ int ggml_metal_op_encode(ggml_metal_op_t ctx, int idx) {
+     if (ctx->node(idx)->op == GGML_OP_MUL_MAT && ctx->node(idx)->src[0]->ne[0] == 16) {
++        if (ctx->store_before_bias(idx)) {
++            return 3;
++        }
+         ctx->group_relative_bias(idx);
+     }
+     if (ctx->use_capture) {
+@@ -4790,6 +4800,51 @@ static bool ggml_metal_can_project_attention(const ggml_tensor * fa, const ggml_
+     return ggml_metal_op_flash_attn_ext_use_tensor(fa, props->has_tensor);
+ }
+ 
++// The allocator can reuse the relative query for the rotated values.
++// A direct cache store leaves this temporary untouched. Only move the
++// projection after that store has actually been encoded, so a failed
++// match or unavailable pipeline leaves the original ordering intact.
++bool ggml_metal_op::store_before_bias(int i) {
++    if (i + 6 >= n_nodes() || node(i)->ne[0] != 1025 || node(i)->ne[2] != 1 ||
++        node(i + 1)->op != GGML_OP_SUB || node(i + 2)->op != GGML_OP_MUL_MAT ||
++        node(i + 3)->op != GGML_OP_SET_ROWS || node(i + 4)->op != GGML_OP_SET_ROWS ||
++        node(i + 5)->op != GGML_OP_MUL_MAT || node(i + 5)->src[0]->type != GGML_TYPE_Q8_0 ||
++        node(i + 6)->op != GGML_OP_FLASH_ATTN_EXT || node(i + 6)->src[0]->ne[1] != 1 ||
++        !use_fusion() || use_capture || getenv("GGML_METAL_INKLING_DELAY_OFF") ||
++        !ggml_metal_can_project_attention(node(i + 6), ggml_metal_device_get_props(dev))) {
++        return false;
++    }
++    const auto * rot = node(i + 2);
++    if (rot->ne[0] != 64 || ggml_nrows(rot) != 16 || !ggml_metal_op_mul_mat_use_fwht(rot, 0)) {
++        return false;
++    }
++    for (int j = i; j < i + 6; ++j) {
++        if (idxs[j] >= idxs[j + 1]) {
++            return false;
++        }
++    }
++    const int keys[] = {idxs[i], idxs[i + 1], idxs[i + 6]};
++    const auto * match = ggml_metal_fusion_after_store(gf, keys, idxs[i + 2]);
++    if (!match) {
++        return false;
++    }
++    if (!ggml_metal_op_concurrency_check(this, node(i + 2))) {
++        ggml_metal_op_concurrency_reset(this);
++    }
++    if (!try_store_kv(i + 2)) {
++        return false;
++    }
++    std::rotate(idxs.begin() + i, idxs.begin() + i + 2, idxs.begin() + i + 6);
++    for (int j = 0; j < 3; ++j) {
++        if (!ggml_metal_op_concurrency_add(this, node(i + j))) {
++            ggml_metal_op_concurrency_reset(this);
++        }
++    }
++    delayed_idx = i + 4;
++    delayed_match = match;
++    return true;
++}
++
+ // Move only the encoder's private indices, leaving allocation and the
+ // command buffer boundaries unchanged. The fusion validator checks the
+ // two intermediates have no other consumers and the inputs survive the gap.
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index d94c97172..1ba48b0cf 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -162,7 +162,7 @@ static bool check_controller(ggml_backend_t backend, int tokens, bool compact =
+ 
+ // A regular tile, a constant bucket (with a nonzero last weight row),
+ // a hole, a nonzero mask, an empty tile and a partial final query group.
+-static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false, bool write_cache = false, bool exchange = false) {
++static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries = 145, bool gated = false, int cache_writes = 0, bool exchange = false) {
+     constexpr int heads = 24;
+     ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
+     if (!ctx) {
+@@ -187,17 +187,34 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+     // The single-query graph schedules an independent gate between
+     // the bias projection and attention. Verify both outputs survive.
+     ggml_tensor * cache = nullptr;
++    ggml_tensor * values = nullptr;
++    ggml_tensor * data = nullptr;
++    ggml_tensor * basis = nullptr;
+     ggml_tensor * row = nullptr;
+     ggml_tensor * id = nullptr;
+     ggml_tensor * gate = nullptr;
+     if (decode) {
+         ggml_build_forward_expand(graph, bias);
+-        // The scheduler can leave only one cache update ahead of the gate.
+-        if (write_cache) {
++        // Either one or both cache updates may precede the gate.
++        if (cache_writes) {
+             cache = ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 1024, 2);
+             row = ggml_new_tensor_1d(c, GGML_TYPE_F32, 1024);
+             id = ggml_new_tensor_1d(c, GGML_TYPE_I64, 1);
++            ggml_tensor * rotated = nullptr;
++            if (cache_writes == 2) {
++                values = ggml_dup_tensor(c, cache);
++                data = ggml_new_tensor_2d(c, GGML_TYPE_F32, 64, 16);
++                basis = ggml_new_tensor_2d(c, GGML_TYPE_F32, 64, 64);
++                auto * mm = ggml_mul_mat(c, basis, data);
++                ggml_mul_mat_set_hint(mm, GGML_HINT_SRC0_IS_HADAMARD);
++                rotated = ggml_reshape_3d(c, mm, 128, 8, 1);
++                ggml_build_forward_expand(graph, rotated);
++            }
+             ggml_build_forward_expand(graph, ggml_set_rows(c, cache, row, id));
++            if (rotated) {
++                auto * view = ggml_view_2d(c, rotated, 1024, 1, 1024*sizeof(float), 0);
++                ggml_build_forward_expand(graph, ggml_set_rows(c, values, view, id));
++            }
+         }
+         gate = ggml_mul_mat(c, ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 128, 256),
+                                ggml_new_tensor_1d(c, GGML_TYPE_F32, 128));
+@@ -232,6 +249,14 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+             init(row, 29);
+             ggml_backend_tensor_set(id, &pos, 0, sizeof(pos));
+         }
++        if (values) {
++            init(data, 27, 45.1f);
++            std::vector<float> h(64*64);
++            for (int i = 0; i < 64*64; ++i) {
++                h[i] = (__builtin_parity((i/64) & (i%64)) ? -0.125f : 0.125f);
++            }
++            ggml_backend_tensor_set(basis, h.data(), 0, ggml_nbytes(basis));
++        }
+         init(gate->src[1], 11);
+         for (auto * t : { k, v, gate->src[0] }) {
+             std::vector<uint8_t> bytes(ggml_nbytes(t));
+@@ -303,6 +328,9 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+         if (cache) {
+             ggml_backend_tensor_memset(cache, 0xab, 0, ggml_nbytes(cache));
+         }
++        if (values) {
++            ggml_backend_tensor_memset(values, 0x5a, 0, ggml_nbytes(values));
++        }
+         if (gate) {
+             ggml_backend_tensor_memset(gate, 0xff, 0, ggml_nbytes(gate));
+             ggml_backend_tensor_memset(bias, 0xff, 0, ggml_nbytes(bias));
+@@ -311,8 +339,11 @@ static bool check_attention(ggml_backend_t backend, int keys = 1024, int queries
+             return false;
+         }
+         if (cache) {
+-            std::vector<uint8_t> bytes(ggml_nbytes(cache));
+-            ggml_backend_tensor_get(cache, bytes.data(), 0, bytes.size());
++            std::vector<uint8_t> bytes(ggml_nbytes(cache)*cache_writes);
++            ggml_backend_tensor_get(cache, bytes.data(), 0, ggml_nbytes(cache));
++            if (values) {
++                ggml_backend_tensor_get(values, bytes.data() + ggml_nbytes(cache), 0, ggml_nbytes(values));
++            }
+             if (off) {
+                 reference_cache = bytes;
+             } else if (reference_cache != bytes) {
+@@ -1105,10 +1136,11 @@ int main() {
+             !check_attention(backend.get(), 4096, 2033, true) ||
+             !check_attention(backend.get(), 512, 33, true) ||
+             !check_attention(backend.get(), 1024, 145, true) || !check_attention(backend.get(), 37*64, 227, true) ||
+-            !check_attention(backend.get(), 1024, 1, false, true) ||
++            !check_attention(backend.get(), 1024, 1, false, 1) ||
++            !check_attention(backend.get(), 1024, 1, false, 2) ||
+             !check_attention(backend.get(), 768, 1) || !check_attention(backend.get(), 4096, 1) ||
+-            !check_attention(backend.get(), 4096, 1, false, false, true) ||
+-            !check_attention(backend.get(), 4352, 1, false, true, true) ||
++            !check_attention(backend.get(), 4096, 1, false, 0, true) ||
++            !check_attention(backend.get(), 4352, 1, false, 1, true) ||
+             !check_attention(backend.get(), 37*64, 227) ||
+             !check_controller(backend.get(), 33, true) ||
+             !check_controller(backend.get(), 512, true) ||
+-- 
+2.54.0 (Apple Git-157)
+
