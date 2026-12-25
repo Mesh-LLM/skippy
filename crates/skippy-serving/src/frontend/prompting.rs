@@ -16,6 +16,7 @@ use serde_json::Value;
 use skippy_inference_api::ChatMessage;
 use skippy_inference_api::GenerationHookSignals;
 use skippy_inference_api::InferenceError;
+use skippy_inference_api::InferenceErrorKind;
 use skippy_inference_api::InferenceRequestContext;
 use skippy_inference_api::InferenceResult;
 use skippy_inference_api::PrefillHookSignals;
@@ -151,25 +152,27 @@ impl StageOpenAiBackend {
         let native_tools = RenderedToolInputs::for_request(request, &options)?;
 
         // Native path: render with tools and use the template's own metadata.
-        let native = self.render_chat_prompt(request, &options, &marker, None, &native_tools)?;
+        let native = self.render_chat_prompt(request, &options, &marker, None, &native_tools);
         let shape =
             crate::generation_stats::RequestShape::of_chat(request, tool_calls_requested(request));
 
-        // If the request carries tools but the template does not support native
-        // tool calling, re-render with server-side tool-call emulation: strip
-        // tools, inject a text-convention instruction, and rewrite history so
-        // the template never sees tool roles. Tool-capable templates keep the
-        // native prompt unchanged.
-        if tool_calls_requested(request)
-            && tool_emulation::should_emulate_tool_calls(&native.metadata_json)
-            && let Some(tools) = request.tools.as_ref()
-            && let Some(instruction) = tool_emulation::build_emulation_instruction(tools)
-        {
-            let rewritten =
-                tool_emulation::rewrite_history_for_emulation(&request.messages, &instruction);
+        // If the conversation uses tools but the template does not support
+        // native tool calling, re-render with server-side tool-call emulation:
+        // strip tools, inject a text-convention instruction, and rewrite
+        // history so the template never sees tool roles. Tool-capable
+        // templates keep the native prompt unchanged.
+        if let Some(instruction) = self.emulation_instruction(request, &options, &marker, &native) {
             let no_tools = RenderedToolInputs::without_tools(&options);
-            let emulated =
-                self.render_chat_prompt(request, &options, &marker, Some(&rewritten), &no_tools)?;
+            let (rewritten, emulated) = match self.render_emulated_prompt(
+                request,
+                &options,
+                &marker,
+                &instruction,
+                &no_tools,
+            ) {
+                Ok(rendered) => rendered,
+                Err(error) => return Err(native.err().unwrap_or(error)),
+            };
             let (recurrent_cache_prefix_text, recurrent_system_prefix_text) = if self
                 .renders_recurrent_checkpoints(&options, &emulated)
             {
@@ -196,6 +199,7 @@ impl StageOpenAiBackend {
             });
         }
 
+        let native = native?;
         let (recurrent_cache_prefix_text, recurrent_system_prefix_text) =
             if self.renders_recurrent_checkpoints(&options, &native) {
                 (
@@ -219,6 +223,94 @@ impl StageOpenAiBackend {
             recurrent_system_prefix_text,
             shape,
         })
+    }
+
+    /// The instruction for rendering `request` under tool-call emulation, or
+    /// `None` to use the native rendering, or its error, as it is.
+    ///
+    /// A template without tool support may reject the `tool` messages of an
+    /// earlier call instead of leaving them out, so the native rendering of a
+    /// conversation that uses tools can fail where its first turn did not.
+    fn emulation_instruction(
+        &self,
+        request: &GenerationRequest,
+        options: &ChatTemplateOptions,
+        marker: &str,
+        native: &InferenceResult<RenderedChatPrompt>,
+    ) -> Option<String> {
+        let tools_requested = tool_calls_requested(request);
+        let emulates = match native {
+            Ok(native) => {
+                tools_requested && tool_emulation::should_emulate_tool_calls(&native.metadata_json)
+            }
+            // Other kinds report the request itself, such as a rejected
+            // attachment, and no rewriting of its messages answers them.
+            Err(error) => {
+                error.kind() == InferenceErrorKind::ServiceUnavailable
+                    && (tools_requested || tool_emulation::has_tool_history(&request.messages))
+                    && self.template_needs_emulation(request, options, marker)
+            }
+        };
+        if !emulates {
+            return None;
+        }
+        if tools_requested {
+            tool_emulation::build_emulation_instruction(request.tools.as_ref()?)
+        } else {
+            Some(tool_emulation::PAST_TOOL_CALLS_INSTRUCTION.to_string())
+        }
+    }
+
+    /// Whether the template lacks tool support, read from one user message and
+    /// one tool when the conversation itself does not render. A template with
+    /// tool support then keeps its error, which names what it rejects.
+    fn template_needs_emulation(
+        &self,
+        request: &GenerationRequest,
+        options: &ChatTemplateOptions,
+        marker: &str,
+    ) -> bool {
+        let messages = [ChatMessage {
+            role: "user".to_string(),
+            content: Some(MessageContent::Text("hi".to_string())),
+            extra: BTreeMap::new(),
+        }];
+        let tools = RenderedToolInputs {
+            tools_json: Some(tool_emulation::SUPPORT_PROBE_TOOLS.to_string()),
+            ..RenderedToolInputs::without_tools(options)
+        };
+        match self.render_chat_prompt(request, options, marker, Some(&messages), &tools) {
+            Ok(rendered) => tool_emulation::should_emulate_tool_calls(&rendered.metadata_json),
+            Err(_) => true,
+        }
+    }
+
+    /// Renders the conversation with its tool calls and results as text, and
+    /// returns the messages of that rendering with it. When the template
+    /// rejects them, user messages that follow each other are joined and the
+    /// rendering is tried once more.
+    fn render_emulated_prompt(
+        &self,
+        request: &GenerationRequest,
+        options: &ChatTemplateOptions,
+        marker: &str,
+        instruction: &str,
+        no_tools: &RenderedToolInputs,
+    ) -> InferenceResult<(Vec<ChatMessage>, RenderedChatPrompt)> {
+        let mut messages =
+            tool_emulation::rewrite_history_for_emulation(&request.messages, instruction);
+        let first =
+            match self.render_chat_prompt(request, options, marker, Some(&messages), no_tools) {
+                Ok(rendered) => return Ok((messages, rendered)),
+                Err(error) => error,
+            };
+        if !tool_emulation::join_consecutive_user_messages(&mut messages) {
+            return Err(first);
+        }
+        match self.render_chat_prompt(request, options, marker, Some(&messages), no_tools) {
+            Ok(rendered) => Ok((messages, rendered)),
+            Err(_) => Err(first),
+        }
     }
 
     /// Recurrent checkpoints resume at rendered message boundaries, so a

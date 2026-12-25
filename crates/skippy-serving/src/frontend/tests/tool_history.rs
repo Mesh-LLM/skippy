@@ -51,6 +51,37 @@ const QWEN3_TEMPLATE: &str = r##"{%- if tools %}
     {{- '<|im_start|>assistant\n' }}
 {%- endif %}"##;
 
+/// The message loop of the Gemma 3 chat template: no tool support, and user and
+/// assistant turns must alternate.
+const GEMMA3_TEMPLATE: &str = r##"{{ bos_token }}
+{%- if messages[0]['role'] == 'system' -%}
+    {%- set first_user_prefix = messages[0]['content'] + '\n\n' -%}
+    {%- set loop_messages = messages[1:] -%}
+{%- else -%}
+    {%- set first_user_prefix = "" -%}
+    {%- set loop_messages = messages -%}
+{%- endif -%}
+{%- for message in loop_messages -%}
+    {%- if (message['role'] == 'user') != (loop.index0 % 2 == 0) -%}
+        {{ raise_exception("Conversation roles must alternate user/assistant/user/assistant/...") }}
+    {%- endif -%}
+    {%- if (message['role'] == 'assistant') -%}
+        {%- set role = "model" -%}
+    {%- else -%}
+        {%- set role = message['role'] -%}
+    {%- endif -%}
+    {{ '<start_of_turn>' + role + '\n' + (first_user_prefix if loop.first else "") }}
+    {%- if message['content'] is string -%}
+        {{ message['content'] | trim }}
+    {%- else -%}
+        {{ raise_exception("Invalid content type") }}
+    {%- endif -%}
+    {{ '<end_of_turn>\n' }}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{'<start_of_turn>model\n'}}
+{%- endif -%}"##;
+
 /// Stands for a template that reads every `content` as text.
 fn rejects_null(messages: &[Value]) -> InferenceResult<String> {
     if messages.iter().any(|message| message["content"].is_null()) {
@@ -112,9 +143,19 @@ fn prompt_text(
     template: &str,
     messages: &[Value],
 ) -> InferenceResult<String> {
+    prompt_text_with_tool_choice(backend, template, messages, "auto")
+}
+
+fn prompt_text_with_tool_choice(
+    backend: &StageOpenAiBackend,
+    template: &str,
+    messages: &[Value],
+    tool_choice: &str,
+) -> InferenceResult<String> {
     let request: GenerationRequest = serde_json::from_value::<ChatCompletionRequest>(json!({
         "model": "test",
         "messages": messages,
+        "tool_choice": tool_choice,
         "tools": [{"type": "function", "function": {
             "name": "lookup",
             "description": "Read a file",
@@ -147,5 +188,69 @@ fn the_qwen3_template_renders_a_tool_call_with_null_content() -> Result<()> {
         prompt.contains("<tool_response>\ndoor code: 7341\n</tool_response>"),
         "{prompt}"
     );
+    Ok(())
+}
+
+/// Two calls in one assistant message and both results, which Gemma 3 has no
+/// role for.
+#[test]
+#[ignore = "requires SKIPPY_DECISION_MODEL: a real causal GGUF"]
+fn a_template_without_tool_support_renders_the_turn_after_tool_calls() -> Result<()> {
+    let backend = causal_decisions::backend()?;
+    let one_result = tool_call_messages();
+    let mut two_results = one_result.clone();
+    two_results[1]["tool_calls"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "call_2",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": "{\"path\": \"floor.txt\"}"}
+        }));
+    two_results.push(json!({"role": "tool", "tool_call_id": "call_2", "content": "floor: 3"}));
+
+    let prompt = prompt_text(&backend, GEMMA3_TEMPLATE, &one_result)?;
+    assert!(prompt.contains("- lookup: Read a file"), "{prompt}");
+    assert!(
+        prompt.contains("<start_of_turn>model\nTOOL_CALL {"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains(
+            "<start_of_turn>user\nTool result: door code: 7341<end_of_turn>\n<start_of_turn>model"
+        ),
+        "{prompt}"
+    );
+
+    let prompt = prompt_text(&backend, GEMMA3_TEMPLATE, &two_results)?;
+    assert!(
+        prompt.contains("Tool result: door code: 7341\n\nTool result: floor: 3<end_of_turn>"),
+        "{prompt}"
+    );
+
+    let prompt = prompt_text_with_tool_choice(&backend, GEMMA3_TEMPLATE, &one_result, "none")?;
+    assert!(prompt.contains("# Earlier tool calls"), "{prompt}");
+    assert!(!prompt.contains("- lookup: Read a file"), "{prompt}");
+    Ok(())
+}
+
+/// A conversation that cannot be rendered either way reports what the template
+/// said about the messages as sent.
+#[test]
+#[ignore = "requires SKIPPY_DECISION_MODEL: a real causal GGUF"]
+fn a_conversation_no_rendering_accepts_reports_the_native_error() -> Result<()> {
+    let backend = causal_decisions::backend()?;
+    // Two assistant messages in a row, which no rewriting joins.
+    let mut messages = tool_call_messages();
+    messages.insert(1, json!({"role": "assistant", "content": "Let me look."}));
+    let error = prompt_text(&backend, GEMMA3_TEMPLATE, &messages).unwrap_err();
+    assert!(error.message().contains("must alternate"), "{error}");
+
+    // Qwen3 has tool support: its error about the arguments is not hidden by a
+    // rendering that would carry them as text.
+    let mut messages = tool_call_messages();
+    messages[1]["tool_calls"][0]["function"]["arguments"] = json!("[1");
+    let error = prompt_text(&backend, QWEN3_TEMPLATE, &messages).unwrap_err();
+    assert!(error.message().contains("tool call arguments"), "{error}");
     Ok(())
 }

@@ -32,6 +32,16 @@ use skippy_inference_api::{MessageContent, MessageContentPart, generation::Gener
 /// call. The remainder of the line is a JSON object `{"name", "arguments"}`.
 pub(super) const TOOL_CALL_MARKER: &str = "TOOL_CALL";
 
+/// The instruction for a conversation that holds tool calls while the request
+/// lets the model call none.
+pub(super) const PAST_TOOL_CALLS_INSTRUCTION: &str = "# Earlier tool calls\n\n\
+     A line beginning with TOOL_CALL is a tool call that already ran, and a \
+     message beginning with \"Tool result:\" holds its output. No tool can be \
+     called now: answer from what is there, in plain text.";
+
+/// A `tools` value for asking a template whether it supports tool calling.
+pub(super) const SUPPORT_PROBE_TOOLS: &str = r#"[{"type":"function","function":{"name":"probe","description":"Probe","parameters":{"type":"object","properties":{}}}}]"#;
+
 /// Returns true when the loaded model's chat template natively supports tool
 /// calling.
 ///
@@ -386,6 +396,55 @@ pub(super) fn rewrite_history_for_emulation(
     }
 
     rewritten
+}
+
+/// Whether the conversation already holds tool calls or their results.
+pub(super) fn has_tool_history(messages: &[GenerationMessage]) -> bool {
+    messages.iter().any(|message| {
+        message.role == "tool"
+            || message
+                .extra
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty())
+    })
+}
+
+/// Joins messages of the user that follow each other, and returns whether there
+/// were any. The results of parallel calls become such messages, and some
+/// templates require user and assistant turns to alternate.
+pub(super) fn join_consecutive_user_messages(messages: &mut Vec<GenerationMessage>) -> bool {
+    let before = messages.len();
+    messages.dedup_by(|next, kept| {
+        if next.role != "user" || kept.role != "user" {
+            return false;
+        }
+        kept.content = Some(joined_content(kept.content.as_ref(), next.content.as_ref()));
+        true
+    });
+    messages.len() < before
+}
+
+/// `first` followed by `second`, keeping parts as [`content_with_lead`] does.
+fn joined_content(
+    first: Option<&MessageContent>,
+    second: Option<&MessageContent>,
+) -> MessageContent {
+    match (content_with_lead("", first), content_with_lead("", second)) {
+        (MessageContent::Text(first), MessageContent::Text(second)) => {
+            MessageContent::Text(format!("{first}\n\n{second}"))
+        }
+        (first, second) => {
+            MessageContent::Parts([content_parts(first), content_parts(second)].concat())
+        }
+    }
+}
+
+fn content_parts(content: MessageContent) -> Vec<MessageContentPart> {
+    match content {
+        MessageContent::Parts(parts) => parts,
+        content => vec![text_part(content_text(Some(&content)))],
+    }
 }
 
 /// Builds a minimal `GenerationMessage` with no extra fields, so the downstream
@@ -810,6 +869,81 @@ mod tests {
             skippy_inference_api::message_content_to_text(tool_msg.content.as_ref().unwrap())
                 .unwrap();
         assert!(text.starts_with("Tool result: exit 0"));
+    }
+
+    #[test]
+    fn tool_history_is_a_call_or_a_result() {
+        let assistant = |tool_calls: Value| GenerationMessage {
+            extra: BTreeMap::from([("tool_calls".to_string(), tool_calls)]),
+            ..msg("assistant", "")
+        };
+        assert!(has_tool_history(&[msg("user", "hi"), msg("tool", "ok")]));
+        assert!(has_tool_history(&[assistant(serde_json::json!([{
+            "type": "function",
+            "function": {"name": "shell", "arguments": "{}"}
+        }]))]));
+        assert!(!has_tool_history(&[
+            msg("user", "hi"),
+            assistant(Value::Null),
+            assistant(serde_json::json!([])),
+        ]));
+    }
+
+    #[test]
+    fn consecutive_user_messages_join_into_one_turn() {
+        let mut messages = vec![
+            msg("system", "I"),
+            msg("user", "read both"),
+            msg("assistant", "TOOL_CALL"),
+            msg("user", "Tool result: a"),
+            msg("user", "Tool result: b"),
+            msg("user", "go on"),
+        ];
+        assert!(join_consecutive_user_messages(&mut messages));
+        assert_eq!(
+            messages,
+            [
+                msg("system", "I"),
+                msg("user", "read both"),
+                msg("assistant", "TOOL_CALL"),
+                msg("user", "Tool result: a\n\nTool result: b\n\ngo on"),
+            ]
+        );
+        assert!(!join_consecutive_user_messages(&mut messages));
+    }
+
+    #[test]
+    fn joined_user_messages_keep_their_images_in_order() {
+        let image = |name: &str| MessageContentPart {
+            content_type: "image_url".to_string(),
+            text: None,
+            extra: BTreeMap::from([("image_url".to_string(), serde_json::json!({"url": name}))]),
+        };
+        let user = |parts: Vec<MessageContentPart>| GenerationMessage {
+            content: Some(MessageContent::Parts(parts)),
+            ..msg("user", "")
+        };
+        let mut messages = vec![
+            msg("assistant", "TOOL_CALL"),
+            msg("user", "Tool result: a"),
+            user(vec![text_part("Tool result:".to_string()), image("b")]),
+            user(vec![image("c")]),
+            msg("user", "compare them"),
+        ];
+        assert!(join_consecutive_user_messages(&mut messages));
+        assert_eq!(
+            messages,
+            [
+                msg("assistant", "TOOL_CALL"),
+                user(vec![
+                    text_part("Tool result: a".to_string()),
+                    text_part("Tool result:".to_string()),
+                    image("b"),
+                    image("c"),
+                    text_part("compare them".to_string()),
+                ]),
+            ]
+        );
     }
 
     #[test]
