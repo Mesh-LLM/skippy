@@ -350,6 +350,29 @@ test('engine products run on hosted CPU for code and full CI and the gate requir
   assert.throws(() => gate(unexpected), /engine_products must be skipped/);
 });
 
+test('engine products share no cache with other runs', () => {
+  const body = workflow.split('\n  engine_products:\n')[1].split(/\n  \w+:\n/)[0];
+  assert.match(body, /^    cache-mode: none$/m);
+  assert.match(body, /^      RUSTC_WRAPPER: ''$/m);
+  assert.match(body, /uses: \.\/\.github\/actions\/setup\n +with:\n +cache: 'false'\n/);
+  const steps = body.split('\n    steps:\n')[1].split(/^      - /m).slice(1).map(step => {
+    const actions = [...step.matchAll(/^(?: {8})?(uses|run): (.+)$/gm)];
+    assert.equal(actions.length, 1, step);
+    return actions[0][1] === 'uses' ? actions[0][2].split('@')[0] : actions[0][2];
+  });
+  assert.deepEqual(steps, [
+    'actions/checkout',
+    './.github/actions/setup',
+    './.github/actions/source',
+    'just engine-toolchains',
+    'just engine-prepare',
+    'just engine-products dist/release-engines',
+    'actions/upload-artifact',
+  ]);
+  const source = readFileSync(join(__dirname, '../actions/source/action.yml'), 'utf8');
+  assert.doesNotMatch(source, /cache/i);
+});
+
 test('release verification downloads engine inputs once by exact name', () => {
   const release = readFileSync(join(__dirname, '../workflows/release.yml'), 'utf8');
   const verify = release.split('\n  verify:\n')[1].split('\n  publish:\n')[0];
