@@ -78,6 +78,27 @@ pub(crate) async fn resolve(args: &mut ServeOpenAiArgs) -> Result<()> {
     Ok(())
 }
 
+/// Renew the last use of the cached files a server is about to load. Without
+/// `--mmproj`, it loads the projector it finds beside the weights.
+pub(crate) fn record_use(args: &ServeOpenAiArgs) {
+    let beside_weights = || {
+        let model = std::path::absolute(args.model_path.as_deref()?).ok()?;
+        skippy_model_hf::store::local::find_mmproj_path("", &model)
+    };
+    let projector = args.mmproj.clone().or_else(beside_weights);
+    for path in args.model_path.iter().chain(&projector) {
+        record_file_use(path);
+    }
+}
+
+/// `models cleanup --unused-since` compares this date. A record that cannot
+/// be written never stops the server.
+pub(crate) fn record_file_use(path: &Path) {
+    if let Err(error) = skippy_model_hf::store::usage::track_model_usage(path, None, None, None) {
+        let _ = console::status(&format!("⚠ Could not record model usage: {error:#}"));
+    }
+}
+
 fn installed_model_path(model: &str) -> Option<PathBuf> {
     let path = Path::new(model);
     if path.is_file() || path.is_dir() {
