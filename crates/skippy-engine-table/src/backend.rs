@@ -46,10 +46,11 @@ impl TableBackend {
         }
     }
 
+    /// Refuses a prompt that leaves no room for one output token.
     fn check_context(&self, prompt_tokens: u32) -> InferenceResult<()> {
-        if prompt_tokens > self.context.get() {
+        if prompt_tokens >= self.context.get() {
             return Err(InferenceError::context_length_exceeded(
-                "prompt exceeds the context length",
+                "prompt leaves no room in the context",
             ));
         }
         Ok(())
