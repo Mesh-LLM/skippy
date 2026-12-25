@@ -17,9 +17,10 @@
 //! for a turn that ignores its end, the end-of-generation tokens are taken
 //! out of every candidate list before the chain runs ([`TokenRule::without`]).
 //!
-//! A reasoning budget forces the tag that ends the reasoning, and leaves
-//! every other token to this rule. The head check replays which tokens it
-//! forced ([`super::reasoning_budget`]).
+//! A reasoning budget forces the tag that ends the reasoning, and a budget
+//! of zero takes the token that would open it again out of the candidates.
+//! Every other token is left to this rule. The head check replays which
+//! tokens it forced or took out ([`super::reasoning_budget`]).
 //!
 //! A statement whose fields do not have the types an honest node writes is
 //! the node's fault ([`check_statement`]): the node signed it.
