@@ -110,7 +110,7 @@ pub(super) fn huggingface_source_files(
     };
 
     let verified_fingerprint = crate::source_registry::verified_path_fingerprint(&local_paths);
-    let mut api = None;
+    let mut hub = Hub::NotAsked;
     let resolved = snapshot_paths
         .into_iter()
         .zip(local_paths)
@@ -143,7 +143,7 @@ pub(super) fn huggingface_source_files(
                     (sha256, local_metadata.len())
                 }
                 None => hub_file_identity(
-                    &mut api,
+                    &mut hub,
                     identity,
                     &relative_file,
                     &local_path,
@@ -234,6 +234,15 @@ fn managed_hf_blob_etag(
         })
 }
 
+/// What is known of the Hub while the files of one model are identified.
+enum Hub {
+    NotAsked,
+    Client(HFClientSync),
+    /// Not asked again for the other shards: each question goes through every
+    /// retry before it fails.
+    Unreachable,
+}
+
 /// Identify a snapshot entry that is a plain file instead of a blob link, which
 /// is how the cache stores files on Windows when it may not create symlinks.
 ///
@@ -241,15 +250,17 @@ fn managed_hf_blob_etag(
 /// reached, hash the cached file: a large file's ETag is its SHA-256, so both
 /// give the same identity.
 fn hub_file_identity(
-    api: &mut Option<HFClientSync>,
+    hub: &mut Hub,
     identity: &skippy_model_hf::store::local::HuggingFaceModelIdentity,
     file: &str,
     local_path: &Path,
     build_client: &mut impl FnMut() -> Result<HFClientSync>,
 ) -> Result<(String, u64)> {
-    let api = match api {
-        Some(api) => api,
-        None => api.insert(build_client()?),
+    if matches!(hub, Hub::NotAsked) {
+        *hub = Hub::Client(build_client()?);
+    }
+    let Hub::Client(api) = hub else {
+        return cached_file_identity(local_path);
     };
     let (owner, name) = identity
         .repo_id
@@ -269,8 +280,8 @@ fn hub_file_identity(
             error = %error,
             "Hugging Face is unreachable; hashing the cached GGUF instead"
         );
-        let local = crate::package::source_file_with_cache_status(local_path, None)?.file;
-        return Ok((local.sha256, local.bytes));
+        *hub = Hub::Unreachable;
+        return cached_file_identity(local_path);
     }
     let metadata = response.with_context(|| {
         format!(
@@ -293,6 +304,11 @@ fn hub_file_identity(
             )
         })?;
     Ok((sha256, metadata.file_size))
+}
+
+fn cached_file_identity(path: &Path) -> Result<(String, u64)> {
+    let local = crate::package::source_file_with_cache_status(path, None)?.file;
+    Ok((local.sha256, local.bytes))
 }
 
 fn snapshot_source_paths(model_path: &Path) -> Result<Vec<std::path::PathBuf>> {

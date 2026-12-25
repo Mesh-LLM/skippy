@@ -1,5 +1,7 @@
 use super::*;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn hf_identity(
     repo_id: &str,
@@ -169,15 +171,19 @@ fn immutable_hf_source_uses_supplied_snapshot_without_constructing_client() {
     );
 }
 
-/// A client for a local server that answers every request with `status`.
-fn hub_answering(status: &'static str) -> HFClientSync {
+/// A client for a local server that answers every request with `status`, and the
+/// number of requests it got.
+fn hub_answering(status: &'static str) -> (HFClientSync, Arc<AtomicUsize>) {
     use std::io::{Read, Write};
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counted = requests.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
+            counted.fetch_add(1, Ordering::SeqCst);
             let _ = stream.read(&mut [0u8; 4096]);
             let _ = write!(
                 stream,
@@ -185,11 +191,12 @@ fn hub_answering(status: &'static str) -> HFClientSync {
             );
         }
     });
-    hf_hub::HFClientBuilder::new()
+    let client = hf_hub::HFClientBuilder::new()
         .endpoint(endpoint)
         .retry_max_attempts(0)
         .build_sync()
-        .unwrap()
+        .unwrap();
+    (client, requests)
 }
 
 /// Without symlink rights, Windows caches the weights as a plain snapshot file
@@ -208,7 +215,7 @@ fn unlinked_hf_source_is_hashed_only_when_the_hub_is_unreachable() {
     let digest = crate::package::file_sha256(&weights).unwrap();
     let package = |status| {
         super::super::synthetic_huggingface_gguf_package("model", &identity, &snapshot, || {
-            Ok(hub_answering(status))
+            Ok(hub_answering(status).0)
         })
     };
 
@@ -230,6 +237,37 @@ fn unlinked_hf_source_is_hashed_only_when_the_hub_is_unreachable() {
         format!("{refused:#}").contains("fetch Hugging Face file metadata"),
         "{refused:#}"
     );
+}
+
+#[test]
+fn an_unreachable_hub_is_asked_once_for_all_shards() {
+    let cache = tempfile::tempdir().unwrap();
+    let repo = cache.path().join("models--owner--model");
+    let snapshot = repo.join("snapshots").join("c".repeat(40));
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::create_dir_all(repo.join("blobs")).unwrap();
+    let identity = hf_identity("owner/model", &"c".repeat(40));
+    let digests = [1, 2].map(|part| {
+        let shard = snapshot.join(format!("model-{part:05}-of-00002.gguf"));
+        write_test_metadata_gguf(&shard, 4096 + part);
+        crate::package::file_sha256(&shard).unwrap()
+    });
+    let (client, requests) = hub_answering("503 Service Unavailable");
+    let mut client = Some(client);
+
+    let package =
+        super::super::synthetic_huggingface_gguf_package("model", &identity, &snapshot, || {
+            Ok(client.take().expect("one client for all shards"))
+        })
+        .unwrap();
+
+    let hashed: Vec<_> = package
+        .source_files
+        .iter()
+        .map(|file| &file.sha256)
+        .collect();
+    assert_eq!(hashed, digests.iter().collect::<Vec<_>>());
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
 #[cfg(unix)]
