@@ -1,6 +1,9 @@
 [package]
 name = "skippy-native-runtime"
 edition.workspace = true
+# `cache` locks its staging directories with `std::fs::File::try_lock`, stable
+# since 1.89.
+rust-version = "1.89"
 license.workspace = true
 publish = ["crates-io"]
 version.workspace = true

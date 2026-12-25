@@ -10,8 +10,8 @@ mod unused_gpu;
 
 pub use cache::{
     CachePrunePlan, GPU_BENCHMARK_TOOL_PATH, InstalledNativeRuntime, LenientInstalledScan,
-    NativeRuntimeCache, NativeRuntimeCacheRoot, NativeRuntimePruneMode, SkippedNativeRuntime,
-    native_runtime_cache_root,
+    NativeRuntimeCache, NativeRuntimeCacheRoot, NativeRuntimePruneMode, PublishedRuntime,
+    SkippedNativeRuntime, native_runtime_cache_root,
 };
 pub use flavor::{
     CudaRuntimeRequirements, NativeRuntimeBackend, NativeRuntimeBackendKind, NativeRuntimeFlavor,

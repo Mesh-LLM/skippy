@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
-use skippy_native_runtime::{NativeRuntimeCache, NativeRuntimeManifest};
+use skippy_native_runtime::{NativeRuntimeCache, NativeRuntimeManifest, PublishedRuntime};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -58,7 +58,7 @@ pub fn import_runtime_copy(
         destination: destination.clone(),
         status,
     };
-    if destination.try_exists()? {
+    let already_present = || {
         let existing = NativeRuntimeManifest::read_from_dir(&destination).with_context(|| {
             format!(
                 "runtime import collision: {} -> {}",
@@ -73,44 +73,31 @@ pub fn import_runtime_copy(
                 destination.display()
             );
         }
-        return Ok(outcome(NativeRuntimeImportStatus::AlreadyPresent));
+        Ok(outcome(NativeRuntimeImportStatus::AlreadyPresent))
+    };
+    if destination.try_exists()? {
+        return already_present();
     }
     if dry_run {
         return Ok(outcome(NativeRuntimeImportStatus::Planned));
     }
-    fs::create_dir_all(
-        destination
-            .parent()
-            .context("runtime destination has no parent")?,
-    )?;
-    // Atomic ownership claim: never replace even an empty pre-existing entry.
-    fs::create_dir(&destination)
-        .with_context(|| format!("claim runtime import destination {}", destination.display()))?;
-    let result = (|| -> Result<()> {
+    let published = cache.publish_runtime(release, &manifest.runtime.id, |staged| {
         for relative in files {
-            let target = destination.join(relative);
+            let target = staged.join(relative);
             fs::create_dir_all(target.parent().context("runtime payload has no parent")?)?;
             fs::copy(source.join(relative), &target)
                 .with_context(|| format!("copy runtime payload {}", target.display()))?;
         }
-        manifest.verify_payload(&destination)?;
-        // Discovery ignores the entry until its manifest exists. Publish it only
-        // after all copied payloads verify, then exercise the normal reader.
-        manifest.write_to_dir(&destination)?;
-        NativeRuntimeManifest::read_from_dir(&destination)?;
+        manifest.verify_payload(staged)?;
+        // Written once all copied payloads verify, then read the normal way.
+        manifest.write_to_dir(staged)?;
+        NativeRuntimeManifest::read_from_dir(staged)?;
         Ok(())
-    })();
-    if let Err(error) = result {
-        // Only this invocation's newly claimed entry is eligible for cleanup.
-        fs::remove_dir_all(&destination).with_context(|| {
-            format!(
-                "import failed ({error:#}); could not remove incomplete destination {}",
-                destination.display()
-            )
-        })?;
-        return Err(error);
+    })?;
+    match published {
+        PublishedRuntime::Published => Ok(outcome(NativeRuntimeImportStatus::Imported)),
+        PublishedRuntime::AlreadyPresent => already_present(),
     }
-    Ok(outcome(NativeRuntimeImportStatus::Imported))
 }
 
 fn single_component(value: &str) -> Result<()> {
@@ -210,6 +197,58 @@ mod tests {
         unsafe_manifest.runtime.release_version = Some("../escape".into());
         assert!(import_runtime_copy(&source, &unsafe_manifest, &cache, false).is_err());
         assert!(!temp.path().join("escape").exists());
+    }
+
+    #[test]
+    fn copy_import_is_not_blocked_by_an_interrupted_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("legacy");
+        let manifest = fixture(&source);
+        let cache = NativeRuntimeCache::new(temp.path().join("new-cache"));
+        // What an importer killed during its copy leaves behind.
+        let destination = cache.runtime_dir("1.2.3", "test-runtime");
+        let abandoned = destination.parent().unwrap().join(".incoming-1-0/runtime");
+        fs::create_dir_all(abandoned.join("lib")).unwrap();
+
+        let applied = import_runtime_copy(&source, &manifest, &cache, false).unwrap();
+        assert_eq!(applied.status, NativeRuntimeImportStatus::Imported);
+        assert_eq!(applied.destination, destination);
+        assert_eq!(cache.installed().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_import_was_not_writing_under_the_final_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("legacy");
+        let mut manifest = fixture(&source);
+        // A payload that copies and verifies, then is in the way of the manifest.
+        fs::remove_file(source.join("manifest.json")).unwrap();
+        fs::create_dir(source.join("manifest.json")).unwrap();
+        fs::copy(
+            source.join("lib/runtime.bin"),
+            source.join("manifest.json/runtime.bin"),
+        )
+        .unwrap();
+        let checksum = manifest.runtime.files["lib/runtime.bin"].clone();
+        manifest
+            .runtime
+            .files
+            .insert("manifest.json/runtime.bin".into(), checksum);
+        let cache = NativeRuntimeCache::new(temp.path().join("new-cache"));
+        let destination = cache.runtime_dir("1.2.3", "test-runtime");
+        let version_dir = destination.parent().unwrap();
+
+        let error = import_runtime_copy(&source, &manifest, &cache, false)
+            .unwrap_err()
+            .to_string();
+
+        // The error names the file being written, which tells where the copy goes.
+        let staged = format!(
+            "write native runtime manifest {}",
+            version_dir.join(".incoming-").display()
+        );
+        assert!(error.starts_with(&staged), "{error}");
+        assert_eq!(fs::read_dir(version_dir).unwrap().count(), 0);
     }
 
     #[cfg(unix)]

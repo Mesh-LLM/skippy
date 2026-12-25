@@ -445,6 +445,17 @@ async fn download_and_install_runtime(
     cache.install_from_dir(&bundle_dir)
 }
 
+/// How long a connection may take, and how long the server may stay silent in
+/// the middle of a runtime download.
+const DOWNLOAD_STALL_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(60)
+};
+
+/// How long it may take to start sending, connections and redirects included.
+const DOWNLOAD_ANSWER_TIMEOUT: Duration = Duration::from_secs(180);
+
 async fn download_runtime_archive(
     url: &str,
     path: &Path,
@@ -453,14 +464,17 @@ async fn download_runtime_archive(
 ) -> Result<()> {
     verify_download_policy_before_fetch(artifact, options.verification_policy)?;
     let diagnostic_url = crate::manifest::url_without_query(url);
-    let response = reqwest::Client::builder()
-        .timeout(Duration::from_secs(600))
+    let request = reqwest::Client::builder()
+        .connect_timeout(DOWNLOAD_STALL_TIMEOUT)
         .build()
         .context("build native runtime download HTTP client")?
         .get(url)
-        .header("User-Agent", "skippy")
-        .send()
+        .header("User-Agent", "skippy");
+    let response = tokio::time::timeout(DOWNLOAD_ANSWER_TIMEOUT, request.send())
         .await
+        .with_context(|| {
+            NativeRuntimeFetchError(format!("no answer for native runtime {diagnostic_url}"))
+        })?
         .map_err(reqwest::Error::without_url)
         .with_context(|| {
             NativeRuntimeFetchError(format!("download native runtime {diagnostic_url}"))
@@ -479,7 +493,14 @@ async fn download_runtime_archive(
         .with_context(|| format!("create native runtime archive {}", path.display()))?;
     let mut downloaded = 0_u64;
     let mut hasher = sha2::Sha256::new();
-    while let Some(chunk) = stream.next().await {
+    // A CUDA archive takes longer than any fixed total on a slow line, so only a
+    // server that stops sending ends the download.
+    while let Some(chunk) = tokio::time::timeout(DOWNLOAD_STALL_TIMEOUT, stream.next())
+        .await
+        .with_context(|| {
+            NativeRuntimeFetchError(format!("native runtime download stalled: {diagnostic_url}"))
+        })?
+    {
         let chunk = chunk
             .map_err(reqwest::Error::without_url)
             .with_context(|| {
@@ -643,6 +664,23 @@ mod tests {
     /// a caller can tell an unavailable runtime from other install failures.
     #[test]
     fn a_refused_runtime_download_is_a_typed_fetch_error() {
+        let fetch = failed_download(
+            b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        );
+        assert!(fetch.0.contains("native runtime request failed"), "{fetch}");
+    }
+
+    /// Nothing else ends a download whose server goes silent: there is no limit
+    /// on the whole transfer.
+    #[test]
+    fn a_stalled_runtime_download_is_a_typed_fetch_error() {
+        let fetch = failed_download(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nstart");
+        assert!(fetch.0.contains("download stalled"), "{fetch}");
+    }
+
+    /// Download from a server that sends `answer`, then keeps the connection
+    /// open until the client gives up.
+    fn failed_download(answer: &'static [u8]) -> NativeRuntimeFetchError {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/runtime.tar.gz", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
@@ -650,11 +688,8 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0_u8; 4096];
             let _ = stream.read(&mut request);
-            stream
-                .write_all(
-                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                )
-                .unwrap();
+            stream.write_all(answer).unwrap();
+            let _ = stream.read(&mut request);
         });
         let profile = host_runtime_profile();
         let artifact = NativeRuntimeArtifact {
@@ -699,9 +734,9 @@ mod tests {
             .unwrap_err();
         server.join().unwrap();
 
-        let fetch = error
+        error
             .downcast_ref::<NativeRuntimeFetchError>()
-            .expect("typed fetch error");
-        assert!(fetch.0.contains("native runtime request failed"), "{fetch}");
+            .expect("typed fetch error")
+            .clone()
     }
 }
