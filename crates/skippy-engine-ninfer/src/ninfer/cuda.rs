@@ -3,7 +3,7 @@ use super::{
     Config, MODEL_ID, Ready, WEIGHTS_ID,
     admission::{DeviceEvidence, admit, drafting, engine_threshold},
     qualification::Sink,
-    request::Termination as ServingTermination,
+    request::{ContextWindow, Termination as ServingTermination},
     tokenizer::BundleTokenizer,
     worker::{Startup, State, Worker},
 };
@@ -80,6 +80,7 @@ pub(super) fn run(config: Config, worker: &Worker, publish: SyncSender<Startup>)
     )?);
     let qualification = config.qualification_directory.map(Sink::new).transpose()?;
     let ordinal = config.cuda_ordinal;
+    let window = ContextWindow(config.capacity);
 
     with_qwen_resident(
         source,
@@ -91,20 +92,17 @@ pub(super) fn run(config: Config, worker: &Worker, publish: SyncSender<Startup>)
         },
         |device, memory| admit_device(ordinal, &config.cuda_uuid, device, &memory),
         |engine, ready| {
-            tracing::info!(
-                model_id = ready.model_id,
-                weights_id = ready.weights_id,
-                ordinal = ready.cuda_ordinal,
-                uuid = %ready.cuda_uuid,
-                ptx_sha256 = ready.ptx_sha256,
-                "NInfer weights and CUDA module ready"
-            );
+            skippy_engine::log_diagnostic(format_args!(
+                "skippy-engine-ninfer: {} ready on CUDA device {} with image {}",
+                ready.model_id, ready.cuda_ordinal, ready.ptx_sha256
+            ));
             let eos = tokenizer.clone();
             worker.serve(
                 publish,
                 State {
                     ready,
                     tokenizer,
+                    window,
                     qualification,
                 },
                 &mut |plan, cancelled, on_token, trace| {
@@ -117,10 +115,11 @@ pub(super) fn run(config: Config, worker: &Worker, publish: SyncSender<Startup>)
                     };
                     let request = match engine.request(&plan.ids, plan.limit, termination) {
                         Ok(request) => request,
+                        // The plan was checked against the same limits before admission.
                         Err(error) => {
-                            return ControlFlow::Continue(Err(InferenceError::invalid_request(
-                                error.to_string(),
-                            )));
+                            return ControlFlow::Continue(Err(InferenceError::internal(format!(
+                                "NInfer refused an admitted request: {error:#}"
+                            ))));
                         }
                     };
                     let result = engine

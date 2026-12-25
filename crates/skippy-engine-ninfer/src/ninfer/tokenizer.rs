@@ -95,7 +95,7 @@ impl BundleTokenizer {
             }
         }
         if bytes > self.limits().max_input_bytes {
-            return Err(InferenceError::invalid_request(
+            return Err(InferenceError::context_length_exceeded(
                 "NInfer chat input exceeds the tokenizer byte limit",
             ));
         }
@@ -119,7 +119,13 @@ impl BundleTokenizer {
                 self.identity.clone(),
                 text.into_bytes(),
             ))
-            .map_err(|error| InferenceError::invalid_request(error.to_string()))?;
+            .map_err(|error| match error {
+                // Both limits lie far above the longest prompt that the engine reads.
+                TokenizerError::TooManyTokens { .. } | TokenizerError::InputTooLarge { .. } => {
+                    InferenceError::context_length_exceeded(error.to_string())
+                }
+                _ => InferenceError::invalid_request(error.to_string()),
+            })?;
         response
             .token_ids
             .into_iter()

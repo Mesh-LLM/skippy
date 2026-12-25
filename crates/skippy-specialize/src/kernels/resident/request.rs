@@ -1,9 +1,9 @@
 //! One generation request: what its caller asks for, and the loop that serves it.
 use super::{layout::VOCAB, state::MAX_CAPACITY};
+use crate::packages::qwen3_8_27b::MAX_PROMPT_TOKENS;
 use anyhow::{Context, Result, ensure};
 use std::num::NonZeroUsize;
 
-const MAX_PROMPT: usize = 32_767;
 const MAX_OUTPUT: usize = 513;
 
 #[derive(Clone, Copy, Debug)]
@@ -35,8 +35,8 @@ impl<'a> Request<'a> {
         termination: Termination<'a>,
     ) -> Result<Self> {
         ensure!(
-            (1..=MAX_PROMPT).contains(&prompt.len()),
-            "a prompt holds 1..={MAX_PROMPT} tokens"
+            (1..=MAX_PROMPT_TOKENS).contains(&prompt.len()),
+            "a prompt holds 1..={MAX_PROMPT_TOKENS} tokens"
         );
         ensure!(
             (1..=MAX_OUTPUT).contains(&output_limit),

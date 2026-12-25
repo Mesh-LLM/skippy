@@ -3,7 +3,7 @@ use super::{
     backend::Backend,
     job::{Job, Run, run_job},
     qualification::Sink,
-    request::Plan,
+    request::{ContextWindow, Plan},
     tokenizer::BundleTokenizer,
     transport::{self, Event, cancelled, closed},
 };
@@ -74,12 +74,14 @@ pub(super) struct Worker {
 pub(super) struct State {
     pub ready: Ready,
     pub tokenizer: Arc<BundleTokenizer>,
+    pub window: ContextWindow,
     pub qualification: Option<Sink>,
 }
 
 pub(super) struct Startup {
     ready: Ready,
     tokenizer: Arc<BundleTokenizer>,
+    window: ContextWindow,
     qualification: bool,
 }
 
@@ -94,6 +96,7 @@ impl Worker {
             .send(Startup {
                 ready: state.ready.clone(),
                 tokenizer: state.tokenizer.clone(),
+                window: state.window,
                 qualification: state.qualification.is_some(),
             })
             .context("NInfer startup receiver closed")?;
@@ -175,7 +178,9 @@ impl Owner {
 impl Drop for Owner {
     fn drop(&mut self) {
         if let Err(error) = self.join() {
-            tracing::error!(%error, "NInfer worker shutdown failed");
+            skippy_engine::log_diagnostic(format_args!(
+                "skippy-engine-ninfer: worker shutdown failed: {error:#}"
+            ));
         }
     }
 }
@@ -207,6 +212,7 @@ pub(super) fn spawn(
         backend: Arc::new(Backend {
             mailbox,
             tokenizer: startup.tokenizer,
+            window: startup.window,
             qualification: startup.qualification,
         }),
         owner,

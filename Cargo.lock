@@ -6126,7 +6126,6 @@ dependencies = [
  "tokenizers 0.23.2",
  "tokio",
  "tower",
- "tracing",
 ]
 
 [[package]]

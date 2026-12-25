@@ -31,6 +31,9 @@ traces the format, model digest, device admission and profile choices.
 - A load requires an NVIDIA GeForce RTX 5090 with the selected UUID at the
   selected visible ordinal, plus free memory of at least the higher of
   27,013,878,752 bytes and the context-dependent estimate.
+- A prompt holds up to 32,767 tokens, and prompt plus output must fit the
+  loaded context. Longer requests, and token counts for such prompts, fail
+  with `context_length_exceeded` before the job is admitted.
 - A failed CUDA drain or a panic on the owner thread is permanent. The
   worker delivers the terminal reply of that job and exits with a failure,
   so the host withdraws the model. Failed and cancelled requests do not

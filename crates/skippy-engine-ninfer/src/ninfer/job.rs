@@ -100,7 +100,6 @@ pub(super) fn run_job(
             observation,
         };
         if let Err(error) = witness.finish(&state.ready, &state.tokenizer, &result, record) {
-            tracing::error!(%error, "NInfer qualification witness write failed");
             result = Err(InferenceError::backend(format!(
                 "write NInfer qualification witness: {error:#}"
             )));
@@ -171,6 +170,7 @@ fn decode_job(
     }
 }
 
-fn decode_error(error: impl std::fmt::Display) -> InferenceError {
-    InferenceError::backend(format!("NInfer token decode failed: {error}"))
+/// The tokenizer's own message quotes generated text, which must stay out of diagnostics.
+fn decode_error(_: tokenizers::Error) -> InferenceError {
+    InferenceError::backend("NInfer token decode failed")
 }
