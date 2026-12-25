@@ -1,6 +1,8 @@
 //! Whether this CPU can run a native runtime. ggml doesn't check: its first
 //! call would end the process with an illegal instruction.
 
+use crate::NativeRuntimeLoadError;
+
 /// An instruction set, the ggml function that says whether the runtime is
 /// compiled for it, and whether this CPU has it.
 pub(crate) type CpuFeature = (&'static str, &'static [u8], bool);
@@ -10,7 +12,7 @@ pub(crate) type CpuFeature = (&'static str, &'static [u8], bool);
 pub(crate) fn check(
     features: &[CpuFeature],
     compiled_for: impl Fn(&[u8]) -> bool,
-) -> Result<(), String> {
+) -> Result<(), NativeRuntimeLoadError> {
     let missing: Vec<_> = features
         .iter()
         .filter(|(_, query, cpu_has)| compiled_for(query) && !cpu_has)
@@ -19,10 +21,7 @@ pub(crate) fn check(
     if missing.is_empty() {
         return Ok(());
     }
-    Err(format!(
-        "the native runtime is compiled for CPU features this machine lacks: {}",
-        missing.join(", "),
-    ))
+    Err(NativeRuntimeLoadError::CpuFeaturesMissing(missing))
 }
 
 /// ggml has no function for SSE4.2, but every CPU with AVX has it.
@@ -48,7 +47,7 @@ pub(crate) fn this_cpu() -> Vec<CpuFeature> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CpuFeature, check};
+    use super::{CpuFeature, NativeRuntimeLoadError, check};
 
     const SANDY_BRIDGE: [CpuFeature; 4] = [
         ("AVX", b"avx", true),
@@ -59,14 +58,15 @@ mod tests {
 
     #[test]
     fn a_runtime_for_a_newer_cpu_is_refused_by_the_features_it_needs() {
-        let refusal = check(&SANDY_BRIDGE, |query| query != b"avx512");
+        let refusal = check(&SANDY_BRIDGE, |query| query != b"avx512").unwrap_err();
 
         assert_eq!(
             refusal,
-            Err(
-                "the native runtime is compiled for CPU features this machine lacks: AVX2, FMA"
-                    .to_string()
-            )
+            NativeRuntimeLoadError::CpuFeaturesMissing(vec!["AVX2", "FMA"])
+        );
+        assert_eq!(
+            refusal.to_string(),
+            "the native runtime is compiled for CPU features this machine lacks: AVX2, FMA"
         );
     }
 

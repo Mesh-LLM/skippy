@@ -95,7 +95,6 @@ fn check_cpu_features(libraries: &[Library]) -> Result<(), NativeRuntimeLoadErro
                 .is_ok_and(|compiled_for| unsafe { compiled_for() } != 0)
         })
     })
-    .map_err(NativeRuntimeLoadError::Load)
 }
 
 type SkippyAbiVersionFn = unsafe extern "C" fn() -> AbiVersion;
