@@ -717,6 +717,7 @@ jobs:
           host-id: linux-x86_64
           build-cli: 'true'
           setup-host: 'true'
+          old-cpu-smoke: 'true'
           candidate-artifact: ${{ inputs.candidate_artifact }}
           candidate-sha: ${{ inputs.candidate_sha }}
   package_linux_x86_64_cuda12:
@@ -1017,6 +1018,7 @@ jobs:
           build-cli: 'true'
           setup-host: 'true'
           smoke: artifact
+          old-cpu-smoke: 'true'
           candidate-artifact: ${{ inputs.candidate_artifact }}
           candidate-sha: ${{ inputs.candidate_sha }}
   package_windows_x86_64_cuda12:
