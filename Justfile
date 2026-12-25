@@ -135,6 +135,7 @@ deny:
 
 test: skippy-api-test
     @cargo test --workspace --no-default-features
+    @cargo test -p skippy-ffi --lib # with its default feature, the dynamic loader
 
 # Run cargo test only for crates with uncommitted or branch changes.
 [positional-arguments]

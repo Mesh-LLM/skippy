@@ -203,6 +203,9 @@ class Artifacts(unittest.TestCase):
             self.assertEqual(runtime("x86_64", caches[0])["platform"]["cpu_variants"],
                              both["platform"]["cpu_variants"][:1])
             self.assertNotIn("cpu_variants", runtime("aarch64")["platform"])
+            (root / replacement).unlink()
+            with self.assertRaises(ValueError):
+                runtime("x86_64", *caches)
 
     def test_rocm_toolkit_version_reads_info_and_install_root(self):
         product = module("ci-product")
