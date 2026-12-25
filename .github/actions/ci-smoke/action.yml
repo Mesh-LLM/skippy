@@ -7,6 +7,9 @@ inputs:
   download-package:
     description: Restore the archived package for a separate release device smoke.
     default: 'false'
+  old-cpu:
+    description: Run an x86-64 CPU package the way a machine without AVX2 does.
+    default: 'false'
   evidence-suffix:
     description: Driver vendor suffix for independent Vulkan device evidence.
     default: ''
@@ -48,9 +51,20 @@ runs:
     - name: Admit pinned Qwen3 fixture
       run: just ci-model-fetch
       shell: bash
+    - name: Install the emulator of a CPU without AVX2
+      if: inputs.old-cpu == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends qemu-user
+    # The emulator refuses every instruction the named CPU doesn't have. The smoke first
+    # requires that it refuses this package without the library for older CPUs. Windows has
+    # no such emulator: there the usual library is made unreadable.
     - name: Execute packaged Qwen3 on the required backend
       shell: bash
       env:
+        SKIPPY_CI_EMULATOR: ${{ inputs.old-cpu == 'true' && runner.os == 'Linux' && 'qemu-x86_64 -cpu SandyBridge' || '' }}
+        SKIPPY_CI_CPU_FALLBACK: ${{ inputs.old-cpu == 'true' && runner.os == 'Windows' && '1' || '' }}
         RUNTIME_ID: ${{ inputs.runtime_id }}
         SEPARATE_DEVICE_JOB: ${{ inputs.download-package }}
       run: |

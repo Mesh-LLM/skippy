@@ -16,6 +16,9 @@ inputs:
   smoke:
     description: Select inference smoke, artifact smoke, or none for a package-only runtime.
     default: inference
+  old-cpu-smoke:
+    description: Then run inference with the CPU library that x86-64 machines without AVX2 load.
+    default: 'false'
   windows-cuda:
     description: Pinned CUDA toolkit version to provision on the hosted Windows builder.
     default: ''
@@ -186,6 +189,12 @@ runs:
         compression-level: 0
         overwrite: true
         retention-days: 7
+    # After the upload, because this smoke replaces the evidence of the first one.
+    - uses: ./.github/actions/ci-smoke
+      if: inputs.old-cpu-smoke == 'true'
+      with:
+        runtime_id: ${{ inputs.runtime-id }}
+        old-cpu: 'true'
     - uses: ./.github/actions/report-sccache
       if: ${{ !cancelled() && env.SCCACHE != '' }}
       with:
