@@ -85,14 +85,24 @@ async fn context_room_finishes_with_length() {
 }
 
 #[tokio::test]
-async fn prompt_longer_than_context_is_refused() {
-    let request = completion(json!({"model": MODEL, "prompt": "hello"}));
-    let error = backend(4)
-        .completion_stream(request, InferenceRequestContext::new())
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(error.kind(), InferenceErrorKind::ContextLengthExceeded);
+async fn prompt_without_room_for_output_is_refused_and_not_counted() {
+    let body = json!({"model": MODEL, "messages": [{"role": "user", "content": "hello"}]});
+    for context in [4, 5] {
+        let backend = backend(context);
+        let request = completion(json!({"model": MODEL, "prompt": "hello"}));
+        let refused = backend
+            .completion_stream(request, InferenceRequestContext::new())
+            .await
+            .err()
+            .unwrap();
+        let uncounted = backend
+            .count_chat_tokens(chat(body.clone()))
+            .await
+            .unwrap_err();
+        for error in [refused, uncounted] {
+            assert_eq!(error.kind(), InferenceErrorKind::ContextLengthExceeded);
+        }
+    }
 }
 
 #[tokio::test]

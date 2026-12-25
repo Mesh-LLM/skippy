@@ -36,7 +36,8 @@ tokens.
 - Chat and count take exactly one `user` message with plain string content.
 - Completion takes one text prompt.
 - Output stops at `max_tokens` or at the end of the context. The finish reason
-  is then `length`, otherwise `stop`.
+  is then `length`, otherwise `stop`. A prompt that leaves no room for output
+  fails with `context_length`, also when it is only counted.
 - A cancelled job ends with a `cancelled` error.
 - Sampling, seeds, stop sequences, tools, logprobs, token or batched prompts,
   several choices and unknown fields are refused before generation starts.
