@@ -9,12 +9,12 @@ use skippy_model_artifact::{
     onnx::{OnnxBundle, is_onnx_selector},
     select_primary_artifact_file, select_primary_cached_file,
 };
-use skippy_model_ref::normalize_gguf_distribution_id;
+use skippy_model_ref::{ModelRef, normalize_gguf_distribution_id};
 
 use super::local::{
-    find_model_path, gguf_metadata_cache_path_in, huggingface_hub_cache_dir,
-    huggingface_identity_for_path, is_cached_mtp_companion, scan_hf_cache_info,
-    split_gguf_base_name,
+    find_hf_cache_model_ref_path, find_model_path, gguf_metadata_cache_path_in,
+    huggingface_hub_cache_dir, huggingface_identity_for_path, is_cached_mtp_companion,
+    scan_hf_cache_info, split_gguf_base_name,
 };
 use super::usage;
 
@@ -242,12 +242,27 @@ async fn resolve_cached_hf_ref(
         bail!("Model not found: {repo_id}");
     };
     let mut not_found = anyhow!("Model not found: {repo_id}");
+    let model = ModelRef {
+        repo: repo_id.to_string(),
+        revision: None,
+        selector: (!file.is_empty()).then(|| file.to_string()),
+    };
+    let loaded = find_hf_cache_model_ref_path(&cache_root, &model, false);
 
     for repo in &cache_info.repos {
         if repo.repo_type != RepoTypeModel.singular() || repo.repo_id != repo_id {
             continue;
         }
-        for cached_revision in &repo.revisions {
+        // First the one that loading takes; the file system lists them in any order.
+        let mut revisions = repo.revisions.iter().collect::<Vec<_>>();
+        revisions.sort_by_key(|revision| {
+            let commit = revision.commit_hash.as_str();
+            let is_loaded = loaded
+                .as_ref()
+                .is_some_and(|path| path.components().any(|part| part.as_os_str() == commit));
+            (!is_loaded, commit)
+        });
+        for cached_revision in revisions {
             if revision.is_some_and(|requested| {
                 requested != cached_revision.commit_hash
                     && !cached_revision.refs.iter().any(|r| r == requested)

@@ -238,6 +238,42 @@ async fn deleting_takes_the_model_that_loading_takes() {
 
 #[tokio::test]
 #[serial]
+async fn deleting_takes_the_revision_that_loading_takes() {
+    let cache = Cache::new();
+    let revisions = ['3', 'c', '0', '7', 'f', '8', '1', 'e'];
+    for revision in revisions {
+        cache.add("owner/many", revision, "qwen3-Q4_K_M.gguf", &model());
+    }
+
+    for _ in revisions {
+        let loaded = local::find_model_path("owner/many:Q4_K_M");
+        assert_eq!(
+            delete_paths("owner/many:Q4_K_M").await,
+            [loaded.canonicalize().unwrap()]
+        );
+        std::fs::remove_file(loaded).unwrap();
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn deleting_takes_the_split_model_that_loading_prefers() {
+    let cache = Cache::new();
+    cache.add("owner/split", '0', "qwen3-Q4_K_M.gguf", &model());
+    let shards = [1, 2].map(|part| {
+        let file = format!("qwen3-Q4_K_M-0000{part}-of-00002.gguf");
+        cache.add("owner/split", 'f', &file, &model())
+    });
+
+    assert_eq!(local::find_model_path("owner/split:Q4_K_M"), shards[0]);
+    assert_eq!(
+        delete_paths("owner/split:Q4_K_M").await,
+        shards.map(|shard| shard.canonicalize().unwrap())
+    );
+}
+
+#[tokio::test]
+#[serial]
 async fn companions_that_share_a_file_name_are_told_apart_by_their_path() {
     let cache = Cache::new();
     for folder in ["BF16", "Q8_0"] {

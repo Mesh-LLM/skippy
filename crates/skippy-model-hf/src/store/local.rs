@@ -736,7 +736,7 @@ pub fn model_ref_for_path(path: &Path) -> String {
     model_ref
 }
 
-fn find_hf_cache_model_ref_path(
+pub(super) fn find_hf_cache_model_ref_path(
     root: &Path,
     model: &skippy_model_ref::ModelRef,
     accept_companions: bool,
