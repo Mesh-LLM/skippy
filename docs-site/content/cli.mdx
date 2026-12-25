@@ -325,5 +325,5 @@ requirements.
 | Command | Options and behavior |
 | --- | --- |
 | `skippy example-config` | Emit an example single-stage config as JSON without loading a runtime. |
-| `skippy doctor` | Report host hardware, native-runtime selection, and cache locations. Add `--device-inventory` for stable device IDs, visibility, and known capacity. |
+| `skippy doctor` | Report host hardware, native-runtime selection, a detected GPU that the selected runtime leaves unused (`unused_gpu`), and cache locations. Add `--device-inventory` for stable device IDs, visibility, and known capacity. |
 | `skippy gpu-benchmark` | Measure GPU bandwidth and compute using an installed Metal, CUDA, or ROCm runtime with a benchmark tool. `--timeout-secs` defaults to 120 and accepts 1–86400. |
