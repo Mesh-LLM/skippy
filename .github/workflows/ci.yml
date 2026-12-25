@@ -628,9 +628,15 @@ jobs:
        (needs.changes.outputs.automation == 'false' && needs.automation.result == 'skipped'))
     runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
     timeout-minutes: 180
+    # A release publishes the executables this job compiles, and other runs of
+    # this workflow execute pull request and upgrade candidate code. No cache may
+    # carry anything between them. GitHub enforces the mode for its own cache.
+    # It does not cover a Depot runner's compiler cache, so no step uses sccache.
+    cache-mode: none
     permissions:
       contents: read
     env:
+      RUSTC_WRAPPER: ''
       CARGO_BUILD_JOBS: '4'
       SKIPPY_PYTHON: python3
     steps:
@@ -648,22 +654,10 @@ jobs:
           sha: ${{ inputs.candidate_sha }}
       - name: Install the workspace and PTX toolchains
         run: just engine-toolchains
-      - uses: ./.github/actions/cache
-        with:
-          scope: engine-products-linux-x86_64
-          download-scope: engine-products
-          build-paths: |
-            target/debug
-            target/release
-      - uses: ./.github/actions/sccache
-        with:
-          scope: engine-products-${{ runner.os }}-${{ runner.arch }}
       - name: Fetch locked engine dependencies
         run: just engine-prepare
       - name: Build, test and stage engine packages
         run: just engine-products dist/release-engines
-      - uses: ./.github/actions/report-sccache
-        if: ${{ !cancelled() && env.SCCACHE != '' }}
       - name: Upload the exact release engine inputs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

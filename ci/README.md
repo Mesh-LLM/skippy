@@ -850,6 +850,14 @@ For NInfer that is a nightly with `rust-src`, `llvm-bitcode-linker` and
 is named `release-engines` during a release. Automation exercises the
 registry, archive and catalog contracts with offline fixtures.
 
+The job uses no Cargo or compiler cache, unlike the other producers. It
+compiles the executables that a release publishes, and the same workflow
+also runs pull request and upgrade candidate code. `cache-mode: none`
+makes GitHub refuse its cache to every step. It does not cover the compiler
+cache that a Depot runner offers, so the job also never sets up sccache.
+Keep it that way: a cold build costs time, and a shared cache would let
+another run's code into a release.
+
 Only entries with `release` enabled enter the release roster. The
 artifact also holds `roster.json`, which lists the staged archives. With
 no released engine it lists none, and the release publishes an empty
