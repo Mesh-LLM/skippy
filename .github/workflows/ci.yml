@@ -645,10 +645,14 @@ jobs:
           ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
           allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      # The shared setup action also restores caches, so this job installs the
+      # same pinned Just without it.
+      - name: Install the pinned command runner
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
         with:
-          cache: 'false'
-      - uses: ./.github/actions/source
+          just-version: '1.59.0'
+      - name: Admit the exact engine source candidate
+        uses: ./.github/actions/source
         with:
           artifact: ${{ inputs.candidate_artifact }}
           sha: ${{ inputs.candidate_sha }}

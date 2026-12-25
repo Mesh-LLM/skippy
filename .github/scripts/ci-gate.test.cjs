@@ -354,7 +354,10 @@ test('engine products share no cache with other runs', () => {
   const body = workflow.split('\n  engine_products:\n')[1].split(/\n  \w+:\n/)[0];
   assert.match(body, /^    cache-mode: none$/m);
   assert.match(body, /^      RUSTC_WRAPPER: ''$/m);
-  assert.match(body, /uses: \.\/\.github\/actions\/setup\n +with:\n +cache: 'false'\n/);
+  const setup = readFileSync(join(__dirname, '../actions/setup/action.yml'), 'utf8');
+  const just = /uses: (extractions\/setup-just@\w+).*\n +with:\n +just-version: ('[\d.]+')\n/;
+  assert.match(setup, just);
+  assert.deepEqual(body.match(just)?.slice(1), setup.match(just)?.slice(1));
   const steps = body.split('\n    steps:\n')[1].split(/^      - /m).slice(1).map(step => {
     const actions = [...step.matchAll(/^(?: {8})?(uses|run): (.+)$/gm)];
     assert.equal(actions.length, 1, step);
@@ -362,7 +365,7 @@ test('engine products share no cache with other runs', () => {
   });
   assert.deepEqual(steps, [
     'actions/checkout',
-    './.github/actions/setup',
+    'extractions/setup-just',
     './.github/actions/source',
     'just engine-toolchains',
     'just engine-prepare',
