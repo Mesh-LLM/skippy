@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::diagnostics::log_diagnostic;
+use super::diagnostics::{log_diagnostic, one_line};
 use super::job::{
     Emitter, EventKind, JobEvent, JobFailure, JobFuture, JobInput, JobKind, JobPolicy, Outcome,
     Serve,
@@ -528,7 +528,15 @@ impl<W: Write> Session<W> {
                 self.active = Some(active);
                 return self.violation();
             }
-            Err(failure) => error_reply(ReplyId::Job(id), failure.kind, &failure.message),
+            Err(failure) => {
+                if let Some(cause) = &failure.cause {
+                    log_diagnostic(format_args!(
+                        "engine worker: job {id} failed: {}",
+                        one_line(&bounded_message(cause))
+                    ));
+                }
+                error_reply(ReplyId::Job(id), failure.kind, &failure.message)
+            }
         };
         drop(active);
         self.last_terminated = Some(id);

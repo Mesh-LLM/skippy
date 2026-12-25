@@ -183,7 +183,9 @@ fn parse_mode(mut args: impl Iterator<Item = OsString>) -> Option<Mode> {
 /// Runs the worker for the process command line: `--describe` prints the
 /// descriptor, `--stdio` serves the private protocol on stdin and stdout.
 ///
-/// Stdout carries only protocol output; diagnostics go to stderr.
+/// Stdout carries only protocol output; diagnostics go to stderr. While
+/// serving, a panic is reported there by its place without its message, which
+/// can quote a request.
 ///
 /// Return from `main` with the result. Once input has ended or the worker has
 /// begun to retire, the process is ended after 45 seconds even if this
@@ -192,6 +194,7 @@ pub fn run<A: Adapter>(adapter: A) -> ExitCode {
     match parse_mode(std::env::args_os().skip(1)) {
         Some(Mode::Describe) => describe(adapter.descriptor()),
         Some(Mode::Stdio) => {
+            diagnostics::report_panics_by_place();
             let serve: job::Serve = Arc::new(generate::translate);
             match session::serve(adapter, io::stdin(), io::stdout(), serve) {
                 Exit::Clean => ExitCode::SUCCESS,

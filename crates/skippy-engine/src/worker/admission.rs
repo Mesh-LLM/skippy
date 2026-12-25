@@ -28,6 +28,9 @@ fn unsupported(message: &str) -> JobFailure {
 }
 
 /// Maps a backend or validation error to its wire kind with a fixed message.
+///
+/// The cause is kept for a failure of the engine only. The other kinds answer
+/// the request, and their messages can quote it.
 pub(super) fn from_inference(error: &InferenceError) -> JobFailure {
     let kind = match error.kind() {
         InferenceErrorKind::InvalidRequest => ErrorKind::InvalidRequest,
@@ -43,7 +46,13 @@ pub(super) fn from_inference(error: &InferenceError) -> JobFailure {
         | InferenceErrorKind::Permission => ErrorKind::Unavailable,
         InferenceErrorKind::Internal => ErrorKind::Internal,
     };
-    JobFailure::new(kind, generic_message(kind))
+    let failure = JobFailure::new(kind, generic_message(kind));
+    match error.kind() {
+        InferenceErrorKind::Internal
+        | InferenceErrorKind::ServiceUnavailable
+        | InferenceErrorKind::Timeout => failure.with_cause(error.message()),
+        _ => failure,
+    }
 }
 
 pub(super) fn generic_message(kind: ErrorKind) -> &'static str {

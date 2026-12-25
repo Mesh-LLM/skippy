@@ -281,19 +281,17 @@ fn load_device_must_match_hardware_kind() {
 
 #[test]
 fn cuda_device_uuid_must_be_stable() {
-    for uuid in [
+    let checks = [
         "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
         "GPU-0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0",
         "GPU-0f1e2d3c-4b5a-6978-8796",
         "MIG-0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
-    ] {
-        let load = load(&load_json(json!({"ordinal": 0, "uuid": uuid})));
-        assert_eq!(
-            load.check(&cuda()),
-            Err(HandshakeError::CudaUuidNotStable),
-            "{uuid}"
-        );
-    }
+    ]
+    .map(|uuid| load(&load_json(json!({"ordinal": 0, "uuid": uuid}))).check(&cuda()));
+    assert_eq!(
+        checks,
+        [const { Err(HandshakeError::CudaUuidNotStable) }; 4]
+    );
     let metal = descriptor(json!({
         "backend": "metal", "device_name": "Apple M4", "architecture": "apple9",
         "min_memory_bytes": 1000

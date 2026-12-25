@@ -19,6 +19,7 @@ pub(super) const SHUTDOWN_LIMIT: Duration = if cfg!(test) {
 };
 
 /// The exit status of a process that the watchdog ended.
+#[cfg(unix)]
 pub(super) const OVERDUE_EXIT: u8 = 3;
 
 /// A handle on the thread that enforces the limit.

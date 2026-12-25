@@ -76,6 +76,9 @@ pub(crate) enum Outcome {
 pub(crate) struct JobFailure {
     pub(crate) kind: ErrorKind,
     pub(crate) message: String,
+    /// Why the engine failed, for its operator. The worker writes it to
+    /// stderr and never sends it to the host.
+    pub(crate) cause: Option<String>,
 }
 
 impl JobFailure {
@@ -83,7 +86,13 @@ impl JobFailure {
         Self {
             kind,
             message: message.into(),
+            cause: None,
         }
+    }
+
+    pub(crate) fn with_cause(mut self, cause: impl Into<String>) -> Self {
+        self.cause = Some(cause.into());
+        self
     }
 }
 

@@ -8,10 +8,13 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use super::*;
-use crate::worker::watchdog::OVERDUE_EXIT;
+use crate::worker::{diagnostics::report_panics_by_place, watchdog::OVERDUE_EXIT};
 
 const WORKER_TEST: &str = "worker::tests::process::worker_process";
 const FAULT_VARIABLE: &str = "SKIPPY_ENGINE_TEST_FAULT";
+/// Why the first job fails, with a line break as in a driver's message.
+const CAUSE: &str = "CUDA error 719\nduring drain";
+const PROMPT: &str = "a private prompt";
 /// Bounds every wait on the child, far above [`SHUTDOWN_LIMIT`] in tests.
 const CHILD_WAIT: Duration = Duration::from_secs(20);
 
@@ -22,6 +25,8 @@ enum Fault {
     LoadBlocks,
     /// A job never yields, which also blocks the async runtime.
     JobBlocks,
+    /// A job panics with a message that quotes its prompt.
+    JobPanics,
     CloseBlocks,
     /// The backend fails for good during the first job.
     BackendFails,
@@ -31,10 +36,11 @@ enum Fault {
 }
 
 impl Fault {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::None,
         Self::LoadBlocks,
         Self::JobBlocks,
+        Self::JobPanics,
         Self::CloseBlocks,
         Self::BackendFails,
         Self::BackendFailsAndCloseBlocks,
@@ -110,9 +116,10 @@ impl Adapter for FaultyAdapter {
 fn faulty_serve(fault: Fault, failed: &Arc<AtomicBool>) -> Serve {
     match fault {
         Fault::JobBlocks => Arc::new(|_| Box::pin(async { block_forever() })),
+        Fault::JobPanics => Arc::new(|_| Box::pin(async { panic!("{PROMPT}") })),
         Fault::BackendFails | Fault::BackendFailsAndCloseBlocks => fails_backend(
             failed,
-            Err(JobFailure::new(ErrorKind::Unavailable, "device lost")),
+            Err(JobFailure::new(ErrorKind::Unavailable, "device lost").with_cause(CAUSE)),
         ),
         Fault::None
         | Fault::LoadBlocks
@@ -132,6 +139,7 @@ fn worker_process() {
         .into_iter()
         .find(|fault| fault.name() == name)
         .expect("a known fault");
+    report_panics_by_place();
     let failed = Arc::new(AtomicBool::new(false));
     let serve = faulty_serve(fault, &failed);
     let adapter = FaultyAdapter {
@@ -150,6 +158,7 @@ struct Worker {
     stdin: Option<ChildStdin>,
     /// Empty until something reads the output.
     replies: Receiver<Value>,
+    diagnostics: Receiver<String>,
 }
 
 impl Drop for Worker {
@@ -175,6 +184,7 @@ impl Worker {
             child,
             stdin,
             replies: channel().1,
+            diagnostics: channel().1,
         }
     }
 
@@ -182,15 +192,18 @@ impl Worker {
         let mut worker = Self::spawn(fault);
         let output = BufReader::new(worker.child.stderr.take().unwrap());
         let (sender, replies) = channel();
+        let (diagnose, diagnostics) = channel();
         std::thread::spawn(move || {
             for line in output.lines().map_while(Result::ok) {
-                // Other lines are worker diagnostics.
                 if line.starts_with('{') {
                     let _ = sender.send(serde_json::from_str(&line).unwrap());
+                } else {
+                    let _ = diagnose.send(line);
                 }
             }
         });
         worker.replies = replies;
+        worker.diagnostics = diagnostics;
         worker
     }
 
@@ -266,11 +279,39 @@ fn permanent_failure_ends_the_process_after_the_terminal_reply() {
         let terminal = worker.receive();
         assert_eq!(terminal["type"], "error");
         assert_eq!(terminal["kind"], "unavailable");
+        assert_eq!(terminal["message"], "device lost");
         // The input is still open: the worker exits on its own.
         let (exited, _) = worker.exit_code(Instant::now());
         assert_eq!(exited, Some(code), "{fault:?}");
         assert!(worker.replies.recv_timeout(CHILD_WAIT).is_err());
+        // Only the operator learns the cause, on one line.
+        let reported = worker
+            .diagnostics
+            .iter()
+            .filter(|line| line.ends_with("job 1 failed: CUDA error 719 during drain"));
+        assert_eq!(reported.count(), 1, "{fault:?}");
     }
+}
+
+#[test]
+fn a_panic_is_reported_by_its_place_without_its_message() {
+    let mut worker = Worker::loaded(Fault::JobPanics);
+    worker.send(job_frame("chat", 1));
+    let terminal = worker.receive();
+    assert_eq!(terminal["type"], "error");
+    assert_eq!(terminal["kind"], "internal");
+    worker.close_input();
+    worker.exit_code(Instant::now());
+    let diagnostics: Vec<String> = worker.diagnostics.iter().collect();
+    let reported = |text: &str| {
+        diagnostics
+            .iter()
+            .filter(|line| line.contains(text))
+            .count()
+    };
+    assert_eq!(reported("panicked at "), 1, "{diagnostics:?}");
+    assert_eq!(reported("process.rs:"), 1, "{diagnostics:?}");
+    assert_eq!(reported(PROMPT), 0, "{diagnostics:?}");
 }
 
 /// Neither the replies nor the diagnostics can be written, and both workers
