@@ -39,25 +39,28 @@ pub fn command_options(options: &NativeRuntimeOptions) -> RuntimeRunOptions {
 
 pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<()> {
     let hardware = skippy_api::hardware::physical_hardware();
-    let runtime = skippy_api::native_runtime::local_native_runtime_plan(options);
+    let profile = skippy_runtime_install::host_runtime_profile();
+    let runtime = skippy_api::native_runtime::local_native_runtime_plan_on(options, &profile);
     let runtime_summary = runtime.as_ref().ok().map(|plan| {
         serde_json::json!({
             "id": plan.native_runtime_id,
             "path": plan.root,
         })
     });
+    let unused_gpu = skippy_api::native_runtime::unused_gpu_warning(options, &profile);
     let issue = runtime.err().map(|error| format!("{error:#}"));
     let model_cache = skippy_commands::models::model_cache_dir();
     let mut report = serde_json::json!({
         "hardware": hardware,
         "native_runtime": runtime_summary,
         "runtime_issue": issue,
+        "unused_gpu": unused_gpu,
         "runtime_cache": options.cache_dir,
         "model_cache": model_cache,
     });
     if device_inventory {
         #[cfg(feature = "dynamic-native-runtime")]
-        let devices = skippy_api::native_runtime::load_local_native_runtime(options)
+        let devices = skippy_api::native_runtime::load_local_native_runtime_on(options, &profile)
             .and_then(|()| skippy_api::hardware::runtime_devices());
         #[cfg(not(feature = "dynamic-native-runtime"))]
         let devices = skippy_api::hardware::runtime_devices();
@@ -87,6 +90,9 @@ pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<
                 "   Path: {}",
                 runtime["path"].as_str().unwrap_or("unknown")
             )?;
+            if let Some(warning) = unused_gpu.as_ref() {
+                writeln!(output, "   ⚠️ {warning}")?;
+            }
         } else {
             writeln!(output, "   Runtime: none compatible")?;
             writeln!(output, "   Try: skippy runtime install")?;
@@ -108,7 +114,9 @@ pub fn doctor(options: &NativeRuntimeOptions, device_inventory: bool) -> Result<
 
 #[cfg(feature = "dynamic-native-runtime")]
 pub async fn prepare_native_runtime(options: &NativeRuntimeOptions, automatic: bool) -> Result<()> {
-    if skippy_api::native_runtime::local_native_runtime_plan(options).is_err() && automatic {
+    let profile = skippy_runtime_install::host_runtime_profile();
+    let local = skippy_api::native_runtime::local_native_runtime_plan_on(options, &profile);
+    if local.is_err() && automatic {
         use skippy_runtime_install::{
             NativeRuntimeInstallOptions, RuntimeSelection, install_native_runtime,
         };
@@ -138,5 +146,9 @@ pub async fn prepare_native_runtime(options: &NativeRuntimeOptions, automatic: b
             )
         })?;
     }
-    skippy_api::native_runtime::load_local_native_runtime(options)
+    skippy_api::native_runtime::load_local_native_runtime_on(options, &profile)?;
+    if let Some(warning) = skippy_api::native_runtime::unused_gpu_warning(options, &profile) {
+        skippy_commands::console::status(&format!("⚠️ {warning}"))?;
+    }
+    Ok(())
 }

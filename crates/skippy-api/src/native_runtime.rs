@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use skippy_native_runtime::{
-    NativeRuntimeLoadPlan, RuntimeSelection, has_startup_compatibility_metadata,
+    HostRuntimeProfile, NativeRuntimeLoadPlan, RuntimeSelection, has_startup_compatibility_metadata,
 };
 use skippy_runtime_install::{
     NativeRuntimeCache, current_skippy_abi_version, discover_local_native_runtimes_in,
@@ -36,19 +36,34 @@ pub struct NativeRuntimeOptions {
 
 /// Resolve without entering native code, using the native runtime selection contract.
 pub fn local_native_runtime_plan(args: &NativeRuntimeOptions) -> Result<NativeRuntimeLoadPlan> {
-    local_native_runtime_install(args)?.load_plan()
+    local_native_runtime_plan_on(args, &host_runtime_profile())
+}
+
+/// [`local_native_runtime_plan`] on a host that is already probed. A probe runs
+/// the vendors' tools, so a command that needs the profile twice keeps it.
+pub fn local_native_runtime_plan_on(
+    args: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Result<NativeRuntimeLoadPlan> {
+    select_local_runtime(args, profile)?.load_plan()
 }
 
 /// Resolve a verified local runtime without loading it or downloading artifacts.
 pub fn local_native_runtime_install(
     args: &NativeRuntimeOptions,
 ) -> Result<skippy_native_runtime::InstalledNativeRuntime> {
+    select_local_runtime(args, &host_runtime_profile())
+}
+
+fn select_local_runtime(
+    args: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Result<skippy_native_runtime::InstalledNativeRuntime> {
     let release = args
         .release
         .as_deref()
         .unwrap_or(skippy_native_runtime::runtime_release_version());
     let abi = current_skippy_abi_version();
-    let profile = host_runtime_profile();
     let cache = NativeRuntimeCache::new(
         args.cache_dir
             .as_ref()
@@ -57,13 +72,56 @@ pub fn local_native_runtime_install(
     let selection = RuntimeSelection::parse(args.selection.as_deref())?;
     let runtimes =
         discover_local_native_runtimes_in(&args.bundle_dirs, &cache, release, |runtime| {
-            has_startup_compatibility_metadata(&runtime.manifest.runtime, &profile)
+            has_startup_compatibility_metadata(&runtime.manifest.runtime, profile)
         })?;
     skippy_runtime_install::startup::select_local_native_runtime(
-        &runtimes, &profile, release, Some(&abi), &selection,
+        &runtimes, profile, release, Some(&abi), &selection,
     ).cloned().with_context(|| format!(
         "no compatible local Skippy runtime for release {release}, ABI {abi}; supply --runtime-bundle or --runtime-cache containing a verified runtime"
     ))
+}
+
+/// Why the runtime these options select leaves a detected GPU unused, when it
+/// does. A runtime already in the cache satisfies startup, so a CPU runtime
+/// installed earlier would otherwise keep a GPU idle without a word. Any
+/// failure only means no warning.
+pub fn unused_gpu_warning(
+    args: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Option<String> {
+    let selection = RuntimeSelection::parse(args.selection.as_deref()).ok()?;
+    // An explicit choice never gets a warning.
+    if selection != RuntimeSelection::Recommended {
+        return None;
+    }
+    let selected = select_local_runtime(args, profile).ok()?;
+    let release = args
+        .release
+        .as_deref()
+        .unwrap_or(skippy_native_runtime::runtime_release_version());
+    let cache = NativeRuntimeCache::new(args.cache_dir.as_ref()?);
+    let artifacts =
+        discover_local_native_runtimes_in(&args.bundle_dirs, &cache, release, |runtime| {
+            runtime.release_version == release
+        })
+        .ok()?
+        .into_iter()
+        .map(|runtime| runtime.manifest.runtime)
+        .collect::<Vec<_>>();
+    skippy_native_runtime::describe_unused_gpus(
+        &artifacts,
+        profile,
+        release,
+        Some(&current_skippy_abi_version()),
+        &selection,
+        &selected.manifest.runtime,
+    )
+    .map(|reason| {
+        format!(
+            "{reason}; using the {} runtime instead. `skippy runtime list --available` shows which runtimes fit this machine; if a better one does, `skippy runtime install` installs it.",
+            selected.manifest.runtime.backend.kind
+        )
+    })
 }
 
 /// Load the selected native libraries before any stage or tokenizer native call.
@@ -73,7 +131,19 @@ pub fn load_local_native_runtime(args: &NativeRuntimeOptions) -> Result<()> {
     if skippy_runtime::native_runtime_loaded() {
         return Ok(());
     }
-    let plan = local_native_runtime_plan(args)?;
+    load_local_native_runtime_on(args, &host_runtime_profile())
+}
+
+/// [`load_local_native_runtime`] on a host that is already probed.
+#[cfg(feature = "dynamic-native-runtime")]
+pub fn load_local_native_runtime_on(
+    args: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Result<()> {
+    if skippy_runtime::native_runtime_loaded() {
+        return Ok(());
+    }
+    let plan = local_native_runtime_plan_on(args, profile)?;
     // The normal reader verified the selected bundle's ABI metadata and payload hashes.
     // The dynamic loader additionally checks the ABI exported by the actual library.
     unsafe { skippy_runtime::load_native_runtime_libraries(&plan.libraries) }.with_context(|| {
