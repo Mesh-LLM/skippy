@@ -135,7 +135,7 @@ in `skippy-guardrails`; the OpenAI-facing decorator is
 `mesh_compact` extra field, while Skippy-hosted backends fill the runtime
 context limit from the loaded stage config before composing compaction with the
 tool-call guardrail wrapper. That override remains available to ordinary Chat
-Completions. Accepted `/v1/responses` turns instead force `mesh_compact: false`
+Completions and to `/v1/messages`. Accepted `/v1/responses` turns instead force `mesh_compact: false`
 after validating `truncation`, because absent, `null`, and `"disabled"`
 Responses truncation must preserve the complete input; `"auto"` is rejected.
 The separate `/v1/responses/compact` operation is explicit and does not inherit

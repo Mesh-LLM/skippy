@@ -575,6 +575,17 @@ fn preserves_skippy_hooks() {
 }
 
 #[test]
+fn preserves_mesh_compact() {
+    let mut body = messages_body();
+    body["mesh_compact"] = json!(false);
+    let req = skippy_inference_api::anthropic::messages_request_to_generation(
+        serde_json::from_value(body).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(req.extra.get("mesh_compact"), Some(&json!(false)));
+}
+
+#[test]
 fn preserves_image_content() {
     let mut body = messages_body();
     body["messages"][0]["content"] = json!([{"type":"text","text":"describe"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]);
