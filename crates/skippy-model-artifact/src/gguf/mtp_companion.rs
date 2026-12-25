@@ -1,7 +1,7 @@
 //! MTP companions: GGUFs that hold only a model's multi-token prediction
 //! blocks, published beside the model they draft for.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use skippy_model_ref::has_mtp_companion_name;
 
@@ -16,6 +16,9 @@ use super::{
 /// blocks and holds none of the trunk. Only a file whose header cannot be read
 /// goes by its name.
 pub fn is_mtp_companion(path: &Path) -> bool {
+    // Splitting a file leaves its metadata in the first shard.
+    let shards = split_bundle::split_gguf_shard_paths(path).unwrap_or_default();
+    let path = shards.first().map_or(path, PathBuf::as_path);
     holds_only_mtp_blocks(path).unwrap_or_else(|| {
         path.file_name()
             .and_then(|name| name.to_str())
@@ -168,6 +171,17 @@ mod tests {
         ]));
         // With a shard missing, only the name is left to go by.
         assert!(!classify(&[("glm-Q4_K_M-00001-of-00002.gguf", first)]));
+    }
+
+    #[test]
+    fn every_shard_of_a_split_companion_is_a_companion() {
+        let first = "mtp-glm-BF16-00001-of-00002.gguf";
+        let second = "mtp-glm-BF16-00002-of-00002.gguf";
+        let heads = gguf(47, 1, &["token_embd.weight"]);
+        // Only the first shard says that these are MTP blocks.
+        let rest = gguf(0, 0, &[HEAD]);
+        assert!(classify(&[(first, heads.clone()), (second, rest.clone())]));
+        assert!(classify(&[(second, rest), (first, heads)]));
     }
 
     #[test]
