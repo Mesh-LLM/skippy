@@ -122,9 +122,11 @@ include their own prefix (for example `v99.0.0`); unmapped releases retain the
 keeps runtime identity independent of the product hosting its release assets.
 
 Explicit cache migration can use `import_runtime_copy` after decoding source
-metadata into a typed manifest. It verifies payloads, copies into a newly claimed
-entry, writes current metadata, and verifies the result through the normal
-reader. It never hardlinks, merges or overwrites an existing entry. An identical
+metadata into a typed manifest. It verifies payloads, copies into a temporary
+directory next to the entry, writes current metadata, verifies the result through
+the normal reader, and then renames it into place. Every writer of the cache has
+to go through `NativeRuntimeCache::publish_runtime`, which does this. It never
+hardlinks, merges or overwrites an existing entry. An identical
 verified destination is idempotent; dry-run validates without creating paths.
 Legacy decoding and user-facing import commands are separate callers of this
 primitive; it does not scan or migrate caches automatically.

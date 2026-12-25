@@ -432,10 +432,10 @@ impl NativeRuntimeCache {
     ) -> Result<PublishedRuntime> {
         let target = self.checked_runtime_dir(release_version, native_runtime_id)?;
         self.ensure_runtime_parent(&target)?;
-        let staging = create_staging_dir(&target)?;
+        let staging = StagingDir::create(&target)?;
         // One level down: a cache scan skips a directory without a manifest of
         // its own.
-        let staged = staging.join("runtime");
+        let staged = staging.path.join("runtime");
         let result = fs::create_dir(&staged)
             .with_context(|| format!("create {}", staged.display()))
             .and_then(|()| fill(&staged))
@@ -443,9 +443,7 @@ impl NativeRuntimeCache {
                 rename_into_place(&staged, &target)
                     .with_context(|| format!("move native runtime to {}", target.display()))
             });
-        // A leftover copy only costs disk space: it must not fail a write that
-        // succeeded, nor hide why one failed.
-        let _ = fs::remove_dir_all(&staging);
+        staging.remove();
         result
     }
 
@@ -565,8 +563,12 @@ const RENAME_PATIENCE: Duration = Duration::from_secs(10);
 /// [`NativeRuntimeCache::publish_runtime`] fills.
 const STAGING_PREFIX: &str = ".incoming-";
 
-/// A staging directory this old was left by an install that was killed: filling
-/// one is a copy, which takes minutes at most.
+/// Locked by the writer of a staging directory for as long as it runs. The system
+/// releases the lock when the process ends, however it ends.
+const STAGING_LOCK_FILE: &str = "lock";
+
+/// Without a lock to ask, a staging directory this old was left by an install
+/// that was killed: filling one is a copy, which takes minutes at most.
 const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What became of an entry written with [`NativeRuntimeCache::publish_runtime`].
@@ -596,39 +598,73 @@ fn remove_abandoned_staging(parent: &Path) {
         if !is_staging_dir(&path) || !matches!(manifest, Ok(false)) {
             continue;
         }
-        let age = fs::symlink_metadata(&path)
-            .ok()
-            .filter(fs::Metadata::is_dir)
-            .and_then(|metadata| metadata.modified().ok()?.elapsed().ok());
-        if age.is_some_and(|age| age > STAGING_MAX_AGE) {
+        // Held during the removal, so a writer that just created the directory
+        // and waits for its lock then finds the directory gone.
+        let lock = fs::File::open(path.join(STAGING_LOCK_FILE)).and_then(|file| {
+            file.try_lock()?;
+            Ok(file)
+        });
+        let abandoned = match &lock {
+            Ok(_) => true,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => false,
+            // Killed before it had a lock, or a file system without locks.
+            Err(_) => fs::symlink_metadata(&path)
+                .ok()
+                .filter(fs::Metadata::is_dir)
+                .and_then(|metadata| metadata.modified().ok()?.elapsed().ok())
+                .is_some_and(|age| age > STAGING_MAX_AGE),
+        };
+        if abandoned {
             let _ = fs::remove_dir_all(&path);
         }
     }
 }
 
-fn create_staging_dir(target: &Path) -> Result<PathBuf> {
-    let parent = target
-        .parent()
-        .context("native runtime cache entry has no parent")?;
-    remove_abandoned_staging(parent);
-    let mut attempt = 0_u32;
-    loop {
-        // Without the runtime id: one near the length limit of a file name
-        // would not fit with anything added to it.
-        let staging = parent.join(format!("{STAGING_PREFIX}{}-{attempt}", std::process::id()));
-        if staging == target {
+/// A directory that one writer fills, and that no cleanup removes meanwhile.
+struct StagingDir {
+    path: PathBuf,
+    lock: Option<fs::File>,
+}
+
+impl StagingDir {
+    fn create(target: &Path) -> Result<Self> {
+        let parent = target
+            .parent()
+            .context("native runtime cache entry has no parent")?;
+        remove_abandoned_staging(parent);
+        let mut attempt = 0_u32;
+        loop {
+            // Without the runtime id: one near the length limit of a file name
+            // would not fit with anything added to it.
+            let path = parent.join(format!("{STAGING_PREFIX}{}-{attempt}", std::process::id()));
             attempt += 1;
-            continue;
-        }
-        match fs::create_dir(&staging) {
-            Ok(()) => return Ok(staging),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt < 1000 => {
-                attempt += 1;
+            if path == target {
+                continue;
             }
-            Err(error) => {
-                return Err(error).with_context(|| format!("create {}", staging.display()));
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    let lock_path = path.join(STAGING_LOCK_FILE);
+                    let lock = fs::File::create_new(&lock_path)
+                        .and_then(|file| file.lock().map(|()| file))
+                        .ok();
+                    // Without it, a cleanup got the lock first and removed all.
+                    if lock.is_none() || lock_path.exists() {
+                        return Ok(Self { path, lock });
+                    }
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt <= 1000 => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("create {}", path.display()));
+                }
             }
         }
+    }
+
+    /// A leftover copy only costs disk space: it must not fail a write that
+    /// succeeded, nor hide why one failed.
+    fn remove(self) {
+        drop(self.lock);
+        let _ = fs::remove_dir_all(&self.path);
     }
 }
 
@@ -651,7 +687,7 @@ fn rename_into_place(staged: &Path, target: &Path) -> std::io::Result<PublishedR
                         | ErrorKind::ResourceBusy
                         | ErrorKind::AlreadyExists
                         | ErrorKind::DirectoryNotEmpty
-                );
+                ) || is_sharing_violation(&error);
                 if !retry || Instant::now() >= deadline {
                     return Err(error);
                 }
@@ -659,6 +695,13 @@ fn rename_into_place(staged: &Path, target: &Path) -> std::io::Result<PublishedR
             }
         }
     }
+}
+
+/// Windows' answer while another program has the directory itself open. Rust has
+/// no `ErrorKind` for it.
+fn is_sharing_violation(error: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows) && error.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
 }
 
 fn copy_dir_recursive(source: &Path, target: &Path) -> Result<()> {
@@ -784,8 +827,9 @@ mod tests {
         let target = cache.runtime_dir("0.68.0", "meshllm-native-runtime-linux-x86_64-cpu");
         // What a process killed during the copy leaves behind.
         fs::create_dir_all(target.parent().unwrap()).unwrap();
-        let abandoned = create_staging_dir(&target).unwrap();
-        copy_dir_recursive(&source, &abandoned.join("runtime")).unwrap();
+        let mut abandoned = StagingDir::create(&target).unwrap();
+        copy_dir_recursive(&source, &abandoned.path.join("runtime")).unwrap();
+        abandoned.lock = None;
 
         assert!(cache.installed().unwrap().is_empty());
         assert!(cache.installed_for_version("0.68.0").unwrap().is_empty());
@@ -793,12 +837,8 @@ mod tests {
 
         assert_eq!(installed.path, target);
         assert_eq!(cache.installed().unwrap().len(), 1);
-        // Only the abandoned copy is left: this install cleaned up its own.
-        let staging = fs::read_dir(target.parent().unwrap())
-            .unwrap()
-            .filter(|entry| entry.as_ref().unwrap().path() != target)
-            .count();
-        assert_eq!(staging, 1);
+        // Neither the abandoned copy nor this install's own is left.
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
     }
 
     /// Make a directory look unchanged for `age`.
@@ -820,7 +860,7 @@ mod tests {
     }
 
     #[test]
-    fn abandoned_staging_is_not_reported_and_is_removed_once_old() {
+    fn staging_is_not_reported_and_is_removed_once_abandoned() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("source");
         write_runtime(&source, "0.68.0", "runtime-a");
@@ -829,9 +869,17 @@ mod tests {
         let runtime = cache.runtime_dir("0.68.0", ".incoming-runtime");
         write_runtime(&runtime, "0.68.0", ".incoming-runtime");
         let target = cache.runtime_dir("0.68.0", "runtime-a");
-        let recent = create_staging_dir(&target).unwrap();
-        let old = create_staging_dir(&target).unwrap();
-        for dir in [&runtime, &old] {
+        // A slow copy, an install that was killed, and two directories whose
+        // writer may or may not have had a lock.
+        let in_use = StagingDir::create(&target).unwrap();
+        let mut killed = StagingDir::create(&target).unwrap();
+        killed.lock = None;
+        let version_dir = target.parent().unwrap();
+        let recent = version_dir.join(".incoming-recent");
+        let old = version_dir.join(".incoming-old");
+        fs::create_dir(&recent).unwrap();
+        fs::create_dir(&old).unwrap();
+        for dir in [&runtime, &in_use.path, &old] {
             backdate(dir, STAGING_MAX_AGE + Duration::from_secs(60));
         }
 
@@ -840,9 +888,89 @@ mod tests {
         assert!(scan.skipped.is_empty(), "{:?}", scan.skipped);
 
         cache.install_from_dir(&source).unwrap();
+        assert!(!killed.path.exists());
         assert!(!old.exists());
+        assert!(in_use.path.exists());
         assert!(recent.exists());
         assert!(runtime.exists());
+    }
+
+    #[test]
+    fn a_killed_install_is_cleaned_up_by_the_next_one() {
+        use std::io::BufRead;
+
+        const CHILD_ENV: &str = "SKIPPY_NATIVE_RUNTIME_KILLED_INSTALL";
+        if let Some(root) = std::env::var_os(CHILD_ENV) {
+            let _ = NativeRuntimeCache::new(PathBuf::from(root)).publish_runtime(
+                "0.68.0",
+                "runtime-a",
+                |staged| {
+                    fs::write(staged.join("half"), "copied")?;
+                    println!("copying");
+                    std::thread::sleep(Duration::from_secs(60));
+                    anyhow::bail!("nobody killed this install")
+                },
+            );
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let cache = NativeRuntimeCache::new(temp.path().join("cache"));
+        let version_dir = temp.path().join("cache/0.68.0");
+        let install = |id: &str| {
+            let source = temp.path().join(id);
+            write_runtime(&source, "0.68.0", id);
+            cache.install_from_dir(&source).unwrap();
+        };
+        let mut writer = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cache::tests::a_killed_install_is_cleaned_up_by_the_next_one",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, temp.path().join("cache"))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = std::io::BufReader::new(writer.stdout.take().unwrap()).lines();
+        assert!(output.any(|line| line.unwrap().contains("copying")));
+
+        install("runtime-b");
+        assert_eq!(fs::read_dir(&version_dir).unwrap().count(), 2);
+
+        writer.kill().unwrap();
+        writer.wait().unwrap();
+        install("runtime-a");
+        assert_eq!(cache.installed().unwrap().len(), 2);
+        assert_eq!(fs::read_dir(&version_dir).unwrap().count(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rename_waits_for_a_program_that_has_the_directory_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let staged = temp.path().join("staged");
+        fs::create_dir(&staged).unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE without FILE_SHARE_DELETE, and
+        // FILE_FLAG_BACKUP_SEMANTICS, without which a directory does not open.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .custom_flags(0x0200_0000)
+            .open(&staged)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+
+        assert_eq!(
+            rename_into_place(&staged, &temp.path().join("target")).unwrap(),
+            PublishedRuntime::Published
+        );
+        release.join().unwrap();
     }
 
     #[test]
@@ -933,7 +1061,7 @@ mod tests {
         let target = temp
             .path()
             .join(format!(".incoming-{}-0", std::process::id()));
-        assert_ne!(create_staging_dir(&target).unwrap(), target);
+        assert_ne!(StagingDir::create(&target).unwrap().path, target);
         assert!(!target.exists());
     }
 
