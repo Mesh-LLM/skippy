@@ -63,6 +63,7 @@ fn multimodal_smoke_fixture() -> Result<Option<MultimodalSmokeFixture>> {
             image_path.display()
         );
     }
+    skippy_runtime::test_support::require_native_runtime();
     let layer_end = model_layer_count(&model_path)?;
     let activation_width = env_i32(MM_ACTIVATION_WIDTH_ENV)?
         .map(Ok)
@@ -435,6 +436,44 @@ async fn real_multimodal_local_smoke_when_fixture_is_set() -> Result<()> {
     if response.choices[0].message.reasoning_content.is_some() {
         assert_eq!(probe.controls().reasoning_parser, Some(true));
     }
+    Ok(())
+}
+
+/// A constrained answer stays constrained when the request carries an image.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_multimodal_local_follows_the_grammar_when_fixture_is_set() -> Result<()> {
+    let Some(fixture) = multimodal_smoke_fixture()? else {
+        return Ok(());
+    };
+    let config = multimodal_stage_config(
+        &fixture,
+        "stage-0",
+        0,
+        0,
+        fixture.layer_end,
+        available_loopback_addr()?,
+    );
+    let backend = support::local_openai_backend(config, "mm-smoke")?;
+
+    // No image leads to this value, so only the grammar can produce it.
+    let schema = json!({
+        "type": "object",
+        "properties": {"label": {"type": "string", "enum": ["zebra-17"]}},
+        "required": ["label"],
+        "additionalProperties": false
+    });
+    let mut request = multimodal_chat_request(&fixture)?;
+    request.response_format = Some(serde_json::from_value(json!({
+        "type": "json_schema",
+        "json_schema": {"name": "label", "strict": true, "schema": schema}
+    }))?);
+    let response = backend.chat_completion(request).await?;
+    let content = response.choices[0].message.content.as_deref();
+    assert_eq!(
+        serde_json::from_str::<Value>(content.unwrap_or_default()).ok(),
+        Some(json!({"label": "zebra-17"})),
+        "{response:?}"
+    );
     Ok(())
 }
 

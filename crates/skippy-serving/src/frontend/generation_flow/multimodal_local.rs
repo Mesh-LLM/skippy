@@ -264,6 +264,18 @@ impl StageOpenAiBackend {
                     ));
                 }
                 let runtime_sessions_before = runtime.session_stats();
+                if let Some(metadata) = scheduler_prompt.chat_parse_metadata.as_deref() {
+                    // Media is decoded outside the session's token history, so
+                    // the history starts with the first generated token.
+                    runtime
+                        .configure_chat_sampling(
+                            &scheduler_session_id,
+                            metadata,
+                            0,
+                            scheduler_sampling.enabled.then_some(&scheduler_sampling),
+                        )
+                        .map_err(openai_backend_error)?;
+                }
                 let prefill = runtime
                     .prefill_media(
                         &scheduler_session_id,
