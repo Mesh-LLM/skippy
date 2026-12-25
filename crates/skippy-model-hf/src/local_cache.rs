@@ -98,9 +98,108 @@ pub fn remove_repository(root: &Path, repo: &str, dry_run: bool) -> Result<Local
     Ok(report)
 }
 
+/// Remove a damaged file from the cache, so the next download fetches it
+/// again: its snapshot entry, and the blob of the same content, which a
+/// download would otherwise reuse. `sha256` is the content the Hub lists for
+/// the file, and names that blob.
+///
+/// Returns `false`, with nothing removed, when `path` is outside the model
+/// repositories of `root` or is a link to a file outside its own repository:
+/// that file belongs to the user. The caller holds [`lock_cache`].
+pub fn discard_damaged_file(root: &Path, path: &Path, sha256: &str) -> Result<bool> {
+    ensure!(crate::is_sha256(sha256), "invalid SHA-256 {sha256:?}");
+    let Some(folder) = path
+        .strip_prefix(root)
+        .ok()
+        .and_then(|path| path.iter().next())
+        .filter(|folder| folder.to_string_lossy().starts_with("models--"))
+    else {
+        return Ok(false);
+    };
+    let repo = root.join(folder);
+    if !path.canonicalize()?.starts_with(repo.canonicalize()?) {
+        return Ok(false);
+    }
+    for file in [path, &repo.join("blobs").join(sha256)] {
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error)
+                    .with_context(|| format!("remove damaged file {}", file.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SHA256: &str = "abababababababababababababababababababababababababababababababab";
+
+    /// A cache folder with one damaged blob, and the snapshot path that would
+    /// lead to it.
+    fn damaged_blob(root: &Path) -> (PathBuf, PathBuf) {
+        let repo = root.join("models--org--repo");
+        let snapshot = repo.join("snapshots/0123");
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::create_dir_all(&snapshot).unwrap();
+        let blob = repo.join("blobs").join(SHA256);
+        std::fs::write(&blob, b"damaged").unwrap();
+        (blob, snapshot.join("model.gguf"))
+    }
+
+    #[test]
+    fn discarding_a_copied_snapshot_file_removes_its_blob_too() {
+        let root = tempfile::tempdir().unwrap();
+        let (blob, file) = damaged_blob(root.path());
+        std::fs::copy(&blob, &file).unwrap();
+        let other = file.with_file_name("other.gguf");
+        std::fs::write(&other, b"kept").unwrap();
+
+        assert!(discard_damaged_file(root.path(), &file, SHA256).unwrap());
+
+        assert!(!file.exists());
+        assert!(!blob.exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn discarding_leaves_a_file_outside_the_cached_repositories() {
+        let root = tempfile::tempdir().unwrap();
+        let (blob, _) = damaged_blob(root.path());
+        let outside = tempfile::tempdir().unwrap();
+        for file in [
+            outside.path().join("mine.gguf"),
+            root.path().join("mine.gguf"),
+        ] {
+            std::fs::write(&file, b"mine").unwrap();
+            assert!(!discard_damaged_file(root.path(), &file, SHA256).unwrap());
+            assert!(file.exists());
+        }
+        assert!(blob.exists());
+        assert!(discard_damaged_file(root.path(), &blob, "../../mine.gguf").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discarding_removes_a_linked_blob_but_not_a_linked_user_file() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let (blob, file) = damaged_blob(root.path());
+        symlink(format!("../../blobs/{SHA256}"), &file).unwrap();
+        assert!(discard_damaged_file(root.path(), &file, SHA256).unwrap());
+        assert!(file.symlink_metadata().is_err());
+        assert!(!blob.exists());
+
+        let outside = tempfile::tempdir().unwrap();
+        let mine = outside.path().join("mine.gguf");
+        std::fs::write(&mine, b"mine").unwrap();
+        symlink(&mine, &file).unwrap();
+        assert!(!discard_damaged_file(root.path(), &file, SHA256).unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+    }
 
     #[test]
     fn removal_preserves_other_repositories_and_dry_run_changes_nothing() {

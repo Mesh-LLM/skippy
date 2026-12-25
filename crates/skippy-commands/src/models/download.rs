@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use hf_hub::progress::{DownloadEvent, ProgressEvent, ProgressHandler};
 use std::{
     collections::HashMap,
@@ -179,8 +179,12 @@ async fn download_primary_model(
         .ok();
     if let Some(to_fetch) = &to_fetch {
         for file in &mut artifact.files {
-            if file.size_bytes.is_none() {
-                file.size_bytes = to_fetch.get(&file.path).map(|fetch| fetch.size);
+            let Some(fetch) = to_fetch.get(&file.path) else {
+                continue;
+            };
+            file.size_bytes.get_or_insert(fetch.size);
+            if file.sha256.is_none() {
+                file.sha256.clone_from(&fetch.sha256);
             }
         }
     }
@@ -238,12 +242,14 @@ async fn download_primary_model(
         } else {
             file.size_bytes
         };
-        let expected_sha = if primary {
-            sha256.or(file.sha256.as_deref())
-        } else {
-            file.sha256.as_deref()
-        };
-        files.push(verify_file(&path, expected_size, expected_sha)?);
+        let requested_sha = sha256.filter(|_| primary);
+        files.push(verify_file(
+            cache,
+            &path,
+            file.sha256.as_deref(),
+            expected_size,
+            requested_sha,
+        )?);
         managed_paths.push(path.clone());
         if primary {
             primary_path = Some(path);
@@ -324,16 +330,44 @@ fn validate_digest(digest: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// Checks a downloaded file against the SHA-256 its repository lists for it,
+/// then against the size and SHA-256 the caller asked for. Only the first shows
+/// that the file is damaged, so only then does it leave the cache: a wrong
+/// requested hash must not cost a good download, and a file that has the
+/// requested hash is the one the caller wants, whatever the repository lists.
 fn verify_file(
+    cache: &Path,
     path: &Path,
+    listed_sha: Option<&str>,
     expected_size: Option<u64>,
-    expected_sha: Option<&str>,
+    requested_sha: Option<&str>,
 ) -> Result<serde_json::Value> {
-    validate_digest(expected_sha)?;
+    validate_digest(requested_sha)?;
     let bytes = path
         .metadata()
         .with_context(|| format!("inspect downloaded file {}", path.display()))?
         .len();
+    let digest = skippy_api::package::file_sha256(path)?;
+    let matches = |sha: &str| digest.eq_ignore_ascii_case(sha);
+    if let Some(listed) = listed_sha
+        && !matches(listed)
+        && !requested_sha.is_some_and(matches)
+    {
+        let damaged = format!(
+            "{} is damaged or was changed: its SHA-256 is not the one Hugging Face lists",
+            path.display()
+        );
+        let removed = skippy_model_hf::local_cache::discard_damaged_file(cache, path, listed)
+            .with_context(|| {
+                format!("{damaged}; close the programs that use it and run the command again")
+            })?;
+        let outcome = if removed {
+            "it was removed from the cache, so run the command again to download it"
+        } else {
+            "it is not a file of the model cache, so it was left in place"
+        };
+        bail!("{damaged}; {outcome}");
+    }
     if let Some(expected) = expected_size {
         ensure!(
             bytes == expected,
@@ -341,16 +375,15 @@ fn verify_file(
             path.display()
         );
     }
-    let digest = skippy_api::package::file_sha256(path)?;
-    if let Some(expected) = expected_sha {
+    if let Some(expected) = requested_sha {
         ensure!(
-            digest.eq_ignore_ascii_case(expected),
+            matches(expected),
             "downloaded file SHA-256 mismatch for {}",
             path.display()
         );
     }
     Ok(
-        serde_json::json!({"path": path, "bytes": bytes, "sha256": digest, "expected_sha256_verified": expected_sha.is_some()}),
+        serde_json::json!({"path": path, "bytes": bytes, "sha256": digest, "expected_sha256_verified": listed_sha.or(requested_sha).is_some()}),
     )
 }
 
@@ -374,7 +407,11 @@ mod tests {
             file("undescribed.gguf", Some(5)),
             file("unsized.gguf", None),
         ];
-        let fetch = |size, to_fetch| skippy_model_hf::FileToFetch { size, to_fetch };
+        let fetch = |size, to_fetch| skippy_model_hf::FileToFetch {
+            size,
+            sha256: None,
+            to_fetch,
+        };
         let to_fetch = HashMap::from([
             ("resumed.gguf".to_string(), fetch(40, 5)),
             ("reused-blob.gguf".to_string(), fetch(20, 0)),
@@ -398,16 +435,17 @@ mod tests {
         let path = root.path().join("model.gguf");
         std::fs::write(&path, b"first").unwrap();
         let digest = skippy_api::package::file_sha256(&path).unwrap();
-        assert!(verify_file(&path, Some(5), Some(&digest)).is_ok());
+        let verify = |size, sha| verify_file(root.path(), &path, None, size, sha);
+        assert!(verify(Some(5), Some(&digest)).is_ok());
         std::fs::write(&path, b"other").unwrap();
         assert!(
-            verify_file(&path, Some(5), Some(&digest))
+            verify(Some(5), Some(&digest))
                 .unwrap_err()
                 .to_string()
                 .contains("SHA-256 mismatch")
         );
         assert!(
-            verify_file(&path, Some(6), None)
+            verify(Some(6), None)
                 .unwrap_err()
                 .to_string()
                 .contains("size mismatch")
@@ -417,10 +455,74 @@ mod tests {
     #[test]
     fn invalid_digest_is_rejected_before_file_access() {
         assert!(
-            verify_file(Path::new("/nonexistent/model.gguf"), None, Some("bad"))
-                .unwrap_err()
-                .to_string()
-                .contains("64 hexadecimal")
+            verify_file(
+                Path::new("/nonexistent"),
+                Path::new("/nonexistent/model.gguf"),
+                None,
+                None,
+                Some("bad")
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("64 hexadecimal")
         );
+    }
+
+    #[test]
+    fn a_download_that_differs_from_the_listed_file_leaves_the_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let snapshot = cache.path().join("models--org--repo/snapshots/0123");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        let path = snapshot.join("model.gguf");
+        std::fs::write(&path, b"right").unwrap();
+        let listed = skippy_api::package::file_sha256(&path).unwrap();
+        let mistyped = "0".repeat(64);
+        let verify =
+            |requested| verify_file(cache.path(), &path, Some(&listed), Some(5), requested);
+        assert_eq!(verify(None).unwrap()["expected_sha256_verified"], true);
+
+        let error = verify(Some(&mistyped)).unwrap_err();
+        assert!(error.to_string().contains("SHA-256 mismatch"), "{error}");
+        assert!(path.exists(), "a wrong requested hash keeps a good file");
+
+        std::fs::write(&path, b"mine!").unwrap();
+        let mine = skippy_api::package::file_sha256(&path).unwrap();
+        assert!(verify(Some(&mine)).is_ok());
+        assert!(path.exists(), "the file the caller asked for stays");
+
+        for damaged in [&b"wrong"[..], b"cut"] {
+            std::fs::write(&path, damaged).unwrap();
+            let error = verify(None).unwrap_err();
+            assert!(error.to_string().contains("is damaged"), "{error}");
+            assert!(!path.exists());
+        }
+    }
+
+    /// Windows refuses to delete a file that another program holds open.
+    #[cfg(windows)]
+    #[test]
+    fn a_damaged_file_held_open_is_named_as_damaged() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let cache = tempfile::tempdir().unwrap();
+        let snapshot = cache.path().join("models--org--repo/snapshots/0123");
+        std::fs::create_dir_all(&snapshot).unwrap();
+        let path = snapshot.join("model.gguf");
+        std::fs::write(&path, b"wrong").unwrap();
+        // FILE_SHARE_READ only: no other handle may delete it.
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let listed = "0".repeat(64);
+
+        let error = verify_file(cache.path(), &path, Some(&listed), None, None).unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(message.contains("is damaged"), "{message}");
+        assert!(message.contains("close the programs"), "{message}");
+        assert!(message.contains("remove damaged file"), "{message}");
+        drop(reader);
+        assert!(path.exists());
     }
 }
