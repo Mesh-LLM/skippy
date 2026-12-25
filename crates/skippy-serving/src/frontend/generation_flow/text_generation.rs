@@ -4,6 +4,7 @@ use crate::frontend::generation::{
     PreparedGenerationPrompt, PreparedTextPrompt, StageOpenAiBackend, TextGenerationCollector,
     emulation_generation_active, gen_ai_attrs,
 };
+use crate::frontend::linear_proposal::greedy_linear_proposal_admitted;
 use crate::frontend::stage_execution::StageExecution;
 use crate::frontend::util::{generation_stop_values, openai_backend_error, reported_stop_count};
 use crate::telemetry::sink::MooncakeRequestRecord;
@@ -202,6 +203,13 @@ impl StageOpenAiBackend {
             ));
         }
 
+        let native_mtp_stands_down = self.native_mtp_stands_down(
+            &gated_speculative,
+            &sampling,
+            chat_sampling_metadata,
+            self.generation_hooks_active(&hook_request, hook_runtime.as_ref()),
+        );
+
         // Work on this thread from here on belongs to the generation span,
         // which `stage.openai_generation_summary` closes below.
         let _generation = self.enter_openai_summary(&generation_timer);
@@ -223,7 +231,8 @@ impl StageOpenAiBackend {
                 chat_sampling_metadata,
                 speculative: &gated_speculative,
                 native_mtp_enabled: self.config.native_mtp_enabled
-                    && gated_speculative.native_mtp.enabled,
+                    && gated_speculative.native_mtp.enabled
+                    && !native_mtp_stands_down,
                 hook_request,
                 hook_runtime,
                 cancellation,
@@ -255,9 +264,12 @@ impl StageOpenAiBackend {
             generation_timer,
             summary_attrs,
         );
-        // A logprobs request ran with speculation stood down above: its decode
-        // rate must not count toward the speculative window.
-        self.record_speculation_outcome(&output, speculating && sampling.top_logprobs.is_none());
+        // A request that ran with speculation stood down above must not count
+        // its decode rate toward the speculative window.
+        self.record_speculation_outcome(
+            &output,
+            speculating && sampling.top_logprobs.is_none() && !native_mtp_stands_down,
+        );
         if crate::generation_stats::observer_installed() {
             output.generation_stats = Some(self.generation_stats(
                 &output,
@@ -613,6 +625,24 @@ impl StageOpenAiBackend {
             || plan.ngram.is_some()
             || plan.extension.is_some()
             || self.draft.is_some()
+    }
+
+    /// Whether one request leaves out the native MTP of its plan.
+    ///
+    /// A whole model commits native MTP drafts only for greedy requests without
+    /// hooks; any other would compute a draft on every token and discard it. The
+    /// split decode loop verifies sampled drafts too.
+    pub(in crate::frontend) fn native_mtp_stands_down(
+        &self,
+        plan: &crate::frontend::SpeculativeDecodeConfig,
+        sampling: &SamplingConfig,
+        chat_sampling_metadata: Option<&str>,
+        generation_hooks_active: bool,
+    ) -> bool {
+        matches!(self.mode, InferenceBackendMode::LocalRuntime)
+            && plan.native_mtp.enabled
+            && (generation_hooks_active
+                || !greedy_linear_proposal_admitted(sampling, chat_sampling_metadata))
     }
 
     /// The speculation plan for one request, and why it stood down if it did.

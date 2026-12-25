@@ -6,6 +6,8 @@ use std::{thread, time::Duration};
 
 use super::token_generation::capture_trace;
 use super::token_generation::ensure_readable_logprobs;
+use crate::binary_transport::WireCondition;
+use crate::binary_transport::direct_return::UpstreamReturnTarget;
 use crate::frontend::SpeculativeDecodeConfig;
 use crate::frontend::admission::GenerationTokenBudget;
 use crate::frontend::generation::{
@@ -17,6 +19,7 @@ use crate::frontend::local_generation::{
     include_undelivered_samples, linear_proposal_allowed, native_mtp_dispatch_counts_for_test,
     post_decode_checkpoint_tokens,
 };
+use crate::frontend::prefill::PrefillChunkPolicy;
 use crate::frontend::{
     EmbeddedOpenAiRequestDefaults, GenerationAbort, GenerationCommit, GenerationReceipt,
     GenerationReceiptConfig, GenerationReceiptSink, GenerationStart, GenerationTermination,
@@ -340,6 +343,47 @@ fn local_native_mtp_decode_uses_non_frame_runtime_api() {
     let (sampled_calls, frame_calls) = native_mtp_dispatch_counts_for_test();
     assert_eq!(sampled_calls, 1);
     assert_eq!(frame_calls, 0);
+}
+
+#[test]
+fn a_whole_model_leaves_native_mtp_out_of_requests_it_cannot_verify() {
+    let mut backend = modelless_backend(StageConfig {
+        run_id: "native-mtp-stand-down".to_string(),
+        topology_id: "native-mtp-stand-down".to_string(),
+        model_id: "native-mtp-stand-down".to_string(),
+        ..StageConfig::default()
+    });
+    let mut plan = SpeculativeDecodeConfig::default();
+    plan.native_mtp.enabled = true;
+    let greedy = SamplingConfig::default();
+    let sampled = SamplingConfig {
+        enabled: true,
+        temperature: 0.8,
+        ..SamplingConfig::default()
+    };
+
+    assert!(!backend.native_mtp_stands_down(&plan, &greedy, None, false));
+    assert!(backend.native_mtp_stands_down(&plan, &sampled, None, false));
+    assert!(backend.native_mtp_stands_down(&plan, &greedy, None, true));
+
+    // DFlash blocks verify sampled drafts, so a plan without native MTP keeps them.
+    plan.native_mtp.enabled = false;
+    assert!(!backend.native_mtp_stands_down(&plan, &sampled, None, false));
+
+    // So does the split decode loop, with native MTP.
+    plan.native_mtp.enabled = true;
+    backend.mode = InferenceBackendMode::EmbeddedStageZero {
+        stage_coordinator: None,
+        config: backend.config.clone(),
+        prefill_chunk_policy: PrefillChunkPolicy::Fixed { chunk_size: 128 },
+        activation_width: 1,
+        downstream_wire_condition: WireCondition::new(0.0, None).unwrap(),
+        prefill_reply_credit_limit: 0,
+        lane_pool: None,
+        prediction_returns: None,
+        upstream_return_target: UpstreamReturnTarget::DirectToFinal,
+    };
+    assert!(!backend.native_mtp_stands_down(&plan, &sampled, None, false));
 }
 
 #[test]
