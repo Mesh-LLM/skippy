@@ -3,8 +3,38 @@ use skippy_inference_api::{
     CompletionPrompt, CompletionRequest, InferenceError, InferenceRequestContext, InferenceResult,
     RequestId, StopSequence, generation::GenerationRequest,
 };
-use skippy_specialize::packages::qwen3_8_27b::VOCABULARY_SIZE;
+use skippy_specialize::packages::qwen3_8_27b::{MAX_PROMPT_TOKENS, VOCABULARY_SIZE};
 use std::num::NonZeroUsize;
+
+/// The loaded context: tokens of one request's prompt and output together.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ContextWindow(pub NonZeroUsize);
+
+impl ContextWindow {
+    /// Refuses a prompt that the engine cannot read or that leaves no room for `output`
+    /// tokens. A host shortens the prompt or picks another node on `context_length`, so it
+    /// needs that kind before the job is admitted.
+    pub fn check(self, prompt: usize, output: NonZeroUsize) -> InferenceResult<()> {
+        if prompt == 0 {
+            return Err(InferenceError::invalid_request(
+                "NInfer requires at least one prompt token",
+            ));
+        }
+        let fits = prompt <= MAX_PROMPT_TOKENS
+            && prompt
+                .checked_add(output.get())
+                .is_some_and(|total| total <= self.0.get());
+        if fits {
+            Ok(())
+        } else {
+            Err(InferenceError::context_length_exceeded(format!(
+                "NInfer cannot serve {prompt} prompt tokens with {output} output tokens: \
+                 a prompt holds up to {MAX_PROMPT_TOKENS} tokens and the context holds {}",
+                self.0
+            )))
+        }
+    }
+}
 
 pub(super) enum Termination {
     Normal(Vec<String>),
@@ -18,15 +48,20 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub fn chat(request: GenerationRequest, tokenizer: &BundleTokenizer) -> InferenceResult<Self> {
+    pub fn chat(
+        request: GenerationRequest,
+        tokenizer: &BundleTokenizer,
+        window: ContextWindow,
+    ) -> InferenceResult<Self> {
         let ids = chat_ids(&request, tokenizer)?;
         let limit = request.effective_max_tokens();
-        Self::normal(ids, limit, request.stop)
+        Self::normal(ids, limit, request.stop, window)
     }
 
     pub fn completion(
         request: CompletionRequest,
         tokenizer: &BundleTokenizer,
+        window: ContextWindow,
         qualification: bool,
         context: &InferenceRequestContext,
     ) -> InferenceResult<Self> {
@@ -55,9 +90,12 @@ impl Plan {
             ));
         }
         match request.prompt {
-            CompletionPrompt::Text(text) => {
-                Self::normal(tokenizer.text_ids(text)?, request.max_tokens, request.stop)
-            }
+            CompletionPrompt::Text(text) => Self::normal(
+                tokenizer.text_ids(text)?,
+                request.max_tokens,
+                request.stop,
+                window,
+            ),
             CompletionPrompt::Tokens(ids) => {
                 let ids = ids
                     .into_iter()
@@ -86,13 +124,15 @@ impl Plan {
                             "NInfer qualification requires a frontend request ID",
                         )
                     })?;
+                    let limit = output_limit(request.max_tokens)?;
+                    window.check(ids.len(), limit)?;
                     Ok(Self {
                         ids,
-                        limit: output_limit(request.max_tokens)?,
+                        limit,
                         termination: Termination::FixedCount(id),
                     })
                 } else {
-                    Self::normal(ids, request.max_tokens, request.stop)
+                    Self::normal(ids, request.max_tokens, request.stop, window)
                 }
             }
             CompletionPrompt::ManyText(_)
@@ -123,6 +163,7 @@ impl Plan {
         ids: Vec<u32>,
         limit: Option<u32>,
         stop: Option<StopSequence>,
+        window: ContextWindow,
     ) -> InferenceResult<Self> {
         if let Some(stop) = &stop {
             stop.validate_limits()?;
@@ -133,9 +174,11 @@ impl Plan {
             None => Vec::new(),
         };
         let stops = stops.into_iter().filter(|stop| !stop.is_empty()).collect();
+        let limit = output_limit(limit)?;
+        window.check(ids.len(), limit)?;
         Ok(Self {
             ids,
-            limit: output_limit(limit)?,
+            limit,
             termination: Termination::Normal(stops),
         })
     }

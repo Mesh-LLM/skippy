@@ -1,6 +1,6 @@
 use super::{
     MODEL_ID,
-    request::{self, Plan},
+    request::{self, ContextWindow, Plan},
     tokenizer::BundleTokenizer,
     transport::{Event, Terminal, closed},
     worker::Mailbox,
@@ -12,11 +12,12 @@ use skippy_inference_api::{
     generation::{GenerationEvent, GenerationEventStream, GenerationRequest, GenerationResponse},
     now_unix_secs,
 };
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 pub(super) struct Backend {
     pub mailbox: Mailbox,
     pub tokenizer: Arc<BundleTokenizer>,
+    pub window: ContextWindow,
     pub qualification: bool,
 }
 
@@ -54,6 +55,8 @@ impl InferenceBackend for Backend {
         }
         let tokenizer = self.tokenizer.clone();
         let ids = offload(move || request::chat_ids(&request, &tokenizer)).await?;
+        // A count that succeeds promises that some output limit can be served.
+        self.window.check(ids.len(), NonZeroUsize::MIN)?;
         u32::try_from(ids.len())
             .map_err(|_| InferenceError::internal("NInfer prompt count overflow"))
     }
@@ -71,8 +74,7 @@ impl InferenceBackend for Backend {
         request: GenerationRequest,
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationResponse> {
-        let tokenizer = self.tokenizer.clone();
-        let plan = offload(move || Plan::chat(request, &tokenizer)).await?;
+        let plan = self.chat_plan(request).await?;
         let (text, terminal) = self.collect(plan, context).await?;
         Ok(GenerationResponse::new_with_reason(
             MODEL_ID,
@@ -88,8 +90,7 @@ impl InferenceBackend for Backend {
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationEventStream> {
         let usage = request.include_usage() || context.observes_stream_usage();
-        let tokenizer = self.tokenizer.clone();
-        let plan = offload(move || Plan::chat(request, &tokenizer)).await?;
+        let plan = self.chat_plan(request).await?;
         let events = self.mailbox.submit(plan, context)?;
         let (id, time) = (completion_id("chatcmpl"), now_unix_secs());
         Ok(Box::pin(events.flat_map(move |event| {
@@ -188,15 +189,23 @@ impl InferenceBackend for Backend {
 }
 
 impl Backend {
+    async fn chat_plan(&self, request: GenerationRequest) -> InferenceResult<Plan> {
+        let tokenizer = self.tokenizer.clone();
+        let window = self.window;
+        offload(move || Plan::chat(request, &tokenizer, window)).await
+    }
+
     async fn completion_plan(
         &self,
         request: CompletionRequest,
         context: &InferenceRequestContext,
     ) -> InferenceResult<Plan> {
         let tokenizer = self.tokenizer.clone();
+        let window = self.window;
         let qualification = self.qualification;
         let context = context.clone();
-        offload(move || Plan::completion(request, &tokenizer, qualification, &context)).await
+        offload(move || Plan::completion(request, &tokenizer, window, qualification, &context))
+            .await
     }
 }
 
@@ -205,5 +214,6 @@ async fn offload<T: Send + 'static>(
 ) -> InferenceResult<T> {
     tokio::task::spawn_blocking(work)
         .await
-        .map_err(|error| InferenceError::backend(format!("NInfer prompt task: {error}")))?
+        // A panic message can quote the prompt.
+        .map_err(|_| InferenceError::backend("NInfer prompt task failed"))?
 }

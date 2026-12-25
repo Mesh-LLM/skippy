@@ -6,10 +6,12 @@ use skippy_native_runtime::HostGpuProfile;
 use std::ops::ControlFlow;
 
 mod lifecycle;
+mod limits;
 mod router;
 
 const UUID: &str = "GPU-01234567-89ab-cdef-0123-456789abcdef";
 const FLOOR: u64 = 20 << 30;
+const CAPACITY: NonZeroUsize = NonZeroUsize::new(MAX_CONTEXT as usize).unwrap();
 
 fn config() -> Config {
     Config {
@@ -304,6 +306,7 @@ fn state(qualification: Option<qualification::Sink>) -> worker::State {
     worker::State {
         ready: ready(),
         tokenizer: fixture_tokenizer(),
+        window: request::ContextWindow(CAPACITY),
         qualification,
     }
 }

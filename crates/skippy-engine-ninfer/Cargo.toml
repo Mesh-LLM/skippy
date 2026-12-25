@@ -32,7 +32,6 @@ skippy-engine = { path = "../skippy-engine" }
 skippy-inference-api = { path = "../skippy-inference-api", version = "0.80.0", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync"] }
-tracing = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 minijinja = { version = "=2.24.0", features = ["fuel", "loader"], optional = true }
