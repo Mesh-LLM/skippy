@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, ErrorKind},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 pub const PATH_ENV: &str = "SKIPPY_NINFER_PTX";
@@ -49,22 +49,26 @@ fn recipe_digest(root: &Path, watch: &mut impl FnMut(&Path)) -> io::Result<Strin
     let folder = root.join(SOURCE);
     // Track membership as well as bytes so adding a device source reruns verification.
     watch(&folder);
+    // The producer is a shell script, so its records name the files with `/` on every host.
     let mut inputs = vec![
-        PathBuf::from(RECIPE),
-        Path::new(SOURCE).join("Cargo.lock"),
-        Path::new(SOURCE).join("Cargo.toml"),
+        RECIPE.to_owned(),
+        format!("{SOURCE}/Cargo.lock"),
+        format!("{SOURCE}/Cargo.toml"),
     ];
     for entry in fs::read_dir(folder)? {
         let name = entry?.file_name();
         if Path::new(&name).extension().is_some_and(|ext| ext == "rs") {
-            inputs.push(Path::new(SOURCE).join(name));
+            let name = name
+                .to_str()
+                .ok_or_else(|| invalid("NInfer PTX source name is not UTF-8"))?;
+            inputs.push(format!("{SOURCE}/{name}"));
         }
     }
     inputs.sort_unstable();
     let mut records = Sha256::new();
     for relative in inputs {
         let bytes = watched_read(&root.join(&relative), watch)?;
-        records.update(format!("{}  {}\n", sha256(&bytes), relative.display()));
+        records.update(format!("{}  {relative}\n", sha256(&bytes)));
     }
     Ok(hex::encode(records.finalize()))
 }
