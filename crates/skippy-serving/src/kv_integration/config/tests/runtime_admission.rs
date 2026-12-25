@@ -569,29 +569,31 @@ fn cachegen_selector_enables_only_qualified_metal_layouts() {
     });
     config.cache_type_k = "f32".to_string();
     config.cache_type_v = "f16".to_string();
-    assert!(cachegen_serving_enabled(
-        &config,
-        StageKvCacheCodec::CacheGen
-    ));
+    assert_eq!(
+        disk_archive_codec(&config, StageKvCacheCodec::CacheGen),
+        Some(skippy_cache::KvArchiveCodec::CacheGen)
+    );
 
     config.cache_type_k = "f16".to_string();
-    assert!(!cachegen_serving_enabled(
-        &config,
-        StageKvCacheCodec::CacheGen
-    ));
+    assert_eq!(
+        disk_archive_codec(&config, StageKvCacheCodec::CacheGen),
+        None
+    );
     config.cache_type_k = "f32".to_string();
     config.selected_device.as_mut().unwrap().backend_device = "CUDA0".to_string();
-    assert!(!cachegen_serving_enabled(
-        &config,
-        StageKvCacheCodec::CacheGen
-    ));
+    assert_eq!(
+        disk_archive_codec(&config, StageKvCacheCodec::CacheGen),
+        None
+    );
+    assert_eq!(
+        disk_archive_codec(&config, StageKvCacheCodec::TurboQuant),
+        Some(skippy_cache::KvArchiveCodec::TurboQuant),
+        "the TurboQuant archive is encoded on the host, so the backend does not qualify it"
+    );
     config.selected_device = None;
-    assert!(!cachegen_serving_enabled(
-        &config,
-        StageKvCacheCodec::CacheGen
-    ));
-    assert!(!cachegen_serving_enabled(
-        &config,
-        StageKvCacheCodec::Native
-    ));
+    assert_eq!(
+        disk_archive_codec(&config, StageKvCacheCodec::CacheGen),
+        None
+    );
+    assert_eq!(disk_archive_codec(&config, StageKvCacheCodec::Native), None);
 }

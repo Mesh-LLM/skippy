@@ -15,6 +15,15 @@ use crate::{
     KV_PAGE_FLAG_V_TRANSPOSED,
 };
 
+/// Fewest tokens a TurboQuant restore imports at a time. Smaller ranges
+/// overlap more of the decode with the import, at the cost of an import call
+/// and its cell scan per range.
+const TURBOQUANT_IMPORT_MIN_TOKENS: usize = 1024;
+
+/// Most ranges a TurboQuant restore is divided into, so a long prefix does not
+/// pay the per-import cost for every `TURBOQUANT_IMPORT_MIN_TOKENS`.
+const TURBOQUANT_IMPORT_MAX_RANGES: usize = 32;
+
 /// One stage checkpoint, built to the stage's [`CheckpointShape`]: a hybrid
 /// checkpoint cannot be built without both its KV page and its recurrent state.
 #[derive(Debug, Clone, Copy)]
@@ -86,7 +95,7 @@ impl<'a> CheckpointParts<'a> {
 /// consumed directly by the native device import ABI.
 pub fn encode_cachegen_kv_page(desc: &RuntimeKvPageDesc, raw: &[u8]) -> Result<CacheGenArchive> {
     desc.validate_payload(raw.len())?;
-    encode_page(&cachegen_page_layout(desc)?, raw)
+    encode_page(&archive_page_layout(desc, cachegen_value_type)?, raw)
 }
 
 /// Scalar oracle used by correctness tooling. Serving restores call the
@@ -97,9 +106,47 @@ pub fn decode_cachegen_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Resu
     decode_page(archive, raw_len)
 }
 
-fn cachegen_page_layout(desc: &RuntimeKvPageDesc) -> Result<PageLayout> {
+/// Encode one complete F16 or F32 runtime KV page into the TurboQuant
+/// archive: Q8_0 key rows and 4-bit rotated value rows.
+pub fn encode_turboquant_kv_page(
+    desc: &RuntimeKvPageDesc,
+    raw: &[u8],
+) -> Result<skippy_cache::turboquant::TurboQuantArchive> {
+    desc.validate_payload(raw.len())?;
+    skippy_cache::turboquant::encode_page(&turboquant_page_layout(desc)?, raw)
+}
+
+/// Restores the page bytes a TurboQuant archive approximates. Serving
+/// imports the result through the ordinary native page importer.
+pub fn decode_turboquant_kv_page(desc: &RuntimeKvPageDesc, archive: &[u8]) -> Result<Vec<u8>> {
+    let raw_len = usize::try_from(desc.payload_bytes)?;
+    desc.validate_payload(raw_len)?;
+    skippy_cache::turboquant::decode_page(archive, raw_len)
+}
+
+fn turboquant_page_layout(desc: &RuntimeKvPageDesc) -> Result<PageLayout> {
+    archive_page_layout(desc, turboquant_value_type)
+}
+
+fn turboquant_value_type(value: u32) -> Result<ValueType> {
+    match value {
+        GGML_TYPE_F32 => Ok(ValueType::F32),
+        GGML_TYPE_F16 => Ok(ValueType::F16),
+        _ => anyhow::bail!(
+            "TurboQuant stores only F16 or F32 KV pages, not runtime K/V type {value}"
+        ),
+    }
+}
+
+/// The archive page layout of a runtime page, restricted to the value types
+/// `value_type` accepts.
+fn archive_page_layout(
+    desc: &RuntimeKvPageDesc,
+    value_type: fn(u32) -> Result<ValueType>,
+) -> Result<PageLayout> {
     let components = if desc.component_count == 0 {
-        vec![cachegen_component_layout(
+        vec![kv_component_layout(
+            value_type,
             desc.token_count,
             desc.layer_count,
             desc.k_type,
@@ -117,7 +164,8 @@ fn cachegen_page_layout(desc: &RuntimeKvPageDesc) -> Result<PageLayout> {
             .iter()
             .take(desc.component_count as usize)
             .map(|component| {
-                cachegen_component_layout(
+                kv_component_layout(
+                    value_type,
                     component.token_count,
                     component.layer_count,
                     component.k_type,
@@ -140,7 +188,8 @@ fn cachegen_page_layout(desc: &RuntimeKvPageDesc) -> Result<PageLayout> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cachegen_component_layout(
+fn kv_component_layout(
+    value_type: fn(u32) -> Result<ValueType>,
     token_count: u64,
     layer_count: u32,
     k_type: u32,
@@ -156,8 +205,8 @@ fn cachegen_component_layout(
     Ok(ComponentLayout {
         token_count,
         layer_count,
-        k_type: cachegen_value_type(k_type)?,
-        v_type: cachegen_value_type(v_type)?,
+        k_type: value_type(k_type)?,
+        v_type: value_type(v_type)?,
         k_row_bytes,
         v_row_bytes,
         v_element_bytes,
@@ -610,6 +659,60 @@ impl StageSession {
         Ok(true)
     }
 
+    /// Restores a TurboQuant archive into the session one range of tokens at
+    /// a time: while the runtime imports one range, the next is decoded on the
+    /// other cores. Each range fills its own token positions, as successive
+    /// decode steps do. A composite page is imported whole.
+    pub fn import_turboquant_kv_page(
+        &mut self,
+        desc: &RuntimeKvPageDesc,
+        archive: &[u8],
+    ) -> Result<()> {
+        let raw_len = usize::try_from(desc.payload_bytes)?;
+        desc.validate_payload(raw_len)?;
+        if desc.component_count != 0 {
+            let page = skippy_cache::turboquant::decode_page(archive, raw_len)?;
+            return self.import_kv_page(desc, page.as_slice());
+        }
+        let token_count = usize::try_from(desc.token_count)?;
+        let range = token_count
+            .div_ceil(TURBOQUANT_IMPORT_MAX_RANGES)
+            .max(TURBOQUANT_IMPORT_MIN_TOKENS)
+            .min(token_count);
+        let decode = |start: usize| -> Result<(RuntimeKvPageDesc, Vec<u8>)> {
+            let count = range.min(token_count - start);
+            let mut window = desc.clone();
+            window.token_start += u64::try_from(start)?;
+            window.token_count = count as u64;
+            let page =
+                skippy_cache::turboquant::decode_page_tokens(archive, raw_len, start, count)?;
+            window.payload_bytes = u64::try_from(page.len())?;
+            Ok((window, page))
+        };
+        let mut pending = Some(decode(0)?);
+        let mut start = range;
+        while let Some((window, page)) = pending.take() {
+            if start < token_count {
+                // The next range decodes on the other cores while this range
+                // is imported.
+                let (imported, decoded) = std::thread::scope(|scope| {
+                    let decoder = scope.spawn(|| decode(start));
+                    (
+                        self.import_kv_page(&window, page.as_slice()),
+                        decoder.join(),
+                    )
+                });
+                imported?;
+                pending =
+                    Some(decoded.map_err(|_| anyhow::Error::msg("TurboQuant decode panicked"))??);
+            } else {
+                self.import_kv_page(&window, page.as_slice())?;
+            }
+            start += range;
+        }
+        Ok(())
+    }
+
     fn finish_kv_page_import(&mut self, desc: &RuntimeKvPageDesc) {
         self.token_count = self
             .token_count
@@ -810,6 +913,63 @@ mod tests {
         sync_token_count_after_checkpoint_error, validate_imported_full_state_position,
     };
     use crate::{CheckpointShape, RuntimeKvPageDesc};
+    use skippy_protocol::binary::{f16_bits_to_f32, f32_to_f16_bits};
+
+    use super::{decode_turboquant_kv_page, encode_turboquant_kv_page};
+
+    /// One F16 layer of four token rows with 128 key and 128 value channels.
+    fn turboquant_page() -> (RuntimeKvPageDesc, Vec<u8>) {
+        let desc = RuntimeKvPageDesc {
+            version: 1,
+            layer_start: 0,
+            layer_end: 1,
+            token_start: 0,
+            token_count: 4,
+            layer_count: 1,
+            k_type: crate::GGML_TYPE_F16,
+            v_type: crate::GGML_TYPE_F16,
+            k_row_bytes: 256,
+            v_row_bytes: 256,
+            v_element_bytes: 2,
+            k_idx_row_bytes: 0,
+            payload_bytes: 4 * 512,
+            flags: 0,
+            codec: 0,
+            component_count: 0,
+            components: Default::default(),
+        };
+        let raw = (0..desc.payload_bytes / 2)
+            .flat_map(|index| f32_to_f16_bits((index as f32 / 512.0) - 1.0).to_le_bytes())
+            .collect();
+        (desc, raw)
+    }
+
+    #[test]
+    fn turboquant_page_round_trips_through_its_archive() {
+        let (desc, raw) = turboquant_page();
+        let archive = encode_turboquant_kv_page(&desc, &raw).expect("encode");
+        assert!(archive.bytes.len() < raw.len() / 2);
+        let decoded = decode_turboquant_kv_page(&desc, &archive.bytes).expect("decode");
+        assert_eq!(decoded.len(), raw.len());
+        for (restored, original) in key_values(&decoded).zip(key_values(&raw)) {
+            assert!((restored - original).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn turboquant_page_stores_only_unquantized_types() {
+        let (mut desc, raw) = turboquant_page();
+        desc.v_type = crate::GGML_TYPE_Q8_0;
+        assert!(encode_turboquant_kv_page(&desc, &raw).is_err());
+    }
+
+    fn key_values(page: &[u8]) -> impl Iterator<Item = f32> + '_ {
+        page[..4 * 256]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| f16_bits_to_f32(u16::from_le_bytes(*bytes)))
+    }
 
     #[test]
     fn a_checkpoint_is_built_only_from_exactly_its_shapes_parts() {

@@ -124,7 +124,7 @@ fn native_spill_blocked_and_refused_write_retains_then_releases_credits() {
     let pause = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let (sender, worker) = start_durable_spill_worker(
         Some(tier.clone()),
-        false,
+        None,
         64,
         "native-spill-test",
         None,
@@ -178,7 +178,7 @@ fn native_spill_whose_chain_and_payload_disagree_writes_nothing() {
         parent_version: skippy_cache::MANIFEST_VERSION,
     });
     assert!(matches!(
-        spill_exact_record_to_l3(&tier, false, chained),
+        spill_exact_record_to_l3(&tier, None, chained),
         SpillOutcome::SkippedOrFailed
     ));
     assert!(

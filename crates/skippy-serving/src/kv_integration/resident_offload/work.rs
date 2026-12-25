@@ -920,7 +920,8 @@ fn durable_covering_len(
     expects_native_kv: bool,
 ) -> Option<u64> {
     let location = l3.locate_longest(namespace, token_ids, 1).ok().flatten()?;
-    let restorable = !expects_native_kv || location.native_kv_passthrough || location.cachegen_kv;
+    let restorable =
+        !expects_native_kv || location.native_kv_passthrough || location.kv_archive.is_some();
     (restorable && location.token_count >= token_ids.len() as u64).then_some(location.token_count)
 }
 
@@ -967,12 +968,12 @@ impl DeltaChain {
             runs,
         } = self;
         if ancestor.token_count == tokens
-            && (ancestor.native_kv_passthrough || ancestor.cachegen_kv)
+            && (ancestor.native_kv_passthrough || ancestor.kv_archive.is_some())
         {
             return Ancestor::Durable;
         }
         if !ancestor.native_kv_passthrough
-            || ancestor.cachegen_kv
+            || ancestor.kv_archive.is_some()
             || ancestor.token_count < min_tokens
             || ancestor.token_count > tokens
         {
@@ -1031,7 +1032,7 @@ impl AncestorProbeJob {
         };
         let tokens = token_ids.len() as u64;
         let restorable =
-            !expects_native_kv || location.native_kv_passthrough || location.cachegen_kv;
+            !expects_native_kv || location.native_kv_passthrough || location.kv_archive.is_some();
         if restorable && location.token_count >= tokens {
             return AncestorProbeAnswer {
                 covered: true,
@@ -1112,7 +1113,7 @@ mod tests {
             l3_cost: None,
         };
         assert!(matches!(
-            spill_exact_record_to_l3(&tier, false, pending),
+            spill_exact_record_to_l3(&tier, None, pending),
             SpillOutcome::Spilled
         ));
         drop(tier);
@@ -1155,7 +1156,7 @@ mod tests {
             kv_decoded_bytes: 1024,
             kv_desc_json: None,
             native_kv_passthrough: false,
-            cachegen_kv: true,
+            kv_archive: Some(skippy_cache::KvArchiveCodec::CacheGen),
         };
         assert!(matches!(
             make_delta(32).resolve_location(&tier, exact.clone(), 32),

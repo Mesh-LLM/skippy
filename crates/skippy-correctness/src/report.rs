@@ -264,12 +264,14 @@ pub struct StateHandoffReport {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cache_hit_decode_ms: Vec<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cachegen_gate: Option<CacheGenGateReport>,
+    pub lossy_kv_gate: Option<LossyKvGateReport>,
     pub stage_models: Vec<StageModelReport>,
 }
 
 #[derive(Debug, Serialize)]
-pub struct CacheGenGateReport {
+pub struct LossyKvGateReport {
+    /// Archive codec the lossy arm stores and restores.
+    pub codec: String,
     pub passed: bool,
     pub failure_reasons: Vec<String>,
     pub restore_path: &'static str,
@@ -277,25 +279,30 @@ pub struct CacheGenGateReport {
     pub cache_type_v: &'static str,
     pub continuation_steps: usize,
     pub native_storage_bytes: usize,
-    pub cachegen_storage_bytes: usize,
+    pub archive_storage_bytes: usize,
     pub compression_ratio: f64,
-    pub tile_count: usize,
+    /// CacheGen tiles; a TurboQuant archive is not tiled.
+    pub tile_count: Option<usize>,
+    /// Normalized mean squared error of the host-decoded key and value streams
+    /// against the exported page; absent for block-quantized streams.
+    pub decoded_page_key_nmse: Option<f64>,
+    pub decoded_page_value_nmse: Option<f64>,
     pub encode_ms: f64,
     pub scalar_oracle_decode_ms: f64,
     pub native_write_ms: f64,
-    pub cachegen_write_ms: f64,
+    pub archive_write_ms: f64,
     pub native_persist_ms: f64,
-    pub cachegen_persist_ms: f64,
+    pub archive_persist_ms: f64,
     pub native_read_ms: f64,
-    pub cachegen_read_ms: f64,
+    pub archive_read_ms: f64,
     pub native_import_ms: f64,
-    pub cachegen_import_ms: f64,
+    pub archive_import_ms: f64,
     pub native_ttft_ms: f64,
-    pub cachegen_ttft_ms: f64,
+    pub archive_ttft_ms: f64,
     pub native_decode_tokens_per_second: f64,
-    pub cachegen_decode_tokens_per_second: f64,
+    pub archive_decode_tokens_per_second: f64,
     pub native_p99_decode_ms: f64,
-    pub cachegen_p99_decode_ms: f64,
+    pub archive_p99_decode_ms: f64,
     pub p99_decode_regression: f64,
     pub matching_tokens: usize,
     pub token_agreement: f64,
@@ -305,7 +312,8 @@ pub struct CacheGenGateReport {
     pub max_entropy_abs_drift: f64,
     pub mean_top_logprob_abs_drift: f64,
     pub max_top_logprob_abs_drift: f64,
-    pub estimated_peak_codec_working_bytes: usize,
+    /// CacheGen codec working set estimate.
+    pub estimated_peak_codec_working_bytes: Option<usize>,
     pub min_token_agreement: f64,
     pub max_p99_decode_regression: f64,
     #[serde(skip_serializing_if = "Option::is_none")]

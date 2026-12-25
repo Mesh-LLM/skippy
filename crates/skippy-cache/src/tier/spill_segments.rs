@@ -1,12 +1,14 @@
 //! Preserve component-aware disk segment boundaries without concatenating payloads.
-use super::CacheGenKvPayload;
-use crate::l3::{PayloadGeometry, SegmentCodecIdentity};
+use super::KvArchivePayload;
+use crate::l3::{KvArchiveCodec, PayloadGeometry, SegmentCodecIdentity};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SegmentRepresentation {
     Raw,
     NativeKvPage,
-    CacheGenKv {
+    /// One lossy KV archive covering the whole KV component.
+    KvArchive {
+        codec: KvArchiveCodec,
         decoded_len: u64,
         calibration_digest: String,
     },
@@ -17,10 +19,11 @@ impl SegmentRepresentation {
         match self {
             Self::Raw => SegmentCodecIdentity::raw(encoded_len),
             Self::NativeKvPage => SegmentCodecIdentity::native_kv_page(encoded_len),
-            Self::CacheGenKv {
+            Self::KvArchive {
+                codec,
                 decoded_len,
                 calibration_digest,
-            } => SegmentCodecIdentity::cachegen_archive(*decoded_len, calibration_digest.clone()),
+            } => SegmentCodecIdentity::kv_archive(*codec, *decoded_len, calibration_digest.clone()),
         }
     }
 }
@@ -59,7 +62,7 @@ pub(super) struct SpillSegmentPlan<'a> {
     pub(super) kv_bytes: u64,
     pub(super) recurrent_bytes: u64,
     pub(super) native_kv: bool,
-    pub(super) cachegen: Option<&'a CacheGenKvPayload>,
+    pub(super) archive: Option<&'a KvArchivePayload>,
 }
 
 impl SpillSegmentPlan<'_> {
@@ -82,15 +85,16 @@ impl SpillSegmentPlan<'_> {
             None => {
                 let mut cuts = Vec::new();
                 let mut offset = 0u64;
-                if let Some(cachegen) = self.cachegen {
+                if let Some(archive) = self.archive {
                     cuts.push(SegmentCut {
                         offset: 0,
                         len: self.kv_bytes,
-                        representation: SegmentRepresentation::CacheGenKv {
-                            decoded_len: cachegen.decoded_len,
-                            calibration_digest: cachegen.calibration_digest.clone(),
+                        representation: SegmentRepresentation::KvArchive {
+                            codec: archive.codec,
+                            decoded_len: archive.decoded_len,
+                            calibration_digest: archive.calibration_digest.clone(),
                         },
-                        label: "cachegen-kv-archive".to_string(),
+                        label: format!("{}-kv-archive", archive.codec.as_str()),
                     });
                     offset = self.kv_bytes;
                     append_fixed_cuts(
@@ -147,7 +151,7 @@ mod tests {
             kv_bytes: 3,
             recurrent_bytes: 3,
             native_kv: false,
-            cachegen: None,
+            archive: None,
         }
         .cuts(None);
         let segments = cuts
@@ -169,7 +173,7 @@ mod tests {
             kv_bytes: 3,
             recurrent_bytes: 3,
             native_kv: true,
-            cachegen: None,
+            archive: None,
         }
         .cuts(None);
         assert_eq!(cuts.len(), 2);

@@ -238,6 +238,19 @@ same activation/cache contracts without requiring a monolithic full GGUF.
   `--cache-hit-repeats` to repeatedly attach the exported state and decode the
   same continuation, producing a recompute-vs-cache-hit speedup estimate. Use
   `--allow-mismatch` only for diagnostic payloads.
+- `state-handoff --cachegen-gate` and `state-handoff --turboquant-gate` run
+  the lossy L3 KV archive acceptance gate for the named codec: the exported
+  KV page is encoded, written, read back, and decoded, then a teacher-forced
+  continuation from the restored archive is compared with the same
+  continuation from the exact native page. The report carries the archive and
+  native storage sizes, the compression ratio, the key and value NMSE of the
+  host-decoded page against the exported page, and encode, decode, persist,
+  import, TTFT and p99 decode timings. The gate requires `kv-recurrent`
+  payloads with `f16` or `f32` K and V caches; CacheGen additionally needs a
+  backend that decodes its archive on the device, while TurboQuant is encoded
+  and decoded on the host. `--cachegen-min-token-agreement`,
+  `--cachegen-max-p99-decode-regression`, and
+  `--cachegen-max-peak-working-bytes` are the pass criteria for both gates.
 - `native-mtp-open-ai-ab` launches a real two-stage `skippy-serving
   serve-binary` split three times through the embedded OpenAI frontend. The
   baseline run selects `--native-mtp=false --speculative-strategy disabled`.
