@@ -40,6 +40,31 @@ fn kind<T>(result: Result<T, JobFailure>) -> ErrorKind {
 }
 
 #[test]
+fn only_an_engine_failure_keeps_its_cause() {
+    for error in [
+        InferenceError::backend("CUDA error 719"),
+        InferenceError::internal("CUDA error 719"),
+        InferenceError::timeout("CUDA error 719"),
+    ] {
+        let failure = from_inference(&error);
+        assert_eq!(failure.cause.as_deref(), Some("CUDA error 719"));
+        assert!(!failure.message.contains("719"), "{}", failure.message);
+    }
+    for error in [
+        InferenceError::invalid_request("quoted prompt"),
+        InferenceError::unsupported("quoted prompt"),
+        InferenceError::model_not_found("quoted prompt"),
+        InferenceError::payload_too_large("quoted prompt"),
+        InferenceError::context_length_exceeded("quoted prompt"),
+        InferenceError::cancelled("quoted prompt"),
+    ] {
+        let failure = from_inference(&error);
+        assert_eq!(failure.cause, None);
+        assert!(!failure.message.contains("quoted"), "{}", failure.message);
+    }
+}
+
+#[test]
 fn missing_output_limit_stays_missing_and_bounds_by_engine_maximum() {
     let admitted = chat(chat_body(json!({})), &policy(false, false)).unwrap();
     assert_eq!(admitted.request.max_tokens, None);

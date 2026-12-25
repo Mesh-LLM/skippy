@@ -337,7 +337,7 @@ for both streaming and aggregated responses.
 
 | Method | Required behavior |
 | --- | --- |
-| `count_chat_tokens` | Apply the same template and tokenizer used for generation. Return the actual prompt count |
+| `count_chat_tokens` | Apply the same template and tokenizer used for generation. Return the actual prompt count. Refuse a prompt that is too long to generate from |
 | `chat_completion_stream` | Validate a text chat before returning the stream. Emit text events using the canonical model ID |
 | `validate_completion` | Enforce any artifact-specific completion constraints before submission |
 | `completion_stream` | Validate and admit one text prompt or a supported raw token array. Emit the actual completion chunks |
@@ -351,7 +351,11 @@ will force the host to stop the process.
 Emit choice index zero, one finish reason (`stop` or `length`) and
 measured prompt, completion and total usage. The SDK requests internal
 stream usage even when the end user omits it. Validate the output limit
-and remaining context before generation. Preserve the distinction
+and remaining context before returning the stream. Return
+`InferenceError::context_length_exceeded` when the prompt is too long or
+leaves no room for the output, also when a limit of the engine's own is
+below the context. The host uses that kind to shorten the prompt or try
+another node. Preserve the distinction
 between an explicit limit and the adapter's default. Honor any supported
 stop string across token boundaries without emitting the matching suffix.
 When an option cannot be honored, return a typed error before the
@@ -359,6 +363,13 @@ stream is admitted. After admission, report an error as a stream error.
 Keep prompts, private state, credentials and generated text out of
 diagnostics. Write them with `skippy_engine::log_diagnostic`, not `eprintln!`,
 which panics when the host is gone and nobody reads stderr.
+
+The host gets the kind of a failure and a fixed message. For a failure of the
+engine itself (`internal`, `service_unavailable` or `timeout`) the SDK also
+writes the message of your `InferenceError` to stderr with the job number, so
+put the cause there, such as the driver's error, and no request content. The
+SDK writes nothing for the other kinds, whose messages can quote the request.
+For the same reason it reports a panic by its thread and source location only.
 
 ## Worked example on the RTX 5090
 
@@ -379,7 +390,7 @@ executable with `readelf --version-info` and record its requirements.
 | GPU | NVIDIA GeForce RTX 5090, SM 12.0, CUDA driver API at least 13050 |
 | GPU memory | At least 27,013,878,752 bytes available and enough for the actual allocation plan |
 | Device image | PTX for `sm_120a`, SHA-256 `57f94a34b6fc9cadee4b38f0cc34db1023a86c8d1349fdc67c1a1a572dc20078` |
-| Request | One active text request, up to 40,960 context positions. Generation defaults to 64 tokens, up to 513 explicitly |
+| Request | One active text request, up to 40,960 context positions and 32,767 prompt tokens. Generation defaults to 64 tokens, up to 513 explicitly |
 
 | Profile | Behavior |
 | --- | --- |
