@@ -13,7 +13,8 @@ Every runtime manifest binds:
 - operating system and architecture;
 - backend and toolkit identity;
 - packaged libraries, tools, and SHA-256 hashes;
-- Linux glibc requirements where applicable.
+- Linux glibc requirements where applicable;
+- the CPU features each build of the CPU library needs, on x86-64.
 
 The resolver rejects ABI, platform, backend, toolkit, checksum, dependency, or
 source mismatches before loading a library. Legacy schema-one manifests can be

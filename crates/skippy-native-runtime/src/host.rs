@@ -1,4 +1,4 @@
-use crate::NativeRuntimeBackendKind;
+use crate::{NativeRuntimeBackendKind, detected_cpu_features};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -68,6 +68,9 @@ pub struct HostRuntimeProfile {
     /// Detected host glibc major.minor version on Linux, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glibc_version: Option<String>,
+    /// What [`detected_cpu_features`] found, `None` when it wasn't detected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_features: Option<BTreeSet<String>>,
     pub available_flavors: BTreeSet<NativeRuntimeBackendKind>,
     pub gpus: Vec<HostGpuProfile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +92,7 @@ impl HostRuntimeProfile {
             arch: std::env::consts::ARCH.to_string(),
             target_triple: option_env!("TARGET").map(str::to_string),
             glibc_version: None,
+            cpu_features: detected_cpu_features(),
             available_flavors,
             gpus: Vec::new(),
             cuda: None,

@@ -1,6 +1,6 @@
 use skippy_native_runtime::{
     HostCudaProfile, HostGpuProfile, HostRocmProfile, HostRuntimeProfile, HostVulkanProfile,
-    NativeRuntimeBackendKind,
+    NativeRuntimeBackendKind, detected_cpu_features,
 };
 use std::collections::BTreeSet;
 
@@ -28,6 +28,7 @@ pub fn host_runtime_profile() -> HostRuntimeProfile {
         arch: std::env::consts::ARCH.to_string(),
         target_triple: option_env!("TARGET").map(str::to_string),
         glibc_version: detect_glibc_version(),
+        cpu_features: detected_cpu_features(),
         available_flavors: detected_native_runtime_flavors(
             &gpus,
             cuda.as_ref(),
@@ -268,6 +269,7 @@ mod tests {
             arch: "x86_64".to_string(),
             target_triple: None,
             glibc_version: None,
+            cpu_features: None,
             available_flavors: detected_native_runtime_flavors(&[], None, Some(&rocm), None),
             gpus: Vec::new(),
             cuda: None,
@@ -283,6 +285,7 @@ mod tests {
                 arch: "x86_64".to_string(),
                 target: None,
                 min_glibc: None,
+                cpu_variants: Vec::new(),
             },
             backend,
             rank: 0,
