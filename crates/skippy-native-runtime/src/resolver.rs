@@ -26,6 +26,7 @@ pub enum CandidateRejection {
     ArchMismatch { expected: String, actual: String },
     TargetTripleMismatch { expected: String, actual: String },
     GlibcVersionTooOld { required: String, available: String },
+    CpuFeaturesMissing { missing: Vec<String> },
     BackendNotSupported { backend: NativeRuntimeBackendKind },
     CudaProfileMissing,
     CudaToolkitMajorMismatch { required: u32, installed: Vec<u32> },
@@ -77,6 +78,11 @@ impl std::fmt::Display for CandidateRejection {
             } => write!(
                 f,
                 "glibc too old: runtime requires glibc {required}, host has glibc {available}; use a runtime built for this Linux distribution or upgrade glibc"
+            ),
+            Self::CpuFeaturesMissing { missing } => write!(
+                f,
+                "CPU features missing: the runtime is compiled for {}, which this machine lacks",
+                missing.join(", ").to_uppercase()
             ),
             Self::BackendNotSupported { backend } => {
                 write!(f, "backend {backend} is not supported on this host")
@@ -550,6 +556,9 @@ fn evaluate_artifact(
             available: available_text.to_string(),
         });
     }
+    if let Err(missing) = artifact.platform.cpu_variant(profile.cpu_features.as_ref()) {
+        reasons.push(CandidateRejection::CpuFeaturesMissing { missing });
+    }
     if !profile.supports_flavor(&artifact.backend.kind) {
         reasons.push(CandidateRejection::BackendNotSupported {
             backend: artifact.backend.kind.clone(),
@@ -821,6 +830,7 @@ mod tests {
                 arch: "x86_64".to_string(),
                 target: None,
                 min_glibc: None,
+                cpu_variants: Vec::new(),
             },
             backend,
             rank: 0,
@@ -847,6 +857,7 @@ mod tests {
             arch: "x86_64".to_string(),
             target_triple: None,
             glibc_version: None,
+            cpu_features: None,
             available_flavors: BTreeSet::from([
                 NativeRuntimeBackendKind::Cpu,
                 NativeRuntimeBackendKind::Cuda,

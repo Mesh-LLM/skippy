@@ -149,6 +149,18 @@ pub struct RejectedCandidate {
     pub reasons: Vec<CandidateRejection>,
 }
 
+impl RejectedCandidate {
+    /// What this machine's CPU lacks, if the candidate fits apart from that.
+    pub fn missing_cpu_features(&self) -> Option<String> {
+        match self.reasons.as_slice() {
+            [reason @ CandidateRejection::CpuFeaturesMissing { .. }] => {
+                Some(format!("native runtime {}: {reason}", self.id))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl NativeRuntimeResolutionError {
     /// The merged catalog listed nothing at all.
     pub(crate) fn empty_catalog(
@@ -186,6 +198,11 @@ impl NativeRuntimeResolutionError {
                 "no native runtime candidate applies to this host and selection ({} set aside)",
                 set_aside.len()
             )
+        } else if let Some(reason) = candidates
+            .iter()
+            .find_map(RejectedCandidate::missing_cpu_features)
+        {
+            format!("no compatible native runtime: {reason}")
         } else {
             format!(
                 "no compatible native runtime: {} candidate(s) rejected, {} set aside",
@@ -666,6 +683,7 @@ mod tests {
                 arch: profile.arch,
                 target: profile.target_triple,
                 min_glibc: None,
+                cpu_variants: Vec::new(),
             },
             backend: skippy_native_runtime::NativeRuntimeBackend::cpu(),
             rank: 0,

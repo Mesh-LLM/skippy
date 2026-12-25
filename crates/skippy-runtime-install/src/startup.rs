@@ -1,9 +1,11 @@
 //! Local native-runtime selection shared by standalone and embedded startup.
 
+use crate::RejectedCandidate;
 use anyhow::Result;
 use skippy_native_runtime::{
     HostRuntimeProfile, InstalledNativeRuntime, NativeRuntimeLoadPlan, RuntimeSelection,
-    has_startup_compatibility_metadata, select_native_runtime_from_artifacts,
+    evaluate_native_runtime_artifact, has_startup_compatibility_metadata,
+    select_native_runtime_from_artifacts,
 };
 
 /// Select a verified local bundle/cache entry for an explicit runtime contract.
@@ -48,5 +50,31 @@ pub fn select_local_native_runtime<'a>(
         runtime.release_version == selected_release
             && runtime.native_runtime_id == candidate.artifact.native_runtime_id()
             && runtime.manifest.runtime.skippy_abi == candidate.artifact.skippy_abi
+    })
+}
+
+/// Why [`select_local_native_runtime`] found nothing, if a runtime fits apart
+/// from this machine's CPU: that runtime and the features the CPU lacks.
+pub fn missing_cpu_features(
+    runtimes: &[InstalledNativeRuntime],
+    profile: &HostRuntimeProfile,
+    release: &str,
+    required_abi: Option<&str>,
+    selection: &RuntimeSelection,
+) -> Option<String> {
+    runtimes.iter().find_map(|runtime| {
+        let runtime = &runtime.manifest.runtime;
+        RejectedCandidate {
+            id: runtime.id.clone(),
+            reasons: evaluate_native_runtime_artifact(
+                runtime,
+                profile,
+                release,
+                required_abi,
+                selection,
+            )
+            .rejection_reasons,
+        }
+        .missing_cpu_features()
     })
 }

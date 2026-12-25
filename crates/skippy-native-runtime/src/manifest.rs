@@ -1,4 +1,4 @@
-use crate::NativeRuntimeBackend;
+use crate::{CpuVariant, NativeRuntimeBackend};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,6 +24,10 @@ pub struct NativeRuntimePlatform {
     /// Lowest glibc major.minor version required by packaged Linux ELF files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_glibc: Option<String>,
+    /// Builds of the CPU library in this runtime, the one to prefer first.
+    /// Empty when the manifest doesn't say what the runtime needs of the CPU.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cpu_variants: Vec<CpuVariant>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -72,6 +76,14 @@ impl NativeRuntimeArtifact {
     pub fn release_version_or<'a>(&'a self, fallback: &'a str) -> &'a str {
         self.release_version.as_deref().unwrap_or(fallback)
     }
+
+    /// Every library a load plan can name, on any CPU.
+    fn loadable_libraries(&self) -> impl Iterator<Item = &String> {
+        let variants = self.platform.cpu_variants.iter();
+        self.libraries
+            .iter()
+            .chain(variants.flat_map(|variant| variant.libraries.values()))
+    }
 }
 
 impl NativeRuntimeManifest {
@@ -91,7 +103,7 @@ impl NativeRuntimeManifest {
             .with_context(|| format!("create native runtime dir {}", dir.display()))?;
         let mut manifest = self.clone();
         if manifest.runtime.files.is_empty() {
-            for library in &manifest.runtime.libraries {
+            for library in self.runtime.loadable_libraries() {
                 let path = checked_runtime_path(dir, library)?;
                 manifest
                     .runtime
@@ -125,7 +137,7 @@ impl NativeRuntimeManifest {
                 self.runtime.id
             );
         }
-        for library in &self.runtime.libraries {
+        for library in self.runtime.loadable_libraries() {
             if !self.runtime.files.contains_key(library) {
                 bail!(
                     "native runtime artifact {} library {} is missing a file checksum",
@@ -218,6 +230,17 @@ fn validate_artifact(artifact: &NativeRuntimeArtifact) -> Result<()> {
             "native runtime artifact {} must declare at least one library",
             artifact.id
         );
+    }
+    for variant in &artifact.platform.cpu_variants {
+        for (listed, replacement) in &variant.libraries {
+            validate_runtime_path(replacement)?;
+            if !artifact.libraries.contains(listed) {
+                bail!(
+                    "native runtime artifact {} has a CPU variant of {listed}, which is not one of its libraries",
+                    artifact.id
+                );
+            }
+        }
     }
     for (path, checksum) in artifact.files.iter().chain(&artifact.tools) {
         validate_runtime_path(path)?;
@@ -481,6 +504,7 @@ mod tests {
                     arch: "x86_64".to_string(),
                     target: None,
                     min_glibc: None,
+                    cpu_variants: Vec::new(),
                 },
                 backend: NativeRuntimeBackend::cpu(),
                 rank: 0,
@@ -664,6 +688,7 @@ mod tests {
                     arch: "x86_64".to_string(),
                     target: None,
                     min_glibc: None,
+                    cpu_variants: Vec::new(),
                 },
                 backend: NativeRuntimeBackend::cpu(),
                 rank: 0,
@@ -703,6 +728,7 @@ mod tests {
                     arch: "x86_64".to_string(),
                     target: None,
                     min_glibc: None,
+                    cpu_variants: Vec::new(),
                 },
                 backend: NativeRuntimeBackend::cuda(12, vec!["sm_90".to_string()]),
                 rank: 0,
@@ -788,6 +814,7 @@ mod tests {
                 arch: "x86_64".to_string(),
                 target: None,
                 min_glibc: None,
+                cpu_variants: Vec::new(),
             },
             backend: NativeRuntimeBackend::cpu(),
             rank: 0,
@@ -878,6 +905,7 @@ mod tests {
                     arch: "x86_64".to_string(),
                     target: None,
                     min_glibc: None,
+                    cpu_variants: Vec::new(),
                 },
                 backend: crate::NativeRuntimeBackend::cpu(),
                 rank: 0,
