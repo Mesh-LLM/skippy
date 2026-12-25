@@ -11,6 +11,7 @@ use std::time::Instant;
 use crate::frontend::util::openai_backend_error;
 
 mod dflash;
+pub(super) mod draft_cache;
 mod recurrent_rollback;
 mod standalone;
 mod suffix;
@@ -241,8 +242,8 @@ impl SpeculativeDecodeConfig {
         {
             bail!("draft acceptance threshold and split probability must be within 0.0..=1.0");
         }
-        skippy_runtime::parse_cache_type(&self.draft_cache_type_k)?;
-        skippy_runtime::parse_cache_type(&self.draft_cache_type_v)?;
+        draft_cache::parse_type(&self.draft_cache_type_k)?;
+        draft_cache::parse_type(&self.draft_cache_type_v)?;
         if self.verify_window.runahead_max_tokens > MAX_VERIFY_WINDOW_RUNAHEAD_TOKENS {
             bail!(
                 "verify window runahead_max_tokens must not exceed {MAX_VERIFY_WINDOW_RUNAHEAD_TOKENS}"

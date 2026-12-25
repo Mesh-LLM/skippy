@@ -37,6 +37,63 @@ fn serve_rejects_an_explicit_checkpoint_before_resolving_it() {
 }
 
 #[test]
+fn receipt_rejects_residency_before_model_resolution() {
+    for residency in [
+        &["--on-demand"][..],
+        &["--residency-budget-bytes", "1073741824"][..],
+        &["--idle-evict-secs", "60"][..],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .env("HF_ENDPOINT", "http://127.0.0.1:1")
+            .args([
+                "--output",
+                "jsonl",
+                "serve",
+                "--model",
+                "owner/repo",
+                "--native-startup-receipt",
+            ])
+            .args(residency)
+            .output()
+            .unwrap();
+        let event = terminal_jsonl_error(&output);
+        let error = event["data"]["message"].as_str().unwrap();
+        assert!(error.contains("one eagerly loaded local model"), "{error}");
+    }
+}
+
+#[test]
+fn receipt_rejects_non_llama_backends_before_loading() {
+    let temp = tempfile::tempdir().unwrap();
+    let onnx = temp.path().join("mobilenetv2-12.onnx");
+    std::fs::write(&onnx, b"fixture").unwrap();
+    let whisper = temp.path().join("whisper.bin");
+    let header: [u32; 11] = [0x6767_6d6c, 51_864, 1500, 512, 8, 6, 448, 512, 8, 6, 80];
+    let bytes: Vec<_> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+    std::fs::write(&whisper, bytes).unwrap();
+
+    for (path, backend) in [(onnx, "ONNX"), (whisper, "Whisper")] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_skippy"))
+            .args([
+                "--output",
+                "jsonl",
+                "serve",
+                "--native-startup-receipt",
+                "--model-path",
+            ])
+            .arg(path)
+            .output()
+            .unwrap();
+        let event = terminal_jsonl_error(&output);
+        let error = event["data"]["message"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("unavailable for {backend} serving")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn effective_serving_config_is_json_without_loading_a_runtime_or_model() {
     let temp = tempfile::tempdir().unwrap();
     let config = temp.path().join("stage.json");
@@ -222,6 +279,16 @@ fn jsonl_error_is_terminal_versioned_event() {
         .args(["--output", "jsonl", "serve"])
         .output()
         .unwrap();
+    let event = terminal_jsonl_error(&output);
+    assert!(
+        event["data"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("provide --model")
+    );
+}
+
+fn terminal_jsonl_error(output: &std::process::Output) -> serde_json::Value {
     assert!(!output.status.success());
     assert!(output.stderr.is_empty());
     let lines = output
@@ -234,12 +301,7 @@ fn jsonl_error_is_terminal_versioned_event() {
     assert_eq!(event["schema_version"], 1);
     assert_eq!(event["sequence"], lines.len());
     assert_eq!(event["type"], "error");
-    assert!(
-        event["data"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("provide --model")
-    );
+    event
 }
 
 #[test]

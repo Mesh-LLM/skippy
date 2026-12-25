@@ -121,6 +121,9 @@ pub enum StageTransport {
 
 #[derive(Parser)]
 pub struct ServeCommandArgs {
+    /// Emit a native allocation and layer-placement receipt before readiness for one eagerly loaded llama model with JSONL output.
+    #[arg(long)]
+    pub native_startup_receipt: bool,
     /// Serving settings (TOML) for one model or a list of local models.
     #[arg(long)]
     pub settings: Option<PathBuf>,

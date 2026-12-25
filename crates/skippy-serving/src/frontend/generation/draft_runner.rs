@@ -1,4 +1,5 @@
 use crate::SpeculativeDecodeConfig;
+use crate::frontend::speculative::draft_cache;
 use crate::runtime_state::RuntimeState;
 use crate::runtime_state::panic_recovery::lock_runtime;
 use anyhow::Context;
@@ -360,8 +361,8 @@ pub(in crate::frontend) fn draft_runtime_config(
                 .as_ref()
                 .map(|device| device.backend_device.clone())
         }),
-        cache_type_k: skippy_runtime::parse_cache_type(&speculative.draft_cache_type_k)?,
-        cache_type_v: skippy_runtime::parse_cache_type(&speculative.draft_cache_type_v)?,
+        cache_type_k: draft_cache::parse_type(&speculative.draft_cache_type_k)?,
+        cache_type_v: draft_cache::parse_type(&speculative.draft_cache_type_v)?,
         flash_attn_type: RuntimeFlashAttentionType::Auto,
         load_mode: RuntimeLoadMode::RuntimeSlice,
         projector_path: None,

@@ -19,6 +19,7 @@ mod runtime;
 mod serve;
 mod serve_settings;
 mod speech;
+mod startup_receipt;
 mod tuning;
 
 use anyhow::Context;
@@ -60,7 +61,9 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run_application(cli: Cli, startup_warnings: Vec<String>) -> std::process::ExitCode {
-    let native_logs = Arc::new(native_logging::NativeDiagnostics::new(cli.debug));
+    let capture = matches!(&cli.command, Command::Serve(args) if args.native_startup_receipt)
+        .then(|| Arc::new(startup_receipt::StartupCapture::new()));
+    let native_logs = Arc::new(native_logging::NativeDiagnostics::new(cli.debug, capture));
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -154,6 +157,11 @@ async fn run_command(cli: Cli, native_logs: Arc<native_logging::NativeDiagnostic
     ) {
         runtime::prepare_native_runtime(&native_options, automatic_runtime).await?;
     }
+    let startup_receipt = native_logs.startup_receipt();
+    // The serve path loads the native runtime later, inside `serve`; keep a handle so the log
+    // callbacks can be installed once that load has happened.
+    #[cfg(feature = "dynamic-native-runtime")]
+    let native_logs_for_serve = native_logs.clone();
     skippy_runtime::logging::set_native_log_sink(native_logs);
     match cli.command {
         Command::Doctor { device_inventory } => runtime::doctor(&native_options, device_inventory),
@@ -182,10 +190,15 @@ async fn run_command(cli: Cli, native_logs: Arc<native_logging::NativeDiagnostic
                 #[cfg(feature = "dynamic-native-runtime")]
                 if needs_native_runtime {
                     runtime::prepare_native_runtime(&native_options, automatic_runtime).await?;
+                    // Installing the sink before the native libraries are loaded does nothing:
+                    // the callbacks can only be set on a loaded library. Install again now that
+                    // serving has loaded it, so native logs reach the diagnostic buffer and the
+                    // startup receipt instead of going raw to stderr.
+                    skippy_runtime::logging::set_native_log_sink(native_logs_for_serve);
                 }
                 Ok(())
             };
-            let served = serve::run(*args, prepare_native).await;
+            let served = serve::run(*args, prepare_native, startup_receipt).await;
             session.finish(served.is_ok());
             skippy_serving::telemetry::finish_process_telemetry();
             served

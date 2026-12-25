@@ -70,3 +70,4 @@
 0070-models-pass-inkling-prompt-taps-to-metal.patch
 0071-models-vectorize-dense-prompt-position-inputs.patch
 0072-models-batch-reclaimed-kv-cache-ranges.patch
+0073-feat-kv-add-turbo4-value-cache-precision-on-metal.patch
