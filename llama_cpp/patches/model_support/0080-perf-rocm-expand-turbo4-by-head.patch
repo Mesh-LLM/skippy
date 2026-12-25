@@ -1,0 +1,50 @@
+From 32966c5febf59d037e7ac5b8adc5ce5ac3639294 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Tue, 22 Dec 2026 02:16:15 +0000
+Subject: [PATCH] perf(rocm): expand Turbo4 attention rows by head
+
+---
+ ggml/src/ggml-cuda/fattn-common.cuh | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-cuda/fattn-common.cuh b/ggml/src/ggml-cuda/fattn-common.cuh
+index 4b5e1fd..ba2890a 100644
+--- a/ggml/src/ggml-cuda/fattn-common.cuh
++++ b/ggml/src/ggml-cuda/fattn-common.cuh
+@@ -1377,6 +1377,15 @@ void launch_fattn(
+     const int cc  = ggml_cuda_info().devices[id].cc;
+     const int nsm = ggml_cuda_info().devices[id].nsm;
+ 
++#ifdef GGML_USE_HIP
++    // Put successive rows of each expanded KV head together for tile loads.
++    const bool expand_head_major = GGML_CUDA_CC_IS_RDNA(cc) && need_f16_K && need_f16_V &&
++        K->type == GGML_TYPE_Q8_0 && V->type == GGML_TYPE_TURBO4_0 &&
++        K->nb[1] > K->nb[2] && V->nb[1] > V->nb[2];
++#else
++    constexpr bool expand_head_major = false;
++#endif
++
+     const ggml_cuda_flash_attn_ext_f16_extra_data f16_extra =
+         ggml_cuda_flash_attn_ext_get_f16_extra_data(KQV, need_f16_K, need_f16_V);
+ 
+@@ -1400,7 +1409,7 @@ void launch_fattn(
+ 
+         GGML_ASSERT(f16_extra.K != 0);
+         half * K_f16 = (half *) f16_extra.K;
+-        if (ggml_is_contiguously_allocated(K)) {
++        if (!expand_head_major && ggml_is_contiguously_allocated(K)) {
+             to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(K->type);
+             to_fp16(K_data, K_f16, ggml_nelements(K), main_stream);
+ 
+@@ -1434,7 +1443,7 @@ void launch_fattn(
+ 
+             GGML_ASSERT(f16_extra.V != 0);
+             half * V_f16 = (half *) f16_extra.V;
+-            if (ggml_is_contiguously_allocated(V)) {
++            if (!expand_head_major && ggml_is_contiguously_allocated(V)) {
+                 to_fp16_cuda_t to_fp16 = ggml_get_to_fp16_cuda(V->type);
+                 to_fp16(V_data, V_f16, ggml_nelements(V), main_stream);
+                 V_data = (char *) V_f16;
+-- 
+2.43.0
+
