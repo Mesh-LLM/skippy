@@ -282,32 +282,34 @@ impl StageOpenAiBackend {
             .iter()
             .map(|message| chat_message_generation_value(message, marker, &mut media))
             .collect::<InferenceResult<Vec<_>>>()?;
-        let messages_json = serde_json::to_string(&template_messages).map_err(|error| {
-            InferenceError::invalid_request(format!("serialize messages: {error}"))
-        })?;
         // Short-lock reader pattern: clone the immutable reader and run the
         // template FFI on it, so template rendering never waits behind
         // decode's hold of the runtime mutex (and vice versa).
         let reader = self.model_reader();
-        let result = reader
-            .apply_chat_template_json(
-                &messages_json,
-                ChatTemplateJsonOptions {
-                    add_assistant: options.add_assistant,
-                    enable_thinking: options.enable_thinking,
-                    reasoning_format: options.reasoning_format,
-                    chat_template_kwargs: tool_inputs.chat_template_kwargs.clone(),
-                    tools_json: tool_inputs.tools_json.clone(),
-                    tool_choice_json: tool_inputs.tool_choice_json.clone(),
-                    parallel_tool_calls: request.parallel_tool_calls.unwrap_or(true),
-                    chat_template: options.chat_template.clone(),
-                    use_jinja: options.use_jinja,
-                    grammar: options.grammar.clone(),
-                    json_schema: options.json_schema.clone(),
-                    skip_chat_parsing: options.skip_chat_parsing,
-                },
-            )
-            .map_err(openai_backend_error)?;
+        let result = render_with_null_content_retry(template_messages, |messages| {
+            let messages_json = serde_json::to_string(messages).map_err(|error| {
+                InferenceError::invalid_request(format!("serialize messages: {error}"))
+            })?;
+            reader
+                .apply_chat_template_json(
+                    &messages_json,
+                    ChatTemplateJsonOptions {
+                        add_assistant: options.add_assistant,
+                        enable_thinking: options.enable_thinking,
+                        reasoning_format: options.reasoning_format,
+                        chat_template_kwargs: tool_inputs.chat_template_kwargs.clone(),
+                        tools_json: tool_inputs.tools_json.clone(),
+                        tool_choice_json: tool_inputs.tool_choice_json.clone(),
+                        parallel_tool_calls: request.parallel_tool_calls.unwrap_or(true),
+                        chat_template: options.chat_template.clone(),
+                        use_jinja: options.use_jinja,
+                        grammar: options.grammar.clone(),
+                        json_schema: options.json_schema.clone(),
+                        skip_chat_parsing: options.skip_chat_parsing,
+                    },
+                )
+                .map_err(openai_backend_error)
+        })?;
         crate::grammar_bounds::check_chat_metadata_grammar(&result.metadata_json)
             .map_err(InferenceError::invalid_request)?;
         Ok(RenderedChatPrompt {
@@ -526,6 +528,34 @@ pub(super) fn parse_emulated_chat_output(
         reasoning_content: None,
         tool_calls,
     })
+}
+
+/// Renders `messages`, and once more with `""` in place of each null `content`
+/// when the first render fails. An assistant message that only calls tools has
+/// a null `content`, and some templates read it as text. The others see it
+/// unchanged, since a template may tell null from an empty string. When both
+/// renders fail, the error is the one for the messages as sent.
+pub(super) fn render_with_null_content_retry<T>(
+    mut messages: Vec<Value>,
+    mut render: impl FnMut(&[Value]) -> InferenceResult<T>,
+) -> InferenceResult<T> {
+    let first = match render(&messages) {
+        Ok(rendered) => return Ok(rendered),
+        Err(error) => error,
+    };
+    let mut replaced = false;
+    for content in messages
+        .iter_mut()
+        .filter_map(|message| message.get_mut("content"))
+        .filter(|content| content.is_null())
+    {
+        *content = Value::String(String::new());
+        replaced = true;
+    }
+    if !replaced {
+        return Err(first);
+    }
+    render(&messages).map_err(|_| first)
 }
 
 /// The text a `prefill_assistant` request asks the model to continue: the
