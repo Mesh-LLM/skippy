@@ -302,6 +302,12 @@ fn a_zero_budget_does_not_let_the_reasoning_open_again() {
         assert!(!pass(rule, &Forcing::Free, 1), "{rule:?}");
     }
 
+    // the verdict says that the budget is why, since the logits do not show it
+    let verdict =
+        |sampled| judge_position(&TokenRule::Greedy, &forcing, 6, &logits, sampled).unwrap();
+    assert!(verdict(START).masked && verdict(START).margin > 0.0);
+    assert!(!verdict(1).masked && !verdict(2).masked);
+
     // the first block may open, and a budget lets another one open
     let first = json!({ "start": "<think>", "ends": ["</think>"] });
     let turn = receipt(&statement(0, first), &[1, START, END[0], END[1], 2]);

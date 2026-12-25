@@ -478,6 +478,9 @@ pub struct PositionVerdict {
     /// The token the turn's reasoning budget forced here, when it forced
     /// one: the sampled token must be it, whatever the logits.
     pub forced: Option<i32>,
+    /// The turn's reasoning budget took the sampled token out of the
+    /// candidates: the token fails, whatever the logits.
+    pub masked: bool,
     /// Whether the token passed its judgement on the logits the node
     /// opened, whatever the check of those logits found. The node signed
     /// them, so a token they refuse is a defect anyone can see.
@@ -536,6 +539,7 @@ pub fn judge(position: u32, logits: &[f64], sampled: i32) -> Result<PositionVerd
         logits: None,
         draw: None,
         forced: None,
+        masked: false,
         token_pass: pass,
         pass,
     })
@@ -581,7 +585,9 @@ fn judge_forced(
             return judge_with(rule, position, logits, sampled);
         }
         let rule = rule.clone().without(Ok(masked));
-        return judge_with(&rule, position, logits, sampled);
+        let mut verdict = judge_with(&rule, position, logits, sampled)?;
+        verdict.masked = masked.contains(&sampled);
+        return Ok(verdict);
     };
     let mut verdict = judge(position, logits, sampled)?;
     verdict.pass = sampled == forced;
