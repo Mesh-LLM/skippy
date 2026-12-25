@@ -208,7 +208,8 @@ class ProductContract(unittest.TestCase):
         native.mkdir(parents=True)
         (native / "libskippy.so").write_bytes(b"native runtime")
         ci_artifacts.write_json(native / "manifest.json", {
-            "runtime": {"platform": {"os": "linux", "arch": "x86_64"},
+            "runtime": {"platform": {"os": "linux", "arch": "x86_64",
+                                     "cpu_variants": [{"features": ["avx", "sse4.2"]}]},
                         "backend": {"kind": "cpu"}},
         })
         if kwargs.get("overrides", {}).get("SKIPPY_NATIVE_RUNTIME_ARCHIVE", "1") != "0":

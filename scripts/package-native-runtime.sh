@@ -490,7 +490,7 @@ collect_runtime_libraries() {
     pattern="$(library_pattern)"
     primary_names="$(primary_library_names | tr '\n' ' ')"
     find "$LLAMA_STAGE_BUILD_DIR" \( -type f -o -type l \) -name "$pattern" \
-        ! -path '*/CMakeFiles/*' \
+        ! -path '*/CMakeFiles/*' ! -path "$LLAMA_STAGE_BUILD_DIR/cpu-avx/*" \
         | sort \
         | awk -v primary_names="$primary_names" '
             BEGIN {
@@ -722,6 +722,9 @@ rewrite_linux_runtime_paths() {
         library="$stage_dir/$rel_path"
         set_linux_runpath "\$ORIGIN" "$library"
     done
+    if [[ -n "$cpu_avx_library" ]]; then
+        set_linux_runpath "\$ORIGIN/../lib" "$stage_dir/$cpu_avx_library"
+    fi
 }
 
 if [[ -z "$TARGET_TRIPLE" ]]; then
@@ -762,6 +765,7 @@ if [[ "$BUILD" == "1" ]]; then
         LLAMA_STAGE_BUILD_DIR="$LLAMA_STAGE_BUILD_DIR" \
         "$SCRIPT_DIR/build-llama.sh"
 fi
+LLAMA_STAGE_BUILD_DIR="${LLAMA_STAGE_BUILD_DIR%/}"
 
 platform="$(target_platform "$TARGET_TRIPLE")"
 runtime_os="$(target_runtime_os "$TARGET_TRIPLE")"
@@ -806,6 +810,22 @@ for library in "${runtime_libraries[@]}"; do
     library_paths+=("lib/$name")
 done
 linux_relocatable_library_paths=("${library_paths[@]}")
+
+# What each build of ggml's CPU library needs of an x86-64 CPU stands in its
+# CMake cache. The build for older CPUs has the same file names, so it gets its
+# own folder. The manifest says when to load it in place of the one in lib/.
+cpu_avx_library=""
+cpu_build_caches=()
+if [[ "$runtime_arch" == x86_64 && -f "$LLAMA_STAGE_BUILD_DIR/CMakeCache.txt" ]]; then
+    cpu_build_caches+=("$LLAMA_STAGE_BUILD_DIR/CMakeCache.txt")
+    if [[ -d "$LLAMA_STAGE_BUILD_DIR/cpu-avx" ]]; then
+        cpu_build_caches+=("$LLAMA_STAGE_BUILD_DIR/cpu-avx/CMakeCache.txt")
+        library="$(find "$LLAMA_STAGE_BUILD_DIR/cpu-avx" -type f \( -name 'libggml-cpu.so*' -o -name '*ggml-cpu.dll' \) -print -quit)"
+        cpu_avx_library="cpu-avx/$(basename "$library")"
+        mkdir "$stage_dir/cpu-avx"
+        cp "$library" "$stage_dir/$cpu_avx_library"
+    fi
+fi
 
 build_gpu_benchmark_tool
 build_model_package_tool
@@ -873,17 +893,26 @@ if [[ "$runtime_os" == "windows" ]]; then
     "${SKIPPY_PYTHON:-python3}" "$SCRIPT_DIR/native-inspect.py" windows-runtime-deps collect \
         --lib-dir "$stage_dir/lib" \
         --scan-dir "$stage_dir/tools" \
+        --scan-dir "$stage_dir/cpu-avx" \
         "${dependency_args[@]}"
     copy_windows_rocm_kernel_libraries "$stage_dir/lib"
 
+    # Dependencies come first: Windows doesn't search lib/ for those of the
+    # library in cpu-avx/, but takes them when they are loaded already.
+    built_names="$(printf '%s\n' "${runtime_libraries[@]##*/}")"
     library_paths=()
+    built_paths=()
     while IFS= read -r library; do
         name="$(basename "$library")"
-        if [[ "$name" != "$primary_name" ]]; then
+        if [[ "$name" == "$primary_name" ]]; then
+            continue
+        elif grep -Fxq "$name" <<< "$built_names"; then
+            built_paths+=("lib/$name")
+        else
             library_paths+=("lib/$name")
         fi
     done < <(find "$stage_dir/lib" -maxdepth 1 -type f -name '*.dll' | sort)
-    library_paths+=("lib/$primary_name")
+    library_paths+=("${built_paths[@]}" "lib/$primary_name")
 fi
 
 collect_linux_cuda_dependencies
@@ -931,7 +960,10 @@ manifest_args+=(--)
 if [[ "${#license_paths[@]}" -gt 0 ]]; then
     manifest_args+=("${license_paths[@]}")
 fi
-manifest_args+=(-- "${linux_relocatable_library_paths[@]}")
+manifest_args+=(-- "${linux_relocatable_library_paths[@]}" --)
+if [[ "${#cpu_build_caches[@]}" -gt 0 ]]; then
+    manifest_args+=("${cpu_build_caches[@]}")
+fi
 
 "${SKIPPY_PYTHON:-python3}" "$SCRIPT_DIR/native-manifest.py" --schema-v2 "${manifest_args[@]}"
 if [[ -n "$llama_stage_target" ]]; then

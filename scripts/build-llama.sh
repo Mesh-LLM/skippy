@@ -243,6 +243,9 @@ required_dynamic_libraries_exist() {
 required_outputs_exist() {
   if [[ "$LLAMA_LINK_MODE" == "dynamic" ]]; then
     required_dynamic_libraries_exist || return 1
+    if [[ -n "$CPU_AVX_BUILD_DIR" ]]; then
+      [[ -n "$(find "$CPU_AVX_BUILD_DIR" \( -name libggml-cpu.so -o -name '*ggml-cpu.dll' \) -print -quit 2>/dev/null)" ]] || return 1
+    fi
   else
     required_static_archives_exist || return 1
   fi
@@ -263,6 +266,8 @@ if [[ -z "${LLAMA_BUILD_DIR:-}" ]]; then
     LLAMA_BUILD_DIR="$(default_build_dir_for_backend)"
   fi
 fi
+
+LLAMA_BUILD_DIR="${LLAMA_BUILD_DIR%/}"
 
 if [[ "$PRINT_BUILD_DIR" == "1" ]]; then
   printf '%s\n' "$LLAMA_BUILD_DIR"
@@ -298,12 +303,23 @@ if [[ -z "$SCCACHE_BIN" ]] && command -v sccache >/dev/null 2>&1; then
   SCCACHE_BIN="$(command -v sccache)"
 fi
 
+# ggml's CPU library is compiled for AVX2 and what comes with it. A packaged
+# x86-64 runtime carries a second build of that one library, for CPUs that stop
+# at AVX. It gets a folder of its own in the build directory, which the package
+# leaves out when it collects the usual libraries.
+GGML_NATIVE="${LLAMA_STAGE_GGML_NATIVE:-${SKIPPY_GGML_NATIVE:-OFF}}"
+CPU_AVX_BUILD_DIR=""
+if [[ "$LLAMA_LINK_MODE" == dynamic && "$GGML_NATIVE" == OFF && -z "$LLAMA_STAGE_TARGET" &&
+      "$(uname -s)" != Darwin && "$(uname -m)" == x86_64 ]]; then
+  CPU_AVX_BUILD_DIR="$LLAMA_BUILD_DIR/cpu-avx"
+fi
+
 CMAKE_ARGS=(
   -S "$LLAMA_WORKDIR"
   -B "$LLAMA_BUILD_DIR"
   -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
   -DBUILD_SHARED_LIBS="$(if [[ "$LLAMA_LINK_MODE" == "dynamic" ]]; then echo ON; else echo OFF; fi)"
-  -DGGML_NATIVE="${LLAMA_STAGE_GGML_NATIVE:-${SKIPPY_GGML_NATIVE:-OFF}}"
+  -DGGML_NATIVE="$GGML_NATIVE"
   -DLLAMA_OPENSSL=OFF
   -DLLAMA_BUILD_EXAMPLES=OFF
   -DLLAMA_BUILD_SERVER="$LLAMA_BUILD_SERVER"
@@ -542,7 +558,7 @@ CURRENT_BUILD_STAMP="$(
   printf 'link-mode=%s\n' "$LLAMA_LINK_MODE"
   printf 'toolchain-epoch=%s\n' "${SKIPPY_LLAMA_TOOLCHAIN_EPOCH:-local}"
   printf 'build-type=%s\n' "${CMAKE_BUILD_TYPE:-Release}"
-  printf 'ggml-native=%s\n' "${LLAMA_STAGE_GGML_NATIVE:-${SKIPPY_GGML_NATIVE:-OFF}}"
+  printf 'ggml-native=%s\n' "$GGML_NATIVE"
   printf 'cuda-architectures=%s\n' "${LLAMA_STAGE_CUDA_ARCHITECTURES:-${SKIPPY_CUDA_ARCHITECTURES:-}}"
   printf 'amdgpu-targets=%s\n' "${LLAMA_STAGE_AMDGPU_TARGETS:-${SKIPPY_AMDGPU_TARGETS:-}}"
   printf 'cuda-no-vmm=%s\n' "${GGML_CUDA_NO_VMM:-}"
@@ -672,6 +688,15 @@ if [[ "$LLAMA_STAGE_UPSTREAM_TESTS" == "ON" && ${#REQUESTED_TARGETS[@]} == 0 ]];
 else
   # Explicit targets add to the required ABI closure/probes without building every upstream executable.
   cmake --build "$LLAMA_BUILD_DIR" --config "${CMAKE_BUILD_TYPE:-Release}" --parallel "$(detect_jobs)" --target "${BUILD_TARGETS[@]}"
+fi
+
+rm -rf "$LLAMA_BUILD_DIR/cpu-avx"
+if [[ -n "$CPU_AVX_BUILD_DIR" ]]; then
+  # The later arguments win. No other library is built here, so no GPU toolkit is needed.
+  env -u SOURCE_DATE_EPOCH cmake "${CMAKE_ARGS[@]}" -B "$CPU_AVX_BUILD_DIR" \
+    -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF \
+    -DGGML_CUDA=OFF -DGGML_HIP=OFF -DGGML_VULKAN=OFF
+  cmake --build "$CPU_AVX_BUILD_DIR" --config "${CMAKE_BUILD_TYPE:-Release}" --parallel "$(detect_jobs)" --target ggml-cpu
 fi
 
 if [[ "$BUILD_ONLY" == "1" ]]; then
