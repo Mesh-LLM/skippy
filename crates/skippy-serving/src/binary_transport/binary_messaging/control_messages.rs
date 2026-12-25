@@ -43,25 +43,28 @@ pub(super) fn handle_stop(
     message: &StageWireMessage,
     session_key: &str,
     session_id: u64,
-    pending_prefill_replies: usize,
+    pending_prefill_replies: &mut usize,
     pending_reply_stats: &mut StageReplyStats,
     request_summary: &mut BinaryRequestSummary,
     async_forwarder: Option<&mut AsyncForwarder>,
     session_tracker: &mut ConnectionSessionTracker,
     return_channels: &mut SessionReturnChannels<'_>,
 ) -> Result<()> {
-    if pending_prefill_replies != 0 {
-        bail!("cannot stop with {pending_prefill_replies} deferred prefill replies");
-    }
     let mut stop_stats = std::mem::take(pending_reply_stats);
+    if let Some(forwarder) = async_forwarder {
+        forwarder
+            .flush()
+            .context("flush async forwards before stop")?;
+    }
+    drain_deferred_prefill_replies(
+        downstream.as_deref_mut(),
+        pending_prefill_replies,
+        &mut stop_stats,
+    )
+    .context("drain deferred replies before stop")?;
     request_summary.emit(telemetry, config, session_id, kv.map(|stage| stage.payload));
     *request_summary = BinaryRequestSummary::default();
     if let Some(downstream) = downstream.as_mut() {
-        if let Some(forwarder) = async_forwarder {
-            forwarder
-                .flush()
-                .context("flush async forwards before stop")?;
-        }
         write_stage_message_conditioned(&mut **downstream, message, downstream_wire_condition)
             .context("forward binary stop")?;
         let reply = recv_reply(&mut **downstream).context("stop downstream ACK")?;
@@ -449,4 +452,93 @@ pub(super) fn handle_prefix_cache_control(
     );
     telemetry.emit_debug("stage.binary_prefix_cache_control", attrs);
     send_reply_ack_with_stats(upstream, control_stats).context("prefix cache control ack")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::session_tracker::ConnectionSessionOwnership;
+    use super::*;
+    use crate::runtime_state::RuntimeState;
+    use crate::telemetry::TelemetryLevel;
+    use skippy_protocol::binary::read_stage_message;
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    fn socket_pair() -> Result<(TcpStream, TcpStream)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let near = TcpStream::connect(listener.local_addr()?)?;
+        let (far, _) = listener.accept()?;
+        for stream in [&near, &far] {
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        }
+        Ok((near, far))
+    }
+
+    #[test]
+    fn stop_drains_the_prefill_replies_a_middle_stage_deferred() -> Result<()> {
+        let config = StageConfig {
+            stage_index: 1,
+            layer_start: 1,
+            layer_end: 2,
+            ctx_size: 512,
+            lane_count: 1,
+            ..StageConfig::default()
+        };
+        let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
+        let runtime = RuntimeState::new_modelless_with_capacity_for_test(1, config.ctx_size);
+        let scheduler = IterationScheduler::new(
+            Arc::new(Mutex::new(runtime)),
+            &config,
+            1,
+            true,
+            None,
+            telemetry.clone(),
+        )?;
+        let (mut upstream, mut stage0) = socket_pair()?;
+        let (mut downstream, mut last_stage) = socket_pair()?;
+        // The last stage answers two prefill chunks, then the Stop.
+        for recorded_pages in [1, 2, 4] {
+            send_reply_ack_with_stats(
+                &mut last_stage,
+                StageReplyStats {
+                    kv_recorded_pages: recorded_pages,
+                    ..Default::default()
+                },
+            )?;
+        }
+        let mut tracker =
+            ConnectionSessionTracker::new(1, Arc::new(ConnectionSessionOwnership::default()));
+        tracker.touch("13")?;
+        let mut pending_prefill_replies = 2;
+
+        handle_stop(
+            &config,
+            &scheduler,
+            None,
+            &telemetry,
+            &mut upstream,
+            Some(&mut downstream),
+            WireCondition::new(0.0, None)?,
+            &StageWireMessage::stop_with_identity(11, 13),
+            "13",
+            13,
+            &mut pending_prefill_replies,
+            &mut StageReplyStats::default(),
+            &mut BinaryRequestSummary::default(),
+            None,
+            &mut tracker,
+            &mut SessionReturnChannels::new(None),
+        )?;
+
+        assert_eq!(pending_prefill_replies, 0);
+        assert_eq!(
+            read_stage_message(&mut last_stage, 0)?.kind,
+            WireMessageKind::Stop
+        );
+        let reply = recv_reply(&mut stage0)?;
+        assert_eq!(reply.kind, WireReplyKind::Ack);
+        assert_eq!(reply.stats.kv_recorded_pages, 7);
+        Ok(())
+    }
 }
