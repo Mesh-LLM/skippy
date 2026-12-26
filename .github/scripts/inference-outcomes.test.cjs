@@ -139,7 +139,8 @@ test('the controller re-runs an unjudged leg of an approved fork commit', async 
   const jobs = [job('admission', 'success'), job('ci / Clippy', 'success'),
     job('inference / qualification (a-split)', 'failure'), job('inference / summary', 'failure')];
   // A later run for another fork has the same head_sha, main.
-  const other = { id: 11, event: 'workflow_run', display_title: 'b'.repeat(40) };
+  const other = { id: 11, event: 'workflow_run', path: '.github/workflows/fork-native.yml',
+    display_title: 'b'.repeat(40) };
   const { calls, args } = harness({ jobs, fork, pulls: [pull(fork)], runs: [other] });
   assert.equal((await retry(args)).retried, true);
   assert.deepEqual(calls, [{ owner: 'o', repo: 'r', run_id: 10 }]);
