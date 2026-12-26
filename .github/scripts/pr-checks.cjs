@@ -4,7 +4,8 @@ const forkRuns = require('./pr-fork-runs.cjs');
 const validateAcceptance = require('./pr-acceptance.cjs');
 const { isDependabot } = require('./native-pr-author.cjs');
 const requireInferenceJobs = require('./pr-inference-checks.cjs');
-const { MAX_ATTEMPTS } = require('./inference-outcomes.cjs');
+const { MAX_ATTEMPTS, assess } = require('./inference-outcomes.cjs');
+const qualifies = new Set(['.github/workflows/inference.yml', '.github/workflows/fork-native.yml']);
 const workflowPath = run => run.path?.split('@')[0];
 const producerKey = run => `${run.workflow_id}:${run.event}`;
 const automaticPR = run => ['pull_request', 'pull_request_target'].includes(run.event);
@@ -68,7 +69,7 @@ module.exports = async function aggregate({ github, context, core, depot = false
             workflowPath(run) === '.github/workflows/pr-checks.yml' ||
             (run.pull_requests?.length && !run.pull_requests.some(p => p.number === pr.number))) continue;
         if (run.check_suite_id != null) producersBySuite.set(run.check_suite_id, run);
-        if (workflowPath(run) === '.github/workflows/inference.yml' && run.html_url &&
+        if (qualifies.has(workflowPath(run)) && run.html_url &&
             trustedInferenceStatus?.target_url === run.html_url) inferenceStatusProducer = run;
         const key = producerKey(run);
         if (!latest.has(key) || latest.get(key).id < run.id) latest.set(key, run);
@@ -82,10 +83,16 @@ module.exports = async function aggregate({ github, context, core, depot = false
         const requiredInference = path === '.github/workflows/inference.yml' && expected.get(path) === run.event;
         if (expected.get(path) === run.event) expected.delete(path);
         if (requiredFork) forkRun = run;
-        const awaitingRetry = requiredInference && run.conclusion === 'failure' &&
+        let awaitingRetry = (requiredInference || requiredFork) && run.conclusion === 'failure' &&
           run.run_attempt < MAX_ATTEMPTS && inferenceStatusProducer === run &&
           trustedInferenceStatus.state === 'pending' &&
           Date.parse(trustedInferenceStatus.created_at) >= Date.parse(run.run_started_at);
+        if (awaitingRetry && requiredFork) {
+          // The status is written before the other jobs of a fork run finish, and their failure stops the retry.
+          const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun,
+            { ...repo, run_id: run.id, filter: 'all', per_page: 100 });
+          awaitingRetry = assess(jobs, new Map(), run.run_attempt).retryable;
+        }
         if (run.status !== 'completed' || awaitingRetry) {
           pending = true;
           if (requiredInference) pendingInferenceRun = run;

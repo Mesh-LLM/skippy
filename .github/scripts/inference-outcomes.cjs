@@ -1,5 +1,6 @@
 const { existsSync, readdirSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
+const { source } = require('./pr-fork-runs.cjs');
 
 // A qualification run is retried only when every leg that did not pass was
 // stopped by the lab rather than judged. The candidate's own failures are
@@ -88,8 +89,23 @@ async function runJobs(github, repo, run) {
   return jobs.filter(job => (job.run_attempt ?? run.run_attempt) <= run.run_attempt);
 }
 
+// The same question for an approved fork run, whose title names the candidate:
+// its head_sha is main, which runs of other forks share. GitHub does not
+// associate a fork's commit with its open PR.
+async function forkSuperseded(github, repo, run) {
+  const candidate = source(run);
+  if (!candidate) return 'the run names no fork commit';
+  const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+    ...repo, workflow_id: run.workflow_id, created: `>=${run.created_at}`, per_page: 100 });
+  if (runs.some(other => other.id > run.id && source(other) === candidate)) return 'a newer run exists';
+  const pulls = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', per_page: 100 });
+  return pulls.some(pull => pull.head.sha === candidate && pull.head.repo?.id !== pull.base.repo.id)
+    ? '' : 'the PR head moved or the PR closed';
+}
+
 // Whether a newer run or PR head has already superseded this run's source.
 async function superseded(github, repo, run) {
+  if (run.event === 'workflow_run') return forkSuperseded(github, repo, run);
   const release = run.name === 'Release';
   if (release) {
     const { data: main } = await github.rest.git.getRef({ ...repo, ref: 'heads/main' });

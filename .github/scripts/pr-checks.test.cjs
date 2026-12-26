@@ -424,6 +424,23 @@ test('fork admission, CI gate and every protected inference job must actually su
   }
 });
 
+test('a fork run waiting for the lab stays pending, unless another of its jobs failed', async () => {
+  const url = 'https://github.com/Mesh-LLM/skippy/actions/runs/100';
+  const failed = (extra = {}) => forkRun({ conclusion: 'failure', html_url: url, run_started_at: '2026-12-23T03:15:35Z', ...extra });
+  const retry = { context: 'Inference qualification', state: 'pending', creator: { login: 'github-actions[bot]' },
+    target_url: url, created_at: '2026-12-23T03:42:00Z' };
+  const jobs = (...names) => forkJobs().map(job =>
+    names.some(name => job.name.startsWith(name)) ? { ...job, conclusion: 'failure' } : job);
+  const outage = jobs('inference / qualification', 'inference / summary');
+  const state = async options => (await evaluate({ ...forkOptions(), forkRuns: [failed()], statuses: [retry], jobs: outage, ...options })).state;
+  assert.equal(await state({}), 'pending');
+  assert.equal(await state({ jobs: jobs('inference / qualification', 'inference / summary', 'ci / CI') }), 'failure');
+  assert.equal(await state({ forkRuns: [failed({ run_attempt: 3 })] }), 'failure');
+  assert.equal(await state({ statuses: [{ ...retry, target_url: url + '0' }] }), 'failure');
+  assert.equal(await state({ statuses: [{ ...retry, creator: { login: 'someone' } }] }), 'failure');
+  assert.equal(await state({ statuses: [{ ...retry, state: 'failure' }] }), 'failure');
+});
+
 test('protected fork completion wakes the aggregate for the candidate, not main, and latest reruns govern', async () => {
   assert.equal((await evaluate({ ...forkOptions(), payload: { workflow_run: forkRun({ pull_requests: [] }) } })).state, 'success');
   assert.equal((await evaluate({ ...forkOptions(), forkRuns: [forkRun(), forkRun({ id: 101, conclusion: 'failure' })] })).state, 'failure');
