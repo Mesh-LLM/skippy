@@ -1,19 +1,14 @@
 use libloading::Library;
 use std::error::Error;
-use std::io;
 use std::path::Path;
 
 fn format_load_error(path: &Path, error: &libloading::Error) -> String {
-    let os_error = error
-        .source()
-        .and_then(|source| source.downcast_ref::<io::Error>());
-    match os_error {
-        Some(os_error) => format!(
-            "failed to load native runtime library {}: {} (OS error {}: {})",
+    match error.source() {
+        // The reason: the system message and its code on Windows, the text of
+        // `dlerror` elsewhere. `error` itself only names the call that failed.
+        Some(reason) => format!(
+            "failed to load native runtime library {}: {error}: {reason}",
             path.display(),
-            error,
-            os_error.raw_os_error().unwrap_or(0),
-            os_error,
         ),
         None => format!(
             "failed to load native runtime library {}: {} (OS error {})",
@@ -76,25 +71,24 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn load_error_includes_library_path_and_os_error() {
+    fn load_error_includes_library_path_and_the_reason() {
         let path = Path::new("skippy-missing-native-runtime.dll");
         let expected_error = match unsafe { Library::new(path) } {
             Ok(_) => panic!("unexpectedly loaded missing test library"),
             Err(error) => error,
         };
+        let reason = std::error::Error::source(&expected_error)
+            .expect("the system says why")
+            .to_string();
 
         let message =
             unsafe { super::load(path) }.expect_err("unexpectedly loaded missing test library");
         assert!(message.contains(path.to_string_lossy().as_ref()));
-        assert!(message.contains("OS error"));
         assert!(message.contains(&expected_error.to_string()));
-
-        if let Some(os_error) = std::error::Error::source(&expected_error)
-            .and_then(|source| source.downcast_ref::<std::io::Error>())
-            && let Some(code) = os_error.raw_os_error()
-        {
-            assert!(message.contains(&format!("OS error {code}")));
-        }
+        assert!(message.contains(&reason), "{message}");
+        // ERROR_MOD_NOT_FOUND
+        #[cfg(target_os = "windows")]
+        assert!(message.contains("os error 126"), "{message}");
     }
 
     #[cfg(not(target_os = "windows"))]
