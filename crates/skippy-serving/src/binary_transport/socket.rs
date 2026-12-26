@@ -27,6 +27,44 @@ pub(crate) fn downstream_source_ip(config: &StageConfig) -> Result<Option<IpAddr
     }
 }
 
+/// Whether a read would return at once: bytes have arrived, or the peer closed.
+///
+/// This never waits, unlike a read under a short timeout: Windows rounds that
+/// timeout up to its system timer, so 1 ms takes about 16.
+pub(crate) fn readable_now(stream: &TcpStream) -> io::Result<bool> {
+    #[cfg(unix)]
+    let ready = {
+        use std::os::fd::AsRawFd;
+        let mut fd = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `fd` is one valid entry, and `stream` keeps its socket open.
+        unsafe { libc::poll(&raw mut fd, 1, 0) }
+    };
+    #[cfg(windows)]
+    let ready = {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
+        let mut fd = WSAPOLLFD {
+            fd: stream.as_raw_socket() as usize,
+            events: POLLRDNORM,
+            revents: 0,
+        };
+        // SAFETY: `fd` is one valid entry, and `stream` keeps its socket open.
+        unsafe { WSAPoll(&raw mut fd, 1, 0) }
+    };
+    if ready >= 0 {
+        return Ok(ready > 0);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::Interrupted {
+        return Ok(false);
+    }
+    Err(error)
+}
+
 pub(crate) fn resolve_downstream_endpoint(
     endpoint: &str,
     source_ip: Option<IpAddr>,
