@@ -40,6 +40,40 @@ def glibc_floor(root, paths):
     return ".".join(map(str, max(versions))) if versions else None
 
 
+CPU_OPTIONS = {"GGML_SSE42": "sse4.2", "GGML_AVX": "avx", "GGML_AVX2": "avx2",
+               "GGML_BMI2": "bmi2", "GGML_FMA": "fma", "GGML_F16C": "f16c"}
+UNNAMED_CPU_OPTIONS = ("GGML_NATIVE", "GGML_AVX512", "GGML_AVX_VNNI", "GGML_AMX")
+
+
+def cpu_features(cache):
+    """The CPU features a CMake cache compiles ggml's CPU library for, or None if they have no name here."""
+    options = {name: value.upper() in {"ON", "1", "TRUE", "YES"} for name, value in
+               re.findall(r"^(GGML_\w+):BOOL=(\w+)", Path(cache).read_text(encoding="utf-8"), re.M)}
+    if any(enabled and name.startswith(UNNAMED_CPU_OPTIONS) for name, enabled in options.items()):
+        return None
+    # MSVC has no option for these two: its AVX2 switch includes them.
+    for name in ("GGML_FMA", "GGML_F16C"):
+        options.setdefault(name, options.get("GGML_AVX2", False))
+    return sorted(feature for name, feature in CPU_OPTIONS.items() if options.get(name))
+
+
+def cpu_variants(root, libraries, caches):
+    features = [cpu_features(cache) for cache in caches]
+    if not features or None in features:
+        return []
+    variants = [{"features": features[0]}]
+    if len(features) > 1:
+        (replacement,) = (root / "cpu-avx").iterdir()
+        # Every name of the library, or the loader opens both builds.
+        replaced = [name for name in libraries
+                    if re.fullmatch(r"lib/(lib)?ggml-cpu\.(dll|so[.0-9]*)", name)]
+        if not replaced:
+            raise ValueError("the package has no CPU library that cpu-avx/ can replace")
+        variants.append({"features": features[1],
+                         "libraries": dict.fromkeys(replaced, f"cpu-avx/{replacement.name}")})
+    return variants
+
+
 def arches(primary, fallback, default=""):
     value = os.environ.get(primary) or os.environ.get(fallback) or default
     return [part.strip() for part in re.split(r"[,;]", value) if part.strip()]
@@ -108,7 +142,7 @@ def write_manifest(args):
     if len(args) < 17:
         raise ValueError("usage: native-manifest.py MANIFEST ID VERSION ABI OS ARCH TARGET PLATFORM "
                          "BACKEND CUDA_MAJOR PRIMARY UPSTREAM PATCHED PATCH_DIGEST "
-                         "LIBRARIES -- TOOLS -- LICENSES -- RELOCATABLE")
+                         "LIBRARIES -- TOOLS -- LICENSES -- RELOCATABLE -- CPU_BUILD_CACHES")
     (output, identity, version, abi, os_name, arch, target, platform, backend, cuda_major,
      primary, upstream, patched, patch_digest, *rest) = args
     groups = [[]]
@@ -117,9 +151,9 @@ def write_manifest(args):
             groups.append([])
         else:
             groups[-1].append(value)
-    if len(groups) != 4:
-        raise ValueError("expected libraries, tools, licenses and relocatable groups")
-    libraries, tools, licenses, relocatable = groups
+    if len(groups) != 5:
+        raise ValueError("expected libraries, tools, licenses, relocatable and CPU build cache groups")
+    libraries, tools, licenses, relocatable, cpu_build_caches = groups
     if NATIVE_TARGETS.get(target) != (os_name, arch):
         raise ValueError(f"unsupported native target or OS/architecture mismatch: {target}")
     if not identity or not version or not abi:
@@ -133,14 +167,17 @@ def write_manifest(args):
         raise ValueError("invalid native runtime rank")
     path = Path(output)
     root = path.parent.resolve(strict=True)
-    files = hashes(root, [*libraries, *licenses])
+    variants = cpu_variants(root, libraries, cpu_build_caches)
+    loadable = [*libraries, *(name for variant in variants for name in variant.get("libraries", {}).values())]
+    files = hashes(root, [*loadable, *licenses])
     tool_hashes = hashes(root, tools)
     document = {
         "schema_version": 2,
         "runtime": {
             "id": identity, "release_version": version, "skippy_abi": abi,
             "platform": {"os": os_name, "arch": arch, "target": target,
-                         "min_glibc": glibc_floor(root, [*libraries, *tools]) if os_name == "linux" else None},
+                         "min_glibc": glibc_floor(root, [*loadable, *tools]) if os_name == "linux" else None,
+                         **({"cpu_variants": variants} if variants else {})},
             "backend": backend_metadata(backend, cuda_major, os_name, root, files),
             "rank": int(rank), "libraries": libraries, "files": files, "tools": tool_hashes,
             "url": None, "sha256": None, "signature": None,

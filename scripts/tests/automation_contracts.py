@@ -23,6 +23,7 @@ from lib.upgrade_source import git, restore_at
 SCRIPTS = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).with_name("fixtures")
 ROOT = SCRIPTS.parent
+CPU_VARIANTS = [{"features": ["avx", "avx2", "sse4.2"]}, {"features": ["avx", "sse4.2"]}]
 
 
 def module(name):
@@ -107,7 +108,8 @@ class Artifacts(unittest.TestCase):
         host = {"os": "linux", "arch": "x86_64"}
         runtime = {"backend": "rocm", "toolkit": "7.2.4", "gpu_architectures": "gfx942;gfx1200"}
         rocm = {"version": "7.2.4", "gpu_arches": ["gfx942"]}
-        manifest = {"runtime": {"platform": host, "backend": {"kind": "rocm", "rocm": rocm}}}
+        manifest = {"runtime": {"platform": {**host, "cpu_variants": CPU_VARIANTS},
+                                "backend": {"kind": "rocm", "rocm": rocm}}}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ci_artifacts.write_json(root / "manifest.json", manifest)
@@ -128,13 +130,82 @@ class Artifacts(unittest.TestCase):
         arches = "gfx1100;gfx1101;gfx1102;gfx1151;gfx1200;gfx1201"
         runtime = {"backend": "rocm", "toolkit": "7.2.0", "gpu_architectures": arches}
         rocm = {"version": "7.2.0", "gpu_arches": arches.split(";")}
-        manifest = {"runtime": {"platform": host, "backend": {"kind": "rocm", "rocm": rocm}}}
+        manifest = {"runtime": {"platform": {**host, "cpu_variants": CPU_VARIANTS},
+                                "backend": {"kind": "rocm", "rocm": rocm}}}
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ci_artifacts.write_json(root / "manifest.json", manifest)
             validate_native_identity(root, host, runtime)
             with self.assertRaisesRegex(ValueError, "toolkit mismatch"):
                 validate_native_identity(root, host, {**runtime, "toolkit": "7.2.4"})
+
+    def test_x86_64_release_runtime_needs_a_cpu_library_without_avx2(self):
+        host = {"os": "linux", "arch": "x86_64"}
+        with tempfile.TemporaryDirectory() as tmp:
+            for variants in ([], CPU_VARIANTS[:1], CPU_VARIANTS):
+                platform = {**host, "cpu_variants": variants}
+                ci_artifacts.write_json(Path(tmp) / "manifest.json",
+                                        {"runtime": {"platform": platform, "backend": {"kind": "cpu"}}})
+                if variants == CPU_VARIANTS:
+                    validate_native_identity(Path(tmp), host, {"backend": "cpu"})
+                else:
+                    with self.assertRaisesRegex(ValueError, "x86-64 without AVX2"):
+                        validate_native_identity(Path(tmp), host, {"backend": "cpu"})
+
+    def test_cpu_features_come_from_the_build_that_is_packaged(self):
+        cpu_features = module("native-manifest").cpu_features
+        options = {name: "ON" for name in ("SSE42", "AVX", "AVX2", "BMI2", "FMA", "F16C")}
+        old = {**options, "AVX2": "OFF", "BMI2": "OFF", "FMA": "OFF", "F16C": "OFF"}
+        # MSVC has no options for FMA and F16C, so CMake keeps those it was given untyped.
+        msvc = {name: value for name, value in options.items() if name not in {"FMA", "F16C"}}
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "CMakeCache.txt"
+            for build, untyped, expected in (
+                (options, "", ["avx", "avx2", "bmi2", "f16c", "fma", "sse4.2"]),
+                (old, "", ["avx", "sse4.2"]),
+                ({**msvc, "BMI2": "OFF"}, "", ["avx", "avx2", "f16c", "fma", "sse4.2"]),
+                ({**msvc, "AVX2": "OFF", "BMI2": "OFF"},
+                 "GGML_FMA:UNINITIALIZED=OFF\nGGML_F16C:UNINITIALIZED=OFF\n", ["avx", "sse4.2"]),
+                ({**options, "NATIVE": "ON"}, "", None),
+                ({**options, "AVX512": "ON"}, "", None),
+            ):
+                cache.write_text(untyped + "".join(
+                    f"//help\nGGML_{name}:BOOL={value}\n" for name, value in build.items()))
+                self.assertEqual(cpu_features(cache), expected, build)
+
+    def test_manifest_replaces_every_name_of_the_cpu_library(self):
+        write_manifest = module("native-manifest").write_manifest
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "runtime"
+            libraries = ["lib/libggml-base.so", "lib/libggml-cpu.so", "lib/libggml-cpu.so.0", "lib/libllama.so"]
+            for name in (*libraries, "cpu-avx/libggml-cpu.so.0"):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(name)
+            caches = [Path(tmp) / "release.txt", Path(tmp) / "avx.txt"]
+            caches[0].write_text("GGML_AVX:BOOL=ON\nGGML_AVX2:BOOL=ON\n")
+            caches[1].write_text("GGML_AVX:BOOL=ON\nGGML_AVX2:BOOL=OFF\n")
+
+            def runtime(arch, *cpu_builds):
+                write_manifest([str(root / "manifest.json"), "skippy-test", "0.80.0", "0.1.25", "linux", arch,
+                                f"{arch}-unknown-linux-gnu", "linux", "cpu", "-", "lib/libllama.so", "-", "-", "-",
+                                *libraries, "--", "--", "--", "--", *map(str, cpu_builds)])
+                return ci_artifacts.read_json(root / "manifest.json")["runtime"]
+
+            both = runtime("x86_64", *caches)
+            replacement = "cpu-avx/libggml-cpu.so.0"
+            self.assertEqual(both["platform"]["cpu_variants"], [
+                {"features": ["avx", "avx2", "f16c", "fma"]},
+                {"features": ["avx"], "libraries": {"lib/libggml-cpu.so": replacement,
+                                                    "lib/libggml-cpu.so.0": replacement}},
+            ])
+            self.assertEqual(both["libraries"], libraries)
+            self.assertEqual(both["files"][replacement], ci_artifacts.digest(root / replacement))
+            self.assertEqual(runtime("x86_64", caches[0])["platform"]["cpu_variants"],
+                             both["platform"]["cpu_variants"][:1])
+            self.assertNotIn("cpu_variants", runtime("aarch64")["platform"])
+            (root / replacement).unlink()
+            with self.assertRaises(ValueError):
+                runtime("x86_64", *caches)
 
     def test_rocm_toolkit_version_reads_info_and_install_root(self):
         product = module("ci-product")
