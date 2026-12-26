@@ -37,8 +37,8 @@ function results({ automation = true, code = true, packages = false, native = fa
   return needs;
 }
 
-function gate(needs, release = false) {
-  evaluate({ env: { CHECK_RESULTS: JSON.stringify(needs), RELEASE_SMOKE: String(release) } });
+function gate(needs, release = false, candidate = false) {
+  evaluate({ env: { CHECK_RESULTS: JSON.stringify(needs), RELEASE_SMOKE: String(release), UPGRADE_CANDIDATE: String(candidate) } });
 }
 
 test('protected pull_request_target skips CI when trusted admission skips changes', () => {
@@ -319,13 +319,14 @@ test('engine products run on hosted CPU for code and full CI and the gate requir
   assert.ok(body.includes('ref: ${{ env.SKIPPY_CI_SOURCE_REF }}\n'));
   assert.ok(body.includes("allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}\n"));
   assert.ok(body.includes('persist-credentials: false'));
-  assert.ok(body.indexOf('uses: ./.github/actions/source') < body.indexOf('just engine-toolchains'));
   assert.ok(body.indexOf('just engine-toolchains') < body.indexOf('just engine-products'));
   assert.match(body, /run: just engine-products dist\/release-engines\n/);
   assert.match(body, /name: \$\{\{ env.SKIPPY_ARTIFACT_SCOPE \}\}-engines\n +path: dist\/release-engines\n +if-no-files-found: error/);
   assert.doesNotMatch(body, /download-artifact|release-product-|dist\/products/);
   const condition = body.match(/^    if: >-\n((?:      .+\n)+)/m)[1].replace(/\s+/g, ' ').replace('!cancelled()', 'true');
-  const selected = new Function('needs', `return (${condition});`);
+  const evaluateCondition = new Function('needs', 'inputs', `return (${condition});`);
+  const selected = needs => evaluateCondition(needs, { candidate_artifact: '' });
+  assert.equal(evaluateCondition(results({ full: true }), { candidate_artifact: 'llama-initial-candidate' }), false);
   assert.equal(selected(results()), true);
   assert.equal(selected(results({ full: true })), true);
   assert.equal(selected(results({ code: false, packages: true })), false);
@@ -348,6 +349,25 @@ test('engine products run on hosted CPU for code and full CI and the gate requir
   const unexpected = results({ code: false, packages: true });
   unexpected.engine_products.result = 'success';
   assert.throws(() => gate(unexpected), /engine_products must be skipped/);
+  const candidate = results({ full: true });
+  assert.throws(() => gate(candidate, false, true), /engine_products must be skipped/);
+  candidate.engine_products.result = 'skipped';
+  assert.doesNotThrow(() => gate(candidate, false, true));
+  assert.throws(() => gate(results({ full: true, release: true }), true, true), /cannot use an upgrade candidate/);
+});
+
+test('only upgrade candidates leave out engine products', () => {
+  const read = name => readFileSync(join(__dirname, '../workflows', name), 'utf8');
+  const passed = name => [...read(name).matchAll(/uses: \S*\/\.github\/workflows\/ci\.yml(?:@\S+)?\n((?: {4,}.*\n)*)/g)]
+    .map(call => /^ +candidate_artifact: \S/m.test(call[1]));
+  assert.deepEqual(passed('release.yml'), [false]);
+  assert.deepEqual(passed('ci-pr.yml'), [false]);
+  assert.deepEqual(passed('fork-native.yml'), [false]);
+  assert.deepEqual(passed('llama-upgrade.yml'), [true, true, true]);
+  const manual = workflow.split('\n  workflow_dispatch:\n')[1].split('\n  workflow_call:\n')[0];
+  assert.doesNotMatch(manual, /candidate/);
+  assert.match(workflow, /^      candidate_artifact:\n        type: string\n        default: ''\n/m);
+  assert.match(section, /^          UPGRADE_CANDIDATE: \$\{\{ inputs\.candidate_artifact != '' \}\}$/m);
 });
 
 test('engine products share no cache with other runs', () => {
@@ -366,14 +386,11 @@ test('engine products share no cache with other runs', () => {
   assert.deepEqual(steps, [
     'actions/checkout',
     'extractions/setup-just',
-    './.github/actions/source',
     'just engine-toolchains',
     'just engine-prepare',
     'just engine-products dist/release-engines',
     'actions/upload-artifact',
   ]);
-  const source = readFileSync(join(__dirname, '../actions/source/action.yml'), 'utf8');
-  assert.doesNotMatch(source, /cache/i);
 });
 
 test('release verification downloads engine inputs once by exact name', () => {

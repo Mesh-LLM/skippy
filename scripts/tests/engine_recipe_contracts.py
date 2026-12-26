@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,6 +21,7 @@ from lib import engine_recipes as recipes  # noqa: E402
 from lib import engine_registry as registry  # noqa: E402
 from lib.engine_descriptor import EngineDataError  # noqa: E402
 from lib.engine_source import tree_id  # noqa: E402
+from lib.upgrade_source import ALLOWED  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "linux-x86_64"
@@ -249,6 +251,66 @@ class DeviceImageRecipe(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "embeds the build path .*cargo home"):
             self.build()
         self.assertFalse((self.root / "dist").exists())
+
+
+def local_crates(package):
+    """Directories of `package` and its local dependencies, whatever feature or target selects them."""
+    shared = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"].get("dependencies", {})
+    pending, found = [ROOT / "crates" / package], set()
+    while pending:
+        crate = Path(os.path.normpath(pending.pop()))
+        if crate in found:
+            continue
+        found.add(crate)
+        manifest = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+        for table in (manifest, *manifest.get("target", {}).values()):
+            for kind in ("dependencies", "build-dependencies", "dev-dependencies"):
+                for name, value in table.get(kind, {}).items():
+                    base = crate
+                    if isinstance(value, dict) and value.get("workspace"):
+                        base, value = ROOT, shared[name]
+                    if isinstance(value, dict) and "path" in value:
+                        pending.append(base / value["path"])
+    return {crate.relative_to(ROOT).as_posix() for crate in found}
+
+
+def engine_sources():
+    """Repository paths every registered engine is built, tested and packaged from."""
+    engines = registry.load(ROOT)
+    sources = {registry.REGISTRY, *registry.RECIPE_INPUTS, *local_crates(products.SDK)}
+    for engine in engines.values():
+        sources |= local_crates(engine.package) | {engine.descriptor, engine.manifest}
+        sources |= {engine.notice} if engine.notice else set()
+        sources |= set(recipes.RECIPES[engine.recipe].inputs) if recipes.RECIPES[engine.recipe] else set()
+    return sources
+
+
+def shared_paths(allowed, sources):
+    return sorted((path, source) for path in allowed for source in sources
+                  if path == source or path.startswith(source + "/") or source.startswith(path + "/"))
+
+
+class UpgradeCandidateContract(unittest.TestCase):
+    """CI builds no engine for an upgrade candidate, so a candidate must not be able to change one."""
+
+    def test_no_engine_is_built_from_a_path_a_candidate_may_change(self):
+        self.assertEqual(shared_paths(ALLOWED, engine_sources()), [])
+
+    def test_no_engine_crate_names_a_path_a_candidate_may_change(self):
+        names = [path.removeprefix("crates/") for path in ALLOWED]
+        for crate in sorted(source for source in engine_sources() if (ROOT / source / "Cargo.toml").is_file()):
+            for path in (ROOT / crate).rglob("*"):
+                if path.suffix in (".rs", ".toml", ".json") and "target" not in path.relative_to(ROOT).parts:
+                    text = path.read_text(encoding="utf-8")
+                    self.assertEqual([name for name in names if name in text], [], path.relative_to(ROOT))
+
+    def test_engine_sources_cover_optional_and_indirect_crates(self):
+        sources = engine_sources()
+        for path in ("Cargo.lock", "crates/skippy-engine/src/lib.rs", "crates/skippy-specialize/kernels",
+                     "crates/skippy-hardware-profile/src/lib.rs", "tools/process-supervision/src",
+                     "scripts/specialize-ptx.sh", "crates", "tools"):
+            with self.subTest(path=path):
+                self.assertNotEqual(shared_paths((path,), sources), [])
 
 
 class BuildPathContract(unittest.TestCase):

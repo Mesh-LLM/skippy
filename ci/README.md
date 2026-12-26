@@ -838,8 +838,12 @@ worker requires no model, NVIDIA driver or visible GPU. Model and
 device qualification is a separate step in the
 [author guide](../docs/design/SKIPPY_ENGINE_AUTHORING.md#qualifying-a-new-engine).
 
-The `engine_products` job runs for code changes and full CI. It
-checks out the same admitted source as the other producers, with
+The `engine_products` job runs for code changes and full CI, except
+for llama.cpp upgrade candidates. A candidate may change only the paths in
+[upgrade_source.py](../scripts/lib/upgrade_source.py), and no engine is built
+from those; `just engine-contracts` fails if that stops being true. The pull
+request that carries a finished upgrade builds the engines like any other. The
+job checks out the same admitted source as the other producers, with
 read-only repository access. `just engine-toolchains` installs the
 workspace toolchain and the toolchain each registered device image
 recipe pins in [engine_recipes.py](../scripts/lib/engine_recipes.py).
@@ -851,8 +855,8 @@ is named `release-engines` during a release. Automation exercises the
 registry, archive and catalog contracts with offline fixtures.
 
 The job uses no Cargo or compiler cache, unlike the other producers. It
-compiles the executables that a release publishes, and the same workflow
-also runs pull request and upgrade candidate code. `cache-mode: none`
+compiles the executables that a release publishes, and other runs of the same
+workflow execute pull request and upgrade candidate code. `cache-mode: none`
 makes GitHub refuse its cache to every step. It does not cover the compiler
 cache that a Depot runner offers, so the job also never sets up sccache.
 Keep it that way: a cold build costs time, and a shared cache would let
