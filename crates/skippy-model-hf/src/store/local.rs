@@ -714,7 +714,7 @@ fn synthetic_local_gguf_model_ref(path: &Path) -> String {
 /// Whether the cached GGUF at `path` is an MTP companion. Every file of a layer
 /// package carries its source model's header, so there the MTP layer only looks
 /// like one.
-pub(crate) fn is_cached_mtp_companion(path: &Path) -> bool {
+pub fn is_cached_mtp_companion(path: &Path) -> bool {
     let in_layer_package = identity_from_snapshot_layout_ancestors(path)
         .is_some_and(|identity| layered_package_model_ref(&identity).is_some());
     !in_layer_package && is_mtp_companion(path)
