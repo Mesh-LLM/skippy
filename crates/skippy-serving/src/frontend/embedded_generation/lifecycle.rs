@@ -231,7 +231,7 @@ pub(super) fn should_open_upstream_prediction_return(
     native_mtp_enabled || standalone_ngram_pipelining
 }
 
-pub(super) fn open_upstream_prediction_return(request: &EmbeddedStageZeroGeneration<'_>) -> bool {
+pub(super) fn open_upstream_prediction_return(request: &EmbeddedStageZeroGeneration<'_>) {
     let standalone_ngram_pipelining = !request.native_mtp_enabled
         && request.speculative.ngram.is_some()
         && request.draft.is_none()
@@ -240,23 +240,19 @@ pub(super) fn open_upstream_prediction_return(request: &EmbeddedStageZeroGenerat
         request.native_mtp_enabled,
         standalone_ngram_pipelining,
     ) {
-        return false;
+        return;
     }
     let Some(prediction_return) = request.prediction_return.as_ref() else {
-        return false;
+        return;
     };
     match crate::binary_transport::direct_return::open_downstream_prediction_return_stream(
         request.config,
         request.ids.request_id,
         request.ids.session_id,
     ) {
-        Ok(stream) => {
-            prediction_return.attach_opened_stream(stream);
-            true
-        }
+        Ok(stream) => prediction_return.attach_opened_stream(stream),
         Err(error) => {
             tracing::warn!("direct prediction return upstream-opened sink unavailable: {error:#}");
-            false
         }
     }
 }

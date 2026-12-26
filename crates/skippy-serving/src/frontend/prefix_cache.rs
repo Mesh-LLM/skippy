@@ -1121,6 +1121,7 @@ impl StageOpenAiBackend {
                 sampling: wire_sampling,
                 chat_sampling_metadata: request.chat_sampling_metadata,
                 native_mtp_draft_tokens: request.native_mtp_draft_tokens(),
+                prediction_return_opened: request.prediction_return_opened(),
                 request_class: request.ids.request_class(),
             })?;
         let forwarded = forwarded_stage_message_timed(

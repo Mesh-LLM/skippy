@@ -281,6 +281,7 @@ impl PredictionReturnHub {
             .map_err(|_| anyhow!("prediction return hub lock poisoned"))?
             .insert(key, sender);
         Ok(PredictionReturnReceiver {
+            opened: AtomicBool::new(false),
             key,
             hub: self.clone(),
             receiver: Mutex::new(receiver),
@@ -483,12 +484,19 @@ pub(crate) struct PredictionReturnReceiver {
     /// Replaced by [`Self::restart`], which the request's own thread calls
     /// between its waits.
     receiver: Mutex<ReturnChannel>,
+    opened: AtomicBool,
 }
 
 type ReturnChannel = mpsc::Receiver<Result<StageReply, String>>;
 
 impl PredictionReturnReceiver {
+    /// Whether this stage opened a stream for the replies of the current attempt.
+    pub(crate) fn opened(&self) -> bool {
+        self.opened.load(Ordering::Acquire)
+    }
+
     pub(crate) fn attach_opened_stream(&self, stream: TcpStream) {
+        self.opened.store(true, Ordering::Release);
         let hub = self.hub.clone();
         let key = self.key;
         thread::spawn(move || {
@@ -505,6 +513,7 @@ impl PredictionReturnReceiver {
     /// attempt: the next attempt's replies arrive on a new channel, so the
     /// end of a stream the stop closed cannot fail them.
     pub(crate) fn restart(&self) {
+        self.opened.store(false, Ordering::Release);
         let receiver = self.hub.restart_waiter(self.key);
         *self
             .receiver
@@ -1052,6 +1061,20 @@ mod tests {
         assert_eq!(reply.predicted, 42);
         drop(retry);
         retry_reader.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_restart_forgets_the_return_stream_opened_for_the_attempt() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let receiver = hub.register(79, 83).unwrap();
+        assert!(!receiver.opened());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        receiver.attach_opened_stream(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        assert!(receiver.opened());
+
+        receiver.restart();
+        assert!(!receiver.opened());
     }
 
     /// Direct-return transport preserves typed native MTP draft evidence.

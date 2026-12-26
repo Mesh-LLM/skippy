@@ -380,6 +380,13 @@ impl EmbeddedStageZeroGeneration<'_> {
         }
     }
 
+    /// Whether this stage opened a stream for the final stage's replies.
+    pub(in crate::frontend) fn prediction_return_opened(&self) -> bool {
+        self.prediction_return
+            .as_ref()
+            .is_some_and(|prediction_return| prediction_return.opened())
+    }
+
     /// Draft depth to request of the final stage on decode and verify messages.
     pub(in crate::frontend) fn native_mtp_draft_tokens(&self) -> usize {
         if self.native_mtp_enabled {
