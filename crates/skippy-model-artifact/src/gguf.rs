@@ -4,6 +4,7 @@ use std::path::Path;
 mod compact_meta;
 mod kv_cache;
 mod layer_loop;
+mod mtp_companion;
 mod split_bundle;
 
 pub use compact_meta::{
@@ -11,6 +12,7 @@ pub use compact_meta::{
 };
 pub use kv_cache::{GgufKvCacheQuant, GgufKvCacheType};
 pub use layer_loop::GgufLayerLoop;
+pub use mtp_companion::is_mtp_companion;
 pub use split_bundle::scan_gguf_bundle_total_parameters;
 
 /// Whether a direct GGUF advertises native multi-token prediction heads.
@@ -898,8 +900,8 @@ fn is_expert_partitioned_tensor(name: &str) -> bool {
         || lower.contains("_expert")
 }
 
-/// The model block an expert tensor belongs to, from its `blk.N.` prefix.
-fn expert_block_index(name: &str) -> Option<usize> {
+/// The model block a tensor belongs to, from its `blk.N.` prefix.
+fn block_index(name: &str) -> Option<usize> {
     let lowered = name.to_ascii_lowercase();
     let rest = lowered.strip_prefix("blk.")?;
     let digits = rest.split('.').next()?;
@@ -988,7 +990,7 @@ pub fn scan_gguf_tensor_byte_profile(path: &Path) -> Option<GgufTensorByteProfil
         let tensor_bytes = next_offset - tensor.offset;
         if is_expert_partitioned_tensor(&tensor.name) {
             expert_tensor_bytes = expert_tensor_bytes.saturating_add(tensor_bytes);
-            match expert_block_index(&tensor.name) {
+            match block_index(&tensor.name) {
                 Some(block) => {
                     if block >= expert_block_bytes.len() {
                         expert_block_bytes.resize(block + 1, 0);

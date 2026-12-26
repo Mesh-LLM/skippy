@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use skippy_model_ref::split_gguf_shard_info;
+use skippy_model_ref::{is_gguf_weights_name, is_listed_mtp_companion, split_gguf_shard_info};
 
 use crate::ModelArtifactFile;
 
@@ -87,10 +87,16 @@ fn fit_bucket(size_bytes: u64, available_bytes: u64) -> u8 {
 
 /// A runnable Hub artifact starts with a GGUF model file or its first shard.
 pub fn is_gguf_model_candidate(file: &str, files: &[ModelArtifactFile]) -> bool {
-    let basename = file.rsplit('/').next().unwrap_or(file).to_ascii_lowercase();
-    basename.ends_with(".gguf")
-        && !basename.starts_with("mmproj")
-        && has_complete_gguf_parts(file, files)
+    is_primary_gguf_file(file, files)
+        && !is_listed_mtp_companion(file, files.iter().map(|file| file.path.as_str()))
+}
+
+/// [`is_gguf_model_candidate`] without its check for MTP companions, for a
+/// file at hand, whose header answers that
+/// ([`is_mtp_companion`](crate::gguf::is_mtp_companion)), or one asked for by
+/// name.
+pub fn is_primary_gguf_file(file: &str, files: &[ModelArtifactFile]) -> bool {
+    is_gguf_weights_name(file) && has_complete_gguf_parts(file, files)
 }
 
 pub(crate) fn has_complete_gguf_parts(file: &str, files: &[ModelArtifactFile]) -> bool {
@@ -118,13 +124,24 @@ pub(crate) fn has_complete_gguf_parts(file: &str, files: &[ModelArtifactFile]) -
     total > 0 && parts.len() == total
 }
 
+/// Whether a file, by its name and the names around it, is a model.
+pub(crate) type IsModel = fn(&str, &[ModelArtifactFile]) -> bool;
+
 pub fn select_default_gguf_file(
     files: &[ModelArtifactFile],
     available_bytes: u64,
 ) -> Option<ModelArtifactFile> {
+    select_default_gguf_file_by(files, available_bytes, is_gguf_model_candidate)
+}
+
+pub(crate) fn select_default_gguf_file_by(
+    files: &[ModelArtifactFile],
+    available_bytes: u64,
+    is_model: IsModel,
+) -> Option<ModelArtifactFile> {
     let mut candidates = files
         .iter()
-        .filter(|file| is_gguf_model_candidate(&file.path, files))
+        .filter(|file| is_model(&file.path, files))
         .map(|file| (file.clone(), gguf_variant_size_bytes(&file.path, files)))
         .collect::<Vec<_>>();
     candidates.sort_by(|left, right| {

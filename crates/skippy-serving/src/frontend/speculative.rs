@@ -71,6 +71,25 @@ pub struct NativeMtpProposalConfig {
     pub suppress_cooldown_draft_limit: usize,
 }
 
+/// Context on a load error raised while attaching an MTP draft model, so a
+/// caller that can serve without the draft can load the target again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeMtpDraftAttachFailed;
+
+impl std::fmt::Display for NativeMtpDraftAttachFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MTP draft model could not attach to the target")
+    }
+}
+
+impl NativeMtpDraftAttachFailed {
+    /// Whether `error` failed while attaching an MTP draft model, under any
+    /// context added later.
+    pub fn caused(error: &anyhow::Error) -> bool {
+        error.downcast_ref::<Self>().is_some()
+    }
+}
+
 /// Which N-gram draft proposer to run: llama.cpp request-local `cache`, or the
 /// pure-Rust longest-suffix `suffix`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

@@ -42,7 +42,7 @@ pub fn scan_gguf_bundle_total_parameters(path: &Path) -> Option<u64> {
 /// * `Some(vec![])` — `path` declares a shard set but at least one part is
 ///   missing on disk. Distinct from `None` so the caller reports *unknown*
 ///   instead of silently summing the shards it happens to have.
-fn split_gguf_shard_paths(path: &Path) -> Option<Vec<PathBuf>> {
+pub(super) fn split_gguf_shard_paths(path: &Path) -> Option<Vec<PathBuf>> {
     let file_name = path.file_name()?.to_str()?;
     let shard = split_gguf_shard_info(file_name)?;
     let total: u32 = shard.total.parse().ok()?;

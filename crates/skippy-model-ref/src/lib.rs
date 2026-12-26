@@ -162,6 +162,35 @@ pub fn format_canonical_ref(repo: &str, revision: &str, file: &str) -> String {
     format!("{repo}@{revision}/{file}")
 }
 
+/// Whether `file` names GGUF model weights rather than a multimodal projector.
+pub fn is_gguf_weights_name(file: &str) -> bool {
+    let name = lowercase_basename(file);
+    name.ends_with(".gguf") && !name.starts_with("mmproj")
+}
+
+/// Whether `file` is named as llama.cpp's converter names an MTP companion,
+/// `mtp-<model>.gguf`: only the multi-token prediction blocks of a model.
+///
+/// A model may carry such a name too. The header of a file at hand tells them
+/// apart, and [`is_listed_mtp_companion`] judges a repository listing.
+pub fn has_mtp_companion_name(file: &str) -> bool {
+    is_gguf_weights_name(file) && lowercase_basename(file).starts_with("mtp-")
+}
+
+/// Whether `file`, known only by its name in a repository of `names`, is an
+/// MTP companion. In a repository without other models, its `mtp-` files are
+/// the models.
+pub fn is_listed_mtp_companion<'a>(file: &str, names: impl IntoIterator<Item = &'a str>) -> bool {
+    has_mtp_companion_name(file)
+        && names
+            .into_iter()
+            .any(|name| is_gguf_weights_name(name) && !has_mtp_companion_name(name))
+}
+
+fn lowercase_basename(file: &str) -> String {
+    file.rsplit('/').next().unwrap_or(file).to_ascii_lowercase()
+}
+
 pub fn quant_selector_from_gguf_file(file: &str) -> Option<String> {
     if !file.ends_with(".gguf") {
         return None;
