@@ -3,6 +3,7 @@ use crate::binary_transport::AsyncForwarder;
 use crate::binary_transport::BinaryStageExecutionOptions;
 use crate::binary_transport::PredictionReturnReceiver;
 use crate::binary_transport::forwarded_stage_message_timed;
+use crate::binary_transport::readable_now;
 use crate::binary_transport::run_binary_stage_message;
 use crate::binary_transport::stage_output_activation_capacity;
 use crate::binary_transport::write_stage_message_conditioned;
@@ -552,6 +553,12 @@ fn poll_direct_or_downstream_reply_with_timeouts(
         if remaining.is_zero() {
             break Err(timeout_error());
         }
+        // Peek only at a socket that has something: a peek at a silent one
+        // lasts its whole timeout, and a direct reply that lands meanwhile
+        // isn't seen until it ends.
+        if !readable_now(downstream).map_err(openai_io_error)? {
+            continue;
+        }
         downstream
             .set_read_timeout(Some(remaining.min(peek_timeout)))
             .map_err(openai_io_error)?;
@@ -1048,6 +1055,58 @@ mod tests {
             max_wake_ms < 100.0,
             "direct return wake took {max_wake_ms:.2}ms with a {}ms fallback poll; reply wait is polling, not event-driven",
             WIDE_FALLBACK_POLL.as_millis()
+        );
+    }
+
+    /// A direct reply is taken as it lands, also after the first look at a
+    /// silent downstream socket.
+    #[test]
+    fn direct_reply_does_not_wait_behind_the_downstream_check() {
+        // Far above the reply's delay, so a wait that blocks on the silent
+        // socket and one that doesn't are seconds apart on a loaded machine.
+        const WIDE_PEEK: Duration = Duration::from_secs(5);
+        const REPLY_AFTER: Duration = Duration::from_millis(200);
+        let hub = Arc::new(PredictionReturnHub::default());
+        let receiver = hub.register(75, 77).unwrap();
+        let (mut downstream, _peer) = connected_stream_pair();
+        let (mut sink_writer, sink_reader) = connected_stream_pair();
+        receiver.attach_opened_stream(sink_reader);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(REPLY_AFTER);
+            skippy_protocol::binary::send_reply_message(
+                &mut sink_writer,
+                &StageReply {
+                    kind: WireReplyKind::PredictedToken,
+                    predicted: 5,
+                    predicted_tokens: vec![5],
+                    log_probabilities: Vec::new(),
+                    native_mtp_draft: None,
+                    window: Default::default(),
+                    stats: StageReplyStats::default(),
+                },
+            )
+            .unwrap();
+            sink_writer
+        });
+
+        let started = Instant::now();
+        let reply = poll_direct_or_downstream_reply_with_timeouts(
+            &mut downstream,
+            &receiver,
+            &[WireReplyKind::PredictedToken],
+            DIRECT_RETURN_FALLBACK_POLL,
+            WIDE_PEEK,
+            stage_reply_timeout(),
+            None,
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        sender.join().unwrap();
+
+        assert_eq!(reply.predicted, 5);
+        assert!(
+            elapsed < WIDE_PEEK / 2,
+            "a reply sent after {REPLY_AFTER:?} was taken after {elapsed:?}"
         );
     }
 

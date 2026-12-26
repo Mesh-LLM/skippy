@@ -27,6 +27,7 @@ pub(crate) use self::forwarding::{
     forwarded_stage_message_timed,
 };
 pub use self::options::{BinaryStageOptions, EmbeddedOpenAiStageOptions};
+pub(crate) use self::socket::readable_now;
 pub(crate) use self::stage_execution::{
     BinaryStageExecutionOptions, connect_binary_downstream, run_binary_stage_message,
     send_client_ready_hello_if_enabled, stage_output_activation_capacity,
