@@ -422,7 +422,8 @@ fn scan_snapshot(snap_path: &Path, warnings: &mut Vec<CacheScanWarning>) -> Vec<
                     .strip_prefix(snap_path)
                     .unwrap_or(&file_path)
                     .to_string_lossy()
-                    .to_string();
+                    // The Hub separates folders with `/`, also on Windows.
+                    .replace(std::path::MAIN_SEPARATOR_STR, "/");
 
                 let blob = match resolve_blob_info(&file_path) {
                     Ok(b) => b,
