@@ -76,21 +76,28 @@ test('outcome files are read as data with known values only', () => {
   assert.equal(readOutcomes(join(root, 'missing')).size, 0);
 });
 
-function harness({ jobs, current = {}, runs = [], pulls = [], release = false, main = 'f'.repeat(40) }) {
+function harness({ jobs, current = {}, runs = [], pulls = [], release = false, fork = null, main = 'f'.repeat(40) }) {
   const calls = [];
   const summary = { addHeading() { return this; }, addRaw() { return this; }, async write() {} };
   const github = {
-    paginate: async () => jobs,
+    paginate: async (route, options) => (await route(options)).data,
     rest: { actions: {
-      listJobsForWorkflowRun: 'jobs',
+      listJobsForWorkflowRun: async () => ({ data: jobs }),
       getWorkflowRun: async () => ({ data: { status: 'completed', run_attempt: 1, ...current } }),
-      listWorkflowRuns: async () => ({ data: { workflow_runs: runs } }),
+      listWorkflowRuns: async () => ({ data: fork ? runs : { workflow_runs: runs } }),
       reRunWorkflowFailedJobs: async value => calls.push(value),
     }, repos: { listPullRequestsAssociatedWithCommit: async () => ({ data: pulls }) },
+    // An open PR's fork commit has no associated pull request.
+    pulls: { list: async () => ({ data: pulls }) },
     git: { getRef: async () => ({ data: { object: { sha: main } } }) } },
   };
   const run = { id: 10, workflow_id: 7, head_sha: 'f'.repeat(40), event: 'pull_request_target', run_attempt: 1 };
   if (release) Object.assign(run, { name: 'Release', head_branch: 'main', event: 'schedule' });
+  if (fork) {
+    Object.assign(run, { name: fork, display_title: fork, path: '.github/workflows/fork-native.yml',
+      event: 'workflow_run', created_at: '2026-12-23T03:15:35Z' });
+    github.rest.repos.listPullRequestsAssociatedWithCommit = async () => ({ data: [] });
+  }
   const context = { repo: { owner: 'o', repo: 'r' }, payload: { workflow_run: run } };
   const core = { summary, info() {}, setOutput() {} };
   return { calls, args: { github, context, core, directory: null, sleep: async () => {} } };
@@ -121,6 +128,30 @@ test('the controller re-runs an unjudged release leg on current main', async () 
     { jobs: [...jobs, job('publish', 'failure')] },
   ]) {
     const { calls, args } = harness({ jobs, release: true, ...options });
+    await retry(args);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('the controller re-runs an unjudged leg of an approved fork commit', async () => {
+  const fork = 'a'.repeat(40);
+  const pull = (sha, headRepo = 2) => ({ state: 'open', head: { sha, repo: { id: headRepo } }, base: { repo: { id: 1 } } });
+  const jobs = [job('admission', 'success'), job('ci / Clippy', 'success'),
+    job('inference / qualification (a-split)', 'failure'), job('inference / summary', 'failure')];
+  // A later run for another fork has the same head_sha, main.
+  const other = { id: 11, event: 'workflow_run', display_title: 'b'.repeat(40) };
+  const { calls, args } = harness({ jobs, fork, pulls: [pull(fork)], runs: [other] });
+  assert.equal((await retry(args)).retried, true);
+  assert.deepEqual(calls, [{ owner: 'o', repo: 'r', run_id: 10 }]);
+
+  for (const options of [
+    { pulls: [pull('0'.repeat(40))] },
+    { pulls: [] },
+    { runs: [{ ...other, display_title: fork }] },
+    { fork: 'Ignored fork CI trigger' },
+    { jobs: [...jobs, job('ci / Quality canary', 'failure')] },
+  ]) {
+    const { calls, args } = harness({ jobs, fork, pulls: [pull(fork)], ...options });
     await retry(args);
     assert.deepEqual(calls, []);
   }

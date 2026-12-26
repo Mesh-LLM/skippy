@@ -9,6 +9,9 @@ const BACKOFF_MINUTES = [5, 15];
 const LEG = /^(?:.* \/ )?qualification \((.+)\)$/;
 const CONSEQUENTIAL = new Set(['summary', 'report', 'Publish nightly qualification']);
 const BAD = new Set(['failure', 'cancelled', 'timed_out']);
+// Approved fork CI runs on main, so its head_sha is not the candidate: the run
+// title is.
+const FORK_CI = '.github/workflows/fork-native.yml';
 
 function latestJobs(jobs) {
   const latest = new Map();
@@ -88,8 +91,22 @@ async function runJobs(github, repo, run) {
   return jobs.filter(job => (job.run_attempt ?? run.run_attempt) <= run.run_attempt);
 }
 
+// The same question for an approved fork run. Runs of other forks can share its
+// head_sha, and GitHub does not associate a fork's commit with its open PR.
+async function forkSuperseded(github, repo, run) {
+  const source = run.display_title;
+  if (!/^[a-f0-9]{40}$/.test(source)) return 'the run names no fork commit';
+  const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+    ...repo, workflow_id: run.workflow_id, created: `>=${run.created_at}`, per_page: 100 });
+  if (runs.some(other => other.id > run.id && other.display_title === source)) return 'a newer run exists';
+  const pulls = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', per_page: 100 });
+  return pulls.some(pull => pull.head.sha === source && pull.head.repo?.id !== pull.base.repo.id)
+    ? '' : 'the PR head moved or the PR closed';
+}
+
 // Whether a newer run or PR head has already superseded this run's source.
 async function superseded(github, repo, run) {
+  if (run.path === FORK_CI) return forkSuperseded(github, repo, run);
   const release = run.name === 'Release';
   if (release) {
     const { data: main } = await github.rest.git.getRef({ ...repo, ref: 'heads/main' });
