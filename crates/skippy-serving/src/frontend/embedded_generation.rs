@@ -85,7 +85,7 @@ impl StageOpenAiBackend {
             InferenceError::backend("embedded stage 0 has no downstream lane pool")
         })?;
         let mut lane = lane_pool.checkout(request.ids)?;
-        let direct_prediction_return_opened = open_upstream_prediction_return(&request);
+        open_upstream_prediction_return(&request);
         let mut cache_stats = GenerationCacheStats::default();
         let mut lifecycle = begin_generation_lifecycle(self, &request);
         let mut lifecycle_cancelled = false;
@@ -119,7 +119,6 @@ impl StageOpenAiBackend {
                     prefill_token_count,
                     prefill_chain_cache_restored,
                     fused_first_decode: &mut fused_first_decode,
-                    direct_prediction_return_opened,
                     lifecycle_cancelled: &mut lifecycle_cancelled,
                     cache_stats: &mut cache_stats,
                 },

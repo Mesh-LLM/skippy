@@ -50,6 +50,7 @@ fn restore_prefill_decode_message_carries_chat_sampling_metadata() {
         sampling: Some(sampling.clone()),
         chat_sampling_metadata: Some(metadata),
         native_mtp_draft_tokens: 0,
+        prediction_return_opened: true,
         request_class: Default::default(),
     })
     .unwrap();
@@ -67,6 +68,20 @@ fn restore_prefill_decode_message_carries_chat_sampling_metadata() {
     assert_eq!(decoded.sampling, Some(sampling));
     assert_eq!(decoded.chat_sampling_metadata.as_deref(), Some(metadata));
     assert_eq!(decoded.state.native_mtp_draft_tokens(), Some(0));
+    assert!(decoded.state.prediction_return_opened());
+}
+
+#[test]
+fn generation_config_message_says_whether_the_prediction_return_is_open() {
+    for opened in [false, true] {
+        let message = generation_config_message(11, 13, 4, None, None, opened).unwrap();
+        let mut encoded = Vec::new();
+        write_stage_message(&mut encoded, &message).unwrap();
+        let decoded =
+            skippy_protocol::binary::read_stage_message(Cursor::new(encoded), 2816).unwrap();
+        assert_eq!(decoded.kind, WireMessageKind::ConfigureGeneration);
+        assert_eq!(decoded.state.prediction_return_opened(), opened);
+    }
 }
 
 #[test]
@@ -216,6 +231,7 @@ fn decode_verify_and_stop_messages_carry_the_request_class() {
         sampling: None,
         chat_sampling_metadata: None,
         native_mtp_draft_tokens: 0,
+        prediction_return_opened: false,
         request_class: class,
     })
     .unwrap();

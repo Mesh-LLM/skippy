@@ -290,16 +290,21 @@ pub(super) fn generation_config_message(
     prompt_token_count: usize,
     sampling: Option<WireSamplingConfig>,
     chat_sampling_metadata: Option<&str>,
+    prediction_return_opened: bool,
 ) -> InferenceResult<StageWireMessage> {
     let prompt_token_count = i32::try_from(prompt_token_count)
         .map_err(|_| InferenceError::backend("prompt token count exceeds i32"))?;
-    Ok(StageWireMessage::configure_generation(
+    let mut message = StageWireMessage::configure_generation(
         request_id,
         session_id,
         prompt_token_count,
         sampling,
         chat_sampling_metadata.map(str::to_string),
-    ))
+    );
+    message
+        .state
+        .set_prediction_return_opened(prediction_return_opened);
+    Ok(message)
 }
 
 pub(super) struct OpenAiPrefillChunk<'a> {
@@ -391,6 +396,7 @@ pub(super) struct RestorePrefillDecodeMessageArgs<'a> {
     pub(super) sampling: Option<WireSamplingConfig>,
     pub(super) chat_sampling_metadata: Option<&'a str>,
     pub(super) native_mtp_draft_tokens: usize,
+    pub(super) prediction_return_opened: bool,
     pub(super) request_class: InferenceRequestClass,
 }
 
@@ -401,6 +407,7 @@ pub(super) fn embedded_restore_prefill_decode_message(
     let mut state = StageStateHeader::new(WireMessageKind::TryRestorePrefillDecode);
     state.seq_id = 0;
     state.set_native_mtp_draft_tokens(args.native_mtp_draft_tokens);
+    state.set_prediction_return_opened(args.prediction_return_opened);
     state.prompt_token_count = i32::try_from(args.prompt_token_count)
         .map_err(|_| InferenceError::backend("prompt token count exceeds i32"))?;
     state.decode_step = i32::try_from(args.decode_step)
@@ -574,6 +581,7 @@ mod tests {
             sampling: None,
             chat_sampling_metadata: None,
             native_mtp_draft_tokens: 0,
+            prediction_return_opened: false,
             request_class: InferenceRequestClass::default(),
         })
         .expect("restore");

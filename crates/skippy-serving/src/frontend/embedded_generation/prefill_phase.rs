@@ -569,6 +569,7 @@ impl EmbeddedPrefill<'_, '_> {
             request.prompt_token_ids.len(),
             self.wire_sampling.clone(),
             request.chat_sampling_metadata,
+            request.prediction_return_opened(),
         )?;
         let config_write_timer = PhaseTimer::start();
         crate::frontend::backend::write_downstream_or_emit_forward_error(
