@@ -27,6 +27,7 @@ fn write_bundle(root: &Path, id: &str, version: &str, abi: &str) -> NativeRuntim
             arch: profile.arch,
             target: profile.target_triple,
             min_glibc,
+            cpu_variants: Vec::new(),
         },
         backend: NativeRuntimeBackend::cpu(),
         rank: 0,

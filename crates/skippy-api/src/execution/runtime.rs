@@ -6,7 +6,7 @@ use skippy_native_runtime::{
     runtime_release_version,
 };
 use skippy_protocol::STAGE_PROTOCOL_GENERATION;
-use skippy_runtime_install::{current_skippy_abi_version, host_runtime_profile};
+use skippy_runtime_install::{current_skippy_abi_version, host_runtime_profile, startup};
 
 use super::{ExecutionError, ExecutionErrorKind};
 
@@ -178,18 +178,24 @@ impl RuntimeBundle {
             manifest,
         };
         let abi = current_skippy_abi_version();
-        let plan = skippy_runtime_install::startup::select_local_native_runtime_plan(
-            std::slice::from_ref(&artifact),
-            &host_runtime_profile(),
+        let runtimes = std::slice::from_ref(&artifact);
+        let profile = host_runtime_profile();
+        let selection = RuntimeSelection::Id(artifact.native_runtime_id.clone());
+        let plan = startup::select_local_native_runtime_plan(
+            runtimes,
+            &profile,
             release,
             Some(&abi),
-            &RuntimeSelection::Id(artifact.native_runtime_id.clone()),
+            &selection,
         )?
         .with_context(|| {
-            format!(
-                "runtime {} is incompatible with host or ABI {abi}",
-                artifact.native_runtime_id
-            )
+            startup::missing_cpu_features(runtimes, &profile, release, Some(&abi), &selection)
+                .unwrap_or_else(|| {
+                    format!(
+                        "runtime {} is incompatible with host or ABI {abi}",
+                        artifact.native_runtime_id
+                    )
+                })
         })?;
         // The supplied bundle is trusted by the host. Its pinned manifest,
         // runtime compatibility and declared payloads were all verified above.

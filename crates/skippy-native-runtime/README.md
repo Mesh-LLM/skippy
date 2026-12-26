@@ -22,7 +22,7 @@ matrix:
 
 Selection is a hard match on four things, and failing any one of them is a
 rejection rather than a lower rank: `release_version`, `skippy_abi`, platform
-(OS, architecture, target triple, minimum glibc), and the backend
+(OS, architecture, target triple, minimum glibc, CPU features), and the backend
 requirements the host must satisfy. `resolver.rs` returns the reason as a
 structured `CandidateRejection`.
 
@@ -52,7 +52,14 @@ Each packaged runtime directory contains `manifest.json`:
       "os": "linux",
       "arch": "x86_64",
       "target": "x86_64-unknown-linux-gnu",
-      "min_glibc": "2.38"
+      "min_glibc": "2.38",
+      "cpu_variants": [
+        { "features": ["avx", "avx2", "bmi2", "f16c", "fma", "sse4.2"] },
+        {
+          "features": ["avx", "sse4.2"],
+          "libraries": { "lib/libggml-cpu.so": "cpu-avx/libggml-cpu.so" }
+        }
+      ]
     },
     "backend": {
       "kind": "cuda",
@@ -97,6 +104,11 @@ Important fields:
 - `skippy_abi`: exact ABI version required by the loader.
 - `platform`: OS/arch/optional Rust target triple.
 - `platform.min_glibc`: observed minimum glibc major.minor required by packaged Linux ELF libraries and tools. Older release manifests may omit it and remain parseable for legacy catalog resolution, but automatic startup refuses to load a locally installed Linux artifact without this metadata.
+- `platform.cpu_variants`: the builds of the CPU library in this runtime, the
+  preferred one first, each with the CPU features it is compiled for. The first
+  one this CPU can run is used, and its `libraries` are loaded in place of the
+  listed ones they name. A CPU that can run none of them rejects the runtime. A
+  manifest without the field is accepted, and the loader's own check decides.
 - `backend`: structured backend requirements.
 - `rank`: optional rank adjustment. Higher compatible ranks win.
 - `libraries`: runtime-relative load-order library paths. Linux CUDA manifests
@@ -137,7 +149,7 @@ Selection evaluates artifacts against `HostRuntimeProfile`:
 
 ```rust
 use skippy_native_runtime::{
-    HostCudaProfile, HostRuntimeProfile, NativeRuntimeBackendKind,
+    HostCudaProfile, HostRuntimeProfile, NativeRuntimeBackendKind, detected_cpu_features,
 };
 use std::collections::BTreeSet;
 
@@ -146,6 +158,7 @@ let profile = HostRuntimeProfile {
     arch: "x86_64".to_string(),
     target_triple: Some("x86_64-unknown-linux-gnu".to_string()),
     glibc_version: Some("2.39".to_string()),
+    cpu_features: detected_cpu_features(),
     available_flavors: BTreeSet::from([
         NativeRuntimeBackendKind::Cpu,
         NativeRuntimeBackendKind::Cuda,
@@ -262,6 +275,7 @@ Compatibility checks:
 - OS/arch/target triple
 - Linux glibc version when both the artifact requirement and host detection are known
 - automatic startup requires glibc metadata on locally installed Linux artifacts
+- CPU features when both the artifact names them and the host detects them (x86-64)
 - backend kind support
 - CUDA toolkit major
 - CUDA SM architecture
