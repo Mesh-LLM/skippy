@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -107,7 +109,7 @@ def require_device(logs, server, deadline, backend):
     raise RuntimeError("packaged server did not report a GPU device and positive layer offload")
 
 
-def completion(server, endpoint, deadline):
+def completion(server, endpoint, deadline, seconds=120):
     readiness_deadline = min(time.monotonic() + 600, deadline)
     while time.monotonic() < readiness_deadline and server.poll() is None:
         try:
@@ -122,7 +124,7 @@ def completion(server, endpoint, deadline):
     response = json.loads(curl([
         "--header", "content-type: application/json", "--data-binary", json.dumps(request),
         endpoint + "/chat/completions",
-    ], 120))
+    ], seconds))
     tokens = response["usage"]["completion_tokens"]
     if (response["object"] != "chat.completion"
             or response["choices"][0]["message"]["role"] != "assistant"
@@ -145,6 +147,37 @@ def require_metal_tensor(logs):
                            "Metal tensor API; its kernels failed to compile or were skipped")
 
 
+def require_cpu_fallback(directory):
+    """Leave the packaged runtime only its CPU library for older machines.
+
+    The usual one becomes unreadable, so a completion proves that nothing opened it.
+    """
+    manifest = artifacts.read_json(directory / "manifest.json")
+    runtime = manifest["runtime"]
+    del runtime["platform"]["cpu_variants"][0]
+    for name in runtime["platform"]["cpu_variants"][0]["libraries"]:
+        (directory / name).write_bytes(b"not a library")
+        runtime["files"][name] = artifacts.digest(directory / name)
+    artifacts.write_json(directory / "manifest.json", manifest)
+
+
+def require_refusal(argv, overrides, directory):
+    """Control for an emulated CPU without AVX2: it refuses the package if `cpu_variants` is missing."""
+    path = directory / "manifest.json"
+    packaged = path.read_bytes()
+    manifest = json.loads(packaged)
+    del manifest["runtime"]["platform"]["cpu_variants"]
+    artifacts.write_json(path, manifest)
+    try:
+        result = subprocess.run(argv, env=environment(overrides), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    finally:
+        path.write_bytes(packaged)
+    if result.returncode == 0 or b"CPU features this machine lacks: AVX2" not in result.stdout:
+        raise RuntimeError(f"the emulated CPU did not refuse an AVX2 library (status {result.returncode}):\n"
+                           + result.stdout[-4000:].decode(errors="replace"))
+
+
 def smoke(host, runtime, product_input):
     model_path = os.environ.get("SKIPPY_CI_MODEL")
     if not model_path:
@@ -159,24 +192,31 @@ def smoke(host, runtime, product_input):
         root = Path(tmp)
         product = root / "product"
         binary = str(verify_product(host, runtime, product_input, product))
+        if os.environ.get("SKIPPY_CI_CPU_FALLBACK"):
+            require_cpu_fallback(product / "native-runtimes" / variant)
+        emulator = shlex.split(os.environ.get("SKIPPY_CI_EMULATOR", ""))
         digest = model_digest(model)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             address = f"127.0.0.1:{listener.getsockname()[1]}"
         argv = [
-            binary, "--debug", "--runtime-bundle", str(product / "native-runtimes"),
+            *emulator, binary, "--debug", "--runtime-bundle", str(product / "native-runtimes"),
             "--runtime-selection", backend, "--runtime-cache", str(root / "cache"),
             "serve", "--model-path", str(model), "--model-id", "qwen3-ci",
             "--bind-addr", address, "--ctx-size", "2048", "--n-gpu-layers", "999" if gpu else "0",
         ]
+        overrides = {"HF_HUB_OFFLINE": "1", "HOME": tmp, "USERPROFILE": tmp}
+        if emulator:
+            require_refusal(argv, overrides, product / "native-runtimes" / variant)
+            shutil.rmtree(root / "cache", ignore_errors=True)
         output.mkdir(parents=True, exist_ok=True)
         logs = [output / "stdout.log", output / "stderr.log"]
         with logs[0].open("wb") as stdout, logs[1].open("wb") as stderr:
-            with start(argv, {"HF_HUB_OFFLINE": "1", "HOME": tmp, "USERPROFILE": tmp},
-                       stdout=stdout, stderr=stderr) as server:
+            with start(argv, overrides, stdout=stdout, stderr=stderr) as server:
                 try:
                     deadline = time.monotonic() + 850
-                    response = completion(server, "http://" + address + "/v1", deadline)
+                    response = completion(server, "http://" + address + "/v1", deadline,
+                                          600 if emulator else 120)
                     if gpu:
                         require_device(logs, server, deadline, backend)
                     if server.poll() is not None:
