@@ -250,6 +250,10 @@ pub mod state_flags {
     /// A 25-byte W3C trace context (`trace_id`, `parent_span_id`, `trace_flags`)
     /// follows the optional chat sampling metadata.
     pub const TRACE_CONTEXT: i32 = 1 << 20;
+    /// On a message that starts a generation: stage 0 opened a stream to the
+    /// next stage for the predictions to return on. Without it a final stage
+    /// doesn't wait for one.
+    pub const PREDICTION_RETURN_OPENED: i32 = 1 << 21;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -550,6 +554,19 @@ impl StageStateHeader {
             self.flags |= state_flags::PRIVATE_CACHE_PARTITION;
         } else {
             self.flags &= !state_flags::PRIVATE_CACHE_PARTITION;
+        }
+    }
+
+    /// Whether stage 0 opened a stream for the predictions to return on.
+    pub fn prediction_return_opened(self) -> bool {
+        self.flags & state_flags::PREDICTION_RETURN_OPENED != 0
+    }
+
+    pub fn set_prediction_return_opened(&mut self, opened: bool) {
+        if opened {
+            self.flags |= state_flags::PREDICTION_RETURN_OPENED;
+        } else {
+            self.flags &= !state_flags::PREDICTION_RETURN_OPENED;
         }
     }
 

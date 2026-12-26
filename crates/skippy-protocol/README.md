@@ -78,6 +78,10 @@ binary split records its part of the inference receipts that stage 0 issues.
 Generation 21 carries optional W3C trace context in binary stage version 19.
 All participants must advertise `stage-generation-21` before loading a stage.
 
+`PREDICTION_RETURN_OPENED` on a message that starts a generation tells the final
+stage that stage 0 opened a stream for the predictions. It needs no generation of
+its own: without it, the final stage opens the stream itself.
+
 Admission requires mesh-subprotocol control, list-valued status responses,
 strict local-content identity, canonical stage-admission descriptors, and stale
 verify-window discard as one fail-closed capability bundle. Participants validate

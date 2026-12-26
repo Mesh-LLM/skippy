@@ -239,6 +239,7 @@ impl StageOpenAiBackend {
             prefill.token_count,
             wire_sampling.clone(),
             request.prompt.chat_parse_metadata.as_deref(),
+            false,
         )?;
         write_stage_message_conditioned(&mut *stream, &message, request.downstream_wire_condition)
             .map_err(openai_io_error)?;
