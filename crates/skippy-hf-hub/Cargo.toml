@@ -60,7 +60,7 @@ tokio = { version = "1", features = ["macros", "sync"] }
 wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tempfile = "3"
 serial_test = "4"
 http = "1"

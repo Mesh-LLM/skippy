@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -60,20 +60,23 @@ pub(crate) async fn acquire_lock(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let lock_path_clone = path.clone();
-    let lock = tokio::time::timeout(
-        std::time::Duration::from_secs(crate::constants::CACHE_LOCK_TIMEOUT_SECS),
-        tokio::task::spawn_blocking(move || {
-            let file = File::create(&lock_path_clone)?;
-            file.lock()?;
-            Ok::<_, std::io::Error>(file)
-        }),
-    )
-    .await
-    .map_err(|_| crate::error::HFError::CacheLockTimeout { path: path.clone() })?
-    .map_err(|e| crate::error::HFError::Other(format!("Lock task failed: {e}")))?
-    .map_err(crate::error::HFError::Io)?;
-    Ok(CacheLock { _file: lock })
+    let file = File::create(&path)?;
+    // Not `File::lock` on a blocking thread: that can't be cancelled, and a runtime
+    // waits for its threads, so it could not end before the other download did.
+    let locked = async {
+        loop {
+            match file.try_lock() {
+                Err(TryLockError::WouldBlock) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                result => return result.map_err(std::io::Error::from),
+            }
+        }
+    };
+    let timeout = std::time::Duration::from_secs(crate::constants::CACHE_LOCK_TIMEOUT_SECS);
+    let locked = tokio::time::timeout(timeout, locked).await;
+    locked.map_err(|_| crate::error::HFError::CacheLockTimeout { path })??;
+    Ok(CacheLock { _file: file })
 }
 
 pub(crate) async fn write_ref(
@@ -590,6 +593,7 @@ fn scan_repo_dir(
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::path::{Path, PathBuf};
 
     use super::{
@@ -598,6 +602,7 @@ mod tests {
         read_ref, ref_path, repo_folder_name, scan_cache_dir, scan_cached_repo_dir, snapshot_path,
         write_ref,
     };
+    use crate::error::HFError;
     // Only the symlink and nested-ref tests use these, and they skip Windows.
     #[cfg(not(windows))]
     use super::{create_pointer_symlink, read_commit_refs};
@@ -927,6 +932,50 @@ mod tests {
         let lock_file_path = lock_path(dir.path(), "models--gpt2", "abc123");
         assert!(lock_file_path.exists());
         drop(lock);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lock_is_taken_when_it_gets_free_and_given_up_when_it_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let acquire = || acquire_lock(dir.path(), "models--gpt2", "abc123");
+        let other = acquire().await.unwrap();
+
+        let Err(HFError::CacheLockTimeout { path }) = acquire().await else {
+            panic!("took a lock that is held");
+        };
+        assert_eq!(path, lock_path(dir.path(), "models--gpt2", "abc123"));
+
+        let (taken, ()) = tokio::join!(acquire(), async {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            drop(other);
+        });
+        assert!(taken.is_ok());
+    }
+
+    #[test]
+    fn a_runtime_ends_while_a_cancelled_download_waited_for_a_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = lock_path(dir.path(), "models--gpt2", "abc123");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let other = File::create(&path).unwrap();
+        other.lock().unwrap();
+        let cache = dir.path().to_path_buf();
+        let (ended, has_ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let lock = acquire_lock(&cache, "models--gpt2", "abc123");
+                let moment = std::time::Duration::from_millis(200);
+                assert!(tokio::time::timeout(moment, lock).await.is_err());
+            });
+            drop(runtime);
+            ended.send(()).unwrap();
+        });
+
+        // The bound only ends a failed test.
+        let has_ended = has_ended.recv_timeout(std::time::Duration::from_secs(30));
+        drop(other);
+        assert!(has_ended.is_ok(), "a thread still waits for the lock");
     }
 
     #[test]
