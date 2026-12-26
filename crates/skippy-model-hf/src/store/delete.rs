@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -449,7 +449,40 @@ pub fn collect_delete_paths_in(
         }
     }
 
+    keep_shared_blobs(&mut to_delete, resolved_paths);
     Ok(to_delete.into_iter().collect())
+}
+
+/// A file that two revisions have in common is cached once. While another link
+/// to it stays, only the links in `resolved_paths` go. The usage record can also
+/// name files of another revision, and those stay.
+fn keep_shared_blobs(to_delete: &mut BTreeSet<PathBuf>, resolved_paths: &[PathBuf]) {
+    let Some(info) = scan_hf_cache_info(&huggingface_hub_cache_dir()) else {
+        return;
+    };
+    let links = resolved_paths
+        .iter()
+        .map(|path| (usage::snapshot_pointer(path), normalize_path(path)))
+        .collect::<BTreeMap<_, _>>();
+    let mut used_elsewhere = BTreeSet::new();
+    for revision in info.repos.iter().flat_map(|repo| &repo.revisions) {
+        let snapshot = normalize_path(&revision.snapshot_path);
+        let is_deleted_from = links.keys().any(|link| link.starts_with(&snapshot));
+        for file in &revision.files {
+            let link = usage::snapshot_pointer(&file.file_path);
+            let blob = normalize_path(&link);
+            // Another file of the same revision goes when the usage record names it.
+            let is_recorded = is_deleted_from && !links.values().any(|deleted| *deleted == blob);
+            if !links.contains_key(&link) && !is_recorded {
+                used_elsewhere.insert(blob);
+            }
+        }
+    }
+    to_delete.retain(|path| !used_elsewhere.contains(path));
+    let shared = links
+        .into_iter()
+        .filter(|(link, blob)| link != blob && used_elsewhere.contains(blob));
+    to_delete.extend(shared.map(|(link, _)| link));
 }
 
 pub(super) fn collect_onnx_delete_paths(
