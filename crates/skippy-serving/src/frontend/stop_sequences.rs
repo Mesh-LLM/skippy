@@ -6,33 +6,11 @@
 //! a generation lane busy almost indefinitely. Requests are bounded here, and
 //! each check only searches the text a new token could have completed.
 
-use skippy_inference_api::{InferenceError, InferenceResult, StopSequence};
-
-/// Most stop sequences one request may set.
-pub(super) const MAX_STOP_SEQUENCES: usize = 64;
-/// Longest stop sequence a request may set, in bytes.
-pub(super) const MAX_STOP_SEQUENCE_BYTES: usize = 1024;
+use skippy_inference_api::{InferenceResult, StopSequence};
 
 /// Rejects a request whose stop sequences exceed the count or length limits.
 pub(super) fn validate_stop_sequences(stop: Option<&StopSequence>) -> InferenceResult<()> {
-    let Some(stop) = stop else {
-        return Ok(());
-    };
-    let values = stop.values();
-    if values.len() > MAX_STOP_SEQUENCES {
-        return Err(InferenceError::invalid_request(format!(
-            "stop supports at most {MAX_STOP_SEQUENCES} sequences"
-        )));
-    }
-    if values
-        .iter()
-        .any(|value| value.len() > MAX_STOP_SEQUENCE_BYTES)
-    {
-        return Err(InferenceError::invalid_request(format!(
-            "each stop sequence must be at most {MAX_STOP_SEQUENCE_BYTES} bytes"
-        )));
-    }
-    Ok(())
+    stop.map_or(Ok(()), StopSequence::validate_limits)
 }
 
 /// Returns whether a stop sequence ends inside `text[searched_len..]`.
@@ -64,6 +42,8 @@ mod tests {
 
     #[test]
     fn rejects_too_many_or_too_long_stop_sequences() {
+        const MAX_STOP_SEQUENCES: usize = StopSequence::MAX_SEQUENCES;
+        const MAX_STOP_SEQUENCE_BYTES: usize = StopSequence::MAX_SEQUENCE_BYTES;
         let at_limit = StopSequence::Many(vec!["x".to_string(); MAX_STOP_SEQUENCES]);
         validate_stop_sequences(Some(&at_limit)).unwrap();
         let too_many = StopSequence::Many(vec!["x".to_string(); MAX_STOP_SEQUENCES + 1]);

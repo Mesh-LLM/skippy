@@ -186,6 +186,17 @@ pub(crate) fn installed_model_kind(format: skippy_model_artifact::ModelFormat) -
         skippy_model_artifact::ModelFormat::Gguf => "🦙 GGUF",
         skippy_model_artifact::ModelFormat::SpeechGgml => "🎙️ Speech",
         skippy_model_artifact::ModelFormat::Onnx => "ONNX",
+        skippy_model_artifact::ModelFormat::Ninfer => skippy_model_hf::details::NINFER_KIND,
+    }
+}
+
+/// Whether every model of a format generates text. An NInfer file always holds
+/// a text model.
+pub(crate) fn format_generates_text(format: skippy_model_artifact::ModelFormat) -> bool {
+    use skippy_model_artifact::ModelFormat;
+    match format {
+        ModelFormat::Gguf | ModelFormat::Ninfer => true,
+        ModelFormat::SpeechGgml | ModelFormat::Onnx => false,
     }
 }
 
@@ -237,6 +248,14 @@ pub(crate) fn capabilities_json(caps: ModelCapabilities) -> Value {
         "reasoning": caps.reasoning_status(),
         "tool_use": caps.tool_use_status(),
     })
+}
+
+/// The size to compare with this machine's memory, or `None` for an NInfer
+/// file: its engine states the exact device and memory it needs.
+pub(crate) fn fit_size_label(details: &super::details::ModelDetails) -> Option<&str> {
+    (details.kind != skippy_model_hf::details::NINFER_KIND)
+        .then_some(details.size_label.as_deref())
+        .flatten()
 }
 
 pub(crate) fn fit_code_for_size_label(size_label: &str) -> Option<&'static str> {
@@ -297,6 +316,8 @@ pub(crate) fn model_kind_code(kind: &str) -> &'static str {
         "layer_package"
     } else if kind.eq_ignore_ascii_case("onnx") {
         "onnx"
+    } else if kind == skippy_model_hf::details::NINFER_KIND {
+        "ninfer"
     } else {
         "gguf"
     }

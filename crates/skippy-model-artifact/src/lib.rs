@@ -83,8 +83,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use skippy_model_ref::{
     ModelRef, SAFETENSORS_SERVING_GUIDANCE, format_canonical_ref, gguf_matches_quant_selector,
-    is_safetensors_model_ref, is_speech_ggml_reference, normalize_gguf_distribution_id,
-    normalize_speech_distribution_id, parse_model_ref, split_gguf_shard_info,
+    is_ninfer_reference, is_safetensors_model_ref, is_speech_ggml_reference,
+    normalize_gguf_distribution_id, normalize_speech_distribution_id, parse_model_ref,
+    split_gguf_shard_info,
 };
 
 /// Resolves revisions and lists artifacts for model repositories.
@@ -168,6 +169,8 @@ pub enum ModelFormat {
     /// A whisper.cpp speech model file (a `ggml-*.bin` weight file).
     SpeechGgml,
     Onnx,
+    /// An NInfer model file (`.ninfer`), which only a matching engine loads.
+    Ninfer,
 }
 
 /// A single file in a model artifact: its path plus optional size and SHA-256.
@@ -226,7 +229,7 @@ fn parse_artifact_ref(input: &str) -> Result<ModelRef> {
         (components.next(), components.next(), components.next())
         && !owner.contains(':')
         && !repo.contains(':')
-        && (file.ends_with(".gguf") || is_speech_ggml_reference(file))
+        && (file.ends_with(".gguf") || is_speech_ggml_reference(file) || is_ninfer_reference(file))
     {
         let mut model_ref = parse_model_ref(&format!("{owner}/{repo}"))?;
         model_ref.selector = Some(file.to_owned());
@@ -266,14 +269,15 @@ pub async fn resolve_model_artifact_with_budget(
 
     let selector = model_ref.selector.as_deref();
     let speech_selector = selector.filter(|value| is_speech_ggml_reference(value));
+    let ninfer_selector = selector.filter(|value| is_ninfer_reference(value));
     let onnx_requested = selector.is_some_and(onnx::is_onnx_selector);
     let gguf = match selector {
-        _ if speech_selector.is_some() || onnx_requested => None,
+        _ if speech_selector.is_some() || ninfer_selector.is_some() || onnx_requested => None,
         Some(selector) => Some(select_primary_file(selector, &repo_files)?),
         None => selection::select_default_gguf_file(&repo_files, available_bytes),
     };
     let (format, primary_file, files, distribution_id) = if let Some(selector) = speech_selector {
-        let primary = select_speech_file(selector, &repo_files).ok_or_else(|| {
+        let primary = select_exact_file(selector, &repo_files).ok_or_else(|| {
             anyhow::anyhow!(
                 "no speech model file '{selector}' found in {}@{source_revision}; whisper.cpp repositories publish files such as ggml-base.en.bin",
                 model_ref.repo
@@ -288,6 +292,15 @@ pub async fn resolve_model_artifact_with_budget(
             primary.path,
             files,
             distribution_id,
+        )
+    } else if let Some(selector) = ninfer_selector {
+        let primary = select_ninfer_file(selector, &repo_files)?;
+        let distribution_id = Path::new(&primary.path).file_stem().unwrap_or_default();
+        (
+            ModelFormat::Ninfer,
+            primary.path.clone(),
+            vec![primary.clone()],
+            distribution_id.to_string_lossy().into_owned(),
         )
     } else if let Some(gguf) = gguf {
         let distribution_id = normalize_gguf_distribution_id(&gguf.path)
@@ -326,10 +339,10 @@ pub async fn resolve_model_artifact_with_budget(
     })
 }
 
-/// Picks the exact whisper.cpp speech file named by `selector`: a repository
-/// path or file name that matches the selector case-insensitively. No GGUF
-/// quantization ranking applies; a speech reference always names one file.
-fn select_speech_file(selector: &str, files: &[ModelArtifactFile]) -> Option<ModelArtifactFile> {
+/// Picks the one file named by `selector`: a repository path or file name that
+/// matches the selector case-insensitively. No GGUF quantization ranking
+/// applies; a speech or NInfer reference always names one file.
+fn select_exact_file(selector: &str, files: &[ModelArtifactFile]) -> Option<ModelArtifactFile> {
     let selector_lower = selector.to_ascii_lowercase();
     files
         .iter()
@@ -338,6 +351,11 @@ fn select_speech_file(selector: &str, files: &[ModelArtifactFile]) -> Option<Mod
             lower == selector_lower || basename_lower(&file.path) == selector_lower
         })
         .cloned()
+}
+
+fn select_ninfer_file(selector: &str, files: &[ModelArtifactFile]) -> Result<ModelArtifactFile> {
+    select_exact_file(selector, files)
+        .ok_or_else(|| anyhow::anyhow!("no NInfer model file '{selector}' in repository"))
 }
 
 /// Picks the primary artifact file for `selector` (or the repository default
@@ -352,6 +370,7 @@ pub fn select_primary_artifact_file(
                 .ok_or_else(|| anyhow::anyhow!("no complete supported ONNX bundle matching '{selector}'"))?;
             files.into_iter().next().ok_or_else(|| anyhow::anyhow!("empty ONNX bundle"))
         }
+        Some(selector) if is_ninfer_reference(selector) => select_ninfer_file(selector, files),
         Some(selector) => select_primary_file(selector, files),
         None => selection::select_default_gguf_file(files, 0).or_else(|| {
             let (_, files) = onnx::OnnxBundle::resolve(files, None)?;
@@ -916,6 +935,77 @@ mod tests {
         assert!(
             message.contains("no speech model file 'ggml-base.en.bin'"),
             "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolves_exact_ninfer_refs_across_ref_forms() {
+        let repository = repo(vec![
+            "SHA256SUMS",
+            "text/model.ninfer",
+            "text/other.ninfer",
+            "Model-Q4_K_M.gguf",
+        ]);
+        for (reference, expected_revision) in [
+            ("org/repo:text/model.ninfer", "abc123"),
+            ("org/repo:model.ninfer", "abc123"),
+            ("org/repo/text/model.ninfer", "abc123"),
+            ("org/repo@rev-1:text/model.ninfer", "rev-1"),
+            ("org/repo@rev-1/text/model.ninfer", "rev-1"),
+            (
+                "https://huggingface.co/org/repo/resolve/rev-1/text/model.ninfer",
+                "rev-1",
+            ),
+        ] {
+            let resolved = resolve_model_artifact_ref(reference, &repository)
+                .await
+                .unwrap_or_else(|error| panic!("{reference}: {error:#}"));
+
+            assert_eq!(resolved.source_revision, expected_revision, "{reference}");
+            assert_eq!(resolved.primary_file, "text/model.ninfer", "{reference}");
+            assert_eq!(resolved.files, files(&["text/model.ninfer"]), "{reference}");
+            assert_eq!(resolved.format, ModelFormat::Ninfer, "{reference}");
+            assert_eq!(resolved.distribution_id, "model", "{reference}");
+            assert_eq!(
+                resolved.canonical_ref,
+                format!("org/repo@{expected_revision}/text/model.ninfer")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ninfer_file_is_only_selected_by_name() {
+        let mixed = repo(vec!["model.ninfer", "Model-Q4_K_M.gguf"]);
+        let default = resolve_model_artifact_ref("org/repo", &mixed)
+            .await
+            .unwrap();
+        assert_eq!(default.format, ModelFormat::Gguf);
+
+        let error = resolve_model_artifact_ref("org/repo:absent.ninfer", &mixed)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no NInfer model file 'absent.ninfer'"),
+            "{error:#}"
+        );
+        assert!(
+            resolve_model_artifact_ref("org/repo", &repo(vec!["model.ninfer"]))
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ninfer_format_serializes_as_its_name() {
+        assert_eq!(
+            serde_json::to_string(&ModelFormat::Ninfer).unwrap(),
+            "\"ninfer\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ModelFormat>("\"ninfer\"").unwrap(),
+            ModelFormat::Ninfer
         );
     }
 

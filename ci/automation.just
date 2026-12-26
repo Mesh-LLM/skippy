@@ -50,7 +50,7 @@ ci-vulkan-contracts:
 ci-vulkan-sdk version:
     @"{{ automation_python }}" scripts/ci-vulkan-sdk.py "{{ version }}"
 
-automation-contracts: inference-contracts ci-vulkan-contracts
+automation-contracts: inference-contracts ci-vulkan-contracts engine-check engine-contracts
     @"{{ automation_python }}" scripts/tests/ci_cuda_license.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/ci_windows_cuda.py
     @PYTHONPATH=scripts "{{ automation_python }}" scripts/tests/ci_windows_vm_profile.py

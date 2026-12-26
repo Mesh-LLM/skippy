@@ -618,6 +618,57 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+  engine_products:
+    name: Build and test engine packages · Linux x64 CPU
+    needs: [changes, plan, automation]
+    # An upgrade candidate may change only the paths in
+    # scripts/lib/upgrade_source.py, and no engine is built from those. The
+    # upgrade's pull request and every release still build the engines.
+    if: >-
+      !cancelled() && inputs.candidate_artifact == '' &&
+      needs.changes.result == 'success' && needs.plan.result == 'success' &&
+      (needs.plan.outputs.profile == 'full' || needs.changes.outputs.code == 'true') &&
+      (needs.automation.result == 'success' ||
+       (needs.changes.outputs.automation == 'false' && needs.automation.result == 'skipped'))
+    runs-on: ${{ vars.SKIPPY_DEPOT_RUNNERS_ENABLED == 'true' && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    # A release publishes the executables this job compiles, and other runs of
+    # this workflow execute pull request and upgrade candidate code. No cache may
+    # carry anything between them. GitHub enforces the mode for its own cache.
+    # It does not cover a Depot runner's compiler cache, so no step uses sccache.
+    cache-mode: none
+    permissions:
+      contents: read
+    env:
+      RUSTC_WRAPPER: ''
+      CARGO_BUILD_JOBS: '4'
+      SKIPPY_PYTHON: python3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SKIPPY_CI_SOURCE_REF }}
+          allow-unsafe-pr-checkout: ${{ inputs.approved_fork_pr != '' }}
+          persist-credentials: false
+      # The shared setup action also restores caches, so this job installs the
+      # same pinned Just without it.
+      - name: Install the pinned command runner
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.59.0'
+      - name: Install the workspace and PTX toolchains
+        run: just engine-toolchains
+      - name: Fetch locked engine dependencies
+        run: just engine-prepare
+      - name: Build, test and stage engine packages
+        run: just engine-products dist/release-engines
+      - name: Upload the exact release engine inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.SKIPPY_ARTIFACT_SCOPE }}-engines
+          path: dist/release-engines
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
   package_darwin_aarch64_cpu:
     name: Build, package, and smoke · macOS ARM64 CPU
     needs: [plan, quality]
@@ -1281,7 +1332,7 @@ jobs:
   gate:
     name: ${{ needs.plan.outputs.profile == 'full' && 'Full CI gate' || (github.event_name == 'pull_request_target' && 'Same-repository CI' || 'CI') }}
     needs: [
-      changes, automation, plan, quality, native_contracts,
+      changes, automation, plan, quality, native_contracts, engine_products,
       package_darwin_aarch64_cpu, package_darwin_aarch64_metal,
       package_linux_x86_64_cpu, package_linux_x86_64_cuda12, package_linux_x86_64_cuda13, package_linux_x86_64_rocm, package_linux_x86_64_vulkan,
       package_linux_aarch64_cpu, package_linux_aarch64_cuda12, package_linux_aarch64_cuda13,
@@ -1299,6 +1350,7 @@ jobs:
         env:
           CHECK_RESULTS: ${{ toJSON(needs) }}
           RELEASE_SMOKE: ${{ inputs.artifact_scope == 'release' }}
+          UPGRADE_CANDIDATE: ${{ inputs.candidate_artifact != '' }}
         with:
           script: |
             const needs = JSON.parse(process.env.CHECK_RESULTS);
@@ -1319,6 +1371,8 @@ jobs:
             const full = selected && profile === 'full';
             const release = process.env.RELEASE_SMOKE === 'true';
             if (release && !full) throw new Error('Release validation requires full CI');
+            const candidate = process.env.UPGRADE_CANDIDATE === 'true';
+            if (release && candidate) throw new Error('A release cannot use an upgrade candidate');
 
             const prPackages = ['package_darwin_aarch64_metal', 'package_linux_aarch64_cuda13'];
             const nativePackages = ['package_windows_x86_64_cpu'];
@@ -1346,6 +1400,7 @@ jobs:
             requireResult('plan', selected);
             requireResult('quality', code);
             requireResult('native_contracts', full || native);
+            requireResult('engine_products', !candidate && (full || code));
             requireResult('smoke_linux_x86_64_vulkan_nvidia', full);
             requireResult('smoke_linux_x86_64_vulkan_amd', full);
             for (const job of [...prPackages, ...nativePackages]) if (!packageJobs.includes(job)) throw new Error(`Missing package job ${job}`);

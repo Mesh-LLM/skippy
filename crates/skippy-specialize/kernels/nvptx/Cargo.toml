@@ -1,0 +1,158 @@
+[package]
+name = "skippy-specialize-nvptx"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Device core must be rebuilt with the same architecture flags. Keep the nightly
+# NVPTX compilation isolated from the stable host workspace and its linker flags.
+[workspace]
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "attention_balanced_image"
+path = "attention_balanced_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "attention_merge_scan_image"
+path = "attention_merge_scan_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "attention_panel_image"
+path = "attention_panel_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "attention_prompt_small_image"
+path = "attention_prompt_small_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "attention_split_verify_image"
+path = "attention_split_verify_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "attention_split_reuse_image"
+path = "attention_split_reuse_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "causal_conv4_temporal_image"
+path = "causal_conv4_temporal_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "decode_grouped_image"
+path = "decode_grouped_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "decode_norm_image"
+path = "decode_norm_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "fp8_a8_producer_image"
+path = "fp8_a8_producer_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "fp8_a8_producer_packed_image"
+path = "fp8_a8_producer_packed_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "fp8_a8_swiglu_producer_image"
+path = "fp8_a8_swiglu_producer_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "fp8_corrected_image"
+path = "fp8_corrected_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "gdn_ab_tensor_image"
+path = "gdn_ab_tensor_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "gdn_chunk16_image"
+path = "gdn_chunk16_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "gdn_conv_warp4_image"
+path = "gdn_conv_warp4_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "gdn_gated_rms_norm_prompt_image"
+path = "gated_rms_norm_prompt_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "gdn_step_image"
+path = "gdn_step_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "native_mtp_q8_kv_image"
+path = "native_mtp_q8_kv_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "native_mtp_shortlist_image"
+path = "native_mtp_shortlist_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "norm_pairs_image"
+path = "norm_pairs_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "nvfp4_down_packed_image"
+path = "nvfp4_down_packed_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "nvfp4_gate_up_lut_image"
+path = "nvfp4_gate_up_lut_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "nvfp4_swiglu_table_image"
+path = "nvfp4_swiglu_table_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "silu_table_fill_image"
+path = "silu_table_fill_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "verify_grouped_image"
+path = "verify_grouped_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "verify_projections_image"
+path = "verify_projections_image.rs"
+crate-type = ["cdylib"]
+
+[[example]]
+name = "verify_selection_image"
+path = "verify_selection_image.rs"
+crate-type = ["cdylib"]
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+codegen-units = 1

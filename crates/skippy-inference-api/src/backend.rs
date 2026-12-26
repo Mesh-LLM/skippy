@@ -281,6 +281,16 @@ pub trait InferenceBackend: Send + Sync + 'static {
         context: InferenceRequestContext,
     ) -> InferenceResult<GenerationEventStream>;
 
+    /// Check a validated `/v1/completions` request once, before the frontend
+    /// fans batched prompts or `n > 1` out into separate generations, so a
+    /// shape the backend cannot serve fails before any generation starts.
+    /// The default accepts every request. Transparent wrappers should
+    /// delegate to the backend they wrap; one that does not falls back to
+    /// this default, so backends must still reject such shapes when called.
+    fn validate_completion(&self, _request: &CompletionRequest) -> InferenceResult<()> {
+        Ok(())
+    }
+
     async fn completion(&self, _request: CompletionRequest) -> InferenceResult<CompletionResponse> {
         Err(InferenceError::unsupported(
             "/v1/completions is not supported by this backend",

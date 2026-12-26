@@ -149,6 +149,21 @@ within the selected period.
 Cleanup and deletion preview their targets by default. Review the selected
 files before adding `--yes`; Skippy never deletes a remote repository.
 
+### Models for specialized engines
+
+A `.ninfer` file holds a model for one specialized engine, such as Qwen 3.8 27B
+for the RTX 5090. Name the file and the revision to look it up or download it:
+
+```console
+skippy models show neroued/Qwen3.8-27B-nvfp4-NInfer@2d8d5ac9d0ef7bb94905f6dd5b2a7827be1e64de:qwen3_8_27b_nvfp4.ninfer
+skippy models download neroued/Qwen3.8-27B-nvfp4-NInfer@2d8d5ac9d0ef7bb94905f6dd5b2a7827be1e64de:qwen3_8_27b_nvfp4.ninfer
+```
+
+`installed` lists it with the type `NInfer`. `delete` removes that one file.
+`skippy serve` refuses it before downloading anything, because the model runs
+in a separately installed engine that a host such as MeshLLM starts.
+[Model engines](/contributing/model-engines/)
+
 ## Automatic resource planning
 
 For a local GGUF, Skippy sizes one unified KV pool from model metadata, weight

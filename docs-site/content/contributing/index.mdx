@@ -92,6 +92,12 @@ The pull request should explain the user-visible behavior, relevant contracts,
 test coverage, and benchmark comparison. A missing required fixture or device
 cannot count as successful qualification.
 
+### Add a model-specific engine
+
+If a model needs its own parser, memory layout or device kernels, follow
+[Build a model-specific engine](/contributing/model-engines/). Start
+with a complete CPU example and test it without a model download.
+
 ## Investigate inference performance with InferenceKit
 
 [InferenceKit](https://github.com/KittenML/inferencekit) helps investigate

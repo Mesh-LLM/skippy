@@ -3467,6 +3467,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a64a92489e2744ce060c349162be1c5f33c6969234104dbd99ddb5feb08b8c15"
 
 [[package]]
+name = "memo-map"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5449c8c750f1a07ea702bbd212bd999fceece9b3d1508b17023b3e174583124b"
+
+[[package]]
 name = "memoffset"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3515,6 +3521,26 @@ checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
 dependencies = [
  "mime",
  "unicase",
+]
+
+[[package]]
+name = "minijinja"
+version = "2.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
+dependencies = [
+ "memo-map",
+ "serde",
+]
+
+[[package]]
+name = "minijinja-contrib"
+version = "2.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd3e5f077bc2379f0f7d911e7cfdd921114ed99fc884533dca502944cb355b11"
+dependencies = [
+ "minijinja",
+ "serde",
 ]
 
 [[package]]
@@ -6062,6 +6088,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "skippy-engine"
+version = "0.80.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "skippy-inference-api",
+ "tokio",
+]
+
+[[package]]
+name = "skippy-engine-ninfer"
+version = "0.80.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "futures-util",
+ "hex",
+ "minijinja",
+ "minijinja-contrib",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "skippy-engine",
+ "skippy-hardware-profile",
+ "skippy-inference-api",
+ "skippy-native-runtime",
+ "skippy-specialize",
+ "skippy-tokenizer",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokenizers 0.23.2",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "skippy-engine-table"
+version = "0.80.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "hex",
+ "serde_json",
+ "sha2 0.11.3",
+ "skippy-engine",
+ "skippy-inference-api",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "skippy-events"
 version = "0.80.0"
 dependencies = [
@@ -6532,6 +6614,21 @@ dependencies = [
  "tracing",
  "uuid",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "skippy-specialize"
+version = "0.80.0"
+dependencies = [
+ "anyhow",
+ "hex",
+ "libloading 0.9.1",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "skippy-native-runtime",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
