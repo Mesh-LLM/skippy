@@ -1,4 +1,4 @@
-From 0fa6b8a6aaaecd3493194979671dde9997414ec7 Mon Sep 17 00:00:00 2001
+From 2fe4af97813f1e43517c57aa2c2d2458251e92d9 Mon Sep 17 00:00:00 2001
 From: Skippy CI <ci@skippy.local>
 Date: Tue, 22 Dec 2026 13:56:56 +1100
 Subject: [PATCH] cuda: the inkling2 depth mix fuses again in its query-major
@@ -20,7 +20,7 @@ Op test DEPTH_MIX_NORM_FUSE builds the chain as the model does.
  4 files changed, 86 insertions(+), 18 deletions(-)
 
 diff --git a/ggml/src/ggml-cuda/fusion.cu b/ggml/src/ggml-cuda/fusion.cu
-index dd36f5247..08d8414bf 100644
+index ca5ce4daa..16cf7cb89 100644
 --- a/ggml/src/ggml-cuda/fusion.cu
 +++ b/ggml/src/ggml-cuda/fusion.cu
 @@ -1542,6 +1542,8 @@ static int ggml_cuda_try_fuse_situ(ggml_backend_cuda_context * cuda_ctx, ggml_cg
