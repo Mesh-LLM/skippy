@@ -2,7 +2,8 @@
 # Measure how far a CUDA candidate moves the model's next-token distributions (KL divergence) at small ubatches.
 #   KLD_OFF="NAME=1"   environment that turns the candidate off (required); the off arm at the same ubatch is the base
 #   KLD_UBS="8 4"      ubatches to check; KLD_CHUNKS=8 chunks of 512 tokens
-# Reports INKLING_KLD lines: arm, ubatch, mean KLD, same-top-token %, PPL.
+# Reports INKLING_KLD lines: arm, ubatch, mean KLD, same-top-token %, PPL. Exits nonzero when a perplexity run
+# fails (INKLING_KLD_FAILED); a ubatch whose base run fails is not compared.
 set +e
 set -uo pipefail
 export PATH="/usr/local/cuda/bin:/opt/cuda/bin:$PATH"
@@ -25,20 +26,27 @@ ppl() { env "$@" "$B/llama-perplexity" -m "$M" -ngl 999 -fa on -f "$T" -c 512 --
 summ() { # arm ub log
   local kld top p
   kld=$(grep -E '^Mean +KLD:' "$3" | awk '{print $3}'); top=$(grep -E '^Same top p:' "$3" | awk '{print $4}')
-  p=$(grep -oE 'Final estimate: PPL = [0-9.]+' "$3" | awk '{print $5}'); [ -z "$p" ] && p=$(grep -E '^Mean +PPL\(Q\)' "$3" | awk '{print $3}')
+  # the base run prints "Final estimate: PPL = x"; a --kl-divergence run prints "Mean PPL(Q) : x ± y"
+  p=$(grep -oE 'Final estimate: PPL = [0-9.]+' "$3" | awk '{print $5}')
+  [ -z "$p" ] && p=$(grep -E '^Mean +PPL\(Q\) *:' "$3" | head -n 1 | cut -d: -f2 | awk '{print $1}')
   echo "INKLING_KLD arm=$1 ub=$2 mean_kld=${kld:-na} same_top=${top:-na} ppl=${p:-na}"
 }
+rc=0
+# run_ppl LOG ENV...: llama-perplexity with PARGS; fails when it exits nonzero
+run_ppl() { local log="$1"; shift; ppl "$@" >"$log" 2>&1 && return 0; echo "INKLING_KLD_FAILED log=$(basename "$log")"; tail -n 20 "$log"; rc=1; return 1; }
 for ub in ${KLD_UBS:-8 4}; do
   base="$WORK/base-$ub.kld"
   log "ub=$ub base (off)"
-  PARGS="-ub $ub --kl-divergence-base $base" ppl $OFF >"$OUT/base-$ub.txt" 2>&1; summ base "$ub" "$OUT/base-$ub.txt"
+  PARGS="-ub $ub --kl-divergence-base $base" run_ppl "$OUT/base-$ub.txt" $OFF || continue
+  summ base "$ub" "$OUT/base-$ub.txt"
   for arm in off on; do
     if [[ $arm == on ]]; then e=DEFAULT=1; else e="$OFF"; fi
-    PARGS="-ub $ub --kl-divergence-base $base --kl-divergence" ppl $e >"$OUT/kld-$arm-$ub.txt" 2>&1
-    summ "$arm" "$ub" "$OUT/kld-$arm-$ub.txt"
+    PARGS="-ub $ub --kl-divergence-base $base --kl-divergence" run_ppl "$OUT/kld-$arm-$ub.txt" $e \
+      && summ "$arm" "$ub" "$OUT/kld-$arm-$ub.txt"
   done
   # how far a different kernel path moves it anyway: the large-ubatch MMQ path against the same base
-  PARGS="-ub 512 --kl-divergence-base $base --kl-divergence" ppl $OFF >"$OUT/kld-ub512-vs-$ub.txt" 2>&1
-  summ ub512 "$ub" "$OUT/kld-ub512-vs-$ub.txt"
+  PARGS="-ub 512 --kl-divergence-base $base --kl-divergence" run_ppl "$OUT/kld-ub512-vs-$ub.txt" $OFF \
+    && summ ub512 "$ub" "$OUT/kld-ub512-vs-$ub.txt"
   rm -f "$base"
 done
+exit "$rc"

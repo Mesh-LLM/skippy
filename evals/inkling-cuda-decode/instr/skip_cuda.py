@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Add GI_SKIP_OP and GI_TRACE hooks to a prepared llama.cpp tree (kit copy only, never committed to patches).
 GI_SKIP_OP=op1,op2 (ggml_op_name, so unary ops are UNARY) makes the CUDA backend skip those nodes
-before fusion. Outputs are garbage; the timing bounds what removing or fusing the ops could save."""
+before fusion. Outputs are garbage; the timing bounds what removing or fusing the ops could save. Only the node
+the dispatch loop is at is tested: with fusion on, a skipped op inside a fused group that another op leads still
+runs, so the removal bound is the arm with GGML_CUDA_DISABLE_FUSION=1."""
 import sys
 p = sys.argv[1] + "/ggml/src/ggml-cuda/ggml-cuda.cu"
 s = open(p).read()

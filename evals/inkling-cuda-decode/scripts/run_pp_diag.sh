@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Where a candidate costs prefill: pp2048 at several ubatch sizes, candidate on/off in alternating pairs,
 # and an nsys kernel table of pp2048 per arm.  AB_OFF="NAME=1" turns the candidate off.
+# Exits nonzero when a timed run (ts=FAILED) or a profile fails.
 set +e
 set -uo pipefail
 export PATH="/usr/local/cuda/bin:/opt/cuda/bin:$PATH"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$HERE/common.sh"
 OUT="${JIANYANG_ARTIFACT_DIR:-/tmp/inkling-cuda-out}"; mkdir -p "$OUT"
 MODELS="${INKLING_MODEL_DIR:-/var/tmp/inkling-cuda/models}"
 M="$MODELS/Inkling-2-Mini-${INKLING_QUANT:-UD-Q4_K_M}.gguf"
@@ -16,24 +19,27 @@ cmake -S "$L" -B "$WORK/build" -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON -DCMAKE
   -DLLAMA_CURL=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF >"$OUT/cmake.log" 2>&1 || exit 1
 cmake --build "$WORK/build" --target llama-bench -j 16 >"$OUT/build.log" 2>&1 || { grep -m 20 error "$OUT/build.log"; exit 1; }
 B="$WORK/build/bin/llama-bench"
-lb() { local cfg="$1"; shift; env "$@" "$B" -m "$M" -ngl 999 -fa 1 $cfg -r 3 -o csv 2>>"$OUT/bench.err" | tail -n 1 | awk -F, '{gsub(/"/,""); print $(NF-1)}'; }
+lb() { local cfg="$1"; shift; env "$@" "$B" -m "$M" -ngl 999 -fa 1 $cfg -r 3 -o csv 2>>"$OUT/bench.err" | bench_ts; }
+rc=0
 "$B" -m "$M" -ngl 999 -fa 1 -p 512 -n 0 -r 1 >/dev/null 2>&1
 for ub in 64 128 256 512 1024; do
   for r in 1 2 3; do
     if (( r % 2 )); then order="on off"; else order="off on"; fi
     for arm in $order; do
       if [[ $arm == on ]]; then e=DEFAULT=1; else e="$OFF"; fi
-      echo "INKLING_CUDA_AB cfg=[-p 2048 -ub $ub] round=$r arm=$arm ts=$(lb "-p 2048 -n 0 -ub $ub -b 2048" $e)"
+      ts=$(lb "-p 2048 -n 0 -ub $ub -b 2048" $e) || { ts=FAILED; rc=1; }
+      echo "INKLING_CUDA_AB cfg=[-p 2048 -ub $ub] round=$r arm=$arm ts=$ts"
     done
   done
 done
 if command -v nsys >/dev/null 2>&1; then
   for arm in on off; do
     if [[ $arm == on ]]; then e=DEFAULT=1; else e="$OFF"; fi
-    env $e nsys profile -t cuda -o "$OUT/pp-$arm" -f true "$B" -m "$M" -ngl 999 -fa 1 -p 2048 -n 0 -r 1 >"$OUT/nsys-$arm.log" 2>&1
-    nsys stats -q -r cuda_gpu_kern_sum -f csv -o "$OUT/pp-$arm" "$OUT/pp-$arm.nsys-rep" >>"$OUT/nsys-$arm.log" 2>&1
+    env $e nsys profile -t cuda -o "$OUT/pp-$arm" -f true "$B" -m "$M" -ngl 999 -fa 1 -p 2048 -n 0 -r 1 >"$OUT/nsys-$arm.log" 2>&1 \
+    && nsys stats -q -r cuda_gpu_kern_sum -f csv -o "$OUT/pp-$arm" "$OUT/pp-$arm.nsys-rep" >>"$OUT/nsys-$arm.log" 2>&1 \
+    || { echo "INKLING_CUDA_PPKERN FAILED arm=$arm"; tail -n 20 "$OUT/nsys-$arm.log"; rc=1; }
   done
-  python3 - "$OUT" <<'PY'
+  python3 - "$OUT" <<'PY' || { echo "INKLING_CUDA_PPKERN FAILED"; rc=1; }
 import csv, glob, sys
 def load(arm):
     f = glob.glob(f"{sys.argv[1]}/pp-{arm}*cuda_gpu_kern_sum*.csv")[0]
@@ -47,3 +53,4 @@ for k in keys[:15]:
 PY
 fi
 log done
+exit "$rc"
