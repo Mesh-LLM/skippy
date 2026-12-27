@@ -297,16 +297,12 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - name: Collect controller receipts when available
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        continue-on-error: true
-        with:
-          pattern: inference-*-${{ github.run_id }}-*
-          path: target/inference-comment-attempts
-      - name: Keep each leg's newest evidence
+      - name: Collect each leg's newest controller receipts when available
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: >-
-          bash scripts/inference-latest-evidence.sh target/inference-comment-attempts
-          target/inference-comment "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+          bash scripts/inference-latest-evidence.sh target/inference-comment
+          "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Update the PR results comment
         env:
           GH_TOKEN: ${{ github.token }}

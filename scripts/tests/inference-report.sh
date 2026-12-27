@@ -16,10 +16,16 @@ cat > "$fixture/bin/gh" <<'EOF'
 set -euo pipefail
 if [[ $1 == run && $2 == download ]]; then
   [[ ! -f $FIXTURE/download-fails ]] || exit 1
-  [[ $3 == 40 && $4 == --repo && $5 == Mesh-LLM/skippy ]] || exit 1
-  [[ $6 == --pattern && $7 == 'inference-*-40-*' && $8 == --dir ]] || exit 1
+  [[ $4 == --repo && $5 == Mesh-LLM/skippy && $6 == --pattern && $8 == --dir ]] || exit 1
+  # Like gh, a pattern download puts each artifact in a directory of its name.
+  case $3:$7 in
+    '40:inference-*-40-*') source=$FIXTURE/baseline ;;
+    '42:inference-*-42-*') source=$FIXTURE/attempts ;;
+    *) exit 1 ;;
+  esac
+  [[ -n $(ls -A "$source" 2>/dev/null) ]] || { echo 'no valid artifacts found to download' >&2; exit 1; }
   mkdir -p "$9"
-  cp -R "$FIXTURE/baseline/." "$9/"
+  cp -R "$source/." "$9/"
   exit
 fi
 [[ $1 == api ]]
@@ -247,15 +253,25 @@ rm "$baseline/$row-throughput.json"
 unavailable
 # The PR side: each leg's newest attempt, including legs inherited from attempt 1.
 raw="$fixture/attempts"; merged="$fixture/merged"
-mkdir -p "$raw/inference-a-standalone-42-1" "$raw/inference-b-split-42-1" "$raw/inference-b-split-42-2" \
-  "$raw/inference-c-standalone-42-3" "$raw/inference-d-standalone-41-1"
+mkdir -p "$raw"
+bash "$root/scripts/inference-latest-evidence.sh" "$merged" 42 2 2> "$fixture/stderr"
+[[ -d $merged && -z $(ls -A "$merged") ]]
+grep -q 'No qualification evidence' "$fixture/stderr"
+# A single matching artifact keeps its own directory and identity.
+mkdir -p "$raw/inference-a-standalone-42-1"
+echo only > "$raw/inference-a-standalone-42-1/a-standalone-throughput.json"
+rm -rf "$merged"
+bash "$root/scripts/inference-latest-evidence.sh" "$merged" 42 2
+[[ $(cat "$merged/a-standalone-throughput.json") == only ]]
+mkdir -p "$raw/inference-b-split-42-1" "$raw/inference-b-split-42-2" \
+  "$raw/inference-c-standalone-42-3"
 echo first > "$raw/inference-a-standalone-42-1/a-standalone-throughput.json"
 echo stale > "$raw/inference-b-split-42-1/b-split-throughput.json"
 echo rerun > "$raw/inference-b-split-42-2/b-split-throughput.json"
 echo future > "$raw/inference-c-standalone-42-3/c-standalone-throughput.json"
-echo other > "$raw/inference-d-standalone-41-1/d-standalone-throughput.json"
-bash "$root/scripts/inference-latest-evidence.sh" "$raw" "$merged" 42 2
+rm -rf "$merged"
+bash "$root/scripts/inference-latest-evidence.sh" "$merged" 42 2
 [[ $(cat "$merged/a-standalone-throughput.json") == first ]]
 [[ $(cat "$merged/b-split-throughput.json") == rerun ]]
-[[ ! -e $merged/c-standalone-throughput.json && ! -e $merged/d-standalone-throughput.json ]]
+[[ ! -e $merged/c-standalone-throughput.json ]]
 printf '%s\n' 'Inference report contracts passed'
