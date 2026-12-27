@@ -1,9 +1,14 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::*;
 
 const LONG: Duration = Duration::from_secs(10);
+
+/// A request deadline that does not bind within a test.
+fn far() -> Instant {
+    Instant::now() + LONG * 6
+}
 
 fn tokens(count: i32) -> Vec<i32> {
     (0..count).collect()
@@ -48,6 +53,7 @@ fn a_lookup_waits_for_the_record_on_its_path_to_settle() {
             "ns",
             &tokens(110),
             32,
+            far(),
             |_| {
                 let _ = entered.send(());
                 Some(LONG)
@@ -75,6 +81,7 @@ fn the_wait_is_bounded_by_the_prefill_it_would_save() {
             "ns",
             &tokens(110),
             32,
+            far(),
             |tokens| {
                 saved = Some(tokens);
                 Some(Duration::from_millis(30))
@@ -90,22 +97,92 @@ fn the_wait_is_bounded_by_the_prefill_it_would_save() {
 }
 
 #[test]
+fn the_request_deadline_ends_a_wait_the_estimate_would_allow() {
+    let records = PendingRecords::default();
+    records.register("prompt-end", "ns", &tokens(96));
+    let deadline = Instant::now() + Duration::from_millis(40);
+
+    let outcome = records
+        .wait_for_path("ns", &tokens(110), 32, deadline, |_| Some(LONG), || false)
+        .expect("a longer record is pending");
+
+    assert_eq!(outcome.end, PendingRecordWaitEnd::TimedOut);
+    assert!(Instant::now() >= deadline);
+    assert!(outcome.waited < LONG);
+}
+
+#[test]
+fn time_spent_reaching_the_wait_comes_out_of_the_request_deadline() {
+    let records = PendingRecords::default();
+    records.register("prompt-end", "ns", &tokens(96));
+    let deadline = Instant::now() + Duration::from_millis(30);
+
+    // The selection work runs past the request deadline: a full budget
+    // returned afterwards must not open a wait beyond it.
+    let outcome = records.wait_for_path(
+        "ns",
+        &tokens(110),
+        32,
+        deadline,
+        |_| {
+            std::thread::sleep(Duration::from_millis(60));
+            Some(LONG)
+        },
+        || false,
+    );
+
+    assert_eq!(outcome, None);
+}
+
+#[test]
+fn contention_for_the_pending_set_comes_out_of_the_request_deadline() {
+    let records = Arc::new(PendingRecords::default());
+    records.register("prompt-end", "ns", &tokens(96));
+    let (held, held_rx) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let records = Arc::clone(&records);
+        std::thread::spawn(move || {
+            let guard = records.lock();
+            held.send(()).expect("the lookup is waiting for the lock");
+            std::thread::sleep(Duration::from_millis(100));
+            drop(guard);
+        })
+    };
+    held_rx.recv().expect("the holder took the lock");
+    let entered = Instant::now();
+    let deadline = entered + Duration::from_millis(30);
+
+    let outcome = records.wait_for_path("ns", &tokens(110), 32, deadline, |_| Some(LONG), || false);
+
+    assert_eq!(outcome, None);
+    assert!(entered.elapsed() < LONG);
+    holder.join().unwrap();
+}
+
+#[test]
 fn nothing_pending_or_no_budget_does_not_wait() {
     let records = PendingRecords::default();
     assert!(
         records
-            .wait_for_path("ns", &tokens(110), 0, |_| Some(LONG), || false)
+            .wait_for_path("ns", &tokens(110), 0, far(), |_| Some(LONG), || false)
             .is_none()
     );
     records.register("prompt-end", "ns", &tokens(96));
     assert!(
         records
-            .wait_for_path("ns", &tokens(110), 0, |_| None, || false)
+            .wait_for_path("ns", &tokens(110), 0, far(), |_| None, || false)
             .is_none()
     );
     assert!(
         records
-            .wait_for_path("ns", &tokens(110), 0, |_| Some(Duration::ZERO), || false)
+            .wait_for_path(
+                "ns",
+                &tokens(110),
+                0,
+                far(),
+                |_| Some(Duration::ZERO),
+                || false
+            )
             .is_none()
     );
 }
@@ -116,7 +193,7 @@ fn a_cancelled_lookup_stops_waiting() {
     records.register("prompt-end", "ns", &tokens(96));
 
     let outcome = records
-        .wait_for_path("ns", &tokens(110), 0, |_| Some(LONG), || true)
+        .wait_for_path("ns", &tokens(110), 0, far(), |_| Some(LONG), || true)
         .expect("a longer record is pending");
 
     assert_eq!(outcome.end, PendingRecordWaitEnd::Cancelled);

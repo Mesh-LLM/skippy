@@ -146,15 +146,19 @@ impl PendingRecords {
 
     /// Wait for the longest pending record on `tokens`' path that is longer
     /// than `published_tokens` to settle, for at most `budget(saved_tokens)`,
-    /// where `saved_tokens` is what that record would save. Returns `None`
-    /// without waiting when there is nothing to wait for or no budget. The
-    /// selected record's settlement, published or dropped, ends the wait;
-    /// another record's does not. `cancelled` is checked between slices.
+    /// where `saved_tokens` is what that record would save, and never past
+    /// the absolute `deadline`. Returns `None` without waiting when there is
+    /// nothing to wait for, no budget, or `deadline` has already passed once
+    /// the record is selected, so time spent reaching the wait, such as lock
+    /// contention, comes out of the wait. The selected record's settlement,
+    /// published or dropped, ends the wait; another record's does not.
+    /// `cancelled` is checked between slices.
     pub(crate) fn wait_for_path(
         &self,
         namespace: &str,
         tokens: &[i32],
         published_tokens: usize,
+        deadline: Instant,
         budget: impl FnOnce(usize) -> Option<Duration>,
         cancelled: impl Fn() -> bool,
     ) -> Option<PendingRecordWaitOutcome> {
@@ -164,7 +168,13 @@ impl PendingRecords {
             longest_on_path(&records, namespace, tokens, published_tokens)?;
         let budget =
             budget(selected_tokens - published_tokens).filter(|budget| !budget.is_zero())?;
-        let deadline = started + budget;
+        let now = Instant::now();
+        let deadline = now
+            .checked_add(budget)
+            .map_or(deadline, |budgeted| budgeted.min(deadline));
+        if now >= deadline {
+            return None;
+        }
         let end = loop {
             if !records
                 .iter()
@@ -201,12 +211,15 @@ impl PendingRecords {
 impl KvStageIntegration {
     /// Before a lookup: wait for a captured exact-state record on
     /// `identity`'s token path that is longer than the longest published one,
-    /// for at most `budget(saved_tokens)`. The record worker publishes such a
-    /// record seconds after its capture; restoring it then beats prefilling
-    /// the tokens it covers. Returns what was waited for, if anything.
+    /// for at most `budget(saved_tokens)` and never past the absolute
+    /// `deadline`, which also covers the radix lookup before the wait. The
+    /// record worker publishes such a record seconds after its capture;
+    /// restoring it then beats prefilling the tokens it covers. Returns what
+    /// was waited for, if anything.
     pub(crate) fn wait_for_pending_exact_record(
         &self,
         identity: &PrefillKvIdentity,
+        deadline: Instant,
         budget: impl FnOnce(usize) -> Option<Duration>,
         cancelled: impl Fn() -> bool,
     ) -> Option<PendingRecordWaitOutcome> {
@@ -226,6 +239,7 @@ impl KvStageIntegration {
             &identity.namespace,
             &identity.token_ids,
             published_tokens,
+            deadline,
             budget,
             cancelled,
         )?;

@@ -2,7 +2,7 @@
 //! published: the lookup waits for it, and a dropped record releases it.
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use skippy_protocol::PendingRecordWait;
 
@@ -68,6 +68,7 @@ fn the_next_prompt_waits_until_the_prompt_end_record_is_published() {
     let outcome = kv
         .wait_for_pending_exact_record(
             &identity(&kv, &config, &NEXT_PROMPT),
+            Instant::now() + WAIT,
             |saved| {
                 assert_eq!(saved, PROMPT_END.len());
                 let _ = entered.send(());
@@ -109,6 +110,7 @@ fn a_dropped_record_releases_the_waiting_lookup() {
     let outcome = kv
         .wait_for_pending_exact_record(
             &identity(&kv, &config, &NEXT_PROMPT),
+            Instant::now() + WAIT,
             |_| {
                 let _ = entered.send(());
                 Some(WAIT)
@@ -133,6 +135,7 @@ fn the_off_policy_never_waits() {
     assert!(
         kv.wait_for_pending_exact_record(
             &identity(&kv, &config, &NEXT_PROMPT),
+            Instant::now() + WAIT,
             |_| Some(WAIT),
             || false,
         )
@@ -149,10 +152,44 @@ fn a_record_off_the_prompts_path_is_not_waited_for() {
     assert!(
         kv.wait_for_pending_exact_record(
             &identity(&kv, &config, &[1, 2, 3, 9, 9, 9, 9, 9]),
+            Instant::now() + WAIT,
             |_| Some(WAIT),
             || false,
         )
         .is_none()
     );
+    kv.exact_state_worker_pause.store(false, Ordering::Release);
+}
+
+#[test]
+fn radix_contention_before_the_wait_comes_out_of_the_request_deadline() {
+    let (kv, config) = harness();
+    queue_paused_prompt_end(&kv, &config);
+    let (held, held_rx) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let kv = std::sync::Arc::clone(&kv);
+        std::thread::spawn(move || {
+            let guard = kv.radix.lock().unwrap();
+            held.send(()).expect("the lookup is waiting for the radix");
+            std::thread::sleep(Duration::from_millis(100));
+            drop(guard);
+        })
+    };
+    held_rx.recv().expect("the holder took the radix");
+    let entered = Instant::now();
+    let deadline = entered + Duration::from_millis(30);
+
+    // The radix is held past the request deadline, so the lookup reaches
+    // the pending record with no time left to wait for it.
+    let outcome = kv.wait_for_pending_exact_record(
+        &identity(&kv, &config, &NEXT_PROMPT),
+        deadline,
+        |_| Some(WAIT),
+        || false,
+    );
+
+    assert_eq!(outcome, None);
+    assert!(entered.elapsed() < WAIT);
+    holder.join().unwrap();
     kv.exact_state_worker_pause.store(false, Ordering::Release);
 }

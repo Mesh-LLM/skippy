@@ -370,17 +370,17 @@ impl StageOpenAiBackend {
         else {
             return;
         };
-        // A wait must fit inside the request's own budget: time spent here
-        // consumes the prefill deadline, so the wait ends by that deadline
-        // even when the estimate alone would allow longer.
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        // A wait must fit inside the request's own budget: time spent here,
+        // including the radix lookup before the wait, consumes the prefill
+        // deadline, so the wait ends by that deadline even when the estimate
+        // alone would allow longer.
         let outcome = kv.wait_for_pending_exact_record(
             identity,
+            deadline,
             |saved_tokens| {
                 self.generation_service_estimator
                     .estimated_prefill_ms(saved_tokens)
                     .map(|ms| std::time::Duration::from_secs_f64(ms / 1_000.0))
-                    .map(|wait| wait.min(remaining))
             },
             || {
                 request
