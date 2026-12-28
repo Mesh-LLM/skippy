@@ -1324,6 +1324,125 @@ mod shutdown_tests {
         assert_eq!(client.read(&mut [0_u8; 1]).unwrap(), 0);
     }
 
+    #[test]
+    fn three_stage_return_roles_survive_over_cap_failed_requests_and_deliver_via_reverse_fallback()
+    {
+        let stage0_config = skippy_protocol::StageConfig {
+            stage_index: 0,
+            downstream: Some(skippy_protocol::PeerConfig {
+                stage_id: "stage-1".to_string(),
+                stage_index: 1,
+                endpoint: "127.0.0.1:9001".to_string(),
+                persistent_lane_marker: false,
+            }),
+            ..skippy_protocol::StageConfig::default()
+        };
+        let stage1_config = skippy_protocol::StageConfig {
+            stage_index: 1,
+            downstream: Some(skippy_protocol::PeerConfig {
+                stage_id: "stage-2".to_string(),
+                stage_index: 2,
+                endpoint: "127.0.0.1:9002".to_string(),
+                persistent_lane_marker: false,
+            }),
+            ..skippy_protocol::StageConfig::default()
+        };
+        let stage2_config = skippy_protocol::StageConfig {
+            stage_index: 2,
+            downstream: None,
+            ..skippy_protocol::StageConfig::default()
+        };
+
+        let stage0_role = super::PredictionReturnRole::for_stage(&stage0_config);
+        let stage1_role = super::PredictionReturnRole::for_stage(&stage1_config);
+        let stage2_role = super::PredictionReturnRole::for_stage(&stage2_config);
+        let hub = stage0_role.driver_hub().expect("stage 0 owns hub");
+        assert!(stage1_role.final_stage_sinks().is_none());
+        let stage2_sinks = stage2_role
+            .final_stage_sinks()
+            .expect("stage 2 owns final-stage sinks");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let make_open = |request_id: u64, session_id: u64| {
+            let mut open = skippy_protocol::binary::StageWireMessage::stop_with_identity(
+                request_id, session_id,
+            );
+            open.kind = skippy_protocol::binary::WireMessageKind::PredictionReturnOpen;
+            open.state = skippy_protocol::binary::StageStateHeader::new(open.kind);
+            open
+        };
+
+        // 65 failed/disconnected requests speculatively targeting stage 1 must
+        // neither fill a sink table on stage 1 nor leak into stage 2.
+        for i in 1_u64..=65 {
+            let receiver = hub.register(i, i).unwrap();
+            let spec_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (spec_server, _) = listener.accept().unwrap();
+            receiver.attach_opened_stream(spec_client);
+            stage1_role
+                .handle_prediction_return_open(make_open(i, i), spec_server)
+                .unwrap();
+            drop(receiver);
+        }
+
+        // Subsequent requests on the same 3-stage pipeline still succeed via
+        // stage 2's reverse-connected return stream without stage-1 poisoning.
+        for i in 66_u64..=70 {
+            let receiver = hub.register(i, i).unwrap();
+            let spec_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (spec_server, _) = listener.accept().unwrap();
+            receiver.attach_opened_stream(spec_client);
+            stage1_role
+                .handle_prediction_return_open(make_open(i, i), spec_server)
+                .unwrap();
+
+            assert!(
+                stage2_sinks
+                    .take_wait(i, i, Duration::from_millis(1))
+                    .unwrap()
+                    .is_none()
+            );
+
+            let mut reverse_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (reverse_server, _) = listener.accept().unwrap();
+            let stage0_hub = hub.clone();
+            let reverse_open = make_open(i, i);
+            let reader = thread::spawn(move || {
+                stage0_hub
+                    .handle_return_connection(reverse_open, reverse_server)
+                    .unwrap();
+            });
+
+            let expected_token = i as i32;
+            crate::binary_transport::direct_return::send_direct_prediction_return(
+                &mut reverse_client,
+                skippy_protocol::binary::StageReply {
+                    kind: skippy_protocol::binary::WireReplyKind::PredictedToken,
+                    predicted: expected_token,
+                    predicted_tokens: vec![expected_token],
+                    log_probabilities: Vec::new(),
+                    native_mtp_draft: None,
+                    window: Default::default(),
+                    stats: Default::default(),
+                },
+            )
+            .unwrap();
+
+            let reply = receiver
+                .recv_expected_timeout(
+                    skippy_protocol::binary::WireReplyKind::PredictedToken,
+                    Duration::from_secs(1),
+                )
+                .unwrap()
+                .expect("subsequent 3-stage request must receive reply cleanly");
+            assert_eq!(reply.predicted, expected_token);
+
+            drop(receiver);
+            drop(reverse_client);
+            reader.join().unwrap();
+        }
+    }
+
     /// A silent peer must not hold the first-message wait past the handshake
     /// deadline; the wait must release the connection with an error so the
     /// worker thread and its tracked socket are released.

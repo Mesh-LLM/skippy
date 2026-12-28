@@ -48,8 +48,10 @@ impl PredictionReturnKey {
     }
 }
 
+type ReturnSender = mpsc::Sender<Result<StageReply, String>>;
+
 pub struct PredictionReturnHub {
-    waiters: Mutex<HashMap<PredictionReturnKey, mpsc::Sender<Result<StageReply, String>>>>,
+    waiters: Mutex<HashMap<PredictionReturnKey, ReturnSender>>,
     /// Handles to the return streams being read for each waiter, so that
     /// ending the waiter can close them. Without this, a peer that stops
     /// replying keeps its connection, and its listener slot, forever.
@@ -71,6 +73,17 @@ const MAX_PREDICTION_RETURN_CONNECTIONS: usize = 1024;
 // Unix; on Windows a shutdown does not wake a read blocked on another handle
 // to the socket, so this check is what releases a stalled peer there.
 const PREDICTION_RETURN_WAITER_POLL: Duration = Duration::from_millis(250);
+
+fn is_peer_disconnect(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::UnexpectedEof
+    )
+}
 
 struct PendingReturnSink(TcpStream);
 
@@ -97,18 +110,7 @@ impl PendingReturnSink {
                 Ok(_) => break true,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break true,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::ConnectionReset
-                            | io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::NotConnected
-                            | io::ErrorKind::ConnectionAborted
-                            | io::ErrorKind::UnexpectedEof
-                    ) =>
-                {
-                    break false;
-                }
+                Err(error) if is_peer_disconnect(&error) => break false,
                 Err(_) => break false,
             }
         };
@@ -446,10 +448,14 @@ impl PredictionReturnHub {
             bail!("expected prediction return open message");
         }
         let key = PredictionReturnKey::new(open.request_id, open.session_id);
-        self.handle_return_stream(key, stream)
+        self.handle_active_return_stream(key, ActiveReturnStream::new(stream))
     }
 
-    fn handle_return_stream(&self, key: PredictionReturnKey, mut stream: TcpStream) -> Result<()> {
+    fn prepare_return_stream(
+        &self,
+        key: PredictionReturnKey,
+        stream: &TcpStream,
+    ) -> Result<Option<(ReturnSender, TrackedStream<'_>)>> {
         let sender = self
             .waiters
             .lock()
@@ -457,39 +463,37 @@ impl PredictionReturnHub {
             .get(&key)
             .cloned()
             .ok_or_else(|| anyhow!("no prediction return waiter for request {}", key.request_id))?;
-        let _tracked = self.track_stream(key, &stream)?;
+        let tracked = self.track_stream(key, stream)?;
         // The waiter may have ended between the lookup and tracking the stream.
         if !self.has_waiter(key) {
+            return Ok(None);
+        }
+        Ok(Some((sender, tracked)))
+    }
+
+    fn handle_active_return_stream(
+        &self,
+        key: PredictionReturnKey,
+        stream: ActiveReturnStream,
+    ) -> Result<()> {
+        let Some((sender, _tracked)) = self.prepare_return_stream(key, &stream.stream)? else {
             return Ok(());
+        };
+        stream.run(self, key, &sender)
+    }
+
+    fn handle_speculative_return_stream(
+        &self,
+        key: PredictionReturnKey,
+        stream: SpeculativeReturnStream,
+    ) -> Result<()> {
+        let Some((sender, _tracked)) = self.prepare_return_stream(key, &stream.stream)? else {
+            return Ok(());
+        };
+        if let Some(active) = stream.await_first_reply(self, key, &sender)? {
+            active.run(self, key, &sender)?;
         }
-        loop {
-            match self.wait_for_reply(key, &stream) {
-                // At the end of the stream `recv_reply` reports `UnexpectedEof`.
-                Ok(ReturnWait::Reply | ReturnWait::Closed) => {}
-                Ok(ReturnWait::WaiterEnded) => return Ok(()),
-                Err(error) => {
-                    let _ = sender.send(Err(error.to_string()));
-                    return Err(error).context("wait for direct prediction return");
-                }
-            }
-            match recv_reply(&mut stream) {
-                Ok(reply) => {
-                    if sender.send(Ok(reply)).is_err() {
-                        return Ok(());
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                    let _ = sender.send(Err(format!(
-                        "direct prediction return closed before the next reply: {error}"
-                    )));
-                    return Ok(());
-                }
-                Err(error) => {
-                    let _ = sender.send(Err(error.to_string()));
-                    return Err(error).context("read direct prediction return");
-                }
-            }
-        }
+        Ok(())
     }
 
     /// Waits for the next reply to start. Only the wait between replies is
@@ -539,6 +543,100 @@ impl PredictionReturnHub {
     }
 }
 
+/// Upstream-opened return stream prior to its first delivered `StageReply`.
+/// A clean peer close before any reply means the downstream stage declined the
+/// speculative sink (for example, an intermediate stage or a full sink table),
+/// so exiting silently leaves the channel unpoisoned for the reverse fallback.
+struct SpeculativeReturnStream {
+    stream: TcpStream,
+}
+
+impl SpeculativeReturnStream {
+    #[must_use]
+    fn new(stream: TcpStream) -> Self {
+        Self { stream }
+    }
+
+    fn await_first_reply(
+        mut self,
+        hub: &PredictionReturnHub,
+        key: PredictionReturnKey,
+        sender: &ReturnSender,
+    ) -> Result<Option<ActiveReturnStream>> {
+        match hub.wait_for_reply(key, &self.stream) {
+            Ok(ReturnWait::Reply) => {}
+            Ok(ReturnWait::Closed | ReturnWait::WaiterEnded) => return Ok(None),
+            Err(error) if is_peer_disconnect(&error) => return Ok(None),
+            Err(error) => {
+                let _ = sender.send(Err(error.to_string()));
+                return Err(error).context("wait for speculative prediction return");
+            }
+        }
+        match recv_reply(&mut self.stream) {
+            Ok(reply) => {
+                if sender.send(Ok(reply)).is_err() {
+                    return Ok(None);
+                }
+                Ok(Some(ActiveReturnStream::new(self.stream)))
+            }
+            Err(error) if is_peer_disconnect(&error) => Ok(None),
+            Err(error) => {
+                let _ = sender.send(Err(error.to_string()));
+                Err(error).context("read speculative prediction return")
+            }
+        }
+    }
+}
+
+/// Reverse-connected return stream, or a speculative stream after its first
+/// delivered `StageReply`. Once active, an unexpected EOF fails the waiter.
+struct ActiveReturnStream {
+    stream: TcpStream,
+}
+
+impl ActiveReturnStream {
+    #[must_use]
+    fn new(stream: TcpStream) -> Self {
+        Self { stream }
+    }
+
+    fn run(
+        mut self,
+        hub: &PredictionReturnHub,
+        key: PredictionReturnKey,
+        sender: &ReturnSender,
+    ) -> Result<()> {
+        loop {
+            match hub.wait_for_reply(key, &self.stream) {
+                // At the end of the stream `recv_reply` reports `UnexpectedEof`.
+                Ok(ReturnWait::Reply | ReturnWait::Closed) => {}
+                Ok(ReturnWait::WaiterEnded) => return Ok(()),
+                Err(error) => {
+                    let _ = sender.send(Err(error.to_string()));
+                    return Err(error).context("wait for direct prediction return");
+                }
+            }
+            match recv_reply(&mut self.stream) {
+                Ok(reply) => {
+                    if sender.send(Ok(reply)).is_err() {
+                        return Ok(());
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    let _ = sender.send(Err(format!(
+                        "direct prediction return closed before the next reply: {error}"
+                    )));
+                    return Ok(());
+                }
+                Err(error) => {
+                    let _ = sender.send(Err(error.to_string()));
+                    return Err(error).context("read direct prediction return");
+                }
+            }
+        }
+    }
+}
+
 /// What [`PredictionReturnHub::wait_for_reply`] found before the next reply.
 enum ReturnWait {
     /// A reply has started and the read timeout is cleared for `recv_reply`.
@@ -584,7 +682,9 @@ impl PredictionReturnReceiver {
         let hub = self.hub.clone();
         let key = self.key;
         thread::spawn(move || {
-            if let Err(error) = hub.handle_return_stream(key, stream) {
+            if let Err(error) =
+                hub.handle_speculative_return_stream(key, SpeculativeReturnStream::new(stream))
+            {
                 tracing::warn!("direct prediction return reader failed: {error:#}");
             }
         });
@@ -1322,5 +1422,103 @@ mod tests {
                 .is_some()
         );
         drop((client_a, client_b));
+    }
+
+    #[test]
+    fn speculative_stream_closed_before_first_reply_allows_reverse_fallback() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let request_id = 51;
+        let session_id = 53;
+        let receiver = hub.register(request_id, session_id).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let speculative_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (speculative_server, _) = listener.accept().unwrap();
+        receiver.attach_opened_stream(speculative_client);
+
+        // Simulate intermediate stage or full sink table rejecting the open.
+        let _ = speculative_server.shutdown(Shutdown::Both);
+        drop(speculative_server);
+
+        assert!(
+            receiver
+                .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_millis(50))
+                .expect("closing an unused speculative stream must not poison the receiver")
+                .is_none()
+        );
+
+        let mut reverse_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (reverse_server, _) = listener.accept().unwrap();
+        let reverse_hub = hub.clone();
+        let reverse_reader = thread::spawn(move || {
+            reverse_hub
+                .handle_return_connection(
+                    prediction_return_open_message(request_id, session_id),
+                    reverse_server,
+                )
+                .unwrap();
+        });
+
+        let expected = StageReply {
+            kind: WireReplyKind::PredictedToken,
+            predicted: 77,
+            predicted_tokens: vec![77],
+            log_probabilities: Vec::new(),
+            native_mtp_draft: None,
+            window: Default::default(),
+            stats: Default::default(),
+        };
+        send_direct_prediction_return(&mut reverse_client, expected.clone()).unwrap();
+
+        let received = receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_secs(1))
+            .unwrap()
+            .expect("reverse-connected fallback must deliver reply cleanly");
+        assert_eq!(received.predicted, expected.predicted);
+
+        drop(receiver);
+        drop(reverse_client);
+        reverse_reader.join().unwrap();
+    }
+
+    #[test]
+    fn speculative_stream_closed_after_first_reply_reports_eof_error() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let request_id = 61;
+        let session_id = 63;
+        let receiver = hub.register(request_id, session_id).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let speculative_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut speculative_server, _) = listener.accept().unwrap();
+        receiver.attach_opened_stream(speculative_client);
+
+        send_direct_prediction_return(
+            &mut speculative_server,
+            StageReply {
+                kind: WireReplyKind::PredictedToken,
+                predicted: 88,
+                predicted_tokens: vec![88],
+                log_probabilities: Vec::new(),
+                native_mtp_draft: None,
+                window: Default::default(),
+                stats: Default::default(),
+            },
+        )
+        .unwrap();
+
+        let first = receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_secs(1))
+            .unwrap()
+            .expect("first reply must arrive and activate the stream");
+        assert_eq!(first.predicted, 88);
+
+        let _ = speculative_server.shutdown(Shutdown::Both);
+        drop(speculative_server);
+
+        let error = receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_secs(1))
+            .expect_err("EOF after first reply must fail the waiter");
+        assert!(error.to_string().contains("closed"));
     }
 }

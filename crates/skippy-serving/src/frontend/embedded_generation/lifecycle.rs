@@ -224,6 +224,26 @@ pub(super) enum DirectPredictionReturnPath {
     ReverseFallback,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DirectReturnRequirement {
+    NotRequired,
+    Required,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ReturnReceiverPresence {
+    Absent,
+    Registered,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum UpstreamReturnState {
+    NotRequested,
+    Opened,
+    Unavailable,
+}
+
+#[must_use]
 pub(super) fn should_open_upstream_prediction_return(
     native_mtp_enabled: bool,
     standalone_ngram_pipelining: bool,
@@ -231,7 +251,10 @@ pub(super) fn should_open_upstream_prediction_return(
     native_mtp_enabled || standalone_ngram_pipelining
 }
 
-pub(super) fn open_upstream_prediction_return(request: &EmbeddedStageZeroGeneration<'_>) -> bool {
+#[must_use]
+pub(super) fn open_upstream_prediction_return(
+    request: &EmbeddedStageZeroGeneration<'_>,
+) -> UpstreamReturnState {
     let standalone_ngram_pipelining = !request.native_mtp_enabled
         && request.speculative.ngram.is_some()
         && request.draft.is_none()
@@ -240,10 +263,10 @@ pub(super) fn open_upstream_prediction_return(request: &EmbeddedStageZeroGenerat
         request.native_mtp_enabled,
         standalone_ngram_pipelining,
     ) {
-        return false;
+        return UpstreamReturnState::NotRequested;
     }
     let Some(prediction_return) = request.prediction_return.as_ref() else {
-        return false;
+        return UpstreamReturnState::Unavailable;
     };
     match crate::binary_transport::direct_return::open_downstream_prediction_return_stream(
         request.config,
@@ -252,33 +275,36 @@ pub(super) fn open_upstream_prediction_return(request: &EmbeddedStageZeroGenerat
     ) {
         Ok(stream) => {
             prediction_return.attach_opened_stream(stream);
-            true
+            UpstreamReturnState::Opened
         }
         Err(error) => {
             tracing::warn!("direct prediction return upstream-opened sink unavailable: {error:#}");
-            false
+            UpstreamReturnState::Unavailable
         }
     }
 }
 
 pub(super) fn direct_prediction_return_path(
-    verify_windows_enabled: bool,
-    receiver_registered: bool,
-    upstream_opened: bool,
+    requirement: DirectReturnRequirement,
+    receiver: ReturnReceiverPresence,
+    upstream: UpstreamReturnState,
 ) -> InferenceResult<Option<DirectPredictionReturnPath>> {
-    if !verify_windows_enabled {
-        return Ok(None);
+    match (requirement, receiver, upstream) {
+        (DirectReturnRequirement::NotRequired, _, _) => Ok(None),
+        (DirectReturnRequirement::Required, ReturnReceiverPresence::Absent, _) => Err(
+            InferenceError::backend("native MTP verify windows require direct prediction return"),
+        ),
+        (
+            DirectReturnRequirement::Required,
+            ReturnReceiverPresence::Registered,
+            UpstreamReturnState::Opened,
+        ) => Ok(Some(DirectPredictionReturnPath::UpstreamOpened)),
+        (
+            DirectReturnRequirement::Required,
+            ReturnReceiverPresence::Registered,
+            UpstreamReturnState::NotRequested | UpstreamReturnState::Unavailable,
+        ) => Ok(Some(DirectPredictionReturnPath::ReverseFallback)),
     }
-    if !receiver_registered {
-        return Err(InferenceError::backend(
-            "native MTP verify windows require direct prediction return",
-        ));
-    }
-    Ok(Some(if upstream_opened {
-        DirectPredictionReturnPath::UpstreamOpened
-    } else {
-        DirectPredictionReturnPath::ReverseFallback
-    }))
 }
 
 pub(super) fn queued_active_tokens(windows: &VecDeque<PipelinedCompositeWindow>) -> usize {
@@ -773,14 +799,44 @@ mod tests {
 
     #[test]
     fn direct_return_falls_back_only_with_a_registered_receiver() {
-        assert_eq!(
-            direct_prediction_return_path(true, true, false).unwrap(),
-            Some(DirectPredictionReturnPath::ReverseFallback)
-        );
-        assert!(direct_prediction_return_path(true, false, false).is_err());
-        assert_eq!(
-            direct_prediction_return_path(false, false, false).unwrap(),
-            None
+        for (requirement, receiver, upstream, expected) in [
+            (
+                DirectReturnRequirement::Required,
+                ReturnReceiverPresence::Registered,
+                UpstreamReturnState::Opened,
+                Some(DirectPredictionReturnPath::UpstreamOpened),
+            ),
+            (
+                DirectReturnRequirement::Required,
+                ReturnReceiverPresence::Registered,
+                UpstreamReturnState::Unavailable,
+                Some(DirectPredictionReturnPath::ReverseFallback),
+            ),
+            (
+                DirectReturnRequirement::Required,
+                ReturnReceiverPresence::Registered,
+                UpstreamReturnState::NotRequested,
+                Some(DirectPredictionReturnPath::ReverseFallback),
+            ),
+            (
+                DirectReturnRequirement::NotRequired,
+                ReturnReceiverPresence::Absent,
+                UpstreamReturnState::NotRequested,
+                None,
+            ),
+        ] {
+            assert_eq!(
+                direct_prediction_return_path(requirement, receiver, upstream).unwrap(),
+                expected
+            );
+        }
+        assert!(
+            direct_prediction_return_path(
+                DirectReturnRequirement::Required,
+                ReturnReceiverPresence::Absent,
+                UpstreamReturnState::Unavailable,
+            )
+            .is_err()
         );
     }
 
