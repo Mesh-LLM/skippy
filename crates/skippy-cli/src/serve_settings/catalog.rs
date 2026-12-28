@@ -159,7 +159,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "kv",
         "cache_type_v",
         Kind::Text,
-        "Live value-cache precision: f16, q8_0, q4_0",
+        "Live value-cache precision: f16, q8_0, q4_0, turbo4 (with q8_0 keys and Metal)",
     ),
     option(
         "flash-attention",
