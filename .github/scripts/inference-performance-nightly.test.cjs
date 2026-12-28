@@ -23,7 +23,9 @@ test('every lane measures the same two commits against llama.cpp and keeps its o
     'baseline: ${{ needs.plan.outputs.baseline }}',
     'reference: true',
     'backend: ${{ matrix.backend }}',
-    'nodes: ${{ matrix.node }}',
+    'nodes: ${{ matrix.nodes }}',
+    'node_pool: ${{ matrix.node_pool }}',
+    'book: ${{ inputs.book || false }}',
     'label: ${{ matrix.id }}',
   ]) assert.ok(measure.includes(line), line);
 });
