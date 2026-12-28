@@ -539,6 +539,14 @@ impl RuntimeState {
             .dflash_propose(anchor, max_tokens)
     }
 
+    /// Whether the attached DFlash draft reports its confidence in each
+    /// token it drafts. Only a DFlash2 selector scores its candidates.
+    pub(crate) fn dflash_reports_confidences(&self) -> bool {
+        self.model
+            .dflash_info()
+            .is_some_and(|info| info.variant == skippy_runtime::DFlashVariant::DFlash2)
+    }
+
     /// Whether this stage drafts DFlash blocks for a split target.
     pub(crate) fn dflash_drafts(&self) -> bool {
         #[cfg(test)]
