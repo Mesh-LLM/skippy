@@ -156,22 +156,39 @@ class Artifacts(unittest.TestCase):
         cpu_features = module("native-manifest").cpu_features
         options = {name: "ON" for name in ("SSE42", "AVX", "AVX2", "BMI2", "FMA", "F16C")}
         old = {**options, "AVX2": "OFF", "BMI2": "OFF", "FMA": "OFF", "F16C": "OFF"}
-        # MSVC has no options for FMA and F16C, so CMake keeps those it was given untyped.
-        msvc = {name: value for name, value in options.items() if name not in {"FMA", "F16C"}}
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp) / "CMakeCache.txt"
-            for build, untyped, expected in (
-                (options, "", ["avx", "avx2", "bmi2", "f16c", "fma", "sse4.2"]),
-                (old, "", ["avx", "sse4.2"]),
-                ({**msvc, "BMI2": "OFF"}, "", ["avx", "avx2", "f16c", "fma", "sse4.2"]),
-                ({**msvc, "AVX2": "OFF", "BMI2": "OFF"},
-                 "GGML_FMA:UNINITIALIZED=OFF\nGGML_F16C:UNINITIALIZED=OFF\n", ["avx", "sse4.2"]),
-                ({**options, "NATIVE": "ON"}, "", None),
-                ({**options, "AVX512": "ON"}, "", None),
+            for build, expected in (
+                (options, ["avx", "avx2", "bmi2", "f16c", "fma", "sse4.2"]),
+                (old, ["avx", "sse4.2"]),
+                ({**options, "BMI2": "OFF"}, ["avx", "avx2", "f16c", "fma", "sse4.2"]),
+                ({**options, "NATIVE": "ON"}, None),
+                ({**options, "AVX512": "ON"}, None),
             ):
-                cache.write_text(untyped + "".join(
+                cache.write_text("".join(
                     f"//help\nGGML_{name}:BOOL={value}\n" for name, value in build.items()))
-                self.assertEqual(cpu_features(cache), expected, build)
+                self.assertEqual(cpu_features(cache, "x86_64-unknown-linux-gnu"), expected, build)
+
+    def test_msvc_avx2_requires_bmi2_even_when_ggml_disables_its_intrinsics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("lib/ggml-cpu.dll", "cpu-avx/ggml-cpu.dll"):
+                (root / name).parent.mkdir()
+                (root / name).write_text(name)
+            caches = [root / "release.txt", root / "avx.txt"]
+            for cache, avx2 in zip(caches, ("ON", "OFF")):
+                untyped = "GGML_FMA:UNINITIALIZED=OFF\nGGML_F16C:UNINITIALIZED=OFF\n" if avx2 == "OFF" else ""
+                cache.write_text("GGML_AVX:BOOL=ON\nGGML_BMI2:BOOL=OFF\n"
+                                 f"GGML_AVX2:BOOL={avx2}\n{untyped}")
+            manifest = root / "manifest.json"
+            module("native-manifest").write_manifest([
+                str(manifest), "test", "0.80.0", "0.1.25", "windows", "x86_64", "x86_64-pc-windows-msvc",
+                "windows", "cpu", "-", "lib/ggml-cpu.dll", "-", "-", "-", "lib/ggml-cpu.dll",
+                "--", "--", "--", "--", *map(str, caches),
+            ])
+            variants = ci_artifacts.read_json(manifest)["runtime"]["platform"]["cpu_variants"]
+            self.assertEqual(variants[0]["features"], ["avx", "avx2", "bmi2", "f16c", "fma"])
+            self.assertEqual(variants[1]["features"], ["avx"])
 
     def test_manifest_replaces_every_name_of_the_cpu_library(self):
         write_manifest = module("native-manifest").write_manifest
@@ -182,7 +199,7 @@ class Artifacts(unittest.TestCase):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(name)
             caches = [Path(tmp) / "release.txt", Path(tmp) / "avx.txt"]
-            caches[0].write_text("GGML_AVX:BOOL=ON\nGGML_AVX2:BOOL=ON\n")
+            caches[0].write_text("GGML_AVX:BOOL=ON\nGGML_AVX2:BOOL=ON\nGGML_FMA:BOOL=ON\nGGML_F16C:BOOL=ON\n")
             caches[1].write_text("GGML_AVX:BOOL=ON\nGGML_AVX2:BOOL=OFF\n")
 
             def runtime(arch, *cpu_builds):

@@ -45,20 +45,21 @@ CPU_OPTIONS = {"GGML_SSE42": "sse4.2", "GGML_AVX": "avx", "GGML_AVX2": "avx2",
 UNNAMED_CPU_OPTIONS = ("GGML_NATIVE", "GGML_AVX512", "GGML_AVX_VNNI", "GGML_AMX")
 
 
-def cpu_features(cache):
+def cpu_features(cache, target):
     """The CPU features a CMake cache compiles ggml's CPU library for, or None if they have no name here."""
     options = {name: value.upper() in {"ON", "1", "TRUE", "YES"} for name, value in
                re.findall(r"^(GGML_\w+):BOOL=(\w+)", Path(cache).read_text(encoding="utf-8"), re.M)}
     if any(enabled and name.startswith(UNNAMED_CPU_OPTIONS) for name, enabled in options.items()):
         return None
-    # MSVC has no option for these two: its AVX2 switch includes them.
-    for name in ("GGML_FMA", "GGML_F16C"):
-        options.setdefault(name, options.get("GGML_AVX2", False))
+    # MSVC /arch:AVX2 implies FMA and F16C and can emit BMI2 shifts even
+    # when GGML_BMI2 disables ggml's own use of BMI2 intrinsics.
+    if target == "x86_64-pc-windows-msvc" and options.get("GGML_AVX2"):
+        options.update(GGML_FMA=True, GGML_F16C=True, GGML_BMI2=True)
     return sorted(feature for name, feature in CPU_OPTIONS.items() if options.get(name))
 
 
-def cpu_variants(root, libraries, caches):
-    features = [cpu_features(cache) for cache in caches]
+def cpu_variants(root, libraries, caches, target):
+    features = [cpu_features(cache, target) for cache in caches]
     if not features or None in features:
         return []
     variants = [{"features": features[0]}]
@@ -167,7 +168,7 @@ def write_manifest(args):
         raise ValueError("invalid native runtime rank")
     path = Path(output)
     root = path.parent.resolve(strict=True)
-    variants = cpu_variants(root, libraries, cpu_build_caches)
+    variants = cpu_variants(root, libraries, cpu_build_caches, target)
     loadable = [*libraries, *(name for variant in variants for name in variant.get("libraries", {}).values())]
     files = hashes(root, [*loadable, *licenses])
     tool_hashes = hashes(root, tools)
