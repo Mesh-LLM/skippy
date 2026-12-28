@@ -276,14 +276,14 @@ impl NativeRuntimeResolver {
         &self,
         evaluated: &'a [CandidateEvaluation],
     ) -> Result<Option<(&'a CandidateEvaluation, NativeRuntimeSource)>> {
-        let Some(best) = best_candidate(evaluated) else {
+        let Some(best) = best_candidate(evaluated, &self.profile) else {
             return Ok(None);
         };
         let mut tied = evaluated
             .iter()
             .filter(|candidate| candidate.compatible && candidate.rank == best.rank)
             .collect::<Vec<_>>();
-        tied.sort_by(|left, right| compare_candidates(right, left));
+        tied.sort_by(|left, right| compare_candidates(right, left, &self.profile));
         let mut sourced = tied
             .into_iter()
             .map(|candidate| Ok((candidate, self.source_for_artifact(&candidate.artifact)?)))
@@ -421,7 +421,7 @@ pub fn select_native_runtime_for_skippy_abi(
         Some(skippy_abi),
         selection,
     );
-    best_candidate(&evaluated).cloned()
+    best_candidate(&evaluated, profile).cloned()
 }
 
 pub fn select_native_runtime_from_artifacts(
@@ -432,7 +432,7 @@ pub fn select_native_runtime_from_artifacts(
     selection: &RuntimeSelection,
 ) -> Option<CandidateEvaluation> {
     let evaluated = evaluate_candidates(artifacts, profile, release_version, skippy_abi, selection);
-    best_candidate(&evaluated).cloned()
+    best_candidate(&evaluated, profile).cloned()
 }
 
 /// Evaluates one native-runtime artifact against the host and requested
@@ -779,18 +779,45 @@ fn selection_mismatch(
     }
 }
 
-fn best_candidate(evaluated: &[CandidateEvaluation]) -> Option<&CandidateEvaluation> {
+fn best_candidate<'a>(
+    evaluated: &'a [CandidateEvaluation],
+    profile: &HostRuntimeProfile,
+) -> Option<&'a CandidateEvaluation> {
     evaluated
         .iter()
         .filter(|candidate| candidate.compatible)
-        .max_by(compare_candidates)
+        .max_by(|left, right| compare_candidates(left, right, profile))
 }
 
-fn compare_candidates(left: &&CandidateEvaluation, right: &&CandidateEvaluation) -> Ordering {
+fn compare_candidates(
+    left: &&CandidateEvaluation,
+    right: &&CandidateEvaluation,
+    profile: &HostRuntimeProfile,
+) -> Ordering {
     left.rank
         .cmp(&right.rank)
+        .then_with(|| cuda_gpu_coverage(left, profile).cmp(&cuda_gpu_coverage(right, profile)))
         .then_with(|| cuda_toolkit_major(left).cmp(&cuda_toolkit_major(right)))
         .then_with(|| right.artifact.id.cmp(&left.artifact.id))
+}
+
+fn cuda_gpu_coverage(
+    candidate: &CandidateEvaluation,
+    profile: &HostRuntimeProfile,
+) -> Option<bool> {
+    let cuda = candidate.artifact.backend.cuda.as_ref()?;
+    if cuda.gpu_arches.is_empty() {
+        return Some(true);
+    }
+    let host = profile.cuda.as_ref()?;
+    if host.gpu_arches.is_empty() {
+        return Some(true);
+    }
+    Some(
+        host.gpu_arches
+            .iter()
+            .all(|arch| cuda.gpu_arches.contains(arch)),
+    )
 }
 
 fn cuda_toolkit_major(candidate: &CandidateEvaluation) -> Option<u32> {
@@ -958,7 +985,11 @@ mod tests {
                 .contains("SKIPPY_CUDA_GPU_ARCHES")
         );
         assert_eq!(
-            best_candidate(&evaluated).unwrap().artifact.backend.kind,
+            best_candidate(&evaluated, &profile)
+                .unwrap()
+                .artifact
+                .backend
+                .kind,
             NativeRuntimeBackendKind::Cpu
         );
     }
@@ -1092,6 +1123,39 @@ mod tests {
             &runtime,
             &non_linux_host
         ));
+    }
+
+    #[test]
+    fn mixed_cuda_gpus_prefer_runtime_that_covers_every_card() {
+        let mut host = profile();
+        let cuda = host.cuda.as_mut().unwrap();
+        cuda.toolkit_majors = BTreeSet::from([12, 13]);
+        cuda.driver_max_major = Some(13);
+        cuda.gpu_arches = BTreeSet::from(["sm_61".to_string(), "sm_89".to_string()]);
+
+        let manifest = NativeRuntimeReleaseManifest {
+            release_version: "0.68.0".to_string(),
+            skippy_abi: "0.1.25".to_string(),
+            artifacts: vec![
+                cuda_runtime(
+                    "meshllm-runtime-linux-x86_64-cuda12",
+                    12,
+                    &["sm_61", "sm_89"],
+                ),
+                cuda_runtime("meshllm-runtime-linux-x86_64-cuda13", 13, &["sm_89"]),
+            ],
+        };
+
+        let selected =
+            select_native_runtime(&manifest, &host, "0.68.0", &RuntimeSelection::Recommended)
+                .unwrap();
+        assert_eq!(selected.artifact.id, "meshllm-runtime-linux-x86_64-cuda12");
+
+        host.cuda.as_mut().unwrap().gpu_arches = BTreeSet::from(["sm_89".to_string()]);
+        let selected =
+            select_native_runtime(&manifest, &host, "0.68.0", &RuntimeSelection::Recommended)
+                .unwrap();
+        assert_eq!(selected.artifact.id, "meshllm-runtime-linux-x86_64-cuda13");
     }
 
     /// A CUDA 13 driver with only a CUDA 12 toolkit installed must still select
@@ -1573,7 +1637,11 @@ mod tests {
             vec![CandidateRejection::RocmGpuArchUnknown]
         );
         assert_eq!(
-            best_candidate(&evaluated).unwrap().artifact.backend.kind,
+            best_candidate(&evaluated, &profile)
+                .unwrap()
+                .artifact
+                .backend
+                .kind,
             NativeRuntimeBackendKind::Vulkan
         );
     }
