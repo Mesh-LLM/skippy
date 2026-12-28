@@ -191,7 +191,7 @@ impl InferenceOptions {
 }
 
 mod lifecycle;
-pub use lifecycle::{LoadedModelBackend, ModelLoadRequest, ServedModel};
+pub use lifecycle::{LoadedModelBackend, ModelLoadRequest, ServedModel, StageRuntimeLoad};
 mod model_open;
 pub use model_open::{
     ModelLoadOutcome, ModelOpenContradiction, ModelOpenEmitter, ModelOpenEvent, ModelOpenEventKind,
