@@ -261,7 +261,9 @@ async fn deleting_takes_the_split_model_that_loading_prefers() {
     let cache = Cache::new();
     cache.add("owner/split", '0', "qwen3-Q4_K_M.gguf", &model());
     let shards = [1, 2].map(|part| {
-        let file = format!("qwen3-Q4_K_M-0000{part}-of-00002.gguf");
+        // A subdirectory named after the other revision must not select it.
+        let folder = "0".repeat(40);
+        let file = format!("{folder}/qwen3-Q4_K_M-0000{part}-of-00002.gguf");
         cache.add("owner/split", 'f', &file, &model())
     });
 

@@ -259,7 +259,7 @@ async fn resolve_cached_hf_ref(
             let commit = revision.commit_hash.as_str();
             let is_loaded = loaded
                 .as_ref()
-                .is_some_and(|path| path.components().any(|part| part.as_os_str() == commit));
+                .is_some_and(|path| path.starts_with(&revision.snapshot_path));
             (!is_loaded, commit)
         });
         for cached_revision in revisions {

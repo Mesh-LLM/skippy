@@ -5,10 +5,7 @@ use std::path::{Path, PathBuf};
 
 use skippy_model_ref::has_mtp_companion_name;
 
-use super::{
-    GgufHeader, GgufType, block_index, open_gguf_header, read_gguf_string, read_gguf_value_as_u32,
-    read_u32, scan_gguf_compact_meta, scan_gguf_tensor_names_any, skip_gguf_value, split_bundle,
-};
+use super::{block_index, scan_gguf_compact_meta, scan_gguf_tensor_names_any, split_bundle};
 
 /// Whether the GGUF at `path` is an MTP companion, not a model of its own.
 ///
@@ -28,10 +25,10 @@ pub fn is_mtp_companion(path: &Path) -> bool {
 
 /// `None` when a header, or a shard of a split file, cannot be read.
 fn holds_only_mtp_blocks(path: &Path) -> Option<bool> {
-    if !declares_mtp_blocks(path)? {
+    let meta = scan_gguf_compact_meta(path)?;
+    if meta.nextn_predict_layers == 0 {
         return Some(false);
     }
-    let meta = scan_gguf_compact_meta(path)?;
     let trunk = meta.layer_count.saturating_sub(meta.nextn_predict_layers) as usize;
     let shards =
         split_bundle::split_gguf_shard_paths(path).unwrap_or_else(|| vec![path.to_path_buf()]);
@@ -48,33 +45,6 @@ fn holds_only_mtp_blocks(path: &Path) -> Option<bool> {
         }
     }
     (!shards.is_empty()).then_some(has_block)
-}
-
-/// Stops at the tokenizer that follows the hyperparameters: its arrays are most
-/// of a header, and a listing asks this of every file.
-// shortcut: a companion that names its MTP blocks after the tokenizer counts as a
-// model. Read on once a converter writes that; it takes about 60 ms per file.
-fn declares_mtp_blocks(path: &Path) -> Option<bool> {
-    let GgufHeader {
-        file: mut reader,
-        n_kv,
-        ..
-    } = open_gguf_header(path)?;
-    let mut in_hyperparameters = false;
-    for _ in 0..n_kv {
-        let key = read_gguf_string(&mut reader).ok()?;
-        if in_hyperparameters && key.starts_with("tokenizer.") {
-            break;
-        }
-        in_hyperparameters |= key.ends_with(".block_count");
-        let value_type = GgufType::from_u32(read_u32(&mut reader).ok()?)?;
-        if key.ends_with(".nextn_predict_layers") {
-            let layers = read_gguf_value_as_u32(&mut reader, value_type).ok()?;
-            return Some(layers.is_some_and(|layers| layers > 0));
-        }
-        skip_gguf_value(&mut reader, value_type).ok()?;
-    }
-    Some(false)
 }
 
 #[cfg(test)]
@@ -100,17 +70,17 @@ mod tests {
             bytes.extend_from_slice(&8u32.to_le_bytes());
             string(&mut bytes, value);
         }
-        for (key, value) in [
-            ("glm4moe.block_count", blocks),
-            ("glm4moe.nextn_predict_layers", nextn),
-        ] {
-            string(&mut bytes, key);
-            bytes.extend_from_slice(&4u32.to_le_bytes());
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        string(&mut bytes, "glm4moe.block_count");
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&blocks.to_le_bytes());
         string(&mut bytes, "tokenizer.ggml.pre");
         bytes.extend_from_slice(&8u32.to_le_bytes());
         string(&mut bytes, "default");
+        // GGUF keys have no prescribed order. A tokenizer key can separate
+        // the model block count from the MTP declaration.
+        string(&mut bytes, "glm4moe.nextn_predict_layers");
+        bytes.extend_from_slice(&4u32.to_le_bytes());
+        bytes.extend_from_slice(&nextn.to_le_bytes());
         for tensor in tensors {
             string(&mut bytes, tensor);
             bytes.extend_from_slice(&1u32.to_le_bytes());
