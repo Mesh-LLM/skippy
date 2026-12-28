@@ -579,12 +579,19 @@ fn run_binary_stage(
         l3_manager: l3_manager.clone(),
         tuning,
     })?;
-    let _downstream_preconnector = warm_downstream_preconnect_enabled()
+    let _downstream_preconnector = match warm_downstream_preconnect_enabled()
         .then(|| {
             DownstreamPreconnector::spawn(config.clone(), warm_downstream.clone(), shutdown.clone())
         })
         .transpose()
-        .context("spawn downstream preconnector")?;
+        .context("spawn downstream preconnector")
+    {
+        Ok(preconnector) => preconnector,
+        Err(error) => {
+            prediction_return_role.shutdown();
+            return Err(error);
+        }
+    };
     tracing::info!(
         "skippy-serving listening: binary={} stage_id={} layer_range={}..{} input_activation_width={} output_activation_width={}",
         bind_addr,
@@ -753,6 +760,12 @@ impl PredictionReturnRole {
         }
     }
 
+    pub(crate) fn shutdown(&self) {
+        if let Self::Driver(hub) = self {
+            hub.shutdown();
+        }
+    }
+
     pub(crate) fn handle_prediction_return_open(
         &self,
         first_message: StageWireMessage,
@@ -803,6 +816,7 @@ impl BinaryConnectionHandler {
             let accept_result =
                 self.accept_in_scope(scope, listener, frontend_task, &mut connection_workers);
             self.shutdown.store(true, Ordering::SeqCst);
+            self.prediction_return_role.shutdown();
             finish_connection_workers(accept_result, connection_workers)
         })
     }

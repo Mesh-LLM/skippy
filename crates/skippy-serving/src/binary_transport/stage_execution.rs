@@ -47,6 +47,8 @@ use super::socket::{
 
 const CLIENT_READY_HELLO_ENV: &str = "SKIPPY_STAGE_CLIENT_READY_HELLO";
 const CLIENT_READY_HELLO_OPT_IN_PEEK_MS: u64 = 500;
+pub(in crate::binary_transport) const CLIENT_READY_HELLO_OPT_IN_PEEK: Duration =
+    Duration::from_millis(CLIENT_READY_HELLO_OPT_IN_PEEK_MS);
 const DOWNSTREAM_SHUTDOWN_POLL: Duration = Duration::from_millis(100);
 
 pub(in crate::binary_transport) fn warm_downstream_preconnect_enabled() -> bool {
@@ -317,7 +319,7 @@ pub(in crate::binary_transport) fn consume_optional_client_ready_hello(
     Ok(())
 }
 
-fn client_ready_hello_enabled() -> bool {
+pub(in crate::binary_transport) fn client_ready_hello_enabled() -> bool {
     env::var(CLIENT_READY_HELLO_ENV)
         .map(|value| matches!(value.as_str(), "1" | "true" | "TRUE" | "yes" | "on"))
         .unwrap_or(false)
