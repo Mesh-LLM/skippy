@@ -188,6 +188,7 @@ pub struct NativeRuntimeResolver {
     release_manifest: NativeRuntimeReleaseManifest,
     cache: NativeRuntimeCache,
     bundle_dirs: Vec<PathBuf>,
+    allow_download: bool,
 }
 
 impl RuntimeSelection {
@@ -236,11 +237,17 @@ impl NativeRuntimeResolver {
             release_manifest,
             cache,
             bundle_dirs: Vec::new(),
+            allow_download: true,
         }
     }
 
     pub fn with_bundle_dirs(mut self, bundle_dirs: Vec<PathBuf>) -> Self {
         self.bundle_dirs = bundle_dirs;
+        self
+    }
+
+    pub fn with_downloads_allowed(mut self, allow_download: bool) -> Self {
+        self.allow_download = allow_download;
         self
     }
 
@@ -271,7 +278,8 @@ impl NativeRuntimeResolver {
     /// candidates of the best rank, one already on disk (a bundle, then an
     /// installed runtime) wins over one that needs a download, so a shipped
     /// bundle is not replaced by an equally ranked download; a higher rank in
-    /// the catalog still wins.
+    /// the catalog still wins. Partial GPU coverage is only skipped when a
+    /// full-coverage candidate has an obtainable source.
     fn preferred_candidate<'a>(
         &self,
         evaluated: &'a [CandidateEvaluation],
@@ -282,16 +290,22 @@ impl NativeRuntimeResolver {
         let mut tied = evaluated
             .iter()
             .filter(|candidate| candidate.compatible && candidate.rank == best.rank)
-            .filter(|candidate| {
-                cuda_gpu_coverage(candidate, &self.profile) != Some(false)
-                    || cuda_gpu_coverage(best, &self.profile) == Some(false)
-            })
             .collect::<Vec<_>>();
         tied.sort_by(|left, right| compare_candidates(right, left, &self.profile));
         let mut sourced = tied
             .into_iter()
             .map(|candidate| Ok((candidate, self.source_for_artifact(&candidate.artifact)?)))
             .collect::<Result<Vec<_>>>()?;
+        let full_coverage_source_obtainable = sourced.iter().any(|(candidate, source)| {
+            cuda_gpu_coverage(candidate, &self.profile) != Some(false)
+                && source_is_obtainable(source, self.allow_download)
+        });
+        if cuda_gpu_coverage(best, &self.profile) != Some(false) && full_coverage_source_obtainable
+        {
+            sourced.retain(|(candidate, _)| {
+                cuda_gpu_coverage(candidate, &self.profile) != Some(false)
+            });
+        }
         let local = |wanted: fn(&NativeRuntimeSource) -> bool| {
             sourced.iter().position(|(_, source)| wanted(source))
         };
@@ -822,6 +836,14 @@ fn cuda_gpu_coverage(
             .iter()
             .all(|arch| cuda.gpu_arches.contains(arch)),
     )
+}
+
+fn source_is_obtainable(source: &NativeRuntimeSource, allow_download: bool) -> bool {
+    match source {
+        NativeRuntimeSource::Bundle { .. } | NativeRuntimeSource::Installed { .. } => true,
+        NativeRuntimeSource::Download { .. } => allow_download,
+        NativeRuntimeSource::Missing => false,
+    }
 }
 
 fn cuda_toolkit_major(candidate: &CandidateEvaluation) -> Option<u32> {
@@ -1885,6 +1907,100 @@ mod tests {
             resolution.source,
             NativeRuntimeSource::Download {
                 url: "https://example.invalid/cuda12.tar.gz".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn a_full_coverage_entry_without_a_source_keeps_the_local_partial_runtime() {
+        let bundle = tempfile::tempdir().unwrap();
+        let cache_root = tempfile::tempdir().unwrap();
+        write_bundle_runtime(
+            bundle.path(),
+            cuda_runtime("meshllm-runtime-linux-x86_64-cuda13", 13, &["sm_89"]),
+        );
+        let mut host = cuda12_and_13_host();
+        host.cuda
+            .as_mut()
+            .unwrap()
+            .gpu_arches
+            .insert("sm_61".to_string());
+        let mut catalog = cuda12_and_13_catalog(0);
+        catalog.artifacts[0].url = None;
+        catalog.artifacts[0]
+            .backend
+            .cuda
+            .as_mut()
+            .unwrap()
+            .gpu_arches
+            .push("sm_61".to_string());
+
+        let resolution = NativeRuntimeResolver::new(
+            "0.68.0",
+            host,
+            catalog,
+            NativeRuntimeCache::new(cache_root.path()),
+        )
+        .with_bundle_dirs(vec![bundle.path().to_path_buf()])
+        .with_skippy_abi_version("0.1.25")
+        .resolve(&RuntimeSelection::Recommended)
+        .unwrap();
+
+        assert_eq!(
+            resolution.selected.id,
+            "meshllm-runtime-linux-x86_64-cuda13"
+        );
+        assert_eq!(
+            resolution.source,
+            NativeRuntimeSource::Bundle {
+                path: bundle.path().to_path_buf()
+            }
+        );
+    }
+
+    #[test]
+    fn an_offline_install_keeps_the_local_partial_runtime_over_a_download() {
+        let bundle = tempfile::tempdir().unwrap();
+        let cache_root = tempfile::tempdir().unwrap();
+        write_bundle_runtime(
+            bundle.path(),
+            cuda_runtime("meshllm-runtime-linux-x86_64-cuda13", 13, &["sm_89"]),
+        );
+        let mut host = cuda12_and_13_host();
+        host.cuda
+            .as_mut()
+            .unwrap()
+            .gpu_arches
+            .insert("sm_61".to_string());
+        let mut catalog = cuda12_and_13_catalog(0);
+        catalog.artifacts[0]
+            .backend
+            .cuda
+            .as_mut()
+            .unwrap()
+            .gpu_arches
+            .push("sm_61".to_string());
+
+        let resolution = NativeRuntimeResolver::new(
+            "0.68.0",
+            host,
+            catalog,
+            NativeRuntimeCache::new(cache_root.path()),
+        )
+        .with_bundle_dirs(vec![bundle.path().to_path_buf()])
+        .with_downloads_allowed(false)
+        .with_skippy_abi_version("0.1.25")
+        .resolve(&RuntimeSelection::Recommended)
+        .unwrap();
+
+        assert_eq!(
+            resolution.selected.id,
+            "meshllm-runtime-linux-x86_64-cuda13"
+        );
+        assert_eq!(
+            resolution.source,
+            NativeRuntimeSource::Bundle {
+                path: bundle.path().to_path_buf()
             }
         );
     }
