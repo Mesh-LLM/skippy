@@ -1217,7 +1217,7 @@ pub(in crate::binary_transport) fn first_decode_message_with_full_prompt_sideban
 #[cfg(test)]
 mod tests {
     use super::{
-        BinaryStageExecutionOptions, DeferredDFlashDraft, RuntimeState, ShutdownWatch,
+        BinaryStageExecutionOptions, DeferredDFlashDraft, RuntimeState,
         decode_record_tokens_sideband, dflash_early_verdict,
         first_decode_message_with_full_prompt_sideband, is_decode_frame_batch_candidate,
         is_decode_step_frame, prefix_cache_test_config, run_binary_stage_message,
@@ -1225,6 +1225,7 @@ mod tests {
         take_warm_or_connect_downstream, token_sideband_or_fill, warm_downstream_is_healthy,
         warm_downstream_preconnect_enabled_from,
     };
+    use crate::binary_transport::StickyCancel;
     use skippy_protocol::binary::{StageStateHeader, StageWireMessage, WireMessageKind};
     use std::{
         net::{Shutdown, TcpListener, TcpStream},
@@ -1346,8 +1347,8 @@ mod tests {
         config.downstream.as_mut().unwrap().endpoint = endpoint;
         let warm = std::sync::Arc::new(std::sync::Mutex::new(None));
 
-        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let shutdown = ShutdownWatch::new(shutdown_rx);
+        let _shutdown_cancel = StickyCancel::new();
+        let shutdown = _shutdown_cancel.subscribe();
         let ready = take_ready_downstream(&config, &warm, 2, &shutdown)
             .unwrap()
             .expect("downstream should be present");
@@ -1369,8 +1370,8 @@ mod tests {
         let warm = std::sync::Arc::new(std::sync::Mutex::new(None));
 
         let started = Instant::now();
-        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let shutdown = ShutdownWatch::new(shutdown_rx);
+        let _shutdown_cancel = StickyCancel::new();
+        let shutdown = _shutdown_cancel.subscribe();
         let error = take_ready_downstream(&config, &warm, 1, &shutdown).unwrap_err();
         let elapsed = started.elapsed();
 
@@ -1387,8 +1388,8 @@ mod tests {
         let mut config = prefix_cache_test_config();
         config.downstream.as_mut().unwrap().endpoint = endpoint;
         let warm = Arc::new(Mutex::new(None));
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let task_shutdown = ShutdownWatch::new(shutdown_rx);
+        let shutdown_cancel = StickyCancel::new();
+        let task_shutdown = shutdown_cancel.subscribe();
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         let task = thread::spawn(move || {
             let result = take_ready_downstream(&config, &warm, 30, &task_shutdown);
@@ -1396,7 +1397,7 @@ mod tests {
         });
 
         let (_unready_downstream, _) = listener.accept().unwrap();
-        let _ = shutdown_tx.send_replace(true);
+        shutdown_cancel.cancel();
         let error = result_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("downstream acquisition must stop within one second")

@@ -33,7 +33,7 @@ mod tests {
     #[test]
     fn downstream_marker_requires_explicit_opt_in() {
         use crate::binary_transport::{
-            ShutdownWatch,
+            StickyCancel,
             stage_execution::{prefix_cache_test_config, take_ready_downstream},
         };
         use skippy_protocol::binary::{
@@ -65,8 +65,8 @@ mod tests {
                 read_stage_message(&mut server, 0)
             });
 
-            let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-            let shutdown = ShutdownWatch::new(shutdown_rx);
+            let _shutdown_cancel = StickyCancel::new();
+            let shutdown = _shutdown_cancel.subscribe();
             let mut downstream =
                 take_ready_downstream(&config, &Arc::new(Mutex::new(None)), 2, &shutdown)
                     .unwrap()

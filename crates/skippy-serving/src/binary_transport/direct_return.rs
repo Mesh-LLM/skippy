@@ -2,9 +2,10 @@ use std::{
     collections::{BTreeMap, HashMap},
     io,
     net::{IpAddr, SocketAddr, TcpListener, TcpStream},
+    num::NonZeroUsize,
     sync::{
         Arc, Mutex, PoisonError, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         mpsc,
         mpsc::RecvTimeoutError,
     },
@@ -25,7 +26,7 @@ use skippy_protocol::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener as TokioTcpListener, TcpStream as TokioTcpStream},
-    sync::{mpsc as tokio_mpsc, watch},
+    sync::mpsc as tokio_mpsc,
     task::JoinSet,
 };
 
@@ -33,6 +34,7 @@ use super::socket::{connect_downstream_socket, downstream_source_ip, resolve_dow
 use super::stage_execution::{
     CLIENT_READY_HELLO_OPT_IN_PEEK, client_ready_hello_enabled, send_client_ready_hello_if_enabled,
 };
+use super::{ShutdownWatch, StickyCancel};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UpstreamReturnTarget {
@@ -83,14 +85,14 @@ type ReturnSender = mpsc::Sender<Result<StageReply, String>>;
 
 struct WaiterSlot {
     sender: ReturnSender,
-    cancel_tx: watch::Sender<bool>,
+    cancel: StickyCancel,
 }
 
 struct AttachedStreamRequest {
     stream: TcpStream,
     sender: ReturnSender,
-    waiter_cancel: watch::Receiver<bool>,
-    guard_cancel: watch::Receiver<bool>,
+    waiter_cancel: ShutdownWatch,
+    guard_cancel: ShutdownWatch,
     done: ReaderCompletion,
 }
 
@@ -105,13 +107,13 @@ impl Drop for ReaderCompletion {
 }
 
 struct ReturnReaderGuard {
-    cancel_tx: watch::Sender<bool>,
+    cancel: StickyCancel,
     done_rx: mpsc::Receiver<()>,
 }
 
 impl Drop for ReturnReaderGuard {
     fn drop(&mut self) {
-        let _ = self.cancel_tx.send(true);
+        self.cancel.cancel();
         let _ = self.done_rx.recv();
     }
 }
@@ -128,8 +130,7 @@ enum HubReactorState {
 
 pub struct PredictionReturnHub {
     waiters: Mutex<HashMap<PredictionReturnKey, WaiterSlot>>,
-    shutdown: AtomicBool,
-    shutdown_tx: watch::Sender<bool>,
+    shutdown: StickyCancel,
     reactor: Mutex<HubReactorState>,
 }
 
@@ -138,7 +139,9 @@ pub struct PredictionReturnHub {
 // without limit; a rejected preferred sink uses the existing reverse fallback.
 const MAX_PENDING_PREDICTION_RETURN_SINKS: usize = 64;
 const PREDICTION_RETURN_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 const MAX_PREDICTION_RETURN_CONNECTIONS: usize = 1024;
+const REPLY_FIXED_HEADER_BYTES: usize = 12;
 const REPLY_DRAFT_FOLLOWS_BIT: i32 = 1 << 8;
 const MAX_REPLY_READOUT_SCORES: usize = 256;
 
@@ -236,11 +239,9 @@ impl<'a> SessionReturnChannels<'a> {
 
 impl Default for PredictionReturnHub {
     fn default() -> Self {
-        let (shutdown_tx, _) = watch::channel(false);
         Self {
             waiters: Mutex::new(HashMap::new()),
-            shutdown: AtomicBool::new(false),
-            shutdown_tx,
+            shutdown: StickyCancel::new(),
             reactor: Mutex::new(HubReactorState::Idle),
         }
     }
@@ -295,7 +296,7 @@ impl PredictionReturnListener {
 fn spawn_reactor_thread(
     listener: Option<(TcpListener, usize)>,
     hub: Weak<PredictionReturnHub>,
-    shutdown_rx: watch::Receiver<bool>,
+    shutdown: ShutdownWatch,
     attach_rx: tokio_mpsc::UnboundedReceiver<AttachedStreamRequest>,
 ) -> Result<JoinHandle<()>> {
     let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
@@ -328,7 +329,7 @@ fn spawn_reactor_thread(
                     None => None,
                 };
                 let _ = ready_tx.send(Ok(()));
-                run_reactor_loop(bound, hub, shutdown_rx, attach_rx).await;
+                run_reactor_loop(bound, hub, shutdown, attach_rx).await;
             });
         })
         .context("spawn direct prediction return reactor thread")?;
@@ -355,7 +356,7 @@ async fn accept_next(listener: Option<&TokioTcpListener>) -> io::Result<TokioTcp
 async fn run_reactor_loop(
     bound: Option<(TokioTcpListener, usize)>,
     hub: Weak<PredictionReturnHub>,
-    mut shutdown_rx: watch::Receiver<bool>,
+    mut shutdown: ShutdownWatch,
     mut attach_rx: tokio_mpsc::UnboundedReceiver<AttachedStreamRequest>,
 ) {
     let (listener, connection_limit) = match bound {
@@ -368,41 +369,25 @@ async fn run_reactor_loop(
     loop {
         tokio::select! {
             biased;
-            () = wait_cancelled(&mut shutdown_rx) => break,
+            () = shutdown.wait() => break,
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
             Some(attached) = attach_rx.recv() => {
-                spawn_attached_stream(&mut tasks, attached, shutdown_rx.clone());
+                spawn_attached_stream(&mut tasks, attached, shutdown.clone());
             }
             accepted = accept_next(listener.as_ref()), if listener.is_some() => {
-                match accepted {
-                    Ok(stream) => {
-                        let Some(slot) = ConnectionSlot::claim(&active_connections, connection_limit) else {
-                            continue;
-                        };
-                        let _ = stream.set_nodelay(true);
-                        let hub = hub.clone();
-                        let task_shutdown = shutdown_rx.clone();
-                        tasks.spawn(async move {
-                            let _slot = slot;
-                            if let Err(error) = handle_prediction_return_connection_async(
-                                hub,
-                                task_shutdown,
-                                stream,
-                                PREDICTION_RETURN_OPEN_TIMEOUT,
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    "direct prediction return connection failed: {error:#}"
-                                );
-                            }
-                        });
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => {
-                        tracing::warn!("direct prediction return listener failed: {error}");
-                        break;
-                    }
+                if matches!(
+                    handle_accept_result(
+                        accepted,
+                        &mut tasks,
+                        &active_connections,
+                        connection_limit,
+                        &hub,
+                        &mut shutdown,
+                    )
+                    .await,
+                    StreamControl::Stop
+                ) {
+                    break;
                 }
             }
         }
@@ -412,12 +397,79 @@ async fn run_reactor_loop(
     tasks.shutdown().await;
 }
 
+async fn handle_accept_result(
+    accepted: io::Result<TokioTcpStream>,
+    tasks: &mut JoinSet<()>,
+    active_connections: &Arc<AtomicUsize>,
+    connection_limit: usize,
+    hub: &Weak<PredictionReturnHub>,
+    shutdown: &mut ShutdownWatch,
+) -> StreamControl {
+    match accepted {
+        Ok(stream) => {
+            spawn_accepted_connection(
+                tasks,
+                stream,
+                active_connections,
+                connection_limit,
+                hub,
+                shutdown,
+            );
+            StreamControl::Continue
+        }
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => StreamControl::Continue,
+        Err(error) => {
+            tracing::warn!("direct prediction return listener accept failed: {error}");
+            wait_accept_error_backoff(shutdown).await
+        }
+    }
+}
+
+fn spawn_accepted_connection(
+    tasks: &mut JoinSet<()>,
+    stream: TokioTcpStream,
+    active_connections: &Arc<AtomicUsize>,
+    connection_limit: usize,
+    hub: &Weak<PredictionReturnHub>,
+    shutdown: &ShutdownWatch,
+) {
+    let Some(slot) = ConnectionSlot::claim(active_connections, connection_limit) else {
+        return;
+    };
+    let _ = stream.set_nodelay(true);
+    let hub = hub.clone();
+    let task_shutdown = shutdown.clone();
+    tasks.spawn(async move {
+        let _slot = slot;
+        if let Err(error) = handle_prediction_return_connection_async(
+            hub,
+            task_shutdown,
+            stream,
+            PREDICTION_RETURN_OPEN_TIMEOUT,
+        )
+        .await
+        {
+            tracing::warn!("direct prediction return connection failed: {error:#}");
+        }
+    });
+}
+
+async fn wait_accept_error_backoff(shutdown: &mut ShutdownWatch) -> StreamControl {
+    tokio::select! {
+        biased;
+        () = shutdown.wait() => StreamControl::Stop,
+        () = tokio::time::sleep(ACCEPT_ERROR_BACKOFF) => StreamControl::Continue,
+    }
+}
+
 fn spawn_attached_stream(
     tasks: &mut JoinSet<()>,
     attached: AttachedStreamRequest,
-    hub_shutdown: watch::Receiver<bool>,
+    hub_shutdown: ShutdownWatch,
 ) {
-    if *attached.guard_cancel.borrow() || *attached.waiter_cancel.borrow() || *hub_shutdown.borrow()
+    if attached.guard_cancel.is_requested()
+        || attached.waiter_cancel.is_requested()
+        || hub_shutdown.is_requested()
     {
         return;
     }
@@ -482,29 +534,21 @@ impl Drop for PredictionReturnListener {
     }
 }
 
-async fn wait_cancelled(rx: &mut watch::Receiver<bool>) {
-    if *rx.borrow_and_update() {
-        return;
-    }
-    while rx.changed().await.is_ok() {
-        if *rx.borrow_and_update() {
-            return;
-        }
-    }
-}
-
 struct CancelSet {
-    hub_shutdown: watch::Receiver<bool>,
-    waiter_cancel: watch::Receiver<bool>,
-    guard_cancel: Option<watch::Receiver<bool>>,
+    hub_shutdown: ShutdownWatch,
+    waiter_cancel: ShutdownWatch,
+    guard_cancel: Option<ShutdownWatch>,
 }
 
 impl CancelSet {
     #[must_use]
     fn is_cancelled(&self) -> bool {
-        *self.hub_shutdown.borrow()
-            || *self.waiter_cancel.borrow()
-            || self.guard_cancel.as_ref().is_some_and(|rx| *rx.borrow())
+        self.hub_shutdown.is_requested()
+            || self.waiter_cancel.is_requested()
+            || self
+                .guard_cancel
+                .as_ref()
+                .is_some_and(ShutdownWatch::is_requested)
     }
 
     async fn cancelled(&mut self) {
@@ -514,15 +558,15 @@ impl CancelSet {
         match self.guard_cancel.as_mut() {
             Some(guard_cancel) => {
                 tokio::select! {
-                    () = wait_cancelled(&mut self.hub_shutdown) => {}
-                    () = wait_cancelled(&mut self.waiter_cancel) => {}
-                    () = wait_cancelled(guard_cancel) => {}
+                    () = self.hub_shutdown.wait() => {}
+                    () = self.waiter_cancel.wait() => {}
+                    () = guard_cancel.wait() => {}
                 }
             }
             None => {
                 tokio::select! {
-                    () = wait_cancelled(&mut self.hub_shutdown) => {}
-                    () = wait_cancelled(&mut self.waiter_cancel) => {}
+                    () = self.hub_shutdown.wait() => {}
+                    () = self.waiter_cancel.wait() => {}
                 }
             }
         }
@@ -604,13 +648,13 @@ fn parse_prediction_return_open_header(
 
 async fn handle_prediction_return_connection_async(
     hub: Weak<PredictionReturnHub>,
-    mut shutdown_rx: watch::Receiver<bool>,
+    mut shutdown: ShutdownWatch,
     mut stream: TokioTcpStream,
     open_timeout: Duration,
 ) -> Result<()> {
     let open = tokio::select! {
         biased;
-        () = wait_cancelled(&mut shutdown_rx) => return Ok(()),
+        () = shutdown.wait() => return Ok(()),
         result = tokio::time::timeout(open_timeout, async {
             consume_optional_client_ready_hello_async(&mut stream)
                 .await
@@ -630,7 +674,7 @@ async fn handle_prediction_return_connection_async(
     let (sender, waiter_cancel) = hub.prepare_active_waiter(&open)?;
     drop(hub);
     let mut cancel = CancelSet {
-        hub_shutdown: shutdown_rx,
+        hub_shutdown: shutdown,
         waiter_cancel,
         guard_cancel: None,
     };
@@ -673,22 +717,22 @@ fn handle_prediction_return_connection_within(
 impl PredictionReturnHub {
     #[must_use]
     pub fn is_shutdown(&self) -> bool {
-        self.shutdown.load(Ordering::Acquire)
+        self.shutdown.is_cancelled()
     }
 
-    fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
-        self.shutdown_tx.subscribe()
+    #[must_use]
+    fn subscribe_shutdown(&self) -> ShutdownWatch {
+        self.shutdown.subscribe()
     }
 
     pub fn shutdown(&self) {
-        self.shutdown.store(true, Ordering::Release);
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown.cancel();
         let drained = {
             let mut waiters = self.waiters.lock().unwrap_or_else(PoisonError::into_inner);
             std::mem::take(&mut *waiters)
         };
         for (_, slot) in drained {
-            let _ = slot.cancel_tx.send(true);
+            slot.cancel.cancel();
         }
         let owned_thread = {
             let mut reactor = self.reactor.lock().unwrap_or_else(PoisonError::into_inner);
@@ -699,7 +743,9 @@ impl PredictionReturnHub {
                 }
             }
         };
-        if let Some(thread) = owned_thread {
+        if let Some(thread) = owned_thread
+            && thread.thread().id() != thread::current().id()
+        {
             let _ = thread.join();
         }
     }
@@ -711,7 +757,7 @@ impl PredictionReturnHub {
     ) -> Result<PredictionReturnReceiver> {
         let key = PredictionReturnKey::new(request_id, session_id);
         let (sender, receiver) = mpsc::channel();
-        let (cancel_tx, _) = watch::channel(false);
+        let cancel = StickyCancel::new();
         let previous = {
             let mut waiters = self
                 .waiters
@@ -720,10 +766,10 @@ impl PredictionReturnHub {
             if self.is_shutdown() {
                 bail!("prediction return hub is shut down");
             }
-            waiters.insert(key, WaiterSlot { sender, cancel_tx })
+            waiters.insert(key, WaiterSlot { sender, cancel })
         };
         if let Some(previous) = previous {
-            let _ = previous.cancel_tx.send(true);
+            previous.cancel.cancel();
         }
         Ok(PredictionReturnReceiver {
             key,
@@ -737,17 +783,17 @@ impl PredictionReturnHub {
     /// the prior attempt so their close cannot fail the next attempt.
     fn restart_waiter(&self, key: PredictionReturnKey) -> ReturnChannel {
         let (sender, receiver) = mpsc::channel();
-        let (cancel_tx, _) = watch::channel(false);
+        let cancel = StickyCancel::new();
         let previous = {
             let mut waiters = self.waiters.lock().unwrap_or_else(PoisonError::into_inner);
             if self.is_shutdown() {
                 None
             } else {
-                waiters.insert(key, WaiterSlot { sender, cancel_tx })
+                waiters.insert(key, WaiterSlot { sender, cancel })
             }
         };
         if let Some(previous) = previous {
-            let _ = previous.cancel_tx.send(true);
+            previous.cancel.cancel();
         }
         receiver
     }
@@ -759,14 +805,11 @@ impl PredictionReturnHub {
             .ok()
             .and_then(|mut waiters| waiters.remove(&key));
         if let Some(slot) = removed {
-            let _ = slot.cancel_tx.send(true);
+            slot.cancel.cancel();
         }
     }
 
-    fn prepare_waiter(
-        &self,
-        key: PredictionReturnKey,
-    ) -> Result<(ReturnSender, watch::Receiver<bool>)> {
+    fn prepare_waiter(&self, key: PredictionReturnKey) -> Result<(ReturnSender, ShutdownWatch)> {
         let waiters = self
             .waiters
             .lock()
@@ -777,13 +820,13 @@ impl PredictionReturnHub {
         let slot = waiters
             .get(&key)
             .ok_or_else(|| anyhow!("no prediction return waiter for request {}", key.request_id))?;
-        Ok((slot.sender.clone(), slot.cancel_tx.subscribe()))
+        Ok((slot.sender.clone(), slot.cancel.subscribe()))
     }
 
     fn prepare_active_waiter(
         &self,
         open: &StageWireMessage,
-    ) -> Result<(ReturnSender, watch::Receiver<bool>)> {
+    ) -> Result<(ReturnSender, ShutdownWatch)> {
         if open.kind != WireMessageKind::PredictionReturnOpen {
             bail!("expected prediction return open message");
         }
@@ -830,7 +873,8 @@ impl PredictionReturnHub {
         let Some(attach_tx) = self.ensure_attach_tx()? else {
             return Ok(None);
         };
-        let (cancel_tx, guard_cancel) = watch::channel(false);
+        let cancel = StickyCancel::new();
+        let guard_cancel = cancel.subscribe();
         let (done_tx, done_rx) = mpsc::channel();
         let request = AttachedStreamRequest {
             stream,
@@ -842,7 +886,7 @@ impl PredictionReturnHub {
         if attach_tx.send(request).is_err() {
             return Ok(None);
         }
-        Ok(Some(ReturnReaderGuard { cancel_tx, done_rx }))
+        Ok(Some(ReturnReaderGuard { cancel, done_rx }))
     }
 
     pub(crate) fn handle_return_connection(
@@ -909,11 +953,33 @@ fn checked_reply_count(
     Ok(count)
 }
 
+struct InFlightReplyHeader {
+    header: [u8; REPLY_FIXED_HEADER_BYTES],
+    read: NonZeroUsize,
+}
+
+enum FrameStart {
+    Started(InFlightReplyHeader),
+    ClosedBeforeFrame,
+    Cancelled,
+}
+
+enum FinishedFrame {
+    Reply(Box<StageReply>),
+    Cancelled,
+}
+
+enum StreamControl {
+    Continue,
+    Stop,
+}
+
 async fn read_reply_frame_after_first_read(
     stream: &mut TokioTcpStream,
-    mut header: [u8; 12],
-    first_read: usize,
+    in_flight: InFlightReplyHeader,
 ) -> io::Result<StageReply> {
+    let mut header = in_flight.header;
+    let first_read = in_flight.read.get();
     if first_read < header.len() {
         stream.read_exact(&mut header[first_read..]).await?;
     }
@@ -978,33 +1044,22 @@ async fn read_reply_frame_after_first_read(
     Ok(reply)
 }
 
-enum NextReply {
-    Reply(Box<StageReply>),
-    Closed,
-    Cancelled,
-}
-
-async fn read_next_reply_cancellable(
+async fn await_frame_start(
     stream: &mut TokioTcpStream,
     cancel: &mut CancelSet,
-) -> io::Result<NextReply> {
-    let mut header = [0_u8; 12];
-    let first_read = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return Ok(NextReply::Cancelled),
-        result = stream.read(&mut header) => match result {
-            Ok(0) => return Ok(NextReply::Closed),
-            Ok(read) => read,
-            Err(_) if cancel.is_cancelled() => return Ok(NextReply::Cancelled),
-            Err(error) => return Err(error),
-        },
-    };
+) -> io::Result<FrameStart> {
+    let mut header = [0_u8; REPLY_FIXED_HEADER_BYTES];
     tokio::select! {
         biased;
-        () = cancel.cancelled() => Ok(NextReply::Cancelled),
-        result = read_reply_frame_after_first_read(stream, header, first_read) => match result {
-            Ok(reply) => Ok(NextReply::Reply(Box::new(reply))),
-            Err(_) if cancel.is_cancelled() => Ok(NextReply::Cancelled),
+        () = cancel.cancelled() => Ok(FrameStart::Cancelled),
+        result = stream.read(&mut header) => match result {
+            Ok(0) => Ok(FrameStart::ClosedBeforeFrame),
+            Ok(read) => {
+                let read = NonZeroUsize::new(read).expect("non-zero first read");
+                Ok(FrameStart::Started(InFlightReplyHeader { header, read }))
+            }
+            Err(_) if cancel.is_cancelled() => Ok(FrameStart::Cancelled),
+            Err(error) if is_peer_disconnect(&error) => Ok(FrameStart::ClosedBeforeFrame),
             Err(error) => Err(error),
         },
     }
@@ -1015,17 +1070,19 @@ async fn serve_speculative_return_stream(
     sender: &ReturnSender,
     cancel: &mut CancelSet,
 ) -> Result<()> {
-    if let Some(active) = SpeculativeReturnStream::new(stream)
-        .await_first_reply(sender, cancel)
+    if let Some((active, first_frame)) = SpeculativeReturnStream::new(stream)
+        .await_first_frame(sender, cancel)
         .await?
     {
-        active.run(sender, cancel).await?;
+        active
+            .run_from_first_frame(first_frame, sender, cancel)
+            .await?;
     }
     Ok(())
 }
 
-/// Upstream-opened return stream prior to its first delivered `StageReply`.
-/// A clean peer close before any reply means the downstream stage declined the
+/// Upstream-opened return stream prior to the first byte of its first reply.
+/// A peer close before byte 0 means the downstream stage declined the
 /// speculative sink (for example, an intermediate stage or a full sink table),
 /// so exiting silently leaves the channel unpoisoned for the reverse fallback.
 struct SpeculativeReturnStream {
@@ -1038,20 +1095,16 @@ impl SpeculativeReturnStream {
         Self { stream }
     }
 
-    async fn await_first_reply(
+    async fn await_first_frame(
         mut self,
         sender: &ReturnSender,
         cancel: &mut CancelSet,
-    ) -> Result<Option<ActiveReturnStream>> {
-        match read_next_reply_cancellable(&mut self.stream, cancel).await {
-            Ok(NextReply::Reply(reply)) => {
-                if sender.send(Ok(*reply)).is_err() {
-                    return Ok(None);
-                }
-                Ok(Some(ActiveReturnStream::new(self.stream)))
+    ) -> Result<Option<(ActiveReturnStream, InFlightReplyHeader)>> {
+        match await_frame_start(&mut self.stream, cancel).await {
+            Ok(FrameStart::Started(in_flight)) => {
+                Ok(Some((ActiveReturnStream::new(self.stream), in_flight)))
             }
-            Ok(NextReply::Closed | NextReply::Cancelled) => Ok(None),
-            Err(error) if is_peer_disconnect(&error) => Ok(None),
+            Ok(FrameStart::ClosedBeforeFrame | FrameStart::Cancelled) => Ok(None),
             Err(error) => {
                 let _ = sender.send(Err(error.to_string()));
                 Err(error).context("read speculative prediction return")
@@ -1060,8 +1113,8 @@ impl SpeculativeReturnStream {
     }
 }
 
-/// Reverse-connected return stream, or a speculative stream after its first
-/// delivered `StageReply`. Once active, an unexpected EOF fails the waiter.
+/// Reverse-connected return stream, or a speculative stream once the first
+/// reply byte has arrived. Once active, any EOF or disconnect fails the waiter.
 struct ActiveReturnStream {
     stream: TokioTcpStream,
 }
@@ -1072,26 +1125,79 @@ impl ActiveReturnStream {
         Self { stream }
     }
 
+    async fn finish_frame(
+        &mut self,
+        in_flight: InFlightReplyHeader,
+        cancel: &mut CancelSet,
+    ) -> io::Result<FinishedFrame> {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Ok(FinishedFrame::Cancelled),
+            result = read_reply_frame_after_first_read(&mut self.stream, in_flight) => match result {
+                Ok(reply) => Ok(FinishedFrame::Reply(Box::new(reply))),
+                Err(_) if cancel.is_cancelled() => Ok(FinishedFrame::Cancelled),
+                Err(error) => Err(error),
+            },
+        }
+    }
+
+    async fn deliver_frame(
+        &mut self,
+        in_flight: InFlightReplyHeader,
+        sender: &ReturnSender,
+        cancel: &mut CancelSet,
+    ) -> Result<StreamControl> {
+        match self.finish_frame(in_flight, cancel).await {
+            Ok(FinishedFrame::Reply(reply)) => {
+                if sender.send(Ok(*reply)).is_ok() {
+                    Ok(StreamControl::Continue)
+                } else {
+                    Ok(StreamControl::Stop)
+                }
+            }
+            Ok(FinishedFrame::Cancelled) => Ok(StreamControl::Stop),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                let _ = sender.send(Err(format!(
+                    "direct prediction return closed before the next reply: {error}"
+                )));
+                Ok(StreamControl::Stop)
+            }
+            Err(error) => {
+                let _ = sender.send(Err(error.to_string()));
+                Err(error).context("read direct prediction return")
+            }
+        }
+    }
+
+    async fn run_from_first_frame(
+        mut self,
+        first_frame: InFlightReplyHeader,
+        sender: &ReturnSender,
+        cancel: &mut CancelSet,
+    ) -> Result<()> {
+        match self.deliver_frame(first_frame, sender, cancel).await? {
+            StreamControl::Continue => self.run(sender, cancel).await,
+            StreamControl::Stop => Ok(()),
+        }
+    }
+
     async fn run(mut self, sender: &ReturnSender, cancel: &mut CancelSet) -> Result<()> {
         loop {
-            match read_next_reply_cancellable(&mut self.stream, cancel).await {
-                Ok(NextReply::Reply(reply)) => {
-                    if sender.send(Ok(*reply)).is_err() {
+            match await_frame_start(&mut self.stream, cancel).await {
+                Ok(FrameStart::Started(in_flight)) => {
+                    if matches!(
+                        self.deliver_frame(in_flight, sender, cancel).await?,
+                        StreamControl::Stop
+                    ) {
                         return Ok(());
                     }
                 }
-                Ok(NextReply::Cancelled) => return Ok(()),
-                Ok(NextReply::Closed) => {
+                Ok(FrameStart::Cancelled) => return Ok(()),
+                Ok(FrameStart::ClosedBeforeFrame) => {
                     let _ = sender.send(Err(
                         "direct prediction return closed before the next reply: unexpected end of file"
                             .to_string(),
                     ));
-                    return Ok(());
-                }
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-                    let _ = sender.send(Err(format!(
-                        "direct prediction return closed before the next reply: {error}"
-                    )));
                     return Ok(());
                 }
                 Err(error) => {
@@ -2154,5 +2260,85 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn shutdown_with_zero_subscribers_stays_cancelled_and_never_hangs_concurrent_attach() {
+        let idle_hub = Arc::new(PredictionReturnHub::default());
+        idle_hub.shutdown();
+        assert!(idle_hub.is_shutdown());
+        let late_watch = idle_hub.subscribe_shutdown();
+        assert!(
+            late_watch.is_requested(),
+            "shutdown with zero subscribers must remain observable for later subscribers"
+        );
+        let (_attach_tx, attach_rx) = tokio_mpsc::unbounded_channel();
+        let late_reactor =
+            spawn_reactor_thread(None, Arc::downgrade(&idle_hub), late_watch, attach_rx).unwrap();
+        let (late_done_tx, late_done_rx) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let _ = late_reactor.join();
+            let _ = late_done_tx.send(());
+        });
+        late_done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("reactor subscribed after zero-subscriber shutdown must exit immediately");
+
+        for _ in 0..8 {
+            let hub = Arc::new(PredictionReturnHub::default());
+            let receiver = hub.register(111, 113).unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (_server, _) = listener.accept().unwrap();
+
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let shutdown_hub = hub.clone();
+            let shutdown_barrier = barrier.clone();
+            let (done_tx, done_rx) = mpsc::sync_channel(1);
+            let shutdown_thread = thread::spawn(move || {
+                shutdown_barrier.wait();
+                shutdown_hub.shutdown();
+                let _ = done_tx.send(());
+            });
+
+            barrier.wait();
+            receiver.attach_opened_stream(client);
+            drop(receiver);
+
+            done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("concurrent shutdown while attaching reactor must not hang");
+            shutdown_thread.join().unwrap();
+            assert!(hub.subscribe_shutdown().is_requested());
+        }
+    }
+
+    #[test]
+    fn speculative_stream_truncated_first_reply_fails_immediately() {
+        let hub = Arc::new(PredictionReturnHub::default());
+        let receiver = hub.register(121, 123).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        receiver.attach_opened_stream(client);
+
+        server.write_all(&[1_u8, 0, 0, 0]).unwrap();
+        server.flush().unwrap();
+        let _ = server.shutdown(Shutdown::Both);
+        drop(server);
+
+        let started = Instant::now();
+        let error = receiver
+            .recv_expected_timeout(WireReplyKind::PredictedToken, Duration::from_secs(5))
+            .expect_err("truncated first reply on a speculative stream must fail the waiter");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "truncated first reply must fail immediately, took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            error.to_string().contains("closed before the next reply"),
+            "unexpected error: {error:#}"
+        );
     }
 }

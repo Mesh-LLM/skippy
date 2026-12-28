@@ -406,20 +406,21 @@ pub(super) fn sockaddr_ip(addr: *const libc::sockaddr) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ShutdownWatch, connect_downstream_socket, connect_downstream_socket_cancellable,
+        connect_downstream_socket, connect_downstream_socket_cancellable,
         select_downstream_address, wait_for_downstream_resolution,
     };
+    use crate::binary_transport::StickyCancel;
     use std::{
         net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
         sync::mpsc,
         time::{Duration, Instant},
     };
-    use tokio::sync::watch;
 
     #[test]
     fn cancelled_downstream_connect_does_not_start_an_attempt() {
-        let (_shutdown_tx, shutdown_rx) = watch::channel(true);
-        let shutdown = ShutdownWatch::new(shutdown_rx);
+        let shutdown_cancel = StickyCancel::new();
+        shutdown_cancel.cancel();
+        let shutdown = shutdown_cancel.subscribe();
         let error = connect_downstream_socket_cancellable(
             SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
             None,
@@ -456,8 +457,8 @@ mod tests {
     #[test]
     fn downstream_resolution_observes_its_deadline() {
         let (_tx, rx) = mpsc::sync_channel(1);
-        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-        let shutdown = ShutdownWatch::new(shutdown_rx);
+        let _shutdown_cancel = StickyCancel::new();
+        let shutdown = _shutdown_cancel.subscribe();
         let error = wait_for_downstream_resolution(
             rx,
             Instant::now() + Duration::from_millis(10),

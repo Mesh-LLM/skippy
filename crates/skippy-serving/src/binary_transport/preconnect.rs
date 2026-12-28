@@ -7,16 +7,15 @@ use std::{
 };
 
 use skippy_protocol::StageConfig;
-use tokio::sync::watch;
 
-use super::{ShutdownWatch, stage_execution::connect_binary_downstream_cancellable};
+use super::{ShutdownWatch, StickyCancel, stage_execution::connect_binary_downstream_cancellable};
 
 const WARM_DOWNSTREAM_RETRY_SLEEP: Duration = Duration::from_millis(500);
 const WARM_DOWNSTREAM_SLOT_POLL: Duration = Duration::from_millis(50);
 const WARM_DOWNSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct DownstreamPreconnector {
-    stop_tx: watch::Sender<bool>,
+    stop: StickyCancel,
     task: Option<thread::JoinHandle<()>>,
 }
 
@@ -26,20 +25,17 @@ impl DownstreamPreconnector {
         warm_downstream: Arc<Mutex<Option<TcpStream>>>,
         stage_shutdown: ShutdownWatch,
     ) -> io::Result<Self> {
-        let (stop_tx, stop_rx) = watch::channel(false);
+        let stop = StickyCancel::new();
         if config.downstream.is_none() {
-            return Ok(Self {
-                stop_tx,
-                task: None,
-            });
+            return Ok(Self { stop, task: None });
         }
-        let local_stop = ShutdownWatch::new(stop_rx);
+        let local_stop = stop.subscribe();
         let thread_name = format!("skippy-warm-downstream-{}", config.stage_index);
         let task = thread::Builder::new().name(thread_name).spawn(move || {
             run_downstream_preconnector(config, warm_downstream, stage_shutdown, local_stop)
         })?;
         Ok(Self {
-            stop_tx,
+            stop,
             task: Some(task),
         })
     }
@@ -47,7 +43,7 @@ impl DownstreamPreconnector {
 
 impl Drop for DownstreamPreconnector {
     fn drop(&mut self) {
-        let _ = self.stop_tx.send_replace(true);
+        self.stop.cancel();
         if let Some(task) = self.task.take() {
             let _ = task.join();
         }
@@ -131,19 +127,18 @@ fn store_warm_stream(warm_downstream: &Arc<Mutex<Option<TcpStream>>>, stream: Tc
 #[cfg(test)]
 mod tests {
     use super::DownstreamPreconnector;
-    use crate::binary_transport::{ShutdownWatch, stage_execution::prefix_cache_test_config};
+    use crate::binary_transport::{StickyCancel, stage_execution::prefix_cache_test_config};
     use std::{
         net::TcpListener,
         sync::{Arc, Mutex, mpsc},
         thread,
         time::Duration,
     };
-    use tokio::sync::watch;
 
     #[test]
     fn dropping_preconnector_signals_and_joins_its_task() {
-        let (stop_tx, stop_rx) = watch::channel(false);
-        let task_shutdown = ShutdownWatch::new(stop_rx);
+        let stop = StickyCancel::new();
+        let task_shutdown = stop.subscribe();
         let observed_shutdown = task_shutdown.clone();
         let (finished_tx, finished_rx) = mpsc::sync_channel(1);
         let task = thread::spawn(move || {
@@ -153,7 +148,7 @@ mod tests {
             finished_tx.send(()).unwrap();
         });
         let preconnector = DownstreamPreconnector {
-            stop_tx,
+            stop,
             task: Some(task),
         };
 
@@ -172,16 +167,13 @@ mod tests {
         drop(listener);
         let mut config = prefix_cache_test_config();
         config.downstream.as_mut().unwrap().endpoint = endpoint;
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let preconnector = DownstreamPreconnector::spawn(
-            config,
-            Arc::new(Mutex::new(None)),
-            ShutdownWatch::new(shutdown_rx),
-        )
-        .unwrap();
+        let shutdown = StickyCancel::new();
+        let preconnector =
+            DownstreamPreconnector::spawn(config, Arc::new(Mutex::new(None)), shutdown.subscribe())
+                .unwrap();
         thread::sleep(Duration::from_millis(20));
 
-        let _ = shutdown_tx.send_replace(true);
+        shutdown.cancel();
         let (finished_tx, finished_rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
             drop(preconnector);

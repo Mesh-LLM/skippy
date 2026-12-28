@@ -18,7 +18,7 @@ mod work_admission;
 
 pub(crate) use self::binary_messaging::async_forwarder::{AsyncForwardReceipt, AsyncForwarder};
 pub(crate) use self::binary_messaging::{
-    ShutdownWatch, serve_binary_stage_with_shutdown_and_boundary_observer,
+    ShutdownWatch, StickyCancel, serve_binary_stage_with_shutdown_and_boundary_observer,
 };
 pub use self::binary_messaging::{serve_binary_stage, serve_binary_stage_with_shutdown};
 pub use self::direct_return::PredictionReturnHub;

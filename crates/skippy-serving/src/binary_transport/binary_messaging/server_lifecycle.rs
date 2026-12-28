@@ -34,15 +34,44 @@ pub(crate) async fn serve_binary_stage_with_shutdown_and_boundary_observer(
     run_binary_stage(options, sessions, shutdown, boundary_observer).await
 }
 
-/// Read-only view of an owned stage or frontend shutdown channel.
+/// Sticky one-way cancellation latch backed by a `watch` channel. Uses
+/// `send_replace(true)` so triggering with zero subscribers is still observed
+/// by any subscriber attached later.
+pub(crate) struct StickyCancel(watch::Sender<bool>);
+
+impl StickyCancel {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        let (tx, _) = watch::channel(false);
+        Self(tx)
+    }
+
+    pub(crate) fn cancel(&self) {
+        let _ = self.0.send_replace(true);
+    }
+
+    #[must_use]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    #[must_use]
+    pub(crate) fn subscribe(&self) -> ShutdownWatch {
+        ShutdownWatch(self.0.subscribe())
+    }
+}
+
+impl Default for StickyCancel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Read-only view of a [`StickyCancel`] latch.
 #[derive(Clone)]
 pub(crate) struct ShutdownWatch(watch::Receiver<bool>);
 
 impl ShutdownWatch {
-    pub(crate) fn new(rx: watch::Receiver<bool>) -> Self {
-        Self(rx)
-    }
-
     #[must_use]
     pub(crate) fn is_requested(&self) -> bool {
         *self.0.borrow() || self.0.has_changed().is_err()
@@ -54,12 +83,12 @@ impl ShutdownWatch {
 }
 
 /// Poll a blocking stage-init task while still driving the caller's shutdown
-/// future. If shutdown fires during init, signal `shutdown_tx` immediately and
-/// still join the blocking task so its resources drop cleanly.
+/// future. If shutdown fires during init, signal `shutdown_cancel` immediately
+/// and still join the blocking task so its resources drop cleanly.
 pub(super) async fn await_blocking_with_shutdown<T, F>(
     mut handle: tokio::task::JoinHandle<T>,
     mut shutdown: Pin<&mut F>,
-    shutdown_tx: &watch::Sender<bool>,
+    shutdown_cancel: &StickyCancel,
 ) -> std::result::Result<(T, bool), tokio::task::JoinError>
 where
     F: Future<Output = ()>,
@@ -67,7 +96,7 @@ where
     tokio::select! {
         biased;
         () = shutdown.as_mut() => {
-            let _ = shutdown_tx.send_replace(true);
+            shutdown_cancel.cancel();
             handle.await.map(|value| (value, true))
         }
         result = &mut handle => result.map(|value| (value, false)),
@@ -184,8 +213,8 @@ mod tests {
 
     #[tokio::test]
     async fn frontend_remains_owned_until_inflight_work_finishes_after_stop() {
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let mut requested = ShutdownWatch::new(shutdown_rx);
+        let shutdown = StickyCancel::new();
+        let mut requested = shutdown.subscribe();
         let (draining, started) = tokio::sync::oneshot::channel();
         let (release, finished) = tokio::sync::oneshot::channel();
         let task = super::EmbeddedFrontendTask(Some(tokio::spawn(async move {
@@ -194,7 +223,7 @@ mod tests {
             finished.await.context("drain interrupted")?;
             Ok(())
         })));
-        let _ = shutdown_tx.send_replace(true);
+        shutdown.cancel();
         tokio::time::timeout(Duration::from_secs(1), started)
             .await
             .unwrap()
@@ -212,8 +241,8 @@ mod tests {
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (ready, observed_ready) = tokio::sync::oneshot::channel();
         let owner = tokio::spawn(async move {
-            let (shutdown_tx, shutdown_rx) = watch::channel(false);
-            let init_stop = ShutdownWatch::new(shutdown_rx);
+            let shutdown_cancel = StickyCancel::new();
+            let init_stop = shutdown_cancel.subscribe();
             let mut frontend_stop = init_stop.clone();
             let frontend = EmbeddedFrontendTask(Some(tokio::spawn(async move {
                 let _ = ready.send(());
@@ -229,9 +258,10 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             });
-            let ((), fired) = await_blocking_with_shutdown(handle, shutdown.as_mut(), &shutdown_tx)
-                .await
-                .context("blocking init failed")?;
+            let ((), fired) =
+                await_blocking_with_shutdown(handle, shutdown.as_mut(), &shutdown_cancel)
+                    .await
+                    .context("blocking init failed")?;
             assert!(fired);
             frontend.finish().await
         });
@@ -252,8 +282,8 @@ mod tests {
         let (entered, observed_entered) = tokio::sync::oneshot::channel();
         let (exited, observed_exited) = tokio::sync::oneshot::channel();
         let owner = tokio::spawn(async move {
-            let (shutdown_tx, shutdown_rx) = watch::channel(false);
-            let stop_watch = ShutdownWatch::new(shutdown_rx);
+            let shutdown_cancel = StickyCancel::new();
+            let stop_watch = shutdown_cancel.subscribe();
             let shutdown = std::future::pending::<()>();
             tokio::pin!(shutdown);
             let handle = tokio::task::spawn_blocking(move || {
@@ -263,7 +293,7 @@ mod tests {
                 }
                 let _ = exited.send(());
             });
-            await_blocking_with_shutdown(handle, shutdown.as_mut(), &shutdown_tx)
+            await_blocking_with_shutdown(handle, shutdown.as_mut(), &shutdown_cancel)
                 .await
                 .context("blocking worker failed")?;
             Ok::<(), anyhow::Error>(())

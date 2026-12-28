@@ -1,6 +1,8 @@
 use super::telemetry::insert_runtime_session_stats;
 use crate::{
-    binary_transport::binary_kv::take_shared_prefill_tokens,
+    binary_transport::{
+        binary_kv::take_shared_prefill_tokens, direct_return::SessionReturnChannels,
+    },
     frontend::iteration_scheduler::IterationScheduler,
     kv_integration::KvStageIntegration,
     telemetry::{Telemetry, lifecycle_attrs},
@@ -252,8 +254,6 @@ impl ConnectionSessionOwnership {
 
 /// Runtime session keys created by one binary stage connection.
 ///
-use crate::binary_transport::direct_return::SessionReturnChannels;
-
 /// A connection that fails before its graceful `Stop` message would otherwise
 /// leave those sessions holding execution lanes indefinitely.
 pub(super) struct ConnectionSessionTracker {

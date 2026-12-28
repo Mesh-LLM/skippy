@@ -4,7 +4,7 @@ mod server_lifecycle;
 use crate::runtime_state::panic_recovery::lock_runtime;
 use server_lifecycle::{EmbeddedFrontendTask, await_blocking_with_shutdown};
 pub(crate) use server_lifecycle::{
-    ShutdownWatch, serve_binary_stage_with_shutdown_and_boundary_observer,
+    ShutdownWatch, StickyCancel, serve_binary_stage_with_shutdown_and_boundary_observer,
 };
 pub use server_lifecycle::{serve_binary_stage, serve_binary_stage_with_shutdown};
 use std::{
@@ -19,7 +19,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::watch;
 
 use super::stage_execution::{
     binary_message_attrs, binary_message_session_id, consume_optional_client_ready_hello,
@@ -488,10 +487,10 @@ async fn run_binary_stage(
     + 'static,
 ) -> Result<()> {
     tokio::pin!(shutdown);
-    let (stage_shutdown_tx, stage_shutdown_rx) = watch::channel(false);
-    let stage_shutdown = ShutdownWatch::new(stage_shutdown_rx);
-    let (frontend_shutdown_tx, frontend_shutdown_rx) = watch::channel(false);
-    let frontend_shutdown = ShutdownWatch::new(frontend_shutdown_rx);
+    let stage_shutdown_cancel = StickyCancel::new();
+    let stage_shutdown = stage_shutdown_cancel.subscribe();
+    let frontend_shutdown_cancel = StickyCancel::new();
+    let frontend_shutdown = frontend_shutdown_cancel.subscribe();
     let prepare_handle = tokio::task::spawn_blocking(move || {
         prepare_binary_stage(
             options,
@@ -502,7 +501,7 @@ async fn run_binary_stage(
         )
     });
     let (prepared, shutdown_fired) =
-        await_blocking_with_shutdown(prepare_handle, shutdown.as_mut(), &stage_shutdown_tx)
+        await_blocking_with_shutdown(prepare_handle, shutdown.as_mut(), &stage_shutdown_cancel)
             .await
             .context("binary stage initialization task failed")?;
     let PreparedBinaryStage {
@@ -515,7 +514,7 @@ async fn run_binary_stage(
         handler: Arc::clone(&handler),
     };
     if shutdown_fired {
-        let _ = frontend_shutdown_tx.send_replace(true);
+        frontend_shutdown_cancel.cancel();
         handler.prediction_return_role.shutdown();
         if let Some(preconnector) = downstream_preconnector.take() {
             let _ = tokio::task::spawn_blocking(move || drop(preconnector)).await;
@@ -530,14 +529,14 @@ async fn run_binary_stage(
         .accept(
             listener,
             shutdown.as_mut(),
-            &stage_shutdown_tx,
-            &frontend_shutdown_tx,
+            &stage_shutdown_cancel,
+            &frontend_shutdown_cancel,
             &mut frontend_task,
             &mut frontend_exit,
         )
         .await;
-    let _ = stage_shutdown_tx.send_replace(true);
-    let _ = frontend_shutdown_tx.send_replace(true);
+    stage_shutdown_cancel.cancel();
+    frontend_shutdown_cancel.cancel();
     handler.prediction_return_role.shutdown();
     if let Some(preconnector) = downstream_preconnector.take() {
         let _ = tokio::task::spawn_blocking(move || drop(preconnector)).await;
@@ -948,8 +947,8 @@ impl BinaryConnectionHandler {
         self: &Arc<Self>,
         listener: tokio::net::TcpListener,
         shutdown: Pin<&mut F>,
-        stage_shutdown_tx: &watch::Sender<bool>,
-        frontend_shutdown_tx: &watch::Sender<bool>,
+        stage_shutdown: &StickyCancel,
+        frontend_shutdown: &StickyCancel,
         frontend_task: &mut Option<EmbeddedFrontendTask>,
         frontend_exit: &mut Option<Result<()>>,
     ) -> Result<()>
@@ -961,13 +960,13 @@ impl BinaryConnectionHandler {
             .accept_loop(
                 &listener,
                 shutdown,
-                frontend_shutdown_tx,
+                frontend_shutdown,
                 frontend_task,
                 frontend_exit,
                 &mut connection_workers,
             )
             .await;
-        let _ = stage_shutdown_tx.send_replace(true);
+        stage_shutdown.cancel();
         self.prediction_return_role.shutdown();
         finish_connection_workers(accept_result, connection_workers).await
     }
@@ -976,7 +975,7 @@ impl BinaryConnectionHandler {
         self: &Arc<Self>,
         listener: &tokio::net::TcpListener,
         mut shutdown: Pin<&mut F>,
-        frontend_shutdown_tx: &watch::Sender<bool>,
+        frontend_shutdown: &StickyCancel,
         frontend_task: &mut Option<EmbeddedFrontendTask>,
         frontend_exit: &mut Option<Result<()>>,
         connection_workers: &mut ConnectionWorkers,
@@ -995,7 +994,7 @@ impl BinaryConnectionHandler {
             tokio::select! {
                 biased;
                 () = shutdown.as_mut(), if !shutdown_forwarded => {
-                    let _ = frontend_shutdown_tx.send_replace(true);
+                    frontend_shutdown.cancel();
                     if frontend_task.is_some() {
                         // With an OpenAI frontend, a stop request closes HTTP
                         // admission first. Keep worker connections and
