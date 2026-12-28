@@ -44,11 +44,10 @@ use crate::frontend::{
 use crate::stage_session::StageWork;
 use crate::telemetry::now_unix_nanos;
 use lifecycle::{
-    DirectPredictionReturnPath, DirectReturnRequirement, EmbeddedDecodeSummary,
-    PipelinedCompositeWindow, ReturnReceiverPresence, UpstreamReturnState,
+    DirectPredictionReturnPath, EmbeddedDecodeSummary, PipelinedCompositeWindow,
     begin_generation_lifecycle, can_seed_pipeline, compose_target_predictions,
-    decode_uses_context_sideband, direct_prediction_return_path, finish_generation_lifecycle,
-    lifecycle_on_token, mark_epoch_stale, open_upstream_prediction_return, pipelined_window_layout,
+    decode_uses_context_sideband, finish_generation_lifecycle, lifecycle_on_token,
+    mark_epoch_stale, pipelined_window_layout, prepare_direct_prediction_return,
     queued_active_tokens, refill_pipeline_ngram_candidates, speculation_after_prefix_restore,
     stale_window_id_range,
 };
@@ -86,8 +85,7 @@ impl StageOpenAiBackend {
             InferenceError::backend("embedded stage 0 has no downstream lane pool")
         })?;
         let mut lane = lane_pool.checkout(request.ids)?;
-        let upstream_prediction_return =
-            open_upstream_prediction_return(&request, request.upstream_return_target);
+        let direct_prediction_return = prepare_direct_prediction_return(&request);
         let mut cache_stats = GenerationCacheStats::default();
         let mut lifecycle = begin_generation_lifecycle(self, &request);
         let mut lifecycle_cancelled = false;
@@ -121,7 +119,7 @@ impl StageOpenAiBackend {
                     prefill_token_count,
                     prefill_chain_cache_restored,
                     fused_first_decode: &mut fused_first_decode,
-                    upstream_prediction_return,
+                    direct_prediction_return,
                     lifecycle_cancelled: &mut lifecycle_cancelled,
                     cache_stats: &mut cache_stats,
                 },
