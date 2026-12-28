@@ -9,7 +9,7 @@ description: Generated reference for the capability-oriented Skippy C ABI.
 
 This reference is generated from the patched llama.cpp public headers. It documents the native C ABI used by Skippy's Rust FFI layer and staged runtime. The ABI is experimental and versioned for lockstep native/Rust builds.
 
-Current generated surface: **22 headers** and **166 exported functions**.
+Current generated surface: **22 headers** and **168 exported functions**.
 
 ## Quick navigation
 
@@ -132,7 +132,7 @@ Current generated surface: **22 headers** and **166 exported functions**.
       </div>
     </section>
     <section class="skippy-api-index__group">
-      <a class="skippy-api-index__group-title" href="#skippy-header-receipts-h"><code>receipts.h</code><span>18 functions</span></a>
+      <a class="skippy-api-index__group-title" href="#skippy-header-receipts-h"><code>receipts.h</code><span>19 functions</span></a>
       <div class="skippy-api-index__functions">
         <a href="#skippy-fn-skippy-model-set-receipt-recorder"><code>skippy_model_set_receipt_recorder</code></a>
         <a href="#skippy-fn-skippy-model-flush-receipt-recorder"><code>skippy_model_flush_receipt_recorder</code></a>
@@ -147,6 +147,7 @@ Current generated surface: **22 headers** and **166 exported functions**.
         <a href="#skippy-fn-skippy-model-seed-receipt-state"><code>skippy_model_seed_receipt_state</code></a>
         <a href="#skippy-fn-skippy-model-receipt-kv-streams"><code>skippy_model_receipt_kv_streams</code></a>
         <a href="#skippy-fn-skippy-model-release-receipt-scratch"><code>skippy_model_release_receipt_scratch</code></a>
+        <a href="#skippy-fn-skippy-model-open-for-receipt-audit"><code>skippy_model_open_for_receipt_audit</code></a>
         <a href="#skippy-fn-skippy-model-eval-receipt-glue"><code>skippy_model_eval_receipt_glue</code></a>
         <a href="#skippy-fn-skippy-model-eval-receipt-region"><code>skippy_model_eval_receipt_region</code></a>
         <a href="#skippy-fn-skippy-model-eval-receipt-entry"><code>skippy_model_eval_receipt_entry</code></a>
@@ -217,10 +218,11 @@ Current generated surface: **22 headers** and **166 exported functions**.
       </div>
     </section>
     <section class="skippy-api-index__group">
-      <a class="skippy-api-index__group-title" href="#skippy-header-state-h"><code>state.h</code><span>28 functions</span></a>
+      <a class="skippy-api-index__group-title" href="#skippy-header-state-h"><code>state.h</code><span>29 functions</span></a>
       <div class="skippy-api-index__functions">
         <a href="#skippy-fn-skippy-model-memory-cache-capabilities"><code>skippy_model_memory_cache_capabilities</code></a>
         <a href="#skippy-fn-skippy-model-kv-pool-cells"><code>skippy_model_kv_pool_cells</code></a>
+        <a href="#skippy-fn-skippy-model-shared-kv-usage"><code>skippy_model_shared_kv_usage</code></a>
         <a href="#skippy-fn-skippy-model-reserve-resident-checkpoints"><code>skippy_model_reserve_resident_checkpoints</code></a>
         <a href="#skippy-fn-skippy-export-state"><code>skippy_export_state</code></a>
         <a href="#skippy-fn-skippy-import-state"><code>skippy_import_state</code></a>
@@ -1439,6 +1441,21 @@ LLAMA_API enum skippy_status skippy_model_release_receipt_scratch(
         struct skippy_error ** out_error);
 ```
 
+<a id="skippy-fn-skippy-model-open-for-receipt-audit"></a>
+#### `skippy_model_open_for_receipt_audit`
+
+Opens a model for receipt auditing (glue, entry, and region evaluations only), loading only the named resident tensors. Non-resident tensors keep their metadata with zero allocated weight bytes and are not read from disk. Glue, entry, and region evaluations prune the built graph to the requested layer's targets so non-resident tensors are never read.
+
+```cpp
+LLAMA_API enum skippy_status skippy_model_open_for_receipt_audit(
+         const char * path,
+        const struct skippy_runtime_config * config,
+        const char * const * resident_tensor_names,
+        size_t resident_tensor_name_count,
+        struct skippy_model ** out_model,
+        struct skippy_error ** out_error);
+```
+
 <a id="skippy-fn-skippy-model-eval-receipt-glue"></a>
 #### `skippy_model_eval_receipt_glue`
 
@@ -2069,6 +2086,18 @@ Cells in the model's KV pool, the capacity admission shares among its lanes; 0 b
 ```cpp
 LLAMA_API uint32_t skippy_model_kv_pool_cells(
         const struct skippy_model * model);
+```
+
+<a id="skippy-fn-skippy-model-shared-kv-usage"></a>
+#### `skippy_model_shared_kv_usage`
+
+Reads aggregate used and total cells across the model's unified attention pools. Includes resident prefixes. Returns false when no shared attention pool is available. Serialize this read with any operation that mutates the model's attention memory.
+
+```cpp
+LLAMA_API bool skippy_model_shared_kv_usage(
+         const struct skippy_model * model,
+        uint64_t * used,
+        uint64_t * total);
 ```
 
 <a id="skippy-fn-skippy-model-reserve-resident-checkpoints"></a>
@@ -2758,7 +2787,7 @@ The headers also define the following enums, structs, opaque handles, and ABI co
 - `activation.h`: `skippy_activation_part_desc`, `skippy_activation_boundary_desc`, `skippy_activation_desc`, `SKIPPY_ACTIVATION_FRAME_VERSION = 2`, `SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION = 2`, `SKIPPY_ACTIVATION_IDENTITY_BYTES = 32`, `SKIPPY_ACTIVATION_MAX_DIMS = 4`, `SKIPPY_ACTIVATION_MAX_PARTS = 16`, `SKIPPY_ACTIVATION_PART_OPTIONAL = (UINT32_C(1) << 0)`
 - `asr.h`: `skippy_asr_model`, `skippy_asr_result`, `skippy_asr_info_v1`, `skippy_asr_transcribe_params_v1`, `skippy_asr_segment_v1`, `SKIPPY_ASR_INFO_V1_ABI_VERSION = 1`, `SKIPPY_ASR_TRANSCRIBE_PARAMS_V1_ABI_VERSION = 1`, `SKIPPY_ASR_SEGMENT_V1_ABI_VERSION = 1`, `SKIPPY_ASR_SAMPLE_RATE = 16000`, `SKIPPY_ASR_MAX_SAMPLES = (SKIPPY_ASR_SAMPLE_RATE * 60 * 30)`
 - `clef.h`: `skippy_clef_model`, `skippy_clef_order`, `skippy_clef_info_v1`, `SKIPPY_CLEF_INFO_V1_ABI_VERSION = 1`
-- `common.h`: `skippy_feature`, `skippy_status`, `skippy_error`, `skippy_abi_version`, `SKIPPY_ABI_VERSION_MAJOR = 0`, `SKIPPY_ABI_VERSION_MINOR = 2`, `SKIPPY_ABI_VERSION_PATCH = 1`, `SKIPPY_FEATURE_RUNTIME_EVENT_REPORTER = ((uint64_t)1 << 31)`, `SKIPPY_FEATURE_MODEL_LOAD_EVENTS_V2 = ((uint64_t)1 << 32)`, `SKIPPY_FEATURE_KV_EVENTS = ((uint64_t)1 << 33)`, `SKIPPY_FEATURE_DEVICE_EVENTS = ((uint64_t)1 << 34)`, `SKIPPY_FEATURE_DIAGNOSTIC_EVENTS = ((uint64_t)1 << 35)`, `SKIPPY_FEATURE_NATIVE_TRACING = (UINT64_C(1) << 43)`, `SKIPPY_FEATURE_UNLOAD_EVENTS = ((uint64_t)1 << 36)`, `SKIPPY_FEATURE_NON_CHAT_WORKLOADS = ((uint64_t)1 << 37)`, `SKIPPY_FEATURE_SYSTEM_ONE = ((uint64_t)1 << 38)`, `SKIPPY_FEATURE_CACHEGEN_KV_PAGE = (UINT64_C(1) << 39)`, `SKIPPY_FEATURE_LAYA_DECISIONS = (UINT64_C(1) << 40)`, `SKIPPY_FEATURE_SPEECH_RECOGNITION = (UINT64_C(1) << 41)`, `SKIPPY_FEATURE_CLEF_DECISIONS = (UINT64_C(1) << 42)`
+- `common.h`: `skippy_feature`, `skippy_status`, `skippy_error`, `skippy_abi_version`, `SKIPPY_ABI_VERSION_MAJOR = 0`, `SKIPPY_ABI_VERSION_MINOR = 2`, `SKIPPY_ABI_VERSION_PATCH = 2`, `SKIPPY_FEATURE_RUNTIME_EVENT_REPORTER = ((uint64_t)1 << 31)`, `SKIPPY_FEATURE_MODEL_LOAD_EVENTS_V2 = ((uint64_t)1 << 32)`, `SKIPPY_FEATURE_KV_EVENTS = ((uint64_t)1 << 33)`, `SKIPPY_FEATURE_DEVICE_EVENTS = ((uint64_t)1 << 34)`, `SKIPPY_FEATURE_DIAGNOSTIC_EVENTS = ((uint64_t)1 << 35)`, `SKIPPY_FEATURE_NATIVE_TRACING = (UINT64_C(1) << 43)`, `SKIPPY_FEATURE_UNLOAD_EVENTS = ((uint64_t)1 << 36)`, `SKIPPY_FEATURE_NON_CHAT_WORKLOADS = ((uint64_t)1 << 37)`, `SKIPPY_FEATURE_SYSTEM_ONE = ((uint64_t)1 << 38)`, `SKIPPY_FEATURE_CACHEGEN_KV_PAGE = (UINT64_C(1) << 39)`, `SKIPPY_FEATURE_LAYA_DECISIONS = (UINT64_C(1) << 40)`, `SKIPPY_FEATURE_SPEECH_RECOGNITION = (UINT64_C(1) << 41)`, `SKIPPY_FEATURE_CLEF_DECISIONS = (UINT64_C(1) << 42)`, `SKIPPY_FEATURE_TURBO4_KV = (UINT64_C(1) << 44)`
 - `devices.h`: `skippy_backend_device_type`, `skippy_backend_device_cap`, `skippy_backend_device`
 - `events.h`: `skippy_runtime_event_v1`, `skippy_runtime_event_reporter_v1`, `SKIPPY_RUNTIME_EVENT_V1_ABI_VERSION = 1`
 - `execution.h`: `skippy_token_score_request`, `skippy_iteration_request`

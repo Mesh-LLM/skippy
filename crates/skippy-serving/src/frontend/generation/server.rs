@@ -204,6 +204,7 @@ pub struct EmbeddedOpenAiBackend {
     /// Stops the stage's scheduler with its shutdown prefix flush; an
     /// unload calls it before releasing the backend.
     pub stage_shutdown: StageShutdown,
+    pub runtime_metrics: crate::RuntimeMetricsSource,
     #[cfg(test)]
     stage_backend: Arc<StageOpenAiBackend>,
     pub model_id: String,
@@ -556,7 +557,7 @@ fn assemble_embedded_openai_backend(
         }
         None => GenerationConcurrencyController::fixed(args.generation_concurrency),
     }
-    .with_local_stream_observer(local_stream_link, generation_queue_depth.clone());
+    .with_local_stream_observer(local_stream_link, args.generation_queue_capacity);
     let stage_backend = Arc::new(StageOpenAiBackend {
         runtime: args.runtime,
         model,
@@ -630,9 +631,11 @@ fn assemble_embedded_openai_backend(
             guardrails.wrap_backend_with_context_limit(backend, Some(ctx_size))
         });
 
+    let runtime_metrics = crate::RuntimeMetricsSource::new(&stage_backend);
     Ok(EmbeddedOpenAiBackend {
         backend,
         stage_shutdown: StageShutdown::new(iteration_scheduler),
+        runtime_metrics,
         #[cfg(test)]
         stage_backend,
         model_id,

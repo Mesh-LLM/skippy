@@ -5,6 +5,9 @@
 
 pub mod binary_transport;
 pub mod compute_meter;
+pub use frontend::{
+    CacheTierSnapshot, RuntimeMetricsSnapshot, RuntimeMetricsSource, SharedKvPoolSnapshot,
+};
 pub mod embedded;
 pub mod file_identity;
 pub mod frontend;
@@ -79,6 +82,6 @@ pub use frontend::{
 #[cfg(feature = "test-support")]
 pub use frontend::{RegisteredRequestDefaultsProbe, register_request_defaults_probe};
 #[doc(hidden)]
-pub use local_stream_link::LocalStreamLink;
+pub use local_stream_link::{LocalPressurePublisher, LocalPressureSubscriber, LocalStreamLink};
 pub use skippy_protocol::StageConfig;
 pub use tokenizer::{MAX_TOKENIZE_TOKENS, TokenizerCapability, TokenizerCapabilityError};

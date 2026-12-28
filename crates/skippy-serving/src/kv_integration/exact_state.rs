@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use skippy_cache::ExactStatePayload;
@@ -21,6 +21,40 @@ pub(crate) use resident_preference::PreparedExactStateRestore;
 mod restore;
 mod snapshot_headroom;
 
+/// A cold sample can close the restore gate to the requests that would
+/// teach it about the warm tier. Allow one new sample per stage per interval.
+const RESTORE_PROBE_INTERVAL: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Default)]
+pub(super) struct RestoreProbe {
+    next: Arc<std::sync::Mutex<Option<Instant>>>,
+}
+
+impl RestoreProbe {
+    fn admits_restore(
+        &self,
+        cost: &OnlineStepCost,
+        shape: &CacheRestoreShape,
+        prefill_tokens: usize,
+        prompt_tokens: usize,
+        now: Instant,
+    ) -> bool {
+        if restore_beats_prefill(cost, shape, prefill_tokens, prompt_tokens) {
+            return true;
+        }
+        let mut next = self
+            .next
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let due = next.get_or_insert_with(|| now + RESTORE_PROBE_INTERVAL);
+        if now < *due {
+            return false;
+        }
+        *due = now + RESTORE_PROBE_INTERVAL;
+        true
+    }
+}
+
 /// The gate a restore passes: predicted faster than prefilling the
 /// `prefill_tokens` it covers, at the context depth the request reaches
 /// either way, the deeper of its prompt and the record.
@@ -40,7 +74,7 @@ fn l3_fill_claim_key(l3: &skippy_cache::L3Tier, location: &skippy_cache::L3Locat
 fn preflight_l3_kv_location(
     location: &skippy_cache::L3Location,
 ) -> Result<Option<skippy_runtime::RuntimeKvPageDesc>> {
-    if !location.native_kv_passthrough && !location.cachegen_kv {
+    if !location.native_kv_passthrough && !location.kv_archive.is_some() {
         return Ok(None);
     }
     let json = location
@@ -49,7 +83,7 @@ fn preflight_l3_kv_location(
         .context("native KV manifest has no runtime page descriptor")?;
     let desc: skippy_runtime::RuntimeKvPageDesc =
         serde_json::from_str(json).context("native KV manifest has an invalid page descriptor")?;
-    let declared_bytes = if location.cachegen_kv {
+    let declared_bytes = if location.kv_archive.is_some() {
         location.kv_decoded_bytes
     } else {
         location.kv_bytes
@@ -1016,7 +1050,8 @@ impl KvStageIntegration {
     /// Whether the record is worth restoring for this request, by the
     /// scheduler's step cost model: a restore predicted slower than
     /// prefilling the tokens it covers is skipped, and the record stays in
-    /// place for a request it does help. Every restore proceeds without a
+    /// place for a request it does help. A bounded probe lets a past refusal
+    /// be reconsidered as the tier warms up. Every restore proceeds without a
     /// step policy, and the load below reports a missing or foreign manifest
     /// as a miss. The record's shape is the one the prepare phase read off
     /// the manifest, so this decision never reads the disk under the
@@ -1038,9 +1073,8 @@ impl KvStageIntegration {
         // steps, on this same thread.
         let cost = published
             .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        restore_beats_prefill(
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.restore_probe.admits_restore(
             &cost,
             &CacheRestoreShape {
                 bytes: shape.bytes,
@@ -1048,6 +1082,7 @@ impl KvStageIntegration {
             },
             prefill_tokens,
             prompt_tokens,
+            Instant::now(),
         )
     }
 
@@ -1095,10 +1130,10 @@ impl KvStageIntegration {
         if fill.payload.byte_len() == 0 {
             return Ok(None);
         }
-        if (location.native_kv_passthrough || location.cachegen_kv)
+        if (location.native_kv_passthrough || location.kv_archive.is_some())
             && (fill.token_count != location.token_count
                 || fill.kv_desc_json != location.kv_desc_json
-                || fill.cachegen_kv != location.cachegen_kv
+                || fill.kv_archive != location.kv_archive
                 || fill.kv_decoded_bytes != location.kv_decoded_bytes)
         {
             return Ok(None);
@@ -1119,7 +1154,7 @@ impl KvStageIntegration {
         else {
             return Ok(None);
         };
-        let logical_bytes = if fill.cachegen_kv {
+        let logical_bytes = if fill.kv_archive.is_some() {
             fill.kv_decoded_bytes.saturating_add(
                 fill.payload
                     .recurrent_state_bytes()
@@ -1152,7 +1187,7 @@ impl KvStageIntegration {
         }
         // L2 admits a fill under the key its whole payload hashes to; a chained
         // record is keyed by its chain digest instead, so it stays on disk.
-        let l2_promotion_digest = if fill.cachegen_kv || fill.chained {
+        let l2_promotion_digest = if fill.kv_archive.is_some() || fill.chained {
             None
         } else {
             self.l2.as_ref().and_then(|l2| {
@@ -1160,7 +1195,7 @@ impl KvStageIntegration {
                     .then(|| location.manifest_key.clone())
             })
         };
-        if fill.cachegen_kv || (resident && l2_promotion_digest.is_none()) {
+        if fill.kv_archive.is_some() || (resident && l2_promotion_digest.is_none()) {
             return Ok(Some(ExactStateRestore {
                 page_id: identity.page_id.clone(),
                 token_count: token_count as usize,
@@ -1173,10 +1208,10 @@ impl KvStageIntegration {
                 lookup_ms,
                 kv_import_ms,
                 recurrent_import_ms,
-                source: if fill.cachegen_kv {
-                    "l3-cachegen"
-                } else {
-                    "l3"
+                source: match fill.kv_archive {
+                    Some(skippy_cache::KvArchiveCodec::CacheGen) => "l3-cachegen",
+                    Some(skippy_cache::KvArchiveCodec::TurboQuant) => "l3-turboquant",
+                    None => "l3",
                 },
                 fill_ms,
                 rewarm_enqueued: false,
@@ -1280,13 +1315,10 @@ impl KvStageIntegration {
                         // Same fail-closed checks as a radix restore: a
                         // descriptor that does not describe these bytes, or a
                         // page that is not the whole prefix, is a miss.
-                        let payload_valid = if fill.cachegen_kv {
+                        let payload_valid = if let Some(codec) = fill.kv_archive {
                             usize::try_from(desc.payload_bytes)
                                 .ok()
-                                .is_some_and(|raw_len| {
-                                    skippy_cache::cachegen::archive::validate_archive(kv, raw_len)
-                                        .is_ok()
-                                })
+                                .is_some_and(|raw_len| archive_valid(kv, raw_len, codec))
                         } else {
                             desc.validate_payload(kv.len()).is_ok()
                         };
@@ -1311,10 +1343,18 @@ impl KvStageIntegration {
                 }
                 if let Some((kv, desc)) = kv_page {
                     let import_started = Instant::now();
-                    if fill.cachegen_kv {
-                        runtime.import_cachegen_kv_page(session_id, desc, kv.as_ref())?;
-                    } else {
-                        runtime.import_kv_page(session_id, desc, kv.as_ref())?;
+                    match fill.kv_archive {
+                        // CacheGen restores through the device importer, which
+                        // decodes its own archive format.
+                        Some(skippy_cache::KvArchiveCodec::CacheGen) => {
+                            runtime.import_cachegen_kv_page(session_id, desc, kv.as_ref())?;
+                        }
+                        // TurboQuant decodes on the host, a token range at a time,
+                        // into native pages the runtime imports.
+                        Some(skippy_cache::KvArchiveCodec::TurboQuant) => {
+                            runtime.import_turboquant_kv_page(session_id, desc, kv.as_ref())?;
+                        }
+                        None => runtime.import_kv_page(session_id, desc, kv.as_ref())?,
                     }
                     kv_import_ms = import_started.elapsed().as_secs_f64() * 1000.0;
                 }
@@ -1511,7 +1551,7 @@ mod tests {
             kv_desc_json: Some(serde_json::to_string(desc).unwrap()),
             kv_bytes: desc.payload_bytes,
             native_kv_passthrough: true,
-            cachegen_kv: false,
+            kv_archive: None,
             kv_decoded_bytes: desc.payload_bytes,
             manifest_version: skippy_cache::MANIFEST_VERSION,
         }
@@ -1903,6 +1943,51 @@ mod restore_gate_tests {
     }
 
     #[test]
+    fn a_closed_restore_gate_recovers_through_one_admitted_probe_per_interval() {
+        let probe = RestoreProbe::default();
+        let started = Instant::now();
+        let mut cost = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+        cost.observe_restore(&TYPICAL_RESTORE, Duration::from_secs(2));
+        let admits = |cost: &OnlineStepCost, at: Instant| {
+            probe.admits_restore(cost, &TYPICAL_RESTORE, 4096, 4096, at)
+        };
+        assert!(!admits(&cost, started));
+        assert!(!admits(&cost, started + RESTORE_PROBE_INTERVAL / 2));
+
+        // A cold outlier raises the rate by the innovation clamp, and every warm
+        // sample lowers it by a fifth of the distance to that sample, so a few
+        // probes reopen the gate. Only the samples of admitted probes count.
+        const MAX_PROBES: u32 = 8;
+        let mut probes = 0;
+        while !restore_beats_prefill(&cost, &TYPICAL_RESTORE, 4096, 4096) {
+            let admitted = probes + 1;
+            assert!(
+                admitted <= MAX_PROBES,
+                "the gate is still closed after {MAX_PROBES} admitted probes"
+            );
+            let due = started + RESTORE_PROBE_INTERVAL * admitted;
+            assert!(
+                admits(&cost, due),
+                "probe {admitted} is admitted once its interval has passed"
+            );
+            assert!(
+                !admits(&cost, due + RESTORE_PROBE_INTERVAL / 2),
+                "no second probe is admitted inside one interval"
+            );
+            probes = admitted;
+            // The admitted probe restores, and its finished sample is observed.
+            cost.observe_restore(&TYPICAL_RESTORE, Duration::from_millis(22));
+        }
+        assert!(
+            admits(
+                &cost,
+                started + RESTORE_PROBE_INTERVAL * probes + Duration::from_millis(1)
+            ),
+            "an open gate admits every restore within {probes} probes, whatever the interval"
+        );
+    }
+
+    #[test]
     fn a_restore_observed_slow_is_refused_until_the_prefill_is_longer() {
         let mut cost = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
         cost.observe_restore(&TYPICAL_RESTORE, Duration::from_secs(2));
@@ -1914,5 +1999,18 @@ mod restore_gate_tests {
             restore_beats_prefill(&cost, &TYPICAL_RESTORE, 32_768, 32_768),
             "a 32k prefill still costs more than the slow restore"
         );
+    }
+}
+
+/// Whether `kv` is a structurally complete `codec` archive of a page with
+/// `raw_len` bytes.
+fn archive_valid(kv: &[u8], raw_len: usize, codec: skippy_cache::KvArchiveCodec) -> bool {
+    match codec {
+        skippy_cache::KvArchiveCodec::CacheGen => {
+            skippy_cache::cachegen::archive::validate_archive(kv, raw_len).is_ok()
+        }
+        skippy_cache::KvArchiveCodec::TurboQuant => {
+            skippy_cache::turboquant::validate_archive(kv, raw_len).is_ok()
+        }
     }
 }

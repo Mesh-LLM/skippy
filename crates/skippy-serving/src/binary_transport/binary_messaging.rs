@@ -426,6 +426,7 @@ fn run_binary_stage(
         Option<ActivationBoundaryDesc>,
         Option<ActivationBoundaryDesc>,
         Option<crate::split_dflash::SplitDFlashAttached>,
+        Option<String>,
         crate::local_execution::LocalExecutionClock,
     ),
 ) -> Result<Option<EmbeddedFrontendTask>> {
@@ -491,6 +492,7 @@ fn run_binary_stage(
         n_threads: tuning.n_threads,
         n_threads_batch: tuning.n_threads_batch,
         recurrent_rollback_tokens,
+        receipts_enabled: receipts.is_some(),
     };
     let runtime = match load_runtime_with_overrides(&config, &overrides, None) {
         // A native runtime that predates borrowed tensors refuses them; the
@@ -516,6 +518,7 @@ fn run_binary_stage(
     if let Some(receipts) = receipts {
         crate::receipts::start(receipts, &config, runtime.clone())?;
     }
+    let receipts_backend = crate::receipts::backend_name(&runtime);
     let (input_boundary, output_boundary) = {
         let runtime = lock_runtime(&runtime);
         (
@@ -559,6 +562,7 @@ fn run_binary_stage(
         input_boundary,
         output_boundary,
         split_dflash_attached,
+        receipts_backend,
         iteration_scheduler.local_execution(),
     );
     let frontend_task = public_frontend::start(public_frontend::PublicFrontendLaunch {

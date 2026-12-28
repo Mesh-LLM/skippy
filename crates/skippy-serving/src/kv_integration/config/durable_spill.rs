@@ -1,11 +1,10 @@
 use super::super::resident_offload::NativeCapturePayload;
 use super::*;
-use std::collections::VecDeque;
 
 #[derive(Clone, Copy)]
 pub(in crate::kv_integration) struct DurableRecordTarget<'a> {
     pub(in crate::kv_integration) l3: Option<&'a L3Tier>,
-    pub(in crate::kv_integration) cachegen_enabled: bool,
+    pub(in crate::kv_integration) archive_codec: Option<skippy_cache::KvArchiveCodec>,
     #[cfg(test)]
     pub(in crate::kv_integration) before_l3_spill: Option<&'a dyn Fn()>,
 }
@@ -51,13 +50,6 @@ impl DurableSpillPayload {
             Self::Native(payload) => payload.assemble(),
         }
     }
-}
-
-#[derive(Debug)]
-struct NativeCheckpoint {
-    namespace: String,
-    tokens: Vec<i32>,
-    location: skippy_cache::L3Location,
 }
 
 #[derive(Debug)]
@@ -107,44 +99,15 @@ pub(in crate::kv_integration) struct DurableSpillSender {
     tx: std::sync::mpsc::SyncSender<QueuedDurableSpill>,
     held_bytes: Arc<std::sync::atomic::AtomicU64>,
     byte_cap: u64,
-    recent_checkpoints: Arc<Mutex<VecDeque<NativeCheckpoint>>>,
 }
 
 impl DurableSpillSender {
-    pub(in crate::kv_integration) fn has_native_checkpoint(
-        &self,
-        namespace: &str,
-        tokens: &[i32],
-    ) -> bool {
-        self.recent_checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|entry| entry.namespace == namespace && entry.tokens == tokens)
-    }
-
     fn new(tx: std::sync::mpsc::SyncSender<QueuedDurableSpill>, byte_cap: u64) -> Self {
         Self {
             tx,
             held_bytes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             byte_cap,
-            recent_checkpoints: Arc::default(),
         }
-    }
-
-    fn remember_native_checkpoint(
-        recent: &Mutex<VecDeque<NativeCheckpoint>>,
-        checkpoint: NativeCheckpoint,
-    ) {
-        const RECENT_NATIVE_CHECKPOINTS: usize = 16;
-        let mut recent = recent
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        recent.retain(|entry| entry.location.manifest_key != checkpoint.location.manifest_key);
-        if recent.len() >= RECENT_NATIVE_CHECKPOINTS {
-            recent.pop_front();
-        }
-        recent.push_back(checkpoint);
     }
 
     /// Reserve bounded host bytes before materializing a native cold prefix.
@@ -247,9 +210,10 @@ type DurableSpillWorker = (
 /// Starts the optional bounded worker that isolates durable I/O from L1 publication.
 pub(in crate::kv_integration) fn start_durable_spill_worker(
     l3: Option<Arc<L3Tier>>,
-    cachegen_enabled: bool,
+    archive_codec: Option<skippy_cache::KvArchiveCodec>,
     byte_cap: u64,
     stage_id: &str,
+    completion: Option<&Arc<super::super::WorkerCompletion>>,
     #[cfg(test)] received: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)] pause: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<DurableSpillWorker> {
@@ -258,10 +222,11 @@ pub(in crate::kv_integration) fn start_durable_spill_worker(
     };
     let (tx, rx) = std::sync::mpsc::sync_channel::<QueuedDurableSpill>(EXACT_STATE_RECORD_CAPACITY);
     let sender = DurableSpillSender::new(tx, byte_cap);
-    let recent_checkpoints = Arc::clone(&sender.recent_checkpoints);
+    let completion_guard = completion.map(super::super::WorkerCompletion::register);
     let task = std::thread::Builder::new()
         .name(format!("skippy-l3-spill-{stage_id}"))
         .spawn(move || {
+            let _completion_guard = completion_guard;
             while let Ok(queued) = rx.recv() {
                 let QueuedDurableSpill {
                     pending,
@@ -274,38 +239,7 @@ pub(in crate::kv_integration) fn start_durable_spill_worker(
                 while pause.load(std::sync::atomic::Ordering::Acquire) {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
-                let prefix = pending.native_raw.then(|| {
-                    (
-                        pending.namespace.clone(),
-                        pending.token_ids.clone(),
-                        pending.extra.kv_desc.is_some(),
-                    )
-                });
-                let outcome = spill_exact_record_to_l3(&l3, cachegen_enabled, pending);
-                if let Some((namespace, tokens, expects_native_kv)) = prefix {
-                    let location = match outcome {
-                        SpillOutcome::AlreadyPresent(location) => Some(location),
-                        SpillOutcome::Spilled => l3
-                            .locate_longest(&namespace, &tokens, 1)
-                            .ok()
-                            .flatten()
-                            .filter(|loc| {
-                                loc.token_count == tokens.len() as u64
-                                    && (!expects_native_kv || loc.native_kv_passthrough)
-                            }),
-                        SpillOutcome::SkippedOrFailed => None,
-                    };
-                    if let Some(location) = location {
-                        DurableSpillSender::remember_native_checkpoint(
-                            &recent_checkpoints,
-                            NativeCheckpoint {
-                                namespace,
-                                tokens,
-                                location,
-                            },
-                        );
-                    }
-                }
+                let _ = spill_exact_record_to_l3(&l3, archive_codec, pending);
             }
         })?;
     Ok((Some(sender), Some(task)))
@@ -313,7 +247,7 @@ pub(in crate::kv_integration) fn start_durable_spill_worker(
 
 /// Outcome of a durable spill attempt.
 pub(in crate::kv_integration) enum SpillOutcome {
-    AlreadyPresent(skippy_cache::L3Location),
+    AlreadyPresent,
     Spilled,
     SkippedOrFailed,
 }
@@ -321,7 +255,7 @@ pub(in crate::kv_integration) enum SpillOutcome {
 /// Persists one exact-state payload without affecting its already-published L1 entry.
 pub(in crate::kv_integration) fn spill_exact_record_to_l3(
     l3: &L3Tier,
-    cachegen_enabled: bool,
+    archive_codec: Option<skippy_cache::KvArchiveCodec>,
     pending: PendingDurableSpill,
 ) -> SpillOutcome {
     let PendingDurableSpill {
@@ -338,10 +272,9 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
     // committed disk entries here on the durable worker, never under either
     // scheduler lock. The in-flight claim remains held across this lookup.
     if native_raw
-        && let Some(entry) =
-            existing_native_spill(l3, &namespace, &token_ids, extra.kv_desc.is_some())
+        && existing_native_spill(l3, &namespace, &token_ids, extra.kv_desc.is_some()).is_some()
     {
-        return SpillOutcome::AlreadyPresent(entry);
+        return SpillOutcome::AlreadyPresent;
     }
     let Ok(payload) = payload.assemble() else {
         tracing::debug!(%page_id, "durable checkpoint assembly failed");
@@ -355,9 +288,9 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
         .kv_desc
         .as_ref()
         .and_then(|desc| kv_page_geometry(desc, payload.byte_len()));
-    let cachegen_spill = if cachegen_enabled && !native_raw {
-        encode_cachegen_spill(&page_id, extra.kv_desc.as_ref(), &payload).map(|encoded| {
-            l3.spill_cachegen_with_cost(
+    let archive_spill = if let Some(codec) = archive_codec.filter(|_| !native_raw) {
+        encode_kv_archive_spill(codec, &page_id, extra.kv_desc.as_ref(), &payload).map(|encoded| {
+            l3.spill_kv_archive_with_cost(
                 &namespace,
                 &token_ids,
                 &payload,
@@ -392,7 +325,7 @@ pub(in crate::kv_integration) fn spill_exact_record_to_l3(
                 l3_cost,
             )
         }
-        (None, None) => cachegen_spill.unwrap_or_else(|| {
+        (None, None) => archive_spill.unwrap_or_else(|| {
             l3.spill_with_cost(
                 &namespace,
                 &token_ids,
@@ -459,30 +392,44 @@ fn finish_spill(l3: &L3Tier, page_id: &str, spill: Result<Option<String>>) -> Sp
     SpillOutcome::Spilled
 }
 
-fn encode_cachegen_spill(
+fn encode_kv_archive_spill(
+    codec: skippy_cache::KvArchiveCodec,
     page_id: &str,
     desc: Option<&skippy_runtime::RuntimeKvPageDesc>,
     payload: &skippy_cache::ExactStatePayload,
-) -> Option<skippy_cache::CacheGenKvPayload> {
+) -> Option<skippy_cache::KvArchivePayload> {
     let desc = desc?;
     let kv = payload.kv_bytes().ok().flatten()?;
-    if kv.is_empty() || !cachegen_descriptor_is_qualified(desc) {
+    if kv.is_empty() || !archive_descriptor_is_qualified(codec, desc) {
         return None;
     }
-    match skippy_runtime::encode_cachegen_kv_page(desc, kv.as_ref()) {
-        Ok(archive) if archive.bytes.len() < kv.len() => Some(skippy_cache::CacheGenKvPayload {
-            calibration_digest: skippy_cache::segment_digest(&archive.bytes),
-            archive: archive.bytes,
+    let encoded: Result<_, anyhow::Error> = match codec {
+        skippy_cache::KvArchiveCodec::CacheGen => {
+            skippy_runtime::encode_cachegen_kv_page(desc, kv.as_ref()).map(|archive| archive.bytes)
+        }
+        skippy_cache::KvArchiveCodec::TurboQuant => {
+            skippy_runtime::encode_turboquant_kv_page(desc, kv.as_ref())
+                .map(|archive| archive.bytes)
+        }
+    };
+    match encoded {
+        Ok(archive) if archive.len() < kv.len() => Some(skippy_cache::KvArchivePayload {
+            codec,
+            calibration_digest: skippy_cache::segment_digest(&archive),
+            archive,
             decoded_len: desc.payload_bytes,
         }),
         Ok(_) => None,
         Err(error) => {
-            static WARNED_CACHEGEN: std::sync::atomic::AtomicBool =
+            static WARNED_ENCODE: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
-            if !WARNED_CACHEGEN.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            if !WARNED_ENCODE.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 let _ = skippy_events::diagnostics::emit(
                     skippy_events::diagnostics::ServingDiagnostic::Warning {
-                        message: "CacheGen encode declined; storing native KV page".to_string(),
+                        message: format!(
+                            "{} encode declined; storing native KV page",
+                            codec.as_str()
+                        ),
                         context: Some(format!("page_id={page_id} reason={error:#}")),
                     },
                 );
@@ -691,7 +638,7 @@ mod native_reservation_tests {
     fn chained_checkpoint_writes_only_its_delta_and_restores_whole() {
         let (tier, root) = chained_tier("chained-delta");
         assert!(matches!(
-            spill_exact_record_to_l3(&tier, false, whole_native_pending("parent", tokens(100))),
+            spill_exact_record_to_l3(&tier, None, whole_native_pending("parent", tokens(100))),
             SpillOutcome::Spilled
         ));
         let ancestor = tier
@@ -712,7 +659,7 @@ mod native_reservation_tests {
             Some(skippy_cache::ChainRef::for_ancestor(&ancestor)),
         );
         assert!(matches!(
-            spill_exact_record_to_l3(&tier, false, pending),
+            spill_exact_record_to_l3(&tier, None, pending),
             SpillOutcome::Spilled
         ));
         // Only the delta's rows are written; its recurrent checkpoint, which
@@ -753,16 +700,16 @@ mod native_reservation_tests {
         // followed, exactly as a whole capture does.
         let again = spill_exact_record_to_l3(
             &tier,
-            false,
+            None,
             chained_native_pending(
                 tokens(200),
                 Some(skippy_cache::ChainRef::for_ancestor(&ancestor)),
             ),
         );
-        let SpillOutcome::AlreadyPresent(entry) = again else {
-            panic!("a durable chained record must be already present");
-        };
-        assert_eq!(entry.token_count, 200);
+        assert!(
+            matches!(again, SpillOutcome::AlreadyPresent),
+            "a durable chained record must be already present"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -770,7 +717,7 @@ mod native_reservation_tests {
     fn chained_spill_fails_closed_without_a_parent_or_a_delta() {
         let (tier, root) = chained_tier("chained-refused");
         assert!(matches!(
-            spill_exact_record_to_l3(&tier, false, whole_native_pending("parent", tokens(100))),
+            spill_exact_record_to_l3(&tier, None, whole_native_pending("parent", tokens(100))),
             SpillOutcome::Spilled
         ));
         let ancestor = tier
@@ -797,7 +744,7 @@ mod native_reservation_tests {
             ("whole payload under a chain", whole_with_chain),
             ("delta without a chain", delta_without_chain),
         ] {
-            let outcome = spill_exact_record_to_l3(&tier, false, pending);
+            let outcome = spill_exact_record_to_l3(&tier, None, pending);
             assert!(matches!(outcome, SpillOutcome::SkippedOrFailed), "{label}");
         }
         let longest = tier
@@ -812,3 +759,33 @@ mod native_reservation_tests {
 #[cfg(test)]
 #[path = "tests/native_spill_failures.rs"]
 mod native_spill_failures;
+
+/// Whether `codec` can take the place of this page. Both read plain rows of
+/// a single-component page, so a page stored in block-quantized or composite
+/// form stays an exact native page.
+fn archive_descriptor_is_qualified(
+    codec: skippy_cache::KvArchiveCodec,
+    desc: &skippy_runtime::RuntimeKvPageDesc,
+) -> bool {
+    use skippy_cache::KvArchiveCodec::{CacheGen, TurboQuant};
+    use skippy_runtime::{GGML_TYPE_F16, GGML_TYPE_F32};
+    if desc.component_count != 0 {
+        return false;
+    }
+    let types = (desc.k_type, desc.v_type);
+    match codec {
+        CacheGen => matches!(
+            types,
+            (GGML_TYPE_F32, GGML_TYPE_F32)
+                | (GGML_TYPE_F32, GGML_TYPE_F16)
+                | (GGML_TYPE_F16, GGML_TYPE_F32)
+        ),
+        TurboQuant => matches!(
+            types,
+            (GGML_TYPE_F32, GGML_TYPE_F32)
+                | (GGML_TYPE_F32, GGML_TYPE_F16)
+                | (GGML_TYPE_F16, GGML_TYPE_F32)
+                | (GGML_TYPE_F16, GGML_TYPE_F16)
+        ),
+    }
+}

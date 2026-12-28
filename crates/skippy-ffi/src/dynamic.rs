@@ -84,6 +84,19 @@ fn symbols() -> &'static Symbols {
         .expect("Skippy native runtime library has not been loaded")
 }
 
+/// Runs before any other call into the runtime. Opening the libraries is safe:
+/// only ggml's CPU backend is compiled for these features, and it has no
+/// load-time code.
+fn check_cpu_features(libraries: &[Library]) -> Result<(), NativeRuntimeLoadError> {
+    crate::cpu_features::check(&crate::cpu_features::this_cpu(), |query| {
+        libraries.iter().any(|library| {
+            // SAFETY: each query takes nothing and returns a compile-time constant.
+            unsafe { library.get::<unsafe extern "C" fn() -> c_int>(query) }
+                .is_ok_and(|compiled_for| unsafe { compiled_for() } != 0)
+        })
+    })
+}
+
 type SkippyAbiVersionFn = unsafe extern "C" fn() -> AbiVersion;
 
 fn check_runtime_abi(libraries: &[Library]) -> Result<(), NativeRuntimeLoadError> {
@@ -138,6 +151,7 @@ macro_rules! dynamic_symbols {
                             .map_err(|err| NativeRuntimeLoadError::Load(err.to_string()))?,
                     );
                 }
+                check_cpu_features(&libraries)?;
                 check_runtime_abi(&libraries)?;
                 $(
                     let mut $name = None;
@@ -262,6 +276,7 @@ dynamic_symbols! {
     skippy_model_set_receipt_recorder(model: *mut Model, on_ubatch: ReceiptUbatchFn, on_memory: ReceiptMemoryFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
     skippy_model_release_receipt_scratch(model: *mut Model, out_error: *mut *mut Error) -> Status;
     skippy_model_flush_receipt_recorder(model: *mut Model, out_error: *mut *mut Error) -> Status;
+    skippy_model_open_for_receipt_audit(path: *const c_char, config: *const RuntimeConfig, resident_tensor_names: *const *const c_char, resident_tensor_name_count: usize, out_model: *mut *mut Model, out_error: *mut *mut Error) -> Status;
     skippy_model_eval_receipt_glue(model: *mut Model, request: *const ReceiptGlueRequest, on_result: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
     skippy_model_eval_receipt_region(model: *mut Model, request: *const ReceiptGlueRequest, on_result: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
     skippy_model_eval_receipt_entry(model: *mut Model, tokens: *const i32, pos: *const i32, n_cols: i32, on_result: ReceiptUbatchFn, user_data: *mut c_void, out_error: *mut *mut Error) -> Status;
@@ -441,6 +456,25 @@ impl Symbols {
 /// every other function in this module).
 pub fn symbol_present(name: &[u8]) -> bool {
     symbols().symbol_exists(name)
+}
+
+type SkippyModelSharedKvUsageFn = unsafe extern "C" fn(*const Model, *mut u64, *mut u64) -> bool;
+
+/// Returns false for runtimes without the optional shared KV usage symbol.
+///
+/// # Safety
+/// The model and output pointers must be valid. The caller must serialize access
+/// with all operations that mutate the model's attention memory.
+pub unsafe fn skippy_model_shared_kv_usage(
+    model: *const Model,
+    used: *mut u64,
+    total: *mut u64,
+) -> bool {
+    static FUNCTION: OnceLock<Option<SkippyModelSharedKvUsageFn>> = OnceLock::new();
+    let function =
+        FUNCTION.get_or_init(|| symbols().lookup_optional(b"skippy_model_shared_kv_usage\0"));
+    // SAFETY: The caller supplies valid pointers and holds exclusive access.
+    function.is_some_and(|read| unsafe { read(model, used, total) })
 }
 
 pub(crate) fn skippy_clef_read_cancellable_fn() -> Option<crate::ClefReadCancellableFn> {
