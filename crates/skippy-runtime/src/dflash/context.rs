@@ -85,11 +85,12 @@ impl DraftContext {
 
     /// Whether the draft will be able to propose at `anchor_position` once a
     /// pending contiguous ingest reaching `pending_end` is applied.
+    #[cfg(target_os = "macos")]
     pub(crate) fn can_propose_with_pending(&self, anchor_position: u64, pending_end: u64) -> bool {
         anchor_position > self.from && self.fed.is_some() && pending_end >= anchor_position
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn local_anchor_base(&self) -> u64 {
         self.from
     }

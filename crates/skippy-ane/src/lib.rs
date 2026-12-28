@@ -249,8 +249,10 @@ impl AnePoolPolicy {
     /// Parses `SKIPPY_ANE_RUNNER_POOL_CAPACITY` once at startup, falling back to `AutoHost`
     /// when absent or invalid (never silently clamping out-of-range values like `"0"`).
     pub fn from_env_or_auto() -> Self {
-        let env_override = std::env::var(ANE_RUNNER_POOL_CAPACITY_ENV).ok();
-        Self::from_override(env_override.as_deref())
+        Self::try_from_env().unwrap_or_else(|error| {
+            eprintln!("warning: {error}, using automatic ANE pool capacity");
+            Self::AutoHost
+        })
     }
 
     /// Strictly parses an optional capacity override string (`1..=MAX`).
