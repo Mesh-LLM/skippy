@@ -655,9 +655,22 @@ mod tests {
             other => panic!("expected Finished(Cancelled), got {other:?}"),
         }
 
-        replacement_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("replacement after poll-cancel");
+        // The peer sees the lane marker before the background connector
+        // returns the lane to the pool. Checkout on an empty pool dials again.
+        let wait_for_replacement = || {
+            replacement_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("peer accepted replacement");
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while lane_pool.lanes.lock().unwrap().is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "replacement lane not pooled"
+                );
+                std::thread::yield_now();
+            }
+        };
+        wait_for_replacement();
         let second_lane = lane_pool.checkout(&ids).expect("checkout second lane");
         let second_lane_id = second_lane.id;
         assert_ne!(second_lane_id, first_lane_id);
@@ -681,9 +694,7 @@ mod tests {
             Some(GenerationLifecycleObservation::Aborted(_))
         ));
 
-        replacement_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("background replacement after Stop/ACK failure");
+        wait_for_replacement();
         let third_lane = lane_pool.checkout(&ids).expect("checkout third lane");
         assert_ne!(third_lane.id, second_lane_id);
         drop(third_lane);
