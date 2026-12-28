@@ -363,6 +363,7 @@ fn shared_verification_timing_isolates_each_lanes_finish_duration() {
 }
 
 #[test]
+#[cfg(feature = "trace")]
 fn shared_verification_telemetry_is_not_emitted_when_batch_does_not_succeed() {
     let config = StageConfig {
         run_id: "verify-telemetry-test".to_string(),
