@@ -1,0 +1,457 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 17:19:00 +1100
+Subject: [PATCH] perf(metal): group Inkling queries and fuse rank-64 controller projection
+
+Use the Apple10 register layout for groups of three 128-wide query heads
+and retain probabilities in registers. Preserve mask lookup, relative bias,
+softmax reduction order and the FP32 residual. Apply both tanh gates to
+the rank-64 projections before writing the residual. Keep the generic
+tensor product's relaxed input precision and add an uneven-row regression.
+
+Set GGML_METAL_INKLING_V2_OFF to compare against the earlier prefill.
+The cache and on-disk model representations are unchanged.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp       |   4 +-
+ ggml/src/ggml-metal/ggml-metal-device.h         |   2 +-
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp       |  10 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp          |  47 ++++++--
+ ggml/src/ggml-metal/kernels/fa_tensor.metal     | 137 ++++++++++++++++++++++++
+ ggml/src/ggml-metal/kernels/mul_mm_tensor.metal |  52 +++++++++
+ tests/test-skippy-prefill-metal.cpp             |  57 +++++++++-
+ 7 files changed, 291 insertions(+), 18 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 92cd753e9..b8cf59264 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -2092,7 +2092,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap, bool project) {
++        bool has_scap, bool project, bool grouped) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+ 
+     char base[256];
+@@ -2105,7 +2105,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+ 
+     const bool has_ibias = ggml_flash_attn_ext_has_indexed_bias(op);
+ 
+-    snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d", type, dk, dv);
++    snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d%s", type, dk, dv, grouped ? "_gqa3" : "");
+     snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_ibias=%d_project=%d", base, has_mask, has_sinks, has_bias, has_scap, has_ibias, project);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 779a58f5f..cb650abc6 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -228,7 +228,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_att
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap, bool project);
++        bool has_scap, bool project, bool grouped);
+ 
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_mrow(
+         ggml_metal_library_t lib,
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index efaafc587..fd1f1a508 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -1179,9 +1179,13 @@ static bool ggml_metal_fusion_check_ctl_up(
+         mm->ne[0] < 2*E) {
+         return false;
+     }
+-    // a thread reads its two weight rows once per token: past a few dozen tokens the mat-mul kernel is cheaper
+-    // than the dispatches the fusion saves
+-    if (T > 32) {
++    // Above the decode kernel's limit, only use the rank-64 tensor specialization.
++    // The encoder also checks device support before accepting this fusion.
++    if (T > 32 && (E != 2304 || R != 64 || T > 65536 || mm->ne[0] != 4608 ||
++                   !ggml_is_contiguous(h) || ggml_prec_get_src(mm, 1) == GGML_PREC_F32 ||
++                   ggml_prec_get_src(mm, 1) == GGML_PREC_BF16 ||
++                   ggml_get_src_scale(mm, 0) || ggml_get_src_scale(mm, 1) ||
++                   (mode == GGML_METAL_FUSION_FULL && getenv("GGML_METAL_INKLING_V2_OFF")))) {
+         return false;
+     }
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 8e51ce91e..789f27455 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3199,7 +3199,9 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+     }
+ 
+     // the gates of a control and their blend in one pass
+-    if (op->src[0]->type == GGML_TYPE_F32 && ggml_metal_op_try_fusion(ctx, idx, GGML_METAL_FUSION_CTL_UP) > 1) {
++    if (op->src[0]->type == GGML_TYPE_F32 &&
++        (op->ne[1] <= 32 || (props_dev->has_tensor && props_dev->gpu_family == 10)) &&
++        ggml_metal_op_try_fusion(ctx, idx, GGML_METAL_FUSION_CTL_UP) > 1) {
+         return ggml_metal_op_ctl_up_fused(ctx, idx);
+     }
+ 
+@@ -5001,9 +5003,17 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+         // shared memory layout: queries (16-bit), scores (float), probabilities (16-bit), row scale (float), rescale flag (int)
+         const size_t smem = GGML_PAD(nqptg*ne00*sizeof(ggml_fp16_t) + nqptg*ncpsg*(sizeof(float) + sizeof(ggml_fp16_t)) + nqptg*sizeof(float) + sizeof(int32_t), 16);
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap, project);
+-
+-        GGML_ASSERT(nsg*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
++        const int group_rows = 16;
++        const bool grouped = project && !getenv("GGML_METAL_INKLING_V2_OFF") &&
++            ne00 == 128 && ne20 == 128 && ne02 == 24 && ne12 == 8 && ne32 == 1 && ne03 == 1 &&
++            has_mask && has_sinks && !has_bias && !has_scap && props_dev->gpu_family == 10 &&
++            op->src[1]->type != GGML_TYPE_BF16 && ib_n_keys == ne11 && ib_n_bins == 1025 &&
++            ne11 % 64 == 0 && ne11 <= ne30 && ne01 <= ne31 && bid_ib_idx.offs % 16 == 0 &&
++            ggml_is_contiguous(op->src[7]) && ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[0]).offs % 16 == 0 &&
++            ggml_metal_get_buffer_id(ctx->node(idx - 2)->src[1]).offs % 16 == 0;
++        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap, project, grouped);
++
++        GGML_ASSERT((grouped ? 3 : nsg)*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+ 
+         ggml_metal_encoder_set_pipeline(enc, pipeline);
+@@ -5034,9 +5044,15 @@ static int ggml_metal_encode_attention(ggml_metal_op_t ctx, int idx, bool projec
+             ggml_metal_encoder_set_bytes(enc, strides, sizeof(strides), 13);
+         }
+ 
+-        ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
++        if (!grouped) {
++            ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
++        }
+ 
+-        ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, ne02, ne03, 32, nsg, 1);
++        if (grouped) {
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + group_rows - 1)/group_rows, ne12, ne03, 32, 3, 1);
++        } else {
++            ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nqptg - 1)/nqptg, ne02, ne03, 32, nsg, 1);
++        }
+     } else if (!ggml_metal_op_flash_attn_ext_use_vec(op) &&
+             GGML_PAD((OP_FLASH_ATTN_EXT_NQPSG*(ne00 + 2*GGML_PAD(ne20, 64) + 4*OP_FLASH_ATTN_EXT_NCPSG) +
+                 (!use_kv_f16 && ggml_is_quantized(op->src[1]->type) ? 16*32*(ne00 >= 512 ? 8 : 4) : 0))*sizeof(ggml_fp16_t), 16)
+@@ -7054,7 +7070,16 @@ int ggml_metal_op_ctl_up_fused(ggml_metal_op_t ctx, int idx) {
+         /*.nb_d =*/ add->nb[1],
+     };
+ 
+-    auto pipeline = ggml_metal_library_get_pipeline_ctl_up(lib);
++    ggml_metal_pipeline_with_params pipeline;
++    if (args.nt > 32) {
++        const char * name = "kernel_ctl_pair_apply_64";
++        pipeline = ggml_metal_library_get_pipeline(lib, name);
++        if (!pipeline.pipeline) {
++            pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        }
++    } else {
++        pipeline = ggml_metal_library_get_pipeline_ctl_up(lib);
++    }
+ 
+     ggml_metal_encoder_set_pipeline(enc, pipeline);
+     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+@@ -7064,8 +7089,12 @@ int ggml_metal_op_ctl_up_fused(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(msg), 4);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(add), 5);
+ 
+-    const int nth = 64;
+-    ggml_metal_encoder_dispatch_threadgroups(enc, (args.ne + nth - 1)/nth, args.nt, 1, nth, 1, 1);
++    if (args.nt > 32) {
++        ggml_metal_encoder_dispatch_threadgroups(enc, args.ne/128, (args.nt + 15)/16, 1, 128, 1, 1);
++    } else {
++        const int nth = 64;
++        ggml_metal_encoder_dispatch_threadgroups(enc, (args.ne + nth - 1)/nth, args.nt, 1, nth, 1, 1);
++    }
+ 
+     return 7;
+ }
+diff --git a/ggml/src/ggml-metal/kernels/fa_tensor.metal b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+index cc9aceb15..e8018c9b4 100644
+--- a/ggml/src/ggml-metal/kernels/fa_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+@@ -330,6 +330,143 @@ kernel void kernel_flash_attn_ext_tensor(
+     co.store(td);
+ }
+ 
++// Match simd_sum of 32 lanes, each first adding columns k and k+32.
++static inline float ordered_attention_sum(float4 a, float4 b, float4 c, float4 d) {
++#pragma clang fp reassociate(off)
++    const float4 lo = a + c;
++    const float4 hi = b + d;
++    float2 sum = float2((lo.x + lo.y) + (lo.z + lo.w), (hi.x + hi.y) + (hi.z + hi.w));
++    sum += simd_shuffle_xor(sum, 1);
++    sum += simd_shuffle_xor(sum, 8);
++    return sum.x + sum.y;
++}
++
++// Apple10 tensor layout. One SIMD group consumes a 16-row query tile.
++// Four lanes hold each row in runs of four columns, 16 columns apart.
++kernel void kernel_flash_attn_ext_tensor_f16_dk128_dv128_gqa3(
++        constant ggml_metal_kargs_flash_attn_ext & args,
++        device const char * q,
++        device const char * k,
++        device const char * v,
++        device const char * mask,
++        device const char * sinks,
++        device const char * blk,
++        device       char * dst,
++        device const char * ib_table,
++        device const char * ib_idx,
++        device const float4 * rel_w,
++        device const char * rel_q,
++        device const char * rel_sink,
++        constant ulong * strides,
++        uint3  group [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    using namespace mpp::tensor_ops;
++    const int h = 3*group.y + sg;
++    const int base = 16*group.x;
++    const int x = (lane & 1)*4 + (lane & 8);
++    const int y = ((lane >> 1) & 3) + ((lane & 16) >> 2);
++    const int nblocks = (args.ne11 + 63)/64;
++    k += group.y*args.nb12;
++    v += group.y*args.nb22;
++    blk += (base/32)*nblocks;
++    matmul2d<matmul2d_descriptor(16,64,128,false,true,false,matmul2d_descriptor::mode::multiply), execution_simdgroup> qk;
++    matmul2d<matmul2d_descriptor(16,128,64,false,false,false,matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> pv;
++
++    auto query = qk.get_left_input_cooperative_tensor<half,half,float>();
++    auto prob = pv.get_left_input_cooperative_tensor<half,half,float>();
++    auto keys0 = tensor((device half *)k, dextents<int32_t,2>(128,64), array<int,2>({1,args.ns10}));
++    auto vals0 = tensor((device half *)v, dextents<int32_t,2>(128,64), array<int,2>({1,args.ns20}));
++    auto score = qk.get_destination_cooperative_tensor<decltype(query),decltype(keys0),float>();
++    auto out = pv.get_destination_cooperative_tensor<decltype(prob),decltype(vals0),float>();
++    float2 peak = -FLT_MAX/2;
++    float2 denom = 0.0f;
++    FOR_UNROLL (int r = 0; r < 2; ++r) {
++        const int row = min(base + y + r*8, args.ne01 - 1);
++        device const float * src = (device const float *)(q + row*args.nb01 + h*args.nb02);
++        FOR_UNROLL (int j = 0; j < 8; ++j) {
++            FOR_UNROLL (int u = 0; u < 4; ++u) {
++                query[8*j + 4*r + u] = half(src[x + 16*j + u]*args.scale);
++                out[8*j + 4*r + u] = 0.0f;
++            }
++        }
++    }
++    for (int b = 0; b < nblocks; ++b) {
++        if (blk[b] == 0) {
++            continue;
++        }
++        auto keys = tensor((device half *)(k + (b*64)*args.nb11), dextents<int32_t,2>(128,64), array<int,2>({1,args.ns10}));
++        qk.run(query, keys, score);
++        FOR_UNROLL (int r = 0; r < 2; ++r) {
++            const int row = min(base + y + r*8, args.ne01 - 1);
++            device const half * mask_row = (device const half *)(mask + row*args.nb31);
++            device const int * bins = (device const int *)ib_idx + (ulong)row*args.ib_n_keys;
++            device const float4 * rq = (device const float4 *)(rel_q + h*strides[0] + row*strides[1]);
++            const float sink = *(device const float *)(rel_sink + h*strides[2] + row*strides[3]);
++            float high = peak[r];
++            FOR_UNROLL (int j = 0; j < 4; ++j) {
++                const int col = 64*b + x + 16*j;
++                float4 bias = 0.0f;
++                const int4 bin = *(device const int4 *)(bins + col);
++                for (int z = 0; z < (int)strides[4]; ++z) {
++                    const float4 rel = rq[z];
++                    FOR_UNROLL (int u = 0; u < 4; ++u) {
++                        bias[u] += dot(rel_w[4*clamp(bin[u], 0, 1024) + z], rel);
++                    }
++                }
++                FOR_UNROLL (int u = 0; u < 4; ++u) {
++                    const int at = 8*j + 4*r + u;
++                    const float bias_val = bin[u] >= 0 && bin[u] < 1025 ? bias[u] - sink : 0.0f;
++                    score[at] += float(half(float(mask_row[col + u]) + bias_val));
++                    high = max(high, score[at]);
++                }
++            }
++            high = max(high, simd_shuffle_xor(high, 1));
++            high = max(high, simd_shuffle_xor(high, 8));
++            float factor = 1.0f;
++            if (high > peak[r] + 8.0f) {
++                factor = exp(peak[r] - high);
++                peak[r] = high;
++                FOR_UNROLL (int j = 0; j < 8; ++j) {
++                    FOR_UNROLL (int u = 0; u < 4; ++u) {
++                        out[8*j + 4*r + u] *= factor;
++                    }
++                }
++            }
++            float4 partial[4];
++            FOR_UNROLL (int j = 0; j < 4; ++j) {
++                FOR_UNROLL (int u = 0; u < 4; ++u) {
++                    const int at = 8*j + 4*r + u;
++                    const half weight = half(exp(score[at] - peak[r]));
++                    prob[at] = weight;
++                    partial[j][u] = float(weight);
++                }
++            }
++            const float sum = ordered_attention_sum(partial[0], partial[1], partial[2], partial[3]);
++            denom[r] = denom[r]*factor + sum;
++        }
++        auto vals = tensor((device half *)(v + (b*64)*args.nb21), dextents<int32_t,2>(128,64), array<int,2>({1,args.ns20}));
++        pv.run(prob, vals, out);
++    }
++
++    FOR_UNROLL (int r = 0; r < 2; ++r) {
++        const int row = base + y + 8*r;
++        const float sink = ((device const float *)sinks)[h];
++        const float m = max(sink,peak[r]);
++        const float scale = exp(peak[r] - m);
++        const float d = denom[r]*scale + exp(sink - m);
++        const float inv = d == 0 ? 0 : scale/d;
++        if (row < args.ne01) {
++            device float * dest = (device float *)dst + ((ulong) row*args.ne1 + h)*128;
++            FOR_UNROLL (int j = 0; j < 8; ++j) {
++                FOR_UNROLL (int u = 0; u < 4; ++u) {
++                    dest[x + 16*j + u] = out[8*j + 4*r + u]*inv;
++                }
++            }
++        }
++    }
++}
++
+ typedef decltype(kernel_flash_attn_ext_tensor<half, 64, 64>) flash_attn_ext_tensor_t;
+ 
+ template [[host_name("kernel_flash_attn_ext_tensor_f16_dk64_dv64"  )]]  kernel flash_attn_ext_tensor_t kernel_flash_attn_ext_tensor<half, 64,  64>;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index a32574e98..bbaf451da 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -693,3 +693,55 @@ template [[host_name("kernel_mul_mm_id_tensor_iq4_xs_f16")]]  kernel mul_mm_id_t
+ template [[host_name("kernel_mul_mm_id_tensor_tq2_0_f16")]]   kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<half, half, block_tq2_0,   QK_NL, dequantize_tq2_0,   float, half>;
+ 
+ #endif // GGML_METAL_HAS_TENSOR
++
++// The paired 64-wide controller projection uses the same FP16 weight
++// rounding as the generic tensor product. Keep both outputs in registers
++// until after the gate activations and residual blend.
++#ifdef GGML_METAL_HAS_TENSOR
++kernel void kernel_ctl_pair_apply_64(
++        constant ggml_metal_kargs_ctl_up & args,
++        device const float * w,
++        device const float * h,
++        device const float * cur,
++        device const float * msg,
++        device       float * dst,
++        uint2 gid [[threadgroup_position_in_grid]],
++        ushort sg [[simdgroup_index_in_threadgroup]]) {
++    using namespace mpp::tensor_ops;
++    constexpr ushort N = 32;
++    const int col = (gid.x*4 + sg)*N;
++    const int row = gid.y*16;
++    // Match the generic tensor path's relaxed precision for the FP32 input.
++    matmul2d<matmul2d_descriptor(16, N, 32, false, true, true,
++            matmul2d_descriptor::mode::multiply_accumulate), execution_simdgroup> mm;
++    auto input = mm.get_left_input_cooperative_tensor<float,half,float>();
++    auto gain = mm.get_right_input_cooperative_tensor<float,half,float>();
++    auto forget = mm.get_right_input_cooperative_tensor<float,half,float>();
++    auto g = mm.get_destination_cooperative_tensor<decltype(input),decltype(gain),float>();
++    auto f = mm.get_destination_cooperative_tensor<decltype(input),decltype(forget),float>();
++    FOR_UNROLL (ushort t = 0; t < g.get_capacity(); ++t) { g[t] = f[t] = 0; }
++    FOR_UNROLL (int pass = 0; pass < 2; ++pass) {
++        FOR_UNROLL (ushort i = 0; i < input.get_capacity(); ++i) {
++            const auto a = input.get_multidimensional_index(i);
++            input[i] = h[min(row + (int)a[1], args.nt - 1)*64 + pass*32 + a[0]];
++        }
++        FOR_UNROLL (ushort i = 0; i < gain.get_capacity(); ++i) {
++            const auto a = gain.get_multidimensional_index(i);
++            const int offset = (col + a[1])*64 + pass*32 + a[0];
++            gain[i] = half(w[args.og*64 + offset]);
++            forget[i] = half(w[args.of*64 + offset]);
++        }
++        mm.run(input, gain, g);
++        mm.run(input, forget, f);
++    }
++    FOR_UNROLL (ushort i = 0; i < g.get_capacity(); ++i) {
++        const auto a = g.get_multidimensional_index(i);
++        const int token = row + a[1];
++        if (token < args.nt) {
++            const int at = token*2304 + col + a[0];
++            const float c = cur[at];
++            dst[at] = (c - precise::tanh(f[i])*c) + precise::tanh(g[i])*msg[at];
++        }
++    }
++}
++#endif
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index c0cadfdcc..5b195ffaf 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -8,10 +8,10 @@
+ #include <cstdlib>
+ #include <vector>
+ 
+-static void init(ggml_tensor * t, int seed) {
++static void init(ggml_tensor * t, int seed, float divisor = 64.0f) {
+     std::vector<float> data(ggml_nelements(t));
+     for (size_t i = 0; i < data.size(); ++i) {
+-        data[i] = (int((i*seed + 17)%127) - 63)/64.0f;
++        data[i] = (int((i*seed + 17)%127) - 63)/divisor;
+     }
+     ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+ }
+@@ -79,13 +79,64 @@ static bool check(ggml_backend_t backend, int tokens, bool residual) {
+     return true;
+ }
+ 
++// Non-binary inputs distinguish the generic matmul's relaxed precision
++// from either FP16 conversion of both inputs or a full-precision left input.
++static bool check_controller(ggml_backend_t backend, int tokens) {
++    constexpr int channels = 2304;
++    ggml_context_ptr ctx(ggml_init({ 64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true }));
++    if (!ctx) {
++        return false;
++    }
++    auto * c = ctx.get();
++    auto * graph = ggml_new_graph_custom(c, 64, false);
++    auto * w = ggml_new_tensor_2d(c, GGML_TYPE_F32, 64, 2*channels);
++    auto * h = ggml_new_tensor_2d(c, GGML_TYPE_F32, 64, tokens);
++    auto * cur = ggml_new_tensor_2d(c, GGML_TYPE_F32, channels, tokens);
++    auto * msg = ggml_dup_tensor(c, cur);
++    auto * mm = ggml_mul_mat(c, w, h);
++    auto * gain = ggml_tanh(c, ggml_view_2d(c, mm, channels, tokens, mm->nb[1], 0));
++    auto * forget = ggml_tanh(c, ggml_view_2d(c, mm, channels, tokens, mm->nb[1], channels*sizeof(float)));
++    ggml_build_forward_expand(graph, forget);
++    ggml_build_forward_expand(graph, gain);
++    auto * out = ggml_add(c, ggml_sub(c, cur, ggml_mul(c, forget, cur)), ggml_mul(c, gain, msg));
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
++    if (!buffer) {
++        return false;
++    }
++    init(w, 17, 147.33f);
++    init(h, 3, 147.33f);
++    init(cur, 1, 147.33f);
++    init(msg, 13, 147.33f);
++    std::vector<float> baseline;
++    for (bool off : { true, false }) {
++        if (off) {
++            setenv("GGML_METAL_INKLING_V2_OFF", "1", 1);
++        } else {
++            unsetenv("GGML_METAL_INKLING_V2_OFF");
++        }
++        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
++            return false;
++        }
++        std::vector<float> result(ggml_nelements(out));
++        ggml_backend_tensor_get(out, result.data(), 0, ggml_nbytes(out));
++        if (off) {
++            baseline = result;
++        } else if (result != baseline) {
++            std::fprintf(stderr, "Metal controller mismatch at %d tokens\n", tokens);
++            return false;
++        }
++    }
++    return true;
++}
++
+ int main() {
+     ggml_backend_ptr backend(ggml_backend_metal_init());
+     if (!backend) {
+         return 1;
+     }
+     for (int n : { 31, 32, 33, 63, 64, 129 }) {
+-        if (!check(backend.get(), n, false) || !check(backend.get(), n, true)) {
++        if (!check(backend.get(), n, false) || !check(backend.get(), n, true) || !check_controller(backend.get(), n)) {
+             return 1;
+         }
+     }

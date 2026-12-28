@@ -2,6 +2,25 @@
 # Protected reporter helpers. Downloaded evidence and candidate trees are data only.
 : "${repository:?Reporter repository required}" "${temporary:?Reporter workspace required}"
 
+# GitHub gives inherited jobs a new ID and run_attempt, but copies both
+# execution timestamps. The first appearance of that execution owns its
+# artifact. A fresh execution with missing evidence must stay unavailable.
+report_jobs() {
+  gh api "$repository/actions/runs/$1/jobs?filter=all&per_page=100" --paginate --slurp |
+    jq -e --argjson attempt "$2" '
+      [.[] | .jobs[] | select(.run_attempt <= $attempt)] |
+      group_by(.name, .started_at, .completed_at) |
+      map(min_by(.run_attempt).run_attempt as $origin |
+        .[] | select(.run_attempt == $attempt) |
+        .execution_attempt = (if .started_at and .completed_at then $origin else $attempt end))
+    '
+}
+
+download_evidence() {
+  # A pattern keeps the artifact name as a directory even for a single match.
+  gh run download "$1" --repo Mesh-LLM/skippy --pattern "inference-*-$1-*" --dir "$2"
+}
+
 validate_rates() {
   jq -e --arg sha "$3" --arg row "$4" --slurpfile job "$2" '
     def uint: type == "number" and . >= 0 and . == floor and . < 18446744073709551616;
@@ -64,10 +83,8 @@ prepare_baseline() {
     baseline_note+=' Comparison unavailable: workload inputs changed or could not be verified.'
     return
   fi
-  if ! gh api "$repository/actions/runs/$baseline_run/attempts/$baseline_attempt/jobs?per_page=100" \
-      --paginate --slurp | jq -e '[.[] | .jobs[]]' > "$temporary/main-jobs.json" ||
-     ! gh run download "$baseline_run" --repo Mesh-LLM/skippy \
-       --pattern "inference-*-$baseline_run-$baseline_attempt" --dir "$temporary/baseline"; then
+  if ! report_jobs "$baseline_run" "$baseline_attempt" > "$temporary/main-jobs.json" ||
+     ! download_evidence "$baseline_run" "$temporary/baseline"; then
     baseline_note+=' Comparison unavailable: saved evidence is missing, expired or unreadable.'
     return
   fi
@@ -76,27 +93,32 @@ prepare_baseline() {
 
 baseline_for_row() {
   [[ $baseline_ready == true ]] || return 1
-  local id=$1 candidate found='' name
-  # Nightly adds smoke-$id artifacts; AgentX artifacts must never supply PR rates.
+  local id=$1 candidate name number found='' newest=0
+  # Nightly adds smoke-$id artifacts. Prefer the later execution across
+  # aliases, but reject two samples from the same attempt.
   for name in "$id" "smoke-$id"; do
-    candidate="$temporary/baseline/inference-$name-$baseline_run-$baseline_attempt"
+    number=$(jq -r --arg name "qualification ($name)" '
+      .[] | select(.name == $name and .conclusion == "success") | .execution_attempt
+    ' "$temporary/main-jobs.json") || return 1
+    [[ $number =~ ^[1-9][0-9]*$ ]] || continue
+    candidate="$temporary/baseline/inference-$name-$baseline_run-$number"
     [[ -f $candidate/$id-throughput.json ]] || continue
-    [[ -z $found ]] || return 1
-    jq -e --arg name "qualification ($name)" '
-      any(.[]; .name == $name and .conclusion == "success")
-    ' "$temporary/main-jobs.json" > /dev/null || return 1
-    jq -e --arg sha "$baseline_sha" --arg row "$id" '
-      .schema_version == 1 and .source_sha == $sha and .profile == "pr" and
-      .hardware == "nvidia-gb10-dgx-spark" and
-      (.rows | length) == 1 and .rows[0].id == $row and
-      (if ($row | endswith("-split")) then .rows[0].mode == "split" and .rows[0].machines == 2
-       else .rows[0].mode == "standalone" and .rows[0].machines == 1 end)
-    ' "$candidate/plan.json" > /dev/null || return 1
-    validate_rates "$candidate/$id-throughput.json" "$candidate/$id-job.json" "$baseline_sha" "$id" || return 1
-    jq -e '.workload == "DGX Spark warm probe v2"' "$candidate/$id-throughput.json" > /dev/null || return 1
-    found=$candidate
+    (( number != newest )) || return 1
+    if (( number > newest )); then
+      newest=$number
+      found=$candidate
+    fi
   done
   [[ -n $found ]] || return 1
+  jq -e --arg sha "$baseline_sha" --arg row "$id" '
+    .schema_version == 1 and .source_sha == $sha and .profile == "pr" and
+    .hardware == "nvidia-gb10-dgx-spark" and
+    (.rows | length) == 1 and .rows[0].id == $row and
+    (if ($row | endswith("-split")) then .rows[0].mode == "split" and .rows[0].machines == 2
+     else .rows[0].mode == "standalone" and .rows[0].machines == 1 end)
+  ' "$found/plan.json" > /dev/null || return 1
+  validate_rates "$found/$id-throughput.json" "$found/$id-job.json" "$baseline_sha" "$id" || return 1
+  jq -e '.workload == "DGX Spark warm probe v2"' "$found/$id-throughput.json" > /dev/null || return 1
   printf '%s' "$found"
 }
 

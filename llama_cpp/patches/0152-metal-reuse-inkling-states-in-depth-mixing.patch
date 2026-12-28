@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 19:13:00 +1100
+Subject: [PATCH] perf(metal): reuse small depth stacks across the mix reduction
+
+For two to five states of width 2304, retain each lane's nine input
+features through the softmax. Use the same 256-lane score reduction and
+apply the reciprocal in the final multiply-add for matching rounding.
+
+Specialize only on Apple10 for an unsplit group with a single normalized
+tail row. Keep the dynamic path for unsupported shapes or when
+GGML_METAL_INKLING_V11_OFF is set. Compare one and three queries over
+decode, prefill and fallback stacks.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp | 20 +++++++-
+ ggml/src/ggml-metal/kernels/misc.metal | 86 ++++++++++++++++++++++++++++++++++
+ tests/test-skippy-prefill-metal.cpp    | 60 ++++++++++++++++++++++++
+ 3 files changed, 164 insertions(+), 2 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 55a2535b9..bead9a10b 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -8269,7 +8269,21 @@ int ggml_metal_op_depth_mix(ggml_metal_op_t ctx, int idx) {
+     };
+ 
+     const bool prefill = states->ne[0] == 2304 && states->ne[2] >= 32 && !getenv("GGML_METAL_PREFILL_OFF");
+-    auto pipeline = ggml_metal_library_get_pipeline_depth_mix(lib, prefill);
++    const bool fixed = args.ne0 == 2304 && args.b_norm && args.n_b == 1 &&
++        args.n_a >= 1 && args.n_a <= 4 && args.n_split == 1 &&
++        ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
++        !getenv("GGML_METAL_INKLING_V11_OFF") && (states->ne[2] == 1 || prefill);
++    ggml_metal_pipeline_with_params pipeline;
++    if (fixed) {
++        char name[64];
++        snprintf(name, sizeof(name), "kernel_depth_mix_rows_%d", args.n_a + 1);
++        pipeline = ggml_metal_library_get_pipeline(lib, name);
++        if (!pipeline.pipeline) {
++            pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        }
++    } else {
++        pipeline = ggml_metal_library_get_pipeline_depth_mix(lib, prefill);
++    }
+ 
+     ggml_metal_encoder_set_pipeline(enc, pipeline);
+     ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+@@ -8277,7 +8291,9 @@ int ggml_metal_op_depth_mix(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(b),   2);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(q),   3);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(out), 4);
+-    ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
++    if (!fixed) {
++        ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
++    }
+ 
+     ggml_metal_encoder_dispatch_threadgroups(enc, (int) q->ne[1], (int) states->ne[2], n_split, 256, 1, 1);
+ 
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index 201499588..feda1f176 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -912,6 +912,92 @@ kernel void kernel_depth_mix(
+     }
+ }
+ 
++// Each of 256 lanes owns nine features of every state. Keep the values
++// through the softmax so the weighted sum needs no second device read.
++template <int S>
++kernel void kernel_depth_mix_rows(
++        constant ggml_metal_kargs_depth_mix & args,
++        device const char * src_a,
++        device const char * src_b,
++        device const char * src_q,
++        device       char * dst,
++        uint2 group [[threadgroup_position_in_grid]],
++        ushort tid [[thread_index_in_threadgroup]],
++        ushort sg [[simdgroup_index_in_threadgroup]],
++        ushort lane [[thread_index_in_simdgroup]]) {
++    constexpr int E = 2304;
++    const int iq = group.x;
++    const int it = group.y;
++    device const float * q = (device const float *) (src_q + iq*args.nbq1 + it*args.nbq2);
++    threadgroup float partial[S + 1][8];
++    threadgroup float prob[S];
++    float v[S][9];
++    float sq = 0.0f;
++    FOR_UNROLL (int s = 0; s < S; ++s) {
++        device const float * row = s == S - 1
++            ? (device const float *) (src_b + it*args.nbb2)
++            : (device const float *) (src_a + s*args.nba1 + it*args.nba2);
++        float dot = 0.0f;
++        FOR_UNROLL (int j = 0; j < 9; ++j) {
++            const int e = tid + 256*j;
++            float x = row[e];
++            v[s][j] = x;
++            dot += x*q[e];
++            if (s == S - 1) {
++                sq += x*x;
++            }
++        }
++        const float sum = simd_sum(dot);
++        if (lane == 0) {
++            partial[s][sg] = sum;
++        }
++    }
++    const float norm = simd_sum(sq);
++    if (lane == 0) {
++        partial[S][sg] = norm;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    float ss = 0.0f;
++    for (int g = 0; g < 8; ++g) {
++        ss += partial[S][g];
++    }
++    const float rb = 1.0f/sqrt(ss/E + args.b_eps);
++    if (tid < S) {
++        float sum = 0.0f;
++        for (int g = 0; g < 8; ++g) {
++            sum += partial[tid][g];
++        }
++        prob[tid] = (tid == S - 1 ? sum*rb : sum)*args.scale;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    float vmax = -INFINITY;
++    FOR_UNROLL (int s = 0; s < S; ++s) {
++        vmax = max(vmax, prob[s]);
++    }
++    float p[S];
++    float denom = 0.0f;
++    FOR_UNROLL (int s = 0; s < S; ++s) {
++        p[s] = exp(prob[s] - vmax);
++        denom += p[s];
++    }
++    const float inv = 1.0f/denom;
++    device float * out = (device float *) (dst + iq*args.nb1 + it*args.nb2);
++    FOR_UNROLL (int j = 0; j < 9; ++j) {
++        float value = 0.0f;
++        FOR_UNROLL (int s = 0; s < S; ++s) {
++            // The dynamic loop contracts the reciprocal into the final
++            // multiply-add. Keep this rounding when unrolling the states.
++            value = fma(inv, ((s == S - 1 ? rb : 1.0f)*v[s][j])*p[s], value);
++        }
++        out[tid + 256*j] = value;
++    }
++}
++typedef decltype(kernel_depth_mix_rows<2>) depth_mix_rows_t;
++template [[host_name("kernel_depth_mix_rows_2")]] kernel depth_mix_rows_t kernel_depth_mix_rows<2>;
++template [[host_name("kernel_depth_mix_rows_3")]] kernel depth_mix_rows_t kernel_depth_mix_rows<3>;
++template [[host_name("kernel_depth_mix_rows_4")]] kernel depth_mix_rows_t kernel_depth_mix_rows<4>;
++template [[host_name("kernel_depth_mix_rows_5")]] kernel depth_mix_rows_t kernel_depth_mix_rows<5>;
++
+ typedef decltype(kernel_depth_mix<false>) depth_mix_t;
+ template [[host_name("kernel_depth_mix_f32")]] kernel depth_mix_t kernel_depth_mix<false>;
+ template [[host_name("kernel_depth_mix_prefill")]] kernel depth_mix_t kernel_depth_mix<true>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 58919adb6..56f65c6de 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -335,6 +335,58 @@ static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type, int
+ 
+ // The final tile contains a single live row. Preserve the generic tensor
+ // product's input rounding and accumulation order across the full K loop.
++static bool check_depth_mix(ggml_backend_t backend, int states, int queries, int tokens) {
++    constexpr int width = 2304;
++    ggml_context_ptr ctx(ggml_init({32*ggml_tensor_overhead() + ggml_graph_overhead_custom(32, false), nullptr, true}));
++    if (!ctx) {
++        return false;
++    }
++    auto * c = ctx.get();
++    auto * graph = ggml_new_graph_custom(c, 32, false);
++    auto * earlier = ggml_new_tensor_3d(c, GGML_TYPE_F32, width, states - 1, tokens);
++    auto * current = ggml_new_tensor_3d(c, GGML_TYPE_F32, width, 1, tokens);
++    auto * query = ggml_new_tensor_2d(c, GGML_TYPE_F32, width, queries);
++    auto * rows = ggml_concat(c, earlier, ggml_rms_norm(c, current, 1e-5f), 1);
++    auto * q = query;
++    if (tokens != 1) {
++        ggml_build_forward_expand(graph, rows);
++        q = ggml_repeat(c, query, ggml_new_tensor_3d(c, GGML_TYPE_F32, width, queries, tokens));
++        ggml_build_forward_expand(graph, q);
++    }
++    auto * scores = ggml_mul_mat(c, rows, q);
++    auto * prob = ggml_soft_max_ext(c, scores, nullptr, 1.0f/std::sqrt(float(width)), 0.0f);
++    auto * out = ggml_mul_mat(c, ggml_cont(c, ggml_transpose(c, rows)), prob);
++    if (tokens > 1 && queries > 1) {
++        out = ggml_cont(c, ggml_permute(c, out, 0, 2, 1, 3));
++    }
++    ggml_build_forward_expand(graph, out);
++    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
++    if (!buffer) {
++        return false;
++    }
++    init(earlier, 37, 61.37f);
++    init(current, 23, 52.193f);
++    init(query, 7, 97.53f);
++    std::vector<float> reference(ggml_nelements(out)), result(reference.size());
++    for (bool off : { true, false }) {
++        if (off) {
++            setenv("GGML_METAL_INKLING_V11_OFF", "1", 1);
++        } else {
++            unsetenv("GGML_METAL_INKLING_V11_OFF");
++        }
++        ggml_backend_tensor_memset(out, 0xff, 0, ggml_nbytes(out));
++        if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
++            return false;
++        }
++        ggml_backend_tensor_get(out, off ? reference.data() : result.data(), 0, ggml_nbytes(out));
++    }
++    if (result != reference) {
++        std::fprintf(stderr, "Metal depth mix mismatch at %d states, %d queries, %d tokens\n", states, queries, tokens);
++        return false;
++    }
++    return true;
++}
++
+ static bool check_projection(ggml_backend_t backend) {
+     ggml_context_ptr ctx(ggml_init({16*ggml_tensor_overhead() + ggml_graph_overhead_custom(16, false), nullptr, true}));
+     if (!ctx) {
+@@ -499,6 +551,14 @@ static bool check_attention_rows(ggml_backend_t backend, int width, bool weighte
+ 
+ int main() {
+     ggml_backend_ptr backend(ggml_backend_metal_init());
++    for (int states : { 2, 3, 4, 5, 6 }) {
++        for (int queries : { 1, 3 }) {
++            if (!backend || !check_depth_mix(backend.get(), states, queries, 1) ||
++                    !check_depth_mix(backend.get(), states, queries, 33)) {
++                return 1;
++            }
++        }
++    }
+     for (int width : { 16, 128 }) {
+         for (bool weighted : { false, true }) {
+             if (!backend || !check_attention_rows(backend.get(), width, weighted, true) ||
