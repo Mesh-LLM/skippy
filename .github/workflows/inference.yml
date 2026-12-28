@@ -297,12 +297,6 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - name: Collect each leg's newest controller receipts when available
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          bash scripts/inference-latest-evidence.sh target/inference-comment
-          "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Update the PR results comment
         env:
           GH_TOKEN: ${{ github.token }}
