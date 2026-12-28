@@ -81,7 +81,7 @@ impl PlacementInput<'_> {
             ) => n.get(),
             None => self.input.input_lookup_bytes,
         };
-        if lookup < weights[0] {
+        if lookup <= weights[0] {
             weights[0] -= lookup;
             // A shared NextN input also reads a row on the final stage.
             // Its separate output projection remains fully charged.

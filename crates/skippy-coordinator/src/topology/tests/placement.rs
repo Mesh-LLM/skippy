@@ -175,6 +175,29 @@ fn invalid_partial_weights_never_discount_a_synthetic_layer() {
 }
 
 #[test]
+fn lookup_only_layer_stays_resident_without_streaming_the_table() {
+    let mut input = irregular(&[100, 150], &[101, 151]);
+    for node in &mut input.nodes {
+        node.decode_bytes_per_second = Some(1_000_000_000);
+    }
+    let table = std::num::NonZeroU64::new(100).unwrap();
+    for (lookup, embedding, expected) in [
+        (99, None, [1, 150]),
+        (100, None, [0, 150]),
+        (101, None, [100, 150]),
+        (0, Some(TokenEmbedding::TiedOutput(table)), [0, 150]),
+        (0, Some(TokenEmbedding::SharedWithNextN(table)), [0, 50]),
+    ] {
+        input.input_lookup_bytes = lookup;
+        let plan = plan_topology_with_stage0(input.with_embedding(embedding), "0").unwrap();
+        assert_eq!(plan.stages[0].parameter_bytes, 100);
+        assert_eq!(plan.stages[1].parameter_bytes, 150);
+        let stages = plan.throughput.unwrap().stages;
+        assert_eq!([stages[0].decode_nanos, stages[1].decode_nanos], expected);
+    }
+}
+
+#[test]
 fn endpoint_residency_follows_the_cut_in_measured_and_capacity_plans() {
     let table = std::num::NonZeroU64::new(2 * GIB).unwrap();
     for measured in [true, false] {
