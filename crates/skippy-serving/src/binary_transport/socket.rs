@@ -1,7 +1,6 @@
 use std::{
     io,
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
-    sync::atomic::{AtomicBool, Ordering},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -10,6 +9,8 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use skippy_protocol::StageConfig;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+
+use super::ShutdownWatch;
 
 #[cfg(target_os = "macos")]
 use std::{net::Ipv4Addr, os::fd::AsRawFd, ptr};
@@ -62,9 +63,9 @@ pub(crate) fn resolve_downstream_endpoint_cancellable(
     endpoint: &str,
     source_ip: Option<IpAddr>,
     deadline: Instant,
-    shutdown: &AtomicBool,
+    shutdown: &ShutdownWatch,
 ) -> Result<SocketAddr> {
-    if shutdown.load(Ordering::Acquire) {
+    if shutdown.is_requested() {
         bail!("downstream endpoint resolution cancelled during shutdown");
     }
     if let Ok(addr) = endpoint.parse::<SocketAddr>() {
@@ -88,11 +89,11 @@ pub(crate) fn resolve_downstream_endpoint_cancellable(
 fn wait_for_downstream_resolution(
     rx: mpsc::Receiver<Result<SocketAddr>>,
     deadline: Instant,
-    shutdown: &AtomicBool,
+    shutdown: &ShutdownWatch,
 ) -> Result<SocketAddr> {
     const POLL: Duration = Duration::from_millis(50);
     loop {
-        if shutdown.load(Ordering::Acquire) {
+        if shutdown.is_requested() {
             bail!("downstream endpoint resolution cancelled during shutdown");
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -123,7 +124,7 @@ pub(crate) fn connect_downstream_socket_cancellable(
     downstream_addr: SocketAddr,
     source_ip: Option<IpAddr>,
     timeout: Duration,
-    shutdown: &AtomicBool,
+    shutdown: &ShutdownWatch,
 ) -> io::Result<TcpStream> {
     connect_downstream_socket_inner(downstream_addr, source_ip, timeout, Some(shutdown))
 }
@@ -132,7 +133,7 @@ fn connect_downstream_socket_inner(
     downstream_addr: SocketAddr,
     source_ip: Option<IpAddr>,
     timeout: Duration,
-    shutdown: Option<&AtomicBool>,
+    shutdown: Option<&ShutdownWatch>,
 ) -> io::Result<TcpStream> {
     let mut errors = Vec::new();
     // One budget for every strategy: `timeout` is what the caller allows for
@@ -168,7 +169,7 @@ fn connect_downstream_socket_inner(
         &[]
     };
     for (mode, connect) in immediate.into_iter().chain(blocking.iter().copied()) {
-        if shutdown.is_some_and(|shutdown| shutdown.load(Ordering::Acquire)) {
+        if shutdown.is_some_and(ShutdownWatch::is_requested) {
             return Err(io::Error::new(
                 io::ErrorKind::Interrupted,
                 "downstream connection cancelled during shutdown",
@@ -405,18 +406,20 @@ pub(super) fn sockaddr_ip(addr: *const libc::sockaddr) -> Option<IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::{
-        connect_downstream_socket, connect_downstream_socket_cancellable,
+        ShutdownWatch, connect_downstream_socket, connect_downstream_socket_cancellable,
         select_downstream_address, wait_for_downstream_resolution,
     };
     use std::{
         net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-        sync::{atomic::AtomicBool, mpsc},
+        sync::mpsc,
         time::{Duration, Instant},
     };
+    use tokio::sync::watch;
 
     #[test]
     fn cancelled_downstream_connect_does_not_start_an_attempt() {
-        let shutdown = AtomicBool::new(true);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(true);
+        let shutdown = ShutdownWatch::new(shutdown_rx);
         let error = connect_downstream_socket_cancellable(
             SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
             None,
@@ -453,7 +456,8 @@ mod tests {
     #[test]
     fn downstream_resolution_observes_its_deadline() {
         let (_tx, rx) = mpsc::sync_channel(1);
-        let shutdown = AtomicBool::new(false);
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let shutdown = ShutdownWatch::new(shutdown_rx);
         let error = wait_for_downstream_resolution(
             rx,
             Instant::now() + Duration::from_millis(10),

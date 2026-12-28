@@ -9,7 +9,7 @@ pub(super) struct PublicFrontendLaunch {
     pub iteration_scheduler: IterationScheduler,
     pub telemetry: Telemetry,
     pub prediction_returns: Option<Arc<PredictionReturnHub>>,
-    pub shutdown_requested: Arc<AtomicBool>,
+    pub shutdown_requested: ShutdownWatch,
     pub openai: Option<super::super::EmbeddedOpenAiStageOptions>,
     pub continuous_batching: bool,
     pub native_mtp_enabled: bool,
@@ -51,6 +51,7 @@ pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFront
         let openai_telemetry = telemetry.clone();
         let openai_prediction_returns = prediction_returns
             .ok_or_else(|| anyhow!("driver stage requires a prediction return hub"))?;
+        let mut shutdown_requested = shutdown_requested;
         frontend_task = Some(EmbeddedFrontendTask(Some(tokio::spawn(async move {
             frontend::serve_embedded_openai_with_scheduler(
                 EmbeddedOpenAiArgs {
@@ -105,7 +106,7 @@ pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFront
                     l3_manager,
                 },
                 openai_iteration_scheduler,
-                wait_for_shutdown(shutdown_requested),
+                async move { shutdown_requested.wait().await },
             )
             .await
         }))));

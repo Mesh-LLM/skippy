@@ -3,10 +3,7 @@ use std::{
     env,
     io::{self, Read, Write},
     net::TcpStream,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -40,6 +37,7 @@ use super::native_mtp_reply::{
 use super::peer_sampling::runtime_sampling_config;
 use super::prefill_execution::runtime_activation_frame;
 
+use super::ShutdownWatch;
 use super::socket::{
     connect_downstream_socket, connect_downstream_socket_cancellable, downstream_source_ip,
     resolve_downstream_endpoint, resolve_downstream_endpoint_cancellable,
@@ -89,7 +87,7 @@ fn take_warm_or_connect_downstream_cancellable(
     config: &StageConfig,
     warm_downstream: &Arc<Mutex<Option<TcpStream>>>,
     timeout: Duration,
-    shutdown: &AtomicBool,
+    shutdown: &ShutdownWatch,
 ) -> Result<Option<TcpStream>> {
     ensure_downstream_acquisition_active(shutdown)?;
     let warm = warm_downstream
@@ -106,7 +104,7 @@ pub(in crate::binary_transport) fn take_ready_downstream(
     config: &StageConfig,
     warm_downstream: &Arc<Mutex<Option<TcpStream>>>,
     timeout_secs: u64,
-    shutdown: &AtomicBool,
+    shutdown: &ShutdownWatch,
 ) -> Result<Option<TcpStream>> {
     if config.downstream.is_none() {
         return Ok(None);
@@ -155,8 +153,8 @@ pub(in crate::binary_transport) fn take_ready_downstream(
         )))
 }
 
-fn ensure_downstream_acquisition_active(shutdown: &AtomicBool) -> Result<()> {
-    if shutdown.load(Ordering::Acquire) {
+fn ensure_downstream_acquisition_active(shutdown: &ShutdownWatch) -> Result<()> {
+    if shutdown.is_requested() {
         bail!("downstream acquisition cancelled during shutdown");
     }
     Ok(())
@@ -165,7 +163,7 @@ fn ensure_downstream_acquisition_active(shutdown: &AtomicBool) -> Result<()> {
 fn complete_downstream_ready(
     stream: &mut TcpStream,
     deadline: Instant,
-    shutdown: &AtomicBool,
+    shutdown: &ShutdownWatch,
     config: &StageConfig,
 ) -> Result<()> {
     ensure_downstream_acquisition_active(shutdown)?;
@@ -486,7 +484,7 @@ pub(crate) fn connect_binary_downstream(
 pub(crate) fn connect_binary_downstream_cancellable(
     config: &StageConfig,
     timeout: Duration,
-    shutdown: &AtomicBool,
+    shutdown: &ShutdownWatch,
 ) -> Result<Option<TcpStream>> {
     connect_binary_downstream_inner(config, timeout, Some(shutdown))
 }
@@ -494,7 +492,7 @@ pub(crate) fn connect_binary_downstream_cancellable(
 fn connect_binary_downstream_inner(
     config: &StageConfig,
     timeout: Duration,
-    shutdown: Option<&AtomicBool>,
+    shutdown: Option<&ShutdownWatch>,
 ) -> Result<Option<TcpStream>> {
     if let Some(shutdown) = shutdown {
         ensure_downstream_acquisition_active(shutdown)?;
@@ -1219,7 +1217,7 @@ pub(in crate::binary_transport) fn first_decode_message_with_full_prompt_sideban
 #[cfg(test)]
 mod tests {
     use super::{
-        BinaryStageExecutionOptions, DeferredDFlashDraft, RuntimeState,
+        BinaryStageExecutionOptions, DeferredDFlashDraft, RuntimeState, ShutdownWatch,
         decode_record_tokens_sideband, dflash_early_verdict,
         first_decode_message_with_full_prompt_sideband, is_decode_frame_batch_candidate,
         is_decode_step_frame, prefix_cache_test_config, run_binary_stage_message,
@@ -1230,11 +1228,7 @@ mod tests {
     use skippy_protocol::binary::{StageStateHeader, StageWireMessage, WireMessageKind};
     use std::{
         net::{Shutdown, TcpListener, TcpStream},
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
-            mpsc,
-        },
+        sync::{Arc, Mutex, mpsc},
         thread,
         time::{Duration, Instant},
     };
@@ -1352,7 +1346,8 @@ mod tests {
         config.downstream.as_mut().unwrap().endpoint = endpoint;
         let warm = std::sync::Arc::new(std::sync::Mutex::new(None));
 
-        let shutdown = AtomicBool::new(false);
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let shutdown = ShutdownWatch::new(shutdown_rx);
         let ready = take_ready_downstream(&config, &warm, 2, &shutdown)
             .unwrap()
             .expect("downstream should be present");
@@ -1374,7 +1369,8 @@ mod tests {
         let warm = std::sync::Arc::new(std::sync::Mutex::new(None));
 
         let started = Instant::now();
-        let shutdown = AtomicBool::new(false);
+        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let shutdown = ShutdownWatch::new(shutdown_rx);
         let error = take_ready_downstream(&config, &warm, 1, &shutdown).unwrap_err();
         let elapsed = started.elapsed();
 
@@ -1391,8 +1387,8 @@ mod tests {
         let mut config = prefix_cache_test_config();
         config.downstream.as_mut().unwrap().endpoint = endpoint;
         let warm = Arc::new(Mutex::new(None));
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let task_shutdown = shutdown.clone();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let task_shutdown = ShutdownWatch::new(shutdown_rx);
         let (result_tx, result_rx) = mpsc::sync_channel(1);
         let task = thread::spawn(move || {
             let result = take_ready_downstream(&config, &warm, 30, &task_shutdown);
@@ -1400,7 +1396,7 @@ mod tests {
         });
 
         let (_unready_downstream, _) = listener.accept().unwrap();
-        shutdown.store(true, Ordering::Release);
+        let _ = shutdown_tx.send_replace(true);
         let error = result_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("downstream acquisition must stop within one second")

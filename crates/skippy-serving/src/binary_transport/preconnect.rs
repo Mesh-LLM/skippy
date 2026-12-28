@@ -1,24 +1,22 @@
 use std::{
     io,
     net::TcpStream,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
 use skippy_protocol::StageConfig;
+use tokio::sync::watch;
 
-use super::stage_execution::connect_binary_downstream_cancellable;
+use super::{ShutdownWatch, stage_execution::connect_binary_downstream_cancellable};
 
 const WARM_DOWNSTREAM_RETRY_SLEEP: Duration = Duration::from_millis(500);
 const WARM_DOWNSTREAM_SLOT_POLL: Duration = Duration::from_millis(50);
 const WARM_DOWNSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) struct DownstreamPreconnector {
-    shutdown: Arc<AtomicBool>,
+    stop_tx: watch::Sender<bool>,
     task: Option<thread::JoinHandle<()>>,
 }
 
@@ -26,21 +24,22 @@ impl DownstreamPreconnector {
     pub(super) fn spawn(
         config: StageConfig,
         warm_downstream: Arc<Mutex<Option<TcpStream>>>,
-        shutdown: Arc<AtomicBool>,
+        stage_shutdown: ShutdownWatch,
     ) -> io::Result<Self> {
+        let (stop_tx, stop_rx) = watch::channel(false);
         if config.downstream.is_none() {
             return Ok(Self {
-                shutdown,
+                stop_tx,
                 task: None,
             });
         }
+        let local_stop = ShutdownWatch::new(stop_rx);
         let thread_name = format!("skippy-warm-downstream-{}", config.stage_index);
-        let task_shutdown = shutdown.clone();
-        let task = thread::Builder::new()
-            .name(thread_name)
-            .spawn(move || run_downstream_preconnector(config, warm_downstream, task_shutdown))?;
+        let task = thread::Builder::new().name(thread_name).spawn(move || {
+            run_downstream_preconnector(config, warm_downstream, stage_shutdown, local_stop)
+        })?;
         Ok(Self {
-            shutdown,
+            stop_tx,
             task: Some(task),
         })
     }
@@ -48,19 +47,24 @@ impl DownstreamPreconnector {
 
 impl Drop for DownstreamPreconnector {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        let _ = self.stop_tx.send_replace(true);
         if let Some(task) = self.task.take() {
             let _ = task.join();
         }
     }
 }
 
+fn is_stopped(stage_shutdown: &ShutdownWatch, local_stop: &ShutdownWatch) -> bool {
+    stage_shutdown.is_requested() || local_stop.is_requested()
+}
+
 fn run_downstream_preconnector(
     config: StageConfig,
     warm_downstream: Arc<Mutex<Option<TcpStream>>>,
-    shutdown: Arc<AtomicBool>,
+    stage_shutdown: ShutdownWatch,
+    local_stop: ShutdownWatch,
 ) {
-    while !shutdown.load(Ordering::SeqCst) {
+    while !is_stopped(&stage_shutdown, &local_stop) {
         if warm_slot_is_full(&warm_downstream) {
             thread::sleep(WARM_DOWNSTREAM_SLOT_POLL);
             continue;
@@ -68,9 +72,12 @@ fn run_downstream_preconnector(
         match connect_binary_downstream_cancellable(
             &config,
             WARM_DOWNSTREAM_CONNECT_TIMEOUT,
-            &shutdown,
+            &local_stop,
         ) {
             Ok(Some(stream)) => {
+                if is_stopped(&stage_shutdown, &local_stop) {
+                    return;
+                }
                 tracing::info!(
                     "downstream warm preconnect ready: stage_id={} local={:?} remote={:?}",
                     config.stage_id,
@@ -81,22 +88,22 @@ fn run_downstream_preconnector(
             }
             Ok(None) => return,
             Err(error) => {
-                if shutdown.load(Ordering::SeqCst) {
+                if is_stopped(&stage_shutdown, &local_stop) {
                     return;
                 }
                 tracing::warn!(
                     "downstream warm preconnect failed: stage_id={} error={error:#}",
                     config.stage_id,
                 );
-                sleep_until_retry_or_shutdown(&shutdown);
+                sleep_until_retry_or_shutdown(&stage_shutdown, &local_stop);
             }
         }
     }
 }
 
-fn sleep_until_retry_or_shutdown(shutdown: &AtomicBool) {
+fn sleep_until_retry_or_shutdown(stage_shutdown: &ShutdownWatch, local_stop: &ShutdownWatch) {
     let deadline = std::time::Instant::now() + WARM_DOWNSTREAM_RETRY_SLEEP;
-    while !shutdown.load(Ordering::SeqCst) {
+    while !is_stopped(stage_shutdown, local_stop) {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
             break;
@@ -124,37 +131,35 @@ fn store_warm_stream(warm_downstream: &Arc<Mutex<Option<TcpStream>>>, stream: Tc
 #[cfg(test)]
 mod tests {
     use super::DownstreamPreconnector;
-    use crate::binary_transport::stage_execution::prefix_cache_test_config;
+    use crate::binary_transport::{ShutdownWatch, stage_execution::prefix_cache_test_config};
     use std::{
         net::TcpListener,
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
-            mpsc,
-        },
+        sync::{Arc, Mutex, mpsc},
         thread,
         time::Duration,
     };
+    use tokio::sync::watch;
 
     #[test]
     fn dropping_preconnector_signals_and_joins_its_task() {
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let task_shutdown = shutdown.clone();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let task_shutdown = ShutdownWatch::new(stop_rx);
+        let observed_shutdown = task_shutdown.clone();
         let (finished_tx, finished_rx) = mpsc::sync_channel(1);
         let task = thread::spawn(move || {
-            while !task_shutdown.load(Ordering::Acquire) {
+            while !task_shutdown.is_requested() {
                 thread::yield_now();
             }
             finished_tx.send(()).unwrap();
         });
         let preconnector = DownstreamPreconnector {
-            shutdown: shutdown.clone(),
+            stop_tx,
             task: Some(task),
         };
 
         drop(preconnector);
 
-        assert!(shutdown.load(Ordering::Acquire));
+        assert!(observed_shutdown.is_requested());
         finished_rx
             .try_recv()
             .expect("preconnector task must be joined before the guard is dropped");
@@ -167,13 +172,16 @@ mod tests {
         drop(listener);
         let mut config = prefix_cache_test_config();
         config.downstream.as_mut().unwrap().endpoint = endpoint;
-        let shutdown = Arc::new(AtomicBool::new(false));
-        let preconnector =
-            DownstreamPreconnector::spawn(config, Arc::new(Mutex::new(None)), shutdown.clone())
-                .unwrap();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let preconnector = DownstreamPreconnector::spawn(
+            config,
+            Arc::new(Mutex::new(None)),
+            ShutdownWatch::new(shutdown_rx),
+        )
+        .unwrap();
         thread::sleep(Duration::from_millis(20));
 
-        shutdown.store(true, Ordering::Release);
+        let _ = shutdown_tx.send_replace(true);
         let (finished_tx, finished_rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
             drop(preconnector);

@@ -2,20 +2,24 @@ mod public_frontend;
 mod server_lifecycle;
 
 use crate::runtime_state::panic_recovery::lock_runtime;
-pub(crate) use server_lifecycle::serve_binary_stage_with_shutdown_and_boundary_observer;
-use server_lifecycle::{EmbeddedFrontendTask, wait_for_shutdown};
+use server_lifecycle::{EmbeddedFrontendTask, await_blocking_with_shutdown};
+pub(crate) use server_lifecycle::{
+    ShutdownWatch, serve_binary_stage_with_shutdown_and_boundary_observer,
+};
 pub use server_lifecycle::{serve_binary_stage, serve_binary_stage_with_shutdown};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
+    future::Future,
     io::{self, Write},
     net::{TcpListener, TcpStream},
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    thread,
     time::{Duration, Instant},
 };
+use tokio::sync::watch;
 
 use super::stage_execution::{
     binary_message_attrs, binary_message_session_id, consume_optional_client_ready_hello,
@@ -358,45 +362,75 @@ impl ConnectionWorkerControl {
     }
 }
 
-struct ConnectionWorker<'scope> {
-    control: Arc<ConnectionWorkerControl>,
-    task: thread::ScopedJoinHandle<'scope, ()>,
+#[derive(Default)]
+struct ConnectionWorkers {
+    controls: HashMap<tokio::task::Id, Arc<ConnectionWorkerControl>>,
+    tasks: tokio::task::JoinSet<()>,
 }
 
-#[derive(Default)]
-struct ConnectionWorkers<'scope>(Vec<ConnectionWorker<'scope>>);
-
-impl<'scope> ConnectionWorkers<'scope> {
-    fn push(&mut self, worker: ConnectionWorker<'scope>) {
-        self.0.push(worker);
+impl ConnectionWorkers {
+    fn is_empty(&self) -> bool {
+        self.tasks.is_empty()
     }
 
-    fn reap_finished(&mut self) -> usize {
-        let mut panicked = 0;
-        let mut index = 0;
-        while index < self.0.len() {
-            if self.0[index].task.is_finished() {
-                let worker = self.0.swap_remove(index);
-                if worker.task.join().is_err() {
-                    // A panicked worker only fails its own connection; the
-                    // accept loop must keep serving other clients.
-                    panicked += 1;
-                }
-            } else {
-                index += 1;
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
+    fn spawn(
+        &mut self,
+        control: Arc<ConnectionWorkerControl>,
+        task: impl FnOnce() + Send + 'static,
+    ) {
+        let id = self.tasks.spawn_blocking(task).id();
+        self.controls.insert(id, control);
+    }
+
+    async fn reap_next(&mut self) -> Option<bool> {
+        self.tasks
+            .join_next_with_id()
+            .await
+            .map(|outcome| self.finish_reaped(outcome))
+    }
+
+    fn try_reap_next(&mut self) -> Option<bool> {
+        self.tasks
+            .try_join_next_with_id()
+            .map(|outcome| self.finish_reaped(outcome))
+    }
+
+    fn finish_reaped(
+        &mut self,
+        outcome: std::result::Result<(tokio::task::Id, ()), tokio::task::JoinError>,
+    ) -> bool {
+        match outcome {
+            Ok((id, ())) => {
+                self.controls.remove(&id);
+                false
+            }
+            Err(error) => {
+                self.controls.remove(&error.id());
+                // A panicked worker only fails its own connection; the
+                // accept loop must keep serving other clients.
+                true
             }
         }
-        panicked
     }
 
-    fn shutdown(mut self) -> Result<()> {
-        for worker in &self.0 {
-            worker.control.shutdown();
+    fn request_shutdown(&self) {
+        for control in self.controls.values() {
+            control.shutdown();
         }
+    }
+
+    async fn shutdown(mut self) -> Result<()> {
+        self.request_shutdown();
         let mut panicked = false;
-        for worker in self.0.drain(..) {
-            panicked |= worker.task.join().is_err();
+        while let Some(outcome) = self.tasks.join_next_with_id().await {
+            panicked |= self.finish_reaped(outcome);
         }
+        self.controls.clear();
         if panicked {
             bail!("binary stage connection worker panicked during shutdown");
         }
@@ -404,11 +438,17 @@ impl<'scope> ConnectionWorkers<'scope> {
     }
 }
 
-fn finish_connection_workers(
+impl Drop for ConnectionWorkers {
+    fn drop(&mut self) {
+        self.request_shutdown();
+    }
+}
+
+async fn finish_connection_workers(
     accept_result: Result<()>,
-    connection_workers: ConnectionWorkers<'_>,
+    connection_workers: ConnectionWorkers,
 ) -> Result<()> {
-    let shutdown_result = connection_workers.shutdown();
+    let shutdown_result = connection_workers.shutdown().await;
     match (accept_result, shutdown_result) {
         (Ok(()), result) => result,
         (Err(error), Ok(())) => Err(error),
@@ -418,17 +458,111 @@ fn finish_connection_workers(
     }
 }
 
-fn run_binary_stage(
+struct PreparedBinaryStage {
+    listener: TcpListener,
+    handler: Arc<BinaryConnectionHandler>,
+    frontend_launch: public_frontend::PublicFrontendLaunch,
+    downstream_preconnector: Option<DownstreamPreconnector>,
+}
+
+struct StageShutdownGuard {
+    handler: Arc<BinaryConnectionHandler>,
+}
+
+impl Drop for StageShutdownGuard {
+    fn drop(&mut self) {
+        self.handler.prediction_return_role.shutdown();
+    }
+}
+
+async fn run_binary_stage(
     options: BinaryStageOptions,
     sessions: Option<Arc<dyn crate::stage_session::StageSessions>>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    boundary_observer: impl FnOnce(
+        Option<ActivationBoundaryDesc>,
+        Option<ActivationBoundaryDesc>,
+        Option<crate::split_dflash::SplitDFlashAttached>,
+        Option<String>,
+    ) + Send
+    + 'static,
+) -> Result<()> {
+    tokio::pin!(shutdown);
+    let (stage_shutdown_tx, stage_shutdown_rx) = watch::channel(false);
+    let stage_shutdown = ShutdownWatch::new(stage_shutdown_rx);
+    let (frontend_shutdown_tx, frontend_shutdown_rx) = watch::channel(false);
+    let frontend_shutdown = ShutdownWatch::new(frontend_shutdown_rx);
+    let prepare_handle = tokio::task::spawn_blocking(move || {
+        prepare_binary_stage(
+            options,
+            sessions,
+            stage_shutdown,
+            frontend_shutdown,
+            boundary_observer,
+        )
+    });
+    let (prepared, shutdown_fired) =
+        await_blocking_with_shutdown(prepare_handle, shutdown.as_mut(), &stage_shutdown_tx)
+            .await
+            .context("binary stage initialization task failed")?;
+    let PreparedBinaryStage {
+        listener,
+        handler,
+        frontend_launch,
+        mut downstream_preconnector,
+    } = prepared?;
+    let _stage_guard = StageShutdownGuard {
+        handler: Arc::clone(&handler),
+    };
+    if shutdown_fired {
+        let _ = frontend_shutdown_tx.send_replace(true);
+        handler.prediction_return_role.shutdown();
+        if let Some(preconnector) = downstream_preconnector.take() {
+            let _ = tokio::task::spawn_blocking(move || drop(preconnector)).await;
+        }
+        return Ok(());
+    }
+    let listener = tokio::net::TcpListener::from_std(listener)
+        .context("adopt binary stage listener into Tokio")?;
+    let mut frontend_task = public_frontend::start(frontend_launch)?;
+    let mut frontend_exit = None;
+    let stage_result = handler
+        .accept(
+            listener,
+            shutdown.as_mut(),
+            &stage_shutdown_tx,
+            &frontend_shutdown_tx,
+            &mut frontend_task,
+            &mut frontend_exit,
+        )
+        .await;
+    let _ = stage_shutdown_tx.send_replace(true);
+    let _ = frontend_shutdown_tx.send_replace(true);
+    handler.prediction_return_role.shutdown();
+    if let Some(preconnector) = downstream_preconnector.take() {
+        let _ = tokio::task::spawn_blocking(move || drop(preconnector)).await;
+    }
+    stage_result?;
+    if let Some(frontend_result) = frontend_exit {
+        frontend_result?;
+    } else if let Some(frontend) = frontend_task {
+        frontend.finish().await?;
+    }
+    Ok(())
+}
+
+fn prepare_binary_stage(
+    options: BinaryStageOptions,
+    sessions: Option<Arc<dyn crate::stage_session::StageSessions>>,
+    shutdown: ShutdownWatch,
+    frontend_shutdown: ShutdownWatch,
     boundary_observer: impl FnOnce(
         Option<ActivationBoundaryDesc>,
         Option<ActivationBoundaryDesc>,
         Option<crate::split_dflash::SplitDFlashAttached>,
         Option<String>,
     ),
-) -> Result<Option<EmbeddedFrontendTask>> {
+) -> Result<PreparedBinaryStage> {
     options.tuning.validate()?;
     let mtp_source = options.resolved_mtp_source();
     let recurrent_rollback_tokens = options.recurrent_rollback_tokens();
@@ -455,14 +589,6 @@ fn run_binary_stage(
         split_dflash,
         receipts,
     } = options;
-    // With an OpenAI frontend, a stop request closes HTTP admission first.
-    // Keep worker connections and prediction returns alive until Axum drains.
-    let shutdown_requested = shutdown;
-    let shutdown = if openai.is_some() {
-        Arc::new(AtomicBool::new(false))
-    } else {
-        shutdown_requested.clone()
-    };
     let native_mtp_enabled = native_mtp_enabled && config.native_mtp_enabled;
     // The final stage's split DFlash draft needs the target tensors it
     // borrows loaded; the stage keeps its plain config to fall back on.
@@ -562,14 +688,14 @@ fn run_binary_stage(
         split_dflash_attached,
         receipts_backend,
     );
-    let frontend_task = public_frontend::start(public_frontend::PublicFrontendLaunch {
+    let frontend_launch = public_frontend::PublicFrontendLaunch {
         config: config.clone(),
         topology: topology.clone(),
         runtime: runtime.clone(),
         iteration_scheduler: iteration_scheduler.clone(),
         telemetry: telemetry.clone(),
         prediction_returns: prediction_return_role.driver_hub(),
-        shutdown_requested: shutdown_requested.clone(),
+        shutdown_requested: frontend_shutdown,
         openai,
         continuous_batching,
         native_mtp_enabled,
@@ -579,8 +705,8 @@ fn run_binary_stage(
         downstream_wire_condition,
         l3_manager: l3_manager.clone(),
         tuning,
-    })?;
-    let _downstream_preconnector = match warm_downstream_preconnect_enabled()
+    };
+    let downstream_preconnector = match warm_downstream_preconnect_enabled()
         .then(|| {
             DownstreamPreconnector::spawn(config.clone(), warm_downstream.clone(), shutdown.clone())
         })
@@ -603,7 +729,7 @@ fn run_binary_stage(
         output_activation_width,
     );
 
-    let handler = BinaryConnectionHandler {
+    let handler = Arc::new(BinaryConnectionHandler {
         config,
         topology,
         iteration_scheduler,
@@ -624,9 +750,13 @@ fn run_binary_stage(
         downstream_connect_timeout_secs,
         native_mtp_enabled,
         last_stage_decode_batch,
-    };
-    handler.accept(&listener, frontend_task.as_ref())?;
-    Ok(frontend_task)
+    });
+    Ok(PreparedBinaryStage {
+        listener,
+        handler,
+        frontend_launch,
+        downstream_preconnector,
+    })
 }
 
 fn prepare_split_dflash_config(
@@ -790,7 +920,7 @@ struct BinaryConnectionHandler {
     kv: Option<Arc<KvStageIntegration>>,
     telemetry: Telemetry,
     warm_downstream: Arc<Mutex<Option<TcpStream>>>,
-    shutdown: Arc<AtomicBool>,
+    shutdown: ShutdownWatch,
     prediction_return_role: PredictionReturnRole,
     runtime: Arc<Mutex<crate::runtime_state::RuntimeState>>,
     session_ownership: Arc<ConnectionSessionOwnership>,
@@ -806,63 +936,112 @@ struct BinaryConnectionHandler {
     last_stage_decode_batch: Option<bool>,
 }
 
+async fn wait_embedded_frontend(frontend_task: &mut Option<EmbeddedFrontendTask>) -> Result<()> {
+    match frontend_task.as_mut() {
+        Some(frontend) => frontend.wait().await,
+        None => std::future::pending().await,
+    }
+}
+
 impl BinaryConnectionHandler {
-    fn accept(
-        &self,
-        listener: &TcpListener,
-        frontend_task: Option<&EmbeddedFrontendTask>,
-    ) -> Result<()> {
-        thread::scope(|scope| {
-            let mut connection_workers = ConnectionWorkers::default();
-            let accept_result =
-                self.accept_in_scope(scope, listener, frontend_task, &mut connection_workers);
-            self.shutdown.store(true, Ordering::SeqCst);
-            self.prediction_return_role.shutdown();
-            finish_connection_workers(accept_result, connection_workers)
-        })
+    async fn accept<F>(
+        self: &Arc<Self>,
+        listener: tokio::net::TcpListener,
+        shutdown: Pin<&mut F>,
+        stage_shutdown_tx: &watch::Sender<bool>,
+        frontend_shutdown_tx: &watch::Sender<bool>,
+        frontend_task: &mut Option<EmbeddedFrontendTask>,
+        frontend_exit: &mut Option<Result<()>>,
+    ) -> Result<()>
+    where
+        F: Future<Output = ()>,
+    {
+        let mut connection_workers = ConnectionWorkers::default();
+        let accept_result = self
+            .accept_loop(
+                &listener,
+                shutdown,
+                frontend_shutdown_tx,
+                frontend_task,
+                frontend_exit,
+                &mut connection_workers,
+            )
+            .await;
+        let _ = stage_shutdown_tx.send_replace(true);
+        self.prediction_return_role.shutdown();
+        finish_connection_workers(accept_result, connection_workers).await
     }
 
-    fn accept_in_scope<'scope, 'env>(
-        &'env self,
-        scope: &'scope thread::Scope<'scope, 'env>,
-        listener: &TcpListener,
-        frontend_task: Option<&EmbeddedFrontendTask>,
-        connection_workers: &mut ConnectionWorkers<'scope>,
-    ) -> Result<()> {
-        // Each accepted connection gets a dedicated worker thread plus a reader
+    async fn accept_loop<F>(
+        self: &Arc<Self>,
+        listener: &tokio::net::TcpListener,
+        mut shutdown: Pin<&mut F>,
+        frontend_shutdown_tx: &watch::Sender<bool>,
+        frontend_task: &mut Option<EmbeddedFrontendTask>,
+        frontend_exit: &mut Option<Result<()>>,
+        connection_workers: &mut ConnectionWorkers,
+    ) -> Result<()>
+    where
+        F: Future<Output = ()>,
+    {
+        // Each accepted connection gets a dedicated worker task plus a reader
         // thread; admit them against a bounded permit so one peer cannot
         // exhaust the process. Covers the main and the prediction-return
         // connections of every in-flight request, plus headroom.
         let connection_limit = 2 * self.max_inflight.max(1) + 8;
         let mut connection_admission = ConnectionAdmission::new(connection_limit);
-        while !self.shutdown.load(Ordering::SeqCst) {
-            if frontend_task.is_some_and(EmbeddedFrontendTask::is_finished) {
-                break;
-            }
-            let live_before = connection_workers.0.len();
-            let panicked_workers = connection_workers.reap_finished();
-            connection_admission.release(live_before.saturating_sub(connection_workers.0.len()));
-            if panicked_workers > 0 {
-                self.telemetry.emit(
-                    "stage.connection_worker_panic",
-                    BTreeMap::from([
-                        ("llama_stage.failure_contained".to_string(), json!(true)),
-                        (
-                            "llama_stage.panicked_workers".to_string(),
-                            json!(panicked_workers),
-                        ),
-                    ]),
-                );
-            }
-            let (upstream, _) = match listener.accept() {
-                Ok(conn) => conn,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(50));
-                    continue;
+        let mut shutdown_forwarded = false;
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.as_mut(), if !shutdown_forwarded => {
+                    let _ = frontend_shutdown_tx.send_replace(true);
+                    if frontend_task.is_some() {
+                        // With an OpenAI frontend, a stop request closes HTTP
+                        // admission first. Keep worker connections and
+                        // prediction returns alive until Axum drains.
+                        shutdown_forwarded = true;
+                    } else {
+                        return Ok(());
+                    }
                 }
-                Err(error) => return Err(error).context("accept binary stage connection"),
-            };
-            prepare_binary_stage_connection(&upstream)?;
+                result = wait_embedded_frontend(frontend_task), if frontend_task.is_some() => {
+                    *frontend_exit = Some(result);
+                    return Ok(());
+                }
+                reaped = connection_workers.reap_next(), if !connection_workers.is_empty() => {
+                    if let Some(panicked) = reaped {
+                        self.record_reaped_worker(&mut connection_admission, panicked);
+                    }
+                }
+                accepted = listener.accept() => {
+                    let (stream, _) = accepted.context("accept binary stage connection")?;
+                    self.admit_connection(
+                        stream,
+                        connection_limit,
+                        &mut connection_admission,
+                        connection_workers,
+                    )?;
+                }
+            }
+        }
+    }
+
+    fn admit_connection(
+        self: &Arc<Self>,
+        stream: tokio::net::TcpStream,
+        connection_limit: usize,
+        connection_admission: &mut ConnectionAdmission,
+        connection_workers: &mut ConnectionWorkers,
+    ) -> Result<()> {
+        let upstream = stream
+            .into_std()
+            .context("convert accepted binary stage connection to std socket")?;
+        prepare_binary_stage_connection(&upstream)?;
+        if !connection_admission.try_acquire() {
+            while let Some(panicked) = connection_workers.try_reap_next() {
+                self.record_reaped_worker(connection_admission, panicked);
+            }
             if !connection_admission.try_acquire() {
                 self.telemetry.emit(
                     "stage.connection_admission_rejected",
@@ -878,18 +1057,34 @@ impl BinaryConnectionHandler {
                     ]),
                 );
                 let _ = upstream.shutdown(std::net::Shutdown::Both);
-                continue;
+                return Ok(());
             }
-            connection_workers.push(self.spawn_connection(scope, upstream)?);
+        }
+        if let Err(error) = self.spawn_connection(upstream, connection_workers) {
+            connection_admission.release(1);
+            return Err(error);
         }
         Ok(())
     }
 
-    fn spawn_connection<'scope, 'env>(
-        &'env self,
-        scope: &'scope thread::Scope<'scope, 'env>,
+    fn record_reaped_worker(&self, connection_admission: &mut ConnectionAdmission, panicked: bool) {
+        connection_admission.release(1);
+        if panicked {
+            self.telemetry.emit(
+                "stage.connection_worker_panic",
+                BTreeMap::from([
+                    ("llama_stage.failure_contained".to_string(), json!(true)),
+                    ("llama_stage.panicked_workers".to_string(), json!(1)),
+                ]),
+            );
+        }
+    }
+
+    fn spawn_connection(
+        self: &Arc<Self>,
         upstream: TcpStream,
-    ) -> Result<ConnectionWorker<'scope>> {
+        connection_workers: &mut ConnectionWorkers,
+    ) -> Result<()> {
         let peer_addr = upstream.peer_addr().ok();
         tracing::debug!(
             "binary accepted connection: stage_id={} peer={peer_addr:?}",
@@ -900,19 +1095,17 @@ impl BinaryConnectionHandler {
             .track(&upstream)
             .context("track upstream binary stage connection")?;
         let task_control = worker_control.clone();
-        let task = scope.spawn(move || {
-            let result = self
+        let handler = Arc::clone(self);
+        connection_workers.spawn(worker_control, move || {
+            let result = handler
                 .run_connection(upstream, peer_addr, task_control.clone())
                 .context("binary stage connection failed");
             if let Err(error) = result {
-                self.report_connection_error(peer_addr, error);
+                handler.report_connection_error(peer_addr, error);
             }
             task_control.clear();
         });
-        Ok(ConnectionWorker {
-            control: worker_control,
-            task,
-        })
+        Ok(())
     }
 
     fn run_connection(
@@ -1060,7 +1253,7 @@ fn activation_width_from_graph(
 #[cfg(test)]
 mod shutdown_tests {
     use super::{
-        ConnectionAdmission, ConnectionWorker, ConnectionWorkerControl, ConnectionWorkers,
+        ConnectionAdmission, ConnectionWorkerControl, ConnectionWorkers,
         activation_width_from_graph, finish_connection_workers, wait_for_first_message,
     };
     use crate::test_activation::boundary_f32;
@@ -1192,39 +1385,31 @@ mod shutdown_tests {
         );
     }
 
-    #[test]
-    fn shutdown_closes_and_joins_an_active_connection_worker() {
+    #[tokio::test]
+    async fn shutdown_closes_and_joins_an_active_connection_worker() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut server, _) = listener.accept().unwrap();
         let control = Arc::new(ConnectionWorkerControl::default());
         control.track(&server).unwrap();
         let task_control = control.clone();
-        thread::scope(|scope| {
-            let task = scope.spawn(move || {
-                if let Ok(true) = task_control.wait_for_readable(&server, None) {
-                    let mut byte = [0u8; 1];
-                    let _ = server.read(&mut byte);
-                }
-                task_control.clear();
-            });
-            let mut workers = ConnectionWorkers::default();
-            workers.push(ConnectionWorker { control, task });
-
-            let (cleanup_tx, cleanup_rx) = mpsc::sync_channel(1);
-            scope.spawn(move || {
-                let _ = cleanup_tx.send(workers.shutdown());
-            });
-            cleanup_rx
-                .recv_timeout(Duration::from_secs(1))
-                .expect("active worker cleanup must complete within one second")
-                .unwrap();
+        let mut workers = ConnectionWorkers::default();
+        workers.spawn(control, move || {
+            if let Ok(true) = task_control.wait_for_readable(&server, None) {
+                let mut byte = [0u8; 1];
+                let _ = server.read(&mut byte);
+            }
+            task_control.clear();
         });
+        tokio::time::timeout(Duration::from_secs(1), workers.shutdown())
+            .await
+            .expect("active worker cleanup must complete within one second")
+            .unwrap();
         drop(client);
     }
 
-    #[test]
-    fn accept_error_still_closes_and_joins_active_connection_worker() {
+    #[tokio::test]
+    async fn accept_error_still_closes_and_joins_active_connection_worker() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut server, _) = listener.accept().unwrap();
@@ -1233,79 +1418,89 @@ mod shutdown_tests {
         let task_control = control.clone();
         let finished = Arc::new(AtomicBool::new(false));
         let task_finished = finished.clone();
-        thread::scope(|scope| {
-            let task = scope.spawn(move || {
-                if let Ok(true) = task_control.wait_for_readable(&server, None) {
-                    let mut byte = [0u8; 1];
-                    let _ = server.read(&mut byte);
-                }
-                task_control.clear();
-                task_finished.store(true, Ordering::Release);
-            });
-            let mut workers = ConnectionWorkers::default();
-            workers.push(ConnectionWorker { control, task });
-
-            let (cleanup_tx, cleanup_rx) = mpsc::sync_channel(1);
-            scope.spawn(move || {
-                let result = finish_connection_workers(Err(anyhow!("accept failed")), workers);
-                let _ = cleanup_tx.send(result);
-            });
-
-            let result = cleanup_rx
-                .recv_timeout(Duration::from_secs(1))
-                .expect("active worker cleanup must complete within one second");
-            assert!(finished.load(Ordering::Acquire));
-            let error = result.expect_err("accept failure must be returned after worker cleanup");
-            assert!(format!("{error:#}").contains("accept failed"));
+        let mut workers = ConnectionWorkers::default();
+        workers.spawn(control, move || {
+            if let Ok(true) = task_control.wait_for_readable(&server, None) {
+                let mut byte = [0u8; 1];
+                let _ = server.read(&mut byte);
+            }
+            task_control.clear();
+            task_finished.store(true, Ordering::Release);
         });
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            finish_connection_workers(Err(anyhow!("accept failed")), workers),
+        )
+        .await
+        .expect("active worker cleanup must complete within one second");
+        assert!(finished.load(Ordering::Acquire));
+        let error = result.expect_err("accept failure must be returned after worker cleanup");
+        assert!(format!("{error:#}").contains("accept failed"));
         drop(client);
     }
 
-    #[test]
-    fn reap_finished_contains_a_panicked_worker_and_keeps_reaping() {
+    #[tokio::test]
+    async fn dropping_connection_workers_signals_active_controls_to_exit() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
         let control = Arc::new(ConnectionWorkerControl::default());
-        thread::scope(|scope| {
-            let task = scope.spawn(|| panic!("connection worker exploded"));
-            let deadline = Instant::now() + Duration::from_secs(1);
-            while !task.is_finished() {
-                assert!(
-                    Instant::now() < deadline,
-                    "panicking worker thread must finish within one second"
-                );
-                thread::sleep(Duration::from_millis(5));
+        control.track(&server).unwrap();
+        let task_control = control.clone();
+        let (exited_tx, exited_rx) = tokio::sync::oneshot::channel();
+        let mut workers = ConnectionWorkers::default();
+        workers.spawn(control, move || {
+            if let Ok(true) = task_control.wait_for_readable(&server, None) {
+                let mut byte = [0u8; 1];
+                let _ = server.read(&mut byte);
             }
-            let mut workers = ConnectionWorkers::default();
-            workers.push(ConnectionWorker { control, task });
-
-            assert_eq!(
-                workers.reap_finished(),
-                1,
-                "the panicked worker must be counted, not turned into an error"
-            );
-            assert!(
-                workers.0.is_empty(),
-                "the panicked worker must still be reaped"
-            );
-            assert_eq!(workers.reap_finished(), 0);
+            task_control.clear();
+            let _ = exited_tx.send(());
         });
+
+        drop(workers);
+        tokio::time::timeout(Duration::from_secs(1), exited_rx)
+            .await
+            .expect("dropped worker pool must signal active control to exit")
+            .unwrap();
+        drop(client);
     }
 
-    #[test]
-    fn reap_finished_leaves_running_workers_alone() {
+    #[tokio::test]
+    async fn reap_next_contains_a_panicked_worker_and_keeps_reaping() {
+        let control = Arc::new(ConnectionWorkerControl::default());
+        let mut workers = ConnectionWorkers::default();
+        workers.spawn(control, || panic!("connection worker exploded"));
+
+        let panicked = tokio::time::timeout(Duration::from_secs(1), workers.reap_next())
+            .await
+            .expect("panicking worker must finish within one second");
+        assert_eq!(
+            panicked,
+            Some(true),
+            "the panicked worker must be reported as panicked, not turned into an error"
+        );
+        assert!(
+            workers.is_empty() && workers.controls.is_empty(),
+            "the panicked worker and its control entry must be reaped"
+        );
+        assert_eq!(workers.reap_next().await, None);
+    }
+
+    #[tokio::test]
+    async fn try_reap_next_leaves_running_workers_alone() {
         let (stop_tx, stop_rx) = mpsc::sync_channel::<()>(1);
         let control = Arc::new(ConnectionWorkerControl::default());
-        thread::scope(|scope| {
-            let task = scope.spawn(move || {
-                let _ = stop_rx.recv();
-            });
-            let mut workers = ConnectionWorkers::default();
-            workers.push(ConnectionWorker { control, task });
-
-            assert_eq!(workers.reap_finished(), 0);
-            assert_eq!(workers.0.len(), 1, "a running worker must not be reaped");
-            stop_tx.send(()).unwrap();
-            workers.shutdown().unwrap();
+        let mut workers = ConnectionWorkers::default();
+        workers.spawn(control, move || {
+            let _ = stop_rx.recv();
         });
+
+        assert_eq!(workers.try_reap_next(), None);
+        assert_eq!(workers.len(), 1, "a running worker must not be reaped");
+        stop_tx.send(()).unwrap();
+        workers.shutdown().await.unwrap();
     }
 
     #[test]
@@ -1561,6 +1756,7 @@ mod downstream_error_telemetry_tests {
     #[cfg(feature = "trace")]
     use crate::telemetry::{Telemetry, TelemetryLevel};
     use skippy_protocol::binary::{StageStateHeader, WireMessageKind};
+    use std::thread;
 
     /// Create the opening stage request for binary-connection tests.
     fn first_message() -> StageWireMessage {
