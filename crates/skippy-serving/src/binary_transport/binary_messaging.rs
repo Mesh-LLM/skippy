@@ -564,6 +564,7 @@ fn run_binary_stage(
     );
     let frontend_task = public_frontend::start(public_frontend::PublicFrontendLaunch {
         config: config.clone(),
+        topology: topology.clone(),
         runtime: runtime.clone(),
         iteration_scheduler: iteration_scheduler.clone(),
         telemetry: telemetry.clone(),

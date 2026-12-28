@@ -254,7 +254,11 @@ pub(super) fn should_open_upstream_prediction_return(
 #[must_use]
 pub(super) fn open_upstream_prediction_return(
     request: &EmbeddedStageZeroGeneration<'_>,
+    target: crate::binary_transport::direct_return::UpstreamReturnTarget,
 ) -> UpstreamReturnState {
+    if target == crate::binary_transport::direct_return::UpstreamReturnTarget::ReverseOnly {
+        return UpstreamReturnState::NotRequested;
+    }
     let standalone_ngram_pipelining = !request.native_mtp_enabled
         && request.speculative.ngram.is_some()
         && request.draft.is_none()

@@ -34,6 +34,30 @@ use super::stage_execution::{
     CLIENT_READY_HELLO_OPT_IN_PEEK, client_ready_hello_enabled, send_client_ready_hello_if_enabled,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UpstreamReturnTarget {
+    DirectToFinal,
+    ReverseOnly,
+}
+
+impl UpstreamReturnTarget {
+    #[must_use]
+    pub(crate) fn resolve(config: &StageConfig, topology: Option<&StageTopology>) -> Self {
+        let Some(downstream) = config.downstream.as_ref() else {
+            return Self::ReverseOnly;
+        };
+        let Some(topology) = topology else {
+            return Self::DirectToFinal;
+        };
+        let max_stage_index = topology.stages.iter().map(|stage| stage.stage_index).max();
+        if max_stage_index.is_some_and(|max| downstream.stage_index < max) {
+            Self::ReverseOnly
+        } else {
+            Self::DirectToFinal
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct PredictionReturnKey {
     request_id: u64,
@@ -2049,5 +2073,86 @@ mod tests {
             0,
             "reaped reader must close its socket"
         );
+    }
+
+    #[test]
+    fn upstream_return_target_resolves_by_topology_and_downstream() {
+        let stage_peer = |stage_index: u32| skippy_protocol::PeerConfig {
+            stage_id: format!("stage-{stage_index}"),
+            stage_index,
+            endpoint: format!("tcp://127.0.0.1:{}", 9000 + stage_index),
+            persistent_lane_marker: false,
+        };
+        let topology_for = |count: u32| StageTopology {
+            topology_id: format!("topo-{count}"),
+            model_id: "test-model".to_string(),
+            stages: (0..count)
+                .map(|stage_index| skippy_protocol::StageTopologyEntry {
+                    stage_id: format!("stage-{stage_index}"),
+                    stage_index,
+                    host: None,
+                    endpoint: format!("tcp://127.0.0.1:{}", 9000 + stage_index),
+                    layer_start: stage_index * 4,
+                    layer_end: (stage_index + 1) * 4,
+                    load_mode: skippy_protocol::LoadMode::RuntimeSlice,
+                })
+                .collect(),
+        };
+
+        let cases = [
+            (
+                "unsplit without topology",
+                StageConfig {
+                    downstream: None,
+                    ..StageConfig::default()
+                },
+                None,
+                UpstreamReturnTarget::ReverseOnly,
+            ),
+            (
+                "unsplit with topology",
+                StageConfig {
+                    downstream: None,
+                    ..StageConfig::default()
+                },
+                Some(topology_for(1)),
+                UpstreamReturnTarget::ReverseOnly,
+            ),
+            (
+                "2-stage with topology",
+                StageConfig {
+                    downstream: Some(stage_peer(1)),
+                    ..StageConfig::default()
+                },
+                Some(topology_for(2)),
+                UpstreamReturnTarget::DirectToFinal,
+            ),
+            (
+                "3-stage with topology",
+                StageConfig {
+                    downstream: Some(stage_peer(1)),
+                    ..StageConfig::default()
+                },
+                Some(topology_for(3)),
+                UpstreamReturnTarget::ReverseOnly,
+            ),
+            (
+                "2-stage without topology",
+                StageConfig {
+                    downstream: Some(stage_peer(1)),
+                    ..StageConfig::default()
+                },
+                None,
+                UpstreamReturnTarget::DirectToFinal,
+            ),
+        ];
+
+        for (label, config, topology, expected) in cases {
+            assert_eq!(
+                UpstreamReturnTarget::resolve(&config, topology.as_ref()),
+                expected,
+                "{label}"
+            );
+        }
     }
 }

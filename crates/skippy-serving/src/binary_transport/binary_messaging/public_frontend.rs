@@ -4,6 +4,7 @@ use crate::runtime_state::RuntimeState;
 
 pub(super) struct PublicFrontendLaunch {
     pub config: StageConfig,
+    pub topology: Option<skippy_protocol::StageTopology>,
     pub runtime: Arc<Mutex<RuntimeState>>,
     pub iteration_scheduler: IterationScheduler,
     pub telemetry: Telemetry,
@@ -23,6 +24,7 @@ pub(super) struct PublicFrontendLaunch {
 pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFrontendTask>> {
     let PublicFrontendLaunch {
         config,
+        topology,
         runtime,
         iteration_scheduler,
         telemetry,
@@ -54,6 +56,7 @@ pub(super) fn start(launch: PublicFrontendLaunch) -> Result<Option<EmbeddedFront
                 EmbeddedOpenAiArgs {
                     bind_addr: openai_options.bind_addr,
                     config: openai_config,
+                    topology,
                     runtime: openai_runtime,
                     model_id: openai_options.model_id,
                     default_max_tokens: openai_options.default_max_tokens,
