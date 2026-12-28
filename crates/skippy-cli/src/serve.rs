@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use skippy_api::serving::{
     ModelOpenEvent, ModelOpenEventKind, ModelOpenEvents, ModelOpenObservation,
-    ModelOpenProgressUnit,
+    ModelOpenProgressUnit, StageRuntimeLoad,
 };
 use skippy_commands::console::{self, OutputMode};
 use tokio::{process::Command, sync::oneshot, task::JoinHandle};
@@ -22,6 +22,7 @@ use tokio::{process::Command, sync::oneshot, task::JoinHandle};
 use crate::{
     cli::{ServeBinaryArgs, ServeCommandArgs, ServeOpenAiArgs, StageTransport},
     conversion, shutdown_signal,
+    startup_receipt::StartupCapture,
 };
 
 pub(crate) fn default_public_bind_addr() -> SocketAddr {
@@ -31,6 +32,7 @@ pub(crate) fn default_public_bind_addr() -> SocketAddr {
 pub async fn run(
     mut args: ServeCommandArgs,
     prepare_native: impl Future<Output = Result<()>>,
+    startup_receipt: Option<Arc<StartupCapture>>,
 ) -> Result<()> {
     validate(&args)?;
     if !args.local_models.is_empty() {
@@ -54,19 +56,36 @@ pub async fn run(
     }
     crate::model_source::resolve(&mut args.public).await?;
     if let Some(speech) = crate::speech::detect(&args)? {
+        if args.native_startup_receipt {
+            bail!("--native-startup-receipt is unavailable for Whisper serving");
+        }
         return crate::speech::serve(args, speech).await;
     }
     if crate::onnx::bundle(&args.public)?.is_some() {
+        if args.native_startup_receipt {
+            bail!("--native-startup-receipt is unavailable for ONNX serving");
+        }
         return crate::onnx::serve(args).await;
     }
     prepare_native.await?;
     match args.stage_transport {
         Some(StageTransport::Binary) => serve_binary_stage(args).await,
-        None => serve_public(args).await,
+        None => serve_public(args, startup_receipt).await,
     }
 }
 
 pub(crate) fn validate(args: &ServeCommandArgs) -> Result<()> {
+    if args.native_startup_receipt
+        && (args.stage_transport.is_some()
+            || !args.local_models.is_empty()
+            || crate::residency::options(&args.public).is_some()
+            || args.print_effective_config
+            || console::mode() != OutputMode::Jsonl)
+    {
+        bail!(
+            "--native-startup-receipt requires one eagerly loaded local model with --output jsonl"
+        );
+    }
     args.public.settings.validate_mode(args)?;
     crate::residency::validate(args)?;
     if args.local_models.is_empty() {
@@ -112,7 +131,10 @@ fn validate_public_settings(args: &ServeOpenAiArgs) -> Result<()> {
     args.settings.apply_stage(&mut stage)
 }
 
-async fn serve_public(args: ServeCommandArgs) -> Result<()> {
+async fn serve_public(
+    args: ServeCommandArgs,
+    startup_receipt: Option<Arc<StartupCapture>>,
+) -> Result<()> {
     let bind_addr = args
         .public
         .bind_addr
@@ -154,16 +176,25 @@ async fn serve_public(args: ServeCommandArgs) -> Result<()> {
     let (shutdown, shutdown_requested) = track_shutdown_request(async move {
         tokio::select! { _ = shutdown => {}, _ = stopped => {} }
     });
+    let capture_target = startup_receipt.clone();
     let server = async move {
         let (bind_addr, request) = options.into_request()?;
         let _admin = crate::kv_cache::start_admin(request.l3_manager.as_ref()).await?;
-        let served = request.load_served(draft.as_ref())?;
+        let served = if let Some(capture) = capture_target {
+            request.load_served_with_stage_observer(draft.as_ref(), |phase| match phase {
+                StageRuntimeLoad::Starting => capture.start(),
+                StageRuntimeLoad::Finished => capture.stop(),
+            })?
+        } else {
+            request.load_served(draft.as_ref())?
+        };
         served.serve_http_with_shutdown(bind_addr, shutdown).await
     };
     serve_with_readiness(
         ReadinessServer {
             future: server,
             shutdown_requested,
+            startup_receipt,
         },
         bind_addr,
         model_id,
@@ -271,6 +302,7 @@ async fn serve_binary_stage(mut args: ServeCommandArgs) -> Result<()> {
             ReadinessServer {
                 future: server,
                 shutdown_requested,
+                startup_receipt: None,
             },
             bind_addr,
             model_id,
@@ -295,6 +327,7 @@ async fn serve_binary_stage(mut args: ServeCommandArgs) -> Result<()> {
         ReadinessServer {
             future: server,
             shutdown_requested,
+            startup_receipt: None,
         },
         bind_addr,
         model_id,
@@ -328,6 +361,7 @@ pub(crate) fn apply_public_frontend_tuning(public: &ServeOpenAiArgs, stage: &mut
 pub(crate) struct ReadinessServer<F> {
     pub(crate) future: F,
     pub(crate) shutdown_requested: Arc<AtomicBool>,
+    pub(crate) startup_receipt: Option<Arc<StartupCapture>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -408,6 +442,7 @@ pub(crate) async fn serve_with_readiness(
         bail!("--bind-addr must use a fixed port so readiness can be reported");
     }
     let api_base = format!("http://{}/v1", readiness_addr(bind_addr));
+    let server_startup_receipt = server.startup_receipt;
     let shutdown_requested = server.shutdown_requested;
     console::status("🧠 Loading model and starting the API")?;
     let load_started = std::time::Instant::now();
@@ -425,6 +460,9 @@ pub(crate) async fn serve_with_readiness(
     }
     if readiness? == ReadinessOutcome::ShutdownRequested {
         return Ok(());
+    }
+    if let Some(receipt) = server_startup_receipt {
+        console::event("native_startup_receipt", &receipt.finish()?)?;
     }
     console::event(
         "ready",

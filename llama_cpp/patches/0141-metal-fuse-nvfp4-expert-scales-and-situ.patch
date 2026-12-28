@@ -1,0 +1,460 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 15:45:00 +1100
+Subject: [PATCH] metal: fuse NVFP4 expert scales and SiTU into the tensor store
+
+Scale the accumulators for per-expert NVFP4 matrices before storing the
+tile. For a merged gate/up projection with two private views feeding SiTU,
+read 32 channels from each half and write the activated result directly.
+Keep routing scratch at the end of the original allocation. Reject shared
+intermediates, unexpected strides, offsets, affine biases and aliasing.
+
+GGML_METAL_EXPERT_SITU_OFF retains the separate activation.
+GGML_METAL_EXPERT_SCALE_OFF retains both separate passes.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp       |  8 +++-
+ ggml/src/ggml-metal/ggml-metal-device.h         |  2 +-
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp       | 60 +++++++++++++++++++++++++
+ ggml/src/ggml-metal/ggml-metal-fusion.h         |  1 +
+ ggml/src/ggml-metal/ggml-metal-impl.h           |  1 +
+ ggml/src/ggml-metal/ggml-metal-ops.cpp          | 52 ++++++++++++++++++---
+ ggml/src/ggml-metal/kernels/mul_mm_tensor.metal | 43 ++++++++++++++++--
+ tests/test-metal-graph-optimize.cpp             | 50 ++++++++++++++++++++-
+ 8 files changed, 204 insertions(+), 13 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 60945c143..88ef0dbd3 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1442,7 +1442,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero(g
+     return res;
+ }
+ 
+-ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_metal_library_t lib, const ggml_tensor * op) {
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_metal_library_t lib, const ggml_tensor * op, bool scale, bool situ) {
+     char base[256];
+     char name[256];
+ 
+@@ -1466,7 +1466,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     const char * infix = use_tensor ? "_tensor" : "";
+     const char * suffix = prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
+     snprintf(base, 256, "kernel_mul_mm_id%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+-    snprintf(name, 256, "%s_bci=%d_nr1=%d", base, bc_inp, nr1);
++    snprintf(name, 256, "%s_bci=%d_nr1=%d_scale=%d_situ=%d", base, bc_inp, nr1, scale, situ);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+@@ -1474,6 +1474,10 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+ 
+         ggml_metal_cv_set_bool (cv, bc_inp, FC_MUL_MM + 0);
+         ggml_metal_cv_set_int32(cv, nr1,    FC_MUL_MM + 8);
++        if (use_tensor) {
++            ggml_metal_cv_set_bool(cv, scale, FC_MUL_MM + 9);
++            ggml_metal_cv_set_bool(cv, situ,  FC_MUL_MM + 10);
++        }
+ 
+         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index b6fe1c525..dc37f575b 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -151,7 +151,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_id     (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_map0    (ggml_metal_library_t lib, int ne02, int ne20, int nr1);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id_zero    (ggml_metal_library_t lib);
+-struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id         (ggml_metal_library_t lib, const struct ggml_tensor * op, bool scale, bool situ);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id         (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_argmax_part       (ggml_metal_library_t lib);
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index e26339fb5..2ef1fcd34 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -878,6 +878,61 @@ static bool ggml_metal_fusion_check_situ(
+     return true;
+ }
+ 
++// The two views are transparent to the encoder, but both must be private to
++// this subgraph. Validate their offsets and users before eliding the projection.
++static bool ggml_metal_fusion_check_mul_mat_id_situ(
++        const ggml_metal_fusion       * fusion,
++        const ggml_tensor * const     * nodes,
++        const ggml_cgraph             * gf,
++        const int                     * node_idxs,
++              int                       idx,
++              ggml_metal_fusion_mode    mode) {
++    const ggml_tensor * mm = nodes[0];
++    const ggml_tensor * out = nodes[9];
++    const int first = node_idxs[idx];
++    const int last = node_idxs[idx + 9];
++    if (mm->src[0]->type != GGML_TYPE_NVFP4 || mm->ne[0] % 64 != 0 ||
++        !ggml_is_contiguous(mm) || mm->ne[0] != 2*out->ne[0] ||
++        mm->ne[1] != out->ne[1] || mm->ne[2] != out->ne[2] ||
++        last - first != 11 || !ggml_metal_fusion_check_situ(fusion, nodes + 1, gf, node_idxs, idx + 1, mode)) {
++        return false;
++    }
++
++    int raw[12];
++    for (int j = 0; j < 12; ++j) {
++        raw[j] = first + j;
++    }
++    if (!ggml_can_fuse_subgraph_ext(gf, raw, 12, fusion->ops_all.data(), &last, 1)) {
++        return false;
++    }
++
++    const ggml_tensor * gate = gf->nodes[first + 1];
++    const ggml_tensor * up = gf->nodes[first + 4];
++    if (nodes[1]->src[0] != gate || (nodes[4]->src[0] != up && nodes[5]->src[0] != up) ||
++        gate->view_offs != 0 || up->view_offs != out->ne[0]*sizeof(float)) {
++        return false;
++    }
++    for (const ggml_tensor * view : {gate, up}) {
++        if (view->view_src != mm || view->src[0] != mm || view->nb[1] != mm->nb[1] || view->nb[2] != mm->nb[2]) {
++            return false;
++        }
++    }
++    // An affine offset would also change the value of a masked (-1) route.
++    for (const int j : {1, 4, 5, 8}) {
++        if (ggml_get_op_params_f32(nodes[j], 1) != 0.0f) {
++            return false;
++        }
++    }
++    if (mode == GGML_METAL_FUSION_FULL) {
++        for (const ggml_tensor * src : mm->src) {
++            if (src && ggml_metal_fusion_overlap(out, src)) {
++                return false;
++            }
++        }
++    }
++    return true;
++}
++
+ // MUL + (SUB) + MUL + ADD in either emission order: the inkling2 control() epilogue,
+ // out = (cur - forget*cur) + gain*message. both muls are independent branches, so this
+ // callback validates the whole pattern; accepted under the ulp-class basis (the M3 Ultra
+@@ -2269,6 +2324,10 @@ static const std::vector<ggml_op> ops_depth_mix_narp = { GGML_OP_RMS_NORM, GGML_
+ static const std::vector<ggml_op> ops_depth_mix_ar   = { GGML_OP_CONCAT, GGML_OP_REPEAT, GGML_OP_CONT, GGML_OP_MUL_MAT, GGML_OP_SOFT_MAX, GGML_OP_MUL_MAT };
+ static const std::vector<ggml_op> ops_depth_mix_arp  = { GGML_OP_CONCAT, GGML_OP_REPEAT, GGML_OP_CONT, GGML_OP_MUL_MAT, GGML_OP_SOFT_MAX, GGML_OP_MUL_MAT, GGML_OP_CONT };
+ static const std::vector<ggml_op> ops_depth_mix_nb = { GGML_OP_RMS_NORM, GGML_OP_CONCAT, GGML_OP_MUL_MAT, GGML_OP_CONT, GGML_OP_SOFT_MAX, GGML_OP_MUL_MAT };
++static const std::vector<ggml_op> ops_mul_mat_id_situ = {
++    GGML_OP_MUL_MAT_ID, GGML_OP_VIEW, GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_VIEW, GGML_OP_UNARY,
++    GGML_OP_SCALE, GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_MUL, GGML_OP_SCALE, GGML_OP_MUL
++};
+ static const std::vector<ggml_op> ops_situ = {
+     GGML_OP_SCALE, GGML_OP_UNARY, GGML_OP_UNARY, GGML_OP_SCALE, GGML_OP_SCALE,
+     GGML_OP_UNARY, GGML_OP_MUL, GGML_OP_SCALE, GGML_OP_MUL
+@@ -2442,6 +2501,7 @@ static const std::vector<ggml_metal_fusion> ggml_metal_fusions = {
+ 
+     { GGML_METAL_FUSION_SITU_TAIL, ops_situ_tail, {}, true, ggml_metal_fusion_check_situ_tail },
+ 
++    { GGML_METAL_FUSION_MUL_MAT_ID_SITU, ops_mul_mat_id_situ, {}, true, ggml_metal_fusion_check_mul_mat_id_situ },
+     { GGML_METAL_FUSION_SITU, ops_situ, {}, true, ggml_metal_fusion_check_situ },
+ 
+     { GGML_METAL_FUSION_CTL_BLEND, ops_ctl_blend_a, {}, true, ggml_metal_fusion_check_ctl_blend },
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.h b/ggml/src/ggml-metal/ggml-metal-fusion.h
+index 043c75f16..248edb9f7 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.h
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.h
+@@ -54,6 +54,7 @@ typedef enum ggml_metal_fusion_id {
+     GGML_METAL_FUSION_SIGMOID_MUL,  // UNARY(sigmoid) + MUL (gated output: x * sigmoid(g))
+     GGML_METAL_FUSION_MUL_SQR_SUM, // MUL + SQR + SUM_ROWS (product kept, square reduced in-kernel)
+     GGML_METAL_FUSION_SQR_SUM,     // SQR + SUM_ROWS (square reduced in-kernel)
++    GGML_METAL_FUSION_MUL_MAT_ID_SITU, // merged expert projection, per-expert scale and SiTU
+     GGML_METAL_FUSION_SITU_TAIL,  // MUL + SCALE + MUL (SiTU epilogue: act*sig * lb*tanh_up)
+     GGML_METAL_FUSION_SITU,        // SCALE+TANH+SIGMOID+SCALE+SCALE+TANH+MUL+SCALE+MUL (full SiTU MoE activation)
+     GGML_METAL_FUSION_CTL_BLEND,    // MUL + (SUB) + MUL + ADD (gated control blend, either emission order)
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+index 95913cc18..b881cabcd 100644
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -677,6 +677,7 @@ typedef struct {
+     int32_t  ne1;
+     int16_t  r2;
+     int16_t  r3;
++    float    s0, b0, s1, b1;
+ } ggml_metal_kargs_mul_mm_id;
+ 
+ typedef struct {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index c5dac0f67..89024b212 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -509,7 +509,6 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+         case GGML_OP_MUL_MAT_ID:
+             {
+                 n_fuse = ggml_metal_op_mul_mat_id(ctx, idx);
+-                ggml_metal_op_mul_mat_scale(ctx, idx);
+             } break;
+         case GGML_OP_GET_ROWS:
+             {
+@@ -3400,6 +3399,8 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+     const uint32_t r2 = 1;
+     const uint32_t r3 = 1;
+ 
++    int n_fuse = 1;
++    bool scale_in_store = false;
+     const bool use_mma = ggml_metal_op_mul_mat_id_use_mma(op);
+ 
+     if (use_mma) {
+@@ -3544,6 +3545,38 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+         ggml_metal_buffer_id bid_ids = bid_tpe;
+         bid_ids.offs += ggml_metal_op_mul_mat_id_extra_tpe(op);
++        // Keep the routing scratch after the original, full-width allocation.
++        // Only the final store and the masked-row clear target the smaller output.
++        const ggml_tensor * scale = ggml_get_src_scale(op, 0);
++        static const bool scale_off = getenv("GGML_METAL_EXPERT_SCALE_OFF") != nullptr;
++        static const bool situ_off = getenv("GGML_METAL_EXPERT_SITU_OFF") != nullptr;
++        scale_in_store = !scale_off && ctx->use_fusion() && props_dev->has_tensor &&
++            op->src[0]->type == GGML_TYPE_NVFP4 && op->src[1]->type == GGML_TYPE_F32 &&
++            ggml_prec_get_src(op, 1) != GGML_PREC_F32 && scale && scale->type == GGML_TYPE_F32 &&
++            ggml_is_vector(scale) && scale->ne[0] == ne02 && ggml_is_contiguous(scale);
++
++        ggml_tensor * dst = op;
++        float s0 = 0, b0 = 0, s1 = 0, b1 = 0;
++        if (scale_in_store && !situ_off) {
++            int n;
++            const auto * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
++            if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_MUL_MAT_ID_SITU) {
++                ggml_tensor * out = ctx->node(idx + n - 1);
++                const auto bid_out = ggml_metal_get_buffer_id(out);
++                if (bid_out.metal != bid_tpe.metal || bid_out.offs + ggml_nbytes(out) <= bid_tpe.offs ||
++                        bid_out.offs >= bid_ids.offs + ggml_metal_op_mul_mat_id_extra_ids(op)) {
++                    const bool up_first = ctx->node(idx + 4)->src[0]->op == GGML_OP_VIEW;
++                    s0 = ggml_get_op_params_f32(ctx->node(idx + 1), 0);
++                    b0 = ggml_get_op_params_f32(ctx->node(idx + (up_first ? 5 : 4)), 0);
++                    s1 = ggml_get_op_params_f32(ctx->node(idx + (up_first ? 4 : 5)), 0);
++                    b1 = ggml_get_op_params_f32(ctx->node(idx + 8), 0);
++                    dst = out;
++                    bid_dst = bid_out;
++                    n_fuse = n;
++                    ctx->count_fusions(fusion);
++                }
++            }
++        }
+ 
+         {
+             ggml_metal_kargs_mul_mm_id_map0 args = {
+@@ -3581,9 +3614,9 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         // zero the rows that no expert owns - disjoint from what kernel_mul_mm_id writes
+         {
+             ggml_metal_kargs_mul_mm_id_zero args = {
+-                /*.ne0  =*/ ne0,
+-                /*.nb1  =*/ nb1,
+-                /*.nb2  =*/ nb2,
++                /*.ne0  =*/ (int32_t) dst->ne[0],
++                /*.nb1  =*/ dst->nb[1],
++                /*.nb2  =*/ dst->nb[2],
+                 /*.nb21 =*/ nb21,
+             };
+ 
+@@ -3601,7 +3634,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_op_concurrency_reset(ctx);
+ 
+         {
+-            auto pipeline = ggml_metal_library_get_pipeline_mul_mm_id(lib, op);
++            auto pipeline = ggml_metal_library_get_pipeline_mul_mm_id(lib, op, scale_in_store, dst != op);
+ 
+             ggml_metal_kargs_mul_mm_id args = {
+                 /*.ne00  =*/ ne00,
+@@ -3619,6 +3652,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+                 /*.ne1   =*/ ne1,
+                 /*.r2    =*/ r2,
+                 /*.r3    =*/ r3,
++                s0, b0, s1, b1,
+             };
+ 
+             ggml_metal_encoder_set_pipeline(enc, pipeline);
+@@ -3628,6 +3662,9 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+             ggml_metal_encoder_set_buffer  (enc, bid_tpe,  3);
+             ggml_metal_encoder_set_buffer  (enc, bid_ids,  4);
+             ggml_metal_encoder_set_buffer  (enc, bid_dst,  5);
++            if (scale_in_store) {
++                ggml_metal_encoder_set_buffer(enc, ggml_metal_get_buffer_id(scale), 6);
++            }
+ 
+             const size_t smem = pipeline.smem;
+ 
+@@ -3697,7 +3734,10 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         }
+     }
+ 
+-    return 1;
++    if (!scale_in_store) {
++        ggml_metal_op_mul_mat_scale(ctx, idx);
++    }
++    return n_fuse;
+ }
+ 
+ int ggml_metal_op_add_id(ggml_metal_op_t ctx, int idx) {
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 4f0e9d262..e6f8b5183 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -11,6 +11,8 @@ constant short   FC_mul_mm_r2           [[function_constant(FC_MUL_MM + 4)]];
+ constant short   FC_mul_mm_r3           [[function_constant(FC_MUL_MM + 5)]];
+ constant int32_t FC_mul_mm_id_map0_ne02 [[function_constant(FC_MUL_MM + 7)]];
+ constant int32_t FC_mul_mm_id_nr1       [[function_constant(FC_MUL_MM + 8)]];
++constant bool    FC_mul_mm_id_scale     [[function_constant(FC_MUL_MM + 9)]];
++constant bool    FC_mul_mm_id_situ      [[function_constant(FC_MUL_MM + 10)]];
+ 
+ // each block_q contains 16*nl weights
+ template<
+@@ -161,6 +163,7 @@ static inline void kernel_mul_mm_id_tensor_impl(
+         device const char * htpe,
+         device const char * hids,
+         device       char * dst,
++        device const float * scales,
+         threadgroup  char * shmem,
+         uint3  tgpig,
+         ushort tiitg,
+@@ -185,7 +188,8 @@ static inline void kernel_mul_mm_id_tensor_impl(
+     threadgroup float * sc = (threadgroup float *)(shmem);
+ 
+     const int tile = tgpig.x; // entry tile, described by the prepass
+-    const int r0   = tgpig.y*NR0;
++    // A paired tile covers 32 output channels from each half of the merged projection.
++    const int r0 = tgpig.y*(FC_mul_mm_id_situ ? NR0/2 : NR0);
+ 
+     device const uint32_t * tpe_u32 = (device const uint32_t *) (htpe);
+     device const int32_t  * ids_i32 = (device const int32_t  *) (hids);
+@@ -240,7 +244,8 @@ static inline void kernel_mul_mm_id_tensor_impl(
+ 
+     short il = il0;
+ 
+-    device const block_q * x = (device const block_q *)(src0 + args.nb01*(r0 + lr0) + offset0) + offset1;
++    const int row0 = r0 + (FC_mul_mm_id_situ ? lr0%(NR0/2) + (lr0/(NR0/2))*(args.ne0/2) : lr0);
++    device const block_q * x = (device const block_q *)(src0 + args.nb01*row0 + offset0) + offset1;
+ 
+     device const T1 * y[NY];
+     FOR_UNROLL (short q = 0; q < NY; ++q) {
+@@ -356,6 +361,20 @@ static inline void kernel_mul_mm_id_tensor_impl(
+         }
+     }
+ 
++    // Round each scaled projection to float before applying the SiTU input
++    // multipliers. Combining the two scales can change the down projection.
++    if (FC_mul_mm_id_scale) {
++        const float scale = scales[im];
++        FOR_UNROLL (short i = 0; i < cT0.get_capacity(); ++i) {
++            if (cT0.is_valid_element(i)) {
++                cT0[i] *= scale;
++                if (has_1) { cT1[i] *= scale; }
++                if (has_2) { cT2[i] *= scale; }
++                if (has_3) { cT3[i] *= scale; }
++            }
++        }
++    }
++
+     // block is smaller than 64xNR1, we should avoid writing data outside of the matrix
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+@@ -377,6 +396,23 @@ static inline void kernel_mul_mm_id_tensor_impl(
+ 
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
++    if (FC_mul_mm_id_situ) {
++        // Eight lanes write one row. Keep the same float4 operations as kernel_situ_f32_4.
++        const short i = tiitg % 8;
++        for (short j = tiitg/8; j < nr1; j += 16) {
++            const int id = ids_i32[idb + j];
++            threadgroup const float4 * c = (threadgroup const float4 *) (sc + j*NR0);
++            const float4 g = c[i];
++            const float4 u = c[i + 8];
++            const float4 a = args.b0 * precise::tanh(args.s0 * g);
++            const float4 s = 1 / (1 + exp(-g));
++            const float4 v = args.b1 * precise::tanh(args.s1 * u);
++            device float * row = (device float *) dst + (uint64_t) id*(args.ne0/2) + r0;
++            ((device float4 *) row)[i] = (a * s) * v;
++        }
++        return;
++    }
++
+     for (short j = sgitg; j < nr1; j += 4) {
+         const int id = ids_i32[idb + j];
+ 
+@@ -409,13 +445,14 @@ kernel void kernel_mul_mm_id_tensor(
+         device const char * htpe,
+         device const char * hids,
+         device       char * dst,
++        device const float * scales,
+         threadgroup  char * shmem [[threadgroup(0)]],
+         uint3  tgpig[[threadgroup_position_in_grid]],
+         ushort tiitg[[thread_index_in_threadgroup]],
+         ushort tiisg[[thread_index_in_simdgroup]],
+         ushort sgitg[[simdgroup_index_in_threadgroup]]) {
+ #define FWD_TMPL S0, S1, block_q, nl, dequantize_func, T0, T1
+-#define FWD_ARGS args, src0, src1, htpe, hids, dst, shmem, tgpig, tiitg, tiisg, sgitg
++#define FWD_ARGS args, src0, src1, htpe, hids, dst, scales, shmem, tgpig, tiitg, tiisg, sgitg
+     switch (FC_mul_mm_id_nr1) {
+         case  8: kernel_mul_mm_id_tensor_impl<FWD_TMPL,  8>(FWD_ARGS); break;
+         case 16: kernel_mul_mm_id_tensor_impl<FWD_TMPL, 16>(FWD_ARGS); break;
+diff --git a/tests/test-metal-graph-optimize.cpp b/tests/test-metal-graph-optimize.cpp
+index c46987b12..e080f624a 100644
+--- a/tests/test-metal-graph-optimize.cpp
++++ b/tests/test-metal-graph-optimize.cpp
+@@ -273,13 +273,61 @@ static bool check_chained_pack_reader() {
+     return report_reader("reader of a chained MUL_MAT+ADD sum", packed, after);
+ }
+ 
++// The two halves of a merged projection can only disappear when the activation
++// is their sole reader. Keep the raw view nodes in the same order as a prefill.
++static bool check_expert_situ() {
++    ggml_context * ctx = graph_ctx();
++    ggml_tensor * w = ggml_new_tensor_3d(ctx, GGML_TYPE_NVFP4, 64, 128, 8);
++    ggml_tensor * x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 64, 1, 128);
++    ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 4, 128);
++    ggml_tensor * scales = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 8);
++    ggml_tensor * mm = ggml_mul_mat_id_ext(ctx, w, x, ids, scales, nullptr);
++    ggml_tensor * gate = ggml_view_3d(ctx, mm, 64, 4, 128, mm->nb[1], mm->nb[2], 0);
++    ggml_tensor * up = ggml_view_3d(ctx, mm, 64, 4, 128, mm->nb[1], mm->nb[2], 64*sizeof(float));
++    ggml_tensor * g = ggml_scale(ctx, gate, 0.25f);
++    ggml_tensor * sig = ggml_sigmoid(ctx, gate);
++    ggml_tensor * t = ggml_tanh(ctx, g);
++    ggml_tensor * u = ggml_scale(ctx, up, 0.04f);
++    ggml_tensor * a = ggml_scale(ctx, t, 4.0f);
++    ggml_tensor * v = ggml_tanh(ctx, u);
++    ggml_tensor * m = ggml_mul(ctx, a, sig);
++    ggml_tensor * b = ggml_scale(ctx, v, 25.0f);
++    ggml_tensor * out = ggml_mul(ctx, m, b);
++    ggml_cgraph * graph = ggml_new_graph(ctx);
++    expand_all(graph, { mm, gate, g, sig, up, t, u, a, v, m, b, out });
++
++    const auto matches = [&]() {
++        const int idxs[] = { 0, 2, 3, 5, 6, 7, 8, 9, 10, 11 };
++        int n = 0;
++        const auto * f = ggml_metal_fusion_next(graph, idxs, 10, 0, GGML_METAL_FUSION_STRUCTURAL, &n);
++        return f && ggml_metal_fusion_get_id(f) == GGML_METAL_FUSION_MUL_MAT_ID_SITU && n == 10;
++    };
++
++    bool ok = matches();
++    up->view_offs = 0;
++    ok &= !matches();
++    up->view_offs = 64*sizeof(float);
++    ggml_set_op_params_f32(g, 1, 1.0f);
++    ok &= !matches();
++    ggml_set_op_params_f32(g, 1, 0.0f);
++    ggml_set_output(mm);
++    ok &= !matches();
++    mm->flags &= ~GGML_TENSOR_FLAG_OUTPUT;
++    ok &= matches();
++    ggml_build_forward_expand(graph, ggml_scale(ctx, gate, 2.0f));
++    ok &= !matches();
++    ggml_free(ctx);
++    std::printf("expert SiTU with private, aligned gate and up views: %s\n", ok ? "OK" : "FAIL");
++    return ok;
++}
++
+ int main() {
+     const std::vector<device_case> devices = {
+         { "native simdgroup matrices",       true,  true },
+         { "probed or no simdgroup matrices", false, true },
+     };
+     const int failures = run_pack_cases(devices) + (check_chained_pack_reader() ? 0 : 1) + run_row_independent_pack_cases() +
+-        (check_encoder_skips_weight_residual() ? 0 : 1);
++        (check_encoder_skips_weight_residual() ? 0 : 1) + (check_expert_situ() ? 0 : 1);
+ 
+     return failures == 0 ? 0 : 1;
+ }
