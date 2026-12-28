@@ -118,7 +118,7 @@ pub(super) fn finish(
     pending_calls: &[Value],
     chat: &Value,
 ) -> Result<Value, InferenceError> {
-    if let Some(error) = chat.get("error") {
+    if let Some(error) = chat.get("error").filter(|error| !error.is_null()) {
         let message = error
             .get("message")
             .and_then(Value::as_str)
@@ -880,5 +880,29 @@ mod tests {
             "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}
         }));
         assert_eq!(wrapped["error"]["code"], "upstream_response_invalid");
+    }
+
+    #[test]
+    fn a_null_error_keeps_a_good_summary_and_any_other_error_rejects_it() {
+        let mut body = json!({"model":"m","input":"remember"});
+        let turn =
+            ResponsesTurn::prepare_compact(&mut body, ResponseContinuation::disabled()).unwrap();
+        for error in [
+            json!({"message":"unavailable"}),
+            json!("unavailable"),
+            json!({}),
+        ] {
+            let mut chat = chat("summary");
+            chat["error"] = error;
+            let rejected = turn.try_finish_chat_completion(&chat).unwrap_err();
+            assert_eq!(
+                rejected.body().error.code.as_deref(),
+                Some("upstream_response_error")
+            );
+        }
+        let mut chat = chat("summary");
+        chat["error"] = Value::Null;
+        let compacted = turn.try_finish_chat_completion(&chat).unwrap();
+        assert_eq!(compacted["object"], "response.compaction");
     }
 }

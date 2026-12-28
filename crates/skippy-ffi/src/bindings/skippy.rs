@@ -6,7 +6,7 @@
 
 pub const SKIPPY_ABI_VERSION_MAJOR: u32 = 0;
 pub const SKIPPY_ABI_VERSION_MINOR: u32 = 2;
-pub const SKIPPY_ABI_VERSION_PATCH: u32 = 1;
+pub const SKIPPY_ABI_VERSION_PATCH: u32 = 2;
 pub const SKIPPY_ACTIVATION_FRAME_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_IDENTITY_BYTES: u32 = 32;
@@ -1416,7 +1416,7 @@ unsafe extern "C" {
     pub fn skippy_model_kv_pool_cells(model: *const skippy_model) -> u32;
 }
 unsafe extern "C" {
-    #[doc = " @brief Reads used and total cells of a single unified attention pool, including resident prefixes.\n Returns false when the model has no single shared pool. Serialize this read with inference\n and all other operations that mutate the model's attention memory."]
+    #[doc = " @brief Reads aggregate used and total cells across the model's unified attention pools.\n Includes resident prefixes. Returns false when no shared attention pool is available.\n Serialize this read with any operation that mutates the model's attention memory."]
     pub fn skippy_model_shared_kv_usage(
         model: *const skippy_model,
         used: *mut u64,
@@ -3062,4 +3062,5 @@ pub const skippy_ffi_bridge_feature_laya_decisions: u64 = 1099511627776;
 pub const skippy_ffi_bridge_feature_speech_recognition: u64 = 2199023255552;
 pub const skippy_ffi_bridge_feature_clef_decisions: u64 = 4398046511104;
 pub const skippy_ffi_bridge_feature_native_tracing: u64 = 8796093022208;
+pub const skippy_ffi_bridge_feature_turbo4_kv: u64 = 17592186044416;
 pub const skippy_ffi_bridge_activation_part_optional: u32 = 1;

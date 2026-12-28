@@ -11,6 +11,7 @@ use std::time::Instant;
 use crate::frontend::util::openai_backend_error;
 
 mod dflash;
+pub(super) mod draft_cache;
 mod recurrent_rollback;
 mod standalone;
 mod suffix;
@@ -241,8 +242,8 @@ impl SpeculativeDecodeConfig {
         {
             bail!("draft acceptance threshold and split probability must be within 0.0..=1.0");
         }
-        skippy_runtime::parse_cache_type(&self.draft_cache_type_k)?;
-        skippy_runtime::parse_cache_type(&self.draft_cache_type_v)?;
+        draft_cache::parse_type(&self.draft_cache_type_k)?;
+        draft_cache::parse_type(&self.draft_cache_type_v)?;
         if self.verify_window.runahead_max_tokens > MAX_VERIFY_WINDOW_RUNAHEAD_TOKENS {
             bail!(
                 "verify window runahead_max_tokens must not exceed {MAX_VERIFY_WINDOW_RUNAHEAD_TOKENS}"
@@ -659,6 +660,8 @@ pub(super) struct InferenceSpeculativeStats {
     pub(super) primary_verify_forward_activation_bytes: usize,
     pub(super) draft_reset_ms: f64,
     pub(super) draft_propose_ms: f64,
+    /// DFlash blocks drafted, whether or not any of a block was verified.
+    pub(super) draft_blocks: usize,
     pub(super) adaptive_window_start: usize,
     pub(super) adaptive_window_final: usize,
     pub(super) adaptive_window_max: usize,
@@ -871,6 +874,16 @@ fn elapsed_us(started: Instant) -> u64 {
 impl InferenceSpeculativeStats {
     pub(super) fn insert_response_timings(&self, timings: &mut BTreeMap<String, Value>) {
         timings.insert("speculative_windows".to_string(), json!(self.windows));
+        if self.draft_blocks > 0 {
+            timings.insert(
+                "speculative_draft_blocks".to_string(),
+                json!(self.draft_blocks),
+            );
+            timings.insert(
+                "speculative_draft_propose_ms".to_string(),
+                json!(self.draft_propose_ms),
+            );
+        }
         timings.insert(
             "speculative_fallback_draft_proposals".to_string(),
             json!(self.fallback_draft_proposals),

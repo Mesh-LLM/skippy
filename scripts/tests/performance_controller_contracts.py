@@ -19,6 +19,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "inference-performance.py"
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("os.environ", GITHUB_RUN_ID="local", GITHUB_RUN_ATTEMPT="1"))
         self.functions = run_path(str(SCRIPT))
         self.directory = self.enterContext(TemporaryDirectory())
         self.root = Path(self.directory)
