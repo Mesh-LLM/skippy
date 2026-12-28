@@ -229,7 +229,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "cache",
         "kv_cache.codec",
         Kind::Text,
-        "Durable representation: native or experimental cachegen",
+        "Durable representation: native KV pages, or the lossy experimental cachegen or turboquant archive",
     ),
     option(
         "prefix-cache-budget",

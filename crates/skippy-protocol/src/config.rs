@@ -901,8 +901,8 @@ pub enum StageKvCacheMode {
 }
 
 /// Durable KV representation used below the in-process exact-state cache.
-/// CacheGen is opt-in until every backend/dtype combination clears its
-/// hardware quality and latency gate.
+/// CacheGen and TurboQuant are opt-in: both store a lossy approximation of
+/// the KV page, so each gets its own exact-state identity namespace.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StageKvCacheCodec {
@@ -910,6 +910,9 @@ pub enum StageKvCacheCodec {
     Native,
     #[serde(rename = "cachegen")]
     CacheGen,
+    /// Q8_0 keys and 4-bit rotated values, encoded and decoded on the host.
+    #[serde(rename = "turboquant")]
+    TurboQuant,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

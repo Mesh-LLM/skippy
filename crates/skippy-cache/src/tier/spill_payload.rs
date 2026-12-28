@@ -3,7 +3,8 @@ use std::borrow::Cow;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::CacheGenKvPayload;
+use super::KvArchivePayload;
+use crate::l3::KvArchiveCodec;
 use crate::payload::{ExactStatePayload, ExactStatePayloadKind};
 
 pub(super) struct SpillPayload<'a> {
@@ -16,7 +17,7 @@ pub(super) struct SpillPayload<'a> {
 impl<'a> SpillPayload<'a> {
     pub(super) fn new(
         payload: &'a ExactStatePayload,
-        cachegen: Option<&mut CacheGenKvPayload>,
+        archive: Option<&mut KvArchivePayload>,
         descriptor: Option<&str>,
     ) -> Result<Self> {
         ensure!(
@@ -40,10 +41,10 @@ impl<'a> SpillPayload<'a> {
             }
         };
         let decoded_kv_bytes = kv.len() as u64;
-        let kv = if let Some(cachegen) = cachegen {
-            validate_cachegen(payload.kind(), cachegen, decoded_kv_bytes, descriptor)?;
+        let kv = if let Some(archive) = archive {
+            validate_archive(payload.kind(), archive, decoded_kv_bytes, descriptor)?;
             drop(kv);
-            Cow::Owned(std::mem::take(&mut cachegen.archive))
+            Cow::Owned(std::mem::take(&mut archive.archive))
         } else {
             kv
         };
@@ -109,9 +110,12 @@ impl<'a> SpillPayload<'a> {
     }
 }
 
-fn validate_cachegen(
+/// Check that an archive can stand in for the payload's KV page before any
+/// of its bytes reach the store: it decodes to exactly the KV bytes being
+/// replaced, carries a calibration, and is structurally valid for its codec.
+fn validate_archive(
     kind: ExactStatePayloadKind,
-    archive: &CacheGenKvPayload,
+    archive: &KvArchivePayload,
     decoded_bytes: u64,
     descriptor: Option<&str>,
 ) -> Result<()> {
@@ -121,13 +125,24 @@ fn validate_cachegen(
         || archive.calibration_digest.is_empty()
         || descriptor.is_none_or(str::is_empty)
     {
-        bail!("invalid CacheGen spill: archive, descriptor, and decoded KV length are required");
+        bail!(
+            "invalid {} spill: archive, descriptor, and decoded KV length are required",
+            archive.codec.as_str()
+        );
     }
-    let decoded_len =
-        usize::try_from(archive.decoded_len).context("CacheGen decoded KV length exceeds usize")?;
-    crate::cachegen::archive::validate_archive(&archive.archive, decoded_len)
-        .context("invalid CacheGen archive supplied for L3 spill")?;
-    Ok(())
+    let decoded_len = usize::try_from(archive.decoded_len)
+        .with_context(|| format!("{} decoded KV length exceeds usize", archive.codec.as_str()))?;
+    match archive.codec {
+        KvArchiveCodec::CacheGen => {
+            crate::cachegen::archive::validate_archive(&archive.archive, decoded_len)
+                .map(|_| ())
+                .context("invalid CacheGen archive supplied for L3 spill")
+        }
+        KvArchiveCodec::TurboQuant => {
+            crate::turboquant::validate_archive(&archive.archive, decoded_len)
+                .context("invalid TurboQuant archive supplied for L3 spill")
+        }
+    }
 }
 
 #[cfg(test)]
