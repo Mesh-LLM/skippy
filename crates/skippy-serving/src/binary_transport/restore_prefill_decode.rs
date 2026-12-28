@@ -72,13 +72,13 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
     activation_width: i32,
     control_started: Instant,
     mut control_stats: StageReplyStats,
-    prediction_return_sinks: &PredictionReturnSinks,
+    prediction_return_sinks: Option<&PredictionReturnSinks>,
     prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
     downstream_connect_timeout_secs: u64,
     native_mtp_enabled: bool,
 ) -> Result<()> {
     let has_downstream = downstream.is_some();
-    if !has_downstream {
+    if !has_downstream && let Some(prediction_return_sinks) = prediction_return_sinks {
         configure_prediction_return_stream(
             config,
             topology,

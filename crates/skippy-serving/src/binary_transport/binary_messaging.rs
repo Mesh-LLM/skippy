@@ -13,7 +13,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -358,16 +358,16 @@ impl ConnectionWorkerControl {
     }
 }
 
-struct ConnectionWorker {
+struct ConnectionWorker<'scope> {
     control: Arc<ConnectionWorkerControl>,
-    task: JoinHandle<()>,
+    task: thread::ScopedJoinHandle<'scope, ()>,
 }
 
 #[derive(Default)]
-struct ConnectionWorkers(Vec<ConnectionWorker>);
+struct ConnectionWorkers<'scope>(Vec<ConnectionWorker<'scope>>);
 
-impl ConnectionWorkers {
-    fn push(&mut self, worker: ConnectionWorker) {
+impl<'scope> ConnectionWorkers<'scope> {
+    fn push(&mut self, worker: ConnectionWorker<'scope>) {
         self.0.push(worker);
     }
 
@@ -406,7 +406,7 @@ impl ConnectionWorkers {
 
 fn finish_connection_workers(
     accept_result: Result<()>,
-    connection_workers: ConnectionWorkers,
+    connection_workers: ConnectionWorkers<'_>,
 ) -> Result<()> {
     let shutdown_result = connection_workers.shutdown();
     match (accept_result, shutdown_result) {
@@ -547,8 +547,7 @@ fn run_binary_stage(
     )
     .map_err(|error| anyhow!("create binary iteration scheduler: {error}"))?;
     let kv = select_binary_stage_kv(&config, &runtime, l3_manager.clone(), &telemetry)?;
-    let prediction_returns = Arc::new(PredictionReturnHub::default());
-    let prediction_return_sinks = Arc::new(PredictionReturnSinks::default());
+    let prediction_return_role = PredictionReturnRole::for_stage(&config);
     // Connections may outnumber native lanes. Reserve each logical session
     // globally before its first runtime operation, without holding the runtime
     // lock while another connection finishes and releases its lane.
@@ -568,7 +567,7 @@ fn run_binary_stage(
         runtime: runtime.clone(),
         iteration_scheduler: iteration_scheduler.clone(),
         telemetry: telemetry.clone(),
-        prediction_returns: prediction_returns.clone(),
+        prediction_returns: prediction_return_role.driver_hub(),
         shutdown_requested: shutdown_requested.clone(),
         openai,
         continuous_batching,
@@ -604,8 +603,7 @@ fn run_binary_stage(
         telemetry,
         warm_downstream,
         shutdown,
-        prediction_returns,
-        prediction_return_sinks,
+        prediction_return_role,
         runtime,
         session_ownership,
         sessions,
@@ -619,10 +617,7 @@ fn run_binary_stage(
         native_mtp_enabled,
         last_stage_decode_batch,
     };
-    let mut connection_workers = ConnectionWorkers::default();
-    let accept_result = handler.accept(&listener, frontend_task.as_ref(), &mut connection_workers);
-    handler.shutdown.store(true, Ordering::SeqCst);
-    finish_connection_workers(accept_result, connection_workers)?;
+    handler.accept(&listener, frontend_task.as_ref())?;
     Ok(frontend_task)
 }
 
@@ -724,7 +719,56 @@ fn prewarm_binary_stage(
     Ok(())
 }
 
-#[derive(Clone)]
+pub(crate) enum PredictionReturnRole {
+    Driver(Arc<PredictionReturnHub>),
+    Intermediate,
+    FinalStage(PredictionReturnSinks),
+}
+
+impl PredictionReturnRole {
+    #[must_use]
+    pub(crate) fn for_stage(config: &StageConfig) -> Self {
+        if config.stage_index == 0 {
+            Self::Driver(Arc::new(PredictionReturnHub::default()))
+        } else if config.downstream.is_some() {
+            Self::Intermediate
+        } else {
+            Self::FinalStage(PredictionReturnSinks::default())
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn driver_hub(&self) -> Option<Arc<PredictionReturnHub>> {
+        match self {
+            Self::Driver(hub) => Some(hub.clone()),
+            Self::Intermediate | Self::FinalStage(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn final_stage_sinks(&self) -> Option<&PredictionReturnSinks> {
+        match self {
+            Self::FinalStage(sinks) => Some(sinks),
+            Self::Driver(_) | Self::Intermediate => None,
+        }
+    }
+
+    pub(crate) fn handle_prediction_return_open(
+        &self,
+        first_message: StageWireMessage,
+        upstream: TcpStream,
+    ) -> Result<()> {
+        match self {
+            Self::Driver(hub) => hub.handle_return_connection(first_message, upstream),
+            Self::Intermediate => {
+                let _ = upstream.shutdown(std::net::Shutdown::Both);
+                Ok(())
+            }
+            Self::FinalStage(sinks) => sinks.insert_opened_sink(first_message, upstream),
+        }
+    }
+}
+
 struct BinaryConnectionHandler {
     config: StageConfig,
     topology: Option<skippy_protocol::StageTopology>,
@@ -733,8 +777,7 @@ struct BinaryConnectionHandler {
     telemetry: Telemetry,
     warm_downstream: Arc<Mutex<Option<TcpStream>>>,
     shutdown: Arc<AtomicBool>,
-    prediction_returns: Arc<PredictionReturnHub>,
-    prediction_return_sinks: Arc<PredictionReturnSinks>,
+    prediction_return_role: PredictionReturnRole,
     runtime: Arc<Mutex<crate::runtime_state::RuntimeState>>,
     session_ownership: Arc<ConnectionSessionOwnership>,
     sessions: Option<Arc<dyn crate::stage_session::StageSessions>>,
@@ -754,7 +797,22 @@ impl BinaryConnectionHandler {
         &self,
         listener: &TcpListener,
         frontend_task: Option<&EmbeddedFrontendTask>,
-        connection_workers: &mut ConnectionWorkers,
+    ) -> Result<()> {
+        thread::scope(|scope| {
+            let mut connection_workers = ConnectionWorkers::default();
+            let accept_result =
+                self.accept_in_scope(scope, listener, frontend_task, &mut connection_workers);
+            self.shutdown.store(true, Ordering::SeqCst);
+            finish_connection_workers(accept_result, connection_workers)
+        })
+    }
+
+    fn accept_in_scope<'scope, 'env>(
+        &'env self,
+        scope: &'scope thread::Scope<'scope, 'env>,
+        listener: &TcpListener,
+        frontend_task: Option<&EmbeddedFrontendTask>,
+        connection_workers: &mut ConnectionWorkers<'scope>,
     ) -> Result<()> {
         // Each accepted connection gets a dedicated worker thread plus a reader
         // thread; admit them against a bounded permit so one peer cannot
@@ -807,12 +865,16 @@ impl BinaryConnectionHandler {
                 let _ = upstream.shutdown(std::net::Shutdown::Both);
                 continue;
             }
-            connection_workers.push(self.spawn_connection(upstream)?);
+            connection_workers.push(self.spawn_connection(scope, upstream)?);
         }
         Ok(())
     }
 
-    fn spawn_connection(&self, upstream: TcpStream) -> Result<ConnectionWorker> {
+    fn spawn_connection<'scope, 'env>(
+        &'env self,
+        scope: &'scope thread::Scope<'scope, 'env>,
+        upstream: TcpStream,
+    ) -> Result<ConnectionWorker<'scope>> {
         let peer_addr = upstream.peer_addr().ok();
         tracing::debug!(
             "binary accepted connection: stage_id={} peer={peer_addr:?}",
@@ -823,13 +885,12 @@ impl BinaryConnectionHandler {
             .track(&upstream)
             .context("track upstream binary stage connection")?;
         let task_control = worker_control.clone();
-        let handler = self.clone();
-        let task = thread::spawn(move || {
-            let result = handler
+        let task = scope.spawn(move || {
+            let result = self
                 .run_connection(upstream, peer_addr, task_control.clone())
                 .context("binary stage connection failed");
             if let Err(error) = result {
-                handler.report_connection_error(peer_addr, error);
+                self.report_connection_error(peer_addr, error);
             }
             task_control.clear();
         });
@@ -853,8 +914,7 @@ impl BinaryConnectionHandler {
             telemetry,
             warm_downstream,
             shutdown,
-            prediction_returns,
-            prediction_return_sinks,
+            prediction_return_role,
             runtime,
             session_ownership,
             sessions,
@@ -892,10 +952,7 @@ impl BinaryConnectionHandler {
             return Ok(());
         };
         if first_message.kind == WireMessageKind::PredictionReturnOpen {
-            if config.stage_index == 0 {
-                return prediction_returns.handle_return_connection(first_message, upstream);
-            }
-            return prediction_return_sinks.insert_opened_sink(first_message, upstream);
+            return prediction_return_role.handle_prediction_return_open(first_message, upstream);
         }
         if first_message.kind == WireMessageKind::Receipts {
             return crate::receipts::serve_stage_connection(runtime, upstream, first_message);
@@ -939,7 +996,7 @@ impl BinaryConnectionHandler {
             *downstream_connect_timeout_secs,
             *native_mtp_enabled,
             *last_stage_decode_batch,
-            prediction_return_sinks,
+            prediction_return_role.final_stage_sinks(),
             session_ownership.clone(),
             task_control.clone(),
             first_message,
@@ -1128,24 +1185,26 @@ mod shutdown_tests {
         let control = Arc::new(ConnectionWorkerControl::default());
         control.track(&server).unwrap();
         let task_control = control.clone();
-        let task = thread::spawn(move || {
-            if let Ok(true) = task_control.wait_for_readable(&server, None) {
-                let mut byte = [0u8; 1];
-                let _ = server.read(&mut byte);
-            }
-            task_control.clear();
-        });
-        let mut workers = ConnectionWorkers::default();
-        workers.push(ConnectionWorker { control, task });
+        thread::scope(|scope| {
+            let task = scope.spawn(move || {
+                if let Ok(true) = task_control.wait_for_readable(&server, None) {
+                    let mut byte = [0u8; 1];
+                    let _ = server.read(&mut byte);
+                }
+                task_control.clear();
+            });
+            let mut workers = ConnectionWorkers::default();
+            workers.push(ConnectionWorker { control, task });
 
-        let (cleanup_tx, cleanup_rx) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let _ = cleanup_tx.send(workers.shutdown());
+            let (cleanup_tx, cleanup_rx) = mpsc::sync_channel(1);
+            scope.spawn(move || {
+                let _ = cleanup_tx.send(workers.shutdown());
+            });
+            cleanup_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("active worker cleanup must complete within one second")
+                .unwrap();
         });
-        cleanup_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("active worker cleanup must complete within one second")
-            .unwrap();
         drop(client);
     }
 
@@ -1159,73 +1218,79 @@ mod shutdown_tests {
         let task_control = control.clone();
         let finished = Arc::new(AtomicBool::new(false));
         let task_finished = finished.clone();
-        let task = thread::spawn(move || {
-            if let Ok(true) = task_control.wait_for_readable(&server, None) {
-                let mut byte = [0u8; 1];
-                let _ = server.read(&mut byte);
-            }
-            task_control.clear();
-            task_finished.store(true, Ordering::Release);
-        });
-        let mut workers = ConnectionWorkers::default();
-        workers.push(ConnectionWorker { control, task });
+        thread::scope(|scope| {
+            let task = scope.spawn(move || {
+                if let Ok(true) = task_control.wait_for_readable(&server, None) {
+                    let mut byte = [0u8; 1];
+                    let _ = server.read(&mut byte);
+                }
+                task_control.clear();
+                task_finished.store(true, Ordering::Release);
+            });
+            let mut workers = ConnectionWorkers::default();
+            workers.push(ConnectionWorker { control, task });
 
-        let (cleanup_tx, cleanup_rx) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let result = finish_connection_workers(Err(anyhow!("accept failed")), workers);
-            let _ = cleanup_tx.send(result);
-        });
+            let (cleanup_tx, cleanup_rx) = mpsc::sync_channel(1);
+            scope.spawn(move || {
+                let result = finish_connection_workers(Err(anyhow!("accept failed")), workers);
+                let _ = cleanup_tx.send(result);
+            });
 
-        let result = cleanup_rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("active worker cleanup must complete within one second");
-        assert!(finished.load(Ordering::Acquire));
-        let error = result.expect_err("accept failure must be returned after worker cleanup");
-        assert!(format!("{error:#}").contains("accept failed"));
+            let result = cleanup_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("active worker cleanup must complete within one second");
+            assert!(finished.load(Ordering::Acquire));
+            let error = result.expect_err("accept failure must be returned after worker cleanup");
+            assert!(format!("{error:#}").contains("accept failed"));
+        });
         drop(client);
     }
 
     #[test]
     fn reap_finished_contains_a_panicked_worker_and_keeps_reaping() {
         let control = Arc::new(ConnectionWorkerControl::default());
-        let task = thread::spawn(|| panic!("connection worker exploded"));
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while !task.is_finished() {
-            assert!(
-                Instant::now() < deadline,
-                "panicking worker thread must finish within one second"
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
-        let mut workers = ConnectionWorkers::default();
-        workers.push(ConnectionWorker { control, task });
+        thread::scope(|scope| {
+            let task = scope.spawn(|| panic!("connection worker exploded"));
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !task.is_finished() {
+                assert!(
+                    Instant::now() < deadline,
+                    "panicking worker thread must finish within one second"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+            let mut workers = ConnectionWorkers::default();
+            workers.push(ConnectionWorker { control, task });
 
-        assert_eq!(
-            workers.reap_finished(),
-            1,
-            "the panicked worker must be counted, not turned into an error"
-        );
-        assert!(
-            workers.0.is_empty(),
-            "the panicked worker must still be reaped"
-        );
-        assert_eq!(workers.reap_finished(), 0);
+            assert_eq!(
+                workers.reap_finished(),
+                1,
+                "the panicked worker must be counted, not turned into an error"
+            );
+            assert!(
+                workers.0.is_empty(),
+                "the panicked worker must still be reaped"
+            );
+            assert_eq!(workers.reap_finished(), 0);
+        });
     }
 
     #[test]
     fn reap_finished_leaves_running_workers_alone() {
         let (stop_tx, stop_rx) = mpsc::sync_channel::<()>(1);
         let control = Arc::new(ConnectionWorkerControl::default());
-        let task = thread::spawn(move || {
-            let _ = stop_rx.recv();
-        });
-        let mut workers = ConnectionWorkers::default();
-        workers.push(ConnectionWorker { control, task });
+        thread::scope(|scope| {
+            let task = scope.spawn(move || {
+                let _ = stop_rx.recv();
+            });
+            let mut workers = ConnectionWorkers::default();
+            workers.push(ConnectionWorker { control, task });
 
-        assert_eq!(workers.reap_finished(), 0);
-        assert_eq!(workers.0.len(), 1, "a running worker must not be reaped");
-        stop_tx.send(()).unwrap();
-        workers.shutdown().unwrap();
+            assert_eq!(workers.reap_finished(), 0);
+            assert_eq!(workers.0.len(), 1, "a running worker must not be reaped");
+            stop_tx.send(()).unwrap();
+            workers.shutdown().unwrap();
+        });
     }
 
     /// A silent peer must not hold the first-message wait past the handshake

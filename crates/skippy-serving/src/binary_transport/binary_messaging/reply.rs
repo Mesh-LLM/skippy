@@ -49,8 +49,11 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
     if prediction_return_streams.contains_key(&(request_id, session_id)) {
         return;
     }
-    if let Some(stream) =
-        take_prediction_return_sink(prediction_return_sinks, request_id, session_id)
+    // Stage 0's speculative upstream open only targets its direct downstream
+    // (stage 1); later final stages skip the 250 ms wait and dial back directly.
+    if config.stage_index == 1
+        && let Some(stream) =
+            take_prediction_return_sink(prediction_return_sinks, request_id, session_id)
     {
         prediction_return_streams.insert((request_id, session_id), stream);
         return;
@@ -193,5 +196,24 @@ mod tests {
         assert!(!missed);
         assert_eq!(stats.kv_lookup_hits, 1);
         assert_eq!(stats.kv_lookup_misses, 0);
+    }
+
+    #[test]
+    fn final_stage_beyond_stage_one_skips_upstream_sink_wait() {
+        let config = StageConfig {
+            stage_index: 2,
+            ..StageConfig::default()
+        };
+        let sinks = PredictionReturnSinks::default();
+        let mut streams = BTreeMap::new();
+        let started = std::time::Instant::now();
+
+        configure_prediction_return_stream(&config, None, 11, 13, 1, &sinks, &mut streams);
+
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "stage_index >= 2 must skip the 250 ms take_wait"
+        );
+        assert!(streams.is_empty());
     }
 }

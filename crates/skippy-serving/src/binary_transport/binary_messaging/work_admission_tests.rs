@@ -79,7 +79,7 @@ fn denied_work_and_failed_input_return_the_lane_without_ack_or_charge() -> Resul
             1,
             false,
             None,
-            &PredictionReturnSinks::default(),
+            Some(&PredictionReturnSinks::default()),
             ownership.clone(),
             Arc::default(),
             message,

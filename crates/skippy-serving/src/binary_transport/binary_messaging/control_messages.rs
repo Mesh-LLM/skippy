@@ -50,7 +50,7 @@ pub(super) fn handle_stop(
     async_forwarder: Option<&mut AsyncForwarder>,
     session_tracker: &mut ConnectionSessionTracker,
     prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
-    prediction_return_sinks: &PredictionReturnSinks,
+    prediction_return_sinks: Option<&PredictionReturnSinks>,
 ) -> Result<()> {
     if pending_prefill_replies != 0 {
         bail!("cannot stop with {pending_prefill_replies} deferred prefill replies");
@@ -162,7 +162,9 @@ pub(super) fn handle_stop(
         reset_end_unix_nanos,
     );
     prediction_return_streams.remove(&(message.request_id, message.session_id));
-    prediction_return_sinks.remove(message.request_id, message.session_id);
+    if let Some(prediction_return_sinks) = prediction_return_sinks {
+        prediction_return_sinks.remove(message.request_id, message.session_id);
+    }
     send_reply_ack_with_stats(upstream, stop_stats).context("send stop ACK")
 }
 
@@ -269,7 +271,7 @@ pub(super) fn handle_generation_control(
     pending_prefill_replies: &mut usize,
     pending_reply_stats: &mut StageReplyStats,
     async_forwarder: Option<&mut AsyncForwarder>,
-    prediction_return_sinks: &PredictionReturnSinks,
+    prediction_return_sinks: Option<&PredictionReturnSinks>,
     prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
 ) -> Result<()> {
     let mut generation_stats = std::mem::take(pending_reply_stats);
@@ -314,15 +316,17 @@ pub(super) fn handle_generation_control(
                 .map_err(|error| anyhow::anyhow!(format!("{error:#}")))
                 .context("configure binary stage generation")?;
         }
-        configure_prediction_return_stream(
-            config,
-            topology,
-            message.request_id,
-            message.session_id,
-            downstream_connect_timeout_secs,
-            prediction_return_sinks,
-            prediction_return_streams,
-        );
+        if let Some(prediction_return_sinks) = prediction_return_sinks {
+            configure_prediction_return_stream(
+                config,
+                topology,
+                message.request_id,
+                message.session_id,
+                downstream_connect_timeout_secs,
+                prediction_return_sinks,
+                prediction_return_streams,
+            );
+        }
     }
     send_reply_ack_with_stats(upstream, generation_stats).context("generation config ack")
 }
@@ -347,7 +351,7 @@ pub(super) fn handle_prefix_cache_control(
     pending_prefill_replies: &mut usize,
     pending_reply_stats: &mut StageReplyStats,
     async_forwarder: Option<&mut AsyncForwarder>,
-    prediction_return_sinks: &PredictionReturnSinks,
+    prediction_return_sinks: Option<&PredictionReturnSinks>,
     prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
 ) -> Result<()> {
     let control_started = Instant::now();

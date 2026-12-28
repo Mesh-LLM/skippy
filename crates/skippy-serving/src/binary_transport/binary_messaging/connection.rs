@@ -62,7 +62,7 @@ pub(super) fn handle_binary_connection(
     downstream_connect_timeout_secs: u64,
     native_mtp_enabled: bool,
     last_stage_decode_batch: Option<bool>,
-    prediction_return_sinks: &PredictionReturnSinks,
+    prediction_return_sinks: Option<&PredictionReturnSinks>,
     session_ownership: Arc<ConnectionSessionOwnership>,
     worker_control: Arc<ConnectionWorkerControl>,
     first_message: StageWireMessage,
@@ -122,7 +122,7 @@ fn handle_binary_connection_messages(
     downstream_connect_timeout_secs: u64,
     native_mtp_enabled: bool,
     last_stage_decode_batch: Option<bool>,
-    prediction_return_sinks: &PredictionReturnSinks,
+    prediction_return_sinks: Option<&PredictionReturnSinks>,
     worker_control: Arc<ConnectionWorkerControl>,
     first_message: StageWireMessage,
     session_tracker: &mut ConnectionSessionTracker,
@@ -266,7 +266,7 @@ struct BinaryMessageContext<'a> {
     downstream_connect_timeout_secs: u64,
     native_mtp_enabled: bool,
     last_stage_batching: bool,
-    prediction_return_sinks: &'a PredictionReturnSinks,
+    prediction_return_sinks: Option<&'a PredictionReturnSinks>,
 }
 
 struct BinaryMessageIo<'a> {
