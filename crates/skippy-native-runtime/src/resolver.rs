@@ -282,6 +282,10 @@ impl NativeRuntimeResolver {
         let mut tied = evaluated
             .iter()
             .filter(|candidate| candidate.compatible && candidate.rank == best.rank)
+            .filter(|candidate| {
+                cuda_gpu_coverage(candidate, &self.profile) != Some(false)
+                    || cuda_gpu_coverage(best, &self.profile) == Some(false)
+            })
             .collect::<Vec<_>>();
         tied.sort_by(|left, right| compare_candidates(right, left, &self.profile));
         let mut sourced = tied
@@ -1847,6 +1851,40 @@ mod tests {
             resolution.source,
             NativeRuntimeSource::Bundle {
                 path: bundle.path().to_path_buf()
+            }
+        );
+    }
+
+    #[test]
+    fn a_download_that_covers_every_gpu_wins_over_a_bundle_that_does_not() {
+        let bundle = tempfile::tempdir().unwrap();
+        let cache_root = tempfile::tempdir().unwrap();
+        write_bundle_runtime(
+            bundle.path(),
+            cuda_runtime("meshllm-runtime-linux-x86_64-cuda13", 13, &["sm_89"]),
+        );
+        let mut host = cuda12_and_13_host();
+        let gpus = &mut host.cuda.as_mut().unwrap().gpu_arches;
+        gpus.insert("sm_61".to_string());
+        let mut catalog = cuda12_and_13_catalog(0);
+        let cuda12 = catalog.artifacts[0].backend.cuda.as_mut().unwrap();
+        cuda12.gpu_arches.push("sm_61".to_string());
+
+        let resolution = NativeRuntimeResolver::new(
+            "0.68.0",
+            host,
+            catalog,
+            NativeRuntimeCache::new(cache_root.path()),
+        )
+        .with_bundle_dirs(vec![bundle.path().to_path_buf()])
+        .with_skippy_abi_version("0.1.25")
+        .resolve(&RuntimeSelection::Recommended)
+        .unwrap();
+
+        assert_eq!(
+            resolution.source,
+            NativeRuntimeSource::Download {
+                url: "https://example.invalid/cuda12.tar.gz".to_string()
             }
         );
     }
