@@ -1293,6 +1293,37 @@ mod shutdown_tests {
         });
     }
 
+    #[test]
+    fn intermediate_stage_rejects_prediction_return_open_without_storing() {
+        let config = skippy_protocol::StageConfig {
+            stage_index: 1,
+            downstream: Some(skippy_protocol::PeerConfig {
+                stage_id: "stage-2".to_string(),
+                stage_index: 2,
+                endpoint: "127.0.0.1:9002".to_string(),
+                persistent_lane_marker: false,
+            }),
+            ..skippy_protocol::StageConfig::default()
+        };
+        let role = super::PredictionReturnRole::for_stage(&config);
+        assert!(role.driver_hub().is_none());
+        assert!(role.final_stage_sinks().is_none());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let (server, _) = listener.accept().unwrap();
+
+        let mut open = skippy_protocol::binary::StageWireMessage::stop_with_identity(11, 13);
+        open.kind = skippy_protocol::binary::WireMessageKind::PredictionReturnOpen;
+        open.state = skippy_protocol::binary::StageStateHeader::new(open.kind);
+
+        role.handle_prediction_return_open(open, server).unwrap();
+        assert_eq!(client.read(&mut [0_u8; 1]).unwrap(), 0);
+    }
+
     /// A silent peer must not hold the first-message wait past the handshake
     /// deadline; the wait must release the connection with an error so the
     /// worker thread and its tracked socket are released.

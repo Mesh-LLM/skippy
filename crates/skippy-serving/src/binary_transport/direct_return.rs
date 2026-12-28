@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::{self, Read},
     net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
@@ -27,18 +27,24 @@ use super::stage_execution::{
     consume_optional_client_ready_hello, send_client_ready_hello_if_enabled,
 };
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct PredictionReturnKey {
     request_id: u64,
     session_id: u64,
 }
 
 impl PredictionReturnKey {
+    #[must_use]
     pub(crate) fn new(request_id: u64, session_id: u64) -> Self {
         Self {
             request_id,
             session_id,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn session_id(self) -> u64 {
+        self.session_id
     }
 }
 
@@ -66,9 +72,95 @@ const MAX_PREDICTION_RETURN_CONNECTIONS: usize = 1024;
 // to the socket, so this check is what releases a stalled peer there.
 const PREDICTION_RETURN_WAITER_POLL: Duration = Duration::from_millis(250);
 
+struct PendingReturnSink(TcpStream);
+
+impl PendingReturnSink {
+    #[must_use]
+    fn new(stream: TcpStream) -> Self {
+        Self(stream)
+    }
+
+    #[must_use]
+    fn into_stream(self) -> TcpStream {
+        self.0
+    }
+
+    #[must_use]
+    fn is_peer_alive(&self) -> bool {
+        if self.0.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let mut byte = [0_u8; 1];
+        let alive = loop {
+            match self.0.peek(&mut byte) {
+                Ok(0) => break false,
+                Ok(_) => break true,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break true,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::NotConnected
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    break false;
+                }
+                Err(_) => break false,
+            }
+        };
+        let _ = self.0.set_nonblocking(false);
+        alive
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PredictionReturnSinks {
-    streams: Mutex<HashMap<PredictionReturnKey, TcpStream>>,
+    streams: Mutex<HashMap<PredictionReturnKey, PendingReturnSink>>,
+}
+
+pub(crate) struct SessionReturnChannels<'a> {
+    claimed: BTreeMap<PredictionReturnKey, TcpStream>,
+    pending_sinks: Option<&'a PredictionReturnSinks>,
+}
+
+impl<'a> SessionReturnChannels<'a> {
+    #[must_use]
+    pub(crate) fn new(pending_sinks: Option<&'a PredictionReturnSinks>) -> Self {
+        Self {
+            claimed: BTreeMap::new(),
+            pending_sinks,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn contains(&self, key: PredictionReturnKey) -> bool {
+        self.claimed.contains_key(&key)
+    }
+
+    #[must_use]
+    pub(crate) fn get_mut(&mut self, key: PredictionReturnKey) -> Option<&mut TcpStream> {
+        self.claimed.get_mut(&key)
+    }
+
+    pub(crate) fn insert(&mut self, key: PredictionReturnKey, stream: TcpStream) {
+        self.claimed.insert(key, stream);
+    }
+
+    #[must_use]
+    pub(crate) fn pending_sinks(&self) -> Option<&'a PredictionReturnSinks> {
+        self.pending_sinks
+    }
+
+    pub(crate) fn release_session(&mut self, session_id: u64) {
+        self.claimed.retain(|key, _| key.session_id() != session_id);
+        if let Some(pending_sinks) = self.pending_sinks {
+            pending_sinks.remove_session(session_id);
+        }
+    }
 }
 
 impl Default for PredictionReturnHub {
@@ -583,10 +675,11 @@ impl PredictionReturnSinks {
             .streams
             .lock()
             .map_err(|_| anyhow!("prediction return sinks lock poisoned"))?;
+        streams.retain(|_, sink| sink.is_peer_alive());
         if !streams.contains_key(&key) && streams.len() >= MAX_PENDING_PREDICTION_RETURN_SINKS {
             bail!("too many pending prediction return sinks");
         }
-        streams.insert(key, stream);
+        streams.insert(key, PendingReturnSink::new(stream));
         Ok(())
     }
 
@@ -599,13 +692,13 @@ impl PredictionReturnSinks {
         let key = PredictionReturnKey::new(request_id, session_id);
         let started = std::time::Instant::now();
         loop {
-            if let Some(stream) = self
+            if let Some(sink) = self
                 .streams
                 .lock()
                 .map_err(|_| anyhow!("prediction return sinks lock poisoned"))?
                 .remove(&key)
             {
-                return Ok(Some(stream));
+                return Ok(Some(sink.into_stream()));
             }
             if started.elapsed() >= timeout {
                 return Ok(None);
@@ -614,10 +707,9 @@ impl PredictionReturnSinks {
         }
     }
 
-    pub(crate) fn remove(&self, request_id: u64, session_id: u64) {
-        let key = PredictionReturnKey::new(request_id, session_id);
+    pub(crate) fn remove_session(&self, session_id: u64) {
         if let Ok(mut streams) = self.streams.lock() {
-            streams.remove(&key);
+            streams.retain(|key, _| key.session_id() != session_id);
         }
     }
 }
@@ -1120,67 +1212,115 @@ mod tests {
     }
 
     #[test]
-    fn prediction_return_sinks_enforce_and_release_the_pending_limit() {
+    fn prediction_return_sinks_enforce_limit_for_live_peers_and_reap_closed_peers() {
         let sinks = PredictionReturnSinks::default();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut live_clients = Vec::with_capacity(MAX_PENDING_PREDICTION_RETURN_SINKS);
 
         for request_id in 0..MAX_PENDING_PREDICTION_RETURN_SINKS as u64 {
             let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
             let (server, _) = listener.accept().unwrap();
             sinks
-                .insert_opened_sink(prediction_return_open_message(request_id, 1), server)
+                .insert_opened_sink(
+                    prediction_return_open_message(request_id, request_id + 1),
+                    server,
+                )
                 .unwrap();
-            drop(client);
+            live_clients.push(client);
         }
 
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let extra_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         let error = sinks
-            .insert_opened_sink(prediction_return_open_message(u64::MAX, 1), server)
-            .expect_err("pending prediction return sink limit must be enforced");
+            .insert_opened_sink(prediction_return_open_message(u64::MAX, u64::MAX), server)
+            .expect_err("64 live pending sinks must still hit the cap");
         assert!(error.to_string().contains("too many pending"));
         assert_eq!(
             sinks.streams.lock().unwrap().len(),
             MAX_PENDING_PREDICTION_RETURN_SINKS
         );
-        drop(client);
+        drop(extra_client);
 
-        sinks.remove(0, 1);
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        // Close half of the peers: mixed live + dead reaps only the closed half.
+        let half = MAX_PENDING_PREDICTION_RETURN_SINKS / 2;
+        for client in live_clients.drain(..half) {
+            let _ = client.shutdown(Shutdown::Both);
+            drop(client);
+        }
+        let mixed_client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         sinks
-            .insert_opened_sink(prediction_return_open_message(u64::MAX, 1), server)
-            .expect("released capacity must admit the next sink");
+            .insert_opened_sink(prediction_return_open_message(1000, 1000), server)
+            .expect("reaping closed peers must admit a new sink");
         assert_eq!(
             sinks.streams.lock().unwrap().len(),
-            MAX_PENDING_PREDICTION_RETURN_SINKS
+            MAX_PENDING_PREDICTION_RETURN_SINKS - half + 1
         );
-        drop(client);
+        assert!(
+            sinks
+                .take_wait(half as u64, half as u64 + 1, Duration::from_millis(1))
+                .unwrap()
+                .is_some(),
+            "live pending sinks must survive sweeping closed peers"
+        );
+        drop(mixed_client);
+
+        // Close all remaining peers and verify 64 closed sinks are all reaped on the 65th open.
+        for client in live_clients.drain(..) {
+            let _ = client.shutdown(Shutdown::Both);
+            drop(client);
+        }
+        let sinks = PredictionReturnSinks::default();
+        for request_id in 0..MAX_PENDING_PREDICTION_RETURN_SINKS as u64 {
+            let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            sinks
+                .insert_opened_sink(
+                    prediction_return_open_message(request_id, request_id + 1),
+                    server,
+                )
+                .unwrap();
+            let _ = client.shutdown(Shutdown::Both);
+            drop(client);
+        }
+        let sixty_fifth = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        sinks
+            .insert_opened_sink(prediction_return_open_message(9999, 9999), server)
+            .expect("64 peer-closed sinks must be reaped when the 65th opens");
+        assert_eq!(sinks.streams.lock().unwrap().len(), 1);
+        drop(sixty_fifth);
     }
 
     #[test]
-    fn prediction_return_sinks_remove_abandoned_streams() {
-        let request_id = 41;
-        let session_id = 43;
+    fn prediction_return_sinks_remove_session_drops_only_matching_session() {
         let sinks = PredictionReturnSinks::default();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (server, _) = listener.accept().unwrap();
+        let client_a = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server_a, _) = listener.accept().unwrap();
+        let client_b = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server_b, _) = listener.accept().unwrap();
 
         sinks
-            .insert_opened_sink(
-                prediction_return_open_message(request_id, session_id),
-                server,
-            )
+            .insert_opened_sink(prediction_return_open_message(41, 43), server_a)
             .unwrap();
-        sinks.remove(request_id, session_id);
+        sinks
+            .insert_opened_sink(prediction_return_open_message(42, 44), server_b)
+            .unwrap();
+        sinks.remove_session(43);
 
         assert!(
             sinks
-                .take_wait(request_id, session_id, Duration::from_millis(1))
+                .take_wait(41, 43, Duration::from_millis(1))
                 .unwrap()
                 .is_none()
         );
-        drop(client);
+        assert!(
+            sinks
+                .take_wait(42, 44, Duration::from_millis(1))
+                .unwrap()
+                .is_some()
+        );
+        drop((client_a, client_b));
     }
 }

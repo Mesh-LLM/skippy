@@ -1,5 +1,7 @@
 use crate::binary_transport::direct_return;
-use crate::binary_transport::direct_return::PredictionReturnSinks;
+use crate::binary_transport::direct_return::{
+    PredictionReturnKey, PredictionReturnSinks, SessionReturnChannels,
+};
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -12,7 +14,6 @@ use skippy_protocol::binary::WireMessageKind;
 use skippy_protocol::binary::WireReplyKind;
 use skippy_protocol::binary::recv_reply;
 use skippy_protocol::binary::send_reply_message;
-use std::collections::BTreeMap;
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -44,9 +45,10 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
     session_id: u64,
     downstream_connect_timeout_secs: u64,
     prediction_return_sinks: &PredictionReturnSinks,
-    prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
+    return_channels: &mut SessionReturnChannels<'_>,
 ) {
-    if prediction_return_streams.contains_key(&(request_id, session_id)) {
+    let key = PredictionReturnKey::new(request_id, session_id);
+    if return_channels.contains(key) {
         return;
     }
     // Stage 0's speculative upstream open only targets its direct downstream
@@ -55,7 +57,7 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
         && let Some(stream) =
             take_prediction_return_sink(prediction_return_sinks, request_id, session_id)
     {
-        prediction_return_streams.insert((request_id, session_id), stream);
+        return_channels.insert(key, stream);
         return;
     }
 
@@ -67,7 +69,7 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
         downstream_connect_timeout_secs,
     ) {
         Ok(stream) => {
-            prediction_return_streams.insert((request_id, session_id), stream);
+            return_channels.insert(key, stream);
         }
         Err(error) => {
             tracing::warn!(
@@ -205,15 +207,15 @@ mod tests {
             ..StageConfig::default()
         };
         let sinks = PredictionReturnSinks::default();
-        let mut streams = BTreeMap::new();
+        let mut return_channels = SessionReturnChannels::new(Some(&sinks));
         let started = std::time::Instant::now();
 
-        configure_prediction_return_stream(&config, None, 11, 13, 1, &sinks, &mut streams);
+        configure_prediction_return_stream(&config, None, 11, 13, 1, &sinks, &mut return_channels);
 
         assert!(
             started.elapsed() < Duration::from_millis(100),
             "stage_index >= 2 must skip the 250 ms take_wait"
         );
-        assert!(streams.is_empty());
+        assert!(!return_channels.contains(PredictionReturnKey::new(11, 13)));
     }
 }

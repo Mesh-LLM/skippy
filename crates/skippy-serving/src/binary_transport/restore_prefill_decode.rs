@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, net::TcpStream, sync::Arc, time::Instant};
+use std::{net::TcpStream, sync::Arc, time::Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::json;
@@ -25,7 +25,7 @@ use super::{
         maybe_record_binary_full_prefill, prepare_prefix_cache_control,
     },
     binary_messaging::reply::configure_prediction_return_stream,
-    direct_return::PredictionReturnSinks,
+    direct_return::{PredictionReturnKey, SessionReturnChannels},
     kv_eviction::{
         BinaryProactiveEviction, BinaryProactiveEvictionPlan,
         evict_binary_resident_prefix_for_decode,
@@ -72,13 +72,12 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
     activation_width: i32,
     control_started: Instant,
     mut control_stats: StageReplyStats,
-    prediction_return_sinks: Option<&PredictionReturnSinks>,
-    prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
+    return_channels: &mut SessionReturnChannels<'_>,
     downstream_connect_timeout_secs: u64,
     native_mtp_enabled: bool,
 ) -> Result<()> {
     let has_downstream = downstream.is_some();
-    if !has_downstream && let Some(prediction_return_sinks) = prediction_return_sinks {
+    if !has_downstream && let Some(prediction_return_sinks) = return_channels.pending_sinks() {
         configure_prediction_return_stream(
             config,
             topology,
@@ -86,7 +85,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
             message.session_id,
             downstream_connect_timeout_secs,
             prediction_return_sinks,
-            prediction_return_streams,
+            return_channels,
         );
     }
 
@@ -127,7 +126,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
             topology,
             &message,
             downstream_connect_timeout_secs,
-            prediction_return_streams,
+            return_channels,
             StageReply {
                 kind: WireReplyKind::Ack,
                 predicted: 0,
@@ -267,7 +266,7 @@ pub(super) fn handle_binary_restore_prefill_decode_control(
         topology,
         &message,
         downstream_connect_timeout_secs,
-        prediction_return_streams,
+        return_channels,
         StageReply {
             kind: WireReplyKind::PredictedToken,
             predicted: predicted_token,
@@ -370,12 +369,13 @@ fn send_restore_decode_direct_reply(
     topology: Option<&StageTopology>,
     message: &StageWireMessage,
     downstream_connect_timeout_secs: u64,
-    prediction_return_streams: &mut BTreeMap<(u64, u64), TcpStream>,
+    return_channels: &mut SessionReturnChannels<'_>,
     reply: StageReply,
 ) -> Result<()> {
-    if let Some(stream) =
-        prediction_return_streams.get_mut(&(message.request_id, message.session_id))
-    {
+    if let Some(stream) = return_channels.get_mut(PredictionReturnKey::new(
+        message.request_id,
+        message.session_id,
+    )) {
         return direct_return::send_direct_prediction_return(stream, reply);
     }
     send_one_off_direct_return(
