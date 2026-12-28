@@ -20,6 +20,7 @@ pub(crate) fn ensure_downloaded_runtime_matches_catalog_entry(
         ("skippy_abi", selected.skippy_abi == downloaded.skippy_abi),
         ("platform", selected.platform == downloaded.platform),
         ("backend", selected.backend == downloaded.backend),
+        ("libraries", selected.libraries == downloaded.libraries),
     ];
     for (field, matches) in fields {
         ensure!(
@@ -76,7 +77,7 @@ mod tests {
     #[test]
     fn a_runtime_differing_from_its_catalog_entry_is_refused() {
         type Change = fn(&mut NativeRuntimeArtifact);
-        let changes: [(&str, Change); 5] = [
+        let changes: [(&str, Change); 6] = [
             ("id", |runtime| runtime.id.push_str("-other")),
             ("release_version", |runtime| {
                 runtime.release_version = Some("0.0.1".to_string());
@@ -89,6 +90,9 @@ mod tests {
             }),
             ("backend", |runtime| {
                 runtime.backend.kind = NativeRuntimeBackendKind::Vulkan;
+            }),
+            ("libraries", |runtime| {
+                runtime.libraries.push("lib/libcpu.so".to_string());
             }),
         ];
         for (field, change) in changes {

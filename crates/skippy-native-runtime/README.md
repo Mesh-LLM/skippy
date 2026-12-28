@@ -39,7 +39,9 @@ Y`) until the runtime is rebuilt or re-fetched for the host's own version.
 
 ## Artifact Manifest
 
-Each packaged runtime directory contains `manifest.json`:
+Each packaged runtime directory contains `manifest.json`. This example omits
+`runtime.files` for brevity. A package must include checksums for every listed
+library and every replacement in `cpu_variants`.
 
 ```json
 {
@@ -74,6 +76,7 @@ Each packaged runtime directory contains `manifest.json`:
       "lib/libcudart.so.13",
       "lib/libcublasLt.so.13",
       "lib/libcublas.so.13",
+      "lib/libggml-cpu.so",
       "lib/libllama.so"
     ]
   }

@@ -77,6 +77,19 @@ impl NativeRuntimeArtifact {
         self.release_version.as_deref().unwrap_or(fallback)
     }
 
+    /// Copies can share a compatibility verdict only when the release, ID, ABI,
+    /// platform (including CPU variants), backend and load order agree. Rank
+    /// and download metadata do not affect whether the host can load a copy.
+    #[must_use]
+    pub fn same_runtime_contract(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.release_version == other.release_version
+            && self.skippy_abi == other.skippy_abi
+            && self.platform == other.platform
+            && self.backend == other.backend
+            && self.libraries == other.libraries
+    }
+
     /// Every library a load plan can name, on any CPU.
     fn loadable_libraries(&self) -> impl Iterator<Item = &String> {
         let variants = self.platform.cpu_variants.iter();

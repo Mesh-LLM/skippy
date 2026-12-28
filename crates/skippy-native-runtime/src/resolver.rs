@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use std::{cmp::Ordering, collections::BTreeSet, path::PathBuf};
+use std::{cmp::Ordering, path::PathBuf};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -321,30 +321,32 @@ impl NativeRuntimeResolver {
     }
 
     fn candidate_artifacts(&self) -> Result<Vec<NativeRuntimeArtifact>> {
-        let mut seen = BTreeSet::new();
-        let mut artifacts = Vec::new();
-        for artifact in &self.release_manifest.artifacts {
-            let artifact = artifact_with_manifest_release_version(
-                artifact,
-                self.release_manifest.release_version.as_str(),
-            );
-            seen.insert(artifact_key(&artifact));
-            artifacts.push(artifact);
-        }
-        for dir in &self.bundle_dirs {
-            let manifest = crate::NativeRuntimeManifest::read_from_dir(dir)?;
-            let artifact = manifest.runtime;
-            if seen.insert(artifact_key(&artifact)) {
+        let mut artifacts = self
+            .release_manifest
+            .artifacts
+            .iter()
+            .map(|artifact| {
+                artifact_with_manifest_release_version(
+                    artifact,
+                    &self.release_manifest.release_version,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut add_local = |artifact: NativeRuntimeArtifact| {
+            if !artifacts
+                .iter()
+                .any(|entry| entry.same_runtime_contract(&artifact))
+            {
                 artifacts.push(artifact);
             }
+        };
+        for dir in &self.bundle_dirs {
+            add_local(crate::NativeRuntimeManifest::read_from_dir(dir)?.runtime);
         }
         // Older cache versions can contain pre-checksum manifests, and
         // they cannot satisfy this resolver's exact Skippy version anyway.
         for installed in self.cache.installed_for_version(&self.release_version)? {
-            let artifact = installed.manifest.runtime;
-            if seen.insert(artifact_key(&artifact)) {
-                artifacts.push(artifact);
-            }
+            add_local(installed.manifest.runtime);
         }
         Ok(artifacts)
     }
@@ -354,7 +356,7 @@ impl NativeRuntimeResolver {
             let Ok(manifest) = crate::NativeRuntimeManifest::read_from_dir(dir) else {
                 continue;
             };
-            if artifact_identity_matches(&manifest.runtime, artifact) {
+            if manifest.runtime.same_runtime_contract(artifact) {
                 return Ok(NativeRuntimeSource::Bundle { path: dir.clone() });
             }
         }
@@ -362,7 +364,9 @@ impl NativeRuntimeResolver {
             artifact.release_version_or(&self.release_version),
             artifact.native_runtime_id(),
         )?;
-        if let Some(installed) = installed {
+        if let Some(installed) = installed
+            && installed.manifest.runtime.same_runtime_contract(artifact)
+        {
             return Ok(NativeRuntimeSource::Installed {
                 path: installed.path,
             });
@@ -377,15 +381,6 @@ impl NativeRuntimeResolver {
 
 fn parse_cuda_major(value: &str) -> Option<u32> {
     (!value.is_empty()).then_some(value)?.parse().ok()
-}
-
-fn artifact_key(artifact: &NativeRuntimeArtifact) -> String {
-    format!(
-        "{}\0{}\0{}",
-        artifact.id,
-        artifact.release_version.as_deref().unwrap_or_default(),
-        artifact.skippy_abi
-    )
 }
 
 pub fn select_native_runtime(
@@ -574,15 +569,6 @@ fn evaluate_artifact(
         rank: artifact.rank + artifact.backend.kind.default_rank(),
         rejection_reasons: reasons,
     }
-}
-
-fn artifact_identity_matches(
-    candidate: &NativeRuntimeArtifact,
-    selected: &NativeRuntimeArtifact,
-) -> bool {
-    candidate.id == selected.id
-        && candidate.release_version.as_deref() == selected.release_version.as_deref()
-        && candidate.skippy_abi == selected.skippy_abi
 }
 
 fn evaluate_backend_requirements(
@@ -818,7 +804,7 @@ mod tests {
         CudaRuntimeRequirements, HostCudaProfile, HostRocmProfile, HostRuntimeProfile,
         HostVulkanProfile, NativeRuntimeBackend, NativeRuntimeManifest, NativeRuntimePlatform,
     };
-    use std::path::Path;
+    use std::{collections::BTreeSet, path::Path};
 
     fn artifact(id: &str, backend: NativeRuntimeBackend) -> NativeRuntimeArtifact {
         NativeRuntimeArtifact {
