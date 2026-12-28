@@ -39,13 +39,26 @@ impl DownstreamPreconnector {
             task: Some(task),
         })
     }
+
+    pub(super) async fn shutdown(mut self) {
+        self.stop.cancel();
+        if let Some(task) = self.task.take() {
+            let _ = tokio::task::spawn_blocking(move || task.join()).await;
+        }
+    }
 }
 
 impl Drop for DownstreamPreconnector {
     fn drop(&mut self) {
         self.stop.cancel();
         if let Some(task) = self.task.take() {
-            let _ = task.join();
+            // Cancellation can drop the serve future on a Tokio worker.
+            // Normal shutdown awaits the join explicitly.
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                drop(runtime.spawn_blocking(move || task.join()));
+            } else {
+                let _ = task.join();
+            }
         }
     }
 }
@@ -158,6 +171,22 @@ mod tests {
         finished_rx
             .try_recv()
             .expect("preconnector task must be joined before the guard is dropped");
+    }
+
+    #[tokio::test]
+    async fn dropping_preconnector_on_runtime_allows_progress_while_thread_exits() {
+        let stop = StickyCancel::new();
+        let observed = stop.subscribe();
+        let (release, wait) = mpsc::channel();
+        let task = thread::spawn(move || wait.recv_timeout(Duration::from_secs(3)).unwrap());
+        drop(DownstreamPreconnector {
+            stop,
+            task: Some(task),
+        });
+        assert!(observed.is_requested());
+        release
+            .send(())
+            .expect("runtime must progress before the join completes");
     }
 
     #[test]

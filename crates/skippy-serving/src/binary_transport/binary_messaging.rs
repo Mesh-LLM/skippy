@@ -517,7 +517,7 @@ async fn run_binary_stage(
         frontend_shutdown_cancel.cancel();
         handler.prediction_return_role.shutdown();
         if let Some(preconnector) = downstream_preconnector.take() {
-            let _ = tokio::task::spawn_blocking(move || drop(preconnector)).await;
+            preconnector.shutdown().await;
         }
         return Ok(());
     }
@@ -539,7 +539,7 @@ async fn run_binary_stage(
     frontend_shutdown_cancel.cancel();
     handler.prediction_return_role.shutdown();
     if let Some(preconnector) = downstream_preconnector.take() {
-        let _ = tokio::task::spawn_blocking(move || drop(preconnector)).await;
+        preconnector.shutdown().await;
     }
     stage_result?;
     if let Some(frontend_result) = frontend_exit {
@@ -1447,9 +1447,11 @@ mod shutdown_tests {
         let control = Arc::new(ConnectionWorkerControl::default());
         control.track(&server).unwrap();
         let task_control = control.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (exited_tx, exited_rx) = tokio::sync::oneshot::channel();
         let mut workers = ConnectionWorkers::default();
         workers.spawn(control, move || {
+            started_tx.send(()).unwrap();
             if let Ok(true) = task_control.wait_for_readable(&server, None) {
                 let mut byte = [0u8; 1];
                 let _ = server.read(&mut byte);
@@ -1458,6 +1460,10 @@ mod shutdown_tests {
             let _ = exited_tx.send(());
         });
 
+        tokio::time::timeout(Duration::from_secs(5), started_rx)
+            .await
+            .expect("connection worker must start before dropping its pool")
+            .unwrap();
         drop(workers);
         tokio::time::timeout(Duration::from_secs(1), exited_rx)
             .await

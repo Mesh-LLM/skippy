@@ -1221,17 +1221,19 @@ pub(crate) struct PredictionReturnReceiver {
 type ReturnChannel = mpsc::Receiver<Result<StageReply, String>>;
 
 impl PredictionReturnReceiver {
-    pub(crate) fn attach_opened_stream(&self, stream: TcpStream) {
+    pub(crate) fn attach_opened_stream(&self, stream: TcpStream) -> bool {
         match self.hub.attach_speculative_stream(self.key, stream) {
             Ok(Some(guard)) => {
                 self.attached_readers
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(guard);
+                true
             }
-            Ok(None) => {}
+            Ok(None) => false,
             Err(error) => {
                 tracing::warn!("direct prediction return reader failed: {error:#}");
+                false
             }
         }
     }
@@ -2118,7 +2120,8 @@ mod tests {
             hub.handle_return_connection(prediction_return_open_message(84, 85), extra_server)
                 .is_err()
         );
-        drop((client, extra_client));
+        assert!(!receiver.attach_opened_stream(extra_client));
+        drop(client);
     }
 
     #[test]
@@ -2320,7 +2323,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut server, _) = listener.accept().unwrap();
-        receiver.attach_opened_stream(client);
+        assert!(receiver.attach_opened_stream(client));
 
         server.write_all(&[1_u8, 0, 0, 0]).unwrap();
         server.flush().unwrap();

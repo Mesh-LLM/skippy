@@ -255,10 +255,11 @@ pub(super) fn prepare_direct_prediction_return(
         request.ids.request_id,
         request.ids.session_id,
     ) {
-        Ok(stream) => {
-            prediction_return.attach_opened_stream(stream);
-            Some(DirectPredictionReturnPath::UpstreamOpened)
-        }
+        Ok(stream) => Some(if prediction_return.attach_opened_stream(stream) {
+            DirectPredictionReturnPath::UpstreamOpened
+        } else {
+            DirectPredictionReturnPath::ReverseFallback
+        }),
         Err(error) => {
             tracing::warn!("direct prediction return upstream-opened sink unavailable: {error:#}");
             Some(DirectPredictionReturnPath::ReverseFallback)
