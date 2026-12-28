@@ -7,7 +7,7 @@ pub(crate) mod split_residency;
 
 use split_residency::{OUTPUT_TENSOR, SplitResidency, TOKEN_EMBD_TENSOR};
 pub use split_residency::{
-    input_lookup_bytes, split_dflash_borrowed_tensor_bytes, split_tail_bytes,
+    input_lookup_bytes, split_dflash_borrowed_tensor_bytes, split_tail_bytes, token_embedding,
 };
 
 use crate::hash_cache::{self, SidecarDigestCache};

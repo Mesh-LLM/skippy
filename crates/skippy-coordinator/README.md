@@ -135,6 +135,21 @@ layer. For a nonuniform KV cache, pass `kv_bytes_per_token_by_layer` with
 one entry per split layer, summing to `kv_bytes_per_token`. An empty vector
 uses the uniform share of the total.
 
+For a model with a known token table, use
+`let request = input.with_embedding(embedding);` and pass that request to
+placement, locked placement, rebalancing and throughput estimation.
+`TokenEmbedding` distinguishes a tied projection, a table borrowed only
+by NextN and a separate output. The layout takes precedence over the
+scalar lookup size. A single stage holds a shared table once. Separate
+stages each need a copy. With no layout, `&input` retains both endpoint
+charges and a one-layer model keeps the full projection cost.
+
+After moving a cut, call
+`request.required_stage_bytes(start..end, context, lanes)` to repeat
+the memory calculation with the same layer costs and final-stage KV.
+The free `required_stage_bytes` function only supports uniform KV with
+no additional final cache or endpoint sharing.
+
 ### Admission and workload
 
 Each stage must fit after the device cap and runtime headroom. The cost of a

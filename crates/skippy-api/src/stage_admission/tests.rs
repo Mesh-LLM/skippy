@@ -253,29 +253,25 @@ fn split_estimates_include_common_tensors_and_keep_mtp_on_the_last_host() {
 #[test]
 fn split_token_lookup_and_draft_share_the_native_embedding_residency() {
     use crate::package::{
-        SkippyPackageIdentity, input_lookup_bytes, package_v2_layer_weight_bytes,
-        split_dflash_borrowed_tensor_bytes, split_tail_bytes,
+        input_lookup_bytes, split_dflash_borrowed_tensor_bytes, split_tail_bytes,
     };
 
     let dir = tempfile::tempdir().unwrap();
-    let identity = SkippyPackageIdentity {
-        package_ref: dir.path().to_string_lossy().into_owned(),
-        source_model_path: dir.path().join("model.gguf"),
-        manifest_sha256: String::new(),
-        source_model_sha256: String::new(),
-        source_model_bytes: 256,
-        source_files: Vec::new(),
-        layer_weight_bytes: Vec::new(),
-        layer_count: 2,
-        activation_width: 4,
-        tensor_count: 4,
-        generation: None,
-        publisher_defaults: None,
-    };
     let check = |m: &PackageManifest, weights: [u64; 2], borrowed: u64, tail: &[u64]| {
-        split_package::write_inventory(dir.path(), m);
-        let mut identity = identity.clone();
-        identity.layer_weight_bytes = package_v2_layer_weight_bytes(m).unwrap();
+        let mut identity = split_package::write_inventory(dir.path(), m);
+        use skippy_coordinator::topology::TokenEmbedding;
+        let bytes = std::num::NonZeroU64::new(32).unwrap();
+        let layout =
+            if borrowed > 0 {
+                TokenEmbedding::InputOnly(bytes)
+            } else if m.tensor_catalog.entries.iter().any(|t| {
+                t.name == "output.weight" && matches!(t.storage, TensorStorage::Owned { .. })
+            }) {
+                TokenEmbedding::SharedWithNextN(bytes)
+            } else {
+                TokenEmbedding::TiedOutput(bytes)
+            };
+        assert_eq!(crate::package::token_embedding(&identity), Some(layout));
         assert_eq!(identity.layer_weight_bytes, weights);
         assert_eq!(input_lookup_bytes(&identity), 32);
         assert_eq!(split_dflash_borrowed_tensor_bytes(&identity), borrowed);
@@ -284,7 +280,6 @@ fn split_token_lookup_and_draft_share_the_native_embedding_residency() {
         assert!(split_tail_bytes(&identity).is_none());
     };
 
-    assert_eq!(input_lookup_bytes(&identity), 0);
     let mut m = manifest();
     m.layer_count = 2;
     m.tensor_catalog.entries = vec![

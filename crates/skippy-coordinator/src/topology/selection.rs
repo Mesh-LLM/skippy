@@ -5,9 +5,10 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
 use super::{
-    PlacementObjective, TopologyPlan, TopologyPlanError, TopologyPlanningInput, TopologyStagePlan,
-    UsableNode, decode_tpot_target_met, input_layer_required_bytes, layer_weight_bytes,
-    minimum_valid_context, parallel_lane_candidates, performance, ring_orders_by_cost,
+    PlacementInput, PlacementObjective, TopologyPlan, TopologyPlanError, TopologyPlanningInput,
+    TopologyStagePlan, UsableNode, decode_tpot_target_met, input_layer_required_bytes,
+    layer_weight_bytes, minimum_valid_context, parallel_lane_candidates, performance,
+    ring_orders_by_cost,
 };
 
 /// Match the ring solver's small-fleet limit. With stage zero pinned,
@@ -30,8 +31,47 @@ struct Order<'a> {
 struct Workload {
     context: u32,
     lanes: usize,
+    split: Costs,
+    single: Option<Costs>,
+}
+
+struct Costs {
     required: Vec<u64>,
     total: u128,
+}
+
+impl Costs {
+    fn new(required: Vec<u64>) -> Self {
+        Self {
+            total: required.iter().map(|&n| u128::from(n)).sum(),
+            required,
+        }
+    }
+}
+
+impl Workload {
+    fn new(request: PlacementInput<'_>, context: u32, lanes: usize) -> Option<Self> {
+        let split = Costs::new(input_layer_required_bytes(request.input, context, lanes)?);
+        let single = if request.input.minimum_nodes <= 1 && request.duplicate().is_some() {
+            Some(Costs::new(request.required(context, lanes, 1)?))
+        } else {
+            None
+        };
+        Some(Self {
+            context,
+            lanes,
+            split,
+            single,
+        })
+    }
+
+    fn costs(&self, stages: usize) -> &Costs {
+        if stages == 1 {
+            self.single.as_ref().unwrap_or(&self.split)
+        } else {
+            &self.split
+        }
+    }
 }
 
 fn no_fit(input: &TopologyPlanningInput, contexts: &[u32]) -> TopologyPlanError {
@@ -45,22 +85,23 @@ fn no_fit(input: &TopologyPlanningInput, contexts: &[u32]) -> TopologyPlanError 
 }
 
 pub(super) fn plan(
-    input: &TopologyPlanningInput,
+    request: PlacementInput<'_>,
     nodes: &[UsableNode],
     first: Option<&str>,
     contexts: &[u32],
     admits: super::StageAdmissionWithShape<'_>,
 ) -> Result<TopologyPlan, TopologyPlanError> {
+    let input = request.input;
     let unavailable = no_fit(input, contexts);
     let mut orders = candidate_orders(input, nodes, first, Search::Measured);
-    let mut workload = select_workload(input, contexts, &orders, None, admits)?;
+    let mut workload = select_workload(request, contexts, &orders, None, admits)?;
     // A shortlist can fit a smaller window while missing the only ring
     // that fits the original one. Keep the capacity policy's order in play
     // whenever sizing is negotiable or the shortlist found no fit.
     if nodes.len() > EXACT_NODES
         && !orders.is_empty()
         && (workload.is_none() || contexts.len() > 1 || input.parallel_lanes_override.is_none())
-        && let Ok(plan) = super::capacity_plan(input, nodes, first, contexts, admits)
+        && let Ok(plan) = super::capacity_plan(request, nodes, first, contexts, admits)
     {
         let order: Vec<_> = plan
             .stages
@@ -75,20 +116,20 @@ pub(super) fn plan(
         if !orders.iter().any(|candidate| candidate.nodes == order) {
             orders.push(Order::new(input, order));
             orders.sort_by_key(|order| (order.network_ms, order.imputed_probes, order.nodes.len()));
-            workload = select_workload(input, contexts, &orders, None, admits)?;
+            workload = select_workload(request, contexts, &orders, None, admits)?;
         }
     }
     let (_, mut workload) = workload.ok_or(unavailable.clone())?;
-    let weights = super::decode_layer_bytes(input);
+    let weights = request.decode_weights();
     loop {
         let (_, mut best) = orders
             .iter()
-            .filter(|order| order.capacity >= workload.total)
+            .filter(|order| order.capacity >= workload.costs(order.nodes.len()).total)
             .filter_map(|order| evaluate(input, order, &weights, &workload, admits))
             .min_by(|(left, _), (right, _)| left.cmp(right))
             .ok_or_else(|| unavailable.clone())?;
-        super::restore_input_residency(input, &mut best.stages);
-        let Some(larger) = grow_fixed_cut(input, nodes, contexts, &best, admits)? else {
+        request.restore_residency(&mut best.stages);
+        let Some(larger) = grow_fixed_cut(request, nodes, contexts, &best, admits)? else {
             return Ok(best);
         };
         // Changing the lane count can change which cut runs fastest.
@@ -109,13 +150,14 @@ pub(super) fn plan(
 /// orders and cuts over the largest budgets (plus any pinned head) through six
 /// stages. Keep the packed plan unless the sizing policy strictly improves.
 pub(super) fn recover_capacity(
-    input: &TopologyPlanningInput,
+    request: PlacementInput<'_>,
     nodes: &[UsableNode],
     first: Option<&str>,
     contexts: &[u32],
     packed: Option<TopologyPlan>,
     admits: super::StageAdmissionWithShape<'_>,
 ) -> Result<TopologyPlan, TopologyPlanError> {
+    let input = request.input;
     let orders = candidate_orders(input, nodes, first, Search::Capacity);
     let unavailable = no_fit(input, contexts);
     let incumbent = packed.as_ref().map(|plan| {
@@ -131,12 +173,12 @@ pub(super) fn recover_capacity(
             .count();
         (plan, missing)
     });
-    let Some((index, workload)) = select_workload(input, contexts, &orders, incumbent, admits)?
+    let Some((index, workload)) = select_workload(request, contexts, &orders, incumbent, admits)?
     else {
         return packed.ok_or(unavailable);
     };
     let order = &orders[index];
-    let weights = layer_weight_bytes(input);
+    let weights = request.weights(order.nodes.len());
     let mut starts = vec![vec![0; weights.len() + 1]; order.nodes.len()];
     trace_feasible(order, &workload, admits, None, |stage, start, end| {
         starts[stage][end] = start;
@@ -174,12 +216,13 @@ pub(super) fn recover_capacity(
 /// win with room to spare. Reclaim context or lanes only if the *same* cuts
 /// fit without reducing either dimension.
 fn grow_fixed_cut(
-    input: &TopologyPlanningInput,
+    request: PlacementInput<'_>,
     nodes: &[UsableNode],
     contexts: &[u32],
     plan: &TopologyPlan,
     admits: super::StageAdmissionWithShape<'_>,
 ) -> Result<Option<Workload>, TopologyPlanError> {
+    let input = request.input;
     for &context in contexts {
         if context < plan.context_length {
             break;
@@ -195,9 +238,10 @@ fn grow_fixed_cut(
             {
                 break;
             }
-            let Some(required) = input_layer_required_bytes(input, context, lanes) else {
+            let Some(workload) = Workload::new(request, context, lanes) else {
                 continue;
             };
+            let required = &workload.costs(plan.stages.len()).required;
             if plan.stages.iter().all(|stage| {
                 let range = stage.layer_start as usize..stage.layer_end as usize;
                 if admits.is_some_and(|admit| {
@@ -216,12 +260,7 @@ fn grow_fixed_cut(
                     .iter()
                     .any(|n| n.node_id == stage.node_id && u128::from(n.usable_vram_bytes) >= used)
             }) {
-                return Ok(Some(Workload {
-                    context,
-                    lanes,
-                    total: required.iter().map(|&n| u128::from(n)).sum(),
-                    required,
-                }));
+                return Ok(Some(workload));
             }
         }
     }
@@ -251,10 +290,11 @@ fn evaluate(
             admit(node, start, costs, workload.context, workload.lanes)
         }
     });
+    let required = &workload.costs(order.nodes.len()).required;
     let stages = performance::place_order(
         &order.nodes,
         weights,
-        &workload.required,
+        required,
         input.placement_objective,
         workload.lanes,
         for_workload.as_ref().map(|check| check as _),
@@ -268,7 +308,7 @@ fn evaluate(
         serial += time;
         slowest = slowest.max(time);
         let range = stage.layer_start as usize..stage.layer_end as usize;
-        let used: u64 = workload.required[range].iter().sum();
+        let used: u64 = required[range].iter().sum();
         headroom = headroom.min(node.usable_vram_bytes.checked_sub(used)?);
     }
     // For identical devices serial time is independent of the partition.
@@ -317,16 +357,18 @@ fn evaluate(
 /// Without it, prefer context, then fewer nodes, then lanes. Return a fitting
 /// order for capacity recovery. Speed-aware placement only keeps the shape.
 fn select_workload(
-    input: &TopologyPlanningInput,
+    request: PlacementInput<'_>,
     contexts: &[u32],
     orders: &[Order<'_>],
     packed: Option<(&TopologyPlan, usize)>,
     admits: super::StageAdmissionWithShape<'_>,
 ) -> Result<Option<(usize, Workload)>, TopologyPlanError> {
+    let input = request.input;
     let priority = |network: Option<u32>, context, stages, lanes, imputed| {
         let count = network.is_none().then_some(stages);
         (network, Reverse(context), count, Reverse(lanes), imputed)
     };
+    let allows_single = orders.iter().any(|order| order.nodes.len() == 1);
     let common_head = orders
         .first()
         .and_then(|order| order.nodes.first())
@@ -354,18 +396,11 @@ fn select_workload(
             input.kv_bytes_per_token,
             input.reserved_sequence_ids,
         )? {
-            let Some(required) = input_layer_required_bytes(input, context, lanes) else {
+            let Some(workload) = Workload::new(request, context, lanes) else {
                 continue;
             };
-            let total = required.iter().map(|&v| u128::from(v)).sum();
-            let workload = Workload {
-                context,
-                lanes,
-                required,
-                total,
-            };
             let head = common_head.map(|node| feasible_head(node, &workload, admits));
-            if head.as_ref().is_some_and(|row| !row.contains(&true)) {
+            if !allows_single && head.as_ref().is_some_and(|row| !row.contains(&true)) {
                 continue;
             }
             for (index, order) in orders.iter().enumerate() {
@@ -379,7 +414,7 @@ fn select_workload(
                 if best_key.is_some_and(|current| current <= key) {
                     break;
                 }
-                if order.capacity >= total
+                if order.capacity >= workload.costs(order.nodes.len()).total
                     && trace_feasible(order, &workload, admits, head.as_deref(), |_, _, _| {})
                         .is_some()
                 {
@@ -400,9 +435,14 @@ fn feasible_head(
     workload: &Workload,
     admits: super::StageAdmissionWithShape<'_>,
 ) -> Vec<bool> {
-    let mut row = vec![false; workload.required.len() + 1];
+    let required = &workload.split.required;
+    let mut row = vec![false; required.len() + 1];
     let mut remaining = node.usable_vram_bytes;
-    for (i, &bytes) in workload.required.iter().enumerate() {
+    for (i, &bytes) in required.iter().enumerate() {
+        // A split must leave at least one layer for the next node.
+        if i + 1 == required.len() {
+            break;
+        }
         let Some(left) = remaining.checked_sub(bytes) else {
             break;
         };
@@ -411,7 +451,7 @@ fn feasible_head(
             admit(
                 &node.node_id,
                 0,
-                &workload.required[..=i],
+                &required[..=i],
                 workload.context,
                 workload.lanes,
             )
@@ -432,7 +472,9 @@ fn trace_feasible(
     head: Option<&[bool]>,
     mut record: impl FnMut(usize, usize, usize),
 ) -> Option<()> {
-    let required = &workload.required;
+    let required = &workload.costs(order.nodes.len()).required;
+    // A single stage owns both endpoints and needs its own admission check.
+    let head = head.filter(|_| order.nodes.len() > 1);
     let mut reachable = head.map_or_else(
         || {
             let mut row = vec![false; required.len() + 1];
@@ -454,6 +496,11 @@ fn trace_feasible(
         // The shortest suffix is not necessarily the only one worth trying.
         if let Some(admit) = admits {
             for end in (1..=required.len()).rev() {
+                // Only the final stage can own the last layer, and it must.
+                if (stage + 1 == order.nodes.len()) != (end == required.len()) {
+                    reachable[end] = false;
+                    continue;
+                }
                 let mut used = 0u128;
                 reachable[end] = (0..end)
                     .rev()

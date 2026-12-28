@@ -1,6 +1,9 @@
 //! Resident tensors that cross trunk block boundaries in split execution.
 use super::{PACKAGE_V2_MANIFEST, SkippyPackageIdentity, package_v2_executable_layer_count};
+use crate::source_registry::is_content_addressed_gguf_ref;
 use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+use skippy_coordinator::topology::TokenEmbedding;
 use skippy_package_format::{PackageManifest as PackageManifestV2, TensorStorage};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,9 +16,8 @@ use std::{
 /// include the alignment padding up to the next tensor.
 #[must_use]
 pub fn input_lookup_bytes(identity: &SkippyPackageIdentity) -> u64 {
-    if let Some(dir) = package_v2_dir(identity) {
-        return package_residency(&dir, identity.layer_count)
-            .map_or(0, |layout| layout.embedding_bytes);
+    if !is_direct_gguf(identity) {
+        return package_residency(identity).map_or(0, |layout| layout.embedding_bytes);
     }
     identity
         .source_files
@@ -25,6 +27,21 @@ pub fn input_lookup_bytes(identity: &SkippyPackageIdentity) -> u64 {
                 .filter(|&bytes| bytes > 0)
         })
         .unwrap_or(0)
+}
+
+/// Endpoint ownership for a planner that may place both ends on one node.
+/// An unknown inventory never authorizes a reduction in resident bytes.
+#[must_use]
+pub fn token_embedding(identity: &SkippyPackageIdentity) -> Option<TokenEmbedding> {
+    let layout = split_residency(identity).ok()?;
+    let bytes = std::num::NonZeroU64::new(layout.embedding_bytes)?;
+    Some(if !layout.separate_head {
+        TokenEmbedding::TiedOutput(bytes)
+    } else if layout.final_embedding_bytes() > 0 {
+        TokenEmbedding::SharedWithNextN(bytes)
+    } else {
+        TokenEmbedding::InputOnly(bytes)
+    })
 }
 
 /// Bytes of the target tensors a DFlash draft borrows that the final stage of
@@ -152,10 +169,32 @@ impl SplitResidency {
     }
 }
 
+fn source_manifest(identity: &SkippyPackageIdentity) -> Option<&Path> {
+    identity
+        .source_files
+        .iter()
+        .map(|file| file.path.as_path())
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|name| name == PACKAGE_V2_MANIFEST)
+        })
+}
+
+// Local-only packages can also use a content-addressed reference. A full
+// package lists its root, and metadata-only packages list no source files.
+fn is_direct_gguf(identity: &SkippyPackageIdentity) -> bool {
+    is_content_addressed_gguf_ref(&identity.package_ref)
+        && !identity.source_files.is_empty()
+        && source_manifest(identity).is_none()
+}
+
 /// The local directory of a package-v2 identity: the package reference for a
 /// local package, else the cached snapshot holding its metadata carrier, as
 /// for a Hugging Face package, whose reference is an `hf://` name.
 fn package_v2_dir(identity: &SkippyPackageIdentity) -> Option<PathBuf> {
+    if let Some(root) = source_manifest(identity) {
+        return root.parent().map(Path::to_path_buf);
+    }
     let local = Path::new(&identity.package_ref);
     if local.join(PACKAGE_V2_MANIFEST).is_file() {
         return Some(local.to_path_buf());
@@ -169,8 +208,8 @@ fn package_v2_dir(identity: &SkippyPackageIdentity) -> Option<PathBuf> {
 }
 
 fn split_residency(identity: &SkippyPackageIdentity) -> Result<SplitResidency> {
-    if let Some(package_dir) = package_v2_dir(identity) {
-        return package_residency(&package_dir, identity.layer_count);
+    if !is_direct_gguf(identity) {
+        return package_residency(identity);
     }
     anyhow::ensure!(
         !identity.source_files.is_empty() && skippy_runtime::native_runtime_loaded(),
@@ -198,17 +237,30 @@ fn split_residency(identity: &SkippyPackageIdentity) -> Result<SplitResidency> {
     Ok(layout)
 }
 
-fn package_residency(package_dir: &Path, trunk_layers: u32) -> Result<SplitResidency> {
+fn package_residency(identity: &SkippyPackageIdentity) -> Result<SplitResidency> {
+    let package_dir = package_v2_dir(identity).context("missing package-v2 root")?;
     let manifest_path = package_dir.join(PACKAGE_V2_MANIFEST);
-    let manifest: PackageManifestV2 = serde_json::from_slice(
-        &std::fs::read(&manifest_path)
-            .with_context(|| format!("read {}", manifest_path.display()))?,
-    )
-    .context("parse package-v2 manifest")?;
-    // A package root keeps its tensor catalog in the metadata carrier.
-    let manifest =
-        skippy_model::package_carrier::resolve_package_carrier_from_dir(manifest, package_dir)
-            .context("resolve package-v2 metadata carrier")?;
+    let bytes = std::fs::read(&manifest_path)
+        .with_context(|| format!("read {}", manifest_path.display()))?;
+    anyhow::ensure!(
+        hex::encode(Sha256::digest(&bytes)) == identity.manifest_sha256,
+        "package-v2 root differs from the split identity"
+    );
+    let manifest: PackageManifestV2 =
+        serde_json::from_slice(&bytes).context("parse package-v2 manifest")?;
+    // The root authenticates the carrier, which holds the actual tensor
+    // directory. A matching layer count alone says nothing about its layout.
+    let artifact = super::metadata::metadata_artifact(&manifest)?;
+    let carrier = &identity.source_model_path;
+    anyhow::ensure!(
+        manifest.source_model.sha256 == identity.source_model_sha256
+            && carrier.metadata()?.len() == artifact.byte_size
+            && super::file_sha256(carrier)? == artifact.sha256,
+        "package-v2 metadata differs from the split identity"
+    );
+    let manifest = skippy_model::package_carrier::resolve_package_carrier(manifest, carrier)
+        .context("resolve package-v2 metadata carrier")?;
+    let trunk_layers = identity.layer_count;
     anyhow::ensure!(
         package_v2_executable_layer_count(&manifest)? == trunk_layers,
         "package-v2 trunk layer count does not match the split identity"
@@ -245,6 +297,34 @@ mod tests {
             generation: None,
             publisher_defaults: None,
         }
+    }
+
+    #[test]
+    fn direct_gguf_ignores_ancestor_package_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PACKAGE_V2_MANIFEST), b"{}").unwrap();
+        let nested = dir.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let path = nested.join("model.gguf");
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        let tensor = super::TOKEN_EMBD_TENSOR;
+        bytes.extend((tensor.len() as u64).to_le_bytes());
+        bytes.extend(tensor.as_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend(8u64.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(0u64.to_le_bytes());
+        bytes.resize(bytes.len().next_multiple_of(32) + 32, 0);
+        std::fs::write(&path, bytes).unwrap();
+        let file = crate::package::source_file(&path, None).unwrap();
+        let reference =
+            crate::source_registry::content_addressed_package_ref(&file.sha256).unwrap();
+        let mut direct = identity(&reference, path);
+        direct.source_files.push(file);
+        assert_eq!(super::input_lookup_bytes(&direct), 32);
     }
 
     #[test]

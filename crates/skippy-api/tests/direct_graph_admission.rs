@@ -56,6 +56,22 @@ fn real_direct_model_admits_two_stages_with_exact_tensor_and_frontier_bindings()
     assert!(identity.layer_count >= 2);
     check_input_table(&manifest, &identity);
     let tail = package::split_tail_bytes(&identity).expect("direct GGUF tail");
+    // The locator can sit inside an unrelated package. The identity's
+    // ordered source files remain authoritative for a direct GGUF.
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("model-package.json"), b"{}").unwrap();
+    let mut nested = identity.clone();
+    nested.source_model_path = other.path().join("nested/model.gguf");
+    check_input_table(&manifest, &nested);
+    assert_eq!(
+        package::token_embedding(&nested),
+        package::token_embedding(&identity)
+    );
+    assert_eq!(
+        package::split_dflash_borrowed_tensor_bytes(&nested),
+        package::split_dflash_borrowed_tensor_bytes(&identity)
+    );
+    assert_eq!(package::split_tail_bytes(&nested), Some(tail.clone()));
     let meta = skippy_model_artifact::gguf::scan_gguf_compact_meta(&path).unwrap();
     assert_eq!(tail.len(), meta.nextn_predict_layers as usize + 1);
     assert!(tail.iter().sum::<u64>() <= *identity.layer_weight_bytes.last().unwrap());

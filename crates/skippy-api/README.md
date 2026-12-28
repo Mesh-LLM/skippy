@@ -22,7 +22,9 @@ For memory-constrained splits, `realize_stage_admissions_with_limits` and `reali
 
 The first stage holds the input token table. A tied output head or a NextN block without its own table also needs a copy on the final stage. `package::split_dflash_borrowed_tensor_bytes` includes the table only if the draft adds it to that stage. Use `package::input_lookup_bytes` to estimate decode work for a row lookup while retaining the full table in the memory budget. It returns zero when the table size is unknown.
 
-For layer offload, `package::split_tail_bytes` separates the final trunk block's NextN weights and output projection in global device order. Subtract their sum from the final trunk cost before assigning those entries to devices. Incomplete layouts return `None`.
+For placement that can use one stage, pass `input.with_embedding(package::token_embedding(&identity))` to the coordinator. A tied table stays on the output device when both endpoints share a stage. An embedding borrowed only by NextN stays on the input device. Use the same request to recheck a moved cut. A bare layer vector cannot distinguish shared tensors from two equally sized tensors.
+
+For layer offload, `package::split_tail_bytes` separates the final trunk block's NextN weights and output projection in global device order. Subtract their sum from the final trunk cost before assigning those entries to devices. Direct GGUF models use their own shards. Package inventories must match both the original manifest and its metadata digest. Incomplete or stale package layouts return `None`.
 
 The opt-in `direct_graph_admission` test accepts `SKIPPY_TEST_GGUF_PATH` and exercises real native two-stage planning, certification, tensor binding and activation frontiers. Run the complete API test suite with `--include-ignored` only when a prepared static native runtime and the pinned model fixture are available. This planning gate is separate from end-to-end split serving.
 

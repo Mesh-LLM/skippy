@@ -1,8 +1,8 @@
 use super::{
-    CandidatePlan, TopologyPlan, TopologyPlanError, TopologyPlanningInput, TopologyStagePlan,
-    UsableNode, context_candidates, decode_tpot_target_met, estimate_decode_network_ms_per_token,
-    input_layer_required_bytes, layer_weight_bytes, minimum_valid_context,
-    parallel_lane_candidates, sum_u64, usable_nodes, validate_input,
+    CandidatePlan, PlacementInput, TopologyPlan, TopologyPlanError, TopologyPlanningInput,
+    TopologyStagePlan, UsableNode, context_candidates, decode_tpot_target_met,
+    estimate_decode_network_ms_per_token, minimum_valid_context, parallel_lane_candidates, sum_u64,
+    usable_nodes, validate_input,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -12,8 +12,8 @@ pub struct LockedTopologyStage {
     pub layer_end: u32,
 }
 
-pub fn plan_locked_topology(
-    input: &TopologyPlanningInput,
+pub fn plan_locked_topology<'a>(
+    input: impl Into<PlacementInput<'a>>,
     locked_stages: &[LockedTopologyStage],
 ) -> Result<TopologyPlan, TopologyPlanError> {
     plan_locked_topology_with_stage_admission(input, locked_stages, |_, _, _, _, _| true)
@@ -22,11 +22,13 @@ pub fn plan_locked_topology(
 /// Keep the owners and boundaries locked. Test each candidate context and
 /// lane count against the host's per-device limits before accepting the plan.
 #[must_use = "a locked plan can fail admission"]
-pub fn plan_locked_topology_with_stage_admission(
-    input: &TopologyPlanningInput,
+pub fn plan_locked_topology_with_stage_admission<'a>(
+    request: impl Into<PlacementInput<'a>>,
     locked_stages: &[LockedTopologyStage],
     mut admits: impl FnMut(&str, usize, &[u64], u32, usize) -> bool,
 ) -> Result<TopologyPlan, TopologyPlanError> {
+    let request = request.into();
+    let input = request.input;
     validate_input(input)?;
     validate_locked_stages(input, locked_stages)?;
 
@@ -52,7 +54,7 @@ pub fn plan_locked_topology_with_stage_admission(
         )?;
         for parallel_lanes in lane_candidates.iter().copied() {
             if let Some(candidate) = fit_locked_candidate(
-                input,
+                request,
                 locked_stages,
                 &locked_nodes,
                 context_length,
@@ -61,7 +63,7 @@ pub fn plan_locked_topology_with_stage_admission(
             ) {
                 // A lock pins the boundaries, so auto-balance planning only
                 // reports the throughput estimate here; it never moves the cut.
-                let throughput = super::estimate_plan_throughput(input, &candidate.plan);
+                let throughput = super::estimate_plan_throughput(request, &candidate.plan);
                 return Ok(TopologyPlan {
                     throughput,
                     ..candidate.plan
@@ -137,15 +139,17 @@ fn locked_stage_nodes(
 }
 
 fn fit_locked_candidate(
-    input: &TopologyPlanningInput,
+    request: PlacementInput<'_>,
     locked_stages: &[LockedTopologyStage],
     nodes: &[UsableNode],
     context_length: u32,
     parallel_lanes: usize,
     mut admits: impl FnMut(&str, usize, &[u64], u32, usize) -> bool,
 ) -> Option<CandidatePlan> {
-    let layer_weights = layer_weight_bytes(input);
-    let layer_required_bytes = input_layer_required_bytes(input, context_length, parallel_lanes)?;
+    let input = request.input;
+    let layer_weights = request.weights(locked_stages.len());
+    let layer_required_bytes =
+        request.required(context_length, parallel_lanes, locked_stages.len())?;
     let mut stages = Vec::with_capacity(locked_stages.len());
     let mut minimum_remaining_vram = u64::MAX;
     let mut total_remaining_vram = 0u128;

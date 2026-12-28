@@ -154,8 +154,10 @@ pub fn diagnostic_candidate_bytes_per_layer(
     .unwrap_or(u64::MAX)
 }
 
-/// Recheck a stage after its boundaries change, using the planner's exact
-/// per-layer accounting. Inputs must cover every model layer.
+/// Uniform KV only, with no extra final-stage KV or shared endpoint discount.
+/// For an exact recheck use [`super::PlacementInput::required_stage_bytes`]
+/// with the inputs used to plan the model.
+#[must_use]
 pub fn required_stage_bytes(
     layer_weights: &[u64],
     recurrent_bytes_by_layer: &[u64],
@@ -165,6 +167,9 @@ pub fn required_stage_bytes(
     layer_start: u32,
     layer_end: u32,
 ) -> Option<u64> {
+    if layer_weights.len() != recurrent_bytes_by_layer.len() || layer_start >= layer_end {
+        return None;
+    }
     let costs = layer_required_bytes(
         layer_weights,
         recurrent_bytes_by_layer,

@@ -175,6 +175,147 @@ fn invalid_partial_weights_never_discount_a_synthetic_layer() {
 }
 
 #[test]
+fn endpoint_residency_follows_the_cut_in_measured_and_capacity_plans() {
+    let table = std::num::NonZeroU64::new(2 * GIB).unwrap();
+    for measured in [true, false] {
+        let mut input = irregular(&[4 * GIB, 4 * GIB], &[7 * GIB, 5 * GIB]);
+        input.minimum_nodes = 1;
+        input.auto_balance = measured;
+        input.input_lookup_bytes = table.get();
+        let tied = input.with_embedding(Some(TokenEmbedding::TiedOutput(table)));
+        let separate = input.with_embedding(Some(TokenEmbedding::InputOnly(table)));
+        let plan = plan_topology_with_stage_admission(tied, "0", |_, first, costs, ctx, lanes| {
+            let range = first as u32..(first + costs.len()) as u32;
+            assert_eq!(
+                tied.required_stage_bytes(range, ctx, lanes),
+                Some(costs.iter().sum())
+            );
+            costs == [2 * GIB + 1, 4 * GIB + 1]
+        })
+        .unwrap();
+        assert_eq!(plan.stages.len(), 1);
+        assert_eq!(plan.stages[0].parameter_bytes, 6 * GIB);
+        assert_eq!(
+            tied.required_stage_bytes(0..2, 12_288, 1),
+            Some(6 * GIB + 2)
+        );
+        assert_eq!(
+            tied.required_stage_bytes(0..1, 12_288, 1),
+            Some(4 * GIB + 1)
+        );
+        assert_eq!(
+            tied.required_stage_bytes(1..2, 12_288, 1),
+            Some(4 * GIB + 1)
+        );
+        let locked = [LockedTopologyStage {
+            node_id: "0".into(),
+            layer_start: 0,
+            layer_end: 2,
+        }];
+        let locked_plan = plan_locked_topology(tied, &locked).unwrap();
+        assert_eq!(plan.stages, locked_plan.stages);
+        assert_eq!(plan.throughput, locked_plan.throughput);
+        assert!(plan_locked_topology(separate, &locked).is_err());
+        assert_eq!(plan_topology(separate).unwrap().stages.len(), 2);
+        assert_eq!(plan_topology(&input).unwrap().stages.len(), 2);
+
+        let nextn = input.with_embedding(Some(TokenEmbedding::SharedWithNextN(table)));
+        let plan =
+            plan_locked_topology_with_stage_admission(nextn, &locked, |_, _, costs, _, _| {
+                costs == [4 * GIB + 1, 2 * GIB + 1]
+            })
+            .unwrap();
+        assert_eq!(plan.stages[0].parameter_bytes, 6 * GIB);
+        assert_eq!(
+            plan.throughput.unwrap().stages[0].decode_nanos,
+            performance::stage_nanos(u128::from(4 * GIB), 100_000_000_000) as u64
+        );
+        input.nodes[0].detected_vram_bytes = 5 * GIB;
+        let tied = input.with_embedding(Some(TokenEmbedding::TiedOutput(table)));
+        let split = plan_topology(tied).unwrap();
+        assert_eq!(split.stages.len(), 2);
+        assert!(split.stages.iter().all(|s| s.parameter_bytes == 4 * GIB));
+    }
+}
+
+#[test]
+fn rebalancing_uses_the_same_embedding_as_initial_placement() {
+    let mut input = irregular(&[110, 10, 10, 110], &[300, 300]);
+    for node in &mut input.nodes {
+        node.decode_bytes_per_second = Some(1_000_000_000);
+    }
+    let bytes = std::num::NonZeroU64::new(100).unwrap();
+    let request = input.with_embedding(Some(TokenEmbedding::TiedOutput(bytes)));
+    let plan = plan_topology(request).unwrap();
+    assert_eq!(plan.stages[0].layer_end, 3);
+    assert_eq!(plan.stages[0].parameter_bytes, 130);
+    assert!(rebalance_topology(request, &plan).is_none());
+    // Without the lookup discount the same two nodes prefer an even cut.
+    let other = rebalance_topology(&input, &plan).unwrap();
+    assert_eq!(other.stages[0].layer_end, 2);
+}
+
+#[test]
+fn mandatory_split_never_admits_a_full_model_prefix() {
+    let mut input = irregular(&[110, 10, 10, 110], &[300, 300]);
+    input.minimum_nodes = 2;
+    let bytes = std::num::NonZeroU64::new(100).unwrap();
+    let request = input.with_embedding(Some(TokenEmbedding::TiedOutput(bytes)));
+    let plan = plan_topology_with_stage_admission(request, "0", |_, start, costs, ctx, lanes| {
+        assert!(costs.len() < input.layer_count as usize);
+        let range = start as u32..(start + costs.len()) as u32;
+        assert_eq!(
+            request.required_stage_bytes(range, ctx, lanes),
+            Some(costs.iter().sum())
+        );
+        true
+    })
+    .unwrap();
+    assert_eq!(plan.stages.len(), 2);
+}
+
+#[test]
+fn a_single_layer_only_discounts_a_proven_input_only_lookup() {
+    let mut input = irregular(&[110], &[111]);
+    input.minimum_nodes = 1;
+    input.nodes[0].decode_bytes_per_second = Some(100);
+    input.input_lookup_bytes = 100;
+    let bytes = std::num::NonZeroU64::new(100).unwrap();
+    for (embedding, nanos) in [
+        (None, 1_100_000_000),
+        (Some(TokenEmbedding::TiedOutput(bytes)), 1_100_000_000),
+        (Some(TokenEmbedding::InputOnly(bytes)), 100_000_000),
+    ] {
+        let plan = plan_topology(input.with_embedding(embedding)).unwrap();
+        assert_eq!(plan.stages[0].parameter_bytes, 110);
+        assert_eq!(plan.throughput.unwrap().stages[0].decode_nanos, nanos);
+    }
+}
+
+#[test]
+fn stage_recheck_matches_admission_for_skewed_kv_and_the_final_cache() {
+    let mut input = irregular(&[10, 20], &[4_012, 4_022]);
+    input.kv_bytes_per_token = 255;
+    input.kv_bytes_per_token_by_layer = vec![170, 85];
+    input.final_layer_kv_bytes_per_token = 85;
+    input.context_length_override = Some(10);
+    input.parallel_lanes_override = Some(2);
+    let request = PlacementInput::from(&input);
+    assert_eq!(request.required_stage_bytes(0..1, 10, 2), Some(4012));
+    assert_eq!(request.required_stage_bytes(1..2, 10, 2), Some(4022));
+    assert_eq!(request.required_stage_bytes(0..0, 10, 2), None);
+    assert_eq!(request.required_stage_bytes(0..3, 10, 2), None);
+    let plan = plan_topology_with_stage_admission(request, "0", |_, first, costs, ctx, lanes| {
+        let range = first as u32..(first + costs.len()) as u32;
+        request.required_stage_bytes(range, ctx, lanes) == Some(costs.iter().sum())
+    })
+    .unwrap();
+    assert_eq!(plan.stages.len(), 2);
+    input.nodes[1].detected_vram_bytes -= 1;
+    assert!(plan_topology_with_stage0(&input, "0").is_err());
+}
+
+#[test]
 fn range_admission_checks_non_monotone_cuts_at_each_workload() {
     let mut request = irregular(&[10; 6], &[200, 200, 200]);
     request.minimum_nodes = 3;
