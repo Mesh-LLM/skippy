@@ -17,6 +17,8 @@ from .ci_process import command, environment, start, stop
 from .ci_targets import require_host, validate_native_identity
 from .ci_vulkan import preflight as vulkan_preflight
 
+READINESS_SECONDS = 600
+
 
 def verify_product(host, runtime, product_input, product):
     require_host(host)
@@ -110,7 +112,7 @@ def require_device(logs, server, deadline, backend):
 
 
 def completion(server, endpoint, deadline, seconds=120):
-    readiness_deadline = min(time.monotonic() + 600, deadline)
+    readiness_deadline = min(time.monotonic() + READINESS_SECONDS, deadline)
     while time.monotonic() < readiness_deadline and server.poll() is None:
         try:
             curl([endpoint + "/models"], 2)
@@ -219,6 +221,9 @@ def smoke(host, runtime, product_input):
         overrides = {"HF_HUB_OFFLINE": "1", "HOME": tmp, "USERPROFILE": tmp}
         output.mkdir(parents=True, exist_ok=True)
         if emulator:
+            # Keep warmup small for the 15-token prompt. Emulating the default
+            # 512 tokens can exhaust the CLI's own 60-second startup deadline.
+            argv.extend(["--microbatch-size", "16", "--startup-timeout-secs", str(READINESS_SECONDS)])
             require_refusal(argv, overrides, product / "native-runtimes" / variant, output)
             shutil.rmtree(root / "cache", ignore_errors=True)
         logs = [output / "stdout.log", output / "stderr.log"]

@@ -195,12 +195,10 @@ runs:
       if: inputs.old-cpu-smoke == 'true' && runner.os == 'Windows'
       shell: bash
       run: just ci-model-fetch
-    - name: Install the emulator for the Linux CPU fallback
+    - name: Prepare QEMU for the Linux CPU fallback
       if: inputs.old-cpu-smoke == 'true' && runner.os == 'Linux'
       shell: bash
-      run: |
-        sudo apt-get update
-        sudo apt-get install --yes --no-install-recommends qemu-user
+      run: bash scripts/ci-qemu-x86_64.sh
     - name: Run the packaged CPU library for machines without AVX2
       if: inputs.old-cpu-smoke == 'true'
       shell: bash

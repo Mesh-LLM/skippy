@@ -89,6 +89,7 @@ test('only x64 CPU packages run a second smoke without opening another shared ca
   const fallback = action.split('    - name: Upload package\n')[1].split('    - uses: ./.github/actions/report-sccache')[0];
   assert.doesNotMatch(fallback, /uses: (?:actions\/cache|\.\/.github\/actions\/(?:cache|ci-smoke))/);
   assert.match(fallback, /inputs\.old-cpu-smoke == 'true' && runner\.os == 'Windows'\n +shell: bash\n +run: just ci-model-fetch/);
+  assert.match(fallback, /inputs\.old-cpu-smoke == 'true' && runner\.os == 'Linux'\n +shell: bash\n +run: bash scripts\/ci-qemu-x86_64\.sh/);
   assert.match(fallback, /SKIPPY_CI_EMULATOR: .*runner\.os == 'Linux' && 'qemu-x86_64 -cpu SandyBridge'/);
   assert.match(fallback, /SKIPPY_CI_CPU_FALLBACK: .*runner\.os == 'Windows' && '1'/);
   assert.match(fallback, /run: just ci-smoke "\$RUNTIME_ID" "dist\/products\/\$RUNTIME_ID"/);

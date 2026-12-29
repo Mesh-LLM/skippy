@@ -92,7 +92,7 @@ class Readiness(unittest.TestCase):
             def start(args, *_args, **_streams):
                 runtime = ci_smoke.artifacts.read_json(manifests[-1])["runtime"]
                 usual = (manifests[-1].parent / "ggml-cpu.dll").read_text()
-                started.append((args[:4], runtime["platform"]["cpu_variants"], usual, runtime["files"]))
+                started.append((args, runtime["platform"]["cpu_variants"], usual, runtime["files"]))
                 return nullcontext(server)
 
             for setting, prefix, variants, content in (
@@ -117,7 +117,13 @@ class Readiness(unittest.TestCase):
                 self.assertEqual(files, {"ggml-cpu.dll": "normal" if content == "normal" else "ggml-cpu.dll"})
                 self.assertEqual(control.called, "SKIPPY_CI_EMULATOR" in setting)
                 if control.called:
+                    self.assertEqual(args[args.index("--microbatch-size") + 1], "16")
+                    self.assertEqual(args[args.index("--startup-timeout-secs") + 1], "600")
+                    self.assertEqual(control.call_args.args[0], args)
                     self.assertEqual(control.call_args.args[-1], product_input / "evidence")
+                else:
+                    self.assertNotIn("--microbatch-size", args)
+                    self.assertNotIn("--startup-timeout-secs", args)
 
     def test_an_emulated_cpu_must_refuse_the_package_without_the_older_library(self):
         """The stand-in server refuses, starts, or crashes when the manifest names no CPU builds."""
