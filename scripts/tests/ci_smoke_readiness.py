@@ -49,6 +49,30 @@ class Readiness(unittest.TestCase):
                 ci_smoke.completion(self.server, self.endpoint, ci_smoke.time.monotonic() + 10)
         self.assertEqual(curl.call_count, 2)
 
+    def test_completion_uses_only_the_time_left_after_readiness(self):
+        for seconds, ready, expected in ((120, 590, 120), (600, 590, 260), (600, 10, 600)):
+            with self.subTest(seconds=seconds, ready=ready), \
+                    patch.object(ci_smoke.time, "monotonic", side_effect=[0, ready, ready, ready + 1]), \
+                    patch.object(ci_smoke, "curl", side_effect=["{}", json.dumps(self.response)]) as curl:
+                self.assertEqual(ci_smoke.completion(self.server, self.endpoint, 850, seconds), self.response)
+                self.assertEqual(curl.call_args.args[1], expected)
+
+    def test_readiness_that_exhausts_the_deadline_never_starts_inference(self):
+        for ready in (10, 10.25):
+            with self.subTest(ready=ready), \
+                    patch.object(ci_smoke.time, "monotonic", side_effect=[0, 9, ready]), \
+                    patch.object(ci_smoke, "curl", return_value="{}") as curl:
+                with self.assertRaisesRegex(RuntimeError, "completion deadline"):
+                    ci_smoke.completion(self.server, self.endpoint, 10, 600)
+                curl.assert_called_once_with([self.endpoint + "/models"], 2)
+
+    def test_late_completion_cannot_pass_the_smoke(self):
+        with patch.object(ci_smoke.time, "monotonic", side_effect=[0, 590, 590, 851]), \
+                patch.object(ci_smoke, "curl", side_effect=["{}", json.dumps(self.response)]) as curl:
+            with self.assertRaisesRegex(RuntimeError, "completion deadline"):
+                ci_smoke.completion(self.server, self.endpoint, 850, 600)
+            self.assertEqual(curl.call_count, 2)
+
     def test_an_older_cpu_is_emulated_or_gets_only_its_own_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             product_input, model = Path(tmp) / "input", Path(tmp) / "model.gguf"

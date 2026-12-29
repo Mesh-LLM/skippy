@@ -121,10 +121,16 @@ def completion(server, endpoint, deadline, seconds=120):
         raise RuntimeError("server readiness deadline or early exit")
     request = {"model": "qwen3-ci", "messages": [{"role": "user", "content": "Say hello."}],
                "max_tokens": 4, "temperature": 0}
-    response = json.loads(curl([
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise RuntimeError("completion deadline expired before inference")
+    payload = curl([
         "--header", "content-type: application/json", "--data-binary", json.dumps(request),
         endpoint + "/chat/completions",
-    ], seconds))
+    ], min(seconds, remaining))
+    if time.monotonic() > deadline:
+        raise RuntimeError("server replied after the completion deadline")
+    response = json.loads(payload)
     tokens = response["usage"]["completion_tokens"]
     if (response["object"] != "chat.completion"
             or response["choices"][0]["message"]["role"] != "assistant"
