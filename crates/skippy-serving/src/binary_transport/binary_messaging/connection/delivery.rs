@@ -9,7 +9,7 @@ use super::super::telemetry::{
 };
 use super::compute::{BinaryFrameComputeStats, ExecutedBinaryFrame, execute_binary_data_frame};
 use super::{BinaryMessageContext, BinaryMessageIo, FrameContext, FrameMeasure};
-use crate::binary_transport::direct_return;
+use crate::binary_transport::direct_return::PredictionReturnKey;
 use crate::binary_transport::forwarded_stage_message_timed;
 use crate::binary_transport::native_mtp_reply::split_native_mtp_reply;
 use crate::binary_transport::stage_execution::binary_message_attrs;
@@ -60,7 +60,7 @@ struct BinaryFramePrediction {
 
 pub(super) fn handle_binary_data_frame(
     context: &BinaryMessageContext<'_>,
-    io: &mut BinaryMessageIo<'_>,
+    io: &mut BinaryMessageIo<'_, '_>,
     message: StageWireMessage,
     frame: FrameContext<'_>,
 ) -> Result<()> {
@@ -136,7 +136,7 @@ pub(super) fn handle_binary_data_frame(
 
 fn forward_binary_data(
     context: &BinaryMessageContext<'_>,
-    io: &mut BinaryMessageIo<'_>,
+    io: &mut BinaryMessageIo<'_, '_>,
     frame: &FrameContext<'_>,
     message: &StageWireMessage,
     output: &ActivationFrame,
@@ -254,7 +254,7 @@ fn forward_binary_data(
 
 fn settle_binary_downstream_replies(
     context: &BinaryMessageContext<'_>,
-    io: &mut BinaryMessageIo<'_>,
+    io: &mut BinaryMessageIo<'_, '_>,
     frame: &FrameContext<'_>,
     message: &StageWireMessage,
     reply_stats: &mut StageReplyStats,
@@ -347,7 +347,7 @@ fn read_downstream_ack(
 
 fn write_binary_ack(
     context: &BinaryMessageContext<'_>,
-    io: &mut BinaryMessageIo<'_>,
+    io: &mut BinaryMessageIo<'_, '_>,
     frame: &FrameContext<'_>,
     message: &StageWireMessage,
     reply_stats: StageReplyStats,
@@ -382,7 +382,7 @@ fn write_binary_ack(
 
 fn send_binary_terminal_reply(
     context: &BinaryMessageContext<'_>,
-    io: &mut BinaryMessageIo<'_>,
+    io: &mut BinaryMessageIo<'_, '_>,
     frame: &FrameContext<'_>,
     message: &StageWireMessage,
     prediction: BinaryFramePrediction,
@@ -426,7 +426,7 @@ fn send_binary_terminal_reply(
 
 fn send_binary_prediction(
     context: &BinaryMessageContext<'_>,
-    io: &mut BinaryMessageIo<'_>,
+    io: &mut BinaryMessageIo<'_, '_>,
     frame: &FrameContext<'_>,
     message: &StageWireMessage,
     prediction: BinaryFramePrediction,
@@ -498,11 +498,11 @@ fn send_binary_prediction(
         window: reply_window,
         stats: *reply_stats,
     };
-    if let Some(return_stream) = io
-        .prediction_return_streams
-        .get_mut(&(message.request_id, message.session_id))
-    {
-        direct_return::send_direct_prediction_return(return_stream, reply)
+    if let Some(return_stream) = io.return_channels.get_mut(PredictionReturnKey::new(
+        message.request_id,
+        message.session_id,
+    )) {
+        crate::binary_transport::direct_return::send_direct_prediction_return(return_stream, reply)
             .context("send direct predicted reply")?;
     } else {
         send_stage_reply(io.upstream, reply).context("send fallback upstream predicted reply")?;
@@ -537,12 +537,15 @@ fn send_binary_prediction(
             predicted_token,
             reply_window,
         );
-        if let Some(return_stream) = io
-            .prediction_return_streams
-            .get_mut(&(message.request_id, message.session_id))
-        {
-            direct_return::send_direct_prediction_return(return_stream, draft_reply)
-                .context("send direct DFlash draft reply")?;
+        if let Some(return_stream) = io.return_channels.get_mut(PredictionReturnKey::new(
+            message.request_id,
+            message.session_id,
+        )) {
+            crate::binary_transport::direct_return::send_direct_prediction_return(
+                return_stream,
+                draft_reply,
+            )
+            .context("send direct DFlash draft reply")?;
         } else {
             send_stage_reply(io.upstream, draft_reply)
                 .context("send fallback upstream DFlash draft reply")?;
@@ -560,7 +563,7 @@ struct BinaryFrameObservation<'a> {
 
 fn observe_binary_frame(
     context: &BinaryMessageContext<'_>,
-    io: &mut BinaryMessageIo<'_>,
+    io: &mut BinaryMessageIo<'_, '_>,
     frame: &FrameContext<'_>,
     message: &StageWireMessage,
     observation: BinaryFrameObservation<'_>,

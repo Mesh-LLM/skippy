@@ -102,6 +102,9 @@ fn expired_direct_iteration_behind_blocked_worker_never_reaches_native_runtime()
     let (commands, receiver) = std_mpsc::sync_channel(8);
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: std::sync::Arc::default(),
             runtime,
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -175,6 +178,7 @@ fn direct_iteration_rechecks_deadline_after_worker_reply() {
     let (commands, receiver) = std_mpsc::sync_channel(1);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             uses_step_planner: false,
@@ -289,6 +293,9 @@ fn server_scheduler_worker_batches_and_completes_default_generations() {
     let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(2)));
     let (_commands, receiver) = std_mpsc::channel();
     let mut worker = SchedulerWorker {
+        local_execution: Default::default(),
+        #[cfg(feature = "fault-injection")]
+        stage_id: String::new(),
         compute_meter: std::sync::Arc::default(),
         runtime,
         scheduler: Scheduler::new(build_scheduler_config(2, 64, 0, Some(8), Some(8), 8, false)),
@@ -406,6 +413,9 @@ fn token_control_is_applied_without_blocking_the_scheduler_iteration() {
     let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
     let (_commands, receiver) = std_mpsc::channel();
     let mut worker = SchedulerWorker {
+        local_execution: Default::default(),
+        #[cfg(feature = "fault-injection")]
+        stage_id: String::new(),
         compute_meter: std::sync::Arc::default(),
         runtime,
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -472,6 +482,7 @@ fn tokens_queued_after_a_stop_are_not_delivered() {
     let (commands, _commands_rx) = std_mpsc::sync_channel(8);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             uses_step_planner: false,
@@ -531,6 +542,9 @@ fn resumed_request_cancellation_leaves_runtime_for_caller_cleanup() {
         .track_session_tokens_for_test("resumed", 1);
     let (_commands, receiver) = std_mpsc::channel();
     let mut worker = SchedulerWorker {
+        local_execution: Default::default(),
+        #[cfg(feature = "fault-injection")]
+        stage_id: String::new(),
         compute_meter: std::sync::Arc::default(),
         runtime: Arc::clone(&runtime),
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -597,6 +611,9 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
     let worker_shutdown = Arc::clone(&shutdown_deadline);
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: std::sync::Arc::default(),
             runtime,
             scheduler: Scheduler::new(build_scheduler_config(3, 64, 0, Some(8), Some(8), 8, false)),
@@ -628,6 +645,7 @@ fn feature_runtime_operations_execute_on_the_scheduler_worker() {
     });
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             uses_step_planner: false,
@@ -658,6 +676,9 @@ fn detached_runtime_operation_returns_before_work_completes() {
     let worker_shutdown = Arc::clone(&shutdown_deadline);
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: std::sync::Arc::default(),
             runtime,
             scheduler: Scheduler::new(build_scheduler_config(3, 64, 0, Some(8), Some(8), 8, false)),
@@ -689,6 +710,7 @@ fn detached_runtime_operation_returns_before_work_completes() {
     });
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             uses_step_planner: false,
@@ -814,6 +836,9 @@ fn full_direct_wave_suppresses_cache_runtime_while_direct_queue_is_temporarily_e
     let (_commands, receiver) = std_mpsc::channel();
     let (selected, selected_rx) = std_mpsc::channel();
     let mut worker = SchedulerWorker {
+        local_execution: Default::default(),
+        #[cfg(feature = "fault-injection")]
+        stage_id: String::new(),
         compute_meter: std::sync::Arc::default(),
         runtime,
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -869,6 +894,9 @@ fn resident_kv_does_not_engage_direct_wave_gate() {
     let (_commands, receiver) = std_mpsc::channel();
     let (selected, selected_rx) = std_mpsc::channel();
     let mut worker = SchedulerWorker {
+        local_execution: Default::default(),
+        #[cfg(feature = "fault-injection")]
+        stage_id: String::new(),
         compute_meter: std::sync::Arc::default(),
         runtime,
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -947,6 +975,7 @@ fn scheduler_with_full_queue() -> (IterationScheduler, std_mpsc::Receiver<Schedu
         .unwrap();
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             uses_step_planner: false,
@@ -1069,6 +1098,9 @@ fn worker_panic_is_contained_and_fails_active_requests() {
     let (commands, receiver) = std_mpsc::sync_channel(8);
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: std::sync::Arc::default(),
             runtime,
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -1197,6 +1229,9 @@ fn detached_capture_unit_releases_on_completion_rejection_and_shutdown_drop() {
     let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             runtime,
             compute_meter: std::sync::Arc::default(),
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -1298,6 +1333,9 @@ fn scheduler_worker_keeps_serving_after_an_operation_panics() {
     let (commands, receiver) = std_mpsc::sync_channel(8);
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: std::sync::Arc::default(),
             runtime,
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -1367,6 +1405,9 @@ fn direct_iterations_in_a_panicking_batch_get_an_error() {
     let (commands, receiver) = std_mpsc::sync_channel(8);
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: std::sync::Arc::default(),
             runtime,
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -1426,6 +1467,7 @@ fn execute_decode_stream_preserves_stop_completion_when_cancelled_during_drain()
     let (commands, receiver) = std_mpsc::sync_channel(4);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: 8,
             uses_step_planner: false,
@@ -1568,6 +1610,7 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
     let (commands, receiver) = std_mpsc::sync_channel(4);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: 8,
             uses_step_planner: false,
@@ -1649,6 +1692,7 @@ fn execute_decode_stream_preserves_stop_on_lookahead_error_and_propagates_earlie
         let (commands, receiver) = std_mpsc::sync_channel(4);
         let scheduler = IterationScheduler {
             shared: Arc::new(IterationSchedulerShared {
+                local_execution: Default::default(),
                 commands,
                 max_direct_iteration_tokens: 8,
                 uses_step_planner: false,
@@ -1810,6 +1854,9 @@ fn shutdown_runs_the_prefix_flush_once_and_reports_it() {
     let (commands, receiver) = std_mpsc::sync_channel(8);
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: Arc::default(),
             runtime: Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1))),
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -1863,6 +1910,9 @@ fn shutdown_runs_the_prefix_flush_once_and_reports_it() {
     let kv = flush_integration(root.path(), observer.clone()).unwrap();
     let (_commands, receiver) = std_mpsc::sync_channel(8);
     let mut worker = SchedulerWorker {
+        local_execution: Default::default(),
+        #[cfg(feature = "fault-injection")]
+        stage_id: String::new(),
         compute_meter: Arc::default(),
         runtime: Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1))),
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -1912,6 +1962,9 @@ fn a_stop_publishes_one_deadline_for_the_flush_the_drain_and_the_join() {
     let began = Instant::now();
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: Arc::default(),
             runtime: Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1))),
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -1997,6 +2050,9 @@ fn a_stage_without_the_flush_configured_stops_without_a_flush_event() {
     let worker_commands = commands.clone();
     let worker = thread::spawn(move || {
         SchedulerWorker {
+            local_execution: Default::default(),
+            #[cfg(feature = "fault-injection")]
+            stage_id: String::new(),
             compute_meter: Arc::default(),
             runtime: Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1))),
             scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -2052,6 +2108,7 @@ fn drop_with_stalled_worker_and_full_command_queue_detaches_within_deadline() {
     });
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             uses_step_planner: false,
@@ -2139,6 +2196,9 @@ fn begin_shutdown_bounds_runtime_lock_wait_to_deadline() {
     let _held = runtime.lock().unwrap();
     let (_commands, receiver) = std_mpsc::sync_channel(8);
     let mut worker = SchedulerWorker {
+        local_execution: Default::default(),
+        #[cfg(feature = "fault-injection")]
+        stage_id: String::new(),
         compute_meter: Arc::default(),
         runtime: Arc::clone(&runtime),
         scheduler: Scheduler::new(build_scheduler_config(1, 64, 0, Some(8), Some(8), 8, false)),
@@ -2210,6 +2270,7 @@ fn waiting_on_an_operation_the_scheduler_dropped_is_a_backend_error() {
     let (commands, receiver) = std_mpsc::sync_channel(2);
     let scheduler = IterationScheduler {
         shared: Arc::new(IterationSchedulerShared {
+            local_execution: Default::default(),
             commands,
             max_direct_iteration_tokens: MAX_NATIVE_ITERATION_TOKENS,
             uses_step_planner: false,
