@@ -22,6 +22,8 @@ trace = [
 ]
 dynamic-native-runtime = ["skippy-runtime/dynamic-native-runtime"]
 test-support = []
+# Test-only stall hook for stage-failure qualification; never in release builds.
+fault-injection = []
 # Tracy as a telemetry sink; see skippy_trace::sinks::tracy
 tracy = ["trace", "skippy-trace/tracy"]
 
