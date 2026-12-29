@@ -74,8 +74,8 @@ pub struct TopologyPlanningInput {
     pub context_length_override: Option<u32>,
     pub parallel_lanes_override: Option<usize>,
     pub target_decode_tpot_ms: Option<u32>,
-    /// Select nodes, order and cuts by predicted decode cost. Falls back to
-    /// capacity and network placement if any candidate lacks a positive rate.
+    /// Prefer a feasible pool with positive decode rates. Capacity placement
+    /// can still use unrated nodes when needed for the workload.
     pub auto_balance: bool,
     /// What placement optimises for. Only consulted when `auto_balance` is
     /// set; defaults to `Throughput`, which is the behaviour `--auto-balance`
@@ -343,59 +343,10 @@ fn plan_topology_with_required_stage0(
         minimum_context,
         input.context_length_override,
     )?;
-    let mut nodes = usable_nodes(&input.nodes);
-    // A matrix that misses any usable pair can't rank rings fairly (an
-    // unmeasured candidate would look free), so plan exactly as without one.
-    let without_partial_rtt;
-    let input = if rtt_covers_nodes(input, &nodes) {
-        input
-    } else {
-        without_partial_rtt = TopologyPlanningInput {
-            pairwise_rtt: None,
-            ..input.clone()
-        };
-        &without_partial_rtt
-    };
-    let request = PlacementInput { input, ..request };
-    // Price every remote probe against the same pool before forming any
-    // subsets. Otherwise an order containing only unmeasured hops looks free.
-    if input
-        .pairwise_rtt
-        .as_ref()
-        .is_none_or(PairwiseRtt::is_empty)
-    {
-        normalize_probes(&mut nodes, required_stage0_node_id);
-    }
-    if input.auto_balance
-        && nodes
-            .iter()
-            .all(|node| matches!(node.decode_bytes_per_second, Some(1..)))
-    {
-        return selection::plan(
-            request,
-            &nodes,
-            required_stage0_node_id,
-            &context_candidates,
-            admits,
-        );
-    }
-    let packed = match capacity_plan(
+    selection::plan(
         request,
-        &nodes,
         required_stage0_node_id,
         &context_candidates,
-        admits,
-    ) {
-        Ok(plan) => Some(plan),
-        Err(TopologyPlanError::NoValidTopology { .. }) => None,
-        Err(error) => return Err(error),
-    };
-    selection::recover_capacity(
-        request,
-        &nodes,
-        required_stage0_node_id,
-        &context_candidates,
-        packed,
         admits,
     )
 }

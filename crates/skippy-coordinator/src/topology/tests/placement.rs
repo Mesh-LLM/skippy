@@ -1,5 +1,7 @@
 use super::*;
 
+mod measurements;
+
 fn heterogeneous() -> TopologyPlanningInput {
     let mut request = mini_pair_input(true);
     request.nodes = vec![
@@ -28,22 +30,6 @@ fn faster_smaller_worker_displaces_a_roomier_one_before_cutting() {
     assert_eq!(stage_order(&capacity), ["coordinator", "spacious"]);
     assert_eq!(capacity.context_length, measured.context_length);
     assert_eq!(capacity.parallel_lanes, measured.parallel_lanes);
-}
-
-#[test]
-fn partial_rates_preserve_the_entire_capacity_plan() {
-    for absent in [None, Some(0)] {
-        for missing in 0..3 {
-            let mut request = heterogeneous();
-            request.nodes[missing].decode_bytes_per_second = absent;
-            let plan = plan_topology_with_stage0(&request, "coordinator").unwrap();
-            request.auto_balance = false;
-            assert_eq!(
-                plan,
-                plan_topology_with_stage0(&request, "coordinator").unwrap()
-            );
-        }
-    }
 }
 
 #[test]

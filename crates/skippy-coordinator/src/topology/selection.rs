@@ -86,6 +86,96 @@ fn no_fit(input: &TopologyPlanningInput, contexts: &[u32]) -> TopologyPlanError 
 
 pub(super) fn plan(
     request: PlacementInput<'_>,
+    first: Option<&str>,
+    contexts: &[u32],
+    admits: super::StageAdmissionWithShape<'_>,
+) -> Result<TopologyPlan, TopologyPlanError> {
+    let input = request.input;
+    let nodes = super::usable_nodes(&input.nodes);
+    let rated = |node: &UsableNode| matches!(node.decode_bytes_per_second, Some(1..));
+    if !input.auto_balance {
+        return plan_pool(request, nodes, first, contexts, admits, Search::Capacity);
+    }
+    if nodes.iter().all(rated) {
+        return plan_pool(request, nodes, first, contexts, admits, Search::Measured);
+    }
+
+    // Never compare a timed stage to an untimed one. Try the rated pool
+    // first, keeping the same coordinator, workload and device limits.
+    let measured: Vec<_> = nodes.iter().filter(|node| rated(node)).cloned().collect();
+    let capacity = || plan_pool(request, nodes, first, contexts, admits, Search::Capacity);
+    if measured.len() < input.minimum_nodes.max(1)
+        || first.is_some_and(|id| !measured.iter().any(|node| node.node_id == id))
+    {
+        return capacity();
+    }
+    let plan = match plan_pool(request, measured, first, contexts, admits, Search::Measured) {
+        Ok(plan) => plan,
+        Err(TopologyPlanError::NoValidTopology { .. }) => return capacity(),
+        Err(error) => return Err(error),
+    };
+    // With automatic sizing, a rated subset may fit only by reducing
+    // context or lanes. Keep the full pool available for that workload.
+    let missed_target = plan.decode_tpot_target_met == Some(false);
+    if contexts.len() == 1 && input.parallel_lanes_override.is_some() && !missed_target {
+        return Ok(plan);
+    }
+    let workload = |p: &TopologyPlan| (p.context_length, p.parallel_lanes);
+    match capacity() {
+        Ok(full) if workload(&full) > workload(&plan) => Ok(full),
+        Ok(full)
+            if workload(&full) == workload(&plan)
+                && missed_target
+                && full.decode_tpot_target_met == Some(true) =>
+        {
+            Ok(full)
+        }
+        Ok(_) | Err(TopologyPlanError::NoValidTopology { .. }) => Ok(plan),
+        Err(error) => Err(error),
+    }
+}
+
+fn plan_pool(
+    request: PlacementInput<'_>,
+    mut nodes: Vec<UsableNode>,
+    first: Option<&str>,
+    contexts: &[u32],
+    admits: super::StageAdmissionWithShape<'_>,
+    search: Search,
+) -> Result<TopologyPlan, TopologyPlanError> {
+    // Check coverage within the pool being compared. An excluded node
+    // must not invalidate a complete matrix among the remaining workers.
+    let without_partial_rtt;
+    let input = if super::rtt_covers_nodes(request.input, &nodes) {
+        request.input
+    } else {
+        without_partial_rtt = TopologyPlanningInput {
+            pairwise_rtt: None,
+            ..request.input.clone()
+        };
+        &without_partial_rtt
+    };
+    let request = PlacementInput { input, ..request };
+    if input
+        .pairwise_rtt
+        .as_ref()
+        .is_none_or(super::PairwiseRtt::is_empty)
+    {
+        super::normalize_probes(&mut nodes, first);
+    }
+    if matches!(search, Search::Measured) {
+        return plan_measured(request, &nodes, first, contexts, admits);
+    }
+    let packed = match super::capacity_plan(request, &nodes, first, contexts, admits) {
+        Ok(plan) => Some(plan),
+        Err(TopologyPlanError::NoValidTopology { .. }) => None,
+        Err(error) => return Err(error),
+    };
+    recover_capacity(request, &nodes, first, contexts, packed, admits)
+}
+
+fn plan_measured(
+    request: PlacementInput<'_>,
     nodes: &[UsableNode],
     first: Option<&str>,
     contexts: &[u32],
@@ -149,7 +239,7 @@ pub(super) fn plan(
 /// Greedy packing can leave a heavy layer on a small worker. Check alternative
 /// orders and cuts over the largest budgets (plus any pinned head) through six
 /// stages. Keep the packed plan unless the sizing policy strictly improves.
-pub(super) fn recover_capacity(
+fn recover_capacity(
     request: PlacementInput<'_>,
     nodes: &[UsableNode],
     first: Option<&str>,
@@ -268,11 +358,17 @@ fn grow_fixed_cut(
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum DecodeCost {
+    MeasuredNetwork { total_ns: u128, stages: usize },
+    // Without a transfer estimate, compare compute times only between
+    // orders with the same number of stages. Do not invent a hop cost.
+    UnknownNetwork { stages: usize, compute_ns: u128 },
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct Score {
     missed_network_target: bool,
-    predicted_ns: u128,
-    // Avoid adding unmeasured hops just to break a compute-time tie.
-    stages: usize,
+    cost: DecodeCost,
     secondary_ns: u128,
     imputed_probes: usize,
     headroom: Reverse<u64>,
@@ -333,10 +429,18 @@ fn evaluate(
     let target_met = decode_tpot_target_met(order.network_ms, input.target_decode_tpot_ms);
     let score = Score {
         missed_network_target: target_met == Some(false),
-        predicted_ns: primary + u128::from(order.network_ms.unwrap_or_default()) * 1_000_000,
+        cost: match order.network_ms {
+            Some(ms) => DecodeCost::MeasuredNetwork {
+                total_ns: primary + u128::from(ms) * 1_000_000,
+                stages: stages.len(),
+            },
+            None => DecodeCost::UnknownNetwork {
+                stages: stages.len(),
+                compute_ns: primary,
+            },
+        },
         secondary_ns,
         imputed_probes: order.imputed_probes,
-        stages: stages.len(),
         headroom: Reverse(headroom),
     };
     Some((

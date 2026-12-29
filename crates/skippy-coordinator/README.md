@@ -179,9 +179,14 @@ change before the pipeline saturates.
 
 ### Choosing stages and cuts
 
-With `auto_balance` off, or any usable node missing a positive decode rate,
-the planner uses capacity and network placement for the whole pool. A timing
-estimate for the selected stages alone does not imply complete pool coverage.
+With `auto_balance` off, the planner uses capacity and network placement.
+When enabled, it first tries nodes with positive decode rates. The required
+coordinator must still lead the plan. An unrated node remains available if
+the rated pool cannot fit the workload, including device and stage-count
+constraints. For automatic sizing, keep the full pool's capacity plan if
+it offers more context or, at equal context, more lanes. At equal workload
+it can also satisfy a network target the rated plan misses. A timing estimate
+for the selected stages alone does not imply complete pool coverage.
 
 With comparable rates, assess subsets and orders before committing to a
 worker. For each order, dynamic programming finds an admissible cut using
@@ -202,10 +207,12 @@ A complete pairwise RTT matrix prices the closed ring, including the return
 to stage zero. An incomplete matrix is discarded. With only coordinator
 probes, use the largest selected hop times the stage count, charging a
 missing remote probe at the worst observed hop in the pool. Capacity and
-speed-aware placement use the same probe estimates. Without observations the
-network estimate is absent. The optional TPOT target applies to the network
-term alone. Prefer candidates meeting it, then minimise compute plus network
-time. Between orders, break ties by fewer stages, the other compute metric,
+speed-aware placement use the same probe policy within each pool. Without
+observations, both network time and target status stay unknown. At the
+selected workload, minimise stage count first, then compute time. A measured
+zero still counts as an observation. With measurements the optional TPOT
+target applies to the network term alone. Prefer candidates meeting it, then
+minimise compute plus network time. Break ties by fewer stages, the other compute metric,
 fewer inferred probes, greater minimum headroom and deterministic ordering.
 
 Search all orders through six nodes. For larger pools, retain permutations
