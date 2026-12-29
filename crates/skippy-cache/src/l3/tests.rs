@@ -2775,3 +2775,77 @@ fn concurrent_clear_and_evict_manifest_keys_keep_model_ledger_consistent() {
         "other model's record was affected"
     );
 }
+
+#[test]
+fn v5_kv_archive_envelope_names_one_codec_for_payload_and_segments() {
+    let root = temp_root("codec-v5-kv-archive");
+    let store = store(&root, 0);
+    let payload = vec![17u8; 8192];
+    let manifest = commit_payload(&store, &payload, 4096);
+
+    let mut turboquant = manifest.clone();
+    turboquant.payload_kind = "kv-recurrent".to_string();
+    turboquant.kv_bytes = 4096;
+    turboquant.kv_decoded_bytes = 16_384;
+    turboquant.recurrent_bytes = 4096;
+    turboquant.kv_desc_json = Some("{\"runtime\":\"native\"}".to_string());
+    turboquant.codec = Some(PayloadCodec::turboquant_kv_envelope());
+    turboquant.segments[0].codec_identity = Some(SegmentCodecIdentity::turboquant_archive(
+        16_384,
+        "blake3:turboquant-calibration".to_string(),
+    ));
+    assert_eq!(
+        turboquant.kv_archive_codec(),
+        Some(KvArchiveCodec::TurboQuant)
+    );
+    assert!(turboquant.uses_turboquant_kv());
+    assert!(!turboquant.uses_cachegen_kv());
+    assert_eq!(
+        store.assemble(&turboquant).expect("TurboQuant envelope"),
+        payload
+    );
+
+    // The envelope codec, the archive segment, and the calibration must all
+    // agree before any segment is read.
+    let mut raw_envelope = turboquant.clone();
+    raw_envelope.codec = Some(PayloadCodec::raw());
+    let error = store
+        .assemble(&raw_envelope)
+        .expect_err("a raw envelope cannot hold an archive segment");
+    assert!(error.to_string().contains("disagrees"), "{error}");
+
+    let mut cachegen_envelope = turboquant.clone();
+    cachegen_envelope.codec = Some(PayloadCodec::cachegen_kv_envelope());
+    assert!(
+        store.assemble(&cachegen_envelope).is_err(),
+        "a CacheGen envelope cannot hold a TurboQuant archive"
+    );
+
+    let mut uncalibrated = turboquant.clone();
+    uncalibrated.segments[0]
+        .codec_identity
+        .as_mut()
+        .expect("identity")
+        .calibration_digest = None;
+    assert!(
+        store.assemble(&uncalibrated).is_err(),
+        "a lossy archive without a calibration must not assemble"
+    );
+
+    // A newer archive format keeps its envelope and segment in step, so only
+    // the per-segment gate can refuse it.
+    let mut future = turboquant.clone();
+    future.codec.as_mut().expect("envelope codec").version += 1;
+    future.segments[0]
+        .codec_identity
+        .as_mut()
+        .expect("identity")
+        .version += 1;
+    let error = store
+        .assemble(&future)
+        .expect_err("a future TurboQuant representation must not assemble");
+    assert!(
+        error.to_string().contains("unsupported codec"),
+        "error should name the unsupported archive codec: {error}"
+    );
+}

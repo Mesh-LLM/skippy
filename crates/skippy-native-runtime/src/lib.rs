@@ -1,6 +1,7 @@
 //! Shared native runtime manifest, resolution, and cache policy.
 
 mod cache;
+mod cpu_variant;
 mod flavor;
 pub mod host;
 mod load_plan;
@@ -13,6 +14,7 @@ pub use cache::{
     NativeRuntimeCache, NativeRuntimeCacheRoot, NativeRuntimePruneMode, SkippedNativeRuntime,
     native_runtime_cache_root,
 };
+pub use cpu_variant::{CpuVariant, detected_cpu_features};
 pub use flavor::{
     CudaRuntimeRequirements, NativeRuntimeBackend, NativeRuntimeBackendKind, NativeRuntimeFlavor,
     NativeRuntimeFlavorParseError, RocmRuntimeRequirements, VulkanRuntimeRequirements,
