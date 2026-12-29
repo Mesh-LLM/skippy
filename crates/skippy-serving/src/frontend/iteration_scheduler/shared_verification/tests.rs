@@ -1114,12 +1114,6 @@ fn wave_remainder_drains_with_zero_gather_wait_after_ping_pong_cap() {
     assert_eq!(worker.verifications.len(), 1);
     assert_eq!(worker.verifications.remainder_pending(), 1);
     assert!(worker.verifications.has_ready_remainder());
-    worker
-        .direct_iterations
-        .push_back(super::super::tests::direct_iteration("direct", 1));
-    assert!(!worker.should_yield_speculative_to_work_turn(MAX_SPECULATIVE_PASSES - 1));
-    assert!(worker.should_yield_speculative_to_work_turn(MAX_SPECULATIVE_PASSES));
-    worker.direct_iterations.clear();
     assert_eq!(
         worker.verify_gather_plan().gather_window(),
         Duration::ZERO,
@@ -1427,4 +1421,28 @@ fn coalesce_verifications_runs_readonly_past_deferred_lane_mutation_and_keeps_id
     );
     assert_eq!(worker.deferred_commands.len(), 1);
     assert!(!worker.deferred_commands.has_global_mutation());
+}
+
+#[test]
+fn overlapping_speculative_sessions_give_direct_work_a_bounded_turn() {
+    let mut worker = worker();
+    worker.max_direct_batch_size = 1;
+    worker
+        .direct_iterations
+        .push_back(super::super::tests::direct_iteration("direct", 1));
+    for (id, width) in [("a", 3), ("b", 4)] {
+        lock_runtime(&worker.runtime).track_session_tokens_for_test(id, 0);
+        worker.verifications.push_back(operation(id, width));
+    }
+    // Keep replenishing the completed width, so every pass has a ready remainder.
+    for pass in 1..=MAX_SPECULATIVE_PASSES {
+        worker.run_verification_batch();
+        assert!(worker.verifications.has_ready_remainder());
+        assert_eq!(
+            worker.should_yield_speculative_to_work_turn(pass),
+            pass == MAX_SPECULATIVE_PASSES
+        );
+        let (id, width) = if pass % 2 == 1 { ("a", 3) } else { ("b", 4) };
+        worker.verifications.push_back(operation(id, width));
+    }
 }

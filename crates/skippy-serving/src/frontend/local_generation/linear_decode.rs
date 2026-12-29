@@ -27,8 +27,8 @@ impl StageOpenAiBackend {
             session_id,
             state,
             emit_token,
-            |backend, params, queried, cancellation, emit_token| {
-                backend.execute_local_linear_proposal(params, queried, cancellation, emit_token)
+            |backend, params, queried, emit_token| {
+                backend.execute_local_linear_proposal(params, queried, emit_token)
             },
         )
     }
@@ -46,7 +46,6 @@ impl StageOpenAiBackend {
             &StageOpenAiBackend,
             LinearProposalExecutionParams<'a>,
             crate::frontend::linear_proposal::QueriedLinearProposal,
-            Option<&'a skippy_inference_api::CancellationToken>,
             &'a mut dyn FnMut(i32) -> InferenceResult<TokenControl>,
         ) -> InferenceResult<
             Option<crate::frontend::linear_proposal::LinearProposalReceipt>,
@@ -172,6 +171,7 @@ impl StageOpenAiBackend {
             execute(
                 self,
                 LinearProposalExecutionParams {
+                    cancellation: request.cancellation,
                     request_id: request.ids.request_id,
                     request_session_id: request.ids.session_id,
                     session_id,
@@ -185,7 +185,6 @@ impl StageOpenAiBackend {
                     stop_contract: request.stop_contract,
                 },
                 queried,
-                request.cancellation,
                 emit_token,
             )
         })?;
@@ -532,7 +531,7 @@ mod tests {
                         emitted.push(token);
                         Ok(TokenControl::Continue)
                     },
-                    |_backend, _params, queried, _cancellation, _emit_token| {
+                    |_backend, _params, queried, _emit_token| {
                         Ok(Some(LinearProposalReceipt {
                             request_id: 7,
                             session_id: 8,
@@ -577,7 +576,7 @@ mod tests {
                     "linear-proposal-session",
                     &mut state,
                     &mut |_| Ok(TokenControl::Continue),
-                    |_backend, _params, _queried, _cancellation, _emit_token| Ok(None),
+                    |_backend, _params, _queried, _emit_token| Ok(None),
                 )
                 .unwrap(),
             LinearProposalProgress::NotUsed

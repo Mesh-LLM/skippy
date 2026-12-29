@@ -1582,7 +1582,7 @@ fn warm_session_non_dflash_turn_resets_paused_capture_mode_to_active() {
             .runtime
             .lock()
             .unwrap()
-            .dflash_capture_mode_for_test(session_id),
+            .dflash_capture_mode(session_id),
         Some(skippy_runtime::DFlashCaptureState::Active)
     );
 }
