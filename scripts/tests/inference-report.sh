@@ -9,17 +9,23 @@ export SOURCE_SHA=1111111111111111111111111111111111111111
 export GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=2 GITHUB_EVENT_NAME=pull_request_target
 export PLAN=success REQUIRED=true RESULT=success
 export GITHUB_EVENT_PATH="$fixture/event.json" GITHUB_STEP_SUMMARY="$fixture/summary.md"
-mkdir -p "$fixture/bin" "$fixture/evidence"
+mkdir -p "$fixture/bin"
 export PATH="$fixture/bin:$PATH"
 cat > "$fixture/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $1 == run && $2 == download ]]; then
-  [[ ! -f $FIXTURE/download-fails ]] || exit 1
-  [[ $3 == 40 && $4 == --repo && $5 == Mesh-LLM/skippy ]] || exit 1
-  [[ $6 == --pattern && $7 == inference-*-40-3 && $8 == --dir ]] || exit 1
+  [[ $3 != 40 || ! -f $FIXTURE/download-fails ]] || exit 1
+  [[ $4 == --repo && $5 == Mesh-LLM/skippy && $6 == --pattern && $8 == --dir ]] || exit 1
+  # Like gh, a pattern download puts each artifact in a directory of its name.
+  case $3:$7 in
+    '40:inference-*-40-*') source=$FIXTURE/baseline ;;
+    '42:inference-*-42-*') source=$FIXTURE/attempts ;;
+    *) exit 1 ;;
+  esac
+  [[ -n $(ls -A "$source" 2>/dev/null) ]] || { echo 'no valid artifacts found to download' >&2; exit 1; }
   mkdir -p "$9"
-  cp -R "$FIXTURE/baseline/." "$9/"
+  cp -R "$source/." "$9/"
   exit
 fi
 [[ $1 == api ]]
@@ -31,8 +37,8 @@ else
     */workflows/inference.yml/runs\?*) cat "$FIXTURE/main-runs.json" ;;
     */git/trees/1111111111111111111111111111111111111111\?*) cat "$FIXTURE/current-tree.json" ;;
     */git/trees/2222222222222222222222222222222222222222\?*) cat "$FIXTURE/main-tree.json" ;;
-    */runs/40/attempts/3/jobs\?*) cat "$FIXTURE/main-jobs.json" ;;
-    */runs/42/attempts/2/jobs\?*) cat "$FIXTURE/jobs.json" ;;
+    */runs/40/jobs\?filter=all\&per_page=100) cat "$FIXTURE/main-jobs.json" ;;
+    */runs/42/jobs\?filter=all\&per_page=100) cat "$FIXTURE/jobs.json" ;;
     */comments\?*) cat "$FIXTURE/comments.json" ;;
     */pulls/52) cat "$FIXTURE/pr.json" ;;
     *) exit 1 ;;
@@ -45,18 +51,22 @@ jq -n --arg sha "$SOURCE_SHA" '{state:"open",head:{sha:$sha}}' > "$fixture/pr.js
 printf '[[]]\n' > "$fixture/comments.json"
 jq '[.models[] | select(.pr) | (.id + "-standalone"), (select(.split) | .id + "-split")]' \
   "$root/ci/inference-ladder.json" > "$fixture/rows.json"
-jq 'to_entries | map({id:(.key+1), name:("qualification ("+.value+")"), conclusion:"success"}) |
+jq 'to_entries | map({id:(.key+1), name:("qualification ("+.value+")"), conclusion:"success",
+    run_attempt:2, started_at:"2026-12-22T22:23:16Z", completed_at:"2026-12-22T22:37:31Z"}) |
   [{jobs: .[:3]}, {jobs: .[3:]}]' \
   "$fixture/rows.json" > "$fixture/jobs.json"
 row=$(jq -r '.[0]' "$fixture/rows.json")
-receipt="$fixture/evidence/$row-job.json"
-rates="$fixture/evidence/$row-throughput.json"
+current="$fixture/attempts/inference-$row-42-2"
+mkdir -p "$current"
+receipt="$current/$row-job.json"
+rates="$current/$row-throughput.json"
 jq -n --arg sha "$SOURCE_SHA" '{repo_rev:$sha,id:"job_test",status:"succeeded",runs:[{id:"run_test",status:"succeeded"}]}' > "$receipt"
 jq -n --arg sha "$SOURCE_SHA" --arg row "$row" '{source_sha:$sha,configuration:$row,job_id:"job_test",run_id:"run_test",workload:"DGX Spark warm probe v2",requests:3,prefill_tokens:300,prefill_ms:600,decode_tokens:384,decode_ms:3840}' > "$rates"
 cp "$rates" "$fixture/good-rates.json"
 cp "$receipt" "$fixture/good-receipt.json"
 
 report() {
+  rm -rf "$fixture/evidence"
   rm -f "$fixture/posted.json" "$fixture/mutation" "$GITHUB_STEP_SUMMARY"
   bash "$root/scripts/inference-report.sh" "$fixture/evidence" > "$fixture/stdout" 2> "$fixture/stderr"
 }
@@ -126,6 +136,7 @@ for state in failure cancelled skipped timed_out startup_failure ''; do
   jq -e '.body | contains("Lab Qualification: Failed or incomplete") and (contains("| 500.0 | Unavailable | 100.0 | Unavailable |") | not)' "$fixture/posted.json" > /dev/null
   mv "$fixture/success.json" "$fixture/jobs.json"
 done
+mv "$fixture/jobs.json" "$fixture/all-jobs.json"
 printf '[{"jobs":[]}]\n' > "$fixture/jobs.json"
 report
 jq -e '.body | contains("Lab Qualification: Failed or incomplete") and contains("Missing or incomplete")' "$fixture/posted.json" > /dev/null
@@ -135,8 +146,7 @@ SOURCE_SHA=invalid reject 'mutable source'
 # Latest successful main: ignore newer failed runs and PR branches called main.
 cp "$fixture/good-receipt.json" "$receipt"
 cp "$fixture/good-rates.json" "$rates"
-jq 'to_entries | map({id:(.key+1), name:("qualification ("+.value+")"), conclusion:"success"}) |
-  [{jobs: .}]' "$fixture/rows.json" > "$fixture/jobs.json"
+jq '[{jobs: [.[] | .jobs[]]}]' "$fixture/all-jobs.json" > "$fixture/jobs.json"
 export BASELINE_SHA=2222222222222222222222222222222222222222
 jq -n --arg sha "$BASELINE_SHA" '[{workflow_runs:[
   {id:40,run_attempt:3,head_branch:"main",head_sha:$sha,conclusion:"success",event:"workflow_dispatch",created_at:"2026-11-21"},
@@ -144,7 +154,8 @@ jq -n --arg sha "$BASELINE_SHA" '[{workflow_runs:[
   {id:50,run_attempt:1,head_branch:"main",head_sha:$sha,conclusion:"failure",event:"schedule",created_at:"2026-11-22"},
   {id:60,run_attempt:1,head_branch:"main",head_sha:$sha,conclusion:"success",event:"pull_request_target",created_at:"2026-11-22"}
 ]}]' > "$fixture/main-runs.json"
-cp "$fixture/jobs.json" "$fixture/main-jobs.json"
+jq '.[0].jobs[].run_attempt=3' "$fixture/jobs.json" > "$fixture/main-success.json"
+cp "$fixture/main-success.json" "$fixture/main-jobs.json"
 jq -n '{truncated:false,tree:(["scripts/inference-execute.py", "scripts/lib/inference_checks.py",
   "scripts/lib/inference_throughput.py", "scripts/lib/inference_probe.py",
   "scripts/lib/inference_pr_trace.py", "scripts/lib/inference_inputs.py",
@@ -162,6 +173,18 @@ jq --arg sha "$BASELINE_SHA" '.repo_rev=$sha' "$receipt" > "$baseline/$row-job.j
 jq --arg sha "$BASELINE_SHA" '.source_sha=$sha | .prefill_ms=1200 | .decode_ms=1920' "$rates" > "$baseline/$row-throughput.json"
 report
 jq -e '.body | contains("| 500.0 | +100.0% (main 250.0) | 100.0 | -50.0% (main 200.0) ⚠️ |") and contains("Advisory performance check:") and contains("Coarse PR trace sanity") and contains("| `qwen35-4b-standalone` | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable | Unavailable |") and contains("/runs/40/attempts/3") and contains("commit `2222222222222222222222222222222222222222`")' "$fixture/posted.json" > /dev/null
+# A main re-run inherits legs that passed earlier: their evidence keeps attempt 1.
+inherited="$fixture/baseline/inference-$row-40-1"
+mv "$baseline" "$inherited"
+# A new execution cannot reuse a deleted sample from an older attempt.
+report
+jq -e '.body | contains("| 500.0 | Unavailable | 100.0 | Unavailable |")' "$fixture/posted.json" > /dev/null
+jq '.[0].jobs[0] as $job | . + [{jobs:[($job | .id=90 | .run_attempt=1)]}]' \
+  "$fixture/main-success.json" > "$fixture/main-jobs.json"
+report
+jq -e '.body | contains("+100.0% (main 250.0)")' "$fixture/posted.json" > /dev/null
+mv "$inherited" "$baseline"
+cp "$fixture/main-success.json" "$fixture/main-jobs.json"
 cp "$baseline/$row-throughput.json" "$fixture/main-rates.json"
 cp "$baseline/plan.json" "$fixture/main-plan.json"
 cp "$baseline/$row-job.json" "$fixture/main-job.json"
@@ -169,11 +192,25 @@ cp "$baseline/$row-job.json" "$fixture/main-job.json"
 # Same run data emitted by #118: select nightly smoke, never extended AgentX.
 nightly="$fixture/baseline/inference-smoke-$row-40-3"
 mv "$baseline" "$nightly"
-jq --arg row "$row" '.[0].jobs[0].name=("qualification (smoke-"+$row+")")' "$fixture/jobs.json" > "$fixture/main-jobs.json"
+jq --arg row "$row" '.[0].jobs[0].name=("qualification (smoke-"+$row+")")' "$fixture/main-success.json" > "$fixture/main-jobs.json"
 report
 jq -e '.body | contains("+100.0% (main 250.0)")' "$fixture/posted.json" > /dev/null
+# Both aliases can name a sample. Only a unique latest execution is usable.
+cp -R "$nightly" "$inherited"
+jq '.prefill_ms=800' "$fixture/main-rates.json" > "$inherited/$row-throughput.json"
+jq --arg row "$row" '.[0].jobs[0] as $job | .[0].jobs += [($job | .id=90 | .run_attempt=1),
+  ($job | .id=91 | .name="qualification (smoke-"+$row+")")]' \
+  "$fixture/main-success.json" > "$fixture/main-jobs.json"
+report
+jq -e '.body | contains("+100.0% (main 250.0)")' "$fixture/posted.json" > /dev/null
+mv "$inherited" "$baseline"
+jq '.[0].jobs |= map(select(.run_attempt == 3))' "$fixture/main-jobs.json" > "$fixture/aliases.json"
+mv "$fixture/aliases.json" "$fixture/main-jobs.json"
+report
+jq -e '.body | contains("| 500.0 | Unavailable | 100.0 | Unavailable |")' "$fixture/posted.json" > /dev/null
+rm -rf "$baseline"
 mv "$nightly" "$baseline"
-cp "$fixture/jobs.json" "$fixture/main-jobs.json"
+cp "$fixture/main-success.json" "$fixture/main-jobs.json"
 
 unavailable() {
   report
@@ -194,9 +231,9 @@ for changed in '.machine.host.gpu="other"' '.machine.host=null' '.status="failed
   unavailable
 done
 cp "$fixture/main-job.json" "$baseline/$row-job.json"
-jq '.[0].jobs[0].conclusion="failure"' "$fixture/jobs.json" > "$fixture/main-jobs.json"
+jq '.[0].jobs[0].conclusion="failure"' "$fixture/main-success.json" > "$fixture/main-jobs.json"
 unavailable
-cp "$fixture/jobs.json" "$fixture/main-jobs.json"
+cp "$fixture/main-success.json" "$fixture/main-jobs.json"
 # One phase can remain comparable when only the other phase has different work.
 jq '.prefill_tokens=301' "$fixture/main-rates.json" > "$baseline/$row-throughput.json"
 report
@@ -208,7 +245,7 @@ report
 jq -e '.body | contains("95.0 | -5.0% (main 100.0) |") and (contains("-5.0% (main 100.0) ⚠️") | not) and (contains("Advisory performance check:") | not)' "$fixture/posted.json" > /dev/null
 cp "$fixture/good-rates.json" "$rates"
 # PR Mooncake micro-trace: baseline deltas, >10% warning, and fail-closed invalidation.
-pr_trace_file="$fixture/evidence/$row-pr-trace.json"
+pr_trace_file="$current/$row-pr-trace.json"
 trace_sha=$(shasum -a 256 "$root/ci/inference-pr-trace.jsonl" | awk '{print $1}')
 jq -n --arg sha "$SOURCE_SHA" --arg row "$row" --arg tsha "$trace_sha" '{schema_version:1,workload:"DGX Spark PR trace v1",source_sha:$sha,configuration:$row,trace_sha256:$tsha,concurrency:4,requests:20,output_tok_s:160.0,ttft_ms_p50:55.0,itl_ms_p50:20.0,request_per_s:1.2,job_id:"job_test",run_id:"run_test"}' > "$pr_trace_file"
 cp "$pr_trace_file" "$fixture/good-pr-trace.json"
@@ -239,4 +276,39 @@ jq -e '.body | contains("missing, expired or unreadable")' "$fixture/posted.json
 rm "$fixture/download-fails"
 rm "$baseline/$row-throughput.json"
 unavailable
+# A single inherited artifact keeps its name. Inherited jobs get new IDs
+# but keep their execution times, even across pages of the jobs response.
+prior="$fixture/attempts/inference-$row-42-1"
+mv "$current" "$prior"
+cp "$fixture/good-pr-trace.json" "$prior/$row-pr-trace.json"
+jq '.[0].jobs[0] as $job | . + [{jobs:[($job | .id=90 | .run_attempt=1)]}]' \
+  "$fixture/jobs.json" > "$fixture/history.json"
+mv "$fixture/history.json" "$fixture/jobs.json"
+report
+jq -e '.body | contains("| 500.0 |") and contains("| 160.0 |") and contains("/job/1)")' "$fixture/posted.json" > /dev/null
+# A rerun of a different leg can publish its new sample alongside the inherited one.
+other=$(jq -r '.[1]' "$fixture/rows.json")
+rerun="$fixture/attempts/inference-$other-42-2"
+mkdir -p "$rerun"
+cp "$prior/$row-job.json" "$rerun/$other-job.json"
+jq --arg other "$other" '.configuration=$other | .prefill_ms=400' "$fixture/good-rates.json" > "$rerun/$other-throughput.json"
+report
+jq -e '.body | contains("| 500.0 |") and contains("| 750.0 |")' "$fixture/posted.json" > /dev/null
+# A later execution without an artifact cannot borrow either rate or trace.
+jq '.[0].jobs[0].started_at="2026-12-23T02:00:00Z" |
+  .[0].jobs[0].completed_at="2026-12-23T02:15:00Z"' "$fixture/jobs.json" > "$fixture/fresh.json"
+mv "$fixture/fresh.json" "$fixture/jobs.json"
+cp -R "$prior" "$fixture/attempts/inference-$row-42-3"
+cp -R "$prior" "$fixture/attempts/inference-$row-43-2"
+report
+jq -e '.body | contains("Lab Qualification: Passed") and (contains("| 500.0 |") or contains("| 160.0 |") | not)' "$fixture/posted.json" > /dev/null
+mkdir -p "$current"
+cp "$prior/$row-job.json" "$receipt"
+jq '.prefill_ms=300' "$fixture/good-rates.json" > "$rates"
+report
+jq -e '.body | contains("| 1000.0 |") and (contains("| 160.0 |") | not)' "$fixture/posted.json" > /dev/null
+rm -rf "$fixture/attempts"
+report
+grep -q 'No qualification evidence' "$fixture/stderr"
+jq -e '.body | contains("Lab Qualification: Passed") and contains("| Passed | Unavailable |")' "$fixture/posted.json" > /dev/null
 printf '%s\n' 'Inference report contracts passed'

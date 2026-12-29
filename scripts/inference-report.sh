@@ -16,14 +16,18 @@ marker='<!-- skippy-inference-results:v1 -->'
 number=$(jq -er '.number | select(type == "number" and . > 0 and . == floor)' "$GITHUB_EVENT_PATH")
 temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary"' EXIT
-directory=${1:?Usage: inference-report.sh EVIDENCE_DIRECTORY}
 run=$GITHUB_RUN_ID
 attempt=$GITHUB_RUN_ATTEMPT
 url="https://github.com/Mesh-LLM/skippy/actions/runs/$run"
 
-# Pagination is needed even though today's PR ladder fits on one page.
-gh api "$repository/actions/runs/$run/attempts/$attempt/jobs?per_page=100" --paginate --slurp |
-  jq -e '[.[] | .jobs[]]' > "$temporary/jobs.json"
+# shellcheck source=scripts/lib/inference-report-baseline.sh
+source "$root/scripts/lib/inference-report-baseline.sh"
+report_jobs "$run" "$attempt" > "$temporary/jobs.json"
+evidence=${1:?Usage: inference-report.sh EVIDENCE_DIRECTORY}
+if ! download_evidence "$run" "$evidence"; then
+  evidence="$temporary/unavailable"
+  echo "No qualification evidence could be downloaded for run $run" >&2
+fi
 jq -e '
   if .schema_version != 1 then error("Unsupported ladder") else
     [.models[] | select(.pr) |
@@ -45,8 +49,6 @@ if [[ ${PLAN:-} == success && ${RESULT:-} == success ]]; then
   fi
 fi
 
-# shellcheck source=scripts/lib/inference-report-baseline.sh
-source "$root/scripts/lib/inference-report-baseline.sh"
 prepare_baseline
 
 cat > "$temporary/body.md" <<EOF
@@ -77,7 +79,7 @@ rate() {
 
 advisory_warning=false
 pr_trace_row='qwen35-4b-standalone'
-pr_trace_passed=false
+pr_trace_directory=
 
 jq -r '.[]' "$temporary/rows.json" > "$temporary/rows.txt"
 while IFS= read -r row; do
@@ -95,6 +97,8 @@ while IFS= read -r row; do
     [[ $action_id =~ ^[1-9][0-9]*$ ]] || fail 'Invalid Actions job ID'
     action="[Logs]($url/job/$action_id)"
   fi
+  execution=$(jq -r '.execution_attempt // empty' <<< "$job")
+  directory="$evidence/inference-$row-$run-$execution"
   receipt="$directory/$row-job.json"
   prefill=Unavailable
   decode=Unavailable
@@ -102,7 +106,7 @@ while IFS= read -r row; do
   decode_delta=Unavailable
   rates="$directory/$row-throughput.json"
   if [[ $state == Passed && $row == "$pr_trace_row" ]]; then
-    pr_trace_passed=true
+    pr_trace_directory=$directory
   fi
   if [[ $state == Passed && -f $rates ]]; then
     # Invalid current evidence remains a reporting failure, not an unavailable baseline.
@@ -123,9 +127,9 @@ while IFS= read -r row; do
   printf "| \`%s\` | %s | %s | %s | %s | %s | %s |\n" "$row" "$state" "$prefill" "$prefill_delta" "$decode" "$decode_delta" "$action" >> "$temporary/body.md"
 done < "$temporary/rows.txt"
 
-if [[ $pr_trace_passed == true ]]; then
-  pr_trace_file="$directory/$pr_trace_row-pr-trace.json"
-  pr_trace_receipt="$directory/$pr_trace_row-job.json"
+if [[ -n $pr_trace_directory ]]; then
+  pr_trace_file="$pr_trace_directory/$pr_trace_row-pr-trace.json"
+  pr_trace_receipt="$pr_trace_directory/$pr_trace_row-job.json"
   out_tok_s=Unavailable
   out_delta=Unavailable
   ttft_p50=Unavailable

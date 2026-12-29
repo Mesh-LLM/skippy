@@ -54,6 +54,10 @@ fn feature_bits_match_the_generated_header_values() {
     assert_eq!(crate::FEATURE_STAGE_PLAN, 1 << 17);
     assert_eq!(crate::FEATURE_SPEECH_RECOGNITION, 1 << 41);
     assert_eq!(crate::FEATURE_CLEF_DECISIONS, 1 << 42);
+    assert_eq!(
+        crate::FEATURE_TURBO4_KV,
+        crate::bindings::skippy::skippy_ffi_bridge_feature_turbo4_kv
+    );
 }
 
 #[test]
@@ -136,6 +140,43 @@ fn linked_native_abi_matches_the_rust_facade() {
     assert_eq!(native.major, ABI_VERSION_MAJOR);
     assert_eq!(native.minor, ABI_VERSION_MINOR);
     assert_eq!(native.patch, ABI_VERSION_PATCH);
+}
+
+/// The dynamic loader finds these functions by name and reads a missing one as
+/// "not compiled for it". One that ggml no longer has fails the link here.
+#[test]
+#[cfg(not(feature = "dynamic-runtime"))]
+fn ggml_answers_every_cpu_feature_query_of_the_loader() {
+    use std::ffi::c_int;
+    // The build script links this library itself only for static archives.
+    #[link(name = "ggml-cpu")]
+    unsafe extern "C" {
+        fn ggml_cpu_has_avx() -> c_int;
+        fn ggml_cpu_has_avx2() -> c_int;
+        fn ggml_cpu_has_avx512() -> c_int;
+        fn ggml_cpu_has_bmi2() -> c_int;
+        fn ggml_cpu_has_f16c() -> c_int;
+        fn ggml_cpu_has_fma() -> c_int;
+    }
+    let linked: [(&[u8], unsafe extern "C" fn() -> c_int); 6] = [
+        (b"ggml_cpu_has_avx\0", ggml_cpu_has_avx),
+        (b"ggml_cpu_has_avx2\0", ggml_cpu_has_avx2),
+        (b"ggml_cpu_has_avx512\0", ggml_cpu_has_avx512),
+        (b"ggml_cpu_has_bmi2\0", ggml_cpu_has_bmi2),
+        (b"ggml_cpu_has_f16c\0", ggml_cpu_has_f16c),
+        (b"ggml_cpu_has_fma\0", ggml_cpu_has_fma),
+    ];
+
+    let runs_here = crate::cpu_features::check(&crate::cpu_features::this_cpu(), |query| {
+        let (_, compiled_for) = linked
+            .iter()
+            .find(|(name, _)| *name == query)
+            .expect("the loader asks for a function this test doesn't link");
+        // SAFETY: each query takes nothing and returns a compile-time constant.
+        unsafe { compiled_for() != 0 }
+    });
+
+    assert_eq!(runs_here, Ok(()));
 }
 
 #[test]
@@ -235,6 +276,10 @@ fn cache_type_codes_decode_only_to_declared_ggml_variants() {
     assert_eq!(
         crate::llama_draft::ggml_type_from_cache_code(30),
         Some(ty::Bf16)
+    );
+    assert_eq!(
+        crate::llama_draft::ggml_type_from_cache_code(ty::Turbo4 as i32),
+        Some(ty::Turbo4)
     );
     // Gap values, the GGML_TYPE_COUNT sentinel, negatives, and out-of-range
     // codes must refuse instead of materializing an invalid enum value.
