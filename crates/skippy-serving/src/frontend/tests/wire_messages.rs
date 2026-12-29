@@ -68,7 +68,7 @@ fn restore_prefill_decode_message_carries_chat_sampling_metadata() {
     assert_eq!(decoded.sampling, Some(sampling));
     assert_eq!(decoded.chat_sampling_metadata.as_deref(), Some(metadata));
     assert_eq!(decoded.state.native_mtp_draft_tokens(), Some(0));
-    assert!(decoded.state.prediction_return_opened());
+    assert_eq!(decoded.state.prediction_return_opened(), Some(true));
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn generation_config_message_says_whether_the_prediction_return_is_open() {
         let decoded =
             skippy_protocol::binary::read_stage_message(Cursor::new(encoded), 2816).unwrap();
         assert_eq!(decoded.kind, WireMessageKind::ConfigureGeneration);
-        assert_eq!(decoded.state.prediction_return_opened(), opened);
+        assert_eq!(decoded.state.prediction_return_opened(), Some(opened));
     }
 }
 

@@ -89,12 +89,13 @@ pub(in crate::binary_transport) fn configure_prediction_return_stream(
 }
 
 /// Stage 0 opens the stream only for native MTP and n-gram pipelining, and says
-/// so. Any other request would spend the whole wait before its first token.
+/// so. Any other request would spend the whole wait before its first token. An
+/// older stage 0 doesn't say, so its stream may still come.
 fn upstream_opened_sink_wait(message: &StageWireMessage) -> Duration {
-    if message.state.prediction_return_opened() {
-        UPSTREAM_OPENED_SINK_WAIT
-    } else {
+    if message.state.prediction_return_opened() == Some(false) {
         Duration::ZERO
+    } else {
+        UPSTREAM_OPENED_SINK_WAIT
     }
 }
 
@@ -164,15 +165,24 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
-    fn a_final_stage_waits_only_for_a_return_stream_that_stage_0_opened() {
+    fn a_final_stage_waits_unless_stage_0_says_that_it_opened_no_return_stream() {
         let mut message = StageWireMessage::configure_generation(11, 13, 3, None, None);
-        assert_eq!(upstream_opened_sink_wait(&message), Duration::ZERO);
-
-        message.state.set_prediction_return_opened(true);
+        // An older stage 0 says nothing.
+        assert_eq!(message.state.prediction_return_opened(), None);
         assert_eq!(
             upstream_opened_sink_wait(&message),
             UPSTREAM_OPENED_SINK_WAIT
         );
+
+        for (opened, wait) in [
+            (true, UPSTREAM_OPENED_SINK_WAIT),
+            (false, Duration::ZERO),
+            (true, UPSTREAM_OPENED_SINK_WAIT),
+        ] {
+            message.state.set_prediction_return_opened(opened);
+            assert_eq!(message.state.prediction_return_opened(), Some(opened));
+            assert_eq!(upstream_opened_sink_wait(&message), wait);
+        }
     }
 
     #[test]
