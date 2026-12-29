@@ -453,8 +453,8 @@ fn yield_to_direct_predicate_triggers_for_cache_runtime_or_requests_under_verifi
     let _op = DirectSession::enter(&worker.direct_sessions, DirectRole::OffPrimarySpeculating);
     worker.verifications.push_back(operation("lane-1", 4));
 
-    assert!(!worker.should_yield_speculative_to_work_turn(false));
-    assert!(!worker.should_yield_speculative_to_work_turn(true));
+    assert!(!worker.should_yield_speculative_to_work_turn(0));
+    assert!(!worker.should_yield_speculative_to_work_turn(1));
 
     worker.cache_runtime_queue.enqueue_with_policy(
         RuntimeOperation {
@@ -470,13 +470,13 @@ fn yield_to_direct_predicate_triggers_for_cache_runtime_or_requests_under_verifi
         CacheSchedulingPolicy::Cooperative,
         None,
     );
-    assert!(!worker.should_yield_speculative_to_work_turn(false));
-    assert!(worker.should_yield_speculative_to_work_turn(true));
+    assert!(!worker.should_yield_speculative_to_work_turn(0));
+    assert!(worker.should_yield_speculative_to_work_turn(1));
 
     worker.direct_wave_full = true;
     worker.cache_wave_sessions = worker.max_direct_batch_size;
     assert!(worker.should_defer_cache_runtime());
-    assert!(!worker.should_yield_speculative_to_work_turn(true));
+    assert!(!worker.should_yield_speculative_to_work_turn(1));
 
     worker.cache_runtime_queue.clear();
     let (reply, _events) = std_mpsc::channel();
@@ -492,8 +492,8 @@ fn yield_to_direct_predicate_triggers_for_cache_runtime_or_requests_under_verifi
             retain_runtime: false,
         },
     );
-    assert!(!worker.should_yield_speculative_to_work_turn(false));
-    assert!(worker.should_yield_speculative_to_work_turn(true));
+    assert!(!worker.should_yield_speculative_to_work_turn(0));
+    assert!(worker.should_yield_speculative_to_work_turn(1));
 }
 
 #[test]

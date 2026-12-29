@@ -39,7 +39,12 @@ pub(crate) struct LinearProposalExecution {
     pub(crate) position_after_verification: u64,
     pub(crate) canonical_position: u64,
     pub(crate) verification_elapsed_us: u64,
+    /// Time the committed tokens took to hand to the caller.
+    pub(crate) emit_elapsed_us: u64,
     pub(crate) repair_elapsed_us: u64,
+    /// The repair's own work inside its scheduler operation, without the
+    /// time it queued behind operations started before it.
+    pub(crate) repair_executed_us: u64,
     pub(crate) runtime_lock_wait_us: u64,
     pub(crate) runtime_lock_hold_us: u64,
     pub(crate) verify_share_us: u64,
@@ -94,6 +99,7 @@ pub(crate) struct LinearProposalExecutionParams<'a> {
 #[derive(Default)]
 struct LinearProposalRepairTiming {
     elapsed_us: u64,
+    executed_us: u64,
     runtime_lock_wait_us: u64,
     runtime_lock_hold_us: u64,
     runtime_lock_acquires: usize,
@@ -338,6 +344,7 @@ impl StageOpenAiBackend {
             &verify_inputs,
             None,
             cancellation,
+            &mut |_, _| {},
             on_token,
         )?
         else {
@@ -408,6 +415,8 @@ impl StageOpenAiBackend {
     /// Verifies `[current] + proposal_tokens` in one target forward, emits the
     /// committed prefix, and trims or retires the speculative suffix. `None`
     /// means the session was not at `base_position` and nothing ran.
+    /// `after_verify` gets the predictions and the commit decision before any
+    /// token is emitted, so the caller can queue work to run meanwhile.
     pub(crate) fn execute_local_linear_proposal_inner(
         &self,
         params: LinearProposalExecutionParams<'_>,
@@ -415,6 +424,7 @@ impl StageOpenAiBackend {
         verify_inputs: &[i32],
         verify_channel: Option<&SpeculativeSessionChannel<LinearProposalVerifyValue>>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
+        after_verify: &mut dyn FnMut(&[i32], &NativeMtpVerifyWindowDecision),
         on_token: &mut (impl FnMut(i32) -> InferenceResult<TokenControl> + ?Sized),
     ) -> InferenceResult<Option<LinearProposalExecution>> {
         self.execute_local_linear_proposal_with_input(
@@ -426,6 +436,7 @@ impl StageOpenAiBackend {
             NextOffPrimaryPrepare::Skip,
             verify_channel,
             cancellation,
+            after_verify,
             on_token,
         )
     }
@@ -448,6 +459,7 @@ impl StageOpenAiBackend {
             next_prepare,
             verify_channel,
             cancellation,
+            &mut |_, _| {},
             on_token,
         )
     }
@@ -459,6 +471,7 @@ impl StageOpenAiBackend {
         next_prepare: NextOffPrimaryPrepare,
         verify_channel: Option<&SpeculativeSessionChannel<LinearProposalVerifyValue>>,
         cancellation: Option<&skippy_inference_api::CancellationToken>,
+        after_verify: &mut dyn FnMut(&[i32], &NativeMtpVerifyWindowDecision),
         on_token: &mut (impl FnMut(i32) -> InferenceResult<TokenControl> + ?Sized),
     ) -> InferenceResult<Option<LinearProposalExecution>> {
         ensure_request_active(cancellation)?;
@@ -534,7 +547,9 @@ impl StageOpenAiBackend {
             )));
         }
         let verification_elapsed_us = elapsed_us(verify_timer);
+        after_verify(&predictions, &decision);
 
+        let emit_timer = Instant::now();
         let mut committed_tokens = Vec::with_capacity(decision.commit_count);
         let mut reached_stop = false;
         let mut callback_error = None;
@@ -556,6 +571,7 @@ impl StageOpenAiBackend {
                 }
             }
         }
+        let emit_elapsed_us = elapsed_us(emit_timer);
         let canonical_position = params
             .base_position
             .checked_add(
@@ -597,7 +613,9 @@ impl StageOpenAiBackend {
             position_after_verification,
             canonical_position,
             verification_elapsed_us,
+            emit_elapsed_us,
             repair_elapsed_us: repair.elapsed_us,
+            repair_executed_us: repair.executed_us,
             runtime_lock_wait_us: verification_lock_wait_us
                 .saturating_add(repair.runtime_lock_wait_us),
             runtime_lock_hold_us,
@@ -803,6 +821,7 @@ impl StageOpenAiBackend {
             let elapsed_us = elapsed_us(retire_timer);
             return Ok(LinearProposalRepairTiming {
                 elapsed_us,
+                executed_us: outcome.executed_us(),
                 runtime_lock_wait_us: millis_to_micros(outcome.runtime_lock_wait_ms),
                 runtime_lock_hold_us: millis_to_micros(outcome.runtime_lock_hold_ms),
                 runtime_lock_acquires: 1,
@@ -849,6 +868,7 @@ impl StageOpenAiBackend {
         let repair_elapsed_us = elapsed_us(repair_timer);
         Ok(LinearProposalRepairTiming {
             elapsed_us: repair_elapsed_us,
+            executed_us: outcome.executed_us(),
             runtime_lock_wait_us: millis_to_micros(outcome.runtime_lock_wait_ms),
             runtime_lock_hold_us: millis_to_micros(outcome.runtime_lock_hold_ms),
             runtime_lock_acquires: 1,

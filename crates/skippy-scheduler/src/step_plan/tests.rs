@@ -86,6 +86,23 @@ fn a_view_with_nothing_to_run_is_refused() {
 }
 
 #[test]
+fn a_view_whose_row_total_overflows_is_refused() {
+    let window = |tokens| GeneratingRequest {
+        mode: GenerationMode::VerifyWindow(VerifyWindow::new(tokens, CohortAlignGroup::new(0)).unwrap()),
+        ..generating(1, 0)[0]
+    };
+    let overflowing = [window(usize::MAX), window(2)];
+    assert_eq!(
+        StepView::new(&overflowing, &[], limits()).err(),
+        Some(ViewError::RowsOverflow)
+    );
+    let fitting = [window(32), window(32)];
+    let view = StepView::new(&fitting, &[], limits()).unwrap();
+    assert_eq!(view.generation_rows(), 64);
+    assert_eq!(view.verify_rows(), 64);
+}
+
+#[test]
 fn an_offer_floor_cannot_exceed_the_offer() {
     assert_eq!(ChunkOffer::at_least(n(10), n(11)), Err(OfferBelowFloor));
     assert_eq!(ChunkOffer::at_least(n(10), n(10)).unwrap().floor(), 10);
@@ -1355,6 +1372,39 @@ fn verify_window_rejects_under_two_tokens_and_overflow() {
     assert_eq!(from_drafts.window_tokens().get(), 5);
     assert_eq!(from_drafts.draft_tokens().get(), 4);
     assert!(VerifyWindow::from_draft_tokens(NonZeroUsize::MAX, group).is_none());
+}
+
+#[test]
+fn only_serial_steps_warm_the_stall_cap() {
+    let mut online = OnlineStepCost::seeded(StepCostTerms::GB10_QWEN35_4B, Ubatch::DEFAULT);
+    let verify = StepShape::decode_only(0, 2048).with_verify(2, 16);
+    let before = online.predict(&verify);
+    online.observe(&verify, Duration::from_millis(120));
+    assert_ne!(online.predict(&verify), before);
+    let gens = generating(2, 2048);
+    let view = StepView::new(&gens, &[], limits()).unwrap();
+    let config =
+        DynamicStallConfig::new(6.0, Duration::from_millis(1), Duration::from_millis(750)).unwrap();
+    let mut policy = SetupAwarePartition::new(PartitionParams {
+        stall_cap: StallCap::Auto(config),
+        ..PartitionParams::shortest_first()
+    });
+    let mut effective_ms = |cost: &OnlineStepCost| {
+        policy.plan(&view, cost).unwrap();
+        policy
+            .telemetry()
+            .into_iter()
+            .find(|(key, _)| *key == "effective_stall_cap_ms")
+            .unwrap()
+            .1
+    };
+    assert_eq!(effective_ms(&online), 1.0);
+    let serial = StepShape::decode_only(2, 2048);
+    online.observe(&serial.with_verify(1, 4), Duration::from_millis(80));
+    assert_eq!(online.decode_observed(), 0);
+    online.observe(&serial, Duration::from_millis(20));
+    assert_eq!(online.decode_observed(), 1);
+    assert!(effective_ms(&online) > 1.0);
 }
 
 #[test]

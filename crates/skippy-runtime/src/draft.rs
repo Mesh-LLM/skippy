@@ -62,6 +62,7 @@ impl From<DraftProposal> for DFlashProposal {
     fn from(proposal: DraftProposal) -> Self {
         Self {
             tokens: proposal.tokens,
+            confidences: Vec::new(),
             proposal_compute_us: proposal.compute_us,
         }
     }
@@ -219,6 +220,7 @@ mod tests {
     fn draft_proposal_converts_losslessly_with_dflash_proposal() {
         let dflash = DFlashProposal {
             tokens: vec![10, 20, 30],
+            confidences: Vec::new(),
             proposal_compute_us: 1_234,
         };
         let generic = DraftProposal::from(dflash.clone());

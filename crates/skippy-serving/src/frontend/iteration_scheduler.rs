@@ -79,6 +79,7 @@ use std::time::{Duration, Instant};
 const MAX_NATIVE_ITERATION_TOKENS: usize = 2048;
 const CANCELLATION_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MIN_COMMAND_QUEUE_CAPACITY: usize = 8;
+const MAX_SPECULATIVE_PASSES: usize = 4;
 const MAX_COMMANDS_PER_TURN: usize = 64;
 const DIRECT_ITERATION_COALESCE_WINDOW: Duration = Duration::from_millis(2);
 const CACHE_AGING_COST_PER_TURN: u64 = 4_096;
@@ -270,6 +271,19 @@ pub(crate) struct SchedulerRuntimeOutcome<T> {
     pub(crate) queue_wait_ms: f64,
     pub(crate) runtime_lock_wait_ms: f64,
     pub(crate) runtime_lock_hold_ms: f64,
+}
+
+impl<T> SchedulerRuntimeOutcome<T> {
+    /// Time the operation's own work took: from taking the runtime lock to
+    /// its end. Time queued behind earlier operations is not in it.
+    pub(crate) fn executed_us(&self) -> u64 {
+        let micros = self.runtime_lock_hold_ms * 1_000.0;
+        if micros.is_finite() && micros > 0.0 {
+            micros.round() as u64
+        } else {
+            0
+        }
+    }
 }
 
 pub(crate) struct DirectIterationChannel {
@@ -2103,6 +2117,47 @@ impl IterationScheduler {
             InferenceError::backend(format!("iteration scheduler stopped: {error}"))
         })?
     }
+
+    /// Queues an operation like [`Self::execute_runtime`] and returns at
+    /// once, so the caller can work while it runs. Operations run in the
+    /// order they were queued.
+    pub(crate) fn start_runtime<T>(
+        &self,
+        label: &'static str,
+        operation: impl FnOnce(&mut RuntimeState) -> InferenceResult<T> + Send + 'static,
+    ) -> InferenceResult<PendingRuntime<T>>
+    where
+        T: Send + 'static,
+    {
+        let (operation, result) = runtime_operation(label, operation);
+        self.enqueue_command(
+            SchedulerCommand::ExecuteRuntime(operation),
+            WhenQueueFull::Wait {
+                deadline: None,
+                cancellation: None,
+            },
+        )?;
+        Ok(PendingRuntime { result })
+    }
+}
+
+/// The result of an operation queued with
+/// [`IterationScheduler::start_runtime`]. Dropping it leaves the operation
+/// to run and discards what it returns.
+pub(crate) struct PendingRuntime<T> {
+    result: std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
+}
+
+impl<T> PendingRuntime<T> {
+    /// Waits for the operation and returns its value.
+    pub(crate) fn wait(self) -> InferenceResult<T> {
+        self.result
+            .recv()
+            .map_err(|error| {
+                InferenceError::backend(format!("iteration scheduler stopped: {error}"))
+            })?
+            .map(|outcome| outcome.value)
+    }
 }
 
 fn wait_for_cache_runtime<T>(
@@ -2303,6 +2358,7 @@ impl SchedulerWorker {
     }
 
     fn run_loop(&mut self) {
+        let mut speculative_passes = 0usize;
         loop {
             if self.requests.is_empty()
                 && self.direct_iterations.is_empty()
@@ -2354,7 +2410,10 @@ impl SchedulerWorker {
             {
                 continue;
             }
-            let yield_to_direct = self.should_yield_speculative_to_work_turn(ran_speculative);
+            if ran_speculative {
+                speculative_passes = speculative_passes.saturating_add(1);
+            }
+            let yield_to_direct = self.should_yield_speculative_to_work_turn(speculative_passes);
             if !yield_to_direct && (!self.drafts.is_empty() || !self.verifications.is_empty()) {
                 continue;
             }
@@ -2389,6 +2448,7 @@ impl SchedulerWorker {
                 continue;
             }
             self.run_work_turn();
+            speculative_passes = 0;
             if !self.run_prefix_capture_after_work() {
                 return;
             }
@@ -2457,14 +2517,14 @@ impl SchedulerWorker {
         }
     }
 
-    pub(super) fn should_yield_speculative_to_work_turn(&self, ran_speculative: bool) -> bool {
-        if self.verifications.has_ready_remainder() {
+    pub(super) fn should_yield_speculative_to_work_turn(&self, passes: usize) -> bool {
+        if passes < MAX_SPECULATIVE_PASSES && self.verifications.has_ready_remainder() {
             return false;
         }
         let has_runnable_work_turn = !self.direct_iterations.is_empty()
             || !self.requests.is_empty()
             || (!self.cache_runtime_queue.is_empty() && !self.should_defer_cache_runtime());
-        ran_speculative && has_runnable_work_turn
+        passes > 0 && has_runnable_work_turn
     }
 
     fn run_cache_runtime_operation(&mut self) {
