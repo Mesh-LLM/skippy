@@ -38,6 +38,7 @@ pub(in crate::frontend) fn modelless_stage_openai_args() -> EmbeddedOpenAiArgs {
     EmbeddedOpenAiArgs {
         bind_addr: "127.0.0.1:0".parse::<SocketAddr>().expect("bind addr"),
         config,
+        topology: None,
         runtime,
         model_id: Some("encoder-decoder-fixture".to_string()),
         default_max_tokens: 16,

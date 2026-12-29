@@ -396,6 +396,8 @@ pub(super) fn hooks_test_backend(
 
 /// Construct a stage-zero embedded topology for non-chat admission tests.
 fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> InferenceBackendMode {
+    let upstream_return_target =
+        crate::binary_transport::direct_return::UpstreamReturnTarget::resolve(&config, None);
     InferenceBackendMode::EmbeddedStageZero {
         stage_coordinator: None,
         config,
@@ -406,6 +408,7 @@ fn embedded_non_chat_test_mode(config: skippy_protocol::StageConfig) -> Inferenc
         prefill_reply_credit_limit: 0,
         lane_pool: None,
         prediction_returns: None,
+        upstream_return_target,
     }
 }
 
