@@ -46,6 +46,15 @@ reference where it can be verified against a live response:
   `stream_options.include_usage`, every chunk emits `"usage": null` and one
   final usage chunk closes the stream before `[DONE]`; without it the `usage`
   key is absent. The finish chunk precedes the usage chunk.
+- A streamed, single-choice chat request with the header
+  `x-stream-delta-usage: 1` gets `usage` on its content chunks, whether or not
+  it sets `include_usage`, when the backend supports it. `completion_tokens`
+  there counts the tokens behind all the text streamed up to and including
+  that chunk, so a caller whose connection breaks knows what it received. When
+  the output is parsed for tool calls, reasoning, or JSON, the count can also
+  include tokens the parser has read but not released as text. These chunks
+  carry no token details. Reasoning and tool-call chunks, requests with media,
+  and `n` above 1 state no such count.
 - `n` up to 128 fans out. The backend generates one choice at a time; choice
   i uses `seed.wrapping_add(i)`. Non-streaming responses merge usage (prompt
   counted once) and keep the first backend call's id/created. Streaming
