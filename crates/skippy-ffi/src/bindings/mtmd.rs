@@ -43,7 +43,8 @@ pub enum ggml_type {
     Q1_0 = 41,
     Q2_0 = 42,
     F8E4M3 = 43,
-    Count = 44,
+    Turbo4 = 44,
+    Count = 45,
 }
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
@@ -151,7 +152,8 @@ pub enum ggml_op {
     Glu = 100,
     Sleep = 101,
     SigmoidBack = 102,
-    Count = 103,
+    TurboWht = 103,
+    Count = 104,
 }
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]

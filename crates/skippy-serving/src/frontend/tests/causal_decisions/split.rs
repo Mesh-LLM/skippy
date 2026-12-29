@@ -136,6 +136,8 @@ fn source_with_coordinator(
         prefill_reply_credit_limit: 0,
         lane_pool: lanes,
         prediction_returns: None,
+        upstream_return_target:
+            crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal,
     };
     Ok(Arc::new(backend))
 }
