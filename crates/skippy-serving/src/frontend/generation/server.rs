@@ -82,6 +82,7 @@ pub async fn serve_openai_backend_with_shutdown(
 pub struct EmbeddedOpenAiArgs {
     pub bind_addr: SocketAddr,
     pub config: StageConfig,
+    pub topology: Option<skippy_protocol::StageTopology>,
     pub runtime: Arc<Mutex<RuntimeState>>,
     pub model_id: Option<String>,
     pub default_max_tokens: u32,
@@ -403,6 +404,11 @@ fn embedded_generation_mode(
         )
         .context("create embedded OpenAI persistent downstream lanes")?;
         let prefill_reply_credit_limit = args.reply_credit_limit.unwrap_or(3);
+        let upstream_return_target =
+            crate::binary_transport::direct_return::UpstreamReturnTarget::resolve(
+                &args.config,
+                args.topology.as_ref(),
+            );
         InferenceBackendMode::EmbeddedStageZero {
             stage_coordinator,
             config: args.config.clone(),
@@ -412,6 +418,7 @@ fn embedded_generation_mode(
             prefill_reply_credit_limit,
             lane_pool,
             prediction_returns: args.prediction_returns.clone(),
+            upstream_return_target,
         }
     })
 }

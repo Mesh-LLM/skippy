@@ -921,8 +921,11 @@ fn a_rejected_coordinator_is_checked_once_per_prefix_and_workload() {
 fn device_admission_failure_keeps_the_requested_workload_in_the_error() {
     let mut request = heterogeneous();
     request.context_length_override = Some(2_048);
-    for auto in [true, false] {
+    let measured_rate = request.nodes[1].decode_bytes_per_second;
+    // Cover capacity, measured placement, and fallback from a rated subset.
+    for (auto, rate) in [(false, measured_rate), (true, measured_rate), (true, None)] {
         request.auto_balance = auto;
+        request.nodes[1].decode_bytes_per_second = rate;
         assert_eq!(
             plan_topology_with_stage_admission(&request, "coordinator", |_, _, _, _, _| false),
             Err(TopologyPlanError::NoValidTopology {

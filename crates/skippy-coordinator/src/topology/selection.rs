@@ -7,8 +7,7 @@ use std::collections::BTreeSet;
 use super::{
     PlacementInput, PlacementObjective, TopologyPlan, TopologyPlanError, TopologyPlanningInput,
     TopologyStagePlan, UsableNode, decode_tpot_target_met, input_layer_required_bytes,
-    layer_weight_bytes, minimum_valid_context, parallel_lane_candidates, performance,
-    ring_orders_by_cost,
+    layer_weight_bytes, no_fit, parallel_lane_candidates, performance, ring_orders_by_cost,
 };
 
 /// Match the ring solver's small-fleet limit. With stage zero pinned,
@@ -71,16 +70,6 @@ impl Workload {
         } else {
             &self.split
         }
-    }
-}
-
-fn no_fit(input: &TopologyPlanningInput, contexts: &[u32]) -> TopologyPlanError {
-    TopologyPlanError::NoValidTopology {
-        minimum_context: contexts
-            .iter()
-            .copied()
-            .min()
-            .unwrap_or_else(|| minimum_valid_context(input.native_context_length)),
     }
 }
 
