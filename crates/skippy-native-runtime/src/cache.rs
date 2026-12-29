@@ -664,6 +664,11 @@ impl StagingDir {
             let lock = fs::File::create_new(&lock_path)
                 .and_then(|file| file.lock().map(|()| file))
                 .ok();
+            if lock.is_none() {
+                // A lock file that nobody holds looks abandoned. Without the
+                // file, a cleanup goes by the age of the directory.
+                let _ = fs::remove_file(&lock_path);
+            }
             // Without it, a cleanup got the lock first and removed all.
             if lock.is_none() || lock_path.exists() {
                 return Ok(Self { path, lock });
