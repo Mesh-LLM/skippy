@@ -20,6 +20,7 @@ fn profile(gpus: Vec<HostGpuProfile>, flavors: &[NativeRuntimeBackendKind]) -> H
         arch: "aarch64".to_owned(),
         target_triple: None,
         glibc_version: None,
+        cpu_features: None,
         available_flavors: flavors.iter().cloned().collect::<BTreeSet<_>>(),
         gpus,
         cuda: None,

@@ -16,6 +16,7 @@ mod grammar_bounds;
 pub mod kv_integration;
 pub mod kv_proto;
 mod listener;
+pub mod local_execution;
 #[doc(hidden)]
 pub mod local_stream_link;
 pub mod readiness;
@@ -72,8 +73,8 @@ pub use frontend::{
     InferenceGuardrailsTarget, LayaSystemOneBackend, LinearProposal, LinearProposalDiscardReason,
     LinearProposalDisposition, LinearProposalIngress, LinearProposalQuery, LinearProposalReceipt,
     LinearProposalSourceOutcome, LinearProposalSourceResponse, LinearProposalSourceTelemetry,
-    NativeMtpProposalConfig, NgramExtensionConfig, NgramProposalConfig, NgramProposerKind,
-    OpaqueProposalDecisionId, PreviousRequestDefaults, SpeculativeDecodeConfig,
+    NativeMtpDraftAttachFailed, NativeMtpProposalConfig, NgramExtensionConfig, NgramProposalConfig,
+    NgramProposerKind, OpaqueProposalDecisionId, PreviousRequestDefaults, SpeculativeDecodeConfig,
     SpeechRecognitionBackend, SpeechTranscriber, StageShutdown, VerifyWindowConfig,
     capture_live_request_defaults, embedded_openai_backend, replace_live_request_defaults,
     restore_live_request_defaults,
