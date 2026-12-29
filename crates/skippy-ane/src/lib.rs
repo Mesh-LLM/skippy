@@ -449,6 +449,7 @@ pub(crate) fn rope_fp16_tables(
     (cosine, sine)
 }
 
+#[cfg(any(target_os = "macos", feature = "conversion"))]
 pub(crate) fn sha256_file(path: &std::path::Path) -> Result<String> {
     use std::io::Read;
 

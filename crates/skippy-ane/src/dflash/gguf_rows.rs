@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail};
+#[cfg(any(target_os = "macos", test))]
 use half::f16;
 use runtimed_gguf::quant::dequant::dequant_tensor;
 use runtimed_gguf::{GgmlDtype, GgufFile};
@@ -37,6 +38,7 @@ pub(crate) struct GgufRowMatrix {
     cols: usize,
     dtype: GgmlDtype,
     row_bytes: usize,
+    #[cfg(any(target_os = "macos", test))]
     scale: f32,
 }
 
@@ -79,6 +81,8 @@ impl GgufRowMatrix {
         expected_cols: usize,
         scale: f32,
     ) -> Result<Self> {
+        #[cfg(not(any(target_os = "macos", test)))]
+        let _ = scale; // Only the embedding reader applies a per-row scale.
         if expected_rows == 0 || expected_cols == 0 {
             bail!("GGUF matrix dimensions must be non-zero");
         }
@@ -122,10 +126,12 @@ impl GgufRowMatrix {
             rows: expected_rows,
             cols: expected_cols,
             row_bytes,
+            #[cfg(any(target_os = "macos", test))]
             scale,
         })
     }
 
+    #[cfg(any(target_os = "macos", feature = "conversion", test))]
     pub(crate) fn read_row_f32_from_file(
         gguf: &GgufFile,
         tensor_name: &str,
@@ -180,6 +186,7 @@ impl GgufRowMatrix {
         Ok(values)
     }
 
+    #[cfg(any(target_os = "macos", test))]
     /// Reads and dequantises one row into `f32`, touching only that row's mapped pages.
     pub(crate) fn read_row_f32(&self, row: usize) -> Result<Vec<f32>> {
         Self::read_row_f32_from_file(
@@ -192,6 +199,7 @@ impl GgufRowMatrix {
         )
     }
 
+    #[cfg(any(target_os = "macos", test))]
     /// Reads and dequantises one row directly into IEEE FP16 values.
     pub(crate) fn read_row_fp16(&self, row: usize, dst: &mut [f16]) -> Result<()> {
         if dst.len() != self.cols {

@@ -502,6 +502,7 @@ fn feature_map(msgs: &[mil_spec::proto::PMut]) -> std::collections::HashMap<Stri
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn gguf_varied(path: &Path, entries: &[(&str, MetaValue)], tensors: &[(String, Vec<usize>)]) {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"GGUF");
