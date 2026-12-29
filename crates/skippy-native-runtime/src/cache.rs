@@ -8,7 +8,8 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Relative path of the hardware benchmark executable shipped by GPU runtimes.
@@ -560,7 +561,7 @@ fn installed_in_version_dir(version_dir: &Path) -> Result<Vec<InstalledNativeRun
 const RENAME_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Start of the name of the directories that
-/// [`NativeRuntimeCache::publish_runtime`] fills.
+/// [`NativeRuntimeCache::publish_runtime`] fills, see [`staging_dir_name`].
 const STAGING_PREFIX: &str = ".incoming-";
 
 /// Locked by the writer of a staging directory for as long as it runs. The system
@@ -579,10 +580,32 @@ pub enum PublishedRuntime {
     AlreadyPresent,
 }
 
+/// A name that no other install has had or will have. An install removes its
+/// directory by name after it released the lock, when a cleanup may already have
+/// removed it: under a reused name, that would be the copy of another install.
+///
+/// The time tells apart processes that had the same id, one after the other or
+/// in two containers that share the cache.
+fn staging_dir_name() -> String {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{STAGING_PREFIX}{}-{nanos}-{sequence}", std::process::id())
+}
+
+/// Whether the name is one that [`staging_dir_name`] gives.
 fn is_staging_dir(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(STAGING_PREFIX))
+        .and_then(|name| name.strip_prefix(STAGING_PREFIX))
+        .is_some_and(|name| {
+            let is_number =
+                |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+            name.split('-').count() == 3 && name.split('-').all(is_number)
+        })
 }
 
 /// Free the disk space that killed installs left behind. What cannot be removed
@@ -632,30 +655,18 @@ impl StagingDir {
             .parent()
             .context("native runtime cache entry has no parent")?;
         remove_abandoned_staging(parent);
-        let mut attempt = 0_u32;
         loop {
             // Without the runtime id: one near the length limit of a file name
             // would not fit with anything added to it.
-            let path = parent.join(format!("{STAGING_PREFIX}{}-{attempt}", std::process::id()));
-            attempt += 1;
-            if path == target {
-                continue;
-            }
-            match fs::create_dir(&path) {
-                Ok(()) => {
-                    let lock_path = path.join(STAGING_LOCK_FILE);
-                    let lock = fs::File::create_new(&lock_path)
-                        .and_then(|file| file.lock().map(|()| file))
-                        .ok();
-                    // Without it, a cleanup got the lock first and removed all.
-                    if lock.is_none() || lock_path.exists() {
-                        return Ok(Self { path, lock });
-                    }
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt <= 1000 => {}
-                Err(error) => {
-                    return Err(error).with_context(|| format!("create {}", path.display()));
-                }
+            let path = parent.join(staging_dir_name());
+            fs::create_dir(&path).with_context(|| format!("create {}", path.display()))?;
+            let lock_path = path.join(STAGING_LOCK_FILE);
+            let lock = fs::File::create_new(&lock_path)
+                .and_then(|file| file.lock().map(|()| file))
+                .ok();
+            // Without it, a cleanup got the lock first and removed all.
+            if lock.is_none() || lock_path.exists() {
+                return Ok(Self { path, lock });
             }
         }
     }
@@ -866,26 +877,29 @@ mod tests {
         write_runtime(&source, "0.68.0", "runtime-a");
         let cache = NativeRuntimeCache::new(temp.path().join("cache"));
         // A runtime that happens to be named like a staging directory.
-        let runtime = cache.runtime_dir("0.68.0", ".incoming-runtime");
-        write_runtime(&runtime, "0.68.0", ".incoming-runtime");
+        let runtime = cache.runtime_dir("0.68.0", ".incoming-1-1-1");
+        write_runtime(&runtime, "0.68.0", ".incoming-1-1-1");
         let target = cache.runtime_dir("0.68.0", "runtime-a");
-        // A slow copy, an install that was killed, and two directories whose
-        // writer may or may not have had a lock.
+        // A slow copy, an install that was killed, two directories whose writer
+        // may or may not have had a lock, and one that no install made.
         let in_use = StagingDir::create(&target).unwrap();
         let mut killed = StagingDir::create(&target).unwrap();
         killed.lock = None;
         let version_dir = target.parent().unwrap();
-        let recent = version_dir.join(".incoming-recent");
-        let old = version_dir.join(".incoming-old");
-        fs::create_dir(&recent).unwrap();
-        fs::create_dir(&old).unwrap();
-        for dir in [&runtime, &in_use.path, &old] {
+        let recent = version_dir.join(".incoming-1-1-2");
+        let old = version_dir.join(".incoming-1-1-3");
+        let unrelated = version_dir.join(".incoming-1-1-old");
+        for dir in [&recent, &old, &unrelated] {
+            fs::create_dir(dir).unwrap();
+        }
+        for dir in [&runtime, &in_use.path, &old, &unrelated] {
             backdate(dir, STAGING_MAX_AGE + Duration::from_secs(60));
         }
 
         let scan = cache.installed_lenient().unwrap();
         assert_eq!(scan.runtimes.len(), 1);
-        assert!(scan.skipped.is_empty(), "{:?}", scan.skipped);
+        let skipped: Vec<_> = scan.skipped.iter().map(|entry| &entry.path).collect();
+        assert_eq!(skipped, [&unrelated]);
 
         cache.install_from_dir(&source).unwrap();
         assert!(!killed.path.exists());
@@ -893,6 +907,23 @@ mod tests {
         assert!(in_use.path.exists());
         assert!(recent.exists());
         assert!(runtime.exists());
+        assert!(unrelated.exists());
+    }
+
+    #[test]
+    fn a_finishing_install_does_not_remove_the_next_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("runtime-a");
+        // Paused between the two halves of `StagingDir::remove`.
+        let mut finishing = StagingDir::create(&target).unwrap();
+        finishing.lock = None;
+
+        let next = StagingDir::create(&target).unwrap();
+        assert!(!finishing.path.exists());
+        fs::create_dir(next.path.join("runtime")).unwrap();
+
+        finishing.remove();
+        assert!(next.path.join("runtime").exists());
     }
 
     #[test]
@@ -1053,16 +1084,6 @@ mod tests {
         );
         assert!(error.starts_with(&staged), "{error}");
         assert_eq!(fs::read_dir(version_dir).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn a_staging_directory_is_never_the_entry_itself() {
-        let temp = tempfile::tempdir().unwrap();
-        let target = temp
-            .path()
-            .join(format!(".incoming-{}-0", std::process::id()));
-        assert_ne!(StagingDir::create(&target).unwrap().path, target);
-        assert!(!target.exists());
     }
 
     #[test]

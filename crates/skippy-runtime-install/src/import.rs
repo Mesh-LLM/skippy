@@ -207,7 +207,10 @@ mod tests {
         let cache = NativeRuntimeCache::new(temp.path().join("new-cache"));
         // What an importer killed during its copy leaves behind.
         let destination = cache.runtime_dir("1.2.3", "test-runtime");
-        let abandoned = destination.parent().unwrap().join(".incoming-1-0/runtime");
+        let abandoned = destination
+            .parent()
+            .unwrap()
+            .join(".incoming-1-1-1/runtime");
         fs::create_dir_all(abandoned.join("lib")).unwrap();
 
         let applied = import_runtime_copy(&source, &manifest, &cache, false).unwrap();
