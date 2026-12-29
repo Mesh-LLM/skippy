@@ -3,7 +3,7 @@
 
 use serial_test::serial;
 use skippy_model_hf::store::delete::{NoDeleteCatalog, delete_model_by_identifier_with_catalog_in};
-use skippy_model_hf::store::usage::track_managed_model_usage_in;
+use skippy_model_hf::store::usage::{plan_model_cleanup_in, track_managed_model_usage_in};
 use std::path::PathBuf;
 
 struct Repo(tempfile::TempDir);
@@ -54,8 +54,12 @@ async fn deleting_a_model_keeps_the_file_that_another_revision_uses() {
 
     assert_eq!(repo.delete("owner/shared:Q8_0").await.unwrap(), 0);
     assert_eq!([first.exists(), second.exists()], [false, true]);
+    let plan = plan_model_cleanup_in(&repo.records(), None).unwrap();
+    assert_eq!((plan.total_files, plan.total_bytes), (1, 7));
 
     assert_eq!(repo.delete("owner/shared:Q8_0").await.unwrap(), 7);
+    let plan = plan_model_cleanup_in(&repo.records(), None).unwrap();
+    assert!(plan.candidates.is_empty());
     assert!(repo.delete("owner/shared:Q8_0").await.is_err());
 }
 
@@ -76,6 +80,9 @@ async fn deleting_a_split_model_keeps_every_shard_of_another_revision() {
     assert_eq!(repo.delete(&reference).await.unwrap(), 7);
     assert_eq!(new.map(|link| link.exists()), [false, false]);
     assert_eq!(old.map(|link| link.exists()), [true, true]);
+    let plan = plan_model_cleanup_in(&repo.records(), None).unwrap();
+    assert_eq!((plan.total_files, plan.total_bytes), (2, 14));
+    assert!(plan.candidates[0].primary_path.exists());
 
     assert_eq!(repo.delete("owner/shared:Q8_0").await.unwrap(), 14);
 }

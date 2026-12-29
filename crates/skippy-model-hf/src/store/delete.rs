@@ -590,10 +590,30 @@ pub fn delete_model_files_in(
         }
     }
 
-    for record in records {
+    for mut record in records {
         let usage_dir = usage::model_usage_cache_dir_in(cache_root);
         let record_path = usage::usage_record_path(&usage_dir, &record.lookup_key);
         if removed_record_paths.insert(record_path.clone()) && record_path.exists() {
+            // GGUF revisions can share a record through a common blob. Keep only
+            // surviving files so a later download cannot rejoin this cleanup set.
+            if record.mesh_managed
+                && !record
+                    .primary_path
+                    .extension()
+                    .is_some_and(|ext| ext == "onnx")
+            {
+                record.managed_paths.retain(|path| path.exists());
+                if let Some(first) = record.managed_paths.first() {
+                    if !record.primary_path.exists() {
+                        record.primary_path = first.clone();
+                    }
+                    std::fs::write(&record_path, serde_json::to_vec_pretty(&record)?)
+                        .with_context(|| {
+                            format!("Update usage record {}", record_path.display())
+                        })?;
+                    continue;
+                }
+            }
             std::fs::remove_file(&record_path)
                 .with_context(|| format!("Remove usage record {}", record_path.display()))?;
             removed_usage_records += 1;
