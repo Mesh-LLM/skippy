@@ -3204,19 +3204,17 @@ mod tests {
             let holder = std::thread::spawn(move || {
                 let _guard = holder_ane.lock_lane_for_test(0).unwrap();
                 tx.send(()).unwrap();
-                std::thread::sleep(Duration::from_millis(30));
+                holder_ane.measure_lane_wait_for_test(0).unwrap()
             });
             rx.recv().unwrap();
 
             let wall_started = Instant::now();
             let outcome = job.execute(None);
             let wall = wall_started.elapsed();
-            holder.join().unwrap();
-
-            assert!(wall >= Duration::from_millis(25), "wall={wall:?}");
+            let waited = holder.join().unwrap();
             let compute_us = outcome.compute_us();
             assert!(
-                compute_us < 15_000,
+                Duration::from_micros(compute_us) + waited <= wall,
                 "compute_us={compute_us} should exclude wait (wall={wall:?})"
             );
             let (committed, committed_us) = session.dflash_commit_off_primary_draft(outcome);

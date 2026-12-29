@@ -1477,6 +1477,10 @@ mod tests {
                         lut[nibble] * scale * x_arr[k]
                     })
                     .sum();
+                assert!(
+                    got[c].is_finite() && exact.is_finite() && recon.is_finite(),
+                    "non-finite LUT4 result for channel {c}"
+                );
                 max_quant_err = max_quant_err.max((got[c] - exact).abs());
                 max_coreml_err = max_coreml_err.max((got[c] - recon).abs());
             }
@@ -1741,7 +1745,12 @@ mod tests {
                 let inv_rms = 1.0 / (sq_mean + 1e-5).sqrt();
                 for ch in 0..c {
                     let expected = x_arr[ch * r + row] * inv_rms * weight_vals[ch];
-                    max_err = max_err.max((got[ch * r + row] - expected).abs());
+                    let actual = got[ch * r + row];
+                    assert!(
+                        actual.is_finite() && expected.is_finite(),
+                        "non-finite RMS result at channel {ch}, row {row}"
+                    );
+                    max_err = max_err.max((actual - expected).abs());
                 }
             }
             assert!(

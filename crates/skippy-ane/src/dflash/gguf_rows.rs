@@ -43,7 +43,7 @@ pub(crate) struct GgufRowMatrix {
 }
 
 impl GgufRowMatrix {
-    /// Opens `tensor_name` from `primary` if present, otherwise `fallback`.
+    /// Searches both files for each tensor name before trying the next name.
     pub(crate) fn open_from_pair(
         primary: &Path,
         fallback: &Path,
@@ -54,14 +54,17 @@ impl GgufRowMatrix {
     ) -> Result<Self> {
         let primary_gguf =
             GgufFile::open(primary).with_context(|| format!("open GGUF {}", primary.display()))?;
-        for &name in tensor_names {
-            if primary_gguf.tensor(name).is_some() {
-                return Self::from_gguf(primary_gguf, name, expected_rows, expected_cols, scale);
-            }
+        if let Some(&name) = tensor_names.first()
+            && primary_gguf.tensor(name).is_some()
+        {
+            return Self::from_gguf(primary_gguf, name, expected_rows, expected_cols, scale);
         }
         let fallback_gguf = GgufFile::open(fallback)
             .with_context(|| format!("open GGUF {}", fallback.display()))?;
         for &name in tensor_names {
+            if primary_gguf.tensor(name).is_some() {
+                return Self::from_gguf(primary_gguf, name, expected_rows, expected_cols, scale);
+            }
             if fallback_gguf.tensor(name).is_some() {
                 return Self::from_gguf(fallback_gguf, name, expected_rows, expected_cols, scale);
             }
@@ -232,6 +235,19 @@ pub struct GgufOutputHeadProjector {
 }
 
 impl GgufOutputHeadProjector {
+    /// Body-only packages use the resident target head, including on CPU fallback.
+    pub fn from_target_path(target: &Path, vocabulary: usize, width: usize) -> Result<Self> {
+        let gguf =
+            GgufFile::open(target).with_context(|| format!("open GGUF {}", target.display()))?;
+        let name = if gguf.tensor("output.weight").is_some() {
+            "output.weight"
+        } else {
+            "token_embd.weight"
+        };
+        let matrix = GgufRowMatrix::from_gguf(gguf, name, vocabulary, width, 1.0)?;
+        Ok(Self { matrix })
+    }
+
     /// Opens `output.weight` on `draft`, falling back to `target` `output.weight`
     /// and then tied `token_embd.weight`.
     pub fn from_pair_paths(
@@ -294,7 +310,7 @@ impl OutputHeadProjector for GgufOutputHeadProjector {
                 for r in 0..rows {
                     let h_row = &hidden[r * width..(r + 1) * width];
                     let score: f32 = h_row.iter().zip(w_row).map(|(&h, &w)| h * w).sum();
-                    if !score.is_finite() {
+                    if score.is_nan() {
                         bail!("non-finite logit produced by GGUF output head projection");
                     }
                     if score > best_scores[r] {
@@ -304,6 +320,9 @@ impl OutputHeadProjector for GgufOutputHeadProjector {
                 }
             }
             token_base += chunk_rows;
+        }
+        if best_scores.iter().any(|score| !score.is_finite()) {
+            bail!("non-finite winning logit produced by GGUF output head projection");
         }
         Ok(best_tokens)
     }
@@ -386,6 +405,47 @@ mod tests {
         let row1 = q8_mat.read_row_f32(1)?;
         assert_eq!(row1[0], -2.0);
         assert_eq!(row1[3], 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn projection_prefers_explicit_heads_and_body_only_uses_target() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let draft = dir.path().join("draft.gguf");
+        let target = dir.path().join("target.gguf");
+        let weights = |values: [f32; 4]| {
+            values
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let draft_weights = weights([1., 0., 0., 0.]);
+        let target_weights = weights([0., 0., 1., 0.]);
+        write_test_gguf(&target, "output.weight", 0, &[2, 2], &target_weights);
+        for (name, expected) in [("token_embd.weight", 1), ("output.weight", 0)] {
+            write_test_gguf(&draft, name, 0, &[2, 2], &draft_weights);
+            let pair = GgufOutputHeadProjector::from_pair_paths(&draft, &target, 2, 2)?;
+            let body = GgufOutputHeadProjector::from_target_path(&target, 2, 2)?;
+            assert_eq!(pair.project_argmax(&[1., 0.], 1, 2)?, [expected]);
+            assert_eq!(body.project_argmax(&[1., 0.], 1, 2)?, [1]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn projection_accepts_only_losing_negative_infinity() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("target.gguf");
+        let weights: Vec<_> = [-1e25f32, 0., 0., 1e25]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        write_test_gguf(&target, "token_embd.weight", 0, &[2, 2], &weights);
+        let projector = GgufOutputHeadProjector::from_target_path(&target, 2, 2)?;
+        assert_eq!(projector.project_argmax(&[1e25, 0.], 1, 2)?, [1]);
+        for row in [[1e25, -1e25], [-1e25, 0.], [f32::NAN, 0.]] {
+            assert!(projector.project_argmax(&row, 1, 2).is_err());
+        }
         Ok(())
     }
 

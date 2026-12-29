@@ -64,10 +64,22 @@ impl DFlashProfile {
         target: &GgufFile,
         context: Option<usize>,
     ) -> Result<Self> {
+        Self::from_gguf_for_buckets(draft, target, context, None)
+    }
+
+    #[cfg(feature = "conversion")]
+    pub(super) fn from_gguf_for_buckets(
+        draft: &GgufFile,
+        target: &GgufFile,
+        context: Option<usize>,
+        largest_bucket: Option<super::BucketRows>,
+    ) -> Result<Self> {
         if draft.meta_str("general.architecture") != Some("dflash") {
             bail!("draft GGUF must have the dflash architecture");
         }
-        validate_supported_metadata(draft, context)?;
+        let block_size = optional_positive(draft, "dflash.block_size")?.unwrap_or(16);
+        let rows = largest_bucket.map_or(block_size, super::BucketRows::get);
+        validate_supported_metadata(draft, context, rows)?;
         let layers = positive(draft, "dflash.block_count")?;
         let width = positive(draft, "dflash.embedding_length")?;
         let query_heads = per_layer(draft, "dflash.attention.head_count", layers)?;
@@ -92,7 +104,6 @@ impl DFlashProfile {
         if rotary_width > head_width || rotary_width % 2 != 0 {
             bail!("DFlash rotary width must be even and within the key head width");
         }
-        let block_size = optional_positive(draft, "dflash.block_size")?.unwrap_or(16);
         let kv_heads = if draft
             .metadata
             .contains_key("dflash.attention.head_count_kv")
@@ -191,7 +202,11 @@ impl DFlashProfile {
 }
 
 #[cfg(feature = "conversion")]
-fn validate_supported_metadata(draft: &GgufFile, context: Option<usize>) -> Result<()> {
+fn validate_supported_metadata(
+    draft: &GgufFile,
+    context: Option<usize>,
+    rows: usize,
+) -> Result<()> {
     for key in draft.metadata.keys() {
         let unsupported_rope = key.starts_with("dflash.rope.")
             && key != "dflash.rope.freq_base"
@@ -239,9 +254,12 @@ fn validate_supported_metadata(draft: &GgufFile, context: Option<usize>) -> Resu
         } else {
             true
         };
-        if uses_sliding && !context.is_some_and(|ctx| ctx <= window) {
+        // The oldest key is context positions behind the anchor. The last query
+        // adds rows - 1, and standard sliding attention masks distances >= window.
+        let span = context.and_then(|ctx| ctx.checked_add(rows));
+        if uses_sliding && !span.is_some_and(|span| span <= window) {
             bail!(
-                "ANE DFlash context exceeds sliding window ({window}); per-layer sliding window masking is not implemented"
+                "ANE DFlash context plus proposal rows exceeds sliding window ({window}); per-layer sliding window masking is not implemented"
             );
         }
     }
@@ -508,6 +526,12 @@ mod tests {
         let draft = GgufFile::open(&draft).unwrap();
         let target = GgufFile::open(&target).unwrap();
         assert!(DFlashProfile::from_gguf_for_context(&draft, &target, Some(512)).is_ok());
+        assert!(DFlashProfile::from_gguf_for_context(&draft, &target, Some(4080)).is_ok());
+        assert!(DFlashProfile::from_gguf_for_context(&draft, &target, Some(4081)).is_err());
+        assert!(DFlashProfile::from_gguf_for_context(&draft, &target, Some(usize::MAX)).is_err());
+        let rows = Some(crate::dflash::BucketRows::new(7).unwrap());
+        assert!(DFlashProfile::from_gguf_for_buckets(&draft, &target, Some(4089), rows).is_ok());
+        assert!(DFlashProfile::from_gguf_for_buckets(&draft, &target, Some(4090), rows).is_err());
         assert!(DFlashProfile::from_gguf_for_context(&draft, &target, Some(8192)).is_err());
         assert!(DFlashProfile::from_gguf(&draft, &target).is_err());
     }

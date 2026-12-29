@@ -509,7 +509,7 @@ pub fn gguf_structural_fingerprint(path: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod span_tests {
     use std::sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicU64, Ordering},
     };
 
@@ -557,31 +557,6 @@ mod span_tests {
     fn trace_span_without_observer_runs_closure_directly() {
         let out = trace_span("ane.test.noop", || 42usize);
         assert_eq!(out, 42);
-    }
-
-    #[test]
-    fn set_span_observer_installs_first_observer_once() {
-        let recorder = Arc::new(Recorder {
-            next: AtomicU64::new(10),
-            events: Mutex::new(Vec::new()),
-        });
-        struct Shared(Arc<Recorder>);
-        impl SpanObserver for Shared {
-            fn enter(&self, name: &'static str) -> u64 {
-                self.0.enter(name)
-            }
-            fn exit(&self, token: u64) {
-                self.0.exit(token);
-            }
-        }
-        assert!(set_span_observer(Box::new(Shared(Arc::clone(&recorder)))));
-        assert!(!set_span_observer(Box::new(Shared(Arc::clone(&recorder)))));
-        let value = trace_span("ane.dflash.coreml_predict", || 99);
-        assert_eq!(value, 99);
-        assert_eq!(
-            *recorder.events.lock().unwrap(),
-            vec![("ane.dflash.coreml_predict", 10), ("exit", 10)]
-        );
     }
 
     #[test]

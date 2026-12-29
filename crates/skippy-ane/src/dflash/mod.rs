@@ -22,3 +22,17 @@ pub use runtime::{
     PendingAneProposal,
 };
 pub use types::{AtomicLaneGeneration, BucketRows, ContextSize, LaneGeneration};
+
+#[cfg(all(test, target_os = "macos", feature = "conversion"))]
+fn max_abs_error(lhs: &[f32], rhs: &[f32]) -> f32 {
+    assert_eq!(lhs.len(), rhs.len());
+    assert!(!lhs.is_empty());
+    assert!(
+        lhs.iter().chain(rhs).all(|v| v.is_finite()),
+        "non-finite ANE comparison"
+    );
+    lhs.iter()
+        .zip(rhs)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max)
+}

@@ -19,10 +19,21 @@ pub(super) struct Pair {
 }
 
 impl Pair {
+    #[cfg(test)]
     pub(super) fn open(draft: &Path, target: &Path, context: usize) -> Result<Self> {
+        Self::open_for_buckets(draft, target, context, None)
+    }
+
+    pub(super) fn open_for_buckets(
+        draft: &Path,
+        target: &Path,
+        context: usize,
+        largest: Option<crate::dflash::BucketRows>,
+    ) -> Result<Self> {
         let draft = GgufFile::open(draft).context("open paired DFlash GGUF")?;
         let target = GgufFile::open(target).context("open target GGUF")?;
-        let profile = DFlashProfile::from_gguf_for_context(&draft, &target, Some(context))?;
+        let profile =
+            DFlashProfile::from_gguf_for_buckets(&draft, &target, Some(context), largest)?;
         validate_draft_tensors(&draft, &profile)?;
         Ok(Self {
             draft,

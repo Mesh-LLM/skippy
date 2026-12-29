@@ -39,6 +39,11 @@ pub struct ConversionOptions {
     pub keep_package: bool,
 }
 
+fn ingest_bucket(context: ContextSize, largest: BucketRows) -> Option<usize> {
+    let rows = context.get().min(graph::DEFAULT_INGEST_ROWS);
+    (rows > largest.get()).then_some(rows)
+}
+
 /// Convert a paired draft and target GGUF into an ANE compiled model.
 ///
 /// The manifest (and optional `.mlpackage` / embeddings dump) are installed beside `out`.
@@ -56,8 +61,10 @@ pub fn convert(args: &ConversionOptions) -> Result<()> {
     if context.get() < rows.get() {
         bail!("DFlash conversion requires context >= rows");
     }
+    let mut largest = rows;
     for &extra in &args.extra_propose_rows {
         let extra_rows = BucketRows::new(extra)?;
+        largest = largest.max(extra_rows);
         if extra_rows <= rows || extra_rows.get() > context.get() {
             bail!(
                 "extra propose rows ({extra}) must satisfy {} < rows <= {}",
@@ -87,7 +94,7 @@ pub fn convert(args: &ConversionOptions) -> Result<()> {
         tempfile::tempdir_in(parent).context("create ANE conversion staging directory")?;
     let package = staging.path().join("draft.mlpackage");
     let staged_embeddings = staging.path().join("embeddings.f16");
-    let pair = Pair::open(&args.draft, &args.target, args.context)?;
+    let pair = Pair::open_for_buckets(&args.draft, &args.target, args.context, Some(largest))?;
     if args.rows > pair.profile.block_size {
         bail!("ANE proposal rows exceed the draft's trained block size");
     }
@@ -105,8 +112,7 @@ pub fn convert(args: &ConversionOptions) -> Result<()> {
     let weight_path = package.join("Data/com.apple.CoreML/weights/weight.bin");
     std::fs::create_dir_all(weight_path.parent().expect("weight path has parent"))?;
     let mut weights = Weights::create(&pair, &weight_path)?;
-    let ingest_rows =
-        (args.context > args.rows).then_some(args.context.min(graph::DEFAULT_INGEST_ROWS));
+    let ingest_rows = ingest_bucket(context, largest);
     let (spec, buckets) = graph::build(
         &mut weights,
         &mask_embedding,
@@ -315,6 +321,17 @@ fn build_manifest_with_hashes(
 #[cfg(test)]
 mod tests {
     use super::{install_artifacts, validate_output_destinations};
+
+    #[test]
+    fn ingest_bucket_must_exceed_every_proposal_bucket() {
+        let context = super::ContextSize::new(512).unwrap();
+        for (rows, expected) in [(7, Some(64)), (64, None), (65, None)] {
+            assert_eq!(
+                super::ingest_bucket(context, super::BucketRows::new(rows).unwrap()),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn output_aliases_are_rejected_before_conversion() {

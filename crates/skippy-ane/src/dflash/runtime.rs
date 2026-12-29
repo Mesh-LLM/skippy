@@ -733,6 +733,11 @@ mod lane_slots {
             self.slots[lane_idx.get()].generation()
         }
 
+        #[cfg(any(test, feature = "test-support"))]
+        pub(super) fn has_waiter(&self, lane_idx: LaneIndex) -> bool {
+            self.slots[lane_idx.get()].waiters.load(Ordering::SeqCst) != 0
+        }
+
         pub(super) fn bump_generation(&self, lane_idx: LaneIndex) {
             self.slots[lane_idx.get()].bump_generation();
         }
@@ -1829,8 +1834,7 @@ impl AneDraft {
             OutputKind::Tokens
         };
         let output_projector: Option<Arc<dyn OutputHeadProjector>> = if metadata.body_only {
-            Some(Arc::new(GgufOutputHeadProjector::from_pair_paths(
-                draft_for_lookup,
+            Some(Arc::new(GgufOutputHeadProjector::from_target_path(
                 target_path,
                 profile.vocabulary,
                 profile.width,
@@ -3375,6 +3379,23 @@ impl AneDraft {
         let lane_idx = self.lane_index(seq_id)?;
         Ok(self.lanes.checkout_single(lane_idx, &self.coreml))
     }
+
+    /// Called while holding the lane. Measure a known portion of a blocked checkout
+    /// so the test can subtract it from wall time without assuming a scheduling delay.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn measure_lane_wait_for_test(&self, seq_id: i32) -> Result<Duration> {
+        let idx = self.lane_index(seq_id)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.lanes.has_waiter(idx) {
+            if Instant::now() >= deadline {
+                bail!("no checkout waiting for lane {seq_id}");
+            }
+            std::thread::yield_now();
+        }
+        let start = Instant::now();
+        std::thread::sleep(Duration::from_millis(10));
+        Ok(start.elapsed())
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -4855,7 +4876,7 @@ mod runtime_tests {
         let holder = std::thread::spawn(move || {
             let _guard = holder_draft.lock_lane_for_test(0).unwrap();
             tx.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(30));
+            holder_draft.measure_lane_wait_for_test(0).unwrap()
         });
         rx.recv().unwrap();
 
@@ -4864,11 +4885,9 @@ mod runtime_tests {
             .ingest_and_propose_body(0, gen0, None, None, None, 0, 2, 1, None)?
             .expect("propose should succeed after lane release");
         let wall = started.elapsed();
-        holder.join().unwrap();
-
-        assert!(wall >= Duration::from_millis(25), "wall={wall:?}");
+        let waited = holder.join().unwrap();
         assert!(
-            outcome.compute_elapsed < Duration::from_millis(15),
+            outcome.compute_elapsed + waited <= wall,
             "compute_elapsed={:?} should exclude wait (wall={wall:?})",
             outcome.compute_elapsed
         );
@@ -5353,25 +5372,24 @@ mod runtime_tests {
             },
         ];
 
-        // Hold lane 2 for 30ms and cancel it mid-wait; lane 3 must still finish via B=1 fallback
-        // and its compute_us must exclude the 30ms lane wait.
+        // Cancel lane 2 after checkout blocks. Lane 3 must finish via B=1 fallback
+        // and exclude the shared lane wait from its compute time.
         let holder_draft = Arc::clone(&draft);
         let cancel_mid_wait = cancel_lane2.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
             let _guard = holder_draft.lock_lane_for_test(2).unwrap();
             tx.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(30));
+            let waited = holder_draft.measure_lane_wait_for_test(2).unwrap();
             cancel_mid_wait.cancel();
+            waited
         });
         rx.recv().unwrap();
 
         let started = Instant::now();
         let outcomes = draft.ingest_and_propose_body_batch(batch);
         let wall = started.elapsed();
-        holder.join().unwrap();
-
-        assert!(wall >= Duration::from_millis(25), "wall={wall:?}");
+        let waited = holder.join().unwrap();
         assert_eq!(outcomes.len(), 4);
         assert!(
             outcomes[0].as_ref().unwrap().is_none(),
@@ -5391,7 +5409,8 @@ mod runtime_tests {
             .as_ref()
             .expect("peer lane 3 must succeed despite lane 0/1/2 aborts");
         assert!(
-            lane3.compute_elapsed < Duration::from_millis(15) && lane3.compute_us() < 15_000,
+            lane3.compute_elapsed + waited <= wall
+                && Duration::from_micros(lane3.compute_us()) + waited <= wall,
             "compute_elapsed={:?} compute_us={} should exclude lane wait",
             lane3.compute_elapsed,
             lane3.compute_us()
@@ -5955,11 +5974,7 @@ mod runtime_tests {
             }
         }
         let assert_close = |lhs: &AneBodyOutcome, rhs: &AneBodyOutcome, label: &str| {
-            let diff = extract_hidden(lhs)
-                .iter()
-                .zip(extract_hidden(rhs))
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, f32::max);
+            let diff = crate::dflash::max_abs_error(extract_hidden(lhs), extract_hidden(rhs));
             assert!(diff < 5e-3, "{label} (max_diff={diff})");
         };
 
@@ -6189,12 +6204,7 @@ mod runtime_tests {
         let conc_b = h_b.join().unwrap()?;
         let conc_wall = *concurrent_wall.lock().unwrap();
 
-        let max_diff = |lhs: &[f32], rhs: &[f32]| -> f32 {
-            lhs.iter()
-                .zip(rhs)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, f32::max)
-        };
+        use crate::dflash::max_abs_error as max_diff;
         for step in 0..STEPS {
             let diff_a = max_diff(&serial_a[step], &conc_a[step]);
             let diff_b = max_diff(&serial_b[step], &conc_b[step]);

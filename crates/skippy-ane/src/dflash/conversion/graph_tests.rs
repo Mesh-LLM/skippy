@@ -1250,12 +1250,7 @@ fn width_1024_batched_propose_b2_places_on_ane_and_matches_isolated_lanes() {
         let (got_a_s1, got_b_s1) = run_b2_step(&state_b2, 1, 0, 4, 17, 0, 4);
         let (got_a_s2, got_b_s2) = run_b2_step(&state_b2, 5, 4, 8, 21, 4, 6);
 
-        let max_abs = |lhs: &[f32], rhs: &[f32]| -> f32 {
-            lhs.iter()
-                .zip(rhs)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, f32::max)
-        };
+        use crate::dflash::max_abs_error as max_abs;
         assert!(
             max_abs(&got_a_s1, &exp_a_s1) < 5e-3,
             "step1 lane 0 mismatch"
