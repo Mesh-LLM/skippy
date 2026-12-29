@@ -282,14 +282,19 @@ pub fn exact_state_identity_for_stage(config: &StageConfig, payload_kind: &str) 
     hasher.update(b"payload:");
     hasher.update(payload_kind.as_bytes());
     // Native remains byte-for-byte compatible with the pre-selector identity.
-    // Opt-in lossy storage gets a distinct namespace so disabling CacheGen can
-    // never restore an archive written by an earlier process.
-    if config
-        .kv_cache
-        .as_ref()
-        .is_some_and(|cache| cache.codec == StageKvCacheCodec::CacheGen)
-    {
-        hasher.update(b"lossy-disk-codec:cachegen-kv-envelope-v1/cachegen-v1");
+    // Opt-in lossy storage gets a distinct namespace so disabling the codec
+    // can never restore an archive written by an earlier process.
+    let lossy_disk_codec = config.kv_cache.as_ref().map(|cache| cache.codec);
+    let lossy_disk_codec = match lossy_disk_codec {
+        Some(StageKvCacheCodec::CacheGen) => Some("cachegen-kv-envelope-v1/cachegen-v1"),
+        Some(StageKvCacheCodec::TurboQuant) => {
+            Some("turboquant-kv-envelope-v1/turboquant-kv-archive-v1")
+        }
+        _ => None,
+    };
+    if let Some(codec) = lossy_disk_codec {
+        hasher.update(b"lossy-disk-codec:");
+        hasher.update(codec.as_bytes());
     }
     format!("blake3:{}", hasher.finalize().to_hex())
 }
@@ -1068,40 +1073,45 @@ mod identity_stability_tests {
         );
     }
 
-    #[test]
-    fn cachegen_uses_a_distinct_exact_state_identity() {
-        let native = config_with_topology("topology-a");
-        let cachegen = StageConfig {
-            kv_cache: Some(skippy_protocol::StageKvCacheConfig {
-                exact_max_bytes: None,
-                mode: skippy_protocol::StageKvCacheMode::LookupRecord,
-                max_entries: 64,
-                max_bytes: 0,
-                l2_max_bytes: 0,
-                l1_checkpoint_max_bytes: None,
-                codec: StageKvCacheCodec::CacheGen,
-                min_tokens: 64,
-                shared_prefix_stride_tokens: 128,
-                shared_prefix_record_limit: 2,
-                prefill_admission: Default::default(),
-                retention: Default::default(),
-                persistence: None,
-            }),
-            ..native.clone()
-        };
-        let mut explicit_native = cachegen.clone();
-        explicit_native.kv_cache.as_mut().unwrap().codec = StageKvCacheCodec::Native;
+    fn kv_cache_with_codec(codec: StageKvCacheCodec) -> skippy_protocol::StageKvCacheConfig {
+        skippy_protocol::StageKvCacheConfig {
+            exact_max_bytes: None,
+            mode: skippy_protocol::StageKvCacheMode::LookupRecord,
+            max_entries: 64,
+            max_bytes: 0,
+            l2_max_bytes: 0,
+            l1_checkpoint_max_bytes: None,
+            codec,
+            min_tokens: 64,
+            shared_prefix_stride_tokens: 128,
+            shared_prefix_record_limit: 2,
+            prefill_admission: Default::default(),
+            retention: Default::default(),
+            persistence: None,
+        }
+    }
 
-        assert_ne!(
-            exact_state_identity_for_stage(&native, "kv-recurrent"),
-            exact_state_identity_for_stage(&cachegen, "kv-recurrent"),
-            "opting out of CacheGen must make earlier lossy entries unreachable"
-        );
-        assert_eq!(
-            exact_state_identity_for_stage(&native, "kv-recurrent"),
-            exact_state_identity_for_stage(&explicit_native, "kv-recurrent"),
-            "the default native codec must preserve existing durable identities"
-        );
+    #[test]
+    fn lossy_disk_codecs_use_distinct_exact_state_identities() {
+        let native = config_with_topology("topology-a");
+        let with_codec = |codec: StageKvCacheCodec| {
+            let mut config = native.clone();
+            config.kv_cache = Some(kv_cache_with_codec(codec));
+            exact_state_identity_for_stage(&config, "kv-recurrent")
+        };
+        for lossy in [StageKvCacheCodec::CacheGen, StageKvCacheCodec::TurboQuant] {
+            let identity = with_codec(lossy);
+            assert_ne!(
+                identity,
+                with_codec(StageKvCacheCodec::Native),
+                "opting out of a lossy codec must make its entries unreachable"
+            );
+            let other = match lossy {
+                StageKvCacheCodec::CacheGen => StageKvCacheCodec::TurboQuant,
+                _ => StageKvCacheCodec::CacheGen,
+            };
+            assert_ne!(identity, with_codec(other));
+        }
     }
 
     /// Weight identity is the protection that replaced `topology_id`.

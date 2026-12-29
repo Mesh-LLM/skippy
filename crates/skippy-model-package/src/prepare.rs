@@ -6,8 +6,8 @@ use hf_hub::HFClient;
 use hf_hub::repository::RepoTreeEntry;
 use serde::Serialize;
 use skippy_model_ref::{
-    gguf_matches_quant_selector, normalize_gguf_distribution_id, quant_selector_from_gguf_file,
-    split_gguf_shard_info,
+    gguf_matches_quant_selector, is_listed_mtp_companion, normalize_gguf_distribution_id,
+    quant_selector_from_gguf_file, split_gguf_shard_info,
 };
 
 use crate::jobs::{CpuJobPlan, JobSpec, JobVolume};
@@ -110,11 +110,19 @@ pub async fn list_inventory(
     Ok(discover_inventory_from_gguf_files(gguf_files))
 }
 
-/// Separate model GGUF distributions from multimodal projector sidecars.
+/// Separate model GGUF distributions from multimodal projector sidecars, and
+/// leave out MTP companions, which share their model's quantization names.
 pub fn discover_inventory_from_gguf_files(gguf_files: Vec<(String, u64)>) -> RepoGgufInventory {
-    let (projector_files, model_files): (Vec<_>, Vec<_>) = gguf_files
+    let (projector_files, gguf_files): (Vec<_>, Vec<_>) = gguf_files
         .into_iter()
         .partition(|(path, _)| is_projector_path(path));
+    let model_files = gguf_files
+        .iter()
+        .filter(|(path, _)| {
+            !is_listed_mtp_companion(path, gguf_files.iter().map(|(path, _)| path.as_str()))
+        })
+        .cloned()
+        .collect();
     let mut projectors = projector_files
         .into_iter()
         .map(|(path, total_bytes)| DiscoveredProjector { path, total_bytes })
@@ -479,6 +487,19 @@ mod tests {
                 total_bytes: 183,
             }]
         );
+    }
+
+    #[test]
+    fn an_mtp_companion_is_no_part_of_a_model_quant() {
+        let inventory = discover_inventory_from_gguf_files(vec![
+            ("mtp-qwen3-Q4_K_M.gguf".to_string(), 7),
+            ("mtp-qwen3-BF16.gguf".to_string(), 9),
+            ("qwen3-Q4_K_M.gguf".to_string(), 100),
+        ]);
+
+        assert_eq!(inventory.quants.len(), 1);
+        assert_eq!(inventory.quants[0].first_file, "qwen3-Q4_K_M.gguf");
+        assert_eq!(inventory.quants[0].total_bytes, 100);
     }
 
     #[test]

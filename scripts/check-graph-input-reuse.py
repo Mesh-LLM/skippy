@@ -40,9 +40,10 @@ BASE = re.compile(
 # "//" inside a string is not taken for a comment. The first alternative is a
 # raw string literal, which may hold both quotes and slashes. A digit
 # separator (1'000, 0xAB'CD) comes before a character literal so it is not taken
-# for one.
+# for one; it starts with a digit, so a prefixed character literal (u'x', L'x')
+# is still read as a literal.
 IGNORED = re.compile(
-    r"""R"([^ ()\\\t\n]{0,16})\(.*?\)\1"|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\w(?:'\w)+|'(?:\\.|[^'\\])*'""",
+    r"""R"([^ ()\\\t\n]{0,16})\(.*?\)\1"|//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\b\d\w*(?:'\w+)+|'(?:\\.|[^'\\])*'""",
     re.S,
 )
 
