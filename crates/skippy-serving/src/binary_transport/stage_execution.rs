@@ -3,7 +3,7 @@ use std::{
     env,
     io::{self, Read, Write},
     net::TcpStream,
-    sync::{Arc, Mutex},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -38,6 +38,7 @@ use super::peer_sampling::runtime_sampling_config;
 use super::prefill_execution::runtime_activation_frame;
 
 use super::ShutdownWatch;
+use super::preconnect::{WarmDownstreamSlot, WarmPreconnectPolicy};
 use super::socket::{
     connect_downstream_socket, connect_downstream_socket_cancellable, downstream_source_ip,
     resolve_downstream_endpoint, resolve_downstream_endpoint_cancellable,
@@ -49,35 +50,35 @@ pub(in crate::binary_transport) const CLIENT_READY_HELLO_OPT_IN_PEEK: Duration =
     Duration::from_millis(CLIENT_READY_HELLO_OPT_IN_PEEK_MS);
 const DOWNSTREAM_SHUTDOWN_POLL: Duration = Duration::from_millis(100);
 
-pub(in crate::binary_transport) fn warm_downstream_preconnect_enabled() -> bool {
-    warm_downstream_preconnect_enabled_from(
+pub(in crate::binary_transport) fn warm_downstream_preconnect_policy() -> WarmPreconnectPolicy {
+    warm_downstream_preconnect_policy_from(
         env::var("SKIPPY_BINARY_WARM_PRECONNECT").ok().as_deref(),
     )
 }
 
-fn warm_downstream_preconnect_enabled_from(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
+fn warm_downstream_preconnect_policy_from(value: Option<&str>) -> WarmPreconnectPolicy {
+    if value.is_some_and(|value| {
         matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "1" | "true" | "yes" | "on"
         )
-    })
+    }) {
+        WarmPreconnectPolicy::Enabled
+    } else {
+        WarmPreconnectPolicy::Disabled
+    }
 }
 
 #[cfg(test)]
 pub(in crate::binary_transport) fn take_warm_or_connect_downstream(
     config: &StageConfig,
-    warm_downstream: &Arc<Mutex<Option<TcpStream>>>,
+    warm_downstream: &Arc<WarmDownstreamSlot>,
     timeout: Duration,
 ) -> Result<Option<TcpStream>> {
     if config.downstream.is_none() {
         return Ok(None);
     }
-    let warm = warm_downstream
-        .lock()
-        .map_err(|_| anyhow!("warm downstream lock poisoned"))?
-        .take();
-    match warm {
+    match warm_downstream.take() {
         Some(stream) if warm_downstream_is_healthy(&stream)? => Ok(Some(stream)),
         Some(_) | None => connect_binary_downstream(config, timeout),
     }
@@ -85,16 +86,12 @@ pub(in crate::binary_transport) fn take_warm_or_connect_downstream(
 
 fn take_warm_or_connect_downstream_cancellable(
     config: &StageConfig,
-    warm_downstream: &Arc<Mutex<Option<TcpStream>>>,
+    warm_downstream: &Arc<WarmDownstreamSlot>,
     timeout: Duration,
     shutdown: &ShutdownWatch,
 ) -> Result<Option<TcpStream>> {
     ensure_downstream_acquisition_active(shutdown)?;
-    let warm = warm_downstream
-        .lock()
-        .map_err(|_| anyhow!("warm downstream lock poisoned"))?
-        .take();
-    match warm {
+    match warm_downstream.take() {
         Some(stream) if warm_downstream_is_healthy(&stream)? => Ok(Some(stream)),
         Some(_) | None => connect_binary_downstream_cancellable(config, timeout, shutdown),
     }
@@ -102,7 +99,7 @@ fn take_warm_or_connect_downstream_cancellable(
 
 pub(in crate::binary_transport) fn take_ready_downstream(
     config: &StageConfig,
-    warm_downstream: &Arc<Mutex<Option<TcpStream>>>,
+    warm_downstream: &Arc<WarmDownstreamSlot>,
     timeout_secs: u64,
     shutdown: &ShutdownWatch,
 ) -> Result<Option<TcpStream>> {
@@ -1223,13 +1220,16 @@ mod tests {
         is_decode_step_frame, prefix_cache_test_config, run_binary_stage_message,
         run_deferred_dflash_draft, stage_output_activation_capacity, take_ready_downstream,
         take_warm_or_connect_downstream, token_sideband_or_fill, warm_downstream_is_healthy,
-        warm_downstream_preconnect_enabled_from,
+        warm_downstream_preconnect_policy_from,
     };
-    use crate::binary_transport::StickyCancel;
+    use crate::binary_transport::{
+        StickyCancel,
+        preconnect::{WarmDownstreamSlot, WarmPreconnectPolicy},
+    };
     use skippy_protocol::binary::{StageStateHeader, StageWireMessage, WireMessageKind};
     use std::{
         net::{Shutdown, TcpListener, TcpStream},
-        sync::{Arc, Mutex, mpsc},
+        sync::{Arc, mpsc},
         thread,
         time::{Duration, Instant},
     };
@@ -1265,10 +1265,22 @@ mod tests {
 
     #[test]
     fn warm_preconnect_is_opt_in() {
-        assert!(!warm_downstream_preconnect_enabled_from(None));
-        assert!(!warm_downstream_preconnect_enabled_from(Some("0")));
-        assert!(warm_downstream_preconnect_enabled_from(Some("true")));
-        assert!(warm_downstream_preconnect_enabled_from(Some(" ON ")));
+        assert_eq!(
+            warm_downstream_preconnect_policy_from(None),
+            WarmPreconnectPolicy::Disabled
+        );
+        assert_eq!(
+            warm_downstream_preconnect_policy_from(Some("0")),
+            WarmPreconnectPolicy::Disabled
+        );
+        assert_eq!(
+            warm_downstream_preconnect_policy_from(Some("true")),
+            WarmPreconnectPolicy::Enabled
+        );
+        assert_eq!(
+            warm_downstream_preconnect_policy_from(Some(" ON ")),
+            WarmPreconnectPolicy::Enabled
+        );
     }
 
     #[test]
@@ -1289,7 +1301,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
-        let warm = std::sync::Arc::new(std::sync::Mutex::new(Some(server)));
+        let warm = Arc::new(WarmDownstreamSlot::new());
+        warm.store_if_empty(server).unwrap();
 
         let result = take_warm_or_connect_downstream(
             &prefix_cache_test_config(),
@@ -1300,7 +1313,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.peer_addr().unwrap(), client.local_addr().unwrap());
-        assert!(warm.lock().unwrap().is_none());
+        assert!(!warm.is_full());
     }
 
     #[test]
@@ -1321,7 +1334,8 @@ mod tests {
 
         let mut config = prefix_cache_test_config();
         config.downstream.as_mut().unwrap().endpoint = endpoint;
-        let warm = std::sync::Arc::new(std::sync::Mutex::new(Some(stale_server)));
+        let warm = Arc::new(WarmDownstreamSlot::new());
+        warm.store_if_empty(stale_server).unwrap();
         let replacement = take_warm_or_connect_downstream(&config, &warm, Duration::from_secs(1))
             .unwrap()
             .unwrap();
@@ -1331,7 +1345,7 @@ mod tests {
             accepted.peer_addr().unwrap(),
             replacement.local_addr().unwrap()
         );
-        assert!(warm.lock().unwrap().is_none());
+        assert!(!warm.is_full());
     }
     #[test]
     fn downstream_ready_retries_after_failed_handshake() {
@@ -1345,7 +1359,7 @@ mod tests {
         });
         let mut config = prefix_cache_test_config();
         config.downstream.as_mut().unwrap().endpoint = endpoint;
-        let warm = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let warm = Arc::new(WarmDownstreamSlot::new());
 
         let _shutdown_cancel = StickyCancel::new();
         let shutdown = _shutdown_cancel.subscribe();
@@ -1367,7 +1381,7 @@ mod tests {
         });
         let mut config = prefix_cache_test_config();
         config.downstream.as_mut().unwrap().endpoint = endpoint;
-        let warm = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let warm = Arc::new(WarmDownstreamSlot::new());
 
         let started = Instant::now();
         let _shutdown_cancel = StickyCancel::new();
@@ -1387,7 +1401,7 @@ mod tests {
         let endpoint = listener.local_addr().unwrap().to_string();
         let mut config = prefix_cache_test_config();
         config.downstream.as_mut().unwrap().endpoint = endpoint;
-        let warm = Arc::new(Mutex::new(None));
+        let warm = Arc::new(WarmDownstreamSlot::new());
         let shutdown_cancel = StickyCancel::new();
         let task_shutdown = shutdown_cancel.subscribe();
         let (result_tx, result_rx) = mpsc::sync_channel(1);

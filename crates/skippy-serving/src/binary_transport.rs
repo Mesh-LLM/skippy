@@ -12,6 +12,7 @@ mod preconnect;
 mod prefill_execution;
 mod restore_prefill_decode;
 mod socket;
+mod stage_drive;
 mod stage_execution;
 mod wire;
 mod work_admission;
