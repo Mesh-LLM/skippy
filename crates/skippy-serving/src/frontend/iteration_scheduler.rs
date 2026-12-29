@@ -1733,6 +1733,7 @@ impl SchedulerWorker {
                 thread::sleep(SHUTDOWN_STEP_RETRY);
                 continue;
             };
+            let _turn = self.local_execution.turn();
             flush.measure_next(&mut runtime);
         }
         while !flush.finished() && Instant::now() < deadline {
@@ -1746,14 +1747,17 @@ impl SchedulerWorker {
             // plan at all the step runs unpriced, as a stage without a step
             // policy runs it, so the stop stays bounded either way.
             let limits = self.batch_limits();
-            let ran = step_prefix_capture(
-                self.step_planner.as_mut(),
-                &mut runtime,
-                &self.direct_iterations,
-                limits,
-            )
-            .is_some()
-                || runtime.run_prefix_capture_step().is_some();
+            let ran = {
+                let _turn = self.local_execution.turn();
+                step_prefix_capture(
+                    self.step_planner.as_mut(),
+                    &mut runtime,
+                    &self.direct_iterations,
+                    limits,
+                )
+                .is_some()
+                    || runtime.run_prefix_capture_step().is_some()
+            };
             let progressed = ran && flush.resolve();
             drop(runtime);
             flush.resolve_stopped();
@@ -1899,7 +1903,11 @@ impl SchedulerWorker {
         let entered = span.enter();
         // Only lock-held runtime work counts as compute time; scheduler-side
         // waits, including lock contention, are excluded from the meter.
-        let compute = (operation.run)(&self.runtime);
+        let compute = {
+            // Cache restores can also run inline while a wave coalesces.
+            let _turn = self.local_execution.turn();
+            (operation.run)(&self.runtime)
+        };
         drop(entered);
         self.record_compute(compute);
         {
@@ -2412,6 +2420,7 @@ impl SchedulerWorker {
         let active_runtime_sessions = {
             let mut runtime = lock_runtime(&self.runtime);
             for id in ids {
+                let _turn = self.local_execution.turn();
                 let _ = runtime.drop_session_timed(id);
             }
             runtime.active_session_count()
