@@ -483,6 +483,7 @@ async fn run_binary_stage(
         Option<ActivationBoundaryDesc>,
         Option<crate::split_dflash::SplitDFlashAttached>,
         Option<String>,
+        crate::local_execution::LocalExecutionClock,
     ) + Send
     + 'static,
 ) -> Result<()> {
