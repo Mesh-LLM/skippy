@@ -333,8 +333,7 @@ impl RuntimeState {
         );
     }
 
-    #[cfg(test)]
-    pub(crate) fn dflash_capture_mode_for_test(
+    pub(crate) fn dflash_capture_mode(
         &self,
         session_id: &str,
     ) -> Option<skippy_runtime::DFlashCaptureState> {

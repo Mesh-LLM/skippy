@@ -658,10 +658,15 @@ impl StageOpenAiBackend {
         speculation_admitted: bool,
         generation_hooks_active: bool,
     ) -> InferenceResult<Option<DFlashDecodeState>> {
-        let Some(config) = request.speculative.dflash.as_ref() else {
-            return Ok(None);
-        };
-        if !speculation_admitted || generation_hooks_active {
+        let config = request.speculative.dflash.as_ref();
+        if !speculation_admitted || generation_hooks_active || config.is_none() {
+            // A warm lane may still carry a suspended draft even when this turn
+            // requests plain decoding. Let the worker serialize a contended read.
+            if let Ok(runtime) = self.runtime.try_lock()
+                && runtime.dflash_capture_mode(session_id).is_none()
+            {
+                return Ok(None);
+            }
             let scheduler_session_id = session_id.to_string();
             self.iteration_scheduler
                 .execute_runtime("dflash-capture-reset", move |runtime| {
@@ -714,6 +719,7 @@ impl StageOpenAiBackend {
         Ok(dflash.capped_to_batch(batch_size).map(|mut state| {
             if draft_mode == DraftExecutionMode::InBand
                 && state.adaptive.is_some()
+                && let Some(config) = config
                 && window_sizing(reports_confidences) == WindowSizing::VerifyRows
             {
                 state.adaptive = None;
@@ -785,6 +791,7 @@ impl StageOpenAiBackend {
             .ok_or_else(|| InferenceError::backend("DFlash base position overflow"))?;
         let propose_started = Instant::now();
         let exec_params = LinearProposalExecutionParams {
+            cancellation: request.cancellation,
             request_id: request.ids.request_id,
             request_session_id: request.ids.session_id,
             session_id,
@@ -799,7 +806,6 @@ impl StageOpenAiBackend {
         };
         let span_ctx = DFlashSpanContext {
             exec_params,
-            cancellation: request.cancellation,
             limit,
             max_draft_tokens,
             propose_started,
@@ -892,7 +898,7 @@ impl StageOpenAiBackend {
         let execute_started = Instant::now();
         let draft = match self
             .iteration_scheduler
-            .execute_off_primary_draft(job, ctx.cancellation)
+            .execute_off_primary_draft(job, ctx.exec_params.cancellation)
         {
             Ok(draft) => draft,
             Err(err) => {
@@ -942,7 +948,6 @@ impl StageOpenAiBackend {
             },
             next_prepare,
             verify_channel,
-            ctx.cancellation,
             emit_token,
         )?
         else {
@@ -1155,6 +1160,7 @@ impl StageOpenAiBackend {
         let decoded_before = state.decoded_tokens;
         let Some(execution) = self.execute_local_linear_proposal_inner(
             LinearProposalExecutionParams {
+                cancellation: request.cancellation,
                 request_id: request.ids.request_id,
                 request_session_id: request.ids.session_id,
                 session_id,
@@ -1170,7 +1176,6 @@ impl StageOpenAiBackend {
             &proposal.tokens,
             &verify_inputs,
             None,
-            request.cancellation,
             &mut |predictions, decision| {
                 let Some((anchor, decoded_tokens)) =
                     block_after_window(predictions, decision, decoded_before)
@@ -1245,7 +1250,7 @@ impl StageOpenAiBackend {
                         limit,
                         base_position,
                     ),
-                    ctx.cancellation,
+                    ctx.exec_params.cancellation,
                 )?
                 .value
         } else {
@@ -1273,7 +1278,6 @@ impl StageOpenAiBackend {
             &proposal.tokens,
             &verify_inputs,
             verify_channel,
-            ctx.cancellation,
             &mut |_, _| {},
             emit_token,
         )?
@@ -1293,7 +1297,6 @@ impl StageOpenAiBackend {
 
 struct DFlashSpanContext<'a> {
     exec_params: LinearProposalExecutionParams<'a>,
-    cancellation: Option<&'a skippy_inference_api::CancellationToken>,
     limit: usize,
     max_draft_tokens: usize,
     propose_started: Instant,

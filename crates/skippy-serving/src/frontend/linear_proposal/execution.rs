@@ -83,6 +83,7 @@ impl VerifyStopContract {
 
 #[derive(Clone, Copy)]
 pub(crate) struct LinearProposalExecutionParams<'a> {
+    pub(crate) cancellation: Option<&'a skippy_inference_api::CancellationToken>,
     pub(crate) request_id: u64,
     pub(crate) request_session_id: u64,
     pub(crate) session_id: &'a str,
@@ -329,10 +330,9 @@ impl StageOpenAiBackend {
         &self,
         params: LinearProposalExecutionParams<'_>,
         queried: QueriedLinearProposal,
-        cancellation: Option<&skippy_inference_api::CancellationToken>,
         on_token: &mut (impl FnMut(i32) -> InferenceResult<TokenControl> + ?Sized),
     ) -> InferenceResult<Option<LinearProposalReceipt>> {
-        ensure_request_active(cancellation)?;
+        ensure_request_active(params.cancellation)?;
         let proposal_token_count = queried.proposal.token_ids.len();
         let mut verify_inputs = Vec::with_capacity(proposal_token_count.saturating_add(1));
         verify_inputs.push(params.current);
@@ -343,7 +343,6 @@ impl StageOpenAiBackend {
             &queried.proposal.token_ids,
             &verify_inputs,
             None,
-            cancellation,
             &mut |_, _| {},
             on_token,
         )?
@@ -423,7 +422,6 @@ impl StageOpenAiBackend {
         proposal_tokens: &[i32],
         verify_inputs: &[i32],
         verify_channel: Option<&SpeculativeSessionChannel<LinearProposalVerifyValue>>,
-        cancellation: Option<&skippy_inference_api::CancellationToken>,
         after_verify: &mut dyn FnMut(&[i32], &NativeMtpVerifyWindowDecision),
         on_token: &mut (impl FnMut(i32) -> InferenceResult<TokenControl> + ?Sized),
     ) -> InferenceResult<Option<LinearProposalExecution>> {
@@ -435,7 +433,6 @@ impl StageOpenAiBackend {
             },
             NextOffPrimaryPrepare::Skip,
             verify_channel,
-            cancellation,
             after_verify,
             on_token,
         )
@@ -450,7 +447,6 @@ impl StageOpenAiBackend {
         pending: crate::frontend::iteration_scheduler::shared_verification::PendingDraftProjection,
         next_prepare: NextOffPrimaryPrepare,
         verify_channel: Option<&SpeculativeSessionChannel<LinearProposalVerifyValue>>,
-        cancellation: Option<&skippy_inference_api::CancellationToken>,
         on_token: &mut (impl FnMut(i32) -> InferenceResult<TokenControl> + ?Sized),
     ) -> InferenceResult<Option<LinearProposalExecution>> {
         self.execute_local_linear_proposal_with_input(
@@ -458,7 +454,6 @@ impl StageOpenAiBackend {
             VerificationInput::Pending(pending),
             next_prepare,
             verify_channel,
-            cancellation,
             &mut |_, _| {},
             on_token,
         )
@@ -470,10 +465,10 @@ impl StageOpenAiBackend {
         input: VerificationInput,
         next_prepare: NextOffPrimaryPrepare,
         verify_channel: Option<&SpeculativeSessionChannel<LinearProposalVerifyValue>>,
-        cancellation: Option<&skippy_inference_api::CancellationToken>,
         after_verify: &mut dyn FnMut(&[i32], &NativeMtpVerifyWindowDecision),
         on_token: &mut (impl FnMut(i32) -> InferenceResult<TokenControl> + ?Sized),
     ) -> InferenceResult<Option<LinearProposalExecution>> {
+        let cancellation = params.cancellation;
         ensure_request_active(cancellation)?;
         let verify_timer = Instant::now();
         let session_id = params.session_id.to_string();
