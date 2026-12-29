@@ -86,6 +86,10 @@ class Lifecycle(unittest.TestCase):
                 verify_or_repair(checkout, root / 'diagnostics', verify, repair, lambda *_: None)
             turns = json.loads(state.read_text())
             self.assertEqual(len(turns), 2)
+            for args in turns:
+                self.assertEqual(args.count('--max-turns'), 1)
+                self.assertEqual(args[args.index('--max-turns') + 1], '1000')
+                self.assertEqual(args[-2], '--text')
             self.assertNotIn('--resume', turns[0])
             self.assertIn('--resume', turns[1])
             self.assertEqual(turns[0][turns[0].index('--name') + 1], turns[1][turns[1].index('--name') + 1])

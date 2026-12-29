@@ -13,6 +13,12 @@ def repair_argv():
     argv = json.loads(os.environ.get("SKIPPY_UPGRADE_REPAIR_COMMAND", "[]"))
     if not isinstance(argv, list) or not argv or any(not isinstance(arg, str) or not arg for arg in argv):
         raise ValueError("repair requires SKIPPY_UPGRADE_REPAIR_COMMAND as a JSON argv array for the installed agent")
+    # Long patch queues can exhaust Goose's interactive limit well before
+    # the shared coding deadline. Respect an explicit operator limit.
+    if Path(argv[0]).name == "goose" and argv[1:2] == ["run"] and not any(
+        arg.split("=", 1)[0] == "--max-turns" for arg in argv
+    ):
+        argv[2:2] = ["--max-turns", "1000"]
     return argv
 
 

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from lib.ci_artifacts import read_json
 from lib.upgrade_source import git
-from lib.upgrade_repair import repair
+from lib.upgrade_repair import repair, repair_argv
 from lib.upgrade_preimages import seed_patch_preimages
 from lib.upgrade_replay import normalize_core, verify_replay
 
@@ -23,6 +23,13 @@ SHA = "a" * 40
 
 
 class Repair(unittest.TestCase):
+    def test_repair_keeps_explicit_turn_limits_and_other_agents(self):
+        for argv in (["goose", "run", "--max-turns", "20", "--text"],
+                     ["goose", "run", "--max-turns=20", "--text"],
+                     ["other-agent", "run", "--text"]):
+            with self.subTest(argv=argv), patch.dict(os.environ, SKIPPY_UPGRADE_REPAIR_COMMAND=json.dumps(argv)):
+                self.assertEqual(repair_argv(), argv)
+
     def test_repair_inherits_job_configuration(self):
         with tempfile.TemporaryDirectory() as tmp:
             sandbox = Path(tmp)
