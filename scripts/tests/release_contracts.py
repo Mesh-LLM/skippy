@@ -623,6 +623,47 @@ class ReleaseContract(unittest.TestCase):
         self.assertEqual(self.refs("refs/heads/main", f"refs/tags/{TAG}"),
                          {"refs/heads/main": self.base})
 
+    def test_provenance_predicate_binds_candidate_sha_and_matches_promoted_tag(self):
+        candidate = self.stage()
+        self.assertNotEqual(candidate, self.base)
+        self.release("promote", TAG, self.base, candidate)
+        # Retry promotion is idempotent and keeps the tag at the exact candidate SHA.
+        self.release("promote", TAG, self.base, candidate)
+        tag_ref = f"refs/tags/{TAG}"
+        self.assertEqual(self.refs(tag_ref)[tag_ref], candidate)
+
+        predicate_path = self.root / "slsa-predicate.json"
+        self.env.update({
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_REPOSITORY": "Mesh-LLM/skippy",
+            "GITHUB_WORKFLOW_REF": "Mesh-LLM/skippy/.github/workflows/release.yml@refs/heads/main",
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": self.base,
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_RUN_ID": "42",
+            "GITHUB_RUN_ATTEMPT": "2",
+        })
+        self.run_command(
+            sys.executable,
+            str(SCRIPTS / "release-provenance-predicate.py"),
+            "--source-sha",
+            candidate,
+            "--release-tag",
+            TAG,
+            "--output",
+            str(predicate_path),
+        )
+        predicate = json.loads(predicate_path.read_text(encoding="utf-8"))
+        deps = predicate["buildDefinition"]["resolvedDependencies"]
+        self.assertEqual(deps[0]["digest"]["gitCommit"], candidate)
+        self.assertEqual(deps[0]["uri"], f"git+https://github.com/Mesh-LLM/skippy@refs/tags/{TAG}")
+        self.assertEqual(deps[0]["digest"]["gitCommit"], self.refs(tag_ref)[tag_ref])
+        self.assertEqual(deps[1]["digest"]["gitCommit"], self.base)
+        self.assertEqual(
+            predicate["buildDefinition"]["externalParameters"]["workflow"]["path"],
+            ".github/workflows/release.yml",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
