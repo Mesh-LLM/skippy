@@ -9,6 +9,12 @@ mod speculative_policy;
 
 use super::*;
 
+#[derive(Default)]
+struct GenerationProgress {
+    prefill_completed: bool,
+    cancelled: bool,
+}
+
 fn exact_checkpoint_writes_through_l3(
     selected_boundary: Option<usize>,
     shared_boundary: Option<usize>,
@@ -91,7 +97,7 @@ impl StageOpenAiBackend {
         let direct_prediction_return_opened = open_upstream_prediction_return(&request);
         let mut cache_stats = GenerationCacheStats::default();
         let mut lifecycle = begin_generation_lifecycle(self, &request);
-        let mut lifecycle_cancelled = false;
+        let mut progress = GenerationProgress::default();
 
         let result = (|| {
             let mut on_token = lifecycle_on_token(&mut lifecycle, &request, on_token);
@@ -107,11 +113,12 @@ impl StageOpenAiBackend {
                 lane_pool,
                 wire_sampling: &wire_sampling,
             })
-            .run(downstream, &mut cache_stats, &mut lifecycle_cancelled)?
+            .run(downstream, &mut cache_stats, &mut progress.cancelled)?
             else {
                 return Ok(());
             };
 
+            progress.prefill_completed = true;
             decode::run_embedded_decode(
                 self,
                 decode::EmbeddedDecodeInput {
@@ -123,7 +130,7 @@ impl StageOpenAiBackend {
                     prefill_chain_cache_restored,
                     fused_first_decode: &mut fused_first_decode,
                     direct_prediction_return_opened,
-                    lifecycle_cancelled: &mut lifecycle_cancelled,
+                    lifecycle_cancelled: &mut progress.cancelled,
                     cache_stats: &mut cache_stats,
                 },
                 &mut on_token,
@@ -135,7 +142,7 @@ impl StageOpenAiBackend {
             lane_pool,
             lane,
             lifecycle,
-            lifecycle_cancelled,
+            progress,
             &session_key,
             &inference_receipt_tokens,
             &mut cache_stats,
@@ -151,13 +158,13 @@ impl StageOpenAiBackend {
         lane_pool: &Arc<PersistentStageLanePool>,
         lane: PersistentStageLane,
         lifecycle: GenerationLifecycleState,
-        lifecycle_cancelled: bool,
+        progress: GenerationProgress,
         session_key: &str,
         inference_receipt_tokens: &SampledTokens,
         cache_stats: &mut GenerationCacheStats,
         result: InferenceResult<()>,
     ) -> InferenceResult<()> {
-        let pre_stop_cancelled = lifecycle_cancelled || is_cancelled_error(&result);
+        let pre_stop_cancelled = progress.cancelled || is_cancelled_error(&result);
         if result.is_ok() && !pre_stop_cancelled {
             cache_stats.receipt =
                 self.finish_split_receipt_turn(request, session_key, inference_receipt_tokens);
@@ -167,7 +174,7 @@ impl StageOpenAiBackend {
             lane_pool,
             lane,
             &result,
-            pre_stop_cancelled,
+            progress,
             session_key,
         );
         let final_result = result.and(stop_result);
@@ -442,7 +449,10 @@ mod tests {
             &lane_pool,
             lane,
             lifecycle,
-            false,
+            super::GenerationProgress {
+                prefill_completed: true,
+                cancelled: false,
+            },
             &session_key,
             &SampledTokens::default(),
             &mut cache_stats,
@@ -478,7 +488,10 @@ mod tests {
             &lane_pool,
             replacement,
             failure_lifecycle,
-            false,
+            super::GenerationProgress {
+                prefill_completed: true,
+                cancelled: false,
+            },
             &session_key,
             &SampledTokens::default(),
             &mut cache_stats,
@@ -641,7 +654,10 @@ mod tests {
                 &lane_pool,
                 first_lane,
                 poll_cancel_lifecycle,
-                true,
+                super::GenerationProgress {
+                    prefill_completed: true,
+                    cancelled: true,
+                },
                 &session_key,
                 &SampledTokens::default(),
                 &mut cache_stats,
@@ -682,7 +698,10 @@ mod tests {
             &lane_pool,
             second_lane,
             stop_fail_lifecycle,
-            false,
+            super::GenerationProgress {
+                prefill_completed: true,
+                cancelled: false,
+            },
             &session_key,
             &SampledTokens::default(),
             &mut cache_stats,
