@@ -3,6 +3,7 @@ use std::io;
 use crate::StageActivationCodec;
 
 mod fp8;
+mod turbo4;
 
 use super::{
     invalid_data,
@@ -97,6 +98,7 @@ pub(crate) fn encode_activation(
             validate_finite(values)?;
             fp8::encode_blocks(fp8::E4M3, shape, values)
         }
+        StageActivationCodec::Turbo4Group128V1 => turbo4::encode(shape, values),
     }
 }
 
@@ -117,6 +119,7 @@ pub(crate) fn decode_activation(
         StageActivationCodec::Fp8E4m3Block32E8m0RneV1 => {
             fp8::decode_blocks(fp8::E4M3, shape, payload)
         }
+        StageActivationCodec::Turbo4Group128V1 => turbo4::decode(shape, payload),
     }
 }
 
@@ -141,6 +144,7 @@ pub(crate) fn encoded_len(
             fp8::row_encoded_len(shape)
         }
         StageActivationCodec::Fp8E4m3Block32E8m0RneV1 => fp8::block_encoded_len(shape),
+        StageActivationCodec::Turbo4Group128V1 => turbo4::encoded_len(shape),
     }
 }
 
@@ -659,6 +663,7 @@ mod tests {
             StageActivationCodec::Fp8E4m3RowF32RneV1,
             StageActivationCodec::Fp8E5m2RowF32RneV1,
             StageActivationCodec::Fp8E4m3Block32E8m0RneV1,
+            StageActivationCodec::Turbo4Group128V1,
         ] {
             assert_invalid(
                 encode_activation(codec, shape, &[f32::NAN]),
@@ -872,6 +877,7 @@ mod tests {
                 &[
                     StageActivationCodec::RawF32V1,
                     StageActivationCodec::S8RowF32RneV1,
+                    StageActivationCodec::Turbo4Group128V1,
                 ],
             )
             .unwrap(),
