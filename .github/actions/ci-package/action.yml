@@ -195,10 +195,6 @@ runs:
       if: inputs.old-cpu-smoke == 'true' && runner.os == 'Windows'
       shell: bash
       run: just ci-model-fetch
-    - name: Prepare QEMU for the Linux CPU fallback
-      if: inputs.old-cpu-smoke == 'true' && runner.os == 'Linux'
-      shell: bash
-      run: bash scripts/ci-qemu-x86_64.sh
     - name: Run the packaged CPU library for machines without AVX2
       if: inputs.old-cpu-smoke == 'true'
       shell: bash

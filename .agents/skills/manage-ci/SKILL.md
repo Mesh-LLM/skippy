@@ -68,8 +68,9 @@ contract; no downstream product's workflow topology applies here.
   retains archive verification, and runs its CPU library for machines without
   AVX2 on the fixture, with the usual one made unreadable. The Linux x64 CPU job
   repeats its smoke on an emulated Sandy Bridge CPU, which first has to refuse
-  the package without the AVX fallback. `scripts/ci-qemu-x86_64.sh` supplies
-  the static emulator because Ubuntu 24.04's QEMU 8.2 can crash at startup.
+  the package without the AVX fallback. The workflow verifies and extracts
+  the pinned static emulator before checking out the candidate. Ubuntu
+  24.04's QEMU 8.2 can crash at startup.
   Only the emulated server uses a 16-token warmup microbatch and the full
   ten-minute readiness window.
   Full CI additionally requires
