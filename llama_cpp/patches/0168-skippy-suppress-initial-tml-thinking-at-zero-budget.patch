@@ -1,0 +1,103 @@
+From 8ba35b454f93f0f8d3de217c6b39f125db216816 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Tue, 29 Dec 2026 20:02:04 +1100
+Subject: [PATCH] skippy: suppress the initial TML thinking block at zero
+ budget
+
+Typed text and tool blocks can start directly. An empty thinking block changes the next prediction even when the budget sampler prevents reentry. Resolve the optional opener from the vocabulary and suppress it before sampling.
+---
+ src/skippy/sampling_config.cpp        | 20 +++++++++++++++++---
+ src/skippy/tests/sampling_history.cpp | 23 +++++++++++++++++++++++
+ 2 files changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/src/skippy/sampling_config.cpp b/src/skippy/sampling_config.cpp
+index 2e577f994..55b509b88 100644
+--- a/src/skippy/sampling_config.cpp
++++ b/src/skippy/sampling_config.cpp
+@@ -100,6 +100,12 @@ static common_params_sampling sampling_params(const skippy_sampling_config * con
+     return params;
+ }
+ 
++static void suppress_token(common_params_sampling & params, llama_token token) {
++    params.logit_bias.erase(std::remove_if(params.logit_bias.begin(), params.logit_bias.end(),
++            [token](const llama_logit_bias & bias) { return bias.token == token; }), params.logit_bias.end());
++    params.logit_bias.push_back({token, -std::numeric_limits<float>::infinity()});
++}
++
+ static void chat_params(common_params_sampling & params, const llama_vocab * vocab, const json & metadata,
+         bool configure_reasoning) {
+     const auto grammar = metadata.value("grammar", std::string());
+@@ -144,14 +150,22 @@ static void chat_params(common_params_sampling & params, const llama_vocab * voc
+     } else {
+         params.reasoning_budget_forced = params.reasoning_budget_end.front();
+     }
++    // TML uses separate text, tool and thinking blocks. An empty first thinking
++    // block changes the next prediction even when the budget sampler prevents
++    // reopening it. Suppress the optional opener before the first sample.
++    if (params.reasoning_budget_tokens == 0 && start == "<|content_thinking|>" &&
++            params.reasoning_budget_start.size() == 1) {
++        const auto token = params.reasoning_budget_start.front();
++        if (start == llama_vocab_get_text(vocab, token)) {
++            suppress_token(params, token);
++        }
++    }
+     // common_sampler_init merges model suppression itself, but its callers
+     // supply EOG suppression for ignore_eos explicitly.
+     if (params.ignore_eos) {
+         for (llama_token token = 0; token < llama_vocab_n_tokens(vocab); ++token) {
+             if (llama_vocab_is_eog(vocab, token)) {
+-                params.logit_bias.erase(std::remove_if(params.logit_bias.begin(), params.logit_bias.end(),
+-                        [token](const llama_logit_bias & bias) { return bias.token == token; }), params.logit_bias.end());
+-                params.logit_bias.push_back({token, -std::numeric_limits<float>::infinity()});
++                suppress_token(params, token);
+             }
+         }
+     }
+diff --git a/src/skippy/tests/sampling_history.cpp b/src/skippy/tests/sampling_history.cpp
+index 8ff51a64d..ccc8940c2 100644
+--- a/src/skippy/tests/sampling_history.cpp
++++ b/src/skippy/tests/sampling_history.cpp
+@@ -610,6 +610,11 @@ void write_large_vocab_qwen3_fixture(const std::filesystem::path & path, uint32_
+     std::vector<int32_t> ttype(n_vocab, 1);
+     for (uint32_t i = 0; i < n_vocab; ++i) {
+         tokens[i] = "t" + std::to_string(i);
++    }
++    tokens[50] = "<|content_thinking|>";
++    tokens[51] = "<|end_message|>";
++    ttype[50] = ttype[51] = LLAMA_TOKEN_TYPE_CONTROL;
++    for (uint32_t i = 0; i < n_vocab; ++i) {
+         ptrs[i] = tokens[i].c_str();
+     }
+     gguf_set_val_str(ctx, "tokenizer.ggml.model", "llama");
+@@ -676,6 +681,23 @@ size_t total_compute_bytes(const llama_context * ctx) {
+     return total;
+ }
+ 
++void tml_reasoning_budget(skippy_model * model) {
++    const char * metadata = R"({"grammar":"","supports_thinking":true,"thinking_start_tag":"<|content_thinking|>","thinking_end_tags":["<|end_message|>"]})";
++    for (int budget : {0, 1}) {
++        auto * session = create(model);
++        auto config = sampling_config();
++        config.reasoning_budget_tokens = budget;
++        config.logit_bias_count = 2;
++        config.logit_bias[1] = {50, 200000.0f};
++        skippy_error * error = nullptr;
++        ok(skippy_session_configure_chat_sampling(session, &config, metadata, 2, &error), error);
++        prefill(session, {1, 2});
++        // Only a positive budget permits the preferred thinking opener.
++        CHECK(decode(session, config, 3) == (budget == 0 ? 42 : 50));
++        release(session);
++    }
++}
++
+ void backend_sampler_avoids_logits_pad_bloat(const skippy_runtime_config & base_config) {
+     constexpr uint32_t n_vocab = 16384;
+     constexpr uint32_t n_ubatch = 512;
+@@ -772,6 +794,7 @@ void backend_sampler_avoids_logits_pad_bloat(const skippy_runtime_config & base_
+ 
+     release(s0);
+     release(s1);
++    tml_reasoning_budget(model);
+     error = nullptr;
+     ok(skippy_model_free(model, &error), error);
+ }
