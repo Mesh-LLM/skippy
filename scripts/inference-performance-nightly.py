@@ -15,12 +15,14 @@ from lib import inference_noise_band
 from lib.ci_artifacts import write_json
 from lib.ci_process import command
 from lib.performance_nightly import (WORKFLOW, compared, evidence, extract_nightly_history, lane_report, lanes,
-                                     markdown, matrix, night, previous, verdict)
+                                     markdown, matrix, night, previous, prior_run_ids, verdict)
 
 REPO = "Mesh-LLM/skippy"
 ARTIFACT_PREFIX = "nightly-inference-performance-"
 MAX_ARTIFACT_ZIP_BYTES = 16 * 1024 * 1024
 MAX_NIGHTLY_JSON_BYTES = 16 * 1024 * 1024
+WORKFLOW_RUNS_PAGE_SIZE = 50
+MAX_PRIOR_RUNS = 30
 HOW = {"commits": "the commit the last successful nightly measured",
        "noise": "the same commit: an A/A run that measures the spread of two equal builds",
        "unchanged": "the same commit: main has not moved since the last successful nightly"}
@@ -48,56 +50,92 @@ def _read_nightly_json_from_zip(archive):
     return json.loads(raw.decode("utf-8"))
 
 
-def fetch_prior_reports(current_run_id):
-    """Fetch up to NOISE_RUNS recent nightly.json artifacts (latest attempt per earlier run, newest first).
+def _latest_nightly_artifact(artifacts, run_id):
+    """Return the newest non-expired nightly.json artifact for `run_id`, or None."""
+    prefix = f"{ARTIFACT_PREFIX}{run_id}-"
+    best = None
+    for artifact in artifacts or []:
+        name = artifact.get("name") or ""
+        if artifact.get("expired") or not name.startswith(prefix):
+            continue
+        attempt_text = name[len(prefix):]
+        if not attempt_text.isdigit():
+            continue
+        attempt = int(attempt_text)
+        if best is None or attempt > best[0]:
+            best = (attempt, artifact)
+    return None if best is None else best[1]
 
-    Returns None when GH_TOKEN is absent or artifact listing fails, so offline or degraded runs
-    never fail `report`. Returns a list (possibly empty) when GitHub history was successfully queried.
+
+def _download_nightly_report(artifact):
+    size = artifact.get("size_in_bytes")
+    if isinstance(size, int) and size > MAX_ARTIFACT_ZIP_BYTES:
+        raise ValueError(f"artifact zip exceeds {MAX_ARTIFACT_ZIP_BYTES} bytes ({size})")
+    archive = github_bytes(f'repos/{REPO}/actions/artifacts/{artifact["id"]}/zip')
+    payload = _read_nightly_json_from_zip(archive)
+    if payload.get("schema_version") == 1 and isinstance(payload.get("lanes"), list):
+        return payload
+    return None
+
+
+def fetch_run_report(run_id):
+    """Fetch the latest non-expired nightly.json artifact for one workflow run, or None."""
+    listing = github(f"repos/{REPO}/actions/runs/{run_id}/artifacts?per_page=100")
+    artifact = _latest_nightly_artifact(listing.get("artifacts"), run_id)
+    if artifact is None:
+        return None
+    return _download_nightly_report(artifact)
+
+
+def parse_prior_runs(raw):
+    """Parse JSON list of prior workflow run ids from `PRIOR_RUNS`, or None when unset."""
+    if not raw or not raw.strip():
+        return None
+    parsed = json.loads(raw)
+    if not isinstance(parsed, list) or not all(
+        isinstance(item, int) and not isinstance(item, bool) and item > 0 for item in parsed
+    ):
+        raise ValueError(f"invalid PRIOR_RUNS payload: {raw!r}")
+    return parsed
+
+
+def fetch_prior_reports(current_run_id, run_ids=None):
+    """Fetch up to NOISE_RUNS recent nightly.json artifacts for this workflow's main runs (newest first).
+
+    Uses `run_ids` from `plan` when supplied; otherwise lists this workflow's completed runs on
+    `main`. Returns None when GH_TOKEN is absent or run listing fails, so offline or degraded
+    runs never fail `report`. Returns a list (possibly empty) when GitHub history was queried.
     """
     if not os.environ.get("GH_TOKEN"):
         return None
-    try:
-        listing = github(f"repos/{REPO}/actions/artifacts?per_page=100")
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        print(f"prior nightly history unavailable ({type(error).__name__}): {error}", file=sys.stderr)
-        return None
-    latest = {}
-    ordered = []
-    for artifact in listing.get("artifacts") or []:
-        name = artifact.get("name") or ""
-        if artifact.get("expired") or not name.startswith(ARTIFACT_PREFIX):
-            continue
-        suffix = name.removeprefix(ARTIFACT_PREFIX)
-        run_num, sep, attempt_text = suffix.rpartition("-")
-        if not sep or not run_num.isdigit() or not attempt_text.isdigit():
-            continue
-        if run_num == str(current_run_id):
-            continue
-        attempt = int(attempt_text)
-        if run_num not in latest or attempt > latest[run_num][0]:
-            latest[run_num] = (attempt, artifact)
-        ordered.append(run_num)
-    selected = []
-    seen = set()
-    for run_num in ordered:
-        if run_num in seen:
-            continue
-        seen.add(run_num)
-        selected.append(latest[run_num][1])
-        if len(selected) >= inference_noise_band.NOISE_RUNS:
-            break
-    reports = []
-    for artifact in selected:
+    current_text = str(current_run_id)
+    if run_ids is None:
         try:
-            size = artifact.get("size_in_bytes")
-            if isinstance(size, int) and size > MAX_ARTIFACT_ZIP_BYTES:
-                raise ValueError(f"artifact zip exceeds {MAX_ARTIFACT_ZIP_BYTES} bytes ({size})")
-            archive = github_bytes(f'repos/{REPO}/actions/artifacts/{artifact["id"]}/zip')
-            payload = _read_nightly_json_from_zip(archive)
-            if payload.get("schema_version") == 1 and isinstance(payload.get("lanes"), list):
+            listing = github(
+                f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs"
+                f"?branch=main&status=completed&per_page={WORKFLOW_RUNS_PAGE_SIZE}"
+            )
+            current_int = int(current_text) if current_text.isdigit() else None
+            run_ids = prior_run_ids(listing.get("workflow_runs") or [], current_int, limit=MAX_PRIOR_RUNS)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            print(f"prior nightly history unavailable ({type(error).__name__}): {error}", file=sys.stderr)
+            return None
+    reports = []
+    seen = set()
+    for run_id in run_ids:
+        if len(reports) >= inference_noise_band.NOISE_RUNS:
+            break
+        if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+            continue
+        if str(run_id) == current_text or run_id in seen:
+            continue
+        seen.add(run_id)
+        try:
+            payload = fetch_run_report(run_id)
+            if payload is not None:
                 reports.append(payload)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
-            print(f'skipping prior artifact {artifact.get("name")}: {error}', file=sys.stderr)
+            print(f"skipping prior run {run_id}: {error}", file=sys.stderr)
     return reports
 
 
@@ -106,12 +144,20 @@ def plan():
     candidate = os.environ["GITHUB_SHA"]
     if os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise ValueError("the nightly measures main: run it from main")
-    runs = github(f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?branch=main&status=success&per_page=20")
-    found = previous(runs["workflow_runs"], int(os.environ["GITHUB_RUN_ID"]))
-    baseline, mode = compared(candidate, found, os.environ.get("REBASELINE") == "true")
+    current_run_id = int(os.environ["GITHUB_RUN_ID"])
+    rebaseline = os.environ.get("REBASELINE") == "true"
+    runs = github(
+        f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs"
+        f"?branch=main&status=completed&per_page={WORKFLOW_RUNS_PAGE_SIZE}"
+    )
+    workflow_runs = runs.get("workflow_runs") or []
+    found = None if rebaseline else previous(workflow_runs, current_run_id, report_for=fetch_run_report)
+    baseline, mode = compared(candidate, found, rebaseline)
+    prior_runs = prior_run_ids(workflow_runs, current_run_id, limit=MAX_PRIOR_RUNS)
     lane_list = lanes()
     outputs = {"candidate": candidate, "baseline": baseline, "mode": mode,
-               "matrix": json.dumps(matrix(lane_list), separators=(",", ":"))}
+               "matrix": json.dumps(matrix(lane_list), separators=(",", ":")),
+               "prior_runs": json.dumps(prior_runs, separators=(",", ":"))}
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         stream.writelines(f"{name}={value}\n" for name, value in outputs.items())
     print(f"candidate {candidate}\nbaseline {baseline}: {HOW[mode]}")
@@ -135,7 +181,12 @@ def report(root):
     lane_list = lanes()
     run_id = os.environ["GITHUB_RUN_ID"]
     found = evidence(root, lane_list, run_id)
-    prior_reports = fetch_prior_reports(run_id)
+    try:
+        prior_ids = parse_prior_runs(os.environ.get("PRIOR_RUNS"))
+    except ValueError as error:
+        print(f"invalid PRIOR_RUNS ({error}); falling back to workflow run listing", file=sys.stderr)
+        prior_ids = None
+    prior_reports = fetch_prior_reports(run_id, run_ids=prior_ids)
     series_changes, previous_regressions = (
         extract_nightly_history(prior_reports) if prior_reports is not None else (None, None)
     )

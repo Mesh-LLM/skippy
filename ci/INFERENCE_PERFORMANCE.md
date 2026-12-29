@@ -71,9 +71,13 @@ the same host inside a single controller's deadline. A lane can name its `server
 | the first night, or a dispatch with `rebaseline` | tonight's commit, an A/A run | every lane |
 | main has not moved | none | nothing, and the night passes |
 
-A night that fails leaves the baseline where it was, so the next night compares with the last
-commit that passed. A dispatch with `rebaseline` measures main against itself, which gives the
-spread of two equal builds, and once it passes that commit is the next night's baseline.
+A night that fails or ends with an `unconfirmed` Skippy regression leaves the baseline where it
+was, so the next night compares with the last clean commit that passed until the drop is
+confirmed or gone. A dispatch with `rebaseline` measures main against itself, which gives the
+spread of two equal builds, and once it passes that commit is the next night's baseline. `plan`
+also passes the workflow's recent completed run ids on `main` to `report`, so `report` reads each
+run's `nightly-inference-performance-RUN-ATTEMPT` artifact directly instead of paging the
+repository-wide artifact list.
 
 After the lanes, the `report` job checks each job's evidence against its plan and compares the
 two commits cell by cell: each model, point and headline metric. The checks are what makes a

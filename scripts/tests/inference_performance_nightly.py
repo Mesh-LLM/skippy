@@ -14,8 +14,9 @@ from lib import inference_noise_band, performance_nightly, performance_plan, per
 from lib.performance_arms import may_reject
 from lib.performance_audit import audit
 from lib.performance_nightly import (cells, compared, effective_tolerance, evidence, extract_nightly_history,
-                                     lane_report, lanes, load_noise_config, markdown, matrix, memory_observation,
-                                     night, parse_noise_config, previous, receipt_audit_summary, verdict)
+                                     has_unconfirmed_regressions, lane_report, lanes, load_noise_config, markdown,
+                                     matrix, memory_observation, night, parse_noise_config, previous, prior_run_ids,
+                                     receipt_audit_summary, verdict)
 from lib.performance_record import NOTE_LIMIT, Run, night_note, record_job, record_night, sha256
 
 SCRIPT = str(Path(__file__).resolve().parents[1] / "inference-performance-nightly.py")
@@ -166,28 +167,113 @@ class BaselineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compared("main", BASELINE, False)
 
+    def test_previous_skips_unconfirmed_skippy_nights_and_prior_run_ids_filters_workflow_runs(self):
+        unconfirmed_skippy = {
+            "schema_version": 1,
+            "lanes": [{"id": "metal-studio", "checks": [],
+                       "cells": [{"state": "unconfirmed", "owner": "skippy"}]}],
+        }
+        unconfirmed_llama = {
+            "schema_version": 1,
+            "lanes": [{"id": "metal-studio", "checks": [],
+                       "cells": [{"state": "unconfirmed", "owner": "llama.cpp"}]}],
+        }
+        clean = {
+            "schema_version": 1,
+            "lanes": [{"id": "metal-studio", "checks": [],
+                       "cells": [{"state": "within", "owner": None}]}],
+        }
+        self.assertTrue(has_unconfirmed_regressions(unconfirmed_skippy))
+        self.assertFalse(has_unconfirmed_regressions(unconfirmed_llama))
+        self.assertFalse(has_unconfirmed_regressions(clean))
+        self.assertFalse(has_unconfirmed_regressions(None))
+
+        sha_unconfirmed, sha_llama, sha_clean = "1" * 40, "2" * 40, BASELINE
+        runs = [
+            self.run_record(id=10, conclusion="failure", head_sha="3" * 40),
+            self.run_record(id=9, head_sha=sha_unconfirmed),
+            self.run_record(id=8, head_sha=sha_llama),
+            self.run_record(id=7, head_sha=sha_clean),
+        ]
+        reports = {9: unconfirmed_skippy, 8: unconfirmed_llama, 7: clean}
+        self.assertEqual(previous(runs, 11, report_for=reports.get), sha_llama)
+        reports[8] = unconfirmed_skippy
+        self.assertEqual(previous(runs, 11, report_for=reports.get), sha_clean)
+        self.assertIsNone(previous([self.run_record(id=9, head_sha=sha_unconfirmed)], 11, report_for=reports.get))
+
+        mixed = [
+            self.run_record(id=11, head_sha=CANDIDATE),
+            self.run_record(id=10, conclusion="failure", head_sha="3" * 40),
+            self.run_record(id=9, conclusion="cancelled", head_sha="4" * 40),
+            self.run_record(id=8, head_branch="feature", head_sha="5" * 40),
+            self.run_record(id=7, event="workflow_dispatch", head_sha=BASELINE),
+            self.run_record(id=7, event="schedule", head_sha=BASELINE),
+        ]
+        self.assertEqual(prior_run_ids(mixed, 11), [10, 7])
+        self.assertEqual(prior_run_ids(mixed, 11, limit=1), [10])
+
     def test_plan_hands_the_workflow_its_commits_and_lanes(self):
+        import zipfile
         plan = run_path(SCRIPT)["plan"]
         asked = []
+        unconfirmed_report = {
+            "schema_version": 1,
+            "lanes": [{"id": "metal-studio", "checks": [],
+                       "cells": [{"state": "unconfirmed", "owner": "skippy"}]}],
+        }
+        clean_report = {
+            "schema_version": 1,
+            "lanes": [{"id": "metal-studio", "checks": [],
+                       "cells": [{"state": "within", "owner": None}]}],
+        }
+
+        def make_zip(payload):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr("nightly.json", json.dumps(payload))
+            return buf.getvalue()
 
         def github(path):
             asked.append(path)
-            return {"workflow_runs": [self.run_record()]}
+            if "/actions/workflows/" in path:
+                return {"workflow_runs": [
+                    self.run_record(id=10, conclusion="failure", head_sha="d" * 40),
+                    self.run_record(id=9, head_sha=PIN),
+                    self.run_record(id=7, head_sha=BASELINE),
+                ]}
+            if path.endswith("/runs/9/artifacts?per_page=100"):
+                return {"artifacts": [{"id": 90, "name": "nightly-inference-performance-9-1", "expired": False}]}
+            if path.endswith("/runs/7/artifacts?per_page=100"):
+                return {"artifacts": [{"id": 70, "name": "nightly-inference-performance-7-1", "expired": False}]}
+            return {"artifacts": []}
+
+        def github_bytes(path):
+            if path.endswith("/artifacts/90/zip"):
+                return make_zip(unconfirmed_report)
+            if path.endswith("/artifacts/70/zip"):
+                return make_zip(clean_report)
+            raise AssertionError(f"unexpected artifact download: {path}")
 
         with TemporaryDirectory() as directory:
             output = Path(directory) / "output"
             environment = {"GITHUB_SHA": CANDIDATE, "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "11",
                            "GITHUB_OUTPUT": str(output)}
-            with patch.dict(plan.__globals__, github=github), patch.dict("os.environ", environment):
+            with (patch.dict(plan.__globals__, github=github, github_bytes=github_bytes),
+                  patch.dict("os.environ", environment)):
                 plan()
                 written = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
                 with patch.dict("os.environ", GITHUB_REF="refs/heads/feature"):
                     with self.assertRaisesRegex(ValueError, "main"):
                         plan()
         self.assertEqual(asked[0], "repos/Mesh-LLM/skippy/actions/workflows/inference-performance-nightly.yml/runs"
-                                   "?branch=main&status=success&per_page=20")
+                                   "?branch=main&status=completed&per_page=50")
+        self.assertEqual(asked[1:], [
+            "repos/Mesh-LLM/skippy/actions/runs/9/artifacts?per_page=100",
+            "repos/Mesh-LLM/skippy/actions/runs/7/artifacts?per_page=100",
+        ])
         self.assertEqual((written["candidate"], written["baseline"], written["mode"]),
                          (CANDIDATE, BASELINE, "commits"))
+        self.assertEqual(json.loads(written["prior_runs"]), [10, 9, 7])
         self.assertEqual(json.loads(written["matrix"]), matrix(lanes()))
 
 
@@ -370,7 +456,6 @@ class NightTests(unittest.TestCase):
         self.assertEqual(counts, ["regressions=7", "unverified=0"])
 
     def test_report_wires_prior_history_for_confirmation_and_graceful_fallback(self):
-        import io
         import zipfile
         mod = run_path(SCRIPT)
         report_fn = mod["report"]
@@ -387,44 +472,140 @@ class NightTests(unittest.TestCase):
             self.write(root / "inference-performance-metal-studio-11-1", plan,
                        measured(plan, rate={"candidate": 70.0}))
             env = {"CANDIDATE": CANDIDATE, "BASELINE": BASELINE, "MODE": "commits", "GITHUB_RUN_ID": "11",
-                   "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": "", "GH_TOKEN": "tok"}
-            # First night with empty prior artifact list -> unconfirmed (0 gating regressions).
+                   "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": "", "GH_TOKEN": "tok",
+                   "PRIOR_RUNS": "[]"}
+            # First night with empty prior run list -> unconfirmed (0 gating regressions), no repo-wide scan.
+            asked = []
             with patch.dict(report_fn.__globals__, lanes=lambda: [LANE],
-                            github=lambda path: {"artifacts": []}), patch.dict("os.environ", env):
+                            github=lambda path: asked.append(path) or {}), patch.dict("os.environ", env):
                 report_fn(root)
+            self.assertEqual(asked, [])
             first = json.loads((root / "nightly/nightly.json").read_text(encoding="utf-8"))
             self.assertEqual(first["totals"]["regressions"], 0)
             self.assertIn("## Unconfirmed regressions", (root / "nightly/nightly.md").read_text(encoding="utf-8"))
 
-            # Second night with first night's artifact -> confirmed regression.
-            artifacts = {"artifacts": [
-                {"id": 100, "name": "nightly-inference-performance-11-1", "expired": False},
-                {"id": 99, "name": "nightly-inference-performance-10-2", "expired": False},
-                {"id": 98, "name": "nightly-inference-performance-10-1", "expired": False},
-            ]}
-            downloaded = []
+            # Second night with PRIOR_RUNS from plan -> reads per-run artifacts directly, skipping runs with none.
+            run_artifacts = {
+                "repos/Mesh-LLM/skippy/actions/runs/10/artifacts?per_page=100": {"artifacts": [
+                    {"id": 99, "name": "nightly-inference-performance-10-2", "expired": False},
+                    {"id": 98, "name": "nightly-inference-performance-10-1", "expired": False},
+                ]},
+                "repos/Mesh-LLM/skippy/actions/runs/9/artifacts?per_page=100": {"artifacts": []},
+            }
+            queried, downloaded = [], []
+
+            def fake_github(path):
+                queried.append(path)
+                return run_artifacts.get(path, {"artifacts": []})
 
             def fake_bytes(path):
                 downloaded.append(path)
                 return make_zip(first)
 
-            with patch.dict(report_fn.__globals__, lanes=lambda: [LANE],
-                            github=lambda path: artifacts, github_bytes=fake_bytes), patch.dict("os.environ", env):
+            with (patch.dict(report_fn.__globals__, lanes=lambda: [LANE],
+                             github=fake_github, github_bytes=fake_bytes),
+                  patch.dict("os.environ", {**env, "PRIOR_RUNS": "[11,9,10]"})):
                 report_fn(root)
+            self.assertEqual(queried, [
+                "repos/Mesh-LLM/skippy/actions/runs/9/artifacts?per_page=100",
+                "repos/Mesh-LLM/skippy/actions/runs/10/artifacts?per_page=100",
+            ])
             self.assertEqual(downloaded, ["repos/Mesh-LLM/skippy/actions/artifacts/99/zip"])
             second = json.loads((root / "nightly/nightly.json").read_text(encoding="utf-8"))
             self.assertEqual(second["totals"]["regressions"], 1)
+
+            # Without PRIOR_RUNS, fallback lists this workflow's completed runs on main first, then their artifacts.
+            fallback_queried = []
+
+            def fallback_github(path):
+                fallback_queried.append(path)
+                if "/actions/workflows/" in path:
+                    return {"workflow_runs": [
+                        {"id": 10, "conclusion": "success", "head_branch": "main",
+                         "event": "schedule", "head_sha": BASELINE},
+                    ]}
+                return run_artifacts.get(path, {"artifacts": []})
+
+            with (patch.dict(report_fn.__globals__, lanes=lambda: [LANE],
+                             github=fallback_github, github_bytes=lambda path: make_zip(first)),
+                  patch.dict("os.environ", {**env, "PRIOR_RUNS": ""})):
+                report_fn(root)
+            self.assertEqual(fallback_queried, [
+                "repos/Mesh-LLM/skippy/actions/workflows/inference-performance-nightly.yml/runs"
+                "?branch=main&status=completed&per_page=50",
+                "repos/Mesh-LLM/skippy/actions/runs/10/artifacts?per_page=100",
+            ])
+            fallback_second = json.loads((root / "nightly/nightly.json").read_text(encoding="utf-8"))
+            self.assertEqual(fallback_second["totals"]["regressions"], 1)
 
             # Oversized uncompressed nightly.json entry inside a tiny zip is rejected cleanly.
             oversized_buf = io.BytesIO()
             with zipfile.ZipFile(oversized_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("nightly.json", b" " * (mod["MAX_NIGHTLY_JSON_BYTES"] + 64))
-            with patch.dict(report_fn.__globals__, lanes=lambda: [LANE],
-                            github=lambda path: artifacts,
-                            github_bytes=lambda path: oversized_buf.getvalue()), patch.dict("os.environ", env):
+            with (patch.dict(report_fn.__globals__, lanes=lambda: [LANE],
+                             github=fake_github,
+                             github_bytes=lambda path: oversized_buf.getvalue()),
+                  patch.dict("os.environ", {**env, "PRIOR_RUNS": "[10]"})):
                 report_fn(root)
             skipped = json.loads((root / "nightly/nightly.json").read_text(encoding="utf-8"))
             self.assertEqual(skipped["totals"]["regressions"], 0)
+
+    def test_lasting_regression_keeps_clean_baseline_and_fails_on_second_night(self):
+        commits = {
+            "a": "1" * 40,
+            "b": "2" * 40,
+            "c": "3" * 40,
+            "d": "4" * 40,
+            "e": "5" * 40,
+        }
+        throughput = {commits["a"]: 100.0, commits["b"]: 50.0, commits["c"]: 50.0,
+                      commits["d"]: 50.0, commits["e"]: 100.0}
+        finished = {"plan": "success", "measure": "success", "report": "success",
+                    "record": "success", "publish": "success"}
+        runs = []
+        reports_by_id = {}
+        prior_reports = []
+
+        def run_night(run_id, candidate):
+            found = previous(runs, run_id, report_for=reports_by_id.get)
+            baseline, mode = compared(candidate, found, False)
+            plan = admitted(servers=["lanes1"], baseline=baseline)
+            for arm in plan["arms"]:
+                if arm["label"] == "candidate":
+                    arm["sha"] = candidate
+            rec = measured(plan, rate={"candidate": throughput[candidate], "baseline": throughput[baseline]})
+            series_changes, prev_regs = extract_nightly_history(prior_reports)
+            with TemporaryDirectory() as directory:
+                root = Path(directory) / "lane"
+                self.write(root, plan, rec)
+                lane_res = lane_report(LANE, root, candidate, baseline, mode,
+                                       series_changes=series_changes, previous_regressions=prev_regs)
+            result = night(candidate, baseline, mode, [lane_res])
+            passed, _ = verdict(mode, finished, result["totals"])
+            reports_by_id[run_id] = result
+            prior_reports.insert(0, result)
+            runs.insert(0, {
+                "id": run_id,
+                "conclusion": "success" if passed else "failure",
+                "head_branch": "main",
+                "event": "schedule",
+                "head_sha": candidate,
+            })
+            output_cell, = [c for c in lane_res["cells"] if c["metric"] == "output_tok_s"]
+            return baseline, mode, output_cell["state"], passed
+
+        # Night 1: initial A/A baseline at commit A (100 tok/s) -> passes cleanly.
+        self.assertEqual(run_night(1, commits["a"]), (commits["a"], "noise", "noise", True))
+        # Night 2: commit B drops to 50 tok/s (-50%) vs A -> unconfirmed, passes without promoting B.
+        self.assertEqual(run_night(2, commits["b"]), (commits["a"], "commits", "unconfirmed", True))
+        # Night 3: commit C stays at 50 tok/s -> still compared vs A, confirmed regressed, fails.
+        self.assertEqual(run_night(3, commits["c"]), (commits["a"], "commits", "regressed", False))
+        # Night 4: commit D stays at 50 tok/s -> still compared vs A, stays confirmed regressed, fails.
+        self.assertEqual(run_night(4, commits["d"]), (commits["a"], "commits", "regressed", False))
+        # Night 5: commit E recovers to 100 tok/s -> compared vs A, within tolerance, passes cleanly.
+        self.assertEqual(run_night(5, commits["e"]), (commits["a"], "commits", "within", True))
+        # Night 6: baseline now advances to recovered commit E.
+        self.assertEqual(previous(runs, 6, report_for=reports_by_id.get), commits["e"])
 
 
 class NoiseFloorTests(unittest.TestCase):

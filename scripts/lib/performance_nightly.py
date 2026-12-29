@@ -328,13 +328,49 @@ def matrix(lane_list):
     return {"include": rows}
 
 
-def previous(runs, current):
-    """The commit the last successful nightly measured: its head on main. `runs` is GitHub's list
-    of this workflow's runs, newest first; `current` is the run asking."""
+def has_unconfirmed_regressions(report):
+    """True when a nightly report recorded any unconfirmed Skippy regression."""
+    if not isinstance(report, dict):
+        return False
+    return any(
+        cell.get("state") == "unconfirmed" and cell.get("owner") == "skippy"
+        for lane in report.get("lanes") or []
+        if not lane.get("checks")
+        for cell in lane.get("cells") or []
+    )
+
+
+def prior_run_ids(runs, current, *, limit=None):
+    """Completed nightly run ids on main before `current`, newest first."""
+    ids = []
+    seen = set()
+    for run in runs:
+        run_id = run.get("id")
+        if (isinstance(run_id, int) and not isinstance(run_id, bool) and run_id > 0
+                and run_id != current and run_id not in seen
+                and run.get("conclusion") in {"success", "failure"}
+                and run.get("head_branch") == "main"
+                and run.get("event") in {"schedule", "workflow_dispatch"}
+                and SHA.fullmatch(run.get("head_sha") or "")):
+            seen.add(run_id)
+            ids.append(run_id)
+            if limit is not None and len(ids) >= limit:
+                break
+    return ids
+
+
+def previous(runs, current, *, report_for=None):
+    """The commit the last clean successful nightly measured: its head on main. `runs` is GitHub's
+    list of this workflow's runs, newest first; `current` is the run asking. When `report_for` is
+    provided, a successful run whose `nightly.json` recorded an unconfirmed Skippy regression is
+    skipped so the good commit stays as the baseline until the drop is confirmed or gone."""
     for run in runs:
         if (run.get("id") != current and run.get("conclusion") == "success"
                 and run.get("head_branch") == "main" and run.get("event") in {"schedule", "workflow_dispatch"}
                 and SHA.fullmatch(run.get("head_sha") or "")):
+            run_id = run.get("id")
+            if report_for is not None and run_id is not None and has_unconfirmed_regressions(report_for(run_id)):
+                continue
             return run["head_sha"]
     return None
 
