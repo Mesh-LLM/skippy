@@ -149,6 +149,18 @@ pub struct RejectedCandidate {
     pub reasons: Vec<CandidateRejection>,
 }
 
+impl RejectedCandidate {
+    /// What this machine's CPU lacks, if the candidate fits apart from that.
+    pub fn missing_cpu_features(&self) -> Option<String> {
+        match self.reasons.as_slice() {
+            [reason @ CandidateRejection::CpuFeaturesMissing { .. }] => {
+                Some(format!("native runtime {}: {reason}", self.id))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl NativeRuntimeResolutionError {
     /// The merged catalog listed nothing at all.
     pub(crate) fn empty_catalog(
@@ -186,6 +198,11 @@ impl NativeRuntimeResolutionError {
                 "no native runtime candidate applies to this host and selection ({} set aside)",
                 set_aside.len()
             )
+        } else if let Some(reason) = candidates
+            .iter()
+            .find_map(RejectedCandidate::missing_cpu_features)
+        {
+            format!("no compatible native runtime: {reason}")
         } else {
             format!(
                 "no compatible native runtime: {} candidate(s) rejected, {} set aside",
@@ -302,24 +319,18 @@ pub(crate) async fn install_resolved_runtime(
         NativeRuntimeSource::Bundle { path } => {
             if should_install_explicit_bundle_into_cache(&path, options)? {
                 let runtime = cache.install_from_dir(&path)?;
-                return Ok(NativeRuntimeInstallOutcome {
-                    status: NativeRuntimeInstallStatus::Installed,
+                return verified_outcome(
                     runtime,
                     resolution,
-                    sources: crate::manifest::NativeRuntimeCatalogSources::default(),
-                });
+                    NativeRuntimeInstallStatus::Installed,
+                );
             }
             in_place_bundle_outcome(&path, resolution)
         }
         NativeRuntimeSource::Download { url } if options.allow_download => {
             let runtime =
                 download_and_install_runtime(cache, &resolution.selected, &url, options).await?;
-            Ok(NativeRuntimeInstallOutcome {
-                status: NativeRuntimeInstallStatus::Installed,
-                runtime,
-                resolution,
-                sources: crate::manifest::NativeRuntimeCatalogSources::default(),
-            })
+            verified_outcome(runtime, resolution, NativeRuntimeInstallStatus::Installed)
         }
         NativeRuntimeSource::Download { url: _ } => {
             bail!("selected native runtime is downloadable, but downloads are disabled")
@@ -385,27 +396,49 @@ pub(crate) fn in_place_bundle_outcome(
         path: path.to_path_buf(),
         manifest,
     };
-    Ok(NativeRuntimeInstallOutcome {
-        status: NativeRuntimeInstallStatus::AlreadyInstalled,
+    verified_outcome(
         runtime,
         resolution,
-        sources: crate::manifest::NativeRuntimeCatalogSources::default(),
-    })
+        NativeRuntimeInstallStatus::AlreadyInstalled,
+    )
 }
 
 pub(crate) fn installed_outcome(
     cache: &NativeRuntimeCache,
-    resolution: skippy_native_runtime::NativeRuntimeResolution,
+    mut resolution: skippy_native_runtime::NativeRuntimeResolution,
     requested_release: &str,
 ) -> Result<NativeRuntimeInstallOutcome> {
+    let release = resolution
+        .selected
+        .release_version
+        .get_or_insert_with(|| requested_release.to_owned());
     let runtime = cache
-        .find_installed(
-            resolution.selected.release_version_or(requested_release),
-            resolution.selected.native_runtime_id(),
-        )?
+        .find_installed(release, &resolution.selected.id)?
         .context("selected native runtime was not found in cache")?;
+    verified_outcome(
+        runtime,
+        resolution,
+        NativeRuntimeInstallStatus::AlreadyInstalled,
+    )
+}
+
+fn verified_outcome(
+    runtime: InstalledNativeRuntime,
+    resolution: skippy_native_runtime::NativeRuntimeResolution,
+    status: NativeRuntimeInstallStatus,
+) -> Result<NativeRuntimeInstallOutcome> {
+    // A bundle or cache entry can change between resolution and installation.
+    anyhow::ensure!(
+        runtime
+            .manifest
+            .runtime
+            .same_runtime_contract(&resolution.selected),
+        "native runtime at {} does not match the selected runtime {}",
+        runtime.path.display(),
+        resolution.selected.id
+    );
     Ok(NativeRuntimeInstallOutcome {
-        status: NativeRuntimeInstallStatus::AlreadyInstalled,
+        status,
         runtime,
         resolution,
         sources: crate::manifest::NativeRuntimeCatalogSources::default(),
@@ -666,6 +699,7 @@ mod tests {
                 arch: profile.arch,
                 target: profile.target_triple,
                 min_glibc: None,
+                cpu_variants: Vec::new(),
             },
             backend: skippy_native_runtime::NativeRuntimeBackend::cpu(),
             rank: 0,
@@ -705,3 +739,6 @@ mod tests {
         assert!(fetch.0.contains("native runtime request failed"), "{fetch}");
     }
 }
+
+#[cfg(test)]
+mod source_tests;
