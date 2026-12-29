@@ -1,5 +1,5 @@
-mod cachegen_gate;
 mod kv_page_growth;
+mod lossy_kv_gate;
 pub(crate) mod native_mtp;
 pub(crate) mod native_mtp_heads;
 mod prediction_return;

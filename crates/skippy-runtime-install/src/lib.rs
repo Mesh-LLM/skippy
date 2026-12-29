@@ -105,6 +105,7 @@ mod tests {
                 arch: "x86_64".to_string(),
                 target: Some("x86_64-unknown-linux-gnu".to_string()),
                 min_glibc: None,
+                cpu_variants: Vec::new(),
             },
             backend: NativeRuntimeBackend::cpu(),
             rank: 0,
@@ -1012,6 +1013,7 @@ mod tests {
             arch: "x86_64".to_string(),
             target: Some("x86_64-pc-windows-msvc".to_string()),
             min_glibc: None,
+            cpu_variants: Vec::new(),
         };
         artifact.libraries = vec!["lib/llama.dll".to_string()];
         artifact.url = None;
@@ -1029,6 +1031,7 @@ mod tests {
             arch: "x86_64".to_string(),
             target: Some("x86_64-pc-windows-msvc".to_string()),
             min_glibc: None,
+            cpu_variants: Vec::new(),
         };
         artifact.backend = NativeRuntimeBackend {
             kind: NativeRuntimeBackendKind::Cuda,
@@ -1236,6 +1239,7 @@ mod tests {
             arch: "x86_64".to_string(),
             target_triple: Some("x86_64-pc-windows-msvc".to_string()),
             glibc_version: None,
+            cpu_features: None,
             available_flavors: std::collections::BTreeSet::from([
                 NativeRuntimeBackendKind::Cpu,
                 NativeRuntimeBackendKind::Cuda,
@@ -1330,6 +1334,7 @@ mod tests {
             arch: "x86_64".to_string(),
             target_triple: Some("x86_64-pc-windows-msvc".to_string()),
             glibc_version: None,
+            cpu_features: None,
             available_flavors: std::collections::BTreeSet::from([NativeRuntimeBackendKind::Cpu]),
             gpus: Vec::new(),
             cuda: None,
@@ -1449,6 +1454,7 @@ mod tests {
             arch: "x86_64".to_string(),
             target_triple: Some("x86_64-pc-windows-msvc".to_string()),
             glibc_version: None,
+            cpu_features: None,
             available_flavors: std::collections::BTreeSet::from([
                 NativeRuntimeBackendKind::Cpu,
                 NativeRuntimeBackendKind::Cuda,
@@ -1534,6 +1540,34 @@ mod tests {
     }
 
     #[test]
+    fn an_install_refused_for_the_cpu_alone_says_which_features_are_missing() {
+        let summary = |rejection_reasons| {
+            let evaluated = skippy_native_runtime::CandidateEvaluation {
+                artifact: windows_cpu_bundle_artifact(),
+                compatible: false,
+                rank: 0,
+                rejection_reasons,
+            };
+            let sources = NativeRuntimeCatalogSources::default();
+            let selection = RuntimeSelection::Recommended;
+            NativeRuntimeResolutionError::rejected(sources, selection, &[evaluated]).summary
+        };
+        let cpu = skippy_native_runtime::CandidateRejection::CpuFeaturesMissing {
+            missing: vec!["avx2".into()],
+        };
+        let refused = summary(vec![cpu.clone()]);
+        assert!(refused.contains("compiled for AVX2, which"), "{refused}");
+
+        // On another CPU this one would still be refused.
+        let abi = skippy_native_runtime::CandidateRejection::SkippyAbiMismatch {
+            expected: "2".into(),
+            actual: "1".into(),
+        };
+        let refused = summary(vec![cpu, abi]);
+        assert!(refused.contains("1 candidate(s) rejected"), "{refused}");
+    }
+
+    #[test]
     fn recommended_selection_sets_aside_other_platforms_instead_of_listing_them() {
         crate::rerun_without_bundle_env!(
             recommended_selection_sets_aside_other_platforms_instead_of_listing_them
@@ -1546,6 +1580,7 @@ mod tests {
             arch: "x86_64".to_string(),
             target: Some("x86_64-unknown-linux-gnu".to_string()),
             min_glibc: None,
+            cpu_variants: Vec::new(),
         };
         let manifest_path = release_manifest_file(
             temp.path(),
@@ -1566,6 +1601,7 @@ mod tests {
             arch: "x86_64".to_string(),
             target_triple: Some("x86_64-pc-windows-msvc".to_string()),
             glibc_version: None,
+            cpu_features: None,
             available_flavors: std::collections::BTreeSet::from([
                 NativeRuntimeBackendKind::Cpu,
                 NativeRuntimeBackendKind::Cuda,
