@@ -91,6 +91,7 @@ pub fn ggml_type_from_cache_code(code: i32) -> Option<GgmlType> {
         raw::Q1_0,
         raw::Q2_0,
         raw::F8E4M3,
+        raw::Turbo4,
     ]
     .into_iter()
     .find(|kind| *kind as i32 == code)
