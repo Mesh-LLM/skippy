@@ -1,0 +1,68 @@
+diff --git a/llama_cpp/patches/generated/series.json b/llama_cpp/patches/generated/series.json
+index 3ef8f36f..b77afeb9 100644
+--- a/llama_cpp/patches/generated/series.json
++++ b/llama_cpp/patches/generated/series.json
+@@ -1,5 +1,5 @@
+ {
+-  "full_patch_sha256": "8a3ab6c4aaf59a4535e8de23c65e5acb9a10eefac87f733310a06d42b7f891db",
++  "full_patch_sha256": "77468412c80b08f848d58cb83cad88302410de5df286004a0ee29d2f38f2d37a",
+   "generator_version": "0.5.0",
+   "schema_version": 1,
+   "shards": [
+@@ -821,7 +821,7 @@
+     {
+       "families": [],
+       "file": "0081-family-unmapped.patch",
+-      "sha256": "52f95fcea268f113244f4e40d9924d843822a2372e69fad000f8d47740badf82",
++      "sha256": "a121154bf9a36b4b67a6fdf021160452a08c1dcf71ca2817726e26b244a53c6f",
+       "sources": [
+         "src/models/arctic.cpp",
+         "src/models/baichuan.cpp",
+diff --git a/llama_cpp/patches/generated/0081-family-unmapped.patch b/llama_cpp/patches/generated/0081-family-unmapped.patch
+index a0aef5b0..839f602a 100644
+--- a/llama_cpp/patches/generated/0081-family-unmapped.patch
++++ b/llama_cpp/patches/generated/0081-family-unmapped.patch
+@@ -689,10 +689,10 @@ index 0a47c9f927869e2419de64d44801053dc396ddaa..fb0091ca76a38436b263b637e1f87e4a
+  
+      // prune to the requested output rows once, after all HC streams are done
+ diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+-index 5c0e234eae63e3aa3679ccfd7e2311565aea43af..58e22ee7a6a830eb6886ef5c13c689388ce0751a 100644
++index ce5cd447c8eb8347ae730c3ce3599c278192b16c..4a08eb8fe39a9627b7ccf7a8b206f4b89723a40b 100644
+ --- a/src/models/inkling2-loop.cpp
+ +++ b/src/models/inkling2-loop.cpp
+-@@ -463,8 +463,10 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
++@@ -484,8 +484,10 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+      int visit = 0;
+  
+      for (int il = 0; il < start; ++il) {
+@@ -703,7 +703,7 @@ index 5c0e234eae63e3aa3679ccfd7e2311565aea43af..58e22ee7a6a830eb6886ef5c13c68938
+      }
+  
+      // every pass starts from the prelude output
+-@@ -484,8 +486,10 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
++@@ -505,8 +507,10 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+      }
+  
+      for (int il = end; il < m.n_phys; ++il) {
+@@ -714,7 +714,7 @@ index 5c0e234eae63e3aa3679ccfd7e2311565aea43af..58e22ee7a6a830eb6886ef5c13c68938
+      }
+      GGML_ASSERT(visit == n_layer);
+      build_output(cur, blocks);
+-@@ -499,13 +503,16 @@ ggml_tensor * llama_model_inkling2_loop::graph::build_core_pass(uint32_t pass, g
++@@ -520,13 +524,16 @@ ggml_tensor * llama_model_inkling2_loop::graph::build_core_pass(uint32_t pass, g
+      const int n_layer_core = m.core_end - m.core_start;
+      for (int ip = m.core_start; ip < m.core_start + n_layer_core; ++ip) {
+          const int il = pass == 0 ? ip : m.n_phys + (pass - 1)*n_layer_core + (ip - m.core_start);
+@@ -732,10 +732,10 @@ index 5c0e234eae63e3aa3679ccfd7e2311565aea43af..58e22ee7a6a830eb6886ef5c13c68938
+      return cur;
+  }
+ diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+-index 656b7aec618ebda28f402c9dd45b4dec66d525ca..ac5be9231fd09d28adee1658ce631b09b6e6cf1c 100644
++index bda6379a11163ac478a0c26e0f60333728528474..f3f6ea12bbdcbd460beedf31d748316f43d17b35 100644
+ --- a/src/models/inkling2.cpp
+ +++ b/src/models/inkling2.cpp
+-@@ -917,9 +917,12 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
++@@ -967,9 +967,12 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
+  
+      std::vector<ggml_tensor *> blocks;
+      for (int il = 0; il < n_layer; ++il) {

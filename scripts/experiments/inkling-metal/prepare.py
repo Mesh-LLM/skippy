@@ -10,7 +10,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 RECIPE = Path("crates/skippy-api/src/native-recipe.json")
-BASE = "a03189ef949a7d888c70af5c8f5017e30ae10d04a3fde71d163f65283deaaaee"
+BASE = "d255a7d84a586783c152fa0fd3ee9fc2f585d83130ce924998e93a0632b4ef48"
 
 
 def git(root, *args):
@@ -48,6 +48,8 @@ def main():
                 with (kit / f"{name}.patch").open("rb") as src:
                     shutil.copyfileobj(src, out)
             print(filename, file=series)
+    # The model builders moved, so the generated shard needs fresh context and hashes.
+    git(target, "apply", kit / f"{args.variant}-generated.patch")
     write_native_recipe(target)
     git(target, "diff", "--check")
     print(f"Use {kit / (args.variant + '.env')} with a fresh server.")

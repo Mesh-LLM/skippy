@@ -92,6 +92,27 @@ Check the load log for `parked decode graphs`. Both variables override
 context in the process, including speculative verification. Unset both
 to restore the runtime's choice.
 
+### Optional DFlash lookup
+
+Local DFlash can propose continuations from repeated text within the current
+request. Set `SKIPPY_DFLASH_HISTORY_ROWS` to enable response lookup. The
+verification window is capped at the batch size and 64 rows, including the
+anchor. A window below four rows disables lookup. With history enabled,
+`SKIPPY_DFLASH_PROMPT_ROWS` also permits prompt lookup up to the history
+window size. For example, to test a 32-row response window and a 16-row
+prompt window in a fresh process, run
+
+```sh
+export SKIPPY_DFLASH_HISTORY_ROWS=32
+export SKIPPY_DFLASH_PROMPT_ROWS=16
+```
+
+The target verifies each proposal. Both settings default to off. Check
+normal stopping and text quality separately from fixed-length throughput.
+The [Inkling research kit](../scripts/experiments/inkling-metal/README.md)
+records the comparisons and keeps the wide prefill and cache experiments
+out of the default build.
+
 ## Repository automation
 
 Build, test, and release settings are expressed through the root `Justfile` and
