@@ -226,7 +226,7 @@ pub struct UncommittedOffPrimaryDraft {
 }
 
 impl UncommittedOffPrimaryDraft {
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg(any(target_os = "macos", test, feature = "test-support"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "crate-internal constructor capturing all RAII-guarded off-primary outcome fields"
