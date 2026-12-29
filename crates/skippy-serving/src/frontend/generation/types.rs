@@ -135,6 +135,7 @@ pub(in crate::frontend) enum InferenceBackendMode {
         prefill_reply_credit_limit: usize,
         lane_pool: Option<Arc<PersistentStageLanePool>>,
         prediction_returns: Option<Arc<PredictionReturnHub>>,
+        upstream_return_target: crate::binary_transport::direct_return::UpstreamReturnTarget,
     },
 }
 
@@ -247,6 +248,8 @@ pub(in crate::frontend) struct EmbeddedStageZeroGeneration<'a> {
     pub(in crate::frontend) prefill_reply_credit_limit: usize,
     pub(in crate::frontend) lane_pool: Option<Arc<PersistentStageLanePool>>,
     pub(in crate::frontend) prediction_return: Option<PredictionReturnReceiver>,
+    pub(in crate::frontend) upstream_return_target:
+        crate::binary_transport::direct_return::UpstreamReturnTarget,
     pub(in crate::frontend) draft: Option<Arc<Mutex<DraftRunner>>>,
     pub(in crate::frontend) speculative_window: usize,
     pub(in crate::frontend) adaptive_speculative_window: bool,

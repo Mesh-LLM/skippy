@@ -210,6 +210,8 @@ impl SchedulerWorker {
         if self.drafts.is_empty() {
             return;
         }
+        let clock = self.local_execution.clone();
+        let _turn = clock.turn();
         let lock_started = Instant::now();
         let mut runtime = lock_runtime(&self.runtime);
         let hold_started = Instant::now();

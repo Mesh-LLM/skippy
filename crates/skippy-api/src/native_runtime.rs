@@ -2,11 +2,11 @@
 
 use anyhow::{Context, Result};
 use skippy_native_runtime::{
-    NativeRuntimeLoadPlan, RuntimeSelection, has_startup_compatibility_metadata,
+    HostRuntimeProfile, NativeRuntimeLoadPlan, RuntimeSelection, has_startup_compatibility_metadata,
 };
 use skippy_runtime_install::{
     NativeRuntimeCache, current_skippy_abi_version, discover_local_native_runtimes_in,
-    host_runtime_profile,
+    host_runtime_profile, startup,
 };
 
 /// Fail closed when a path that requires an executing native runtime is entered
@@ -43,12 +43,18 @@ pub fn local_native_runtime_plan(args: &NativeRuntimeOptions) -> Result<NativeRu
 pub fn local_native_runtime_install(
     args: &NativeRuntimeOptions,
 ) -> Result<skippy_native_runtime::InstalledNativeRuntime> {
+    install_for(args, &host_runtime_profile())
+}
+
+fn install_for(
+    args: &NativeRuntimeOptions,
+    profile: &HostRuntimeProfile,
+) -> Result<skippy_native_runtime::InstalledNativeRuntime> {
     let release = args
         .release
         .as_deref()
         .unwrap_or(skippy_native_runtime::runtime_release_version());
     let abi = current_skippy_abi_version();
-    let profile = host_runtime_profile();
     let cache = NativeRuntimeCache::new(
         args.cache_dir
             .as_ref()
@@ -57,13 +63,21 @@ pub fn local_native_runtime_install(
     let selection = RuntimeSelection::parse(args.selection.as_deref())?;
     let runtimes =
         discover_local_native_runtimes_in(&args.bundle_dirs, &cache, release, |runtime| {
-            has_startup_compatibility_metadata(&runtime.manifest.runtime, &profile)
+            has_startup_compatibility_metadata(&runtime.manifest.runtime, profile)
         })?;
-    skippy_runtime_install::startup::select_local_native_runtime(
-        &runtimes, &profile, release, Some(&abi), &selection,
-    ).cloned().with_context(|| format!(
+    if let Some(runtime) =
+        startup::select_local_native_runtime(&runtimes, profile, release, Some(&abi), &selection)
+    {
+        return Ok(runtime.clone());
+    }
+    if let Some(reason) =
+        startup::missing_cpu_features(&runtimes, profile, release, Some(&abi), &selection)
+    {
+        anyhow::bail!("no compatible local Skippy runtime: {reason}");
+    }
+    anyhow::bail!(
         "no compatible local Skippy runtime for release {release}, ABI {abi}; supply --runtime-bundle or --runtime-cache containing a verified runtime"
-    ))
+    )
 }
 
 /// Load the selected native libraries before any stage or tokenizer native call.
@@ -83,4 +97,44 @@ pub fn load_local_native_runtime(args: &NativeRuntimeOptions) -> Result<()> {
             plan.root.display()
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_error_names_the_cpu_features_the_only_local_runtime_needs() {
+        let temp = tempfile::tempdir().unwrap();
+        let bundle = temp.path().join("runtime");
+        std::fs::create_dir_all(bundle.join("lib")).unwrap();
+        std::fs::write(bundle.join("lib/runtime.bin"), b"never opened").unwrap();
+        let mut profile = host_runtime_profile();
+        let manifest: skippy_native_runtime::NativeRuntimeManifest =
+            serde_json::from_value(serde_json::json!({"schema_version": 2, "runtime": {
+                "id": "test-cpu", "release_version": "999.999.999-test",
+                "skippy_abi": current_skippy_abi_version(),
+                "platform": {
+                    "os": profile.os, "arch": profile.arch, "min_glibc": profile.glibc_version,
+                    "cpu_variants": [{"features": ["avx", "avx2"]}],
+                },
+                "backend": {"kind": "cpu"}, "libraries": ["lib/runtime.bin"],
+            }}))
+            .unwrap();
+        manifest.write_to_dir(&bundle).unwrap();
+        let args = NativeRuntimeOptions {
+            bundle_dirs: vec![bundle],
+            cache_dir: Some(temp.path().join("empty-cache")),
+            release: Some("999.999.999-test".into()),
+            selection: None,
+        };
+
+        profile.cpu_features = Some(["avx".to_string()].into());
+        let error = install_for(&args, &profile).unwrap_err().to_string();
+        assert!(error.contains("test-cpu"), "{error}");
+        assert!(error.contains("compiled for AVX2, which"), "{error}");
+
+        profile.cpu_features = Some(["avx".to_string(), "avx2".to_string()].into());
+        install_for(&args, &profile).unwrap();
+    }
 }

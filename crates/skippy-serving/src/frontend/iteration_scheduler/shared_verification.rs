@@ -1169,6 +1169,8 @@ impl SchedulerWorker {
             self.verifications.clear_remainder_if_empty();
             return;
         }
+        let clock = self.local_execution.clone();
+        let _turn = clock.turn();
         let lock_started = Instant::now();
         let runtime_arc = Arc::clone(&self.runtime);
         let mut runtime = lock_runtime(&runtime_arc);

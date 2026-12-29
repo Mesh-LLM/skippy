@@ -385,6 +385,7 @@ impl StageOpenAiBackend {
                 prefill_reply_credit_limit,
                 lane_pool,
                 prediction_returns,
+                upstream_return_target,
             } => {
                 let LocalGeneration {
                     prompt_token_ids,
@@ -420,6 +421,7 @@ impl StageOpenAiBackend {
                             .map(|hub| hub.register(ids.request_id, ids.session_id))
                             .transpose()
                             .map_err(openai_backend_error)?,
+                        upstream_return_target,
                         // Stood down with the proposers. Clearing `ngram` and
                         // `extension` while still handing over a draft runner
                         // leaves the classic serial draft loop able to propose,

@@ -1,6 +1,8 @@
 use super::telemetry::insert_runtime_session_stats;
 use crate::{
-    binary_transport::binary_kv::take_shared_prefill_tokens,
+    binary_transport::{
+        binary_kv::take_shared_prefill_tokens, direct_return::SessionReturnChannels,
+    },
     frontend::iteration_scheduler::IterationScheduler,
     kv_integration::KvStageIntegration,
     telemetry::{Telemetry, lifecycle_attrs},
@@ -258,6 +260,7 @@ pub(super) struct ConnectionSessionTracker {
     pub(super) connection_id: u64,
     ownership: Arc<ConnectionSessionOwnership>,
     active: BTreeMap<String, SessionLease>,
+    return_session_ids: BTreeMap<String, u64>,
 }
 
 impl ConnectionSessionTracker {
@@ -266,17 +269,28 @@ impl ConnectionSessionTracker {
             connection_id,
             ownership,
             active: BTreeMap::new(),
+            return_session_ids: BTreeMap::new(),
         }
     }
 
     #[cfg(test)]
     pub(super) fn touch(&mut self, session_key: &str) -> Result<()> {
-        self.touch_interruptible(session_key, || false)
+        self.touch_with_return_session_id(session_key, session_key.parse::<u64>().ok(), || false)
     }
 
-    pub(super) fn touch_interruptible(
+    pub(super) fn touch_wire_session_interruptible(
         &mut self,
         session_key: &str,
+        wire_session_id: u64,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<()> {
+        self.touch_with_return_session_id(session_key, Some(wire_session_id), cancelled)
+    }
+
+    fn touch_with_return_session_id(
+        &mut self,
+        session_key: &str,
+        return_session_id: Option<u64>,
         cancelled: impl Fn() -> bool,
     ) -> Result<()> {
         if self.active.contains_key(session_key) {
@@ -286,6 +300,10 @@ impl ConnectionSessionTracker {
             self.ownership
                 .claim_interruptible(session_key, self.connection_id, cancelled)?;
         self.active.insert(session_key.to_string(), lease);
+        if let Some(return_session_id) = return_session_id {
+            self.return_session_ids
+                .insert(session_key.to_string(), return_session_id);
+        }
         Ok(())
     }
 
@@ -295,8 +313,29 @@ impl ConnectionSessionTracker {
             .expect("current binary session must be tracked")
     }
 
+    pub(super) fn finish_stopped(
+        &mut self,
+        session_key: &str,
+        return_channels: &mut SessionReturnChannels<'_>,
+    ) {
+        self.active.remove(session_key);
+        self.release_session_return_channels(session_key, return_channels);
+    }
+
+    fn release_session_return_channels(
+        &mut self,
+        session_key: &str,
+        return_channels: &mut SessionReturnChannels<'_>,
+    ) {
+        if let Some(session_id) = self.return_session_ids.remove(session_key) {
+            return_channels.release_session(session_id);
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn stopped(&mut self, session_key: &str) {
         self.active.remove(session_key);
+        self.return_session_ids.remove(session_key);
     }
 
     fn drain(&mut self) -> BTreeMap<String, SessionLease> {
@@ -319,17 +358,21 @@ fn reclaim_orphaned_session<T>(
     Some(result)
 }
 
-/// Returns lanes and buffered prefill tokens held by sessions that never reached a graceful `Stop`.
+/// Returns lanes, return channels, and buffered prefill tokens held by sessions that never reached a graceful `Stop`.
 pub(super) fn release_tracked_connection_sessions(
     config: &StageConfig,
     iteration_scheduler: &IterationScheduler,
     kv: Option<&Arc<KvStageIntegration>>,
     telemetry: &Telemetry,
     session_tracker: &mut ConnectionSessionTracker,
+    return_channels: &mut SessionReturnChannels<'_>,
 ) -> Result<()> {
     let orphaned = session_tracker.drain();
     if orphaned.is_empty() {
         return Ok(());
+    }
+    for session_key in orphaned.keys() {
+        session_tracker.release_session_return_channels(session_key, return_channels);
     }
     let orphaned_count = orphaned.len();
     let accumulated = kv.map(|kv| kv.split_prefill_tokens.clone());
