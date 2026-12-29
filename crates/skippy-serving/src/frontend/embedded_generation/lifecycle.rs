@@ -224,61 +224,47 @@ pub(super) enum DirectPredictionReturnPath {
     ReverseFallback,
 }
 
+#[must_use]
 pub(super) fn should_open_upstream_prediction_return(
+    target: crate::binary_transport::direct_return::UpstreamReturnTarget,
     native_mtp_enabled: bool,
     standalone_ngram_pipelining: bool,
 ) -> bool {
-    native_mtp_enabled || standalone_ngram_pipelining
+    target == crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal
+        && (native_mtp_enabled || standalone_ngram_pipelining)
 }
 
-pub(super) fn open_upstream_prediction_return(request: &EmbeddedStageZeroGeneration<'_>) -> bool {
+#[must_use]
+pub(super) fn prepare_direct_prediction_return(
+    request: &EmbeddedStageZeroGeneration<'_>,
+) -> Option<DirectPredictionReturnPath> {
+    let prediction_return = request.prediction_return.as_ref()?;
     let standalone_ngram_pipelining = !request.native_mtp_enabled
         && request.speculative.ngram.is_some()
         && request.draft.is_none()
         && request.speculative.verify_window.pipeline_depth > 1;
     if !should_open_upstream_prediction_return(
+        request.upstream_return_target,
         request.native_mtp_enabled,
         standalone_ngram_pipelining,
     ) {
-        return false;
+        return Some(DirectPredictionReturnPath::ReverseFallback);
     }
-    let Some(prediction_return) = request.prediction_return.as_ref() else {
-        return false;
-    };
     match crate::binary_transport::direct_return::open_downstream_prediction_return_stream(
         request.config,
         request.ids.request_id,
         request.ids.session_id,
     ) {
-        Ok(stream) => {
-            prediction_return.attach_opened_stream(stream);
-            true
-        }
+        Ok(stream) => Some(if prediction_return.attach_opened_stream(stream) {
+            DirectPredictionReturnPath::UpstreamOpened
+        } else {
+            DirectPredictionReturnPath::ReverseFallback
+        }),
         Err(error) => {
             tracing::warn!("direct prediction return upstream-opened sink unavailable: {error:#}");
-            false
+            Some(DirectPredictionReturnPath::ReverseFallback)
         }
     }
-}
-
-pub(super) fn direct_prediction_return_path(
-    verify_windows_enabled: bool,
-    receiver_registered: bool,
-    upstream_opened: bool,
-) -> InferenceResult<Option<DirectPredictionReturnPath>> {
-    if !verify_windows_enabled {
-        return Ok(None);
-    }
-    if !receiver_registered {
-        return Err(InferenceError::backend(
-            "native MTP verify windows require direct prediction return",
-        ));
-    }
-    Ok(Some(if upstream_opened {
-        DirectPredictionReturnPath::UpstreamOpened
-    } else {
-        DirectPredictionReturnPath::ReverseFallback
-    }))
 }
 
 pub(super) fn queued_active_tokens(windows: &VecDeque<PipelinedCompositeWindow>) -> usize {
@@ -830,23 +816,29 @@ mod tests {
     }
 
     #[test]
-    fn direct_return_falls_back_only_with_a_registered_receiver() {
-        assert_eq!(
-            direct_prediction_return_path(true, true, false).unwrap(),
-            Some(DirectPredictionReturnPath::ReverseFallback)
-        );
-        assert!(direct_prediction_return_path(true, false, false).is_err());
-        assert_eq!(
-            direct_prediction_return_path(false, false, false).unwrap(),
-            None
-        );
-    }
+    fn direct_return_opens_for_native_mtp_or_pipelined_ngram_only_when_targeting_final_stage() {
+        use crate::binary_transport::direct_return::UpstreamReturnTarget;
 
-    #[test]
-    fn direct_return_opens_for_native_mtp_or_pipelined_ngram() {
-        assert!(!should_open_upstream_prediction_return(false, false));
-        assert!(should_open_upstream_prediction_return(true, false));
-        assert!(should_open_upstream_prediction_return(false, true));
+        assert!(!should_open_upstream_prediction_return(
+            UpstreamReturnTarget::DirectToFinal,
+            false,
+            false
+        ));
+        assert!(should_open_upstream_prediction_return(
+            UpstreamReturnTarget::DirectToFinal,
+            true,
+            false
+        ));
+        assert!(should_open_upstream_prediction_return(
+            UpstreamReturnTarget::DirectToFinal,
+            false,
+            true
+        ));
+        assert!(!should_open_upstream_prediction_return(
+            UpstreamReturnTarget::ReverseOnly,
+            true,
+            true
+        ));
     }
 
     #[test]

@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 19:44:00 +1100
+Subject: [PATCH] kv: prepare dense prompt masks and relative bins from key positions
+
+For one sequence, read the physical key positions once per input and
+compare contiguous arrays. Unsigned distances put future and invalid
+keys outside both the causal window and the relative bias table.
+Write relative indices directly into host tensors. Retain the general
+path for complex masks, mixed prompts, short batches, and the
+LLAMA_KV_PROMPT_POSITIONS_OFF override.
+
+Test both mask types, physical gaps, other sequence keys, the prompt
+threshold, inclusive and exclusive window edges and INT32_MAX.
+---
+ src/llama-kv-cache.cpp               | 69 +++++++++++++++++++++++++++++
+ tests/test-skippy-kv-page-export.cpp | 86 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 155 insertions(+)
+
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 4bd6a6040..0d2c49b33 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -3656,6 +3656,53 @@ struct args_set_input_attn_mask {
+     bool block_uniform;
+ };
+ 
++// For a prompt from one sequence, look up each key once. The row loops
++// then compare contiguous positions, including in a wrapped or sparse cache.
++// For a nonnegative signed query, unsigned query - key is at least 2^31
++// for a future key or this sentinel, and smaller for every visible key.
++static constexpr uint32_t kv_invalid_position = uint32_t{1} << 31;
++
++static bool kv_single_sequence_prompt(const llama_ubatch & batch) {
++    if (batch.n_tokens < 32 || getenv("LLAMA_KV_PROMPT_POSITIONS_OFF")) {
++        return false;
++    }
++    const llama_seq_id seq = batch.seq_id[0][0];
++    for (uint32_t i = 0; i < batch.n_tokens; ++i) {
++        if (batch.seq_id[i][0] != seq || batch.pos[i] < 0) {
++            return false;
++        }
++    }
++    return true;
++}
++
++template<typename T>
++static bool set_causal_prompt_mask(const args_set_input_attn_mask & args, T * data) {
++    if (args.n_stream != 1 || args.rows || args.block_uniform || args.hparams.use_alibi ||
++        args.ubatch->is_pos_2d() || args.n_tps != args.ubatch->n_tokens ||
++        (args.swa_type != LLAMA_SWA_TYPE_NONE &&
++            (args.swa_type != LLAMA_SWA_TYPE_STANDARD || args.n_swa >= kv_invalid_position)) ||
++        !kv_single_sequence_prompt(*args.ubatch)) {
++        return false;
++    }
++    const auto seq = args.ubatch->seq_id[0][0];
++    const auto & cells = args.v_cells.at(args.seq_to_stream.at(seq));
++    const uint32_t window = args.swa_type == LLAMA_SWA_TYPE_NONE ? kv_invalid_position : args.n_swa;
++    const T keep = llama_cast<T>(0.0f);
++    const T drop = llama_cast<T>(-INFINITY);
++    std::vector<uint32_t> keys(args.n_kv);
++    for (int64_t j = 0; j < args.n_kv; ++j) {
++        keys[j] = cells.is_empty(j) || !cells.seq_has(j, seq) ? kv_invalid_position : uint32_t(cells.pos_get(j));
++    }
++    for (int64_t i = 0; i < args.n_tps; ++i) {
++        const uint32_t query = args.ubatch->pos[i];
++        T * row = data + i*args.n_kv;
++        for (int64_t j = 0; j < args.n_kv; ++j) {
++            row[j] = query - keys[j] < window ? keep : drop;
++        }
++    }
++    return true;
++}
++
+ template<typename T, bool causal, bool swa, bool is_2d, bool alibi>
+ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * data) {
+   //const auto & hparams = args.hparams;
+@@ -3856,6 +3903,9 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
+ template<typename T>
+ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * data, bool causal_attn) {
+     if (causal_attn) {
++        if (set_causal_prompt_mask(args, data)) {
++            return;
++        }
+         set_input_attn_mask_impl<T, true> (args, data);
+     } else {
+         set_input_attn_mask_impl<T, false>(args, data);
+@@ -4138,6 +4188,25 @@ bool llama_kv_cache::has_cell_ext() const {
+ void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatch * ubatch, uint32_t extent) const {
+     GGML_ASSERT(dst->type == GGML_TYPE_I32);
+     const int64_t n_kv = dst->ne[0];
++    if (extent < kv_invalid_position && ggml_is_contiguous(dst) && dst->ne[1] == ubatch->n_tokens &&
++            ggml_is_matrix(dst) && dst->buffer && ggml_backend_buffer_is_host(dst->buffer) &&
++            kv_single_sequence_prompt(*ubatch)) {
++        const auto & cells = v_cells.at(seq_to_stream.at(ubatch->seq_id[0][0]));
++        // The mask handles membership. Relative bins include other sequences'
++        // occupied cells exactly as in the per-query path.
++        std::vector<uint32_t> keys(n_kv);
++        for (int64_t j = 0; j < n_kv; ++j) {
++            keys[j] = cells.is_empty(j) ? kv_invalid_position : uint32_t(cells.pos_get(j));
++        }
++        for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
++            const uint32_t query = ubatch->pos[i];
++            int32_t * row = (int32_t *) dst->data + i*n_kv;
++            for (int64_t j = 0; j < n_kv; ++j) {
++                row[j] = std::min(query - keys[j], extent);
++            }
++        }
++        return;
++    }
+     std::vector<int32_t> data(n_kv * ubatch->n_tokens);
+     for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+         const auto & cells = v_cells.at(seq_to_stream.at(ubatch->seq_id[i][0]));
+diff --git a/tests/test-skippy-kv-page-export.cpp b/tests/test-skippy-kv-page-export.cpp
+index d2370cdd1..6e3405ee8 100644
+--- a/tests/test-skippy-kv-page-export.cpp
++++ b/tests/test-skippy-kv-page-export.cpp
+@@ -2,6 +2,7 @@
+ #include "ggml-alloc.h"
+ #include "ggml-cpu.h"
+ #include <algorithm>
++#include <cmath>
+ #include <cstring>
+ #include "../src/skippy/state_memory.h"
+ 
+@@ -143,6 +144,82 @@ static bool relative_position_indices_follow_kv_rows() {
+     return matches;
+ }
+ 
++// Dense masks and relative bins have different treatment of occupied
++// keys belonging to a different sequence. Check both in physical row order.
++static bool prompt_positions(llama_swa_type swa, ggml_type mask_type, uint32_t n, bool mixed) {
++    std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
++    if (!model) return false;
++    llama_hparams hp{};
++    hp.n_layer_all = 1;
++    hp.n_embd_head_k_full = hp.n_embd_head_v_full = 4;
++    hp.n_embd_head_k_swa = hp.n_embd_head_v_swa = 4;
++    hp.n_embd_head_k_mla_impl = hp.n_embd_head_v_mla_impl = 4;
++    hp.n_head_arr[0] = hp.n_head_kv_arr[0] = 1;
++    constexpr int width = 64, window = 7;
++    llama_kv_cache kv(*model, false, hp, GGML_TYPE_F32, GGML_TYPE_F32,
++            true, false, true, width, 2, swa == LLAMA_SWA_TYPE_NONE ? 0 : window, swa, nullptr,
++            [](int32_t il) { return il == 0; }, {}, {});
++
++    llama_seq_id ids[] = {0, 1};
++    std::vector<llama_seq_id *> seq(n, &ids[0]);
++    std::vector<int32_t> counts(n, 1);
++    std::vector<llama_pos> pos(n);
++    llama_ubatch batch{};
++    batch.n_tokens = 4;
++    batch.n_pos = 1;
++    batch.n_seq_tokens = 2;
++    batch.n_seqs = batch.n_seqs_unq = 2;
++    batch.pos = pos.data();
++    batch.n_seq_id = counts.data();
++    batch.seq_id = seq.data();
++    batch.seq_id_unq = ids;
++    pos[0] = 0; pos[1] = 9; pos[2] = 4; pos[3] = 12;
++    seq[2] = seq[3] = &ids[1];
++    llama_kv_cache::slot_info slot{};
++    slot.s0 = slot.s1 = 0;
++    slot.strm = {0};
++    slot.idxs = {{62, 1, 2, 49}};
++    kv.apply_ubatch(slot, batch);
++    int key[width];
++    std::fill_n(key, width, -1);
++    for (int i = 0; i < 4; ++i) {
++        key[slot.idxs[0][i]] = pos[i];
++    }
++
++    batch.n_tokens = n;
++    batch.n_seq_tokens = mixed ? n/2 : n;
++    batch.n_seqs = batch.n_seqs_unq = mixed ? 2 : 1;
++    for (uint32_t i = 0; i < n; ++i) {
++        seq[i] = &ids[mixed && i >= n/2 ? 1 : 0];
++        pos[i] = (i*13)%23;
++    }
++    pos[n-1] = INT32_MAX;
++    ggml_context_ptr ctx(ggml_init({4*ggml_tensor_overhead(), nullptr, true}));
++    llm_attn_mask mask{};
++    mask.raw = ggml_new_tensor_2d(ctx.get(), mask_type, width, n);
++    auto * bins = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, width, n);
++    ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_cpu_buffer_type()));
++    if (!buf) return false;
++    kv.set_input_attn_mask(mask, &batch, true);
++    kv.set_input_relative_pos(bins, &batch, window);
++    for (uint32_t i = 0; i < n; ++i) {
++        for (int j = 0; j < width; ++j) {
++            const int64_t distance = int64_t(pos[i]) - key[j];
++            const bool past = key[j] >= 0 && distance >= 0;
++            const bool visible = past && *seq[i] == int(j == 2 || j == 49) &&
++                (swa == LLAMA_SWA_TYPE_NONE || distance < window);
++            const int index = i*width + j;
++            const float value = mask_type == GGML_TYPE_F32 ? ((float *) mask.raw->data)[index]
++                : ggml_fp16_to_fp32(((ggml_fp16_t *) mask.raw->data)[index]);
++            if (value != (visible ? 0.0f : -INFINITY) ||
++                ((int32_t *) bins->data)[index] != (past && distance < window ? distance : window)) {
++                return false;
++            }
++        }
++    }
++    return true;
++}
++
+ // A hybrid memory's indexer cache shares the attention cells: the memory copies and drops both together.
+ static bool hybrid_indexer_follows_the_attention_cells() {
+     std::unique_ptr<llama_model> model(llama_model_create(LLM_ARCH_LLAMA, llama_model_default_params()));
+@@ -227,6 +304,15 @@ static bool hybrid_indexer_follows_the_attention_cells() {
+ }
+ 
+ int main() {
++    for (const auto swa : { LLAMA_SWA_TYPE_NONE, LLAMA_SWA_TYPE_STANDARD }) {
++        for (const auto type : { GGML_TYPE_F16, GGML_TYPE_F32 }) {
++            if (!prompt_positions(swa, type, 31, false) || !prompt_positions(swa, type, 32, false) ||
++                !prompt_positions(swa, type, 67, false) || !prompt_positions(swa, type, 64, true)) {
++                fprintf(stderr, "dense prompt mask or relative position mismatch\n");
++                return 1;
++            }
++        }
++    }
+     if (!relative_position_indices_follow_kv_rows()) {
+         fprintf(stderr, "relative positions do not follow fused KV row order and padding\n");
+         return 1;

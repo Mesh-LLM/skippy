@@ -31,7 +31,7 @@ use self::direct_batch::{
 };
 #[cfg(test)]
 use self::direct_batch::{direct_coalesce_target, take_direct_iteration_batch};
-use self::direct_reply::DirectReply;
+use self::direct_reply::{DirectDecodeContinuation, DirectDecodeEvent, DirectReply};
 pub(crate) use self::direct_sessions::DirectSession;
 use self::direct_sessions::{DirectRole, DirectSessions};
 use self::iteration_work::{IterationWork, StepRequestMeta};
@@ -64,7 +64,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -252,6 +252,7 @@ pub(crate) struct SchedulerIterationOutcome {
     pub(crate) output: ActivationFrame,
     pub(crate) batch_size: usize,
     pub(crate) batch_wait_ms: f64,
+    pub(crate) elapsed_ms: f64,
     pub(crate) runtime_lock_wait_ms: f64,
     pub(crate) runtime_lock_hold_ms: f64,
     pub(crate) session_alignment: Option<RuntimeSessionAlignStats>,
@@ -263,6 +264,19 @@ pub(crate) struct SchedulerRuntimeOutcome<T> {
     pub(crate) queue_wait_ms: f64,
     pub(crate) runtime_lock_wait_ms: f64,
     pub(crate) runtime_lock_hold_ms: f64,
+}
+
+impl<T> SchedulerRuntimeOutcome<T> {
+    /// Time the operation's own work took: from taking the runtime lock to
+    /// its end. Time queued behind earlier operations is not in it.
+    pub(crate) fn executed_us(&self) -> u64 {
+        let micros = self.runtime_lock_hold_ms * 1_000.0;
+        if micros.is_finite() && micros > 0.0 {
+            micros.round() as u64
+        } else {
+            0
+        }
+    }
 }
 
 pub(crate) struct DirectIterationChannel {
@@ -302,6 +316,19 @@ struct ScheduledRequest {
     runtime_configured: bool,
     retain_runtime: bool,
     reply: std_mpsc::Sender<SchedulerEvent>,
+}
+
+/// One streaming decode request driven on the scheduler worker inside
+/// `direct_iterations`, avoiding per-token caller round-trips.
+pub(super) struct DirectDecodeStreamRequest<'a> {
+    pub(super) session_id: &'a str,
+    pub(super) initial_token: i32,
+    pub(super) max_steps: usize,
+    pub(super) sampling: Option<&'a SamplingConfig>,
+    pub(super) ignore_eos: bool,
+    pub(super) step_meta: StepRequestMeta,
+    pub(super) cancellation: Option<&'a skippy_inference_api::CancellationToken>,
+    pub(super) before_execute: Option<DirectBeforeExecute>,
 }
 
 /// Optional runtime preparation run on the scheduler worker under the runtime
@@ -1268,6 +1295,142 @@ impl IterationScheduler {
         )
     }
 
+    /// Drive an active decode session inside the worker's `direct_iterations`
+    /// queue, streaming each step's outcome while the worker immediately
+    /// queues the next token while the caller has lookahead credit. Waits for the worker to
+    /// finish or hand back its continuation before returning, so post-decode
+    /// operations see a quiescent session even when the callback stops early.
+    pub(super) fn execute_decode_stream(
+        &self,
+        request: DirectDecodeStreamRequest<'_>,
+        mut on_step: impl FnMut(SchedulerIterationOutcome) -> InferenceResult<TokenControl>,
+    ) -> InferenceResult<Vec<i32>> {
+        if request.max_steps == 0 {
+            return Ok(Vec::new());
+        }
+        let initial_tokens = [request.initial_token];
+        validate_direct_iteration(
+            &initial_tokens,
+            &[],
+            self.shared.max_direct_iteration_tokens,
+        )?;
+        ensure_direct_iteration_active(None, request.cancellation)?;
+        let _sequence = trace_context::bind_sequence(request.session_id);
+        let (sender, events) = std_mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let unacknowledged = Arc::new(AtomicUsize::new(0));
+        self.enqueue_command(
+            SchedulerCommand::ExecuteIteration(Box::new(DirectIteration {
+                session_id: request.session_id.to_string(),
+                target_token_count: None,
+                token_ids: vec![request.initial_token],
+                positions: Vec::new(),
+                sampling: request.sampling.cloned(),
+                input: None,
+                sample_last: true,
+                selected_tokens: None,
+                work: IterationWork::Generation,
+                step_meta: request.step_meta,
+                deadline: None,
+                cancellation: request.cancellation.cloned(),
+                before_execute: request.before_execute,
+                enqueued_at: Instant::now(),
+                reservation: None,
+                reply: DirectReply::stream(
+                    sender,
+                    DirectDecodeContinuation::new(
+                        request.max_steps - 1,
+                        request.ignore_eos,
+                        Arc::clone(&stop),
+                        Arc::clone(&unacknowledged),
+                    ),
+                ),
+            })),
+            WhenQueueFull::Wait {
+                deadline: None,
+                cancellation: request.cancellation,
+            },
+        )?;
+
+        let mut stopped = false;
+        let mut cancelled = false;
+        let mut pending_error: Option<InferenceError> = None;
+        let mut undelivered_tokens = Vec::new();
+        let terminal = loop {
+            if !stopped
+                && !cancelled
+                && pending_error.is_none()
+                && request
+                    .cancellation
+                    .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+            {
+                cancelled = true;
+                stop.store(true, Ordering::Release);
+            }
+            match events.recv_timeout(CANCELLATION_POLL_INTERVAL) {
+                Ok(DirectDecodeEvent::Step(outcome)) => {
+                    let outcome = *outcome;
+                    if !stopped
+                        && pending_error.is_none()
+                        && request
+                            .cancellation
+                            .is_some_and(skippy_inference_api::CancellationToken::is_cancelled)
+                    {
+                        cancelled = true;
+                        stop.store(true, Ordering::Release);
+                    }
+                    if stopped || cancelled || pending_error.is_some() {
+                        undelivered_tokens.push(outcome.predicted);
+                    } else {
+                        match on_step(outcome) {
+                            Ok(TokenControl::Continue) => {}
+                            Ok(TokenControl::Stop) => {
+                                stopped = true;
+                                stop.store(true, Ordering::Release);
+                            }
+                            Err(error) => {
+                                pending_error = Some(error);
+                                stop.store(true, Ordering::Release);
+                            }
+                        }
+                    }
+                    unacknowledged.fetch_sub(1, Ordering::Release);
+                }
+                Ok(DirectDecodeEvent::Resume(mut next)) => {
+                    if stopped || cancelled || pending_error.is_some() {
+                        break Ok(());
+                    }
+                    next.enqueued_at = Instant::now();
+                    if let Err(error) = self.enqueue_command(
+                        SchedulerCommand::ExecuteIteration(next),
+                        WhenQueueFull::Wait {
+                            deadline: None,
+                            cancellation: request.cancellation,
+                        },
+                    ) {
+                        break Err(error);
+                    }
+                }
+                Ok(DirectDecodeEvent::Complete) => break Ok(()),
+                Ok(DirectDecodeEvent::Error(error)) => break Err(error),
+                Err(std_mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std_mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(InferenceError::backend(
+                        "iteration scheduler stopped before decode stream completed",
+                    ));
+                }
+            }
+        };
+        if let Some(error) = pending_error {
+            return Err(error);
+        }
+        if !stopped {
+            ensure_direct_iteration_active(None, request.cancellation)?;
+            terminal?;
+        }
+        Ok(undelivered_tokens)
+    }
+
     /// Submit one direct iteration with its admission, cancellation and runtime metadata.
     #[allow(clippy::too_many_arguments)]
     fn execute_direct_iteration(
@@ -1359,6 +1522,47 @@ impl IterationScheduler {
         result.recv().map_err(|error| {
             InferenceError::backend(format!("iteration scheduler stopped: {error}"))
         })?
+    }
+
+    /// Queues an operation like [`Self::execute_runtime`] and returns at
+    /// once, so the caller can work while it runs. Operations run in the
+    /// order they were queued.
+    pub(crate) fn start_runtime<T>(
+        &self,
+        label: &'static str,
+        operation: impl FnOnce(&mut RuntimeState) -> InferenceResult<T> + Send + 'static,
+    ) -> InferenceResult<PendingRuntime<T>>
+    where
+        T: Send + 'static,
+    {
+        let (operation, result) = runtime_operation(label, operation);
+        self.enqueue_command(
+            SchedulerCommand::ExecuteRuntime(operation),
+            WhenQueueFull::Wait {
+                deadline: None,
+                cancellation: None,
+            },
+        )?;
+        Ok(PendingRuntime { result })
+    }
+}
+
+/// The result of an operation queued with
+/// [`IterationScheduler::start_runtime`]. Dropping it leaves the operation
+/// to run and discards what it returns.
+pub(crate) struct PendingRuntime<T> {
+    result: std_mpsc::Receiver<InferenceResult<SchedulerRuntimeOutcome<T>>>,
+}
+
+impl<T> PendingRuntime<T> {
+    /// Waits for the operation and returns its value.
+    pub(crate) fn wait(self) -> InferenceResult<T> {
+        self.result
+            .recv()
+            .map_err(|error| {
+                InferenceError::backend(format!("iteration scheduler stopped: {error}"))
+            })?
+            .map(|outcome| outcome.value)
     }
 }
 
@@ -1576,6 +1780,7 @@ impl SchedulerWorker {
                     }
                 }
             }
+            direct_execution::drop_inactive(&mut self.direct_iterations);
             if self.requests.is_empty()
                 && self.direct_iterations.is_empty()
                 && self.cache_runtime_queue.is_empty()
@@ -1619,6 +1824,7 @@ impl SchedulerWorker {
                 self.direct_iterations.push_back(*request);
             }
             SchedulerCommand::ExecuteRuntime(operation) => {
+                direct_execution::drop_inactive(&mut self.direct_iterations);
                 self.run_runtime_operation(operation, None);
             }
             SchedulerCommand::ExecuteCacheAwareRuntime(

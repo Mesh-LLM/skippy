@@ -682,6 +682,8 @@ async fn real_multimodal_split_smoke_when_fixture_is_set() -> Result<()> {
             prefill_reply_credit_limit: 0,
             lane_pool: Some(lane_pool),
             prediction_returns: None,
+            upstream_return_target:
+                crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal,
         },
         draft: None,
         speculative_window: 0,
@@ -914,23 +916,10 @@ fn cancelled_split_multimodal_decode_skips_stop_ack_and_replaces_lane() {
     use skippy_inference_api::{CancellationToken, InferenceErrorKind};
     use skippy_protocol::binary::{WireReplyKind, send_ready};
     use std::io::Read;
-    use std::net::TcpListener;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock downstream");
-    let config = StageConfig {
-        stage_id: "stage-0".to_string(),
-        stage_index: 0,
-        bind_addr: "127.0.0.1:0".to_string(),
-        downstream: Some(PeerConfig {
-            persistent_lane_marker: true,
-            stage_id: "stage-1".to_string(),
-            stage_index: 1,
-            endpoint: listener.local_addr().unwrap().to_string(),
-        }),
-        ..StageConfig::default()
-    };
+    let (listener, config) = crate::frontend::tests::split_cancellation_peer();
 
     let telemetry = Telemetry::new(
         None,
@@ -1004,6 +993,8 @@ fn cancelled_split_multimodal_decode_skips_stop_ack_and_replaces_lane() {
             prefill_reply_credit_limit: 0,
             lane_pool: Some(lane_pool.clone()),
             prediction_returns: None,
+            upstream_return_target:
+                crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal,
         },
         draft: None,
         speculative_window: 0,
@@ -1091,7 +1082,7 @@ fn cancelled_split_multimodal_decode_skips_stop_ack_and_replaces_lane() {
         .recv_timeout(Duration::from_secs(5))
         .expect("background lane replacement never connected");
     let replacement = lane_pool
-        .checkout(&request.ids)
+        .checkout_pooled(&request.ids)
         .expect("replacement lane checkout");
     assert_ne!(replacement.id, retired_lane_id);
     drop(replacement);
@@ -1112,23 +1103,10 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
         MediaPrefillFrame,
     };
     use std::io::Read;
-    use std::net::TcpListener;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock downstream");
-    let config = StageConfig {
-        stage_id: "stage-0".to_string(),
-        stage_index: 0,
-        bind_addr: "127.0.0.1:0".to_string(),
-        downstream: Some(PeerConfig {
-            persistent_lane_marker: true,
-            stage_id: "stage-1".to_string(),
-            stage_index: 1,
-            endpoint: listener.local_addr().unwrap().to_string(),
-        }),
-        ..StageConfig::default()
-    };
+    let (listener, config) = crate::frontend::tests::split_cancellation_peer();
 
     let telemetry = Telemetry::new(
         None,
@@ -1203,6 +1181,8 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
             prefill_reply_credit_limit: 0,
             lane_pool: Some(lane_pool.clone()),
             prediction_returns: None,
+            upstream_return_target:
+                crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal,
         },
         draft: None,
         speculative_window: 0,
@@ -1307,7 +1287,7 @@ fn cancelled_split_multimodal_prefill_forward_retires_and_replaces_lane() {
         .recv_timeout(Duration::from_secs(5))
         .expect("background lane replacement never connected");
     let replacement = lane_pool
-        .checkout(&request.ids)
+        .checkout_pooled(&request.ids)
         .expect("replacement lane checkout");
     assert_ne!(replacement.id, retired_lane_id);
     drop(replacement);

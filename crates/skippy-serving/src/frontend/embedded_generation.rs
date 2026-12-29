@@ -55,8 +55,8 @@ use crate::telemetry::now_unix_nanos;
 use lifecycle::{
     DirectPredictionReturnPath, EmbeddedDecodeSummary, PipelinedCompositeWindow,
     begin_generation_lifecycle, can_seed_pipeline, compose_target_predictions,
-    decode_uses_context_sideband, direct_prediction_return_path, finish_generation_lifecycle,
-    lifecycle_on_token, mark_epoch_stale, open_upstream_prediction_return, pipelined_window_layout,
+    decode_uses_context_sideband, finish_generation_lifecycle, lifecycle_on_token,
+    mark_epoch_stale, pipelined_window_layout, prepare_direct_prediction_return,
     queued_active_tokens, refill_pipeline_ngram_candidates, speculation_after_prefix_restore,
     stale_window_id_range,
 };
@@ -94,7 +94,7 @@ impl StageOpenAiBackend {
             InferenceError::backend("embedded stage 0 has no downstream lane pool")
         })?;
         let mut lane = lane_pool.checkout(request.ids)?;
-        let direct_prediction_return_opened = open_upstream_prediction_return(&request);
+        let direct_prediction_return = prepare_direct_prediction_return(&request);
         let mut cache_stats = GenerationCacheStats::default();
         let mut lifecycle = begin_generation_lifecycle(self, &request);
         let mut progress = GenerationProgress::default();
@@ -129,7 +129,7 @@ impl StageOpenAiBackend {
                     prefill_token_count,
                     prefill_chain_cache_restored,
                     fused_first_decode: &mut fused_first_decode,
-                    direct_prediction_return_opened,
+                    direct_prediction_return,
                     lifecycle_cancelled: &mut progress.cancelled,
                     cache_stats: &mut cache_stats,
                 },
@@ -267,6 +267,8 @@ mod tests {
                 prefill_reply_credit_limit: 0,
                 lane_pool: Some(lane_pool),
                 prediction_returns: None,
+                upstream_return_target:
+                    crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal,
             },
             draft: None,
             speculative_window: 0,
@@ -310,26 +312,12 @@ mod tests {
         use crate::telemetry::{Telemetry, TelemetryLevel};
         use skippy_inference_api::{CancellationToken, InferenceError, InferenceErrorKind};
         use skippy_protocol::binary::{WireReplyKind, send_ready};
-        use skippy_protocol::{PeerConfig, StageConfig};
         use skippy_runtime::SamplingConfig;
         use std::io::Read;
-        use std::net::TcpListener;
         use std::sync::{Arc, Mutex, mpsc};
         use std::time::Duration;
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock downstream");
-        let config = StageConfig {
-            stage_id: "stage-0".to_string(),
-            stage_index: 0,
-            bind_addr: "127.0.0.1:0".to_string(),
-            downstream: Some(PeerConfig {
-                persistent_lane_marker: true,
-                stage_id: "stage-1".to_string(),
-                stage_index: 1,
-                endpoint: listener.local_addr().unwrap().to_string(),
-            }),
-            ..StageConfig::default()
-        };
+        let (listener, config) = crate::frontend::tests::split_cancellation_peer();
 
         let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
         let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
@@ -402,6 +390,8 @@ mod tests {
             prefill_reply_credit_limit: 0,
             lane_pool: Some(lane_pool.clone()),
             prediction_return: None,
+            upstream_return_target:
+                crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal,
             draft: None,
             speculative_window: 0,
             adaptive_speculative_window: false,
@@ -478,7 +468,9 @@ mod tests {
         replacement_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("background lane replacement never connected");
-        let replacement = lane_pool.checkout(&ids).expect("replacement lane checkout");
+        let replacement = lane_pool
+            .checkout_pooled(&ids)
+            .expect("replacement lane checkout");
         assert_ne!(replacement.id, retired_lane_id);
 
         ingress.observations.lock().unwrap().clear();
@@ -525,26 +517,12 @@ mod tests {
         use crate::telemetry::{Telemetry, TelemetryLevel};
         use skippy_inference_api::CancellationToken;
         use skippy_protocol::binary::{WireMessageKind, read_stage_message, send_ready};
-        use skippy_protocol::{PeerConfig, StageConfig};
         use skippy_runtime::SamplingConfig;
         use std::io::Read;
-        use std::net::TcpListener;
         use std::sync::{Arc, Mutex, mpsc};
         use std::time::Duration;
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock downstream");
-        let config = StageConfig {
-            stage_id: "stage-0".to_string(),
-            stage_index: 0,
-            bind_addr: "127.0.0.1:0".to_string(),
-            downstream: Some(PeerConfig {
-                persistent_lane_marker: true,
-                stage_id: "stage-1".to_string(),
-                stage_index: 1,
-                endpoint: listener.local_addr().unwrap().to_string(),
-            }),
-            ..StageConfig::default()
-        };
+        let (listener, config) = crate::frontend::tests::split_cancellation_peer();
 
         let telemetry = Telemetry::new(None, 1, config.clone(), TelemetryLevel::Off);
         let runtime = Arc::new(Mutex::new(RuntimeState::new_modelless_for_test(1)));
@@ -622,6 +600,8 @@ mod tests {
             prefill_reply_credit_limit: 0,
             lane_pool: Some(lane_pool.clone()),
             prediction_return: None,
+            upstream_return_target:
+                crate::binary_transport::direct_return::UpstreamReturnTarget::DirectToFinal,
             draft: None,
             speculative_window: 0,
             adaptive_speculative_window: false,
@@ -671,23 +651,12 @@ mod tests {
             other => panic!("expected Finished(Cancelled), got {other:?}"),
         }
 
-        // The peer sees the lane marker before the background connector
-        // returns the lane to the pool. Checkout on an empty pool dials again.
-        let wait_for_replacement = || {
-            replacement_rx
-                .recv_timeout(Duration::from_secs(5))
-                .expect("peer accepted replacement");
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            while lane_pool.lanes.lock().unwrap().is_empty() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "replacement lane not pooled"
-                );
-                std::thread::yield_now();
-            }
-        };
-        wait_for_replacement();
-        let second_lane = lane_pool.checkout(&ids).expect("checkout second lane");
+        replacement_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("peer accepted replacement");
+        let second_lane = lane_pool
+            .checkout_pooled(&ids)
+            .expect("checkout second lane");
         let second_lane_id = second_lane.id;
         assert_ne!(second_lane_id, first_lane_id);
 
@@ -713,8 +682,12 @@ mod tests {
             Some(GenerationLifecycleObservation::Aborted(_))
         ));
 
-        wait_for_replacement();
-        let third_lane = lane_pool.checkout(&ids).expect("checkout third lane");
+        replacement_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("peer accepted replacement");
+        let third_lane = lane_pool
+            .checkout_pooled(&ids)
+            .expect("checkout third lane");
         assert_ne!(third_lane.id, second_lane_id);
         drop(third_lane);
         let _peer = server.join().expect("mock downstream server");
