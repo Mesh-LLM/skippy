@@ -79,6 +79,7 @@ const VARIANT_RENAMES: &[(&str, &str, &str)] = &[
         "Str",
     ),
     ("ggml_type", "GGML_TYPE_BF16", "Bf16"),
+    ("ggml_type", "GGML_TYPE_TURBO4_0", "Turbo4"),
     ("ggml_type", "GGML_TYPE_MXFP4", "Mxfp4"),
     ("ggml_type", "GGML_TYPE_NVFP4", "Nvfp4"),
     ("ggml_type", "GGML_TYPE_IQ1_S", "IQ1S"),

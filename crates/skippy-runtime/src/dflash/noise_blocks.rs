@@ -106,7 +106,7 @@ impl DFlashDraft {
         max_tokens: usize,
         clear_from: Option<i32>,
         model_owner: Option<&crate::native::StageModelInner>,
-    ) -> Result<Vec<i32>> {
+    ) -> Result<LatticeWalk> {
         let seq_id = SeqId::new(seq_id).context("draft seq_id must be non-negative")?;
         let block = NoiseBlock {
             seq_id,
@@ -127,13 +127,13 @@ impl DFlashDraft {
         blocks: &[NoiseBlock],
         planned: &PlannedNoiseBatch,
         model_owner: Option<&crate::native::StageModelInner>,
-    ) -> Result<Vec<Vec<i32>>> {
+    ) -> Result<Vec<LatticeWalk>> {
         #[cfg(target_os = "macos")]
         if let Some(ane) = self.ane.as_ref() {
             let mut outputs = Vec::with_capacity(blocks.len());
             for (block, span) in blocks.iter().zip(&planned.spans) {
                 if span.drafts == 0 {
-                    outputs.push(Vec::new());
+                    outputs.push(LatticeWalk::default());
                     continue;
                 }
                 if let Some(clear_from) = block.clear_from {
@@ -148,10 +148,10 @@ impl DFlashDraft {
                         span.drafts,
                     )?
                     .context("ANE DFlash lane state changed during proposal")?;
-                outputs.push(super::ane::finish_pending_ane_proposal(
-                    pending,
-                    model_owner,
-                )?);
+                outputs.push(LatticeWalk {
+                    tokens: super::ane::finish_pending_ane_proposal(pending, model_owner)?,
+                    confidences: Vec::new(),
+                });
             }
             return Ok(outputs);
         }
@@ -183,7 +183,7 @@ impl DFlashDraft {
             }
         }
         if planned.total_rows == 0 {
-            return Ok(vec![Vec::new(); blocks.len()]);
+            return Ok(vec![LatticeWalk::default(); blocks.len()]);
         }
         let rc = unsafe { (self.api.decode)(ctx.as_ptr(), self.batch.as_raw(self.mrope)) };
         if rc != 0 {
@@ -196,9 +196,9 @@ impl DFlashDraft {
             .collect()
     }
 
-    fn read_block_at(&self, offset: usize, draft_tokens: usize) -> Result<Vec<i32>> {
+    fn read_block_at(&self, offset: usize, draft_tokens: usize) -> Result<LatticeWalk> {
         if draft_tokens == 0 {
-            return Ok(Vec::new());
+            return Ok(LatticeWalk::default());
         }
         let ctx = self
             .native_ctx
@@ -240,7 +240,10 @@ impl DFlashDraft {
             let logits = unsafe { std::slice::from_raw_parts(logits.cast_const(), self.n_vocab) };
             tokens.push(argmax_token(logits).context("draft logits row is empty")?);
         }
-        Ok(tokens)
+        Ok(LatticeWalk {
+            tokens,
+            confidences: Vec::new(),
+        })
     }
 }
 

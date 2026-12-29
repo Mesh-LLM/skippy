@@ -1,0 +1,303 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 18:14:00 +1100
+Subject: [PATCH] perf(metal): fuse Q5_K experts and compact Q8_0 routing
+
+Use the compact route map for the unscaled expert projections in mixed
+128-expert layers on Apple10. Gather Q5_K gate/up inputs in FP16, unpack
+four quantized codes at once, and apply SiTU before scattering. Keep the
+external scale and explicit precision paths separate.
+
+Use GGML_METAL_INKLING_V7_OFF to restore the generic dispatch.
+---
+ ggml/src/ggml-metal/ggml-metal-device.cpp       |  5 +--
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp       |  2 +-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp          | 20 +++++++++---
+ ggml/src/ggml-metal/kernels/mul_mm_tensor.metal | 42 ++++++++++++++++++------
+ tests/test-skippy-prefill-metal.cpp             | 43 ++++++++++++++++++-------
+ 5 files changed, 82 insertions(+), 30 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index f5774813e..0bd92773c 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1447,7 +1447,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     char name[256];
+ 
+     const ggml_type tsrc0 = op->src[0]->type;
+-    const ggml_type tsrc1 = packed ? GGML_TYPE_BF16 : op->src[1]->type;
++    const ggml_type tsrc1 = packed ? (tsrc0 == GGML_TYPE_Q5_K ? GGML_TYPE_F16 : GGML_TYPE_BF16) : op->src[1]->type;
+ 
+     const ggml_metal_device_props * props_dev = ggml_metal_device_get_props(ggml_metal_library_get_device(lib));
+ 
+@@ -1462,7 +1462,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm_id(ggml_m
+     const bool use_tensor = props_dev->has_tensor && !prec_f32;
+ 
+     const char * infix = use_tensor ? "_tensor" : "";
+-    const char * suffix = vector_weights ? "_vec" : prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
++    const char * suffix = packed && tsrc0 == GGML_TYPE_Q5_K ? "_routed" :
++        vector_weights ? "_vec" : prec_f32 ? "_prec_f32" : (prec_bf16 ? "_prec_bf16" : "");
+     snprintf(base, 256, "kernel_mul_mm_id%s_%s_%s%s", infix, ggml_type_name(tsrc0), ggml_type_name(tsrc1), suffix);
+     snprintf(name, 256, "%s_bci=%d_nr1=%d_scale=%d_situ=%d", base, bc_inp, nr1, scale, situ);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index fd1f1a508..83940f451 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -901,7 +901,7 @@ static bool ggml_metal_fusion_check_mul_mat_id_situ(
+     const ggml_tensor * out = nodes[9];
+     const int first = node_idxs[idx];
+     const int last = node_idxs[idx + 9];
+-    if (mm->src[0]->type != GGML_TYPE_NVFP4 || mm->ne[0] % 64 != 0 ||
++    if ((mm->src[0]->type != GGML_TYPE_NVFP4 && mm->src[0]->type != GGML_TYPE_Q5_K) || mm->ne[0] % 64 != 0 ||
+         !ggml_is_contiguous(mm) || mm->ne[0] != 2*out->ne[0] ||
+         mm->ne[1] != out->ne[1] || mm->ne[2] != out->ne[2] ||
+         last - first != 11 || !ggml_metal_fusion_check_situ(fusion, nodes + 1, gf, node_idxs, idx + 1, mode)) {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 630096e01..f6d07683c 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3651,7 +3651,17 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+         ggml_tensor * dst = op;
+         float s0 = 0, b0 = 0, s1 = 0, b1 = 0;
+-        if (scale_in_store && !situ_off) {
++        // The Q5_K gate/up and Q8_0 down projections have no external
++        // scale. Keep the generic tensor path's half input precision.
++        const bool mixed = props_dev->has_tensor && props_dev->has_bfloat && props_dev->gpu_family == 10 &&
++            ctx->use_fusion() && !scale && op->src[1]->type == GGML_TYPE_F32 &&
++            ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16 &&
++            ne21 >= 128 && ne01 == 2304 && ne20 == 8 && ne02 == 128 &&
++            ((op->src[0]->type == GGML_TYPE_Q5_K && ne00 == 2304 && ne11 == 1) ||
++             (op->src[0]->type == GGML_TYPE_Q8_0 && ne00 == 1152 && ne11 == 8 && ne21 >= 384)) &&
++            !getenv("GGML_METAL_INKLING_V7_OFF") && !getenv("GGML_METAL_PREFILL_OFF");
++        const bool q5_pair = mixed && op->src[0]->type == GGML_TYPE_Q5_K;
++        if ((scale_in_store || q5_pair) && !situ_off) {
+             int n;
+             const auto * fusion = ctx->can_fuse(idx, GGML_METAL_FUSION_FULL, &n);
+             if (fusion && ggml_metal_fusion_get_id(fusion) == GGML_METAL_FUSION_MUL_MAT_ID_SITU) {
+@@ -3674,7 +3684,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+         // The compact mapper uses 32-bit element offsets into a possibly strided top-k view.
+         const bool can_compact = ne02 == 128 && ne20 == 8 &&
+-            op->src[0]->type == GGML_TYPE_NVFP4 && nb21 % sizeof(int32_t) == 0 &&
++            (op->src[0]->type == GGML_TYPE_NVFP4 || mixed) && nb21 % sizeof(int32_t) == 0 &&
+             ne21 > 0 && nb21 <= UINT32_MAX/uint64_t(ne21) &&
+             !getenv("GGML_METAL_EXPERT_ROUTING_OFF");
+         const bool can_vectorize = can_compact && scale_in_store && props_dev->has_bfloat && ne21 >= 128 &&
+@@ -3683,7 +3693,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         // live routes into its storage, preserving ids for the final scatter.
+         auto scratch = ggml_metal_get_buffer_id(op);
+         const size_t bytes = size_t(ne00)*ne20*ne21*sizeof(ggml_bf16_t);
+-        const bool can_pack = can_vectorize && dst != op && ne11 == 1 && ne00 == 2304 &&
++        const bool can_pack = (can_vectorize || q5_pair) && dst != op && ne11 == 1 && ne00 == 2304 &&
+             ggml_is_contiguous(op->src[1]) && bytes <= ggml_nbytes(op) && bytes/8 <= UINT32_MAX &&
+             (scratch.metal != bid_dst.metal || scratch.offs + bytes <= bid_dst.offs ||
+              bid_dst.offs + ggml_nbytes(dst) <= scratch.offs);
+@@ -3693,7 +3703,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+         const bool small = can_vectorize && props_dev->gpu_family == 10 &&
+             ne21 <= 512 && ne01 == 2304 && !getenv("GGML_METAL_INKLING_V4_OFF") &&
+             (can_pack || (dst == op && ne11 == ne20 && ne00 == 1152 && ggml_is_contiguous(op->src[1])));
+-        const int tile_rows = ggml_metal_op_mul_mat_id_nr1_dev(op, props_dev->has_tensor, small);
++        const int tile_rows = ggml_metal_op_mul_mat_id_nr1_dev(op, props_dev->has_tensor, small || (mixed && can_compact));
+         const bool compact = can_compact && tile_rows == 64;
+         const bool vector_weights = can_vectorize && compact;
+         const bool packed = can_pack && compact;
+@@ -3763,7 +3773,7 @@ int ggml_metal_op_mul_mat_id(ggml_metal_op_t ctx, int idx) {
+ 
+         {
+             if (packed) {
+-                const char * name = "kernel_pack_expert_rows_2304";
++                const char * name = q5_pair ? "kernel_pack_expert_half" : "kernel_pack_expert_rows_2304";
+                 auto gather = ggml_metal_library_get_pipeline(lib, name);
+                 if (!gather.pipeline) {
+                     gather = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index a920911fe..3481d35e9 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -155,7 +155,7 @@ kernel void kernel_mul_mm_tensor(
+     cT.store(tD);
+ }
+ 
+-template<typename S0, typename S1, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread typename value_type_4x4<S0>::type &), typename T0, typename T1, int NR1>
++template<typename S0, typename S1, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread typename value_type_4x4<S0>::type &), typename T0, typename T1, int NR1, bool packed_rows>
+ static inline void kernel_mul_mm_id_tensor_impl(
+         constant ggml_metal_kargs_mul_mm_id & args,
+         device const char * src0,
+@@ -260,7 +260,8 @@ static inline void kernel_mul_mm_id_tensor_impl(
+             const short r1  = (short)tiitg/NL1 + q*(128/NL1);
+             const short lr1 = r1 < nr1 ? r1 : nr1 - 1;
+ #if defined(GGML_METAL_HAS_BF16)
+-            if constexpr (is_same<block_q, block_nvfp4>::value && is_same<T1, bfloat>::value) {
++            if constexpr ((is_same<block_q, block_nvfp4>::value && is_same<T1, bfloat>::value) ||
++                    (is_same<block_q, block_q5_K>::value && is_same<T1, half>::value && packed_rows)) {
+                 y[q] = (device const T1 *) src1 + (uint64_t) (idb + lr1)*args.ne00 + iy;
+                 continue;
+             }
+@@ -449,7 +450,7 @@ static inline void kernel_mul_mm_id_tensor_impl(
+     }
+ }
+ 
+-template<typename S0, typename S1, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread typename value_type_4x4<S0>::type &), typename T0, typename T1>
++template<typename S0, typename S1, typename block_q, short nl, void (*dequantize_func)(device const block_q *, short, thread typename value_type_4x4<S0>::type &), typename T0, typename T1, bool packed_rows = false>
+ kernel void kernel_mul_mm_id_tensor(
+         constant ggml_metal_kargs_mul_mm_id & args,
+         device const char * src0,
+@@ -466,10 +467,10 @@ kernel void kernel_mul_mm_id_tensor(
+ #define FWD_TMPL S0, S1, block_q, nl, dequantize_func, T0, T1
+ #define FWD_ARGS args, src0, src1, htpe, hids, dst, scales, shmem, tgpig, tiitg, tiisg, sgitg
+     switch (FC_mul_mm_id_nr1) {
+-        case  8: kernel_mul_mm_id_tensor_impl<FWD_TMPL,  8>(FWD_ARGS); break;
+-        case 16: kernel_mul_mm_id_tensor_impl<FWD_TMPL, 16>(FWD_ARGS); break;
+-        case 64: kernel_mul_mm_id_tensor_impl<FWD_TMPL, 64>(FWD_ARGS); break;
+-        default: kernel_mul_mm_id_tensor_impl<FWD_TMPL, 32>(FWD_ARGS); break;
++        case  8: kernel_mul_mm_id_tensor_impl<FWD_TMPL,  8, packed_rows>(FWD_ARGS); break;
++        case 16: kernel_mul_mm_id_tensor_impl<FWD_TMPL, 16, packed_rows>(FWD_ARGS); break;
++        case 64: kernel_mul_mm_id_tensor_impl<FWD_TMPL, 64, packed_rows>(FWD_ARGS); break;
++        default: kernel_mul_mm_id_tensor_impl<FWD_TMPL, 32, packed_rows>(FWD_ARGS); break;
+     }
+ #undef FWD_TMPL
+ #undef FWD_ARGS
+@@ -704,11 +705,12 @@ typedef decltype(kernel_expert_lanes<true>) expert_lanes_t;
+ template [[host_name("kernel_expert_lanes_pair")]] kernel expert_lanes_t kernel_expert_lanes<true>;
+ template [[host_name("kernel_expert_lanes_down")]] kernel expert_lanes_t kernel_expert_lanes<false>;
+ 
+-kernel void kernel_pack_expert_rows_2304(
++template <typename T>
++kernel void kernel_pack_expert_rows(
+         device const float4 * src,
+         device const uint   * tiles,
+         device const int    * ids,
+-        device      bfloat4 * dst,
++        device      T * dst,
+         uint2 group [[threadgroup_position_in_grid]],
+         ushort2 tid [[thread_position_in_threadgroup]]) {
+     if (group.y >= tiles[0]) {
+@@ -720,10 +722,30 @@ kernel void kernel_pack_expert_rows_2304(
+     for (uint j = tid.y; j < count; j += 4) {
+         const uint row = first + j;
+         const uint token = (uint) ids[row]/8;
+-        dst[row*576 + col] = bfloat4(src[token*576 + col]);
++        dst[row*576 + col] = T(src[token*576 + col]);
+     }
+ }
+ 
++template [[host_name("kernel_pack_expert_rows_2304")]] kernel decltype(kernel_pack_expert_rows<bfloat4>) kernel_pack_expert_rows<bfloat4>;
++template [[host_name("kernel_pack_expert_half")]] kernel decltype(kernel_pack_expert_rows<half4>) kernel_pack_expert_rows<half4>;
++
++// Each group of 32 Q5_K values shares a scale and offset. Reassemble
++// four 5-bit values per load before applying the original FP32 affine transform.
++template <typename type4x4>
++void dequantize_q5_k_routed(device const block_q5_K * block, short il, thread type4x4 & reg) {
++    const ushort chunk = il/2;
++    const uchar2 scales = get_scale_min_k4_just2(2*(il/4), chunk%2, block->scales);
++    const float factor = float(block->d) * scales.x;
++    const float bias = float(block->dmin) * scales.y;
++    const int offset = 16*(il & 1);
++    device const uchar4 * low = (device const uchar4 *)(block->qs + 32*(il/4) + offset);
++    device const uchar4 * high = (device const uchar4 *)(block->qh + offset);
++    FOR_UNROLL (int i = 0; i < 4; ++i) {
++        const uchar4 q = ((low[i] >> (4*(chunk & 1))) & 15) | (((high[i] >> chunk) & 1) << 4);
++        reg[i] = half4(float4(q)*factor - bias);
++    }
++}
++template [[host_name("kernel_mul_mm_id_tensor_q5_K_f16_routed")]] kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<half, half, block_q5_K, QK_NL, dequantize_q5_k_routed, float, half, true>;
+ template [[host_name("kernel_mul_mm_id_tensor_nvfp4_bf16_vec")]] kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<bfloat, bfloat, block_nvfp4, 4, dequantize_nvfp4_vec, float, bfloat>;
+ template [[host_name("kernel_mul_mm_id_tensor_nvfp4_f32_vec")]]  kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<bfloat, bfloat, block_nvfp4, 4, dequantize_nvfp4_vec, float, float>;
+ template [[host_name("kernel_mul_mm_id_tensor_nvfp4_f32")]]   kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<bfloat, bfloat, block_nvfp4, 4, dequantize_nvfp4, float, float>;
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 94d0247d8..804345c1d 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -207,19 +207,24 @@ static bool check_attention(ggml_backend_t backend) {
+ }
+ 
+ // Mix small tiles with full tiles and tails of the same expert. Compare
+-// every output of the two disjoint dispatches to a single cooperative pass.
+-static bool check_experts(ggml_backend_t backend, bool pair) {
+-    constexpr int tokens = 257, slots = 8, experts = 128, channels = 2304;
++// every output with the matching reference path for its weight format.
++static bool check_experts(ggml_backend_t backend, bool pair, ggml_type type) {
++    constexpr int slots = 8, experts = 128, channels = 2304;
++    const bool scaled = type == GGML_TYPE_NVFP4;
++    const int tokens = type == GGML_TYPE_Q8_0 ? 513 : 257;
++    const char * toggle = scaled ? "GGML_METAL_INKLING_V4_OFF" : "GGML_METAL_INKLING_V7_OFF";
+     const int k = pair ? 2304 : 1152;
+     ggml_context_ptr ctx(ggml_init({64*ggml_tensor_overhead() + ggml_graph_overhead_custom(64, false), nullptr, true}));
+     auto * c = ctx.get();
+     auto * graph = ggml_new_graph_custom(c, 64, false);
+-    auto * w = ggml_new_tensor_3d(c, GGML_TYPE_NVFP4, k, channels, experts);
++    auto * w = ggml_new_tensor_3d(c, type, k, channels, experts);
+     auto * x = ggml_new_tensor_3d(c, GGML_TYPE_F32, k, pair ? 1 : slots, tokens);
+     auto * ids = ggml_new_tensor_2d(c, GGML_TYPE_I32, slots, tokens);
+-    auto * scales = ggml_new_tensor_1d(c, GGML_TYPE_F32, experts);
++    auto * scales = scaled ? ggml_new_tensor_1d(c, GGML_TYPE_F32, experts) : nullptr;
+     auto * mm = ggml_mul_mat_id_ext(c, w, x, ids, scales, nullptr);
+-    ggml_prec_set_acc(mm, GGML_PREC_BF16);
++    if (scaled) {
++        ggml_prec_set_acc(mm, GGML_PREC_BF16);
++    }
+     auto * out = mm;
+     if (pair) {
+         const int half = channels/2;
+@@ -244,13 +249,24 @@ static bool check_experts(ggml_backend_t backend, bool pair) {
+         return false;
+     }
+     init(x, 11, 129.0f);
+-    init(scales, 5, 2031.0f);
++    if (scaled) {
++        init(scales, 5, 2031.0f);
++    }
+     std::vector<uint8_t> weights(w->nb[2]);
+     uint32_t seed = 42;
+     for (int expert = 0; expert < experts; ++expert) {
+         for (size_t i = 0; i < weights.size(); ++i) {
+             seed = seed*1664525u + 1013904223u;
+-            weights[i] = i%36 < 4 ? 24 + (seed >> 27) : seed >> 24;
++            weights[i] = scaled && i%36 < 4 ? 24 + (seed >> 27) : seed >> 24;
++        }
++        if (!scaled) {
++            // Bound the FP16 scales and offsets, preserving random mantissas and codes.
++            for (size_t i = 0; i < weights.size(); i += ggml_type_size(type)) {
++                weights[i + 1] = (weights[i + 1] & 7) + (pair ? 8 : 20);
++                if (pair) {
++                    weights[i + 3] = (weights[i + 3] & 7) + 8;
++                }
++            }
+         }
+         ggml_backend_tensor_set(w, weights.data(), expert*w->nb[2], weights.size());
+     }
+@@ -265,9 +281,9 @@ static bool check_experts(ggml_backend_t backend, bool pair) {
+     std::vector<float> reference(ggml_nelements(out)), result(reference.size());
+     for (bool off : { true, false }) {
+         if (off) {
+-            setenv("GGML_METAL_INKLING_V4_OFF", "1", 1);
++            setenv(toggle, "1", 1);
+         } else {
+-            unsetenv("GGML_METAL_INKLING_V4_OFF");
++            unsetenv(toggle);
+         }
+         ggml_backend_tensor_memset(out, 0xff, 0, ggml_nbytes(out));
+         if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
+@@ -276,7 +292,7 @@ static bool check_experts(ggml_backend_t backend, bool pair) {
+         ggml_backend_tensor_get(out, off ? reference.data() : result.data(), 0, ggml_nbytes(out));
+     }
+     if (result != reference) {
+-        std::fprintf(stderr, "Metal small expert tile mismatch for %s\n", pair ? "gate/up" : "down");
++        std::fprintf(stderr, "Metal %s expert tile mismatch for %s\n", ggml_type_name(type), pair ? "gate/up" : "down");
+         return false;
+     }
+     return true;
+@@ -324,7 +340,10 @@ static bool check_projection(ggml_backend_t backend) {
+ int main() {
+     ggml_backend_ptr backend(ggml_backend_metal_init());
+     if (!backend || !check_attention(backend.get()) || !check_projection(backend.get()) ||
+-            !check_experts(backend.get(), true) || !check_experts(backend.get(), false)) {
++            !check_experts(backend.get(), true, GGML_TYPE_NVFP4) ||
++            !check_experts(backend.get(), false, GGML_TYPE_NVFP4) ||
++            !check_experts(backend.get(), true, GGML_TYPE_Q5_K) ||
++            !check_experts(backend.get(), false, GGML_TYPE_Q8_0)) {
+         return 1;
+     }
+     for (int n : { 31, 32, 33, 63, 64, 129 }) {

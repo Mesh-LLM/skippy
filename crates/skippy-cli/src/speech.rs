@@ -181,6 +181,7 @@ pub async fn serve(args: ServeCommandArgs, speech: SpeechModel) -> Result<()> {
         crate::serve::ReadinessServer {
             future: server,
             shutdown_requested,
+            startup_receipt: None,
         },
         bind_addr,
         speech.model_id,

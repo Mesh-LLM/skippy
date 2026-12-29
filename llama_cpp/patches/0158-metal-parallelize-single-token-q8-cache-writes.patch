@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Wed, 23 Dec 2026 21:31:00 +1100
+Subject: [PATCH] perf(metal): parallelize single-token Q8 cache writes
+
+Distribute each 1024-element Apple10 cache write over 32 SIMD groups.
+Use the same safe scaling and rounding as the scalar implementation.
+Keep the generic path for batches and other layouts, and allow direct
+comparison with GGML_METAL_INKLING_V20_OFF. Verify the entire cache
+after writing out-of-order rows in a padded view.
+---
+ ggml/src/ggml-metal/ggml-metal-ops.cpp     | 21 ++++++++++++--
+ ggml/src/ggml-metal/kernels/quantize.metal | 20 ++++++++++++++
+ tests/test-skippy-prefill-metal.cpp        | 44 +++++++++++++++++++++++++++++-
+ 3 files changed, 82 insertions(+), 3 deletions(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 6b92b8e31..69faaba3c 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -1514,7 +1514,20 @@ int ggml_metal_op_set_rows(ggml_metal_op_t ctx, int idx) {
+     GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
+     GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
+ 
+-    auto pipeline = ggml_metal_library_get_pipeline_set_rows(lib, op);
++    const bool token_q8 = op->type == GGML_TYPE_Q8_0 && op->src[0]->type == GGML_TYPE_F32 &&
++        op->src[1]->type == GGML_TYPE_I64 && ne00 == 1024 && ne01 == 1 && ne02 == 1 && ne03 == 1 &&
++        nb00 == sizeof(float) && ggml_metal_device_get_props(ctx->dev)->gpu_family == 10 &&
++        !getenv("GGML_METAL_INKLING_V20_OFF");
++    ggml_metal_pipeline_with_params pipeline;
++    if (token_q8) {
++        const char * name = "kernel_set_rows_q8_0_token";
++        pipeline = ggml_metal_library_get_pipeline(lib, name);
++        if (!pipeline.pipeline) {
++            pipeline = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++        }
++    } else {
++        pipeline = ggml_metal_library_get_pipeline_set_rows(lib, op);
++    }
+ 
+     const int32_t nk0 = ne0/ggml_blck_size(op->type);
+ 
+@@ -1558,7 +1571,11 @@ int ggml_metal_op_set_rows(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
+     ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
+ 
+-    ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nrptg - 1)/nrptg, ne02, ne03, nth, nrptg, 1);
++    if (token_q8) {
++        ggml_metal_encoder_dispatch_threadgroups(enc, nk0, 1, 1, 32, 1, 1);
++    } else {
++        ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + nrptg - 1)/nrptg, ne02, ne03, nth, nrptg, 1);
++    }
+ 
+     return 1;
+ }
+diff --git a/ggml/src/ggml-metal/kernels/quantize.metal b/ggml/src/ggml-metal/kernels/quantize.metal
+index d2940ed76..9cdf539c5 100644
+--- a/ggml/src/ggml-metal/kernels/quantize.metal
++++ b/ggml/src/ggml-metal/kernels/quantize.metal
+@@ -484,6 +484,26 @@ kernel void kernel_set_rows_q32(
+     }
+ }
+ 
++// At decode, the entire 1024-wide cache row would otherwise launch
++// just one SIMD group. Let each SIMD group quantize one Q8_0 block.
++kernel void kernel_set_rows_q8_0_token(
++        constant ggml_metal_kargs_set_rows & args,
++        device const float * src,
++        device const int64_t * ids,
++        device char * dst,
++        uint block [[threadgroup_position_in_grid]],
++        ushort lane [[thread_index_in_simdgroup]]) {
++#pragma METAL fp math_mode(safe)
++    device block_q8_0 * row = (device block_q8_0 *) (dst + ids[0]*args.nb1);
++    const float value = src[block*QK8_0 + lane];
++    const float d = simd_max(fabs(value)) / 127.0f;
++    const float id = d ? 1.0f/d : 0.0f;
++    if (lane == 0) {
++        row[block].d = d;
++    }
++    row[block].qs[lane] = round(value*id);
++}
++
+ template<typename TS, typename TI, typename TD>
+ kernel void kernel_set_rows_f(
+         constant ggml_metal_kargs_set_rows & args,
+diff --git a/tests/test-skippy-prefill-metal.cpp b/tests/test-skippy-prefill-metal.cpp
+index 247ce7320..d3d12d42f 100644
+--- a/tests/test-skippy-prefill-metal.cpp
++++ b/tests/test-skippy-prefill-metal.cpp
+@@ -589,6 +589,48 @@ static bool check_attention_rows(ggml_backend_t backend, int width, bool weighte
+     return true;
+ }
+ 
++// Check the entire padded cache, including the rows before and after each write.
++static bool check_token_cache(ggml_backend_t backend) {
++    ggml_context_ptr ctx(ggml_init({16*ggml_tensor_overhead() + ggml_graph_overhead_custom(16, false), nullptr, true}));
++    if (!ctx) {
++        return false;
++    }
++    auto * c = ctx.get();
++    auto * graph = ggml_new_graph_custom(c, 16, false);
++    auto * storage = ggml_new_tensor_2d(c, GGML_TYPE_Q8_0, 1152, 7);
++    auto * cache = ggml_view_2d(c, storage, 1024, 5, storage->nb[1], storage->nb[1] + storage->nb[0]);
++    auto * row = ggml_new_tensor_1d(c, GGML_TYPE_F32, 1024);
++    auto * id = ggml_new_tensor_1d(c, GGML_TYPE_I64, 1);
++    ggml_build_forward_expand(graph, ggml_set_rows(c, cache, row, id));
++    ggml_backend_buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(c, backend));
++    if (!buffer) {
++        return false;
++    }
++    std::vector<float> x(1024);
++    std::vector<uint8_t> ref(ggml_nbytes(storage)), result(ref.size());
++    for (bool off : {true, false}) {
++        if (off) {
++            setenv("GGML_METAL_INKLING_V20_OFF", "1", 1);
++        } else {
++            unsetenv("GGML_METAL_INKLING_V20_OFF");
++        }
++        ggml_backend_tensor_memset(storage, 0xab, 0, ref.size());
++        for (int64_t pos : {4, 0, 2}) {
++            for (int j = 0; j < 1024; ++j) {
++                x[j] = j < 32 ? 0.0f : j < 64 ? (j == 32 ? 127.0f : j - 48.5f) :
++                    (int((j*19 + pos)%251) - 125)/17.0f;
++            }
++            ggml_backend_tensor_set(row, x.data(), 0, ggml_nbytes(row));
++            ggml_backend_tensor_set(id, &pos, 0, sizeof(pos));
++            if (ggml_backend_graph_compute(backend, graph) != GGML_STATUS_SUCCESS) {
++                return false;
++            }
++        }
++        ggml_backend_tensor_get(storage, off ? ref.data() : result.data(), 0, ref.size());
++    }
++    return result == ref && result[storage->nb[1] + storage->nb[0]] == 0;
++}
++
+ int main() {
+     ggml_backend_ptr backend(ggml_backend_metal_init());
+     for (int states : { 2, 3, 4, 5, 6 }) {
+@@ -609,7 +651,7 @@ int main() {
+     }
+     if (!backend || !check_attention(backend.get()) || !check_attention(backend.get(), 512, 513) ||
+             !check_attention(backend.get(), 37*64, 227) ||
+-            !check_projection(backend.get()) ||
++            !check_token_cache(backend.get()) || !check_projection(backend.get()) ||
+             !check_experts(backend.get(), true, GGML_TYPE_NVFP4, 1) ||
+             !check_experts(backend.get(), false, GGML_TYPE_NVFP4, 1) ||
+             !check_decode_projection(backend.get(), 2304) ||

@@ -51,7 +51,7 @@ use context::{DraftContext, IngestPlan};
 use draft_batch::{DraftBatch, target_feature_row};
 use draft_tensors::{DraftTensors, inspect_draft_tensors};
 use noise_blocks::NoiseBlock;
-use readout::{BlockLayout, argmax_token, walk_dflash2_lattice};
+use readout::{BlockLayout, LatticeWalk, argmax_token, walk_dflash2_lattice};
 #[cfg(target_os = "macos")]
 use skippy_ane::dflash::AneDraft;
 use types::{DraftContextPtr, SeqId, TargetContextPtr};
@@ -182,9 +182,13 @@ pub struct DFlashDraftInfo {
 }
 
 /// Draft tokens for the position after the session's last committed token.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DFlashProposal {
     pub tokens: Vec<i32>,
+    /// The draft's probability for each token given the tokens before it,
+    /// one per token. Empty when the draft reports none: only a DFlash2
+    /// selector scores its candidates.
+    pub confidences: Vec<f32>,
     /// Draft time for this block: the block decode, plus the feature rows of
     /// the last decode when their injection was deferred to it.
     /// A shared forward charges each active block an equal share of its time.
@@ -1864,6 +1868,7 @@ impl StageSession {
             link.bump_generation();
             return Ok(Some(DFlashProposal {
                 tokens: Vec::new(),
+                confidences: Vec::new(),
                 proposal_compute_us: elapsed_us(started),
             }));
         }
@@ -1892,7 +1897,7 @@ impl StageSession {
         let tokens = match tokens {
             Some(Ok(tokens)) => {
                 link.context.truncated(anchor_position);
-                if !tokens.is_empty() {
+                if !tokens.tokens.is_empty() {
                     link.context.mark_dirty_from(anchor_position);
                 }
                 Some(tokens)
@@ -1902,7 +1907,7 @@ impl StageSession {
                     "dflash proposal failed, draft context cleared: {error:#}"
                 ));
                 link.context.cleared(anchor_position);
-                Some(Vec::new())
+                Some(LatticeWalk::default())
             }
             None => None,
         };
@@ -1911,8 +1916,9 @@ impl StageSession {
             .propose_us
             .saturating_add(elapsed_us(propose_started));
         link.bump_generation();
-        Ok(tokens.map(|tokens| DFlashProposal {
-            tokens,
+        Ok(tokens.map(|block| DFlashProposal {
+            tokens: block.tokens,
+            confidences: block.confidences,
             proposal_compute_us: elapsed_us(started),
         }))
     }

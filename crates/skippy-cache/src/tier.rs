@@ -23,8 +23,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
 use crate::l3::{
-    HandoffManifest, HandoffSegmentRef, HandoffSegmentStore, MANIFEST_VERSION, ModelCharge,
-    PayloadCodec, PayloadGeometry, StoreLimits, StoreUsage, segment_digest,
+    HandoffManifest, HandoffSegmentRef, HandoffSegmentStore, KvArchiveCodec, MANIFEST_VERSION,
+    ModelCharge, PayloadGeometry, StoreLimits, StoreUsage, segment_digest,
 };
 use crate::manager::{
     BenefitRestoreObservation, L3ActivitySnapshot, L3CacheManager, L3EffectiveStatus,
@@ -115,7 +115,9 @@ pub struct L3Location {
     pub kv_desc_json: Option<String>,
     pub kv_bytes: u64,
     pub native_kv_passthrough: bool,
-    pub cachegen_kv: bool,
+    /// The lossy archive codec the KV component is stored as, or `None` for
+    /// an exact native KV page.
+    pub kv_archive: Option<KvArchiveCodec>,
     pub kv_decoded_bytes: u64,
 }
 
@@ -128,7 +130,9 @@ pub struct L3Fill {
     pub token_count: u64,
     pub kv_desc_json: Option<String>,
     pub payload_bytes: u64,
-    pub cachegen_kv: bool,
+    /// The lossy archive codec the KV component is stored as, or `None` for
+    /// an exact native KV page.
+    pub kv_archive: Option<KvArchiveCodec>,
     /// Whether the record was written as a delta of a durable ancestor. Its
     /// bytes are keyed by a chain digest rather than the BLAKE3 of the
     /// assembled payload, so no tier that verifies by that hash takes it.
@@ -145,7 +149,7 @@ pub struct L3Fill {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct L3RestoreShape {
     /// Bytes the restore brings into memory: the assembled payload, or for
-    /// a CacheGen KV envelope the decoded KV plus the recurrent state.
+    /// a lossy KV archive envelope the decoded KV plus the recurrent state.
     pub bytes: u64,
     /// How many records precede this one in its delta chain; zero for a
     /// complete write.
@@ -154,7 +158,7 @@ pub struct L3RestoreShape {
 
 impl L3RestoreShape {
     fn of(manifest: &HandoffManifest) -> Self {
-        let bytes = if manifest.uses_cachegen_kv() {
+        let bytes = if manifest.kv_archive_codec().is_some() {
             manifest
                 .kv_decoded_bytes
                 .saturating_add(manifest.recurrent_bytes)
@@ -200,10 +204,12 @@ impl ChainRef {
     }
 }
 
-/// Encoded KV component supplied by the serving worker. The calibration
-/// digest binds the archive's lossy numerical representation in the manifest.
+/// A lossy KV page archive supplied by the serving worker, already encoded
+/// on the background spill worker. The calibration digest binds the archive's
+/// numerical representation in the manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CacheGenKvPayload {
+pub struct KvArchivePayload {
+    pub codec: KvArchiveCodec,
     pub archive: Vec<u8>,
     pub decoded_len: u64,
     pub calibration_digest: String,
@@ -213,7 +219,7 @@ struct SpillOptions<'a> {
     kv_desc_json: Option<String>,
     geometry: Option<&'a PayloadGeometry>,
     cost: Option<CostSample>,
-    cachegen: Option<CacheGenKvPayload>,
+    archive: Option<KvArchivePayload>,
     /// The record a ranged payload extends.
     chain: Option<&'a ChainRef>,
 }
@@ -417,7 +423,7 @@ impl L3Tier {
                 kv_desc_json,
                 geometry,
                 cost,
-                cachegen: None,
+                archive: None,
                 chain: None,
             },
         );
@@ -449,7 +455,7 @@ impl L3Tier {
                 kv_desc_json: Some(kv_desc_json),
                 geometry: Some(chained.delta),
                 cost,
-                cachegen: None,
+                archive: None,
                 chain: Some(chained.parent),
             },
         );
@@ -459,15 +465,15 @@ impl L3Tier {
         result
     }
 
-    /// Persist a CacheGen archive plus the payload's exact recurrent tail.
-    /// The archive is already encoded on the background serving worker.
-    pub fn spill_cachegen_with_cost(
+    /// Persist a lossy KV page archive plus the payload's exact recurrent
+    /// tail. The archive is already encoded on the background serving worker.
+    pub fn spill_kv_archive_with_cost(
         &self,
         namespace: &str,
         token_ids: &[i32],
         payload: &ExactStatePayload,
         kv_desc_json: String,
-        cachegen: CacheGenKvPayload,
+        archive: KvArchivePayload,
         cost: Option<CostSample>,
     ) -> Result<Option<String>> {
         let _operation = self.manager.operation_guard();
@@ -479,7 +485,7 @@ impl L3Tier {
                 kv_desc_json: Some(kv_desc_json),
                 geometry: None,
                 cost,
-                cachegen: Some(cachegen),
+                archive: Some(archive),
                 chain: None,
             },
         );
@@ -500,7 +506,7 @@ impl L3Tier {
             kv_desc_json,
             geometry,
             cost,
-            mut cachegen,
+            mut archive,
             chain,
         } = options;
         // A ranged payload is a delta and is only ever written onto the
@@ -510,7 +516,7 @@ impl L3Tier {
             "a chained spill takes only a payload captured beyond its parent, and only a chained spill takes one"
         );
         let token_count = token_ids.len() as u64;
-        let wire = SpillPayload::new(payload, cachegen.as_mut(), kv_desc_json.as_deref())?;
+        let wire = SpillPayload::new(payload, archive.as_mut(), kv_desc_json.as_deref())?;
         let kv_decoded_bytes = wire.decoded_kv_bytes;
         let kv_bytes = wire.kv_bytes();
         let recurrent_bytes = wire.recurrent_bytes();
@@ -526,11 +532,11 @@ impl L3Tier {
         manifest.kv_bytes = kv_bytes;
         manifest.kv_decoded_bytes = kv_decoded_bytes;
         manifest.recurrent_bytes = recurrent_bytes;
-        let cachegen_kv = cachegen.is_some();
-        if cachegen_kv {
-            manifest.codec = Some(PayloadCodec::cachegen_kv_envelope());
+        let kv_archive = archive.as_ref().map(|archive| archive.codec);
+        if let Some(kv_archive) = kv_archive {
+            manifest.codec = Some(kv_archive.envelope());
         }
-        let native_kv_passthrough = !cachegen_kv
+        let native_kv_passthrough = kv_archive.is_none()
             && payload.kind() == ExactStatePayloadKind::KvRecurrent
             && kv_bytes > 0
             && kv_desc_json
@@ -548,7 +554,7 @@ impl L3Tier {
             wire.len() as u64,
             kv_bytes,
             native_kv_passthrough,
-            cachegen_kv,
+            kv_archive.is_some(),
         );
         // A chained spill inherits its parent's segments and writes only the
         // delta's cuts; its key is the chain digest, not the BLAKE3 of bytes
@@ -578,7 +584,7 @@ impl L3Tier {
                     kv_bytes,
                     recurrent_bytes,
                     native_kv: native_kv_passthrough,
-                    cachegen: cachegen.as_ref(),
+                    archive: archive.as_ref(),
                 }
                 .cuts(geometry),
                 None,
@@ -691,9 +697,11 @@ impl L3Tier {
         payload_bytes: u64,
         kv_bytes: u64,
         native_kv_passthrough: bool,
-        cachegen_kv: bool,
+        has_kv_archive: bool,
     ) -> Option<&'a PayloadGeometry> {
-        if cachegen_kv {
+        // An archive is one indivisible segment and shares no bytes with a
+        // shorter prefix, so there is no geometry to cut it along.
+        if has_kv_archive {
             return None;
         }
         geometry.filter(|geometry| {
@@ -791,7 +799,7 @@ impl L3Tier {
         window_tokens: u64,
         runs: usize,
     ) -> Result<Option<u64>> {
-        if !ancestor.native_kv_passthrough || ancestor.cachegen_kv || window_tokens == 0 {
+        if !ancestor.native_kv_passthrough || ancestor.kv_archive.is_some() || window_tokens == 0 {
             return Ok(None);
         }
         let parent = self.store().load_manifest(&ancestor.manifest_key)?;
@@ -888,7 +896,7 @@ impl L3Tier {
                 );
             }
             let native_kv_passthrough = manifest.uses_native_kv_passthrough();
-            let cachegen_kv = manifest.uses_cachegen_kv();
+            let kv_archive = manifest.kv_archive_codec();
             return Ok(Some(L3Location {
                 namespace_key,
                 prefix_key,
@@ -898,7 +906,7 @@ impl L3Tier {
                 kv_desc_json: manifest.kv_desc_json.clone(),
                 kv_bytes: manifest.kv_bytes,
                 native_kv_passthrough,
-                cachegen_kv,
+                kv_archive,
                 kv_decoded_bytes: manifest.kv_decoded_bytes,
             }));
         }
@@ -982,7 +990,7 @@ impl L3Tier {
             }
             other => bail!("L3 manifest holds unknown payload kind {other}"),
         };
-        let cachegen_kv = manifest.uses_cachegen_kv();
+        let kv_archive = manifest.kv_archive_codec();
         let chained = manifest.chain.is_some();
         let chain_depth = manifest.chain_depth();
         Ok(L3Fill {
@@ -990,7 +998,7 @@ impl L3Tier {
             token_count: manifest.token_count,
             kv_desc_json: manifest.kv_desc_json,
             payload_bytes,
-            cachegen_kv,
+            kv_archive,
             chained,
             chain_depth,
             kv_decoded_bytes: manifest.kv_decoded_bytes,
@@ -1318,108 +1326,180 @@ mod tests {
         assert!(other.restore_shape(&location).is_err());
     }
 
-    #[test]
-    fn cachegen_archive_and_exact_recurrent_tail_round_trip_as_typed_envelope() {
-        let tier = tier("cachegen-envelope", "blake3:cachegen");
-        let rows = 4u64;
-        let raw = (0..16u32)
-            .flat_map(|value| (value as f32 / 11.0).to_le_bytes())
-            .collect::<Vec<_>>();
-        let layout = PageLayout {
-            payload_bytes: raw.len() as u64,
-            components: vec![ComponentLayout {
-                token_count: rows,
-                layer_count: 1,
-                k_type: ValueType::F32,
-                v_type: ValueType::F32,
-                k_row_bytes: 8,
-                v_row_bytes: 8,
-                v_element_bytes: 4,
-                k_idx_row_bytes: 0,
-                payload_offset: 0,
-                payload_bytes: raw.len() as u64,
-                v_transposed: false,
-            }],
+    /// A KV page and the lossy archive `codec` makes of it: small enough to
+    /// encode quickly, with the channel counts each codec requires.
+    fn kv_archive(codec: KvArchiveCodec, rows: u64) -> (Vec<u8>, KvArchivePayload) {
+        let (layout, raw) = match codec {
+            // Four F32 key channels and four F32 value channels per token.
+            KvArchiveCodec::CacheGen => {
+                let raw = (0..16u32)
+                    .flat_map(|value| (value as f32 / 11.0).to_le_bytes())
+                    .collect::<Vec<_>>();
+                let layout = PageLayout {
+                    payload_bytes: raw.len() as u64,
+                    components: vec![ComponentLayout {
+                        token_count: rows,
+                        layer_count: 1,
+                        k_type: ValueType::F32,
+                        v_type: ValueType::F32,
+                        k_row_bytes: 8,
+                        v_row_bytes: 8,
+                        v_element_bytes: 4,
+                        k_idx_row_bytes: 0,
+                        payload_offset: 0,
+                        payload_bytes: raw.len() as u64,
+                        v_transposed: false,
+                    }],
+                };
+                (layout, raw)
+            }
+            // Token-major F16 rows of 256 key and 1024 value channels.
+            KvArchiveCodec::TurboQuant => {
+                let row_bytes = (256 + 1024) * 2;
+                let mut state = 0x2545_F491_u32;
+                let mut raw = Vec::with_capacity(rows as usize * row_bytes);
+                for _ in 0..rows as usize * (256 + 1024) {
+                    state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    let value = (state >> 8) as f32 / 16_777_216.0 - 0.5;
+                    raw.extend_from_slice(
+                        &skippy_protocol::binary::f32_to_f16_bits(value).to_le_bytes(),
+                    );
+                }
+                let layout = PageLayout {
+                    payload_bytes: raw.len() as u64,
+                    components: vec![ComponentLayout {
+                        token_count: rows,
+                        layer_count: 1,
+                        k_type: ValueType::F16,
+                        v_type: ValueType::F16,
+                        k_row_bytes: 512,
+                        v_row_bytes: 2048,
+                        v_element_bytes: 2,
+                        k_idx_row_bytes: 0,
+                        payload_offset: 0,
+                        payload_bytes: raw.len() as u64,
+                        v_transposed: false,
+                    }],
+                };
+                (layout, raw)
+            }
         };
-        let archive = encode_page(&layout, &raw).expect("encode CacheGen page");
-        let recurrent = vec![9u8; 17];
-        let desc = runtime_kv_desc(0, rows, raw.len() as u64);
-        let digest = tier
-            .spill_cachegen_with_cost(
-                "ns",
-                &tokens(rows as usize),
-                &ExactStatePayload::kv_recurrent(raw.clone(), recurrent.clone()),
-                desc.clone(),
-                CacheGenKvPayload {
-                    calibration_digest: segment_digest(&archive.bytes),
-                    decoded_len: raw.len() as u64,
-                    archive: archive.bytes.clone(),
-                },
-                None,
-            )
-            .expect("spill CacheGen")
-            .expect("LRU write-through");
-        let manifest = tier.store().load_manifest(&digest).expect("manifest");
-        assert!(manifest.uses_cachegen_kv());
-        assert!(!manifest.uses_native_kv_passthrough());
-        assert_eq!(manifest.codec, Some(PayloadCodec::cachegen_kv_envelope()));
-        assert_eq!(manifest.kv_decoded_bytes, raw.len() as u64);
-        assert_eq!(manifest.kv_bytes, archive.bytes.len() as u64);
-
-        let location = tier
-            .locate_longest("ns", &tokens(rows as usize), 8)
-            .expect("locate")
-            .expect("location");
-        assert!(location.cachegen_kv);
-        let shape = tier
-            .restore_shape(&location)
-            .expect("shape from the manifest alone");
-        assert_eq!(
-            shape.bytes,
-            raw.len() as u64 + recurrent.len() as u64,
-            "a CacheGen envelope counts its decoded KV plus the recurrent state"
-        );
-        assert_eq!(shape.chain_depth, 0);
-        let fill = tier.load(&location).expect("load");
-        assert!(fill.cachegen_kv);
-        assert_eq!(fill.kv_decoded_bytes, raw.len() as u64);
-        assert_eq!(
-            fill.payload.kv_bytes().unwrap().unwrap().as_ref(),
-            archive.bytes.as_slice()
-        );
-        assert_eq!(
-            fill.payload.recurrent_state_bytes().unwrap().as_ref(),
-            recurrent
-        );
-
-        let mut mismatched = manifest;
-        mismatched.kv_decoded_bytes += 4;
-        assert!(
-            tier.store().assemble(&mismatched).is_err(),
-            "CacheGen identity must match the envelope's decoded KV length"
-        );
+        let bytes = match codec {
+            KvArchiveCodec::CacheGen => {
+                encode_page(&layout, &raw)
+                    .expect("encode CacheGen page")
+                    .bytes
+            }
+            KvArchiveCodec::TurboQuant => {
+                crate::turboquant::encode_page(&layout, &raw)
+                    .expect("encode TurboQuant page")
+                    .bytes
+            }
+        };
+        let payload = KvArchivePayload {
+            codec,
+            calibration_digest: segment_digest(&bytes),
+            decoded_len: raw.len() as u64,
+            archive: bytes,
+        };
+        (raw, payload)
     }
 
     #[test]
-    fn cachegen_spill_rejects_a_malformed_archive_before_persisting() {
-        let tier = tier("cachegen-invalid-archive", "blake3:cachegen");
-        let raw = vec![0u8; 64];
-        let error = tier
-            .spill_cachegen_with_cost(
-                "ns",
-                &tokens(4),
-                &ExactStatePayload::kv_recurrent(raw.clone(), Vec::new()),
-                runtime_kv_desc(0, 4, raw.len() as u64),
-                CacheGenKvPayload {
-                    archive: vec![1, 2, 3, 4],
-                    decoded_len: raw.len() as u64,
-                    calibration_digest: "blake3:invalid".to_string(),
+    fn kv_archive_and_exact_recurrent_tail_round_trip_as_typed_envelope() {
+        for codec in [KvArchiveCodec::CacheGen, KvArchiveCodec::TurboQuant] {
+            let tier = tier(&format!("{}-envelope", codec.as_str()), "blake3:archive");
+            let rows = 4u64;
+            let (raw, archive) = kv_archive(codec, rows);
+            let archive_bytes = archive.archive.clone();
+            let recurrent = vec![9u8; 17];
+            let digest = tier
+                .spill_kv_archive_with_cost(
+                    "ns",
+                    &tokens(rows as usize),
+                    &ExactStatePayload::kv_recurrent(raw.clone(), recurrent.clone()),
+                    runtime_kv_desc(0, rows, raw.len() as u64),
+                    archive,
+                    None,
+                )
+                .expect("spill KV archive")
+                .expect("LRU write-through");
+            let manifest = tier.store().load_manifest(&digest).expect("manifest");
+            assert_eq!(manifest.kv_archive_codec(), Some(codec));
+            assert!(!manifest.uses_native_kv_passthrough());
+            assert_eq!(manifest.codec, Some(codec.envelope()));
+            assert_eq!(manifest.kv_decoded_bytes, raw.len() as u64);
+            assert_eq!(manifest.kv_bytes, archive_bytes.len() as u64);
+            assert_eq!(
+                manifest.segments[0].meta_json,
+                Some(format!("{}-kv-archive", codec.as_str()))
+            );
+
+            let location = tier
+                .locate_longest("ns", &tokens(rows as usize), 8)
+                .expect("locate")
+                .expect("location");
+            assert_eq!(location.kv_archive, Some(codec));
+            assert_eq!(
+                tier.restore_shape(&location)
+                    .expect("shape from the manifest alone"),
+                L3RestoreShape {
+                    bytes: raw.len() as u64 + recurrent.len() as u64,
+                    chain_depth: 0
                 },
-                None,
-            )
-            .expect_err("malformed CacheGen bytes must not enter L3");
-        assert!(error.to_string().contains("invalid CacheGen archive"));
-        assert!(tier.store().list_manifests().unwrap().is_empty());
+                "an archive envelope counts its decoded KV plus the recurrent state"
+            );
+            let fill = tier.load(&location).expect("load");
+            assert_eq!(fill.kv_archive, Some(codec));
+            assert_eq!(fill.kv_decoded_bytes, raw.len() as u64);
+            assert_eq!(
+                fill.payload_bytes,
+                archive_bytes.len() as u64 + recurrent.len() as u64
+            );
+            assert_eq!(
+                fill.payload.kv_bytes().unwrap().unwrap().as_ref(),
+                archive_bytes.as_slice()
+            );
+            assert_eq!(
+                fill.payload.recurrent_state_bytes().unwrap().as_ref(),
+                recurrent
+            );
+
+            let mut mismatched = manifest;
+            mismatched.kv_decoded_bytes += 4;
+            assert!(
+                tier.store().assemble(&mismatched).is_err(),
+                "{} identity must match the envelope's decoded KV length",
+                codec.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn kv_archive_spill_rejects_a_malformed_archive_before_persisting() {
+        for codec in [KvArchiveCodec::CacheGen, KvArchiveCodec::TurboQuant] {
+            let tier = tier(
+                &format!("{}-invalid-archive", codec.as_str()),
+                "blake3:archive",
+            );
+            let raw = vec![0u8; 64];
+            let error = tier
+                .spill_kv_archive_with_cost(
+                    "ns",
+                    &tokens(4),
+                    &ExactStatePayload::kv_recurrent(raw.clone(), Vec::new()),
+                    runtime_kv_desc(0, 4, raw.len() as u64),
+                    KvArchivePayload {
+                        codec,
+                        archive: vec![1, 2, 3, 4],
+                        decoded_len: raw.len() as u64,
+                        calibration_digest: "blake3:invalid".to_string(),
+                    },
+                    None,
+                )
+                .expect_err("malformed archive bytes must not enter L3");
+            assert!(error.to_string().contains("invalid"), "{error}");
+        }
     }
 
     #[test]

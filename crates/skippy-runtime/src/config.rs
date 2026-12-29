@@ -11,6 +11,7 @@ pub use skippy_protocol::{KvLazyClear, KvPageRelease, KvRowAttention, StageLayer
 
 mod host_expert_layers;
 pub use host_expert_layers::HostExpertLayers;
+mod turbo4;
 
 pub const GGML_TYPE_F32: u32 = 0;
 pub const GGML_TYPE_F16: u32 = 1;
@@ -166,6 +167,12 @@ pub struct RuntimeConfig {
     /// speculative plan sets it to its largest verify window so verify rolls
     /// back in place; `0` disables snapshots. Windows outside native retention
     /// use the existing checkpoint/replay fallback.
+    ///
+    /// A depth of 2 or more also marks the context as speculative: where the
+    /// model's builder asks for parked decode graphs and no device has memory
+    /// of its own, the context reserves them at load for ubatches of up to
+    /// this many tokens (16 at most), inside the compute memory it reports.
+    /// `LLAMA_GRAPH_SLOTS` overrides the count; `0` turns them off.
     pub recurrent_rollback_tokens: u32,
 }
 
@@ -217,6 +224,7 @@ impl RuntimeConfig {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
+        turbo4::validate_layout(self)?;
         if self.layer_start >= self.layer_end {
             return Err("layer_start must be less than layer_end");
         }
@@ -253,6 +261,9 @@ impl RuntimeConfig {
 
     pub(crate) fn as_raw(&self) -> Result<RawRuntimeConfigParts> {
         self.validate().map_err(anyhow::Error::msg)?;
+        if self.cache_type_v == turbo4::TYPE {
+            turbo4::require_runtime_capability()?;
+        }
         let mmap = self.mmap.or_else(|| {
             (self.has_stage_plan() && self.load_mode == LoadMode::RuntimeSlice).then_some(false)
         });
@@ -592,6 +603,7 @@ pub fn parse_cache_type(value: &str) -> Result<u32> {
         "" | "f16" => Ok(GGML_TYPE_F16),
         "q4" | "q4_0" => Ok(GGML_TYPE_Q4_0),
         "q8" | "q8_0" => Ok(GGML_TYPE_Q8_0),
+        "turbo4" => Ok(turbo4::TYPE),
         _ => Err(anyhow!("unsupported KV cache type {value:?}")),
     }
 }

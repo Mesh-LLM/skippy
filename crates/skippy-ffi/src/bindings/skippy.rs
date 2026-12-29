@@ -6,7 +6,7 @@
 
 pub const SKIPPY_ABI_VERSION_MAJOR: u32 = 0;
 pub const SKIPPY_ABI_VERSION_MINOR: u32 = 2;
-pub const SKIPPY_ABI_VERSION_PATCH: u32 = 2;
+pub const SKIPPY_ABI_VERSION_PATCH: u32 = 3;
 pub const SKIPPY_ACTIVATION_FRAME_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_BOUNDARY_DESC_VERSION: u32 = 2;
 pub const SKIPPY_ACTIVATION_IDENTITY_BYTES: u32 = 32;
@@ -1258,9 +1258,11 @@ pub struct skippy_verify_request {
     pub output_tokens: *mut llama_token,
     pub output_capacity: usize,
     pub out_token_count: *mut usize,
+    pub out_status: *mut skippy_status,
+    pub out_error: *mut *mut skippy_error,
 }
 unsafe extern "C" {
-    #[doc = " @brief Verify equal-length windows on independent lanes of one terminal model.\n\n Every window retains its own rollback checkpoint and sampler history. Sampling\n stops at the first rejected proposal in each lane. The caller must trim or\n retire every window before reusing that lane. The combined windows must fit\n one native microbatch. Activation-frontier stages are not supported here."]
+    #[doc = " @brief Verify equal-length windows on independent lanes of one terminal model.\n\n Every window retains its own rollback checkpoint and sampler history. Sampling\n stops at the first rejected proposal in each lane. The caller must trim or\n retire every window before reusing that lane. The combined windows must fit\n one native microbatch. Activation-frontier stages are not supported here.\n\n Post-decode sampling failures are reported per lane via `out_status` and\n `out_error` and mark only the failing lane `reset_required`, while healthy\n lanes retain their sampled tokens and checkpoints and the call returns\n `SKIPPY_STATUS_OK`. Pre-decode and decode failures return a batch error."]
     pub fn skippy_verify_batch_sampled(
         requests: *const skippy_verify_request,
         request_count: usize,
@@ -1469,7 +1471,7 @@ unsafe extern "C" {
     pub fn skippy_model_kv_pool_cells(model: *const skippy_model) -> u32;
 }
 unsafe extern "C" {
-    #[doc = " @brief Reads used and total cells of a single unified attention pool, including resident prefixes.\n Returns false when the model has no single shared pool. Serialize this read with inference\n and all other operations that mutate the model's attention memory."]
+    #[doc = " @brief Reads aggregate used and total cells across the model's unified attention pools.\n Includes resident prefixes. Returns false when no shared attention pool is available.\n Serialize this read with any operation that mutates the model's attention memory."]
     pub fn skippy_model_shared_kv_usage(
         model: *const skippy_model,
         used: *mut u64,
@@ -3115,4 +3117,5 @@ pub const skippy_ffi_bridge_feature_laya_decisions: u64 = 1099511627776;
 pub const skippy_ffi_bridge_feature_speech_recognition: u64 = 2199023255552;
 pub const skippy_ffi_bridge_feature_clef_decisions: u64 = 4398046511104;
 pub const skippy_ffi_bridge_feature_native_tracing: u64 = 8796093022208;
+pub const skippy_ffi_bridge_feature_turbo4_kv: u64 = 17592186044416;
 pub const skippy_ffi_bridge_activation_part_optional: u32 = 1;

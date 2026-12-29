@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Skippy CI <ci@skippy.local>
+Date: Thu, 24 Dec 2026 10:20:00 +1300
+Subject: [PATCH] fix(metal): guard projection scales and convolution taps
+
+Leave matmuls with explicit input scales on the general path. The
+controller RMS factors do not replace either source scale. Reject a
+tiled convolution when its output could overwrite taps read by another
+threadgroup.
+---
+ ggml/src/ggml-metal/ggml-metal-fusion.cpp | 10 +++++++++-
+ ggml/src/ggml-metal/ggml-metal-ops.cpp    |  2 ++
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-fusion.cpp b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+index d448a8251..26a684e19 100644
+--- a/ggml/src/ggml-metal/ggml-metal-fusion.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-fusion.cpp
+@@ -572,6 +572,7 @@ static bool ggml_metal_fusion_check_ssm_conv_update_epi(
+         // Adjacent tiles read overlapping input windows.
+         if (prefill && (ggml_metal_fusion_overlap(out, x) || ggml_metal_fusion_overlap(out, conv->src[0]) ||
+                         ggml_metal_fusion_overlap(out, conv->src[2]) || ggml_metal_fusion_overlap(out, nodes[1]->src[1]) ||
++                        (conv->src[3] && ggml_metal_fusion_overlap(out, conv->src[3])) ||
+                         (r && ggml_metal_fusion_overlap(out, r) && out->data != r->data))) {
+             return false;
+         }
+@@ -1119,6 +1120,10 @@ static bool ggml_metal_fusion_check_ctl_down(
+         return false;
+     }
+ 
++    if (ggml_get_src_scale(mm, 0) || ggml_get_src_scale(mm, 1)) {
++        return false;
++    }
++
+     const int64_t E = a->ne[0];
+     const int64_t T = a->ne[2];
+     if (ggml_get_op_params_i32(cat, 0) != 1 || cat->type != GGML_TYPE_F32 || rms->type != GGML_TYPE_F32 || mm->type != GGML_TYPE_F32) {
+@@ -1241,6 +1246,10 @@ static bool ggml_metal_fusion_check_ctl_up(
+     const ggml_tensor * w = mm->src[0];
+     const ggml_tensor * h = mm->src[1];
+     const int64_t E = add->ne[0];
++    if (ggml_get_src_scale(mm, 0) || ggml_get_src_scale(mm, 1)) {
++        return false;
++    }
++
+     const int64_t T = add->ne[1];
+     const int64_t R = w->ne[0];
+     if (w->type != GGML_TYPE_F32 || h->type != GGML_TYPE_F32 || mm->type != GGML_TYPE_F32 ||
+@@ -1255,7 +1264,6 @@ static bool ggml_metal_fusion_check_ctl_up(
+     if (T > 32 && (E != 2304 || R != 64 || T > 65536 || mm->ne[0] != 4608 ||
+                    !ggml_is_contiguous(h) || ggml_prec_get_src(mm, 1) == GGML_PREC_F32 ||
+                    ggml_prec_get_src(mm, 1) == GGML_PREC_BF16 ||
+-                   ggml_get_src_scale(mm, 0) || ggml_get_src_scale(mm, 1) ||
+                    (mode == GGML_METAL_FUSION_FULL && getenv("GGML_METAL_INKLING_V2_OFF")))) {
+         return false;
+     }
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 2f0f44fe7..65bd348b8 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3416,6 +3416,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+         const bool narrow = props_dev->has_tensor && props_dev->gpu_family == 10 &&
+             ne00 == 4608 && ne01 == 64 && ne11 >= 128 && ne11 <= 65536 &&
+             op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
++            !ggml_get_src_scale(op, 0) && !ggml_get_src_scale(op, 1) &&
+             ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
+             ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) &&
+             ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16 &&
+@@ -3424,6 +3425,7 @@ int ggml_metal_op_mul_mat(ggml_metal_op_t ctx, int idx) {
+             ((ne00 == 2304 && (ne01 == 384 || ne01 == 1024 || ne01 == 3072)) || (ne00 == 3072 && ne01 == 2304)) &&
+             ne11 >= 128 && ne11 <= 65536 &&
+             op->src[0]->type == GGML_TYPE_Q8_0 && op->src[1]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32 &&
++            !ggml_get_src_scale(op, 0) && !ggml_get_src_scale(op, 1) &&
+             ggml_is_matrix(op->src[0]) && ggml_is_matrix(op->src[1]) &&
+             ggml_is_contiguous(op->src[0]) && ggml_is_contiguous(op->src[1]) && ggml_is_contiguous(op) &&
+             ggml_prec_get_src(op, 1) != GGML_PREC_F32 && ggml_prec_get_src(op, 1) != GGML_PREC_BF16 &&

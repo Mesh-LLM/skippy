@@ -342,8 +342,28 @@ DFlash GGUF trained for that target, and a runtime that exports the upstream
 draft-context API, under Itanium or MSVC C++ names. It drafts for greedy and sampled
 requests; requests that ask for logprobs decode normally. Block length adapts
 to measured verify cost and acceptance, up to `--dflash-max-tokens`;
-`SKIPPY_DFLASH_ADAPTIVE=0` is an off switch that pins blocks at the cap. DSpark
-drafts (DFlash with a Markov head) run the same way. LiliCorr drafts are rejected
+`SKIPPY_DFLASH_ADAPTIVE=0` is an off switch that pins blocks at the cap.
+
+A draft that scores its tokens (DFlash2) is verified by its own confidence:
+each block is drafted whole, and the target verifies the anchor plus the
+prefix of drafts expected to commit the most tokens per unit of measured
+time, where the chance of each draft is learned from how often drafts of
+that confidence and depth were accepted. Windows come in three sizes (half
+the block, three quarters, all of it), which with the plain step are the
+shapes a speculative context keeps a graph for;
+`SKIPPY_DFLASH_ROW_LADDER=0` allows every size. Drafting goes on until the
+expected advantages of about the last fifty blocks over plain steps sum to a
+loss, and then stops for 8 to 64 tokens at a time; `SKIPPY_DFLASH_DRAFT_GATE=0`
+drafts on every step, and `SKIPPY_DFLASH_CHOOSER=0` returns to pausing on
+the measured rate of the steps that drafted. The next block is drafted while
+the tokens of a step are emitted; `SKIPPY_DFLASH_DRAFT_OVERLAP=0` drafts it
+at the start of its own step. `SKIPPY_DFLASH_ADAPTIVE=block` keeps block
+lengths chosen before drafting for a DFlash2 draft too. Every other draft
+keeps them by default and drafts each block at the start of its own step;
+`SKIPPY_DFLASH_ADAPTIVE=rows` sizes its windows after drafting, from
+acceptance by depth, and with it `SKIPPY_DFLASH_DRAFT_OVERLAP=1` drafts its
+next block while a step's tokens are emitted. DSpark
+drafts (DFlash with a Markov head) are among the other drafts. LiliCorr drafts are rejected
 unless `SKIPPY_DFLASH_LILICORR_HEADLESS=1`, which runs one as plain DFlash without
 its correlation head. An explicit `--dflash-max-tokens` requires
 `--speculative-strategy dflash` or a speculative plan with DFlash enabled.
@@ -353,12 +373,48 @@ metadata and the actual runtime backend, and verifies the chosen draft.
 When `HF_HUB_OFFLINE=1` or `--print-effective-config` is set, draft preparation
 only considers cached assets. Explicit speculative options take precedence.
 
+A context reuses its decode graph while every step has the shape of the one
+before it. Speculative decoding alternates plain steps with verify windows of
+several sizes, and each change of shape builds the graph again. A context
+opened with a speculative plan can keep the graphs of a few other small
+shapes allocated, each in a scheduler of its own, so a step of one of those
+shapes runs without building its graph. It does so where the model's graph
+builder asks for them (Inkling 2 asks for three) and every device shares the
+host's memory; a context without a speculative plan, and a model on a
+discrete GPU, keep the live graph only. The kept graphs hold ubatches of up
+to the plan's largest verify window, 16 tokens at most.
+
+The schedulers of the kept graphs are reserved when the context opens, each
+for the largest ubatch it may hold. Their bytes are part of the compute
+buffer size the context logs and reports, which is what memory planning
+charges after a first load, and decoding adds nothing to them.
+`LLAMA_GRAPH_SLOTS=<n>` overrides the count for every context, up to 8, and
+`LLAMA_GRAPH_SLOTS=0` turns the graphs off. `LLAMA_GRAPH_SLOT_TOKENS=<n>`
+overrides the largest ubatch.
+
 Live K/V precision is independent of weight quantization. Supported explicit
-values are `f16`, `q8_0`, and `q4_0`. Quantized V requires compatible Flash
-Attention and model geometry; incompatible explicit choices fail at runtime.
-Precision and KV offload are supplied to local memory planning before context
-selection. Unified KV is mandatory, so the effective-config report states this
-constraint rather than advertising a switch to disable it.
+values are `f16`, `q8_0`, `q4_0`, and `turbo4`. Quantized V requires compatible
+Flash Attention and model geometry; incompatible explicit choices fail at
+runtime. Precision and KV offload are supplied to local memory planning before
+context selection. Unified KV is mandatory, so the effective-config report
+states this constraint rather than advertising a switch to disable it.
+
+`turbo4` is a value-cache precision for CUDA, Metal, and ROCm on RDNA GPUs
+with wave32 support. It requires `q8_0` keys, enabled Flash Attention, GPU layer
+placement with KV offload, and Q, K, and V attention head widths of exactly 128.
+Tensor splitting and `kv_row_attention` must be disabled. The loaded native
+runtime must advertise Turbo4 support.
+Incompatible settings are rejected at startup. Head widths are checked when
+the model loads. In on-demand mode, that can happen on the first request.
+It cuts reserved KV memory by 60.5% against `f16` (576 MiB to 227.25 MiB at a
+4096-token context for a Qwen3-8B Q4_K_M model). On Metal it is within the decode
+throughput gate of matched `f16` on M6 (105.50%), M4 (105.51%), M5 Pro
+(103.14%), and M3 Ultra (100.13%) at 8K context.
+
+For accuracy-sensitive workloads on M3 Ultra, prefer `f16`, especially with
+long prompts. On the Qwen3-8B Q4_K_M GSM8K evaluation, Turbo4 scored 1024 of
+1319 against 1026 for `f16` at 4K context on both repeats. With roughly 87K
+prefix tokens, Turbo4 scored 71.97% against 75.00% for `f16` over 660 questions.
 
 `prefix_cache = "auto"` follows the model's prefix-cache policy; `on` enables
 lookup/record, `off` disables reuse, and `record` only records state. Automatic
@@ -427,7 +483,7 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | CLI flag | TOML key | Purpose |
 |---|---|---|
 | `--kv-cache-type-k` | `kv_cache_type_k` | Live key-cache precision: f16, q8_0, q4_0 |
-| `--kv-cache-type-v` | `kv_cache_type_v` | Live value-cache precision: f16, q8_0, q4_0 |
+| `--kv-cache-type-v` | `kv_cache_type_v` | Live value-cache precision: f16, q8_0, q4_0, turbo4 (see the Turbo4 requirements and M3 Ultra quality guidance above) |
 | `--flash-attention` | `flash_attention` | Flash Attention: auto, enabled, disabled |
 | `--kv-cache-offload` | `kv_cache_offload` | Offload live KV memory to the backend |
 | `--swa-full` | `swa_full` | Use a full cache window for sliding-window attention |
@@ -443,7 +499,7 @@ known size. Use them without `--prompt` or `--stage-transport`.
 | CLI flag | TOML key | Purpose |
 |---|---|---|
 | `--prefix-cache` | `prefix_cache` | Prompt reuse: auto, on, off, record |
-| `--prefix-cache-codec` | `prefix_cache_codec` | Durable representation: native or experimental cachegen |
+| `--prefix-cache-codec` | `prefix_cache_codec` | Durable representation: native KV pages, or the lossy experimental cachegen or turboquant archive |
 | `--prefix-cache-budget` | `prefix_cache_budget` | Retention target: auto, unbounded, or IEC size; exact snapshots may exceed it |
 | `--prefix-cache-ram` | `prefix_cache_ram` | L2 host-RAM tier for disk fills. Use off or a fixed IEC size. |
 | `--prefix-cache-checkpoint-ram` | `prefix_cache_checkpoint_ram` | L1 recurrent-checkpoint RAM. Use auto for 1 GiB or a positive IEC size. |
@@ -652,7 +708,7 @@ and Responses) or the legacy `reasoning_budget_tokens`, `thinking_budget_tokens`
 
 | CLI flag | TOML key | Purpose |
 |---|---|---|
-| `--activation-codec` | `activation_codec` | Stage activation codec: raw-f32-v1, f16-rne-v1, bf16-rne-v1, s8-row-f32-rne-v1, fp8-e4m3-row-f32-rne-v1, fp8-e4m3-block32-e8m0-rne-v1, fp8-e5m2-row-f32-rne-v1 |
+| `--activation-codec` | `activation_codec` | Stage activation codec: raw-f32-v1, f16-rne-v1, bf16-rne-v1, s8-row-f32-rne-v1, fp8-e4m3-row-f32-rne-v1, fp8-e4m3-block32-e8m0-rne-v1, fp8-e5m2-row-f32-rne-v1, turbo4-group128-v1 |
 | `--activation-codec-policy` | `activation_codec_policy` | Stage activation policy: fixed or auto-lossless-v1 |
 | `--config` | `config` | See `skippy serve --help` for values and defaults. |
 | `--topology` | `topology` | See `skippy serve --help` for values and defaults. |

@@ -453,8 +453,8 @@ fn yield_to_direct_predicate_triggers_for_cache_runtime_or_requests_under_verifi
     let _op = DirectSession::enter(&worker.direct_sessions, DirectRole::OffPrimarySpeculating);
     worker.verifications.push_back(operation("lane-1", 4));
 
-    assert!(!worker.should_yield_speculative_to_work_turn(false));
-    assert!(!worker.should_yield_speculative_to_work_turn(true));
+    assert!(!worker.should_yield_speculative_to_work_turn(0));
+    assert!(!worker.should_yield_speculative_to_work_turn(1));
 
     worker.cache_runtime_queue.enqueue_with_policy(
         RuntimeOperation {
@@ -470,13 +470,13 @@ fn yield_to_direct_predicate_triggers_for_cache_runtime_or_requests_under_verifi
         CacheSchedulingPolicy::Cooperative,
         None,
     );
-    assert!(!worker.should_yield_speculative_to_work_turn(false));
-    assert!(worker.should_yield_speculative_to_work_turn(true));
+    assert!(!worker.should_yield_speculative_to_work_turn(0));
+    assert!(worker.should_yield_speculative_to_work_turn(1));
 
     worker.direct_wave_full = true;
     worker.cache_wave_sessions = worker.max_direct_batch_size;
     assert!(worker.should_defer_cache_runtime());
-    assert!(!worker.should_yield_speculative_to_work_turn(true));
+    assert!(!worker.should_yield_speculative_to_work_turn(1));
 
     worker.cache_runtime_queue.clear();
     let (reply, _events) = std_mpsc::channel();
@@ -492,8 +492,8 @@ fn yield_to_direct_predicate_triggers_for_cache_runtime_or_requests_under_verifi
             retain_runtime: false,
         },
     );
-    assert!(!worker.should_yield_speculative_to_work_turn(false));
-    assert!(worker.should_yield_speculative_to_work_turn(true));
+    assert!(!worker.should_yield_speculative_to_work_turn(0));
+    assert!(worker.should_yield_speculative_to_work_turn(1));
 }
 
 #[test]
@@ -1114,6 +1114,12 @@ fn wave_remainder_drains_with_zero_gather_wait_after_ping_pong_cap() {
     assert_eq!(worker.verifications.len(), 1);
     assert_eq!(worker.verifications.remainder_pending(), 1);
     assert!(worker.verifications.has_ready_remainder());
+    worker
+        .direct_iterations
+        .push_back(super::super::tests::direct_iteration("direct", 1));
+    assert!(!worker.should_yield_speculative_to_work_turn(MAX_SPECULATIVE_PASSES - 1));
+    assert!(worker.should_yield_speculative_to_work_turn(MAX_SPECULATIVE_PASSES));
+    worker.direct_iterations.clear();
     assert_eq!(
         worker.verify_gather_plan().gather_window(),
         Duration::ZERO,

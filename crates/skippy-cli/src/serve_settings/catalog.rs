@@ -159,7 +159,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "kv",
         "cache_type_v",
         Kind::Text,
-        "Live value-cache precision: f16, q8_0, q4_0",
+        "Live value-cache precision: f16, q8_0, q4_0, turbo4 (with q8_0 keys on CUDA, Metal, or ROCm RDNA)",
     ),
     option(
         "flash-attention",
@@ -229,7 +229,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "cache",
         "kv_cache.codec",
         Kind::Text,
-        "Durable representation: native or experimental cachegen",
+        "Durable representation: native KV pages, or the lossy experimental cachegen or turboquant archive",
     ),
     option(
         "prefix-cache-budget",
@@ -1020,7 +1020,7 @@ pub const OPTIONS: &[OptionSpec] = &[
         "distributed",
         "activation_codec",
         Kind::Text,
-        "Stage activation codec: raw-f32-v1, f16-rne-v1, bf16-rne-v1, s8-row-f32-rne-v1, fp8-e4m3-row-f32-rne-v1, fp8-e4m3-block32-e8m0-rne-v1, fp8-e5m2-row-f32-rne-v1",
+        "Stage activation codec: raw-f32-v1, f16-rne-v1, bf16-rne-v1, s8-row-f32-rne-v1, fp8-e4m3-row-f32-rne-v1, fp8-e4m3-block32-e8m0-rne-v1, fp8-e5m2-row-f32-rne-v1, turbo4-group128-v1",
     ),
     option(
         "activation-codec-policy",

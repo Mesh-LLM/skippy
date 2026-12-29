@@ -52,9 +52,12 @@ where
     Ok(())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum NativeRuntimeLoadError {
     Load(String),
+    /// The runtime is compiled for these CPU features, and this machine lacks
+    /// them. Unlike [`Self::Load`], another attempt can't succeed.
+    CpuFeaturesMissing(Vec<&'static str>),
     AlreadyLoaded,
 }
 
@@ -179,6 +182,11 @@ impl std::fmt::Display for NativeRuntimeLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Load(message) => write!(f, "{message}"),
+            Self::CpuFeaturesMissing(missing) => write!(
+                f,
+                "the native runtime is compiled for CPU features this machine lacks: {}",
+                missing.join(", "),
+            ),
             Self::AlreadyLoaded => write!(f, "native runtime library is already loaded"),
         }
     }

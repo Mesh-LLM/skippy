@@ -2079,24 +2079,22 @@ impl AdaptiveBlockSession {
         observation: VerifyObservation,
     ) {
         self.acceptance.observe(observation.outcome());
-        self.windows += 1;
         let same_load = self.load == observation.load();
-        if !same_load {
-            self.load = observation.load();
-        }
+        self.update_load(observation.load());
         let bucket = self.bucket_key();
         let shared = policy.entry_mut_bucket(&bucket);
         shared.acceptance.observe(observation.outcome());
         shared.windows += 1;
         if same_load {
+            self.windows += 1;
             shared
                 .cost
                 .observe_verify(observation.verify_rows(), observation.verify_micros());
             shared.cost.observe_draft(observation.draft_micros());
             shared.cost.observe_cycle_costs(observation.cycle_costs());
-            // Clear cached serial choices so paused cohorts re-evaluate after a probe.
-            shared.choices.retain(|_, (_, choice)| !choice.is_serial());
         }
+        // A probe invalidates paused choices even when it completes at another load.
+        shared.choices.retain(|_, (_, choice)| !choice.is_serial());
     }
 
     /// Records a measured serial step under `current_load`.
@@ -2106,9 +2104,11 @@ impl AdaptiveBlockSession {
         current_load: SpeculativeLoad,
         micros: f64,
     ) {
-        self.load = current_load;
-        let bucket = self.bucket_key();
-        policy.observe_serial_bucket(&bucket, micros);
+        let same_load = self.load == current_load;
+        self.update_load(current_load);
+        if same_load {
+            policy.observe_serial_bucket(&self.bucket_key(), micros);
+        }
     }
 }
 
@@ -2133,7 +2133,7 @@ impl<S: Copy + Eq> DraftPlan<S> {
         max_lanes: NonZeroUsize,
     ) -> Self {
         let cap = max_lanes.get();
-        let mut selected = Vec::with_capacity(cap);
+        let mut selected = Vec::new();
         let mut deferred = Vec::new();
         for candidate in candidates {
             if selected.len() < cap
@@ -2220,7 +2220,7 @@ impl<S: Copy + Eq> VerifyBatchSelection<S> {
         };
         let width = head.width;
         let max_batch = capability.max_lanes_for_width(width).max_lanes().get();
-        let mut selected = Vec::with_capacity(max_batch);
+        let mut selected = Vec::new();
         let mut deferred: Vec<VerifyCandidate<S>> = Vec::new();
         selected.push(head);
 
@@ -2269,7 +2269,7 @@ impl<S: Copy + Eq> VerifyBatchSelection<S> {
             if max_batch >= 2 {
                 let mut picked = SelectionMask::new(candidates.len());
                 picked.set(start);
-                let mut selected = Vec::with_capacity(max_batch);
+                let mut selected = Vec::new();
                 selected.push(anchor);
                 for (offset, candidate) in candidates[start + 1..].iter().enumerate() {
                     let index = start + 1 + offset;
@@ -2326,6 +2326,77 @@ mod tests {
 
     fn nz(value: usize) -> NonZeroUsize {
         NonZeroUsize::new(value).unwrap()
+    }
+
+    #[test]
+    fn serial_completion_on_new_load_resets_progress_and_discards_timing() {
+        let mut policy = SpeculativeBlockPolicy::new();
+        let key = SpeculativeModelKey::new("draft.gguf");
+        let mut session = policy.start_session(
+            key.clone(),
+            SpeculativeLoad::new(nz(1), 1),
+            WindowAlignment::Independent,
+        );
+        session.windows = 2;
+        session.paused = true;
+        session.serial_since_probe = 3;
+        let next = SpeculativeLoad::new(nz(4), 2);
+        session.record_serial_compute(&mut policy, next, 50.0);
+        assert_eq!(session.load(), next);
+        assert!(!session.is_paused());
+        assert_eq!(session.serial_since_probe(), 0);
+        assert!(policy.cost(&key, next.lanes).is_none());
+        assert!(session.next_drafts(&mut policy, 4).draft_count() > 0);
+    }
+
+    #[test]
+    fn unlimited_draft_cap_does_not_reserve_empty_lanes() {
+        let plan = DraftPlan::<u8>::new([], NonZeroUsize::MAX);
+        assert!(plan.selected().is_empty() && plan.deferred().is_empty());
+    }
+
+    #[test]
+    fn unlimited_verify_cap_reserves_only_candidates() {
+        let cap = VerifyBatchCapability {
+            max_lanes: NonZeroUsize::MAX,
+            max_tokens: NonZeroUsize::MAX,
+        };
+        let item = |session, width| VerifyCandidate {
+            session,
+            width: nz(width),
+        };
+        let queue = [item(1, 2), item(2, 1), item(3, 1)];
+        let (batch, skipped) = VerifyBatchSelection::select_with_singleton_skip(
+            &queue,
+            cap,
+            SingletonPolicy::AllowSkipOnce,
+        );
+        assert!(skipped);
+        assert_eq!(batch.selected(), &queue[1..]);
+    }
+
+    #[test]
+    fn oversized_window_has_zero_shared_capacity_and_a_singleton_fallback() {
+        let cap = VerifyBatchCapability {
+            max_lanes: nz(4),
+            max_tokens: nz(8),
+        };
+        assert_eq!(
+            cap.max_lanes_for_width(nz(16)),
+            VerifyWidthCapacity::SingleOversized
+        );
+        let first = VerifyCandidate {
+            session: 1,
+            width: nz(16),
+        };
+        let next = VerifyCandidate {
+            session: 2,
+            width: nz(16),
+        };
+        let batch = VerifyBatchSelection::new([first, next], cap);
+        assert_eq!(batch.selected(), &[first]);
+        assert_eq!(batch.deferred(), &[next]);
+        assert!(!batch.can_share());
     }
 
     #[test]
@@ -2391,6 +2462,9 @@ mod tests {
         let load_b = SpeculativeLoad::new(nz(4), 2);
         let mut session = policy.start_session(key.clone(), load_a, WindowAlignment::CohortAligned);
         let before = session.expected_tokens(4);
+        session.windows = 3;
+        session.paused = true;
+        session.serial_since_probe = 5;
 
         // Load changed from load_a to load_b mid-window, with full acceptance.
         session.record_verify(
@@ -2406,6 +2480,9 @@ mod tests {
         );
 
         assert_eq!(session.load(), load_b);
+        assert_eq!(session.windows, 0);
+        assert!(!session.paused);
+        assert_eq!(session.serial_since_probe, 0);
         assert!(
             session.expected_tokens(4) > before,
             "session acceptance must update despite load churn"
@@ -2415,6 +2492,7 @@ mod tests {
         assert!(shared_cost.verify_micros(5).is_none());
         let shared_acc = policy.acceptance(&key, nz(4)).unwrap();
         assert!(shared_acc.expected_tokens(4) > Acceptance::default().expected_tokens(4));
+        assert!(session.next_drafts(&mut policy, 4).draft_count() > 0);
     }
 
     #[test]
