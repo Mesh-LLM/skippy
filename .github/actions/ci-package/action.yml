@@ -189,12 +189,26 @@ runs:
         compression-level: 0
         overwrite: true
         retention-days: 7
-    # After the upload, because this smoke replaces the evidence of the first one.
-    - uses: ./.github/actions/ci-smoke
+    # Keep the uploaded package unchanged. Linux reuses the verified fixture
+    # from its first smoke. Windows has only verified the archive so far.
+    - name: Admit pinned Qwen3 fixture for the Windows CPU fallback
+      if: inputs.old-cpu-smoke == 'true' && runner.os == 'Windows'
+      shell: bash
+      run: just ci-model-fetch
+    - name: Install the emulator for the Linux CPU fallback
+      if: inputs.old-cpu-smoke == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install --yes --no-install-recommends qemu-user
+    - name: Run the packaged CPU library for machines without AVX2
       if: inputs.old-cpu-smoke == 'true'
-      with:
-        runtime_id: ${{ inputs.runtime-id }}
-        old-cpu: 'true'
+      shell: bash
+      env:
+        RUNTIME_ID: ${{ inputs.runtime-id }}
+        SKIPPY_CI_EMULATOR: ${{ runner.os == 'Linux' && 'qemu-x86_64 -cpu SandyBridge' || '' }}
+        SKIPPY_CI_CPU_FALLBACK: ${{ runner.os == 'Windows' && '1' || '' }}
+      run: just ci-smoke "$RUNTIME_ID" "dist/products/$RUNTIME_ID"
     - uses: ./.github/actions/report-sccache
       if: ${{ !cancelled() && env.SCCACHE != '' }}
       with:

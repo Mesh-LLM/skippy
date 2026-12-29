@@ -92,6 +92,8 @@ class Readiness(unittest.TestCase):
                 self.assertEqual((used, usual), (variants, content))
                 self.assertEqual(files, {"ggml-cpu.dll": "normal" if content == "normal" else "ggml-cpu.dll"})
                 self.assertEqual(control.called, "SKIPPY_CI_EMULATOR" in setting)
+                if control.called:
+                    self.assertEqual(control.call_args.args[-1], product_input / "evidence")
 
     def test_an_emulated_cpu_must_refuse_the_package_without_the_older_library(self):
         """The stand-in server refuses, starts, or crashes when the manifest names no CPU builds."""
@@ -107,7 +109,28 @@ class Readiness(unittest.TestCase):
                 with self.subTest(without=without):
                     check = nullcontext() if accepted else self.assertRaisesRegex(RuntimeError, "did not refuse")
                     with check:
-                        ci_smoke.require_refusal([sys.executable, "-c", server], {}, Path(tmp))
+                        ci_smoke.require_refusal([sys.executable, "-c", server], {}, Path(tmp), Path(tmp))
+                    self.assertEqual(manifest.read_bytes(), packaged)
+                    if accepted:
+                        output = (Path(tmp) / "avx2-refusal.log").read_bytes()
+                        self.assertIn(b"CPU features this machine lacks: AVX2", output)
+
+    def test_refusal_timeout_keeps_partial_output_and_restores_the_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "manifest.json"
+            ci_smoke.artifacts.write_json(manifest, {"runtime": {"platform": {"cpu_variants": CPU_VARIANTS}}})
+            packaged = manifest.read_bytes()
+            evidence = root / "evidence"
+            evidence.mkdir()
+            (evidence / "stdout.log").write_bytes(b"original smoke")
+            for partial in (b"starting emulator\n\xff", None):
+                timeout = subprocess.TimeoutExpired("qemu", 600, output=partial)
+                with self.subTest(output=partial), patch.object(subprocess, "run", side_effect=timeout):
+                    with self.assertRaisesRegex(RuntimeError, r"timed out after 600s.*avx2-refusal\.log"):
+                        ci_smoke.require_refusal(["qemu"], {}, root, evidence)
+                    self.assertEqual((evidence / "avx2-refusal.log").read_bytes(), partial or b"")
+                    self.assertEqual((evidence / "stdout.log").read_bytes(), b"original smoke")
                     self.assertEqual(manifest.read_bytes(), packaged)
 
 

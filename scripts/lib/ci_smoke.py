@@ -161,18 +161,23 @@ def require_cpu_fallback(directory):
     artifacts.write_json(directory / "manifest.json", manifest)
 
 
-def require_refusal(argv, overrides, directory):
+def require_refusal(argv, overrides, directory, evidence):
     """Control for an emulated CPU without AVX2: it refuses the package if `cpu_variants` is missing."""
     path = directory / "manifest.json"
     packaged = path.read_bytes()
     manifest = json.loads(packaged)
     del manifest["runtime"]["platform"]["cpu_variants"]
-    artifacts.write_json(path, manifest)
+    log = evidence / "avx2-refusal.log"
     try:
+        artifacts.write_json(path, manifest)
         result = subprocess.run(argv, env=environment(overrides), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    except subprocess.TimeoutExpired as error:
+        log.write_bytes(error.output or b"")
+        raise RuntimeError(f"AVX2 refusal control timed out after {error.timeout}s. See {log}") from error
     finally:
         path.write_bytes(packaged)
+    log.write_bytes(result.stdout)
     if result.returncode == 0 or b"CPU features this machine lacks: AVX2" not in result.stdout:
         raise RuntimeError(f"the emulated CPU did not refuse an AVX2 library (status {result.returncode}):\n"
                            + result.stdout[-4000:].decode(errors="replace"))
@@ -206,10 +211,10 @@ def smoke(host, runtime, product_input):
             "--bind-addr", address, "--ctx-size", "2048", "--n-gpu-layers", "999" if gpu else "0",
         ]
         overrides = {"HF_HUB_OFFLINE": "1", "HOME": tmp, "USERPROFILE": tmp}
-        if emulator:
-            require_refusal(argv, overrides, product / "native-runtimes" / variant)
-            shutil.rmtree(root / "cache", ignore_errors=True)
         output.mkdir(parents=True, exist_ok=True)
+        if emulator:
+            require_refusal(argv, overrides, product / "native-runtimes" / variant, output)
+            shutil.rmtree(root / "cache", ignore_errors=True)
         logs = [output / "stdout.log", output / "stderr.log"]
         with logs[0].open("wb") as stdout, logs[1].open("wb") as stderr:
             with start(argv, overrides, stdout=stdout, stderr=stderr) as server:
