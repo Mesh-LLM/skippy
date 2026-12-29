@@ -299,7 +299,8 @@ contract; no downstream product's workflow topology applies here.
   `failed` reports a regression. `inference-retry.yml` re-runs runs whose every
   non-passing leg is `infrastructure` (three attempts, 5/15 minute backoff,
   skipped when superseded), for branch and approved fork PRs; the status stays
-  `pending` meanwhile. Outages never pass qualification.
+  `pending` meanwhile. Outages never pass qualification. A fork run belongs to
+  the PR its admission job names, as two PRs can have the same commit.
 - Native execution waits (five minutes) for free unified memory and an idle
   GPU before loading. A host that never becomes ready, or CUDA init running
   out of memory before any model allocation, exits 75 and is `infrastructure`.

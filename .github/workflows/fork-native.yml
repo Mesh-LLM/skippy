@@ -48,6 +48,10 @@ jobs:
             await require('./.github/scripts/fork-admission.cjs')({
               github, context, core
             });
+      # The run title only has the commit, which two PRs can share. The retry
+      # controller reads the admitted PR from the name of this step.
+      - name: Admitted fork PR ${{ steps.admit.outputs.number }}
+        run: 'true'
   ci:
     needs: admission
     if: needs.admission.outputs.ci == 'true'
