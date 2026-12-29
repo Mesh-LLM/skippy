@@ -1,0 +1,2 @@
+# Mail and unified diffs preserve blank context lines byte for byte.
+*.patch -whitespace
