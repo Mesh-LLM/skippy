@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use half::f16;
 use runtimed_gguf::GgufFile;
 
+use crate::dflash::EmbeddingGguf;
 use crate::dflash::profile::DFlashProfile;
 use crate::mil_common::load_gguf_tensor;
 
@@ -50,13 +51,24 @@ impl Pair {
         load_gguf_tensor(&self.target, name, shape)
     }
 
+    pub(super) fn embedding_gguf(&self) -> EmbeddingGguf {
+        if self.draft.tensor("token_embd.weight").is_some() {
+            EmbeddingGguf::Draft
+        } else {
+            EmbeddingGguf::Target
+        }
+    }
+
+    fn embedding_file(&self) -> &GgufFile {
+        match self.embedding_gguf() {
+            EmbeddingGguf::Draft => &self.draft,
+            EmbeddingGguf::Target => &self.target,
+        }
+    }
+
     pub(super) fn embedding_tensor(&self) -> Result<Vec<f32>> {
         let shape = &[self.profile.vocabulary, self.profile.width];
-        if self.draft.tensor("token_embd.weight").is_some() {
-            self.draft_tensor("token_embd.weight", shape)
-        } else {
-            self.target_tensor("token_embd.weight", shape)
-        }
+        load_gguf_tensor(self.embedding_file(), "token_embd.weight", shape)
     }
 
     pub(super) fn output_tensor(&self) -> Result<Vec<f32>> {
@@ -72,13 +84,8 @@ impl Pair {
 
     pub(super) fn mask_embedding_row(&self) -> Result<Vec<f32>> {
         let profile = &self.profile;
-        let file = if self.draft.tensor("token_embd.weight").is_some() {
-            &self.draft
-        } else {
-            &self.target
-        };
         crate::dflash::gguf_rows::GgufRowMatrix::read_row_f32_from_file(
-            file,
+            self.embedding_file(),
             "token_embd.weight",
             profile.mask_token,
             profile.vocabulary,

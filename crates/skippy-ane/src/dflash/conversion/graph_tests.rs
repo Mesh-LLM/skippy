@@ -122,6 +122,7 @@ fn builds_non_qwen_graph_with_optional_post_norms_and_output_scale() {
         &[("token_embd.weight".into(), vec![12, 8])],
     );
     let pair = Pair::open(&draft, &target, 8).unwrap();
+    assert_eq!(pair.embedding_gguf(), crate::dflash::EmbeddingGguf::Target);
     let mask = pair.mask_embedding_row().unwrap();
     let baked_weights_path = temp.path().join("baked_weights.bin");
     let mut baked_weights = Weights::create(&pair, &baked_weights_path).unwrap();
@@ -543,6 +544,7 @@ fn batched_propose_exports_b2_and_b4_shapes_rope_tiling_lane_isolation_and_manif
     let draft = temp.path().join("draft_batch.gguf");
     let target = temp.path().join("target_batch.gguf");
     let mut tensors = vec![
+        ("token_embd.weight".into(), vec![12, 8]),
         ("fc.weight".into(), vec![8, 16]),
         ("enc.output_norm.weight".into(), vec![8]),
         ("output_norm.weight".into(), vec![8]),
@@ -629,7 +631,7 @@ fn batched_propose_exports_b2_and_b4_shapes_rope_tiling_lane_isolation_and_manif
         );
     }
 
-    assert_batched_manifest_contract(temp.path(), &draft, &target, &pair.profile, &buckets);
+    assert_batched_manifest_contract(temp.path(), &draft, &target, &pair, &buckets);
 }
 
 struct MainBlockLutSummary {
@@ -778,7 +780,7 @@ fn assert_batched_manifest_contract(
     temp_dir: &std::path::Path,
     draft: &std::path::Path,
     target: &std::path::Path,
-    profile: &crate::dflash::profile::DFlashProfile,
+    pair: &Pair,
     buckets: &[graph::ProposeBucketSpec],
 ) {
     let base_opts = super::ConversionOptions {
@@ -810,7 +812,7 @@ fn assert_batched_manifest_contract(
         "dsha".into(),
         "tfp".into(),
         &base_opts,
-        profile,
+        pair,
         "draft.mlmodelc",
         None,
         Some(8),
@@ -819,6 +821,7 @@ fn assert_batched_manifest_contract(
         Some(&report),
     )
     .unwrap();
+    assert_eq!(m_b1["embedding_gguf"], "draft");
     assert!(m_b1.get("batched_buckets").is_none());
     assert_eq!(m_b1["propose_buckets"].as_array().unwrap().len(), 2);
 
@@ -829,7 +832,7 @@ fn assert_batched_manifest_contract(
         "dsha".into(),
         "tfp".into(),
         &batched_opts,
-        profile,
+        pair,
         "draft.mlmodelc",
         None,
         Some(8),

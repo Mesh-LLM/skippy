@@ -6,6 +6,14 @@ pub(crate) mod gguf_rows;
 pub mod profile;
 mod types;
 
+#[cfg(any(feature = "conversion", target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum EmbeddingGguf {
+    Draft,
+    Target,
+}
+
 #[cfg(target_os = "macos")]
 mod runtime;
 

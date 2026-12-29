@@ -1082,6 +1082,8 @@ struct PackageMetadata {
     #[serde(default)]
     embeddings_sha256: Option<String>,
     #[serde(default)]
+    embedding_gguf: Option<super::EmbeddingGguf>,
+    #[serde(default)]
     body_only: bool,
     #[serde(default)]
     features_layout: Option<String>,
@@ -1096,6 +1098,20 @@ struct PackageMetadata {
     token_output: bool,
     taps: Vec<u32>,
     profile: DFlashProfile,
+}
+
+fn embedding_paths<'a>(
+    owner: Option<super::EmbeddingGguf>,
+    draft: Option<&'a Path>,
+    target: &'a Path,
+) -> Result<(&'a Path, &'a Path)> {
+    use super::EmbeddingGguf;
+    if owner == Some(EmbeddingGguf::Target) {
+        return Ok((target, target));
+    }
+    let draft = draft.context("ANE DFlash needs the original draft GGUF for token embeddings. Re-export with --embeddings-out for standalone use")?;
+    // Only legacy manifests need to search both files in converter order.
+    Ok((draft, if owner.is_none() { target } else { draft }))
 }
 
 enum EmbeddingTable {
@@ -1134,15 +1150,17 @@ impl EmbeddingTable {
     }
 
     fn open_gguf(
-        draft_path: &Path,
+        owner: Option<super::EmbeddingGguf>,
+        draft_path: Option<&Path>,
         target_path: &Path,
         vocabulary: usize,
         width: usize,
         scale: f32,
     ) -> Result<Self> {
+        let (primary, fallback) = embedding_paths(owner, draft_path, target_path)?;
         Ok(Self::Gguf(GgufRowMatrix::open_from_pair(
-            draft_path,
-            target_path,
+            primary,
+            fallback,
             &["token_embd.weight"],
             vocabulary,
             width,
@@ -1808,7 +1826,7 @@ impl AneDraft {
             n_vocab,
             mask_token,
         )?;
-        let draft_for_lookup = verify_package_checksums(&metadata, draft_path, target_path)?;
+        let verified_draft = verify_package_checksums(&metadata, draft_path, target_path)?;
         let profile = metadata.profile;
         let embeddings = match metadata.embeddings_sha256.as_deref() {
             Some(expected_sha) => {
@@ -1821,7 +1839,8 @@ impl AneDraft {
                 EmbeddingTable::open(path, profile.vocabulary, profile.width)?
             }
             None => EmbeddingTable::open_gguf(
-                draft_for_lookup,
+                metadata.embedding_gguf,
+                verified_draft,
                 target_path,
                 profile.vocabulary,
                 profile.width,
@@ -3527,16 +3546,13 @@ fn verify_package_checksums<'a>(
     metadata: &PackageMetadata,
     draft_path: Option<&'a Path>,
     target_path: &'a Path,
-) -> Result<&'a Path> {
-    let draft_for_lookup =
-        if let Some(draft) = draft_path.filter(|p| p.extension().is_none_or(|e| e != "mlmodelc")) {
-            if crate::sha256_file(draft)? != metadata.draft_sha256 {
-                bail!("ANE DFlash package was generated from a different draft GGUF");
-            }
-            draft
-        } else {
-            target_path
-        };
+) -> Result<Option<&'a Path>> {
+    let draft = draft_path.filter(|p| p.extension().is_none_or(|e| e != "mlmodelc"));
+    if let Some(path) = draft
+        && crate::sha256_file(path)? != metadata.draft_sha256
+    {
+        bail!("ANE DFlash package was generated from a different draft GGUF");
+    }
     if let Some(expected_fp) = metadata.target_fingerprint.as_deref() {
         if crate::gguf_structural_fingerprint(target_path)? != expected_fp {
             bail!("ANE DFlash package was generated from a different target GGUF");
@@ -3548,7 +3564,7 @@ fn verify_package_checksums<'a>(
     } else {
         bail!("ANE DFlash package metadata lacks target integrity checksum");
     }
-    Ok(draft_for_lookup)
+    Ok(draft)
 }
 
 fn projected_pending_len(lane: &AneLane, item: &ValidBatchRequest, context: usize) -> usize {
@@ -3590,9 +3606,12 @@ fn projected_pending_len(lane: &AneLane, item: &ValidBatchRequest, context: usiz
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared mock builder parameterises lanes, pool config, and batched hooks"
+#[cfg_attr(
+    feature = "ane-scheduler",
+    expect(
+        clippy::too_many_arguments,
+        reason = "the scheduler adds an eighth parameter to the shared mock builder"
+    )
 )]
 fn build_mock_draft_full(
     lanes: usize,
@@ -4980,6 +4999,42 @@ mod runtime_tests {
         assert_eq!(tokens, vec![1, 2]);
         assert_eq!(ingest_calls.load(Ordering::SeqCst), 1);
         assert_eq!(predict_calls.load(Ordering::SeqCst), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn gguf_embedding_paths_respect_manifest_ownership() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let draft = dir.path().join("draft.gguf");
+        let target = dir.path().join("target.gguf");
+        std::fs::write(&draft, b"draft")?;
+        std::fs::write(&target, b"target")?;
+        let draft = draft.as_path();
+        let target = target.as_path();
+        let mut metadata: PackageMetadata = serde_json::from_value(serde_json::json!({
+            "format_version": 5,
+            "draft_sha256": crate::sha256_file(draft)?,
+            "target_sha256": crate::sha256_file(target)?,
+            "embedding_gguf": "draft",
+            "context": 8, "rows": 3, "token_output": true, "taps": [0],
+            "profile": test_profile_for_mock(2, 4, 3)?,
+        }))?;
+        let paths = |meta: &PackageMetadata, path| {
+            embedding_paths(
+                meta.embedding_gguf,
+                verify_package_checksums(meta, path, target)?,
+                target,
+            )
+        };
+        assert!(paths(&metadata, None).is_err());
+        assert!(paths(&metadata, Some(Path::new("draft.mlmodelc"))).is_err());
+        assert_eq!(paths(&metadata, Some(draft))?, (draft, draft));
+        metadata.embedding_gguf = Some(crate::dflash::EmbeddingGguf::Target);
+        assert_eq!(paths(&metadata, None)?, (target, target));
+        assert_eq!(paths(&metadata, Some(draft))?, (target, target));
+        metadata.embedding_gguf = None;
+        assert!(paths(&metadata, None).is_err());
+        assert_eq!(paths(&metadata, Some(draft))?, (draft, target));
         Ok(())
     }
 

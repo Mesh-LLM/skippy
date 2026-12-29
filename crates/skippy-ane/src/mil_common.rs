@@ -802,6 +802,17 @@ pub(crate) struct BlobWeights {
     writer: BlobWriter,
 }
 
+fn finite_max_abs(name: &str, values: &[f32]) -> Result<f32> {
+    let mut maximum = 0.0f32;
+    for &value in values {
+        if !value.is_finite() {
+            bail!("{name} contains nonfinite weights");
+        }
+        maximum = maximum.max(value.abs());
+    }
+    Ok(maximum)
+}
+
 impl BlobWeights {
     pub(crate) fn create(path: &Path) -> Result<Self> {
         let writer = BlobWriter::create(path)
@@ -822,10 +833,7 @@ impl BlobWeights {
         let mut quantized = Vec::with_capacity(values.len());
         let mut scales = Vec::with_capacity(output * 2);
         for row in values.chunks_exact(input) {
-            let maximum = row.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
-            if !maximum.is_finite() {
-                bail!("{name} contains nonfinite weights");
-            }
+            let maximum = finite_max_abs(name, row)?;
             let scale = if maximum == 0.0 { 1.0 } else { maximum / 127.0 };
             scales.extend_from_slice(&f16::from_f32(scale).to_bits().to_le_bytes());
             quantized.extend(
@@ -887,10 +895,7 @@ impl BlobWeights {
         let mut scales = Vec::with_capacity(output * groups_per_row * 2);
         for row in values.chunks_exact(input) {
             for block in row.chunks_exact(group) {
-                let maximum = block.iter().copied().map(f32::abs).fold(0.0f32, f32::max);
-                if !maximum.is_finite() {
-                    bail!("{name} contains nonfinite weights");
-                }
+                let maximum = finite_max_abs(name, block)?;
                 let scale = if maximum == 0.0 { 1.0 } else { maximum / 7.0 };
                 let scale_f16 = f16::from_f32(scale);
                 let scale_val = scale_f16.to_f32();
@@ -1244,6 +1249,22 @@ mod tests {
     use mil_spec::{Block, DType, ModelMeta, NVT, TensorType, ValueType, encode_model};
 
     use super::{feature, merge_multifunction_specs, requires_neural_engine};
+
+    #[test]
+    fn integer_quantizers_reject_nonfinite_values_in_later_groups() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut blob = super::BlobWeights::create(&temp.path().join("weights.bin")).unwrap();
+        let group = std::num::NonZeroUsize::new(8).unwrap();
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut values = [1.0; 32];
+            values[27] = invalid;
+            assert!(blob.write_q8_matrix("w", 2, 16, &values).is_err());
+            assert!(
+                blob.write_q4_blocks_matrix("w", 2, 16, group, &values)
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn bare_and_prefixed_costly_ops_require_ane() {

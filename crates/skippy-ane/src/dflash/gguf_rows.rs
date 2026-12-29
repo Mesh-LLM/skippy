@@ -1,13 +1,20 @@
 //! Direct row reads and streaming projection over mapped GGUF weight matrices.
 
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 #[cfg(any(target_os = "macos", test))]
 use half::f16;
 use runtimed_gguf::quant::dequant::dequant_tensor;
 use runtimed_gguf::{GgmlDtype, GgufFile};
+
+fn check_projection_cancel(cancel: Option<&AtomicBool>) -> Result<()> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        bail!("ANE DFlash output head projection cancelled");
+    }
+    Ok(())
+}
 
 /// Projects ANE `draft_hidden` states `[rows, width]` to token IDs using the
 /// target vocabulary matrix without duplicating `lm_head` inside Core ML.
@@ -24,7 +31,7 @@ pub trait OutputHeadProjector: Send + Sync {
         width: usize,
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<i32>> {
-        let _ = cancel;
+        check_projection_cancel(cancel)?;
         self.project_argmax(hidden, rows, width)
     }
 }
@@ -270,7 +277,30 @@ impl GgufOutputHeadProjector {
 
 impl OutputHeadProjector for GgufOutputHeadProjector {
     fn project_argmax(&self, hidden: &[f32], rows: usize, width: usize) -> Result<Vec<i32>> {
+        self.project_argmax_cancellable(hidden, rows, width, None)
+    }
+
+    fn project_argmax_cancellable(
+        &self,
+        hidden: &[f32],
+        rows: usize,
+        width: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<i32>> {
+        self.project_chunks(hidden, rows, width, || check_projection_cancel(cancel))
+    }
+}
+
+impl GgufOutputHeadProjector {
+    fn project_chunks(
+        &self,
+        hidden: &[f32],
+        rows: usize,
+        width: usize,
+        mut check_cancel: impl FnMut() -> Result<()>,
+    ) -> Result<Vec<i32>> {
         const CHUNK_ROWS: usize = 64;
+        check_cancel()?;
         if width != self.matrix.cols {
             bail!(
                 "output head width {width} != mapped GGUF width {}",
@@ -319,6 +349,7 @@ impl OutputHeadProjector for GgufOutputHeadProjector {
                     }
                 }
             }
+            check_cancel()?;
             token_base += chunk_rows;
         }
         if best_scores.iter().any(|score| !score.is_finite()) {
@@ -429,6 +460,31 @@ mod tests {
             assert_eq!(pair.project_argmax(&[1., 0.], 1, 2)?, [expected]);
             assert_eq!(body.project_argmax(&[1., 0.], 1, 2)?, [1]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn gguf_projection_respects_cancellation_across_chunks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("target.gguf");
+        let weights: Vec<_> = (0..65).flat_map(|i| (i as f32).to_le_bytes()).collect();
+        write_test_gguf(&target, "output.weight", 0, &[65, 1], &weights);
+        let projector = GgufOutputHeadProjector::from_target_path(&target, 65, 1)?;
+        let flag = AtomicBool::new(false);
+        let project = || projector.project_argmax_cancellable(&[1.0], 1, 1, Some(&flag));
+        assert_eq!(project()?, [64]);
+        for stop in [2, 3] {
+            let mut checks = 0;
+            let interrupted = projector.project_chunks(&[1.0], 1, 1, || {
+                checks += 1;
+                flag.store(checks == stop, Ordering::Relaxed);
+                check_projection_cancel(Some(&flag))
+            });
+            assert!(interrupted.unwrap_err().to_string().contains("cancelled"));
+            assert_eq!(checks, stop);
+        }
+        flag.store(true, Ordering::Relaxed);
+        assert!(project().unwrap_err().to_string().contains("cancelled"));
         Ok(())
     }
 

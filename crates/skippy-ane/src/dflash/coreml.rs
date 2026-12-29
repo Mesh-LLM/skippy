@@ -690,7 +690,7 @@ impl CoreMlModels {
         kind == OutputKind::HiddenStates
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "conversion"))]
     pub(super) fn last_kv_sync_bytes(&self) -> (usize, usize) {
         match self {
             Self::Live(live) => (

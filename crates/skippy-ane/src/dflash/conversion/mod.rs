@@ -157,7 +157,7 @@ pub fn convert(args: &ConversionOptions) -> Result<()> {
         .unwrap_or_default();
     let manifest = build_manifest(
         args,
-        &pair.profile,
+        &pair,
         compiled
             .file_name()
             .context("compiled model has no name")?
@@ -189,7 +189,7 @@ pub fn convert(args: &ConversionOptions) -> Result<()> {
 )]
 fn build_manifest(
     args: &ConversionOptions,
-    profile: &crate::dflash::profile::DFlashProfile,
+    pair: &Pair,
     compiled_model: &str,
     embeddings_sha256: Option<&str>,
     ingest_rows: Option<usize>,
@@ -204,7 +204,7 @@ fn build_manifest(
         sha256_file(&args.draft)?,
         crate::gguf_structural_fingerprint(&args.target)?,
         args,
-        profile,
+        pair,
         compiled_model,
         embeddings_sha256,
         ingest_rows,
@@ -222,7 +222,7 @@ fn build_manifest_with_hashes(
     draft_sha256: String,
     target_fingerprint: String,
     args: &ConversionOptions,
-    profile: &crate::dflash::profile::DFlashProfile,
+    pair: &Pair,
     compiled_model: &str,
     embeddings_sha256: Option<&str>,
     ingest_rows: Option<usize>,
@@ -233,6 +233,7 @@ fn build_manifest_with_hashes(
     main_placement: &crate::mil_common::PlacementReport,
     ingest_placement: Option<&crate::mil_common::PlacementReport>,
 ) -> Result<serde_json::Value> {
+    let profile = &pair.profile;
     let bucket_manifest: Vec<_> = bucket_placements
         .iter()
         .filter(|(bucket, _)| bucket.batch_lanes == 1)
@@ -291,6 +292,8 @@ fn build_manifest_with_hashes(
     }
     if let Some(sha) = embeddings_sha256 {
         fields.insert("embeddings_sha256".into(), json!(sha));
+    } else {
+        fields.insert("embedding_gguf".into(), json!(pair.embedding_gguf()));
     }
     #[cfg(target_os = "macos")]
     {
